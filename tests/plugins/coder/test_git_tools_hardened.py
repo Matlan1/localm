@@ -233,7 +233,8 @@ def test_an_ordinary_repository_works_from_anywhere(tmp_path, where):
         opened = tmp_path / "wt"
         _run(repo, "worktree", "add", "-q", str(opened))
     (opened / "new.py").write_text("y = 1\n", encoding="utf-8")
-    assert "new.py" in git_tools.tool_git_status(opened).output
+    status = git_tools.tool_git_status(opened)
+    assert status.ok and "?? " in status.output
     assert git_tools.tool_git_log(opened).ok
     assert is_read_only("git status", opened)
     assert "changed file(s)" in doctor.check_git(opened).detail
