@@ -2030,6 +2030,7 @@
   "settings.bug.retrying": "Nouvel essai...",
   "settings.bug.retryingIn": "Limite de débit atteinte - nouvel essai dans {secs} s...",
   "settings.bug.reviewHelpFiles": "À l'envoi, il devient public : le texte comme ticket GitHub, {files} comme fichiers. Modifiez ou supprimez d'abord ce que vous voulez.",
+  "settings.bug.reviewHelpFile": "À l'envoi, il devient public : le texte comme ticket GitHub, {files} comme fichier. Modifiez ou supprimez d'abord ce que vous voulez.",
   "settings.bug.reviewHelpIssue": "À l'envoi, il devient public : le texte comme ticket GitHub. Modifiez ou supprimez d'abord ce que vous voulez.",
   "settings.bug.and": "et",
   "settings.bug.chars": "{chars} caractères : {issue} dans le ticket, {files} en fichiers.",

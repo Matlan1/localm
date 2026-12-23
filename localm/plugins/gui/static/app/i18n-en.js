@@ -3214,6 +3214,7 @@ export const I18N_EN = {
   "settings.bug.retryingIn": "Rate limited - retrying in {secs}s...",
   "settings.bug.retrying": "Retrying...",
   "settings.bug.reviewHelpFiles": "When you send this, it becomes public: the text as a GitHub issue, {files} as files. Change or delete anything first.",
+  "settings.bug.reviewHelpFile": "When you send this, it becomes public: the text as a GitHub issue, {files} as a file. Change or delete anything first.",
   "settings.bug.reviewHelpIssue": "When you send this, it becomes public: the text as a GitHub issue. Change or delete anything first.",
   "settings.bug.and": "and",
   "settings.bug.chars": "{chars} characters: {issue} in the issue, {files} as files.",

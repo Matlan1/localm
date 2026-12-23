@@ -2030,6 +2030,7 @@
   "settings.bug.retrying": "Reintentando...",
   "settings.bug.retryingIn": "Límite de envíos alcanzado - reintentando en {secs} s...",
   "settings.bug.reviewHelpFiles": "Al enviarlo se hace público: el texto como issue de GitHub y {files} como archivos. Cambie o borre antes lo que quiera.",
+  "settings.bug.reviewHelpFile": "Al enviarlo se hace público: el texto como issue de GitHub y {files} como archivo. Cambie o borre antes lo que quiera.",
   "settings.bug.reviewHelpIssue": "Al enviarlo se hace público: el texto como issue de GitHub. Cambie o borre antes lo que quiera.",
   "settings.bug.and": "y",
   "settings.bug.chars": "{chars} caracteres: {issue} en el issue, {files} como archivos.",

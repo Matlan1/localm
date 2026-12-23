@@ -2189,9 +2189,9 @@ function _countBugSections(sections) {
   });
   const help = $("bug-review-help"), chars = $("bug-review-chars");
   if (help) {
-    help.textContent = names.size
-      ? t("settings.bug.reviewHelpFiles", { files: [...names].join(" " + t("settings.bug.and") + " ") })
-      : t("settings.bug.reviewHelpIssue");
+    const files = [...names].join(" " + t("settings.bug.and") + " ");
+    const key = names.size > 1 ? "reviewHelpFiles" : names.size ? "reviewHelpFile" : "reviewHelpIssue";
+    help.textContent = t("settings.bug." + key, { files });
   }
   if (chars) chars.textContent = t("settings.bug.chars", { chars: issue + files, issue, files });
 }

@@ -1857,6 +1857,7 @@
   "settings.bug.retryButton": "Senden erneut versuchen",
   "settings.bug.retrying": "Erneuter Versuch...",
   "settings.bug.reviewHelpFiles": "Beim Senden wird er öffentlich: der Text als GitHub-Issue, {files} als Dateien. Ändern oder löschen Sie vorher alles, was Sie möchten.",
+  "settings.bug.reviewHelpFile": "Beim Senden wird er öffentlich: der Text als GitHub-Issue, {files} als Datei. Ändern oder löschen Sie vorher alles, was Sie möchten.",
   "settings.bug.reviewHelpIssue": "Beim Senden wird er öffentlich: der Text als GitHub-Issue. Ändern oder löschen Sie vorher alles, was Sie möchten.",
   "settings.bug.and": "und",
   "settings.bug.chars": "{chars} Zeichen: {issue} im Issue, {files} als Dateien.",
