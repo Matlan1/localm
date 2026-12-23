@@ -130,6 +130,11 @@ role = "Store mechanics every JSON and JSONL store shares: atomic writes, the ch
 units = ["storekit"]
 
 [[tier]]
+name = "sampler-values"
+role = "The optional samplers' names, defaults, limits and the check of one value. Stdlib only, so configuration takes its defaults, the settings schema its checks and the engine its request fields from one table."
+units = ["sampler_values"]
+
+[[tier]]
 name = "runtime-location"
 role = "The folder the native runtime of an install lives in, derived from the install root, so setup-llama, the updater, the loader and configuration all read it from one place. Stdlib only and below configuration."
 units = ["runtime_location"]

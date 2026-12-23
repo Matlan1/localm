@@ -17,7 +17,9 @@ rounds when that is 0) unless
 the services you chose (`web_search_services`), or, until you choose, only to
 Wikipedia; the run's result records who answered, and `localm job run` and
 `localm job results` print it (see
-[network.md](network.md#the-search-services)). An in-app
+[network.md](network.md#the-search-services)). The Jobs page shows it at the
+run, says in the form of a chat job where its searches go, and asks who may get
+the search words when you add one before you have chosen. An in-app
 scheduler wakes periodically while a `localm gui` or `localm serve` process
 is up, runs every enabled job that is due, and records each run's result so
 you can read it later. Typical uses: a nightly "summarise today's changes"

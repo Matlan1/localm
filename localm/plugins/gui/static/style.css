@@ -701,9 +701,44 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
 /* who answered a search, under its card, with what can be done about it */
 .search-offer { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 6px 12px 0; font-size: 13px; }
 .search-offer .btn-secondary { padding: 5px 12px; }
+#jobs-web { padding: 10px 0 0; }
 .web-ask-say { line-height: 1.5; margin: 10px 0 0; }
 .web-ask-say + .web-ask-remember { margin-top: 12px; }
 .web-ask-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; margin-top: 14px; }
+.btn-secondary.svc-text { background: none; border: none; color: var(--link); font-size: 13px; cursor: pointer; padding: 9px 0; margin-right: auto; }
+.svc-rows.off { opacity: 0.45; pointer-events: none; }
+.svc-row { border-top: 1px solid var(--border); padding: 7px 0; }
+.svc-row:first-child { border-top: none; }
+.svc-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.svc-list .svc-head .svc-name { flex: 1; min-width: 190px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 0; font-size: 13px; cursor: pointer; }
+.svc-list .svc-name input { width: auto; margin: 0; }
+.svc-name b { font-weight: 600; color: var(--text-dim); }
+.svc-row.on .svc-name b { color: var(--text); }
+.svc-about { font-size: 12px; font-weight: 400; color: var(--text-dim); }
+.btn-secondary.svc-small { background: none; border: 1px solid var(--border); border-radius: 6px; color: var(--text-dim); font-size: 11px; padding: 3px 7px; cursor: pointer; }
+.btn-secondary.svc-small:disabled { opacity: 0.3; cursor: default; }
+.svc-key { margin: 4px 0 0 24px; font-size: 12px; color: var(--text-dim); }
+.svc-key summary, .svc-advanced summary { cursor: pointer; }
+.svc-advanced { border-top: 1px solid var(--border); padding-top: 8px; font-size: 13px; color: var(--text-dim); }
+.svc-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0; }
+.svc-line input, .svc-own input, .svc-steps input {
+  background: var(--bg-input); color: var(--text); border: 1px solid var(--border);
+  border-radius: 8px; padding: 7px 10px; font: inherit; box-sizing: border-box;
+}
+.svc-line input { flex: 1; min-width: 160px; }
+.svc-line .btn-secondary, .svc-link { padding: 5px 12px; font-size: 12.5px; text-decoration: none; display: inline-block; }
+.svc-list .svc-own { display: block; margin: 8px 0; }
+.settings-fields .svc-list .web-ask-say { font-size: 13px; }
+.svc-own b { margin-right: 8px; }
+.svc-own input { width: 100%; margin-top: 6px; }
+.svc-message { font-size: 12px; margin-left: 24px; }
+.svc-steps + .svc-message { margin-left: 0; }
+.svc-message.bad { color: var(--red); }
+.svc-message.good { color: var(--green); }
+.svc-steps { padding: 0; margin: 14px 0 0; list-style-position: inside; }
+.svc-steps li { margin: 12px 0; }
+.svc-steps input { width: 100%; margin-top: 6px; }
+.svc-steps .svc-link { margin-left: 10px; }
 .web-ask-actions .bsub { display: block; font-size: 11px; font-weight: 400; opacity: 0.8; margin-top: 2px; }
 .tool-card .tool-body {
   padding: 2px 12px 10px 28px;
@@ -999,7 +1034,7 @@ pre:hover .canvas-btn { opacity: 1; }
   gap: 14px;
   grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
 }
-#params.open { display: grid; }
+#params.open { display: grid; max-height: max(240px, 100vh - 240px); overflow-y: auto; }
 #params label { font-size: 12px; color: var(--text-dim); display: block; margin-bottom: 4px; }
 #params .check-row label {
   display: flex; align-items: center; gap: 8px;
@@ -1597,6 +1632,43 @@ pre:hover .canvas-btn { opacity: 1; }
 .adv-fold-count { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
 .adv-fold[open] .adv-fold-count { display: none; }   /* open: the values speak for themselves */
 .adv-fold-body { margin-top: 10px; }
+
+/* Optional samplers: the rows, their list and the button (chat drawer and Settings) */
+.smp-row { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; margin-bottom: 10px; }
+.smp-head { display: flex; align-items: center; gap: 10px; font-size: 13px; }
+.smp-head > button { margin-left: auto; }
+.smp-x {
+  background: none; border: none; color: var(--text-dim); cursor: pointer;
+  font-size: 16px; line-height: 1; padding: 2px 6px;
+}
+.smp-x:hover { color: var(--text); }
+.smp-fields {
+  display: grid; gap: 14px; margin-top: 10px;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+}
+.smp-fields label { display: block; font-size: 12px; color: var(--text-dim); margin-bottom: 4px; }
+.smp-fields input, .smp-fields select {
+  width: 100%; background: var(--bg-input); border: 1px solid var(--border); border-radius: 8px;
+  color: var(--text); padding: 6px 8px; font-size: 13px; font-family: var(--sans);
+}
+.smp-details > summary { cursor: pointer; font-size: 12.5px; color: var(--text-dim); margin-top: 10px; }
+.smp-details > summary:hover { color: var(--text); }
+.smp-note { font-size: 12px; color: var(--text-dim); margin: 8px 0 0; }
+.smp-open .ic svg { width: 14px; height: 14px; vertical-align: -2px; }
+.smp-list {
+  margin-top: 8px; padding: 6px; border: 1px solid var(--border); border-radius: 10px;
+  background: var(--bg-input);
+}
+.smp-list[hidden] { display: none; }
+.smp-group { font-size: 11.5px; color: var(--text-dim); padding: 8px 8px 2px; }
+.smp-pick {
+  display: block; width: 100%; text-align: left; background: none; border: none;
+  border-radius: 6px; color: var(--text); cursor: pointer; font: inherit; font-size: 13px; padding: 5px 8px;
+}
+.smp-pick span { color: var(--text-dim); }
+.smp-pick:hover:not(:disabled), .smp-pick:focus-visible { background: var(--accent-soft); }
+.smp-pick:disabled { opacity: 0.6; cursor: default; }
+.smp-against { display: block; font-size: 12px; }
 
 /* ---- content coherence (direction A): content-type icons + card headers + motion ---- */
 /* Content icons take the TYPE hue on page rows/grids (distinct from the category-hued NAV

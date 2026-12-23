@@ -1780,7 +1780,8 @@ class _ExecutionMixin:
             print_progress_tool_output(result)
         self._emit("tool_result", tool=call.name, ok=result.ok,
                    summary=result.summary, output=_event_output(result.output),
-                   duration_s=duration_s)
+                   duration_s=duration_s,
+                   **({} if result.notice is None else {"notice": result.notice}))
 
         # Incremental map refresh after file-mutating tools
         if result.ok and call.name in _MUTATING_TOOLS:

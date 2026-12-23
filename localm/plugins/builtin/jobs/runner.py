@@ -303,7 +303,7 @@ def run_job(job: Job, *, engine=None) -> dict:
     started = time.time()
     owned_engine = None
     routing_notes: list[str] = []
-    search_notes: list[str] = []
+    search_notes: list[dict] = []
     live = None
     finished = None
     status = "error"
@@ -368,7 +368,8 @@ def run_job(job: Job, *, engine=None) -> dict:
         if routing_notes:
             record["routing"] = "; ".join(routing_notes)
         if search_notes:
-            record["web_search"] = " ".join(search_notes)
+            record["web_search"] = " ".join(n["text"] for n in search_notes)
+            record["web_notices"] = search_notes
         return record
     except _Skipped as e:
         return _record("skipped", str(e), None)

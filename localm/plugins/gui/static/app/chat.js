@@ -11,7 +11,9 @@ import { restoreRecentGuiErrors, setRecentGuiErrorStore } from "./client-log.js"
 import { t, tn, tOr } from "./i18n.js";
 import { emptyState, iconEl } from "./icons.js";
 import { modelCache, modelSelect, warnOnModelPick } from "./models-sidebar.js";
-import { openMemoryModal, pluginState, processChatQueue, renderQueuedIndicator, runCompletion, speak, setWebAskSession, toolEventPrompt, webNameList, webServicesKnown } from "./settings-perf.js";
+import { openMemoryModal, pluginState, processChatQueue, renderQueuedIndicator, runCompletion, speak, setWebAskSession, toolEventPrompt, webNameList } from "./settings-perf.js";
+import { appendSearchOffer } from "./search-services.js";
+import { chatSamplers, mountChatSamplers, showSamplerReport } from "./samplers.js";
 import { showView } from "./tabs.js";
 import { runWebInChat } from "./slash.js";
 import { applyCoderRailSide } from "./coder.js";
@@ -751,6 +753,7 @@ export async function refreshCtxLimit() {
       // field inherits this (the per-chat drawer overrides it).
       chat.systemDefault = (cfg.chat_system_prompt || "").trim();
       chat.toolGrammar = cfg.chat_tool_grammar !== false;
+      if (chatSamplers) chatSamplers.config(cfg);
       applyWebPolicy(cfg);
       chat.userAvatar = cfg.user_avatar || "";
       chat.userName = (cfg.user_name || "").trim();
@@ -1537,7 +1540,7 @@ function applyConvMeta(conv, meta) {
   }
   if (meta.params && Object.keys(meta.params).length) conv.params = { ...meta.params };
   else delete conv.params;
-  if (conv.id === _paramsOwner) showConvParams(conv.params);
+  if (conv.id === _paramsOwner) showConvParams(conv.params, true);
 }
 
 const _sameJSON = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -2558,6 +2561,7 @@ export function captureConvParams(conv) {
     const f = $(id);
     if (f && String(f.value ?? "").trim() !== "") next[key] = f.value;
   }
+  for (const [name, text] of chatSamplers ? chatSamplers.entries() : []) next[name] = text;
   const had = conv.params ? JSON.stringify(conv.params) : "";
   const has = Object.keys(next).length ? JSON.stringify(next) : "";
   if (had === has) return false;
@@ -2568,8 +2572,8 @@ export function captureConvParams(conv) {
 
 /** Shows *params* (a conv.params object, or none for a blank panel) in the
  *  drawer fields and refreshes the Advanced fold's badge; a fold holding a
- *  value opens. */
-function showConvParams(params) {
+ *  value opens. With *keepFocus* a sampler box being typed in keeps its text. */
+function showConvParams(params, keepFocus = false) {
   const p = params || {};
   for (const [key, id] of Object.entries(CONV_PARAM_FIELDS)) {
     const f = $(id);
@@ -2578,6 +2582,7 @@ function showConvParams(params) {
     f.value = v;
     if (f.tagName === "SELECT" && f.value !== v) f.value = "";
   }
+  if (chatSamplers) chatSamplers.set(p, { keepFocus });
   const drawer = document.getElementById("params");
   if (drawer) revealFilledAdvanced(drawer);
   const fold = document.getElementById("p-advanced");
@@ -3215,6 +3220,11 @@ for (const evt of ["input", "change"]) {
     if (Object.values(CONV_PARAM_FIELDS).includes(e.target.id)) persistChatParams();
   });
 }
+mountChatSamplers($("p-samplers"), {
+  onChange: () => { persistChatParams(); updateAdvancedCount($("p-advanced")); },
+  onConfig: (first) => (first ? revealFilledAdvanced($("params")) : updateAdvancedCount($("p-advanced"))),
+  model: () => modelSelect.value || modelCache.active,
+});
 
 /** Open a new, empty chat. An untouched empty "New chat" already in the list
  *  (no messages, default title, no folder, pin or model pin) is reused and
@@ -4224,39 +4234,6 @@ export function webSearchLines(ev) {
   return lines;
 }
 
-/** Append the lines and buttons under a search's card to *row*. A button
- *  searches the event's question again at the end of the chat, as a typed /web.
- *  The button that changes the choice of services is shown to the owner; anyone
- *  else is told to ask the owner. */
-function appendSearchOffer(row, ev) {
-  const lines = webSearchLines(ev);
-  if (!lines.length) return;
-  const box = el("div", "search-offer");
-  box.appendChild(el("span", "", lines.join(" ")));
-  row.appendChild(box);
-  const button = (label, opts) => {
-    const b = el("button", "btn-secondary", t(label));
-    b.onclick = () => runWebInChat(ev.query, opts);
-    box.appendChild(b);
-  };
-  const notice = ev.notice;
-  const passing = (notice.asked || []).some(
-    (a) => a.service !== "wikipedia" && [...WEB_PASSING, "unreadable"].includes(a.reason));
-  const busy = passing && (notice.only_wikipedia ? notice.chosen : !notice.answered);
-  if (busy) {
-    button("chat.web.retry");
-    return;
-  }
-  const byChoice = notice.only_wikipedia &&
-    (!notice.chosen || !(notice.asked || []).some((a) => a.service !== "wikipedia"));
-  if (!byChoice) return;
-  webServicesKnown().then((info) => {
-    if (!info || info.own_server) return;
-    if (info.can_change) button("chat.web.search", { offer: true });
-    else box.appendChild(el("span", "", t("web.services.askOwner")));
-  });
-}
-
 /** Render a tool event: a control note as a one-line notice, anything else as
  *  a collapsed activity-and-sources card whose summary line (tool, query or
  *  URL, status, grounding, source count, elapsed time) expands to the source
@@ -4344,7 +4321,7 @@ export function addToolEventRow(container, ev, opts = {}) {
   if (notice) body.appendChild(el("div", "tool-notice", notice));
   card.appendChild(body);
   row.appendChild(card);
-  appendSearchOffer(row, ev);
+  appendSearchOffer(row, ev, (how) => runWebInChat(ev.query, how));
   appendToolEventMeta(row, ev, opts);
   container.appendChild(row);
   return { row, card, body };
@@ -4521,6 +4498,7 @@ export function renderChat() {
   pruneClipUrls(conv);
   syncPinModelToggle(conv);
   syncChatParams(conv);
+  showSamplerReport(conv && conv.messages);
   syncComposer(conv);
   // R40: a not-yet-loaded conversation (server index row) hydrates its body on
   // first render, then re-renders. Try once per row (a failed/offline load sets
@@ -4891,6 +4869,7 @@ export function chatParams() {
     seed: num("p-seed"),
     system: $("p-system").value.trim() || null,
     grammar: $("p-grammar").value.trim() || null,
+    samplers: chatSamplers ? chatSamplers.body() : {},
   };
 }
 

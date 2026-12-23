@@ -282,7 +282,7 @@ server. They work on `/v1/chat/completions`, `/v1/completions`, `/v1/responses` 
 | `adaptive_target`, with `adaptive_decay` (0.9) | adaptive-p: prefers words near a chosen likelihood. The target alone switches it on. | `adaptive_target: -1` |
 | `mirostat` (1 or 2), with `mirostat_tau` (5), `mirostat_eta` (0.1) | keeps the surprise of the text at a steady level | `mirostat: 0` |
 
-- **What was used:** when a request sets one, the response header
+- **What was used:** when a request sets one, or a saved one applies or is left out, the header
   `X-Localm-Samplers` says so as JSON: `{"used": ["dry"], "skipped": {"xtc": "temperature"}}`.
   `used` names the sampler: `dry`, `top_n_sigma`, `typical`, `xtc`, `dynatemp`, `adaptive`,
   `mirostat`. `skipped` maps such a name, or `top_k`, `top_p` or `min_p`, to the reason; a field
@@ -290,6 +290,16 @@ server. They work on `/v1/chat/completions`, `/v1/completions`, `/v1/responses` 
   carries the report in `localm_headers`, on `/v1/messages`, `/v1/responses` and the Ollama
   routes as `localm_samplers` in the last object (`message_delta`, the finished Response, the
   `done` line).
+  `min_p` is reported the same way when the request sets it or a saved value applies.
+- **The values saved in Settings** (`localm config dry_multiplier 0.8`) are for LocaLM's own
+  chat. A chat request gets them only when it asks with
+  `"sampler_options": {"use_saved": true}`, and only for a sampler it names no field of. They
+  are left out, with the reason `coding`, on a request with callable tools or to a code model,
+  and with the reason `format` on a reply bound to a strict grammar or a `response_format`.
+  A saved sampler that cannot run beside another one is left out with that one as the reason.
+  When another localm answers, its Settings count.
+- **`"sampler_options": {"skip_unsupported": true}`** leaves out what the model or its runtime
+  cannot use, with the reason `model` or `runtime`, instead of answering with a 400.
 - **Fields of a sampler that is off** are not looked at, whatever their values are.
 - **Temperature 0:** the most likely word always wins, so only DRY has an effect. The
   others are listed under `skipped` with the reason `temperature`.
@@ -1108,7 +1118,7 @@ two network ones only for the owner):
 `effective_net_mode` (the network access mode in force: the stored `net_mode`,
 or the server's `LOCALM_NET_MODE` when set), `net_mode_from_env` (true when
 `LOCALM_NET_MODE` sets it), `effective_ctx_max`, `effective_ctx_model`,
-`effective_ctx_model_key`, `instance_id`, `instance_port`, `tool_format` (the
+`effective_ctx_model_key`, `instance_id`, `instance_port`, `sampler_start` (what each value of an optional sampler starts with when it is added), `tool_format` (the
 tool-call format the loaded model's chat template teaches: `qwen3_coder_xml`
 for templates with `<tool_call>`, `<function=` and `<parameter=` calls,
 `harmony` for templates that address a call to its recipient on the commentary
@@ -1638,8 +1648,8 @@ Scope: `web`.
 | `POST /api/web/lookups` | Run several searches and page reads at once, as a stream of server-sent events. |
 | `POST /api/web/search` | Search without reading pages. Body `{"query", "max_results"}`. Returns `{"query", "results", "notice"}`. |
 | `POST /api/web/fetch` | Read one page as text. Body `{"url", "max_chars"}`. |
-| `GET /api/web/services` | Who gets the search words: `{"own_server", "net_off", "chosen", "services": [{"id", "label", "words"}], "needs_key", "wikipedia", "can_change"}`. Without a choice, `services` lists those that "Allow" would switch on; `needs_key` names the chosen ones whose key is missing. `words` is `train`, `improve` or `keep`. No address and no key. |
-| `POST /api/web/services/key` | Owner only. Body `{"service", "key"}`: try the key with one search and save it when the service accepts it. Returns `{"ok", "reason"}`, with `warnings` when saved. 400 for a service that takes no key or a key that cannot be one, 403 for another caller or with network access off, 503 when the settings file cannot be read. |
+| `GET /api/web/services` | Who gets the search words: `{"own_server", "net_off", "chosen", "services": [{"id", "label", "words"}], "needs_key", "wikipedia", "can_change"}`. Without a choice, `services` lists those that "Allow" would switch on; `needs_key` names the chosen ones whose key is missing. `words` is `train`, `improve` or `keep`. No address and no key. The owner also gets `order` (the saved ids), `own_address` (the SearXNG address) and `all`: every service with `id`, `label`, `words`, `takes_key`, `needs_key`, `key` (`stored`, `env`, `unreadable` or empty), `key_setting`, `key_variable` and `key_page`. |
+| `POST /api/web/services/key` | Owner only. Body `{"service", "key"}`, or `{"service", "from_environment": true}` for the key in the service's environment variable: try the key with one search and save it when the service accepts it. Returns `{"ok", "reason"}`, with `warnings` when saved. 400 for a service that takes no key or a key that cannot be one, 403 for another caller or with network access off, 503 when the settings file cannot be read. |
 
 Which services are asked is the `web_search_services` setting
 ([network.md](network.md#choosing-the-services)). Without a choice these routes

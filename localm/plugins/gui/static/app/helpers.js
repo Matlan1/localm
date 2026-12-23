@@ -2005,7 +2005,10 @@ export function autoGrow(textarea) {
  *  option does not count. */
 function foldFilledCount(fold) {
   let n = 0;
+  // A block with data-fold-count counts as that many, whatever its boxes hold.
+  for (const block of fold.querySelectorAll("[data-fold-count]")) n += Number(block.dataset.foldCount);
   for (const f of fold.querySelectorAll("input, select, textarea")) {
+    if (f.closest("[data-fold-count]")) continue;
     const set = (f.type === "checkbox" || f.type === "radio")
       ? f.checked !== f.defaultChecked : String(f.value ?? "").trim() !== "";
     if (set) n++;
@@ -2337,7 +2340,14 @@ export async function fetchImageURL(path) {
 
 /* ---- modal ---- */
 
-export function openModal(title, bodyBuilder) {
+// What closeModal runs in place of closing the open window, or null.
+let modalBack = null;
+
+/** Show the shared modal; *bodyBuilder(body)* fills it. With *back*, the x and
+ *  Escape run it and leave the modal open; it stays in force until the next
+ *  openModal. */
+export function openModal(title, bodyBuilder, back = null) {
+  modalBack = back;
   $("modal-title").textContent = title;
   const body = $("modal-body");
   body.innerHTML = "";
@@ -2347,6 +2357,7 @@ export function openModal(title, bodyBuilder) {
 /** Close the shared modal. A dialog waiting for an answer reads a close it did
  *  not make itself as a cancel. */
 export function closeModal() {
+  if (modalBack && $("modal").style.display !== "none") { modalBack(); return; }
   $("modal").style.display = "none";
 }
 $("modal-close").onclick = closeModal;

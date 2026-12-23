@@ -245,11 +245,21 @@ Until a choice is made, scheduled jobs and the HTTP API search only Wikipedia,
 and say so. The chat window and an attended coder ask before the first search
 instead, also when `net_mode` is `allow` or the coder approves calls by itself;
 "Allow" there saves all services that need no account, "Only Wikipedia" saves
-that, and "Deny" saves nothing. The same list has ticks under Settings > Server
-& network > Search services, except while an address of your own is set.
+that, and "Deny" saves nothing. "Choose services" in the same window opens the
+list: tick the services you want, move them up or down, or take "Only this one".
+The list also stands under Settings > Server & network > Search services, except
+while an address of your own is set; there it is saved with the section's Save
+button.
+
+A key of your own goes into the list too, under "Key" of its service: "Get a key"
+opens the page where the company gives you one, "Test" tries it with one search
+for a fixed word and saves it when the service accepts it. When the services are
+busy, the search in the chat offers "Add a free key", three steps for a free
+Tavily key.
 
 A key is saved in an owner-only file, not in `config.json`, and is sent only to
-its own service. Give the command without a value to type the key unseen:
+its own service. In the terminal, give the command without a value to type the
+key unseen:
 
 ```bash
 localm config tavily_api_key
@@ -258,7 +268,8 @@ localm config web_search_services tavily,parallel,keenable,exa,you,wikipedia
 
 Saving a key does not switch its service on; the list does. A key that is only
 in an environment variable (`TAVILY_API_KEY`, `EXA_API_KEY`,
-`KEENABLE_API_KEY`, `BRAVE_API_KEY`) is not used.
+`KEENABLE_API_KEY`, `BRAVE_API_KEY`) is not used. The list names it and saves it
+when you click "Use this key".
 
 ### When a service does not answer
 

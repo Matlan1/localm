@@ -15,6 +15,7 @@ import sys
 import textwrap
 import threading
 import time
+import venv
 from pathlib import Path
 
 import pytest
@@ -1232,6 +1233,80 @@ def test_end_others_spares_what_the_caller_names(make):
         """)
     assert p.first == "[]"
     assert a in inst.pids() and b not in inst.pids()
+
+
+def _venv_python(folder: Path) -> str:
+    """The python.exe of a new venv in *folder*. It starts the real interpreter, which
+    ends when it is ended."""
+    venv.create(folder, with_pip=False)
+    return str(folder / "Scripts" / "python.exe")
+
+
+def _started_through(inst: Install, python: str, *args: str) -> tuple:
+    """A process of *inst* that starts ``python *args``, which prints its pid first.
+    ``(pid, the pid Popen gives, the pid printed)``."""
+    p = inst.importer(f"p = subprocess.Popen({[python, *args]!r}, stdin=subprocess.PIPE,\n"
+                      "                     stdout=subprocess.PIPE, text=True,\n"
+                      "                     creationflags=subprocess.CREATE_NO_WINDOW)\n"
+                      "print(p.pid, p.stdout.readline().strip(), flush=True)")
+    starter, started = (int(x) for x in p.first.split())
+    assert starter != started
+    return int(p.stdout.readline()), starter, started
+
+
+_IMPORTS_LOCALM = "import localm, os, time; print(os.getpid(), flush=True); time.sleep(120)"
+windows_venv = pytest.mark.skipif(
+    sys.platform != "win32", reason="only on Windows does a venv start the interpreter")
+
+
+@windows_venv
+@pytest.mark.parametrize("where", ["venv elsewhere", "own venv, file held by another program"])
+def test_a_watcher_finishes_its_work_wherever_its_python_lies(make, tmp_path, where):
+    inst = make()
+    coder = inst.root / "localm" / "plugins" / "coder"
+    coder.mkdir(parents=True)
+    for package in (coder.parent, coder):
+        (package / "__init__.py").write_text("", encoding="utf-8")
+    (coder / "mcp_watch.py").write_text(
+        "import os, pathlib, sys, time\nprint(os.getpid(), flush=True)\nsys.stdin.read()\n"
+        "time.sleep(0.5)\npathlib.Path('finished').touch()\n", encoding="utf-8")
+    own = where.startswith("own")
+    python = _venv_python(inst.root / ".venv" if own else tmp_path / "elsewhere")
+    parent, _, watcher = _started_through(inst, python, "-m", procs.WATCHER_MODULE)
+    if own:
+        import _winapi
+        (name,) = [f for f in inst.files() if f"-{watcher}-" in f]
+        handle = _winapi.CreateFile(str(inst.folder / name), 0x80000000, 0, 0, 3, 0, 0)
+
+        def let_go():
+            """Close the file once end_others has looked and ended the parent."""
+            try:
+                _until(lambda: procs._process(parent) is None, 60)
+            finally:
+                _winapi.CloseHandle(handle)
+        closing = threading.Thread(target=let_go)
+        closing.start()
+    assert inst.run(END.format(timeout=20)).first == "[]"
+    assert (inst.root / "finished").exists()
+    if own:
+        closing.join()
+
+
+@windows_venv
+def test_a_spared_process_lives_wherever_its_python_lies(make, tmp_path):
+    inst = make()
+    parent, starter, kept = _started_through(
+        inst, _venv_python(tmp_path / "elsewhere"), "-c", _IMPORTS_LOCALM)
+    assert inst.run("import localm; from localm import procs\n"
+                    f"print(procs.end_others(timeout=20, spare=[{kept}]), flush=True)").first == "[]"
+    assert procs._process(parent) is None
+    assert procs._process(starter) is not None and procs._process(kept) is not None
+
+
+def test_a_spared_number_no_listed_process_has_changes_nothing(make):
+    inst = make()
+    inst.importer()
+    assert procs.end_others(inst.root, timeout=0, spare=[999_999_999]) == []
 
 
 def test_one_round_of_end_others_uses_one_table(make):

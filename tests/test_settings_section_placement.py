@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 
+from localm.sampler_values import SAVED_DEFAULTS
 from localm.settings_schema import CORE_FIELDS, Widget
 
 STATIC = Path(__file__).resolve().parent.parent / "localm" / "plugins" / "gui" / "static"
@@ -142,6 +143,7 @@ VISIBLE_FIELD_GROUP = {
 # Hidden fields -> the GUI file that edits them with its own control, or None when
 # the GUI does not edit them (CLI, launcher or a dedicated page owns the value).
 HIDDEN_RENDERED_BY = {
+    **dict.fromkeys(SAVED_DEFAULTS, "app/samplers.js"),
     "llama_runtime_pin": None, "llama_runtime_history": None,
     "main_gpu_index": "app/settings-perf.js", "gpu_split_indices": "app/settings-perf.js",
     "gpu_split_ratios": "app/settings-perf.js", "max_resident_models": "app/settings-perf.js",

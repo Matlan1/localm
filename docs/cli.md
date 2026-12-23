@@ -34,6 +34,7 @@ echo "Translate 'hello' to Japanese." | localm run mymodel
 localm run mymodel                        # interactive chat
 localm run mymodel --max-tokens 256       # max tokens to generate
 localm run mymodel --temperature 0.5      # sampling temperature
+localm run mymodel --sampler dry          # stop a model that repeats itself
 localm run mymodel --ctx 8192             # context window (GGUF only)
 localm run mymodel --gpu-layers 99        # GPU layers (GGUF only; 99=all)
 localm run mymodel --image photo.jpg --prompt "Describe this image."
@@ -56,6 +57,17 @@ installed model that can, followed by a line naming that model and why.
 mymodel is loaded again afterwards. A message with an image the answering
 model cannot read or decode is withdrawn entirely, text included, with a
 note printed to say so, so later messages are not refused for it.
+
+`--sampler NAME[=VALUE]` (repeatable), or `/sampler` in the chat, switches on an
+optional sampler: `dry` (stops repeated phrases), `xtc` (less predictable wording),
+`min_p`, `dynatemp`, `typical`, `top_n_sigma`, `mirostat` or `adaptive`. `dry` alone
+starts with working values, `dry_multiplier=1.2` sets one of them, and `dry=off`
+switches it off. `min_p=off` is no cut at all; with nothing set or saved a GGUF model uses 0.05.
+`/sampler` shows what is on and why something was not used. To keep a sampler on,
+save its values, for example `localm config dry_multiplier 0.8`: they count in this
+app's chat, `localm run` and chat jobs, not in the coder, for code models, or for
+other programs. What each value means is in
+[Optional samplers](server-api.md#optional-samplers).
 
 MODEL can be a registered name or a direct path:
 
@@ -670,6 +682,7 @@ correction replaces one; `forget` is a hard delete that never reaches it. See
 
 ```bash
 localm config temperature 0.7
+localm config dry_multiplier 0.8          # DRY in this app's own chats
 localm config n_gpu_layers 99
 localm config n_ctx 8192
 localm config port 8650
