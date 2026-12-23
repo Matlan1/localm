@@ -546,6 +546,35 @@ def test_a_service_without_its_key_is_not_named_as_a_receiver(web_app, monkeypat
     assert data["needs_key"] == ["Tavily"]
 
 
+def test_the_owner_reads_every_service_with_its_key_state_and_the_saved_order(
+        web_app, monkeypatch):  # noqa: F811
+    allow_public(monkeypatch, web_search_services=["exa", "tavily", "wikipedia"],
+                 net_search_url="http://192.168.1.10:8080")
+    set_credentials({"exa_api_key": KEY})
+    monkeypatch.setenv("TAVILY_API_KEY", KEY)
+    response = _get_services(web_app)
+    data = response.json()
+    assert data["order"] == ["exa", "tavily", "wikipedia"]
+    assert data["own_address"] == "http://192.168.1.10:8080"
+    assert [s["id"] for s in data["all"]] == list(services.SERVICES)
+    by_id = {s["id"]: s for s in data["all"]}
+    assert by_id["exa"]["key"] == "stored" and by_id["parallel"]["key"] == ""
+    assert by_id["parallel"]["takes_key"] is False
+    assert by_id["tavily"] == {
+        "id": "tavily", "label": "Tavily", "words": "improve", "takes_key": True,
+        "needs_key": True, "key": "env", "key_setting": "tavily_api_key",
+        "key_variable": "TAVILY_API_KEY", "key_page": "https://app.tavily.com/home"}
+    assert KEY not in response.text
+
+
+def test_a_key_file_that_cannot_be_read_is_not_a_missing_key(web_app, monkeypatch):  # noqa: F811
+    from localm.model_source_credentials import credentials_path
+    allow_public(monkeypatch)
+    credentials_path().write_text("{ broken", encoding="utf-8")
+    by_id = {s["id"]: s for s in _get_services(web_app).json()["all"]}
+    assert by_id["tavily"]["key"] == "unreadable"
+
+
 @pytest.mark.parametrize("mode", ["off", "ask", "allow"])
 def test_the_services_answer_says_when_network_access_is_off(web_app, monkeypatch, mode):  # noqa: F811
     allow_public(monkeypatch, net_mode=mode)
@@ -580,6 +609,28 @@ def test_an_accepted_key_is_saved_and_never_answered(web_app, net):  # noqa: F81
 
 @pytest.mark.parametrize("status, reason", [(401, "bad_key"), (429, "busy"),
                                             (500, "refused")])
+def _post_environment_key(app, service_id):
+    with TestClient(app) as client:
+        return client.post("/api/web/services/key",
+                           json={"service": service_id, "from_environment": True})
+
+
+def test_the_key_of_the_environment_is_tried_and_saved_on_request(
+        web_app, net, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("TAVILY_API_KEY", KEY)
+    serve(net, "tavily", ROWS)
+    response = _post_environment_key(web_app, "tavily")
+    assert response.json()["ok"] is True, response.text
+    assert KEY not in response.text
+    assert stored_credential("tavily_api_key") == KEY
+
+
+def test_without_a_key_in_the_environment_nothing_is_sent(web_app, net):  # noqa: F811
+    set_credentials({"tavily_api_key": KEY})
+    assert _post_environment_key(web_app, "tavily").status_code == 400
+    assert net.urls() == []
+
+
 def test_a_key_that_was_not_accepted_is_not_saved(web_app, net, status,  # noqa: F811
                                                   reason):
     serve(net, "tavily", answer=lambda kw: FakeResponse(status=status))

@@ -704,6 +704,40 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
 .web-ask-say { line-height: 1.5; margin: 10px 0 0; }
 .web-ask-say + .web-ask-remember { margin-top: 12px; }
 .web-ask-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; margin-top: 14px; }
+.svc-text { background: none; border: none; color: var(--link); font-size: 13px; cursor: pointer; padding: 9px 0; margin-right: auto; }
+.svc-rows.off { opacity: 0.45; pointer-events: none; }
+.svc-row { border-top: 1px solid var(--border); padding: 7px 0; }
+.svc-row:first-child { border-top: none; }
+.svc-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.svc-name { flex: 1; min-width: 190px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 0; cursor: pointer; }
+.svc-name input { width: auto; margin: 0; }
+.svc-name b { font-weight: 600; color: var(--text-dim); }
+.svc-row.on .svc-name b { color: var(--text); }
+.svc-about { font-size: 12px; font-weight: 400; color: var(--text-dim); }
+.svc-small { background: none; border: 1px solid var(--border); border-radius: 6px; color: var(--text-dim); font-size: 11px; padding: 3px 7px; cursor: pointer; }
+.svc-small:hover { color: var(--text); }
+.svc-small:disabled { opacity: 0.3; cursor: default; }
+.svc-key { margin: 4px 0 0 24px; font-size: 12px; color: var(--text-dim); }
+.svc-key summary, .svc-advanced summary { cursor: pointer; }
+.svc-advanced { border-top: 1px solid var(--border); padding-top: 8px; font-size: 13px; color: var(--text-dim); }
+.svc-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0; }
+.svc-line input, .svc-own input, .svc-steps input {
+  background: var(--bg-input); color: var(--text); border: 1px solid var(--border);
+  border-radius: 8px; padding: 7px 10px; font: inherit; box-sizing: border-box;
+}
+.svc-line input { flex: 1; min-width: 160px; }
+.svc-line .btn-secondary, .svc-link { padding: 5px 12px; font-size: 12.5px; text-decoration: none; display: inline-block; }
+.svc-own { display: block; margin: 8px 0; }
+.svc-own b { margin-right: 8px; }
+.svc-own input { width: 100%; margin-top: 6px; }
+.svc-message { font-size: 12px; margin-left: 24px; }
+.svc-steps + .svc-message { margin-left: 0; }
+.svc-message.bad { color: var(--red); }
+.svc-message.good { color: var(--green); }
+.svc-steps { padding: 0; margin: 14px 0 0; list-style-position: inside; }
+.svc-steps li { margin: 12px 0; }
+.svc-steps input { width: 100%; margin-top: 6px; }
+.svc-steps .svc-link { margin-left: 10px; }
 .web-ask-actions .bsub { display: block; font-size: 11px; font-weight: 400; opacity: 0.8; margin-top: 2px; }
 .tool-card .tool-body {
   padding: 2px 12px 10px 28px;

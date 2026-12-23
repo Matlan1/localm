@@ -332,6 +332,41 @@ def _answered_session(project: Path, **answer):
     return session, result[0], request
 
 
+def test_the_result_event_says_who_got_the_words(home, project, mode, monkeypatch):
+    _config(home, web_search_services=["parallel", "wikipedia"])
+    for error in (None, "some reason"):
+        def retrieve(query, error=error, **kw):
+            notice = SearchNotice(chosen=True, services=["parallel"], answered="wikipedia")
+            notice.add("parallel", "busy", got_words=True)
+            return EvidenceBundle(
+                query=query, provider="services", notice=notice,
+                **({"search_error": error} if error else {"search_status": SEARCH_OK}))
+
+        monkeypatch.setattr("localm.web_retrieval.retrieve", retrieve)
+        events: list[dict] = []
+        agent = _agent(project, confirm_handler=_Handler(), auto_approve=True)
+        agent.on_event = events.append
+        agent._execute_tool(_search(), interactive=False)
+        (event,) = [e for e in events if e["type"] == "tool_result"]
+        assert event["ok"] is (error is None)
+        assert event["notice"]["only_wikipedia"] is True
+        assert event["notice"]["asked"] == [
+            {"service": "parallel", "label": "Parallel", "reason": "busy", "got_words": True}]
+        json.dumps(event)
+
+
+def test_a_list_saved_while_the_question_waits_is_kept_by_the_approval(
+        home, project, mode, searched):
+    class _SavesFirst(_Handler):
+        def __call__(self, call):
+            _config(home, web_search_services=["you", "exa"])
+            return super().__call__(call)
+
+    agent = _agent(project, confirm_handler=_SavesFirst("all"), auto_approve=True)
+    assert agent._execute_tool(_search(), interactive=False).ok
+    assert _chosen(home) == ["you", "exa"]
+
+
 @pytest.mark.parametrize("answer,kept", [
     ({"approved": True, "search_choice": "all"}, EVERY),
     ({"approved": True, "search_choice": "wikipedia"}, ["wikipedia"]),

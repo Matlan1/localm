@@ -48,14 +48,14 @@ test("the card says who gets the words and offers three answers", () => {
       "Change it any time in Settings.",
   ]);
   const buttons = [...card.querySelectorAll(".buttons button")].map((b) => b.firstChild.textContent);
-  assert.deepEqual(buttons, ["Deny", "Only Wikipedia", "Allow"]);
+  assert.deepEqual(buttons, ["Choose services", "Deny", "Only Wikipedia", "Allow"]);
   assert.equal(card.querySelector(".always-allow"), null);
 });
 
 for (const [index, expected] of [
-  [0, { approved: false, always_allow: false }],
-  [1, { approved: true, always_allow: false, search_choice: "wikipedia" }],
-  [2, { approved: true, always_allow: false, search_choice: "all" }],
+  [1, { approved: false, always_allow: false }],
+  [2, { approved: true, always_allow: false, search_choice: "wikipedia" }],
+  [3, { approved: true, always_allow: false, search_choice: "all" }],
 ]) {
   test(`answer button ${index} posts its answer`, async () => {
     const { window, session, posted } = app();

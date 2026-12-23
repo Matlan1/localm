@@ -13,6 +13,7 @@ import { fitTable } from "./table-fit.js";
 import { hasKey, onLanguageReload, pluginLabel, t, tn } from "./i18n.js";
 import { announcedLoadingModel, isPeerSelected, modelCache, modelOptionText, modelSelect, refreshModels, reloadModel, toastLoadResult, waitForModelLoad, warnOnModelPick } from "./models-sidebar.js";
 import { pickPath, saveTextFs } from "./picker.js";
+import { openServicesWindow, searchWordsLines } from "./search-services.js";
 import { execChatCommand, handleSlashSubmit } from "./slash.js";
 import { CORE_VIEWS, VIEWS, _applyActiveClasses, closeNav, showView } from "./tabs.js";
 
@@ -885,8 +886,9 @@ export function needsWebChoice(info) {
 // The services that need no account, for a window opened while the saved choice
 // is Wikipedia alone (GET /api/web/services then names none).
 const NO_ACCOUNT_OFFER = [
-  { id: "parallel", label: "Parallel" }, { id: "keenable", label: "Keenable" },
-  { id: "exa", label: "Exa" }, { id: "you", label: "You.com" },
+  { id: "parallel", label: "Parallel", words: "train" },
+  { id: "keenable", label: "Keenable", words: "train" },
+  { id: "exa", label: "Exa", words: "train" }, { id: "you", label: "You.com", words: "train" },
 ];
 
 /** The model-directed text of a web request the person denied. */
@@ -902,7 +904,7 @@ export function webNameList(names, key) {
 
 /** The line of the approval dialog that says where a search goes, for *info*
  *  (webServices); "" when there is nothing to say. */
-function webAskServicesLine(info) {
+export function webAskServicesLine(info) {
   if (!info || info.own_server) return "";
   if (!info.chosen) {
     return info.can_change ? "" : t("web.services.wikipediaOnly") + " " + t("web.services.askOwner");
@@ -920,9 +922,10 @@ function webAskServicesLine(info) {
     { first, others: webNameList(names.slice(1), "web.services.orList") });
 }
 
-/** Show a question in the shared modal: *build(body, finish)* draws it. Resolves
- *  with the first value given to *finish*, or with *dismissed* when the modal is
- *  closed any other way (x, Escape). *finish* returns false once it is settled. */
+/** Show a question in the shared modal: *build(body, finish, redraw)* draws it.
+ *  Resolves with the first value given to *finish*, or with *dismissed* when the
+ *  modal is closed any other way (x, Escape). *finish* returns false once it is
+ *  settled; *redraw* puts the question back after another window took its place. */
 function webDialog(build, dismissed) {
   return new Promise((resolve) => {
     let settled = false;
@@ -935,7 +938,8 @@ function webDialog(build, dismissed) {
       resolve(value);
       return true;
     };
-    openModal(t("web.ask.title"), (body) => build(body, finish));
+    const draw = () => openModal(t("web.ask.title"), (body) => build(body, finish, draw));
+    draw();
     watch = setInterval(() => {
       if ($("modal").style.display === "none") finish(dismissed);
     }, 200);
@@ -948,7 +952,8 @@ function appendWebAskTargets(body, call) {
   const one = Array.isArray(call) ? call[0] || {} : call || {};
   const args = one.args || {};
   const target = one.target || args.query || args.url || "";
-  const ask = one.name === "fetch_url" ? "web.ask.fetch" : one.typed ? "web.ask.typed" : "web.ask.search";
+  const ask = one.name === "fetch_url" ? "web.ask.fetch" : one.typed ? "web.ask.typed"
+    : one.job ? "web.ask.job" : "web.ask.search";
   if (many) {
     body.appendChild(el("p", "", t("web.ask.many", { count: call.length })));
     const list = el("ul", "web-ask-list");
@@ -977,6 +982,14 @@ function appendWebAskRemember(body) {
   return cb;
 }
 
+/** The button that opens the list of services from a question. */
+function chooseServicesButton(onClick) {
+  const b = el("button", "svc-text", t("web.services.choose"));
+  b.type = "button";
+  b.onclick = onClick;
+  return b;
+}
+
 // Approval dialog for model-initiated web requests under net_mode=ask: *call*
 // is one web tool call, or a list of lookups ({name, target}, expandWebCalls)
 // that are all asked about in this one dialog. *info* (webServices) adds where
@@ -986,7 +999,7 @@ function appendWebAskRemember(body) {
 export function confirmWebRequest(call, info = null) {
   // R27: a remembered choice short-circuits the modal for the rest of the session.
   if (webAskSession !== null) return Promise.resolve(webAskSession);
-  return webDialog((body, finish) => {
+  return webDialog((body, finish, redraw) => {
     appendWebAskTargets(body, call);
     const searches = [].concat(call).some((c) => c && c.name !== "fetch_url");
     const line = searches ? webAskServicesLine(info) : "";
@@ -1005,6 +1018,10 @@ export function confirmWebRequest(call, info = null) {
       if (cb.checked) webAskSession = true;
       finish(true);
     };
+    if (line && info.can_change) {
+      const again = () => { info = lastWebServices || info; redraw(); };
+      row.appendChild(chooseServicesButton(() => openServicesWindow({ back: again, saved: again })));
+    }
     row.appendChild(deny);
     row.appendChild(allow);
     body.appendChild(row);
@@ -1012,37 +1029,40 @@ export function confirmWebRequest(call, info = null) {
 }
 window.confirmWebRequest = confirmWebRequest;
 
-/** Save *ids* as the services web search asks. Throws when it is not saved. */
-async function saveWebServices(ids) {
+/** Save *ids* as the services web search asks, and *address* as the person's own
+ *  SearXNG server ("" for none, undefined to leave it as it is). Throws when it
+ *  is not saved. */
+export async function saveWebServices(ids, address = undefined) {
   const r = await fetch("/v1/config", {
     method: "PATCH", headers: authHeaders(),
-    body: JSON.stringify({ web_search_services: ids }),
+    body: JSON.stringify({ web_search_services: ids,
+                           ...(address === undefined ? {} : { net_search_url: address }) }),
   });
   if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
 }
 
 /** The first-time window: who gets the search words of *call* (as for
  *  confirmWebRequest), for *info* (webServices). Resolves "allow" (the services
- *  are saved), "wiki" (Wikipedia alone is saved) or "deny" (closing it too). A
- *  save that fails is shown in the window, which stays open. */
+ *  are saved, or a choice made in the list), "wiki" (Wikipedia alone is saved) or
+ *  "deny" (closing it too). A save that fails is shown in the window, which stays
+ *  open. For a scheduled job (`job: true` in *call*) it has no Deny button. */
 export function askWebServices(call, info) {
   const offered = info.chosen ? NO_ACCOUNT_OFFER : info.services;
-  return webDialog((body, finish) => {
+  const forJob = [].concat(call).some((c) => c && c.job);
+  return webDialog((body, finish, redraw) => {
     appendWebAskTargets(body, call);
-    const names = offered.map((s) => s.label);
-    body.appendChild(el("p", "web-ask-say",
-      t("web.services.go", { first: names[0] }) + " " +
-      t("web.services.nextThenWikipedia",
-        { others: webNameList(names.slice(1), "web.services.orList") })));
-    const uses = [t("web.services.keep")];
-    if (offered.some((s) => s.id === "keenable")) uses.push(t("web.services.keenable"));
-    body.appendChild(el("p", "web-ask-say", uses.join(" ")));
-    body.appendChild(el("p", "web-ask-say", t("web.services.kept")));
-    const cb = appendWebAskRemember(body);
+    for (const line of [...searchWordsLines(offered, true), t("web.services.kept")]) {
+      body.appendChild(el("p", "web-ask-say", line));
+    }
+    const cb = forJob ? { checked: false } : appendWebAskRemember(body);
     const failed = el("p", "modal-warn");
     failed.setAttribute("role", "alert");
     body.appendChild(failed);
     const row = el("div", "actions web-ask-actions");
+    row.appendChild(chooseServicesButton(() => openServicesWindow({
+      first: [...offered.map((s) => s.id), "wikipedia"], back: redraw,
+      saved: () => finish("allow"),
+    })));
     const button = (cls, label, sub, onClick) => {
       const b = el("button", cls, t(label));
       b.appendChild(el("span", "bsub", t(sub)));
@@ -1052,7 +1072,7 @@ export function askWebServices(call, info) {
     };
     const keep = async (answer) => {
       const services = answer === "allow" ? offered : [];
-      const locked = [deny, wiki, allow];
+      const locked = row.querySelectorAll("button");
       for (const b of locked) b.disabled = true;
       failed.textContent = "";
       try {
@@ -1072,14 +1092,15 @@ export function askWebServices(call, info) {
       lastWebServices = { ...info, chosen: true, services, wikipedia: true };
       if (cb.checked) webAskSession = true;
     };
-    const deny = button("btn-secondary", "web.ask.deny", "web.services.denySub", () => {
-      if (cb.checked) webAskSession = false;
-      finish("deny");
-    });
-    const wiki = button("btn-secondary", "web.services.wikipedia", "web.services.wikipediaSub",
+    if (!forJob) {
+      button("btn-secondary", "web.ask.deny", "web.services.denySub", () => {
+        if (cb.checked) webAskSession = false;
+        finish("deny");
+      });
+    }
+    button("btn-secondary", "web.services.wikipedia", "web.services.wikipediaSub",
       () => keep("wiki"));
-    const allow = button("btn-primary", "web.ask.allow", "web.services.allowSub",
-      () => keep("allow"));
+    button("btn-primary", "web.ask.allow", "web.services.allowSub", () => keep("allow"));
     body.appendChild(row);
   }, "deny");
 }
@@ -3953,8 +3974,9 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
         } else {
           web.services = lastWebServices;
         }
-      } else if (web.ask && !await confirmWebRequest(fresh, web.services)) {
-        refused = fresh;
+      } else if (web.ask) {
+        if (!await confirmWebRequest(fresh, web.services)) refused = fresh;
+        if (searches.length) web.services = lastWebServices || web.services;
       }
       const refusals = refused.map((lk) => webCallOutcomeEvent(
         { name: lk.name, args: lk.name === "fetch_url" ? { url: lk.target } : { query: lk.target } },

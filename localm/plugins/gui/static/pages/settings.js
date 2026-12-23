@@ -7,6 +7,7 @@ import { pickDirectory, pickFile } from "../app/picker.js";
 import { pluginActive, signOutSession } from "../app/init.js";
 import { $, applyChatBackground, authHeaders, clearImageProxyCache, confirmDanger, confirmDangerAsync, copyTextWithFeedback, el, fileToAvatarDataUri, fileToBackgroundDataUri, openModal, promptText, refreshCsrf, reloadApp, safeAvatarImageSrc, SHELL_TOKEN, showInlineError, streamJob, toast, whileBusy } from "../app/helpers.js";
 import { chat, refreshCtxLimit } from "../app/chat.js";
+import { buildServicesList } from "../app/search-services.js";
 import { onLanguageReload, t, tn, tOr, tOrFirst } from "../app/i18n.js";
 import { emptyState } from "../app/icons.js";
 import { keyGateErrorText, loginWithKeyResult, modelCache } from "../app/models-sidebar.js";
@@ -565,6 +566,19 @@ export function buildSettingControl(field) {
       break;
     }
     case "list": {
+      if (field.key === "web_search_services") {
+        const list = buildServicesList(field.options || [], value,
+          { onChange: () => markSettingDirty(list.node) });
+        wrap.appendChild(list.node);
+        appendFieldHelp(wrap, field);
+        const servicesCtrl = {
+          field, node: wrap, read: list.read, shown: list.read(),
+          write: (v) => { list.write(v); markSettingDirty(list.node); },
+        };
+        _controlByNode.set(list.node, servicesCtrl);
+        list.load();
+        return servicesCtrl;
+      }
       if ((field.options || []).length) {
         const box = el("div", "option-list");
         const boxes = field.options.map((opt) => {

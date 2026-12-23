@@ -11,7 +11,8 @@ import { restoreRecentGuiErrors, setRecentGuiErrorStore } from "./client-log.js"
 import { t, tn, tOr } from "./i18n.js";
 import { emptyState, iconEl } from "./icons.js";
 import { modelCache, modelSelect, warnOnModelPick } from "./models-sidebar.js";
-import { openMemoryModal, pluginState, processChatQueue, renderQueuedIndicator, runCompletion, speak, setWebAskSession, toolEventPrompt, webNameList, webServicesKnown } from "./settings-perf.js";
+import { openMemoryModal, pluginState, processChatQueue, renderQueuedIndicator, runCompletion, speak, setWebAskSession, toolEventPrompt, webNameList } from "./settings-perf.js";
+import { appendSearchOffer } from "./search-services.js";
 import { showView } from "./tabs.js";
 import { runWebInChat } from "./slash.js";
 import { applyCoderRailSide } from "./coder.js";
@@ -4220,39 +4221,6 @@ export function webSearchLines(ev) {
   return lines;
 }
 
-/** Append the lines and buttons under a search's card to *row*. A button
- *  searches the event's question again at the end of the chat, as a typed /web.
- *  The button that changes the choice of services is shown to the owner; anyone
- *  else is told to ask the owner. */
-function appendSearchOffer(row, ev) {
-  const lines = webSearchLines(ev);
-  if (!lines.length) return;
-  const box = el("div", "search-offer");
-  box.appendChild(el("span", "", lines.join(" ")));
-  row.appendChild(box);
-  const button = (label, opts) => {
-    const b = el("button", "btn-secondary", t(label));
-    b.onclick = () => runWebInChat(ev.query, opts);
-    box.appendChild(b);
-  };
-  const notice = ev.notice;
-  const passing = (notice.asked || []).some(
-    (a) => a.service !== "wikipedia" && [...WEB_PASSING, "unreadable"].includes(a.reason));
-  const busy = passing && (notice.only_wikipedia ? notice.chosen : !notice.answered);
-  if (busy) {
-    button("chat.web.retry");
-    return;
-  }
-  const byChoice = notice.only_wikipedia &&
-    (!notice.chosen || !(notice.asked || []).some((a) => a.service !== "wikipedia"));
-  if (!byChoice) return;
-  webServicesKnown().then((info) => {
-    if (!info || info.own_server) return;
-    if (info.can_change) button("chat.web.search", { offer: true });
-    else box.appendChild(el("span", "", t("web.services.askOwner")));
-  });
-}
-
 /** Render a tool event: a control note as a one-line notice, anything else as
  *  a collapsed activity-and-sources card whose summary line (tool, query or
  *  URL, status, grounding, source count, elapsed time) expands to the source
@@ -4340,7 +4308,7 @@ export function addToolEventRow(container, ev, opts = {}) {
   if (notice) body.appendChild(el("div", "tool-notice", notice));
   card.appendChild(body);
   row.appendChild(card);
-  appendSearchOffer(row, ev);
+  appendSearchOffer(row, ev, (how) => runWebInChat(ev.query, how));
   appendToolEventMeta(row, ev, opts);
   container.appendChild(row);
   return { row, card, body };

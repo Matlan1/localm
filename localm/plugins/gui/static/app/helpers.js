@@ -2337,7 +2337,14 @@ export async function fetchImageURL(path) {
 
 /* ---- modal ---- */
 
-export function openModal(title, bodyBuilder) {
+// What closeModal runs in place of closing the open window, or null.
+let modalBack = null;
+
+/** Show the shared modal; *bodyBuilder(body)* fills it. With *back*, the x and
+ *  Escape run it and leave the modal open; it stays in force until the next
+ *  openModal. */
+export function openModal(title, bodyBuilder, back = null) {
+  modalBack = back;
   $("modal-title").textContent = title;
   const body = $("modal-body");
   body.innerHTML = "";
@@ -2347,6 +2354,7 @@ export function openModal(title, bodyBuilder) {
 /** Close the shared modal. A dialog waiting for an answer reads a close it did
  *  not make itself as a cancel. */
 export function closeModal() {
+  if (modalBack && $("modal").style.display !== "none") { modalBack(); return; }
   $("modal").style.display = "none";
 }
 $("modal-close").onclick = closeModal;

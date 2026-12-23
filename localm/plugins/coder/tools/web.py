@@ -138,17 +138,22 @@ def tool_web_search(
                 print(_strip(f"[localm privacy] web_search read from: {final}"),
                       file=_sys.stderr, flush=True)
 
-    notice = bundle.notice.text() if bundle.notice is not None else ""
+    told = bundle.notice.to_dict() if bundle.notice is not None else None
+    notice = told["text"] if told else ""
     if bundle.search_status != "ok":
         error = bundle.search_error or bundle.search_status
         # A failure with no answer at all already reads as the notice does.
         line = f"{notice}\n" if notice and error != notice else ""
-        return ToolResult.error(f"{line}Web search failed: {neutralise(error)}")
+        failed = ToolResult.error(f"{line}Web search failed: {neutralise(error)}")
+        failed.notice = told
+        return failed
 
-    return ToolResult.success(
+    found = ToolResult.success(
         compose(f"{notice}\n" if notice else "",
                 f"[{bundle.grounding_summary()}]\n",
                 untrusted_span(bundle.to_prompt_text())),
         summary=(f"web_search '{query[:50]}' ({len(bundle.sources)} sources, "
                  f"{bundle.pages_read} pages read, {bundle.grounding})"),
     )
+    found.notice = told
+    return found
