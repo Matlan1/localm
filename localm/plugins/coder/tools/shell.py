@@ -464,7 +464,9 @@ def tool_run_shell(
         return ToolResult.error(str(e))
     env = _privacy_env(_privacy)
 
-    from ..testrunners import TEST_IDLE_TIMEOUT_S, runs_tests
+    from ..testresults import FAILED, NONE, english_env, read_tests, test_program
+    env = english_env(command, env)
+    from ..testrunners import TEST_IDLE_TIMEOUT_S, is_test_command, runs_tests
     idle = None
     defaulted = timeout is None
     if defaulted:
@@ -499,12 +501,18 @@ def tool_run_shell(
     output, trunc = _truncate(combined)
     rc = result.returncode
     status = "ok" if rc == 0 else f"exit {rc}"
+    state = why = ""
+    if rc == 0 and is_test_command(command):
+        state, why = read_tests(test_program(command), combined)
+    said = {NONE: f"<note>No test ran: {why}.</note>\n",
+            FAILED: f"<note>Tests failed: {why}.</note>\n"}.get(state, "")
 
     return ToolResult(
         ok=(rc == 0),
-        output=f"<exit_code>{rc}</exit_code>\n<output>\n{output}\n</output>",
+        output=f"<exit_code>{rc}</exit_code>\n{said}<output>\n{output}\n</output>",
         summary=f"$ {command[:60]}  [{status}]",
         truncated=trunc,
+        tests_state=state if said else "",
     )
 
 
@@ -1426,7 +1434,11 @@ def _run_plan(cwd: Path, plan, path: str, extra_args: str, cancel) -> ToolResult
         return ToolResult.error(
             f"{plan.runner} does not take a path. To run part of the tests, use "
             f"{FILTER_HINTS.get(plan.runner, 'the runner options')} with the default path.")
-    env = run_env(plan)
+    from ..testresults import FAILED, NONE, english_env, narrows, read_tests, test_program
+    program = test_program(plan.steps[-1][1])
+    env = english_env(plan.steps[-1][1], run_env(plan))
+    narrowed = extra_args if narrows(program, extra_args) else ""
+    state = why = ""
     outputs: list[str] = []
     status = "passed"
     ok = True
@@ -1458,10 +1470,16 @@ def _run_plan(cwd: Path, plan, path: str, extra_args: str, cancel) -> ToolResult
             status = (f"{label} failed (exit {result.returncode})" if index != last
                       else f"failed (exit {result.returncode})")
             break
-        if index == last and plan.runner == "ctest" and "No tests were found" in text:
-            status = "no tests found"
+        if index == last:
+            state, why = read_tests(program, text)
+            if state == NONE:
+                status, ok = "no tests found", not narrowed
+            elif state == FAILED:
+                status, ok = f"failed ({why})", False
     output, trunc = _truncate("\n\n".join(outputs))
     note = f"\n<note>{plan.note}</note>" if plan.note else ""
+    if state == NONE:
+        note += _no_test_ran_note(why, narrowed)
     return ToolResult(
         ok=ok,
         output=f"<runner>{plan.runner}</runner>\n<status>{status}</status>{note}\n"
@@ -1469,7 +1487,72 @@ def _run_plan(cwd: Path, plan, path: str, extra_args: str, cancel) -> ToolResult
         summary=f"tests {status}",
         truncated=trunc,
         tests_ran=status == "passed",
+        tests_state=state if state in (NONE, FAILED) else "",
     )
+
+
+def _no_test_ran_note(why: str, narrowed: str) -> str:
+    """The ``<note>`` of a run in which no test ran, for the reason *why*;
+    *narrowed* is the path or the arguments the run was limited to, "" for
+    none."""
+    then = (f"Nothing matched {narrowed!r}. Correct it, or run all tests."
+            if narrowed else "Check the change another way: run the program, or a short "
+            "check of it, with run_shell.")
+    return (f"\n<note>No test ran: {why}. This run checked nothing, so the code is not "
+            f"verified. {then}</note>")
+
+
+_RE_GO_TEST = re.compile(r"^func\s+((?:Test|Example|Fuzz)\w*)\s*\(", re.MULTILINE)
+
+
+def _project_path(cwd: Path, path: str) -> str:
+    """*path* relative to the project folder *cwd* with ``/``, "." for the
+    folder itself. Raises ``ValueError`` for a path outside it."""
+    base = cwd.resolve()
+    try:
+        return (base / path).resolve().relative_to(base).as_posix()
+    except ValueError:
+        raise ValueError(f"The test path '{path}' is outside the project folder.") from None
+
+
+def _go_path_args(cwd: Path, path: str, extra_args: str) -> list[str]:
+    """The arguments of ``go test`` for *path*: the packages of a folder, or
+    for a ``_test.go`` file its package and a ``-run`` naming its tests (left
+    out when *extra_args* has a ``-run``). Raises ``ValueError`` for a file
+    that holds no Go test."""
+    rel = _project_path(cwd, re.sub(r"[/\\]?\.\.\.$", "", path) or ".")
+    target = cwd / rel
+    if not target.is_file():
+        return [f"./{rel}/..." if rel != "." else "./..."]
+    folder = target.relative_to(cwd).parent.as_posix()
+    names = (_RE_GO_TEST.findall(target.read_text(encoding="utf-8", errors="replace"))
+             if target.name.endswith("_test.go") else [])
+    if not names:
+        raise ValueError(f"{path} holds no Go test. Give a _test.go file or a folder.")
+    package = [f"./{folder}" if folder != "." else "."]
+    if re.search(r"(?:^|\s)--?run\b", extra_args or ""):
+        return package
+    return package + ["-run", f"^({'|'.join(names)})$"]
+
+
+def _cargo_path_args(cwd: Path, path: str) -> list[str]:
+    """The arguments of ``cargo test`` for *path*: ``--test <name>`` for a file
+    in ``tests/``, all of them for ``tests`` itself; a *path* that does not
+    exist is a test name. Raises ``ValueError`` for any other file or folder."""
+    if not (cwd / path).exists():
+        return [path]
+    target = cwd / _project_path(cwd, path)
+    parts = target.relative_to(cwd).parts
+    if not parts:
+        return []
+    if parts == ("tests",):
+        return ["--test", "*"]
+    if parts[0] == "tests" and (
+            (len(parts) == 2 and target.suffix == ".rs")
+            or (len(parts) == 3 and parts[2] == "main.rs")):
+        return ["--test", Path(parts[1]).stem]
+    raise ValueError(f"cargo cannot run the tests of {path} by its path. Give a file in "
+                     "tests/, or the name of a test or module as path.")
 
 
 def _run_build(cwd: Path, kind: str, path: str, extra_args: str, cancel,
@@ -1575,11 +1658,22 @@ def tool_run_tests(
             f"Unknown runner '{runner}'. Use: auto, pytest, unittest, cargo, go, npm, "
             "yarn, maven, gradle, dotnet, ctest, meson, make")
 
+    from ..testresults import NONE, narrows, read_tests, test_program
+    program = test_program(cmd)
     caller_args: list[str] = []
     if _is_python_unittest(cmd):
         try:
             caller_args += _unittest_target(cwd, path)
         except ValueError as e:
+            return ToolResult.error(str(e))
+    elif path and path not in (".", "./") and program in ("go", "cargo"):
+        try:
+            if program == "go":
+                cmd = [a for a in cmd if a != "./..."]
+                caller_args += _go_path_args(cwd, path, extra_args)
+            else:
+                caller_args += _cargo_path_args(cwd, path)
+        except (OSError, ValueError) as e:
             return ToolResult.error(str(e))
     elif path and path != ".":
         caller_args.append(path)
@@ -1620,7 +1714,7 @@ def tool_run_tests(
     output, trunc = _truncate(combined)
 
     ok = result.returncode == 0
-    note = ""
+    note = state = ""
     if _collected_nothing(cmd, result.returncode, combined):
         # Nothing was collected. A project without test files has nothing to
         # run; one WITH test files the runner did not pick up has a test
@@ -1636,6 +1730,12 @@ def tool_run_tests(
                     "program, or a short check of it, with run_shell.</note>")
     elif ok:
         status = "passed"
+        state, why = read_tests(program, combined)
+        if state == NONE:
+            narrowed = " ".join([path if path not in (".", "./") else "",
+                                 extra_args if narrows(program, extra_args) else ""]).strip()
+            status, ok = "no tests found", not narrowed
+            note = _no_test_ran_note(why, narrowed)
     else:
         status = f"failed (exit {result.returncode})"
     return ToolResult(
@@ -1646,4 +1746,5 @@ def tool_run_tests(
         summary=f"tests {status}",
         truncated=trunc,
         tests_ran=status == "passed",
+        tests_state=state if state == NONE else "",
     )

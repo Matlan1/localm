@@ -198,6 +198,7 @@ class _SessionMixin:
         def _call_schemas(self) -> dict: ...
 
         def _notes_apart(self) -> bool: ...
+        def _writes_were_tested(self) -> None: ...
         parent: Any
         def _provider_record(self) -> Any: ...
         def save_checkpoint(self) -> bool: ...
@@ -243,12 +244,13 @@ class _SessionMixin:
         # dropped is not a verdict about anything. _loop re-arms this at the start
         # of every run as well.
         self._last_verify_state = None
+        self._verify_unproven = ""
         self._session_tests.reset()
         # Clearing the conversation also drops the evidence a failure lesson would
         # be built from (history, error trace), so the session-level failure marker
         # goes with it and /clear leaves no close-time reflection armed.
         self._had_any_failure = False
-        self._unverified_writes.clear()
+        self._writes_were_tested()
         self._durable_notes = []
         self._pinned_requests = []
         self._pinned_requests_dropped = 0

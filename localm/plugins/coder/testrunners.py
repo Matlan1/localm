@@ -711,6 +711,15 @@ _RE_TEST_SCRIPT = re.compile(
     r"^" + _RUNNER_PREFIX + r"python[\d.]*(?:\.exe)?[\"']?\s+(?:-\w+\s+)*"
     r"(?:[^\s\"']*[/\\])?(?:tests?|test_[^\s\"'/\\]*|[^\s\"'/\\]*_tests?)\.py"
     r"(?=$|[\s\"'])", re.IGNORECASE)
+
+
+def _runs_a_test_program(part: str) -> bool:
+    """True when the single shell command *part* starts a test runner."""
+    from .testresults import test_program
+    return bool(_RE_TEST_RUNNER.match(part) or _RE_TEST_SCRIPT.match(part)
+                or test_program(part))
+
+
 def is_test_command(command: str) -> bool:
     """True when *command* is one test run whose exit code is the runner's: no
     pipe or ';' or line break, and the last ``&&`` part runs a test runner."""
@@ -718,7 +727,7 @@ def is_test_command(command: str) -> bool:
     if not text or any(c in text for c in "|;\r\n"):
         return False
     last = text.split("&&")[-1].strip()
-    return bool(_RE_TEST_RUNNER.match(last) or _RE_TEST_SCRIPT.match(last))
+    return _runs_a_test_program(last)
 
 
 _RE_COMMAND_PARTS = re.compile(r"&&|\|\||[|;\r\n]")
@@ -729,5 +738,5 @@ def runs_tests(command: str) -> bool:
     ``|``, ``;`` and line breaks) starts a test runner. Unlike
     :func:`is_test_command` the exit code need not be the runner's, so a piped
     or chained test run counts."""
-    return any(_RE_TEST_RUNNER.match(part.strip()) or _RE_TEST_SCRIPT.match(part.strip())
+    return any(_runs_a_test_program(part.strip())
                for part in _RE_COMMAND_PARTS.split(str(command or "")))

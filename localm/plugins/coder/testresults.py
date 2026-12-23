@@ -1,0 +1,248 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""What the output of a test program that ended with exit code 0 says about the
+tests: whether any ran.
+
+:func:`test_program` names the program of a command, :func:`read_tests` reads
+its output. A reader answers ``none`` only when the output states it; anything
+it cannot follow is ``unread``.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from pathlib import PurePath
+from typing import Optional, Union
+
+RAN = "ran"          # at least one test ran, now or in an unchanged earlier run
+NONE = "none"        # no test ran
+FAILED = "failed"    # tests failed although the program ended with exit code 0
+UNREAD = "unread"    # the output does not tell
+
+_ALLOWED = "the project's build lets failing tests pass"
+
+# Environment variables that make dotnet print its test summary in English.
+ENGLISH_OUTPUT = {"DOTNET_CLI_UI_LANGUAGE": "en", "VSLANG": "1033"}
+
+_ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+_TYPED = re.compile(
+    r"^(?:\"[^\"]*[/\\]|'[^']*[/\\]|[\"']?(?:[^\s\"']*[/\\])?)(?P<name>go|cargo|mvnw?|gradlew?|dotnet|meson|ctest)"
+    r"(?:\.exe|\.cmd|\.bat)?[\"']?(?=\s|$)(?P<rest>.*)$", re.IGNORECASE)
+_NAMES = {"mvn": "maven", "mvnw": "maven", "gradlew": "gradle"}
+
+
+def test_program(command: Union[list, tuple, str, None]) -> Optional[str]:
+    """``go``, ``cargo``, ``maven``, ``gradle``, ``dotnet``, ``meson`` or
+    ``ctest`` when *command*, an argument list or a typed command line, runs
+    that program's tests; None for any other command. Of a line joined with
+    ``&&`` the last part counts."""
+    if isinstance(command, (list, tuple)):
+        if not command:
+            return None
+        name = PurePath(str(command[0]).replace("\\", "/")).name.lower()
+        name, words = re.sub(r"\.(?:exe|cmd|bat)$", "", name), [str(a) for a in command[1:]]
+    else:
+        match = _TYPED.match(str(command or "").split("&&")[-1].strip())
+        if match is None:
+            return None
+        name, words = match.group("name").lower(), match.group("rest").split()
+    name = _NAMES.get(name, name)
+    if name == "ctest":
+        return name
+    if name in ("maven", "gradle"):
+        words = [w for i, w in enumerate(words) if not i or words[i - 1] not in _TAKES_A_NAME]
+        wanted = _MAVEN_TEST if name == "maven" else _GRADLE_TEST
+        return name if any(wanted.search(w) for w in words) else None
+    if name in ("go", "cargo", "dotnet", "meson"):
+        first = next((w for w in words if w[:1] not in "-+"), "")
+        return name if first == "test" else None
+    return None
+
+
+# Options of Maven and Gradle whose next word is a name, not a goal or task to run.
+_TAKES_A_NAME = frozenset({"-x", "--exclude-task", "--task", "-pl", "--projects", "-f",
+                           "--file", "-P", "-p", "--project-dir"})
+_MAVEN_TEST = re.compile(r"^(?:[\w.:-]+:)?test$")
+# Gradle tasks with "test" in their name that only build, package, install or analyse:
+# a verb with more behind it than "Test", a code analyser, or a build product.
+_GRADLE_BUILDS = (r"(?:compile|javaPreCompile|process|assemble|install|uninstall|package|generate|"
+                  r"merge|bundle|pre|check|link|strip|dex|map|write|validate|create|sign|transform)"
+                  r"(?!Test$|\w*ScreenshotTest$)[A-Z]\w*"
+                  r"|(?:pmd|checkstyle|spotbugs|detekt|lint|ktlint|hilt|kapt|ksp)[A-Z]\w*"
+                  r"|test(?:Classes|Fixtures\w*)|\w*(?:Classes|Jar|Resources|Metadata)")
+_GRADLE_NAME = rf"(?!(?:{_GRADLE_BUILDS})$)(?:test|test[A-Z]\w*UnitTest|\w*[a-z0-9]Test)"
+_GRADLE_TEST = re.compile(rf"^(?:[\w.:-]*:)?{_GRADLE_NAME}$")
+# The options of each program that pick some of its tests.
+_FILTERS = {"go": r"--?run", "cargo": r"--test", "maven": r"-D(?:it\.)?test", "gradle": r"--tests",
+            "dotnet": r"--filter[\w-]*", "meson": r"--suite",
+            "ctest": r"-R|-L|--tests-regex|--label-regex"}
+# The programs that take a test's name as a bare word, with their options whose
+# next word is a value.
+_VALUE_OF = {
+    "cargo": {"-p", "--package", "--features", "-F", "--target", "--target-dir", "--profile",
+              "-j", "--jobs", "--color", "--manifest-path", "--config", "-Z", "--bin", "--example",
+              "--bench", "--exclude", "--message-format", "--test-threads", "--format", "--skip",
+              "--logfile", "--shuffle-seed"},
+    "meson": {"-C", "-t", "--timeout-multiplier", "-j", "--num-processes", "--repeat", "--logbase",
+              "--wrapper", "--wrap", "--setup", "--test-args", "--maxfail", "--gdb-path",
+              "--max-lines", "-k"}}
+
+
+def narrows(program: Optional[str], extra_args: str) -> bool:
+    """True when *extra_args* limits a run of *program* to some of its tests: a
+    filter option, or for cargo and meson a test's name."""
+    words, values = (extra_args or "").split(), _VALUE_OF.get(program or "")
+    option = re.compile(rf"(?:{_FILTERS.get(program or '', '(?!)')})(?:=|$)")
+    return any(option.match(w) or (values is not None and not w.startswith("-")
+                                   and (not i or words[i - 1] not in values))
+               for i, w in enumerate(words))
+
+
+def _go(text: str) -> tuple[str, str]:
+    lines = re.findall(r"^(?:ok[ \t]|\?[ \t]).*$", text, re.M)
+    if any(ln.startswith("ok") and "[no tests to run]" not in ln for ln in lines):
+        return RAN, ""
+    if any("[no tests to run]" in ln for ln in lines):
+        return NONE, "go found no test that matches"
+    if lines or re.search(r"^[ \t]+\S+[ \t]+coverage: 0\.0% of statements[ \t]*$", text, re.M):
+        return NONE, "go found no test files"
+    return UNREAD, ""
+
+
+def _cargo(text: str) -> tuple[str, str]:
+    results = re.findall(r"^test result: \w+\. (\d+) passed; (\d+) failed; (\d+) ignored; "
+                         r"\d+ measured; (\d+) filtered out", text, re.M)
+    if sum(int(r[0]) for r in results):
+        return RAN, ""
+    if not results and re.search(r"^[ \t]+Executable[ \t]", text, re.M):
+        return NONE, "cargo only built the tests"
+    started = len(re.findall(r"^[ \t]+(?:Running|Doc-tests)[ \t]", text, re.M))
+    if not results or not started or started > len(results):
+        return UNREAD, ""
+    if sum(int(r[3]) for r in results):
+        return NONE, "cargo found no test with that name"
+    return NONE, ("all tests are marked as ignored" if sum(int(r[2]) for r in results)
+                  else "cargo found no tests")
+
+
+# Maven's line for a plugin that runs: --- plugin:version:goal (id) @ project ---
+_MAVEN_STEP = re.compile(r"--- ([\w.-]+):[\w.-]+:([\w.-]+) \(([^)\n]*)\) @ ")
+# Goals with "test" in their name or id that only prepare or package.
+_MAVEN_BUILDS = re.compile(r"compile|resource|source|jar|generate|stubs|javadoc|report|check|prepare",
+                           re.IGNORECASE)
+
+
+def _maven_other_tests(text: str) -> bool:
+    """True when a plugin other than Surefire and Failsafe may have run tests:
+    its goal or id speaks of tests, or it starts a program."""
+    for plugin, goal, name in _MAVEN_STEP.findall(text):
+        if re.search(r"surefire|failsafe", plugin) or _MAVEN_BUILDS.search(goal):
+            continue
+        if "test" in f"{goal} {name}".lower() or re.search(r"exec|antrun", plugin):
+            return True
+    return re.search(r"Running '[^'\n]*test", text) is not None
+
+
+def _maven(text: str) -> tuple[str, str]:
+    totals = [tuple(map(int, m)) for m in re.findall(
+        r"Tests run: (\d+), Failures: (\d+), Errors: (\d+), Skipped: (\d+)"
+        r"(?:, Flakes: \d+)?[ \t]*$", text, re.M)]
+    if any(failures or errors for _, failures, errors, _ in totals):
+        return FAILED, _ALLOWED
+    if any(run > skipped for run, _, _, skipped in totals):
+        return RAN, ""
+    if _maven_other_tests(text):
+        return UNREAD, ""
+    if totals:
+        return NONE, "Maven found no test that matches, or skipped them all"
+    if "Tests are skipped." in text:
+        return NONE, "the project's build skips the tests"
+    if "No tests to run." in text:
+        return NONE, "Maven found no tests"
+    return UNREAD, ""
+
+
+def _gradle(text: str) -> tuple[str, str]:
+    if "There were failing tests" in text:
+        return FAILED, _ALLOWED
+    tasks = re.findall(r"^> Task (:(?:[^\n]*:)?)(\w+)"
+                       r"(?: (UP-TO-DATE|FROM-CACHE|NO-SOURCE|SKIPPED|FAILED))?[ \t]*$", text, re.M)
+    # Android's plain "test" task only starts the test<Variant>UnitTest tasks of its project.
+    android = {project for project, name, _ in tasks if re.fullmatch(r"test\w+UnitTest", name)}
+    tasks = [t for t in tasks if "test" in t[1].lower() and not re.fullmatch(_GRADLE_BUILDS, t[1])
+             and not (t[1] == "test" and t[0] in android)]
+    busy = [name for _, name, state in tasks if state not in ("NO-SOURCE", "SKIPPED")]
+    if any(re.fullmatch(_GRADLE_NAME, name) for name in busy):
+        return RAN, ""
+    if tasks and not busy:
+        return NONE, "Gradle found no test sources, or its test task is switched off"
+    return UNREAD, ""
+
+
+def _dotnet(text: str) -> tuple[str, str]:
+    counts = [tuple(map(int, m)) for m in re.findall(
+        r"Failed: *(\d+), Passed: *(\d+), Skipped: *\d+, Total:", text)]
+    if any(failed or passed for failed, passed in counts) or re.search(
+            r"^[ \t]*(?:Passed|Failed|succeeded|failed): *[1-9]\d*[ \t]*$", text, re.M):
+        return RAN, ""
+    if counts:
+        return NONE, "dotnet skipped every test"
+    if "No test matches the given testcase filter" in text:
+        return NONE, "dotnet found no test that matches the filter"
+    if "No test is available in" in text:
+        return NONE, "dotnet found no tests"
+    # The words of the output, without paths, file names and "project -> file" lines.
+    said = {word.strip(":'\"(),").lower() for line in text.split("\n") if " -> " not in line
+            for word in line.split() if not any(c in word for c in "\\/.")}
+    if not said & {"test", "tests"} and re.search(
+            r"Determining projects to restore|up-to-date for restore", text):
+        return NONE, "the project has no test library"
+    return UNREAD, ""
+
+
+def _meson(text: str) -> tuple[str, str]:
+    if any(int(n) for n in re.findall(r"^(?:Ok|Expected Fail):\s+(\d+)", text, re.M)):
+        return RAN, ""
+    if re.search(r"No (?:suitable )?tests defined\.", text):
+        return NONE, "meson found no tests"
+    if re.search(r"^Skipped:\s+[1-9]", text, re.M):
+        return NONE, "meson skipped every test"
+    return UNREAD, ""
+
+
+def _ctest(text: str) -> tuple[str, str]:
+    if "No tests were found" in text:
+        return NONE, "ctest found no tests"
+    total = re.search(r"tests passed(?:, \d+ tests failed)? out of (\d+)", text)
+    if total is None:
+        return UNREAD, ""
+    skipped = len(re.findall(r"^[ \t]*\d+ - .* \(Skipped\)[ \t]*$", text, re.M))
+    return (RAN, "") if int(total.group(1)) > skipped else (NONE, "ctest skipped every test")
+
+
+_READERS = {"go": _go, "cargo": _cargo, "maven": _maven, "gradle": _gradle,
+            "dotnet": _dotnet, "meson": _meson, "ctest": _ctest}
+
+
+def read_tests(program: Optional[str], output: str) -> tuple[str, str]:
+    """``(state, reason)`` of the complete *output* of *program*
+    (:func:`test_program`), which ended with exit code 0. *state* is ``ran``,
+    ``none``, ``failed`` or ``unread``; *reason* is a clause for ``none`` and
+    ``failed``, else "". A program without a reader is ``unread``."""
+    reader = _READERS.get(program or "")
+    if reader is None:
+        return UNREAD, ""
+    text = _ANSI.sub("", (output or "").replace("\r\n", "\n"))
+    state, why = reader(text)
+    if state == NONE and "bytes not kept" in text:
+        return UNREAD, ""
+    return state, why
+
+
+def english_env(command: Union[list, tuple, str, None],
+                base: Optional[dict] = None) -> Optional[dict]:
+    """The environment for *command*: *base* (None for the inherited one), with
+    :data:`ENGLISH_OUTPUT` added when it runs dotnet's tests."""
+    if test_program(command) != "dotnet":
+        return base
+    return {**(os.environ if base is None else base), **ENGLISH_OUTPUT}
