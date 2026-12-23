@@ -2005,7 +2005,10 @@ export function autoGrow(textarea) {
  *  option does not count. */
 function foldFilledCount(fold) {
   let n = 0;
+  // A block with data-fold-count counts as that many, whatever its boxes hold.
+  for (const block of fold.querySelectorAll("[data-fold-count]")) n += Number(block.dataset.foldCount);
   for (const f of fold.querySelectorAll("input, select, textarea")) {
+    if (f.closest("[data-fold-count]")) continue;
     const set = (f.type === "checkbox" || f.type === "radio")
       ? f.checked !== f.defaultChecked : String(f.value ?? "").trim() !== "";
     if (set) n++;
