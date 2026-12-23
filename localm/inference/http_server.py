@@ -6354,7 +6354,7 @@ def _shutdown_teardown(*, instance_id: Optional[str] = None) -> None:
     _end_private_media_runs()
     # Stop the child processes of any in-flight background job FIRST. A start_cli
     # job runs `python -m localm <cmd>` as a real child (a model pull, a runtime
-    # provision, a ComfyUI setup): os._exit below bypasses atexit, the job worker
+    # provision, a ComfyUI setup): the exit below bypasses atexit, the job worker
     # thread is a daemon so its finally may never run, and the Popen carries no
     # creationflags - so without this the child is simply ABANDONED: a child
     # that writes nothing to stdout survives and keeps working untracked, while
@@ -6380,7 +6380,7 @@ def _shutdown_teardown(*, instance_id: Optional[str] = None) -> None:
                      "(non-fatal); a child may be left running")
     # The coder plugin's own background shell/agent jobs are a SEPARATE
     # registry (localm.plugins.coder.background.JobRegistry) that reaps
-    # itself through an atexit hook, same as the one above - and os._exit
+    # itself through an atexit hook, same as the one above - and the exit below
     # bypasses atexit exactly the same way. Left uncalled, a coder background
     # shell command or sub-agent outlives the server that started it.
     try:
@@ -6448,7 +6448,7 @@ def _shutdown_teardown(*, instance_id: Optional[str] = None) -> None:
         # the worker teardown. release_for_exit() makes the whole decision
         # without that lock: it terminates a busy worker outright (the pinned
         # request cannot be served either way once this process exits) and closes
-        # an idle one politely. It must run: os._exit below bypasses atexit, and
+        # an idle one politely. It must run: the exit below bypasses atexit, and
         # multiprocessing's daemon-child reclamation IS an atexit hook, so a
         # skipped release leaves the worker orphaned with its model resident in
         # VRAM.
@@ -6532,17 +6532,14 @@ def _do_shutdown(*, instance_id: Optional[str] = None) -> None:
     """The full stop: _shutdown_teardown, then exit the process. Used by the
     GUI/tray Stop button and the shutdown route. Separated from the route so it
     can be tested without exiting."""
-    import os
-
-    from localm.debuglog import flush_log_handlers
+    from localm.debuglog import end_process
     from localm.vram import PROCESS_ENDING
     # The teardown lets loads run again when it does not end the process; this
     # one does, so nothing may start one from before the teardown to the exit.
     PROCESS_ENDING.set()
     try:
         _shutdown_teardown(instance_id=instance_id)
-        flush_log_handlers()
-        os._exit(0)
+        end_process(0)
     finally:
         PROCESS_ENDING.clear()  # reached only when a test stubs the exit
 
@@ -6832,7 +6829,7 @@ def _do_restart(*, port: Optional[int] = None,
     try:
         from localm.inference import embedder as _embedder_mod
         # Lock-free release, as in _do_shutdown above. os.execv is the same case
-        # as os._exit: it replaces this process image but does NOT touch the
+        # as the exit there: it replaces this process image but does NOT touch the
         # separate worker child, and bypasses atexit, so without this the old
         # worker survives the restart holding VRAM while the restarted server
         # spawns a second one.
