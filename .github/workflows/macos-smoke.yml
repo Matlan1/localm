@@ -1,4 +1,7 @@
 name: macOS smoke
+run-name: >-
+  ${{ (inputs.nightly || github.event_name == 'schedule') && 'nightly daily' ||
+  github.event.pull_request.title || 'macOS smoke' }}
 
 # Installs localm on an Apple Silicon runner the way setup.sh does for a user,
 # then checks the pieces a Mac user meets first: `localm doctor`, the backend
@@ -26,8 +29,13 @@ on:
       - "setup.sh"
       - ".github/workflows/macos-smoke.yml"
   workflow_dispatch:
+    inputs:
+      nightly:
+        description: "daily or weekly: run as that night's scheduled run does"
+        type: string
+        default: ""
   schedule:
-    - cron: "11 4 * * *"
+    - cron: "23 0 * * *"
 
 concurrency:
   group: macos-smoke-${{ github.event_name }}-${{ github.ref }}
@@ -44,7 +52,7 @@ jobs:
     name: anything new to test?
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    if: github.event_name == 'schedule'
+    if: github.event_name == 'schedule' || inputs.nightly
     permissions:
       actions: read
       contents: read
@@ -58,6 +66,8 @@ jobs:
       - id: gate
         env:
           GH_TOKEN: ${{ github.token }}
+          NIGHTLY: ${{ inputs.nightly }}
+          SCHEDULE: ${{ github.event.schedule }}
         run: python3 scripts/schedule_gate.py --workflow macos-smoke.yml
 
   macos-smoke:

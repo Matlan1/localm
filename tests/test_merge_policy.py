@@ -597,7 +597,7 @@ def test_codeql_runs_on_a_pull_request_only_with_its_label_and_nightly_on_master
     assert "push" not in on
     assert on["pull_request"]["types"] == ["opened", "synchronize", "reopened", "labeled"]
     assert "workflow_dispatch" in on
-    assert [entry["cron"] for entry in on["schedule"]] == ["0 2 * * 1-6", "0 2 * * 0"]
+    assert [entry["cron"] for entry in on["schedule"]] == ["13 0 * * 1-6", "13 0 * * 0"]
     cond = _norm(wf["jobs"]["analyze"]["if"])
     assert "github.event_name != 'pull_request'" in cond
     assert "contains(github.event.pull_request.labels.*.name, 'codeql')" in cond

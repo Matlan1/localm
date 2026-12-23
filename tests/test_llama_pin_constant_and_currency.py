@@ -500,7 +500,7 @@ def test_run_abi_input_gates_only_the_abi_check_job():
     assert _norm(ci["jobs"]["mutation-scope"]["if"]) == _norm("""
         github.event_name == 'pull_request' ||
         github.event_name == 'workflow_dispatch' ||
-        (github.event_name == 'schedule' && github.event.schedule == '37 6 * * 1')
+        (github.event_name == 'schedule' && github.event.schedule == '7 0 * * 1')
         """)
     assert "run_abi" not in ci["jobs"]["mutation-scope"]["if"]
     assert _norm(ci["jobs"]["mutation-run"]["if"]) == _norm(

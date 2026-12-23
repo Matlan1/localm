@@ -1,12 +1,15 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """scripts/schedule_gate.py, and the workflows that ask it before a scheduled run.
 
-The script answers run=false only when the latest completed scheduled run of the
-same workflow succeeded and the commit differs from it in nothing but ignored
-files. The GitHub API is a recorded dictionary here.
+The script answers run=false when a run of the same workflow has done tonight's
+work, or when the latest completed cron or nightly run succeeded and the commit
+differs from it in nothing but ignored files. The GitHub API is a recorded
+dictionary here.
 """
 
 from __future__ import annotations
+
+from datetime import datetime, UTC
 
 import importlib.util
 from pathlib import Path
@@ -33,8 +36,13 @@ _ENV = {
 }
 
 
-def _run(sha=_OLD, conclusion="success", run_id=800):
-    return {"id": run_id, "head_sha": sha, "conclusion": conclusion,
+_NOW = datetime(2026, 1, 10, 0, 20, tzinfo=UTC)
+_YESTERDAY, _TODAY = "2026-01-09T00:10:00Z", "2026-01-10T00:05:00Z"
+
+
+def _run(sha=_OLD, conclusion="success", run_id=800, created=_YESTERDAY, title="nightly daily"):
+    return {"id": run_id, "head_sha": sha, "conclusion": conclusion, "created_at": created,
+            "status": "completed" if conclusion else "in_progress", "display_title": title,
             "html_url": f"https://example.invalid/runs/{run_id}"}
 
 
@@ -43,37 +51,39 @@ def _files(*names):
 
 
 class _Api:
-    def __init__(self, runs=(), status="ahead", files=()):
+    def __init__(self, runs=(), status="ahead", files=(), dispatched=()):
         self.runs, self.status, self.files = list(runs), status, list(files)
+        self.dispatched = list(dispatched)
         self.paths: list[str] = []
 
     def __call__(self, path: str):
         self.paths.append(path)
         if "/actions/workflows/" in path:
-            return {"workflow_runs": self.runs}
+            by_hand = "event=workflow_dispatch" in path
+            return {"workflow_runs": self.dispatched if by_hand else self.runs}
         assert "/compare/" in path, path
         return {"status": self.status, "files": self.files}
 
 
-def _decide(api, ignore=(), **env):
-    return gate.decide(api, {**_ENV, **env}, "ci.yml", list(ignore))
+def _decide(api, ignore=(), weekly=None, **env):
+    return gate.decide(api, {**_ENV, **env}, "ci.yml", list(ignore), weekly, now=_NOW)
 
 
-def test_an_unchanged_commit_after_a_green_run_is_skipped_with_one_request():
+def test_an_unchanged_commit_after_a_green_run_is_skipped_without_comparing():
     api = _Api([_run(sha=_NEW)])
     run, reason = _decide(api)
     assert run is False
     assert "https://example.invalid/runs/800" in reason
-    assert len(api.paths) == 1
+    assert not any("/compare/" in path for path in api.paths)
 
 
-def test_the_runs_asked_for_are_completed_scheduled_runs_of_this_workflow_and_branch():
+def test_the_runs_asked_for_are_the_scheduled_and_dispatched_ones_of_this_workflow_and_branch():
     api = _Api([_run(sha=_NEW)])
     _decide(api)
-    path = api.paths[0]
-    assert path.startswith("/repos/owner/repo/actions/workflows/ci.yml/runs?")
-    for part in ("event=schedule", "branch=master", "status=completed"):
-        assert part in path, part
+    for path, event in zip(api.paths, ("schedule", "workflow_dispatch"), strict=True):
+        assert path.startswith("/repos/owner/repo/actions/workflows/ci.yml/runs?")
+        for part in (f"event={event}", "branch=master"):
+            assert part in path, part
 
 
 @pytest.mark.parametrize("event", ["workflow_dispatch", "pull_request", "push", ""])
@@ -93,9 +103,14 @@ def test_no_earlier_scheduled_run_runs():
     assert _decide(_Api([]))[0] is True
 
 
-@pytest.mark.parametrize("conclusion", ["failure", "cancelled", "timed_out", "skipped", None])
+@pytest.mark.parametrize("conclusion", ["failure", "cancelled", "timed_out", "skipped"])
 def test_an_earlier_run_that_was_not_green_runs_even_on_the_same_commit(conclusion):
     api = _Api([_run(sha=_NEW, conclusion=conclusion), _run(sha=_NEW, run_id=700)])
+    assert _decide(api)[0] is True
+
+
+def test_a_run_still_going_is_not_compared_with():
+    api = _Api([_run(sha=_NEW, conclusion=None), _run(run_id=700)], files=_files("localm/x.py"))
     assert _decide(api)[0] is True
 
 
@@ -113,7 +128,7 @@ def test_a_changed_tested_file_runs():
 def test_a_change_of_ignored_files_only_is_skipped():
     api = _Api([_run()], files=_files("README.md", "docs/a/b.png"))
     assert _decide(api, ignore=["*.md", "docs/*"])[0] is False
-    assert api.paths[1].startswith(f"/repos/owner/repo/compare/{_OLD}...{_NEW}")
+    assert api.paths[-1].startswith(f"/repos/owner/repo/compare/{_OLD}...{_NEW}")
 
 
 def test_without_ignore_patterns_every_changed_file_counts():
@@ -182,21 +197,91 @@ def test_main_passes_every_ignore_pattern_on(monkeypatch, capsys):
     assert "run=false" in capsys.readouterr().out
 
 
-# The workflows that ask. Each value is (the schedule string the gate job is
-# limited to, or None for every scheduled run; the ignore patterns).
+_NIGHTLY = {"GITHUB_EVENT_NAME": "workflow_dispatch", "NIGHTLY": "daily"}
+
+
+def test_a_nightly_dispatch_is_asked_about_like_a_scheduled_run():
+    run, reason = _decide(_Api([_run()]), **{**_NIGHTLY, "GITHUB_SHA": _OLD})
+    assert not run, reason
+
+
+def test_the_last_nightly_dispatch_is_what_a_run_compares_with():
+    nightly = _run(sha=_NEW, run_id=850)
+    api = _Api([_run(created="2026-01-08T00:10:00Z")], dispatched=[nightly], files=_files("localm/x.py"))
+    run, reason = _decide(api)
+    assert not run and "same commit" in reason, reason
+
+
+def test_a_dispatch_that_was_not_a_nightly_one_is_not_compared_with():
+    by_hand = _run(sha=_NEW, run_id=850, title="CI")
+    api = _Api([_run()], dispatched=[by_hand], files=_files("localm/x.py"))
+    run, reason = _decide(api)
+    assert run, reason
+
+
+@pytest.mark.parametrize("env", [{}, _NIGHTLY], ids=["cron", "nightly dispatch"])
+@pytest.mark.parametrize("conclusion", ["success", "failure", None])
+def test_one_run_a_night(env, conclusion):
+    tonight = _run(run_id=850, conclusion=conclusion, created=_TODAY)
+    api = _Api([tonight], files=_files("localm/x.py"))
+    run, reason = _decide(api, **env)
+    assert not run and "tonight" in reason, reason
+    assert not any("/compare/" in path for path in api.paths)
+
+
+@pytest.mark.parametrize("conclusion", ["cancelled", "skipped"])
+def test_a_run_that_never_ran_does_not_take_the_night(conclusion):
+    api = _Api([_run(run_id=850, conclusion=conclusion, created=_TODAY), _run()],
+               files=_files("localm/x.py"))
+    run, reason = _decide(api)
+    assert run, reason
+
+
+def test_a_run_started_after_this_one_does_not_take_the_night():
+    later = _run(run_id=950, conclusion=None, created=_TODAY)
+    api = _Api([later, _run()], files=_files("localm/x.py"))
+    run, reason = _decide(api)
+    assert run, reason
+
+
+def test_a_run_that_found_the_night_taken_is_not_compared_with():
+    tested = _run(run_id=700)
+    found_taken = _run(sha=_NEW, run_id=750)
+    api = _Api([found_taken, tested], files=_files("localm/x.py"))
+    run, reason = _decide(api)
+    assert run, reason
+
+
+@pytest.mark.parametrize("env", [{"SCHEDULE": "9 9 * * 1"},
+                                 {"GITHUB_EVENT_NAME": "workflow_dispatch", "NIGHTLY": "weekly"}],
+                         ids=["weekly cron", "weekly dispatch"])
+def test_the_weekly_run_runs_on_an_unchanged_commit_after_a_daily_one(env):
+    api = _Api([_run(run_id=850, sha=_NEW, created=_TODAY)])
+    run, reason = _decide(api, weekly="9 9 * * 1", **env)
+    assert run, reason
+
+
+def test_the_weekly_run_is_done_once_a_night():
+    api = _Api(dispatched=[_run(run_id=850, created=_TODAY, title="nightly weekly")])
+    run, reason = _decide(api, weekly="9 9 * * 1", SCHEDULE="9 9 * * 1")
+    assert not run and "tonight" in reason, reason
+
+
+# The workflows that ask. Each value is (the cron of the weekly run, or None
+# when there is none; the ignore patterns).
 _GATED = {
-    "ci.yml": ("23 3 * * 0,2-6", []),
-    "codeql.yml": ("0 2 * * 1-6", ["*.md"]),
-    "fuzz.yml": ("13 2 * * 1,2,4,5,6", ["*.md", "docs/*"]),
+    "ci.yml": ("7 0 * * 1", []),
+    "codeql.yml": ("13 0 * * 0", ["*.md"]),
+    "fuzz.yml": ("17 0 * * 0,3", ["*.md", "docs/*"]),
     "macos-smoke.yml": (None, []),
     "wheel-smoke.yml": (None, []),
 }
 _CRONS = {
-    "ci.yml": ["37 6 * * 1", "23 3 * * 0,2-6"],
-    "codeql.yml": ["0 2 * * 1-6", "0 2 * * 0"],
-    "fuzz.yml": ["13 2 * * 1,2,4,5,6", "13 2 * * 0,3"],
-    "macos-smoke.yml": ["11 4 * * *"],
-    "wheel-smoke.yml": ["23 4 * * 2"],
+    "ci.yml": ["7 0 * * 1", "7 0 * * 0,2-6"],
+    "codeql.yml": ["13 0 * * 1-6", "13 0 * * 0"],
+    "fuzz.yml": ["17 0 * * 1,2,4,5,6", "17 0 * * 0,3"],
+    "macos-smoke.yml": ["23 0 * * *"],
+    "wheel-smoke.yml": ["27 0 * * 2"],
 }
 _UNGATED_SCHEDULED = {"pin-currency.yml", "requirements-currency.yml", "scorecard.yml"}
 
@@ -229,18 +314,18 @@ def test_the_crons_of_a_gated_workflow(name):
 def test_the_gate_job_asks_about_its_own_workflow_and_may_only_read(name):
     cron, ignore = _GATED[name]
     job = _workflow(name)["jobs"]["changes"]
-    expected_if = "github.event_name == 'schedule'"
-    if cron:
-        expected_if += f" && github.event.schedule == '{cron}'"
-    assert _norm(job["if"]) == expected_if
+    assert _norm(job["if"]) == "github.event_name == 'schedule' || inputs.nightly"
     assert job["permissions"] == {"actions": "read", "contents": "read"}
     assert job["outputs"] == {"run": "${{ steps.gate.outputs.run }}"}
     checkout, step = job["steps"]
     assert checkout["with"] == {"persist-credentials": False, "sparse-checkout": "scripts"}
     assert step["id"] == "gate"
-    assert step["env"] == {"GH_TOKEN": "${{ github.token }}"}
+    assert step["env"] == {"GH_TOKEN": "${{ github.token }}", "NIGHTLY": "${{ inputs.nightly }}",
+                           "SCHEDULE": "${{ github.event.schedule }}"}
     command = f"python3 scripts/schedule_gate.py --workflow {name}"
     command += "".join(f" --ignore '{pattern}'" for pattern in ignore)
+    if cron:
+        command += f" --weekly '{cron}'"
     assert _norm(step["run"]) == command
 
 

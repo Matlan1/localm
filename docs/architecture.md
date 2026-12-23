@@ -161,11 +161,11 @@ workflows and gates. None of those blocks a merge; the list lives in
 
 `master` is protected by a repository ruleset (`.github/rulesets/master.json`, applied with `gh api repos/<owner>/<repo>/rulesets`): no force-push, no deletion, and every change arrives through a pull request whose `merge-policy` check has passed (CodeQL is not a required check). No approving review is required. Only a `pull_request` run reports a check named `merge-policy`, so the skipped run the narrow `push` trigger creates on the same commit cannot stand in for it.
 
-Scheduled runs on master. The nightly cron (03:23 UTC) runs `test`,
-`gui-tests`, `optional-stacks`, `lint`, `voice-stack` and `proxy-tests`. The weekly cron (Monday 06:37 UTC)
+Scheduled runs on master. The nightly cron (00:07 UTC) runs `test`,
+`gui-tests`, `optional-stacks`, `lint`, `voice-stack` and `proxy-tests`. The weekly cron (Monday 00:07 UTC)
 runs those and, only on that cron, every mutation shard and the gate, `abi-check`,
 `web-search-canary` and the two pin-currency checks. A
-weekly-only job's `if:` tests `github.event.schedule == '37 6 * * 1'`;
+weekly-only job's `if:` tests `github.event.schedule == '7 0 * * 1'`;
 `tests/test_ci_schedule_split.py` evaluates every job's `if:` under each
 trigger.
 
