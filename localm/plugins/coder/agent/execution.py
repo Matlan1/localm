@@ -24,6 +24,7 @@ from ..display import (
     ActivitySpinner, console, consume_confirm_always,
     PROMPT_EXIT, consume_prompt_ended, consume_reject_reason, offering_session_allow,
     print_info, print_progress_tool_call,
+    exact_approval_reason,
     requiring_exact_approval,
     print_tool_call, print_tool_error, print_tool_result, reset_diff_preview,
     tool_call_text,
@@ -134,6 +135,9 @@ def current_call_id() -> Optional[str]:
     return getattr(_CALL_CONTEXT, "call_id", None)
 
 
+# Tools whose git call checks files in or out, which starts the filters the
+# repository names.
+_GIT_START_TOOLS = frozenset({"git_commit", "spawn_agent_background", "dispatch_parallel"})
 # Shown with each hook-run approval.
 _HOOK_RUN_NOTE = ("file writes run without confirmation in this session, so each "
                   "hook run is asked about and an approval covers that run only")
@@ -1380,10 +1384,21 @@ class _ExecutionMixin:
         # Confirmation always_confirm requires, which a session allow never waives.
         configured = confirm_forced(self.always_confirm, call.name, tool_def)
         forced = configured or getattr(tool_def, "confirm_always", False) is True
+        # Programs of the repository that this git call may start and nobody
+        # has approved yet. Under auto_approve they face the same gate as
+        # project code; an "always" given for the tool does not cover them.
+        programs: tuple[str, ...] = ()
+        git_note = ""
+        if call.name in _GIT_START_TOOLS:
+            from ..tools.git import git_programs, git_start_note
+            programs = git_programs(self.cwd)
+            if not self.git_programs_allowed(programs, self.cwd):
+                git_note = git_start_note(programs)
         # A tool that runs project code beside the shell pair faces the hook-run
         # gate: refused when run_shell is disabled while writes run unconfirmed,
         # asked about when run_shell itself would ask.
-        if executes_code and call.name not in _SHELL_EXEC_TOOLS:
+        if (executes_code and call.name not in _SHELL_EXEC_TOOLS) or (
+                git_note and self.auto_approve):
             code_gate = self._hook_run_gate()
             if code_gate == "refuse":
                 result = ToolResult.error(
@@ -1437,6 +1452,7 @@ class _ExecutionMixin:
             allow_key is not None and not shell_unchecked and not lenient_call
             and data_hit is None and kept_hit is None and not configured
             and not tainted
+            and not (git_note and call.name in self._session_allowed_tools())
         )
         # session_allowable already excludes a failed shell check, a lenient
         # call and always_confirm, which the read-only shortcut honours too.
@@ -1526,11 +1542,14 @@ class _ExecutionMixin:
                         requiring_exact_approval(
                             not session_allowable,
                             reason=(f"This stops the {kept_hit}." if kept_hit
-                                    else None)):
+                                    else git_note or None)):
                     if self.confirm_handler is not None:
                         approved = self._invoke_confirm_counted(call)
                     else:
                         approved = self._confirm_tool(call)
+                if approved and git_note:
+                    with _SESSION_ALLOWED_LOCK:
+                        self._root_agent()._approved_git_programs |= set(programs)
                 if consume_confirm_always() and approved and session_allowable:
                     with _SESSION_ALLOWED_LOCK:
                         session_allowed.add(allow_key)
@@ -1587,6 +1606,7 @@ class _ExecutionMixin:
                     result = ToolResult.error(
                         f"{call.name} requires confirmation, but this run is "
                         "non-interactive with no approval handler - denied. "
+                        + (f"{git_note} " if git_note else "") +
                         f"{call.name} is denied every time in this run, so do not "
                         "call it again: continue without it, and say in your "
                         "final answer what could not be done. (The user can run "
@@ -1596,7 +1616,7 @@ class _ExecutionMixin:
                         result = ToolResult.error(
                             f"{result.output} Allow it with --allow-network or "
                             '"Network tools in unattended coder runs" in Settings.')
-                    reason = "unconfirmable"
+                    reason = "repository-programs" if git_note else "unconfirmable"
                 return self._deny_unconfirmed(call, result, reason)
             if not approved:
                 return self._not_approved(call, interactive)
@@ -2169,6 +2189,30 @@ class _ExecutionMixin:
             self._emit("info", text=msg)
             self._audit.notice("tool_hooks_untrusted", msg)
         return hooks
+
+    #: Programs a person approved for git calls, kept on the top agent.
+    _approved_git_programs: frozenset[str] = frozenset()
+
+    def _root_agent(self):
+        """The agent at the top of this one's chain of parents."""
+        agent = self
+        while getattr(agent, "parent", None) is not None:
+            agent = agent.parent
+        return agent
+
+    def git_programs_allowed(self, programs, cwd: Path) -> bool:
+        """Whether git may start *programs* (tools.git.git_programs) in *cwd*
+        with no further question: there are none, run_shell runs without a
+        question, or a person approved each of them earlier in this session.
+        While files are written without a question, that approval does not
+        cover a program such a file can change (tools.git.git_program_can_change)."""
+        gate = self._hook_run_gate()
+        if not programs or (self.auto_approve and gate is None):
+            return True
+        if not set(programs) <= self._root_agent()._approved_git_programs:
+            return False
+        from ..tools.git import git_program_can_change
+        return gate is None or not any(git_program_can_change(cwd, p) for p in programs)
 
     def _session_allowed_tools(self) -> set[str]:
         """Names of the tools allowed without asking for the rest of the
@@ -2875,6 +2919,9 @@ class _ExecutionMixin:
             return confirm(f"  Run the project's {call.args.get('hook', 'hook')} "
                            f"({call.args.get('command', '')})?")
 
+        reason = exact_approval_reason()
+        if reason and call.name in _GIT_START_TOOLS:
+            print_info(f"  ({reason})")
         return confirm(f"  Allow {call.name}?")
 
     def _refresh_map_for_tool(self, call: ToolCall,

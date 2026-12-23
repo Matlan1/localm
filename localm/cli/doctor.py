@@ -945,6 +945,8 @@ def _check_components() -> None:
             console.print(f"  {_OK_SYM}  {label}: {escape(p['note'] or '')}")
         else:
             console.print(f"  {_OK_SYM}  {label}: {current} (this release's pin)")
+        if p["update"] and p.get("stays"):
+            console.print(f"     [dim]{escape(p['stays'])}[/dim]")
         if p["note"] and not p["update"] and not p["kept"]:
             console.print(f"     [dim]{escape(p['note'])}[/dim]")
     if pending is not None:

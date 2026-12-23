@@ -150,7 +150,8 @@ def run_diagnostics(cwd: Path, paths: Sequence[Path]) -> Optional[str]:
     argv = [exe, "check", "--select", _RULES, "--output-format", "concise",
             "--no-fix", "--no-cache", "--force-exclude",
             *(["--target-version", target] if target else []), "--", *targets]
-    kwargs: dict = {}
+    from localm.config import user_command_env
+    kwargs: dict = {"env": user_command_env()}
     if sys.platform == "win32":
         kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
     try:

@@ -602,6 +602,43 @@ def test_packages_pip_staged_are_moved_in_and_put_back(world, tmp_path):
     assert um.tree(root, skip=SKIP) == before
 
 
+@pytest.mark.parametrize("good", [True, False])
+def test_a_package_that_only_goes_is_taken_out_and_put_back(world, tmp_path, good):
+    """Also the compiled files its folder holds, which no package lists."""
+    root = tmp_path / "comfyui"
+    root.mkdir()
+    made = subprocess.run([sys.executable, "-m", "venv", str(root / "venv")], text=True,
+                          capture_output=True, stdin=subprocess.DEVNULL, **um.NO_WINDOW)
+    assert made.returncode == 0, made.stderr
+    world.run(root, "pip", "install", "--python", str(root / "venv"), "--no-index", "--find-links",
+              str(world.wheels), "alpha==1.0", "extra==1.0")
+    site = steps_packages.packages._site(root / "venv")
+    listed = next(site.glob("extra-1.0.dist-info/RECORD")).read_text(encoding="utf-8")
+    own = [site / row.split(",")[0] for row in listed.splitlines() if ".dist-info" not in row]
+    assert own and all(p.exists() for p in own if "__pycache__" not in p.parts)
+    before = um.tree(root, skip=SKIP)
+    with steps.Work(root) as work:
+        stage = steps_packages.packages.stage_folder(root, work.id, step=mover.VENV)
+        stage.mkdir(parents=True)
+        python = disk.short_path(steps_packages.python_in(root / "venv"))
+        status, out = steps_packages.packages.run_hidden(
+            [python, "-m", "pip", "install", "--no-index", "--no-deps", "--ignore-installed",
+             "--no-compile", "--find-links", str(world.wheels), "--prefix",
+             disk.short_path(stage), "alpha==2.0"], str(root), dict(os.environ))
+        assert status == 0, out
+        steps_packages.packages.note_staged(root, work.id, mover.VENV, ["alpha"], ["extra"])
+        change = [lambda: steps_packages.run_pip(root, work.id)]
+        if good:
+            steps.change(work, change, prove=lambda: None)
+        else:
+            with pytest.raises(steps.Failed, match="no good"):
+                steps.change(work, change, prove=lambda: "no good")
+    if good:
+        assert not list(site.glob("extra*")) and list(site.glob("alpha-2.0.dist-info"))
+    else:
+        assert um.tree(root, skip=SKIP) == before
+
+
 def test_staged_packages_outlive_the_end_of_an_interrupted_change(world, tmp_path):
     root = _install(world, tmp_path)
     for name in ("pyproject.toml", "uv.lock"):

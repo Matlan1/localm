@@ -140,6 +140,11 @@ shards) are the verdicts: each fails unless the plan job succeeded and either
 nothing was selected and no shard ran, or every shard of its platform
 reported success and every selected test ran in exactly one shard.
 
+The nightly and full runs (`test-shard`) split the whole suite over five jobs
+per platform the same way: each job loads and runs only its own test files, and
+the `test` job fails unless the five together loaded every test file exactly
+once.
+
 `merge-policy` (`scripts/merge_policy.py`) is the one check that sums the
 others up. It runs on every pull request once `python-pr-gate`,
 `python-pr-gate-windows`, `lint`, `gui-tests`, `test`, `mutation-scope` and

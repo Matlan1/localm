@@ -37,13 +37,42 @@ const readClassic = (p) => moduleToClassic(read(p));
 // node's event loop alive after the tests finish, so every window is tracked and
 // closed in a root after-hook.
 const _openWindows = new Set();
+// Requests of all windows that have not been answered yet.
+let _unanswered = 0;
+
+// Counts the requests made through win.fetch, also after a test or the app
+// replaces it. The caller gets the implementation's result, or its failure.
+function countRequests(win) {
+  let current;
+  const answered = () => { _unanswered -= 1; };
+  Object.defineProperty(win, "fetch", {
+    configurable: true,
+    enumerable: true,
+    get: () => current,
+    set: (impl) => {
+      current = typeof impl !== "function" ? impl : function (...args) {
+        const answer = impl.apply(this, args);
+        _unanswered += 1;
+        return Promise.resolve(answer).finally(answered);
+      };
+    },
+  });
+}
+
+// Resolves once no request has been open for 50 ms, or after one second.
+async function requestsAnswered() {
+  const end = Date.now() + 1000;
+  for (let quiet = 0; quiet < 5 && Date.now() < end;) {
+    await new Promise((r) => setTimeout(r, 10));
+    quiet = _unanswered === 0 ? quiet + 1 : 0;
+  }
+}
+
 after(async () => {
   // Drains dangling boot-chain promises (init.js's unawaited async IIFE and
   // its downstream fetch chains) against a still-valid document before
   // win.close() nulls it out from under them.
-  if (_openWindows.size > 0) {
-    for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 50));
-  }
+  if (_openWindows.size > 0) await requestsAnswered();
   for (const win of _openWindows) {
     try { win.close(); } catch { /* already torn down */ }
   }
@@ -73,6 +102,7 @@ function installStubs(win, { fetchImpl } = {}) {
   // proxying, export links) calls these.
   if (!win.URL.createObjectURL) win.URL.createObjectURL = () => "blob:stub";
   if (!win.URL.revokeObjectURL) win.URL.revokeObjectURL = () => {};
+  countRequests(win);
   win.fetch = fetchImpl
     || (async () => ({ ok: true, status: 200, json: async () => ({}), text: async () => "" }));
   // speechSynthesis: speak() calls are recorded in win.__spoken.
