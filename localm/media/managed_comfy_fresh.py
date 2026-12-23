@@ -171,9 +171,11 @@ def comfy_torch_install_args(spec: ComfyTorchSpec) -> list:
 
 
 def amd_card(det) -> str:
-    """The short name of the AMD card of *det* ("RX 9070 XT"), or "AMD Radeon"."""
+    """The short name of the AMD card of *det* that AMD's PyTorch is for ("RX 9070 XT"),
+    or "AMD Radeon"."""
     from localm import runtime_choice
-    return runtime_choice.short_card(runtime_choice.card_label(det, "amd")) or "AMD Radeon"
+    card = runtime_choice._amd_card(det, hwdetect.amd_rocm_covers)
+    return runtime_choice.short_card(card) or "AMD Radeon"
 
 
 # --------------------------------------------------------------------------- #

@@ -573,7 +573,7 @@ def _current_tag(entries: list, preferred: Optional[str]) -> Optional[str]:
 def _new(name: str) -> dict:
     return {"name": name, "label": LABELS[name], "installed": False, "current": None,
             "target": None, "update": False, "check": False, "items": [], "kept": False,
-            "note": None}
+            "stays": None, "note": None}
 
 
 def _plan_tagged(name: str, staged: Optional[dict], installed_pin: Optional[dict],
@@ -725,7 +725,7 @@ def _plan_comfy(staged: Optional[dict], home, tree: Path, deep: bool) -> dict:
                            "managed ComfyUI uses; they were left as they are")
         else:
             changes += extra[0]
-            out.update(kept=extra[1] is not None, note=extra[1])
+            out.update(kept=extra[1] is not None, stays=extra[1], note=extra[1])
     if changes:
         out["update"] = True
         out["items"] = changes
@@ -885,14 +885,15 @@ def plan(staged_root, installed_root, *, home=None, deep: bool = True) -> list:
     *installed_root* (data dir *home*, default the configured one) must do to
     each component, in :data:`ORDER`: a list of ``{"name", "label",
     "installed", "current", "target", "update", "check", "items", "kept",
-    "note"}``.
+    "stays", "note"}``.
 
     ``update`` is True only for an installed component whose installed version
     differs from the staged tree's pin and that the user did not choose
     themselves (``kept`` True, named in ``note``). ``items`` are the sd.cpp
     backends or KoboldCpp builds to install, the PyTorch step's argv lists, or
-    the ComfyUI changes. ``note`` is a one-line, user-facing sentence for the
-    update summary, or None.
+    the ComfyUI changes. ``stays`` is the sentence about a part of an updated
+    component that is left as it is, or None (:func:`remarks`). ``note`` is a
+    one-line, user-facing sentence for the update summary, or None.
 
     The PyTorch stack and the managed ComfyUI's PyTorch and custom nodes are
     decided by running the staged tree's own code (:func:`_ask_tree`); with
@@ -933,6 +934,13 @@ def summary(plans) -> Optional[str]:
     """The notes of *plans* as one line, or None when none has one."""
     notes = [p["note"] for p in plans or [] if p.get("note")]
     return "; ".join(notes) or None
+
+
+def remarks(plans) -> list:
+    """What to say about *plans* besides the updates they make: the note of each one that
+    updates nothing, and what another leaves in place (its ``stays``)."""
+    said = [p.get("stays") if p["update"] else p["note"] for p in plans]
+    return [s for s in said if s]
 
 
 def needs_finish(plans) -> bool:
@@ -2641,7 +2649,7 @@ def finish_pending(*, root=None, home=None, runner: Optional[Callable] = None,
             except OSError as e:
                 _warn("update: could not record which packages the PyTorch step changed: %s; "
                       "a rollback puts back every package that differs", e)
-        rest = summary([p for p in plans if not p["update"]])
+        rest = "; ".join(remarks(plans))
         status.update(state="updated", note="; ".join(
             ("updated the " + p["label"] + (f": {p['current']} -> {p['target']}"
                                             if p["name"] in ("sdcpp", "koboldcpp", "uv")

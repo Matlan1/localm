@@ -58,6 +58,7 @@ MACHINES = [
 def test_the_pytorch_follows_the_card(monkeypatch, plat, name, det, variant, index):
     monkeypatch.setattr(sys, "platform", plat)
     spec = fresh.comfy_torch_spec(det)
+    assert spec.index_url is not None
     assert (spec.variant, spec.index_url.split("/whl/")[1]) == (variant, index)
 
 
@@ -130,12 +131,43 @@ def test_a_new_comfyui_version_keeps_intels_pytorch_too(tmp_path, machine):
     p = _plan(tmp_path, commit="2" * 40)
     assert p["update"] is True and not any("PyTorch" in i for i in p["items"])
     assert "kept the PyTorch of the managed ComfyUI" in p["note"]
+    said = uc.remarks([p, uc._new("uv") | {"note": "a note"}])
+    assert len(said) == 2 and said[0].startswith("kept the PyTorch of the managed ComfyUI")
+    assert "updates the managed" not in said[0] and said[1] == "a note"
+
+
+def test_the_sentence_reaches_the_update_and_doctor(tmp_path, machine, monkeypatch, capsys):
+    """Both read it from the plan, also when ComfyUI's own version moves."""
+    import importlib
+    from localm import updater
+    from localm.cli import update_prepare
+    from localm import updater_runtime
+    machine(AMD_BESIDE_INTEL)
+    _install(uc.comfy_root(tmp_path), XPU)
+    moves = _plan(tmp_path, commit="2" * 40)
+    plans = [moves if n == "comfyui" else uc._new(n) for n in uc.ORDER]
+    monkeypatch.setattr(uc, "plan", lambda *a, **k: plans)
+    monkeypatch.setattr(updater_runtime, "plan", lambda *a: {"note": None, "reprovision": False})
+    monkeypatch.setattr(updater, "_deps_env", lambda root: {})
+    monkeypatch.setattr(update_prepare, "_prepare_comfyui", lambda *a: {})
+    out = update_prepare._prepare(tmp_path, "u", "uv", lambda m: None)
+    assert [n for n in out["notes"] if "it cannot use your RX 9070 XT" in n]
+    importlib.import_module("localm.cli.doctor")._check_components()
+    shown = " ".join(capsys.readouterr().out.split())
+    assert "it cannot use your RX 9070 XT" in shown
+
+
+def test_the_card_named_is_the_one_amds_pytorch_is_for():
+    det = _det(["amd", "intel"], "AMD Radeon RX 5700 XT", RX9070, UHD, archs=["gfx1010", "gfx1201"])
+    assert fresh.comfy_torch_spec(det).variant == "rocm"
+    assert fresh.amd_card(det) == "RX 9070 XT"
 
 
 def test_the_users_own_command_switches_to_amds_pytorch(tmp_path, machine):
     machine(AMD_BESIDE_INTEL)
     site = _install(uc.comfy_root(tmp_path), XPU)
     args = packages.torch_args(site)
+    assert args is not None
     assert args[0] == hwdetect.amd_rocm_win_torch_packages()[0]
     assert args[-1].endswith("/gfx120X-all/")
 
@@ -191,6 +223,7 @@ def test_nothing_is_detected_or_told_otherwise(tmp_path, monkeypatch, build, mar
 
 def test_the_tree_tells_the_makers_and_the_card(monkeypatch):
     info = uc.comfy_info(REPO)
+    assert info is not None
     assert isinstance(info["vendors"], list) and info["card"]
 
 

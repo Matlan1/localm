@@ -49,7 +49,7 @@ def _prepare(root: Path, update_id: str, uv: str, say: Say) -> dict:
     tree = Path(__file__).resolve().parents[2]
     out: dict = {"format": steps_update.FORMAT, "torch": [], "uv": None, "parts": [], "kept": [], "notes": []}
     plans = {p["name"]: p for p in uc.plan(tree, root, deep=True)}
-    out["notes"] += [p["note"] for p in plans.values() if p["note"] and not p["update"]]
+    out["notes"] += uc.remarks(plans.values())
     runtime = ur.plan(tree, root)
     if runtime["note"] and not runtime["reprovision"]:
         out["notes"].append(runtime["note"])
