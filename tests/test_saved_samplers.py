@@ -19,6 +19,7 @@ from localm.inference.http_engine import HttpEngine
 from localm.inference.saved_samplers import (
     SamplerUnsupportedError, choose, own_chat, saved_values,
 )
+from localm.sampler_values import SAVED_DEFAULTS
 from localm.settings_schema import CORE_FIELDS, Widget, validate_update
 from tests.test_openai_chat_conformance import home, sse  # noqa: F401
 from tests.test_samplers import _sent, _served
@@ -84,6 +85,11 @@ def test_a_usable_value_is_stored_in_its_type(name, given, stored):
 def test_an_unusable_value_is_refused_by_name(name, given, words):
     with pytest.raises(ValueError, match=f"^{name}: .*{words}"):
         validate_update({name: given})
+
+
+@pytest.mark.parametrize("name", SAVED_DEFAULTS)
+def test_the_default_setting_is_the_samplers_own_value(name):
+    assert repr(cfg.DEFAULT_CONFIG.get(name, "missing")) == repr(SAVED_DEFAULTS[name])
 
 
 def test_a_broken_value_in_the_file_is_left_out_with_a_warning(caplog):
