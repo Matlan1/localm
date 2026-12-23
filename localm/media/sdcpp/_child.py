@@ -56,6 +56,8 @@ import time
 from pathlib import Path
 from typing import Any, Optional, TextIO
 
+from localm import typedtext
+
 _FAULT_ENV = "LOCALM_SDCPP_FAULT_FOR_TEST"
 
 _PROGRESS_MIN_INTERVAL = 0.5
@@ -180,14 +182,39 @@ _MMDIT_SHAPE_RE = re.compile(r"\bmmdit: num_layers = (\d+),.*\bhidden_size = (\d
 _HUNYUAN_SHAPE_RE = re.compile(
     r"\bhunyuan video: .*\bhidden_size = (\d+),.*\bpatch_size = \d+x(\d+)x\d+")
 
+# The library's log lines that quote the prompt or a part of it, to the line's end.
+_PROMPT_LINE_RE = re.compile(
+    r"(?s)(split prompt |parse |embedding already read in: |embedding (?=')"
+    r"|Executing DGL program:)(.*)")
+_SPLIT_COUNT_RE = re.compile(r'" (to \d+ tokens) \[')
+_EMBEDDING_OUTCOME_RE = re.compile(r"' (failed|applied|has [^']*)\Z")
+
+
+def _without_prompt_line(m: re.Match) -> str:
+    """The replacement for a ``_PROMPT_LINE_RE`` match: the line's own words with
+    ``<prompt>`` for what it quotes."""
+    head, rest = m.group(1), m.group(2)
+    if head == "split prompt ":
+        count = _SPLIT_COUNT_RE.search(rest)
+        return f'{head}"<prompt>"' + (f" {count.group(1)}" if count else "")
+    if head == "parse ":
+        return f"{head}'<prompt>'"
+    if head == "embedding ":
+        outcome = _EMBEDDING_OUTCOME_RE.search(rest.split(":", 1)[0].rstrip())
+        return f"{head}'<prompt>'" + (f" {outcome.group(1)}" if outcome else "")
+    return f"{head} <prompt>"
+
+
 # Load facts read from the model files (``modelfacts``) that the library's own
 # build log reports again during a generation: fact -> state attribute.
 _LOGGED_FACTS = ("vae_decoder_ch", "wan_vae_conv", "dit_hidden", "dit_heads", "dit_patch")
 
 
 def _redacted(text: str) -> str:
-    """*text* with the prompt replaced by ``<prompt>`` and every loaded model
-    path reduced to its file name."""
+    """*text* with the prompt replaced by ``<prompt>``, also in the forms the
+    library quotes it in (``_PROMPT_LINE_RE``), and every loaded model path
+    reduced to its file name."""
+    text = _PROMPT_LINE_RE.sub(_without_prompt_line, text)
     for secret in _State.redact:
         if secret:
             text = text.replace(secret, "<prompt>")
@@ -1071,6 +1098,7 @@ def worker_main(req_q, resp_q, cancel_event, crash_trace_path=None) -> None:
         if cmd is None:
             return
         name, payload = cmd[0], (cmd[1] if len(cmd) > 1 else None)
+        typedtext.hand_command(cmd)
         fault = os.environ.get(_FAULT_ENV)
         if fault and name != "shutdown":
             _simulate_fault(fault)

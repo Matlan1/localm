@@ -65,7 +65,7 @@ def capture_native_stdio(keep_path: Optional[str] = None):
     if path is not None:
         debuglog.drain_debug_log()
         try:
-            fd = os.open(str(path), os.O_WRONLY | os.O_APPEND | os.O_CREAT)
+            fd = debuglog.open_log_append(path)
             start = os.fstat(fd).st_size
             remove = False
             target = str(path)

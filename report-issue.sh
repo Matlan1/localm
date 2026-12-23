@@ -35,8 +35,12 @@ fi
 
 # --- No Python at all: minimal curl reporter (a rare fallback) ---------------
 ri_anyway=""
+ri_log=""
+ri_prev=""
 for ri_arg in "$@"; do
   [ "$ri_arg" = "--send-anyway" ] && ri_anyway=1
+  [ "$ri_prev" = "--log" ] && ri_log="$ri_arg"
+  ri_prev="$ri_arg"
 done
 echo ""
 echo "  localm - report a problem (curl fallback; no Python found)"
@@ -162,6 +166,41 @@ PERL
 )"
 }
 
+# ri_log_lines PATH ROOM prints the lines of the log PATH that fit in ROOM
+# characters, in their order: errors and the lines under them first, newest first,
+# then the rest, newest first. Records written as chat content are cut; a log
+# that still holds chat content, by the headers _CONTENT_MARKER_RES in
+# localm/_log_digest.py names, gives only the line saying why nothing is attached.
+ri_log_lines() {
+  perl -e '
+    my ($path, $room) = @ARGV;
+    open(my $fh, "<:raw", $path) or do { print "No log was attached: the log file could not be read."; exit 0 };
+    local $/; my $log = <$fh> // ""; close $fh;
+    $log =~ s/^(?:\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3} \w+ +localm\.content: |  \|> ).*(?:\n|\z)//mg;
+    if ($log =~ /(?m)(?:raw model output:\s*$|\bmemory embed_one failed for |\bjobs web tool: \S+ \{|assembled chat prompt \(\d+ message\(s\)\):\s*$|raw completion prompt \(\d+ character\(s\), no chat template\):\s*$|chat completion reply \(finish_reason=\S+\):\s*$|\bmemory (?:auto-)?consolidate (?:prompt|response):\s*$|\bmemory consolidation: (?:evaluating candidate \[\d+\/\d+\]: |decision for )|\brag index: |\brag extract identity: |\bjobs web tools: \[\(|^Grammar (?:still awaiting trigger after|triggered on) token -?\d+ \(`|^Grammar triggered on regex: \x27)/) {
+      print "No log was attached: it holds chat content, which a bug report never includes."; exit 0;
+    }
+    my @lines = split /\r?\n/, $log;
+    for (@lines) { $_ = substr($_, -int($room / 2)) if length($_) >= $room }
+    my (@is_error, @take);
+    my $in_error = 0;
+    for my $i (0 .. $#lines) {
+      if ($lines[$i] =~ /^\d{4}-\d\d-\d\d [\d:,]+ /) { $in_error = $lines[$i] =~ /^\S+ \S+ +(?:ERROR|CRITICAL) / ? 1 : 0 }
+      elsif ($lines[$i] =~ /^Traceback |Error:|Exception:/) { $in_error = 1 }
+      $is_error[$i] = $in_error;
+    }
+    for my $errors_pass (1, 0) {
+      for my $i (reverse 0 .. $#lines) {
+        last if $room < 0;
+        next if $is_error[$i] != $errors_pass;
+        $room -= length($lines[$i]) + 1;
+        $take[$i] = 1 if $room >= 0;
+      }
+    }
+    print join("\n", map { $lines[$_] } grep { $take[$_] } 0 .. $#lines);
+  ' "$1" "$2"
+}
+
 # Nothing is sent without an answer typed at a terminal.
 if [ ! -t 0 ]; then
   echo "  No terminal to confirm on, so nothing was sent. Email ${email} instead."
@@ -183,11 +222,20 @@ os="$(uname -srm 2>/dev/null || echo unknown)"
 # Single-line body so JSON escaping stays simple and safe (quotes + backslashes).
 esc() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
 body="Filed via the standalone curl reporter (no Python available). OS: ${os}. Details: ${summary}"
+log_section=""
+if [ -n "$ri_log" ] && [ -f "$ri_log" ]; then
+  log_text="$(ri_log_lines "$ri_log" 58000 | RI_EMAIL="$email" scrub)" || log_text=""
+  [ -z "$log_text" ] || log_section="## Recent log tail
+\`\`\`
+${log_text}
+\`\`\`"
+fi
 
 echo ""
 echo "  ----- this is exactly what will be sent -----"
 echo "  title: $summary"
 echo "  body:  $body"
+[ -z "$log_section" ] || printf '%s\n' "$log_section" | sed 's/^/  /'
 echo "  ---------------------------------------------"
 # A copy of localm.config.NET_OFF_REMEDY. See test_the_reporters_copy_the_net_off_remedy.
 net_off_remedy="Turn it on in Settings > Server & network > Network access, or run: localm config net_mode ask"
@@ -301,10 +349,16 @@ if [ -z "$url" ]; then
   exit 1
 fi
 
-payload="{\"title\":\"$(esc "$summary")\",\"body\":\"$(esc "$body")\"}"
-code="$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$url" \
+body_json="$(esc "$body")"
+if [ -n "$log_section" ]; then
+  # The log's lines, escaped as JSON with their line breaks.
+  log_json="$(printf '%s' "$log_section" | perl -MJSON::PP -e 'local $/; my $t = <STDIN>; utf8::decode($t); my $j = JSON::PP->new->ascii->allow_nonref->encode("\n\n" . $t); print substr($j, 1, -1)')"
+  body_json="${body_json}${log_json}"
+fi
+payload="{\"title\":\"$(esc "$summary")\",\"body\":\"${body_json}\"}"
+code="$(printf '%s' "$payload" | curl -sS -o /dev/null -w '%{http_code}' -X POST "$url" \
   -H "Content-Type: application/json" ${tok:+-H "X-Localm-Token: $tok"} \
-  -d "$payload" 2>/dev/null || echo 000)"
+  --data-binary @- 2>/dev/null || echo 000)"
 if [ "$code" = "201" ] || [ "$code" = "200" ]; then
   echo "  Sent to the maintainer. Thank you!"
 else

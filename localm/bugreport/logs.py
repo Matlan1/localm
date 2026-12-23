@@ -6,12 +6,7 @@ event-loop hang traces matched to a run.
 from __future__ import annotations
 
 import localm.bugreport as _br
-
-
-# Outer safety cap on how much of the raw log FILE is even read before digesting -
-# a per-run debug log is not expected to reach this, but a pathological long-lived
-# run must not make digest-building read (and regex-scan) an unbounded file.
-_LOG_TAIL_READ_BYTES = 2_000_000
+from localm.bugreport.attachments import REPORT_MAX_CHARS
 
 
 def _find_run_log(home=None, pid=None):
@@ -103,7 +98,7 @@ def _no_log_reason(home, pid) -> str:
     return _LOG_UNAVAILABLE_NO_FILE
 
 
-def _recent_log_tail_result(home=None, pid=None, max_chars: int = 6000) -> tuple:
+def _recent_log_tail_result(home=None, pid=None, max_chars: int = REPORT_MAX_CHARS) -> tuple:
     """``(digest, unavailable_reason)`` - the digest _recent_log_tail returns,
     plus WHY it is empty when it is empty.
 
@@ -115,19 +110,8 @@ def _recent_log_tail_result(home=None, pid=None, max_chars: int = 6000) -> tuple
         if chosen is None:
             return "", _no_log_reason(home, pid)
         raw = chosen.read_text(encoding="utf-8", errors="replace")
-        from localm._log_digest import build_digest, latest_header_epoch
-        truncated = len(raw) > _br._LOG_TAIL_READ_BYTES
-        floor = None
-        if truncated:
-            floor = latest_header_epoch(raw[:-_br._LOG_TAIL_READ_BYTES])
-            raw = raw[-_br._LOG_TAIL_READ_BYTES:]
-        # start_tainted=truncated: a truncated tail can start mid-way through a
-        # debug_content_enabled() write with no header of its own, so
-        # build_digest must not trust whatever it finds first; floor is the
-        # latest header timestamp of the part cut off.
-        return _br._scrub_secrets(
-            build_digest(raw, max_chars=max_chars, start_tainted=truncated,
-                         start_floor=floor)), ""
+        from localm._log_digest import build_digest
+        return _br._scrub_secrets(build_digest(raw, max_chars=max_chars)), ""
     except Exception as e:
         # Swallowed: collecting a log must never break the report it is attached
         # to. The caller is TOLD instead, so an unreadable log stays
@@ -135,7 +119,7 @@ def _recent_log_tail_result(home=None, pid=None, max_chars: int = 6000) -> tuple
         return "", f"the log file could not be read ({_log_failure_reason(e)})"
 
 
-def _recent_log_tail(home=None, pid=None, max_chars: int = 6000) -> str:
+def _recent_log_tail(home=None, pid=None, max_chars: int = REPORT_MAX_CHARS) -> str:
     """A digest of the crashed run's OWN log, matched by the pid embedded in the
     log filename (localm_<date>_<time>_<pid>.log): EVERY warning/error (with its
     full traceback) from the whole run, with runs of near-duplicate benign lines
@@ -188,7 +172,7 @@ def run_freezes(home=None, *, pid=None) -> list:
         return []
 
 
-def _recent_hang_traces_result(home=None, max_chars: int = 8000, *, pid=None) -> tuple:
+def _recent_hang_traces_result(home=None, max_chars: int = 20_000, *, pid=None) -> tuple:
     """The freezes captured by the run being reported, from all of its hang files
     (``<logs>/hang_<date>_<pid>.log``): the newest one with its stacks, cut to
     about *max_chars*, then one line per earlier freeze
@@ -227,7 +211,7 @@ def _recent_hang_traces_result(home=None, max_chars: int = 8000, *, pid=None) ->
         return "", f"the hang trace could not be read or scrubbed ({type(e).__name__})"
 
 
-def _recent_hang_traces(home=None, max_chars: int = 8000, *, pid=None) -> str:
+def _recent_hang_traces(home=None, max_chars: int = 20_000, *, pid=None) -> str:
     """The trace of ``_recent_hang_traces_result`` alone."""
     return _recent_hang_traces_result(home, max_chars, pid=pid)[0]
 
