@@ -1022,8 +1022,8 @@ class PluginHost:
     def caller_principal(self, request: Any) -> Optional[str]:
         """A stable, opaque identity for the key behind *request* (the same
         SHA-256 the keystore stores, never the key itself), identical for the
-        bearer header and the session cookie. None in open mode or when no
-        valid key is presented."""
+        bearer header and the session cookie. None in open mode; raises 401
+        when a key is configured and the request's key does not resolve."""
         from localm.inference.http_server import principal_id
         return principal_id(request)
 

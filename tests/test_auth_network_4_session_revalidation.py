@@ -14,6 +14,8 @@ everywhere else auth is enforced (``_enforce_request`` / ``caller_scopes`` /
 ``effective_fs_access``, which all go through ``_principal_from_token``).
 """
 
+from fastapi import HTTPException
+import pytest
 from starlette.requests import Request
 
 from localm import auth, scopes, sessions
@@ -59,7 +61,9 @@ def test_revoked_key_session_no_longer_resolves_a_principal(monkeypatch):
     sessions._save(stale_records)
     assert sessions.lookup(sid) is not None  # confirm the stale session round-trips
 
-    assert principal_id(_cookie_request(sid)) is None
+    with pytest.raises(HTTPException) as refusal:
+        principal_id(_cookie_request(sid))
+    assert refusal.value.status_code == 401
 
 
 def test_admin_owner_session_exempt_from_key_liveness(monkeypatch):
