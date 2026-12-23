@@ -25,8 +25,14 @@ if sys.platform != "darwin":
 _ROOT = Path(__file__).resolve().parents[1]
 
 _RUNNER = """
-import os, sys, webbrowser
+import os, signal, sys, webbrowser
 sys.path.insert(0, sys.argv.pop(1))
+install = signal.signal
+def watch(number, handler):
+    if number == signal.SIGINT and str(getattr(handler, "__module__", "")).startswith("webview."):
+        print("LIBRARY CTRL-C HANDLER INSTALLED", flush=True)
+    return install(number, handler)
+signal.signal = watch
 def refuse(*args, **kwargs):
     print("BLOCKED browser launch", flush=True)
     return True
@@ -100,7 +106,9 @@ def test_ctrl_c_stops_localm_with_the_app_window_open(tmp_path):
         assert ended == [0], tail()
         assert after.count("Stopping localm") == 1, after[-3000:]
         assert not _port_up(port)
-        assert "BLOCKED browser launch" not in tail()
+        assert b"BLOCKED browser launch" not in output
+        assert b"LIBRARY CTRL-C HANDLER INSTALLED" not in output, (
+            "pywebview's own Ctrl+C handler still runs:\n" + tail())
     finally:
         if not ended:
             os.killpg(pid, signal.SIGKILL)
