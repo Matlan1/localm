@@ -2603,10 +2603,11 @@ def update_registry(mutator: Callable[[dict], None]) -> dict:
         previous = {name: {k: entry.get(k) for k in ("id", model_ids.FORMER_KEY)}
                     for name, entry in reg.items() if isinstance(entry, dict)}
         mutator(reg)
-        for entry in reg.values() if written else ():
-            for field in ("path", "mmproj"):
-                if isinstance(entry, dict) and isinstance(entry.get(field), str):
-                    entry[field] = written(entry[field])
+        if written:
+            for entry in reg.values():
+                for field in ("path", "mmproj"):
+                    if isinstance(entry, dict) and isinstance(entry.get(field), str):
+                        entry[field] = written(entry[field])
         model_ids.ensure_ids(reg, previous)
         model_ids.follow_bases(reg, model_ids.build_index(reg))
         lock.assert_held()

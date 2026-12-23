@@ -58,7 +58,8 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
         if req.always is not None:
             await loop.run_in_executor(
                 get_plugin_executor(), models_folder.set_always, home, req.always)
-        kept = {True: ["--delete-files"], False: ["--keep-files"]}.get(req.delete_file, [])
+        kept = [] if req.delete_file is None else [
+            "--delete-files" if req.delete_file else "--keep-files"]
         job = jobs.start_cli("remove", ["rm", *names, "--yes", *kept],
                              owner=principal_id(request))
         return {"job_id": job.id}
