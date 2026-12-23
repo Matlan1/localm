@@ -144,9 +144,9 @@ def test_a_file_given_by_single_tests_counts_as_loaded(suite):
 def test_verify_every_file_names_what_was_left_out_loaded_twice_or_is_foreign(tmp_path):
     tests = tmp_path / "tests"
     (tests / "sub").mkdir(parents=True)
-    for name in ("test_a.py", "sub/test_b.py", "helper.py"):
+    for name in ("test_a.py", "sub/b_test.py", "helper.py"):
         (tests / name).touch()
-    a, b = "tests/test_a.py", "tests/sub/test_b.py"
+    a, b = "tests/test_a.py", "tests/sub/b_test.py"
     assert _shard.every_test_file(tests) == [b, a]
     assert _shard.verify_every_file([{"files": [a]}, {"files": [b]}], tests) == []
     assert _shard.verify_every_file([{"files": [a]}, {"files": []}], tests) == [f"{b} was loaded by no shard"]

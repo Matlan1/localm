@@ -100,8 +100,10 @@ def assign(node_ids: Iterable[str], default: float, durations: dict[str, float],
 
 
 def every_test_file(tests: Path = TESTS_DIR) -> list[str]:
-    """Every test file under *tests*, as pytest names it from the folder above."""
-    return sorted(p.relative_to(tests.parent).as_posix() for p in tests.rglob("test_*.py"))
+    """Every file under *tests* that pytest collects tests from by its default
+    names, as pytest names it from the folder above."""
+    return sorted({p.relative_to(tests.parent).as_posix()
+                   for name in ("test_*.py", "*_test.py") for p in tests.rglob(name)})
 
 
 def verify_every_file(parts: list[dict], tests: Path = TESTS_DIR) -> list[str]:
