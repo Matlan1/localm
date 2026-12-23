@@ -13,6 +13,7 @@ import assert from "node:assert/strict";
 import { JSDOM } from "jsdom";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { dirname, join } from "node:path";
+import { giveCatalog } from "./catalog.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const BROWSER_JS = join(HERE, "..", "localm", "plugins", "builtin", "browser",
@@ -42,6 +43,7 @@ function makeEnv(server) {
     `<!DOCTYPE html><html><body><main id="main"></main></body></html>`,
     { url: "http://localhost:8642/" });
   const win = dom.window;
+  giveCatalog(win);
   const calls = [];
   win.fetch = async (url, opts = {}) => {
     const u = String(url);
@@ -304,7 +306,7 @@ test("without the browser extra the tab says how to install it", async () => {
   await tab.show();
   await until(() => !tab.setup.hidden, "the notice");
 
-  assert.match(textOf(tab), /pip install "localm\[browser\]"/);
+  assert.match(textOf(tab), /Install dependencies on the browser plugin's row/);
   assert.equal(tab.buttons().length, 0);
 });
 

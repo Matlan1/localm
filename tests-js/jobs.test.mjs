@@ -14,6 +14,7 @@ import assert from "node:assert/strict";
 import { JSDOM } from "jsdom";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { dirname, join } from "node:path";
+import { giveCatalog } from "./catalog.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const JOBS_JS = join(HERE, "..", "localm", "plugins", "builtin", "jobs", "static", "jobs.js");
@@ -53,6 +54,7 @@ function makeEnv({ jobs = [JOB], models = MODELS, active = "chat-model",
     `<!DOCTYPE html><html><body><main id="main"></main></body></html>`,
     { url: "http://localhost:8642/" });
   const win = dom.window;
+  giveCatalog(win);
   const calls = [];
 
   win.confirm = () => { throw new Error("the browser's own confirm() must not be used"); };
