@@ -172,6 +172,17 @@ class TestTheComputeBufferIsCharged:
         b = self._with(tmp_path, live=1_600_000, measured={8192: 1_600_000})
         assert b._compute_growth_bytes(8192) == 0
 
+    @pytest.mark.parametrize("outside,added", [
+        (0, 600_000),              # all of the live buffer is on the card
+        (400_000, 1_000_000),      # part of it was created outside
+        (1_000_000, 1_600_000),    # all of it was
+        (2_000_000, 1_600_000),    # more was refused than the live buffer is
+    ])
+    def test_only_the_live_buffer_on_the_card_counts_as_held(self, tmp_path, outside, added):
+        b = self._with(tmp_path, live=1_000_000, measured={8192: 1_600_000})
+        b._llm._born_outside = outside
+        assert b._compute_growth_bytes(8192) == added
+
     def test_an_unlogged_live_buffer_charges_the_target_whole(self, tmp_path):
         b = self._with(tmp_path, live=None, measured={8192: 1_600_000})
         assert b._compute_growth_bytes(8192) == 1_600_000

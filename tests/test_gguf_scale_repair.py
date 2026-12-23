@@ -710,3 +710,77 @@ def test_a_model_without_a_current_scan_is_not_scanned_by_its_repair(home, tmp_p
 
     assert entry()["integrity"]["stamp"] == record["stamp"]
     assert model_scan.integrity_state(entry(), src)[0] == model_scan.STATE_STALE
+
+
+def _reading_refuses(monkeypatch, src):
+    """A runtime reading that refuses *src* and answers for any other file."""
+    from localm.inference.backends.llamacpp import _measured
+    asked = []
+
+    def read(params, n_ctx):
+        asked.append(params["model_path"])
+        if params["model_path"] == str(src):
+            return None, _MISSING
+        return "figures", ""
+    monkeypatch.setattr(_measured, "read", read)
+    return asked
+
+
+def _sized_by_reading(tmp_path, monkeypatch, src, loads, figures):
+    backend = _backend(tmp_path, monkeypatch, src, loads)
+    monkeypatch.setattr(backend, "_effective_gpu_layers",
+                        lambda: figures.append(backend._measured_read(99, 0, 4096)) or 0)
+    return backend
+
+
+def test_a_reading_refused_for_a_missing_scale_repairs_before_sizing(tmp_path, home, monkeypatch):
+    src = tmp_path / "m.gguf"
+    _build(src, _TENSORS)
+    asked = _reading_refuses(monkeypatch, src)
+    loads, figures = [], []
+    backend = _sized_by_reading(tmp_path, monkeypatch, src, loads, figures)
+    backend.load()
+    copy = str(repair.existing_repaired_copy(src).path)
+    assert asked == [str(src), copy]
+    assert figures == ["figures"] and loads == [copy]
+    assert backend._reading_failed is False
+    asked.clear()
+    _sized_by_reading(tmp_path, monkeypatch, src, [], []).load()
+    assert asked == [copy]
+
+
+def test_a_reading_outside_a_load_repairs_nothing(tmp_path, home, monkeypatch):
+    src = tmp_path / "m.gguf"
+    _build(src, _TENSORS)
+    asked = _reading_refuses(monkeypatch, src)
+    backend = GgufBackend(str(src))
+    assert backend._measured_read(99, 0, 4096) is None
+    assert asked == [str(src)] and backend._reading_failed is True
+    assert repair.existing_repaired_copy(src) is None
+
+
+def test_superseding_a_load_during_the_repair_before_sizing_cancels_it(tmp_path, home, monkeypatch):
+    src = tmp_path / "m.gguf"
+    _build(src, _TENSORS)
+    _reading_refuses(monkeypatch, src)
+    loads = []
+    backend = _sized_by_reading(tmp_path, monkeypatch, src, loads, [])
+    cancel = threading.Event()
+    cancel.set()
+    backend.set_load_cancel(cancel)
+    with pytest.raises(ModelLoadCancelled):
+        backend.load()
+    assert loads == [] and repair.existing_repaired_copy(src) is None
+
+
+def test_the_fit_figures_read_an_existing_copy_and_write_none(tmp_path, home, monkeypatch):
+    from localm.inference.backends.llamacpp import _measured
+    src = tmp_path / "m.gguf"
+    _build(src, _TENSORS)
+    asked = []
+    monkeypatch.setattr(_measured, "cached", lambda params, n_ctx: asked.append(params["model_path"]))
+    _measured.estimate_for_file(str(src), 4096, 99, 0, measure=False)
+    assert asked == [str(src)] and repair.existing_repaired_copy(src) is None
+    copy = repair.ensure_repaired_copy(src).path
+    _measured.estimate_for_file(str(src), 4096, 99, 0, measure=False)
+    assert asked[-1] == str(copy)

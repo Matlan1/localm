@@ -82,6 +82,9 @@ MTP_DRAFT_SCORE_BYTES = 4
 
 # VRAM the MTP draft context takes beyond its KV cache and per-row buffers.
 MTP_DRAFT_COMPUTE_MARGIN_BYTES = 384 * 1024 * 1024
+# Compute buffer beside the logits of one micro batch, in the estimate used when
+# the runtime's reading fails.
+COMPUTE_GRAPH_BYTES = 256 * 1024 * 1024
 
 
 def _sysstats():
@@ -943,8 +946,44 @@ class VramSizingMixin:
         them. It also absorbs the two residuals a free-proportional split leaves
         behind: layers are integral, so a device can receive at most one layer
         more than its exact share, and the free reading is a snapshot another
-        process can invalidate between the probe and the load."""
-        return self._VRAM_OVERHEAD_BYTES * max(1, int(devices or 1)) + self._moe_cache_charge()
+        process can invalidate between the probe and the load.
+
+        On one device, after a memory reading of this load has failed, the
+        constant is raised to :meth:`_logits_overhead_bytes` when that is
+        larger."""
+        overhead = self._VRAM_OVERHEAD_BYTES * max(1, int(devices or 1))
+        if int(devices or 1) <= 1 and self._reading_failed:
+            overhead = max(overhead, self._logits_overhead_bytes())
+        return overhead + self._moe_cache_charge()
+
+    # True once a memory reading of the current load has failed.
+    _reading_failed = False
+
+    def _logits_overhead_bytes(self) -> int:
+        """Video memory of a context beside its KV cache, from the file's
+        header: the logits of one micro batch (``min(n_ctx, _MAX_BATCH)`` rows
+        of the vocabulary), ``COMPUTE_GRAPH_BYTES`` for the rest of the compute
+        buffer and ``_measured.runtime_context_bytes``. 0 when the header gives
+        no vocabulary size. Never raises."""
+        try:
+            from localm.inference.backends.llamacpp._split_fit import logits_buffer_bytes
+            from localm.model_manager.gguf import _gguf_split_layout_meta
+            from . import _measured
+            meta = _gguf_split_layout_meta(Path(self.model_path))
+            if not meta or not meta[1]:
+                return 0
+            return (logits_buffer_bytes(meta[1], self.n_ctx, max_batch=self._MAX_BATCH)
+                    + COMPUTE_GRAPH_BYTES + _measured.runtime_context_bytes())
+        except Exception as exc:
+            from localm.debuglog import logger as _dbg
+            _dbg.debug("logits overhead not read (%s)", type(exc).__name__)
+            return 0
+
+    def _repair_for_reading(self, why: str) -> bool:
+        """Whether the file a memory reading failed on with *why* was repaired,
+        so the reading is to be made again. False here; the GGUF backend
+        overrides it."""
+        return False
 
     # Largest n_batch/n_ubatch llama.py gives a context: n_batch = min(n_ctx,
     # this), n_ubatch = n_batch.
@@ -2882,7 +2921,9 @@ class VramSizingMixin:
         """Bytes the compute buffer of a context of *n_ctx* tokens adds to the
         live context's: the buffer llama.cpp reserves for *n_ctx* cells,
         measured before the context is created (``LlamaCpp.measure_compute_buffer``),
-        less the live context's logged one (all of it when that was not logged),
+        less the part of the live context's logged one that is in video memory
+        (the logged size less what the video memory guard let be created outside
+        it; all of the target when that was not logged),
         never below 0. With *measure* False it creates no measuring context
         when the sizes measured so far give an estimate
         (``LlamaCpp.compute_buffer_estimate``). 0 when the target cannot be
@@ -2907,6 +2948,9 @@ class VramSizingMixin:
             _dbg.debug("compute buffer of the %d-token context not measured (%s)",
                        n_ctx, type(exc).__name__)
             target, live = None, None
+        outside = getattr(llm, "_born_outside", 0)
+        if live is not None and isinstance(outside, int):
+            live = max(0, live - outside)
         if target is None:
             if not self._compute_unmeasured_warned:
                 self._compute_unmeasured_warned = True
@@ -3518,6 +3562,11 @@ class VramSizingMixin:
             return None
         from . import _measured
         figures, why = _measured.read(params, int(n_ctx))
+        if figures is None and self._repair_for_reading(why):
+            params = build(int(gpu_layers), int(n_cpu_moe), int(n_ctx))
+            figures, why = _measured.read(params, int(n_ctx))
+        if figures is None:
+            self._reading_failed = True
         if figures is None and why not in VramSizingMixin._measured_refusals:
             VramSizingMixin._measured_refusals.add(why)
             from localm.debuglog import logger as _dbg
@@ -3791,6 +3840,7 @@ class VramSizingMixin:
             # nothing that reaches this needs them (auto >= 99 skips the notice).
             return _AutoLayerBudget(self._DEFAULT_GPU_LAYERS, free, total, 0, 0, 0,
                                      split_devices)
+        failed_before = self._reading_failed
         # Only the EXISTENCE check above needs the raw file size; an n_cpu_moe
         # load's pinned expert weights never draw on this budget.
         auto_moe = int(getattr(self, "n_cpu_moe", 0) or 0) <= 0
@@ -3847,6 +3897,9 @@ class VramSizingMixin:
             layers = max(0, min(self._DEFAULT_GPU_LAYERS, int(fraction * layer_count)))
         if split_devices == 1:
             found = self._measured_layer_fit(free, max(layers, 1), moe_cpu_layers)
+            if found is None and self._reading_failed and not failed_before:
+                # The estimate above was made before the reading failed.
+                return self._layers_budget(reading)
             if found is not None:
                 layers, figures = found
                 if figures is not None:

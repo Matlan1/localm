@@ -1199,3 +1199,57 @@ def test_the_layer_search_fits_the_reserve_the_compute_buffer_leaves(sized, monk
     layers, _figures_read = sized._measured_layer_fit(9000 * MIB, 40, 0)
     overhead_mib = max(flat_mib, compute_mib + 300)
     assert layers == (9000 - overhead_mib) // 270
+
+
+# ---- the estimate after a reading that failed ---------------------------------
+
+_BIG_VOCAB = 248320
+
+
+def _logits(rows, vocab=_BIG_VOCAB):
+    return rows * vocab * 4
+
+
+_REAL_MEASURED_READ = VramSizingMixin._measured_read
+
+
+@pytest.fixture
+def unread(sized, monkeypatch):
+    """:func:`sized` with a runtime whose reading fails and a file of a large
+    vocabulary."""
+    monkeypatch.setattr(VramSizingMixin, "_measured_read", _REAL_MEASURED_READ)
+    monkeypatch.setattr(_measured, "read", lambda params, n_ctx: (None, "refused"))
+    monkeypatch.setattr(_measured, "runtime_context_bytes", lambda: 300 * MIB)
+    monkeypatch.setattr("localm.model_manager.gguf._gguf_split_layout_meta",
+                        lambda path: (LAYERS, sized.vocab))
+    monkeypatch.setattr(sized, "_measure_params",
+                        lambda layers, moe, ctx: {"model_path": "m"})
+    sized.vocab = _BIG_VOCAB
+    return sized
+
+
+def test_a_failed_reading_charges_the_logits_of_one_micro_batch(unread):
+    floor = _logits(2048) + (256 + 300) * MIB
+    budget = unread._auto_gpu_layers_budget()
+    assert budget.overhead == floor > unread._VRAM_OVERHEAD_BYTES
+    weights = 9000 * MIB - budget.kv - floor
+    assert budget.layers == int(weights / (250 * LAYERS * MIB) * LAYERS)
+
+
+def test_the_logits_rows_follow_a_context_smaller_than_the_micro_batch(unread):
+    unread.n_ctx = 1024
+    assert unread._logits_overhead_bytes() == _logits(1024) + (256 + 300) * MIB
+
+
+def test_a_small_vocabulary_keeps_the_flat_overhead(unread):
+    unread.vocab = 32000
+    assert unread._auto_gpu_layers_budget().overhead == unread._VRAM_OVERHEAD_BYTES
+
+
+def test_a_split_keeps_the_flat_overhead_after_a_failed_reading(unread):
+    unread._reading_failed = True
+    assert unread._split_overhead_bytes(2) == 2 * unread._VRAM_OVERHEAD_BYTES
+
+
+def test_nothing_is_raised_before_a_reading_has_failed(unread):
+    assert unread._split_overhead_bytes(1) == unread._VRAM_OVERHEAD_BYTES
