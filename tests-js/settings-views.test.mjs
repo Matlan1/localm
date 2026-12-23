@@ -34,7 +34,8 @@ function fields(view, custom) {
 
 const MEDIA = { plugins: ["image", "music"].map((plugin) => ({
   plugin, label: plugin,
-  fields: [{ key: "native_steps", widget: "text", label: "Steps", help: "", value: "", is_override: false }],
+  fields: ["native_steps", "native_cfg"].map((key) => (
+    { key, widget: "text", label: key, help: "", value: "", is_override: false })),
 })) };
 
 let PATCHES = [];
@@ -174,7 +175,7 @@ test("the number of further settings is the number that Advanced adds", async ()
 
 test("dictation is in Basic only while its plugin is active", async () => {
   const off = await setup({ view: "basic" });
-  assert.equal(off.shown("f:voice_stt_language"), false);
+  assert.ok(off.item("f:voice_stt_language").classList.contains("view-hidden"));
 
   const on = await setup({ view: "basic",
     plugins: [{ name: "voice", active: true, installed: true, enabled: true }] });
@@ -201,12 +202,12 @@ test("switching the view stores it on the server and changes no setting", async 
 });
 
 test("a view that could not be saved is said, and stays on the page", async () => {
-  const { press, shown, doc } = await setup({ view: "basic", patchStatus: 500 });
+  const { press, shown, $ } = await setup({ view: "basic", patchStatus: 500 });
 
   press("advanced");
   await drain();
   assert.ok(shown("f:n_ctx"));
-  assert.match(doc.body.textContent, /could not be saved/);
+  assert.match($("toast").textContent, /The view changed on this page, but it could not be saved/);
 });
 
 test("a caller who may not store it keeps the view in this browser", async () => {
@@ -380,6 +381,7 @@ test("saving one media box keeps the view", async () => {
   item("m:image:native_steps").closest(".media-subsection").querySelector(".media-save").click();
   await drain(30);
   assert.ok(shown("m:image:native_steps"));
+  assert.equal(shown("m:image:native_cfg"), false, "the box is drawn again in the view");
   assert.equal(shown("m:music:native_steps"), false);
 });
 
@@ -444,7 +446,8 @@ test("the view can be chosen only once the stored one is known", async () => {
   open();
   await drain(30);
   assert.deepEqual(PATCHES, [], "the stored ticks were not overwritten");
-  assert.equal($("settings-views").querySelector('[aria-pressed="true"]').dataset.view, "custom");
+  assert.equal($("settings-views").querySelector('[data-view="custom"]').getAttribute("aria-pressed"), "true",
+    "the stored view is in force");
   assert.ok(shown("f:mode"));
   press("basic");
   await drain();
