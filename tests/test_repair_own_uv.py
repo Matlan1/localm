@@ -109,6 +109,18 @@ def test_the_next_repair_deletes_a_copy_a_killed_run_left(own, monkeypatch):
     assert not left.exists()
 
 
+def test_a_copy_that_cannot_be_deleted_is_said_and_logged(own, monkeypatch, caplog):
+    def busy(path, *_a, **_kw):
+        raise PermissionError("in use")
+
+    said: list = []
+    with monkeypatch.context() as patch:
+        patch.setattr(updater_parts.shutil, "rmtree", busy)
+        updater_parts._drop_uv_copy(said.append)
+    assert len(said) == 1 and "could not be deleted: in use" in said[0]
+    assert said[0] in [r.getMessage() for r in caplog.records]
+
+
 def test_a_uv_outside_the_venv_runs_as_it_is(own, tmp_path):
     outside = tmp_path / "elsewhere" / "uv.exe"
     with updater_parts._uv_outside([str(outside), "sync"], own / ".venv",

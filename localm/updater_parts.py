@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import os
 import shutil
 import subprocess
@@ -358,7 +359,7 @@ def _repair_record(root: Path, uc, copy: Path):
 
 def _drop_uv_copy(say: Callable) -> None:
     """Delete the copy of uv a repair runs (:func:`_uv_outside`), also one a killed run
-    left. One that cannot be deleted is said through *say*."""
+    left. One that cannot be deleted is said through *say* and logged."""
     from localm import updater
     folder = updater._updates_dir() / REPAIR_UV
     try:
@@ -366,7 +367,9 @@ def _drop_uv_copy(say: Callable) -> None:
     except FileNotFoundError:
         pass
     except OSError as e:
-        say(f"The copy of uv in {folder} could not be deleted: {e}")
+        line = f"The copy of uv in {folder} could not be deleted: {e}"
+        logging.getLogger("localm").warning(line)
+        say(line)
 
 
 @contextlib.contextmanager
