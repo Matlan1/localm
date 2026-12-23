@@ -839,6 +839,116 @@ def test_the_shard_plugin_stays_on_the_command_line_when_the_paths_go_to_an_argf
     assert seen == [[sys.executable, "-m", "pytest", *inline, "tests/test_a.py"]]
 
 
+# --- test files only a scan of the checkout selects ----------------------------
+
+_SCANS = {
+    "tests/test_scan.py": (
+        "from pathlib import Path\nROOT = Path(__file__).parents[1]\n\n\n"
+        "def test_reads():\n    assert list(ROOT.rglob('*'))\n\n\ndef test_other():\n    pass\n"),
+    "tests/test_text.py": (
+        "from pathlib import Path\nROOT = Path(__file__).parents[1]\n\n\n"
+        "class TestT:\n    def test_reads(self):\n        assert sorted(ROOT.rglob('*'))\n\n"
+        "    def test_other(self):\n        pass\n"),
+}
+
+
+@pytest.fixture
+def scans(rat, repo, monkeypatch):
+    """Two scanning test files, the second one a text scan, with the selector's lines for them."""
+    for path, source in _SCANS.items():
+        (repo / path).write_text(source, encoding="utf-8")
+    (repo / "tests" / "_tree_walks.py").write_bytes((REPO_ROOT / "tests" / "_tree_walks.py").read_bytes())
+    monkeypatch.setattr(rat, "REPO", repo)
+    monkeypatch.setattr(rat.affected_tests, "_TEXT_SCANS", {"tests/test_text.py": "reads text only"})
+    return _why("tests/test_a.py  # imports localm.a", "tests/test_scan.py  # [scan] walks localm/*.py",
+                "tests/test_text.py  # [scan] parses localm/*.py")
+
+
+def test_a_file_only_the_scan_selects_runs_its_reading_tests(rat, repo, monkeypatch, scans):
+    status, _, text, plan, _ = _plan(rat, monkeypatch, repo, _cp(0, scans, "3 of 9"))
+    assert status == 0
+    assert plan["scans"] == {"tests/test_scan.py": {"tests": ["test_reads"], "linux_only": False},
+                             "tests/test_text.py": {"tests": ["TestT::test_reads"], "linux_only": True}}
+    assert plan["parts"] == {"linux": [["tests/test_a.py", "tests/test_scan.py", "tests/test_text.py"]],
+                             "win32": [["tests/test_a.py", "tests/test_scan.py"]]}
+    assert "2 of them run only their tests that read the source, 1 of these on Linux only" in text
+
+
+@pytest.mark.parametrize("platform,given", [
+    ("linux", ["tests/test_a.py", "tests/test_scan.py::test_reads", "tests/test_text.py::TestT::test_reads"]),
+    ("win32", ["tests/test_a.py", "tests/test_scan.py::test_reads"])])
+def test_a_shard_gives_pytest_the_reading_tests(rat, repo, monkeypatch, scans, platform, given):
+    _plan(rat, monkeypatch, repo, _cp(0, scans, "3 of 9"))
+    monkeypatch.setattr(rat.sys, "platform", platform)
+    status, run_pytest, _ = _shard(rat, monkeypatch, repo, repo / "plan" / "plan.json", ["--shard", "1"])
+    assert status == 0
+    assert run_pytest.call_args.args[0][:-4] == given
+
+
+def test_the_gate_accepts_what_pytest_really_ran_for_a_plan_with_scans(rat, repo, monkeypatch, scans, capsys):
+    """Plan, shard and verdict in a row, with the real pytest and the real shard plugin."""
+    real = rat._run_pytest
+    (repo / "pytest.ini").write_text("[pytest]\nmarkers =\n    integration: x\n", encoding="utf-8")
+    (repo / "tests" / "test_a.py").write_text("def test_whole():\n    pass\n", encoding="utf-8")
+    (repo / "tests" / "__init__.py").touch()
+    (repo / "tests" / "_shard.py").write_bytes((REPO_ROOT / "tests" / "_shard.py").read_bytes())
+    _plan(rat, monkeypatch, repo, _cp(0, scans, "3 of 9"))
+    monkeypatch.setattr(rat, "_run_pytest", real)
+    monkeypatch.setattr(rat, "_PYTEST_ARGS", ["-m", "not integration", "-n", "0", "-p", "no:cacheprovider"])
+    monkeypatch.setenv("PYTHONPATH", str(repo))
+    plan, out = repo / "plan" / "plan.json", repo / "shard-out"
+    assert rat.main(["--plan", str(plan), "--shard-out", str(out), "--shard", "1"]) == 0
+    ran = json.loads((out / "ids-1.json").read_text(encoding="utf-8"))["selected"]
+    text_scan = [] if sys.platform == "win32" else ["tests/test_text.py::TestT::test_reads"]
+    assert ran == ["tests/test_a.py::test_whole", "tests/test_scan.py::test_reads", *text_scan]
+    (out / "status-1.txt").write_text("success\n", encoding="utf-8")
+    verdict = rat.main(["--collect", str(out), "--plan", str(plan), "--plan-result", "success"])
+    assert verdict == 0, capsys.readouterr().out
+
+
+def test_a_file_selected_otherwise_or_failed_before_runs_whole(rat, repo, scans):
+    selection = rat.parse_selection(0, scans.replace("[scan] walks", "imports localm.b; walks"), "", repo)
+    assert sorted(selection.scans) == ["tests/test_text.py"]
+    assert rat.with_also(selection, ["tests/test_text.py"]).scans == {}
+
+
+def test_a_carried_scan_stays_a_scan_and_a_failed_or_changed_file_runs_whole(rat, repo, monkeypatch, scans):
+    """A later push after a cancelled run: both scanning files are carried over,
+    tests/test_scan.py failed there, and the change since selects tests/test_a.py."""
+    def selected(depth, base, files, only=None):
+        lines = _why("tests/test_a.py  # imports localm.a") if only else scans
+        return rat.parse_selection(0, lines, "", repo)
+    monkeypatch.setattr(rat, "select", selected)
+    since, plan = repo / "since.json", repo / "plan.json"
+    text = {"tests": ["TestT::test_reads"], "linux_only": True}
+
+    def planned(failed, also):
+        since.write_text(json.dumps({"base": "b" * 40, "also": also, "failed": failed, "only": ["localm/a.py"]}),
+                         encoding="utf-8")
+        assert rat.main(["--plan-out", str(plan), "--since", str(since)]) == 0
+        return json.loads(plan.read_text(encoding="utf-8"))
+    both = ["tests/test_scan.py", "tests/test_text.py"]
+    assert planned([], both)["scans"] == {
+        "tests/test_scan.py": {"tests": ["test_reads"], "linux_only": False}, "tests/test_text.py": text}
+    assert planned(["tests/test_scan.py"], both)["scans"] == {"tests/test_text.py": text}
+    assert planned([], ["tests/test_a.py", "tests/test_text.py"])["scans"] == {"tests/test_text.py": text}
+
+
+def test_a_shard_left_without_a_file_on_one_platform_runs_nothing_and_passes(rat, repo, monkeypatch, scans):
+    _plan(rat, monkeypatch, repo, _cp(0, _why("tests/test_text.py  # [scan] parses localm/*.py"), "1 of 9"))
+    plan = repo / "plan" / "plan.json"
+    assert json.loads(plan.read_text(encoding="utf-8"))["parts"] == {
+        "linux": [["tests/test_text.py"]], "win32": [[]]}
+    monkeypatch.setattr(rat.sys, "platform", "win32")
+    status, run_pytest, text = _shard(rat, monkeypatch, repo, plan, ["--shard", "1"])
+    assert status == 0
+    run_pytest.assert_not_called()
+    assert "No test file of the plan is left for this shard" in text
+    (repo / "shard-out" / "status-1.txt").write_text("success\n", encoding="utf-8")
+    monkeypatch.setattr(rat, "_verify_shards", lambda directory, count: (0, "fine"))
+    assert rat.main(["--collect", str(repo / "shard-out"), "--plan", str(plan), "--plan-result", "success"]) == 0
+
+
 # --- the sharded gate: the verdict --------------------------------------------
 
 _REAL_FILES = sorted(p.relative_to(REPO_ROOT).as_posix() for p in (REPO_ROOT / "tests").glob("test_*.py"))

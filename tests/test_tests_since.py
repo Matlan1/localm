@@ -287,6 +287,20 @@ def test_a_shard_of_whole_files_that_never_listed_its_tests_leaves_every_file_of
     assert left["done"] == {os_: sorted([A1, A2, B1]) for os_ in _OS}
 
 
+def test_a_file_a_system_does_not_run_is_not_missed_there():
+    """The plan deals tests/test_b.py to Linux only; the Windows shards never load it."""
+    commit = {("ubuntu-latest", 1): ("success", [A1, A2, B1], ""), ("windows-latest", 1): ("success", [A1, A2], "")}
+    api = _gate_runs({SHA: commit}, _PLAN, whole_files=True)
+
+    def dealt(path, **kwargs):
+        if path.endswith("/1000/zip"):
+            return _zip("plan.json", {"mode": "selected", "paths": _PLAN,
+                                      "parts": {"linux": [_PLAN], "win32": [["tests/test_a.py"]]}})
+        return api(path, **kwargs)
+    left = ts.passed_at(SHA, [{"id": 1}], "o/r", dealt)
+    assert (left["carried"], left["failed"]) == (set(), set())
+
+
 def test_a_shard_without_its_ids_leaves_every_file_of_the_plan():
     left = _passed(_both(("success", [A1, B1], ""), ("cancelled", None, "")))
     assert left["carried"] == set(_PLAN)
