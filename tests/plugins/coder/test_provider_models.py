@@ -1,16 +1,19 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The models a provider key offers, and which one a session uses."""
+import socket
 from types import SimpleNamespace
 
 import click
 import pytest
 from click.core import ParameterSource
+from click.testing import CliRunner
 
 from localm.plugins.coder import model_catalog
 from localm.plugins.coder.audit import SessionMode
 from localm.plugins.coder.cli import _main as cli_main
 from localm.plugins.coder.cli import repl
 from localm.plugins.coder.backends.http import (
+    HTTPBackend,
     make_anthropic_backend,
     make_openai_backend,
 )
@@ -474,3 +477,129 @@ def test_a_doctor_run_with_machine_output_says_it_on_stderr(keyed, tmp_path, cap
     assert said.out == ""
     assert "Anthropic has no model claude-fable-8" in " ".join(said.err.split())
     assert backend.model_id == "claude-fable-8"
+
+
+# ---- a pinned backend that the network policy or the name lookup stops -------
+
+@pytest.mark.parametrize("case, words", [
+    ("off", "net_mode"),
+    ("blocked", "net_deny"),
+    ("unresolved", "(no answer)"),
+])
+def test_a_pinned_backend_says_why_and_does_not_raise(
+        home, monkeypatch, case, words):
+    def no_lookup(*args, **kwargs):
+        raise socket.gaierror(11001, "getaddrinfo failed")
+    backend = HTTPBackend("https://api.anthropic.com/v1", "m", api_key=KEY,
+                          anthropic=True, pinned=True)
+    monkeypatch.setattr(socket, "getaddrinfo", no_lookup)
+    if case == "off":
+        monkeypatch.setenv("LOCALM_NET_MODE", "off")
+    elif case == "blocked":
+        from localm.config import update_config
+        update_config(lambda cfg: cfg.update(net_deny=["api.anthropic.com"]))
+    listed = backend.provider_models()
+    checked = backend.provider_model_check("x")
+    assert listed.entries == () and checked.found is None
+    assert words in listed.problem
+    assert words in checked.problem
+
+
+# ---- a remembered model the key no longer has, at a terminal -----------------
+
+def answering(monkeypatch, *answers):
+    """Have the person at the terminal answer *answers*; returns the prompts."""
+    asked: list = []
+    replies = iter(answers)
+
+    def reply(prompt=""):
+        asked.append(prompt)
+        return next(replies)
+    monkeypatch.setattr("click.termui.visible_prompt_func", reply)
+    return asked
+
+
+def starting(tmp_path, mode="log", ask=True):
+    ctx = click.Context(click.Command("coder"))
+    ctx.set_parameter_source("api_key", ParameterSource.DEFAULT)
+    ctx.set_parameter_source("model", ParameterSource.DEFAULT)
+    with ctx:
+        return cli_main._build_backend(
+            "anthropic", None, None, "localm", False, None, True, False,
+            tmp_path, False, session_mode=mode, ask_model=ask)
+
+
+def test_a_gone_remembered_model_is_asked_for_and_the_pick_is_remembered(
+        keyed, tmp_path, monkeypatch, capsys):
+    remember("claude-gone")
+    asked = answering(monkeypatch, "2")
+    backend = starting(tmp_path)
+    said = " ".join(capsys.readouterr().out.split())
+    assert "Anthropic has no model claude-gone for this key." in said
+    assert "1. claude-sonnet-5-6" in said and "2. claude-fable-9" in said
+    assert "--model" not in said
+    assert len(asked) == 1
+    assert backend.model_id == "claude-fable-9"
+    assert remembered_model() == "claude-fable-9"
+
+
+def test_a_wrong_answer_is_asked_again(keyed, tmp_path, monkeypatch, capsys):
+    remember("claude-gone")
+    asked = answering(monkeypatch, "claude-fabel-9", "9", "claude-fable-9")
+    backend = starting(tmp_path)
+    said = " ".join(capsys.readouterr().out.split())
+    assert len(asked) == 3
+    assert "Close names: claude-fable-9" in said
+    assert "There is no model number 9" in said
+    assert backend.model_id == "claude-fable-9"
+
+
+def test_no_answer_stops_and_keeps_the_remembered_model(
+        keyed, tmp_path, monkeypatch, capsys):
+    remember("claude-gone")
+    answering(monkeypatch, "")
+    with pytest.raises(SystemExit) as stopped:
+        starting(tmp_path)
+    assert stopped.value.code == 1
+    assert remembered_model() == "claude-gone"
+
+
+def test_in_privacy_mode_the_asked_pick_is_not_saved(
+        keyed, tmp_path, monkeypatch, capsys):
+    remember("claude-gone")
+    answering(monkeypatch, "1")
+    backend = starting(tmp_path, mode="privacy")
+    assert backend.model_id == "claude-sonnet-5-6"
+    assert remembered_model() == "claude-gone"
+    assert "this session only" in capsys.readouterr().out
+
+
+def test_without_a_person_to_ask_it_stops(keyed, tmp_path, monkeypatch, capsys):
+    remember("claude-gone")
+    asked = answering(monkeypatch, "1")
+    with pytest.raises(SystemExit):
+        starting(tmp_path, ask=False)
+    assert asked == []
+    said = " ".join(capsys.readouterr().out.split())
+    assert "localm config coder_anthropic_model <name>" in said
+
+
+@pytest.mark.parametrize("task, flags, terminal, asks", [
+    ((), (), True, True),
+    ((), (), False, False),
+    (("say hello",), (), True, False),
+    ((), ("--ci",), True, False),
+])
+def test_only_an_interactive_start_asks(
+        home, tmp_path, monkeypatch, task, flags, terminal, asks):
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.setattr("localm.bugreport.stdin_is_interactive", lambda: terminal)
+    seen: dict = {}
+
+    def capture(*args, **kwargs):
+        seen.update(kwargs)
+        raise SystemExit(0)
+    monkeypatch.setattr(cli_main, "_build_backend", capture)
+    result = CliRunner().invoke(
+        cli_main.main, ["--anthropic", "--cwd", str(tmp_path), *flags, *task])
+    assert bool(seen.get("ask_model")) is asks, result.output
