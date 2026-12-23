@@ -14,6 +14,8 @@ from click.testing import CliRunner
 from localm.plugins.gui import cli as guicli
 from tests.conftest import free_loopback_port
 
+pytestmark = pytest.mark.usefixtures("ctrl_c_handler_restored")
+
 
 @pytest.fixture(autouse=True)
 def _clean_mode_env():

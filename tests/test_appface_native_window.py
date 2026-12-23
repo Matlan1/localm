@@ -35,6 +35,8 @@ from click.testing import CliRunner
 from localm import appface
 from localm.plugins.gui import cli as guicli
 
+pytestmark = pytest.mark.usefixtures("ctrl_c_handler_restored")
+
 
 def test_native_window_available_false_under_pytest_guard():
     fake = MagicMock()

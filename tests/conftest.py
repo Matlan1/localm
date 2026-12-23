@@ -26,7 +26,6 @@ import time
 import traceback
 import uuid
 import shutil
-import signal
 from pathlib import Path
 
 # Isolate LOCALM_HOME at import time so that any module importing localm.config
@@ -767,10 +766,13 @@ def pytest_runtest_setup(item):
             pytest.skip(f"{marker}: {reason}")
 
 
-@pytest.fixture(autouse=True)
-def _ctrl_c_handler_restored():
-    """Put back the Ctrl+C handler a test changed: ``localm gui`` with its app
-    window leaves its own handler installed when it returns."""
+@pytest.fixture
+def ctrl_c_handler_restored():
+    """Put back the Ctrl+C handler after the test. ``localm gui`` with its app
+    window leaves its own handler installed when it returns, so every test that
+    runs that path asks for this."""
+    import signal
+
     before = signal.getsignal(signal.SIGINT)
     yield
     if before is not None and signal.getsignal(signal.SIGINT) is not before:
