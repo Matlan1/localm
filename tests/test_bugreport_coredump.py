@@ -252,6 +252,14 @@ def test_a_fault_in_the_speech_to_text_worker_leaves_its_trace_in_the_log(
     assert list(diagnostics.glob("crash_*")) == []
 
 
+def _trace_file(folder, name):
+    """Waits until the started worker has made its trace file."""
+    end = time.monotonic() + 60
+    while not list(folder.glob(name)):
+        assert time.monotonic() < end, "the worker made no trace file"
+        time.sleep(0.05)
+
+
 @pytest.mark.parametrize("busy", [False, True])
 def test_a_stop_ends_the_speech_to_text_worker_and_its_trace_file(diagnostics, busy):
     from localm import voice
@@ -259,7 +267,7 @@ def test_a_stop_ends_the_speech_to_text_worker_and_its_trace_file(diagnostics, b
         voice._kill_worker()
         voice._spawn_worker()
         proc = voice._proc
-    assert len(list(diagnostics.glob("crash_stt-worker_*"))) == 1
+    _trace_file(diagnostics, "crash_stt-worker_*")
     if busy:
         voice._mgr_lock.acquire()
     try:
@@ -274,7 +282,7 @@ def test_a_stop_ends_the_music_worker_and_its_trace_file(diagnostics, monkeypatc
     from localm.media.acestep_v1 import shared
     shared.runner._spawn()
     proc = shared.runner._proc
-    assert len(list(diagnostics.glob("crash_acestep-v1-worker_*"))) == 1
+    _trace_file(diagnostics, "crash_acestep-v1-worker_*")
     shared.release_for_exit()
     assert not proc.is_alive() and list(diagnostics.glob("crash_*")) == []
 

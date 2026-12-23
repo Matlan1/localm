@@ -167,7 +167,7 @@ def world(monkeypatch, tmp_path):
     from localm import audit, config, debuglog, discover, hwdetect, http_ssl
     from localm import _version as version_mod
     from localm import instances
-    from localm.bugreport import winevent
+    from localm.bugreport import coredump, winevent
     from localm import procs, setup_llama
     from localm.inference import http_server
     from localm.inference.backends.llamacpp import _loader
@@ -180,14 +180,10 @@ def world(monkeypatch, tmp_path):
     state = SimpleNamespace(
         home=home, logs=logs, cfg=_config(), transport=_Transport(),
         net_calls=[], sleeps=[], live_pids=set(), diagnostics=True,
-        faulthandler=[], activity=[
-            f"12:00:00 INFO localm: loaded {_own_path()}",
-            f"12:00:01 WARNING localm: GET http://u:{PW}@{HOST}/?sig={QV} failed",
-            f"12:00:02 INFO localm: reviewer {OTHER_EMAIL} at {UNC}",
-            f"12:00:03 ERROR localm: header X-Api-Key: {HV} key {OPENAI_KEY}",
-        ])
+        faulthandler=[], activity=_activity_lines())
 
     monkeypatch.setattr(winevent, "faulting_module", lambda *a, **k: (None, ""))
+    monkeypatch.setattr(coredump, "crashed_thread", lambda *a, **k: ([], ""))
     monkeypatch.setattr(platform, "platform", lambda *a, **k: "TestOS-1.0-contract")
     monkeypatch.setattr(platform, "machine", lambda: "testarch")
     monkeypatch.setitem(bugreport._diagnostic_sources, "files_differing", lambda: {
@@ -902,7 +898,8 @@ def test_crash_guard_arms_and_disarms(world, tmp_path):
 
     bugreport.clear_crash_marker(home=home, instance_id="inst-x")
     assert sorted(p.name for p in run.iterdir()) == [
-        "server-crash-trace.inst-x.txt", "server-crash.inst-x.stopping"]
+        "server-crash-activity.inst-x.log", "server-crash-trace.inst-x.txt",
+        "server-crash.inst-x.stopping"]
     assert bugreport.armed_instance_id() is None
     bugreport.release_crash_trace(home=home, instance_id="other")
     assert bugreport._crash_trace_fh is not None
@@ -922,8 +919,17 @@ def test_crash_guard_arms_and_disarms(world, tmp_path):
     assert list(run.iterdir()) == []
 
 
+def _activity_lines() -> list:
+    return [f"12:00:00 INFO localm: loaded {_own_path()}",
+            f"12:00:01 WARNING localm: GET http://u:{PW}@{HOST}/?sig={QV} failed",
+            f"12:00:02 INFO localm: reviewer {OTHER_EMAIL} at {UNC}",
+            f"12:00:03 ERROR localm: header X-Api-Key: {HV} key {OPENAI_KEY}"]
+
+
 def _arm_dead_run(home: Path, *, diagnostics=True) -> None:
     run = home / "run"
+    (run / "server-crash-activity.inst-a.log").write_text(
+        "\n".join(_activity_lines()) + "\n", encoding="utf-8")
     (run / "server-crash.inst-a.marker").write_text(json.dumps({
         "pid": CRASH_PID, "context": {"host": HOST, "cwd": _own_path()},
         "diagnostics": diagnostics}), encoding="utf-8")
