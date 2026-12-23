@@ -890,6 +890,7 @@ def test_the_gate_accepts_what_pytest_really_ran_for_a_plan_with_scans(rat, repo
     real = rat._run_pytest
     (repo / "pytest.ini").write_text("[pytest]\nmarkers =\n    integration: x\n", encoding="utf-8")
     (repo / "tests" / "test_a.py").write_text("def test_whole():\n    pass\n", encoding="utf-8")
+    (repo / "tests" / "__init__.py").touch()
     (repo / "tests" / "_shard.py").write_bytes((REPO_ROOT / "tests" / "_shard.py").read_bytes())
     _plan(rat, monkeypatch, repo, _cp(0, scans, "3 of 9"))
     monkeypatch.setattr(rat, "_run_pytest", real)
