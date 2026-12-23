@@ -129,7 +129,7 @@ def narrowed(named: str, head: str, master: str = MASTER) -> list[str]:
     paths = _git("diff", "--no-renames", "--name-only", "-z", named, head).split("\0")
     base = _git("merge-base", master, head).strip()
     moved = _git("diff", "-M", "--diff-filter=R", "--name-status", "-z", base, "HEAD").split("\0")
-    paths += [new for old, new in zip(moved[1::3], moved[2::3]) if old in paths]
+    paths += [new for old, new in zip(moved[1::3], moved[2::3], strict=False) if old in paths]
     return sorted(set(filter(None, paths)))
 
 
