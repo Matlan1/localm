@@ -1452,6 +1452,7 @@ class HTTPBackend(BaseLLMBackend):
     def provider_models(self) -> model_catalog.ModelList:
         """The models the provider of this backend's base URL lists for its
         key. ``problem`` says why there is no list; never raises."""
+        from localm import netpolicy
         provider = providers.by_base_url(self._base_url)
         if provider is None:
             return model_catalog.ModelList(problem="This server is not a provider.")
@@ -1484,6 +1485,10 @@ class HTTPBackend(BaseLLMBackend):
                 after = last
         except CoderAuthError as e:
             return model_catalog.ModelList(problem=str(e))
+        except netpolicy.NetworkPolicyError as e:
+            why = (f"{unread} (no answer)." if isinstance(e, netpolicy.UnresolvableHost)
+                   else str(e))
+            return model_catalog.ModelList(problem=why)
         except (requests.RequestException, ValueError, RecursionError,
                 RuntimeError, OSError) as e:
             from localm.debuglog import logger
@@ -1496,6 +1501,7 @@ class HTTPBackend(BaseLLMBackend):
         for its key: not found on HTTP 404 and for a retired or shut-down
         model. ``found`` is None, with ``problem``, when it cannot be asked;
         never raises."""
+        from localm import netpolicy
         provider = providers.by_base_url(self._base_url)
         if provider is None:
             return model_catalog.ModelCheck(None, "This server is not a provider.")
@@ -1515,6 +1521,10 @@ class HTTPBackend(BaseLLMBackend):
                 return model_catalog.ModelCheck(None, f"{unasked} (unreadable answer).")
         except CoderAuthError as e:
             return model_catalog.ModelCheck(None, str(e))
+        except netpolicy.NetworkPolicyError as e:
+            why = (f"{unasked} (no answer)." if isinstance(e, netpolicy.UnresolvableHost)
+                   else str(e))
+            return model_catalog.ModelCheck(None, why)
         except (requests.RequestException, ValueError, RecursionError,
                 RuntimeError, OSError) as e:
             from localm.debuglog import logger

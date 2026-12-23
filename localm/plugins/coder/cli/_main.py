@@ -84,7 +84,7 @@ from ..display import (
 from . import job_prompt
 from .goal import _run_goal_loop
 from .estimate import _run_estimate
-from .repl import _repl
+from .repl import _repl, ask_for_model
 
 force_utf8_stdio()
 
@@ -453,11 +453,13 @@ def main(
             f"verified with --until. Re-run with: --until '{verify_cmd}'")
 
     # Build the LLM backend.
+    from localm.bugreport import stdin_is_interactive
     backend = _build_backend(
         provider, url, model, api_key, native_tools, port, no_server,
         force_new, work_dir, ci,
         machine_output=bool(task) and output_format in ("json", "jsonl"),
-        session_mode=session_mode)
+        session_mode=session_mode,
+        ask_model=not task and not ci and stdin_is_interactive())
     # Every coder request needs structured tool calls. A localm server answers
     # one --model cannot serve with an installed model that can, unless pinned;
     # any other server ignores both.
@@ -1109,14 +1111,15 @@ def _keep_autostart_log_on_timeout(session_mode) -> bool:
 
 
 def _provider_model(provider, factory, model, work_dir, gate_mode, ci,
-                    probe_only, machine_output) -> str:
+                    probe_only, machine_output, ask) -> str:
     """The model a session on *provider* starts on
     (``model_catalog.resolve_model``), its notes printed. *model* is the merge
     of ``--model``, ``LOCALCODER_MODEL`` and the project's ``model``. Without a
     key nothing is asked: *model*, else the remembered one, else the default. A
     chosen model the key does not have exits (2 under --ci, else 1); with
-    *probe_only* it is said and kept. With *machine_output* the lines go to
-    stderr."""
+    *probe_only* it is said and kept. With *ask*, a person at the terminal is
+    asked for another when the remembered one is gone. With *machine_output* the
+    lines go to stderr."""
     from click.core import ParameterSource
     ctx = click.get_current_context(silent=True)
     source = ctx.get_parameter_source("model") if ctx is not None else None
@@ -1140,11 +1143,18 @@ def _provider_model(provider, factory, model, work_dir, gate_mode, ci,
             listing=probe.provider_models, explicit=model if typed else "",
             env=env, project=project, remembered=remembered)
     except model_catalog.ModelUnknown as e:
-        if not probe_only:
-            print_error(str(e))
-            sys.exit(2 if ci else 1)
-        print_warning(str(e), to_stderr=machine_output)
-        return e.model
+        if probe_only:
+            print_warning(str(e), to_stderr=machine_output)
+            return e.model
+        if ask and e.remembered:
+            for note in (*e.notes, e.line):
+                print_warning(note)
+            picked = ask_for_model(PROVIDERS[provider], probe,
+                                   gate_mode == SessionMode.PRIVACY.value)
+            if picked:
+                return picked
+        print_error(str(e))
+        sys.exit(2 if ci else 1)
     for note in notes:
         print_warning(note, to_stderr=machine_output)
     return chosen
@@ -1372,7 +1382,7 @@ def _stop_started_server(launch_tag: str, machine_output: bool) -> None:
 
 def _build_backend(provider, url, model, api_key, native_tools, port, no_server,
                    force_new, work_dir, ci, probe_only=False, machine_output=False,
-                   session_mode=None, check_registered=True):
+                   session_mode=None, check_registered=True, ask_model=False):
     """Build the LLM backend for the chosen provider / explicit URL / offline path.
     Returns backend. Split out of main; exits
     (2 under --ci, else 1) on a missing required option or a failed server start.
@@ -1387,12 +1397,13 @@ def _build_backend(provider, url, model, api_key, native_tools, port, no_server,
     A provider flag or a ``--url`` typed on the command line passes the
     off-machine gate's "user typed it" override; ``LOCALCODER_URL`` does not,
     so privacy mode refuses it. *session_mode* is the session's resolved mode
-    (None resolves the ambient coder mode)."""
+    (None resolves the ambient coder mode). *ask_model* is True when a person at
+    the terminal can be asked for a model."""
     try:
         return _build_backend_gated(
             provider, url, model, api_key, native_tools, port, no_server,
             force_new, work_dir, ci, probe_only, machine_output, session_mode,
-            check_registered)
+            check_registered, ask_model)
     except (OffMachineModelRefused, NetworkPolicyError) as e:
         print_error(str(e))
         sys.exit(2 if ci else 1)
@@ -1400,7 +1411,8 @@ def _build_backend(provider, url, model, api_key, native_tools, port, no_server,
 
 def _build_backend_gated(provider, url, model, api_key, native_tools, port,
                          no_server, force_new, work_dir, ci, probe_only,
-                         machine_output, session_mode, check_registered=True):
+                         machine_output, session_mode, check_registered=True,
+                         ask_model=False):
     # Live-attribute access so a test patching cli.make_localm_backend is honoured.
     make_localm_backend = _cli.make_localm_backend
 
@@ -1420,7 +1432,7 @@ def _build_backend_gated(provider, url, model, api_key, native_tools, port,
                    else make_anthropic_backend)
         model = _provider_model(provider, factory, model, work_dir,
                                 _gate_mode(session_mode), ci, probe_only,
-                                machine_output)
+                                machine_output, ask_model)
         backend = factory(
             model=model, api_key=saved_key(provider),
             gate_mode=_gate_mode(session_mode), user_typed_remote=True)

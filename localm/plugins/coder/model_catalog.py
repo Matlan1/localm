@@ -44,11 +44,17 @@ class ModelCheck:
 
 
 class ModelUnknown(ValueError):
-    """The chosen *model* is not one the provider has for this key."""
+    """The chosen *model* is not one the provider has for this key. *line* says
+    that alone, without the message's advice; *remembered* is whether it was the
+    remembered model; *notes* are the lines gathered before it."""
 
-    def __init__(self, model: str, message: str):
+    def __init__(self, model: str, message: str, *, line: str = "",
+                 remembered: bool = False, notes: tuple = ()):
         super().__init__(message)
         self.model = model
+        self.line = line or message
+        self.remembered = remembered
+        self.notes = tuple(notes)
 
 
 def gone(row: dict) -> bool:
@@ -139,10 +145,11 @@ def resolve_model(provider: str, *, check: Callable[[str], ModelCheck],
     if remembered:
         result = check(remembered)
         if result.found is False:
+            line = unknown(provider, remembered, listing())
             raise ModelUnknown(remembered, (
-                f"{unknown(provider, remembered, listing())} It is the "
-                "remembered model: name another with --model, or change it with "
-                f"localm config coder_{provider}_model <name>."))
+                f"{line} It is the remembered model: name another with --model, "
+                f"or change it with localm config coder_{provider}_model <name>."),
+                line=line, remembered=True, notes=notes)
         return used(remembered, result)
     default = spec.default_model
     result = check(default)

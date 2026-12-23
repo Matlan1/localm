@@ -10,6 +10,8 @@ import sys
 import time
 from pathlib import Path
 
+import click
+
 from .. import model_catalog
 from ..agent import Agent
 from ..agent.checkpoint import STATE_FINISHED, checkpoint_state, describe_saved_session
@@ -371,6 +373,81 @@ def _project_path(agent: Agent, arg: str) -> Path:
     return path if path.is_absolute() else agent.cwd / path
 
 
+def _print_model_list(provider, listed, current: str) -> None:
+    """The numbered models of *listed*, *current* marked."""
+    print_info(f"Models your {provider.label} key offers:")
+    apart = False
+    for number, entry in enumerate(listed.entries, 1):
+        if entry.other and not apart:
+            apart = True
+            print_info("Other models, which may not be able to chat:")
+        line = f"{number:>3}. {entry.id}"
+        if entry.label != entry.id:
+            line += f" ({entry.label})"
+        if entry.deprecated:
+            line += " deprecated"
+        if entry.id == current:
+            line += " current"
+        print_info(line)
+
+
+def _picked(backend, provider, answer: str, choices: list) -> str:
+    """The model *answer* names: a number of *choices*, or a name the provider
+    does not refuse. "" with a line saying why when it names none."""
+    if answer.isdigit():
+        if not 1 <= int(answer) <= len(choices):
+            print_warning(f"There is no model number {answer}; /model lists them.")
+            return ""
+        return choices[int(answer) - 1]
+    result = backend.provider_model_check(answer)
+    if result.found is False:
+        print_warning(model_catalog.unknown(
+            provider.name, answer, backend.provider_models()))
+        return ""
+    if result.found is None:
+        print_warning(f"{answer} was not checked: {result.problem}")
+    return answer
+
+
+def _remember_model(provider, model: str, private: bool) -> None:
+    """Save *model* as the provider's remembered model; in a private session say
+    that the pick is not saved."""
+    if private:
+        print_info("Privacy mode: the pick lasts for this session only.")
+        return
+    from localm.config import ConfigUnreadable, update_config
+    try:
+        update_config(lambda cfg: cfg.update(
+            {f"coder_{provider.name}_model": model}))
+    except (ConfigUnreadable, OSError, TimeoutError) as e:
+        print_warning(f"The pick was not saved: {e}")
+
+
+def ask_for_model(provider, backend, private: bool) -> str:
+    """List the models the key offers and ask which to use now, until the answer
+    names one. Returns it, remembered unless *private*; "" for a blank answer,
+    an interrupted one, or when there is no list."""
+    listed = backend.provider_models()
+    if listed.problem or not listed.entries:
+        return ""
+    _print_model_list(provider, listed, "")
+    choices = [entry.id for entry in listed.entries]
+    model = ""
+    while not model:
+        try:
+            answer = click.prompt(
+                "Which model now (number or name, blank to stop)",
+                default="", show_default=False).strip()
+        except click.Abort:
+            return ""
+        if not answer:
+            return ""
+        model = _picked(backend, provider, answer, choices)
+    print_info(f"Using {model}.")
+    _remember_model(provider, model, private)
+    return model
+
+
 def _provider_model_command(agent: Agent, provider, arg: str) -> None:
     """``/model`` on a provider session. Without *arg*, print the numbered list
     of models the key offers; else switch to the number or name given, unless
@@ -384,48 +461,16 @@ def _provider_model_command(agent: Agent, provider, arg: str) -> None:
             print_info(f"Model: {backend.model_id}")
             return
         agent._model_choices = [entry.id for entry in listed.entries]
-        print_info(f"Models your {provider.label} key offers:")
-        apart = False
-        for number, entry in enumerate(listed.entries, 1):
-            if entry.other and not apart:
-                apart = True
-                print_info("Other models, which may not be able to chat:")
-            line = f"{number:>3}. {entry.id}"
-            if entry.label != entry.id:
-                line += f" ({entry.label})"
-            if entry.deprecated:
-                line += " deprecated"
-            if entry.id == backend.model_id:
-                line += " current"
-            print_info(line)
+        _print_model_list(provider, listed, backend.model_id)
         print_info("Switch with /model <number or name>.")
         return
-    choices = getattr(agent, "_model_choices", [])
-    if arg.isdigit():
-        if not 1 <= int(arg) <= len(choices):
-            print_warning(f"There is no model number {arg}; /model lists them.")
-            return
-        new_model = choices[int(arg) - 1]
-    else:
-        new_model = arg
-        result = backend.provider_model_check(new_model)
-        if result.found is False:
-            print_warning(model_catalog.unknown(
-                provider.name, new_model, backend.provider_models()))
-            return
-        if result.found is None:
-            print_warning(f"{new_model} was not checked: {result.problem}")
+    new_model = _picked(backend, provider, arg,
+                        getattr(agent, "_model_choices", []))
+    if not new_model:
+        return
     agent.set_model(new_model)
     print_success(f"Model switched to {new_model}.")
-    if agent.mode == SessionMode.PRIVACY:
-        print_info("Privacy mode: the pick lasts for this session only.")
-        return
-    from localm.config import ConfigUnreadable, update_config
-    try:
-        update_config(lambda cfg: cfg.update(
-            {f"coder_{provider.name}_model": new_model}))
-    except (ConfigUnreadable, OSError, TimeoutError) as e:
-        print_warning(f"The pick was not saved: {e}")
+    _remember_model(provider, new_model, agent.mode == SessionMode.PRIVACY)
 
 
 def _handle_command(raw: str, agent: Agent) -> bool:
