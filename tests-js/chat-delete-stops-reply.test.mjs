@@ -257,7 +257,22 @@ test("delete all does not store a chat whose first save was still waiting", asyn
   assert.ok(!server.files.has(id), "the chat delete all took away is not stored");
 });
 
-test("a chat started while delete all runs stays and is saved", async () => {
+test("a chat still listed after an OK delete is saved again", async () => {
+  const server = twoChats();
+  intercept(server, "DELETE", "/api/conversations/c2", async () =>
+    ({ ok: true, status: 200, headers: { get: () => null }, json: async () => ({}) }));
+  const win = await boot(server, { load: loadAppWithPages });
+  deleteAll(win);
+  await win.__done;
+  await open(win, "Other");
+  type(win, "after the delete");
+  assert.ok(await waitFor(() => server.replies.length === 1));
+  server.replies[0].finish();
+  assert.ok(await waitFor(() => !win.chatBusy()));
+  assert.ok(await waitFor(() => server.files.get("c2").messages.length === 3), "the new turn is stored");
+});
+
+test("a chat started while delete all runs and not yet stored stays and is saved", async () => {
   const server = twoChats();
   const refuse = holdSecondDelete(server);
   const win = await boot(server, { load: loadAppWithPages });

@@ -2005,7 +2005,11 @@ export async function deleteAllServerConversations() {
     if (!data.enabled) return result(true);
     const listed = [...(data.conversations || []).map((c) => c.id), ...(data.unreadable || [])];
     for (const id of listed) {
-      if (deleted.delete(id)) failed.add(id);
+      if (!deleted.delete(id)) continue;
+      failed.add(id);
+      // Still stored after all, so it is saved again.
+      const back = chat.conversations.find((c) => c.id === id);
+      if (back) back.deleted = false;
     }
     const todo = [...new Set([...listed, ...onTheirWay.keys()])].filter((id) => !failed.has(id));
     if (!todo.length) return result(false);
