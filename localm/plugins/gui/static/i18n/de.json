@@ -3265,7 +3265,7 @@
   "settings.runtime.labelReinstallAuto": "Neu erkennen und neu installieren",
   "settings.runtime.labelSwitchTo": "Zu {backend} wechseln",
   "settings.runtime.labelUpdate": "Laufzeit aktualisieren",
-  "settings.runtime.notInstalled": "Es ist noch keine llama.cpp-Laufzeit installiert - wählen Sie unten ein Backend und installieren Sie eines.",
+  "settings.runtime.notInstalled": "Es ist noch keine llama.cpp-Laufzeit installiert - wählen Sie oben ein Backend und installieren Sie eines.",
   "settings.runtime.optAmdRocm": "amd-rocm - für AMD-Karten ab RX 6000",
   "settings.runtime.optAuto": "auto - GPU dieses Rechners erkennen",
   "settings.runtime.optCpu": "cpu - läuft nur auf dem Prozessor",

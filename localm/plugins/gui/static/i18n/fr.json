@@ -3512,7 +3512,7 @@
   "settings.runtime.mismatchBody": "{wanted} : {why}. localm va l'installer et le tester ; s'il ne peut pas tourner ici, un build qui fonctionne est installé à la place pour que localm continue de fonctionner, et Paramètres indique pourquoi et vous propose à nouveau {wanted}.",
   "settings.runtime.mismatchConfirm": "Installer {wanted} quand même",
   "settings.runtime.mismatchTitle": "Cette machine risque de ne pas faire tourner {wanted}",
-  "settings.runtime.notInstalled": "Aucun runtime llama.cpp n'est encore installé - choisissez un backend ci-dessous et installez-en un.",
+  "settings.runtime.notInstalled": "Aucun runtime llama.cpp n'est encore installé - choisissez un backend ci-dessus et installez-en un.",
   "settings.runtime.optAmdRocm": "amd-rocm - pour les cartes AMD, RX 6000 ou plus récentes",
   "settings.runtime.optAuto": "auto - détecter le GPU de cette machine",
   "settings.runtime.optCpu": "cpu - fonctionne uniquement sur le processeur",

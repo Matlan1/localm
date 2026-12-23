@@ -3478,11 +3478,16 @@ export function syncRuntimeBuilds(data) {
   for (const g of [groups.runs, groups.other]) if (g.children.length) sel.append(g);
   sel.value = chosen;
 }
+/** Word the Backend select again, then the button for what is picked in it. */
+function syncRuntimeCard() {
+  syncRuntimeBuilds(backendInfo);
+  syncRuntimeApply();
+}
 window.addEventListener("localm:backend-info", (e) => {
   backendInfo = e.detail;
-  syncRuntimeBuilds(backendInfo);
+  syncRuntimeCard();
 });
-document.addEventListener("localm:language", () => syncRuntimeBuilds(backendInfo));
+document.addEventListener("localm:language", syncRuntimeCard);
 
 /** Run *proceed* after confirming a build made for other hardware than this
  *  machine's, or straight away when /api/backend judges it otherwise (or cannot

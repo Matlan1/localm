@@ -3742,7 +3742,7 @@ export const I18N_EN = {
   "settings.runtime.checkButton": "Check for runtime update",
   "settings.runtime.rollbackButton": "Roll back",
   "settings.runtime.checking": "Checking...",
-  "settings.runtime.notInstalled": "No llama.cpp runtime is installed yet - choose a backend below and install one.",
+  "settings.runtime.notInstalled": "No llama.cpp runtime is installed yet - choose a backend above and install one.",
   "settings.runtime.unrecordedBuild": "an unrecorded build",
   "settings.runtime.availableBuild": "A different build is available for {backend}: {target} (you have {current}).",
   "settings.runtime.upToDate": "Up to date ({backend} {current}).",

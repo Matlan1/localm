@@ -718,11 +718,30 @@ test("Runtime: the server's answer words the list, and a new language words it a
   await until(() => amd().endsWith("(recommended)"));
   assert.equal(amd(), "Runs on this PC > amd-rocm - the build for your RX 9070 XT, everything included (recommended)");
   pick(doc, window, "hip");
+  const button = () => doc.getElementById("runtime-update-apply").textContent;
+  assert.equal(button(), "Install hip");
   runScript(window, 'setLanguageReloadOpen(true); applyLanguage("de");');
   await until(() => amd().endsWith("(empfohlen)"));
+  assert.equal(button(), "hip installieren");
   assert.equal(amd(), "Läuft auf diesem PC > amd-rocm - die Version für Ihre RX 9070 XT, alles dabei (empfohlen)");
   assert.equal(doc.getElementById("runtime-card").textContent, "Ihre Grafikkarte: AMD Radeon RX 9070 XT");
   assert.equal(doc.getElementById("runtime-backend").value, "hip", "the selection stays");
+});
+
+test("Runtime: the button names what is picked after every new answer", () => {
+  const { window } = loadAppWithPages({ fetchImpl: makeFetch([]) });
+  const doc = window.document, sel = doc.getElementById("runtime-backend");
+  const button = doc.getElementById("runtime-update-apply");
+  pick(doc, window, "cuda");
+  for (const picked of ["cuda", "vulkan", "amd-rocm"]) {
+    for (const detail of [RX9070, RX580, { ...RX580, gpu_state: "unknown", cards: [] }]) {
+      sel.value = picked;
+      window.dispatchEvent(new window.CustomEvent("localm:backend-info", { detail }));
+      assert.equal(sel.value, picked);
+      assert.equal(button.textContent, `Install ${picked}`);
+      assert.equal(button.hidden, false);
+    }
+  }
 });
 
 test("Runtime: a second answer rewords the list instead of doubling it", () => {
