@@ -444,31 +444,35 @@ def _no_system_path_touches(request):
                     + _format_syspath_hits(new) + "\n" + _SYSPATH_ADVICE)
 
 
-_TEMP_ENV_NAMES = ("TMPDIR", "TEMP", "TMP")
-_temp_env_at_start: dict = {}
+# The variables no test may leave changed: the temp folder, and what a restart hands to
+# the process it starts (http_server._set_restart_env).
+_GUARDED_ENV_NAMES = ("TMPDIR", "TEMP", "TMP",
+                      "LOCALM_RESTART_IN_PROGRESS", "LOCALM_RESTART_GUI_MOUNTED")
+_guarded_env_at_start: dict = {}
 
 
 def pytest_runtest_logstart(nodeid, location):
-    _temp_env_at_start.clear()
-    _temp_env_at_start.update({name: os.environ.get(name) for name in _TEMP_ENV_NAMES})
+    _guarded_env_at_start.clear()
+    _guarded_env_at_start.update({name: os.environ.get(name) for name in _GUARDED_ENV_NAMES})
 
 
 @pytest.hookimpl(wrapper=True)
 def pytest_runtest_teardown(item, nextitem):
-    """Fail the test that left TMPDIR, TEMP or TMP changed in the process
+    """Fail the test that left one of ``_GUARDED_ENV_NAMES`` changed in the process
     environment, and put the original values back.
 
     Runs after every fixture finalizer, so a change scoped with
     ``monkeypatch.setenv`` is already undone. Every later test on the same
-    worker inherits a leaked value: a subprocess it spawns, or a tempfile
-    call, then uses a directory that may no longer exist."""
+    worker inherits a leaked value: a subprocess or a tempfile call then uses a
+    directory that may no longer exist, and `localm gui` or `localm serve` takes
+    itself for a restarted server."""
     try:
         result = yield
     finally:
-        leaked = {name: os.environ.get(name) for name in _TEMP_ENV_NAMES
-                  if os.environ.get(name) != _temp_env_at_start.get(name)}
+        leaked = {name: os.environ.get(name) for name in _GUARDED_ENV_NAMES
+                  if os.environ.get(name) != _guarded_env_at_start.get(name)}
         for name in leaked:
-            original = _temp_env_at_start.get(name)
+            original = _guarded_env_at_start.get(name)
             if original is None:
                 os.environ.pop(name, None)
             else:
@@ -476,7 +480,7 @@ def pytest_runtest_teardown(item, nextitem):
     if leaked:
         pytest.fail("this test left the process environment changed (scope it with "
                     "monkeypatch.setenv): "
-                    + ", ".join(f"{name}={value!r} (was {_temp_env_at_start.get(name)!r})"
+                    + ", ".join(f"{name}={value!r} (was {_guarded_env_at_start.get(name)!r})"
                                 for name, value in leaked.items()))
     return result
 

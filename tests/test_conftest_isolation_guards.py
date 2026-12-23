@@ -33,19 +33,22 @@ def subrun_env(monkeypatch):
     monkeypatch.setenv("PYTHONPATH", str(_REPO))
 
 
-def test_a_test_that_changes_tmpdir_fails_and_the_next_test_sees_the_original(
-        pytester, subrun_env):
+@pytest.mark.parametrize("name", [
+    "TMPDIR", "LOCALM_RESTART_IN_PROGRESS", "LOCALM_RESTART_GUI_MOUNTED"])
+def test_a_test_that_leaves_a_variable_changed_fails_and_the_next_test_sees_the_original(
+        pytester, subrun_env, name):
     _with_real_conftest(pytester, "pytest_runtest_logstart", "pytest_runtest_teardown")
     pytester.makepyfile(
         "import os\n"
-        "START = os.environ.get('TMPDIR')\n"
+        f"START = os.environ.get('{name}')\n"
         "def test_a_leaks():\n"
-        "    os.environ['TMPDIR'] = os.path.join(os.getcwd(), 'gone')\n"
+        f"    os.environ['{name}'] = os.path.join(os.getcwd(), 'gone')\n"
         "def test_b_sees_the_original():\n"
-        "    assert os.environ.get('TMPDIR') == START\n")
+        f"    assert os.environ.get('{name}') == START\n")
     result = pytester.runpytest_subprocess("-q", "-p", "no:cacheprovider", "-p", "no:randomly")
     result.assert_outcomes(passed=2, errors=1)
-    result.stdout.fnmatch_lines(["*left the process environment changed*TMPDIR*"])
+    result.stdout.fnmatch_lines([f"*left the process environment changed*{name}*"])
+    result.stdout.fnmatch_lines(["ERROR *::test_a_leaks*"])
 
 
 def test_a_failing_finalizer_still_gets_the_environment_restored(pytester, subrun_env):
