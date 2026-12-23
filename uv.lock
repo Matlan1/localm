@@ -1708,7 +1708,7 @@ requires-dist = [
     { name = "pypdf", marker = "extra == 'rag'", specifier = ">=7.4.2" },
     { name = "pypinyin", marker = "extra == 'gpu'", specifier = ">=0.53,<1" },
     { name = "pypinyin", marker = "extra == 'hf'", specifier = ">=0.53,<1" },
-    { name = "pytest", marker = "extra == 'dev'", specifier = ">=9.0.3" },
+    { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0" },
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=5.0" },
     { name = "pytest-xdist", marker = "extra == 'dev'", specifier = ">=3.6" },
     { name = "pywebview", marker = "(sys_platform == 'darwin' or sys_platform == 'win32') and extra == 'desktop'", specifier = ">=6.2.1" },
