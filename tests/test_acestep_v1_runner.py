@@ -16,6 +16,14 @@ pytest.importorskip("numpy")
 def job(mode):
     return functools.partial(fake_job, mode)
 
+
+@pytest.fixture
+def out_dir(tmp_path):
+    """A folder that holds only what a job writes; the test's data dir is beside it."""
+    made = tmp_path / "out"
+    made.mkdir()
+    return made
+
 REQUEST = {"tags": "lofi", "lyrics": "", "duration": 10, "seed": 1, "options": {"steps": 8, "guidance": 5.0}}
 
 
@@ -42,37 +50,37 @@ def test_ok_job_writes_the_wav_and_reports_progress_events(fake, tmp_path):
     assert r.is_alive()
 
 
-def test_cancel_kills_the_worker_and_the_next_job_runs(fake, tmp_path, monkeypatch):
+def test_cancel_kills_the_worker_and_the_next_job_runs(fake, out_dir, monkeypatch):
     monkeypatch.setattr(runner, "CANCEL_GRACE", 0.5)
     r = fake("slow-ignore")
-    out = str(tmp_path / "a.wav")
+    out = str(out_dir / "a.wav")
     start = time.monotonic()
     with pytest.raises(V1Cancelled):
         r.generate("m.safetensors", REQUEST, out, cancel_check=lambda: time.monotonic() - start > 1.0)
     assert not r.is_alive()
-    assert sorted(os.listdir(tmp_path)) == []
+    assert sorted(os.listdir(out_dir)) == []
     r.worker_job = job("ok")
     info = r.generate("m.safetensors", REQUEST, out)
     assert info["seconds"] == 1.0 and os.path.exists(out)
 
 
-def test_cooperative_cancel_returns_without_killing_the_worker(fake, tmp_path):
+def test_cooperative_cancel_returns_without_killing_the_worker(fake, out_dir):
     r = fake("slow")
     start = time.monotonic()
     with pytest.raises(V1Cancelled):
-        r.generate("m.safetensors", REQUEST, str(tmp_path / "a.wav"),
+        r.generate("m.safetensors", REQUEST, str(out_dir / "a.wav"),
                    cancel_check=lambda: time.monotonic() - start > 1.0)
-    assert sorted(os.listdir(tmp_path)) == []
+    assert sorted(os.listdir(out_dir)) == []
     assert r.is_alive()
 
 
-def test_a_failed_job_leaves_a_file_that_was_already_at_the_output_path(fake, tmp_path):
-    earlier = tmp_path / "a.wav"
+def test_a_failed_job_leaves_a_file_that_was_already_at_the_output_path(fake, out_dir):
+    earlier = out_dir / "a.wav"
     earlier.write_bytes(b"earlier song")
-    (tmp_path / "a.wav.part").write_bytes(b"half")
+    (out_dir / "a.wav.part").write_bytes(b"half")
     with pytest.raises(V1BudgetRefused):
         fake("budget").generate("m.safetensors", REQUEST, str(earlier))
-    assert sorted(os.listdir(tmp_path)) == ["a.wav"]
+    assert sorted(os.listdir(out_dir)) == ["a.wav"]
     assert earlier.read_bytes() == b"earlier song"
 
 
