@@ -3,6 +3,7 @@
 import logging
 
 import pytest
+from starlette.requests import Request
 
 from localm import typedtext
 from localm.typedtext import REMOVED, Registry
@@ -280,3 +281,40 @@ def test_text_inside_an_uploaded_workflow_and_a_music_style_is_registered(fresh,
     app.add_middleware(TypedTextMiddleware)
     TestClient(app).post(path, json=body)
     assert fresh.clean("Annelise") == REMOVED
+
+
+@pytest.mark.parametrize("path", ["/api/gui-error", "/api/bug-report"])
+def test_a_reported_error_is_not_taken_for_typed_text(fresh, path):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from localm.inference.app_assembly.transport import TypedTextMiddleware
+
+    app = FastAPI()
+
+    @app.post(path)
+    def take(body: dict):
+        return {}
+
+    app.add_middleware(TypedTextMiddleware)
+    TestClient(app).post(path, json={"message": "Harvestine"})
+    assert fresh.clean("Harvestine") == "Harvestine"
+
+
+def test_a_body_nested_too_deeply_reaches_its_route(fresh):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from localm.inference.app_assembly.transport import TypedTextMiddleware
+
+    app = FastAPI()
+
+    @app.post("/v1/anything")
+    async def take(request: Request):
+        return {"bytes": len(await request.body())}
+
+    app.add_middleware(TypedTextMiddleware)
+    body = "[" * 100_000 + "]" * 100_000
+    response = TestClient(app).post("/v1/anything", content=body,
+                                    headers={"content-type": "application/json"})
+    assert response.json() == {"bytes": 200_000}
