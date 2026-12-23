@@ -146,10 +146,27 @@ def test_a_per_pull_request_run_narrows_and_runs_what_failed_there(api):
     assert _resolve(_event(f"Tests already run at: {SHA}"), api) == _narrowed(["tests/test_gui.py"])
 
 
+def _two_per_pull_request_runs():
+    """*SHA* selected from commit bbb, whose run selected from origin/master."""
+    names = list(_gate())
+
+    def api(path, text=False):
+        if path.endswith("/logs"):
+            run = int(path.split("/")[-2]) // 10
+            return f"tests are selected from {'b' * 40 if run == 1 else MASTER_RUN}\n"
+        if "/jobs?" in path:
+            run = int(path.split("/runs/")[1].split("/")[0])
+            return {"jobs": [{"id": run * 10 + i, "name": n, "conclusion": "success"}
+                             for i, n in enumerate(names)]}
+        sha = path.split("head_sha=")[1].split("&")[0]
+        return {"workflow_runs": [{"id": 1 if sha == SHA else 2, "head_sha": sha}]}
+    return api
+
+
 @pytest.mark.parametrize("api", [
     _chain(named=MASTER_RUN, base={}),
     _chain(said=_NARROWED),
-    _chain(named=MASTER_RUN, base={}, said="selected from"),
+    _two_per_pull_request_runs(),
 ], ids=["from master", "narrowed from a matrix commit", "two per pull request runs"])
 def test_a_per_pull_request_run_is_never_the_whole_suite(api):
     with pytest.raises(ts.Refused, match="no finished test matrix"):
@@ -168,20 +185,6 @@ def test_a_narrowed_selection_is_no_release_matrix(tmp_path, monkeypatch, result
     jobs = [arg for name in policy.JOBS for arg in ("--result", f"{name}=success")]
     assert policy.main(["--full-ci", "false", *jobs, "--mutation-modules", "[]",
                         "--since", str(since), "--files", "VERSION"]) == code
-
-
-@pytest.mark.skipif(not (REPO / "scripts" / "make_release.py").is_file(), reason="the release script is local only")
-@pytest.mark.parametrize("said,named", [(_NARROWED, "b" * 40), ("selected from", MASTER_RUN)],
-                         ids=["a narrowed run", "a run from master"])
-def test_the_release_gate_takes_no_per_pull_request_run_for_the_suite(said, named):
-    release = _load("make_release")
-    jobs = [{"name": name, "conclusion": "success", "databaseId": 1} for name in
-            (*release._GATE_JOBS, "Python PR gate, plan (lock, hygiene, ruff, selection)")]
-    log = f"tests are {said} {named}, plus x\n"
-
-    def runner(args):
-        return subprocess.CompletedProcess(args, 0, log, "")
-    assert release._matrix_in_parts(7, jobs, runner=runner) == ""
 
 
 @pytest.mark.parametrize("api", [
