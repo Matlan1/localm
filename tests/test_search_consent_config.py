@@ -122,11 +122,16 @@ def test_keep_choice_saves_the_choice(home, wikipedia_only, kept):
     assert consent.choice_needed() is False
 
 
-def test_keep_choice_leaves_an_existing_choice_alone(home):
+def test_keep_choice_leaves_a_choice_made_meanwhile_alone(home):
     update_config(lambda cfg: cfg.update(web_search_services=["exa"]))
     consent.keep_choice()
-    consent.keep_choice(wikipedia_only=True)
     assert _saved() == ["exa"]
+
+
+def test_only_wikipedia_replaces_a_choice_made_meanwhile(home):
+    update_config(lambda cfg: cfg.update(web_search_services=["parallel", "exa"]))
+    consent.keep_choice(wikipedia_only=True)
+    assert _saved() == ["wikipedia"]
 
 
 def test_keep_choice_saves_nothing_with_an_own_server(home):

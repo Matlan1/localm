@@ -330,6 +330,24 @@ def test_no_answer_in_time_goes_on(net, monkeypatch, release, service_id,
     assert provider.notice.answered == "you"
 
 
+def test_words_a_service_already_got_are_not_forgotten(net):
+    answers = iter([lambda: FakeResponse(status=404),
+                    lambda: _raising(_REFUSED_CONNECTION)(None)])
+    serve(net, "parallel", answer=lambda kw: next(answers)())
+    provider = _provider("parallel")
+    with pytest.raises(SearchProviderError):
+        provider.search("orchid", 5)
+    assert _reasons(provider) == [("parallel", "unreachable", True)]
+
+
+def test_connecting_ends_before_the_time_of_a_service_does(net):
+    serve(net, "keenable", ROWS)
+    _provider("keenable").search("orchid", 5)
+    connect, read = net.calls[0][2]["timeout"]
+    assert 2 * connect < providers.SERVICE_TIMEOUT
+    assert read <= providers.SERVICE_TIMEOUT
+
+
 def test_a_missing_key_passes_a_service_over(net):
     serve(net, "tavily", ROWS)
     serve(net, "you", ROWS)
@@ -813,6 +831,14 @@ def test_a_finders_pages_are_waited_for_8_seconds(net, monkeypatch, release):
     assert [s.url for s in bundle.sources] == ["https://p1.example/"]
 
 
+def test_every_page_request_is_kept_for_the_audit_lines_only(net):
+    serve(net, "brave", _FOUND[:3])
+    _pages(net, unreadable={"https://p1.example/"})
+    bundle = retrieve("orchid museum", provider=_finder("brave"))
+    assert sorted(u for u, _final in bundle.page_requests) == _PAGE_URLS[:3]
+    assert "p1.example" not in _everything(bundle)
+
+
 def test_no_page_read_goes_on_to_the_next_service(net):
     serve(net, "brave", _FOUND)
     _pages(net, unreadable=set(_PAGE_URLS))
@@ -1005,6 +1031,21 @@ def test_no_whole_text_while_another_waits_for_wikipedia(net, monkeypatch):
     out = providers.ServiceSearchProvider().search("orchid", 5)
     assert [r.text for r in out] == ["intro Alpha", "intro Beta", "intro Gamma"]
     assert len(seen) == 1
+
+
+def test_a_slow_whole_article_does_not_cost_the_opening_texts(net, monkeypatch, release):
+    monkeypatch.setattr(providers, "_SERVICES_BUDGET", 2.6)
+
+    def answer(params):
+        if "titles" in params:
+            release.wait(6)
+        return json_response({"query": {"pages": [
+            wikipedia_page(1, "Orchid", "An orchid.")]}})
+
+    serve_wikipedia(net, answer=answer)
+    provider = providers.ServiceSearchProvider()
+    assert [r.text for r in provider.search("orchid", 5)] == ["An orchid."]
+    assert provider.notice.answered == "wikipedia"
 
 
 def test_a_wikipedia_that_stays_taken_is_busy(net, monkeypatch):

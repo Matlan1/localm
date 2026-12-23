@@ -40,7 +40,7 @@ async function until(check, what) {
 }
 
 async function app({ services = info(), netMode = "allow", rounds = [], saveFails = false,
-                     retrieve = null } = {}) {
+                     saveWaits = null, retrieve = null } = {}) {
   const calls = [];
   const state = { services };
   const impl = async (url, opts = {}) => {
@@ -51,6 +51,7 @@ async function app({ services = info(), netMode = "allow", rounds = [], saveFail
     if (path === "/api/web/services") return jsonResp(state.services);
     if (path === "/v1/config" && opts.method === "PATCH") {
       if (saveFails) return jsonResp({ detail: "disk full" }, false);
+      if (saveWaits) await saveWaits;
       state.services = { ...state.services, chosen: true };
       return jsonResp({});
     }
@@ -189,6 +190,31 @@ for (const netMode of ["ask", "allow"]) {
     assert.deepEqual(a.searched(), []);
   });
 }
+
+test("mode allow: after a ticked Deny no page is read either", async () => {
+  const a = await app({ rounds: [content(call("fetch_url", { url: "https://c.example/" }))] });
+  runScript(a.window, "setWebAskSession(false);");
+  await a.window.runCompletion(a.conv);
+  assert.ok(!a.open());
+  assert.deepEqual([a.searched(), a.fetched()], [[], []]);
+});
+
+test("closing the window while Allow is being saved takes the choice back", async () => {
+  let save;
+  const saving = new Promise((r) => { save = r; });
+  const a = await app({ rounds: [content(SEARCH)], saveWaits: saving });
+  const done = a.window.runCompletion(a.conv);
+  await a.opened();
+  a.press("Allow");
+  await tick();
+  assert.ok([...a.body.querySelectorAll(".web-ask-actions button")].every((b) => b.disabled));
+  a.closeX();
+  await done;
+  save();
+  await until(() => a.saved().length === 2, "the second save");
+  assert.equal(JSON.stringify(a.saved()), JSON.stringify([ALL, []]));
+  assert.deepEqual(a.searched(), []);
+});
 
 test("an own server: the usual window has no new line, mode allow asks nothing", async () => {
   const own = info({ own_server: true });
