@@ -742,7 +742,7 @@ def _transcribe_detailed(model, audio, language, opts) -> tuple[str, dict]:
                   "duration": len(audio) / 16000.0, "segments": rows}
 
 
-def _worker_main(req_q, resp_q) -> None:
+def _worker_main(req_q, resp_q, crash_trace_path=None) -> None:
     """Long-lived child: decode + load + transcribe, one request at a time.
 
     Returns a structured envelope on the response queue so we never depend on
@@ -760,8 +760,9 @@ def _worker_main(req_q, resp_q) -> None:
 
     from localm._mp_spawn import (ignore_interrupt_signals,
                                    install_parent_death_watchdog)
-    from localm.debuglog import attach_child_logging, logger
+    from localm.debuglog import arm_child_crash_trace, attach_child_logging, logger
     attach_child_logging()
+    arm_child_crash_trace(crash_trace_path, "speech-to-text worker")
     from localm._mp_spawn import prepare_localm_process
     prepare_localm_process("voice worker")
     install_parent_death_watchdog()   # die with the parent even on a hard kill
@@ -842,27 +843,33 @@ _mgr_lock = threading.Lock()
 _proc: Optional[mp.process.BaseProcess] = None
 _req_q = None
 _resp_q = None
+_crash_trace_path = None
 
 
 def _spawn_worker() -> None:
     """Start a fresh worker. Caller holds ``_mgr_lock``."""
-    global _proc, _req_q, _resp_q
+    global _proc, _req_q, _resp_q, _crash_trace_path
     from localm._mp_spawn import ensure_spawn_uses_venv_python
+    from localm.bugreport.coredump import worker_crash_trace_path
     ensure_spawn_uses_venv_python()   # a renamed launcher would spawn WinError 2
     ctx = mp.get_context("spawn")               # explicit: identical on every OS
     _req_q = ctx.Queue()
     _resp_q = ctx.Queue()
+    _crash_trace_path = worker_crash_trace_path("stt-worker")
     _proc = ctx.Process(
-        target=_worker_main, args=(_req_q, _resp_q),
+        target=_worker_main, args=(_req_q, _resp_q, _crash_trace_path),
         name="localm-stt-worker", daemon=True)
     _proc.start()
 
 
 def _kill_worker() -> None:
     """Terminate the worker and drop its queues. Caller holds ``_mgr_lock``."""
-    global _proc, _req_q, _resp_q
+    global _proc, _req_q, _resp_q, _crash_trace_path
     p = _proc
     if p is not None:
+        from localm.bugreport.coredump import log_worker_crash
+        from localm.debuglog import take_child_crash_trace
+        log_worker_crash("speech-to-text worker", p)
         try:
             p.terminate()
         except Exception:
@@ -871,6 +878,8 @@ def _kill_worker() -> None:
             p.join(timeout=5)
         except Exception:
             pass
+        take_child_crash_trace(_crash_trace_path, "speech-to-text worker")
+        _crash_trace_path = None
     for q in (_req_q, _resp_q):
         if q is not None:
             try:

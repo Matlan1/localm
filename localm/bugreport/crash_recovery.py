@@ -312,14 +312,21 @@ def _native_fault_facts(ctx: dict, *, pid, started: float, trace: str,
                         exit_code: Optional[int]) -> Optional[dict]:
     """What Windows recorded about the native fault that ended process *pid*, also
     put into *ctx* (``native_module``, or ``native_module_missing`` with the reason).
-    None when the run did not end in a native fault or nothing was recorded."""
+    None when the run did not end in a native fault or nothing was recorded. On Linux
+    the crashed thread's stack from the system's record goes into *ctx*
+    (``crashed_thread``, or ``crashed_thread_missing`` with the reason, as on macOS)."""
     from localm._mp_spawn import death_was_a_native_fault
     if not (_fatal_fault_line(trace) or (
             exit_code is not None and death_was_a_native_fault(exit_code, posix=False))):
         return None
     if not isinstance(pid, int):
         return None
-    from localm.bugreport import winevent
+    from localm.bugreport import coredump, winevent
+    levels, none_why = coredump.crashed_thread(pid, started)
+    if levels:
+        ctx["crashed_thread"] = levels
+    elif none_why:
+        ctx["crashed_thread_missing"] = none_why
     event, missing = winevent.faulting_module(pid, started)
     if event:
         ctx["native_module"] = event

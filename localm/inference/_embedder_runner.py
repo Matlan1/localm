@@ -405,6 +405,8 @@ class EmbedderRunner:
         Saying "no native stack trace was captured" OUT LOUD matters as much as
         relaying one: a message that points at the debug log when nothing was
         written sends the reader looking for something that is not there."""
+        from localm.bugreport.coredump import log_worker_crash
+        log_worker_crash("embedding worker", self._proc)
         trace = self._native_crash_trace()
         if not trace:
             return " No native stack trace was captured for this fault."

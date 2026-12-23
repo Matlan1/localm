@@ -226,6 +226,8 @@ class SpeechRunner:
         return describe_exit_code(None if proc is None else proc.exitcode)
 
     def _crash_detail(self) -> str:
+        from localm.bugreport.coredump import log_worker_crash
+        log_worker_crash("speech worker", self._proc)
         path = self._crash_trace_path
         trace = ""
         if path is not None:

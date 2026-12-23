@@ -885,6 +885,44 @@ def child_crash_trace_path(tag: str) -> Path:
     return d / f"crash_{tag}_{os.getpid()}_{next(_crash_trace_counter)}.txt"
 
 
+_child_crash_trace_fh = None
+
+
+def arm_child_crash_trace(path, worker: str) -> None:
+    """Child side: point faulthandler at *path*, so a death by a native fault leaves a
+    trace the parent takes with :func:`take_child_crash_trace`. None arms nothing. A
+    failure is logged with *worker*, the kind of child, and never raised."""
+    global _child_crash_trace_fh
+    if path is None:
+        return
+    import faulthandler
+    try:
+        _child_crash_trace_fh = open(path, "w", encoding="utf-8")
+        faulthandler.enable(file=_child_crash_trace_fh, all_threads=fault_trace_all_threads())
+    except Exception as e:
+        logger.warning("%s: could not arm the native-fault trace (%s: %s); a native fault "
+                       "in this worker will produce no stack trace", worker,
+                       type(e).__name__, e)
+
+
+def take_child_crash_trace(path, worker: str) -> str:
+    """Parent side: the trace a dead child left at *path* (None: none was asked for),
+    logged with *worker* and deleted. "" when there is none. Never raises."""
+    if path is None:
+        return ""
+    try:
+        trace = Path(path).read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        trace = ""
+    try:
+        Path(path).unlink(missing_ok=True)
+    except OSError as e:
+        logger.debug("%s: the trace file could not be deleted: %s", worker, e)
+    if trace:
+        logger.error("%s native fault trace:\n%s", worker, trace)
+    return trace
+
+
 def enable_debug() -> Optional[Path]:
     """
     Turn on debug mode for this process and its children.

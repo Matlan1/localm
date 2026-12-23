@@ -177,6 +177,12 @@ def _context_diagnostic_sections(context: Optional[dict]) -> list:
     elif ctx.get("native_module_missing"):
         parts += ["", "## Faulting module (recorded by Windows)",
                   f"(not collected: {_br._scrub_secrets(str(ctx['native_module_missing']))[:200]})"]
+    if ctx.get("crashed_thread"):
+        parts += ["", "## Crashed thread (recorded by the system)", "```",
+                  _br._scrub_secrets("\n".join(ctx["crashed_thread"])), "```"]
+    elif ctx.get("crashed_thread_missing"):
+        parts += ["", "## Crashed thread (recorded by the system)",
+                  f"(not collected: {ctx['crashed_thread_missing']})"]
     prior_exit = ctx.get("prior_exit")
     if isinstance(prior_exit, dict) and isinstance(prior_exit.get("exit_code"), int):
         from localm._mp_spawn import describe_exit_code
