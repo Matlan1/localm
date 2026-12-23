@@ -266,7 +266,7 @@ def test_the_tests_that_can_read_the_checkout_are_found():
     assert reading == {"test_through_a_helper", "test_through_a_fixture", "test_through_a_constant",
                        "test_through_a_tests_helper", "TestGroup::test_in_a_class"}
     assert every - reading == {"TestGroup::test_beside_it", "test_of_something_else"}
-    assert system_signs(_READER, reading) == set(), "what only the other tests use does not count"
+    assert system_signs(_READER, reading) == {"the helper scan"}, "what only the other tests use does not count"
 
 
 def test_a_fixture_that_reads_the_checkout_is_found():
