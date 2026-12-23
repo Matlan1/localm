@@ -6530,17 +6530,14 @@ def _do_shutdown(*, instance_id: Optional[str] = None) -> None:
     """The full stop: _shutdown_teardown, then exit the process. Used by the
     GUI/tray Stop button and the shutdown route. Separated from the route so it
     can be tested without exiting."""
-    import os
-
-    from localm.debuglog import flush_log_handlers
+    from localm.debuglog import end_process
     from localm.vram import PROCESS_ENDING
     # The teardown lets loads run again when it does not end the process; this
     # one does, so nothing may start one from before the teardown to the exit.
     PROCESS_ENDING.set()
     try:
         _shutdown_teardown(instance_id=instance_id)
-        flush_log_handlers()
-        os._exit(0)
+        end_process(0)
     finally:
         PROCESS_ENDING.clear()  # reached only when a test stubs the exit
 

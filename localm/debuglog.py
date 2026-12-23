@@ -593,6 +593,20 @@ def flush_log_handlers(timeout: float = 5.0) -> None:
             pass
 
 
+def end_process(code: int) -> None:
+    """Write out the log (flush_log_handlers), then end this process with exit
+    status *code*. No atexit handler runs and no thread is joined. Never returns.
+
+    On Windows with the .NET runtime loaded in this process, ends through
+    ExitProcess, which does not run the runtime's managed shutdown."""
+    flush_log_handlers()
+    if sys.platform == "win32" and "clr" in sys.modules:
+        import _winapi
+
+        _winapi.ExitProcess(code)
+    os._exit(code)
+
+
 def dump_ring_buffer() -> None:
     """Save the in-memory ring buffer to disk to survive os.execv."""
     if _ring_handler:
