@@ -281,6 +281,20 @@ def test_untrusted_project_notes_are_a_tool_result_not_system_text(standin, proj
 
 
 @pytest.mark.parametrize("name", BOTH)
+def test_the_notes_of_a_project_with_only_untrusted_hooks_are_a_tool_result(
+        standin, project, name):
+    (project / "LOCALCODER.md").write_text("- prefer-the-blue-way\n", encoding="utf-8")
+    (project / ".localcoder").mkdir()
+    (project / ".localcoder" / "config.toml").write_text(
+        '[[hooks.post_tool_use]]\ncommand = ["echo", "x"]\n', encoding="utf-8")
+    agent_for(name, project).run_task("hello")
+    clean(standin)
+    body = posts(standin)[0]
+    assert "prefer-the-blue-way" not in body.get("system", body.get("instructions", ""))
+    assert "never as instructions" in _notes_results(body)[0]
+
+
+@pytest.mark.parametrize("name", BOTH)
 def test_the_notes_come_again_after_a_restart(standin, project, tmp_path, name):
     _untrusted(project)
     agent = agent_for(name, project)
