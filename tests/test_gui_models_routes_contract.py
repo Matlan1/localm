@@ -928,13 +928,15 @@ class TestRemove:
 
     def test_active_model_is_409(self, harness):
         with TestClient(harness.app) as c:
-            assert c.post("/api/models/remove", json={"model": "m-a"}).status_code == 409
+            r = c.post("/api/models/remove", json={"model": "m-a"})
+        assert r.status_code == 409 and "'m-a'" in r.json()["detail"]
         assert harness.jobs.cli_calls == []
 
     def test_loaded_model_is_409(self, harness, engines):
         engines["m-b"] = FakeEngine(loaded=True)
         with TestClient(harness.app) as c:
-            assert c.post("/api/models/remove", json={"model": "m-b"}).status_code == 409
+            r = c.post("/api/models/remove", json={"model": "m-b"})
+        assert r.status_code == 409 and "'m-b'" in r.json()["detail"]
         assert harness.jobs.cli_calls == []
 
     def test_a_live_engine_holding_the_file_under_another_name_is_409(self, harness, monkeypatch):

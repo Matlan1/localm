@@ -467,7 +467,7 @@ export async function refreshModelsPage() {
     const data = await r.json();
     models = (data && Array.isArray(data.models)) ? data.models : [];
     _modelsSnapshot = models;
-    keepTicks(models.map((m) => m.name));
+    keepTicks(models.filter((m) => !m.active).map((m) => m.name));
     refreshOffList();
     setScanMarkSettings(data);
   } catch (e) {

@@ -66,13 +66,13 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
 
     async def _refuse_loaded(name: str, names: list, delete_file: bool | None, registry):
         if name == active_model():
-            raise HTTPException(409, "Cannot remove the active model - switch first")
+            raise HTTPException(409, f"Cannot remove the active model '{name}' - switch first")
         # A model can be resident in VRAM (loaded) without being the ACTIVE one.
         # Without this guard, removing a background-loaded model deletes the file out
         # from under a live Engine that still has it open or mmap'd.
         engine = _hs._engines.get(name)
         if engine is not None and engine.loaded:
-            raise HTTPException(409, "Cannot remove a loaded model - unload it first")
+            raise HTTPException(409, f"Cannot remove the loaded model '{name}' - unload it first")
         # Both guards above ask whether a loaded engine is keyed under this NAME,
         # which misses a model renamed by the separate `localm rename` process. Ask
         # instead whether any live engine holds THAT FILE. Off the event loop because

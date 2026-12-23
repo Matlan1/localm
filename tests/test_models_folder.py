@@ -153,12 +153,14 @@ def test_a_read_refused_for_a_moment_changes_nothing(tmp_path, use, monkeypatch,
     assert after == {**json.loads(kept), "always": None}
 
 
-def test_what_cannot_be_read_is_never_written_over(tmp_path, use):
+def test_what_cannot_be_read_is_never_written_over(tmp_path, use, monkeypatch):
     home = tmp_path / "home"
     own = use(home)
     gguf(own / "A-Q4.gguf")
     scan()
-    (home / mf.FILE).write_text("{broken", encoding="utf-8")
+    kept = (home / mf.FILE).read_bytes()
+    assert (home / (mf.FILE + ".bak")).is_file()
+    _refuse(monkeypatch, 10**6)
     for change in (lambda: mf.set_always(home, True),
                    lambda: mf.take_off(home, own / "A-Q4.gguf", "A-Q4", {})):
         with pytest.raises(OSError, match="cannot be read"):
@@ -167,22 +169,66 @@ def test_what_cannot_be_read_is_never_written_over(tmp_path, use):
     mf.note(home, [own / "A-Q4.gguf"])
     config._dirs_made.clear()
     config.ensure_dirs()
-    assert (home / mf.FILE).read_text(encoding="utf-8") == "{broken"
+    assert (home / mf.FILE).read_bytes() == kept
 
 
 @pytest.mark.parametrize("shared", [True, False])
 def test_while_unreadable_localm_keeps_its_folder_and_deletes_nothing_unasked(
-        tmp_path, use, shared):
+        tmp_path, use, monkeypatch, shared):
     home = tmp_path / "home"
     gguf(home / "models" / "Theirs-Q4.gguf") if shared else None
     own = use(home)
     gguf(own / "Mine-Q4.gguf")
     listed = set(scan())
-    (home / mf.FILE).write_text("{broken", encoding="utf-8")
+    _refuse(monkeypatch, 10**6)
     assert use(home) == own and set(scan()) == listed
     before = files(home)
-    mm.remove_models(["Theirs-Q4"] if shared else ["Mine-Q4"])
+    name = "Theirs-Q4" if shared else "Mine-Q4"
+    assert mm.remove_models([name])[0].error == (
+        f"'{name}' will be listed again: {home / mf.FILE} cannot be changed. "
+        "Restart LocaLM, then remove it again.")
     assert files(home) == before
+
+
+@pytest.mark.parametrize("damage", [b"", b"\0" * 300, b"{broken", b"[]"])
+@pytest.mark.parametrize("backup", [True, False])
+def test_a_damaged_file_does_not_lose_the_folder_or_a_removal(tmp_path, use, backup, damage):
+    home = tmp_path / "home"
+    theirs = gguf(home / "models" / "Theirs-Q4.gguf")
+    own = use(home)
+    mine = gguf(own / "Mine-Q4.gguf")
+    scan()
+    mm.remove_models(["Theirs-Q4"])
+    mf.set_always(home, True)
+    (home / mf.FILE).write_bytes(damage)
+    if not backup:
+        (home / (mf.FILE + ".bak")).unlink()
+    assert use(home) == own
+    assert set(scan()) == ({"Mine-Q4"} if backup else {"Mine-Q4", "Theirs-Q4"})
+    done = mm.remove_models(["Theirs-Q4", "Mine-Q4"])
+    assert not any(m.error for m in done) and set(scan()) == set()
+    assert theirs.is_file() and not mine.exists()
+    mf.set_always(home, True)
+    assert mf.always(home) and json.loads((home / mf.FILE).read_bytes())["shared"] is True
+
+
+@pytest.mark.parametrize("linked", [True, False])
+def test_a_damaged_file_of_localms_own_folder(tmp_path, use, linked):
+    """In a normal folder everything stays localm's; after a link nothing counts as noted."""
+    home = tmp_path / "home"
+    own = use(home)
+    gguf(own / "A-Q4.gguf")
+    scan()
+    if linked:
+        shutil.move(own, tmp_path / "big")
+        link(home / "models", tmp_path / "big")
+    (home / mf.FILE).write_bytes(b"\0" * 300)
+    (home / (mf.FILE + ".bak")).unlink()
+    use(home)
+    scan()
+    assert deletes("A-Q4") == {"A-Q4": (False, True) if linked else (True, False)}
+    mm.remove_models(["A-Q4"])
+    assert set(scan()) == set() and (own / "A-Q4.gguf").exists() is linked
 
 
 def test_a_copied_data_folder_keeps_the_answer(tmp_path, use):
@@ -563,7 +609,6 @@ def test_a_model_that_is_not_as_noted_is_not_localms(moved, tmp_path, change):
     assert deletes(name) == {name: (False, True)}
 
 
-@pytest.mark.skipif(not hasattr(os.stat_result, "st_birthtime"), reason="no creation time")
 def test_an_original_once_copied_in_is_not_localms(tmp_path, use):
     home, theirs = tmp_path / "home", tmp_path / "MyModels"
     original = gguf(theirs / "Qwen-Q4.gguf")
@@ -575,6 +620,80 @@ def test_an_original_once_copied_in_is_not_localms(tmp_path, use):
     link(home / "models", theirs)
     use(home)
     assert deletes("Qwen-Q4") == {"Qwen-Q4": (False, True)}
+
+
+def test_a_copy_on_a_bigger_disk_stays_localms(tmp_path, use):
+    home = tmp_path / "home"
+    own = use(home)
+    gguf(own / "Old-Q4.gguf")
+    scan()
+    shutil.copytree(own, tmp_path / "big")
+    shutil.rmtree(own)
+    link(home / "models", tmp_path / "big")
+    use(home)
+    assert deletes("Old-Q4") == {"Old-Q4": (True, False)}
+
+
+@pytest.mark.parametrize("unknown", ["when noted", "now"])
+def test_without_a_creation_time_a_model_is_not_localms_after_a_link(
+        tmp_path, use, monkeypatch, unknown):
+    home = tmp_path / "home"
+    own = use(home)
+    gguf(own / "Old-Q4.gguf")
+    with monkeypatch.context() as m:
+        if unknown == "when noted":
+            m.setattr(mf, "_born", lambda path, st: 0)
+        scan()
+    shutil.move(own, tmp_path / "big")
+    link(home / "models", tmp_path / "big")
+    use(home)
+    if unknown == "now":
+        monkeypatch.setattr(mf, "_born", lambda path, st: 0)
+    assert deletes("Old-Q4") == {"Old-Q4": (False, True)}
+
+
+@pytest.mark.parametrize("used", [True, False])
+def test_a_link_from_before_the_update_is_followed_when_it_goes(tmp_path, use, used):
+    """Linked at the update, a normal folder again, later linked to another program's."""
+    home = _files(tmp_path / "home", "registry.json")
+    gguf(tmp_path / "ext" / "Old-Q4.gguf")
+    link(home / "models", tmp_path / "ext")
+    own = use(home)
+    scan()
+    assert deletes("Old-Q4") == {"Old-Q4": (True, False)}
+    unlink(home / "models")
+    use(home)
+    if used:
+        gguf(own / "Mine-Q4.gguf")
+        scan()
+        shutil.move(own, tmp_path / "lms")
+    else:
+        own.rmdir()
+    gguf(tmp_path / "lms" / "Theirs-Q4.gguf")
+    link(home / "models", tmp_path / "lms")
+    use(home)
+    scan()
+    assert deletes("Theirs-Q4") == {"Theirs-Q4": (False, True)}
+    if used:
+        assert deletes("Mine-Q4") == {"Mine-Q4": (True, False)}
+
+
+def test_a_mounted_folder_that_is_away_is_still_the_mounted_one(tmp_path, use, monkeypatch):
+    home = _files(tmp_path / "home", "registry.json")
+    (home / "models").mkdir()
+    with monkeypatch.context() as m:
+        m.setattr(mf, "_mounted", lambda path: Path(path) == home / "models")
+        own = use(home)
+
+    def kept():
+        return json.loads((home / mf.FILE).read_text(encoding="utf-8"))["link"]
+    assert kept() == "mount"
+    use(home)
+    scan()
+    assert kept() == "mount"
+    gguf(own / "Mine-Q4.gguf")
+    scan()
+    assert kept() is False
 
 
 def test_a_link_made_while_localm_runs_counts(tmp_path, use):

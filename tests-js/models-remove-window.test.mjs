@@ -14,12 +14,13 @@ const THEIRS = { path: "/m/theirs.gguf", size_bytes: 20, exists: true, deletes: 
 function setup({ plans = {}, always = false, off = {}, end = { status: "done" }, lines = [] } = {}) {
   const sent = [];
   const names = Object.keys(plans);
+  const now = { active: "busy" };
   const { window: win } = loadAppWithPages({ fetchImpl: async (url, opts = {}) => {
     const u = String(url);
     const body = opts.body ? JSON.parse(opts.body) : null;
     if (u === "/api/models") {
-      return ok({ active: "busy", models: [...names, "busy"].map((name) => (
-        { name, model_type: "llm", size_bytes: 1, active: name === "busy" })) });
+      return ok({ active: now.active, models: [...names, "busy"].map((name) => (
+        { name, model_type: "llm", size_bytes: 1, active: name === now.active })) });
     }
     if (u === "/api/models/off-list") return ok({ models: [], not_connected: null, ...off });
     if (u === "/api/models/remove" && body.preview) {
@@ -35,7 +36,7 @@ function setup({ plans = {}, always = false, off = {}, end = { status: "done" },
   const modal = doc.getElementById("modal");
   const row = (name) => [...doc.querySelectorAll("#models-table tbody tr")]
     .find((r) => r.querySelector(".name")?.textContent === name);
-  return { win, doc, modal, row, sent,
+  return { win, doc, modal, row, sent, now,
     said: () => [...modal.querySelectorAll(".remove-list p")].map((p) => p.textContent),
     boxes: () => [...modal.querySelectorAll("input[type=checkbox]")],
     tick(box, on) { box.checked = on; box.onchange(); },
@@ -112,6 +113,19 @@ test("several at once: one window, deleted files first, one line per file", asyn
   assert.match(s.toast(), /Removed 4 models/);
 });
 
+test("a ticked model that becomes the active one is not removed with the others", async () => {
+  const s = setup({ plans: { a: OWN, b: OWN } });
+  await s.win.refreshModelsPage();
+  const button = s.doc.getElementById("models-remove-selected");
+  for (const name of ["a", "b"]) s.tick(s.row(name).querySelector(".model-tick"), true);
+  s.now.active = "a";
+  await s.win.refreshModelsPage();
+  button.onclick({ currentTarget: button });
+  await wait();
+  await s.answer(".btn-danger");
+  assert.deepEqual(s.sent[0].body, { models: ["b"] });
+});
+
 test("Cancel and a closed window send nothing", async () => {
   const s = setup({ plans: { a: OWN } });
   await s.win.refreshModelsPage();
@@ -124,7 +138,8 @@ test("Cancel and a closed window send nothing", async () => {
 });
 
 for (const said of ["Nothing deleted, the file is in use: /m/localm/own.gguf",
-  "Not all files could be deleted: /m/localm/.1a2b3c4d.rm", "'a' is still on the list: busy"]) {
+  "Not all files could be deleted: /m/localm/.1a2b3c4d.rm", "'a' is still on the list: busy",
+  "'a' will be listed again: /d/models-folder.json cannot be changed. Restart LocaLM, then remove it again."]) {
   test(`what went wrong is named: ${said}`, async () => {
     const s = setup({ plans: { a: OWN }, end: { status: "failed" }, lines: ["Removed 'b'.", said] });
     await s.win.refreshModelsPage();

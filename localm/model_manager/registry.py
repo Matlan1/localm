@@ -5197,6 +5197,9 @@ def remove_models(names: Sequence[str], delete_file: Optional[bool] = None) -> l
                     models_folder.take_off(_data_folder(), real, item.name, entry)
                 except OSError as e:
                     logger.warning("%s will be listed again: %s", item.name, e)
+                    item = item._replace(error=(
+                        f"'{item.name}' will be listed again: {_data_folder() / models_folder.FILE}"
+                        " cannot be changed. Restart LocaLM, then remove it again."))
         done.append(item)
     return done
 

@@ -28,7 +28,7 @@ export function removalTick(name) {
   return box;
 }
 
-/** Forget the ticked models that are not in *names* any more. */
+/** Forget the ticked models that are not in *names*, those that can be ticked now. */
 export function keepTicks(names) {
   for (const n of [..._ticked]) if (!names.includes(n)) _ticked.delete(n);
   $("models-remove-selected").hidden = _ticked.size === 0;
@@ -114,7 +114,9 @@ export async function openRemoveWindow(names, btn) {
       const { job_id } = await send("/api/models/remove", { models: names, ...choice });
       const stopped = [];
       const end = await streamJob(job_id, (line) => {
-        if (/^(Nothing deleted|Not all files|'.*' is still on the list)/.test(line)) stopped.push(line);
+        if (/^(Nothing deleted|Not all files|'.*' (is still on the list|will be listed again))/.test(line)) {
+          stopped.push(line);
+        }
       });
       // "disconnected": what became of the job is not known, which is not a failure.
       if (end.status === "done") {
