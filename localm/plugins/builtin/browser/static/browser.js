@@ -170,7 +170,7 @@ export function register(ctx) {
   const main = document.getElementById("main") || document.body;
   let view = document.getElementById("view-browser");
   if (view) return;                       // already built by an earlier register
-  view = el("section", "view");
+  view = el("section", "view page");
   view.id = "view-browser";
   main.appendChild(view);
 
