@@ -593,6 +593,7 @@ def test_removing_the_link_and_making_it_again_changes_nothing(moved, tmp_path, 
     (moved / "models").rmdir()
     link(moved / "models", tmp_path / "big")
     use(moved)
+    scan()
     assert deletes("Old-Q4") == {"Old-Q4": (True, False)}
 
 
@@ -721,13 +722,14 @@ def test_an_unknown_name_stops_the_command_before_anything_goes(shared):
 
 
 def test_the_mcp_tool_deletes_in_a_shared_folder_only_when_told(shared):
-    from localm.plugins.mcpserver.server import EngineCache, build_tools
+    from localm.plugins.mcpserver.server import BadArgument, EngineCache, build_tools
     remove = build_tools(EngineCache(default_model=None), enable_images=False,
                          enable_coder=False)["remove_model"]["handler"]
     before = files(shared)
     said = remove({"model": "Theirs-Q4"})["content"][0]["text"]
     assert said.startswith("Removed 'Theirs-Q4'. The file stays: ") and files(shared) == before
-    assert remove({"model": "Finetune", "delete_file": "yes"}).get("isError")
+    with pytest.raises(BadArgument, match="'delete_file' must be true or false"):
+        remove({"model": "Finetune", "delete_file": "yes"})
     said = remove({"model": "Finetune", "delete_file": True})["content"][0]["text"]
     assert said.startswith("Removed 'Finetune'. Deleted: ")
     assert not (shared / "models" / "Finetune").exists()

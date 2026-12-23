@@ -5109,7 +5109,7 @@ def plan_removal(names: Sequence[str], delete_file: Optional[bool] = None,
         if real is None:
             plan.append(Removal(name))
             continue
-        exists = real.exists()
+        exists = real.exists() or _being_replaced(real)
         plan.append(Removal(
             name, real, _size_on_disk(_model_files(real)), exists,
             deletes=exists and last and _may_go(real, delete_file),
