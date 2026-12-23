@@ -383,6 +383,8 @@ class _ExecutionMixin:
         _audit: AuditLogT
         always_confirm: set
         confirm_handler: Any
+        may_choose_search: bool
+        _search_lock: Any
         _project_map: Any
         patch_mode: bool
         _user_declines: int
