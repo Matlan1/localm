@@ -554,8 +554,11 @@ def test_a_coder_that_exits_ends_what_was_left(tmp_path):
     spec_file = tmp_path / "spec.json"
     spec_file.write_text(json.dumps(_spec(tmp_path)), encoding="utf-8")
     # Calls the tool, waits until what was left behind has said who it is, then ends.
-    code = CODER.split("while not any")[0] + (
-        'while not (state / "left").exists():\n    time.sleep(0.05)\n')
+    # The watcher is not told the label, so only the coder's own exit can end it.
+    code = ("from localm.plugins.coder import mcp\n"
+            "mcp.WATCHER.label = lambda *a: None\n"
+            + CODER.split("while not any")[0]
+            + 'while not (state / "left").exists():\n    time.sleep(0.05)\n')
     left = None
     try:
         with open(tmp_path / "coder.log", "wb") as log:
