@@ -571,43 +571,43 @@ wheels = [
 
 [package.optional-dependencies]
 cublas = [
-    { name = "nvidia-cublas", marker = "platform_machine == 'x86_64' or platform_machine == 'aarch64' and (sys_platform == 'linux' or sys_platform == 'win32')" },
-    { name = "nvidia-cuda-nvrtc", marker = "platform_machine == 'x86_64' or platform_machine == 'aarch64' and (sys_platform == 'linux' or sys_platform == 'win32')" },
+    { name = "nvidia-cublas", marker = "platform_machine == 'aarch64' or platform_machine == 'x86_64'" },
+    { name = "nvidia-cuda-nvrtc", marker = "platform_machine == 'aarch64' or platform_machine == 'x86_64'" },
 ]
 cudart = [
-    { name = "nvidia-cuda-runtime", marker = "platform_machine == 'x86_64' or platform_machine == 'aarch64' and (sys_platform == 'linux' or sys_platform == 'win32')" },
+    { name = "nvidia-cuda-runtime", marker = "platform_machine == 'aarch64' or platform_machine == 'x86_64'" },
 ]
 cufft = [
-    { name = "nvidia-cufft", marker = "platform_machine == 'x86_64' or platform_machine == 'aarch64' and (sys_platform == 'linux' or sys_platform == 'win32')" },
-    { name = "nvidia-nvjitlink", marker = "platform_machine == 'x86_64' or platform_machine == 'aarch64' and (sys_platform == 'linux' or sys_platform == 'win32')" },
+    { name = "nvidia-cufft", marker = "platform_machine == 'aarch64' or platform_machine == 'x86_64'" },
+    { name = "nvidia-nvjitlink", marker = "platform_machine == 'aarch64' or platform_machine == 'x86_64'" },
 ]
 cufile = [
-    { name = "nvidia-cufile", marker = "platform_machine == 'x86_64' or platform_machine == 'aarch64' and (sys_platform == 'linux' or sys_platform == 'win32')" },
+    { name = "nvidia-cufile", marker = "platform_machine == 'aarch64' or platform_machine == 'x86_64'" },
 ]
 cupti = [
-    { name = "nvidia-cuda-cupti", marker = "platform_machine == 'x86_64' or platform_machine == 'aarch64' and (sys_platform == 'linux' or sys_platform == 'win32')" },
+    { name = "nvidia-cuda-cupti", marker = "platform_machine == 'aarch64' or platform_machine == 'x86_64'" },
 ]
 curand = [
-    { name = "nvidia-curand", marker = "platform_machine == 'x86_64' or platform_machine == 'aarch64' and (sys_platform == 'linux' or sys_platform == 'win32')" },
+    { name = "nvidia-curand", marker = "platform_machine == 'aarch64' or platform_machine == 'x86_64'" },
 ]
 cusolver = [
-    { name = "nvidia-cublas", marker = "platform_machine == 'x86_64' or platform_machine == 'aarch64' and (sys_platform == 'linux' or sys_platform == 'win32')" },
-    { name = "nvidia-cusolver", marker = "platform_machine == 'x86_64' or platform_machine == 'aarch64' and (sys_platform == 'linux' or sys_platform == 'win32')" },
-    { name = "nvidia-cusparse", marker = "platform_machine == 'x86_64' or platform_machine == 'aarch64' and (sys_platform == 'linux' or sys_platform == 'win32')" },
-    { name = "nvidia-nvjitlink", marker = "platform_machine == 'x86_64' or platform_machine == 'aarch64' and (sys_platform == 'linux' or sys_platform == 'win32')" },
+    { name = "nvidia-cublas", marker = "platform_machine == 'aarch64' or platform_machine == 'x86_64'" },
+    { name = "nvidia-cusolver", marker = "platform_machine == 'aarch64' or platform_machine == 'x86_64'" },
+    { name = "nvidia-cusparse", marker = "platform_machine == 'aarch64' or platform_machine == 'x86_64'" },
+    { name = "nvidia-nvjitlink", marker = "platform_machine == 'aarch64' or platform_machine == 'x86_64'" },
 ]
 cusparse = [
-    { name = "nvidia-cusparse", marker = "platform_machine == 'x86_64' or platform_machine == 'aarch64' and (sys_platform == 'linux' or sys_platform == 'win32')" },
-    { name = "nvidia-nvjitlink", marker = "platform_machine == 'x86_64' or platform_machine == 'aarch64' and (sys_platform == 'linux' or sys_platform == 'win32')" },
+    { name = "nvidia-cusparse", marker = "platform_machine == 'aarch64' or platform_machine == 'x86_64'" },
+    { name = "nvidia-nvjitlink", marker = "platform_machine == 'aarch64' or platform_machine == 'x86_64'" },
 ]
 nvjitlink = [
-    { name = "nvidia-nvjitlink", marker = "platform_machine == 'x86_64' or platform_machine == 'aarch64' and (sys_platform == 'linux' or sys_platform == 'win32')" },
+    { name = "nvidia-nvjitlink", marker = "platform_machine == 'aarch64' or platform_machine == 'x86_64'" },
 ]
 nvrtc = [
-    { name = "nvidia-cuda-nvrtc", marker = "platform_machine == 'x86_64' or platform_machine == 'aarch64' and (sys_platform == 'linux' or sys_platform == 'win32')" },
+    { name = "nvidia-cuda-nvrtc", marker = "platform_machine == 'aarch64' or platform_machine == 'x86_64'" },
 ]
 nvtx = [
-    { name = "nvidia-nvtx", marker = "platform_machine == 'x86_64' or platform_machine == 'aarch64' and (sys_platform == 'linux' or sys_platform == 'win32')" },
+    { name = "nvidia-nvtx", marker = "platform_machine == 'aarch64' or platform_machine == 'x86_64'" },
 ]
 
 [[package]]
@@ -1089,7 +1089,7 @@ dependencies = [
     { name = "click" },
     { name = "filelock" },
     { name = "fsspec" },
-    { name = "hf-xet", marker = "platform_machine == 'AMD64' or platform_machine == 'amd64' or platform_machine == 'arm64' or platform_machine == 'x86_64' or platform_machine == 'aarch64' and (sys_platform == 'linux' or sys_platform == 'win32')" },
+    { name = "hf-xet", marker = "platform_machine == 'AMD64' or platform_machine == 'aarch64' or platform_machine == 'amd64' or platform_machine == 'arm64' or platform_machine == 'x86_64'" },
     { name = "httpx" },
     { name = "packaging" },
     { name = "pyyaml" },
@@ -1638,8 +1638,8 @@ requires-dist = [
     { name = "compressed-tensors", marker = "extra == 'gpu'", specifier = ">=0.15.0" },
     { name = "compressed-tensors", marker = "extra == 'hf'", specifier = ">=0.15.0" },
     { name = "cryptography", specifier = ">=50.0.1" },
-    { name = "datasets", marker = "(platform_machine != 'ARM64' or sys_platform != 'win32') and extra == 'gpu'", specifier = ">=5.1.0" },
-    { name = "datasets", marker = "(platform_machine != 'ARM64' or sys_platform != 'win32') and extra == 'hf'", specifier = ">=5.1.0" },
+    { name = "datasets", marker = "(platform_machine != 'ARM64' and extra == 'gpu') or (sys_platform != 'win32' and extra == 'gpu')", specifier = ">=5.1.0" },
+    { name = "datasets", marker = "(platform_machine != 'ARM64' and extra == 'hf') or (sys_platform != 'win32' and extra == 'hf')", specifier = ">=5.1.0" },
     { name = "decord", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'gpu') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra == 'gpu')", specifier = ">=0.6.0" },
     { name = "decord", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'hf') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra == 'hf')", specifier = ">=0.6.0" },
     { name = "diffusers", marker = "extra == 'gpu'", specifier = "==0.43.0" },
@@ -1662,8 +1662,8 @@ requires-dist = [
     { name = "hypothesis", marker = "extra == 'dev'", specifier = ">=6.168.5" },
     { name = "icecream", marker = "extra == 'gpu'", specifier = ">=2.2.0" },
     { name = "icecream", marker = "extra == 'hf'", specifier = ">=2.2.0" },
-    { name = "librosa", marker = "(platform_machine != 'ARM64' or sys_platform != 'win32') and extra == 'gpu'", specifier = ">=0.11.0" },
-    { name = "librosa", marker = "(platform_machine != 'ARM64' or sys_platform != 'win32') and extra == 'hf'", specifier = ">=0.11.0" },
+    { name = "librosa", marker = "(platform_machine != 'ARM64' and extra == 'gpu') or (sys_platform != 'win32' and extra == 'gpu')", specifier = ">=0.11.0" },
+    { name = "librosa", marker = "(platform_machine != 'ARM64' and extra == 'hf') or (sys_platform != 'win32' and extra == 'hf')", specifier = ">=0.11.0" },
     { name = "lightning", marker = "extra == 'gpu'", specifier = ">=2.6.6" },
     { name = "lightning", marker = "extra == 'hf'", specifier = ">=2.6.6" },
     { name = "lmdb", marker = "extra == 'gpu'", specifier = ">=3.0.0" },
@@ -1674,8 +1674,8 @@ requires-dist = [
     { name = "mir-eval", marker = "extra == 'hf'", specifier = ">=0.8.2" },
     { name = "mkdocs", marker = "extra == 'docs'", specifier = ">=1.6.1,<2" },
     { name = "mkdocs-material", marker = "extra == 'docs'", specifier = ">=9.8.3,<10" },
-    { name = "monai", marker = "(platform_machine != 'x86_64' or sys_platform != 'darwin') and extra == 'gpu'", specifier = ">=1.6.1" },
-    { name = "monai", marker = "(platform_machine != 'x86_64' or sys_platform != 'darwin') and extra == 'hf'", specifier = ">=1.6.1" },
+    { name = "monai", marker = "(platform_machine != 'x86_64' and extra == 'gpu') or (sys_platform != 'darwin' and extra == 'gpu')", specifier = ">=1.6.1" },
+    { name = "monai", marker = "(platform_machine != 'x86_64' and extra == 'hf') or (sys_platform != 'darwin' and extra == 'hf')", specifier = ">=1.6.1" },
     { name = "nltk", marker = "extra == 'gpu'", specifier = ">=3.10.4" },
     { name = "nltk", marker = "extra == 'hf'", specifier = ">=3.10.4" },
     { name = "num2words", marker = "extra == 'gpu'", specifier = ">=0.5.14" },
@@ -1685,8 +1685,8 @@ requires-dist = [
     { name = "onnxruntime", marker = "sys_platform != 'darwin' and extra == 'gpu'", specifier = ">=1.31.0" },
     { name = "onnxruntime", marker = "sys_platform != 'darwin' and extra == 'hf'", specifier = ">=1.31.0" },
     { name = "open-clip-torch", marker = "platform_machine != 'ARM64' and sys_platform == 'win32' and extra == 'gpu'", specifier = ">=3.3.0" },
-    { name = "opencv-python-headless", marker = "(platform_machine != 'ARM64' or sys_platform != 'win32') and extra == 'gpu'", specifier = ">=5.0.0.93" },
-    { name = "opencv-python-headless", marker = "(platform_machine != 'ARM64' or sys_platform != 'win32') and extra == 'hf'", specifier = ">=5.0.0.93" },
+    { name = "opencv-python-headless", marker = "(platform_machine != 'ARM64' and extra == 'gpu') or (sys_platform != 'win32' and extra == 'gpu')", specifier = ">=5.0.0.93" },
+    { name = "opencv-python-headless", marker = "(platform_machine != 'ARM64' and extra == 'hf') or (sys_platform != 'win32' and extra == 'hf')", specifier = ">=5.0.0.93" },
     { name = "peft", marker = "extra == 'gpu'", specifier = ">=0.21.2" },
     { name = "peft", marker = "extra == 'hf'", specifier = ">=0.21.2" },
     { name = "pillow", specifier = ">=13.0.0" },
@@ -1711,7 +1711,7 @@ requires-dist = [
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0" },
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=5.0" },
     { name = "pytest-xdist", marker = "extra == 'dev'", specifier = ">=3.6" },
-    { name = "pywebview", marker = "(sys_platform == 'darwin' or sys_platform == 'win32') and extra == 'desktop'", specifier = ">=6.2.1" },
+    { name = "pywebview", marker = "(sys_platform == 'darwin' and extra == 'desktop') or (sys_platform == 'win32' and extra == 'desktop')", specifier = ">=6.2.1" },
     { name = "pywebview", extras = ["qt"], marker = "sys_platform == 'linux' and extra == 'desktop'", specifier = ">=6.2.1" },
     { name = "pywin32", marker = "sys_platform == 'win32'", specifier = ">=311" },
     { name = "qrcode", specifier = ">=8.2" },
@@ -1731,8 +1731,8 @@ requires-dist = [
     { name = "sentencepiece", marker = "extra == 'hf'", specifier = ">=0.2.2" },
     { name = "soundfile", marker = "extra == 'audio'", specifier = ">=0.14.0" },
     { name = "starlette", specifier = ">=1.11.2" },
-    { name = "tiktoken", marker = "(platform_machine != 'ARM64' or sys_platform != 'win32') and extra == 'gpu'", specifier = ">=0.14.0" },
-    { name = "tiktoken", marker = "(platform_machine != 'ARM64' or sys_platform != 'win32') and extra == 'hf'", specifier = ">=0.14.0" },
+    { name = "tiktoken", marker = "(platform_machine != 'ARM64' and extra == 'gpu') or (sys_platform != 'win32' and extra == 'gpu')", specifier = ">=0.14.0" },
+    { name = "tiktoken", marker = "(platform_machine != 'ARM64' and extra == 'hf') or (sys_platform != 'win32' and extra == 'hf')", specifier = ">=0.14.0" },
     { name = "timm", marker = "sys_platform == 'win32' and extra == 'gpu'", specifier = ">=1.0.30" },
     { name = "tokenizers", marker = "extra == 'gpu'", specifier = "==0.23.3" },
     { name = "tokenizers", marker = "extra == 'hf'", specifier = "==0.23.3" },
@@ -1762,8 +1762,8 @@ requires-dist = [
     { name = "triton-windows", marker = "sys_platform == 'win32' and extra == 'grammar'", specifier = ">=3.7" },
     { name = "uv", specifier = ">=0.13.11,<0.14" },
     { name = "uvicorn", specifier = ">=0.52.4" },
-    { name = "x-transformers", marker = "(platform_machine != 'x86_64' or sys_platform != 'darwin') and extra == 'gpu'", specifier = ">=2.31.11" },
-    { name = "x-transformers", marker = "(platform_machine != 'x86_64' or sys_platform != 'darwin') and extra == 'hf'", specifier = ">=2.31.11" },
+    { name = "x-transformers", marker = "(platform_machine != 'x86_64' and extra == 'gpu') or (sys_platform != 'darwin' and extra == 'gpu')", specifier = ">=2.31.11" },
+    { name = "x-transformers", marker = "(platform_machine != 'x86_64' and extra == 'hf') or (sys_platform != 'darwin' and extra == 'hf')", specifier = ">=2.31.11" },
     { name = "xgrammar", marker = "extra == 'grammar'", specifier = ">=0.2.2" },
     { name = "zeroconf", specifier = ">=0.150.0" },
     { name = "zizmor", marker = "extra == 'dev'", specifier = ">=1.30.0" },
@@ -4060,7 +4060,7 @@ wheels = [
 
 [[package]]
 name = "x-transformers"
-version = "2.35.9"
+version = "2.35.11"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "assoc-scan" },
@@ -4072,9 +4072,9 @@ dependencies = [
     { name = "torch", version = "2.14.1", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform != 'win32'" },
     { name = "torch-einops-utils" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/46/48/d306effac1cbd7694dc36f40939b35e58b4b4a05ccbcd9526dbc4b5a2ea1/x_transformers-2.35.9.tar.gz", hash = "sha256:a23bc274e6e847f8ee9ebf34c3ce7a21eb4bdf2a84f67a1966178d8404893531", size = 258175, upload-time = "2026-12-19T23:17:15.607Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/4d/ef/c68df12e1a592193eb16d6993b470a6de363c227d72cc656003fb985192c/x_transformers-2.35.11.tar.gz", hash = "sha256:b50bb61e355994d39953c8f0c8e338a6d994cd208db313aefa0ae411b216c9b5", size = 258237, upload-time = "2026-12-20T17:24:01.961Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/6d/35/3b3648911299470c2d781ea77ad4d606c208723f79bda8698bd2fece0de0/x_transformers-2.35.9-py3-none-any.whl", hash = "sha256:91267527af0ffc629f360b2791de65d8e3ebe38b1b1c84df74d1d36dd8a2cdc2", size = 246220, upload-time = "2026-12-19T23:17:13.873Z" },
+    { url = "https://files.pythonhosted.org/packages/5e/2f/b182466fe5d5ceda07dd764b7750fbccc5478f91bcd7576191b9f6dfaa23/x_transformers-2.35.11-py3-none-any.whl", hash = "sha256:55eb43ba58fa6204911d5a3baa9212b5b4cf020bcf60ae805553f3d153dab4ad", size = 246293, upload-time = "2026-12-20T17:24:00.848Z" },
 ]
 
 [[package]]
