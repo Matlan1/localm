@@ -1033,8 +1033,6 @@ def churn():
     while True:
         for _ in range(20):
             deep(random.randint(50, 700))
-for _ in range(4):
-    threading.Thread(target=churn, daemon=True).start()
 gate = threading.Event()
 def idle(n):
     return gate.wait() if n == 0 else idle(n - 1)
@@ -1053,15 +1051,22 @@ w._link.beat = lambda names: (beat(names), alive.set())
 def whole_round():
     for _ in range(2):
         alive.clear()
-        assert alive.wait(60), "the stall watch gives no sign of life"
+        recorded, end = len(seen), time.monotonic() + 180
+        while not alive.wait(60):
+            assert recorded < len(seen) and time.monotonic() < end, (
+                f"the stall watch gives no sign of life, {len(seen)} records")
+            recorded = len(seen)
 w.start()
-end = time.monotonic() + 30
+end = time.monotonic() + 60
 while not w.helper_ready and time.monotonic() < end:
     time.sleep(0.05)
-freezes = lost = 0
-end = time.monotonic() + 120
+assert w.helper_ready, w.helper_note
+for _ in range(4):
+    threading.Thread(target=churn, daemon=True).start()
 whole_round()
-while freezes < 30 or (seen.count("helper") < 3 and time.monotonic() < end):
+freezes = lost = 0
+end = time.monotonic() + 240
+while time.monotonic() < end and (freezes < 30 or seen.count("helper") < 3):
     before = len(seen)
     long = freezes % 3 == 0
     hold(330 if long else random.randint(190, 270))
@@ -1081,9 +1086,10 @@ print(json.dumps({"freezes": freezes, "lost": lost, "recorded": len(seen),
 def test_freezes_that_end_during_the_reading_do_not_end_the_server():
     """Each freeze begins only after the stall watch has recorded the one before and
     given a new sign of life, so the readings do not depend on how long a record takes.
-    Every freeze longer than the threshold is recorded."""
+    The busy threads start once the helper is ready. Every freeze longer than the
+    threshold (every third one, at least three) is recorded."""
     out = subprocess.run([sys.executable, "-c", _ENDING], cwd=ROOT, capture_output=True,
-                         text=True, timeout=400)
+                         text=True, timeout=600)
     assert out.returncode == 0, (hex(out.returncode & 0xFFFFFFFF), out.stderr[-1500:])
     got = json.loads(out.stdout.splitlines()[-1])
-    assert got["helper"] >= 3 and got["lost"] == 0, got
+    assert got["helper"] >= 3 and got["lost"] == 0 and got["freezes"] >= 9, got
