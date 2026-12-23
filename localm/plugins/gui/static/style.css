@@ -702,6 +702,7 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
 .search-offer { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 6px 12px 0; font-size: 13px; }
 .search-offer .btn-secondary { padding: 5px 12px; }
 .web-ask-say { line-height: 1.5; margin: 10px 0 0; }
+.web-ask-say + .web-ask-remember { margin-top: 12px; }
 .web-ask-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; margin-top: 14px; }
 .web-ask-actions .bsub { display: block; font-size: 11px; font-weight: 400; opacity: 0.8; margin-top: 2px; }
 .tool-card .tool-body {

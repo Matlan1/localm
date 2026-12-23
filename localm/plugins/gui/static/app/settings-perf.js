@@ -989,7 +989,7 @@ export function confirmWebRequest(call, info = null) {
     // R27: "don't ask again this session" - remember Allow/Deny so the popup
     // does not fire on every model-initiated request for the rest of the session.
     const cb = appendWebAskRemember(body);
-    const row = el("div", "actions");
+    const row = el("div", line ? "actions web-ask-actions" : "actions");
     const deny = el("button", "btn-secondary", t("web.ask.deny"));
     deny.onclick = () => {
       if (cb.checked) webAskSession = false;
