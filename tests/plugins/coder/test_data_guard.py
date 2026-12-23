@@ -104,6 +104,9 @@ def _shell(cmd: str, cwd: Path, home: Path):
     ("cat {h}/auth.json.", "API key store"),
     ("type {hw}\\auth.key::$DATA", "owner API key"),
     ("pytest --basetemp={h}", "data folder"),
+    ("echo x > {h}/jobs/jobs.json", "scheduled jobs"),
+    ("cat {h}/jobs/jobs.json", "scheduled jobs"),
+    ("rm -rf {h}/jobs", "scheduled jobs"),
 ])
 def test_protected_shell_commands_are_named(tmp_path, cmd_t, label):
     home = tmp_path / "home"
@@ -117,6 +120,8 @@ def test_protected_shell_commands_are_named(tmp_path, cmd_t, label):
     "pytest tests/test_x.py -q",
     "localm key list",
     "localm status",
+    "localm job list",
+    "cat jobs/jobs.json",
     "localm config",
     "localm config n_ctx",
     "git status",
@@ -165,6 +170,7 @@ def test_case_is_ignored(tmp_path):
     ("read_file", {"path": "{h}/auth.json"}),
     ("read_env", {"path": "{h}/model_source_credentials.json"}),
     ("search_replace", {"glob": "{h}/**/*.json"}),
+    ("write_file", {"path": "{h}/jobs/jobs.json"}),
 ])
 def test_protected_file_tool_paths_are_named(tmp_path, name, args):
     home = tmp_path / "home"
@@ -203,7 +209,8 @@ def test_a_symlink_into_the_data_folder_is_resolved(tmp_path):
 
 def test_ordinary_file_paths_are_not_flagged(tmp_path):
     home = tmp_path / "home"
-    for path in ("src/main.py", "config.json", "auth.key", f"{home.as_posix()}/models/x.gguf"):
+    for path in ("src/main.py", "config.json", "auth.key", "jobs/jobs.json",
+                 f"{home.as_posix()}/models/x.gguf"):
         assert data_guard.check("write_file", {"path": path}, tmp_path,
                                 path_args=("path",), home=home) is None, path
 
@@ -257,6 +264,20 @@ def test_auto_approved_write_cannot_change_the_settings(keyed):
     assert not result.ok
     assert "not in your context" not in result.output
     assert cfg.read_text(encoding="utf-8") == '{"require_auth": true}'
+
+
+def test_auto_approved_write_cannot_change_the_scheduled_jobs(keyed):
+    jobs = home_dir() / "jobs" / "jobs.json"
+    jobs.parent.mkdir(exist_ok=True)
+    jobs.write_text("[]", encoding="utf-8")
+    project = home_dir().parent
+    agent = Agent(_StubBackend(), cwd=project, auto_approve=True, always_confirm=set())
+    agent._shown_messages = [{"role": "user", "content": "[]"}]
+    result = agent._execute_tool(
+        _call("write_file", path=str(jobs), content="[1]"), interactive=False)
+    assert not result.ok
+    assert "scheduled jobs" in result.output
+    assert jobs.read_text(encoding="utf-8") == "[]"
 
 
 def test_the_approval_handler_is_asked_for_that_exact_call(keyed):
