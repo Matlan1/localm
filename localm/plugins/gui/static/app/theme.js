@@ -11,9 +11,11 @@ import { $, safeStorageGet, safeStorageSet } from "./helpers.js";
 
 export function applyTheme(name) {
   document.documentElement.dataset.theme = name;
+  $("theme-select").value = name;
   safeStorageSet("localm.theme", name);
 }
 applyTheme(safeStorageGet("localm.theme") || "dark");
 $("theme-toggle").onclick = () =>
   applyTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
+$("theme-select").onchange = () => applyTheme($("theme-select").value);
 
