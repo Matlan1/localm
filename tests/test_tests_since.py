@@ -66,11 +66,11 @@ def _matrix(**changed):
     return out
 
 
-def _resolve(event, api, ancestor=True):
+def _resolve(event, api, ancestor=True, release=False):
     def narrow(sha, head):
         assert (sha, head) == (SHA, HEAD)
         return BASE, ["localm/a.py"]
-    return ts.resolve(event, "o/r", api, lambda sha: ancestor, narrow)
+    return ts.resolve(event, "o/r", api, lambda sha: ancestor, narrow, lambda head: release)
 
 
 def test_without_the_line_the_selection_starts_at_master():
@@ -437,7 +437,7 @@ def test_a_line_that_cannot_be_narrowed_runs_the_normal_selection():
     def narrow(sha, head):
         raise ts.Unclear("master does not merge cleanly into the named commit")
     result = ts.resolve(_event(f"Tests already run at: {SHA}"), "o/r", _chain(named=MASTER_RUN, base={}),
-                        lambda sha: True, narrow)
+                        lambda sha: True, narrow, lambda head: False)
     assert result == {"base": MASTER_RUN, "also": [],
                       "why": "master does not merge cleanly into the named commit"}
 
@@ -455,3 +455,43 @@ def test_the_step_says_what_it_did(tmp_path, monkeypatch, capsys, result, said):
     monkeypatch.setattr(ts, "resolve", lambda *a: result)
     assert ts.main(["--out", str(tmp_path / "o.json")]) == 0
     assert capsys.readouterr().out.strip() == said
+
+
+def test_a_release_is_never_narrowed():
+    api = _chain(named=MASTER_RUN, base={})
+    with pytest.raises(ts.Refused, match="no finished test matrix"):
+        _resolve(_event(f"Tests already run at: {SHA}"), api, release=True)
+    assert _resolve(_event(f"Tests already run at: {SHA}"), _chain(), release=True) == {"base": SHA, "also": []}
+
+
+def test_a_run_that_selected_nothing_counts_for_narrowing_only():
+    jobs = {name: "success" for name in ts._VERDICTS}
+    jobs["Python PR gate, plan (lock, hygiene, ruff, selection)"] = "success"
+    jobs["Python PR gate, tests (${{ matrix.os }}, shard ${{ matrix.shard }})"] = "skipped"
+    api = _runs(("success", jobs, ""))
+    assert ts.failed_at(SHA, "o/r", api, per_pr=True) == []
+    with pytest.raises(ts.Refused, match="no finished test matrix"):
+        ts.failed_at(SHA, "o/r", api)
+
+
+def test_master_the_head_has_not_merged_is_in_the_compared_text(tmp_path, monkeypatch):
+    git, commit, named = _repo(tmp_path, monkeypatch)
+    head = commit(added="new\n")
+    git("checkout", "-q", "master")
+    commit(hub=_LINES + "master\n")
+    git("checkout", "-q", "pr")
+    git("checkout", "-q", "--detach")
+    git("merge", "-q", "--no-edit", "master")
+    base, paths = ts.narrowed(named, head, "master")
+    assert paths == ["added.py"]
+    assert git("show", f"{base}:hub.py").endswith("master")
+
+
+def test_a_version_change_is_a_release(tmp_path, monkeypatch):
+    git, commit, named = _repo(tmp_path, monkeypatch)
+    monkeypatch.setattr(ts, "MASTER", "master")
+    assert not ts._is_release(named)
+    (tmp_path / "VERSION").write_text("9\n", encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-q", "-m", "v")
+    assert ts._is_release(git("rev-parse", "HEAD"))

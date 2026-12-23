@@ -13,7 +13,7 @@ run that selected from origin/master, or was narrowed to a commit that counts, i
 is narrowed: to the files that differ between the head and the named commit with
 the master the head has merged merged into it too, each compared with that state;
 when that merge cannot be made cleanly, the normal selection runs. Every test
-file that failed there runs again. Anything else named in the line fails this
+file that failed there runs again. A release (VERSION changed) is never narrowed. Anything else named in the line fails this
 script, so a wrong line never selects less.
 
     python scripts/tests_since.py --out FILE
@@ -46,11 +46,14 @@ _LINE = re.compile(r"^\s*Tests already run at:\s*(\S+)\s*$", re.M | re.I)
 _SHA = re.compile(r"[0-9a-f]{40}")
 _SHARD = re.compile(r"(?P<gate>Python PR gate, )?tests \((?P<os>[a-z]+-latest), shard (?P<i>\d+)/(?P<n>\d+)\)")
 _PLAN = "Python PR gate, plan"
+_VERDICTS = ("Python PR gate (lock, hygiene, ruff, affected tests)", "Python PR gate, Windows (affected tests)")
 #: What :func:`main` prints; the run of a later commit is followed back by it.
 _SELECTED_FROM = re.compile(r"tests are selected from ([0-9a-f]{40}|origin/master)\b")
 _NARROWED_TO = re.compile(r"tests are narrowed to the changes since ([0-9a-f]{40})\b")
 #: How many runs back a commit is followed to the one with the whole matrix.
 _CHAIN = 5
+#: The same for narrowing, where every later push adds a run.
+_NARROW_CHAIN = 25
 _STAMP = re.compile(r"^\S+Z ")
 _ANSI = re.compile(r"\x1b\[[0-9;]*m")
 #: A traceback line of pytest that names a place in a test file.
@@ -130,11 +133,21 @@ def narrowed(named: str, head: str, master: str = MASTER) -> tuple[str, list[str
         tree = _git("merge-tree", "--write-tree", "--no-messages", f"--merge-base={before}", named, after)
         commit = _git("commit-tree", tree.split()[0], "-p", after, "-m", "narrowing base").strip()
         paths = _git("diff", "--no-renames", "--name-only", "-z", commit, head).split("\0")
+        # The checkout is the merge of the head into master, which may have moved on.
+        seen = _git("merge-base", master, "HEAD").strip()
+        if seen != after:
+            tree = _git("merge-tree", "--write-tree", "--no-messages", f"--merge-base={after}", commit, seen)
+            commit = _git("commit-tree", tree.split()[0], "-p", seen, "-m", "narrowing base").strip()
     except subprocess.CalledProcessError as e:
         if "merge-tree" in e.cmd and e.returncode == 1:
             raise Unclear("master does not merge cleanly into the named commit") from e
         raise Unclear(f"git {e.cmd[3]} ended with {e.returncode}") from e
     return commit, sorted(filter(None, paths))
+
+
+def _is_release(head: str) -> bool:
+    """Whether the pull request at *head* changes VERSION."""
+    return bool(_git("diff", "--name-only", f"{MASTER}...{head}", "--", "VERSION").strip())
 
 
 def failed_files(log: str) -> set[str]:
@@ -170,6 +183,14 @@ def _matrix(jobs: list[dict], gate: bool = False) -> list[dict] | None:
            for name in OSES):
         return None
     return [job for name in OSES for job in shards[name].values()]
+
+
+def _nothing_ran(jobs: list[dict]) -> bool:
+    """Whether the per pull request run of *jobs* passed with no test selected."""
+    ended = {j.get("name"): j.get("conclusion") for j in jobs}
+    return (all(ended.get(name) == "success" for name in _VERDICTS)
+            and all(j.get("conclusion") == "skipped" for j in jobs
+                    if str(j.get("name", "")).startswith("Python PR gate, tests (")))
 
 
 def _continues(jobs: list[dict], repo: str, api) -> tuple[bool, str] | None:
@@ -231,9 +252,11 @@ def failed_at(sha: str, repo: str, api=_api, chain: int = _CHAIN, per_pr: bool =
         shards, counts = _matrix(jobs), True
         if shards is None:
             shards = _matrix(jobs, gate=True) if chain or per_pr else None
+            if shards is None and per_pr and _nothing_ran(jobs):
+                shards = []
             if shards is None:
                 continue
-            counts = _counts(jobs, sha, repo, api, chain, per_pr)
+            counts = counted or _counts(jobs, sha, repo, api, chain, per_pr)
             if not counts and not per_pr:
                 continue
         for job in shards:
@@ -251,7 +274,8 @@ def failed_at(sha: str, repo: str, api=_api, chain: int = _CHAIN, per_pr: bool =
     raise Refused(f"no finished test matrix on {' and '.join(OSES)} for {sha[:12]}")
 
 
-def resolve(event: dict, repo: str, api=_api, is_ancestor=_is_ancestor, narrow=narrowed) -> dict:
+def resolve(event: dict, repo: str, api=_api, is_ancestor=_is_ancestor, narrow=narrowed,
+            released=_is_release) -> dict:
     """``{"base", "also"}`` for the pull request *event*, with ``"only"`` and
     ``"since"`` when narrowed, or ``"why"`` when it could not be."""
     sha = named_commit((event.get("pull_request") or {}).get("body"))
@@ -259,16 +283,19 @@ def resolve(event: dict, repo: str, api=_api, is_ancestor=_is_ancestor, narrow=n
         return {"base": MASTER, "also": []}
     if not is_ancestor(sha):
         raise Refused(f"{sha[:12]} is not part of this pull request")
+    head = (event.get("pull_request") or {}).get("head", {}).get("sha", "")
     try:
         whole = failed_at(sha, repo, api)
     except Refused:
+        if released(head):
+            raise
         whole = None
-    failed = failed_at(sha, repo, api, per_pr=True) if whole is None else whole
+    failed = failed_at(sha, repo, api, _NARROW_CHAIN, per_pr=True) if whole is None else whole
     also = [f for f in failed if (REPO / f).is_file()]
     if whole is not None:
         return {"base": sha, "also": also}
     try:
-        commit, paths = narrow(sha, event["pull_request"]["head"]["sha"])
+        commit, paths = narrow(sha, head)
     except Unclear as why:
         return {"base": MASTER, "also": also, "why": str(why)}
     return {"base": commit, "also": also, "only": paths, "since": sha}
