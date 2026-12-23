@@ -1021,6 +1021,8 @@ def test_stopping_record_report_is_byte_identical(world, tmp_path):
         "Thread 0x00007f00 (most recent call first):\n"
         f'  File "{POSIX_PATH}", line 1 in close\n'
         f"  Authorization: Bearer {BEARER}\n", encoding="utf-8")
+    (run / "server-crash-activity.inst-b.log").write_text(
+        "\n".join(_activity_lines()) + "\n", encoding="utf-8")
     _write_run_log(home / "logs", STOP_PID)
     path = bugreport.check_and_report_prior_crash(home=home)
     text = _assert_file_bytes(path, "stopping_report.md", tmp_path)

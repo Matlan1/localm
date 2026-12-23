@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 from typing import Optional
 
+import localm.bugreport as _br
 from localm.bugreport.crash_guard import _audit
 from localm.debuglog import _OffThreadFileHandler, logger, set_activity_sink
 
@@ -99,30 +100,27 @@ class _ActivityFile(_OffThreadFileHandler):
             self._io_lock.release()
 
 
-_file: Optional[_ActivityFile] = None
-
-
 def start(path) -> None:
     """Keep the recent-activity entries, those there are and every later one, also in
     the file *path* (see ``_ActivityFile``), in place of the file started before. Raises
     OSError when it cannot be created."""
-    global _file
-    old = _file
+    old = _br._activity_file
     if old is not None:
         set_activity_sink(None)
         old.remove()
-    _file = _ActivityFile(path)
-    set_activity_sink(_file.keep)
+    _br._activity_file = new = _ActivityFile(path)
+    set_activity_sink(new.keep)
 
 
 def stop(path) -> None:
     """Stop keeping entries in the file *path* when this process does, and delete it.
     A file that cannot be deleted is named in a WARNING. Never raises."""
-    global _file
-    mine = _file if _file is not None and _file.baseFilename == os.path.abspath(path) else None
-    if mine is not None:
+    mine: Optional[_ActivityFile] = _br._activity_file
+    if mine is not None and mine.baseFilename == os.path.abspath(path):
         set_activity_sink(None)
-        _file = None
+        _br._activity_file = None
+    else:
+        mine = None
     try:
         if mine is None or not mine.remove():
             Path(path).unlink(missing_ok=True)
@@ -133,5 +131,6 @@ def stop(path) -> None:
 
 def recheck() -> None:
     """Delete the file when diagnostics are no longer allowed, on its writer thread."""
-    if _file is not None:
-        _file.keep("")
+    now = _br._activity_file
+    if now is not None:
+        now.keep("")
