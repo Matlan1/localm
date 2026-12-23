@@ -1041,7 +1041,7 @@ for _ in range(30):
 sw._ev.desktop_probe = lambda *a, **k: {"note": "off"}
 sl._SILENT_BEATS = 400  # 20 s of beats
 seen = []
-w = sw.StallWatch(threshold=0.25, poll=0.05, heartbeat_gap=lambda: None,
+w = sw.StallWatch(threshold=1.0, poll=0.05, heartbeat_gap=lambda: None,
                   loop_thread=threading.main_thread().ident)
 add = w._add
 w._add = lambda rec: (seen.append(rec["source"]), add(rec))
@@ -1069,7 +1069,7 @@ end = time.monotonic() + 240
 while time.monotonic() < end and (freezes < 30 or seen.count("helper") < 3):
     before = len(seen)
     long = freezes % 3 == 0
-    hold(330 if long else random.randint(190, 270))
+    hold(1250 if long else random.randint(950, 1080))
     over = time.monotonic()
     while w._ticker._last < over:
         time.sleep(0.01)
