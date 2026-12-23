@@ -149,7 +149,7 @@ def resolve_model(provider: str, *, check: Callable[[str], ModelCheck],
             raise ModelUnknown(remembered, (
                 f"{line} It is the remembered model: name another with --model, "
                 f"or change it with localm config coder_{provider}_model <name>."),
-                line=line, remembered=True, notes=notes)
+                line=line, remembered=True, notes=tuple(notes))
         return used(remembered, result)
     default = spec.default_model
     result = check(default)
