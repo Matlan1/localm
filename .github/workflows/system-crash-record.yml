@@ -40,6 +40,7 @@ jobs:
       - name: Crash it and ask as each user
         shell: bash
         run: |
+          set +e +o pipefail
           ask() {
             who=$1; shift
             echo "################ user $who, crash.py $*"
