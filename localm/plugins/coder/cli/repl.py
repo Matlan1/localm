@@ -416,11 +416,11 @@ def _remember_model(provider, model: str, private: bool) -> None:
     if private:
         print_info("Privacy mode: the pick lasts for this session only.")
         return
-    from localm.config import ConfigUnreadable, update_config
+    from localm.config import ConfigUnreadable
+    from localm.config_write import set_global_config_key
     try:
-        update_config(lambda cfg: cfg.update(
-            {f"coder_{provider.name}_model": model}))
-    except (ConfigUnreadable, OSError, TimeoutError) as e:
+        set_global_config_key(f"coder_{provider.name}_model", model, is_owner=True)
+    except (ConfigUnreadable, OSError, TimeoutError, ValueError) as e:
         print_warning(f"The pick was not saved: {e}")
 
 
