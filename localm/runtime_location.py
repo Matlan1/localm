@@ -67,7 +67,9 @@ def installed_record() -> Installed:
     Never raises."""
     try:
         folder = provisioned_lib_dir()
-        parts = (folder / BACKEND_MARKER).read_text(encoding="utf-8").split() if folder else []
+        if folder is None:
+            return Installed()
+        parts = (folder / BACKEND_MARKER).read_text(encoding="utf-8").split()
     except (OSError, ImportError, AttributeError, TypeError, ValueError):
         return Installed()
     if not parts:

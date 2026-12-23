@@ -2371,7 +2371,8 @@ def test_cpu_only_selects_the_cpu_runtime_and_gpu_brings_the_recommendation_back
 
 @pytest.mark.parametrize("installed, backend, keep_choice", [
     (("cpu", "", ""), "cuda", False), (("vulkan", "", "cuda"), "cuda", False),
-    (("vulkan", "", ""), "vulkan", False), (("vulkan", "", "sycl"), "cuda", True),
+    (("vulkan", "", ""), "vulkan", False), (("vulkan", "", "sycl"), "cuda", False),
+    (("vulkan", "", "cpu"), "cuda", True),
     (("custom", "", ""), "own-build", False)])
 def test_the_window_preselects_what_enter_takes_and_ticks_the_gpu_box(
         gui, monkeypatch, installed, backend, keep_choice):
@@ -2405,6 +2406,17 @@ def test_the_window_hands_setup_llama_the_entrys_options(gui, monkeypatch, plan,
                         if plan["backend"] == "own-build" else plan["backend"])
     _step(gui, gui.Plan(**plan), f"Provisioning the {plan['backend']}").run(lambda s: None)
     assert calls[0][1:] == ["setup-llama", *args]
+
+
+def test_an_own_build_that_does_not_load_ends_with_the_recommended_one(gui, monkeypatch):
+    said = []
+    monkeypatch.setattr(gui, "_run", lambda cmd, *a, **k: 1)
+    monkeypatch.setattr(gui, "detect_machine", lambda: None)
+    monkeypatch.setattr(gui, "recommended_backend", lambda det: "cuda")
+    monkeypatch.setattr(gui, "ask_yes", lambda *a, **k: True)
+    with pytest.raises(gui.StepFailed, match="setup-llama --backend cuda"):
+        _step(gui, gui.Plan(backend="own-build"), "Provisioning the own-build").run(said.append)
+    assert "Your own llama.cpp build did not pass the load test. It stays installed." in said[0]
 
 
 def test_the_retry_after_a_failure_keeps_the_recorded_choice(gui, monkeypatch):

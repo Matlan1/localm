@@ -1067,12 +1067,15 @@ def build_steps(plan: Plan, resume: Optional[dict] = None) -> list[Step]:
                         emit, plan, allow_fail=True, answers=True)
             if code == spec.VC_RUNTIME_ABSENT_EXIT:
                 vc_runtime_absent(localm_exe)
+            if code != 0 and plan.backend == spec.OWN_INSTALLED:
+                runtime_failed(
+                    emit, f'"{localm_exe}" setup-llama --backend '
+                          f"{recommended_backend(detect_machine())}",
+                    "Your own llama.cpp build did not pass the load test. It stays installed.")
             if code != 0:
                 runtime_failed(
-                    emit, f'"{localm_exe}" setup-llama ' + (
-                        "--yes" if plan.backend == spec.OWN_INSTALLED
-                        else f"--backend {plan.backend} --force"
-                        + (" --keep-choice" if plan.keep_choice else "")),
+                    emit, f'"{localm_exe}" setup-llama --backend {plan.backend} --force'
+                          + (" --keep-choice" if plan.keep_choice else ""),
                     f"Provisioning the native llama.cpp runtime (--backend "
                     f"{plan.backend}) failed during setup.")
             installed = installed_backend(ROOT)

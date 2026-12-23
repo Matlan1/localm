@@ -306,6 +306,30 @@ def test_an_amd_chip_without_a_name_is_not_mistaken_for_the_other_card(on):
     assert "hip    - runs on your AMD graphics chip once AMD's ROCm 7 or newer is installed" in text
 
 
+@pytest.mark.parametrize("system, labels, chips, key, card", [
+    (LINUX, ("Intel UHD Graphics 630", "Intel Arc A770"), [], "vulkan", "Arc A770"),
+    (WIN, ("Intel UHD Graphics 770", "Intel Arc B580 Graphics"), [], "vulkan", "Arc B580"),
+    (WIN, ("Intel Iris Xe Graphics", "Intel Arc Pro B60 Graphics"), [], "vulkan", "Arc Pro B60"),
+    (WIN, ("AMD Radeon RX Vega 11 Graphics", "Radeon RX 580 Series"), [], "vulkan", "RX 580 Series"),
+    (WIN, ("AMD Radeon RX Vega 11 Graphics", "Radeon RX 580 Series"), [], "amd-rocm", "RX 580 Series"),
+    (WIN, ("AMD Radeon 780M Graphics", "AMD Radeon VII"), ["gfx1103"], "vulkan", "Radeon VII"),
+    (WIN, ("AMD Radeon Graphics", "Radeon RX Vega 56"), [], "vulkan", "RX Vega 56"),
+])
+def test_a_card_is_named_before_the_graphics_in_the_processor(on, system, labels, chips, key, card):
+    on(*system)
+    builds = {b.key: b for b in runtime_choice.judge_builds(machine(*labels, chips=chips))}
+    assert builds[key].card == card
+
+
+@pytest.mark.parametrize("label", ["AMD Radeon 520", "AMD Radeon 530", "AMD Radeon 540X",
+                                   "AMD Radeon 630", "AMD Radeon(TM) 530", "Radeon Pro WX 5100"])
+def test_older_radeons_without_rx_have_no_rocm_build(on, label):
+    det = machine("Intel UHD Graphics 620", label)
+    verdicts = {b.key: b.verdict for b in runtime_choice.judge_builds(det)}
+    assert verdicts["amd-rocm"] == verdicts["hip"] == runtime_choice.OTHER
+    assert verdicts["vulkan"] == BEST
+
+
 def test_an_nvidia_smi_that_hangs_counts_as_nvidia_within_its_limit(on, monkeypatch, tmp_path):
     started = _smi(monkeypatch, tmp_path, "import time; time.sleep(60)")
     monkeypatch.setattr(hwdetect, "_NVIDIA_SMI_LIMIT_S", 1)
@@ -568,14 +592,20 @@ def test_enter_never_takes_a_build_the_list_calls_unusable(on):
 
 
 def test_enter_leaves_a_choice_recorded_that_it_does_not_take(on):
-    """The first entry keeps the record of a choice that cannot come first; an entry
-    the user goes to and the wish for the processor do not."""
-    det = MACHINES["RX 9070 XT"][1]
-    kept = {r.key for r in _entries(det, installed=("vulkan", "", "cuda")) if r.keep_choice}
-    assert kept == {"amd-rocm"}
-    for kw in (dict(installed=("vulkan", "", "hip")), dict(installed=("vulkan", "")),
-               dict(installed=("vulkan", "", "cuda"), cpu_only=True)):
+    """The first entry keeps the record of a choice that can run here later; an entry
+    the user goes to and the wish for the processor do not, and a choice for other
+    hardware is not kept."""
+    system, det, _ = MACHINES["Linux, RX 7800 XT, no ROCm"]
+    on(*system)
+    kept = {r.key for r in _entries(det, installed=("vulkan", "", "hip")) if r.keep_choice}
+    assert kept == {"vulkan"}
+    for kw in (dict(installed=("vulkan", "", "cuda")), dict(installed=("vulkan", "")),
+               dict(installed=("vulkan", "", "hip"), cpu_only=True)):
         assert not any(r.keep_choice for r in _entries(det, **kw)), kw
+    on()
+    for name, choice in (("RTX 4070", "amd-rocm"), ("RX 9070 XT", "cuda"), ("UHD 620", "sycl")):
+        rows = _entries(MACHINES[name][1], installed=("vulkan", "", choice))
+        assert not any(r.keep_choice for r in rows), (name, choice)
 
 
 def test_a_build_of_the_users_own_is_listed_beside_the_processor_as_choice(on):
@@ -602,7 +632,7 @@ def test_an_installed_build_that_cannot_run_keeps_its_mark(on):
     (("AMD Radeon RX 580", "AMD Radeon Graphics"), ["gfx1103"], "amd-rocm",
      "the build for your Radeon Graphics, everything included"),
     (("AMD Radeon RX 580", "AMD Radeon RX 570"), ["gfx1103"], "amd-rocm",
-     "the build for your graphics card, everything included"),
+     "the build for your AMD graphics chip, everything included"),
     (("AMD Radeon Graphics", "AMD Radeon RX 9070 XT"), ["gfx1201", "gfx1036"], "amd-rocm",
      "the build for your RX 9070 XT, everything included"),
     (("AMD Radeon RX 580", "AMD Radeon RX 570"), [], "amd-rocm", "has no build for your RX 580"),
@@ -649,7 +679,7 @@ def test_the_command_prints_the_list_and_writes_the_keys(on, monkeypatch, tmp_pa
     assert keys.read_text(encoding="ascii") == "1 amd-rocm\n2 hip\n3 vulkan\n4 cpu\n5 cuda\n6 sycl\n7 own\n"
     assert setup_spec.main(["backend-menu", "cpu", "--keys", str(keys)]) == 0
     assert keys.read_text(encoding="ascii").startswith("1 cpu\n2 amd-rocm\n")
-    monkeypatch.setattr(runtime_location, "installed_record", lambda: ("vulkan", "", "cuda"))
+    monkeypatch.setattr(runtime_location, "installed_record", lambda: ("vulkan", "", "cpu"))
     assert setup_spec.main(["backend-menu", "--keys", str(keys)]) == 0
     assert keys.read_text(encoding="ascii").startswith("1 amd-rocm --keep-choice\n2 hip\n")
     for bad in (["backend-menu"], ["backend-menu", "vulkan", "--keys", "x"], ["backend-menu", "--keys"]):

@@ -304,7 +304,7 @@ class MenuRow:
     """One line of the list of builds: an entry (``number``, ``key``, ``text`` and
     ``mark``) or, with an empty ``key``, a heading. ``keep_choice``: taking this entry
     leaves the recorded choice of another backend as it is (``setup-llama
-    --keep-choice``)."""
+    --keep-choice``), one that is not for other hardware than this machine's."""
     text: str
     number: str = ""
     key: str = ""
@@ -360,6 +360,7 @@ def backend_rows(det, cpu_only: bool = False, installed: tuple = (),
     builds = rc.judge_builds(det)
     unread = det.gpu_state == "unknown"
     own = installed.backend == "custom"
+    chosen = next((b for b in builds if b.key == installed.choice), None)
     lead = _lead(builds, det, cpu_only, installed)
     if lead is not None:
         builds = [lead] + [b for b in builds if b is not lead]
@@ -378,8 +379,8 @@ def backend_rows(det, cpu_only: bool = False, installed: tuple = (),
         marks = [m for m, on in ((CHOSEN, b.key == installed.choice), (INSTALLED, have),
                                  (RECOMMENDED, b.verdict == rc.BEST and not unread and not for_cpu))
                  if on]
-        keeps = (b.key == keys[0] and not cpu_only
-                 and bool(installed.choice) and installed.choice != b.key)
+        keeps = (b.key == keys[0] and not cpu_only and installed.choice != b.key
+                 and chosen is not None and chosen.verdict != rc.OTHER)
         return MenuRow(CPU_CHOSEN if for_cpu else reason_text(b, first, have), number[b.key],
                        b.key, f"({', '.join(marks)})" if marks else "", keeps)
 

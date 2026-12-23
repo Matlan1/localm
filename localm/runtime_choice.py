@@ -53,10 +53,10 @@ def short_card(label: str) -> str:
     return re.sub(r"\s+Graphics$", "", text) if re.search(r"\d", text) else text
 
 
-def _amd_label(labels: list) -> str:
-    """The AMD adapter to speak about: the first with a model number, else the first."""
-    return next((n for n in labels if re.search(r"\b(?:RX|PRO|VII|Vega|R[579]|HD)\b", n, re.I)),
-                labels[0] if labels else "")
+def _card_first(labels: list) -> str:
+    """The adapter of *labels* to speak about: the first card, else the first graphics
+    inside a processor, else ""."""
+    return min(labels, key=hwdetect.in_processor, default="")
 
 
 def _amd_card(det: hwdetect.Detection, covers) -> str:
@@ -66,12 +66,12 @@ def _amd_card(det: hwdetect.Detection, covers) -> str:
     card the build has no code for."""
     labels = [n for n in det.gpu_labels if hwdetect.label_vendor(n) == "amd"]
     if max(len(labels), len(det.gpu_archs)) < 2 or not covers(det):
-        return _amd_label(labels)
+        return _card_first(labels)
     told = {n: covers(hwdetect.Detection(vendors=["amd"], gpu_names=n.lower())) for n in labels}
     for answer in (True, None):
         fitting = [n for n in labels if told[n] is answer]
         if fitting:
-            return _amd_label(fitting)
+            return _card_first(fitting)
     return ""
 
 
@@ -87,7 +87,7 @@ def main_vendor(det: hwdetect.Detection) -> str:
 def card_label(det: hwdetect.Detection, vendor: str) -> str:
     """The display name of *vendor*'s card in *det*, or "" when none was read."""
     labels = [n for n in det.gpu_labels if hwdetect.label_vendor(n) == vendor]
-    return _amd_label(labels) if vendor == "amd" else (labels[0] if labels else "")
+    return _card_first(labels)
 
 
 def _amd_rocm(det, best: str) -> tuple:
