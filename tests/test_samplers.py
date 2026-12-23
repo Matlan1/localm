@@ -35,6 +35,10 @@ ALL_OFF = {**S.OFF, "dry_base": 1.75, "dry_allowed_length": 2, "dry_penalty_last
            "adaptive_decay": 0.9, "mirostat_tau": 5.0, "mirostat_eta": 0.1}
 
 
+# The fields Ollama's own options have.
+OLLAMA_HAS = {"typical_p", "mirostat", "mirostat_tau", "mirostat_eta"}
+
+
 # ------------------------------------------------------------------ the table
 
 
@@ -378,7 +382,6 @@ def _sent(served):
 
 @pytest.mark.parametrize("name", S.NAMES)
 def test_every_field_reaches_the_model_from_every_way_in(home, name):  # noqa: F811
-    from localm.inference import ollama_protocol
     served = _served()
     fields = {**SWITCH[name], name: ON[name], "temperature": 1.0}
     expected = S.resolve(fields, temperature=1.0).values
@@ -390,7 +393,7 @@ def test_every_field_reaches_the_model_from_every_way_in(home, name):  # noqa: F
     r = served.client.post("/v1/responses", json={"model": "conf-model", "input": "hi", **fields})
     assert r.status_code == 200, r.text
     assert _sent(served) == expected
-    if name in ollama_protocol._OPTION_PASSTHROUGH:
+    if name in OLLAMA_HAS:
         for path, body in (("/api/chat", {"messages": [{"role": "user", "content": "hi"}]}),
                            ("/api/generate", {"prompt": "hi", "raw": True})):
             r = served.client.post(path, json={
