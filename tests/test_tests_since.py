@@ -160,12 +160,14 @@ def test_a_per_pull_request_run_is_never_the_whole_suite(api):
     ({"base": SHA, "also": []}, 0),
     (_narrowed([]), 1),
 ], ids=["a matrix commit", "narrowed"])
-def test_a_narrowed_selection_is_no_release_matrix(tmp_path, capsys, result, code):
+def test_a_narrowed_selection_is_no_release_matrix(tmp_path, monkeypatch, result, code):
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
     policy = _load("merge_policy")
     since = tmp_path / "since.json"
     since.write_text(json.dumps(result), encoding="utf-8")
     jobs = [arg for name in policy.JOBS for arg in ("--result", f"{name}=success")]
-    assert policy.main(["--full-ci", "false", *jobs, "--since", str(since), "--files", "VERSION"]) == code
+    assert policy.main(["--full-ci", "false", *jobs, "--mutation-modules", "[]",
+                        "--since", str(since), "--files", "VERSION"]) == code
 
 
 @pytest.mark.skipif(not (REPO / "scripts" / "make_release.py").is_file(), reason="the release script is local only")
@@ -306,9 +308,12 @@ def test_the_plan_takes_the_narrowed_paths_to_the_selector(tmp_path, monkeypatch
     asked = []
 
     def proc(cmd, **kwargs):
-        asked.append(cmd[cmd.index("--only") + 1:] if "--only" in cmd else None)
+        if str(rat.SELECTOR) in cmd:
+            asked.append(cmd[cmd.index("--only") + 1:] if "--only" in cmd else None)
         return subprocess.CompletedProcess(cmd, 0, "", "")
     monkeypatch.setattr(rat.subprocess, "run", proc)
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
     rat.main(["--plan-out", str(tmp_path / "plan.json"), "--since", str(since)])
     assert asked and all(paths and paths[0] == "localm/config.py" for paths in asked)
 
@@ -347,9 +352,11 @@ def test_a_path_equal_to_the_base_still_selects_its_tests(path, expected, capsys
 
 
 @pytest.mark.parametrize("failed", [["tests/test_tests_since.py"], []], ids=["a failed file", "none failed"])
-def test_no_change_of_its_own_runs_only_what_failed_and_ends_green(tmp_path, failed):
+def test_no_change_of_its_own_runs_only_what_failed_and_ends_green(tmp_path, monkeypatch, failed):
     since, plan = tmp_path / "since.json", tmp_path / "plan.json"
     since.write_text(json.dumps({"base": "HEAD", "also": failed, "only": []}), encoding="utf-8")
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
     assert rat.main(["--depth", "1", "--plan-out", str(plan), "--since", str(since)]) == 0
     written = json.loads(plan.read_text(encoding="utf-8"))
     assert (written["mode"], written["paths"]) == (("selected", failed) if failed else ("nothing", []))
