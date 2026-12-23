@@ -1170,6 +1170,10 @@ DEFAULT_CONFIG: dict = {
     # Model name (or path) for a heterogeneous reviewer ("local"/cloud/URL); blank
     # uses a sensible provider default or the agent's own model name.
     "coder_reviewer_model": "",
+    # The model picked for coder sessions on Anthropic / OpenAI; blank picks the
+    # first one the key lists.
+    "coder_anthropic_model": "",
+    "coder_openai_model": "",
     # Constrain coder tool calls with a LAZY GBNF grammar: thinking/prose flow
     # free, but a started <tool_call> is forced to valid JSON (no malformed calls
     # to repair). ON by default for grammar-capable local backends. External API

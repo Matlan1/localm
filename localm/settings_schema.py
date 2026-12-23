@@ -1125,6 +1125,16 @@ CORE_FIELDS: list = [
                  "a GGUF path). For openai, anthropic or a URL, blank uses the "
                  "provider's default or the agent's own model name.",
                  group="Coder", owner="coder", tier=Tier.OWNER),
+    SettingField("coder_anthropic_model", Widget.TEXT,
+                 "Claude model",
+                 "The model coder sessions on Anthropic start on. Blank: the "
+                 "first one your key lists. --model overrides it for one run.",
+                 group="Coder", owner="coder", tier=Tier.OWNER),
+    SettingField("coder_openai_model", Widget.TEXT,
+                 "OpenAI model",
+                 "The model coder sessions on OpenAI start on. Blank: the first "
+                 "one your key lists. --model overrides it for one run.",
+                 group="Coder", owner="coder", tier=Tier.OWNER),
     # ---- Knowledge (RAG plugin) ----
     # All three are OWNER-ONLY: they define which host folders document indexing
     # may read (a filesystem-read boundary). Credential folders (.ssh, .aws, ...)

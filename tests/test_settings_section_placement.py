@@ -110,6 +110,7 @@ VISIBLE_FIELD_GROUP = {
     "coder_background_jobs_per_server": "Coder",
     "coder_review": "Coder",
     "coder_reviewer": "Coder", "coder_reviewer_model": "Coder",
+    "coder_anthropic_model": "Coder", "coder_openai_model": "Coder",
     "desktop_window_mode": "Desktop", "desktop_window_quit_on_close": "Desktop",
     "temp_location": "General",
     "mode": "Privacy", "chat_mode": "Privacy", "coder_mode": "Privacy",

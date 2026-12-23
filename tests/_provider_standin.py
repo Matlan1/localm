@@ -14,6 +14,7 @@ import json
 import threading
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs
 
 CHAT_REPLY = {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]}
 MESSAGES_REPLY = {"content": [{"type": "text", "text": "ok"}], "stop_reason": "end_turn"}
@@ -53,13 +54,26 @@ class Standin:
         self.model_entry = None
         #: A status ``GET /models/{id}`` answers with instead, None for none.
         self.model_status = None
+        #: What ``GET /models`` lists, ``page_size`` rows to a page.
+        self.model_rows: list = []
+        self.page_size = 1000
+
+    def page(self, query: dict) -> dict:
+        """One page of ``model_rows``, starting after ``after_id``."""
+        ids = [r.get("id") if isinstance(r, dict) else None for r in self.model_rows]
+        after = (query.get("after_id") or query.get("after") or [None])[0]
+        start = ids.index(after) + 1 if after in ids else 0
+        rows = self.model_rows[start:start + self.page_size]
+        more = start + self.page_size < len(self.model_rows)
+        return {"data": rows, "has_more": more,
+                "last_id": ids[start + len(rows) - 1] if rows else None}
 
     @property
     def keys_seen(self) -> list:
-        """The credential of each request, the lookups of one model's entry
-        aside: the bearer token or the x-api-key."""
+        """The credential of each request, the lookups of models aside: the
+        bearer token or the x-api-key."""
         out = []
-        for request in (r for r in self.requests if "/models/" not in r["path"]):
+        for request in (r for r in self.requests if "/models" not in r["path"]):
             headers = request["headers"]
             bearer = headers.get("authorization", "")
             out.append(headers.get("x-api-key") or bearer.removeprefix("Bearer "))
@@ -288,14 +302,17 @@ def serving(refuse: tuple = ()):
                 self._json(standin.model_status or (200 if entry else 404),
                            entry or {"error": {"message": "no"}})
                 return
+            path, _, query = self.path.partition("?")
+            if (self.command == "GET" and path.endswith("/models")
+                    and standin.status == 200 and standin.reply is None):
+                self._json(200, standin.page(parse_qs(query)))
+                return
             if standin.reply is None and standin.status == 200 and (body or {}).get("stream"):
                 self._stream()
                 return
             reply = standin.reply
             if reply is None:
-                if self.path.endswith("/models"):
-                    reply = {"data": []}
-                elif self.path.endswith("/messages"):
+                if self.path.endswith("/messages"):
                     reply = MESSAGES_REPLY
                 else:
                     reply = CHAT_REPLY

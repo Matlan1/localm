@@ -47,6 +47,7 @@ from ..backends.http import (
     CoderServerError,
 )
 from ..providers import PROVIDERS, saved_key
+from .. import model_catalog
 from ..agent.checkpoint import STATE_FINISHED, describe_saved_session
 from ..audit import SessionMode
 from ..privacy import (
@@ -67,6 +68,7 @@ from ..runner import (
     describe_denied,
     finish_agent,
     resolve_task_config,
+    _project_model,
     run_single_task,
     warn_sensitive_changes as _warn_sensitive_changes,  # noqa: F401  (re-exported by the cli package)
     warn_unfinished_background as _warn_unfinished_background,
@@ -1106,6 +1108,37 @@ def _keep_autostart_log_on_timeout(session_mode) -> bool:
     return keep_diagnostics_enabled()
 
 
+def _provider_model(provider, factory, model, work_dir, gate_mode) -> str:
+    """The model a session on *provider* starts on
+    (``model_catalog.resolve_model``), its notes printed. *model* is the merge
+    of ``--model``, ``LOCALCODER_MODEL`` and the project's ``model``. The
+    provider's list is read unless the model was typed."""
+    from click.core import ParameterSource
+    ctx = click.get_current_context(silent=True)
+    source = ctx.get_parameter_source("model") if ctx is not None else None
+    try:
+        project = str(_project_model(load_project_config(Path(work_dir))) or "")
+    except ProjectConfigUnreadable:
+        project = ""
+    env = model if source == ParameterSource.ENVIRONMENT else ""
+    if model and not env and (source == ParameterSource.COMMANDLINE
+                              or model != project):
+        return model
+    probe = factory(api_key=saved_key(provider), gate_mode=gate_mode,
+                    user_typed_remote=True)
+    listing = probe.provider_models()
+    key = probe.provider_key_source()
+    if listing.problem and key is not None and key[1] is not None:
+        print_warning(listing.problem)
+    from localm.config import load_config
+    chosen, notes = model_catalog.resolve_model(
+        provider, listing=listing, env=env or "", project=project,
+        remembered=str(load_config().get(f"coder_{provider}_model") or ""))
+    for note in notes:
+        print_warning(note)
+    return chosen
+
+
 def _gate_mode(session_mode):
     """The off-machine gate's mode string for a resolved SessionMode, or None."""
     return getattr(session_mode, "value", session_mode)
@@ -1374,7 +1407,8 @@ def _build_backend_gated(provider, url, model, api_key, native_tools, port,
         # The provider's own API, with the saved key (else its env variable).
         factory = (make_openai_backend if provider == "openai"
                    else make_anthropic_backend)
-        model = model or PROVIDERS[provider].default_model
+        model = _provider_model(provider, factory, model, work_dir,
+                                _gate_mode(session_mode))
         backend = factory(
             model=model, api_key=saved_key(provider),
             gate_mode=_gate_mode(session_mode), user_typed_remote=True)

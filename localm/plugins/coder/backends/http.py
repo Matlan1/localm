@@ -18,10 +18,11 @@ import re
 import threading
 import time
 from typing import TYPE_CHECKING, Any, Callable, Iterator, Optional
+from urllib.parse import urlencode
 
 import requests
 
-from .. import providers
+from .. import model_catalog, providers
 from . import anthropic_api, openai_responses
 from .base import BaseLLMBackend
 from .provider_reply import ProviderError, ProviderReply
@@ -29,6 +30,9 @@ from .record import ProviderRecord
 
 # Tokens of reply added to a side call's own limit, for the model's reasoning.
 _THINKING_ROOM = 25_000
+
+# The most pages of a provider's model list that are read.
+_MODEL_LIST_PAGES = 20
 
 # Retry policy for rate limits and transient server errors (mainly relevant
 # for the opt-in cloud providers; a local server never returns 429).
@@ -1442,6 +1446,48 @@ class HTTPBackend(BaseLLMBackend):
         """The notices of this thread's calls not taken yet, oldest first."""
         notices, self._notices = self._notices, {}
         return list(notices.values())
+
+    def provider_models(self) -> model_catalog.ModelList:
+        """The models the provider of this backend's base URL lists for its
+        key. ``problem`` says why there is no list; never raises."""
+        provider = providers.by_base_url(self._base_url)
+        if provider is None:
+            return model_catalog.ModelList(problem="This server is not a provider.")
+        unread = f"{provider.label}'s model list could not be read"
+        rows: list = []
+        after = ""
+        try:
+            for _ in range(_MODEL_LIST_PAGES):
+                query = {"limit": 1000} if self.anthropic else {}
+                if after:
+                    query["after_id" if self.anthropic else "after"] = after
+                url = f"{self._base_url}/models"
+                resp = self._get(f"{url}?{urlencode(query)}" if query else url)
+                if resp.status_code in (401, 403):
+                    return model_catalog.ModelList(problem=(
+                        f"{provider.label} refused the key (HTTP "
+                        f"{resp.status_code}), so its model list could not be read."))
+                if not resp.ok:
+                    return model_catalog.ModelList(
+                        problem=f"{unread} (HTTP {resp.status_code}).")
+                page = resp.json()
+                data = page.get("data") if isinstance(page, dict) else None
+                if not isinstance(data, list):
+                    return model_catalog.ModelList(
+                        problem=f"{unread} (unreadable answer).")
+                rows.extend(data)
+                last = page.get("last_id")
+                if not page.get("has_more") or not isinstance(last, str) or last == after:
+                    break
+                after = last
+        except CoderAuthError as e:
+            return model_catalog.ModelList(problem=str(e))
+        except (requests.RequestException, ValueError, RecursionError,
+                RuntimeError, OSError) as e:
+            from localm.debuglog import logger
+            logger.debug("coder: model list not read: %s", type(e).__name__)
+            return model_catalog.ModelList(problem=f"{unread} (no answer).")
+        return model_catalog.ModelList(model_catalog.parse(provider.name, rows))
 
     def _model_facts(self) -> dict:
         """What Anthropic's models endpoint states for this model, asked once per
