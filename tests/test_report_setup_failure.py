@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import shutil
 import sys
 import threading
@@ -48,22 +49,27 @@ def test_nothing_private_is_left_in_what_a_step_printed(reporter, monkeypatch, t
     assert "<localm>" in cleaned
 
 
-def test_the_report_holds_the_failed_step_and_no_older_log(reporter, monkeypatch, tmp_path, capsys):
-    log = tmp_path / "home" / "bug-reports" / "setup-failure.log"
-    log.parent.mkdir(parents=True)
+@pytest.mark.parametrize("age, attached", [(-3600, False), (3600, True)])
+def test_a_log_is_attached_only_when_newer_than_the_failed_step(reporter, monkeypatch, tmp_path,
+                                                                capsys, age, attached):
+    log = tmp_path / ".localm-setup-failure.log"
     log.write_text("=== setup step: Installing localm\nexit code: 2\n\nerror: Request failed\n",
                    encoding="utf-8")
-    old = tmp_path / "home" / "logs"
-    old.mkdir()
-    (old / "localm.log").write_text("2026-01-01 00:00:00,000 ERROR x: an older failure\n",
-                                    encoding="utf-8")
+    logs = tmp_path / "home" / "logs"
+    logs.mkdir(parents=True)
+    other = logs / "localm.log"
+    other.write_text("2026-01-01 00:00:00,000 ERROR x: some other failure\n", encoding="utf-8")
+    when = log.stat().st_mtime + age
+    os.utime(other, (when, when))
+    digest = reporter._load_log_digest()
+    monkeypatch.setattr(reporter, "_load_log_digest", lambda: digest)
     monkeypatch.setattr(reporter, "REPO_ROOT", tmp_path)
     monkeypatch.setattr(reporter, "SETUP_FAILURE_LOG", log)
     assert reporter.main(["--summary", "s", "--detail", "d", "--save-only"]) == 0
     shown = capsys.readouterr().out
     assert "## What the failed step printed" in shown
     assert "error: Request failed" in shown
-    assert "an older failure" not in shown
+    assert ("some other failure" in shown) is attached
 
 
 def test_a_record_that_cannot_be_cleaned_is_left_out(reporter, monkeypatch, tmp_path):
