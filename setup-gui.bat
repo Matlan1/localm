@@ -166,13 +166,14 @@ exit /b 1
 
 :uv_refused
 rem  Kept for a problem report (report-issue.bat attaches it).
-(
-    echo === setup step: Installing uv
-    echo when: %DATE% %TIME%
-    echo.
-    if exist "%STMP%\uv-download-error.txt" ( type "%STMP%\uv-download-error.txt" ) else ( echo The uv installer could not be downloaded or verified. )
-    echo.
-) >>".localm-setup-failure.log" 2>nul
+rem  One line at a time: a date format with parentheses would end a ( ) block.
+if not exist "%STMP%" mkdir "%STMP%" >nul 2>nul
+if not exist "%STMP%\uv-download-error.txt" 2>nul >"%STMP%\uv-download-error.txt" echo The uv installer could not be downloaded or verified.
+2>nul >>".localm-setup-failure.log" echo === setup step: Installing uv
+2>nul >>".localm-setup-failure.log" echo when: %DATE% %TIME%
+2>nul >>".localm-setup-failure.log" echo.
+2>nul >>".localm-setup-failure.log" type "%STMP%\uv-download-error.txt"
+2>nul >>".localm-setup-failure.log" echo.
 del "%STMP%\uv-download-error.txt" >nul 2>nul
 rd "%STMP%" >nul 2>nul
 rem  With USEBOX=1 the reason echoed above also goes into the message box.

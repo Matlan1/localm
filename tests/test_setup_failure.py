@@ -137,10 +137,56 @@ def test_clean_text_keeps_the_last_drawing_of_a_redrawn_line():
 
 
 def test_rows_already_on_screen_are_left_out():
-    before = ["Setup", "", "Installing localm ...", ""]
-    after = before[:3] + ["error: x", "  cause: y"]
-    assert sf.since(before, after) == (["error: x", "  cause: y"], False)
-    assert sf.since(before, ["only the end"]) == (["only the end"], True)
+    def rows(*texts):
+        return [(text, False) for text in texts]
+
+    before = rows("Setup", "", "Installing localm ...", "")
+    after = before[:3] + rows("error: x", "  cause: y")
+    assert sf.since(before, after) == (rows("error: x", "  cause: y"), False)
+    assert sf.since(before, rows("only the end")) == (rows("only the end"), True)
+    full = [("Setup", False), ("x" * 80, True)]
+    assert sf.since(full, full + rows("error: x")) == (rows("error: x"), False)
+    assert sf.join_rows(full + rows("error: x")) == "Setup\n" + "x" * 80 + "error: x"
+
+
+def test_a_line_uv_broke_is_recorded_whole(tmp_path):
+    log = tmp_path / "failed.log"
+    sf.record(log, "s", 2, "unknown", "error: failed to remove file `C:\\Users\\John\n"
+                                      "         Smith\\x.pyd`: denied")
+    assert "`C:\\Users\\John Smith\\x.pyd`" in log.read_text(encoding="utf-8")
+
+
+def _package(root, name, version="1.0", files=None, record=None):
+    site = root / ".venv" / "Lib" / "site-packages"
+    info = site / f"{name}-{version}.dist-info"
+    info.mkdir(parents=True)
+    (info / "METADATA").write_text("Name: x", encoding="utf-8")
+    rows = []
+    for file, (content, listed) in (files or {}).items():
+        if content is not None:
+            (site / file).write_bytes(content)
+        rows.append(f"{file},,{listed}")
+    if record is not False:
+        (info / "RECORD").write_text("\n".join(rows or [f"{info.name}/METADATA,,7"]), encoding="utf-8")
+
+
+def test_only_partly_installed_packages_are_reinstalled(tmp_path):
+    _package(tmp_path, "whole", files={"whole.py": (b"abc", 3)})
+    _package(tmp_path, "shorter", files={"shorter.pth": (b"ab", 30)})     # an editable install
+    _package(tmp_path, "gone", files={"gone.py": (None, 3)})
+    _package(tmp_path, "emptied", files={"emptied.py": (b"", 3)})
+    _package(tmp_path, "no_record", record=False)
+    _package(tmp_path, "torch", "2.0+cu126", files={"torch.py": (None, 3)})
+    _package(tmp_path, "rocm_sdk", files={"rocm.py": (None, 3)})
+    found = sorted(sf.repair_args(["uv", "pip", "install", "-p", ".venv", "x"], tmp_path))
+    assert found == [f"--reinstall-package={n}"
+                     for n in ("emptied", "gone", "no-record", "rocm-sdk", "torch")]
+    assert sorted(sf.repair_args(["uv", "sync", "--frozen"], tmp_path)) == found
+    assert sf.repair_args(["uv", "venv", ".venv"], tmp_path) == []
+    pins = tmp_path / "pins.txt"
+    pins.write_text("gone==1.0\n", encoding="utf-8")
+    constrained = sf.repair_args(["uv", "pip", "install", "x", "-c", str(pins)], tmp_path)
+    assert sorted(constrained) == [f"--reinstall-package={n}" for n in ("emptied", "no-record")]
 
 
 def _helper(*args, env=None):

@@ -696,8 +696,6 @@ del "%STMP%\localm_install.txt" 2>nul
 if not defined INSARGS echo  [^^!] Installing the newest versions the project allows instead of the locked set.
 set "UVNAME=Installing localm"
 set "UVHOW=offer"
-set "UVRE="
-if "%RESUMING%"=="1" if not "!OPENSET:;install-localm;=!"=="!OPENSET!" set "UVRE=--reinstall"
 if defined INSARGS set "UVARGS=%INSARGS%"
 if not defined INSARGS set "UVARGS=pip install -p .venv -e ".[%EXTRAS%]""
 call :uv_step
@@ -726,8 +724,6 @@ rem  `localm setup-llama` downloads/copies the actual binaries into it below.
 call :jr begin native-runtime
 set "UVNAME=Installing the runtime package"
 set "UVHOW=no-offer"
-set "UVRE="
-if "%RESUMING%"=="1" if not "!OPENSET:;native-runtime;=!"=="!OPENSET!" set "UVRE=--reinstall"
 set "UVARGS=pip install -p .venv -e ".\runtime""
 call :uv_step
 
@@ -828,8 +824,6 @@ rem  already shows live per-package byte progress (which is exactly what a
 rem  gigabyte-plus torch download needs), and a second writer would corrupt that
 rem  in-place redraw rather than reassure anyone.
 set "UVHOW=no-offer"
-set "TORCHRE="
-if "%RESUMING%"=="1" if not "!OPENSET:;torch;=!"=="!OPENSET!" set "TORCHRE=--reinstall"
 if not defined TORCHSPEC (
     echo  Skipping the PyTorch/transformers stack ^(not needed for GGUF chat^).
 ) else if "%TORCHSPEC%"=="-e .[gpu]" (
@@ -837,21 +831,18 @@ if not defined TORCHSPEC (
     rem  stack + the ROCm runtime; add audio (soundfile) for unified-audio models.
     echo  Installing PyTorch ^(AMD ROCm, gfx103X^) + transformers ...
     set "UVNAME=Installing PyTorch"
-    set "UVRE=%TORCHRE%"
     set "UVARGS=pip install -p .venv -e ".[gpu,audio]""
     call :uv_step
     if not "!errorlevel!"=="0" echo  [^^!] ROCm torch install failed. GGUF chat still works. ^(see docs/gpu-setup.md^)
 ) else (
     echo  Installing PyTorch + transformers ...
     set "UVNAME=Installing PyTorch"
-    set "UVRE=%TORCHRE%"
     set "UVARGS=pip install -p .venv %TORCHSPEC%"
     call :uv_step
     if not "!errorlevel!"=="0" echo  [^^!] torch install failed. GGUF chat still works. ^(see docs/gpu-setup.md^)
     .venv\Scripts\python -m localm.hwdetect torch-pins --out ".venv\localm-torch-pins.txt"
     if "!errorlevel!"=="0" (
         set "UVNAME=Installing transformers"
-        set "UVRE=%TORCHRE%"
         set "UVARGS=pip install -p .venv -e ".[hf,audio]" -c ".venv\localm-torch-pins.txt""
         call :uv_step
     )
@@ -859,7 +850,6 @@ if not defined TORCHSPEC (
     .venv\Scripts\python -m localm.hwdetect torch-coupled --out ".venv\localm-torch-coupled.txt"
     if "!errorlevel!"=="0" (
         set "UVNAME=Installing timm and open_clip"
-        set "UVRE=%TORCHRE%"
         set "UVARGS=pip install -p .venv -r ".venv\localm-torch-coupled.txt" -c ".venv\localm-torch-pins.txt""
         call :uv_step
     )
@@ -1524,11 +1514,10 @@ call :ask_halt 2>nul
 ()
 
 rem ===========================================================================
-rem  :uv_step - runs `uv %UVARGS% %UVRE%`; exit 0 when it worked, 1 when not.
+rem  :uv_step - runs `uv %UVARGS%`; exit 0 when it worked, 1 when not.
 rem  UVNAME names the step. UVHOW is "offer" when setup offers the report next,
 rem  else "no-offer". After a failure scripts\setup_failure.py names the cause; the
-rem  step is tried again when it says so or when the person answers yes, and every
-rem  try after a failure passes --reinstall.
+rem  step is tried again when it says so or when the person answers yes.
 rem ===========================================================================
 :uv_step
 set "UVFLAGS="
@@ -1538,11 +1527,11 @@ set "UVASKED=0"
 :uv_step_try
 .venv\Scripts\python -I -S scripts\setup_failure.py probe >nul 2>nul
 if not "!errorlevel!"=="0" goto uv_step_plain
-.venv\Scripts\python -I -S scripts\setup_failure.py run --log "%FAILLOG%" --step "%UVNAME%" %UVAGAIN% %UVFLAGS% -- uv %UVARGS% %UVRE%
+.venv\Scripts\python -I -S scripts\setup_failure.py run --log "%FAILLOG%" --step "%UVNAME%" %UVAGAIN% %UVFLAGS% -- uv %UVARGS%
 set "UVRC=!errorlevel!"
 goto uv_step_after
 :uv_step_plain
-uv %UVARGS% %UVRE%
+uv %UVARGS%
 set "UVRC=!errorlevel!"
 if "!UVRC!"=="0" exit /b 0
 >"%STMP%\uv-step-note.txt" echo This step's output could not be recorded.
@@ -1553,7 +1542,6 @@ set "UVRC=12"
 :uv_step_after
 if "!UVRC!"=="0" exit /b 0
 set "STEPFAILED=1"
-set "UVRE=--reinstall"
 if "!UVRC!"=="13" exit /b 1
 if "!UVRC!"=="10" set "UVAGAIN=--again" & goto uv_step_try
 if "!UVRC!"=="14" set "UV_SYSTEM_CERTS=" & set "UVAGAIN=--again" & goto uv_step_try
@@ -1576,13 +1564,12 @@ exit /b 1
 
 rem  :record_file "step" "file" - keeps text this script captured, for the report.
 :record_file
-(
-    echo === setup step: %~1
-    echo when: %DATE% %TIME%
-    echo.
-    type "%~2"
-    echo.
-) >>"%FAILLOG%" 2>nul
+rem  One line at a time: a date format with parentheses would end a ( ) block.
+2>nul >>"%FAILLOG%" echo === setup step: %~1
+2>nul >>"%FAILLOG%" echo when: %DATE% %TIME%
+2>nul >>"%FAILLOG%" echo.
+2>nul >>"%FAILLOG%" type "%~2"
+2>nul >>"%FAILLOG%" echo.
 goto :eof
 
 rem ===========================================================================

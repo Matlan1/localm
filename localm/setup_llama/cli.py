@@ -8,7 +8,9 @@ import contextlib
 import datetime
 import functools
 import hashlib
+import io
 import os
+import re
 import sys
 import traceback
 from pathlib import Path
@@ -35,6 +37,7 @@ from localm.setup_llama.provision import (BUILD_UNUSABLE_EXIT, _provision_with_f
                                           _refuse_other_backend)
 from localm.setup_llama.rocm_cpu import installed_cpu_overlay
 import localm.setup_llama as _sl
+from localm.console import SafeConsole
 from localm.setup_llama import load_probe
 
 # The complete set of values --backend accepts, and the ONE place that decides
@@ -63,16 +66,32 @@ def _describe_build(folder: Path) -> list:
     return lines
 
 
-def _record_failure(log: str, code, own_build: bool, from_dir=None, error: str = "") -> None:
-    """Append what this command printed, the last load test's whole output and,
-    for a build the user supplied, that build's libraries to *log*. A log that
-    cannot be written is said on the console."""
-    parts = [console.export_text(clear=False).strip(), error, load_probe.last_failed_output]
+def _without_folder(text: str, folder: str) -> str:
+    """*text* with every spelling of *folder* replaced by ``<own-build>``."""
+    spellings = set()
+    for form in (folder, str(Path(folder).absolute()), str(Path(folder).resolve())):
+        spellings.update((form, form.replace("\\", "/"), form.replace("\\", "\\\\")))
+    flags = re.IGNORECASE if sys.platform == "win32" else 0
+    for form in sorted(spellings, key=len, reverse=True):
+        if len(form) > 3:
+            text = re.sub(re.escape(form), "<own-build>", text, flags=flags)
+    return text
+
+
+def _record_failure(log: str, code, printed: str, own_build: bool, from_dir=None,
+                    error: str = "") -> None:
+    """Append *printed* (what this command printed), *error*, the last load test's
+    whole output and, for a build the user supplied, that build's libraries to
+    *log*. A log that cannot be written is said on the console."""
+    parts = [printed.strip(), error, load_probe.last_failed_output]
     if own_build:
         folder = Path(from_dir) if from_dir else _sl._repo_runtime_lib()
         parts.append("Own llama.cpp build:\n" + "\n".join(_describe_build(folder)))
+    body = "\n\n".join(p for p in parts if p)
+    if from_dir:
+        body = _without_folder(body, str(from_dir))
     entry = (f"=== setup step: setup-llama\nwhen: {datetime.datetime.now().astimezone().isoformat(timespec='seconds')}\n"
-             f"exit code: {code}\n\n" + "\n\n".join(p for p in parts if p) + "\n\n")
+             f"exit code: {code}\n\n{body}\n\n")
     try:
         Path(log).parent.mkdir(parents=True, exist_ok=True)
         with open(log, "a", encoding="utf-8", errors="replace", newline="\n") as out:
@@ -94,24 +113,39 @@ def _keeps_failure(command):
             return (bool(kwargs.get("from_dir"))
                     or _sl._provisioned_backend(_sl._repo_runtime_lib()) == "custom")
 
-        console.record = True
+        # Everything printed is also written unwrapped, so no path is split.
+        kept = SafeConsole(file=io.StringIO(), width=4096, force_terminal=False, highlight=False)
+        previous = console.__dict__.get("print")
+        show = console.print
+
+        def both(*objects, **options):
+            show(*objects, **options)
+            kept.print(*objects, **options)
+
+        def failed(code, error: str = "") -> None:
+            _record_failure(log, code, kept.file.getvalue(), own_build(), from_dir, error)
+
+        console.print = both
         from_dir = kwargs.get("from_dir")
         try:
             return command(*args, **kwargs)
         except SystemExit as e:
             if e.code not in (None, 0):
-                _record_failure(log, e.code, own_build(), from_dir)
+                failed(e.code)
             raise
         except (click.Abort, click.exceptions.Exit):
             raise
         except click.ClickException as e:
-            _record_failure(log, e.exit_code, own_build(), from_dir, e.format_message())
+            failed(e.exit_code, e.format_message())
             raise
         except Exception:
-            _record_failure(log, 1, own_build(), from_dir, traceback.format_exc())
+            failed(1, traceback.format_exc())
             raise
         finally:
-            console.record = False
+            if previous is None:
+                del console.__dict__["print"]
+            else:
+                console.print = previous
     return run
 
 

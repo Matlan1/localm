@@ -35,6 +35,12 @@ calls.write_text(json.dumps(done))
 plan = json.loads((home / "plan.json").read_text())
 code, message = plan[len(done) - 1] if len(done) <= len(plan) else (0, "")
 sys.stderr.write(message)
+if code:
+    # a failed install leaves a package only partly there
+    info = Path(".venv/Lib/site-packages/aaa-1.0.dist-info")
+    info.mkdir(parents=True, exist_ok=True)
+    (info / "METADATA").write_text("Name: aaa")
+    (info / "RECORD").write_text("aaa/__init__.py,,9")
 sys.exit(code)
 '''
 
@@ -115,11 +121,11 @@ def test_sh_a_step_that_works_runs_once_as_given(tmp_path):
 
 
 @needs_bash
-def test_sh_a_broken_download_is_tried_again_by_itself_with_reinstall(tmp_path):
+def test_sh_a_broken_download_is_tried_again_and_the_half_installed_package_reinstalled(tmp_path):
     clone, result = _run_sh(tmp_path, [[2, BROKE_OFF], [0, ""]])
     assert "WORKED" in result.stdout, (result.stdout, result.stderr)
     assert "The download broke off. Trying once more" in result.stdout
-    assert [call[-1] for call in _calls(tmp_path)] == ["thing", "--reinstall"]
+    assert [call[-1] for call in _calls(tmp_path)] == ["thing", "--reinstall-package=aaa"]
     assert "cause: download_broke" in _record(clone)
 
 
@@ -173,7 +179,7 @@ def _run_bat(tmp_path: Path, plan: list, *, answers: str = ""):
         ("@echo off\nsetlocal EnableDelayedExpansion\n"
          'set "STMP=stmp"\n'
          'set "FAILLOG=.localm-setup-failure.log"\n'
-         'set "UVNAME=Installing"\nset "UVHOW=offer"\nset "UVRE="\n'
+         'set "UVNAME=Installing"\nset "UVHOW=offer"\n'
          'set "UVARGS=pip install -p .venv thing"\n'
          "call :uv_step\n"
          'if "!errorlevel!"=="0" (echo WORKED) else (echo GAVE-UP)\n'
@@ -192,10 +198,10 @@ windows_only = pytest.mark.skipif(sys.platform != "win32", reason="cmd.exe only"
 
 
 @windows_only
-def test_bat_a_broken_download_is_tried_again_by_itself_with_reinstall(tmp_path):
+def test_bat_a_broken_download_is_tried_again_and_the_half_installed_package_reinstalled(tmp_path):
     clone, result = _run_bat(tmp_path, [[2, BROKE_OFF], [0, ""]])
     assert "WORKED" in result.stdout, (result.stdout, result.stderr)
-    assert [call[-1] for call in _calls(tmp_path)] == ["thing", "--reinstall"]
+    assert [call[-1] for call in _calls(tmp_path)] == ["thing", "--reinstall-package=aaa"]
     assert "cause: download_broke" in _record(clone)
 
 
@@ -277,7 +283,7 @@ def test_bat_why_uv_could_not_be_downloaded_is_kept(tmp_path, name):
     probe.write_text(("@echo off\nsetlocal DisableDelayedExpansion\n"
                       'set "STMP=.localm-setup-tmp"\nmkdir "%STMP%"\n'
                       'set "FAILLOG=.localm-setup-failure.log"\nset "UVSTEP=uv-portable"\n'
-                      'set "UV_INSTALLER_VERSION=0.0.0"\n' + line + "\n"
+                      'set "UV_INSTALLER_VERSION=0.0.0"\nset "DATE=23.12.2026 (Wed)"\n' + line + "\n"
                       'set "UVRC=%errorlevel%"\necho RC=%UVRC%\ngoto uv_refused\n' + refused
                       ).replace("\r\n", "\n").replace("\n", "\r\n"), encoding="utf-8")
     result = subprocess.run(["cmd", "/c", str(probe)], cwd=str(tmp_path), capture_output=True,
@@ -287,6 +293,7 @@ def test_bat_why_uv_could_not_be_downloaded_is_kept(tmp_path, name):
     kept = _record(tmp_path)
     assert "=== setup step: Installing uv" in kept, (result.stdout, result.stderr)
     assert "connect" in kept.lower(), kept
+    assert "when: 23.12.2026 (Wed)" in kept, kept
 
 
 @needs_bash
@@ -336,6 +343,11 @@ def _gui(tmp_path, monkeypatch, plan: list, answers: list):
     def run(cmd, emit, plan_, *, allow_fail=False, collect=None, answers=False):
         calls.append(cmd)
         code, message = plan[len(calls) - 1] if len(calls) <= len(plan) else (0, "")
+        if code:
+            info = tmp_path / ".venv" / "Lib" / "site-packages" / "aaa-1.0.dist-info"
+            info.mkdir(parents=True, exist_ok=True)
+            (info / "METADATA").write_text("Name: aaa", encoding="utf-8")
+            (info / "RECORD").write_text("aaa/__init__.py,,9", encoding="utf-8")
         collect.extend(message.splitlines())
         return code
 
@@ -351,7 +363,8 @@ def _gui(tmp_path, monkeypatch, plan: list, answers: list):
 def test_window_a_broken_download_is_tried_again_by_itself(tmp_path, monkeypatch):
     gui, calls, asked, shown = _gui(tmp_path, monkeypatch, [(2, BROKE_OFF), (0, "")], [])
     assert gui.run_uv(["pip", "install", "x"], shown.append, gui.Plan(), step="Installing") == 0
-    assert calls == [["uv", "pip", "install", "x"], ["uv", "pip", "install", "x", "--reinstall"]]
+    assert calls == [["uv", "pip", "install", "x"],
+                     ["uv", "pip", "install", "x", "--reinstall-package=aaa"]]
     assert asked == []
 
 
@@ -386,9 +399,54 @@ def test_window_a_run_without_failures_removes_the_old_record(tmp_path, monkeypa
     assert not gui.failure_log().exists()
 
 
+def test_window_a_first_broken_python_download_is_not_called_a_second(tmp_path, monkeypatch):
+    gui, _calls_, _asked, shown = _gui(tmp_path, monkeypatch, [(2, BROKE_OFF)], ["n"])
+    monkeypatch.setattr(gui, "uv_argv", lambda *args: ["uv", *args])
+    with pytest.raises(gui.StepFailed):
+        gui.create_venv(gui.Plan(), shown.append)
+    said = "\n".join(shown)
+    assert "The download broke off." in said and "again." not in said
+
+
+def test_window_a_question_that_cannot_be_shown_counts_as_no(tmp_path, monkeypatch):
+    gui, _calls_, _asked, _shown = _gui(tmp_path, monkeypatch, [], [])
+
+    class Window:
+        class lines:
+            @staticmethod
+            def put(item):
+                item[1][2].set()        # shown failed: no answer is left
+
+        _ask_from_worker = gui.Wizard._ask_from_worker
+
+    assert gui.Wizard._confirm_from_worker(Window(), "Send it?", True) is False
+
+
 # --------------------------------------------------------------------------- #
 # setup-llama
 # --------------------------------------------------------------------------- #
+
+def test_setup_llama_record_keeps_long_paths_whole_and_hides_the_own_build(tmp_path, monkeypatch):
+    from localm.setup_llama import cli
+
+    build = tmp_path / "Secret Client Name" / ("deeply nested build folder " * 3).strip() / "Release"
+    build.mkdir(parents=True)
+    log = tmp_path / "setup-failure.log"
+    monkeypatch.setenv("LOCALM_SETUP_FAILURE_LOG", str(log))
+    monkeypatch.setattr(cli._sl, "_provisioned_backend", lambda target: "custom")
+
+    def failing(**kwargs):
+        cli.console.print(f"Copying binaries from {kwargs['from_dir']} into the runtime folder "
+                          "of this installation, which is a long sentence to wrap")
+        raise SystemExit(1)
+
+    with pytest.raises(SystemExit):
+        cli._keeps_failure(failing)(from_dir=str(build))
+    written = log.read_text(encoding="utf-8")
+    assert "Copying binaries from <own-build> into" in written
+    assert "Secret" not in written and "nested" not in written
+    assert "print" not in cli.console.__dict__
+
 
 def test_setup_llama_adds_what_it_printed_when_it_fails(tmp_path, monkeypatch):
     from localm.setup_llama import cli, load_probe

@@ -309,8 +309,14 @@ function Read-Log([string]$path) {
 # outside the public package servers keep only scheme and host.
 function Shorten-SetupOutput([string]$t, [string]$root) {
   $ic = [System.Text.RegularExpressions.RegexOptions]::IgnoreCase
+  # Lines uv broke are joined again, so a path split at a space is whole.
+  $t = $t -replace "`r`n", "`n"
+  $t = [regex]::Replace($t, '(?m)(?<=^(?:error: |  cause: |hint: )[^\n]*)(?:\n {3,}(?=\S))', ' ')
+  $t = [regex]::Replace($t, '[\\/]{2,}\?[\\/]+(UNC[\\/]+)?', [System.Text.RegularExpressions.MatchEvaluator]{ param($m)
+      if ($m.Groups[1].Success) { '\\' } else { '' } }, $ic)
   $t = [regex]::Replace($t, 'file:/{2,}[^\s"''`<>)]+', [System.Text.RegularExpressions.MatchEvaluator]{ param($m)
-      '`' + [uri]::UnescapeDataString(($m.Value -replace '^file:(//(?=/)|/{2,}(?=[A-Za-z]:))', '')) + '`' })
+      $p = $m.Value.Substring(5) -replace '^/+(?=[A-Za-z]:)', '' -replace '^////+', '//' -replace '^///(?!/)', '/'
+      '`' + [uri]::UnescapeDataString($p) + '`' })
   $labels = @(@($root, '<localm>'), @($env:TEMP, '<temp>'), @($env:USERPROFILE, '~'))
   foreach ($pair in $labels) {
     $folder = $pair[0]
@@ -325,13 +331,16 @@ function Shorten-SetupOutput([string]$t, [string]$root) {
       if ($public -contains $server) { $m.Groups[1].Value + $server + ($m.Groups[3].Value -replace '[?#].*$', '') } else { $m.Groups[1].Value + $server } })
   $leaf = [System.Text.RegularExpressions.MatchEvaluator]{ param($m)
       $path = $m.Value
-      if ($path -match '^(?i)[`"]?[A-Z]:[\\/](Windows|Program Files)') { return $path }
+      if ($path -match '^(?i)[`"'']?[A-Z]:[\\/]+(Windows|Program Files)') { return $path }
       $quote = ''
-      if ($path[0] -eq '"' -or $path[0] -eq '`') { $quote = [string]$path[0]; $path = $path.Trim($path[0]) }
-      $quote + '<folder>\' + ($path.TrimEnd('\', '/', ':', ',', '.') -split '[\\/]')[-1] + $quote }
-  $t = [regex]::Replace($t, '([`"])(?:[A-Za-z]:|~)[\\/][^`"\r\n]*\1', $leaf)
+      if ($path[0] -eq '"' -or $path[0] -eq '`' -or $path[0] -eq [char]39) { $quote = [string]$path[0]; $path = $path.Trim($path[0]) }
+      $names = @($path.TrimEnd('\', '/', ':', ',', '.', ';', ')', ']', [char]39) -split '[\\/]+' | Where-Object { $_ })
+      if ($names.Count -eq 1 -and ($path.StartsWith('\\') -or $path.StartsWith('//'))) { return $quote + '<host>' + $quote }
+      $quote + '<folder>\' + $names[-1] + $quote }
+  # Quoted paths first: a quote mark followed by a letter does not close one.
+  $t = [regex]::Replace($t, '([`"''])(?:[A-Za-z]:[\\/]|\\\\|//|~[\\/])(?:(?!\1(?![A-Za-z]))[^\r\n])*\1', $leaf)
   # A folder name may hold spaces when a separator follows it.
-  return [regex]::Replace($t, '(?<![A-Za-z0-9>])(?:[A-Za-z]:|~)[\\/](?:[^\\/\r\n"''`<>|:]*[^\\/\r\n"''`<>|:\s][\\/])*[^\s"''`<>|]*', $leaf)
+  return [regex]::Replace($t, '(?:(?<![A-Za-z0-9])[A-Za-z]:[\\/]+|(?<![A-Za-z0-9:/\\.>_-])(?:(?:\\\\+|//)(?=[^\\/\s"''`<>|])|~[\\/]))(?:[^\\/\r\n"`<>|:]*[^\\/\r\n"`<>|:\s][\\/]+)*[^\s"`<>|]*', $leaf)
 }
 
 $repo = Split-Path -Parent $PSScriptRoot
@@ -343,6 +352,11 @@ if (Test-Path -LiteralPath $failLog) {
     if ($failed.Length -gt $room) { $failed = "(The beginning was cut to fit.)`n" + $failed.Substring($failed.Length - $room) }
   } catch {
     $failed = 'The output of the failed step was left out because it could not be read or cleaned.'
+  }
+  # What setup passed as the detail can quote the same output.
+  if ($detail) {
+    try { $body = $body.Replace("## What happened`n$detail`n", "## What happened`n" + (Shorten-SetupOutput $detail $repo) + "`n") }
+    catch { $body = $body.Replace("## What happened`n$detail`n", "## What happened`nThe description was left out because it could not be cleaned.`n") }
   }
   $body = $body.Replace("## How it was filed", "## What the failed step printed`n$fence`n" + $failed + "`n$fence`n`n## How it was filed")
 }

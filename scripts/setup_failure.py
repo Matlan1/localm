@@ -10,7 +10,9 @@ only, so it works before localm is installed.
     setup_failure.py run --log FILE --step NAME [--again] [--yes] [--no-offer] [--quiet] -- COMMAND ...
 
 ``run`` shows the command's output as it would appear without this script and
-exits 0 when the command succeeded. On a failure it appends the output to the
+exits 0 when the command succeeded. A `uv pip install` or `uv sync` also gets
+`--reinstall-package` for every package in ./.venv whose files are not all there
+(see :func:`repair_args`). On a failure it appends the output to the
 log, prints what went wrong, and exits with what the caller should do next:
 EXIT_AUTO, EXIT_ASK_YES, EXIT_ASK_NO, EXIT_STOP or EXIT_CERT.
 """
@@ -18,6 +20,7 @@ EXIT_AUTO, EXIT_ASK_YES, EXIT_ASK_NO, EXIT_STOP or EXIT_CERT.
 from __future__ import annotations
 
 import argparse
+import csv
 import datetime
 import os
 import re
@@ -97,6 +100,82 @@ def uv_lines(text: str) -> list:
         else:
             open_line = False
     return found
+
+
+def join_uv_lines(text: str) -> str:
+    """*text* with every line uv broke put back together: a line starting with
+    "error: ", "  cause: " or "hint: " takes on the indented lines that follow
+    it."""
+    lines: list = []
+    open_line = False
+    for line in text.splitlines():
+        if line.startswith(_UV_HEADS):
+            lines.append(line.rstrip())
+            open_line = True
+        elif open_line and line.startswith("   ") and line.strip():
+            lines[-1] += " " + line.strip()
+        else:
+            lines.append(line)
+            open_line = False
+    return "\n".join(lines)
+
+
+def _incomplete(info: Path) -> bool:
+    """True when the installed package described by *info* (a .dist-info folder)
+    lacks a file its RECORD lists, or has one emptied, or has no RECORD."""
+    try:
+        rows = list(csv.reader((info / "RECORD").read_text(encoding="utf-8").splitlines()))
+    except (OSError, UnicodeError, csv.Error):
+        return True
+    if not rows or not (info / "METADATA").is_file():
+        return True
+    for row in rows:
+        if not row or not row[0]:
+            continue
+        try:
+            size = (info.parent / row[0]).stat().st_size
+        except OSError:
+            return True
+        if size == 0 and len(row) > 2 and row[2] not in ("", "0"):
+            return True
+    return False
+
+
+def _constraint_names(command: list) -> set:
+    """The package names the ``-c`` constraints files of *command* pin."""
+    names: set = set()
+    for flag, value in zip(command, command[1:]):
+        if flag != "-c":
+            continue
+        try:
+            text = Path(value).read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
+            continue
+        names.update(_first(r"^\s*([A-Za-z0-9._-]+)", line).lower().replace("_", "-")
+                     for line in text.splitlines() if line.strip())
+    return names
+
+
+def repair_args(command: list, root: Path) -> list:
+    """``--reinstall-package=NAME`` for each package in *root*/.venv that is only
+    partly there, when *command* is ``uv pip install`` or ``uv sync``; else [].
+    uv counts such a package as installed and would leave it so. In an install
+    constrained with ``-c``, the pinned packages, rocm packages and local builds
+    (``+`` versions) are left out: their index is not named by that command."""
+    if command[1:2] != ["sync"] and command[1:3] != ["pip", "install"]:
+        return []
+    pinned = _constraint_names(command)
+    args = []
+    for site in [root / ".venv" / "Lib" / "site-packages",
+                 *sorted(root.glob(".venv/lib/python3*/site-packages"))]:
+        for info in sorted(site.glob("*.dist-info")):
+            name, _dash, version = info.name[:-len(".dist-info")].rpartition("-")
+            name = name.lower().replace("_", "-")
+            if pinned and (name in pinned or name.startswith("rocm") or "+" in version):
+                continue
+            if name and _incomplete(info):
+                args.append(f"--reinstall-package={name}")
+    return args
 
 
 def classify(text: str, code: int, platform: str | None = None) -> str:
@@ -313,7 +392,9 @@ def describe(cause: str, text: str, *, again: bool = False, yes: bool = False,
 
 
 def record(log: Path, step: str, code: int, cause: str, text: str) -> bool:
-    """Append one failed step to *log*. Returns False when the file cannot be written."""
+    """Append one failed step to *log*, lines uv broke joined again. Returns False
+    when the file cannot be written."""
+    text = join_uv_lines(text)
     entry = (f"=== setup step: {step}\n"
              f"when: {datetime.datetime.now().astimezone().isoformat(timespec='seconds')}\n"
              f"exit code: {code}\n"
@@ -350,36 +431,38 @@ class _Console:
         self.rows()
 
     def rows(self) -> list:
-        """The buffer's text from its top to the cursor, wrapped rows joined."""
+        """The buffer's rows from its top to the cursor, each as ``(text,
+        goes_on)``; *goes_on* is True for a row filled to the right edge."""
         ctypes, w = self._ctypes, self._w
         info = self._info()
         if not self._kernel.GetConsoleScreenBufferInfo(self._handle, ctypes.byref(info)):
             raise OSError(ctypes.get_last_error(), "not a console")
         width = info.size.X
         rows: list = []
-        wrapped = False
         buffer = ctypes.create_unicode_buffer(width + 1)
         count = w.DWORD()
         for y in range(info.cursor.Y + 1):
             self._kernel.ReadConsoleOutputCharacterW(self._handle, buffer, width, w._COORD(0, y),
                                                      ctypes.byref(count))
-            row = buffer.value[:count.value]
-            if wrapped:
-                rows[-1] += row.rstrip()
-            else:
-                rows.append(row.rstrip())
-            wrapped = len(row.rstrip()) == width
+            row = buffer.value[:count.value].rstrip()
+            rows.append((row, len(row) == width))
         return rows
+
+
+def join_rows(rows: list) -> str:
+    """The text of console *rows* from :meth:`_Console.rows`, wrapped rows joined."""
+    text = "".join(row + ("" if goes_on else "\n") for row, goes_on in rows)
+    return text.strip("\n")
 
 
 def since(before: list, after: list) -> tuple:
     """``(rows, scrolled)``: the rows of *after* that were not yet on screen in
     *before*, found by the last two filled rows of *before*. *scrolled* is True
     when those rows are gone and all of *after* is returned."""
-    filled = [row for row in before if row][-2:]
+    filled = [row for row, _goes_on in before if row][-2:]
     if not filled:
         return after, False
-    seen = [(i, row) for i, row in enumerate(after) if row]
+    seen = [(i, row) for i, (row, _goes_on) in enumerate(after) if row]
     for at in range(len(seen) - len(filled), -1, -1):
         if [row for _i, row in seen[at:at + len(filled)]] == filled:
             return after[seen[at + len(filled) - 1][0] + 1:], False
@@ -498,7 +581,7 @@ def run_recorded(command: list, quiet: bool = False) -> tuple:
                 rows, scrolled = since(before, console.rows())
             except OSError:
                 return code, "", False
-            return code, "\n".join(rows).strip("\n"), scrolled
+            return code, join_rows(rows), scrolled
         if os.isatty(2):
             try:
                 ends = _open_terminal()
@@ -512,6 +595,7 @@ def run_recorded(command: list, quiet: bool = False) -> tuple:
 
 def _run(args: argparse.Namespace, command: list) -> int:
     program = shutil.which(command[0]) or command[0]
+    command = [*command, *repair_args(command, Path.cwd())]
     try:
         code, text, scrolled = run_recorded([program, *command[1:]], args.quiet)
     except OSError as error:

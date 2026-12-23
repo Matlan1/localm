@@ -785,7 +785,10 @@ def create_venv(plan: Plan, emit: Callable[[str], None]) -> None:
         tools = failure_tools()
         cause = tools.classify(tools.clean_text(text), code)
         if cause not in ("file_in_use", "unknown", "stop"):
-            for words in tools.describe(cause, text, again=True).splitlines():
+            # No try by itself has happened for a broken download here.
+            words_ = ("The download broke off." if cause == "download_broke"
+                      else tools.describe(cause, text, again=True))
+            for words in words_.splitlines():
                 emit("    " + words)
         if reason == "lockers_declined":
             emit("    A LocaLM process from this folder was still running and "
@@ -877,16 +880,17 @@ def failure_log() -> Path:
 
 def run_uv(args: list[str], emit: Callable[[str], None], plan: Plan, *, step: str,
            allow_fail: bool = False) -> int:
-    """``uv ARGS`` for the step named *step*, as :func:`_run` runs it. After a
-    failure the cause is named in the log and recorded, and the command is tried
-    again: by itself when waiting can help, else when the person says yes. Every
-    try after a failure passes ``--reinstall``. Returns 0 when it worked. When it
+    """``uv ARGS`` for the step named *step*, as :func:`_run` runs it. Each try
+    also reinstalls the packages that are only partly there. After a failure the
+    cause is named in the log and recorded, and the command is tried again: by
+    itself when waiting can help, else when the person says yes. Returns 0 when
+    it worked. When it
     is given up: the exit code with *allow_fail*, else raises StepFailed."""
     tools = failure_tools()
-    extra: list[str] = []
     again = False
     while True:
         lines: list = []
+        extra = tools.repair_args(["uv", *args], ROOT)
         code = _run(uv_argv(*args, *extra), emit, plan, allow_fail=True, collect=lines)
         if code == 0:
             return 0
@@ -901,8 +905,6 @@ def run_uv(args: list[str], emit: Callable[[str], None], plan: Plan, *, step: st
         for line in words.splitlines():
             emit(line)
         action = tools.action(cause, again)
-        if "--reinstall" not in args:
-            extra = ["--reinstall"]
         if action == tools.EXIT_CERT:
             _CERTS["system"] = False
         if action in (tools.EXIT_AUTO, tools.EXIT_CERT):
@@ -1087,24 +1089,20 @@ def build_steps(plan: Plan, resume: Optional[dict] = None) -> list[Step]:
             emit(line)
     steps.append(Step("Recording where data lives", data_dir, key="data-folder"))
 
-    def resumed(step: str) -> list[str]:
-        return ["--reinstall"] if step in cut_short else []
-
     def install_localm(emit):
         try:
             locked = spec.install_args(plan.extras, ROOT)
             if locked is None:
                 emit("uv.lock was not found in this folder: installing the newest "
                      "versions the project allows instead of the locked set.")
-                run_uv(["pip", "install", "-p", ".venv", "-e", f".[{plan.extras}]",
-                        *resumed("install-localm")], emit, plan, step="Installing LocaLM")
+                run_uv(["pip", "install", "-p", ".venv", "-e", f".[{plan.extras}]"],
+                       emit, plan, step="Installing LocaLM")
             else:
-                run_uv([*locked, *resumed("install-localm")], emit, plan,
-                       step="Installing LocaLM")
+                run_uv(locked, emit, plan, step="Installing LocaLM")
         except StepFailed as e:
-            raise StepFailed(f"{str(e).rstrip('.')}. Until then this folder is partly "
-                             "updated. Your chats, settings and models are untouched."
-                             ) from None
+            raise StepFailed(f"{str(e).rstrip('.')}. Run setup again and pick install again "
+                             "/ repair; until then this folder is partly updated. Your chats, "
+                             "settings and models are untouched.") from None
         if left and _run([str(venv_python(ROOT)), "-I", "-S", str(ROOT / "localm" / "update_mechanism"),
                           "setup-done", str(ROOT)], emit, plan, allow_fail=True):
             emit("[!] Setup goes on. Run it again to end the interrupted update.")
@@ -1112,7 +1110,7 @@ def build_steps(plan: Plan, resume: Optional[dict] = None) -> list[Step]:
 
     def install_runtime_pkg(emit):
         # Carries llama.dll + ggml inside the venv; setup-llama fills it below.
-        run_uv(["pip", "install", "-p", ".venv", "-e", "./runtime", *resumed("runtime-package")],
+        run_uv(["pip", "install", "-p", ".venv", "-e", "./runtime"],
                emit, plan, step="Installing the native runtime package")
     steps.append(Step("Installing the native runtime package", install_runtime_pkg,
                       key="runtime-package"))
@@ -1125,7 +1123,7 @@ def build_steps(plan: Plan, resume: Optional[dict] = None) -> list[Step]:
             emit("No PyTorch stack needed for this backend (GGUF chat does not use it).")
             return
         def torch_uv(args: list[str], step: str) -> int:
-            return run_uv([*args, *resumed("torch")], emit, plan, step=step, allow_fail=True)
+            return run_uv(args, emit, plan, step=step, allow_fail=True)
 
         if spec == "-e .[gpu]":
             codes = [torch_uv(["pip", "install", "-p", ".venv", "-e", ".[gpu,audio]"],
@@ -2291,7 +2289,7 @@ class Wizard:
         done = threading.Event()
         self.lines.put(("ask", (question, box, done)))
         done.wait()
-        return box[0] if box else str(question.get("default", ""))
+        return box[0] if box else str(question.get("unanswered", question.get("default", "")))
 
     def _show_question(self, question: dict) -> str:
         """Ask *question* in a dialog and return the answer; its default when
@@ -2499,9 +2497,11 @@ class Wizard:
         self.root.after(80, self._pump)
 
     def _confirm_from_worker(self, text: str, default: bool) -> bool:
-        """A yes/no question for a worker thread, asked on the window thread."""
+        """A yes/no question for a worker thread, asked on the window thread. A
+        question that could not be shown counts as no."""
         return self._ask_from_worker(
-            {"kind": "yesno", "text": text, "default": "y" if default else "n"}) == "y"
+            {"kind": "yesno", "text": text, "default": "y" if default else "n",
+             "unanswered": "n"}) == "y"
 
     def _report_worker(self, error: str) -> None:
         try:

@@ -8,6 +8,7 @@ import importlib.util
 import json
 import os
 import shutil
+import subprocess
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -39,14 +40,61 @@ def test_nothing_private_is_left_in_what_a_step_printed(reporter, monkeypatch, t
             "  cause: https://user:p@ss@mirror.internal/secret-path/pkg.whl\n"
             "  cause: https://files.pythonhosted.org/packages/aa/pkg.whl?token=abc123456789\n"
             "  cause: permission denied at path \"/srv/customer-x/venv/lib\"\n"
-            f"  cause: in {reporter.REPO_ROOT / '.venv' / 'Lib'}\n")
+            f"  cause: in {reporter.REPO_ROOT / '.venv' / 'Lib'}\n"
+            "error: failed to remove file `C:\\Users\\Wrapped\n         Surname\\x.pyd`: denied\n"
+            "OSError: 'D:\\\\Repr Client\\\\repr folder\\\\x.txt'\n"
+            "  D:\\Anna's Files\\apostrophe folder\\y.txt\n"
+            "  cause: file://fileserver1/share/unc-folder/wheels\n"
+            "  cause: \\\\?\\D:\\verbatim folder\\z.txt\n"
+            "  link /LIBPATH:D:\\flag-folder\\lib\n"
+            "  at \\\\fileserver2\\users$\\jsmith\\cache\n")
     cleaned = reporter.clean_setup_output(text)
     for private in ("ClientName", "My Project", "tok3n-in-path", "secret-path", "p@ss", "customer-x",
-                    "abc123456789", str(reporter.REPO_ROOT)):
+                    "abc123456789", str(reporter.REPO_ROOT), "Wrapped", "Surname", "Repr Client",
+                    "repr folder", "Anna", "apostrophe folder", "fileserver1", "unc-folder",
+                    "verbatim folder", "flag-folder", "fileserver2", "jsmith"):
         assert private not in cleaned, (private, cleaned)
     assert "x.pyd" in cleaned
     assert "https://files.pythonhosted.org/packages/aa/pkg.whl" in cleaned
     assert "<localm>" in cleaned
+
+
+def test_what_setup_passed_as_detail_is_cleaned_too(reporter, monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("UV_INDEX_URL", "https://packages.corp.example/tok3n-in-path/simple")
+    log = tmp_path / ".localm-setup-failure.log"
+    log.write_text("=== setup step: x\n", encoding="utf-8")
+    monkeypatch.setattr(reporter, "SETUP_FAILURE_LOG", log)
+    detail = ("Installing LocaLM: https://packages.corp.example/tok3n-in-path/simple/torch/ "
+              "Setup may not write to D:\\Clients\\Acme Corp\\venv.")
+    assert reporter.main(["--summary", "s", "--detail", detail, "--save-only"]) == 0
+    shown = capsys.readouterr().out
+    assert "Installing LocaLM" in shown
+    assert "tok3n-in-path" not in shown and "Acme" not in shown
+
+
+def test_the_no_python_reporter_cleans_the_same_paths(tmp_path):
+    if sys.platform != "win32":
+        pytest.skip("Windows PowerShell")
+    source = (ROOT / "scripts" / "report_issue.ps1").read_text(encoding="utf-8")
+    start = source.index("function Shorten-SetupOutput")
+    function = source[start:source.index("\n}\n", start) + 3]
+    planted = tmp_path / "planted.txt"
+    planted.write_text("error: remove `C:\\Users\\Wrapped\n         Surname\\x.pyd`\n"
+                       "  'D:\\\\Repr Client\\\\repr folder\\\\x.txt'\n"
+                       "  D:\\Anna's Files\\apostrophe folder\\y.txt\n"
+                       "  file://fileserver1/share/unc-folder/wheels\n"
+                       "  \\\\?\\D:\\verbatim folder\\z.txt\n"
+                       "  `\\\\fileserver2\\users$\\jsmith\\cache`\n", encoding="utf-8")
+    script = tmp_path / "run.ps1"
+    script.write_text(function + "Shorten-SetupOutput (Get-Content -Raw -LiteralPath $args[0]) 'C:\\nowhere-x'\n",
+                      encoding="utf-8")
+    done = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script),
+                           str(planted)], capture_output=True, text=True, errors="replace", timeout=120,
+                          creationflags=subprocess.CREATE_NO_WINDOW)
+    assert "x.pyd" in done.stdout and "cache" in done.stdout, done.stderr
+    for private in ("Wrapped", "Surname", "Repr Client", "repr folder", "Anna", "apostrophe folder",
+                    "fileserver1", "unc-folder", "verbatim folder", "fileserver2", "jsmith"):
+        assert private not in done.stdout, (private, done.stdout)
 
 
 @pytest.mark.parametrize("age, attached", [(-3600, False), (3600, True)])
@@ -149,6 +197,21 @@ def test_network_access_off_is_respected_after_a_yes(tmp_path, monkeypatch, serv
     code, shown = _window_report(tmp_path, monkeypatch, url, net_mode="off")
     assert received == [], shown
     assert code == 3
+
+
+def test_a_yes_does_not_send_past_a_settings_file_that_cannot_be_read(reporter, monkeypatch,
+                                                                     tmp_path, server):
+    url, received = server
+    saved = tmp_path / "bug.md"
+    saved.write_text("# localm bug report: x\n", encoding="utf-8")
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "config.json").write_text('{"net_mode": "off",}', encoding="utf-8")
+    monkeypatch.setenv("LOCALM_HOME", str(data))
+    monkeypatch.setenv("LOCALM_BUGREPORT_URL", url)
+    monkeypatch.delenv("LOCALM_NET_MODE", raising=False)
+    assert reporter.main(["--send-saved", str(saved), "--confirmed"]) == reporter.NET_OFF_EXIT
+    assert received == []
 
 
 def test_without_the_yes_an_unreadable_setting_still_sends_nothing(reporter, monkeypatch, tmp_path,

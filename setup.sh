@@ -219,12 +219,10 @@ record_text() {  # record_text STEP CODE TEXT  ->  keeps text captured by this s
 }
 # uv_step NAME offer|no-offer|quiet ARGS...  ->  runs `uv ARGS`; 0 when it worked.
 # After a failure scripts/setup_failure.py names the cause; the step is tried
-# again when it says so or when the person answers yes. Every try after a
-# failure passes --reinstall. "offer" means setup offers the report next; "quiet"
-# shows nothing unless it fails. $REINSTALL_STEP is --reinstall for a step the
-# previous run left unfinished.
+# again when it says so or when the person answers yes. "offer" means setup offers
+# the report next; "quiet" shows nothing unless it fails.
 uv_step() {
-  local name="$1" how="$2" flags="" again="" reinstall="${REINSTALL_STEP:-}" rc retry asked=0
+  local name="$1" how="$2" flags="" again="" rc retry asked=0
   shift 2
   case "$how" in
     no-offer) flags="--no-offer" ;;
@@ -236,20 +234,19 @@ uv_step() {
     if .venv/bin/python -I -S scripts/setup_failure.py probe >/dev/null 2>&1; then
       # shellcheck disable=SC2086
       .venv/bin/python -I -S scripts/setup_failure.py run --log "$FAILLOG" --step "$name" \
-        $again $flags -- uv "$@" $reinstall || rc=$?
+        $again $flags -- uv "$@" || rc=$?
     else
       if [ "$how" = quiet ]; then
         # shellcheck disable=SC2086
-        uv "$@" $reinstall >/dev/null 2>&1 || rc=12
+        uv "$@" >/dev/null 2>&1 || rc=12
       else
         # shellcheck disable=SC2086
-        uv "$@" $reinstall || rc=12
+        uv "$@" || rc=12
       fi
       [ "$rc" = 0 ] || record_text "$name" "?" "This step's output could not be recorded."
     fi
     [ "$rc" = 0 ] && return 0
     STEP_FAILED=1
-    reinstall="--reinstall"
     case "$rc" in
       10) again="--again"; continue ;;
       13) exit 130 ;;
@@ -267,10 +264,6 @@ uv_step() {
     fi
     case "$retry" in [Yy]*) ;; *) return 1 ;; esac
   done
-}
-resume_reinstall() {  # resume_reinstall STEP  ->  sets REINSTALL_STEP for a step left unfinished
-  REINSTALL_STEP=""
-  if [ "$RESUMING" = 1 ] && step_was_open "$1"; then REINSTALL_STEP="--reinstall"; fi
 }
 
 # ---- uninstall ----------------------------------------------------------------
@@ -1018,7 +1011,6 @@ install_localm_packages() {  # $@ = how uv is run
     "$@" pip install -p .venv -e ".[${EXTRAS}]"
   fi
 }
-resume_reinstall install-localm
 install_localm_packages uv_step "Installing localm" offer || {
   say "  [!] Installing localm failed - see the error above."
   say "      If a LocaLM program is still running from this folder, close it, run setup.sh again"
@@ -1081,7 +1073,6 @@ if [ "$RESUMING" = 1 ] && step_was_open native-runtime; then
 fi
 # (The PyTorch/transformers stack is installed further down, AFTER the backend
 # pick, so the HF torch variant can FOLLOW the chosen runtime - see SETUP-1.)
-resume_reinstall native-runtime
 uv_step "Installing the runtime package" quiet pip install -p .venv -e ./runtime || true
 
 # ---- provision the native library (official llama.cpp prebuilt) -------------
@@ -1228,7 +1219,6 @@ if [ -n "$TORCHSPEC" ]; then
   # TORCHSPEC is a multi-token pip arg list (e.g. "torch torchvision --torch-backend=...");
   # it is intentionally left unquoted so the words split into separate arguments.
   # shellcheck disable=SC2086
-  resume_reinstall torch
   uv_step "Installing PyTorch" no-offer pip install -p .venv $TORCHSPEC \
     || say "  [!] torch install failed - install a matching torch manually (see docs/gpu-setup.md)."
   .venv/bin/python -m localm.hwdetect torch-pins --out .venv/localm-torch-pins.txt \

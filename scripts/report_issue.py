@@ -601,18 +601,46 @@ _SYSTEM_ROOTS = ("c:/windows", "c:/program files", "/usr/", "/bin/", "/sbin/", "
                  "/lib64/", "/etc/", "/opt/")
 _URL_RE = re.compile(r"(?i)\b(?:https?|socks5h?)://[^\s\"'`<>)]+")
 _INDEX_OR_PROXY_RE = re.compile(r"(?i)^(?:(?:UV|PIP)_\w*(?:INDEX|LINKS)\w*|(?:https?|all)_proxy)$")
-_QUOTED_PATH_RE = re.compile(r"([`\"])((?:[A-Za-z]:[\\/]|\\\\|/|~[\\/])[^`\"\n]*)\1")
+#: The ``\\?\`` and ``\\?\UNC\`` prefixes of a Windows path.
+_VERBATIM_RE = re.compile(r"[\\/]{2,}\?[\\/]+(UNC[\\/]+)?", re.IGNORECASE)
+#: A quoted absolute path. A quote mark followed by a letter does not close it.
+_QUOTED_PATH_RE = re.compile(
+    r"""([`"'])((?:[A-Za-z]:[\\/]|\\\\|//|/|~[\\/])(?:(?!\1(?![A-Za-z]))[^\n])*)\1""")
 #: A folder name in a path, spaces allowed inside it but not at its end.
-_SEGMENT = r"[^\\/\r\n\"'`<>|:]*[^\\/\r\n\"'`<>|:\s]"
-_BARE_PATH_RE = re.compile(r"(?<![A-Za-z0-9:/\\.>_-])(?:[A-Za-z]:[\\/]|/(?=[^\s/\"'`<>|:]+/)|~[\\/])"
-                           r"(?:" + _SEGMENT + r"[\\/])*[^\s\"'`<>|]*")
+_SEGMENT = r"[^\\/\r\n\"`<>|:]*[^\\/\r\n\"`<>|:\s]"
+_BARE_PATH_RE = re.compile(
+    r"(?:(?<![A-Za-z0-9])[A-Za-z]:[\\/]+"
+    r"|(?<![A-Za-z0-9:/\\.>_-])(?:(?:\\\\+|//)(?=[^\\/\s\"'`<>|])|/(?=[^\s/\"'`<>|:]+/)|~[\\/]))"
+    r"(?:" + _SEGMENT + r"[\\/]+)*[^\s\"`<>|]*")
 _FILE_URL_RE = re.compile(r"file:/{2,}[^\s\"'`<>)]+")
+_UV_HEADS = ("error: ", "  cause: ", "hint: ")
 
 
 def _file_url_path(match) -> str:
-    """The path a ``file:`` address names, decoded and in backticks."""
-    path = re.sub(r"^file:(?://(?=/)|/{2,}(?=[A-Za-z]:))", "", match.group(0))
+    """The path a ``file:`` address names, decoded and in backticks; a network
+    share stays ``//server/...``."""
+    path = match.group(0)[len("file:"):]
+    path = re.sub(r"^/+(?=[A-Za-z]:)", "", path)
+    path = re.sub(r"^////+", "//", path)
+    path = re.sub(r"^///(?!/)", "/", path)
     return "`" + urllib.parse.unquote(path) + "`"
+
+
+def _join_wrapped(text: str) -> str:
+    """*text* with every line uv broke put back together: a line starting with
+    "error: ", "  cause: " or "hint: " takes on the indented lines after it."""
+    lines: list = []
+    open_line = False
+    for line in text.splitlines():
+        if line.startswith(_UV_HEADS):
+            lines.append(line.rstrip())
+            open_line = True
+        elif open_line and line.startswith("   ") and line.strip():
+            lines[-1] += " " + line.strip()
+        else:
+            lines.append(line)
+            open_line = False
+    return "\n".join(lines)
 
 
 def _short_url(url: str) -> str:
@@ -625,14 +653,19 @@ def _short_url(url: str) -> str:
 
 
 def _short_path(path: str) -> str:
-    """A system path as it is; any other absolute path as its last name."""
+    """A system path as it is; any other absolute path as its last name, a
+    network server alone as ``<host>``."""
     tail = ""
-    while path and path[-1] in ":,.;)]":
+    while path and path[-1] in ":,.;)]'":
         path, tail = path[:-1], path[-1] + tail
     if path.replace("\\", "/").lower().startswith(_SYSTEM_ROOTS):
         return path + tail
-    name = re.split(r"[\\/]", path.rstrip("\\/"))[-1]
-    return f"<folder>/{name}{tail}"
+    names = [name for name in re.split(r"[\\/]+", path) if name]
+    if not names:
+        return path + tail
+    if len(names) == 1 and path[:2] in ("\\\\", "//"):
+        return "<host>" + tail
+    return f"<folder>/{names[-1]}{tail}"
 
 
 def clean_setup_output(text: str) -> str:
@@ -640,6 +673,8 @@ def clean_setup_output(text: str) -> str:
     the temporary folder become labels, other paths outside the system keep only
     their last name, package-index and proxy addresses are reduced to scheme and
     host, and :func:`scrub` runs over the rest."""
+    text = _join_wrapped(text)
+    text = _VERBATIM_RE.sub(lambda m: "\\\\" if m.group(1) else "", text)
     for key, value in os.environ.items():
         if _INDEX_OR_PROXY_RE.match(key):
             for url in value.split():
@@ -967,6 +1002,11 @@ def send_saved(path: Path, summary: str, send_anyway: bool = False,
         print(f"  The report is saved at {path}; email it to {MAINTAINER_EMAIL} if you "
               "prefer.")
         return NET_OFF_EXIT
+    if mode is None and confirmed and not send_anyway and not why.endswith(" does not exist"):
+        # A settings file that is there but unreadable: localm itself reads it as off.
+        print(f"  localm's Network access setting could not be read: {why}. localm treats "
+              f"that as off, so nothing was sent. The report is saved at {path}.")
+        return NET_OFF_EXIT
     if mode is None and not (send_anyway or confirmed):
         print(f"  localm's Network access setting could not be read: {why}. No one can "
               f"confirm sending here, so nothing was sent. The report is saved at {path}; "
@@ -1037,6 +1077,12 @@ def main(argv=None) -> int:
     room = _REPORT_MAX_CHARS - _REPORT_MARGIN_CHARS - len(
         build_body(scrub(summary), scrub(description), diag, None, "", ""))
     failure = setup_failure_text(room - 200)
+    if failure:
+        # What setup passed as the detail can quote the same output.
+        try:
+            summary, description = clean_setup_output(summary), clean_setup_output(description)
+        except Exception:
+            description = "The description was left out because it could not be cleaned."
     log_path, log_tail, log_note = _newest_log(args.log or None,
                                                max(room - len(failure), 4000),
                                                after=_modified(SETUP_FAILURE_LOG) if failure else 0.0)
