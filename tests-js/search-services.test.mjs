@@ -74,13 +74,17 @@ async function app({ order = [], keys = {}, canChange = true, netMode = "allow",
     let body = null;
     try { body = opts.body ? JSON.parse(opts.body) : null; } catch { /* not JSON */ }
     calls.push({ url: path, method: opts.method || "GET", body });
-    if (path === "/api/web/services") return jsonResp(answer(), server.listStatus);
+    if (path === "/api/web/services") {
+      if (server.gate) await server.gate;
+      return jsonResp(answer(), server.listStatus);
+    }
     if (path === "/api/web/services/key") {
       const r = await keyAnswer(body);
       if ((await r.json()).ok) server.keys[body.service] = "stored";
       return r;
     }
     if (path === "/v1/config" && opts.method === "PATCH") {
+      if (server.saveGate) await server.saveGate;
       if (body.web_search_services) server.order = body.web_search_services;
       if ("net_search_url" in body) server.ownAddress = body.net_search_url;
       for (const s of ALL()) if (body[s.key_setting] === "") delete server.keys[s.id];
@@ -386,6 +390,96 @@ test("a key saved in the list that is then closed with x leaves its service off"
   await done;
 });
 
+const gate = () => {
+  let open;
+  const wait = new Promise((r) => { open = r; });
+  return { wait, open };
+};
+
+test("a question that comes later in the same reply names a list changed meanwhile", async () => {
+  const a = await app({ order: ["parallel"], netMode: "ask", rounds: [content(SEARCH), content(SEARCH.replace("vacuum", "dust"))] });
+  const done = a.window.runCompletion(a.conv);
+  await a.showing("Allow web access?");
+  assert.deepEqual(a.said(), ["Goes to Parallel."]);
+  a.server.order = ["you"];
+  a.press("Allow");
+  await until(() => a.open() && /You\.com/.test(a.body.textContent), "the second question");
+  assert.deepEqual(a.said(), ["Goes to You.com."]);
+  a.press("Deny");
+  await done;
+});
+
+test("a question closed while the list is still being read opens no list", async () => {
+  const a = await app({ rounds: [content(SEARCH)] });
+  const done = a.window.runCompletion(a.conv);
+  await a.showing("Allow web access?");
+  const g = gate();
+  a.server.gate = g.wait;
+  a.press("Choose services");
+  assert.equal(a.button("Allow").disabled, true);
+  a.closeX();
+  await done;
+  g.open();
+  await tick(60);
+  assert.equal(a.open(), false);
+  assert.deepEqual(a.searched(), []);
+  assert.deepEqual(a.patches(), []);
+});
+
+test("Don't ask again, ticked before the list was opened, still counts", async () => {
+  const a = await app({ rounds: [content(SEARCH)], netMode: "ask" });
+  const done = a.window.runCompletion(a.conv);
+  await a.showing("Allow web access?");
+  a.body.querySelector(".web-ask-remember input").checked = true;
+  a.press("Choose services");
+  await a.listShown();
+  a.closeX();
+  await a.showing("Allow web access?");
+  assert.equal(a.body.querySelector(".web-ask-remember input").checked, true);
+  a.press("Choose services");
+  await a.listShown();
+  a.press("Save and search");
+  await done;
+  assert.equal(await a.window.confirmWebRequest({ name: "web_search", args: { query: "x" } }, null), true);
+  assert.equal(a.open(), false);
+});
+
+test("a typed key stays in its field when the test fails or another row changes", async () => {
+  const a = await app({ order: ["parallel"], keyAnswer: () => jsonResp({ ok: false, reason: "busy" }) });
+  const ctrl = await settingsList(a, ["parallel"]);
+  const input = () => a.row("tavily", ctrl.node).querySelector('input[type="password"]');
+  input().value = "long-key";
+  input().dispatchEvent(new a.window.Event("input"));
+  a.part("exa", "tick", ctrl.node).click();
+  assert.equal(input().value, "long-key");
+  a.press("Test", a.row("tavily", ctrl.node));
+  await until(() => a.message("tavily", ctrl.node), "the answer");
+  assert.equal(input().value, "long-key");
+  assert.equal(a.doc.activeElement, input());
+});
+
+test("Settings drawn again during a key test: the new list shows the result", async () => {
+  let answer;
+  const a = await app({ order: ["parallel"], keyAnswer: () => new Promise((r) => { answer = r; }) });
+  const old = await settingsList(a, ["parallel"]);
+  a.typeKey("tavily", "k", old.node);
+  await until(() => answer, "the test");
+  old.node.remove();
+  const ctrl = await settingsList(a, ["parallel"]);
+  answer(jsonResp({ ok: true, reason: "" }));
+  await until(() => ctrl.read()[0] === "tavily", "the tick");
+  assert.match(a.message("tavily", ctrl.node), /^Works\./);
+  assert.equal(a.window.settingsDirty(), true);
+});
+
+test("every sign and key field is named with its service", async () => {
+  const a = await app({ order: ["parallel"] });
+  const ctrl = await settingsList(a, ["parallel"]);
+  assert.equal(a.part("exa", "up", ctrl.node).getAttribute("aria-label"), "Exa: Move up");
+  assert.equal(a.part("exa", "only", ctrl.node).getAttribute("aria-label"), "Exa: Only this one");
+  assert.equal(a.part("exa", "key", ctrl.node).getAttribute("aria-label"), "Exa: Paste the key here");
+});
+
 test("nothing ticked is not saved", async () => {
   const a = await app({ order: ["exa"] });
   await a.window.openServicesWindow();
@@ -405,7 +499,7 @@ test("the own server's address greys the services and is saved with the list", a
   const type = (v) => { input.value = v; input.dispatchEvent(new a.window.Event("input")); };
   type("http://192.168.1.10:8080");
   assert.deepEqual(a.said(), ["Only your own server is asked."]);
-  assert.ok(a.body.querySelector(".svc-rows.off"));
+  assert.ok(a.body.querySelector(".svc-rows.off[inert]"));
   type("");
   assert.equal(a.body.querySelector(".svc-rows.off"), null);
   assert.match(a.said()[0], /go to Exa/);
@@ -414,6 +508,16 @@ test("the own server's address greys the services and is saved with the list", a
   await until(() => !a.open(), "the save");
   assert.deepEqual(a.patches(), [
     { web_search_services: ["exa", "wikipedia"], net_search_url: "http://192.168.1.10:8080" }]);
+});
+
+test("a list saved while an own server is set leaves its address alone", async () => {
+  const a = await app({ order: ["exa"], ownAddress: "http://192.168.1.10:8080" });
+  await a.window.openServicesWindow();
+  a.server.listStatus = 500;
+  assert.equal(a.body.querySelector(".svc-own input").value, "http://192.168.1.10:8080");
+  a.press("Save");
+  await until(() => !a.open(), "the save");
+  assert.deepEqual(a.patches(), [{ web_search_services: ["exa"] }]);
 });
 
 test("a save that fails is shown and the window stays", async () => {
@@ -556,6 +660,36 @@ test("coder: the list from the question is saved and the search approved", async
   assert.deepEqual(posted, [{ confirm_id: "c1", approved: true, always_allow: false, search_choice: "all" }]);
 });
 
+test("coder: the list closed while it is being saved approves nothing", async () => {
+  const a = await app();
+  const session = { info: { id: "sid1" }, confirmCards: new Map() };
+  const card = a.window.buildConfirmCard(session, {
+    type: "confirm_request", confirm_id: "c1", tool: "web_search", args: { query: "q" }, diff: null, exact: true,
+    search_offer: { choice_needed: true, wikipedia: true, services: ALL().slice(0, 4) },
+  });
+  a.press("Choose services", card);
+  await a.listShown();
+  const g = gate();
+  a.server.saveGate = g.wait;
+  a.press("Save and search");
+  a.closeX();
+  g.open();
+  await until(() => a.server.order.length, "the save");
+  await tick(80);
+  assert.equal(a.calls.some((c) => c.url.endsWith("/confirm")), false);
+  assert.equal(card.classList.contains("answered"), false);
+});
+
+test("coder: a search that failed at the own server offers the list", async () => {
+  const a = await app({ order: ["exa"], ownAddress: "http://192.168.1.10:8080" });
+  const card = a.window.buildToolCard({ tool: "web_search", args: { query: "q" } });
+  card.dataset.callId = "k1";
+  a.window.handleCoderEvent({ info: { id: "s1" }, busy: true, confirmCards: new Map(), pendingCards: [card] },
+    { type: "tool_result", tool: "web_search", call_id: "k1", ok: false, summary: "ERROR", output: "x" });
+  await tick(60);
+  assert.deepEqual([...card.querySelectorAll(".search-offer button")].map((b) => b.textContent), ["Choose services"]);
+});
+
 test("coder: a search's result says who was busy and offers help, a reason never as markup", async () => {
   const a = await app({ order: ["parallel"] });
   const card = a.window.buildToolCard({ tool: "web_search", args: { query: "q" }, call_id: "k1" });
@@ -648,9 +782,9 @@ test("jobs: with a choice, without owner rights or for a coder job nothing is as
 test("jobs: a run says who answered; only the newest has the button, which asks and runs again", async () => {
   const a = await app();
   const only = NOTICE([], { chosen: false, answered: "wikipedia", only_wikipedia: true });
-  const run = (notice) => ({ status: "ok", output: "out", finished: 1700003600, web_search: "text",
-    ...(notice ? { web_notices: [notice] } : {}) });
-  const page = await jobsPage(a, [run(only), run(NOTICE([], ANSWERED)), run(null)]);
+  const run = (...notices) => ({ status: "ok", output: "out", finished: 1700003600, web_search: "text",
+    ...(notices.length ? { web_notices: notices } : {}) });
+  const page = await jobsPage(a, [run(NOTICE([], ANSWERED), only), run(NOTICE([], ANSWERED)), run()]);
   a.press("Results", page.view);
   await until(() => page.view.querySelectorAll(".job-result .search-offer button").length, "the button");
   const items = [...page.view.querySelectorAll(".job-result")];

@@ -1081,9 +1081,10 @@ export function buildConfirmCard(s, ev) {
     buttons.insertBefore(no, wiki);
     const choose = el("button", "svc-text", t("web.services.choose"));
     choose.type = "button";
-    // The list is saved by then, and an approval keeps a choice that is there.
+    // Saves the list, then approves; the server keeps a choice that is saved.
     choose.onclick = () => openServicesWindow({
       first: [...offer.services.map((s) => s.id), ...(offer.wikipedia ? ["wikipedia"] : [])],
+      wanted: () => !card.classList.contains("answered"),
       saved: () => answer(true, { search_choice: "all" }),
     });
     buttons.insertBefore(choose, no);
@@ -1206,7 +1207,7 @@ export function handleCoderEvent(s, ev) {
         } else if (ev.output) {
           body.appendChild(el("pre", "tool-output", ev.output));
         }
-        if (ev.notice) {
+        if (ev.tool === "web_search") {
           appendSearchOffer(card, { tool: "search", status: ev.ok ? "done" : "failed", notice: ev.notice });
         }
       } else if (ev.call_id && ev.summary !== REJECTED_SUMMARY) {

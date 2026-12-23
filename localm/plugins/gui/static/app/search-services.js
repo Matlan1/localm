@@ -83,12 +83,13 @@ function keyPageLink(service, label) {
   return a;
 }
 
-function keyInput() {
+/** The field for a key of the service named *service*. */
+function keyInput(service) {
   const input = el("input");
   input.type = "password";
   input.autocomplete = "off";
   input.placeholder = t("web.services.pasteKey");
-  input.setAttribute("aria-label", t("web.services.pasteKey"));
+  input.setAttribute("aria-label", `${service}: ${t("web.services.pasteKey")}`);
   return input;
 }
 
@@ -99,23 +100,30 @@ function messageLine(message) {
   return line;
 }
 
+// The list built last: takes the result of a key test whose own list is gone
+// from the page (Settings drawn again meanwhile).
+let newestList = null;
+
 /** The list of search services as an element: ticks, order, "Only this one",
  *  keys, and under it who gets the search words. *ids* are the ids it may hold,
  *  *value* the ticked ones in order. `read()` and `write(ids)` work at once; the
  *  rows appear when `load()` has read the services from the server. *onChange*
  *  runs after each change of the value by the person. With *ownServer* the list
  *  also has the address of a SearXNG server (`address()`). *focus* is the id
- *  whose key is open from the start. */
-export function buildServicesList(ids, value, { onChange = () => {}, ownServer = false, focus = "" } = {}) {
+ *  whose key is open from the start. *info* is an answer of webServices to draw
+ *  the rows from at once, without `load()`. */
+export function buildServicesList(ids, value, { onChange = () => {}, ownServer = false, focus = "",
+                                                info = null } = {}) {
   const node = el("div", "svc-list");
   let order = [];
   let on = new Set();
-  let info = null;
   let failed = false;
   let openAdvanced = false;
-  let address = "";
+  let address = (ownServer && info && info.own_address) || "";
   const openKeys = new Set(focus ? [focus] : []);
   const messages = new Map();
+  // Keys typed and not accepted yet, by service.
+  const typed = new Map();
 
   const set = (v) => {
     const ticked = (Array.isArray(v) ? v : []).filter((id) => ids.includes(id));
@@ -128,38 +136,51 @@ export function buildServicesList(ids, value, { onChange = () => {}, ownServer =
   const load = async () => {
     const got = await webServices();
     failed = !(got && Array.isArray(got.all));
-    if (!failed) {
-      if (!info && ownServer) address = got.own_address || "";
-      info = got;
-    }
+    if (!failed) info = got;
     draw();
   };
 
-  // Redraw after a change by the person; the keyboard focus goes back to *part*
-  // of the row of *id*.
+  // Put the keyboard focus on *part* of the row of *id*, on its tick when that
+  // part is gone or disabled. Focus outside the list is left where it is.
+  const focusPart = (id, part) => {
+    const at = node.ownerDocument.activeElement;
+    if (at && at !== node.ownerDocument.body && !node.contains(at)) return;
+    const box = node.querySelector(`[data-service="${id}"]`);
+    const back = box && box.querySelector(`[data-part="${part}"]`);
+    if (box) (back && !back.disabled ? back : box.querySelector("input")).focus();
+  };
+
+  // Redraw after a change by the person.
   const changed = (id, part) => {
     draw();
-    const back = node.querySelector(`[data-service="${id}"] [data-part="${part}"]`);
-    if (back) (back.disabled ? node.querySelector(`[data-service="${id}"] input`) : back).focus();
+    focusPart(id, part);
+    onChange();
+  };
+
+  // Show how a key test of *s* ended; a key that works ticks its service and
+  // puts it in front.
+  const settleKey = async (s, result) => {
+    messages.set(s.id, result);
+    if (!result.ok) {
+      draw();
+      focusPart(s.id, "key");
+      return;
+    }
+    typed.delete(s.id);
+    if (!((info && info.order) || []).includes(s.id)) {
+      result.text += " " + t("web.services.pressSave", { service: s.label });
+    }
+    on.add(s.id);
+    order = [s.id, ...order.filter((id) => id !== s.id)];
+    await load();
+    focusPart(s.id, "tick");
     onChange();
   };
 
   const tryKey = async (s, body, button) => {
     button.disabled = true;
     const result = await tryServiceKey(s, body, info.net_off);
-    if (result.ok) {
-      if (!(info.order || []).includes(s.id)) {
-        result.text += " " + t("web.services.pressSave", { service: s.label });
-      }
-      on.add(s.id);
-      order = [s.id, ...order.filter((id) => id !== s.id)];
-      messages.set(s.id, result);
-      await load();
-      onChange();
-      return;
-    }
-    messages.set(s.id, result);
-    draw();
+    await (node.isConnected || !newestList ? settleKey : newestList)(s, result);
   };
 
   const removeKey = async (s, button) => {
@@ -173,11 +194,13 @@ export function buildServicesList(ids, value, { onChange = () => {}, ownServer =
     } catch (e) {
       messages.set(s.id, { ok: false, text: t("settings.perf.saveFailedToast", { message: e.message }) });
       draw();
+      focusPart(s.id, "key");
       return;
     }
     messages.delete(s.id);
     if (s.needs_key) on.delete(s.id);
     await load();
+    focusPart(s.id, "key");
     onChange();
   };
 
@@ -205,7 +228,10 @@ export function buildServicesList(ids, value, { onChange = () => {}, ownServer =
       box.appendChild(found);
     }
     const line = el("div", "svc-line");
-    const input = keyInput();
+    const input = keyInput(s.label);
+    input.dataset.part = "key";
+    input.value = typed.get(s.id) || "";
+    input.oninput = () => typed.set(s.id, input.value);
     const test = el("button", "btn-secondary", t("web.services.test"));
     test.type = "button";
     test.onclick = () => {
@@ -213,6 +239,7 @@ export function buildServicesList(ids, value, { onChange = () => {}, ownServer =
       if (key) { tryKey(s, { key }, test); return; }
       messages.set(s.id, { ok: false, text: t("web.services.keyEmpty") });
       draw();
+      focusPart(s.id, "key");
     };
     input.onkeydown = (e) => {
       if (e.key !== "Enter") return;
@@ -224,11 +251,13 @@ export function buildServicesList(ids, value, { onChange = () => {}, ownServer =
     return box;
   };
 
-  const small = (part, text, label, onClick) => {
+  // A small button of the row of *s*; *label* names it when *text* is a sign.
+  const small = (s, part, text, label, onClick) => {
     const b = el("button", "svc-small", text);
     b.type = "button";
     b.dataset.part = part;
-    if (label) b.title = b.ariaLabel = label;
+    if (label) b.title = label;
+    b.setAttribute("aria-label", `${s.label}: ${label || text}`);
     b.onclick = onClick;
     return b;
   };
@@ -256,7 +285,7 @@ export function buildServicesList(ids, value, { onChange = () => {}, ownServer =
     head.appendChild(name);
     if (s.id !== WIKIPEDIA_ID) {
       if (!lacksKey(s)) {
-        head.appendChild(small("only", t("web.services.only"), "", () => {
+        head.appendChild(small(s, "only", t("web.services.only"), "", () => {
           on = new Set([s.id]);
           changed(s.id, "only");
         }));
@@ -264,7 +293,7 @@ export function buildServicesList(ids, value, { onChange = () => {}, ownServer =
       const at = shown.indexOf(s.id);
       const move = (step, part, sign, label) => {
         const other = shown[at + step];
-        const b = small(part, sign, t(label), () => {
+        const b = small(s, part, sign, t(label), () => {
           const [i, j] = [order.indexOf(s.id), order.indexOf(other)];
           [order[i], order[j]] = [other, s.id];
           changed(s.id, part);
@@ -297,7 +326,12 @@ export function buildServicesList(ids, value, { onChange = () => {}, ownServer =
       node.replaceChildren(failed ? el("p", "sub", t("web.services.listFailed")) : "");
       return;
     }
-    const rows = el("div", "svc-rows" + (address ? " off" : ""));
+    const rows = el("div", "svc-rows");
+    const rest = () => {
+      rows.classList.toggle("off", !!address);
+      rows.toggleAttribute("inert", !!address);
+    };
+    rest();
     const byId = new Map(info.all.map((s) => [s.id, s]));
     const folded = (id) => id === FOLDED_ID && !on.has(id);
     const known = order.filter((id) => byId.has(id));
@@ -318,7 +352,7 @@ export function buildServicesList(ids, value, { onChange = () => {}, ownServer =
       input.placeholder = "http://192.168.1.10:8080";
       input.oninput = () => {
         address = input.value.trim();
-        rows.classList.toggle("off", !!address);
+        rest();
         say();
       };
       own.appendChild(input);
@@ -329,28 +363,28 @@ export function buildServicesList(ids, value, { onChange = () => {}, ownServer =
   };
 
   set(value);
-  return {
-    node, read, load,
-    write: (v) => { set(v); draw(); },
-    address: () => address,
-    info: () => info,
-  };
+  if (info) draw();
+  newestList = settleKey;
+  return { node, read, load, write: (v) => { set(v); draw(); }, address: () => address };
 }
 
 /** Open the window with the list. *first* holds the ids ticked at the start when
- *  no choice is made yet; saving then also starts the search (*first* given).
- *  *focus* opens the key of that service. *back* runs when the window is left
- *  without saving (x, Escape), otherwise it just closes. After a save the window
- *  closes and *saved* gets the services as the server now has them. */
-export async function openServicesWindow({ first = null, focus = "", back = null, saved = () => {} } = {}) {
+ *  no choice is made yet, otherwise the saved choice is shown. *search* says that
+ *  saving also starts a search. *focus* opens the key of that service. *back* runs
+ *  when the window is left without saving (x, Escape), otherwise it just closes.
+ *  *wanted* is asked after the services were read: false opens nothing. After a
+ *  save the window closes and *saved* runs, unless the person closed it before. */
+export async function openServicesWindow({ first = null, search = !!first, focus = "", back = null,
+                                           wanted = () => true, saved = () => {} } = {}) {
   const info = await webServices();
+  if (!wanted()) return;
   if (!info || !Array.isArray(info.all)) {
     toast(t("web.services.listFailed"), true);
     return;
   }
   let saving = false;
   const list = buildServicesList([...info.all.map((s) => s.id), WIKIPEDIA_ID],
-    first || info.order, { ownServer: true, focus });
+    first || info.order, { ownServer: true, focus, info });
   openModal(t("web.services.title"), (body) => {
     body.appendChild(el("p", "", t("web.services.intro")));
     body.appendChild(list.node);
@@ -359,7 +393,7 @@ export async function openServicesWindow({ first = null, focus = "", back = null
     body.appendChild(failed);
     const actions = el("div", "actions web-ask-actions");
     const save = el("button", "btn-primary",
-      t(first ? "web.services.saveAndSearch" : "web.services.save"));
+      t(search ? "web.services.saveAndSearch" : "web.services.save"));
     save.onclick = async () => {
       const ids = list.read();
       const address = list.address();
@@ -376,15 +410,14 @@ export async function openServicesWindow({ first = null, focus = "", back = null
         saving = save.disabled = false;
         return;
       }
-      const now = await webServices();
-      if (!body.contains(list.node)) return;
+      await webServices();
+      if (!body.contains(list.node) || $("modal").style.display === "none") return;
       $("modal").style.display = "none";
-      saved(now);
+      saved();
     };
     actions.appendChild(save);
     body.appendChild(actions);
   }, back && (() => { if (!saving) back(); }));
-  await list.load();
 }
 
 /** Open the three steps for a free key. A key that works is saved and its
@@ -395,6 +428,7 @@ export async function openFreeKeySteps(again = null) {
   const info = await webServices();
   const service = info && (info.all || []).find((s) => s.id === FREE_KEY_ID);
   if (!service) {
+    $("modal").style.display = "none";
     toast(t("web.services.listFailed"), true);
     return;
   }
@@ -408,7 +442,7 @@ export async function openFreeKeySteps(again = null) {
       li.append(el("span", "", t(text)), ...parts);
       steps.appendChild(li);
     };
-    const input = keyInput();
+    const input = keyInput(service.label);
     step("web.freeKey.step1", keyPageLink(service, t("web.freeKey.open")));
     step("web.freeKey.step2");
     step("web.freeKey.step3", input);
@@ -456,6 +490,23 @@ export async function openFreeKeySteps(again = null) {
   });
 }
 
+/** What a person can do about the search with *notice* (SearchNotice), or null
+ *  for nothing: {busy, byChoice, badKey (the entry), other}. */
+export function searchTrouble(notice) {
+  const asked = notice.asked || [];
+  const has = (...reasons) => asked.find(
+    (a) => a.service !== WIKIPEDIA_ID && reasons.includes(a.reason));
+  const trouble = {
+    busy: !!has("busy", "silent", "refused", "unreadable") &&
+      !!(notice.only_wikipedia ? notice.chosen : !notice.answered),
+    byChoice: !!notice.only_wikipedia &&
+      (!notice.chosen || !asked.some((a) => a.service !== WIKIPEDIA_ID)),
+    badKey: has("bad_key"),
+    other: !!has("used_up", "no_key"),
+  };
+  return Object.values(trouble).some(Boolean) ? trouble : null;
+}
+
 /** Append to *row* the lines under the result of the search *ev* (webSearchLines)
  *  and the buttons that help with it. *again(opts)* searches the same question
  *  once more, with {offer: true} after asking which services to use; without it
@@ -463,7 +514,6 @@ export async function openFreeKeySteps(again = null) {
  *  is told to ask the owner. */
 export function appendSearchOffer(row, ev, again = null) {
   const lines = webSearchLines(ev);
-  const notice = ev.notice || {};
   const ownServerFailed = ev.tool === "search" && ev.status === "failed" && !ev.notice;
   if (!lines.length && !ownServerFailed) return;
   const box = el("div", "search-offer");
@@ -477,16 +527,10 @@ export function appendSearchOffer(row, ev, again = null) {
     b.onclick = onClick;
     box.appendChild(b);
   };
-  const asked = notice.asked || [];
-  const has = (...reasons) => asked.find(
-    (a) => a.service !== WIKIPEDIA_ID && reasons.includes(a.reason));
-  const busy = has("busy", "silent", "refused", "unreadable") &&
-    (notice.only_wikipedia ? notice.chosen : !notice.answered);
-  const byChoice = notice.only_wikipedia &&
-    (!notice.chosen || !asked.some((a) => a.service !== WIKIPEDIA_ID));
-  const badKey = has("bad_key");
+  const trouble = ev.notice ? searchTrouble(ev.notice) : null;
+  if (!trouble && !ownServerFailed) return;
+  const { busy, byChoice, badKey } = trouble || {};
   if (busy && again) button("chat.web.retry", () => again({}));
-  if (!busy && !byChoice && !badKey && !has("used_up", "no_key") && !ownServerFailed) return;
   webServicesKnown().then((info) => {
     if (!info || info.own_server !== ownServerFailed) return;
     if (!info.can_change) {

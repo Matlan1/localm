@@ -607,8 +607,6 @@ def test_an_accepted_key_is_saved_and_never_answered(web_app, net):  # noqa: F81
     assert net.calls[0][2]["json"]["query"] == "Wikipedia"
 
 
-@pytest.mark.parametrize("status, reason", [(401, "bad_key"), (429, "busy"),
-                                            (500, "refused")])
 def _post_environment_key(app, service_id):
     with TestClient(app) as client:
         return client.post("/api/web/services/key",
@@ -631,6 +629,8 @@ def test_without_a_key_in_the_environment_nothing_is_sent(web_app, net):  # noqa
     assert net.urls() == []
 
 
+@pytest.mark.parametrize("status, reason", [(401, "bad_key"), (429, "busy"),
+                                            (500, "refused")])
 def test_a_key_that_was_not_accepted_is_not_saved(web_app, net, status,  # noqa: F811
                                                   reason):
     serve(net, "tavily", answer=lambda kw: FakeResponse(status=status))

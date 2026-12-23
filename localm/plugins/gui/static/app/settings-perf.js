@@ -864,6 +864,7 @@ export async function webServices() {
       }
     }
   } catch { /* unreadable: null */ }
+  lastWebServices = null;
   return null;
 }
 
@@ -938,7 +939,9 @@ function webDialog(build, dismissed) {
       resolve(value);
       return true;
     };
-    const draw = () => openModal(t("web.ask.title"), (body) => build(body, finish, draw));
+    const draw = () => {
+      if (!settled) openModal(t("web.ask.title"), (body) => build(body, finish, draw));
+    };
     draw();
     watch = setInterval(() => {
       if ($("modal").style.display === "none") finish(dismissed);
@@ -971,22 +974,33 @@ function appendWebAskTargets(body, call) {
   }
 }
 
-/** Append the "don't ask again this session" box and return its checkbox. */
-function appendWebAskRemember(body) {
+/** Append the "don't ask again this session" box, ticked when *ticked*, and
+ *  return its checkbox. */
+function appendWebAskRemember(body, ticked) {
   const remember = el("label", "web-ask-remember");
   const cb = el("input");
   cb.type = "checkbox";
+  cb.checked = ticked;
   remember.appendChild(cb);
   remember.appendChild(document.createTextNode(" " + t("web.ask.remember")));
   body.appendChild(remember);
   return cb;
 }
 
-/** The button that opens the list of services from a question. */
-function chooseServicesButton(onClick) {
+/** The button that opens the list of services (openServicesWindow with *opts*)
+ *  from the question whose buttons are in *row*. They are locked until the list
+ *  is there; a question closed meanwhile opens none. */
+function chooseServicesButton(row, opts) {
   const b = el("button", "svc-text", t("web.services.choose"));
   b.type = "button";
-  b.onclick = onClick;
+  b.onclick = async () => {
+    const buttons = [...row.querySelectorAll("button")];
+    for (const x of buttons) x.disabled = true;
+    await openServicesWindow({
+      ...opts(), wanted: () => row.isConnected && $("modal").style.display !== "none",
+    });
+    for (const x of buttons) x.disabled = false;
+  };
   return b;
 }
 
@@ -999,6 +1013,7 @@ function chooseServicesButton(onClick) {
 export function confirmWebRequest(call, info = null) {
   // R27: a remembered choice short-circuits the modal for the rest of the session.
   if (webAskSession !== null) return Promise.resolve(webAskSession);
+  let remember = false;
   return webDialog((body, finish, redraw) => {
     appendWebAskTargets(body, call);
     const searches = [].concat(call).some((c) => c && c.name !== "fetch_url");
@@ -1006,7 +1021,7 @@ export function confirmWebRequest(call, info = null) {
     if (line) body.appendChild(el("p", "web-ask-say", line));
     // R27: "don't ask again this session" - remember Allow/Deny so the popup
     // does not fire on every model-initiated request for the rest of the session.
-    const cb = appendWebAskRemember(body);
+    const cb = appendWebAskRemember(body, remember);
     const row = el("div", line ? "actions web-ask-actions" : "actions");
     const deny = el("button", "btn-secondary", t("web.ask.deny"));
     deny.onclick = () => {
@@ -1019,8 +1034,11 @@ export function confirmWebRequest(call, info = null) {
       finish(true);
     };
     if (line && info.can_change) {
-      const again = () => { info = lastWebServices || info; redraw(); };
-      row.appendChild(chooseServicesButton(() => openServicesWindow({ back: again, saved: again })));
+      const again = () => { info = lastWebServices; redraw(); };
+      row.appendChild(chooseServicesButton(row, () => {
+        remember = cb.checked;
+        return { back: again, saved: again };
+      }));
     }
     row.appendChild(deny);
     row.appendChild(allow);
@@ -1049,20 +1067,24 @@ export async function saveWebServices(ids, address = undefined) {
 export function askWebServices(call, info) {
   const offered = info.chosen ? NO_ACCOUNT_OFFER : info.services;
   const forJob = [].concat(call).some((c) => c && c.job);
+  let remember = false;
   return webDialog((body, finish, redraw) => {
     appendWebAskTargets(body, call);
     for (const line of [...searchWordsLines(offered, true), t("web.services.kept")]) {
       body.appendChild(el("p", "web-ask-say", line));
     }
-    const cb = forJob ? { checked: false } : appendWebAskRemember(body);
+    const cb = forJob ? { checked: false } : appendWebAskRemember(body, remember);
     const failed = el("p", "modal-warn");
     failed.setAttribute("role", "alert");
     body.appendChild(failed);
     const row = el("div", "actions web-ask-actions");
-    row.appendChild(chooseServicesButton(() => openServicesWindow({
-      first: [...offered.map((s) => s.id), "wikipedia"], back: redraw,
-      saved: () => finish("allow"),
-    })));
+    row.appendChild(chooseServicesButton(row, () => {
+      remember = cb.checked;
+      return {
+        first: [...offered.map((s) => s.id), "wikipedia"], search: !forJob, back: redraw,
+        saved: () => { if (finish("allow") && remember) webAskSession = true; },
+      };
+    }));
     const button = (cls, label, sub, onClick) => {
       const b = el("button", cls, t(label));
       b.appendChild(el("span", "bsub", t(sub)));
@@ -3268,7 +3290,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
   // the sources and pages already returned, `lookups` the calls run, `stale`
   // the consecutive lookups that added nothing new, `formatRepairs` the
   // consecutive botched calls already re-prompted, `ask` the cached net policy,
-  // `services` the cached webServices answer (unset until a search is asked for),
+  // `services` the last webServices answer (unset until a search is asked for),
   // `searchDenied` whether the question about services was denied in this send,
   // `repaired` whether the pending-action repair ran, and `final` that the next
   // completion is the tool-free last one of this send.
@@ -3956,10 +3978,11 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
       // net_mode=ask: approve MODEL-INITIATED requests before they run (WEB-ask),
       // every lookup of this reply in one question. A search with no choice of
       // services made asks for that choice first, whatever the net mode. The
-      // policy and the services are cached for this send.
+      // policy is cached for this send.
       if (web.ask === null) web.ask = await webModeIsAsk();
       const searches = fresh.filter((lk) => lk.name !== "fetch_url");
-      if (searches.length && web.services === undefined) web.services = await webServices();
+      // Read again for each question, so that it names who is asked now.
+      if (searches.length && webAskSession !== false) web.services = await webServices();
       let refused = [];
       if (webAskSession === false) {
         refused = fresh;
@@ -3971,12 +3994,9 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
         if (answer === "deny") {
           web.searchDenied = true;
           refused = listed;
-        } else {
-          web.services = lastWebServices;
         }
-      } else if (web.ask) {
-        if (!await confirmWebRequest(fresh, web.services)) refused = fresh;
-        if (searches.length) web.services = lastWebServices || web.services;
+      } else if (web.ask && !await confirmWebRequest(fresh, web.services)) {
+        refused = fresh;
       }
       const refusals = refused.map((lk) => webCallOutcomeEvent(
         { name: lk.name, args: lk.name === "fetch_url" ? { url: lk.target } : { query: lk.target } },

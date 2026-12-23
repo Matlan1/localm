@@ -559,10 +559,13 @@ export function register(ctx) {
         ? (r.error || tr("jobs.noDetail"))
         : (r.output || tr("jobs.noOutput"));
       item.appendChild(pre);
-      // Who answered the run's web searches; the newest run has the buttons too.
-      for (const notice of (window.appendSearchOffer && r.web_notices) || []) {
+      // Who answered the run's web searches; the newest run has the buttons for
+      // the first search that needs them.
+      const notices = (window.appendSearchOffer && r.web_notices) || [];
+      const help = at === 0 ? notices.find((n) => window.searchTrouble(n)) : null;
+      for (const notice of notices) {
         const search = { tool: "search", status: notice.answered ? "done" : "failed", notice };
-        if (at === 0 && notice === r.web_notices[0]) {
+        if (notice === help) {
           window.appendSearchOffer(item, search, (how) => searchAgain(job, how));
         } else {
           item.appendChild(el("div", "search-offer", window.webSearchLines(search).join(" ")));
