@@ -364,7 +364,7 @@ export const I18N_EN = {
   "chat.samplers.why.temperature": "temperature is 0, so the most likely word always wins",
   "chat.samplers.why.together": "not possible together with {name}",
   "chat.samplers.why.model": "not possible with this model",
-  "chat.samplers.why.runtime": "not possible with the installed llama.cpp runtime; run 'localm setup-llama --force'",
+  "chat.samplers.why.runtime": "not possible with the installed llama.cpp runtime; install it again under Settings > System > Updates > Inference runtime",
   "chat.samplers.why.coding": "values from Settings are not used for code; one added in this chat is",
   "chat.samplers.why.format": "values from Settings are not used for a reply bound to a format; one added in this chat is",
   "chat.samplers.why.peer": "the LocaLM that answered is too old",
