@@ -19,7 +19,6 @@ import shutil
 import stat
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import urllib.request
@@ -447,7 +446,7 @@ def _install(build: str, *, force: bool, say: Progress,
         rt = installed(build)
         if rt is not None:
             return rt
-    from localm import netpolicy
+    from localm import install_manifest, netpolicy
     name, size, sha = pins.ASSETS[(plat, build)]
     root = runtimes_root()
     dest = runtime_dir(build)
@@ -458,9 +457,7 @@ def _install(build: str, *, force: bool, say: Progress,
                 return rt
         for old in root.glob(".koboldcpp-*"):
             shutil.rmtree(old, ignore_errors=True)
-        # A folder that cannot be deleted stays until the next install.
-        with tempfile.TemporaryDirectory(prefix=".koboldcpp-", dir=root,
-                                         ignore_cleanup_errors=True) as tmp_s:
+        with install_manifest.scratch_folder(".koboldcpp-", root) as tmp_s:
             tmp = Path(tmp_s)
             binary = tmp / name
             staging = tmp / "staging"

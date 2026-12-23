@@ -249,7 +249,10 @@ def _stop_with_a_program_below(tmp_path, monkeypatch):
 
 def test_a_stopped_child_is_over_once_all_it_started_has_ended(tmp_path, monkeypatch):
     ran, below, lines = _stop_with_a_program_below(tmp_path, monkeypatch)
-    assert not install_manifest._alive(below)
+    still = install_manifest._alive(below)
+    if still:
+        install_manifest._stop(below)
+    assert not still
     assert "more than 200 MiB" in ran.stopped and ran.code is None
     assert lines == [] and list((tmp_path / "scratch").iterdir()) == []
 

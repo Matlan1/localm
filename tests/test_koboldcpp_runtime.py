@@ -385,13 +385,19 @@ def test_a_cancelled_unpack_is_over_once_all_it_started_has_ended(tmp_path):
     with pytest.raises(runtime.InstallCancelled):
         runtime._unpack(fake, folder / "staging", folder,
                         cancel_check=lambda: pid_file.exists() or time.monotonic() > until)
-    assert not install_manifest._alive(int(pid_file.read_text()))
+    below = int(pid_file.read_text())
+    still = install_manifest._alive(below)
+    if still:
+        install_manifest._stop(below)
+    assert not still
     shutil.rmtree(folder)
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="only Windows keeps a file that is open from being deleted")
-def test_a_cancelled_install_says_so_when_its_folder_is_still_held(fake_release):
-    held = []
+def test_a_cancelled_install_says_so_when_its_folder_is_still_held(fake_release, monkeypatch):
+    from localm.debuglog import logger
+    held, lines = [], []
+    monkeypatch.setattr(logger, "debug", lambda msg, *args: lines.append(msg % args))
 
     def unpack(binary, staging, tmp):
         held.append(open(tmp / "held", "w"))
@@ -403,6 +409,7 @@ def test_a_cancelled_install_says_so_when_its_folder_is_still_held(fake_release)
     finally:
         for f in held:
             f.close()
+    assert any(".koboldcpp-" in line and "could not be deleted" in line for line in lines)
     assert runtime.install("nocuda", unpack=_fake_unpack(), version_of=_version).launcher.is_file()
     assert not list(runtime.runtimes_root().glob(".koboldcpp-*"))
 

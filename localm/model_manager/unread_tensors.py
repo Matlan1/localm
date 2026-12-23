@@ -11,9 +11,7 @@ from __future__ import annotations
 import os
 import re
 import subprocess
-import tempfile
 import time
-from contextlib import contextmanager
 from pathlib import Path
 from typing import NamedTuple, Optional, Sequence
 
@@ -57,23 +55,14 @@ class Ran(NamedTuple):
     peak: int = 0
 
 
-@contextmanager
-def _scratch_folder():
-    """A temporary folder, deleted afterwards. One that cannot be deleted stays and is named in
-    the debug log."""
-    folder = tempfile.TemporaryDirectory(prefix="localm-dry-load-", ignore_cleanup_errors=True)
-    with folder:
-        yield folder.name
-    if os.path.exists(folder.name):
-        logger.debug("model check: %s could not be deleted", folder.name)
-
-
 def run_bounded(cmd: list, timeout: float, max_bytes: int, env: Optional[dict] = None) -> Ran:
     """Run *cmd* hidden, stopping it and its children when it runs longer than *timeout*
     seconds or its working set (with its children's) passes *max_bytes*. Never raises for the
     child: a command that cannot start gives ``stopped`` naming why."""
     import psutil
-    with _scratch_folder() as scratch:
+
+    from .. import install_manifest
+    with install_manifest.scratch_folder("localm-dry-load-") as scratch:
         out_path, err_path = Path(scratch, "out"), Path(scratch, "err")
         try:
             with open(out_path, "wb") as out, open(err_path, "wb") as err:
