@@ -13,7 +13,6 @@ server from running.
 
 from __future__ import annotations
 
-import atexit
 import gc
 import importlib
 import inspect
@@ -849,10 +848,10 @@ def _window_start_kwargs() -> dict:
     return kwargs
 
 
-def _freeze_heap_for_exit() -> None:
+def freeze_heap_for_exit() -> None:
     """With pythonnet loaded (Windows), collect garbage once and then take every
     object out of later collections. pythonnet's exit step runs dozens of full
-    collections. Call only as the process ends."""
+    collections. Register with atexit once pythonnet is loaded, so it runs first."""
     if "pythonnet" in sys.modules:
         gc.collect()
         gc.freeze()
@@ -1043,8 +1042,6 @@ def run_native_window(url: str, name: str = "LocaLM", *,
             return False
         finally:
             _native_window = None
-            # Registered after pythonnet's own exit step, so it runs first.
-            atexit.register(_freeze_heap_for_exit)
             for download in list(_temp_files):
                 _remove_temp_files(download)
         # Re-reads the event for a page that loaded since the helper last looked.

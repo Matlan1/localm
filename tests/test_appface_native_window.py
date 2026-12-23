@@ -934,17 +934,16 @@ def test_the_installed_pywebview_accepts_the_download_setting_we_set():
     assert "ALLOW_DOWNLOADS" in webview.settings
 
 
-def test_a_window_run_registers_the_heap_freeze_for_the_exit(monkeypatch):
-    monkeypatch.delitem(sys.modules, "pytest", raising=False)
-    fake, window = _fake_webview(loaded=True)
-    monkeypatch.setitem(sys.modules, "webview", fake)
-    monkeypatch.setattr("localm.config.load_config",
-                        lambda: {"desktop_window_mode": "auto"})
-    registered: list = []
-    monkeypatch.setattr(appface.atexit, "register", registered.append)
+def test_the_gui_command_registers_the_heap_freeze_as_it_ends(monkeypatch):
+    done: list = []
+    monkeypatch.setattr(guicli, "_attach_to_running",
+                        lambda *a, **k: done.append("command") or True)
+    monkeypatch.setattr(guicli, "atexit", SimpleNamespace(register=done.append))
 
-    assert appface.run_native_window("http://127.0.0.1:8642/") is True
-    assert registered == [appface._freeze_heap_for_exit]
+    result = CliRunner().invoke(guicli.main, ["--no-browser"])
+
+    assert result.exit_code == 0, result.output
+    assert done == ["command", appface.freeze_heap_for_exit]
 
 
 @pytest.mark.parametrize("loaded, expected", [(True, ["collect", "freeze"]), (False, [])])
@@ -957,7 +956,7 @@ def test_the_heap_is_frozen_only_with_pythonnet_loaded(monkeypatch, loaded, expe
     monkeypatch.setattr(appface, "gc", SimpleNamespace(
         collect=lambda: done.append("collect"), freeze=lambda: done.append("freeze")))
 
-    appface._freeze_heap_for_exit()
+    appface.freeze_heap_for_exit()
 
     assert done == expected
 
@@ -972,7 +971,7 @@ import clr
 from localm import appface
 gc.callbacks.append(lambda phase, info: phase == "start" and info["generation"] == 2
                     and seen.append(gc.get_freeze_count()))
-atexit.register(appface._freeze_heap_for_exit)
+atexit.register(appface.freeze_heap_for_exit)
 """
 
 

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import atexit
 import functools
 import sys
 import threading
@@ -1629,7 +1630,12 @@ def main(model, host, port, ctx, gpu_layers, no_browser, no_model, pull_spec, de
       localm gui --no-model
       localm gui --pull bartowski/Qwen2.5-7B-Instruct-GGUF:Qwen2.5-7B-Instruct-Q4_K_M.gguf
     """
+    from localm import appface
     from localm.console import console, show_url
+
+    # Registered as the command ends, when a window has loaded pythonnet.
+    click.get_current_context().call_on_close(
+        functools.partial(atexit.register, appface.freeze_heap_for_exit))
 
     # Argument and config resolution.
     _prepare_console(console)
