@@ -1823,8 +1823,8 @@ class Wizard:
         for entry in backend_rows(self.machine):
             if entry.key:
                 ttk.Radiobutton(page, text=texts[entry.key], value=entry.key,
-                                variable=self.backend_var,
-                                style="Wrap.TRadiobutton").pack(anchor="w")
+                                variable=self.backend_var, style="Wrap.TRadiobutton").pack(
+                    anchor="w", pady=(8 if entry.key == spec.OWN else 0, 0))
             else:
                 ttk.Label(page, text=entry.text, wraplength=590,
                           style="Dim.TLabel").pack(anchor="w", pady=(6, 0))
