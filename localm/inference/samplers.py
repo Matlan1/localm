@@ -73,6 +73,8 @@ _NOT_WITH_MIROSTAT = ("top_n_sigma", "typical", "xtc", "dynatemp", "adaptive")
 # Why something set has no effect (``Resolution.skipped``).
 TEMPERATURE_ZERO = "temperature"
 MIROSTAT_ON = "mirostat"
+# (family, its field that switches it off although the main one is on)
+_SWITCHED_OFF_BY = {"dry": "dry_penalty_last_n", "xtc": "xtc_threshold"}
 OLDER_PEER = "peer"
 
 
@@ -85,7 +87,8 @@ class SamplerConflictError(ValueError):
 class Resolution:
     """What the sampler fields of a request come to. *values* holds every field
     of each family in use, *used* those families in chain order, *skipped* the
-    names that were set and have no effect, each with its reason."""
+    names that were set and have no effect, each with its reason: ``temperature``,
+    ``mirostat``, ``peer``, or the field whose value switches the family off."""
     values: dict[str, Any] = field(default_factory=dict)
     used: tuple[str, ...] = ()
     skipped: dict[str, str] = field(default_factory=dict)
@@ -155,6 +158,7 @@ def resolve(requested: Mapping[str, Any], *, temperature: float,
     sent), *temperature* is the one the reply is generated with, and
     *truncation* holds the ``top_k``, ``top_p`` and ``min_p`` the request set.
 
+    DRY that looks back over 0 tokens and XTC with a threshold above 0.5 are off.
     At temperature 0 the most likely word always wins, so only DRY is in use.
     With mirostat, ``top_k``, ``top_p`` and ``min_p`` have no effect. Raises
     :class:`SamplerConflictError` for mirostat together with a family that
@@ -168,7 +172,8 @@ def resolve(requested: Mapping[str, Any], *, temperature: float,
                     f"mirostat and {name} cannot be used together, because mirostat "
                     f"chooses the words by itself. Send mirostat: 0 or "
                     f"{name}: {OFF[name]:g}.")
-    skipped: dict[str, str] = {}
+    skipped = {family: name for family, name in _SWITCHED_OFF_BY.items()
+               if family not in families and (requested.get(FAMILIES[family]) or 0) > 0}
     if temperature <= 0:
         for family in [f for f in families if f != "dry"]:
             del families[family]
@@ -183,6 +188,43 @@ def resolve(requested: Mapping[str, Any], *, temperature: float,
     return Resolution(values, tuple(families), skipped)
 
 
+def without_unused_companions(data: Mapping[str, Any]) -> dict[str, Any]:
+    """*data*, the raw fields of a request, without the companion fields of every
+    family that its main field leaves off, whatever their values are."""
+    out = dict(data)
+    for family, switch in FAMILIES.items():
+        if _leaves_off(family, data.get(switch)):
+            for name, value in VALUES.items():
+                if value.family == family and name != switch:
+                    out.pop(name, None)
+    return out
+
+
+def _leaves_off(family: str, value: Any) -> bool:
+    if value is None:
+        return True
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return False
+    if family == "typical":
+        return number >= 1
+    return number < 0 if family == "adaptive" else number <= 0
+
+
+def report_in(chunk: Mapping[str, Any]) -> Optional[dict]:
+    """The report a stream that opened early carries in *chunk*'s
+    ``localm_headers``, or None."""
+    headers = chunk.get("localm_headers")
+    return report_from_header(headers.get(HEADER)) if isinstance(headers, dict) else None
+
+
+def report_field(report: Optional[dict]) -> dict[str, dict]:
+    """``{"localm_samplers": report}`` for the last object of a translated stream,
+    or ``{}`` without a report."""
+    return {"localm_samplers": report} if report else {}
+
+
 def unreported_by_peer(requested: Mapping[str, Any]) -> Resolution:
     """What to report for a request another localm answered without saying what it
     did with the samplers *requested*: none was used."""
@@ -195,18 +237,25 @@ def family_of(name: str) -> Optional[str]:
     return value.family if value is not None else None
 
 
+def switches(names: Iterable[str]) -> list[str]:
+    """Those of the fields *names* that switch a family on, in chain order, or all
+    of *names* when none does."""
+    given = list(names)
+    return [name for name in FAMILIES.values() if name in given] or given
+
+
 def runtime_refusal(names: Iterable[str]) -> str:
     """The message for sampler fields the installed llama.cpp runtime cannot run."""
-    fields = [name for name in FAMILIES.values() if name in set(names)] or list(names)
+    fields = switches(names)
     listed = " and ".join(fields)
     return (f"{listed} cannot be used with the installed llama.cpp runtime. Run "
             f"'localm setup-llama --force' to install one that has "
             f"{'it' if len(fields) == 1 else 'them'}, or leave {listed} out.")
 
 
-def report_from_header(raw: Optional[str]) -> Optional[dict]:
+def report_from_header(raw: Any) -> Optional[dict]:
     """The object an ``X-Localm-Samplers`` header carries, or None."""
-    if not raw:
+    if not isinstance(raw, str) or not raw:
         return None
     try:
         parsed = json.loads(raw)

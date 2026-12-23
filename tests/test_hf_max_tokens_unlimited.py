@@ -59,7 +59,9 @@ def test_zero_with_unknown_capacity_falls_back_to_the_configured_default():
 # --------------------------------------------------------------------------- #
 
 
-def test_chat_stream_passes_the_resolved_budget_to_generate(monkeypatch):
+def run_with_recorded_generate(monkeypatch, **options) -> dict:
+    """The keyword arguments generate() gets from HFWorker.chat_stream with
+    *options*, for a 24-token prompt and a 1024-token context."""
     pytest.importorskip("transformers", exc_type=ImportError)
     import transformers
 
@@ -103,10 +105,14 @@ def test_chat_stream_passes_the_resolved_budget_to_generate(monkeypatch):
     monkeypatch.setattr(transformers, "TextIteratorStreamer", _FakeStreamer)
     monkeypatch.setattr(hfmod, "_grammar_processor", lambda *a, **k: None)
 
-    list(be.chat_stream([{"role": "user", "content": "hi"}], max_tokens=0))
+    list(be.chat_stream([{"role": "user", "content": "hi"}], **options))
 
     assert be._model.generate.call_args is not None, "generate() was never called"
-    got = be._model.generate.call_args.kwargs["max_new_tokens"]
+    return be._model.generate.call_args.kwargs
+
+
+def test_chat_stream_passes_the_resolved_budget_to_generate(monkeypatch):
+    got = run_with_recorded_generate(monkeypatch, max_tokens=0)["max_new_tokens"]
     assert got == 1000, f"expected context_capacity(1024) - n_prompt(24) == 1000, got {got}"
 
 

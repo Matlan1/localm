@@ -499,7 +499,7 @@ class GgufWorker(VramSizingMixin):
         is configured for. ``parallel_slots`` is how many replies the model
         decodes together, and ``parallel_note`` why that is fewer than
         requested ("" when it is not). ``samplers`` lists the optional sampler
-        families the runtime can run (``_api.supported_samplers``).
+        families the runtime can run (``LlamaCpp.sampler_families``).
 
         Raises :class:`~localm.inference.backends.base.ModelLoadCancelled` if
         ``cancel_event`` was set during the load (native progress-callback
@@ -592,7 +592,6 @@ class GgufWorker(VramSizingMixin):
         self._report_released_pages()
         self._start_budget_watch()
         self._measure_two_compute_sizes()
-        from ._api import supported_samplers
         meta = {
             "n_layers": getattr(self._llm, "n_layers", None),
             "kv_bytes_per_token": getattr(self._llm, "kv_bytes_per_token", 0),
@@ -610,7 +609,7 @@ class GgufWorker(VramSizingMixin):
             "parallel_note": str(getattr(self._llm, "parallel_note", "") or ""),
             "speculation": self.spec_report,
             "context": self.live_context,
-            "samplers": list(supported_samplers()),
+            "samplers": list(getattr(self._llm, "sampler_families", ())),
         }
         if meta["diffusion"]:
             meta["diffusion_capacity"] = int(getattr(self._llm, "_diffusion_capacity", 0) or 0)

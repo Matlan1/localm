@@ -262,7 +262,7 @@ class HttpEngine:
                 raise PeerContextCapacityError(f"server error (HTTP 413): {detail}")
             raise RuntimeError(f"server error (HTTP {resp.status_code}): {detail}")
 
-        from localm.inference.samplers import HEADER, report_from_header
+        from localm.inference.samplers import HEADER, report_from_header, report_in
         self.sampler_report = report_from_header(
             (getattr(resp, "headers", None) or {}).get(HEADER))
         last_piece = ""
@@ -282,9 +282,7 @@ class HttpEngine:
                 continue
             if isinstance(chunk.get("model"), str) and chunk["model"]:
                 self.answered_model = chunk["model"]
-            early = chunk.get("localm_headers")
-            if isinstance(early, dict) and isinstance(early.get(HEADER), str):
-                self.sampler_report = report_from_header(early[HEADER])
+            self.sampler_report = report_in(chunk) or self.sampler_report
             choices = chunk.get("choices") or [{}]
             delta = (choices[0] or {}).get("delta") or {}
             refusal = chunk.get("localm_error")

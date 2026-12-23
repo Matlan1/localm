@@ -192,7 +192,7 @@ def register(app: FastAPI, ctx) -> None:
         two that cannot run together and for one the engine cannot run."""
         requested = {name: getattr(req, name) for name in samplers.NAMES
                      if getattr(req, name) is not None}
-        if not samplers.families_in_use(requested):
+        if not requested:
             return samplers.Resolution()
         temperature = req.temperature
         if temperature is None:
@@ -205,9 +205,9 @@ def register(app: FastAPI, ctx) -> None:
         except samplers.SamplerConflictError as e:
             raise HTTPException(400, str(e)) from e
         if found.values:
-            refused = set(engine.unsupported_sampling(found.values))
-            names = [name for name in samplers.FAMILIES.values() if name in refused]
-            if names:
+            refused = list(engine.unsupported_sampling(found.values))
+            if refused:
+                names = samplers.switches(refused)
                 listed = " and ".join(names)
                 them = "it" if len(names) == 1 else "them"
                 raise HTTPException(400, engine.sampler_refusal(names) or (

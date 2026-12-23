@@ -139,6 +139,10 @@ out["sigma and typical"] = sorted(set(draws(300, steps, top_n_sigma=1.0, typical
 uneven = [1.0 / (i % 50 + 1) for i in range(N)]
 out["mirostat under a grammar"] = [
     len(set(draws(80, uneven, grammar=letters, mirostat=v))) for v in (1, 2)]
+# Five words of nearly the same likelihood far ahead of a long tail.
+ahead = [math.exp(-0.02 * i) if i < 5 else math.exp(-12 - 0.01 * i) for i in range(N)]
+out["mirostat at a low temperature"] = [
+    len(set(draws(80, ahead, temperature=0.1, mirostat=v))) for v in (1, 2)]
 out["grammar"] = {name: draws(60, flat, grammar=letters, **fields) for name, fields in (
     ("none", {}), ("adaptive", {"adaptive_target": 0.5}), ("mirostat", {"mirostat": 2}),
     ("xtc", {"xtc_probability": 0.5}), ("dry", {"dry_multiplier": 0.8}))}
@@ -252,6 +256,7 @@ def test_ruled_out_words_do_not_upset_typical_and_mirostat(ran):
     assert 0 not in kept and len(kept) == 5 and max(kept) <= 6
     one, two = ran["mirostat under a grammar"]
     assert one >= 10 and two >= 10
+    assert ran["mirostat at a low temperature"] == [5, 5]
 
 
 def test_off_values_change_nothing(ran):

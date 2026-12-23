@@ -292,7 +292,8 @@ macOS; no llama-cpp-python). Key behaviour:
   sampled with its own sampler (so a grammar binds only its own reply) and each
   keeping its own cached prefix. See [llamacpp-binding.md](https://github.com/Matlan1/localm/blob/master/docs/llamacpp-binding.md).
 - **Sampler chain**: grammar (GBNF), repetition penalty, top-k, top-p,
-  min-p, temperature, dist; greedy when temperature is 0.
+  min-p, temperature, dist; greedy when temperature is 0. A request can add DRY,
+  top-n-sigma, typical, XTC, dynamic temperature, adaptive-p or mirostat.
 - **Multi-Token Prediction (MTP) speculative decoding**: a model trained
   with its own next-n draft head can draft tokens and verify them in one
   batch through a dedicated draft context, instead of a separate draft model. Off

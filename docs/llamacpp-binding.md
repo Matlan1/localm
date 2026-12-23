@@ -831,7 +831,8 @@ or with mirostat `[penalties] → [DRY] → temp → mirostat`.
   tells the two forms apart by the ggml version of a runtime `localm setup-llama` installed; on
   ggml 0.18.1 and on a build of the user's own it is not called and a DRY request is refused.
 - `typical` and `mirostat` compute the logarithm of every candidate's probability, so a `min_p` of 1e-30
-  ahead of them takes out the candidates an earlier stage or a grammar ruled out.
+  right ahead of them takes out the candidates with no chance: ruled out by an earlier stage or a
+  grammar, or by a low temperature.
 - A clone of the adaptive-p sampler restarts its random numbers, so with adaptive-p the grammar
   is the chain's first stage instead of standing beside it.
 

@@ -1145,8 +1145,9 @@ _PENALTIES_UNSUPPORTED_MSG = (
     "has no penalties sampler")
 
 
-# A min_p that takes out only tokens an earlier stage ruled out (probability 0):
-# typical and mirostat 1 compute the logarithm of every token's probability. See
+# A min_p that takes out only tokens whose probability is 0 or next to it, after an
+# earlier stage ruled them out or a low temperature: typical and mirostat 1 compute
+# the logarithm of every token's probability. See
 # test_ruled_out_words_do_not_upset_typical_and_mirostat.
 _NO_CHANCE = 1e-30
 
@@ -1178,8 +1179,9 @@ def _build_sampler(
     With *grammar* the result is a :class:`_GrammarSampler` holding that chain
     and the grammar sampler beside it; without one it is the bare chain. Sample
     either with :func:`_sample_token` and free it with :func:`_free_sampler`.
-    On a runtime without :func:`_api.has_rejection_sampling` the grammar sampler
-    is the chain's first stage instead and the bare chain is returned.
+    On a runtime without :func:`_api.has_rejection_sampling`, and with
+    adaptive-p, the grammar sampler is the chain's first stage instead and the
+    bare chain is returned.
     The penalties stage is added when
     ``repeat_penalty != 1.0`` or *penalty_freq* / *penalty_present* is non-zero
     and the DLL exports it - without it models prone to looping repeat the same
@@ -1343,8 +1345,8 @@ def _build_sampler(
     if temperature <= 0.0:
         api.llama_sampler_chain_add(chain, api.llama_sampler_init_greedy())
     elif "mirostat" in extra:
-        api.llama_sampler_chain_add(chain, api.llama_sampler_init_min_p(_NO_CHANCE, 1))
         api.llama_sampler_chain_add(chain, api.llama_sampler_init_temp(temperature))
+        api.llama_sampler_chain_add(chain, api.llama_sampler_init_min_p(_NO_CHANCE, 1))
         tau, eta = extra["mirostat_tau"], extra["mirostat_eta"]
         api.llama_sampler_chain_add(chain, (
             api.llama_sampler_init_mirostat_v2(seed, tau, eta) if extra["mirostat"] == 2
@@ -4153,6 +4155,11 @@ class LlamaCpp:
                 f"shorten the conversation."
             )
         return min(max_new_tokens, room)
+
+    @property
+    def sampler_families(self) -> tuple[str, ...]:
+        """The optional sampler families this runtime can run."""
+        return api.supported_samplers()
 
     def _whole_window(self) -> int:
         """The most tokens a conversation can come to in this model's context."""

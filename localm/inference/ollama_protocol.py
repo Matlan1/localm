@@ -20,6 +20,7 @@ from typing import Any, AsyncIterator, Iterable, Optional, TypeGuard, Union
 
 from pydantic import BaseModel, ConfigDict
 
+from localm.inference import samplers
 from localm.inference.json_schema_grammar import SchemaGrammarError, schema_to_grammar
 
 INFERENCE_POST_PATHS = frozenset(
@@ -571,13 +572,16 @@ async def ndjson_stream(events: AsyncIterator[dict[str, Any]], *, kind: str,
 
     Status chunks and the role chunk produce nothing. Reasoning deltas become
     ``thinking`` lines when *want_thinking*. A failed generation ends with one
-    ``{"error": ...}`` line."""
+    ``{"error": ...}`` line. The last line carries ``localm_samplers`` when the
+    chunks brought a sampler report (``samplers.report_in``)."""
     finish: Optional[str] = None
     usage: Optional[dict[str, Any]] = None
     failure: Optional[str] = None
     held: Optional[str] = None
+    report: Optional[dict[str, Any]] = None
     try:
         async for ev in events:
+            report = samplers.report_in(ev) or report
             refusal = ev.get("localm_error")
             if isinstance(refusal, dict):
                 failure = str(refusal.get("detail") or "request failed")
@@ -620,9 +624,9 @@ async def ndjson_stream(events: AsyncIterator[dict[str, Any]], *, kind: str,
     if held is not None:
         yield encode_line(reply_object(kind, model, content=held))
     total_ns = int((time.perf_counter() - started) * 1_000_000_000)
-    yield encode_line(reply_object(
+    yield encode_line({**reply_object(
         kind, model, done=True, reason=done_reason(finish),
-        stats=usage_stats(usage, total_ns)))
+        stats=usage_stats(usage, total_ns)), **samplers.report_field(report)})
 
 
 # ------------------------------------------------------------------ #

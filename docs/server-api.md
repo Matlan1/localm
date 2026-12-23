@@ -274,8 +274,8 @@ server. They work on `/v1/chat/completions`, `/v1/completions`, `/v1/responses` 
 
 | Fields | What it does | Off (the default) |
 |---|---|---|
-| `dry_multiplier`, with `dry_base` (1.75), `dry_allowed_length` (2), `dry_penalty_last_n` (64), `dry_sequence_breakers` (`["\n", ":", "\"", "*"]`) | DRY: stops the model from repeating phrases. It looks back over `dry_penalty_last_n` tokens of the prompt and the reply, at most the context window; -1 means all of it. With a grammar, and on an encoder-decoder model (T5), it does not count the prompt. | `dry_multiplier: 0` |
-| `xtc_probability`, with `xtc_threshold` (0.1) | XTC: now and then skips the most likely words, for less predictable text | `xtc_probability: 0` |
+| `dry_multiplier`, with `dry_base` (1.75), `dry_allowed_length` (2), `dry_penalty_last_n` (64), `dry_sequence_breakers` (`["\n", ":", "\"", "*"]`) | DRY: stops the model from repeating phrases. It looks back over `dry_penalty_last_n` tokens of the prompt and the reply, at most the context window; -1 means all of it and 0 switches DRY off. A `dry_base` below 1 counts as 1.75. With a grammar, and on an encoder-decoder model (T5), it does not count the prompt. | `dry_multiplier: 0` |
+| `xtc_probability`, with `xtc_threshold` (0.1) | XTC: now and then skips the most likely words, for less predictable text. A threshold above 0.5 switches it off. | `xtc_probability: 0` |
 | `typical_p` | keeps words of ordinary likelihood | `typical_p: 1` |
 | `top_n_sigma` | keeps the words close to the most likely one | `top_n_sigma: -1` |
 | `dynatemp_range`, with `dynatemp_exponent` (1) | dynamic temperature: between `temperature` minus and plus the range, higher where the model is unsure | `dynatemp_range: 0` |
@@ -284,7 +284,13 @@ server. They work on `/v1/chat/completions`, `/v1/completions`, `/v1/responses` 
 
 - **What was used:** when a request sets one, the response header
   `X-Localm-Samplers` says so as JSON: `{"used": ["dry"], "skipped": {"xtc": "temperature"}}`.
-  A streamed reply that opened early carries it in `localm_headers`.
+  `used` names the sampler: `dry`, `top_n_sigma`, `typical`, `xtc`, `dynatemp`, `adaptive`,
+  `mirostat`. `skipped` maps such a name, or `top_k`, `top_p` or `min_p`, to the reason; a field
+  as the reason means that its value switches the sampler off. A streamed reply that opened early
+  carries the report in `localm_headers`, on `/v1/messages`, `/v1/responses` and the Ollama
+  routes as `localm_samplers` in the last object (`message_delta`, the finished Response, the
+  `done` line).
+- **Fields of a sampler that is off** are not looked at, whatever their values are.
 - **Temperature 0:** the most likely word always wins, so only DRY has an effect. The
   others are listed under `skipped` with the reason `temperature`.
 - **Another localm:** when the model runs in another localm that is too old to know these
@@ -636,7 +642,7 @@ compaction, tool calling and the response headers work the same way.
 | `messages` | `user` and `assistant` turns; `content` is a string or blocks: `text`, `image` (`base64` or `url` source), `tool_use` (assistant), `tool_result` (user; text or image content, `is_error` marks a failed call). `thinking` blocks from earlier turns are dropped. Other block types (documents, server tool results) are a 400. |
 | `system` | A string or a list of text blocks. |
 | `stop_sequences`, `temperature`, `top_p`, `top_k` | Applied. |
-| `cache_prompt` | localm's field, applied as on `/v1/chat/completions`. |
+| `cache_prompt`, the [optional samplers](#optional-samplers) | localm's fields, applied as on `/v1/chat/completions`. |
 | `tools`, `tool_choice` | Custom tools (`name`, `description`, `input_schema`) work with any chat model, as in [Tool calling](#tool-calling). `tool_choice` `auto`, `any`, `tool` (by name) and `none`; `disable_parallel_tool_use` allows one call. Server tools (web search, code execution, ...) and `mcp_servers` are a 400. |
 | `thinking` | `{"type": "enabled"}` (or `adaptive`, `between_tools`) lets a reasoning model think and returns its reasoning as a `thinking` block; without it, or with `disabled`, the model answers without thinking. `budget_tokens` is not applied. |
 | `output_config` | `format: {"type": "json_schema", "schema": {...}}` constrains the reply to the schema, as a strict `response_format` does on chat (see [Structured output](#structured-output)). `effort` is accepted and not applied. |

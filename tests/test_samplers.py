@@ -62,12 +62,23 @@ def test_off_values_and_none_switch_nothing_on():
     assert S.Resolution().header() == {}
 
 
-@pytest.mark.parametrize("fields", [
-    {"dry_multiplier": 0.8, "dry_penalty_last_n": 0},
-    {"xtc_probability": 1.0, "xtc_threshold": 0.6},
-    {"dry_base": 1.5}, {"mirostat_tau": 3.0}, {"top_n_sigma": 0.0}])
-def test_a_family_llama_cpp_treats_as_off_is_off(fields):
-    assert S.resolve(fields, temperature=1.0) == S.Resolution()
+@pytest.mark.parametrize("fields, skipped", [
+    ({"dry_multiplier": 0.8, "dry_penalty_last_n": 0}, {"dry": "dry_penalty_last_n"}),
+    ({"xtc_probability": 1.0, "xtc_threshold": 0.6}, {"xtc": "xtc_threshold"}),
+    ({"dry_base": 1.5}, {}), ({"mirostat_tau": 3.0}, {}), ({"top_n_sigma": 0.0}, {})])
+def test_a_family_llama_cpp_treats_as_off_is_off_and_says_why(fields, skipped):
+    assert S.resolve(fields, temperature=1.0) == S.Resolution(skipped=skipped)
+
+
+def test_values_of_a_sampler_that_is_off_are_not_looked_at():
+    from localm.inference.protocol import ChatRequest
+    odd = {"dry_sequence_breakers": "text", "dry_base": "x", "xtc_threshold": 7,
+           "adaptive_decay": 1.0, "mirostat_eta": -1, "dynatemp_exponent": -1}
+    for off in ({}, S.OFF, dict.fromkeys(S.OFF)):
+        req = ChatRequest(messages=[], **{**odd, **off})
+        assert all(getattr(req, name) is None for name in odd)
+    kept = ChatRequest(messages=[], **ON)
+    assert {name: getattr(kept, name) for name in S.NAMES} == ON
 
 
 def test_a_dry_base_below_1_counts_as_the_usual_one():
@@ -173,6 +184,13 @@ def test_an_unknown_argument_list_is_never_called(monkeypatch):
     assert "dry" not in _api.supported_samplers()
 
 
+def test_a_loaded_model_names_the_families_of_its_runtime():
+    api = MagicMock()
+    api.supported_samplers.return_value = ("xtc",)
+    with patch.object(L, "api", api):
+        assert make_bare_llama().sampler_families == ("xtc",)
+
+
 def test_a_missing_function_is_a_missing_family(monkeypatch):
     lib = MagicMock(spec=["llama_sampler_init_xtc", "llama_sampler_init_mirostat"])
     monkeypatch.setattr(_api, "load_lib", lambda: lib)
@@ -245,7 +263,7 @@ def test_mirostat_keeps_dry_and_the_penalties(version, last):
     stages, _, _ = _chain(_values(mirostat=version, mirostat_tau=4.0, mirostat_eta=0.2,
                                   dry_multiplier=0.8), repeat_penalty=1.1)
     assert [name for name, _ in stages[:2]] == ["penalties", "dry"]
-    assert stages[2:] == [("min_p", (1e-30, 1)), ("temp", (0.7,)), last]
+    assert stages[2:] == [("temp", (0.7,)), ("min_p", (1e-30, 1)), last]
 
 
 @pytest.mark.parametrize("asked, window, used", [
@@ -278,6 +296,45 @@ def test_a_sampler_the_runtime_lacks_stops_the_reply_and_frees_the_chain():
         api.llama_sampler_init_dry.assert_not_called()
         gone = [c.args[0] for c in api.llama_sampler_free.call_args_list]
         assert api.llama_sampler_chain_init.return_value in gone and len(gone) == freed
+
+
+def test_the_single_reply_path_hands_over_prompt_and_window(monkeypatch):
+    built = {}
+
+    def build(**kw):
+        built.update(kw)
+        raise ZeroDivisionError
+    monkeypatch.setattr(L, "_build_sampler", build)
+    llm = make_bare_llama(_model_ptr=1, _ctx_ptr=1, _n_ctx_max=8192)
+    values = _values(dry_multiplier=0.8)
+    with patch.object(llm, "_fit_generation_budget", return_value=8), \
+         patch.object(llm, "_can_reuse_kv", return_value=True), \
+         patch.object(llm, "_prefill_with_reuse", return_value=None):
+        with pytest.raises(ZeroDivisionError):
+            list(llm._generate([4, 5, 6], 8, 0.7, 40, 0.9, 1.0, sampling={"samplers": values}))
+    assert built["history"] == [4, 5, 6] and built["window"] == 8192
+    assert built["samplers"] == values
+
+
+def test_the_picture_path_hands_over_the_text_of_the_prompt():
+    from tests.test_vision_kv_reuse import IMG_A, TURN1, _Rig
+    rig, built = _Rig(), {}
+    rig.api.llama_sampler_free = lambda s: None
+
+    def build(**kw):
+        built.update(kw)
+        raise ZeroDivisionError
+    module = "localm.inference.backends.llamacpp.llama."
+    with patch(module + "api", rig.api), patch(module + "_build_sampler", build), \
+         patch(module + "_apply_model_template", return_value=(TURN1, None)), \
+         patch.object(type(rig.llm), "_messages_with_markers", return_value=([], [IMG_A])):
+        with pytest.raises(ZeroDivisionError):
+            list(rig.llm._generate_image([], max_new_tokens=8, temperature=0.0, top_k=40,
+                                         top_p=0.95, repeat_penalty=1.0))
+    chunks = rig.llm._mtmd.tokenize(TURN1, [IMG_A], add_special=True).chunks
+    text = [t for c in chunks for t in c.tokens or ()]
+    assert text and built["history"] == text
+    assert built["window"] == rig.llm._whole_window() > 0
 
 
 def test_an_encoder_decoder_model_does_not_count_its_prompt(monkeypatch):
@@ -363,7 +420,66 @@ def test_a_gguf_model_refuses_what_its_runtime_reported_missing():
     assert "localm setup-llama --force" in backend.sampler_refusal(refused)
     diffusion = _gguf(frozenset(S.FAMILIES), diffusion=True)
     assert diffusion.unsupported_sampling(values) == list(values)
-    assert diffusion.sampler_refusal(refused) is None
+    assert diffusion.sampler_refusal(refused) == (
+        "A text diffusion model cannot use dry_multiplier. Leave dry_multiplier out, or "
+        "choose another kind of model.")
+
+
+def _loaded_gguf(tmp_path, families):
+    from localm.inference.backends.gguf import GgufBackend
+    path = tmp_path / "m.gguf"
+    path.write_bytes(b"GGUF" + b"\0" * 64)
+    backend = GgufBackend(str(path))
+    backend._samplers = families
+    backend._runner = MagicMock(last_done={})
+    backend._runner.chat_stream.side_effect = lambda **kw: iter(["x"])
+    return backend
+
+
+def test_the_gguf_backend_sends_them_to_its_worker(tmp_path):
+    backend = _loaded_gguf(tmp_path, frozenset(S.FAMILIES))
+    values = _values(dry_multiplier=0.8)
+    for given, sent in (({"samplers": values}, values), ({"samplers": None}, None), ({}, None)):
+        assert list(backend.chat_stream([{"role": "user", "content": "hi"}], **given)) == ["x"]
+        assert backend._runner.chat_stream.call_args.kwargs.get("samplers") == sent
+
+
+def test_every_backend_refuses_what_it_cannot_run_before_its_worker(tmp_path):
+    from localm.inference.backends.hf import HFBackend
+    from localm.plugins.builtin.exllama.backend import ExllamaBackend
+    values, message = _values(xtc_probability=0.5), [{"role": "user", "content": "hi"}]
+    backends = [_loaded_gguf(tmp_path, frozenset({"dry"}))]
+    for kind in (HFBackend, ExllamaBackend):
+        backend = kind.__new__(kind)
+        backend._runner = MagicMock()
+        backends.append(backend)
+    for backend in backends:
+        with pytest.raises(UnsupportedInputError, match="xtc_probability"):
+            list(backend.chat_stream(message, samplers=values))
+        backend._runner.chat_stream.assert_not_called()
+
+
+def test_a_load_tells_the_gguf_backend_what_the_runtime_can_run(tmp_path):
+    from localm.inference.backends.gguf import GgufBackend
+    path = tmp_path / "m.gguf"
+    path.write_bytes(b"GGUF" + b"\0" * 64)
+    backend = GgufBackend(str(path))
+    assert backend._samplers is None
+    for reported, known in ((["xtc"], frozenset({"xtc"})), ([], frozenset()), (None, None)):
+        backend._take_sampler_report({"samplers": reported})
+        assert backend._samplers == known
+
+
+def test_the_engine_passes_them_on_and_adds_none():
+    from tests.test_sampling_options import _CFG, _backend, _engine
+    backend = _backend()
+    backend.sampler_refusal.return_value = "why"
+    engine, values = _engine(backend), _values(dry_multiplier=0.8)
+    with patch("localm.inference.engine.load_config", return_value=_CFG):
+        for given, sent in ((values, values), ({}, None), (None, None)):
+            list(engine.chat_stream([{"role": "user", "content": "hi"}], samplers=given))
+            assert backend.chat_stream.call_args.kwargs.get("samplers") == sent
+    assert engine.sampler_refusal(["dry_multiplier"]) == "why"
 
 
 def test_hugging_face_takes_typical_only_and_exllama_none():
@@ -398,6 +514,43 @@ def test_the_gguf_worker_passes_them_on():
     worker._llm.create_chat_completion.return_value = iter(())
     list(worker.chat_stream([{"role": "user", "content": "hi"}], samplers={"typical_p": 0.9}))
     assert worker._llm.create_chat_completion.call_args.kwargs["samplers"] == {"typical_p": 0.9}
+
+
+def test_the_hugging_face_worker_gives_typical_p_to_generate(monkeypatch):
+    pytest.importorskip("torch")
+    pytest.importorskip("transformers", exc_type=ImportError)
+    from tests.test_hf_max_tokens_unlimited import run_with_recorded_generate
+    assert run_with_recorded_generate(monkeypatch, typical_p=0.4)["typical_p"] == 0.4
+    assert "typical_p" not in run_with_recorded_generate(monkeypatch)
+
+
+@pytest.mark.parametrize("keys, stages", [
+    ({}, ["top_k", "top_p", "min_p", "temp", "dist"]),
+    ({"xtc_probability": "0.5"}, ["top_k", "top_p", "min_p", "xtc", "temp", "dist"]),
+    ({"xtc_probability": "0.5", "xtc_threshold": "0.6"},
+     ["top_k", "top_p", "min_p", "temp", "dist"]),
+    ({"mirostat": "1"}, ["temp", "mirostat"]), ({"mirostat": "2"}, ["temp", "mirostat_v2"])])
+def test_a_speech_model_is_spoken_with_its_samplers(monkeypatch, caplog, keys, stages):
+    from localm.inference.backends.llamacpp import mtmd_gen as G
+    api, added = MagicMock(), []
+    for name in dir(_api):
+        if name.startswith("llama_sampler_init_"):
+            getattr(api, name).return_value = name.removeprefix("llama_sampler_init_")
+    api.llama_sampler_chain_add.side_effect = lambda chain, stage: added.append(stage)
+    api.supported_samplers.return_value = tuple(S.FAMILIES)
+    monkeypatch.setattr(G, "api", api)
+    speech = G.SpeechSynthesizer.__new__(G.SpeechSynthesizer)
+    speech.model_path, speech._n_vocab, speech._suppress = "m.gguf", 100, []
+    speech._sampling = G.sampling_params_from_meta(
+        {f"general.sampling.{k}": v for k, v in keys.items()}.get)
+    speech._build_chain(5)
+    assert added == stages
+    api.supported_samplers.return_value = ()
+    added.clear()
+    with caplog.at_level("WARNING", logger="localm"):
+        speech._build_chain(5)
+    assert added == ["top_k", "top_p", "min_p", "temp", "dist"]
+    assert ("does not have" in caplog.text) == (len(stages) == 6 or "temp" == stages[0])
 
 
 def test_a_speech_model_uses_its_own_values():
@@ -506,6 +659,39 @@ def test_a_reply_of_another_localm_that_does_not_know_them(
     assert served.calls == []
 
 
+def test_a_stream_that_opened_early_still_says_it(home, monkeypatch):  # noqa: F811
+    import localm.inference.http_server as hs
+    monkeypatch.setattr(hs, "PREP_STATUS_GRACE_S", 0.0)
+    served = _served()
+    ask = {"dry_multiplier": 0.8, "xtc_probability": 0.5, "temperature": 0}
+    expected = {"used": ["dry"], "skipped": {"xtc": "temperature"}}
+    chunks = sse(served.chat(stream=True, **ask))
+    assert [S.report_in(c) for c in chunks if S.report_in(c)] == [expected]
+
+    user = [{"role": "user", "content": "hi"}]
+    r = served.client.post("/v1/messages", json={
+        "model": "conf-model", "max_tokens": 9, "stream": True, "messages": user, **ask})
+    assert "X-Localm-Samplers" not in r.headers
+    assert [e["localm_samplers"] for e in sse(r) if "localm_samplers" in e] == [expected]
+    r = served.client.post("/v1/responses", json={
+        "model": "conf-model", "input": "hi", "stream": True, **ask})
+    done = [e["response"] for e in sse(r) if e["type"] == "response.completed"]
+    assert [d["localm_samplers"] for d in done] == [expected]
+    r = served.client.post("/api/chat", json={
+        "model": "conf-model", "messages": user,
+        "options": {"mirostat": 2, "temperature": 0}})
+    last = json.loads(r.text.splitlines()[-1])
+    assert last["done"] is True
+    assert last["localm_samplers"] == {"used": [], "skipped": {"mirostat": "temperature"}}
+
+
+def test_translated_streams_without_a_report_have_no_field(home):  # noqa: F811
+    served = _served()
+    r = served.client.post("/api/chat", json={
+        "model": "conf-model", "messages": [{"role": "user", "content": "hi"}]})
+    assert "localm_samplers" not in r.text
+
+
 def test_the_temperature_from_settings_decides_when_the_request_names_none(home):  # noqa: F811
     from localm.config import update_config
     served = _served()
@@ -540,13 +726,13 @@ def test_a_value_outside_the_table_limits_is_a_422_that_names_it(home, name):  #
     for limit, step in ((value.low, -1), (value.high, 1)):
         if limit is None:
             continue
-        r = served.chat(**{name: limit + step})
+        r = served.chat(**{**SWITCH[name], name: limit + step})
         assert r.status_code == 422 and name in r.text
-        assert served.chat(**{name: limit}).status_code == 200
+        assert served.chat(**{**SWITCH[name], name: limit}).status_code == 200
 
 
 def test_unusable_breakers_are_a_422(home):  # noqa: F811
-    r = _served().chat(dry_sequence_breakers=[""])
+    r = _served().chat(dry_multiplier=0.8, dry_sequence_breakers=[""])
     assert r.status_code == 422 and "dry_sequence_breakers" in r.text
 
 
@@ -596,6 +782,8 @@ def test_a_reply_from_another_localm_keeps_the_report(monkeypatch):
 
     from localm import peer_routing
     from tests.test_peer_routing import _FakePeerResponse, _FakeRequest
+    monkeypatch.setenv("LOCALM_MODE", "full")
+    monkeypatch.setattr(peer_routing, "peer_listener_is_ours", lambda host, port: True)
     answer = _FakePeerResponse()
     answer.headers["X-Localm-Samplers"] = '{"used":["dry"],"skipped":{}}'
     monkeypatch.setattr("requests.post", lambda *a, **k: answer)

@@ -6,7 +6,7 @@ from __future__ import annotations
 import uuid
 from typing import Annotated, Any, Literal, Optional, Union
 
-from pydantic import BaseModel, Field, StrictBool, field_validator
+from pydantic import BaseModel, Field, StrictBool, field_validator, model_validator
 
 from localm.inference import samplers
 from localm.inference.backends.base import (
@@ -196,6 +196,11 @@ class SamplingFields(BaseModel):
     # Choices per request: only 1 is served.
     n: Optional[int] = None
     logit_bias: Optional[Any] = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _off_samplers_have_no_values(cls, data):
+        return samplers.without_unused_companions(data) if isinstance(data, dict) else data
 
     @field_validator("dry_sequence_breakers")
     @classmethod
