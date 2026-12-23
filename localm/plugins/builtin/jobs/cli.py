@@ -23,7 +23,10 @@ picks changes up on its next scheduler tick.
 from __future__ import annotations
 
 import sys
+import threading
+import time
 from datetime import datetime
+from typing import NoReturn, Optional
 
 import click
 
@@ -163,6 +166,8 @@ def job_add(name, prompt, cron, every, coder, memory, rag, collection, cwd,
 @main.command("list")
 def job_list():
     """List all scheduled jobs."""
+    from localm.plugins.builtin.jobs.store import claim_is_live
+
     jobs = _store().list()
     if not jobs:
         click.echo("No jobs.")
@@ -171,8 +176,9 @@ def job_list():
         sched = _fmt_schedule(j.schedule_kind, j.schedule)
         state = "enabled" if j.enabled else "disabled"
         last = j.last_status or "never run"
+        running = "  running" if claim_is_live(j.claim) else ""
         click.echo(f"  {j.id}  {j.name}  [{j.task_kind}, {sched}, {state}]  "
-                   f"last: {last}")
+                   f"last: {last}{running}")
 
 
 @main.command("show")
@@ -189,6 +195,7 @@ def job_show(job_id):
     # `owner`/`owner_is_owner_key` (internal principal bindings never meant to
     # reach a client), so this shows exactly what `GET /api/jobs/{id}` would.
     from localm.plugins.builtin.jobs.plug import _job_dict
+    from localm.plugins.builtin.jobs.store import claim_is_live
     d = _job_dict(job)
 
     click.echo(f"Job {d['id']}  ({d['name']})")
@@ -210,6 +217,8 @@ def job_show(job_id):
     if d['last_status']:
         last_run += f"  ({d['last_status']})"
     click.echo(f"  last_run:    {last_run}")
+    if claim_is_live(job.claim):
+        click.echo("  running:     yes")
     click.echo(f"  last_result: {d['last_result_id'] or '-'}")
 
 
@@ -227,12 +236,36 @@ def _running_server():
     return f"{scheme}://{host}:{entry.get('port')}", entry
 
 
+def _call_interruptibly(fn):
+    """``fn()``, run on a worker thread while this thread waits in short slices,
+    so Ctrl+C is raised during the wait (Windows does not deliver it inside a
+    socket read). Returns or raises what *fn* does."""
+    box: dict = {}
+    done = threading.Event()
+
+    def run() -> None:
+        try:
+            box["value"] = fn()
+        except BaseException as exc:  # noqa: BLE001 - re-raised by the caller
+            box["error"] = exc
+        finally:
+            done.set()
+
+    threading.Thread(target=run, name="job-run-request", daemon=True).start()
+    while not done.wait(0.2):
+        pass
+    if "error" in box:
+        raise box["error"]
+    return box["value"]
+
+
 def _run_on_server(job_id: str, url: str, entry: dict):
     """Run *job_id* through ``POST /api/jobs/{id}/run`` on the server at *url*.
 
     Returns the run result dict (already recorded by the server), or None when
     the server has no jobs route (the caller then runs the job in this process).
     Exits 1 with a message on a refusal or an unreachable server.
+    Ctrl+C raises KeyboardInterrupt while the reply is still awaited.
     """
     from urllib.parse import quote
 
@@ -244,9 +277,10 @@ def _run_on_server(job_id: str, url: str, entry: dict):
 
     headers = resolve_bearer_headers(entry.get("token"))
     try:
-        resp = local_request("POST", f"{url}/api/jobs/{quote(job_id, safe='')}/run",
-                             headers=headers, timeout=(10, None),
-                             verify=tls.requests_verify(url))
+        resp = _call_interruptibly(lambda: local_request(
+            "POST", f"{url}/api/jobs/{quote(job_id, safe='')}/run",
+            headers=headers, timeout=(10, None),
+            verify=tls.requests_verify(url)))
     except requests.ConnectionError as e:
         _safe_echo(f"Could not reach the running localm server at {url}: {e}", err=True)
         sys.exit(1)
@@ -284,6 +318,134 @@ def _run_on_server(job_id: str, url: str, entry: dict):
     return body
 
 
+#: Seconds a stop waits for the run to end before it says it is still ending.
+_STOP_WAIT_S = 10.0
+
+
+def _say_stopped(name: str) -> NoReturn:
+    """Say that the run was stopped and exit 130."""
+    _safe_echo(f"Stopped this run of {name}. Its schedule is unchanged.", err=True)
+    sys.exit(130)
+
+
+def _say_stopping(name: str) -> None:
+    """Say that the stop was taken but the run has not ended yet."""
+    _safe_echo(f"Stopping {name}. It ends once its current step is finished.")
+
+
+def _run_ended(job_id: str, servers: list) -> bool:
+    """True once none of *servers* (``(base_url, registry_entry)``) runs
+    *job_id*, asked for up to ``_STOP_WAIT_S`` seconds. False when one still
+    does, or cannot be asked."""
+    deadline = time.monotonic() + _STOP_WAIT_S
+    while True:
+        states = [_running_there(job_id, url, entry) for url, entry in servers]
+        if all(state is False for state in states):
+            return True
+        if None in states or time.monotonic() >= deadline:
+            return False
+        time.sleep(0.5)
+
+
+def _running_there(job_id: str, url: str, entry: dict) -> Optional[bool]:
+    """Whether the server at *url* runs *job_id*, or None when it does not say."""
+    from urllib.parse import quote
+
+    import requests
+
+    from localm import tls
+    from localm.auth import resolve_bearer_headers
+    from localm.loopback_http import local_request
+
+    try:
+        resp = local_request(
+            "GET", f"{url}/api/jobs/{quote(job_id, safe='')}",
+            headers=resolve_bearer_headers(entry.get("token")), timeout=(10, 10),
+            verify=tls.requests_verify(url))
+        if resp.status_code == 404:
+            return False
+        body = resp.json() if resp.ok else None
+    except (requests.RequestException, ValueError, RecursionError) as e:
+        _safe_echo(f"Could not ask the localm server at {url} whether the run "
+                   f"ended ({e}).", err=True)
+        return None
+    if not isinstance(body, dict):
+        return None
+    return body.get("running") is not None
+
+
+def _stop_on_server(job_id: str, url: str, entry: dict) -> str:
+    """Ask the server at *url* to stop the run of *job_id*: ``stopping``,
+    ``not running`` (it does not run it) or ``failed`` (refused or no answer,
+    said on stderr)."""
+    from urllib.parse import quote
+
+    import requests
+
+    from localm import tls
+    from localm.auth import resolve_bearer_headers
+    from localm.loopback_http import local_request
+
+    try:
+        resp = local_request(
+            "POST", f"{url}/api/jobs/{quote(job_id, safe='')}/stop",
+            headers=resolve_bearer_headers(entry.get("token")), timeout=(10, 30),
+            verify=tls.requests_verify(url))
+    except requests.RequestException as e:
+        _safe_echo(f"No reply from the localm server at {url} ({e}).", err=True)
+        return "failed"
+    if resp.ok:
+        return "stopping"
+    if resp.status_code in (404, 409):
+        return "not running"
+    _safe_echo(f"The localm server at {url} refused the stop ({resp.status_code}).",
+               err=True)
+    return "failed"
+
+
+def _all_servers():
+    """``(base_url, registry_entry)`` of every live localm server of this data
+    folder, whichever directory it was started in."""
+    from localm import config, instances
+    from localm.bindhost import self_connect_host, url_host
+
+    for entry in instances.list_entries(config.HOME_DIR):
+        if instances.default_probe(entry):
+            scheme = entry.get("scheme", "http")
+            host = url_host(self_connect_host(entry.get("host")))
+            yield f"{scheme}://{host}:{entry.get('port')}", entry
+
+
+@main.command("stop")
+@click.argument("job_id")
+def job_stop(job_id):
+    """Stop the running run of a job. The job and its schedule stay.
+
+    A run started with 'localm job run' while no server was running is ended
+    with Ctrl+C in that terminal.
+    """
+    job = _store().get(job_id)
+    if job is None:
+        click.echo(f"No such job: {job_id}", err=True)
+        sys.exit(1)
+    stopping, outcomes = [], []
+    for url, entry in _all_servers():
+        outcome = _stop_on_server(job_id, url, entry)
+        outcomes.append(outcome)
+        if outcome == "stopping":
+            stopping.append((url, entry))
+    if stopping:
+        if _run_ended(job_id, stopping):
+            _safe_echo(f"Stopped this run of {job.name}. Its schedule is unchanged.")
+        else:
+            _say_stopping(job.name)
+        return
+    if "failed" not in outcomes:
+        click.echo("No localm server is running this job. A 'localm job run' in a "
+                   "terminal ends with Ctrl+C there.", err=True)
+    sys.exit(1)
+
+
 @main.command("run")
 @click.argument("job_id")
 def job_run(job_id):
@@ -302,8 +464,21 @@ def job_run(job_id):
         sys.exit(1)
     server = _running_server()
     if server is not None:
-        result = _run_on_server(job_id, *server)
+        try:
+            result = _run_on_server(job_id, *server)
+        except KeyboardInterrupt:
+            if _stop_on_server(job_id, *server) != "stopping":
+                _safe_echo("The run could not be stopped; it may still finish in "
+                           "the server.", err=True)
+                sys.exit(1)
+            if _run_ended(job_id, [server]):
+                _say_stopped(job.name)
+            _say_stopping(job.name)
+            return
         if result is not None:
+            if result.get("status") == "stopped":
+                _safe_echo(result.get("output", ""))
+                _say_stopped(job.name)
             if result.get("status") in ("ok", "skipped"):
                 _safe_echo(result.get("output", ""))
                 _echo_routing(result)
@@ -323,6 +498,9 @@ def job_run(job_id):
         store.release_claim(job_id, claimed.claim)
         raise
     store.record_result(job_id, result)
+    if result.get("status") == "stopped":
+        _safe_echo(result.get("output", ""))
+        _say_stopped(job.name)
     if result.get("status") in ("ok", "skipped"):
         _safe_echo(result.get("output", ""))
         _echo_routing(result)

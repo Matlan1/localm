@@ -1104,3 +1104,109 @@ def test_freezes_that_end_during_the_reading_do_not_end_the_server():
     if got["freezes"] < 9 and got["recorded"] > 2 * got["freezes"]:
         pytest.skip(f"this machine is too busy: {got}")
     assert got["helper"] >= 3 and got["freezes"] >= 9, got
+
+
+# -- the first moments after the start --------------------------------------- #
+
+def test_a_freeze_right_after_the_start_is_read_while_it_lasts(link):
+    """The helper has what it needs when ``start`` returns, before anything it wrote
+    since was read."""
+    one = link()
+    assert one.pid is not None and not one._out
+    stop = threading.Event()
+    waits = threading.Thread(target=lambda: [None for _ in iter(lambda: stop.wait(0.01), True)])
+    waits.start()
+    try:
+        _hold_gil(3000)
+    finally:
+        stop.set()
+        waits.join()
+    shots: list = []
+    assert _wait_for(lambda: shots.extend(one.receive()) or shots)
+    assert one.ready and shots[0]["holder"] == threading.get_ident()
+    assert any(f[2] == "_hold_gil" for row in shots[0]["threads"]
+               if row["ident"] == shots[0]["holder"] for f in row["frames"])
+
+
+def test_time_in_which_the_server_could_not_listen_does_not_end_the_helper(link, monkeypatch):
+    monkeypatch.setattr(sl, "_START_S", 0.2)
+    one = link()
+    time.sleep(1.0)
+    one.beat(sw.native_names())
+    assert one.running, one.reason
+    assert _ready(one), one.reason
+
+
+def test_a_helper_that_never_answers_is_given_up_after_its_rounds(link, monkeypatch, tmp_path):
+    (tmp_path / "_stall_helper.py").write_text("import time; time.sleep(60)", encoding="utf-8")
+    monkeypatch.setattr(sl, "__file__", str(tmp_path / "_stall_link.py"))
+    monkeypatch.setattr(sl, "_START_S", 3.0)
+    monkeypatch.setattr(sl, "_ANSWER_S", 0.1)
+    one = link(poll=0.1)
+    for _ in range(30):
+        one.beat({})
+    assert one.running, one.reason
+    one.beat({})
+    assert not one.running
+    assert one.reason == "the freeze helper did not finish its start check"
+
+
+def test_a_slow_first_round_is_no_freeze(link):
+    """Until the first sign of life; after it a missing one is a freeze."""
+    one = link()
+    assert _ready(one), one.reason
+    time.sleep(3 * _THRESHOLD)
+    assert one.receive() == []
+    one.beat(sw.native_names())
+    shots: list = []
+    assert _wait_for(lambda: shots.extend(one.receive()) or shots)
+
+
+def test_the_check_thread_is_recorded_on_the_line_it_waits_on(monkeypatch):
+    """Also when it stood still on the way there."""
+    canary, real, asked = sl._Canary(), sw.live_frames, []
+    early = [("x.py", canary._inner.__code__.co_firstlineno, "_inner")]
+
+    def frames():
+        asked.append(1)
+        return {canary._thread.ident: early} if len(asked) < 4 else real()
+
+    monkeypatch.setattr(sw, "live_frames", frames)
+    try:
+        said = canary.start()
+        assert [tuple(f) for f in said["frames"]] == real()[said["ident"]]
+        assert said["frames"][0][1] > early[0][1]
+    finally:
+        canary.stop()
+
+
+def test_a_check_thread_missing_in_an_unsteady_reading_is_looked_for_again():
+    canary = {"ident": 7, "frames": [["x.py", 1, "f"]]}
+    row = {"ident": 7, "frames": canary["frames"]}
+    shots = [{"consistent": False, "threads": []}, {"consistent": True, "threads": [row]}]
+
+    class _Reader:
+        def snapshot(self):
+            return shots.pop(0)
+
+    sh.Watcher(lambda message: None)._check_canary(_Reader(), canary)
+    assert shots == []
+    shots.append({"consistent": True, "threads": []})
+    with pytest.raises(sh.LayoutError, match="was not found"):
+        sh.Watcher(lambda message: None)._check_canary(_Reader(), canary)
+
+
+def test_a_freeze_before_the_ticker_s_first_line_is_a_gap():
+    stop = threading.Event()
+    ticker = sw._Ticker(0.05, stop)
+    run = ticker._run
+    ticker._run = lambda: (time.sleep(0.5), run())
+    time.sleep(0.3)
+    began = time.monotonic()
+    ticker.start()
+    gaps: list = []
+    try:
+        assert _wait_for(lambda: gaps.extend(ticker.take()) or gaps)
+    finally:
+        stop.set()
+    assert gaps[0][0] >= began and gaps[0][1] - gaps[0][0] >= 0.5
