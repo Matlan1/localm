@@ -12,16 +12,19 @@ from localm.setup_llama import pins
 FAMILIES = sorted(pins._AMD_ROCM_ASSET_TAG)
 
 
-def _names(family: str) -> tuple:
+def _names(family: str) -> list:
+    """An adapter name for every marker of *family*: "rx 9" as "rx 9070 xt", "890m" as
+    "890m graphics"."""
     fam = hwdetect.AMD_ROCM_FAMILIES[family]
-    return fam.markers + fam.igpu_markers
+    return ([f"amd radeon {m}070 xt" for m in fam.markers]
+            + [f"amd radeon(tm) {m} graphics" for m in fam.igpu_markers])
 
 
 NAMED = [f for f in FAMILIES if _names(f)]
 
 
 def _card(family: str) -> str:
-    return f"amd radeon {_names(family)[0]}070 xt"
+    return _names(family)[0]
 
 
 def _detection(family: str) -> Detection:
@@ -44,7 +47,8 @@ def test_the_pins_and_the_detection_table_name_the_same_families():
 
 @pytest.mark.parametrize("family", NAMED)
 def test_every_named_family_is_recognised_from_its_card_name(family):
-    assert hwdetect.amd_gfx_family(_card(family)) == family
+    for name in _names(family):
+        assert hwdetect.amd_gfx_family(name) == family, name
 
 
 @pytest.mark.parametrize("family", FAMILIES)

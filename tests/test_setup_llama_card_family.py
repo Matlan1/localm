@@ -196,4 +196,4 @@ def test_the_updater_plan_reprovisions_a_moved_card(tmp_path, card, monkeypatch)
     monkeypatch.setattr(versions, "runtime_target", lambda *a, **k: ("b9", "release"))
     plan = ur.plan(tmp_path, tmp_path)
     assert plan["reprovision"] is True
-    assert "built for gfx103x" in plan["note"]
+    assert "made for RX 6000 cards" in plan["note"]
