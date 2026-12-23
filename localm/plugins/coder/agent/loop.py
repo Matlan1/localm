@@ -1051,6 +1051,8 @@ class _LoopMixin:
         cwd: Path
         _unverified_writes: set
         verify_cmd: Any
+        _verify_unproven: str
+        _checked_untested: set
         verify_off: bool
         verify_max_retries: int
         restricted: bool
@@ -1256,6 +1258,7 @@ class _LoopMixin:
                                            # the session-wide flag, set in the finally.
         self._last_test_run = None         # per-run: no test run seen yet
         self._session_tests.reset()
+        self._verify_unproven = ""
         self._last_verify_state = None     # per-run: this run is unverified until
                                            # its own gate says otherwise
         self._plan_refusals = {}           # per-run: plan-mode refusals per tool
@@ -2952,6 +2955,8 @@ class _LoopMixin:
         not_run = (f"\n\n[refused, not run: {st.refused_calls}]"
                    if examples and st.refused_calls else "")
         closing = "".join(getattr(st, "closing_notices", ()))
+        if self._verify_unproven:
+            closing += f"\n\n[not tested: {self._verify_unproven}]"
         not_run += closing
         footer = self._grounding_footer()
         sensitive = self._sensitive_changes_notice()
@@ -3374,7 +3379,7 @@ class _LoopMixin:
         *response* does not say anything failed."""
         run = self._last_test_run
         if (not run or run["state"] != "failed" or not (response or "").strip()
-                or self._last_verify_state == "passed"):
+                or (self._last_verify_state == "passed" and not self._verify_unproven)):
             return False
         return not acknowledges_failure(response)
 
@@ -3475,9 +3480,11 @@ class _LoopMixin:
         """The code files changed since the last test run that still exist,
         sorted; empty once the project's verify command has reported a state
         for them."""
-        if self.verify_cmd is not None and self._last_verify_state:
+        if (self.verify_cmd is not None and self._last_verify_state
+                and not self._verify_unproven):
             return []
-        return sorted(p for p in self._unverified_writes if (self.cwd / p).exists())
+        return sorted(p for p in self._unverified_writes | self._checked_untested
+                      if (self.cwd / p).exists())
 
     def _changed_by_commands(self, known: set) -> list[str]:
         """Paths a shell command of this session changed, from the git work
@@ -3671,6 +3678,7 @@ class _LoopMixin:
         else:
             outcome = _verify.run_verify(cmd, self.cwd)
         code, output = outcome
+        self._verify_unproven = ""
         # Whether the command STARTED is carried on the outcome, never inferred
         # from the exit code.
         did_not_start = _verify.launch_failed(outcome)
@@ -3682,7 +3690,11 @@ class _LoopMixin:
             # A real check just passed, so the self-verification nudge has
             # nothing left to ask for and its writes count as verified.
             st.verify_nudged = True
-            self._unverified_writes.clear()
+            state, why = _verify.unproven(cmd, code, output)
+            if state:
+                self._report_unproven(label, state, why)
+                return None
+            self._writes_were_tested()
             self._last_verify_state = "passed"
             self._emit("info", text=f"verification passed: `{label}` exited 0")
             if interactive:
@@ -3734,6 +3746,31 @@ class _LoopMixin:
         # "failed" here, so the same call includes it.
         return (True, response + notice + self._grounding_footer()
                 + self._sensitive_changes_notice())
+
+    def _report_unproven(self, label: str, state: str, why: str) -> None:
+        """Record that the check *label* ended well and proved nothing (*state*
+        and *why* from ``verify.unproven``): the changed files count as looked
+        at and not tested, and the answer says so unless a later check of this
+        run proves something. The verify state is ``inconclusive``, or
+        ``passed`` for a command the person set."""
+        from ..project_checks import set_by_person
+        from ..testresults import FAILED
+        self._last_verify_state = ("passed" if set_by_person(self, self.verify_cmd)
+                                   else "inconclusive")
+        said = f"no test ran: {why}"
+        if state == FAILED:
+            said = f"tests failed: {why}"
+            self._last_test_run = {"state": "failed", "detail": why}
+        self._verify_unproven = f"`{label}` exited 0, but {said}"
+        self._checked_untested |= self._unverified_writes
+        self._unverified_writes.clear()
+        self._emit("info", text=f"verification: {self._verify_unproven}")
+        _agent.print_warning(self._verify_unproven)
+
+    def _writes_were_tested(self) -> None:
+        """Forget the changed code files: a test run covered them."""
+        self._unverified_writes.clear()
+        self._checked_untested.clear()
 
     def _fix_rounds(self, st, name: str, cap: int | None = None):
         """The ``FixRounds`` kept on *st* under *name*, made on first use with
@@ -3818,7 +3855,7 @@ class _LoopMixin:
         if outcome.state == "passed" and not any(
                 state == "failed" for state in tests.state.values()):
             self._last_test_run = {"state": "passed", "detail": ""}
-            self._unverified_writes.clear()
+            self._writes_were_tested()
         if outcome.state == "unfinished":
             st.session_tests_settled = True
             if not getattr(st, "session_tests_cut_told", False) and self._task_turns_left():

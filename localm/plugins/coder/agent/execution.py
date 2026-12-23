@@ -39,6 +39,7 @@ from ..diffutil import (
 from ..confirm import consume_unanswered, invoke_confirm
 from .. import data_guard, shell_guard
 from ..parser import ToolCall
+from ..testresults import FAILED, NONE
 from ..testrunners import is_test_command
 from ..tools import ToolResult
 from ..tools.base import restricted_write_refusal
@@ -156,7 +157,12 @@ _RE_RUN_STATUS = re.compile(r"<status>([^<]*)</status>")
 def read_test_run(tool: str, command: str, result) -> Optional[dict]:
     """What one finished call says about the project's tests, as
     ``{"state": "passed" | "failed" | "did not finish", "detail": str}``, or
-    None when the call is not a test run or its result cannot be read."""
+    None when the call is not a test run, its result cannot be read, or no
+    test ran (``ToolResult.tests_state``)."""
+    if result.tests_state == NONE:
+        return None
+    if result.tests_state == FAILED:
+        return {"state": "failed", "detail": "the project's build lets failing tests pass"}
     if tool == "run_tests":
         output = result.output or ""
         status = _RE_RUN_STATUS.search(output)
@@ -383,6 +389,7 @@ class _ExecutionMixin:
         _undo_stack: list
         @property
         def stop_pending(self) -> bool: ...
+        def _writes_were_tested(self) -> None: ...
         @property
         def plan_mode(self) -> bool: ...
         _audit: AuditLogT
@@ -2653,11 +2660,11 @@ class _ExecutionMixin:
                     if Path(path_arg).suffix.lower() in _CODE_EXTS:
                         self._unverified_writes.add(path_arg)
             elif call.name == "run_tests" and result.tests_ran:
-                self._unverified_writes.clear()
+                self._writes_were_tested()
             elif call.name == "run_shell":
                 cmd = str(call.args.get("command", "")).lower()
-                if any(marker in cmd for marker in _TEST_COMMAND_MARKERS):
-                    self._unverified_writes.clear()
+                if not result.tests_state and any(m in cmd for m in _TEST_COMMAND_MARKERS):
+                    self._writes_were_tested()
 
         # search_replace: tracked from its OWN result.changes (populated by the
         # tool once it knows which files the sweep touched), not the result.ok-gated

@@ -76,6 +76,12 @@ def _own_config(agent, command) -> bool:
         return False
 
 
+def set_by_person(agent, command) -> bool:
+    """Whether the person chose *command*: typed it, or set it as ``verify`` in
+    the folder's own trusted config."""
+    return _typed(agent, command) or _own_config(agent, command)
+
+
 def names(agent, command) -> list[str]:
     """The checks the question lists, *command* among them unless the person
     typed it; empty when none of them needs an answer."""

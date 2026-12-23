@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 import threading
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Optional
 
 import localm.plugins.coder.agent as _agent
 from localm.textguard import compose_join
@@ -16,7 +16,10 @@ from .. import project_checks
 from ..backends.base import ModelSwitchUnsupported
 from ..display import print_info
 from ..episodes import ReflectionAbandoned
-from ..memory import cap_user_instructions, forget, remember
+from ..memory import (
+    UNTRUSTED_NOTES, cap_user_instructions, find_injected_memory_file, forget,
+    notes_untrusted, remember,
+)
 from ..parser import results_follow, strip_calls_made
 from ..prompts import build_subagent_system_prompt, build_system_prompt
 from ..audit import SessionMode, unregister_coder_session_mode
@@ -195,6 +198,8 @@ class _SessionMixin:
         def _call_schemas(self) -> dict: ...
 
         def _notes_apart(self) -> bool: ...
+        def _writes_were_tested(self) -> None: ...
+        parent: Any
         def _provider_record(self) -> Any: ...
         def save_checkpoint(self) -> bool: ...
 
@@ -239,12 +244,13 @@ class _SessionMixin:
         # dropped is not a verdict about anything. _loop re-arms this at the start
         # of every run as well.
         self._last_verify_state = None
+        self._verify_unproven = ""
         self._session_tests.reset()
         # Clearing the conversation also drops the evidence a failure lesson would
         # be built from (history, error trace), so the session-level failure marker
         # goes with it and /clear leaves no close-time reflection armed.
         self._had_any_failure = False
-        self._unverified_writes.clear()
+        self._writes_were_tested()
         self._durable_notes = []
         self._pinned_requests = []
         self._pinned_requests_dropped = 0
@@ -285,7 +291,7 @@ class _SessionMixin:
             self.cwd,
             agent_name=self.name,
             project_map=self._project_map,
-            memory="" if self._notes_apart() else self._memory,
+            memory=self._notes_for_prompt(),
             model_name=getattr(self, "_family_id", self._model_name),  # family id, not the alias
             extra_tool_docs=compose_join("\n\n", [
                 d for d in (self._mcp_docs, self._plugin_docs, self._skill_docs) if d
@@ -300,6 +306,67 @@ class _SessionMixin:
                 self._language_line(),
                 project_checks.MODEL_NOTE if project_checks.declined(self) else ""))),
         )
+
+    def _notes_untrusted(self) -> bool:
+        """Whether the project notes are to go to the model as information only,
+        read from the folder now. A sub-agent follows the agent the user talks to."""
+        root: Any = self
+        while root.parent is not None:
+            root = root.parent
+        hooks = getattr(root, "_tool_hooks", None)
+        return bool(hooks is not None and hooks.revoked) or notes_untrusted(root.cwd)
+
+    def _notes_for_prompt(self) -> str:
+        """The project notes as the system prompt carries them, "" when there are
+        none or they go to the provider apart."""
+        if not self._memory or self._notes_apart():
+            return ""
+        return (f"{UNTRUSTED_NOTES}\n\n{self._memory}" if self._notes_marked
+                else self._memory)
+
+    def _load_notes(self) -> None:
+        """Read the project notes, their file and whether they are marked. These
+        three change nowhere else. A changed mark, or first marked notes, starts
+        the provider's record again. The caller rebuilds the prompt."""
+        marked, had = self._notes_untrusted(), getattr(self, "_memory", "")
+        self._memory = _agent.load_memory(self.cwd)
+        if marked != getattr(self, "_notes_marked", marked) or marked and not had:
+            self._restart_record()
+        self._notes_file = find_injected_memory_file(self.cwd)
+        self._notes_marked = marked
+
+    def _sync_notes(self) -> bool:
+        """Load the notes again and rebuild the prompt when the folder's trust is
+        not the one they were loaded with. Returns whether it was."""
+        if self.parent is not None or self._notes_untrusted() == self._notes_marked:
+            return False
+        self._load_notes()
+        self._rebuild_system_prompt()
+        return True
+
+    def notes_news(self) -> Optional[tuple[str, str, str]]:
+        """project_notes brought up to date, or None when that was said last."""
+        self._sync_notes()
+        notes = self.project_notes()
+        said, self._notes_said = getattr(self, "_notes_said", None), notes
+        return notes if notes != said else None
+
+    def project_notes(self) -> Optional[tuple[str, str, str]]:
+        """What the model is given of the project notes, as ``(code, file, line)``,
+        or None when it is given none. *code* is ``notes_given``, ``notes_info``
+        (as information only) or ``notes_declined`` (the same, after a no)."""
+        path = self._notes_file
+        if path is None or not self._memory:
+            return None
+        name = (path.relative_to(self.cwd).as_posix()
+                if path.is_relative_to(self.cwd) else path.name)
+        if not self._notes_marked:
+            return "notes_given", name, f"Project notes: {name} is given to the model."
+        hooks = getattr(self, "_tool_hooks", None)
+        no = hooks is not None and hooks.revoked
+        return ("notes_declined" if no else "notes_info", name,
+                f"Project notes: {name} is {'still ' if no else ''}given to the model, "
+                "as information only.")
 
     def _language_line(self) -> str:
         """The project-language line of the system prompt, "" when none is known."""
@@ -396,24 +463,24 @@ class _SessionMixin:
         self._migrate_checkpoint(self.cwd, cwd)
         # An "a" answer was given for the old project; the new one asks again.
         self._session_allowed = set()
-        load_memory = _agent.load_memory  # live: honour a patched agent.load_memory
         load_custom_instructions = _agent.load_custom_instructions
         moved = Path(cwd).resolve() != Path(self.cwd).resolve()
         self.cwd = cwd
         if moved:
             project_checks.follow_folder(self)
         self._project_map = self._build_project_map(cwd)
-        self._memory = load_memory(cwd)
         # An explicit --system override persists across a cwd change; otherwise
         # re-read the new cwd's .localcoder/system.md.
         self._custom_instructions = (
             cap_user_instructions(self._system_override)
             if self._system_override is not None
             else load_custom_instructions(cwd))
+        self._init_tool_hooks(cwd)
+        self._load_notes()
+        self._notes_said = None
         self._rebuild_system_prompt()
         self._restart_record()
         self._warn_injected_file_limits()
-        self._init_tool_hooks(cwd)
         hooks = getattr(self, "_tool_hooks", None)
         self._project_trust_loaded = bool(hooks is not None and hooks.trusted)
 
@@ -472,8 +539,7 @@ class _SessionMixin:
 
     def reload_memory(self) -> str:
         """Re-read the memory file from disk and rebuild the system prompt."""
-        load_memory = _agent.load_memory  # live: honour a patched agent.load_memory
-        self._memory = load_memory(self.cwd)
+        self._load_notes()
         self._rebuild_system_prompt()
         self._warn_injected_file_limits()
         return self._memory

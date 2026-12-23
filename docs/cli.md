@@ -1037,7 +1037,7 @@ With these two providers the coder speaks their own tool format (Anthropic's Mes
 - A model name is checked with the provider before the first task, on `/model` and when saved in Settings. One your key does not have stops there with the closest names (for a remembered model that is gone, an interactive start instead lists the models and asks which to use); when the provider cannot be asked, a line says so and the name is used.
 - Only the settings you set are sent. A setting the model refuses is left out, and the coder says so.
 - When earlier messages change (compaction, `/forget`, `/cd`, `/reindex`, a trust change), the conversation is sent again as text and the model's earlier reasoning is not carried over.
-- In a project that is not trusted, `LOCALCODER.md` reaches the model as a tool result, not as part of its instructions.
+- In a project that is not trusted, `LOCALCODER.md` reaches these models as a tool result, not as part of their instructions.
 - Tool results are not shortened after they are sent; Claude clears old ones itself when the window fills, and a compaction summarises the session.
 
 `localm coder` and `localcoder` refuse to run (exit 1) until the coder plugin is installed and enabled: `localm plugin install coder`. The rest of the options:
@@ -1374,7 +1374,13 @@ answer instead of a pytest run. The verification check never configures a new bu
 folder itself. Build-tool runs may take 600 seconds; pick part of the
 tests with the runner's own option in `extra_args` (`-Dtest=Name`, `--tests Name`,
 `--filter Name`, `-R regex`). `extra_args` reach the runner literally, also when it is
-a `.cmd` or `.bat` script on Windows. In a multi-module build, `run_tests path=<folder>`
+a `.cmd` or `.bat` script on Windows. For Go, `path` is a folder or a `_test.go` file; for
+Cargo it is a file in `tests/`, or the name of a test. A run in which no test ran is
+never reported as passed: the result says that no test ran and why, and it is an error
+when a `path` or `extra_args` matched nothing. When the verification check found nothing
+to run, the task still ends normally, the answer says so, and the changed files stay
+listed as not tested; a check you set yourself and `--until` go by the exit code. In a
+multi-module build, `run_tests path=<folder>`
 for a module (a folder with its own `pom.xml`, `build.gradle` or `CMakeLists.txt` under
 the root's) runs only that module from the root build: `mvn -pl <folder> -am` (which
 also builds and tests the modules it depends on), `gradle <project>:test` (the project
@@ -1480,6 +1486,8 @@ setup toggle, which reports back when the server cannot honour it) and
 Give the agent standing guidance (conventions, style, constraints) with a `.localcoder/system.md` file in the repo - it is injected into the system prompt under "## User Instructions" for every session in that project once the project is trusted (`--trust-hooks`; an untrusted project's file is not used, and the session says so). The `--system TEXT` flag overrides the file for a single run. This is separate from `LOCALCODER.md`, the project-memory file, which holds facts **you** add with `/remember` and drop with `/forget`; the agent does not write it itself (its own close-time reflection is stored in the localm data dir, not in your repo).
 
 A `memory_file = "docs/notes.md"` key in `.localcoder/config.toml` makes that one file the project memory instead of `LOCALCODER.md` and `.localcoder/memory.md`. The path is relative to the project folder (the one holding `.localcoder`) and must stay inside it: an absolute path, a `..`, or a link that leads outside is refused with a warning and the default files are used. Like `auto_approve`, `verify` and `model`, it takes effect only once the project is trusted. A restricted (scoped-key) session cannot change the file.
+
+When a session starts, after `/cd` and when the project's trust changes, a line says that the model is given the project notes: `Project notes: LOCALCODER.md is given to the model.` (on stderr in a one-shot run). In a folder that has something to trust and is not trusted, the line ends with `as information only`: the notes are then marked for the model as information, never as instructions. A folder that has only `LOCALCODER.md` has nothing to trust, so its notes are not marked. The GUI shows the same line in the session.
 
 Both files are injected into every system prompt, so both are capped at 3000 characters each to leave room for the repo map and the conversation. Going over is not silent: the agent prints which file was over budget and by how much, and the prompt itself carries a note saying the file was cut. Normal-sized files are injected verbatim.
 

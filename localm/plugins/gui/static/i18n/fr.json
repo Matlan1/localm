@@ -520,6 +520,8 @@
   "coder.checks.declined": "Non vérifié : vous avez refusé les vérifications de ce projet.",
   "coder.checks.askAgain": "Demander à nouveau pour les vérifications de ce projet",
   "coder.checks.again": "LocaLM demandera à nouveau avant d'exécuter les vérifications de ce projet.",
+  "coder.notes.given": "Notes du projet : le modèle reçoit {file}.",
+  "coder.notes.info": "Notes du projet : le modèle reçoit {file}, à titre d'information seulement.",
   "coder.turnLimit.cardTitle": "Limite de tours atteinte",
   "coder.turnLimit.body": "Cette tâche a utilisé {turns} de ses {max_turns} tours. Donnez-lui plus de tours ou arrêtez-la ici.",
   "coder.turnLimit.moreLabel": "Tours en plus (0 : sans limite) :",

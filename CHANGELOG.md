@@ -27,6 +27,8 @@ permanent public record of what shipped and are never rewritten; the in-progress
 - Windows setup no longer counts a program that crashed as a successful step.
 - Running setup again after a failed install no longer leaves a half-installed
   package.
+- **The coder no longer says "tests passed" when no test ran.** Go, Cargo, Maven, Gradle, .NET, meson and CTest end without an error when a project has no tests or when the given name matches none, and the coder took that for a pass. It now says that no test ran and why, for `run_tests`, for a test command it types itself and for the check before it says done; the changed files stay listed as not tested. A result such a program repeats because nothing changed still counts as passed, and your own `--until` or `verify` command is judged by its exit code as before.
+- **`run_tests` with the path of a Rust or Go test runs that test.** A Rust file such as `tests/a.rs` was taken for a test name, so nothing ran, and a Go file or folder was refused by Go.
 
 ## [0.3.7b1] - 2026-12-23
 

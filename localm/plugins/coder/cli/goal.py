@@ -13,10 +13,12 @@ import localm.plugins.coder.cli as _cli
 from ..agent import Agent
 from ..display import print_error, print_info, print_success, print_warning
 from ..verify import (
+    command_text,
     inconclusive_reason as _inconclusive_reason,
     is_inconclusive as _is_inconclusive,
     launch_failed as _launch_failed,
     run_verify as _run_verify,
+    unproven as _unproven,
     verify_feedback as _goal_feedback,
 )
 
@@ -30,7 +32,7 @@ __all__ = ["_run_verify", "_goal_feedback", "_goal_task_wrap", "_run_goal_loop"]
 def _goal_task_wrap(task: str, until_cmd: str) -> str:
     return (
         f"{task}\n\n"
-        f"This task is verified by running `{until_cmd}`, which must exit 0. "
+        f"This task is verified by running `{command_text(until_cmd)}`, which must exit 0. "
         "Fix the underlying code until it passes. Do NOT modify the verification "
         "target itself (the tests or the check) to force a pass - that defeats the "
         "purpose. After you finish, the command is run for you and any failure is "
@@ -53,8 +55,9 @@ def _run_goal_loop(agent: Agent, task: str, until_cmd: str, max_iters: int,
     # Live-attribute access so a test patching cli._run_verify is honoured (the
     # name moved into this submodule when cli.py became a package).
     _run_verify = _cli._run_verify
+    shown = command_text(until_cmd)
     print_info(
-        f"Goal mode: iterating on the task until `{until_cmd}` exits 0 "
+        f"Goal mode: iterating on the task until `{shown}` exits 0 "
         f"(max {max_iters} iteration(s)).")
     agent._note_typed_request(task)
     mode: dict[str, Any] = {"interactive": True} if interactive else {}
@@ -70,7 +73,12 @@ def _run_goal_loop(agent: Agent, task: str, until_cmd: str, max_iters: int,
         did_not_start = _launch_failed(outcome)
         if code == 0:
             print_success(
-                f"Goal met: `{until_cmd}` exited 0 after {attempt} iteration(s).")
+                f"Goal met: `{shown}` exited 0 after {attempt} iteration(s).")
+            state, why = _unproven(until_cmd, code, output)
+            if state:
+                print_warning("The goal command ended well, but "
+                              + (f"no test ran: {why}." if state == "none"
+                                 else f"tests failed: {why}."))
             return True, response
         if _is_inconclusive(until_cmd, code, did_not_start):
             # The check never ran (could not start, or collected nothing). No
@@ -84,7 +92,7 @@ def _run_goal_loop(agent: Agent, task: str, until_cmd: str, max_iters: int,
             # the model has a shell and can create the script, chmod +x, or
             # install the dep.
             print_error(
-                f"Goal NOT verified: `{until_cmd}` "
+                f"Goal NOT verified: `{shown}` "
                 f"{_inconclusive_reason(until_cmd, code, did_not_start)} "
                 f"(exit {code}) after {attempt} iteration(s). Nothing was "
                 "actually checked, so this is reported as unverified rather "
@@ -92,7 +100,7 @@ def _run_goal_loop(agent: Agent, task: str, until_cmd: str, max_iters: int,
             return False, response
         if attempt == max_iters:
             print_error(
-                f"Goal NOT met: `{until_cmd}` still failing (exit {code}) after "
+                f"Goal NOT met: `{shown}` still failing (exit {code}) after "
                 f"{max_iters} iteration(s). Reporting failure rather than a false "
                 "success.")
             return False, response

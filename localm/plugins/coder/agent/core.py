@@ -24,6 +24,7 @@ from typing import Any, Callable, Optional
 import localm.plugins.coder.agent as _agent
 from localm.textguard import GuardedText, compose, compose_join, untrusted_span
 from ..backends.base import BaseLLMBackend
+from ..display import print_info
 from ..indexer import ProjectMap
 from ..patch_overlay import PatchOverlay
 from ..tools import SAFE_RESTRICTED_TOOLS
@@ -174,7 +175,6 @@ class Agent(
     ) -> None:
         # Live-attribute access, so a patched agent.load_memory /
         # load_custom_instructions / make_audit_log is honoured.
-        load_memory = _agent.load_memory
         load_custom_instructions = _agent.load_custom_instructions
         cap_user_instructions = _agent.cap_user_instructions
         make_audit_log = _agent.make_audit_log
@@ -448,6 +448,9 @@ class Agent(
         # answers. Consumers that want "was this verified" read this;
         # _last_run_ok keeps meaning "did the run itself complete".
         self._last_verify_state: Optional[str] = None
+        # Per-run: what the answer says when the newest check ended well and
+        # proved nothing, "" otherwise.
+        self._verify_unproven = ""
         # Per-run: the newest test run of this run (run_tests, or a run_shell
         # test command), as {"state", "detail"}; None when none ran.
         self._last_test_run: Optional[dict] = None
@@ -503,6 +506,8 @@ class Agent(
                              else SpillStore(ctx_window=self._known_ctx_window))
         self._undo_stack: list[dict] = []
         self._unverified_writes: set[str] = set()  # code files changed since last test run
+        # Code files of the same kind that a check looked at without testing them.
+        self._checked_untested: set[str] = set()
         # Changed-files tracker: rel path -> {original: bytes|None, writes: int,
         # last_tool: str}. The first-seen original is kept so session_diff()
         # can show the cumulative change, not just the last edit.
@@ -623,7 +628,7 @@ class Agent(
         self._audit: AuditLogT = make_audit_log(
             mode, label=name, session_id=self._checkpoint_id)
         self._project_map: ProjectMap = self._build_project_map(cwd)
-        self._memory: str = load_memory(cwd)
+        self._load_notes()
         # User-authored custom instructions: an explicit string (CLI
         # --system) overrides the .localcoder/system.md file; None means "read the
         # file". The override is kept so it survives a later set_cwd (file re-read
@@ -934,6 +939,19 @@ class Agent(
         return names
 
     def apply_project_trust(self, interactive: bool = False) -> bool:
+        """Bring the project's trust-gated files and the project notes in line with
+        its current trust, and, in a session that said what the model is given of
+        the notes, say a change. Returns whether anything was re-read."""
+        applied = self._apply_project_files(interactive)
+        applied = self._sync_notes() or applied
+        shown = interactive or self.on_event is not None
+        if shown and "_notes_said" in self.__dict__ and (notes := self.notes_news()):
+            if self.on_event is None:
+                print_info(notes[2])
+            self._emit("info", code=notes[0], file=notes[1], text=notes[2])
+        return applied
+
+    def _apply_project_files(self, interactive: bool) -> bool:
         """Bring the project's trust-gated files in line with its current trust
         (hook_trust.py): when that changed since they were last read, re-read
         the project memory, ``.localcoder/system.md`` (unless ``--system``
@@ -955,7 +973,7 @@ class Agent(
         if trusted == getattr(self, "_project_trust_loaded", False):
             return False
         self._project_trust_loaded = trusted
-        self._memory = _agent.load_memory(self.cwd)
+        self._load_notes()
         if self._system_override is None:
             self._custom_instructions = _agent.load_custom_instructions(self.cwd)
         self._init_skill_tools(self.cwd)

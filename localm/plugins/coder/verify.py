@@ -115,8 +115,9 @@ def run_verify(command: VerifyCommand, work_dir: Path,
     if missing is not None:
         return VerifyOutcome(125, "failed to run verification command: command "
                              "not found: %s" % missing, launch_failed=True)
+    from .testresults import english_env
     result = run_subprocess(command, work_dir, timeout=timeout,
-                            shell_wrap=isinstance(command, str))
+                            shell_wrap=isinstance(command, str), env=english_env(command))
     if result.timed_out:
         return VerifyOutcome(124, (
             "verification command timed out after %ds%s"
@@ -129,6 +130,18 @@ def run_verify(command: VerifyCommand, work_dir: Path,
             result.error or "command not found"), launch_failed=True)
     return VerifyOutcome(result.returncode,
                          (result.stdout or "") + (result.stderr or ""))
+
+
+def unproven(command: VerifyCommand, code: int, output: str) -> tuple[str, str]:
+    """``(state, reason)`` for a check that ended with exit code 0 and proves
+    nothing: ``testresults.NONE`` when no test ran, ``testresults.FAILED`` when
+    tests failed and the project's build lets that pass. ``("", "")`` for any
+    other result."""
+    from .testresults import FAILED, NONE, read_tests, test_program
+    if code != 0:
+        return "", ""
+    state, why = read_tests(test_program(command), output)
+    return (state, why) if state in (NONE, FAILED) else ("", "")
 
 
 def command_text(command: VerifyCommand) -> str:

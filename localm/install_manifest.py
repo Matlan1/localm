@@ -44,6 +44,7 @@ remove, ``localm.storekit`` and ``localm.procs``; these need the stdlib only the
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
@@ -51,6 +52,7 @@ import socket
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Iterable, Optional
@@ -887,6 +889,20 @@ def _rmtree(path: Path) -> None:
         shutil.rmtree(target, onerror=lambda f, p, e: _retry(f, p, e[1]))
 
 
+@contextlib.contextmanager
+def scratch_folder(prefix: str, parent=None):
+    """A new temporary folder (in *parent*, else where the system keeps them), deleted
+    afterwards; gives its path. One that cannot be deleted stays and is named in the debug log."""
+    folder = tempfile.TemporaryDirectory(prefix=prefix, dir=parent, ignore_cleanup_errors=True)
+    try:
+        with folder:
+            yield folder.name
+    finally:
+        if os.path.exists(folder.name):
+            from localm.debuglog import logger
+            logger.debug("the temporary folder %s could not be deleted", folder.name)
+
+
 def _remove_entry(p: Path) -> None:
     """Remove a file, a link (never its target) or a folder."""
     if _is_link(p):
@@ -1407,6 +1423,50 @@ def _stop(pid: int, timeout: float = 8.0, *, start=None) -> bool:
         return False
     time.sleep(0.3)
     return not _alive(pid)
+
+
+def stop_tree(tree: Iterable, deadline: float, starts: Optional[dict] = None, *,
+              each: float = 5.0) -> list:
+    """Terminate every pid of *tree* in its order and wait for each to exit, at most *each*
+    seconds and not past *deadline* (``time.monotonic``; a pid whose turn comes later still
+    gets a tenth of a second; outside Windows one that has to be killed gets up to two seconds
+    more). A pid with a start time in *starts* is ended only while it is
+    still that process (:func:`_stop`). Returns the pids still running. Never raises for one."""
+    starts = starts or {}
+    left = []
+    for pid in tree:
+        budget = max(0.1, min(each, deadline - time.monotonic()))
+        try:
+            gone = _stop(pid, timeout=budget, start=starts.get(pid))
+        except Exception as e:
+            from localm.debuglog import logger
+            logger.warning("could not stop process %s: %s", pid, e)
+            gone = False
+        if not gone:
+            left.append(pid)
+    return left
+
+
+def end_child(pid: int, timeout: float) -> list:
+    """End *pid*, a child of this process that it has not waited on yet, and every process
+    below it, deepest first, and wait until all of them have ended, with the one limit of
+    *timeout* seconds that :func:`stop_tree` keeps. Returns the pids still running then, which the debug
+    log names too. When the processes of this system cannot be listed, only *pid* is ended and
+    the debug log says so. A child that is not listed any more has ended: nothing is ended."""
+    from localm.debuglog import logger
+    rows = list_processes()
+    by_pid = {row[0]: row for row in rows or ()}
+    if rows and pid not in by_pid:
+        return []
+    if not rows:
+        logger.debug("the running processes cannot be listed: only process %s is ended, not "
+                     "what it started", pid)
+    left = stop_tree(descendants(by_pid, pid), time.monotonic() + timeout,
+                     {p: row[3] for p, row in by_pid.items()})
+    if left:
+        logger.debug("still running after process %s and what it started were ended: %s", pid,
+                     ", ".join(map(str, left)))
+    return left
 
 
 def _alive(pid: int) -> bool:
