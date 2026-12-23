@@ -1,11 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The models a provider's list names, and which one a session uses. Reads no
-network: ``HTTPBackend.provider_models`` fetches the rows."""
+network: ``HTTPBackend.provider_models`` fetches the rows and
+``HTTPBackend.provider_model_check`` asks about one name."""
 from __future__ import annotations
 
 import datetime
+import difflib
 import re
 from dataclasses import dataclass
+from typing import Callable, Optional
 
 from . import providers
 
@@ -32,11 +35,43 @@ class ModelList:
         return any(entry.id == model for entry in self.entries)
 
 
+@dataclass(frozen=True)
+class ModelCheck:
+    """Whether the provider has a model for this key: *found* is True, False, or
+    None when it could not be asked, with *problem* saying why."""
+    found: Optional[bool]
+    problem: str = ""
+
+
+class ModelUnknown(ValueError):
+    """The chosen *model* is not one the provider has for this key."""
+
+    def __init__(self, model: str, message: str):
+        super().__init__(message)
+        self.model = model
+
+
+def gone(row: dict) -> bool:
+    """Whether a model row is retired or past its shutdown date."""
+    shutdown = str(row.get("shutdown_date") or "")
+    return row.get("lifecycle") == "retired" or (
+        bool(shutdown) and shutdown <= datetime.date.today().isoformat())
+
+
+def unknown(provider: str, model: str, listed: ModelList) -> str:
+    """The line for a name the provider does not have, with the closest ids of
+    *listed*."""
+    label = providers.PROVIDERS[provider].label
+    close = difflib.get_close_matches(
+        model, [e.id for e in listed.entries], n=3, cutoff=0.6)
+    line = f"{label} has no model {model} for this key."
+    return line + (f" Close names: {', '.join(close)}." if close else "")
+
+
 def parse(provider: str, rows: list) -> tuple:
     """The entries of *rows* in the order they are shown: the preferred ids,
     then the rest (Anthropic's as listed, OpenAI's newest first), the ``other``
     ones last. Retired models and ones past their shutdown date are left out."""
-    today = datetime.date.today().isoformat()
     found = []
     for row in rows:
         model = row.get("id") if isinstance(row, dict) else None
@@ -44,7 +79,7 @@ def parse(provider: str, rows: list) -> tuple:
             continue
         shutdown = str(row.get("shutdown_date") or "")
         lifecycle = row.get("lifecycle")
-        if lifecycle == "retired" or (shutdown and shutdown <= today):
+        if gone(row):
             continue
         created = row.get("created")
         found.append((
@@ -66,31 +101,58 @@ def parse(provider: str, rows: list) -> tuple:
     return tuple(entry for entry, _ in sorted(found, key=rank))
 
 
-def resolve_model(provider: str, *, listing: ModelList, explicit: str = "",
+def resolve_model(provider: str, *, check: Callable[[str], ModelCheck],
+                  listing: Callable[[], ModelList], explicit: str = "",
                   env: str = "", project: str = "",
                   remembered: str = "") -> tuple:
     """``(model, notes)`` for a session on *provider*. In order: *explicit* (a
     typed model or a pick), *env* (``LOCALCODER_MODEL``) and *project* (the
-    project config's model) when the list has them, *remembered*, the first
-    listed chat model, the built-in default. *notes* are lines for the user."""
-    if explicit:
-        return explicit, []
-    label = providers.PROVIDERS[provider].label
+    project config's model) when the key has them, *remembered*, the built-in
+    default, else the first listed chat model. *notes* are lines for the user.
+
+    *check* is asked about each name; a name that cannot be asked about is used.
+    *listing* is read only when the default is not found.
+
+    Raises :class:`ModelUnknown` when *explicit* or *remembered* is not found."""
+    spec = providers.PROVIDERS[provider]
     notes: list = []
+
+    def used(model: str, result: ModelCheck) -> tuple:
+        if result.found is None:
+            notes.append(f"{model} was not checked: {result.problem}")
+        return model, notes
+
+    if explicit:
+        result = check(explicit)
+        if result.found is False:
+            raise ModelUnknown(explicit, unknown(provider, explicit, listing()))
+        return used(explicit, result)
     for source, model in (("LOCALCODER_MODEL", env),
                           ("The project's model", project)):
         if not model:
             continue
-        if listing.problem:
-            return model, notes + [
-                f"{source} ({model}) could not be checked against {label}'s list."]
-        if listing.has(model):
-            return model, notes
-        notes.append(f"{source} ({model}) is not a model {label} offers this "
-                     "key; it was ignored.")
+        result = check(model)
+        if result.found is not False:
+            return used(model, result)
+        notes.append(f"{source} ({model}) is not a model {spec.label} offers "
+                     "this key; it was ignored.")
     if remembered:
-        if not listing.problem and not listing.has(remembered):
-            notes.append(f"{remembered} is not in {label}'s list for this key.")
-        return remembered, notes
-    first = next((e.id for e in listing.entries if not e.other), "")
-    return first or providers.PROVIDERS[provider].default_model, notes
+        result = check(remembered)
+        if result.found is False:
+            raise ModelUnknown(remembered, (
+                f"{unknown(provider, remembered, listing())} It is the "
+                "remembered model: name another with --model, or change it with "
+                f"localm config coder_{provider}_model."))
+        return used(remembered, result)
+    default = spec.default_model
+    result = check(default)
+    if result.found is not False:
+        return used(default, result)
+    listed = listing()
+    first = next((e.id for e in listed.entries if not e.other), "")
+    if first:
+        notes.append(f"{default} is not offered to this key; using {first}.")
+    else:
+        notes.append(f"{default} is not offered to this key, and no other model "
+                     f"could be listed. {listed.problem}".strip())
+    return first or default, notes

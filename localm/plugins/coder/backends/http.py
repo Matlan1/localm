@@ -18,7 +18,7 @@ import re
 import threading
 import time
 from typing import TYPE_CHECKING, Any, Callable, Iterator, Optional
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 import requests
 
@@ -1488,6 +1488,37 @@ class HTTPBackend(BaseLLMBackend):
             logger.debug("coder: model list not read: %s", type(e).__name__)
             return model_catalog.ModelList(problem=f"{unread} (no answer).")
         return model_catalog.ModelList(model_catalog.parse(provider.name, rows))
+
+    def provider_model_check(self, model: str) -> model_catalog.ModelCheck:
+        """Ask the provider of this backend's base URL whether it has *model*
+        for its key: not found on HTTP 404 and for a retired or shut-down
+        model. ``found`` is None, with ``problem``, when it cannot be asked;
+        never raises."""
+        provider = providers.by_base_url(self._base_url)
+        if provider is None:
+            return model_catalog.ModelCheck(None, "This server is not a provider.")
+        unasked = f"{provider.label} could not be asked about it"
+        try:
+            resp = self._get(f"{self._base_url}/models/{quote(model, safe='')}")
+            if resp.status_code == 404:
+                return model_catalog.ModelCheck(False)
+            if resp.status_code in (401, 403):
+                return model_catalog.ModelCheck(None, (
+                    f"{provider.label} refused the key (HTTP {resp.status_code})."))
+            if not resp.ok:
+                return model_catalog.ModelCheck(
+                    None, f"{unasked} (HTTP {resp.status_code}).")
+            row = resp.json()
+            if not isinstance(row, dict) or not isinstance(row.get("id"), str):
+                return model_catalog.ModelCheck(None, f"{unasked} (unreadable answer).")
+        except CoderAuthError as e:
+            return model_catalog.ModelCheck(None, str(e))
+        except (requests.RequestException, ValueError, RecursionError,
+                RuntimeError, OSError) as e:
+            from localm.debuglog import logger
+            logger.debug("coder: model not checked: %s", type(e).__name__)
+            return model_catalog.ModelCheck(None, f"{unasked} (no answer).")
+        return model_catalog.ModelCheck(not model_catalog.gone(row))
 
     def _model_facts(self) -> dict:
         """What Anthropic's models endpoint states for this model, asked once per

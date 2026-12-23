@@ -1108,11 +1108,13 @@ def _keep_autostart_log_on_timeout(session_mode) -> bool:
     return keep_diagnostics_enabled()
 
 
-def _provider_model(provider, factory, model, work_dir, gate_mode) -> str:
+def _provider_model(provider, factory, model, work_dir, gate_mode, ci,
+                    probe_only) -> str:
     """The model a session on *provider* starts on
     (``model_catalog.resolve_model``), its notes printed. *model* is the merge
-    of ``--model``, ``LOCALCODER_MODEL`` and the project's ``model``. The
-    provider's list is read unless the model was typed."""
+    of ``--model``, ``LOCALCODER_MODEL`` and the project's ``model``. Without a
+    key nothing is asked. A chosen model the key does not have exits (2 under
+    --ci, else 1); with *probe_only* it is said and kept."""
     from click.core import ParameterSource
     ctx = click.get_current_context(silent=True)
     source = ctx.get_parameter_source("model") if ctx is not None else None
@@ -1120,20 +1122,27 @@ def _provider_model(provider, factory, model, work_dir, gate_mode) -> str:
         project = str(_project_model(load_project_config(Path(work_dir))) or "")
     except ProjectConfigUnreadable:
         project = ""
-    env = model if source == ParameterSource.ENVIRONMENT else ""
-    if model and not env and (source == ParameterSource.COMMANDLINE
-                              or model != project):
-        return model
+    env = (model or "") if source == ParameterSource.ENVIRONMENT else ""
+    typed = bool(model) and not env and (source == ParameterSource.COMMANDLINE
+                                         or model != project)
+    from localm.config import load_config
+    remembered = str(load_config().get(f"coder_{provider}_model") or "")
     probe = factory(api_key=saved_key(provider), gate_mode=gate_mode,
                     user_typed_remote=True)
-    listing = probe.provider_models()
     key = probe.provider_key_source()
-    if listing.problem and key is not None and key[1] is not None:
-        print_warning(listing.problem)
-    from localm.config import load_config
-    chosen, notes = model_catalog.resolve_model(
-        provider, listing=listing, env=env or "", project=project,
-        remembered=str(load_config().get(f"coder_{provider}_model") or ""))
+    if key is None or key[1] is None:
+        return (model if typed else remembered) or PROVIDERS[provider].default_model
+    try:
+        chosen, notes = model_catalog.resolve_model(
+            provider, check=probe.provider_model_check,
+            listing=probe.provider_models, explicit=model if typed else "",
+            env=env, project=project, remembered=remembered)
+    except model_catalog.ModelUnknown as e:
+        if not probe_only:
+            print_error(str(e))
+            sys.exit(2 if ci else 1)
+        print_warning(str(e))
+        return e.model
     for note in notes:
         print_warning(note)
     return chosen
@@ -1408,7 +1417,7 @@ def _build_backend_gated(provider, url, model, api_key, native_tools, port,
         factory = (make_openai_backend if provider == "openai"
                    else make_anthropic_backend)
         model = _provider_model(provider, factory, model, work_dir,
-                                _gate_mode(session_mode))
+                                _gate_mode(session_mode), ci, probe_only)
         backend = factory(
             model=model, api_key=saved_key(provider),
             gate_mode=_gate_mode(session_mode), user_typed_remote=True)
