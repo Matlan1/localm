@@ -219,7 +219,7 @@ export async function runWebInChat(query) {
     renderChat();
     if (signal.aborted) return { stopped: true, liveRow: null };
     return runCompletion(conv);
-  });
+  }, conv);
 }
 
 /** Other names a chat command answers to, mapped to its CHAT_COMMANDS name. */
