@@ -788,8 +788,8 @@ def _forget_typed_text():
 
 @pytest.fixture(autouse=True)
 def _a_stubbed_exit_stays_stubbed(monkeypatch):
-    """A test that stubs os._exit is not ended by the .NET step of
-    debuglog.end_process, which would end the whole test run with status 0."""
+    """Turn off the .NET step of debuglog.end_process in the test process, so
+    that a stubbed os._exit is what it reaches."""
     from localm import debuglog
     monkeypatch.setattr(debuglog, "_exit_past_dotnet", lambda code: None)
 

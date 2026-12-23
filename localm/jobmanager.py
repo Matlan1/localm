@@ -1124,7 +1124,7 @@ def terminate_children_for_exit(*, grace: float = _CHILD_GRACE_S) -> int:
     many were signalled.
 
     Called from http_server._do_shutdown and _do_restart. Both end in a call that
-    bypasses atexit (os._exit / os.execv), the job worker threads are daemons so
+    bypasses atexit (debuglog.end_process / os.execv), the job worker threads are daemons so
     their ``finally`` may never run, and the Popen carries no creationflags.
 
     Termination is unconditional, so every child ends in one known state, which
