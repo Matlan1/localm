@@ -10,6 +10,9 @@ Load it with ``python -m pytest -p tests._shard``. Options:
                                   weighs every test the same.
 * ``--shard-skip PATH``           a JSON list of node ids to leave out before the split (tests
                                   that already passed).
+* ``--shard-whole-files``         the test files on the command line are this shard's part
+                                  already: run all of their tests, split nothing. The ids
+                                  file then also names every test file pytest loaded.
 * ``--shard-ids-out PATH``        write this shard's selected node ids and a digest of the
                                   whole selection as JSON.
 * ``--shard-durations-out PATH``  write the measured seconds (setup + call + teardown) of
@@ -17,7 +20,8 @@ Load it with ``python -m pytest -p tests._shard``. Options:
 
 Refreshing the durations: every CI run uploads the artifacts ``shard-durations-windows-latest``
 and ``shard-durations-ubuntu-latest``; ``gh run download <run> -n <artifact>`` and copy the file
-to ``tests/shard_durations_win32.json`` / ``tests/shard_durations_linux.json``.
+to ``tests/shard_durations_win32.json`` / ``tests/shard_durations_linux.json``. It holds the
+seconds of every test of at least ``KEEP_AT_LEAST`` and, under ``files``, of every test file.
 
 The split is a greedy longest-first assignment over the selection that remains after
 ``-m`` / ``-k`` deselection, so it depends only on the selection and the durations file.
@@ -101,17 +105,21 @@ def verify_partition(parts: list[dict], count: int) -> list[str]:
         problems.append(f"expected shards 1..{count}, got {seen_indexes}")
     if {p["count"] for p in parts} != {count}:
         problems.append(f"shards disagree about the shard count: {sorted({p['count'] for p in parts})}")
-    if len({(p.get("passed_before"), p.get("passed_sha256")) for p in parts}) > 1:
-        problems.append("shards disagree about the tests that passed earlier")
-    if len({(p["all_sha256"], p["all_total"]) for p in parts}) != 1:
-        problems.append("shards collected different selections")
+    whole_files = [p for p in parts if "files" in p]
+    if whole_files and len(whole_files) != len(parts):
+        problems.append("some shards ran whole files and some a split of single tests")
+    if not whole_files:
+        if len({(p.get("passed_before"), p.get("passed_sha256")) for p in parts}) > 1:
+            problems.append("shards disagree about the tests that passed earlier")
+        if len({(p["all_sha256"], p["all_total"]) for p in parts}) != 1:
+            problems.append("shards collected different selections")
     owner: dict[str, int] = {}
     for part in parts:
         for node_id in part["selected"]:
             if node_id in owner:
                 problems.append(f"{node_id} ran in shards {owner[node_id]} and {part['index']}")
             owner[node_id] = part["index"]
-    if parts:
+    if parts and not whole_files:
         expected = parts[0]
         if len(owner) != expected["all_total"] or digest(owner) != expected["all_sha256"]:
             problems.append(f"the shards ran {len(owner)} distinct tests, the selection has "
@@ -130,11 +138,17 @@ def verify_statuses(statuses: dict[int, str], count: int) -> list[str]:
 
 def merge_durations(measured: dict[str, float]) -> dict:
     """The durations file for ``measured``: tests under ``KEEP_AT_LEAST`` seconds are folded
-    into the ``default`` weight, the rest are listed."""
+    into the ``default`` weight, the rest are listed; ``files`` has the sum of every test
+    of each test file."""
     kept = {k: round(v, 2) for k, v in sorted(measured.items()) if v >= KEEP_AT_LEAST}
     small = [v for k, v in measured.items() if v < KEEP_AT_LEAST]
     default = round(sum(small) / len(small), 4) if small else UNKNOWN_WEIGHT
-    return {"default": default, "tests": kept}
+    files: dict[str, float] = {}
+    for node_id, seconds in measured.items():
+        path = node_id.split("::", 1)[0]
+        files[path] = files.get(path, 0.0) + seconds
+    return {"default": default, "tests": kept,
+            "files": {path: round(seconds, 2) for path, seconds in sorted(files.items())}}
 
 
 def pytest_addoption(parser):
@@ -143,6 +157,7 @@ def pytest_addoption(parser):
     group.addoption("--shard-durations", default=None, metavar="PATH")
     group.addoption("--shard-ids-out", default=None, metavar="PATH")
     group.addoption("--shard-skip", default=None, metavar="PATH")
+    group.addoption("--shard-whole-files", action="store_true")
     group.addoption("--shard-durations-out", default=None, metavar="PATH")
 
 
@@ -152,6 +167,14 @@ def _is_worker(config) -> bool:
 
 def _is_first_process(config) -> bool:
     return getattr(config, "workerinput", {}).get("workerid", "gw0") == "gw0"
+
+
+_loaded: set[str] = set()
+
+
+def pytest_collectreport(report):
+    if report.nodeid.endswith(".py"):
+        _loaded.add(report.nodeid)
 
 
 @pytest.hookimpl(trylast=True)
@@ -170,7 +193,9 @@ def pytest_collection_modifyitems(config, items):
         items[:] = [item for item in items if item.nodeid not in skip]
         config.hook.pytest_deselected(items=passed)
     node_ids = [item.nodeid for item in items]
-    owner = assign(node_ids, default, durations, count)
+    whole_files = config.getoption("--shard-whole-files")
+    owner = (dict.fromkeys(node_ids, index - 1) if whole_files
+             else assign(node_ids, default, durations, count))
     kept = [item for item in items if owner[item.nodeid] == index - 1]
     dropped = [item for item in items if owner[item.nodeid] != index - 1]
     items[:] = kept
@@ -182,6 +207,8 @@ def pytest_collection_modifyitems(config, items):
         payload = {"index": index, "count": count, "all_total": len(set(node_ids)),
                    "all_sha256": digest(node_ids), "selected": sorted(item.nodeid for item in kept),
                    "passed_before": len(passed), "passed_sha256": digest(item.nodeid for item in passed)}
+        if whole_files:
+            payload |= {"platform": sys.platform, "files": sorted(_loaded)}
         Path(out).write_text(json.dumps(payload), encoding="utf-8")
 
 
@@ -229,7 +256,8 @@ def main(argv: Optional[list[str]] = None) -> int:
             print(f"::error::{problem}")
         if problems:
             return 1
-        total, before = parts[0]["all_total"], parts[0].get("passed_before", 0)
+        of = parts if "files" in parts[0] else parts[:1]
+        total, before = (sum(p.get(key, 0) for p in of) for key in ("all_total", "passed_before"))
         print(f"{args.count} shards ran {total} tests, each exactly once. "
               f"{before} passed earlier + {total} now = {before + total} selected.")
         return 0

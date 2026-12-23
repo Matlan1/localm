@@ -29,8 +29,8 @@ The selection, its reasons, the depth it was computed at and the mode are
 printed, and appended to the file named by GITHUB_STEP_SUMMARY when that
 variable is set.
 
-CI runs the gate in three steps, so a wide selection runs as parallel shards
-(tests/_shard.py splits it, the same split the full matrix uses):
+CI runs the gate in three steps, so a wide selection runs as parallel shards,
+each with its own test files (deal()):
 
   --plan-out FILE   select as above, never run pytest, and write the plan: the
                     mode, the depth, the selection and the shard count
@@ -40,16 +40,17 @@ CI runs the gate in three steps, so a wide selection runs as parallel shards
                     (true when there are tests to run), `count` and `shards`
                     (the JSON list 1..count; [1] when nothing runs).
   --plan FILE --shard I --shard-out DIR
-                    run shard I of the plan's selection, writing
-                    DIR/ids-I.json (--shard-ids-out of tests/_shard.py). A plan
-                    that selects no test file fails.
+                    run shard I of the plan's selection: the test files the
+                    plan deals it on this platform, and no other file is
+                    loaded. Writes DIR/ids-I.json (--shard-ids-out of
+                    tests/_shard.py). A plan that selects no test file fails.
   --collect DIR --plan FILE --plan-result RESULT
                     pass only when the plan job ended `success` and either
                     the plan selected nothing and DIR holds no shard result,
                     or `python -m tests._shard verify DIR --count N` passes
-                    (every shard 1..N reported success and every selected test
-                    ran in exactly one shard) and every test that ran is in a
-                    file of the plan's selection.
+                    (every shard 1..N reported success and no test ran in
+                    two), every shard loaded exactly the files the plan deals
+                    it and every test that ran is in one of them.
 
     python scripts/run_affected_tests.py [--depth N] [--base REF] [--files ...]
                                          [--dry-run] [-- pytest args]
@@ -65,6 +66,7 @@ tests/_shard.py and so needs pytest installed).
 from __future__ import annotations
 
 import argparse
+import heapq
 import json
 import math
 import os
@@ -95,6 +97,11 @@ _PYTEST_ARGS = ["-m", "not integration", "-n", "auto"]
 FILES_PER_SHARD = 75
 #: The most shards a selection is split into, per platform.
 MAX_SHARDS = 5
+#: Per platform (sys.platform): its runner, as named in a plan's `done`, and the
+#: seconds one worker takes to load a test file.
+PLATFORMS = {"linux": ("ubuntu-latest", 0.3), "win32": ("windows-latest", 0.36)}
+#: The worker processes of a shard; each loads every test file of it.
+WORKERS = 2
 
 
 @dataclass
@@ -318,25 +325,68 @@ def shard_count(selection: Selection) -> int:
     return max(1, min(MAX_SHARDS, math.ceil(len(selection.paths) / FILES_PER_SHARD)))
 
 
+def deal(paths: list[str], count: int, platform: str, done: list[str] | tuple = ()) -> list[list[str]]:
+    """*paths* in *count* parts that take about the same time on *platform*:
+    the slowest file first, each to the part with the least time so far. A file
+    weighs its seconds in tests/shard_durations_<platform>.json without those
+    of the tests in *done*, plus its loading in every worker; a file not listed
+    there weighs the mean. No part is empty while *count* is at most the number
+    of paths."""
+    listed = REPO / "tests" / f"shard_durations_{platform}.json"
+    durations = json.loads(listed.read_text(encoding="utf-8")) if listed.is_file() else {}
+    seconds = dict(durations.get("files", {}))
+    mean = sum(seconds.values()) / len(seconds) if seconds else 1.0
+    for node_id in done:
+        path = node_id.split("::", 1)[0]
+        if path in seconds:
+            seconds[path] = max(0.0, seconds[path] - durations.get("tests", {}).get(node_id, 0.0))
+    weight = {p: seconds.get(p, mean) + WORKERS * PLATFORMS[platform][1] for p in paths}
+    parts: list[tuple[float, int, list[str]]] = [(0.0, i, []) for i in range(count)]
+    for path in sorted(paths, key=lambda p: (-weight[p], p)):
+        total, i, part = heapq.heappop(parts)
+        part.append(path)
+        heapq.heappush(parts, (total + weight[path], i, part))
+    return [sorted(part) for _, _, part in sorted(parts, key=lambda p: p[1])]
+
+
+def _parts_problem(plan: dict) -> str:
+    """Why the parts of a ``selected`` *plan* do not deal each of its paths to
+    exactly one of its shards on every platform, or ""."""
+    parts = plan.get("parts")
+    if not isinstance(parts, dict) or set(parts) != set(PLATFORMS):
+        return f"has no parts for {' and '.join(PLATFORMS)}"
+    for platform, dealt in parts.items():
+        if len(dealt) != plan["count"] or not all(dealt):
+            return f"has an empty or missing part on {platform}"
+        if sorted(p for part in dealt for p in part) != sorted(plan["paths"]):
+            return f"does not deal each of its paths to exactly one shard on {platform}"
+    return ""
+
+
 def _shard_args(index: int, count: int, ids_out: Path, skip: Path | None = None) -> list[str]:
-    """The pytest arguments that load tests/_shard.py and run shard *index*
-    of *count*, writing its node ids to *ids_out* and leaving out the ids listed
-    in *skip*."""
-    args = ["-p", "tests._shard", "--shard", f"{index}/{count}", "--shard-ids-out", str(ids_out)]
+    """The pytest arguments that load tests/_shard.py and run every test of the
+    files given to shard *index* of *count*, writing the node ids to *ids_out*
+    and leaving out the ids listed in *skip*."""
+    args = ["-p", "tests._shard", "--shard", f"{index}/{count}", "--shard-whole-files",
+            "--shard-ids-out", str(ids_out)]
     return args + (["--shard-skip", str(skip)] if skip else [])
 
 
 def make_plan(selection: Selection, extra: list[str], done: dict | None = None) -> dict:
     """The plan file's content for *selection*: its mode, depth, paths, shard
-    count and the rendered step summary."""
+    count, the paths of each shard per platform (``parts``, for a ``selected``
+    plan) and the rendered step summary."""
     count = shard_count(selection)
     summary = render_summary(selection, pytest_args(selection, extra))
     if selection.mode == "selected":
         summary += (f"\nSplit into **{count} shard(s)** per platform (one per {FILES_PER_SHARD} "
-                    f"selected test files, at most {MAX_SHARDS}); shard I runs the selection with "
-                    f"`-p tests._shard --shard I/{count}` added.\n")
+                    f"selected test files, at most {MAX_SHARDS}); each shard loads and runs only its "
+                    f"own test files.\n")
     plan = {"mode": selection.mode, "depth": selection.depth, "paths": list(selection.paths),
             "count": count, "summary": summary}
+    if selection.mode == "selected":
+        plan["parts"] = {platform: deal(plan["paths"], count, platform, (done or {}).get(runner, ()))
+                         for platform, (runner, _) in PLATFORMS.items()}
     if done and selection.mode == "selected":
         plan["done"] = done
         plan["summary"] += (f"\nNot run again, passed before and untouched since: "
@@ -347,8 +397,8 @@ def make_plan(selection: Selection, extra: list[str], done: dict | None = None) 
 def load_plan(path: Path) -> tuple[dict | None, str]:
     """``(plan, "")`` for a well-formed plan file, else ``(None, problem)``.
     Well-formed: a known mode; every path an existing tests/**/test_*.py file;
-    a ``selected`` plan with paths and the count shard_count() gives them;
-    any other plan without paths and a count of 1."""
+    a ``selected`` plan with paths, the count shard_count() gives them and
+    parts that deal each path to exactly one shard per platform; any other plan without paths and a count of 1."""
     try:
         plan = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as e:
@@ -370,6 +420,8 @@ def load_plan(path: Path) -> tuple[dict | None, str]:
         return None, f"the plan {path} is `{mode}` yet names test files"
     if count != expected:
         return None, f"the plan {path} has shard count {count!r}, its selection needs {expected}"
+    if mode == "selected" and (problem := _parts_problem(plan)):
+        return None, f"the plan {path} {problem}"
     return plan, ""
 
 
@@ -405,15 +457,17 @@ def run_shard(plan_path: Path, index: int, out_dir: Path, extra: list[str]) -> i
     count = plan["count"]
     out_dir.mkdir(parents=True, exist_ok=True)
     skip = None
-    passed = plan.get("done", {}).get("windows-latest" if sys.platform == "win32" else "ubuntu-latest")
+    platform = "win32" if sys.platform == "win32" else "linux"
+    passed = plan.get("done", {}).get(PLATFORMS[platform][0])
     if passed:
         skip = (out_dir / f"skip-{index}.json").resolve()
         skip.write_text(json.dumps(passed), encoding="utf-8")
     inline = _shard_args(index, count, (out_dir / f"ids-{index}.json").resolve(), skip)
-    args = [*plan["paths"], *_PYTEST_ARGS, *extra]
+    paths = plan["parts"][platform][index - 1]
+    args = [*paths, *_PYTEST_ARGS, *extra]
     status = _run_pytest(args, inline)
     lines = [f"### Affected tests, shard {index}/{count}", "",
-             f"Shard {index} of {count} of the {len(plan['paths'])} selected test file(s), "
+             f"Shard {index} of {count}: {len(paths)} of the {len(plan['paths'])} selected test file(s), "
              f"selected at `--depth {plan['depth']}`; pytest exited {status}."]
     if status == PYTEST_NO_TESTS_COLLECTED:
         lines.append("No test is left in this shard after `-m \"not integration\"` and the split.")
@@ -450,17 +504,20 @@ def collect(directory: Path, plan_path: Path, plan_result: str) -> int:
     elif plan["mode"] != "selected":
         problems.append(f"the plan job succeeded with a `{plan['mode']}` plan")
     else:
-        files = set(plan["paths"])
         for ids in sorted(directory.glob("ids-*.json")):
             try:
-                selected = json.loads(ids.read_text(encoding="utf-8"))["selected"]
-            except (OSError, ValueError, KeyError, TypeError) as e:
-                problems.append(f"{ids.name} cannot be read: {e}")
+                shard = json.loads(ids.read_text(encoding="utf-8"))
+                part = set(plan["parts"][shard["platform"]][shard["index"] - 1])
+                selected, loaded = shard["selected"], set(shard["files"])
+            except (OSError, ValueError, KeyError, IndexError, TypeError) as e:
+                problems.append(f"{ids.name} cannot be read: {e!r}")
                 continue
-            outside = sorted({n.split("::", 1)[0] for n in selected} - files)
+            if loaded != part:
+                problems.append(f"{ids.name} did not load exactly the files of its part: "
+                                f"{', '.join(sorted(loaded ^ part))}")
+            outside = sorted({n.split("::", 1)[0] for n in selected} - part)
             if outside:
-                problems.append(f"{ids.name} ran tests outside the plan's selection: "
-                                f"{', '.join(outside)}")
+                problems.append(f"{ids.name} ran tests outside its part: {', '.join(outside)}")
         status, verified = _verify_shards(directory, plan["count"])
         if status != 0:
             problems += [ln.removeprefix("::error::") for ln in verified.splitlines()

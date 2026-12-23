@@ -393,6 +393,7 @@ def test_the_plan_takes_the_paths_and_leaves_out_passed_tests_of_unchanged_files
 def test_a_shard_leaves_out_what_passed_on_its_system(tmp_path, monkeypatch, platform, left_out):
     plan = tmp_path / "plan.json"
     plan.write_text(json.dumps({"mode": "selected", "depth": 1, "paths": ["tests/test_version.py"], "count": 1,
+                                "parts": dict.fromkeys(("linux", "win32"), [["tests/test_version.py"]]),
                                 "done": {"ubuntu-latest": ["tests/test_version.py::a"]}}), encoding="utf-8")
     ran = []
     monkeypatch.setattr(rat.sys, "platform", platform)
