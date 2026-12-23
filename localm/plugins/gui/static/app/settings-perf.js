@@ -3391,6 +3391,9 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
   const pinnedModel = pinnedModelName(conv);
   const modelName = pinnedModel || modelSelect.value || modelCache.active || modelCache.resumable || "";
   const body = { model: modelName, messages, stream: true, pin_model: !!pinnedModel };
+  // The samplers saved in Settings count in this chat; one the answering model
+  // cannot run is left out.
+  body.sampler_options = { use_saved: true, skip_unsupported: true };
   if (contextRouting && contextRouting.minContext) body.min_context = contextRouting.minContext;
   for (const k of ["temperature", "top_p", "top_k", "repeat_penalty",
                    "max_tokens", "seed"]) {
