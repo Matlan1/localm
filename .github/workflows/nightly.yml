@@ -1,0 +1,104 @@
+name: Nightly
+
+# Starts the night's runs close to 00:01 UTC. `plan` works out which of the
+# waiting environments add up to the time until then, each `wait` job holds until
+# the timer of its environment is over, and `dispatch` starts the workflows. A
+# waiting job uses no runner.
+
+on:
+  schedule:
+    - cron: "9 1 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      w720: ${{ steps.plan.outputs.w720 }}
+      w360: ${{ steps.plan.outputs.w360 }}
+      w180: ${{ steps.plan.outputs.w180 }}
+      w90: ${{ steps.plan.outputs.w90 }}
+      w45: ${{ steps.plan.outputs.w45 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - id: plan
+        run: python3 scripts/night_plan.py plan
+
+  wait-720:
+    needs: [plan]
+    if: ${{ !cancelled() && needs.plan.outputs.w720 == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment:
+      name: wait-720-min
+      deployment: false
+    steps:
+      - run: echo "waited 720 minutes"
+
+  wait-360:
+    needs: [plan, wait-720]
+    if: ${{ !cancelled() && needs.plan.outputs.w360 == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment:
+      name: wait-360-min
+      deployment: false
+    steps:
+      - run: echo "waited 360 minutes"
+
+  wait-180:
+    needs: [plan, wait-360]
+    if: ${{ !cancelled() && needs.plan.outputs.w180 == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment:
+      name: wait-180-min
+      deployment: false
+    steps:
+      - run: echo "waited 180 minutes"
+
+  wait-90:
+    needs: [plan, wait-180]
+    if: ${{ !cancelled() && needs.plan.outputs.w90 == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment:
+      name: wait-90-min
+      deployment: false
+    steps:
+      - run: echo "waited 90 minutes"
+
+  wait-45:
+    needs: [plan, wait-90]
+    if: ${{ !cancelled() && needs.plan.outputs.w45 == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment:
+      name: wait-45-min
+      deployment: false
+    steps:
+      - run: echo "waited 45 minutes"
+
+  dispatch:
+    needs: [plan, wait-720, wait-360, wait-180, wait-90, wait-45]
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/night_plan.py start

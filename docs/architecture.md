@@ -161,13 +161,21 @@ workflows and gates. None of those blocks a merge; the list lives in
 
 `master` is protected by a repository ruleset (`.github/rulesets/master.json`, applied with `gh api repos/<owner>/<repo>/rulesets`): no force-push, no deletion, and every change arrives through a pull request whose `merge-policy` check has passed (CodeQL is not a required check). No approving review is required. Only a `pull_request` run reports a check named `merge-policy`, so the skipped run the narrow `push` trigger creates on the same commit cannot stand in for it.
 
-Scheduled runs on master. The nightly cron (03:23 UTC) runs `test`,
-`gui-tests`, `optional-stacks`, `lint`, `voice-stack` and `proxy-tests`. The weekly cron (Monday 06:37 UTC)
+Scheduled runs on master. The nightly cron (00:07 UTC) runs `test`,
+`gui-tests`, `optional-stacks`, `lint`, `voice-stack` and `proxy-tests`. The weekly cron (Monday 00:07 UTC)
 runs those and, only on that cron, every mutation shard and the gate, `abi-check`,
 `web-search-canary` and the two pin-currency checks. A
-weekly-only job's `if:` tests `github.event.schedule == '37 6 * * 1'`;
+weekly-only job's `if:` tests `github.event.schedule == '7 0 * * 1'` or a
+weekly night run;
 `tests/test_ci_schedule_split.py` evaluates every job's `if:` under each
 trigger.
+
+`.github/workflows/nightly.yml` starts the night's runs just after 00:01 UTC:
+it waits in environments that hold only a wait timer (`wait-720-min` down to
+`wait-45-min`, set in the repository's settings) and then dispatches `ci.yml`,
+CodeQL, Fuzz, the macOS smoke and, on Tuesdays, the wheel smoke with their
+`nightly` input. Their crons are the fallback: `scripts/schedule_gate.py` lets
+one run of a workflow do a night's work.
 
 `.github/workflows/macos-smoke.yml` installs localm on an Apple Silicon runner
 with `setup.sh --yes`, then checks `localm doctor`, that the backend

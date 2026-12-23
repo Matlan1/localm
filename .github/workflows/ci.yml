@@ -1,4 +1,8 @@
 name: CI
+run-name: >-
+  ${{ (inputs.nightly == 'weekly' || github.event.schedule == '7 0 * * 1') && 'nightly weekly' ||
+  (inputs.nightly || github.event_name == 'schedule') && 'nightly daily' ||
+  '' }}
 
 on:
   # WHAT TRIGGERS THIS FILE
@@ -25,14 +29,14 @@ on:
   #                  mutation shard (and so the mutation-test gate); never on
   #                  push.
   #   schedule       two crons, on master. The nightly one
-  #                  ("23 3 * * 0,2-6", every day but Monday) runs test,
+  #                  ("7 0 * * 0,2-6", every day but Monday) runs test,
   #                  gui-tests, optional-stacks, lint, voice-stack, proxy-tests
   #                  and native-decode, and only when the changes job finds
-  #                  something new to test. The weekly one ("37 6 * * 1",
+  #                  something new to test. The weekly one ("7 0 * * 1",
   #                  Monday) always runs those plus every job that is weekly
   #                  only: the mutation shards and gate, abi-check,
   #                  web-search-canary and the two pin checks. A weekly-only job
-  #                  tests github.event.schedule == '37 6 * * 1'.
+  #                  tests github.event.schedule == '7 0 * * 1'.
   #
   # THE LABEL GATE IS THE WHOLE MECHANISM. Do not remove the `full-ci`
   # condition on the test job and do not widen the push paths filter; either
@@ -97,8 +101,12 @@ on:
         description: "Also run the native llama.cpp ABI drift check (slow; tracks a MOVING upstream target)"
         type: boolean
         default: false
+      nightly:
+        description: "daily or weekly: run as that night's scheduled run does"
+        type: string
+        default: ""
   schedule:
-    # Weekly, Monday 06:37 UTC, on master. The jobs it runs include the test
+    # Weekly, Monday 00:07 UTC, on master. The jobs it runs include the test
     # matrix, the mutation shards with the mutation-test gate, and the
     # ABI-drift check of the hand-written llama.cpp ctypes binding against
     # the MOVING upstream release the cpu/vulkan/cuda backends track. GitHub
@@ -106,10 +114,10 @@ on:
     # trigger above for the ABI-drift check, this is the only automatic run
     # of the ABI-drift check and of the mutation gate. The minute stays off
     # the top of the hour, where GitHub drops scheduled runs under load. (#860)
-    - cron: "37 6 * * 1"
-    # 03:23 UTC, every day but Monday, on master: the test jobs, behind the
+    - cron: "7 0 * * 1"
+    # 00:07 UTC, every day but Monday, on master: the test jobs, behind the
     # changes job.
-    - cron: "23 3 * * 0,2-6"
+    - cron: "7 0 * * 0,2-6"
 
 concurrency:
   # Supersede a run whose commit has already been replaced by a newer push to
@@ -138,14 +146,15 @@ permissions:
   contents: read
 
 jobs:
-  # Says run=false when nothing this workflow tests changed since its last
-  # green scheduled run. Skipped on every other trigger, which leaves the jobs
-  # behind it running.
+  # Says run=false when tonight's run of this workflow is there already, or,
+  # but for the weekly run, when nothing it tests changed since its last green
+  # scheduled or nightly run. Skipped on every other trigger, which leaves the
+  # jobs behind it running.
   changes:
     name: anything new to test?
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    if: github.event_name == 'schedule' && github.event.schedule == '23 3 * * 0,2-6'
+    if: github.event_name == 'schedule' || inputs.nightly
     permissions:
       actions: read
       contents: read
@@ -159,7 +168,9 @@ jobs:
       - id: gate
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/schedule_gate.py --workflow ci.yml
+          NIGHTLY: ${{ inputs.nightly }}
+          SCHEDULE: ${{ github.event.schedule }}
+        run: python3 scripts/schedule_gate.py --workflow ci.yml --weekly '7 0 * * 1'
 
   # The test matrix is split in two. test-shard runs one slice of the suite per
   # (OS, shard) job; test gathers the slices of one OS, checks they cover the
@@ -849,10 +860,12 @@ jobs:
     # paths-scoped push trigger above (llamacpp backend + setup_llama/) -
     # GitHub Actions has already filtered the run to those paths before this
     # condition is even evaluated.
+    needs: changes
     if: >-
-      (github.event_name == 'schedule' && github.event.schedule == '37 6 * * 1') ||
-      inputs.run_abi ||
-      github.event_name == 'push'
+      !cancelled() && needs.changes.outputs.run != 'false' &&
+      ((github.event_name == 'schedule' && github.event.schedule == '7 0 * * 1') ||
+      inputs.nightly == 'weekly' || inputs.run_abi ||
+      github.event_name == 'push')
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
@@ -985,9 +998,11 @@ jobs:
   comfyui-pin-check:
     name: ComfyUI pin currency (warn-only)
     runs-on: ubuntu-latest
+    needs: changes
     if: >-
-      github.event_name != 'pull_request' &&
-      (github.event_name != 'schedule' || github.event.schedule == '37 6 * * 1')
+      !cancelled() && needs.changes.outputs.run != 'false' &&
+      github.event_name != 'pull_request' && inputs.nightly != 'daily' &&
+      (github.event_name != 'schedule' || github.event.schedule == '7 0 * * 1')
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
@@ -1013,10 +1028,12 @@ jobs:
     name: mutation scope (which trust-boundary shards run)
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    needs: changes
     if: >-
-      github.event_name == 'pull_request' ||
-      github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'schedule' && github.event.schedule == '37 6 * * 1')
+      !cancelled() && needs.changes.outputs.run != 'false' &&
+      (github.event_name == 'pull_request' ||
+      (github.event_name == 'workflow_dispatch' && inputs.nightly != 'daily') ||
+      (github.event_name == 'schedule' && github.event.schedule == '7 0 * * 1'))
     outputs:
       modules: ${{ steps.scope.outputs.modules }}
       shards: ${{ steps.scope.outputs.shards }}
@@ -1059,7 +1076,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 180
     needs: [mutation-scope]
-    if: ${{ needs.mutation-scope.result == 'success' && needs.mutation-scope.outputs.modules != '[]' }}
+    if: ${{ !cancelled() && needs.mutation-scope.result == 'success' && needs.mutation-scope.outputs.modules != '[]' }}
     strategy:
       # Every module's result is wanted even when one shard fails; the gate
       # below reports the missing one by name.
@@ -1257,9 +1274,11 @@ jobs:
   llama-rocm-pin-check:
     name: llama.cpp ROCm pin currency (warn-only)
     runs-on: ubuntu-latest
+    needs: changes
     if: >-
-      github.event_name != 'pull_request' &&
-      (github.event_name != 'schedule' || github.event.schedule == '37 6 * * 1')
+      !cancelled() && needs.changes.outputs.run != 'false' &&
+      github.event_name != 'pull_request' && inputs.nightly != 'daily' &&
+      (github.event_name != 'schedule' || github.event.schedule == '7 0 * * 1')
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
@@ -1291,9 +1310,12 @@ jobs:
   web-search-canary:
     name: web search canary (warn-only, schedule/dispatch only)
     runs-on: ubuntu-latest
+    needs: changes
     if: >-
-      (github.event_name == 'schedule' && github.event.schedule == '37 6 * * 1') ||
-      github.event_name == 'workflow_dispatch'
+      !cancelled() && needs.changes.outputs.run != 'false' &&
+      inputs.nightly != 'daily' &&
+      ((github.event_name == 'schedule' && github.event.schedule == '7 0 * * 1') ||
+      github.event_name == 'workflow_dispatch')
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:

@@ -585,7 +585,8 @@ def test_the_jobs_the_policy_needs_still_exist_with_their_gating():
     assert _norm(ci["jobs"]["test-shard"]["if"]).startswith(gated)
     # merge-policy requires mutation-scope on both arms: it runs on every pull_request.
     assert "github.event_name == 'pull_request'" in _norm(ci["jobs"]["mutation-scope"]["if"])
-    assert "needs" not in ci["jobs"]["mutation-scope"]
+    assert ci["jobs"]["mutation-scope"]["needs"] == "changes"
+    assert _norm(ci["jobs"]["mutation-scope"]["if"]).startswith(gated)
     assert "labeled" in ci["on"]["pull_request"]["types"]
     assert ci["jobs"]["mutation-scope"]["outputs"]["modules"] == "${{ steps.scope.outputs.modules }}"
     assert ci["jobs"]["mutation-run"]["needs"] == ["mutation-scope"]
@@ -597,7 +598,7 @@ def test_codeql_runs_on_a_pull_request_only_with_its_label_and_nightly_on_master
     assert "push" not in on
     assert on["pull_request"]["types"] == ["opened", "synchronize", "reopened", "labeled"]
     assert "workflow_dispatch" in on
-    assert [entry["cron"] for entry in on["schedule"]] == ["0 2 * * 1-6", "0 2 * * 0"]
+    assert [entry["cron"] for entry in on["schedule"]] == ["13 0 * * 1-6", "13 0 * * 0"]
     cond = _norm(wf["jobs"]["analyze"]["if"])
     assert "github.event_name != 'pull_request'" in cond
     assert "contains(github.event.pull_request.labels.*.name, 'codeql')" in cond

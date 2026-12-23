@@ -494,17 +494,17 @@ def test_run_abi_input_gates_only_the_abi_check_job():
     assert _norm(ci["jobs"]["gui-tests"]["if"]) == gated + "github.event_name != 'push'"
     assert _norm(ci["jobs"]["test-shard"]["if"]) == gated + full_ci_gated
     assert _norm(ci["jobs"]["test"]["if"]) == gated + full_ci_gated
-    # mutation-scope runs on a pull request, a dispatch and the weekly cron
-    # and picks the shards; mutation-run runs the shards it picked; the
+    # mutation-scope runs on a pull request, a dispatch (but a daily night run)
+    # and the weekly cron and picks the shards; mutation-run runs the shards it picked; the
     # mutation-test gate follows the shards whenever they ran.
-    assert _norm(ci["jobs"]["mutation-scope"]["if"]) == _norm("""
-        github.event_name == 'pull_request' ||
-        github.event_name == 'workflow_dispatch' ||
-        (github.event_name == 'schedule' && github.event.schedule == '37 6 * * 1')
+    assert _norm(ci["jobs"]["mutation-scope"]["if"]) == gated + _norm("""
+        (github.event_name == 'pull_request' ||
+        (github.event_name == 'workflow_dispatch' && inputs.nightly != 'daily') ||
+        (github.event_name == 'schedule' && github.event.schedule == '7 0 * * 1'))
         """)
     assert "run_abi" not in ci["jobs"]["mutation-scope"]["if"]
     assert _norm(ci["jobs"]["mutation-run"]["if"]) == _norm(
-        "${{ needs.mutation-scope.result == 'success' && "
+        "${{ !cancelled() && needs.mutation-scope.result == 'success' && "
         "needs.mutation-scope.outputs.modules != '[]' }}")
     assert ci["jobs"]["mutation-run"]["needs"] == ["mutation-scope"]
     assert _norm(ci["jobs"]["mutation-test"]["if"]) == _norm(
