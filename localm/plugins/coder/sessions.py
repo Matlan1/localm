@@ -151,6 +151,22 @@ class _PendingConfirm:
     feedback: str = ""
     # A turn-limit question only: the turns the user gave the task (0: no limit).
     extend_by: Optional[int] = None
+    # The first-time question about web search services, and the choice its
+    # answer names (display.SEARCH_ALL or SEARCH_WIKIPEDIA; "" for none).
+    search_offer: bool = False
+    search_choice: str = ""
+
+
+def _search_offer() -> dict:
+    """What the first-time question about web search offers, for its card: the
+    services "Allow" switches on (``id``, ``label``, ``words``), whether
+    Wikipedia is among them, and that a choice is needed."""
+    from localm.web_retrieval import consent, services
+    offered = [services.SERVICES[i] for i in consent.ALL_NO_ACCOUNT if i in services.SERVICES]
+    return {"choice_needed": True,
+            "services": [{"id": s.id, "label": s.label, "words": s.words}
+                         for s in offered if s.id != services.WIKIPEDIA],
+            "wikipedia": services.WIKIPEDIA in consent.ALL_NO_ACCOUNT}
 
 
 def format_saved_time(stamp) -> str:
@@ -551,8 +567,11 @@ class CoderSession:
         share its children's events), so the card is the only place that
         attribution appears.
         """
-        from .display import exact_approval_reason, exact_approval_required
+        from .display import (
+            exact_approval_reason, exact_approval_required, search_question,
+        )
         exact = exact_approval_required()
+        question = search_question() if call.name == "web_search" else None
         # Tools granted "always allow" earlier in the session skip the flow,
         # except for a call that needs an approval of its own.
         if call.name in self.allowed_tools and not exact:
@@ -567,6 +586,7 @@ class CoderSession:
             args=dict(call.args),
             diff=self._diff_preview(call),
             exact=exact,
+            search_offer=question is not None,
         )
         self._register_pending(pending)
         self._push({
@@ -583,6 +603,7 @@ class CoderSession:
             "exact_reason": exact_approval_reason() if exact else None,
             # The same for a call that "always allow" may cover.
             "note": None if exact else exact_approval_reason(),
+            "search_offer": _search_offer() if question is not None else None,
         })
         answered = self._await_answer(pending, own=agent is None)
         # Always record the outcome in the event stream, so a reloaded page
@@ -601,6 +622,8 @@ class CoderSession:
             from .confirm import mark_unanswered
             mark_unanswered()
             return False
+        if question is not None and pending.approved:
+            question.choice = pending.search_choice
         if pending.verdict is not None:
             from .confirm import mark_plan_verdict
             mark_plan_verdict(pending.verdict, pending.feedback)
@@ -1245,7 +1268,8 @@ class CoderSession:
                        always_allow: bool = False,
                        verdict: Optional[str] = None,
                        feedback: str = "",
-                       extend_by: Optional[int] = None) -> bool:
+                       extend_by: Optional[int] = None,
+                       search_choice: Optional[str] = None) -> bool:
         """Resolve a pending confirmation. False if id doesn't match.
 
         ``always_allow`` (only honoured on approval) whitelists the tool for
@@ -1260,7 +1284,11 @@ class CoderSession:
 
         ``extend_by`` applies to a turn-limit question (``turn_limit``) only:
         the turns an approval gives the task, 0 for no limit; None gives the
-        number the question offered. A rejection stops the task."""
+        number the question offered. A rejection stops the task.
+
+        ``search_choice`` ("all" or "wikipedia") applies to the first-time web
+        search question only: what an approval switches on. An approval without
+        it keeps no choice, and that search asks Wikipedia only."""
         with self._lock:
             pending = self._pending.get(confirm_id)
         if pending is None:
@@ -1273,6 +1301,8 @@ class CoderSession:
         pending.verdict = None
         pending.feedback = ""
         pending.extend_by = None
+        pending.search_choice = (search_choice or "") if (
+            pending.search_offer and approved) else ""
         if pending.tool == "turn_limit" and approved and extend_by is not None:
             pending.extend_by = int(extend_by)
         if pending.tool == "exit_plan_mode":

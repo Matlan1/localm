@@ -488,6 +488,9 @@ def test_an_exit_reads_once_for_all_servers(tmp_path, monkeypatch):
 
 def test_stop_names_what_it_could_not_read_and_the_log_does_not(tmp_path, monkeypatch,
                                                                 capsys, caplog):
+    # The server's processes are not recorded while the reply is awaited: what is left
+    # stays unknown to its tree however long the call takes.
+    monkeypatch.setattr(mcp_mod, "_RECORD_EVERY", float("inf"))
     server = MCPServer.from_spec("s", _spec(tmp_path), tmp_path)
     server.start()
     left = None

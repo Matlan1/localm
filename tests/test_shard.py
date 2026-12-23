@@ -119,6 +119,28 @@ def test_durations_file_decides_which_tests_share_a_shard(suite):
     assert _shard.verify_partition(parts, 2) == []
 
 
+def test_a_shard_of_whole_files_runs_all_of_their_tests_and_names_what_it_loaded(suite):
+    (suite / "test_delta.py").write_text(
+        "import pytest\n\n@pytest.mark.integration\ndef test_d():\n    pass\n", encoding="utf-8")
+    first = _shard_ids(suite, 1, 2, "--shard-whole-files", "test_alpha.py", "test_delta.py")
+    second = _shard_ids(suite, 2, 2, "--shard-whole-files", "test_beta.py", "test_gamma.py", "-n", "2")
+    assert (first["files"], second["files"]) == (["test_alpha.py", "test_delta.py"],
+                                                 ["test_beta.py", "test_gamma.py"])
+    assert first["platform"] == sys.platform
+    assert len(first["selected"]) == 9 and len(second["selected"]) == 4
+    assert all(part["executed"] == part["selected"] for part in (first, second))
+    assert _shard.verify_partition([first, second], 2) == []
+    assert any("ran in shards" in p for p in _shard.verify_partition([first, {**first, "index": 2}], 2))
+    split = {k: v for k, v in second.items() if k != "files"}
+    assert any("a split of single tests" in p for p in _shard.verify_partition([first, split], 2))
+
+
+def test_a_file_given_by_single_tests_counts_as_loaded(suite):
+    ids = _shard_ids(suite, 1, 1, "--shard-whole-files", "test_alpha.py", "test_beta.py::test_b2", "-n", "2")
+    assert ids["files"] == ["test_alpha.py", "test_beta.py"]
+    assert [i for i in ids["selected"] if "beta" in i] == ["test_beta.py::test_b2"]
+
+
 def test_verify_partition_names_a_shard_that_never_reported(suite):
     parts = [_shard_ids(suite, i, 3) for i in (1, 2, 3)]
     problems = _shard.verify_partition(parts[:2], 3)
@@ -181,7 +203,10 @@ def test_a_run_records_measured_durations_and_merge_folds_the_small_ones(suite, 
     measured = json.loads(out.read_text(encoding="utf-8"))
     assert len(measured) == 13 and all(v >= 0 for v in measured.values())
     folded = _shard.merge_durations({"slow": 2.0, "fast1": 0.02, "fast2": 0.04})
-    assert folded == {"default": 0.03, "tests": {"slow": 2.0}}
+    assert folded == {"default": 0.03, "tests": {"slow": 2.0},
+                      "files": {"slow": 2.0, "fast1": 0.02, "fast2": 0.04}}
+    by_file = _shard.merge_durations({"t/a.py::x": 2.0, "t/a.py::C::y": 0.02, "t/b.py::z": 0.1})
+    assert by_file["files"] == {"t/a.py": 2.02, "t/b.py": 0.1}
     assert _shard.merge_durations({"only": 0.5})["default"] == _shard.UNKNOWN_WEIGHT
 
 
@@ -209,6 +234,9 @@ def test_the_committed_durations_for_each_ci_platform_are_well_formed(platform):
     assert len(tests) > 500
     assert all(node_id.startswith("tests/") and "::" in node_id for node_id in tests)
     assert all(seconds >= _shard.KEEP_AT_LEAST for seconds in tests.values())
+    files = json.loads(path.read_text(encoding="utf-8"))["files"]
+    assert len(files) > 1000 and all(path.startswith("tests/") for path in files)
+    assert sum(files.values()) >= sum(tests.values())
 
 
 def test_the_default_durations_file_is_named_for_the_running_platform():
@@ -233,3 +261,43 @@ def test_verify_cli_can_require_each_shards_coverage_file(suite, tmp_path):
     assert _shard.main(argv) == 1
     (ids / "coverage-2.dat").write_bytes(b"x")
     assert _shard.main(argv) == 0
+
+
+_OUTCOMES = (
+    "import pytest\n"
+    "def test_passes():\n    pass\n"
+    "def test_fails():\n    assert 0\n"
+    "@pytest.mark.skip\ndef test_skipped():\n    pass\n"
+    "@pytest.mark.xfail\ndef test_expected_to_fail():\n    assert 0\n"
+    "@pytest.fixture\ndef broken():\n    yield\n    raise RuntimeError('teardown')\n"
+    "def test_teardown(broken):\n    pass\n"
+)
+
+
+def _results(suite_dir, body, *args):
+    (suite_dir / "test_outcomes.py").write_text(body, encoding="utf-8")
+    out = suite_dir / "results.jsonl"
+    run = _pytest(suite_dir, "test_outcomes.py", "--shard-results-out", str(out), *args)
+    lines = [json.loads(line) for line in out.read_text(encoding="utf-8").splitlines()]
+    return run.returncode, [tuple(x) if isinstance(x, list) else x for x in lines]
+
+
+@pytest.mark.parametrize("extra", [(), ("-n", "2")], ids=["one process", "xdist"])
+def test_every_finished_test_has_a_line_and_the_session_its_status(suite, extra):
+    code, lines = _results(suite, _OUTCOMES, *extra)
+    assert code == 1 and lines[-1] == {"exit": 1}
+    assert {name.split("::")[1]: outcome for name, outcome in lines[:-1]} == {
+        "test_passes": "passed", "test_skipped": "passed", "test_expected_to_fail": "passed",
+        "test_fails": "failed", "test_teardown": "failed"}
+
+
+def test_a_test_running_at_an_interrupt_has_no_line(suite):
+    code, lines = _results(suite, "def test_first():\n    pass\ndef test_stops():\n    raise KeyboardInterrupt\n")
+    assert code == 2
+    assert lines == [("test_outcomes.py::test_first", "passed"), {"exit": 2}]
+
+
+def test_the_lines_of_a_killed_process_are_already_on_disk(suite):
+    code, lines = _results(suite, "import os\ndef test_first():\n    pass\ndef test_dies():\n    os._exit(9)\n")
+    assert code == 9
+    assert lines == [("test_outcomes.py::test_first", "passed")]

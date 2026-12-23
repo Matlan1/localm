@@ -625,6 +625,10 @@ def test_a_wide_plan_runs_five_shards(rat, repo, monkeypatch):
     run_pytest.assert_not_called()
     assert outputs == {"run": "true", "count": "5", "shards": "[1, 2, 3, 4, 5]"}
     assert (plan["mode"], plan["depth"], plan["count"], len(plan["paths"])) == ("selected", 0, 5, 400)
+    assert set(plan["parts"]) == {"linux", "win32"}
+    for parts in plan["parts"].values():
+        assert [len(part) for part in parts] == [80] * 5, "files of equal weight are dealt evenly"
+        assert sorted(p for part in parts for p in part) == sorted(plan["paths"])
     assert "This change is wide" in text and "Split into **5 shard(s)**" in text
 
 
@@ -658,10 +662,50 @@ def test_nothing_affected_passes_the_plan_with_no_shard_to_run(rat, repo, monkey
     assert "No test file is affected" in text
 
 
+def _durations(repo, platform, files, tests=None):
+    (repo / "tests" / f"shard_durations_{platform}.json").write_text(
+        json.dumps({"default": 0.03, "tests": tests or {}, "files": files}), encoding="utf-8")
+
+
+def test_the_parts_take_about_the_same_time_by_the_seconds_of_each_file(rat, repo, monkeypatch):
+    monkeypatch.setattr(rat, "REPO", repo)
+    paths = [f"tests/test_{n}.py" for n in "abcdef"]
+    _durations(repo, "linux", dict(zip(paths, (100, 60, 40, 5, 5, 5), strict=True)))
+    assert rat.deal(paths, 2, "linux") == [["tests/test_a.py", "tests/test_d.py", "tests/test_f.py"],
+                                           ["tests/test_b.py", "tests/test_c.py", "tests/test_e.py"]]
+    assert rat.deal(paths[::-1], 2, "linux") == rat.deal(paths, 2, "linux")
+    assert [len(p) for p in rat.deal(paths, 2, "win32")] == [3, 3], "each platform has its own seconds"
+
+
+def test_a_file_without_seconds_weighs_the_mean_and_a_passed_test_nothing(rat, repo, monkeypatch):
+    monkeypatch.setattr(rat, "REPO", repo)
+    paths = ["tests/test_new.py", "tests/test_a.py", "tests/test_b.py", "tests/test_c.py"]
+    slow = "tests/test_a.py::test_slow"
+    _durations(repo, "linux", {"tests/test_a.py": 90, "tests/test_b.py": 20, "tests/test_c.py": 10},
+               {slow: 89})
+    assert rat.deal(paths, 2, "linux") == [
+        ["tests/test_a.py"], ["tests/test_b.py", "tests/test_c.py", "tests/test_new.py"]]
+    assert rat.deal(paths, 2, "linux", [slow]) == [
+        ["tests/test_new.py"], ["tests/test_a.py", "tests/test_b.py", "tests/test_c.py"]]
+
+
+def test_the_loading_of_a_file_counts_in_its_weight(rat, repo, monkeypatch):
+    """Sixty files without test time take their two workers 36 seconds to load on Linux."""
+    monkeypatch.setattr(rat, "REPO", repo)
+    slow, quick = "tests/test_slow.py", [f"tests/test_q{i:02d}.py" for i in range(60)]
+    _durations(repo, "linux", {slow: 20, **dict.fromkeys(quick, 0)})
+    first, second = rat.deal([slow, *quick], 2, "linux")
+    assert slow in first and (len(first), len(second)) == (14, 47)
+
+
 # --- the sharded gate: one shard ---------------------------------------------
 
-def _write_plan(path, mode, paths, count, depth=1):
-    path.write_text(json.dumps({"mode": mode, "depth": depth, "paths": paths, "count": count,
+def _write_plan(path, mode, paths, count, parts=None):
+    """A plan file; *parts* is one list of paths per shard, the same on every
+    platform (default: the paths dealt in turn)."""
+    parts = [paths[i::count] for i in range(count)] if parts is None else parts
+    path.write_text(json.dumps({"mode": mode, "depth": 1, "paths": paths, "count": count,
+                                "parts": {"linux": parts, "win32": parts},
                                 "summary": "### Affected tests (python-pr-gate)\n\nTHE SELECTION\n"}),
                     encoding="utf-8")
     return path
@@ -678,14 +722,33 @@ def _shard(rat, monkeypatch, repo, plan, argv, pytest_status=0):
     return status, run_pytest, summary.read_text(encoding="utf-8") if summary.exists() else ""
 
 
+@pytest.mark.parametrize("platform,own", [("win32", 1), ("linux", 0), ("darwin", 0)])
+def test_a_shard_gives_pytest_the_files_of_its_part_and_no_other(rat, repo, monkeypatch, platform, own):
+    _many(repo, 76)
+    paths = [f"tests/test_m{i:04d}.py" for i in range(76)]
+    halves = [paths[:30], paths[30:]]
+    plan = _write_plan(repo / "plan.json", "selected", paths, 2)
+    content = json.loads(plan.read_text(encoding="utf-8"))
+    content["parts"] = {"linux": halves, "win32": halves[::-1]}
+    plan.write_text(json.dumps(content), encoding="utf-8")
+    monkeypatch.setattr(rat.sys, "platform", platform)
+    status, run_pytest, text = _shard(rat, monkeypatch, repo, plan, ["--shard", "1"])
+    assert status == 0
+    args, inline = run_pytest.call_args.args
+    assert args == [*halves[own], "-m", "not integration", "-n", "auto"]
+    assert "--shard-whole-files" in inline
+    assert f"Shard 1 of 2: {len(halves[own])} of the 76 selected test file(s)" in text
+
+
 def test_a_shard_runs_the_plan_selection_with_the_shard_plugin(rat, repo, monkeypatch):
     plan = _write_plan(repo / "plan.json", "selected", ["tests/test_a.py", "tests/sub/test_b.py"], 1)
     status, run_pytest, text = _shard(rat, monkeypatch, repo, plan, ["--shard", "1", "--", "-x"])
     assert status == 0
     run_pytest.assert_called_once_with(
         ["tests/test_a.py", "tests/sub/test_b.py", "-m", "not integration", "-n", "auto", "-x"],
-        ["-p", "tests._shard", "--shard", "1/1", "--shard-ids-out",
-         str((repo / "shard-out" / "ids-1.json").resolve())])
+        ["-p", "tests._shard", "--shard", "1/1", "--shard-whole-files", "--shard-ids-out",
+         str((repo / "shard-out" / "ids-1.json").resolve()), "--shard-results-out",
+         str((repo / "shard-out" / "results-1.jsonl").resolve())])
     assert "shard 1/1" in text and "-p tests._shard --shard 1/1" in text
 
 
@@ -732,6 +795,26 @@ def test_a_shard_of_a_plan_it_cannot_run_fails_without_pytest(
     assert "No test ran" in text and why in text
 
 
+@pytest.mark.parametrize("change,why", [
+    (lambda parts: parts.pop("win32"), "has no parts for linux and win32"),
+    (lambda parts: parts["linux"].append([]), "empty or missing part on linux"),
+    (lambda parts: parts["win32"][0].clear(), "empty or missing part on win32"),
+    (lambda parts: parts["win32"][0].pop(), "exactly one shard on win32"),
+    (lambda parts: parts["linux"][0].append(parts["linux"][1][0]), "exactly one shard on linux"),
+    (lambda parts: parts["linux"][0].append("tests/test_a.py"), "exactly one shard on linux"),
+], ids=["platform missing", "part too many", "empty part", "path missing", "path twice", "path not chosen"])
+def test_a_plan_whose_parts_are_not_its_selection_runs_nothing(rat, repo, monkeypatch, change, why):
+    _many(repo, 76)
+    plan = _write_plan(repo / "plan.json", "selected", [f"tests/test_m{i:04d}.py" for i in range(76)], 2)
+    content = json.loads(plan.read_text(encoding="utf-8"))
+    change(content["parts"])
+    plan.write_text(json.dumps(content), encoding="utf-8")
+    status, run_pytest, text = _shard(rat, monkeypatch, repo, plan, ["--shard", "1"])
+    assert status == 1
+    run_pytest.assert_not_called()
+    assert "No test ran" in text and why in text
+
+
 def test_the_shard_plugin_stays_on_the_command_line_when_the_paths_go_to_an_argfile(
         rat, monkeypatch):
     """pytest loads -p plugins from the command line before it expands an
@@ -757,15 +840,131 @@ def test_the_shard_plugin_stays_on_the_command_line_when_the_paths_go_to_an_argf
     assert seen == [[sys.executable, "-m", "pytest", *inline, "tests/test_a.py"]]
 
 
+# --- test files only a scan of the checkout selects ----------------------------
+
+_SCANS = {
+    "tests/test_scan.py": (
+        "from pathlib import Path\nROOT = Path(__file__).parents[1]\n\n\n"
+        "def test_reads():\n    assert list(ROOT.rglob('*'))\n\n\ndef test_other():\n    pass\n"),
+    "tests/test_text.py": (
+        "from pathlib import Path\nROOT = Path(__file__).parents[1]\n\n\n"
+        "class TestT:\n    def test_reads(self):\n        assert sorted(ROOT.rglob('*'))\n\n"
+        "    def test_other(self):\n        pass\n"),
+}
+
+
+@pytest.fixture
+def scans(rat, repo, monkeypatch):
+    """Two scanning test files, the second one a text scan, with the selector's lines for them."""
+    for path, source in _SCANS.items():
+        (repo / path).write_text(source, encoding="utf-8")
+    (repo / "tests" / "_tree_walks.py").write_bytes((REPO_ROOT / "tests" / "_tree_walks.py").read_bytes())
+    monkeypatch.setattr(rat, "REPO", repo)
+    monkeypatch.setattr(rat.affected_tests, "_TEXT_SCANS", {"tests/test_text.py": "reads text only"})
+    return _why("tests/test_a.py  # imports localm.a", "tests/test_scan.py  # [scan] walks localm/*.py",
+                "tests/test_text.py  # [scan] parses localm/*.py")
+
+
+def test_a_file_only_the_scan_selects_runs_its_reading_tests(rat, repo, monkeypatch, scans):
+    status, _, text, plan, _ = _plan(rat, monkeypatch, repo, _cp(0, scans, "3 of 9"))
+    assert status == 0
+    assert plan["scans"] == {"tests/test_scan.py": {"tests": ["test_reads"], "linux_only": False},
+                             "tests/test_text.py": {"tests": ["TestT::test_reads"], "linux_only": True}}
+    assert plan["parts"] == {"linux": [["tests/test_a.py", "tests/test_scan.py", "tests/test_text.py"]],
+                             "win32": [["tests/test_a.py", "tests/test_scan.py"]]}
+    assert "2 of them run only their tests that read the source, 1 of these on Linux only" in text
+
+
+@pytest.mark.parametrize("platform,given", [
+    ("linux", ["tests/test_a.py", "tests/test_scan.py::test_reads", "tests/test_text.py::TestT::test_reads"]),
+    ("win32", ["tests/test_a.py", "tests/test_scan.py::test_reads"])])
+def test_a_shard_gives_pytest_the_reading_tests(rat, repo, monkeypatch, scans, platform, given):
+    _plan(rat, monkeypatch, repo, _cp(0, scans, "3 of 9"))
+    monkeypatch.setattr(rat.sys, "platform", platform)
+    status, run_pytest, _ = _shard(rat, monkeypatch, repo, repo / "plan" / "plan.json", ["--shard", "1"])
+    assert status == 0
+    assert run_pytest.call_args.args[0][:-4] == given
+
+
+def test_the_gate_accepts_what_pytest_really_ran_for_a_plan_with_scans(rat, repo, monkeypatch, scans, capsys):
+    """Plan, shard and verdict in a row, with the real pytest and the real shard plugin."""
+    real = rat._run_pytest
+    (repo / "pytest.ini").write_text("[pytest]\nmarkers =\n    integration: x\n", encoding="utf-8")
+    (repo / "tests" / "test_a.py").write_text("def test_whole():\n    pass\n", encoding="utf-8")
+    (repo / "tests" / "__init__.py").touch()
+    (repo / "tests" / "_shard.py").write_bytes((REPO_ROOT / "tests" / "_shard.py").read_bytes())
+    _plan(rat, monkeypatch, repo, _cp(0, scans, "3 of 9"))
+    monkeypatch.setattr(rat, "_run_pytest", real)
+    monkeypatch.setattr(rat, "_PYTEST_ARGS", ["-m", "not integration", "-n", "0", "-p", "no:cacheprovider"])
+    monkeypatch.setenv("PYTHONPATH", str(repo))
+    plan, out = repo / "plan" / "plan.json", repo / "shard-out"
+    assert rat.main(["--plan", str(plan), "--shard-out", str(out), "--shard", "1"]) == 0
+    ran = json.loads((out / "ids-1.json").read_text(encoding="utf-8"))["selected"]
+    text_scan = [] if sys.platform == "win32" else ["tests/test_text.py::TestT::test_reads"]
+    assert ran == ["tests/test_a.py::test_whole", "tests/test_scan.py::test_reads", *text_scan]
+    results = (out / "results-1.jsonl").read_text(encoding="utf-8")
+    assert rat.tests_since.outcomes(results) == (set(ran), set())
+    (out / "status-1.txt").write_text("success\n", encoding="utf-8")
+    verdict = rat.main(["--collect", str(out), "--plan", str(plan), "--plan-result", "success"])
+    assert verdict == 0, capsys.readouterr().out
+
+
+def test_a_file_selected_otherwise_or_failed_before_runs_whole(rat, repo, scans):
+    selection = rat.parse_selection(0, scans.replace("[scan] walks", "imports localm.b; walks"), "", repo)
+    assert sorted(selection.scans) == ["tests/test_text.py"]
+    assert rat.with_also(selection, ["tests/test_text.py"]).scans == {}
+
+
+def test_a_carried_scan_stays_a_scan_and_a_failed_or_changed_file_runs_whole(rat, repo, monkeypatch, scans):
+    """A later push after a cancelled run: both scanning files are carried over,
+    tests/test_scan.py failed there, and the change since selects tests/test_a.py."""
+    def selected(depth, base, files, only=None):
+        lines = _why("tests/test_a.py  # imports localm.a") if only else scans
+        return rat.parse_selection(0, lines, "", repo)
+    monkeypatch.setattr(rat, "select", selected)
+    since, plan = repo / "since.json", repo / "plan.json"
+    text = {"tests": ["TestT::test_reads"], "linux_only": True}
+
+    def planned(failed, also):
+        since.write_text(json.dumps({"base": "b" * 40, "also": also, "failed": failed, "only": ["localm/a.py"]}),
+                         encoding="utf-8")
+        assert rat.main(["--plan-out", str(plan), "--since", str(since)]) == 0
+        return json.loads(plan.read_text(encoding="utf-8"))
+    both = ["tests/test_scan.py", "tests/test_text.py"]
+    assert planned([], both)["scans"] == {
+        "tests/test_scan.py": {"tests": ["test_reads"], "linux_only": False}, "tests/test_text.py": text}
+    assert planned(["tests/test_scan.py"], both)["scans"] == {"tests/test_text.py": text}
+    assert planned([], ["tests/test_a.py", "tests/test_text.py"])["scans"] == {"tests/test_text.py": text}
+
+
+def test_a_shard_left_without_a_file_on_one_platform_runs_nothing_and_passes(rat, repo, monkeypatch, scans):
+    _plan(rat, monkeypatch, repo, _cp(0, _why("tests/test_text.py  # [scan] parses localm/*.py"), "1 of 9"))
+    plan = repo / "plan" / "plan.json"
+    assert json.loads(plan.read_text(encoding="utf-8"))["parts"] == {
+        "linux": [["tests/test_text.py"]], "win32": [[]]}
+    monkeypatch.setattr(rat.sys, "platform", "win32")
+    status, run_pytest, text = _shard(rat, monkeypatch, repo, plan, ["--shard", "1"])
+    assert status == 0
+    run_pytest.assert_not_called()
+    assert "No test file of the plan is left for this shard" in text
+    (repo / "shard-out" / "status-1.txt").write_text("success\n", encoding="utf-8")
+    monkeypatch.setattr(rat, "_verify_shards", lambda directory, count: (0, "fine"))
+    assert rat.main(["--collect", str(repo / "shard-out"), "--plan", str(plan), "--plan-result", "success"]) == 0
+
+
 # --- the sharded gate: the verdict --------------------------------------------
 
 _REAL_FILES = sorted(p.relative_to(REPO_ROOT).as_posix() for p in (REPO_ROOT / "tests").glob("test_*.py"))
 
 
-def _ids(index, count, everything, selected):
+def _ids(index, count, selected, files=None, platform="linux"):
+    """The ids file of a shard that ran *selected* and loaded *files* (default: their files)."""
     from tests import _shard
-    return json.dumps({"index": index, "count": count, "all_total": len(set(everything)),
-                       "all_sha256": _shard.digest(everything), "selected": sorted(selected)})
+    files = sorted({n.split("::", 1)[0] for n in selected}) if files is None else files
+    return json.dumps({"index": index, "count": count, "all_total": len(selected),
+                       "all_sha256": _shard.digest(selected), "selected": sorted(selected),
+                       "passed_before": 0, "passed_sha256": _shard.digest([]),
+                       "platform": platform, "files": files})
 
 
 def _collect(rat, monkeypatch, tmp_path, plan, files, plan_result="success"):
@@ -794,8 +993,8 @@ def test_the_verdict_passes_when_every_selected_test_ran_in_exactly_one_shard(
         rat, monkeypatch, tmp_path):
     plan, nodes = _two_shards()
     status, text = _collect(rat, monkeypatch, tmp_path, plan, {
-        "ids-1.json": _ids(1, 2, nodes, nodes[::2]), "status-1.txt": "success\n",
-        "ids-2.json": _ids(2, 2, nodes, nodes[1::2]), "status-2.txt": "success\n"})
+        "ids-1.json": _ids(1, 2, nodes[::2]), "status-1.txt": "success\n",
+        "ids-2.json": _ids(2, 2, nodes[1::2]), "status-2.txt": "success\n"})
     assert status == 0, text
     assert "THE SELECTION" in text, "the verdict repeats the plan's summary"
     assert "The gate passes" in text and "2 shards ran 76 tests, each exactly once" in text
@@ -804,15 +1003,29 @@ def test_the_verdict_passes_when_every_selected_test_ran_in_exactly_one_shard(
 def test_a_shard_that_selects_nothing_is_fine(rat, monkeypatch, tmp_path):
     plan, nodes = _two_shards()
     status, text = _collect(rat, monkeypatch, tmp_path, plan, {
-        "ids-1.json": _ids(1, 2, nodes, nodes), "status-1.txt": "success\n",
-        "ids-2.json": _ids(2, 2, nodes, []), "status-2.txt": "success\n"})
+        "ids-1.json": _ids(1, 2, nodes[::2]), "status-1.txt": "success\n",
+        "ids-2.json": _ids(2, 2, [], files=plan[1][1::2]), "status-2.txt": "success\n"})
     assert status == 0, text
+
+
+@pytest.mark.parametrize("platform", ["linux", "win32"])
+@pytest.mark.parametrize("loaded", [slice(1, None), slice(0, None)], ids=["one file short", "all"])
+def test_the_verdict_fails_when_a_shard_did_not_load_its_files(rat, monkeypatch, tmp_path, platform, loaded):
+    plan, nodes = _two_shards()
+    second = plan[1][1::2]
+    status, text = _collect(rat, monkeypatch, tmp_path, plan, {
+        "ids-1.json": _ids(1, 2, nodes[::2], platform=platform), "status-1.txt": "success\n",
+        "ids-2.json": _ids(2, 2, [f"{p}::test_x" for p in second[loaded]], platform=platform),
+        "status-2.txt": "success\n"})
+    whole = loaded == slice(0, None)
+    assert status == (0 if whole else 1), text
+    assert (f"ids-2.json did not load exactly the files of its part: {second[0]}" in text) == (not whole)
 
 
 def test_the_verdict_fails_on_a_missing_shard(rat, monkeypatch, tmp_path):
     plan, nodes = _two_shards()
     status, text = _collect(rat, monkeypatch, tmp_path, plan, {
-        "ids-1.json": _ids(1, 2, nodes, nodes[::2]), "status-1.txt": "success\n"})
+        "ids-1.json": _ids(1, 2, nodes[::2]), "status-1.txt": "success\n"})
     assert status == 1
     assert "The gate fails" in text and "shard 2 recorded no result" in text
 
@@ -820,8 +1033,8 @@ def test_the_verdict_fails_on_a_missing_shard(rat, monkeypatch, tmp_path):
 def test_the_verdict_fails_on_a_failed_shard(rat, monkeypatch, tmp_path):
     plan, nodes = _two_shards()
     status, text = _collect(rat, monkeypatch, tmp_path, plan, {
-        "ids-1.json": _ids(1, 2, nodes, nodes[::2]), "status-1.txt": "success\n",
-        "ids-2.json": _ids(2, 2, nodes, nodes[1::2]), "status-2.txt": "failure\n"})
+        "ids-1.json": _ids(1, 2, nodes[::2]), "status-1.txt": "success\n",
+        "ids-2.json": _ids(2, 2, nodes[1::2]), "status-2.txt": "failure\n"})
     assert status == 1
     assert "shard 2 ended 'failure'" in text
 
@@ -829,8 +1042,8 @@ def test_the_verdict_fails_on_a_failed_shard(rat, monkeypatch, tmp_path):
 def test_the_verdict_fails_on_a_test_run_twice(rat, monkeypatch, tmp_path):
     plan, nodes = _two_shards()
     status, text = _collect(rat, monkeypatch, tmp_path, plan, {
-        "ids-1.json": _ids(1, 2, nodes, nodes[::2]), "status-1.txt": "success\n",
-        "ids-2.json": _ids(2, 2, nodes, [nodes[0], *nodes[1::2]]), "status-2.txt": "success\n"})
+        "ids-1.json": _ids(1, 2, nodes[::2]), "status-1.txt": "success\n",
+        "ids-2.json": _ids(2, 2, [nodes[0], *nodes[1::2]]), "status-2.txt": "success\n"})
     assert status == 1
     assert f"{nodes[0]} ran in shards 1 and 2" in text
 
@@ -838,12 +1051,11 @@ def test_the_verdict_fails_on_a_test_run_twice(rat, monkeypatch, tmp_path):
 def test_the_verdict_fails_on_a_test_outside_the_plan(rat, monkeypatch, tmp_path):
     plan, nodes = _two_shards()
     stranger = f"{_REAL_FILES[100]}::test_y"
-    everything = [*nodes, stranger]
     status, text = _collect(rat, monkeypatch, tmp_path, plan, {
-        "ids-1.json": _ids(1, 2, everything, nodes[::2]), "status-1.txt": "success\n",
-        "ids-2.json": _ids(2, 2, everything, [*nodes[1::2], stranger]), "status-2.txt": "success\n"})
+        "ids-1.json": _ids(1, 2, nodes[::2]), "status-1.txt": "success\n",
+        "ids-2.json": _ids(2, 2, [*nodes[1::2], stranger]), "status-2.txt": "success\n"})
     assert status == 1
-    assert "outside the plan's selection" in text and _REAL_FILES[100] in text
+    assert f"ran tests outside its part: {_REAL_FILES[100]}" in text
 
 
 @pytest.mark.parametrize("plan_result", ["failure", "skipped", "cancelled", ""])

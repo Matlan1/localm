@@ -510,9 +510,12 @@ def job_run(job_id):
 
 
 def _echo_routing(result: dict) -> None:
-    """Print a run's model-routing note to stderr, when it has one."""
+    """Print a run's model-routing note and who answered its web searches to
+    stderr, when it has them."""
     if result.get("routing"):
         _safe_echo(f"(model routing: {result['routing']})", err=True)
+    if result.get("web_search"):
+        _safe_echo(f"(web search: {result['web_search']})", err=True)
 
 
 @main.command("results")
@@ -547,6 +550,8 @@ def job_results(job_id, limit, offset):
             _safe_echo(f"    (answered by: {r['answered_by']})")
         if r.get("routing"):
             _safe_echo(f"    (model routing: {r['routing']})")
+        if r.get("web_search"):
+            _safe_echo(f"    (web search: {r['web_search']})")
         click.echo()
 
 

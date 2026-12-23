@@ -161,6 +161,31 @@ def test_a_script_and_a_non_python_file_select_by_file_name(repo):
         "tests/test_html.py": ["names index.html"]}
 
 
+def test_a_file_only_the_scanner_rule_selects_is_marked(repo, monkeypatch):
+    mod, _ = repo
+    monkeypatch.setattr(mod, "_TREE_SCANNERS", {t: (("localm/*.py",), "reads all") for t in (
+        "tests/test_none.py", "tests/test_b.py")})
+    scanned: set[str] = set()
+    selected = mod.select(["localm/b.py", "localm/a.py"], mod.Graph(), scanned=scanned)
+    assert len(selected["tests/test_none.py"]) == 2 and "tests/test_b.py" in selected
+    assert scanned == {"tests/test_none.py"}
+
+
+@pytest.mark.parametrize(("spelled", "named"), [
+    ("'index.html'", True), ("'static/index.html'", True), (r"'static\\index.html'", True),
+    (r"'a\nindex.html'", True), (r"'a\tindex.html'", True), ("f'{folder}index.html'", True),
+    ("'min.index.html'", True), ("'see index.html.'", True), ("'index.html?v=1'", True),
+    ("'reindex.html'", False), ("'my_index.html'", False), ("'my-index.html'", False),
+    ("'index.html5'", False),
+])
+def test_a_file_name_counts_only_as_a_whole_name(repo, spelled, named):
+    mod, root = repo
+    (root / "tests" / "test_html.py").write_text(
+        f"def test_html(folder=''):\n    assert {spelled}\n", encoding="utf-8")
+    selected = _select(mod, ["localm/static/index.html"])
+    assert selected == ({"tests/test_html.py": ["names index.html"]} if named else {})
+
+
 def test_a_route_only_the_committed_version_registers_still_matches(repo):
     mod, root = repo
     (root / "localm" / "routes.py").write_text(

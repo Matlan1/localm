@@ -4,12 +4,14 @@
 ``Transport`` replaces ``localm.netpolicy._session_for`` (the pinned-transport
 seam) with a router keyed by HTTP method and URL, so every test drives the real
 policy check, redirect handling, byte cap and charset decoding without a
-socket. Page fixtures reproduce the audited failure: thousands of characters of
+socket. ``serve`` and ``McpStandIn`` put a stand-in for one search service (or
+Wikipedia) on a ``Transport``, answering in that service's shape. Page fixtures reproduce the audited failure: thousands of characters of
 site chrome before a short article that holds the answer.
 """
 
 from __future__ import annotations
 
+import json
 import threading
 import urllib.parse
 from typing import Callable, Optional
@@ -17,9 +19,16 @@ from typing import Callable, Optional
 import requests
 from tests._net_config import set_config
 
-DDG_ENDPOINT = "https://html.duckduckgo.com/html/"
-LITE_ENDPOINT = "https://lite.duckduckgo.com/lite/"
-BRAVE_SEARCH = "https://search.brave.com/search?"
+PARALLEL_URL = "https://mcp.parallel.ai/mcp"
+EXA_URL = "https://mcp.exa.ai/mcp"
+YOU_URL = "https://api.you.com/mcp/free"
+KEENABLE_URL = "https://api.keenable.ai/v1/search/public"
+KEENABLE_KEY_URL = "https://api.keenable.ai/v1/search"
+TAVILY_URL = "https://api.tavily.com/search"
+BRAVE_URL = "https://api.search.brave.com/res/v1/web/search"
+MCP_URLS = {"parallel": PARALLEL_URL, "exa": EXA_URL, "you": YOU_URL}
+#: Config for a test that only needs "a search": one plain HTTP service.
+ONE_SERVICE = {"web_search_services": ["keenable"]}
 PUBLIC_IP = "93.184.216.34"
 
 QUERY = "Linz museum opening hours"
@@ -33,9 +42,9 @@ def public_dns(host, port, *args, **kwargs):
 
 def allow_public(monkeypatch, **extra_cfg) -> dict:
     """Configure ``net_mode=allow`` plus *extra_cfg*, resolve every host to a
-    public address, clear the env override, and turn off the search
-    providers' DuckDuckGo spacing and retry backoff sleeps. Returns the config
-    dict."""
+    public address, clear the env override, and reset the search providers'
+    spacing, rests, MCP sessions and sleeps (see ``no_sleep``). Returns the
+    config dict."""
     cfg = {"net_mode": "allow", **extra_cfg}
     monkeypatch.delenv("LOCALM_NET_MODE", raising=False)
     set_config(monkeypatch, lambda: cfg)
@@ -45,15 +54,17 @@ def allow_public(monkeypatch, **extra_cfg) -> dict:
 
 
 def no_sleep(monkeypatch) -> list[float]:
-    """Make the search providers' request spacing zero, start from no earlier
-    request (so a hold-off another test left behind does not apply), and
-    record their retry backoff sleeps instead of sleeping. Returns the
+    """Make the SearXNG request spacing zero, start with no earlier request,
+    rest or MCP session (so what another test left behind does not apply), and
+    record the search providers' sleeps instead of sleeping. Returns the
     recorded list."""
     slept: list[float] = []
     monkeypatch.setattr(
         "localm.web_retrieval.providers._MIN_INTERVAL", 0.0)
     monkeypatch.setattr("localm.web_retrieval.providers._last_request", {})
     monkeypatch.setattr("localm.web_retrieval.providers._hold_until", {})
+    monkeypatch.setattr("localm.web_retrieval.providers._turns", {})
+    monkeypatch.setattr("localm.web_retrieval.services._sessions", {})
     monkeypatch.setattr("localm.web_retrieval.providers._sleep", slept.append)
     return slept
 
@@ -80,6 +91,10 @@ class FakeResponse:
     @property
     def is_permanent_redirect(self) -> bool:
         return False
+
+    @property
+    def content(self) -> bytes:
+        return getattr(self, "_content", self._body)
 
     @property
     def text(self) -> str:
@@ -136,6 +151,8 @@ class Transport:
     def __init__(self):
         self.routes: dict[tuple[str, str], object] = {}
         self.calls: list[tuple[str, str, dict]] = []
+        #: ``(url, options)`` of every session opened, such as ``ipv4_only``.
+        self.sessions: list[tuple[str, dict]] = []
         self._lock = threading.Lock()
 
     def route(self, method: str, url: str, handler) -> Transport:
@@ -163,8 +180,11 @@ class Transport:
         return handler(url, **kw)
 
     def install(self, monkeypatch) -> Transport:
-        monkeypatch.setattr("localm.netpolicy._session_for",
-                            lambda url, **kw: FakeSession(self.responder))
+        def session_for(url, **options):
+            self.sessions.append((url, options))
+            return FakeSession(self.responder)
+
+        monkeypatch.setattr("localm.netpolicy._session_for", session_for)
         return self
 
     def urls(self, method: Optional[str] = None) -> list[str]:
@@ -186,35 +206,184 @@ def html_response(markup: str, *, charset: str = "utf-8",
                         body=markup.encode(charset))
 
 
-def ddg_html(results: list[tuple[str, str, str]]) -> str:
-    """DuckDuckGo html endpoint markup for ``(title, url, snippet)`` rows."""
-    rows = []
-    for title, url, snippet in results:
-        target = urllib.parse.quote(url, safe="")
-        rows.append(
-            '<div class="result results_links">\n'
-            '  <h2 class="result__title">\n'
-            f'    <a class="result__a" href="//duckduckgo.com/l/?uddg={target}'
-            f'&amp;rut=abc">{title}</a>\n'
-            "  </h2>\n"
-            f'  <a class="result__snippet" href="#">{snippet}</a>\n'
-            "</div>\n")
-    return "<html><body>\n" + "".join(rows) + "</body></html>"
+# --------------------------------------------------------------------------- #
+#  Search service stand-ins. Rows are ``(title, url, text)``.                 #
+# --------------------------------------------------------------------------- #
+
+def json_response(data, *, status: int = 200,
+                  headers: Optional[dict] = None) -> FakeResponse:
+    return FakeResponse(status=status, body=json.dumps(data),
+                        headers={"Content-Type": "application/json",
+                                 **(headers or {})})
 
 
-def ddg_no_results(lite: bool = False) -> str:
-    """DuckDuckGo's no-results page for a query with no hits: the html
-    endpoint's, or the lite endpoint's with *lite*."""
-    container = ("<div class='no-results__container'>" if lite else
-                 '<div class="no-results__container result__title">')
-    block = (container + "<span class='no-results'>"
-             '<div class="no-results__message"><h1>No results found for '
-             "<strong>&quot;q&quot;</strong></h1><p><strong>Suggestions"
-             "</strong>:<ul><li>Check spelling</li></ul></p></div></span>"
-             "</div>")
-    if lite:
-        block = f'<table><tr><td colspan="2">{block}</td></tr></table>'
-    return f"<html><body>{block}</body></html>"
+def parallel_text(rows) -> str:
+    return json.dumps({"search_id": "search_1", "results": [
+        {"url": u, "title": t, "publish_date": None, "excerpts": [x]}
+        for t, u, x in rows]})
+
+
+def exa_text(rows) -> str:
+    return "\n\n---\n\n".join(
+        f"Title: {t}\nURL: {u}\nPublished: N/A\nAuthor: N/A\nHighlights:\n{x}"
+        for t, u, x in rows)
+
+
+def you_text(rows) -> str:
+    return json.dumps({"metadata": {"query": "q"}, "results": {"web": [
+        {"url": u, "title": t, "description": "a description", "snippets": [x]}
+        for t, u, x in rows]}})
+
+
+def keenable_body(rows) -> dict:
+    return {"id": "srh_1", "query": "q", "results": [
+        {"id": f"srh_1.{i}", "title": t, "url": u, "snippet": x}
+        for i, (t, u, x) in enumerate(rows, 1)]}
+
+
+def tavily_body(rows) -> dict:
+    return {"results": [{"title": t, "url": u, "content": x, "score": 0.5}
+                        for t, u, x in rows]}
+
+
+def brave_body(rows) -> dict:
+    return {"web": {"results": [{"title": t, "url": u, "description": x}
+                                for t, u, x in rows]}}
+
+
+_MCP_TEXT = {"parallel": parallel_text, "exa": exa_text, "you": you_text}
+_HTTP_BODY = {"keenable": keenable_body, "tavily": tavily_body,
+              "brave": brave_body}
+
+
+def mcp_message(message: dict, *, stream: bool = False,
+                headers: Optional[dict] = None) -> FakeResponse:
+    """One JSON-RPC *message*, as a JSON body or as an event stream."""
+    if not stream:
+        return json_response(message, headers=headers)
+    return FakeResponse(
+        body=f"event: message\ndata: {json.dumps(message)}\n\n",
+        headers={"Content-Type": "text/event-stream", **(headers or {})})
+
+
+def tool_reply(text: str, *, is_error: bool = False,
+               stream: bool = False) -> FakeResponse:
+    result = {"content": [{"type": "text", "text": text}]}
+    if is_error:
+        result["isError"] = True
+    return mcp_message({"jsonrpc": "2.0", "id": 2, "result": result},
+                       stream=stream)
+
+
+class McpStandIn:
+    """An MCP server: ``initialize`` opens a session (``mcp-1``, ``mcp-2``,
+    ...), ``notifications/initialized`` is accepted and ``tools/call`` is
+    answered by ``answer(kw)``. ``methods`` holds every method asked,
+    ``used_sessions`` the session id of every tool call and ``words`` its
+    arguments."""
+
+    def __init__(self, answer: Callable, *, stream: bool = False):
+        self.answer = answer
+        self.stream = stream
+        self.methods: list[str] = []
+        self.used_sessions: list[Optional[str]] = []
+        self.words: list[dict] = []
+        self.opened = 0
+
+    def __call__(self, url, **kw):
+        message = kw["json"]
+        self.methods.append(message["method"])
+        if message["method"] == "initialize":
+            self.opened += 1
+            return mcp_message(
+                {"jsonrpc": "2.0", "id": 1, "result": {"capabilities": {}}},
+                stream=self.stream,
+                headers={"Mcp-Session-Id": f"mcp-{self.opened}"})
+        if message["method"] == "notifications/initialized":
+            return FakeResponse(status=202)
+        self.used_sessions.append(kw["headers"].get("Mcp-Session-Id"))
+        self.words.append(message["params"]["arguments"])
+        return self.answer(kw)
+
+
+def serve(transport: Transport, service: str, rows=None, *,
+          answer: Optional[Callable] = None):
+    """Route *service* (an id of ``services.SERVICES``) on *transport*. It
+    answers *rows*, or whatever ``answer(kw)`` returns or raises for the
+    request that carries the search words. Returns the ``McpStandIn`` for an
+    MCP service, else None."""
+    if service in MCP_URLS:
+        if answer is None:
+            text = _MCP_TEXT[service](rows or [])
+            answer = lambda kw: tool_reply(text)  # noqa: E731
+        stand_in = McpStandIn(answer)
+        transport.route("POST", MCP_URLS[service], stand_in)
+        return stand_in
+    if answer is None:
+        body = _HTTP_BODY[service](rows or [])
+        answer = lambda kw: json_response(body)  # noqa: E731
+
+    def handler(url, **kw):
+        return answer(kw)
+
+    if service == "brave":
+        transport.route("GET", BRAVE_URL + "?*", handler)
+    elif service == "tavily":
+        transport.route("POST", TAVILY_URL, handler)
+    else:
+        transport.route("POST", KEENABLE_URL, handler)
+        transport.route("POST", KEENABLE_KEY_URL, handler)
+    return None
+
+
+def wikipedia_url(language: str) -> str:
+    return f"https://{language}.wikipedia.org/w/api.php"
+
+
+def wikipedia_page(index: int, title: str, extract: str,
+                   language: str = "en") -> dict:
+    return {"pageid": index, "title": title, "index": index, "extract": extract,
+            "fullurl": f"https://{language}.wikipedia.org/wiki/{title}"}
+
+
+def serve_wikipedia(transport: Transport, rows=None, *, language: str = "en",
+                    answer: Optional[Callable] = None) -> None:
+    """Route one language of Wikipedia on *transport*: a search and a request
+    for one article both answer from *rows*, or ``answer(params)`` decides."""
+    pages = [wikipedia_page(i, t, x, language)
+             for i, (t, _u, x) in enumerate(rows or [], 1)]
+
+    def handler(url, **kw):
+        params = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(url).query))
+        if answer is not None:
+            return answer(params)
+        found = ([p for p in pages if p["title"] == params["titles"]]
+                 if "titles" in params else pages)
+        return json_response({"query": {"pages": found}} if found else
+                             {"batchcomplete": True})
+
+    transport.route("GET", wikipedia_url(language) + "?*", handler)
+
+
+def asked(transport: Transport) -> list[str]:
+    """The services (and ``wikipedia``) that were sent the search words, one
+    entry per request that carried them, in order."""
+    out = []
+    mcp = {url: service for service, url in MCP_URLS.items()}
+    for _method, url, kw in list(transport.calls):
+        bare = url.split("?")[0]
+        if bare in mcp:
+            if kw["json"]["method"] == "tools/call":
+                out.append(mcp[bare])
+        elif bare in (KEENABLE_URL, KEENABLE_KEY_URL):
+            out.append("keenable")
+        elif bare == TAVILY_URL:
+            out.append("tavily")
+        elif bare == BRAVE_URL:
+            out.append("brave")
+        elif bare.endswith(".wikipedia.org/w/api.php") and "gsrsearch=" in url:
+            out.append("wikipedia")
+    return out
 
 
 def searx_json(results: list[tuple[str, str, str]]) -> dict:

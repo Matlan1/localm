@@ -409,6 +409,12 @@ this section states the security properties and, more importantly, their edges.
   is checked against the policy first (`off` and the domain lists refuse it,
   `ask` and `allow` let it through without a prompt); every other model load
   keeps Hub kernels blocked.
+- **Web search services.** The search words go to fixed addresses of the
+  services chosen in `web_search_services` (owner only), or to Wikipedia, through
+  the policy check and the pinned connection, and no redirect is followed. A
+  saved key is kept in the owner-only credential file and sent in a header to
+  its own service only. Nothing a service writes in a refusal is logged, shown
+  or given to the model. See [network.md](network.md#the-search-services).
 - **No redirect off HTTPS, on any of them.** Separate from the policy above and
   narrower: every outbound client that uses localm's shared verified opener
   (setup-llama's runtime download and its GitHub and PyPI lookups, the update

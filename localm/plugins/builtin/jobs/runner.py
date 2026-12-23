@@ -303,6 +303,7 @@ def run_job(job: Job, *, engine=None) -> dict:
     started = time.time()
     owned_engine = None
     routing_notes: list[str] = []
+    search_notes: list[str] = []
     live = None
     finished = None
     status = "error"
@@ -348,7 +349,7 @@ def run_job(job: Job, *, engine=None) -> dict:
         # A stop that arrived while the model loaded ends the run here.
         _raise_if_revoked()
         if job.task_kind == "chat":
-            output = _run_chat(job, engine=eng)
+            output = _run_chat(job, engine=eng, search_notes=search_notes)
         elif job.task_kind == "coder":
             output = _run_coder(job, engine=engine)
         elif job.task_kind == "memory":
@@ -366,6 +367,8 @@ def run_job(job: Job, *, engine=None) -> dict:
             record["answered_by"] = getattr(eng, "display_name", None)
         if routing_notes:
             record["routing"] = "; ".join(routing_notes)
+        if search_notes:
+            record["web_search"] = " ".join(search_notes)
         return record
     except _Skipped as e:
         return _record("skipped", str(e), None)
@@ -467,14 +470,15 @@ def _unload_engine(eng) -> None:
 #  chat                                                                        #
 # --------------------------------------------------------------------------- #
 
-def _run_chat(job: Job, *, engine=None) -> str:
+def _run_chat(job: Job, *, engine=None, search_notes: Optional[list] = None) -> str:
     """Run the prompt through the inference engine and return the reply text.
 
     Scheduled chat jobs get the same web-search tool the interactive chat has; the
     bounded tool loop and the net_mode gating live in :mod:`webtool`. The chat path
     leaves no session trace of its own (no audit or transcript writes here), so it
     is privacy-safe regardless of mode; the explicit result is saved by the store
-    like any other generated artifact."""
+    like any other generated artifact. *search_notes* receives who answered the
+    run's web searches."""
     eng = engine
     if eng is None:
         raise JobError(_NO_MODEL)
@@ -485,7 +489,7 @@ def _run_chat(job: Job, *, engine=None) -> str:
     live = _current_live_run()
     with driving_engine(eng):
         return webtool.run_chat_with_web(
-            eng, job.prompt, check=_raise_if_revoked,
+            eng, job.prompt, check=_raise_if_revoked, notes=search_notes,
             stop_requested=None if live is None else live.stop_event.is_set)
 
 

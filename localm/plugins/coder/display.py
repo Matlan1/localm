@@ -48,6 +48,37 @@ _exact_reason: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "coder_exact_reason", default=None)
 
 
+class SearchQuestion:
+    """The first-time question about web search services that a confirmation
+    for ``web_search`` puts. The handler that showed it sets ``choice`` to
+    ``SEARCH_ALL`` or ``SEARCH_WIKIPEDIA``; "" keeps no choice."""
+
+    def __init__(self) -> None:
+        self.choice = ""
+
+
+SEARCH_ALL = "all"
+SEARCH_WIKIPEDIA = "wikipedia"
+
+_search_question: contextvars.ContextVar[SearchQuestion | None] = contextvars.ContextVar(
+    "coder_search_question", default=None)
+
+
+@contextlib.contextmanager
+def offering_search_choice(question: SearchQuestion):
+    """Within the block, the confirmation being asked is *question*."""
+    token = _search_question.set(question)
+    try:
+        yield
+    finally:
+        _search_question.reset(token)
+
+
+def search_question() -> SearchQuestion | None:
+    """The question of the enclosing ``offering_search_choice`` block, or None."""
+    return _search_question.get()
+
+
 def consume_confirm_always() -> bool:
     """Return and clear the session auto-approve flag set by the last
     confirmation prompt asked in the calling thread."""
@@ -627,6 +658,37 @@ def _parse_confirm_answer(raw: str) -> tuple[str, str]:
         return "command", s
     # Any other text is a rejection that tells the agent what to do instead.
     return "no", s
+
+
+def confirm_search() -> str:
+    """Show who gets the search words and ask. Returns ``SEARCH_ALL`` (y),
+    ``SEARCH_WIKIPEDIA`` (w) or "" (n, or a prompt that ended without an
+    answer). Any other input is asked again."""
+    from localm.web_retrieval.consent import OFFER_LINES
+
+    _last_confirm_always.set(False)
+    _last_reject_reason.set("")
+    _prompt_ended.set("")
+    try:
+        for text in OFFER_LINES:
+            console.print(_sanitized_text(f"  {text}", style="yellow"))
+        prompt = _sanitized_text(
+            "  [y] search the web  [w] only Wikipedia  [n] answer without searching ",
+            style="yellow")
+        while True:
+            answer = console.input(prompt).strip()
+            lower = answer.lower()
+            if lower in ("y", "yes"):
+                return SEARCH_ALL
+            if lower in ("w", "wikipedia"):
+                return SEARCH_WIKIPEDIA
+            if lower in ("n", "no"):
+                return ""
+            if answer.startswith("/") and _command_at_prompt(answer, "y, w or n"):
+                return ""
+    except (KeyboardInterrupt, EOFError):
+        _prompt_ended.set(PROMPT_NO_ANSWER)
+        return ""
 
 
 def reset_diff_preview() -> None:

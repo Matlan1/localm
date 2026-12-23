@@ -482,6 +482,10 @@ class Agent(
         # session: a tool name, or (tool, exact command) for shell-executing
         # tools. See _ExecutionMixin._session_allow_key.
         self._session_allowed: set = set()
+        # Whether the caller may choose the web search services (the owner), and
+        # the lock held while that question is asked. The top agent's count.
+        self.may_choose_search = True
+        self._search_lock = threading.Lock()
         # Full text of tool outputs too long to show, in memory only; read back
         # with read_output. One store per agent tree: a sub-agent shares its
         # parent's, so ids are unique and the size cap is one cap.

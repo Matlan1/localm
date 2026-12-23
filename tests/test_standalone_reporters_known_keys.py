@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The three standalone reporters (Python, PowerShell, shell) remove the saved
-and the environment Anthropic and OpenAI keys, whatever their shape."""
+and the environment Anthropic, OpenAI and web search keys, whatever their
+shape."""
 from __future__ import annotations
 
 import importlib.util
@@ -19,11 +20,19 @@ _SCRIPTS = _REPO / "scripts"
 
 # One with a quote and a backslash, which the store file holds escaped.
 SAVED = {"openai_api_key": 'PLAINCANARY"saved\\openai',
-         "anthropic_api_key": "PLAINCANARY-saved-anthropic"}
+         "anthropic_api_key": "PLAINCANARY-saved-anthropic",
+         "tavily_api_key": "PLAINCANARY-saved-tavily",
+         "exa_api_key": "PLAINCANARY-saved-exa",
+         "keenable_api_key": "PLAINCANARY-saved-keenable",
+         "brave_search_api_key": "PLAINCANARY-saved-brave"}
 ENV = {"OPENAI_API_KEY": "PLAINCANARY-env-openai",
-       "ANTHROPIC_API_KEY": "PLAINCANARY-env-anthropic"}
+       "ANTHROPIC_API_KEY": "PLAINCANARY-env-anthropic",
+       "TAVILY_API_KEY": "PLAINCANARY-env-tavily",
+       "EXA_API_KEY": "PLAINCANARY-env-exa",
+       "KEENABLE_API_KEY": "PLAINCANARY-env-keenable",
+       "BRAVE_API_KEY": "PLAINCANARY-env-brave"}
 LINE = " | ".join([*SAVED.values(), *ENV.values(), "short", "kept words"])
-WANT = " | ".join(["<redacted>"] * 4 + ["short", "kept words"])
+WANT = " | ".join(["<redacted>"] * (len(SAVED) + len(ENV)) + ["short", "kept words"])
 
 
 @pytest.fixture(autouse=True)
