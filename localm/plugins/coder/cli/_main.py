@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 from typing import Any, Optional, cast
 
 import click
@@ -38,6 +39,7 @@ from localm.netpolicy import NetworkPolicyError
 from localm.remotegate import OffMachineModelRefused
 from localm.stdio import force_utf8_stdio
 import requests
+from urllib3.exceptions import NameResolutionError
 
 from ..backends.http import (
     HTTPBackend,
@@ -47,6 +49,7 @@ from ..backends.http import (
     CoderServerError,
 )
 from ..providers import PROVIDERS, saved_key
+from .. import providers
 from .. import model_catalog
 from ..agent.checkpoint import STATE_FINISHED, describe_saved_session
 from ..audit import SessionMode
@@ -665,9 +668,7 @@ def main(
         print_error(str(e))
         sys.exit(2 if ci else 1)
     except requests.ConnectionError as e:
-        print_error(f"No model server answers at {_backend_url(backend)} ({e}). "
-                    "Check that it is running and the address and port are right, "
-                    "or run without --no-server so the coder starts one.")
+        print_error(_unreachable_line(backend, e))
         sys.exit(2 if ci else 1)
     finally:
         # Flush patch output before closing
@@ -1741,6 +1742,27 @@ def _backend_url(backend) -> str:
     """The address *backend* sends its requests to, for an error message."""
     from localm.console import show_url
     return show_url(str(getattr(backend, "_base_url", "") or "the configured address"))
+
+
+def _unreachable_line(backend, error: requests.ConnectionError) -> str:
+    """What to say when *backend*'s address did not answer: for a provider, its
+    name, what failed and to check the internet connection; for any other
+    server, its address and how to reach or start one."""
+    base_url = str(getattr(backend, "_base_url", "") or "")
+    provider = providers.by_base_url(base_url)
+    if provider is None:
+        return (f"No model server answers at {_backend_url(backend)} ({error}). "
+                "Check that it is running and the address and port are right, "
+                "or run without --no-server so the coder starts one.")
+    host = urlsplit(base_url).hostname
+    cause = error.args[0] if error.args else None
+    why = (f"the name {host} was not found"
+           if isinstance(getattr(cause, "reason", None), NameResolutionError)
+           else f"no connection to {host}")
+    from localm.debuglog import logger
+    logger.debug("coder: %s not reached: %s", provider.label, type(cause).__name__)
+    return (f"Could not reach {provider.label}: {why}. "
+            "Check the internet connection.")
 
 
 def console_main() -> None:
