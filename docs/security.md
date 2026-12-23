@@ -311,6 +311,16 @@ MCP `run_coder_task` tool, a scheduled job) never takes `auto_approve` from the
 project. `LOCALCODER.md` at the project root is read without that prompt, as
 project notes, and a skill whose file or folder is a link is refused.
 
+**A project's own tests and linters are programs, too.** The coder runs them itself
+after a task that changed files, and they can do anything you can do on the computer.
+An interactive session therefore asks once per folder before the first run. A yes also
+covers checks that are added later, and what a later `git pull` brings; a no covers
+everything until you take it back (`/verify ask`, or "Ask again" in the session
+controls). A kept answer belongs to the folder's path and stands in
+`coder-hook-trust.json` in the data folder. Only the owner's answer is kept, and a key
+that is not the owner's answers for its own session only. A run nobody watches does not
+use a kept yes: it needs `--yes`, and a kept no holds there as well.
+
 **Git settings can name programs, too.** The settings in a project's own `.git` folder
 can make git start a program: a filter (`git lfs install --local`, `nbstripout`,
 `git-crypt`), a hook, a file monitor. A clone does not bring them, a downloaded archive

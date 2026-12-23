@@ -147,10 +147,24 @@ def _eslint_configured(cwd: Path) -> bool:
     return isinstance(data, dict) and "eslintConfig" in data
 
 
+_ESLINT_PROGRAMS = ("node_modules/.bin/eslint.cmd", "node_modules/.bin/eslint")
+
 _FINDING_PATTERNS = (
     re.compile(r"^(?P<file>(?:[A-Za-z]:)?[^\s:][^:]*):(?P<line>\d+):(?P<col>\d+)[: -]+(?P<rest>.+)$"),
     re.compile(r"^\s+(?P<line>\d+):(?P<col>\d+)\s+(?P<rest>(?:error|warning)\s.+)$"),
 )
+
+
+def project_linters(cwd: Path) -> list[str]:
+    """The configured linters that are a program of the project: all but a ruff
+    on PATH outside *cwd*, and eslint only where the project has it installed."""
+    from .tools.diagnostics import find_ruff
+    cwd = Path(cwd).resolve()
+    ruff = find_ruff()
+    skip = {"ruff"} if ruff and not Path(ruff).resolve().is_relative_to(cwd) else set()
+    if not any((cwd / rel).is_file() for rel in _ESLINT_PROGRAMS):
+        skip.add("eslint")
+    return [name for name in configured_linters(cwd) if name not in skip]
 
 
 def _finding(line: str, context: str) -> Optional[str]:
@@ -188,7 +202,7 @@ def _tool_command(cwd: Path, name: str, files: list[str]) -> Optional[list[str]]
     from .pyenv import find_any_python
     from .tools.diagnostics import find_ruff
     if name == "eslint":
-        for rel in ("node_modules/.bin/eslint.cmd", "node_modules/.bin/eslint"):
+        for rel in _ESLINT_PROGRAMS:
             exe = cwd / rel
             if exe.is_file():
                 return [str(exe), "--quiet", *files]

@@ -72,6 +72,8 @@ def _isolated_verify_cmd(parent: Any, child_cwd: Path):
     Best-effort: a child that cannot be given a verify_cmd should still be
     spawned rather than fail the whole dispatch over this convenience.
     """
+    if getattr(parent, "verify_off", False) is True:
+        return None
     inherited = getattr(parent, "verify_cmd", None)
     if inherited is not None:
         return inherited

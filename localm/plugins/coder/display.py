@@ -691,6 +691,33 @@ def confirm_search() -> str:
         return ""
 
 
+def ask_project_checks(names: list[str]) -> tuple[bool, bool] | None:
+    """Ask at the terminal whether the project's checks *names* may run. Returns
+    ``(run, keep)``, or None when the prompt ended without an answer (/exit,
+    Ctrl+C, end of input)."""
+    answers = {"a": (True, True), "y": (True, False), "n": (False, True), "": (False, False)}
+    for text in (
+            f"This project has its own checks: {', '.join(names)}",
+            "LocaLM can run them, and checks added later, after each task that changes "
+            "files. They are programs from this project: they can do anything you can do "
+            "on this PC.",
+            "Say yes if this is your project or you trust the people who made it."):
+        console.print(_sanitized_text(f"  {text}", style="yellow"))
+    prompt = _sanitized_text(
+        "  [a] yes, and don't ask again here   [y] yes, this session   "
+        "[n] no, and don't ask again here   (Enter: not now) ", style="yellow")
+    try:
+        while True:
+            typed = console.input(prompt).strip()
+            if typed.lower() in answers:
+                return answers[typed.lower()]
+            if typed.startswith("/") and _command_at_prompt(typed, "a, y or n"):
+                return None
+    except (KeyboardInterrupt, EOFError):
+        _prompt_ended.set(PROMPT_NO_ANSWER)
+        return None
+
+
 def reset_diff_preview() -> None:
     """Forget the stored preview so a later prompt cannot offer [f]ull for it."""
     global _last_diff_preview
@@ -861,6 +888,7 @@ HELP_TEXT = """\
   [bold]/scope clear[/bold]          remove the active scope restriction
   [bold]/verify \\[cmd|auto|off][/bold] command that must exit 0 before a turn that
                         changed files may finish (run by the harness, not the model)
+  [bold]/verify ask[/bold]           be asked about this project's checks again
   [bold]/goal \\[cmd|auto|off][/bold] iterate the next task until this command exits 0,
                         re-running the whole task with each failure fed back
   [bold]/review[/bold]               a reviewer model checks the current diff for blocking

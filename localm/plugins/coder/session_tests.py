@@ -435,6 +435,13 @@ def _command(cwd: Path, kind: str, files: list[str]):
     return shell._append_caller_args(cmd, list(files)), None
 
 
+def runners_of(cwd: Path) -> list:
+    """The command that runs each kind of test file found under *cwd*."""
+    kinds, _ = _group(_test_files(Path(cwd)))
+    found = (_command(Path(cwd), kind, [])[0] for kind in kinds)
+    return [command for command in found if command]
+
+
 def run_session_tests(cwd: Path, files: list[str],
                       cancel: Optional[Callable[[], bool]] = None) -> SessionRun:
     """Run the test *files* (relative to *cwd*), each language with the

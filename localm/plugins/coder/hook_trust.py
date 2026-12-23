@@ -501,3 +501,32 @@ def forget_trust(config_path: Path) -> bool:
         _write(entries)
         clear_session_decision(config_path)
         return True
+
+
+def _checks_key(folder: Path) -> str:
+    return "checks:" + config_key(folder)
+
+
+def checks_answer(folder: Path) -> bool | None:
+    """The kept answer to "may localm run the checks of *folder*?", or None.
+    Raises TrustStoreUnreadable."""
+    entry = _load_strict().get(_checks_key(folder))
+    run = entry.get("run") if isinstance(entry, dict) else None
+    return run if isinstance(run, bool) else None
+
+
+def remember_checks(folder: Path, run: bool) -> None:
+    """Keep the answer for *folder*. Raises OSError or TrustStoreUnreadable."""
+    with _locked():
+        entries = _load_strict()
+        entries[_checks_key(folder)] = {"run": run, "answered_at": int(time.time())}
+        _write(entries)
+
+
+def forget_checks(folder: Path) -> None:
+    """Remove the kept answer for *folder*. Raises OSError or
+    TrustStoreUnreadable."""
+    with _locked():
+        entries = _load_strict()
+        if entries.pop(_checks_key(folder), None) is not None:
+            _write(entries)

@@ -87,7 +87,8 @@ function waitingText(waiting, now) {
   if (waiting.length === 1) {
     return waiting[0].plan
       ? t("coder.state.waitingPlan", { time })
-      : t("coder.state.waitingTool", { tool: waiting[0].tool, time });
+      : waiting[0].checks ? t("coder.checks.waiting", { time })
+        : t("coder.state.waitingTool", { tool: waiting[0].tool, time });
   }
   return tn("coder.state.waitingMany", waiting.length, { time });
 }
@@ -138,7 +139,7 @@ export function revealConfirmCard(s, card, force = false) {
     card.scrollIntoView({ block: "nearest" });
   }
   const first = card.querySelector(".buttons button");
-  if (first) first.focus({ preventScroll: true });
+  if (first && !card.classList.contains("checks-card")) first.focus({ preventScroll: true });
 }
 
 function revealOldestPending() {
@@ -875,6 +876,15 @@ export function resolveConfirmCard(s, confirmId, approved, timedOut, verdict, ex
     entry.title.appendChild(document.createTextNode(text));
     return;
   }
+  if (entry.checks) {
+    if (!timedOut) {
+      s.info.checks_declined = !approved;
+      s.info.checks_ask_again = entry.canRemember;
+    }
+    entry.title.appendChild(document.createTextNode(t(timedOut ? "coder.checks.noAnswer"
+      : approved ? "coder.checks.willRun" : "coder.checks.willNotRun")));
+    return;
+  }
   if (entry.plan) {
     let key = "coder.plan.revised";
     if (timedOut) key = "coder.plan.timedOut";
@@ -1005,6 +1015,47 @@ export function buildTurnLimitCard(s, ev) {
   return card;
 }
 
+/** The card asking whether the project's own checks (args.checks) may run.
+ *  Neither button takes the focus by itself. The box that keeps the answer is
+ *  offered only where it can be kept (args.can_remember). */
+export function buildChecksCard(s, ev) {
+  const args = ev.args || {};
+  const card = el("div", "confirm-card checks-card");
+  const inner = el("div", "inner");
+  const title = el("div", "title", t("coder.checks.title"));
+  inner.appendChild(title);
+  inner.appendChild(el("pre", "diff", (args.checks || []).join(", ")));
+  inner.appendChild(el("p", "web-ask-say", t("coder.checks.body")));
+  inner.appendChild(el("p", "web-ask-say", t("coder.checks.trust")));
+  const buttons = el("div", "buttons");
+  const run = el("button", "btn-primary", t("coder.checks.run"));
+  const skip = el("button", "btn-secondary", t("coder.checks.dontRun"));
+  const keepBox = document.createElement("input");
+  keepBox.type = "checkbox";
+  keepBox.checked = !!args.can_remember;
+  const answer = async (approved) => {
+    run.disabled = skip.disabled = true;
+    const ok = await postConfirmAnswer(s, ev.confirm_id, { approved, remember: keepBox.checked });
+    if (ok) resolveConfirmCard(s, ev.confirm_id, approved, false);
+    else run.disabled = skip.disabled = false;
+  };
+  run.onclick = () => answer(true);
+  skip.onclick = () => answer(false);
+  buttons.appendChild(run);
+  buttons.appendChild(skip);
+  if (args.can_remember) {
+    const label = el("label", "always-allow");
+    label.appendChild(keepBox);
+    label.appendChild(document.createTextNode(" " + t("coder.checks.remember")));
+    buttons.appendChild(label);
+  }
+  inner.appendChild(buttons);
+  card.appendChild(inner);
+  s.confirmCards.set(ev.confirm_id, { card, title, tool: ev.tool, checks: true,
+    canRemember: !!args.can_remember, at: Date.now() });
+  return card;
+}
+
 /** Append what the first-time web search question says, for *offer* (the
  *  confirm_request event's search_offer): the sentences of the chat window. */
 function appendCoderSearchOffer(inner, offer) {
@@ -1022,6 +1073,7 @@ function appendCoderSearchOffer(inner, offer) {
 export function buildConfirmCard(s, ev) {
   if (ev.tool === "exit_plan_mode") return buildPlanCard(s, ev);
   if (ev.tool === "turn_limit") return buildTurnLimitCard(s, ev);
+  if (ev.tool === "project_checks") return buildChecksCard(s, ev);
   const card = el("div", "confirm-card");
   const inner = el("div", "inner");
   const title = el("div", "title");
@@ -1253,7 +1305,8 @@ export function handleCoderEvent(s, ev) {
     }
     case "info": {
       flushAssistantBlock(s);
-      if (ev.text) feedInfoOnce(s, ev.text);
+      if (ev.code === "checks_declined") feedInfoOnce(s, t("coder.checks.declined"));
+      else if (ev.text) feedInfoOnce(s, ev.text);
       break;
     }
     case "episodes_recalled": {
@@ -3095,6 +3148,22 @@ export function openSessionControls() {
       vReason.hidden = !reason;
     };
     showVerifyReason(info);
+    const vDeclined = el("div", "sub");
+    const vAgain = el("button", "btn-secondary", t("coder.checks.askAgain"));
+    const showChecksAnswer = (d) => {
+      vDeclined.textContent = d.checks_declined ? t("coder.checks.declined") : "";
+      vDeclined.hidden = !d.checks_declined;
+      vAgain.hidden = !d.checks_ask_again;
+    };
+    showChecksAnswer(info);
+    vAgain.onclick = async () => {
+      vAgain.disabled = true;
+      try {
+        showChecksAnswer(await postSessionSettings({ checks_ask_again: true }, s));
+        toast(t("coder.checks.again"));
+      } catch (e) { toast(e.message, true); }
+      finally { vAgain.disabled = false; }
+    };
     const vSet = el("button", "btn-secondary", t("coder.controls.setBtn"));
     vSet.onclick = async () => {
       vSet.disabled = true;
@@ -3116,8 +3185,9 @@ export function openSessionControls() {
         vIn.value = d.verify || "";
         showVerifyReason(d);
         // A re-detect that found nothing is SAID, not left looking like a set.
-        toast(d.verify ? t("coder.controls.verificationIs", { verify: d.verify })
-                       : t("coder.controls.noCheckFound"), !d.verify);
+        toast(d.verify ? (d.checks_declined ? t("coder.checks.declined")
+          : t("coder.controls.verificationIs", { verify: d.verify }))
+          : t("coder.controls.noCheckFound"), !d.verify);
       } catch (e) { toast(t("coder.controls.redetectFailed") + e.message, true); }
       finally { vAuto.disabled = false; }
     };
@@ -3131,6 +3201,8 @@ export function openSessionControls() {
     vRow.appendChild(vAuto);
     vCard.appendChild(vRow);
     vCard.appendChild(vReason);
+    vCard.appendChild(vDeclined);
+    vCard.appendChild(vAgain);
     body.appendChild(vCard);
 
     /* --- working directory (the REPL's /cd) --- */
@@ -3158,6 +3230,9 @@ export function openSessionControls() {
         const d = await r.json().catch(() => ({}));
         if (!r.ok) throw new Error(d.detail || r.statusText);
         s.info = d;
+        vIn.value = d.verify || "";
+        showVerifyReason(d);
+        showChecksAnswer(d);
         if (s.info.id === coder.activeId) $("coder-cwd").textContent = d.cwd;
         renderSessionSelect();
         toast(t("coder.controls.cwdSetToast") + d.cwd);
