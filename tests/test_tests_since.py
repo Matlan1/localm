@@ -69,7 +69,10 @@ def _resolve(event, api, ancestor=True, release=False, commits=(HEAD, SHA)):
         return ["localm/a.py"]
 
     def asked(path, **kwargs):
-        return {"artifacts": []} if "/artifacts" in path else api(path, **kwargs)
+        try:
+            return api(path, **kwargs)
+        except IndexError:  # a fake of runs and jobs only has no artifacts
+            return {"artifacts": []}
     return ts.resolve(event, "o/r", asked, lambda sha: ancestor, narrow, lambda head: release, lambda head: commits)
 
 

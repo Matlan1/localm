@@ -337,11 +337,9 @@ def resolve(event: dict, repo: str, api=_api, is_ancestor=_is_ancestor, narrow=n
         if not is_ancestor(named):
             raise Refused(f"{named[:12]} is not part of this pull request")
         try:
-            whole = failed_at(named, repo, api)
-        except Refused:
-            whole = None
-        if whole is not None:
-            return {"base": named, "also": [f for f in whole if (REPO / f).is_file()]}
+            return {"base": named, "also": [f for f in failed_at(named, repo, api) if (REPO / f).is_file()]}
+        except Refused as e:
+            no_matrix = e
     elif not pull.get("head", {}).get("ref"):
         return normal
     try:
@@ -365,7 +363,7 @@ def resolve(event: dict, repo: str, api=_api, is_ancestor=_is_ancestor, narrow=n
             raise
         return {**normal, "why": str(why)}
     if named is not None:
-        raise Refused(f"no finished test shard and no finished test matrix for {named[:12]}")
+        raise Refused(f"no finished test shard for {named[:12]}, and {no_matrix}")
     return normal
 
 
