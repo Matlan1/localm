@@ -1312,3 +1312,25 @@ def test_a_restricted_git_log_keeps_the_users_environment_settings(nested, monke
     result = _git_tool(nested, True, "git_log")
     assert len(result.output.split()[0]) >= 20, result.output
 
+
+def test_a_project_on_a_network_drive_still_shows_its_changes(nested, monkeypatch):
+    from localm import pathsafe
+    monkeypatch.setattr(pathsafe, "is_mapped_network_drive",
+                        lambda raw: os.path.normcase(str(nested)) in os.path.normcase(str(raw)))
+    linked = nested / "linked"
+    if sys.platform == "win32":
+        import _winapi
+        target = nested.parent / "elsewhere"
+        target.mkdir()
+        (target / (_MARKER + ".txt")).write_text("x\n", encoding="utf-8")
+        _winapi.CreateJunction(str(target), str(linked))
+    try:
+        diff = _git_tool(nested, True, "git_diff")
+        status = _git_tool(nested, True, "git_status")
+    finally:
+        if sys.platform == "win32":
+            os.rmdir(linked)
+    assert "inside-change" in diff.output, diff.output
+    assert "inside.txt" in status.output, status.output
+    assert _MARKER not in status.output
+

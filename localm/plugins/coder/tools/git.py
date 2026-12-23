@@ -153,18 +153,52 @@ def _restricted_pathspecs(cwd: Path, path: str) -> list[str] | ToolResult:
     return specs
 
 
+_MAX_LINK_HOPS = 32
+
+
+def _stays_inside(path: str, roots: list[str], hops: int = 0) -> bool:
+    """Whether *path* lies under one of *roots* (the project folder's absolute,
+    case-folded forms) once every junction and link met below it is followed.
+    Only paths below a root are looked at, so a link that leads elsewhere is not
+    opened."""
+    from ..data_guard import _is_link
+    path = os.path.normpath(path)
+    folded = os.path.normcase(path)
+    root = next((r for r in roots
+                 if folded == r or folded.startswith(os.path.join(r, ""))), None)
+    if root is None:
+        return False
+    current = path[:len(root)]
+    parts = [part for part in path[len(root):].split(os.sep) if part]
+    for i, part in enumerate(parts):
+        current = os.path.join(current, part)
+        if not _is_link(current):
+            continue
+        if hops >= _MAX_LINK_HOPS:
+            return False
+        target = os.readlink(current)
+        if target.startswith("\\\\?\\UNC\\"):
+            target = "\\\\" + target[8:]
+        elif target.startswith("\\\\?\\"):
+            target = target[4:]
+        if not os.path.isabs(target):
+            target = os.path.join(os.path.dirname(current), target)
+        return _stays_inside(os.path.join(target, *parts[i + 1:]), roots, hops + 1)
+    return True
+
+
 def _linked_out_excludes(cwd: Path, specs: list[str]) -> list[str] | ToolResult:
     """*specs* with an exclude for every place a junction or link takes a
     changed, deleted or untracked file they cover outside the project folder:
     the first part of the file's path that leaves it."""
-    from ..data_guard import _local_realpath
     listed = run_git(("ls-files", "-z", "--modified", "--deleted", "--others",
                       "--exclude-standard", "--", *(specs or ["."])), cwd, timeout=15)
     if not listed.ok:
         return ToolResult.error(_not_run(listed, "ls-files")
                                 or str(listed.stderr).strip()
                                 or "git could not list the files")
-    root = cwd.resolve()
+    folder = os.path.abspath(cwd)
+    roots = [os.path.normcase(folder), os.path.normcase(str(cwd.resolve()))]
     inside: dict[str, bool] = {}
     out = list(specs)
     for name in filter(None, str(listed.stdout).split("\0")):
@@ -173,10 +207,7 @@ def _linked_out_excludes(cwd: Path, specs: list[str]) -> list[str] | ToolResult:
             prefix = "/".join(parts[:depth])
             if prefix not in inside:
                 try:
-                    real = _local_realpath(str(root / prefix))
-                    where = Path(real) if real else None
-                    inside[prefix] = where is not None and (
-                        where == root or root in where.parents)
+                    inside[prefix] = _stays_inside(os.path.join(folder, prefix), roots)
                 except (OSError, ValueError):
                     inside[prefix] = False
                 if not inside[prefix]:
