@@ -65,6 +65,7 @@ def use(tmp_path, monkeypatch):
             monkeypatch.setattr(mod, "REGISTRY_FILE", home / "registry.json")
         monkeypatch.setattr(reg_mod, "REGISTRY_FILE", home / "registry.json")
         monkeypatch.setattr(config, "CONFIG_FILE", home / "config.json")
+        config._dirs_made.clear()
         config.ensure_dirs()
         return own
     return _use
@@ -127,6 +128,14 @@ def _refuse(monkeypatch, times: float) -> list:
             refused.append(path)
             raise PermissionError(13, "The process cannot access the file", str(path))
         return real(path, *a, **kw)
+    read_bytes = Path.read_bytes
+
+    def _read_bytes(self):
+        if self.name == mf.FILE and len(refused) < times:
+            refused.append(self)
+            raise PermissionError(13, "The process cannot access the file", str(self))
+        return read_bytes(self)
+    monkeypatch.setattr(Path, "read_bytes", _read_bytes)
     monkeypatch.setattr(storekit, "open", _open, raising=False)
     monkeypatch.setattr(storekit, "_is_transient_permission_error", lambda e: True)
     monkeypatch.setattr(storekit, "_transient_backoff", lambda attempt: None)
@@ -160,15 +169,16 @@ def test_what_cannot_be_read_is_never_written_over(tmp_path, use, monkeypatch):
     scan()
     kept = (home / mf.FILE).read_bytes()
     assert (home / (mf.FILE + ".bak")).is_file()
-    _refuse(monkeypatch, 10**6)
-    for change in (lambda: mf.set_always(home, True),
-                   lambda: mf.take_off(home, own / "A-Q4.gguf", "A-Q4", {})):
-        with pytest.raises(OSError, match="cannot be read"):
-            change()
-    mf.remember(home, own)
-    mf.note(home, [own / "A-Q4.gguf"])
-    config._dirs_made.clear()
-    config.ensure_dirs()
+    with monkeypatch.context() as m:
+        _refuse(m, 10**6)
+        for change in (lambda: mf.set_always(home, True),
+                       lambda: mf.take_off(home, own / "A-Q4.gguf", "A-Q4", {})):
+            with pytest.raises(OSError, match="cannot be read"):
+                change()
+        mf.remember(home, own)
+        mf.note(home, [own / "A-Q4.gguf"])
+        config._dirs_made.clear()
+        config.ensure_dirs()
     assert (home / mf.FILE).read_bytes() == kept
 
 
@@ -190,7 +200,8 @@ def test_while_unreadable_localm_keeps_its_folder_and_deletes_nothing_unasked(
     assert files(home) == before
 
 
-@pytest.mark.parametrize("damage", [b"", b"\0" * 300, b"{broken", b"[]"])
+@pytest.mark.parametrize("damage", [
+    b"", b"\0" * 300, b"{broken", b"[]", '{"shared": false}'.encode("utf-16")])
 @pytest.mark.parametrize("backup", [True, False])
 def test_a_damaged_file_does_not_lose_the_folder_or_a_removal(tmp_path, use, backup, damage):
     home = tmp_path / "home"
@@ -209,12 +220,53 @@ def test_a_damaged_file_does_not_lose_the_folder_or_a_removal(tmp_path, use, bac
     assert not any(m.error for m in done) and set(scan()) == set()
     assert theirs.is_file() and not mine.exists()
     mf.set_always(home, True)
-    assert mf.always(home) and json.loads((home / mf.FILE).read_bytes())["shared"] is True
+    assert mf.always(home)
+    for name in (mf.FILE, mf.FILE + ".bak"):
+        assert json.loads((home / name).read_bytes())["shared"] is True
+
+
+def test_the_file_is_never_missing_and_a_refused_write_leaves_it(tmp_path, use, monkeypatch):
+    home = _files(tmp_path / "home", "models/T.gguf")
+    use(home)
+    real, there = mf.atomic_write, []
+
+    def _write(path, text):
+        there.append((home / mf.FILE).is_file())
+        real(path, text)
+        there.append((home / mf.FILE).is_file())
+    with monkeypatch.context() as m:
+        m.setattr(mf, "atomic_write", _write)
+        mf.set_always(home, True)
+    assert there == [True] * 4
+    kept = [(home / n).read_bytes() for n in (mf.FILE, mf.FILE + ".bak")]
+    assert kept[0] == kept[1]
+
+    def _full(path, text):
+        raise OSError(28, "No space left on device", str(path))
+    with monkeypatch.context() as m:
+        m.setattr(mf, "atomic_write", _full)
+        with pytest.raises(OSError):
+            mf.set_always(home, False)
+    assert [(home / n).read_bytes() for n in (mf.FILE, mf.FILE + ".bak")] == kept
+
+
+@pytest.mark.parametrize("wrong", [{"notes": []}, {"notes": None}, {"off_list": None}])
+def test_values_of_the_wrong_kind_stop_nothing(tmp_path, use, wrong):
+    home = tmp_path / "home"
+    if "off_list" in wrong:
+        gguf(home / "models" / "A-Q4.gguf")
+    own = use(home)
+    if "notes" in wrong:
+        gguf(own / "A-Q4.gguf")
+    (home / mf.FILE).write_text(json.dumps(
+        {**json.loads((home / mf.FILE).read_bytes()), **wrong}), encoding="utf-8")
+    assert set(scan()) == {"A-Q4"}
+    assert not mm.remove_models(["A-Q4"])[0].error and set(scan()) == set()
 
 
 @pytest.mark.parametrize("linked", [True, False])
 def test_a_damaged_file_of_localms_own_folder(tmp_path, use, linked):
-    """In a normal folder everything stays localm's; after a link nothing counts as noted."""
+    """Nothing says whose the files are, so none goes unasked, and the list still works."""
     home = tmp_path / "home"
     own = use(home)
     gguf(own / "A-Q4.gguf")
@@ -226,9 +278,11 @@ def test_a_damaged_file_of_localms_own_folder(tmp_path, use, linked):
     (home / (mf.FILE + ".bak")).unlink()
     use(home)
     scan()
-    assert deletes("A-Q4") == {"A-Q4": (False, True) if linked else (True, False)}
+    assert deletes("A-Q4") == {"A-Q4": (False, True)}
     mm.remove_models(["A-Q4"])
-    assert set(scan()) == set() and (own / "A-Q4.gguf").exists() is linked
+    assert set(scan()) == set() and (own / "A-Q4.gguf").is_file()
+    assert mm.add_local(str(gguf(tmp_path / "dl" / "New-Q4.gguf")), store="copy")
+    assert deletes("New-Q4") == {"New-Q4": (True, False)}
 
 
 def test_a_copied_data_folder_keeps_the_answer(tmp_path, use):
@@ -622,6 +676,31 @@ def test_an_original_once_copied_in_is_not_localms(tmp_path, use):
     assert deletes("Qwen-Q4") == {"Qwen-Q4": (False, True)}
 
 
+@pytest.mark.parametrize("how", ["second name", "copied over"])
+def test_another_programs_file_under_a_noted_name_is_not_localms(tmp_path, use, how):
+    """A hard link to its file, or a copy of it over localm's older one of the same name."""
+    home, theirs = tmp_path / "home", tmp_path / "lms"
+    own = use(home)
+    if how == "copied over":
+        gguf(own / "Qwen-Q4.gguf")
+        scan()
+        time.sleep(2.5)
+    original = gguf(theirs / "Qwen-Q4.gguf")
+    if how == "copied over":
+        os.utime(original, (time.time() - 60,) * 2)
+        time.sleep(2.5)
+        shutil.copyfile(original, own / "Qwen-Q4.gguf")
+        shutil.copystat(original, own / "Qwen-Q4.gguf")
+    else:
+        os.link(original, own / "Qwen-Q4.gguf")
+    scan()
+    scan()
+    shutil.rmtree(own)
+    link(home / "models", theirs)
+    use(home)
+    assert deletes("Qwen-Q4") == {"Qwen-Q4": (False, True)}
+
+
 def test_a_copy_on_a_bigger_disk_stays_localms(tmp_path, use):
     home = tmp_path / "home"
     own = use(home)
@@ -652,9 +731,10 @@ def test_without_a_creation_time_a_model_is_not_localms_after_a_link(
     assert deletes("Old-Q4") == {"Old-Q4": (False, True)}
 
 
-@pytest.mark.parametrize("used", [True, False])
-def test_a_link_from_before_the_update_is_followed_when_it_goes(tmp_path, use, used):
+@pytest.mark.parametrize("then", ["used", "empty", "empty while localm runs"])
+def test_a_link_from_before_the_update_is_followed_when_it_goes(tmp_path, use, then):
     """Linked at the update, a normal folder again, later linked to another program's."""
+    start, used = use if then != "empty while localm runs" else (lambda home: None), then == "used"
     home = _files(tmp_path / "home", "registry.json")
     gguf(tmp_path / "ext" / "Old-Q4.gguf")
     link(home / "models", tmp_path / "ext")
@@ -662,7 +742,10 @@ def test_a_link_from_before_the_update_is_followed_when_it_goes(tmp_path, use, u
     scan()
     assert deletes("Old-Q4") == {"Old-Q4": (True, False)}
     unlink(home / "models")
-    use(home)
+    own.mkdir()
+    start(home)
+    if then != "empty":
+        scan()
     if used:
         gguf(own / "Mine-Q4.gguf")
         scan()
@@ -671,14 +754,16 @@ def test_a_link_from_before_the_update_is_followed_when_it_goes(tmp_path, use, u
         own.rmdir()
     gguf(tmp_path / "lms" / "Theirs-Q4.gguf")
     link(home / "models", tmp_path / "lms")
-    use(home)
+    start(home)
     scan()
     assert deletes("Theirs-Q4") == {"Theirs-Q4": (False, True)}
     if used:
         assert deletes("Mine-Q4") == {"Mine-Q4": (True, False)}
 
 
-def test_a_mounted_folder_that_is_away_is_still_the_mounted_one(tmp_path, use, monkeypatch):
+@pytest.mark.parametrize("then", ["files", "a link"])
+def test_a_mounted_folder_that_is_away_is_still_the_mounted_one(
+        tmp_path, use, monkeypatch, then):
     home = _files(tmp_path / "home", "registry.json")
     (home / "models").mkdir()
     with monkeypatch.context() as m:
@@ -691,8 +776,16 @@ def test_a_mounted_folder_that_is_away_is_still_the_mounted_one(tmp_path, use, m
     use(home)
     scan()
     assert kept() == "mount"
-    gguf(own / "Mine-Q4.gguf")
-    scan()
+    if then == "files":
+        gguf(own / "Mine-Q4.gguf")
+        scan()
+    else:
+        own.rmdir()
+        gguf(tmp_path / "lms" / "Theirs-Q4.gguf")
+        link(home / "models", tmp_path / "lms")
+        use(home)
+        scan()
+        assert deletes("Theirs-Q4") == {"Theirs-Q4": (False, True)}
     assert kept() is False
 
 
@@ -911,7 +1004,9 @@ def test_the_route_puts_a_model_back_on_the_list(web):
 
 @pytest.mark.parametrize("portable", [True, False])
 @pytest.mark.parametrize("linked", [True, False])
-def test_uninstall_leaves_what_is_not_localms_in_a_shared_folder(tmp_path, portable, linked):
+@pytest.mark.parametrize("only_backup", [True, False])
+def test_uninstall_leaves_what_is_not_localms_in_a_shared_folder(
+        tmp_path, portable, linked, only_backup):
     clone = tmp_path / "clone"
     clone.mkdir()
     home = clone / "home" if portable else tmp_path / "AI"
@@ -922,9 +1017,11 @@ def test_uninstall_leaves_what_is_not_localms_in_a_shared_folder(tmp_path, porta
     im.prepare_data(clone, data_dir="" if portable else str(home), portable=portable)
     gguf(mf.own_folder(home) / "Mine-Q4.gguf")
     _files(home, "config.json", "tmp/x", "locks/y")
+    if only_backup:
+        (home / mf.FILE).unlink()
 
     im.uninstall(clone, purge_data=True, force=True)
 
     assert (models / "Theirs-Q4.gguf").exists() and not (models / "localm").exists()
-    for gone in ("config.json", mf.FILE, "tmp", "locks"):
+    for gone in ("config.json", mf.FILE, mf.FILE + ".bak", "tmp", "locks"):
         assert not (home / gone).exists(), gone

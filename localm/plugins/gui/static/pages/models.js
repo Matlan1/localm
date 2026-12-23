@@ -467,7 +467,6 @@ export async function refreshModelsPage() {
     const data = await r.json();
     models = (data && Array.isArray(data.models)) ? data.models : [];
     _modelsSnapshot = models;
-    keepTicks(models.filter((m) => !m.active).map((m) => m.name));
     refreshOffList();
     setScanMarkSettings(data);
   } catch (e) {
@@ -477,6 +476,7 @@ export async function refreshModelsPage() {
   }
 
   if (myGen !== _modelsRenderGen) return;
+  keepTicks(models.filter((m) => !m.active).map((m) => m.name));
   // Counts come from the WHOLE registry (narrowed by the search text), so a tab
   // keeps showing how many it holds while a different one is active.
   const searching = currentSearchQuery.trim() !== "";

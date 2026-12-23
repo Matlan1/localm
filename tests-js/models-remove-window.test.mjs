@@ -14,13 +14,15 @@ const THEIRS = { path: "/m/theirs.gguf", size_bytes: 20, exists: true, deletes: 
 function setup({ plans = {}, always = false, off = {}, end = { status: "done" }, lines = [] } = {}) {
   const sent = [];
   const names = Object.keys(plans);
-  const now = { active: "busy" };
+  const now = { active: "busy", hold: null };
   const { window: win } = loadAppWithPages({ fetchImpl: async (url, opts = {}) => {
     const u = String(url);
     const body = opts.body ? JSON.parse(opts.body) : null;
     if (u === "/api/models") {
-      return ok({ active: now.active, models: [...names, "busy"].map((name) => (
-        { name, model_type: "llm", size_bytes: 1, active: name === now.active })) });
+      const { active, hold } = now;
+      await hold;
+      return ok({ active, models: [...names, "busy"].map((name) => (
+        { name, model_type: "llm", size_bytes: 1, active: name === active })) });
     }
     if (u === "/api/models/off-list") return ok({ models: [], not_connected: null, ...off });
     if (u === "/api/models/remove" && body.preview) {
@@ -124,6 +126,23 @@ test("a ticked model that becomes the active one is not removed with the others"
   await wait();
   await s.answer(".btn-danger");
   assert.deepEqual(s.sent[0].body, { models: ["b"] });
+});
+
+test("a late answer of an older refresh does not untick a model", async () => {
+  const s = setup({ plans: { a: OWN, b: OWN } });
+  let release;
+  s.now.active = "a";
+  s.now.hold = new Promise((r) => { release = r; });
+  const late = s.win.refreshModelsPage();
+  Object.assign(s.now, { active: "busy", hold: null });
+  await s.win.refreshModelsPage();
+  for (const name of ["a", "b"]) s.tick(s.row(name).querySelector(".model-tick"), true);
+  release();
+  await late;
+  const button = s.doc.getElementById("models-remove-selected");
+  button.onclick({ currentTarget: button });
+  await wait();
+  assert.equal(s.modal.querySelector("#modal-title").textContent, "Remove 2 models?");
 });
 
 test("Cancel and a closed window send nothing", async () => {

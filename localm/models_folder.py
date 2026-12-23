@@ -20,11 +20,11 @@ import re
 import struct
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Callable, Iterable, Iterator, Optional
 
-from localm.storekit import (READ_ABSENT, READ_CURRENT, READ_FROM_BACKUP, atomic_write,
-                             read_json_state, replace_atomic, store_lock)
+from localm.storekit import READ_ABSENT, READ_CURRENT, atomic_write, read_json_state, store_lock
 
 FILE = "models-folder.json"
 logger = logging.getLogger("localm")
@@ -159,56 +159,87 @@ def own_folder(home: Path) -> Path:
 def remember(home: Path, own: Path) -> None:
     """Keep the answer that *own* is localm's folder, and what ``models`` is now, unless an
     answer is kept already: ``link`` is False for a folder, True for a link and "mount" for
-    a mounted drive or folder. A link that is gone becomes False; a mount does not, because
-    the drive can be away."""
+    a mounted drive or folder. What is kept follows :func:`_link`, and a damaged file is
+    written anew."""
     kept = _read(home)
     models = home / MODELS
-    if kept is not None and "shared" not in kept:
+    if kept is None:
+        return
+    if "shared" not in kept:
         answer = {"shared": is_shared(own),
                   "link": _points_away(models) or is_link(models) and "mount"}
         _change(home, lambda d: d.update({**answer, **d}))
-    elif kept and not kept["shared"] and kept.get("link") is True and not is_link(models):
-        _change(home, lambda d: d.update(link=False))
+    elif _link(home, kept) != kept.get("link") or _damaged(home / FILE):
+        _change(home, lambda d: d.update(link=_link(home, d)))
+
+
+def _link(home: Path, kept: dict):
+    """What *kept* says of ``models``, corrected by what it is now: False once the link of
+    the first start is gone, or a link stands where a drive was mounted. An empty folder in
+    place of a mount stays "mount": the drive can be away."""
+    link, models = kept.get("link"), home / MODELS
+    if link is True and not is_link(models) or link == "mount" and _points_away(models):
+        return False
+    return link
 
 
 # ---------------------------------------------------------------- the file
 
+# In place of ``link``: nothing says whose the files are, so each counts as another program's.
+_UNKNOWN = "unknown"
+
+
 def _read(home: Path) -> Optional[dict]:
     """What is kept for *home*, empty when nothing is; None when the file is there and
     cannot be read, also after waiting for another process that is replacing it. For a
-    damaged file it is what the ``.bak`` holds, else what the folder shows: ``models/localm``
-    is there only in a shared one, and no file is noted."""
+    damaged file it is what the ``.bak`` holds; when that is damaged or gone too, what the
+    folder shows: ``models/localm`` is there only in a shared one."""
     data, state = read_json_state(home / FILE, dict)
-    if state in (READ_CURRENT, READ_ABSENT) and isinstance(data, dict):
-        return data
-    if not _damaged(home / FILE):
-        return None
-    if state == READ_FROM_BACKUP and isinstance(data, dict):
-        return data
-    return {"shared": (home / MODELS / OWN).is_dir(), "link": False}
+    if not isinstance(data, dict) or state not in (READ_CURRENT, READ_ABSENT):
+        if not _damaged(home / FILE):
+            return None
+        backup = home / (FILE + ".bak")
+        data, state = read_json_state(backup, dict)
+        if state == READ_ABSENT or _damaged(backup):
+            return {"shared": (home / MODELS / OWN).is_dir(), "link": _UNKNOWN}
+        if state != READ_CURRENT or not isinstance(data, dict):
+            return None
+    return {k: v for k, v in data.items()
+            if k not in ("notes", "off_list") or isinstance(v, dict)}
 
 
 def _damaged(path: Path) -> bool:
     """Whether the file *path* can be read and does not hold what localm writes."""
     try:
-        return not isinstance(json.loads(path.read_bytes()), dict)
+        return not isinstance(json.loads(path.read_bytes().decode("utf-8-sig")), dict)
     except OSError:
         return False
     except (ValueError, RecursionError):
         return True
 
 
+def is_kept(home: Path) -> bool:
+    """Whether anything is kept for *home*, readable or not."""
+    return _read(home) != {}
+
+
 def _change(home: Path, change: Callable[[dict], object]) -> None:
-    """Read, *change* and write what is kept for *home*; the file before it becomes the
-    ``.bak``. Raises OSError, and leaves the file as it is, when it cannot be read."""
+    """Read, *change* and write what is kept for *home*, first the file, then the same to
+    its ``.bak``. The file is on the disk before the ``.bak`` is touched. Raises OSError,
+    and leaves both as they are, when the file cannot be read or written."""
     with _LOCK, store_lock(home / FILE):
         data = _read(home)
         if data is None:
             raise OSError(f"{home / FILE} cannot be read, so it was not changed")
         change(data)
-        if (home / FILE).is_file() and not _damaged(home / FILE):
-            replace_atomic(home / FILE, home / (FILE + ".bak"))
-        atomic_write(home / FILE, json.dumps(data, indent=2) + "\n")
+        text = json.dumps(data, indent=2) + "\n"
+        atomic_write(home / FILE, text)
+        try:
+            with open(home / FILE, "rb+") as f:
+                os.fsync(f.fileno())
+            atomic_write(home / (FILE + ".bak"), text)
+        except OSError as e:
+            logger.warning("could not write %s: %s", home / (FILE + ".bak"), e)
 
 
 def through(own: Path) -> Optional[Callable[[str], str]]:
@@ -230,15 +261,16 @@ def through(own: Path) -> Optional[Callable[[str], str]]:
 
 def became_link(home: Path) -> bool:
     """Whether ``models`` was localm's own folder and is a link now, so that only the notes
-    tell localm's files. True as well while what is kept cannot be read."""
+    tell localm's files. True as well while nothing says what it was."""
     kept = _read(home)
-    return kept is None or kept.get("link") is False and is_link(home / MODELS)
+    link = _link(home, kept) if kept is not None else _UNKNOWN
+    return link == _UNKNOWN or link is False and is_link(home / MODELS)
 
 
 def _marks(home: Path, paths: Iterable[Path]) -> Iterator[tuple[str, list]]:
     """``(key, [size, time, creation time])`` of each file among *paths* and in the folders
-    among them that lies in ``models``, hidden ones left out. 0 for a creation time the
-    system does not give."""
+    among them that lies in ``models``, hidden ones left out. The creation time is 0 when
+    the system does not give it, and for a file that has a second name elsewhere."""
     for path in paths:
         top = key(home, path) or ""
         if not top.startswith(MODELS + "/"):
@@ -247,7 +279,7 @@ def _marks(home: Path, paths: Iterable[Path]) -> Iterator[tuple[str, list]]:
             k = top if f == path else f"{top}/{f.relative_to(path).as_posix()}"
             if f.is_file() and not any(part.startswith(".") for part in k.split("/")):
                 st = f.stat()
-                yield k, [st.st_size, st.st_mtime, _born(f, st)]
+                yield k, [st.st_size, st.st_mtime, _born(f, st) if st.st_nlink < 2 else 0]
 
 
 def _born(path: Path, st: os.stat_result) -> float:
@@ -269,15 +301,23 @@ def note(home: Path, paths: Iterable[Path], *, own: bool = False) -> None:
     link at first nothing is noted until it is a folder with files again. What cannot be
     noted is logged; it counts as another program's then."""
     kept = _read(home) or {}
-    link = kept.get("link")
-    if kept.get("shared") or link is None or is_link(home / MODELS) and (link or not own):
+    link, linked = _link(home, kept), is_link(home / MODELS)
+    if (kept.get("shared") or link is None or linked and link in (True, "mount")
+            or not own and (linked or link == _UNKNOWN)):
         return
     old = kept.get("notes") or {}
     try:
-        new = {k: m for k, m in _marks(home, paths) if old.get(k) != m}
+        new = {k: m for k, m in _marks(home, paths) if k not in old
+               or old[k][:2] != m[:2] or m[2] > old[k][2]}
+        for k, m in new.items():
+            # Other content under the name and creation time of the noted file came in now.
+            if not own and k in old and 0 < m[2] <= old[k][2]:
+                m[2] = time.time()
         if new:
-            _change(home, lambda d: (d.update(link=False),
+            _change(home, lambda d: (d.update(link=link == _UNKNOWN and link),
                                      d.setdefault("notes", {}).update(new)))
+        elif link != kept["link"]:
+            _change(home, lambda d: d.update(link=link))
     except OSError as e:
         logger.warning("could not note localm's own model files: %s", e)
 
