@@ -283,7 +283,8 @@ _CRONS = {
     "macos-smoke.yml": ["23 0 * * *"],
     "wheel-smoke.yml": ["27 0 * * 2"],
 }
-_UNGATED_SCHEDULED = {"pin-currency.yml", "requirements-currency.yml", "scorecard.yml"}
+_UNGATED_SCHEDULED = {"nightly.yml", "pin-currency.yml", "requirements-currency.yml",
+                      "scorecard.yml"}
 
 
 def _workflow(name: str) -> dict:

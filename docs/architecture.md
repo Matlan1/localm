@@ -165,9 +165,17 @@ Scheduled runs on master. The nightly cron (00:07 UTC) runs `test`,
 `gui-tests`, `optional-stacks`, `lint`, `voice-stack` and `proxy-tests`. The weekly cron (Monday 00:07 UTC)
 runs those and, only on that cron, every mutation shard and the gate, `abi-check`,
 `web-search-canary` and the two pin-currency checks. A
-weekly-only job's `if:` tests `github.event.schedule == '7 0 * * 1'`;
+weekly-only job's `if:` tests `github.event.schedule == '7 0 * * 1'` or a
+weekly night run;
 `tests/test_ci_schedule_split.py` evaluates every job's `if:` under each
 trigger.
+
+`.github/workflows/nightly.yml` starts the night's runs just after 00:01 UTC:
+it waits in environments that hold only a wait timer (`wait-720-min` down to
+`wait-45-min`, set in the repository's settings) and then dispatches `ci.yml`,
+CodeQL, Fuzz, the macOS smoke and, on Tuesdays, the wheel smoke with their
+`nightly` input. Their crons are the fallback: `scripts/schedule_gate.py` lets
+one run of a workflow do a night's work.
 
 `.github/workflows/macos-smoke.yml` installs localm on an Apple Silicon runner
 with `setup.sh --yes`, then checks `localm doctor`, that the backend
