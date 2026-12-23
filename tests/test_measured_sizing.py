@@ -1251,6 +1251,7 @@ def test_a_draft_is_moved_off_before_the_placement_is_announced(unread, monkeypa
     unread.spec_source = "draft"
     unread.spec_draft_model = "draft.gguf"
     unread.draft_model_on_gpu = True
+    unread.n_gpu_layers_auto = True
     monkeypatch.setattr(unread, "_plan_gpu_placement", lambda: None)
     monkeypatch.setattr(unread, "_decide_draft_placement",
                         lambda: setattr(unread, "draft_model_on_gpu", False) or False)
