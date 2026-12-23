@@ -787,6 +787,14 @@ def _forget_typed_text():
 
 
 @pytest.fixture(autouse=True)
+def _a_stubbed_exit_stays_stubbed(monkeypatch):
+    """Turn off the .NET step of debuglog.end_process in the test process, so
+    that a stubbed os._exit is what it reaches."""
+    from localm import debuglog
+    monkeypatch.setattr(debuglog, "_exit_past_dotnet", lambda code: None)
+
+
+@pytest.fixture(autouse=True)
 def _isolate_localm_home(tmp_path, monkeypatch):
     """Give every test its own LOCALM_HOME.
 

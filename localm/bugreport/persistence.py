@@ -5,6 +5,8 @@ user-initiated report.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import string
 import threading
 from pathlib import Path
@@ -13,12 +15,15 @@ from typing import Callable, Optional, Sequence, TypeGuard
 from localm.bugreport.attachments import (
     REPORT_MAX_CHARS, Attachment, AttachmentRefused, load_files, file_line, file_lines,
     remove_sidecar, save_sidecar, sidecar_dir)
+from localm.bugreport.errors import LocalmError
 from localm.bugreport.logs import (
     _recent_hang_traces_result, _recent_log_tail_result, hang_files_left_out,
 )
 from localm.bugreport.assembly import (
-    FEEDBACK_KINDS, build_feedback, build_feedback_edit, build_report, report_title,
+    FEEDBACK_KINDS, _strip_report_footer, build_feedback, build_feedback_edit, build_sections,
+    render_report, report_title,
 )
+from localm.bugreport import layout
 import localm.bugreport as _br
 
 
@@ -37,7 +42,147 @@ def _write_new(base: Path, when: str, text: str, kind: str = "bug") -> Path:
             n += 1
 
 
-def save_report(text: str, when: Optional[str] = None, kind: str = "bug") -> Optional[Path]:
+def _layout_path(path: Path) -> Path:
+    """Where the headings of the report at *path* are kept."""
+    return path.with_suffix(".layout.json")
+
+
+def split_for_upload(path: Optional[Path], text: str) -> tuple:
+    """``(issue text, files)`` of the report *text* saved at *path*: the parts
+    that go as files (``Attachment``) cut off by the headings localm kept when it
+    built it. *text* as it is, and no files, when it kept none."""
+    sections = None if path is None else report_sections(path, text)
+    if sections is None:
+        return text, []
+    body, files = layout.upload_parts(sections)
+    if not files and body.rstrip("\n") == _strip_report_footer(text).rstrip("\n"):
+        return text, []
+    return body.rstrip("\n"), [Attachment(name, "text", "text/plain", data, report_bytes_digest(data), 0,
+                             "a part of the report") for name, data in files]
+
+
+#: Said when the server cannot take the files and the whole text does not fit the issue.
+PARTS_UNSUPPORTED_HINT = ("This bug-report server cannot take files. Remove the log and freeze "
+                          "lists and send, or download the report and email it.")
+
+
+#: Said when a report without known parts is longer than an issue holds.
+TOO_LONG_HINT = ("The report is too long for one issue, so nothing was sent. Shorten the saved "
+                 "file and send it again, or send it by email.")
+
+
+def upload_saved_report(title: str, path: Optional[Path], text: str, files: Sequence = (), *,
+                        url: Optional[str] = None, token: Optional[str] = None,
+                        **send) -> dict:
+    """Send the report *text* saved at *path* with the user's *files*; the parts
+    ``split_for_upload`` cuts off go as further files. To a server that cannot
+    take them the whole text goes in the issue when it fits, and the result then
+    carries ``inline`` True. *send* is passed to ``upload_report``, whose result is
+    returned. Raises LocalmError (stage
+    ``parts_unsupported``) when it does not fit, stage ``too_long`` for a longer
+    text with no parts to cut off, and whatever ``upload_report`` raises."""
+    issue_text, parts = split_for_upload(path, text)
+    files = list(files)
+
+    def _send(body: str, attached: list) -> dict:
+        return _br.upload_report(title, body, url=url, token=token, attachments=attached, **send)
+
+    if not parts:
+        if layout.utf16_len(_strip_report_footer(issue_text)) > layout.ISSUE_CHARS:
+            raise LocalmError("the report is too long for one issue",
+                              reason="its parts could not be told apart",
+                              stage="too_long", hint=TOO_LONG_HINT)
+        return _send(issue_text, files)
+    if not _br.server_cannot_take(len(files) + len(parts), url, token):
+        try:
+            return _send(issue_text, files + parts)
+        except LocalmError as e:
+            if e.stage != "attachments_unsupported":
+                raise
+    if layout.utf16_len(_strip_report_footer(text)) <= layout.ISSUE_CHARS:
+        sent = _send(text, files)
+        return {**sent, "inline": True} if isinstance(sent, dict) else sent
+    raise LocalmError("the bug-report server cannot take files",
+                      reason="the report does not fit the issue without them",
+                      stage="parts_unsupported", hint=PARTS_UNSUPPORTED_HINT)
+
+
+def report_sections(path: Path, text: str) -> Optional[list]:
+    """The sections of the report *text* saved at *path*, or None when localm kept
+    no headings for it."""
+    try:
+        kept = json.loads(_layout_path(path).read_text(encoding="utf-8"))
+        return layout.split(layout.repair(_strip_report_footer(text), kept), kept) or None
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, KeyError, TypeError, RecursionError) as e:
+        from localm.debuglog import logger
+        logger.warning("bug report: the headings of %s could not be read (%s), so it is one "
+                       "text", path.name, type(e).__name__)
+        return None
+
+
+def save_edited_report(filename: str, texts: list, *,
+                       scrub: Optional[Callable[[str], str]] = None,
+                       changed: Optional[list] = None) -> Optional[Path]:
+    """Save the saved report *filename* again with *texts* as its section texts,
+    in order, under its own headings; its files move with it and the earlier
+    draft is removed. The title's text is the words after its fixed start. Each
+    index whose text cleaning changed is appended to *changed*. Returns the new
+    path, or None on a write failure. Raises
+    ValueError when localm kept no headings for it or the number of texts is not
+    that of its sections."""
+    with _SAVE_REPORT_LOCK:
+        old = _saved_report_path(filename)
+        before = read_saved_report(filename)
+        sections = report_sections(old, before)
+        if sections is None or len(sections) != len(texts):
+            raise ValueError("the report has no such sections")
+        for index, (section, text) in enumerate(zip(sections, texts, strict=True)):
+            text = layout.clean(text).replace("\r\n", "\n")
+            title = section.heading.startswith(layout.TITLE)
+            if title:
+                text = " ".join(text.split())
+            cleaned = _br._scrub_secrets(scrub(text) if scrub is not None else text)
+            if cleaned != text and changed is not None:
+                changed.append(index)
+            if title:
+                section.heading = f"{layout.TITLE} {cleaned or layout.REMOVED_BY_REPORTER}"
+            else:
+                section.text = cleaned
+        files = load_files(old, before)
+        path = _br.save_report(render_report(sections), sections=sections)
+        if path is None:
+            return None
+        if files:
+            try:
+                save_sidecar(path, files)
+            except OSError as e:
+                from localm.debuglog import logger
+                logger.warning("bug report: the files could not be saved: %s", e)
+                for gone in (path, _layout_path(path)):
+                    try:
+                        gone.unlink(missing_ok=True)
+                    except OSError as left:
+                        logger.warning("bug report: a draft without its files was left: %s", left)
+                return None
+        for gone in (old, _layout_path(old)):
+            try:
+                gone.unlink(missing_ok=True)
+            except OSError as e:
+                from localm.debuglog import logger
+                logger.warning("bug report: the earlier draft was left in place: %s", e)
+        remove_sidecar(old)
+        return path
+
+
+def report_bytes_digest(data: bytes) -> str:
+    """Hex SHA-256 of *data*."""
+    return hashlib.sha256(data).hexdigest()
+
+
+def save_report(text: str, when: Optional[str] = None, kind: str = "bug",
+                sections: Optional[list] = None) -> Optional[Path]:
     """Write the report to the data dir and return its path (or None on failure).
     *kind* is ``bug`` or one of ``FEEDBACK_KINDS``, the first word of the file name.
     *when* is a caller-supplied timestamp string (kept injectable for tests)."""
@@ -54,6 +199,15 @@ def save_report(text: str, when: Optional[str] = None, kind: str = "bug") -> Opt
             import time
             when = time.strftime("%Y%m%d-%H%M%S")
         path = _write_new(base, when, text, kind)
+        if sections is not None:
+            try:
+                _layout_path(path).write_text(
+                    json.dumps(layout.record(sections, text)), encoding="utf-8")
+                _layout_path(path).chmod(0o600)
+            except OSError as e:
+                from localm.debuglog import logger
+                logger.warning("bug report: the headings of %s could not be kept (%s), so it "
+                               "is sent as one text", path.name, type(e).__name__)
         # The report carries environment diagnostics and a traceback; on a
         # multi-user box it should not be world-readable. chmod is a no-op on
         # Windows, so this is safe cross-platform.
@@ -100,6 +254,11 @@ def read_saved_report(filename: object) -> str:
         return path.read_text(encoding="utf-8")
     except UnicodeDecodeError as e:
         raise OSError(f"{filename} is not valid UTF-8") from e
+
+
+def saved_report_path(filename: object) -> Path:
+    """The path of the saved report *filename*; raises ValueError for any other name."""
+    return _saved_report_path(filename)
 
 
 def _saved_report_path(filename: object) -> Path:
@@ -163,8 +322,7 @@ def saved_files_folder(filename: object) -> Optional[str]:
 def report_digest(text: str) -> str:
     """Hex SHA-256 of *text* encoded as UTF-8: the identity the GUI echoes back
     to send exactly the report it showed."""
-    import hashlib
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+    return report_bytes_digest(text.encode("utf-8"))
 
 
 # The GUI route offloads save_user_report() to a real worker thread (it does
@@ -224,8 +382,7 @@ def save_user_report(description: str = "", *, summary: str = "",
     server's, see live_server_log_pid); else this process's own log.
     *attachments* are the sanitised files the report carries: each is listed by one line
     under ``## Attachments`` and saved in the folder beside the report. Raises
-    AttachmentRefused, before anything is written, when they cannot be sent or when the
-    report with those lines is longer than ``REPORT_MAX_CHARS``."""
+    AttachmentRefused, before anything is written, when they cannot be sent."""
     with _SAVE_REPORT_LOCK:
         description = (description or "").strip()
         what_i_expected = (what_i_expected or "").strip()
@@ -280,19 +437,17 @@ def save_user_report(description: str = "", *, summary: str = "",
             context["client"] = client
         if attachments:
             context["attachments"] = list(attachments)
-        text = build_report(summary, context=context)
+        sections = build_sections(summary, context=context)
         if scrub is not None:
-            text = scrub(text)
-        if attachments and len(text) > REPORT_MAX_CHARS:
-            raise AttachmentRefused(
-                f"The report with its files is {len(text)} characters and the bug-report "
-                f"server keeps {REPORT_MAX_CHARS}. Remove a file, or leave out the log.")
+            for section in sections:
+                section.heading, section.text = scrub(section.heading), scrub(section.text)
+        text = render_report(sections)
         lines = set(text.splitlines())
         for item in attachments:
             if file_line(item) not in lines:
                 raise AttachmentRefused(
                     f"{item.name} could not be listed in the report. Remove it and try again.")
-        path = _br.save_report(text)
+        path = _br.save_report(text, sections=sections)
         if path is not None and attachments:
             try:
                 save_sidecar(path, attachments)
@@ -301,6 +456,7 @@ def save_user_report(description: str = "", *, summary: str = "",
                 logger.warning("bug report: the files could not be saved: %s", e)
                 try:
                     path.unlink()
+                    _layout_path(path).unlink(missing_ok=True)
                 except OSError as gone:
                     logger.warning("bug report: the report without its files could not be removed: %s", gone)
                 return None

@@ -136,6 +136,11 @@ def moved_card(target: Path, backend: Optional[str]) -> Optional[tuple]:
 
 def moved_card_note(backend: str, moved: tuple) -> str:
     """The sentence naming a moved card, for the command line and the updater."""
+    from localm import hwdetect
+
+    def cards(family: str) -> str:
+        fam = hwdetect.AMD_ROCM_FAMILIES.get(family)
+        return f"{fam.series} cards" if fam else family
     built, now = moved
-    return (f"the installed {backend} runtime was built for {built}, and this machine's "
-            f"GPU needs {now}")
+    return (f"the installed {backend} build was made for {cards(built)}, and this machine's "
+            f"card needs the one for {cards(now)}")

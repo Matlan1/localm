@@ -1372,9 +1372,7 @@ _END_NOW_S, _END_NOW_STEP_S = 3.0, 0.6
 def _end_now() -> None:
     """Exit at once: clear the crash marker, end child processes, private media
     runs and ComfyUI, remove held media, all within _END_NOW_S seconds."""
-    import os
-
-    from localm.debuglog import flush_log_handlers, logger
+    from localm.debuglog import end_process, logger
 
     def media():
         from localm.inference import http_server as hs
@@ -1406,11 +1404,7 @@ def _end_now() -> None:
         started[-1].join(max(0.0, min(_END_NOW_STEP_S, deadline - time.monotonic())))
     for thread in started:
         thread.join(max(0.0, deadline - time.monotonic()))
-    flush_log_handlers()
-    if sys.platform == "win32":
-        import _winapi
-        _winapi.ExitProcess(130)  # ends without the .NET runtime's 2 s exit step
-    os._exit(130)
+    end_process(130)
 
 
 class _CtrlC:

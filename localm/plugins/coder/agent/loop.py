@@ -531,7 +531,7 @@ def _cited_path(segment: str) -> str | None:
     return cited
 
 
-def unfounded_code(text: str, cwd) -> list[tuple[str, list[str]]]:
+def unfounded_code(text: str, cwd, read_target=None) -> list[tuple[str, list[str]]]:
     """``[(path, names), ...]`` for each workspace file *text* shows code for
     whose code defines names that file does not contain.
 
@@ -542,7 +542,8 @@ def unfounded_code(text: str, cwd) -> list[tuple[str, list[str]]]:
     block is not the file's content. A block with no path before it, a path
     that is not an existing workspace file, or a file too large to check is
     skipped. Only the file on disk is consulted, never the reply's account of
-    what it read. Pure, so it can be tested without an Agent."""
+    what it read. *read_target*, when given, maps a cited path to the file to
+    read, or None to skip it. Testable without an Agent."""
     from ..tools.base import _confine
     root = Path(cwd)
     found: dict[str, list[str]] = {}
@@ -557,6 +558,8 @@ def unfounded_code(text: str, cwd) -> list[tuple[str, list[str]]]:
         try:
             path = _confine(root, cited.replace("\\", "/"))
         except (PermissionError, OSError, ValueError):
+            continue
+        if read_target is not None and read_target(cited.replace("\\", "/")) is None:
             continue
         if path not in contents:
             try:
@@ -911,6 +914,7 @@ class _LoopMixin:
 
         # Set by Agent (core.py) through _ExecutionMixin.
         def _file_problem(self, path: Path) -> str: ...
+        def _unasked_read_target(self, path: str) -> Optional[Path]: ...
 
         # Set by Agent (core.py).
         parent: Any
@@ -2196,13 +2200,23 @@ class _LoopMixin:
             "into a file, not into the reply. " + _SPLIT_ADVICE)
         return (False, "")
 
+    def _cut_target_state(self, path: str):
+        """``cut_writes.file_state`` of the file a cut ``write_file`` names, or
+        None when it is outside the working folder, which is not looked at."""
+        from ..tools.base import _confine
+        try:
+            target = _confine(self.cwd, path)
+        except PermissionError:
+            return None
+        return cut_writes.file_state(target)
+
     def _file_over_limit(self, text: str, limit: int) -> str:
         """For the unfinished ``write_file`` call at the end of *text*: what to
         do instead of sending it again when the file it would replace already
         takes *limit* tokens or more; else ""."""
         try:
             path = self.tool_format.progress_target(text)
-            target = self.cwd / path if path else None
+            target = self._unasked_read_target(path) if path else None
             if target is None or not target.is_file():
                 return ""
             body = target.read_text(encoding="utf-8", errors="replace")
@@ -2356,7 +2370,7 @@ class _LoopMixin:
         kept_writes = self.__dict__.setdefault("_kept_writes", {})
         key = cut_writes.path_key(path)
         before = kept_writes.get(key) or cut_writes.Kept(
-            target=cut_writes.file_state(self.cwd / path))
+            target=self._cut_target_state(path))
         start = cut_writes.progress_start_line(text) if before.text else None
         kept = cut_writes.keep_more(before, content or "", start)
         if not kept.text:
@@ -2455,8 +2469,8 @@ class _LoopMixin:
         content = args.get("content")
         if kept is None:
             return call
-        if kept.target is not None and cut_writes.file_state(
-                self.cwd / args["path"]) != kept.target:
+        if kept.target is not None and self._cut_target_state(
+                args["path"]) != kept.target:
             from localm.debuglog import logger
             logger.info("coder: %s changed since its write_file was cut; its %d kept "
                         "line(s) are dropped", args["path"], kept.lines)
@@ -2844,7 +2858,7 @@ class _LoopMixin:
         # Code shown for a workspace file that defines names the file does not
         # contain is invented file content, whatever the reply says it read.
         # Checked against the file on disk, once per task, while turns remain.
-        unfounded = unfounded_code(response, self.cwd)
+        unfounded = unfounded_code(response, self.cwd, self._unasked_read_target)
         where = "; ".join(f"{', '.join(names)} not found in {path}"
                           for path, names in unfounded)
         if unfounded and not st.unfounded_checked and self._task_turns_left():
@@ -4098,7 +4112,8 @@ class _LoopMixin:
         for path in dict.fromkeys(str(c.args.get("path", "")) for c in calls
                                   if c.name == "read_file" and isinstance(c.args, dict)):
             try:
-                problem = self._file_problem((self.cwd / path).resolve()) if path else ""
+                target = self._unasked_read_target(path) if path else None
+                problem = self._file_problem(target) if target else ""
             except (OSError, ValueError) as e:
                 from localm.debuglog import logger
                 logger.debug("coder: repeat nudge: no syntax check of %r: %s", path, e)
@@ -4242,10 +4257,11 @@ class _LoopMixin:
     def _lines_around(self, path: str, anchor: str) -> str:
         """`` (lines A-B)`` around the first line of *path* that holds *anchor*,
         or "" when there is none."""
-        if not anchor:
+        target = self._unasked_read_target(path) if anchor else None
+        if target is None:
             return ""
         try:
-            lines = (self.cwd / path).read_text(encoding="utf-8",
+            lines = target.read_text(encoding="utf-8",
                                                 errors="replace").split("\n")
         except OSError:
             return ""

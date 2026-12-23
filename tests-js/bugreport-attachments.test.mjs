@@ -320,7 +320,8 @@ test("the hint names the limit of 5 files", async () => {
 });
 
 const REVIEW = { report_markdown: "# localm bug report: x", report_sha256: "a".repeat(64),
-  files_folder: "/h/bug-x.attachments" };
+  files_folder: "/h/bug-x.attachments",
+  sections: [{ heading: "# localm bug report: x", text: "", place: "issue", fenced: false }] };
 
 test("the review step shows the pictures that will be uploaded and the folder note", async () => {
   const { window, doc } = load({ imageSendable: true, review: REVIEW });

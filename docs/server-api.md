@@ -91,6 +91,7 @@ plus localm request extras:
 | Field | Notes |
 |---|---|
 | `top_k`, `repeat_penalty`, `min_p` | extra sampling controls; `min_p` (0 to 1) drops tokens less likely than `min_p` times the most likely one. With no `repeat_penalty` a request uses the Repeat penalty setting (`repeat_penalty`, 1.1 by default), except a coding request, which uses the Coding repeat penalty setting (`coding_repeat_penalty`, 1.0 by default): any request with `tools` and a `tool_choice` other than `"none"`, from any client (chat clients included), or one answered by a code model (a name with `coder`, such as `*-Coder-*`, `deepseek-coder` or `starcoder`, or `codellama`, `codestral`, `devstral`, `codegemma`, `*-code-*`). A `repeat_penalty` the request sends is always used. Also on `POST /v1/completions` (by the model) and the Ollama, Anthropic and Responses routes. |
+| `dry_multiplier`, `xtc_probability`, `typical_p`, `top_n_sigma`, `dynatemp_range`, `adaptive_target`, `mirostat` and the fields that go with them | optional samplers, off by default; see [Optional samplers](#optional-samplers) |
 | `seed` | the sampling seed: the same seed repeats the same random choices (see [Behaviour notes](#behaviour-notes) for why a reply can still differ) |
 | `stop` | A string or a list of up to 16 strings (each up to 1024 characters). The reply is cut before the first match, the generation ends there, and `finish_reason` is `stop`. A stop sequence inside a model's `<think>` block is not applied. Also accepted by `POST /v1/completions`. |
 | `tools`, `tool_choice`, `parallel_tool_calls` | OpenAI function tools; see [Tool calling](#tool-calling). |
@@ -265,6 +266,43 @@ the CPU, or the draft model did not fit in VRAM beside it). The field is `null` 
 
 A message with role `developer` is read as `system`.
 
+#### Optional samplers
+
+Off unless a request sets them. The names and values are those of llama.cpp's
+server. They work on `/v1/chat/completions`, `/v1/completions`, `/v1/responses` and
+`/v1/messages`; the Ollama options `typical_p` and `mirostat*` work too.
+
+| Fields | What it does | Off (the default) |
+|---|---|---|
+| `dry_multiplier`, with `dry_base` (1.75), `dry_allowed_length` (2), `dry_penalty_last_n` (64), `dry_sequence_breakers` (`["\n", ":", "\"", "*"]`) | DRY: stops the model from repeating phrases. It looks back over `dry_penalty_last_n` tokens of the prompt and the reply, at most the context window; -1 means all of it and 0 switches DRY off. A `dry_base` below 1 counts as 1.75. With a grammar, and on an encoder-decoder model (T5), it does not count the prompt. | `dry_multiplier: 0` |
+| `xtc_probability`, with `xtc_threshold` (0.1) | XTC: now and then skips the most likely words, for less predictable text. A threshold above 0.5 switches it off. | `xtc_probability: 0` |
+| `typical_p` | keeps words of ordinary likelihood | `typical_p: 1` |
+| `top_n_sigma` | keeps the words close to the most likely one | `top_n_sigma: -1` |
+| `dynatemp_range`, with `dynatemp_exponent` (1) | dynamic temperature: between `temperature` minus and plus the range, higher where the model is unsure | `dynatemp_range: 0` |
+| `adaptive_target`, with `adaptive_decay` (0.9) | adaptive-p: prefers words near a chosen likelihood. The target alone switches it on. | `adaptive_target: -1` |
+| `mirostat` (1 or 2), with `mirostat_tau` (5), `mirostat_eta` (0.1) | keeps the surprise of the text at a steady level | `mirostat: 0` |
+
+- **What was used:** when a request sets one, the response header
+  `X-Localm-Samplers` says so as JSON: `{"used": ["dry"], "skipped": {"xtc": "temperature"}}`.
+  `used` names the sampler: `dry`, `top_n_sigma`, `typical`, `xtc`, `dynatemp`, `adaptive`,
+  `mirostat`. `skipped` maps such a name, or `top_k`, `top_p` or `min_p`, to the reason; a field
+  as the reason means that its value switches the sampler off. A streamed reply that opened early
+  carries the report in `localm_headers`, on `/v1/messages`, `/v1/responses` and the Ollama
+  routes as `localm_samplers` in the last object (`message_delta`, the finished Response, the
+  `done` line).
+- **Fields of a sampler that is off** are not looked at, whatever their values are.
+- **Temperature 0:** the most likely word always wins, so only DRY has an effect. The
+  others are listed under `skipped` with the reason `temperature`.
+- **Another localm:** when the model runs in another localm that is too old to know these
+  fields, they have no effect and a reply that is not streamed lists them with the reason `peer`.
+- **Mirostat** chooses the words by itself. `top_k`, `top_p` and `min_p` then have no
+  effect (reason `mirostat`), DRY and the penalties do. Together with XTC, `typical_p`,
+  `top_n_sigma`, `dynatemp_range` or `adaptive_target` the request is a 400.
+- **Models:** GGUF models can use all of them. A Hugging Face model can use `typical_p`; an
+  ExLlama or text diffusion model none. A field the model or the installed llama.cpp
+  runtime cannot use is a 400 that names it. DRY needs a runtime that
+  `localm setup-llama` installed.
+
 #### Log probabilities
 
 `logprobs: true` returns the log probability of each token of the reply's
@@ -397,7 +435,7 @@ had>, "detail": "<reason>"}` (a refusal while preparing puts it on the final
 chunk too). A generation that fails before any text, with a status in the
 table above, carries `localm_error` on its error chunk the same way. The
 response headers of an early-opened stream (`X-Localm-Memory`,
-`X-Localm-Model-Routing`, `X-Localm-Context-Compacted`) cannot be set once it is
+`X-Localm-Model-Routing`, `X-Localm-Context-Compacted`, `X-Localm-Samplers`) cannot be set once it is
 open; they arrive in one chunk with an empty `delta` and a `localm_headers`
 object, sent before the reply.
 
@@ -574,7 +612,7 @@ here. A reply generated without its grammar carries `localm_grammar: "dropped"`
 as on chat. Its usage block is narrower than chat's - see the table above.
 `prompt` is one string, or a list holding exactly one string. `echo: true`
 starts the reply text with the prompt, once. `presence_penalty`, `frequency_penalty`,
-`min_p` and `stream_options` work as on chat. `logprobs` (0 to 20) returns the
+`min_p`, the [optional samplers](#optional-samplers) and `stream_options` work as on chat. `logprobs` (0 to 20) returns the
 legacy `logprobs` object for a GGUF model: `tokens`, `token_logprobs`,
 `top_logprobs` (each a map of the most likely tokens, always including the
 sampled one) and `text_offset` (where each token starts in `text`); a streamed
@@ -604,7 +642,7 @@ compaction, tool calling and the response headers work the same way.
 | `messages` | `user` and `assistant` turns; `content` is a string or blocks: `text`, `image` (`base64` or `url` source), `tool_use` (assistant), `tool_result` (user; text or image content, `is_error` marks a failed call). `thinking` blocks from earlier turns are dropped. Other block types (documents, server tool results) are a 400. |
 | `system` | A string or a list of text blocks. |
 | `stop_sequences`, `temperature`, `top_p`, `top_k` | Applied. |
-| `cache_prompt` | localm's field, applied as on `/v1/chat/completions`. |
+| `cache_prompt`, the [optional samplers](#optional-samplers) | localm's fields, applied as on `/v1/chat/completions`. |
 | `tools`, `tool_choice` | Custom tools (`name`, `description`, `input_schema`) work with any chat model, as in [Tool calling](#tool-calling). `tool_choice` `auto`, `any`, `tool` (by name) and `none`; `disable_parallel_tool_use` allows one call. Server tools (web search, code execution, ...) and `mcp_servers` are a 400. |
 | `thinking` | `{"type": "enabled"}` (or `adaptive`, `between_tools`) lets a reasoning model think and returns its reasoning as a `thinking` block; without it, or with `disabled`, the model answers without thinking. `budget_tokens` is not applied. |
 | `output_config` | `format: {"type": "json_schema", "schema": {...}}` constrains the reply to the schema, as a strict `response_format` does on chat (see [Structured output](#structured-output)). `effort` is accepted and not applied. |
@@ -657,7 +695,7 @@ tool calling, structured output and the response headers work the same way.
 | `include` | `reasoning.encrypted_content` and the built-in tool entries (`file_search_call.results`, `web_search_call.results`, `web_search_call.action.sources`, `message.input_image.image_url`, `computer_call_output.output.image_url`, `code_interpreter_call.outputs`) are accepted with no effect; a reasoning item carries no encrypted content. `message.output_text.logprobs` returns the log probabilities of the reply's text (see `top_logprobs` below). Any other value is a 400. |
 | `truncation` | `auto` or `disabled`; either way an over-long conversation is compacted as on chat. |
 | `metadata`, `user`, `prompt_cache_key`, `safety_identifier`, `service_tier`, `max_tool_calls` | Accepted; `metadata` is echoed, the rest have no effect. |
-| localm chat fields | `top_k`, `min_p`, `repeat_penalty`, `presence_penalty`, `frequency_penalty`, `seed`, `stop`, `grammar` (with `grammar_lazy`, `grammar_triggers`), `required_capabilities`, `pin_model`, `min_context`, `chat_template_kwargs` and `cache_prompt` (for example through an SDK's `extra_body`) are applied as on `/v1/chat/completions`; a reply generated without its grammar carries `localm_grammar: "dropped"` on the Response object (streamed, on the one in `response.completed` or `response.incomplete`). Other unknown fields have no effect and are named in the debug log. |
+| localm chat fields | `top_k`, `min_p`, the [optional samplers](#optional-samplers), `repeat_penalty`, `presence_penalty`, `frequency_penalty`, `seed`, `stop`, `grammar` (with `grammar_lazy`, `grammar_triggers`), `required_capabilities`, `pin_model`, `min_context`, `chat_template_kwargs` and `cache_prompt` (for example through an SDK's `extra_body`) are applied as on `/v1/chat/completions`; a reply generated without its grammar carries `localm_grammar: "dropped"` on the Response object (streamed, on the one in `response.completed` or `response.incomplete`). Other unknown fields have no effect and are named in the debug log. |
 | `top_logprobs` | 0 to 20, anything else is a 400. With `include: ["message.output_text.logprobs"]`, each token of the reply's text comes with that many of the most likely alternatives in the `output_text` part's `logprobs` (and, streamed, in each `response.output_text.delta` event, holding the entries the chat stream sent with that piece of text, so a token split across two deltas comes with the first, and in the `response.output_text.done` event, which carries all of them), in the shape of [Log probabilities](#log-probabilities): `token`, `logprob`, `bytes`, `top_logprobs`. Without the `include` it has no effect and `logprobs` stays `[]`. The rules and limits are the chat route's: a GGUF model reports them, and a model that cannot (or a streamed request while a plugin rewrites the stream) is a 400 naming the model; a reply a chat plugin rewrote comes back with `logprobs: []`. |
 | `background`, `conversation`, `prompt`, `text.verbosity` other than `medium` | A 400 naming the field. |
 
@@ -1051,8 +1089,8 @@ Read and update `<data dir>/config.json`. PATCH accepts only known keys and
 persists immediately; engine values (context sizes, GPU layers) apply on the
 next model load. These settings widen a trust boundary and are hidden from, and refused for, a
 non-owner `config:write` key - only an `admin`-scoped key or the open-mode
-owner may read or change them: `allow_network_drives`, `allowed_hosts`, `anthropic_api_key`, `binary_dir`, `bind_host`, `browser_allow`, `browser_custom_domain_rules`, `browser_deny`, `browser_enabled`, `browser_engine`, `bugreport_upload_token`, `bugreport_upload_url`, `canvas_allow_navigation`, `chat_mode`, `civitai_api_key`, `coder_background_jobs_per_run`, `coder_background_jobs_per_server`, `coder_background_servers`, `coder_mode`, `coder_reviewer`, `coder_reviewer_model`, `coder_unattended_network`, `coder_untrusted_provenance`, `comfy_api_url`, `comfy_launch_cmd`, `comfy_output_dir`, `comfy_workdir`, `cors_origins`, `credential_redirects`, `embedding_model`, `gui_preview_enabled`, `gui_preview_owner_only`, `gui_proxy_remote_images`, `hf_token`, `hf_trust_remote_code`, `keep_diagnostics`, `llama_runtime_history`, `llama_runtime_pin`, `memory_recall_in_privacy`, `memory_recall_in_privacy_chat`, `memory_recall_in_privacy_coder`, `metrics_enabled`, `mode`, `net_allow`, `net_allow_model_downloads`, `net_allow_private`, `net_deny`, `net_mode`, `net_search_url`, `openai_api_key`, `privacy_keep`, `rag_allowed_roots`, `rag_denied_roots`, `rag_indexing_mode`, `require_auth`, `spec_draft_model`, `temp_location`, `tls_cert`, `tls_enabled`, `tls_key`, `update_allow_prerelease`, `update_ignore_net_policy`, `update_token`, `update_url`.
-The same rule covers `settings_custom` and `settings_view`, the owner's own view of the Settings page.
+owner may read or change them: `allow_network_drives`, `allowed_hosts`, `anthropic_api_key`, `binary_dir`, `bind_host`, `browser_allow`, `browser_custom_domain_rules`, `browser_deny`, `browser_enabled`, `browser_engine`, `bugreport_upload_token`, `bugreport_upload_url`, `canvas_allow_navigation`, `chat_mode`, `civitai_api_key`, `coder_anthropic_model`, `coder_background_jobs_per_run`, `coder_background_jobs_per_server`, `coder_background_servers`, `coder_mode`, `coder_openai_model`, `coder_reviewer`, `coder_reviewer_model`, `coder_unattended_network`, `coder_untrusted_provenance`, `comfy_api_url`, `comfy_launch_cmd`, `comfy_output_dir`, `comfy_workdir`, `cors_origins`, `credential_redirects`, `embedding_model`, `gui_preview_enabled`, `gui_preview_owner_only`, `gui_proxy_remote_images`, `hf_token`, `hf_trust_remote_code`, `keep_diagnostics`, `llama_runtime_history`, `llama_runtime_pin`, `memory_recall_in_privacy`, `memory_recall_in_privacy_chat`, `memory_recall_in_privacy_coder`, `metrics_enabled`, `mode`, `net_allow`, `net_allow_model_downloads`, `net_allow_private`, `net_deny`, `net_mode`, `net_search_url`, `openai_api_key`, `privacy_keep`, `rag_allowed_roots`, `rag_denied_roots`, `rag_indexing_mode`, `require_auth`, `spec_draft_model`, `temp_location`, `tls_cert`, `tls_enabled`, `tls_key`, `update_allow_prerelease`, `update_ignore_net_policy`, `update_token`, `update_url`.
+The same rule covers `settings_custom`, `settings_help` and `settings_view`, the owner's own view of the Settings page and the length of its explanations.
 
 Two further keys, `plugins` and `plugins_enabled`, are plugin STATE rather than
 settings: this endpoint cannot validate what is inside them, and their own write
@@ -1153,6 +1191,7 @@ present on a headless `localm serve` with no plugins installed, not only under
 | `GET /api/update/rollback` | `config:read` | Whether a rollback is possible, and which build it would restore. Read-only; never rolls anything back. Returns `{"available", "backup", "version", "current"}`, with `version` null when the backup does not record one. `backup` is the full path for the owner and open mode, and a scrubbed one for a scoped key. |
 | `POST /api/update/rollback` | `admin` | Restore the previous build from the last update's local backup and restart into it. No signature check and no network request - it restores files, not a download. Requires `admin` specifically (not merely `config:write`). It restores the previous build's files, its dependencies (the venv as it was before the update's dependency step), its native runtime and its components. Returns `{"rolled_back": true, "backup", "version", "restarting": true}`; 403 for a key without `admin`, 409 when there is no backup, the backup is incomplete, or an update or rollback is already running, 500 when the restore failed partway (the backup is kept). Only open mode or an owner key reaches it, so its `backup` path and error texts are never scrubbed. |
 | `POST /api/bug-report` | `config:write` | Generate and save a bug report for review. |
+| `POST /api/bug-report/edit` | `config:write` | Save a bug report again with its section texts edited. |
 | `POST /api/feedback` | `config:write` | Save feedback or a suggestion for review. |
 | `POST /api/bug-report/send` | `config:write` | File a saved, reviewed report. |
 | `POST /api/bug-report/attachments` | `config:write` | Clean one file for a bug report and keep it in memory until the report is saved. Body `{name, data_b64, group, replaces}`: `group` (optional, 0 to 16 lowercase letters, anything else is a `400`) names the card the file is for, and the limits of one report (5 files, one name once) count the files of a group only; `replaces` (optional) is the id of a file staged in the same group that this file takes the place of in one step, so it does not count against the limits, and when this file is refused the old one stays staged (`400`; an id that is not staged is a `400` too). Returns `{id, name, kind, mime, bytes, sha256, redactions, note, sendable, reason, preview}` (`preview` is the cleaned text, or a `data:` URL of the cleaned picture; `sendable` is false, with `reason`, for a picture while the bug-report server cannot store pictures or is full). `400` with the reason for a file that cannot be attached, `504` when cleaning takes too long. Nothing is written to disk. |
@@ -1249,11 +1288,27 @@ On success the response carries `saved` (true), `filename`, `path` (scrubbed of
 machine paths for a caller other than the local operator), `maintainer`, and,
 when the saved file can be read back, `report_markdown` (its full text, for
 review and download) and `report_sha256` (the hex SHA-256 of that text).
+It also carries `sections`, one `{heading, text, place, fenced}` per part of the
+report (`place` is `issue`, `freeze` or `log`: the issue's text or the file it
+goes as), and `can_send_anyway` when Network access is off and the caller is the
+owner.
 
 For a caller other than the local operator the report itself is saved scrubbed:
 every machine path in it, the attached log included, keeps only its file name
 after `<data>`, `<install>`, `<env>`, `~` or `<path>` (any other folder, such as
 that of a model registered in place).
+
+### `POST /api/bug-report/edit`
+
+Scope: `config:write`.
+
+Takes `{"filename": ..., "sha256": ..., "texts": [...]}`: a saved bug report, the
+`report_sha256` it was shown with and one text per entry of its `sections`, in
+order. It saves the report again under the same headings, cleaned as on the first
+save, removes the earlier draft and returns what `POST /api/bug-report` returns,
+and `text_changed`, true when a saved text is not the one sent in (review it
+again before sending). Another shape is a `400`, an unreadable file a `404`, a
+draft that changed after it was shown a `409`.
 
 ### `POST /api/feedback`
 
@@ -1289,7 +1344,10 @@ for it. Feedback and suggestions are filed as that type. The saved
 file is filed as an issue through the configured proxy only when its current
 text still has that digest, so what is filed is the text that was shown,
 apart from its closing note about editing the report, which is left out. The
-issue title is the report's own heading.
+issue title is the report's own heading. A bug report's freeze lists and log go
+as files on the issue. To a server that cannot take them the whole text goes into
+the issue when it fits; otherwise the reply is `uploaded: false` with
+`upload_stage` `parts_unsupported`.
 
 - A missing digest, or a filename that is not a bare saved-report name
   (`bug-<stamp>.md`, `feedback-<stamp>.md` or `suggestion-<stamp>.md`), returns `400`. A file that cannot be read returns `404`.
@@ -1588,6 +1646,10 @@ from `GET`, and 404 from the other two.
 | `GET /api/coder/hooks?cwd=<folder>` | The hooks and MCP servers of the project config nearest `cwd`. Returns `{"configured": false, "cwd", "warnings"}` when there are none, otherwise `{"configured": true, "cwd", "config_path", "trusted", "digest", "warnings", "hooks": [{"event", "index", "label", "matcher", "command", "timeout", "error"}], "mcp_servers": [{"name", "argv", "env", "trusted_calls", "line"}]}`. 422 when the project config cannot be read. |
 | `POST /api/coder/hooks/trust` | Trust and remember them. Body `{"cwd", "digest"}`, where `digest` is the one `GET` returned. 409 when they changed since they were shown, 404 when none are configured. Returns `{"trusted": true, "digest"}`. |
 | `POST /api/coder/hooks/forget` | Withdraw the remembered trust. Body `{"cwd"}`. Returns `{"forgotten": ...}`; 404 when no project config is found. |
+
+### `GET /api/coder/model-suggestions/{setting}` (coder plugin)
+
+Owner only (403 otherwise). The model ids the Settings box of `coder_anthropic_model`, `coder_openai_model` or `coder_reviewer_model` offers: `{"models": [...], "problem": ""}`, with `problem` saying why a list could not be read. Any other setting answers an empty list. `PATCH /v1/config` refuses (400) an Anthropic or OpenAI model name the saved key does not have.
 
 ### `/api/coder/jobs` (coder plugin)
 

@@ -97,7 +97,8 @@ def _reader(monkeypatch, result):
     """
     calls = []
 
-    def fake(scheme, port, model, token=None, bind_host=None):
+    def fake(scheme, port, model, token=None, bind_host=None,
+             going=(), delete_file=None):
         calls.append((scheme, port, model))
         return result
 
@@ -240,7 +241,8 @@ def test_one_holding_server_outranks_another_that_ruled_itself_out(
 
     seen = []
 
-    def fake(scheme, port, model, token=None, bind_host=None):
+    def fake(scheme, port, model, token=None, bind_host=None,
+             going=(), delete_file=None):
         seen.append(port)
         if port == 8123:
             return "ok", {"held": False}

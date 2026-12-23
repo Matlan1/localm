@@ -642,8 +642,14 @@ if [ "$CONTAINED" != 1 ]; then UVEXE="$(command -v uv || true)"; fi
 # SAME vendor priority as hwdetect.py's VENDORS ("nvidia", "amd", "intel"):
 # nvidia-smi first, so leftover ROCm tooling on an NVIDIA box never shadows the
 # real GPU.
+nvidia_smi_has_no_card() {  # true when nvidia-smi itself says there is no NVIDIA GPU
+  case "$(timeout 5 nvidia-smi -L 2>&1 || true)" in
+    *"o devices were found"*|*"couldn't communicate with the NVIDIA driver"*) return 0 ;;
+  esac
+  return 1
+}
 detect_gpu() {
-  if command -v nvidia-smi >/dev/null 2>&1; then
+  if command -v nvidia-smi >/dev/null 2>&1 && ! nvidia_smi_has_no_card; then
     echo cuda
   elif command -v rocminfo >/dev/null 2>&1 || command -v rocm-smi >/dev/null 2>&1 || [ -d /opt/rocm ]; then
     echo rocm
@@ -996,7 +1002,7 @@ uv pip install -p .venv -e ./runtime >/dev/null 2>&1 || true
 # The RECOMMENDED backend comes from the SAME tested policy the Windows installer
 # uses (`python -m localm.hwdetect` -> "<vendor> <backend>"), so the two installers
 # can never drift: NVIDIA -> cuda (self-contained on both OSes), AMD -> hip when a
-# system ROCm/HIP toolkit is detected present, else vulkan (on Windows the pick
+# system ROCm 7 or newer is installed, else vulkan (on Windows the pick
 # follows the card's chip and needs no toolkit), Intel -> sycl on
 # Windows (self-contained) or vulkan on Linux (sycl there needs a separate
 # oneAPI install), Apple Silicon -> metal, no GPU -> cpu.
@@ -1027,11 +1033,13 @@ fi
 # Plain-language opt-out before the numbered menu below: on Enter that menu
 # defaults to REC, so a GPU box would otherwise fetch and load-test a GPU
 # runtime by default even for someone who wants CPU only. Changes the DEFAULT
-# the menu offers; cpu is still in the menu regardless.
-if [ "$YES" != 1 ] && [ "$REC" != cpu ]; then
+# the menu offers; cpu is still in the menu regardless. Not asked when the
+# graphics card could not be read (VENDOR unknown).
+CPU_ONLY=""
+if [ "$YES" != 1 ] && [ "$REC" != cpu ] && [ "$VENDOR" != unknown ]; then
   # SETUP-Q: gpu-use
   pick="$(ask "  GPU acceleration looks available ($VENDOR). Use it? [Y/n] (n = CPU only): " Y)"
-  case "$pick" in [Nn]*) REC=cpu ;; esac
+  case "$pick" in [Nn]*) REC=cpu; CPU_ONLY=cpu ;; esac
 fi
 # The "provision later" hint.
 case "$BACKEND_HINT" in
@@ -1039,18 +1047,26 @@ case "$BACKEND_HINT" in
   ""|backend) SL_BACKENDS="<backend>" ;;
   *)     SL_BACKENDS="$BACKEND_HINT" ;;
 esac
-# The menu: `python -m localm.setup_spec backend-menu REC` prints one
-# "number<TAB>key<TAB>label" row per entry: [1] is REC, then each backend
-# setup-llama has a build of for this OS and CPU architecture, then "own".
-BACKEND_MENU="$(.venv/bin/python -m localm.setup_spec backend-menu "$REC" 2>/dev/null || true)"
-BACKEND_MENU="${BACKEND_MENU//$'\r'/}"
+# The menu: `python -m localm.setup_spec backend-menu [cpu] --keys FILE` prints
+# the list every setup variant shows and writes one "number key" line per entry to
+# FILE: the builds setup-llama has for this OS and CPU architecture, worded for the
+# card of this machine, then "own". A further word on a line is an option for
+# setup-llama ("--keep-choice"). "own-build" is the user's own build that is
+# installed and stays.
+MENU_KEYS=.venv/localm-menu-keys.txt
+rm -f "$MENU_KEYS"
 say ""
-say "  Native inference runtime (llama.cpp). Recommended for your hardware: $REC"
+say "  Native inference runtime (llama.cpp) - press Enter for [1]:"
+# shellcheck disable=SC2086
+.venv/bin/python -m localm.setup_spec backend-menu $CPU_ONLY --keys "$MENU_KEYS" 2>/dev/null || true
+BACKEND_MENU="$(cat "$MENU_KEYS" 2>/dev/null || true)"
+BACKEND_MENU="${BACKEND_MENU//$'\r'/}"
+rm -f "$MENU_KEYS"
 BACKEND=""
+SL_OPT=""
 _last=""
-while IFS=$'\t' read -r _n _k _l; do
+while read -r _n _k _o; do
   [ -n "$_n" ] || continue
-  say "    [$_n] $_l"
   _last="$_n"
 done <<< "$BACKEND_MENU"
 if [ -z "$_last" ]; then
@@ -1062,8 +1078,8 @@ else
   say "     silent swap to a different backend)"
   # SETUP-Q: backend
   bpick="$(ask_pick "  Pick 1-$_last [1]: " 1 "$_last")"
-  while IFS=$'\t' read -r _n _k _l; do
-    if [ -n "$_n" ] && [ "$_n" = "$bpick" ]; then BACKEND="$_k"; fi
+  while read -r _n _k _o; do
+    if [ -n "$_n" ] && [ "$_n" = "$bpick" ]; then BACKEND="$_k"; SL_OPT="$_o"; fi
   done <<< "$BACKEND_MENU"
   # A number the menu did not list on this machine falls back to the recommendation.
   if [ -z "$BACKEND" ]; then
@@ -1091,12 +1107,16 @@ elif [ "$BACKEND" = own ]; then
     RUNTIME_OK=0
     RETRY_HINT=".venv/bin/localm setup-llama --backend $SL_BACKENDS"
   fi
+elif [ "$BACKEND" = own-build ]; then
+  .venv/bin/localm setup-llama --yes || handle_provision_failure \
+    ".venv/bin/localm setup-llama --backend $REC" \
+    "Your own llama.cpp build did not pass the load test. It stays installed."
 else
   SL_YES=""
   if [ "$YES" = 1 ]; then SL_YES="--yes"; fi
   # shellcheck disable=SC2086
-  .venv/bin/localm setup-llama --backend "$BACKEND" $SL_FORCE $SL_YES || handle_provision_failure \
-    ".venv/bin/localm setup-llama --backend $BACKEND --force" \
+  .venv/bin/localm setup-llama --backend "$BACKEND" $SL_FORCE $SL_OPT $SL_YES || handle_provision_failure \
+    ".venv/bin/localm setup-llama --backend $BACKEND --force${SL_OPT:+ $SL_OPT}" \
     "Provisioning the native llama.cpp runtime (--backend $BACKEND) failed during setup."
 fi
 
@@ -1302,7 +1322,8 @@ if [ "$LOCALM_BIN_OK" = 1 ]; then
   # The backend setup-llama recorded as installed, when it differs from the pick.
   INSTALLED_BACKEND="$(cut -d' ' -f1 runtime/localm_llama_runtime/lib/.localm-backend 2>/dev/null || true)"
   INSTALLED_BACKEND="${INSTALLED_BACKEND%$'\r'}"
-  if [ "$RUNTIME_OK" = 1 ] && [ "$BACKEND" != own ] && [ -n "$INSTALLED_BACKEND" ] \
+  if [ "$RUNTIME_OK" = 1 ] && [ "$BACKEND" != own ] && [ "$BACKEND" != own-build ] \
+      && [ -n "$INSTALLED_BACKEND" ] \
       && [ "$INSTALLED_BACKEND" != "$BACKEND" ]; then
     say ""
     say "  [!] The $BACKEND runtime did not load here; $INSTALLED_BACKEND is installed and in use."

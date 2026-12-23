@@ -7,11 +7,13 @@ from __future__ import annotations
 
 import json
 import re
+import socket
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
 import requests
+from urllib3.exceptions import MaxRetryError, NameResolutionError
 from click.testing import CliRunner
 
 from localm.plugins.coder.backends.http import (
@@ -74,6 +76,25 @@ class TestAOneShotThatCannotReachOrIsRefused:
         assert r.exit_code == 1
         assert "No model server answers at http://127.0.0.1:9/v1" in r.output
         assert not isinstance(r.exception, requests.ConnectionError)
+
+    @pytest.mark.parametrize("named, said", [
+        (True, "Could not reach Anthropic: the name api.anthropic.com was not found."),
+        (False, "Could not reach Anthropic: no connection to api.anthropic.com."),
+    ])
+    def test_an_unreachable_provider_is_named_without_a_local_server(
+            self, proj, monkeypatch, named, said):
+        _main._build_backend()._base_url = "https://api.anthropic.com/v1"
+        cause = NameResolutionError("api.anthropic.com", None,
+                                    socket.gaierror(11001, "getaddrinfo failed"))
+        error = requests.ConnectionError(
+            MaxRetryError(None, "/v1/messages", cause) if named
+            else "Connection refused")
+        monkeypatch.setattr(_main, "run_single_task", MagicMock(side_effect=error))
+        r = _invoke(proj, "--yes", "do x")
+        assert r.exit_code == 1
+        output = _flat(r.output)
+        assert f"{said} Check the internet connection." in output
+        assert "--no-server" not in output and "model server" not in output
 
     def test_a_server_refusal_is_one_line_not_a_crash(self, proj, monkeypatch):
         monkeypatch.setattr(_main, "run_single_task", MagicMock(

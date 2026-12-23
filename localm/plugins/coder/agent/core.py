@@ -1296,7 +1296,9 @@ class Agent(
         """Tool calls the LAST run denied for want of a confirmation, as
         ``(tool name, reason)`` in call order, minus any call that later ran
         with identical arguments. ``reason`` is ``"lenient"`` when only the
-        call's loose format required confirmation, else ``"unconfirmable"``.
+        call's loose format required confirmation, ``"localm-data"`` or
+        ``"localm-restricted"`` for a call reaching localm's own data,
+        ``"kept-job"``, ``"untrusted-content"``, else ``"unconfirmable"``.
         Per-run, like ``last_run_ok``."""
         return [(name, reason) for name, _key, reason in self._denied_unconfirmed]
 

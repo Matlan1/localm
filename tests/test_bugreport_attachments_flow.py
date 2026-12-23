@@ -196,18 +196,15 @@ def test_saving_writes_the_text_into_the_report_file(fixed_diagnostics):
     assert [p.name for p in saved] == ["01-flow.json"] and b'"note": "hello"' in saved[0].read_bytes()
 
 
-def test_a_report_over_the_server_cut_is_refused_before_anything_is_written(
+def test_a_report_longer_than_an_issue_is_saved_whole_with_its_files(
         fixed_diagnostics, monkeypatch):
-    from localm.config import home_dir
     monkeypatch.setattr(att, "REPORT_MAX_CHARS", 600)
     monkeypatch.setattr("localm.bugreport.persistence.REPORT_MAX_CHARS", 600)
-    before = sorted((home_dir() / "bug-reports").glob("*")) if (home_dir() / "bug-reports").is_dir() else []
-    with pytest.raises(att.AttachmentRefused) as e:
-        bugreport.save_user_report("chatting", what_happened="it froze " * 80,
-                                   attachments=[att.sanitize("a.txt", b"y")])
-    assert "600" in e.value.reason
-    after = sorted((home_dir() / "bug-reports").glob("*")) if (home_dir() / "bug-reports").is_dir() else []
-    assert before == after
+    path = bugreport.save_user_report("chatting", what_happened="it froze " * 80,
+                                      attachments=[att.sanitize("a.txt", b"y")])
+    text = path.read_text(encoding="utf-8")
+    assert ("it froze " * 80).strip() in text
+    assert "a.txt" in text
 
 
 # ------------------------------ staging ------------------------------

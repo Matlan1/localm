@@ -412,11 +412,11 @@ jobs:
     # hang. It finishes in a couple of minutes, so 20 fails a hang quickly.
     timeout-minutes: 20
     # Never on push; unconditional for workflow_dispatch and schedule. On a
-    # pull_request: both hosts with the `full-ci` label; without it, the Linux
-    # host only and only when the change touches the GUI or its tests (the
-    # scope step below: every repository file a tests-js test reads, checked by
-    # test_every_file_a_gui_test_reads_is_inside_the_gui_tests_scope), the
-    # Windows host skips its steps.
+    # pull_request: both hosts with the `full-ci` label; without it, both hosts
+    # only when the change touches the GUI or its tests (the scope step below:
+    # every repository file a tests-js test reads, checked by
+    # test_every_file_a_gui_test_reads_is_inside_the_gui_tests_scope). Of
+    # these files CHANGELOG.md counts on the Linux host only.
     needs: changes
     if: >-
       !cancelled() && needs.changes.outputs.run != 'false' &&
@@ -441,12 +441,9 @@ jobs:
           HOST_OS: ${{ runner.os }}
         run: |
           if [ "$EVENT" != "pull_request" ] || [ "$FULL_CI" = "true" ]; then echo "run=true" >> "$GITHUB_OUTPUT"; exit 0; fi
-          if [ "$HOST_OS" != "Linux" ]; then
-            echo "run=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::Unlabelled pull request: GUI tests run on the Linux host only."
-            exit 0
-          fi
-          if git diff --name-only HEAD^1 HEAD | grep -qE '^(localm/plugins/gui/static/|localm/plugins/builtin/[^/]+/static/|localm/plugins/builtin/[^/]+/[^/]+\.(toml|json)$|localm/settings_schema\.py$|CHANGELOG\.md$|tests-js/|package\.json|package-lock\.json|\.github/workflows/ci\.yml)'; then
+          changed=$(git diff --name-only HEAD^1 HEAD)
+          if [ "$HOST_OS" != "Linux" ]; then changed=$(sed '/^CHANGELOG\.md$/d' <<< "$changed"); fi
+          if grep -qE '^(localm/plugins/gui/static/|localm/plugins/builtin/[^/]+/static/|localm/plugins/builtin/[^/]+/[^/]+\.(toml|json)$|localm/settings_schema\.py$|CHANGELOG\.md$|tests-js/|package\.json|package-lock\.json|\.github/workflows/ci\.yml)' <<< "$changed"; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
             echo "run=false" >> "$GITHUB_OUTPUT"
@@ -938,6 +935,24 @@ jobs:
           python -m pytest "tests/test_check_llama_abi.py::TestBoundFunctionsAreExportedByTheRuntime" \
             -q -rs -p no:cacheprovider --junitxml="$RUNNER_TEMP/bound-functions.xml"
           python - "$RUNNER_TEMP/bound-functions.xml" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+          root = ET.parse(sys.argv[1]).getroot()
+          suite = root if root.tag == "testsuite" else root[0]
+          tests, skipped = int(suite.get("tests", 0)), int(suite.get("skipped", 0))
+          print(f"{tests} tests, {skipped} skipped")
+          sys.exit(1 if tests == 0 or skipped else 0)
+          PY
+
+      # The optional samplers against llama.cpp's own numbers, on the pinned build.
+      # It skips without a runtime, so a skip here fails the step.
+      - name: The optional samplers match llama.cpp on the pinned build
+        if: ${{ !cancelled() && steps.provision.outcome == 'success' }}
+        shell: bash
+        run: |
+          python -m pytest tests/test_samplers_native.py \
+            -q -rs -p no:cacheprovider --junitxml="$RUNNER_TEMP/samplers.xml"
+          python - "$RUNNER_TEMP/samplers.xml" <<'PY'
           import sys
           import xml.etree.ElementTree as ET
           root = ET.parse(sys.argv[1]).getroot()
@@ -1648,11 +1663,11 @@ jobs:
   # schedule. scripts/merge_policy.py reads those results and the change:
   # lint and mutation-scope must have succeeded; without the `full-ci`
   # label python-pr-gate must have succeeded and the change must not be a
-  # release (VERSION unchanged); with the label the test matrix and
+  # final release (VERSION unchanged, or a beta); with the label the test matrix and
   # gui-tests must have succeeded (without the label gui-tests runs its
-  # steps only for a GUI change, on the Linux host, and reads success otherwise);
+  # steps only for a GUI change, on both hosts, and reads success otherwise);
   # mutation-test must have succeeded when mutation-scope selected any
-  # shard, and must not have failed otherwise (skipped is neutral then). A release PR without the label fails here with the
+  # shard, and must not have failed otherwise (skipped is neutral then). A final release PR without the label fails here with the
   # label named; every other PR merges without the matrix. A skipped
   # required job never passes.
   merge-policy:

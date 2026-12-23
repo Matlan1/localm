@@ -1694,6 +1694,27 @@ pre:hover .canvas-btn { opacity: 1; }
 .settings-views button:focus-visible, .settings-nav-link:focus-visible {
   outline: 2px solid var(--accent); outline-offset: 1px;
 }
+.settings-help-length { display: inline-flex; align-items: center; gap: 8px; }
+.settings-help-length label { margin: 0; color: var(--text-dim); font-size: 13px; }
+.settings-help-length select {
+  background: var(--bg-input); color: var(--text); border: 1px solid var(--border);
+  border-radius: 8px; padding: 6px 8px; font-size: 13px; cursor: pointer;
+}
+.settings-help-length select:disabled { opacity: 0.5; cursor: default; }
+/* How much explanation shows. A .setting-help with a short form is followed by its
+   .setting-short, which also carries the button that opens the full text. */
+.settings-help-off .setting-help, .settings-help-off .setting-short,
+.settings-help-full .setting-short,
+.settings-help-short .setting-help.has-short:not(.open),
+.setting-help[hidden] + .setting-short,
+.setting-help.open + .setting-short .setting-short-text { display: none; }
+.setting-help-more {
+  padding: 0; border: 0; background: none; color: var(--accent);
+  font: inherit; cursor: pointer;
+}
+.setting-help-more:hover { text-decoration: underline; }
+.setting-help-more:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.setting-short-text { margin-right: 6px; }
 .settings-nav {
   display: flex; flex-wrap: wrap; gap: 0 2px; border-bottom: 1px solid var(--border);
 }
@@ -3295,6 +3316,7 @@ input.auto-detected, select.auto-detected { color: var(--text-dim); font-style: 
   #conv-search { padding: 9px 11px; font-size: 16px; }  /* 16px: no iOS zoom-on-focus */
   /* Same 16px rule for the settings search box, and full width on a phone. */
   .settings-filter { flex-basis: 100%; max-width: none; padding: 9px 11px; font-size: 16px; }
+  .settings-help-length select { font-size: 16px; }
 
   /* Touch-sized table rows and buttons. */
   .data-table .name { font-size: 15px; }
@@ -3484,6 +3506,10 @@ input.auto-detected, select.auto-detected { color: var(--text-dim); font-style: 
 .bug-attach-editor-layer { position: absolute; inset: 0; cursor: crosshair; touch-action: none; }
 .bug-attach-mark { position: absolute; background: #000; outline: 2px solid #fff; }
 #bug-review-files, #feedback-review-files, #suggestion-review-files { margin-top: 8px; }
+.bug-section { margin-top: 8px; }
+.bug-section-head { font-weight: 600; }
+.bug-section input,
+.bug-section textarea { width: 100%; }
 
 /* Workflow inputs on the media pages (app/workflow-fields.js). */
 .wf-fields { margin-top: 10px; }
@@ -3496,3 +3522,13 @@ input.auto-detected, select.auto-detected { color: var(--text-dim); font-style: 
 .wf-picker-group { font-size: 0.85em; opacity: 0.75; margin: 6px 0 2px; }
 .wf-picker-item { display: block; width: 100%; text-align: left; background: none; border: 0; padding: 3px 6px; cursor: pointer; color: inherit; }
 .wf-picker-item:hover, .wf-picker-item:focus { background: var(--hover, #8882); }
+
+/* removing models: the window's lines and the models taken off the list */
+.remove-list { max-height: 45vh; overflow: auto; }
+.remove-list p { margin: 4px 0; overflow-wrap: anywhere; }
+.remove-choice { display: flex; margin-top: 8px; }
+.remove-choice:has(:disabled) { opacity: .5; }
+.remove-list ~ .actions { display: flex; gap: 10px; margin-top: 14px; }
+#models-unload-all-btn { margin-left: auto; }
+#models-off-list { margin-top: 12px; }
+.off-list-model { display: flex; gap: 10px; align-items: center; justify-content: space-between; padding: 4px 0; }

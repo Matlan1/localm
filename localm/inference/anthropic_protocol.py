@@ -14,6 +14,7 @@ from typing import Any, AsyncIterator, Optional, Union
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from localm.inference import samplers
 from localm.inference.stop_sequences import normalize_stop
 
 _ERROR_TYPES = {
@@ -35,7 +36,7 @@ CROSS_ORIGIN_OK_PATHS = frozenset({"/v1/messages", "/v1/messages/count_tokens"})
 
 # localm chat fields a Messages request may carry; they are passed to the chat
 # route unchanged.
-CHAT_EXTRAS = ("cache_prompt",)
+CHAT_EXTRAS = ("cache_prompt", *samplers.NAMES)
 
 
 class AnthropicError(Exception):
@@ -491,7 +492,8 @@ async def message_stream(events: AsyncIterator[dict[str, Any]], *, model: str,
     ``message_start``, ``ping``, the content blocks (text, thinking, tool_use with
     its input as one ``input_json_delta``), ``message_delta`` with the stop reason
     and usage, ``message_stop``. A failed generation ends with an ``error``
-    event."""
+    event. ``message_delta`` carries ``localm_samplers`` when the chunks brought a
+    sampler report (``samplers.report_in``)."""
     def opening(name: str) -> list[bytes]:
         return [sse_event("message_start", {"type": "message_start", "message": {
                     "id": new_message_id(), "type": "message", "role": "assistant",
@@ -508,8 +510,10 @@ async def message_stream(events: AsyncIterator[dict[str, Any]], *, model: str,
     usage: Optional[dict[str, Any]] = None
     failure: Optional[str] = None
     held: Optional[str] = None
+    report: Optional[dict[str, Any]] = None
     try:
         async for ev in events:
+            report = samplers.report_in(ev) or report
             if not started:
                 started = True
                 for line in opening(model or str(ev.get("model") or "")):
@@ -582,5 +586,6 @@ async def message_stream(events: AsyncIterator[dict[str, Any]], *, model: str,
         "delta": {"stop_reason": reason,
                   "stop_sequence": stop_sequence if reason == "stop_sequence" else None},
         "usage": {"input_tokens": counts["input_tokens"],
-                  "output_tokens": counts["output_tokens"]}})
+                  "output_tokens": counts["output_tokens"]},
+        **samplers.report_field(report)})
     yield sse_event("message_stop", {"type": "message_stop"})

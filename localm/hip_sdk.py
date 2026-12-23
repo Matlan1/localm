@@ -1,7 +1,22 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """AMD's ROCm wheels for the upstream Windows ``hip`` llama.cpp build. Standard
 library only: ``localm.hwdetect`` reads it before any package is installed.
-``localm.setup_llama.pins`` re-exports both names."""
+``localm.setup_llama.pins`` re-exports both names.
+
+Also the GPU chips the upstream Linux ``hip`` build carries code for."""
+
+# llama.cpp release tag -> the GPU architectures in libggml-hip.so of its Linux
+# ROCm archive, as localm.setup_llama.card_family.runtime_kernel_targets reads
+# them from the unpacked archive. The one entry is the pinned tag.
+HIP_LINUX_CHIPS = {
+    "b13361": frozenset({
+        "gfx908", "gfx90a", "gfx942", "gfx950",
+        "gfx1010", "gfx1011", "gfx1012",
+        "gfx1030", "gfx1031", "gfx1032", "gfx1033", "gfx1034", "gfx1035", "gfx1036",
+        "gfx1100", "gfx1101", "gfx1102", "gfx1103",
+        "gfx1150", "gfx1151", "gfx1152", "gfx1200", "gfx1201", "gfx1250",
+    }),
+}
 
 # AMD's ROCm library wheels for the upstream Windows hip build. That build ships
 # ggml-hip.dll with the HIP runtime (amdhip64_7.dll, amd_comgr.dll, rocm_kpack.dll)

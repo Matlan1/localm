@@ -9,7 +9,13 @@ import re
 import sys
 import time
 from pathlib import Path
+from typing import Optional, cast
 
+import click
+
+from localm.audit import mode_at_least_as_private
+
+from .. import model_catalog
 from ..agent import Agent
 from ..agent.checkpoint import STATE_FINISHED, checkpoint_state, describe_saved_session
 from ..agent.persistence import drop_created_and_deleted
@@ -210,8 +216,12 @@ def _setup_readline(agent: Agent) -> None:
             options = [c + " " for c in _SLASH_COMMANDS if c.startswith(buf)]
         elif buf.startswith("/model "):
             try:
-                from localm.model_manager import load_registry
-                models = list(load_registry())
+                if getattr(agent.backend, "provider_key_source", None) and \
+                        agent.backend.provider_key_source() is not None:
+                    models = list(getattr(agent, "_model_choices", []))
+                else:
+                    from localm.model_manager import load_registry
+                    models = list(load_registry())
                 options = [m for m in models if m.startswith(text)]
             except Exception:
                 options = []
@@ -366,6 +376,111 @@ def _project_path(agent: Agent, arg: str) -> Path:
     return path if path.is_absolute() else agent.cwd / path
 
 
+def _print_model_list(provider, listed, current: str) -> None:
+    """The numbered models of *listed*, *current* marked."""
+    print_info(f"Models your {provider.label} key offers:")
+    apart = False
+    for number, entry in enumerate(listed.entries, 1):
+        if entry.other and not apart:
+            apart = True
+            print_info("Other models, which may not be able to chat:")
+        line = f"{number:>3}. {entry.id}"
+        if entry.label != entry.id:
+            line += f" ({entry.label})"
+        if entry.deprecated:
+            line += " deprecated"
+        if entry.id == current:
+            line += " current"
+        print_info(line)
+
+
+def _picked(backend, provider, answer: str, choices: list) -> str:
+    """The model *answer* names: a number of *choices*, or a name the provider
+    does not refuse. "" with a line saying why when it names none."""
+    if answer.isdecimal():
+        if not 1 <= int(answer) <= len(choices):
+            print_warning(f"There is no model number {answer} in the list.")
+            return ""
+        return choices[int(answer) - 1]
+    result = backend.provider_model_check(answer)
+    if result.found is False:
+        print_warning(model_catalog.unknown(
+            provider.name, answer, backend.provider_models()))
+        return ""
+    if result.found is None:
+        print_warning(f"{answer} was not checked: {result.problem}")
+    return answer
+
+
+def _remember_model(provider, model: str, private: bool) -> None:
+    """Save *model* as the provider's remembered model; in a private session say
+    that the pick is not saved."""
+    if private:
+        print_info("Privacy mode: the pick lasts for this session only.")
+        return
+    from localm.config import ConfigUnreadable
+    from localm.config_write import set_global_config_key
+    try:
+        set_global_config_key(f"coder_{provider.name}_model", model, is_owner=True)
+    except (ConfigUnreadable, OSError, TimeoutError, ValueError) as e:
+        print_warning(f"The pick was not saved: {e}")
+
+
+def ask_for_model(provider, backend, private: bool,
+                  question: str = "Which model now (number or name, blank to stop)"
+                  ) -> str:
+    """List the models the key offers and ask *question* until the answer names
+    one. Returns it, remembered unless *private*; "" for a blank answer, an
+    interrupted one, or when there is no list, which is said."""
+    listed = backend.provider_models()
+    if listed.problem:
+        print_warning(listed.problem)
+    if listed.problem or not listed.entries:
+        return ""
+    _print_model_list(provider, listed, "")
+    choices = [entry.id for entry in listed.entries]
+    model = ""
+    while not model:
+        try:
+            answer = click.prompt(
+                question, default="", show_default=False).strip()
+        except click.Abort:
+            return ""
+        if not answer:
+            return ""
+        model = _picked(backend, provider, answer, choices)
+    print_info(f"Using {model}.")
+    _remember_model(provider, model, private)
+    return model
+
+
+def _provider_model_command(agent: Agent, provider, arg: str) -> None:
+    """``/model`` on a provider session. Without *arg*, print the numbered list
+    of models the key offers; else switch to the number or name given, unless
+    the provider does not have that name. Outside privacy mode the pick is saved
+    as the provider's remembered model."""
+    backend = agent.backend
+    if not arg:
+        listed = backend.provider_models()
+        if listed.problem:
+            print_warning(listed.problem)
+            print_info(f"Model: {backend.model_id}")
+            return
+        agent._model_choices = [  # pyright: ignore[reportAttributeAccessIssue]
+            entry.id for entry in listed.entries]
+        _print_model_list(provider, listed, backend.model_id)
+        print_info("Switch with /model <number or name>.")
+        return
+    new_model = _picked(backend, provider, arg,
+                        getattr(agent, "_model_choices", []))
+    if not new_model:
+        return
+    agent.set_model(new_model)
+    print_success(f"Model switched to {new_model}.")
+    _remember_model(provider, new_model,
+                    mode_at_least_as_private(agent.mode, SessionMode.PRIVACY))
+
+
 def _handle_command(raw: str, agent: Agent) -> bool:
     """Handle a /command. Returns True if the REPL should exit."""
     parts = raw[1:].split(" ", 1)
@@ -384,7 +499,12 @@ def _handle_command(raw: str, agent: Agent) -> bool:
         print_info("Conversation cleared.")
 
     elif cmd == "model":
-        if not arg:
+        source_of = getattr(agent.backend, "provider_key_source", None)
+        found = cast("Optional[tuple]",
+                     source_of() if callable(source_of) else None)
+        if found is not None:
+            _provider_model_command(agent, found[0], arg)
+        elif not arg:
             print_info(f"Model: {agent.backend.model_id}")
         else:
             new_model = arg.strip()

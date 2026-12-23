@@ -110,11 +110,12 @@ test("Remove disables its button and shows Removing... until the job ends", asyn
   const fetchImpl = async (url, opts = {}) => {
     const u = String(url);
     if (u === "/api/models" || u.startsWith("/api/models?")) return ok(MODELS);
-    if (u === "/api/models/remove" && opts.method === "POST") return ok({ job_id: "rm1" });
+    if (u === "/api/models/remove" && opts.method === "POST") {
+      return ok({ job_id: "rm1", always: false, models: [{ name: "other-model" }] });
+    }
     return ok({});
   };
   const { window: win } = loadAppWithPages({ fetchImpl });
-  runScript(win, "confirmDanger = (t, m, l, onConfirm) => onConfirm();");
   runScript(win, "streamJob = async () => { await window.__rmGate; return { status: 'done' }; };");
   win.__rmGate = g.wait;
   await win.refreshModelsPage();
@@ -123,7 +124,9 @@ test("Remove disables its button and shows Removing... until the job ends", asyn
     .find((r) => r.querySelector(".name")?.textContent === "other-model");
   const rm = [...row.querySelectorAll("button")].find((b) => b.textContent === "remove");
   rm.onclick();
-  await tick();
+  await tick(3);
+  win.document.querySelector("#modal .btn-danger").onclick();
+  await tick(3);
   assert.equal(rm.disabled, true);
   assert.equal(rm.textContent, "Removing…");
   g.release();

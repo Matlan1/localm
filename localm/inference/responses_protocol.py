@@ -18,6 +18,7 @@ from typing import Any, AsyncIterator, Optional, Union
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from localm.inference import samplers
 from localm.inference.protocol import grammar_dropped_in, grammar_field
 
 STORE_MAX_RESPONSES = 256
@@ -45,6 +46,7 @@ CHAT_EXTRAS = (
     "top_k", "min_p", "repeat_penalty", "presence_penalty", "frequency_penalty", "seed",
     "stop", "grammar", "grammar_lazy", "grammar_triggers", "required_capabilities",
     "pin_model", "min_context", "context_reserve", "chat_template_kwargs", "cache_prompt",
+    *samplers.NAMES,
 )
 
 
@@ -478,7 +480,9 @@ class _Events:
 async def response_stream(shell: Shell, events: AsyncIterator[dict[str, Any]],
                           on_done=None) -> AsyncIterator[bytes]:
     """Translate chat-completion chunks into the Responses event stream.
-    *on_done*, when given, is called with the final Response object."""
+    *on_done*, when given, is called with the final Response object, which carries
+    ``localm_samplers`` when the chunks brought a sampler report
+    (``samplers.report_in``)."""
     ev = _Events()
     model = str(shell.req.model or "")
     output: list[dict[str, Any]] = []
@@ -488,6 +492,7 @@ async def response_stream(shell: Shell, events: AsyncIterator[dict[str, Any]],
     usage: Any = None
     failure: Optional[str] = None
     dropped = False
+    report: Optional[dict[str, Any]] = None
     held: Optional[str] = None
     held_lp: list[dict[str, Any]] = []
     waiting: list[dict[str, Any]] = []
@@ -561,6 +566,7 @@ async def response_stream(shell: Shell, events: AsyncIterator[dict[str, Any]],
 
     try:
         async for chunk in events:
+            report = samplers.report_in(chunk) or report
             if not started:
                 model = str(chunk.get("model") or model)
                 for line in start():
@@ -639,6 +645,7 @@ async def response_stream(shell: Shell, events: AsyncIterator[dict[str, Any]],
                            output=output, usage=usage,
                            incomplete="max_output_tokens" if incomplete else None,
                            grammar_dropped=dropped)
+    final.update(samplers.report_field(report))
     if on_done is not None:
         on_done(final)
     yield ev("response.incomplete" if incomplete else "response.completed", response=final)

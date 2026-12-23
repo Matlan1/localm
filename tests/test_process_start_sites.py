@@ -69,6 +69,7 @@ TOOLS = {
     "localm/browser/provision.py:_stream_install:Popen": "playwright install",
     "localm/discover.py:_list_gpus_probe:Popen": "nvidia-smi",
     "localm/discover.py:nvidia_smi_used_by_bus:Popen": "nvidia-smi",
+    "localm/hwdetect.py:_nvidia_smi_cards:Popen": "nvidia-smi",
     "localm/media/managed_comfy_provision.py:_run:Popen": "git, uv, pip",
     "localm/model_manager/model_packages.py:_stream:Popen": "uv, pip",
     "localm/plugins/coder/hooks.py:run_hook:Popen": "a hook command",

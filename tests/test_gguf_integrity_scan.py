@@ -922,7 +922,8 @@ def test_a_hostile_template_folder_stays_within_the_lint_budget(tmp_path, monkey
     real_read = _P.read_text
 
     def _counting_read(self, *a, **k):
-        reads.append(self.name)
+        if folder in self.parents:
+            reads.append(self.name)
         return real_read(self, *a, **k)
     monkeypatch.setattr(_P, "read_text", _counting_read)
     rep = model_scan.scan_model_path(folder)

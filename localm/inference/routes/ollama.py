@@ -449,9 +449,13 @@ def register(app: FastAPI, ctx) -> None:
             raise P.OllamaError(400, validation_text(exc.errors())) from None
         derived = derived_request(
             request, "/v1/completions", json.dumps(plan.body).encode("utf-8"))
-        inner = await _endpoint(request.app, "/v1/completions")(completion_req, derived)
+        reported = Response()
+        inner = await _endpoint(request.app, "/v1/completions")(
+            completion_req, derived, reported)
         if not isinstance(inner, Response):
-            inner = JSONResponse(inner)
+            inner = JSONResponse(inner, headers={
+                k: v for k, v in reported.headers.items()
+                if k.lower().startswith("x-localm-")})
         return await _reply(inner, plan, kind, name, started)
 
     async def _reply(inner: Response, plan: P.Plan, kind: str, name: str,

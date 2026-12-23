@@ -142,9 +142,10 @@ it ran; skipped is neutral then) and, on a PR without the `full-ci` label,
 `python-pr-gate` and `python-pr-gate-windows` succeeded and the change is not
 a release (`VERSION` unchanged); on a PR with the label, when the `test` matrix and `gui-tests`
 succeeded. `gui-tests` runs on both hosts on a pull request that
-carries the label; without it, on the Linux host only, and only when the
-change touches the GUI, its tests, or a file they read (a built-in plugin's
-`static/` folder or manifest, `localm/settings_schema.py`, `CHANGELOG.md`). The two-platform matrix runs at release, not on
+carries the label; without it, on both hosts when the change touches the GUI,
+its tests, or a file they read (a built-in plugin's `static/` folder or
+manifest, `localm/settings_schema.py`), and on the Linux host only when
+`CHANGELOG.md` is the only such file. The two-platform matrix runs at release, not on
 an ordinary pull request: a release PR without the label fails
 `merge-policy` with the label named, and every other PR merges on the four
 cheap jobs. Adding the label to an open PR leaves the earlier unlabelled
@@ -292,7 +293,8 @@ macOS; no llama-cpp-python). Key behaviour:
   sampled with its own sampler (so a grammar binds only its own reply) and each
   keeping its own cached prefix. See [llamacpp-binding.md](https://github.com/Matlan1/localm/blob/master/docs/llamacpp-binding.md).
 - **Sampler chain**: grammar (GBNF), repetition penalty, top-k, top-p,
-  min-p, temperature, dist; greedy when temperature is 0.
+  min-p, temperature, dist; greedy when temperature is 0. A request can add DRY,
+  top-n-sigma, typical, XTC, dynamic temperature, adaptive-p or mirostat.
 - **Multi-Token Prediction (MTP) speculative decoding**: a model trained
   with its own next-n draft head can draft tokens and verify them in one
   batch through a dedicated draft context, instead of a separate draft model. Off

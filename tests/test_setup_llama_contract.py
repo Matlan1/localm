@@ -437,10 +437,10 @@ Options:
                                   on both Windows and Linux (self-contained, falls back to vulkan if
                                   the driver is too old); the self-contained ROCm build for AMD on
                                   Windows (RX 6000, 7000, 9000 and the other families it is built
-                                  for); hip for AMD elsewhere when a system ROCm/HIP toolkit is
-                                  detected; sycl for Intel on Windows (self-contained); vulkan for
-                                  Intel on Linux and for AMD with no toolkit detected; cpu if no
-                                  GPU.
+                                  for); hip for AMD elsewhere when a system ROCm 7 or newer is
+                                  installed; sycl for Intel on Windows (self-contained); vulkan for
+                                  Intel on Linux and for AMD without it, and when the GPU cannot be
+                                  read; cpu if no GPU.
   --url TEXT                      Override with an explicit prebuilt archive URL.
   --sha256 TEXT                   Expected sha256 of the downloaded archive. When given, the
                                   download is refused unless its digest matches (opt-in integrity
@@ -706,7 +706,7 @@ def test_windows_amd_rocm_provision_keeps_blas_kernel_layout(world, pin, note):
         _in_order(r.text, note, "Backend: amd-rocm")
     else:
         assert "Note:" not in r.text
-    _in_order(r.text, "Backend: amd-rocm (self-contained AMD ROCm build (RX 6000 / 7000 / 9000))",
+    _in_order(r.text, "Backend: amd-rocm (self-contained AMD ROCm build for this card's family)",
               f"Downloading {urls[name]}", f"Downloading {cpu_url}",
               f"CPU backend: ggml-cpu-haswell from llama.cpp {sl._ROCM_CPU_TAG} (SIMD), "
               "replacing the amd-rocm build's own", "OK - amd-rocm runtime loads on this machine.")
@@ -1204,7 +1204,7 @@ def test_nothing_loading_raises_a_reportable_error_naming_every_attempt(world):
 
 
 @pytest.mark.parametrize("vendors, lines", [
-    (["amd"], ["Heads up: Picked cuda but detected amd. Proceeding. Hardware must be present.",
+    (["amd"], ["Heads up: cuda needs an NVIDIA card. This PC has: AMD graphics chip. Going on with your choice; it is tested after the download.",
                "Could not run nvidia-smi - this machine looks like AMD, not NVIDIA."]),
     ([], ["Could not run nvidia-smi - no NVIDIA driver detected here (or it is not on PATH)."]),
 ])

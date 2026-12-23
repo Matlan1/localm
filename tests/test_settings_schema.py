@@ -276,6 +276,9 @@ HOST_PATH_OWNER_KEYS = {"comfy_output_dir"}
 # auth).
 LOAD_PATH_OWNER_KEYS = {"embedding_model", "spec_draft_model"}
 
+# Which paid model the owner's saved provider key is billed for.
+PAID_MODEL_OWNER_KEYS = {"coder_anthropic_model", "coder_openai_model"}
+
 # Controls whose only job is to be restrictive, so CLEARING one widens reach.
 GUARD_OWNER_KEYS = {
     "require_auth",                 # latent fail-closed switch (see the field comment)
@@ -315,7 +318,7 @@ def test_admin_only_keys_lists_the_owner_only_settings():
     assert ss.admin_only_keys() == (
         RAG_OWNER_KEYS | OUTBOUND_OWNER_KEYS | EXEC_OWNER_KEYS
         | PRIVACY_OWNER_KEYS | GUARD_OWNER_KEYS | LOAD_PATH_OWNER_KEYS
-        | HOST_PATH_OWNER_KEYS | _NEWLY_OWNER_ONLY
+        | HOST_PATH_OWNER_KEYS | PAID_MODEL_OWNER_KEYS | _NEWLY_OWNER_ONLY
         | {"hf_trust_remote_code"}
         | {"net_allow_private", "cors_origins"}
         # allowed_hosts decides which Host names the DNS-rebinding guard accepts.
@@ -348,7 +351,7 @@ def test_admin_only_keys_lists_the_owner_only_settings():
         | {"allow_network_drives"}
         # How the Settings page looks to the owner; any other key keeps its own
         # choice in the browser.
-        | {"settings_view", "settings_custom"}
+        | {"settings_view", "settings_custom", "settings_help"}
         # Optional HF/CivitAI credentials (ADR-0015).
         | MODEL_SOURCE_CREDENTIAL_KEYS
         # The GUI-settable server bind + TLS trio.

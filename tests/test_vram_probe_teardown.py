@@ -53,9 +53,9 @@ def test_reset_waits_for_a_running_probe(held_probe, monkeypatch, tmp_path):
 
 def test_reset_names_a_probe_that_will_not_end(held_probe, monkeypatch):
     release, _ = held_probe
-    monkeypatch.setattr(sysstats, "_VRAM_PROBE_JOIN_S", 0.2)
     sysstats._vram()
-    with pytest.raises(RuntimeError, match="localm-vram-probe"):
+    with monkeypatch.context() as m, pytest.raises(RuntimeError, match="localm-vram-probe"):
+        m.setattr(sysstats, "_VRAM_PROBE_JOIN_S", 0.2)
         sysstats._reset_vram_probe_cache()
     release.set()
     sysstats._reset_vram_probe_cache()

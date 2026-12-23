@@ -15,6 +15,13 @@ name = "RATE_LIMIT"
 namespace_id = "400"
 simple = { limit = 20, period = 60 }
 
+# Files of a report (attachments.js): one per started megabyte uploaded and one per file
+# filed, per client IP. A report may carry 11 files of 4 MB.
+[[ratelimits]]
+name = "ATTACH_RATE_LIMIT"
+namespace_id = "402"
+simple = { limit = 120, period = 60 }
+
 # One address viewing pictures over all pictures (servePicture): 300 a minute, so one address
 # cannot take a day's share of views over many pictures. Readers behind one proxy address share it.
 [[ratelimits]]

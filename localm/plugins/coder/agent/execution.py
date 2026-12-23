@@ -1131,6 +1131,30 @@ class _ExecutionMixin:
                        summary="not run: the call holds no real values")
             return result
 
+        # A call reaching localm's own credentials or settings, decided before
+        # anything reads the file it names. A restricted session is refused it,
+        # and it is not captured as a diff.
+        data_hit = self._data_guard_verdict(call)
+        if data_hit is not None and self.restricted:
+            result = ToolResult.error(
+                f"{call.name} was not run: it reaches {data_hit}, which a "
+                "restricted session may not touch.")
+            if interactive:
+                print_tool_error(call.name, result.output)
+            return self._deny_unconfirmed(
+                call, result, "localm-restricted",
+                summary="refused: localm's own data")
+        if (data_hit is not None and self.patch_mode
+                and call.name in _PATCH_MODE_ELIGIBLE_TOOLS):
+            result = ToolResult.error(
+                f"[patch-mode] {call.name} reaches {data_hit}, which is not "
+                "captured as a diff - skipped. Turn patch mode off to run it.")
+            if interactive:
+                console.print("    [dim yellow]\\[patch-mode] skipped[/dim yellow]")
+            self._emit("tool_result", tool=call.name, ok=False,
+                       summary=f"[patch-mode] {call.name} skipped")
+            return result
+
         # A restricted session cannot create or change anything inside a
         # RESTRICTED_UNWRITABLE_DIRS directory, a folder one redirects to, or a
         # file with another hard link. Checked ahead of the patch-mode
@@ -1174,17 +1198,25 @@ class _ExecutionMixin:
                            summary=f"outside scope '{self.scope}'")
                 return result
 
+        # A write tool's target outside the working folder is refused here, before
+        # anything reads it for a diff, a check or an undo copy.
+        if call.name in _UNDOABLE_TOOLS:
+            outside = self._outside_write_target(call)
+            if outside is not None:
+                result = self._track_tool_failure(call, ToolResult.error(outside))
+                if interactive:
+                    print_tool_error(call.name, result.output)
+                self._emit("tool_result", tool=call.name, ok=False,
+                           summary="not run: outside the working folder")
+                return result
+
         # A whole-file write that would lose text of the file is not run, and is
-        # not captured as a diff either.
-        lost = self._overwrite_loss(call)
-        if lost is not None:
-            result = self._track_tool_failure(call, ToolResult.error(lost))
-            self._audit.notice("write_would_lose_text", lost)
-            if interactive:
-                print_tool_error(call.name, result.output)
-            self._emit("tool_result", tool=call.name, ok=False,
-                       summary="not run: the write would lose text of the file")
-            return result
+        # not captured as a diff either. The answer quotes the file, so a call
+        # reaching localm's own data is checked after its approval.
+        if data_hit is None:
+            refused_loss = self._refuse_lost_text(call, interactive)
+            if refused_loss is not None:
+                return refused_loss
 
         # Patch-mode: intercept write tools, accumulate diffs, do not touch disk.
         # A write tool the interceptor cannot express as a diff must NOT fall
@@ -1275,9 +1307,8 @@ class _ExecutionMixin:
                                    f"({refusal.rule})")
                 return result
 
-        # A call reaching localm's own credentials or settings needs an explicit
-        # approval of this exact call, under auto_approve too.
-        data_hit = self._data_guard_verdict(call)
+        # A call reaching localm's own data (data_hit) needs an explicit approval
+        # of this exact call, under auto_approve too.
         # Stopping a job the user kept running, or one another run started,
         # needs an explicit approval of this exact call naming that job, under
         # auto_approve too.
@@ -1608,6 +1639,11 @@ class _ExecutionMixin:
                            summary=summary)
                 return result
 
+        if data_hit is not None:
+            refused_loss = self._refuse_lost_text(call, interactive)
+            if refused_loss is not None:
+                return refused_loss
+
         # Snapshot file content before undoable writes so /undo can restore it and
         # the changed-files tracker can diff against the original. A list, because
         # edit_files targets several files in one call and needs one undo entry
@@ -1661,10 +1697,11 @@ class _ExecutionMixin:
                 or call.name in _BROWSER_TOOLS \
                 or call.name == "search_tools":
             args["_session"] = self
-        # search_replace and the diagnosed file tools are told whether this session
-        # is restricted. Injected after the copy, so a model-supplied "_restricted"
+        # search_replace, the git reads and the diagnosed file tools are told
+        # whether this session is restricted. Injected after the copy, so a model-supplied "_restricted"
         # cannot win.
-        if call.name == "search_replace" or call.name in DIAGNOSED_TOOLS:
+        if (call.name in ("search_replace", "git_status", "git_diff", "git_log")
+                or call.name in DIAGNOSED_TOOLS):
             args["_restricted"] = self.restricted
         # In patch mode the read tools see the session's captured writes; outside
         # it they get None.
@@ -1851,7 +1888,9 @@ class _ExecutionMixin:
         return ToolResult(ok=True, output=note, summary=f"{rel} - unchanged, not resent")
 
     def _deny_unconfirmed(self, call: ToolCall, result: ToolResult,
-                          reason: str) -> ToolResult:
+                          reason: str,
+                          summary: str = "denied: confirmation required, none available",
+                          ) -> ToolResult:
         """Record that *call* needed a confirmation nobody could give, so the
         run's denial record, audit trail and event stream carry it, and return
         *result* as the call's answer."""
@@ -1859,8 +1898,7 @@ class _ExecutionMixin:
         with self._denied_lock:
             self._denied_unconfirmed.append((call.name, _call_key(call), reason))
         self._audit.notice("confirmation_denied", result.output)
-        self._emit("tool_result", tool=call.name, ok=False,
-                   summary="denied: confirmation required, none available")
+        self._emit("tool_result", tool=call.name, ok=False, summary=summary)
         return result
 
     def _record_captured_file(self, path_arg: str, tool: str) -> None:
@@ -1891,6 +1929,50 @@ class _ExecutionMixin:
             if agent.detached:
                 break
             agent = getattr(agent, "parent", None)
+
+    def _unasked_read_target(self, path: str) -> Optional[Path]:
+        """The file ``read_file`` would read for *path* without asking anyone, or
+        None: ``read_file`` is disabled, *path* leaves the working folder or the
+        scope, or it reaches localm's own data. A read made beside a tool call
+        (a preview, a hint) goes through this. Never raises."""
+        from ..tools.files import _confine
+        call = ToolCall(name="read_file", args={"path": path}, raw="", start=0, end=0)
+        try:
+            if ("read_file" in self.disabled_tools
+                    or (getattr(self, "scope", None) and self._scope_violation(call) is not None)
+                    or self._data_guard_verdict(call) is not None):
+                return None
+            return _confine(self.cwd, path)
+        except Exception as exc:
+            from localm.debuglog import logger
+            logger.debug("coder: %r is not read beside its call: %s", path, exc)
+            return None
+
+    def _outside_write_target(self, call: ToolCall) -> Optional[str]:
+        """Why a target of the write *call* leaves the working folder, or None
+        when all of them lie inside it. No file outside it is opened."""
+        from ..tools.files import _confine
+        for value in _call_target_paths(call.name, call.args):
+            try:
+                _confine(self.cwd, value)
+            except PermissionError as exc:
+                return str(exc)
+        return None
+
+    def _refuse_lost_text(self, call: ToolCall,
+                          interactive: bool) -> Optional[ToolResult]:
+        """The answer to a ``write_file`` *call* that would lose text of the file
+        (see :meth:`_overwrite_loss`), audited and emitted, or None."""
+        lost = self._overwrite_loss(call)
+        if lost is None:
+            return None
+        result = self._track_tool_failure(call, ToolResult.error(lost))
+        self._audit.notice("write_would_lose_text", lost)
+        if interactive:
+            print_tool_error(call.name, result.output)
+        self._emit("tool_result", tool=call.name, ok=False,
+                   summary="not run: the write would lose text of the file")
+        return result
 
     def _overwrite_loss(self, call: ToolCall) -> Optional[str]:
         """Why the ``write_file`` *call* is refused for losing text of the file
@@ -2430,12 +2512,17 @@ class _ExecutionMixin:
         if result.ok:
             window.append(None)
             return
+        from ..tools.files import _confine
         path, anchor = _write_target(call)
-        overlaid = self._patch_overlay.current(self.cwd / path) if (
-            path and self.patch_mode) else None
+        try:
+            target = _confine(self.cwd, path) if path else None
+        except PermissionError:
+            target = None
+        overlaid = self._patch_overlay.current(target) if (
+            target and self.patch_mode) else None
         try:
             data = (overlaid.encode("utf-8") if overlaid is not None
-                    else (self.cwd / path).read_bytes() if path else b"")
+                    else target.read_bytes() if target else b"")
         except OSError:
             data = b""
         digest = hashlib.sha1(data).hexdigest()

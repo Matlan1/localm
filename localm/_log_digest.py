@@ -464,7 +464,7 @@ def _content_withheld_notice(n: int) -> str:
             "included in a bug report) ...")
 
 
-def build_digest(text: str, *, max_chars: int = 6000) -> str:
+def build_digest(text: str, *, max_chars: int = 6000, collapse: bool = True) -> str:
     """The full pipeline: parse -> drop chat-content records (and everything
     until resync, see _drop_content_records) -> collapse near-duplicate
     benign runs -> keep every error in full -> fit *max_chars*, trimming
@@ -487,26 +487,75 @@ def build_digest(text: str, *, max_chars: int = 6000) -> str:
         notice = _content_withheld_notice(withheld) if withheld else ""
         if not records:
             return notice
-        lines = collapse_records(records)
+        lines = (collapse_records(records) if collapse
+                 else [line for record in records for line in record["lines"]])
         digest = "\n".join(lines).strip()
         full = "\n".join(p for p in (notice, digest) if p).strip()
         if len(full) <= max_chars:
             return full
-        return _fit_budget(records, max_chars, content_notice=notice)
+        if collapse:
+            return _fit_budget(records, max_chars, content_notice=notice)
+        errors = sum(len(line) + 1 for r in records if is_error_record(r) for line in r["lines"])
+        if errors > max_chars:
+            # Repeated lines are shown once, so that no different error is left out.
+            folded = "\n".join(p for p in (notice, "\n".join(collapse_records(records))) if p)
+            if len(folded) <= max_chars:
+                return folded
+        return _without_oldest(records, max_chars, content_notice=notice)
     except Exception:
         return ""
 
 
-def fit_digest(digest: str, max_chars: int) -> str:
-    """*digest* (``build_digest``'s text) in at most *max_chars* characters:
-    as it is when it fits, else with the oldest benign lines left out first and
-    errors kept (``_fit_budget``)."""
-    if len(digest) <= max_chars:
-        return digest
-    lines = digest.splitlines()
-    notice = lines[0] if lines[0].startswith("... (") else ""
-    return _fit_budget(parse_records("\n".join(lines[1:] if notice else lines)),
-                       max_chars, content_notice=notice)
+def _left_out_notice(n: int, every_error: bool) -> str:
+    kept = " Every error is kept." if every_error else ""
+    return f"... ({n} older log lines are not shown and are not sent.{kept}) ..."
+
+
+def _newest_lines(lines: list, room: int, *, cut: bool) -> list:
+    """The last of *lines* that fit *room* characters with their line ends; with
+    *cut*, the end of the last line when not even that line fits."""
+    kept: list = []
+    for line in reversed(lines):
+        if len(line) + 1 > room:
+            if cut and not kept and room > 1:
+                kept.append(line[1 - room:])
+            break
+        kept.append(line)
+        room -= len(line) + 1
+    return kept[::-1]
+
+
+def _without_oldest(records: list[LogRecord], max_chars: int, *,
+                    content_notice: str = "") -> str:
+    """*records* uncollapsed and in order without the oldest routine lines, so
+    that the text fits *max_chars*; a first line says how many were left out.
+    When the errors alone do not fit, only the most recent errors stay."""
+    total = sum(len(r["lines"]) for r in records)
+    room = max_chars - len(_left_out_notice(total, True)) - len(content_notice) - 2
+    errors = {i for i, r in enumerate(records) if is_error_record(r)}
+    sizes = [sum(len(line) + 1 for line in r["lines"]) for r in records]
+    room -= sum(sizes[i] for i in errors)
+    if room < 0:
+        fitted = _fit_budget(records, max_chars - len(_left_out_notice(total, True)) - 1,
+                             content_notice=content_notice)
+        lost = "omitted for space" in fitted or _TRUNCATED_MARK in fitted
+        shown = sum(1 for line in fitted.split("\n") if line and not line.startswith("... ("))
+        return f"{_left_out_notice(total - shown, not lost)}\n{fitted}"
+    keep = {i: records[i]["lines"] for i in errors}
+    for i in range(len(records) - 1, -1, -1):
+        if i in errors:
+            continue
+        if sizes[i] > room:
+            newest = _newest_lines(records[i]["lines"], room, cut=len(keep) == len(errors))
+            if newest:
+                keep[i] = newest
+            break
+        room -= sizes[i]
+        keep[i] = records[i]["lines"]
+    lines = [line for i in sorted(keep) for line in keep[i]]
+    dropped = total - len(lines)
+    head = [content_notice] if content_notice else []
+    return "\n".join([*head, _left_out_notice(dropped, True), *lines]).strip()
 
 
 # Marker for an error kept only in part (see _fit_budget).
@@ -541,8 +590,9 @@ def _fit_budget(records: list[LogRecord], max_chars: int, *,
     if len(errors_text) <= budget:
         # Errors fit; add back as much collapsed benign context as the
         # remaining budget allows, most-recent-first (drop the oldest first).
+        errors = set(error_idxs)
         benign_lines = collapse_records(
-            [r for i, r in enumerate(records) if i not in set(error_idxs)])
+            [r for i, r in enumerate(records) if i not in errors])
         budget_left = budget - len(errors_text) - 2
         kept: list[str] = []
         for ln in reversed(benign_lines):

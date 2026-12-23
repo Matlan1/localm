@@ -151,12 +151,9 @@ class TestInfoMarkupEscaping:
         import localm.cli.models as modelscli
         bracket_home = tmp_path / BRACKET_DROP
         bracket_home.mkdir()
-        modelscli_home_before = modelscli.HOME_DIR
-        try:
-            modelscli.HOME_DIR = bracket_home
-            res = CliRunner().invoke(main, ["info"])
-        finally:
-            modelscli.HOME_DIR = modelscli_home_before
+        monkeypatch.setattr(modelscli, "HOME_DIR", bracket_home)
+        monkeypatch.setattr(modelscli, "MODELS_DIR", bracket_home / "models")
+        res = CliRunner().invoke(main, ["info"])
         assert res.exit_code == 0, res.output
         assert str(bracket_home / "models") in res.output, (
             f"a bracketed data-dir path must survive verbatim: {res.output!r}")

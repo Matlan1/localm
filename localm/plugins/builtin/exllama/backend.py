@@ -184,9 +184,10 @@ class ExllamaBackend(BaseBackend):
         return runner.streams_waiting if runner is not None else 0
 
     def unsupported_sampling(self, options: dict) -> list:
-        """None: both ExLlama samplers apply min_p and the presence and
-        frequency penalties."""
-        return []
+        """Every field of an optional sampler; both ExLlama samplers apply min_p
+        and the presence and frequency penalties."""
+        from localm.inference.samplers import VALUES
+        return [name for name in options if name in VALUES]
 
     def full_offload_vram_bytes(self) -> Optional[int]:
         """VRAM the load needs: the weights on disk plus the FP16 cache for
@@ -282,9 +283,10 @@ class ExllamaBackend(BaseBackend):
         frequency_penalty: Optional[float] = None,
         cache_prompt: bool = True,
         raw_prompt: Optional[str] = None,
+        samplers: Optional[dict] = None,
     ) -> Iterator[str]:
-        """Stream the reply from the worker. Refuses images and grammars before
-        the worker is asked; ``cache_prompt`` changes nothing; *raw_prompt* is
+        """Stream the reply from the worker. Refuses images, grammars and
+        *samplers* before the worker is asked; ``cache_prompt`` changes nothing; *raw_prompt* is
         passed on when set."""
         if messages_contain_image(messages):
             raise UnsupportedInputError(image_unsupported_message(None))
@@ -292,6 +294,9 @@ class ExllamaBackend(BaseBackend):
             raise UnsupportedInputError(AUDIO_UNSUPPORTED_MESSAGE)
         if grammar:
             raise GrammarUnsupportedError(GRAMMAR_REFUSAL)
+        if samplers:
+            raise UnsupportedInputError(
+                f"{', '.join(samplers)} cannot be applied by an ExLlama model")
         if self._runner is None or not self.loaded:
             raise RuntimeError("Model not loaded - call load() first")
         self.last_finish_reason = "stop"

@@ -201,6 +201,7 @@ _KERNEL_ROUTES = {
     ("api", "GET", "/v1/server/stall-stacks"): ("scope:admin",),
     ("api", "POST", "/api/bug-report"): ("scope:config:write",),
     ("api", "POST", "/api/feedback"): ("scope:config:write",),
+    ("api", "POST", "/api/bug-report/edit"): ("scope:config:write",),
     ("api", "POST", "/api/bug-report/send"): ("scope:config:write",),
     ("api", "GET", "/api/bug-report/attachments/capability"): ("scope:config:write",),
     ("api", "POST", "/api/bug-report/attachments"): ("scope:config:write",),
