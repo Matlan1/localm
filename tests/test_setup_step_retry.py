@@ -251,6 +251,76 @@ def test_bat_a_crashed_data_folder_record_is_not_success(tmp_path):
 
 
 # --------------------------------------------------------------------------- #
+# uv itself could not be downloaded
+# --------------------------------------------------------------------------- #
+
+def _block(text: str, start: str, end: str) -> str:
+    i = text.index(start)
+    return text[i:text.index(end, i + len(start))]
+
+
+@windows_only
+@pytest.mark.parametrize("name", ["setup.bat", "setup-gui.bat"])
+def test_bat_why_uv_could_not_be_downloaded_is_kept(tmp_path, name):
+    text = (ROOT / name).read_text(encoding="utf-8", errors="replace")
+    line = next(ln for ln in text.splitlines() if ln.startswith("powershell -NoProfile") and "exit 61" in ln)
+    line = line.replace("https://github.com/astral-sh/uv/releases/download/", "http://127.0.0.1:9/")
+    assert "github.com" not in line
+    if name == "setup.bat":
+        refused = (_block(text, "\n:uv_refused\n", "\nexit /b 1") + "\nexit /b 0\n"
+                   + _block(text, "\n:record_file\n", "goto :eof") + "goto :eof\n"
+                   ":jr\ngoto :eof\n:uv_manual_hint\ngoto :eof\n:offer_report\ngoto :eof\n")
+    else:
+        refused = (_block(text, "\n:uv_refused\n", "\n:open_window\n").replace("exit /b 1", "exit /b 0")
+                   + "\n:notify\ngoto :eof\n")
+    probe = tmp_path / "probe.bat"
+    probe.write_text(("@echo off\nsetlocal DisableDelayedExpansion\n"
+                      'set "STMP=.localm-setup-tmp"\nmkdir "%STMP%"\n'
+                      'set "FAILLOG=.localm-setup-failure.log"\nset "UVSTEP=uv-portable"\n'
+                      'set "UV_INSTALLER_VERSION=0.0.0"\n' + line + "\n"
+                      'set "UVRC=%errorlevel%"\necho RC=%UVRC%\ngoto uv_refused\n' + refused
+                      ).replace("\r\n", "\n").replace("\n", "\r\n"), encoding="utf-8")
+    result = subprocess.run(["cmd", "/c", str(probe)], cwd=str(tmp_path), capture_output=True,
+                            text=True, errors="replace", timeout=120, stdin=subprocess.DEVNULL,
+                            creationflags=subprocess.CREATE_NO_WINDOW)
+    assert "RC=61" in result.stdout, (result.stdout, result.stderr)
+    kept = _record(tmp_path)
+    assert "=== setup step: Installing uv" in kept, (result.stdout, result.stderr)
+    assert "connect" in kept.lower(), kept
+
+
+@needs_bash
+@pytest.mark.parametrize("name", ["setup.sh", "setup-gui.sh"])
+def test_sh_why_uv_could_not_be_downloaded_is_kept(tmp_path, name):
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    curl = tools / "curl"
+    curl.write_text('#!/bin/sh\necho "curl: (7) Failed to connect to the server" >&2\nexit 7\n',
+                    encoding="utf-8", newline="\n")
+    curl.chmod(0o755)
+    source = (ROOT / name).read_text(encoding="utf-8")
+    fetch = _block(source, "fetch_uv_installer() {", "\n}\n") + "\n}\n"
+    script = 'set -euo pipefail\nUV_INSTALLER_VERSION=0.0.0\nsay() { printf "%s\\n" "$*"; }\n' + fetch
+    if name == "setup.sh":
+        script += ('FAILLOG=".localm-setup-failure.log"\nUVSTEP=uv-portable\n'
+                   "jr() { :; }\nuv_manual_hint() { :; }\noffer_report() { :; }\n"
+                   + _block(source, "record_text() {", "\n}\n") + "\n}\n"
+                   + 'UV_REFUSED=0\nfetch_uv_installer "$PWD/installer.sh" || UV_REFUSED=1\n'
+                   + _block(source, '  if [ "$UV_REFUSED" = 1 ]; then', "\n  fi\n") + "\n  fi\n")
+    else:
+        script += _block(source, "run_uv_installer() {", "\n}\n") + "\n}\nrun_uv_installer\n"
+    env = dict(os.environ)
+    env["PATH"] = str(tools) + os.pathsep + env.get("PATH", "")
+    result = subprocess.run([find_bash(), "-c", script], cwd=str(tmp_path), env=bash_env(env),
+                            capture_output=True, text=True, encoding="utf-8", errors="replace",
+                            timeout=120)
+    assert result.returncode == 1, (result.stdout, result.stderr)
+    kept = _record(tmp_path)
+    assert "=== setup step: Installing uv" in kept, (result.stdout, result.stderr)
+    assert "curl: (7) Failed to connect" in kept
+
+
+# --------------------------------------------------------------------------- #
 # The window
 # --------------------------------------------------------------------------- #
 
