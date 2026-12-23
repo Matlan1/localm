@@ -63,6 +63,7 @@ def test_setup_bat_stops_only_on_a_venv_file(tmp_path, is_file):
                           capture_output=True, text=True, timeout=60,
                           creationflags=subprocess.CREATE_NO_WINDOW)
     assert (done.returncode, "went-on" in done.stdout) == ((1, False) if is_file else (0, True))
+    assert ("[!] .venv in this folder is a file" in done.stdout) == is_file
 
 
 @pytest.mark.parametrize("script, guard", [
