@@ -305,6 +305,15 @@ def test_every_scheduled_workflow_is_gated_or_named_as_looking_outward():
     assert scheduled == set(_GATED) | _UNGATED_SCHEDULED
 
 
+@pytest.mark.parametrize("name", sorted(_GATED))
+def test_only_a_night_run_is_given_a_name_of_its_own(name):
+    run_name = _norm(_workflow(name)["run-name"])
+    assert "&& 'nightly daily' ||" in run_name
+    assert run_name.endswith("|| '' }}"), run_name
+    weekly = _GATED[name][0]
+    assert (f"github.event.schedule == '{weekly}') && 'nightly weekly'" in run_name) == bool(weekly)
+
+
 @pytest.mark.parametrize("name", sorted(_CRONS))
 def test_the_crons_of_a_gated_workflow(name):
     assert [entry["cron"] for entry in _workflow(name)["on"]["schedule"]] == _CRONS[name]

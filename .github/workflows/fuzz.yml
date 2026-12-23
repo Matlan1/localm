@@ -2,7 +2,7 @@ name: Fuzz
 run-name: >-
   ${{ (inputs.nightly == 'weekly' || github.event.schedule == '17 0 * * 0,3') && 'nightly weekly' ||
   (inputs.nightly || github.event_name == 'schedule') && 'nightly daily' ||
-  github.event.pull_request.title || 'Fuzz' }}
+  '' }}
 
 # Property-based fuzzing of the untrusted-input parsers (tests/fuzz/).
 #

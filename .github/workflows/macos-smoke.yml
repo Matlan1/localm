@@ -1,7 +1,7 @@
 name: macOS smoke
 run-name: >-
   ${{ (inputs.nightly || github.event_name == 'schedule') && 'nightly daily' ||
-  github.event.pull_request.title || 'macOS smoke' }}
+  '' }}
 
 # Installs localm on an Apple Silicon runner the way setup.sh does for a user,
 # then checks the pieces a Mac user meets first: `localm doctor`, the backend

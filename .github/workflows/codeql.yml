@@ -2,7 +2,7 @@ name: CodeQL
 run-name: >-
   ${{ (inputs.nightly == 'weekly' || github.event.schedule == '13 0 * * 0') && 'nightly weekly' ||
   (inputs.nightly || github.event_name == 'schedule') && 'nightly daily' ||
-  github.event.pull_request.title || 'CodeQL' }}
+  '' }}
 
 # ADVANCED setup, replacing the repo's previous DEFAULT setup. The reason is that
 # default setup has no config file, and both knobs we need live there:

@@ -1,7 +1,7 @@
 name: Wheel smoke
 run-name: >-
   ${{ (inputs.nightly || github.event_name == 'schedule') && 'nightly daily' ||
-  github.event.pull_request.title || 'Wheel smoke' }}
+  '' }}
 
 # Builds the wheel from the checkout, installs it into a fresh virtual environment
 # next to its hash-pinned locked dependencies, starts `localm gui --no-model
