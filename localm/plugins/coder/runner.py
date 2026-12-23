@@ -55,8 +55,11 @@ class TaskResult:
     ``success`` is True only when the run completed normally AND no tool call
     was denied for want of a confirmation (see ``denied``). ``denied`` lists
     those calls as ``(tool name, reason)``, reason ``"lenient"`` (the call was
-    not in the <tool_call> format) or ``"unconfirmable"`` (the tool always
-    needs a confirmation this run could not give); a denied call that later
+    not in the <tool_call> format), ``"unconfirmable"`` (the tool always
+    needs a confirmation this run could not give), ``"kept-job"``,
+    ``"localm-data"`` (it reaches localm's own data, which needs an approval)
+    or ``"localm-restricted"`` (a restricted session, refused that data);
+    ``"untrusted-content"`` too. A denied call that later
     ran with identical arguments is not listed. A sub-agent's denied calls
     are listed with their tool name prefixed ``sub-agent:``."""
     success: bool
@@ -84,6 +87,9 @@ _DENIED_REASONS = {
                       "give"),
     "kept-job": ("stopping a background job the user kept running needs the "
                  "user's approval, which an unattended run cannot give"),
+    "localm-data": ("the call reaches LocaLM's own data and needs an approval "
+                    "an unattended run cannot give"),
+    "localm-restricted": "a restricted session may not touch LocaLM's own data",
 }
 
 

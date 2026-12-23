@@ -8,7 +8,7 @@ import pytest
 from click.core import ParameterSource
 from click.testing import CliRunner
 
-from localm.plugins.coder import model_catalog
+from localm.plugins.coder import doctor, model_catalog
 from localm.plugins.coder.audit import SessionMode
 from localm.plugins.coder.cli import _main as cli_main
 from localm.plugins.coder.cli import repl
@@ -606,3 +606,17 @@ def test_only_an_interactive_start_asks(
         cli_main.main, ["--anthropic", "--cwd", str(tmp_path), *flags, *task])
     assert "ask_model" in seen, result.output
     assert seen["ask_model"] is asks
+
+
+# ---- the doctor's model line on a provider with a long list ------------------
+
+@pytest.mark.parametrize("model, status", [
+    ("claude-opus-5-6", "ok"),
+    ("claude-gone", "warn"),
+])
+def test_the_doctor_finds_a_model_beyond_the_first_page(standin, home, model, status):
+    standin.model_rows = [claude("claude-fable-9"), claude("claude-sonnet-5-6"),
+                          claude("claude-opus-5-6")]
+    standin.page_size = 1
+    found = doctor.check_model(make_anthropic_backend(model=model, api_key=KEY))
+    assert found.status == status, found.detail
