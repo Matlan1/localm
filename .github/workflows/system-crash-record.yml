@@ -1,0 +1,111 @@
+name: System crash record
+on:
+  push:
+    branches: [claude/crash-report-content]
+    paths: [".github/workflows/system-crash-record.yml"]
+permissions:
+  contents: read
+jobs:
+  look:
+    name: crash reports with the system's record (Ubuntu)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Create the project venv
+        run: python -m venv .venv && echo "$GITHUB_WORKSPACE/.venv/bin" >> "$GITHUB_PATH"
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+      - name: Install
+        run: |
+          pip install --require-hashes --no-deps -r .github/requirements/editable.txt
+          uv export --quiet --locked --no-emit-project --extra dev --extra rag -o "$RUNNER_TEMP/requirements.txt"
+          pip install --require-hashes --no-deps --no-build-isolation -r "$RUNNER_TEMP/requirements.txt"
+          pip install --no-deps --no-build-isolation -e .
+      - name: The system's crash recorder, an ordinary user, a copy that user may read
+        run: |
+          sudo apt-get -qq update && sudo apt-get -qq install -y systemd-coredump > /dev/null
+          cat /proc/sys/kernel/core_pattern; coredumpctl --version | head -1
+          sudo useradd -m plain
+          sudo cp -r "$GITHUB_WORKSPACE" /srv/localm && sudo chmod -R a+rX /srv/localm
+      - name: Crash a server and a worker, start again, show the reports
+        shell: bash
+        env:
+          ROOT: /srv/localm
+          PY: /srv/localm/.venv/bin/python
+          AS: sudo -u plain
+          ROUND: crash
+        run: |
+          set +e +o pipefail
+          {
+          # ROOT: the localm checkout; PY: its Python; AS: "sudo -u plain" or empty; ROUND: "crash" or "kill"
+          set +e +o pipefail
+          W=$(mktemp -d /tmp/localm-crash.XXXX); chmod 777 "$W"
+          cat > "$W/drive.py" <<'P'
+          import ctypes, os, sys, threading, time
+          def end():
+              from pathlib import Path
+              while not list(Path(os.environ["LOCALM_HOME"], "run").glob("server-crash.*.marker")):
+                  time.sleep(0.2)
+              time.sleep(3)
+              if os.environ["END"] == "kill":
+                  os.kill(os.getpid(), 9)
+              ctypes.CDLL(None).strlen(ctypes.c_void_p(8))
+          if os.environ.get("END"):
+              threading.Thread(target=end, name="ends-the-server").start()
+          from localm.cli import console_main
+          sys.argv = ["localm", "gui", "--no-model", "--no-browser", "--port", os.environ["PORT"]]
+          console_main()
+          P
+          cat > "$W/worker.py" <<'P'
+          import logging, os, sys, time
+          logging.basicConfig(stream=sys.stdout, format="%(levelname)s %(message)s", level=logging.INFO)
+          from localm import debuglog, voice
+          debuglog.logger.propagate = True
+          debuglog.logger.setLevel(logging.INFO)
+          if __name__ == "__main__":
+              try:
+                  voice._run_in_worker(b"x", "tiny", None, 60)
+              except voice.VoiceError as e:
+                  print("the caller gets:", e)
+              time.sleep(float(sys.argv[1]))
+          P
+          chmod 755 "$W"/*.py
+          server() {  # home port end extra-shell
+            $AS env LOCALM_HOME="$1" PORT="$2" END="$3" PYTHONPATH="$ROOT" PYTHONDONTWRITEBYTECODE=1 HOME="$1" \
+              LOCALM_CRASH_WATCHDOG=off TMPDIR="$1" bash -c "cd '$1'; $4 exec '$PY' '$W/drive.py'" > "$1.console-$5.txt" 2>&1 &
+          }
+          up() { for _ in $(seq 1 60); do curl -s -m 2 "http://127.0.0.1:$1/health" > /dev/null && return 0; sleep 0.5; done; echo "server on $1 did not start"; }
+          round() {  # name port end extra-shell
+            home="$W/$1"; mkdir "$home"; chmod 777 "$home"
+            echo '{"mode": "full", "update_url": "", "bugreport_upload_url": ""}' > "$home/config.json"; chmod 666 "$home/config.json"
+            echo; echo "################ $1"
+            server "$home" "$2" "$3" "$4" first; first=$!
+            wait $first; echo "the first server ended with exit code $?"
+            echo "left beside the marker:"; $AS ls "$home/run"
+            server "$home" "$2" "" "" second; up "$2"; sleep 1
+            report=$($AS bash -c "ls -t '$home'/bug-reports/*.md 2>/dev/null | head -1"); echo "report: $(basename "$report")"
+            text=$($AS cat "$report")
+            echo "$text" | head -10
+            echo "$text" | sed -n '/^## Native fault trace/,/^## Recent log/p' | head -75
+            echo "$text" | sed -n '/^## Last activity/,/^---/p' | head -20
+            $AS env LOCALM_HOME="$home" PYTHONPATH="$ROOT" HOME="$home" "$PY" -m localm stop --all 2>&1 | tail -1
+            sleep 2; echo "after a clean stop:"; $AS ls "$home/run"; tail -3 "$home.console-second.txt"
+          }
+          $AS env PYTHONPATH="$ROOT" HOME="$W" "$PY" -c 'import localm.cli, fastapi, os; print("Python and LocaLM are there for user", os.getuid())' || AS=""
+          FAULT=segv; [ "$ROUND" = kill ] && FAULT=kill
+          round crash-in-a-library 8151 $FAULT ""
+          round no-crash-file-allowed 8152 $FAULT "ulimit -c 0;"
+          round killed 8153 kill ""
+          echo; echo "################ a worker that crashes"
+          home="$W/worker"; mkdir "$home"; chmod 777 "$home"; echo '{"mode": "full"}' > "$home/config.json"
+          M=abort; WAIT=20; [ "$ROUND" = kill ] && { M=exit; WAIT=1; }
+          $AS env LOCALM_HOME="$home" HOME="$home" PYTHONPATH="$ROOT" LOCALM_VOICE_FAULT_FOR_TEST=$M TMPDIR="$home" "$PY" "$W/worker.py" $WAIT 2>&1 | tail -70
+          echo "traces left: $($AS ls "$home/logs" 2>/dev/null | grep -c crash_)"
+          echo; echo "done"
+          } 2>&1 | sed -E 's/[^ (]+@[^ )]+/<address>/g'
