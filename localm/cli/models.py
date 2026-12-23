@@ -2659,6 +2659,13 @@ def _pick_provider_model(key: str) -> None:
         raise click.ClickException(str(e)) from e
     if not picked:
         console.print("Nothing changed.")
+        return
+    from rich.markup import escape
+
+    from localm.config import load_config
+    if load_config().get(key) != picked:
+        raise click.ClickException(f"{key} was not saved.")
+    console.print(f"[green]✓[/green] {escape(key)} = {escape(picked)}")
 
 
 @main.command("gpus")

@@ -180,6 +180,7 @@ def test_config_without_a_value_lists_the_models_and_saves_the_pick(
     result = config("coder_anthropic_model")
     assert result.exit_code == 0, result.output
     assert "1. claude-sonnet-5-6" in result.output
+    assert "coder_anthropic_model = claude-haiku-5-5" in result.output
     assert saved() == "claude-haiku-5-5"
 
 

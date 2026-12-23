@@ -397,9 +397,9 @@ def _print_model_list(provider, listed, current: str) -> None:
 def _picked(backend, provider, answer: str, choices: list) -> str:
     """The model *answer* names: a number of *choices*, or a name the provider
     does not refuse. "" with a line saying why when it names none."""
-    if answer.isdigit():
+    if answer.isdecimal():
         if not 1 <= int(answer) <= len(choices):
-            print_warning(f"There is no model number {answer}; /model lists them.")
+            print_warning(f"There is no model number {answer} in the list.")
             return ""
         return choices[int(answer) - 1]
     result = backend.provider_model_check(answer)

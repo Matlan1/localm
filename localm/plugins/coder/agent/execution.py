@@ -1281,10 +1281,7 @@ class _ExecutionMixin:
                 "restricted session may not touch.")
             if interactive:
                 print_tool_error(call.name, result.output)
-            self._audit.notice("data_guard_refused", result.output)
-            self._emit("tool_result", tool=call.name, ok=False,
-                       summary="refused: localm's own data")
-            return result
+            return self._deny_unconfirmed(call, result, "localm-data")
         # Stopping a job the user kept running, or one another run started,
         # needs an explicit approval of this exact call naming that job, under
         # auto_approve too.

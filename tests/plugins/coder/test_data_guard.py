@@ -292,19 +292,21 @@ def _reads(restricted: bool, path: Path, asked: list):
     agent = Agent(_StubBackend(), cwd=home_dir().parent, auto_approve=True,
                   always_confirm=set(), restricted=restricted,
                   confirm_handler=lambda call, **_kw: asked.append(call) or True)
-    return agent._execute_tool(_call("read_file", path=str(path)), interactive=False)
+    result = agent._execute_tool(_call("read_file", path=str(path)), interactive=False)
+    return result, agent.denied_unconfirmed
 
 
 @pytest.mark.parametrize("name", ["jobs/jobs.json", "config.json"])
 def test_an_owner_session_is_asked_and_a_restricted_one_is_refused(keyed, name):
     path = _protected(name)
     asked: list = []
-    assert _reads(False, path, asked).ok
+    assert _reads(False, path, asked)[0].ok
     assert len(asked) == 1
     asked = []
-    result = _reads(True, path, asked)
+    result, denied = _reads(True, path, asked)
     assert not result.ok and asked == []
     assert "restricted session" in result.output
+    assert denied == [("read_file", "localm-data")]
 
 
 @pytest.mark.parametrize("restricted", [False, True])
@@ -312,8 +314,8 @@ def test_an_ordinary_file_is_untouched_by_both(keyed, restricted):
     path = home_dir().parent / "notes.txt"
     path.write_text("hello", encoding="utf-8")
     asked: list = []
-    result = _reads(restricted, path, asked)
-    assert result.ok and asked == [], result.output
+    result, denied = _reads(restricted, path, asked)
+    assert result.ok and asked == [] and denied == [], result.output
 
 
 def test_the_approval_handler_is_asked_for_that_exact_call(keyed):
