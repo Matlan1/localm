@@ -8,6 +8,8 @@ Load it with ``python -m pytest -p tests._shard``. Options:
 * ``--shard-durations PATH``      per-test seconds used to balance the shards (default:
                                   ``tests/shard_durations_<platform>.json``). A missing file
                                   weighs every test the same.
+* ``--shard-skip PATH``           a JSON list of node ids to leave out before the split (tests
+                                  that already passed).
 * ``--shard-ids-out PATH``        write this shard's selected node ids and a digest of the
                                   whole selection as JSON.
 * ``--shard-durations-out PATH``  write the measured seconds (setup + call + teardown) of
@@ -99,6 +101,8 @@ def verify_partition(parts: list[dict], count: int) -> list[str]:
         problems.append(f"expected shards 1..{count}, got {seen_indexes}")
     if {p["count"] for p in parts} != {count}:
         problems.append(f"shards disagree about the shard count: {sorted({p['count'] for p in parts})}")
+    if len({(p.get("passed_before"), p.get("passed_sha256")) for p in parts}) > 1:
+        problems.append("shards disagree about the tests that passed earlier")
     if len({(p["all_sha256"], p["all_total"]) for p in parts}) != 1:
         problems.append("shards collected different selections")
     owner: dict[str, int] = {}
@@ -138,6 +142,7 @@ def pytest_addoption(parser):
     group.addoption("--shard", default=None, metavar="I/N", help="run shard I of N")
     group.addoption("--shard-durations", default=None, metavar="PATH")
     group.addoption("--shard-ids-out", default=None, metavar="PATH")
+    group.addoption("--shard-skip", default=None, metavar="PATH")
     group.addoption("--shard-durations-out", default=None, metavar="PATH")
 
 
@@ -158,6 +163,12 @@ def pytest_collection_modifyitems(config, items):
     durations_option = config.getoption("--shard-durations")
     path = Path(durations_option) if durations_option else default_durations_path()
     default, durations = load_durations(path)
+    skip_path = config.getoption("--shard-skip")
+    skip = set(json.loads(Path(skip_path).read_text(encoding="utf-8"))) if skip_path else set()
+    passed = [item for item in items if item.nodeid in skip]
+    if passed:
+        items[:] = [item for item in items if item.nodeid not in skip]
+        config.hook.pytest_deselected(items=passed)
     node_ids = [item.nodeid for item in items]
     owner = assign(node_ids, default, durations, count)
     kept = [item for item in items if owner[item.nodeid] == index - 1]
@@ -169,7 +180,8 @@ def pytest_collection_modifyitems(config, items):
     if out and _is_first_process(config):
         Path(out).parent.mkdir(parents=True, exist_ok=True)
         payload = {"index": index, "count": count, "all_total": len(set(node_ids)),
-                   "all_sha256": digest(node_ids), "selected": sorted(item.nodeid for item in kept)}
+                   "all_sha256": digest(node_ids), "selected": sorted(item.nodeid for item in kept),
+                   "passed_before": len(passed), "passed_sha256": digest(item.nodeid for item in passed)}
         Path(out).write_text(json.dumps(payload), encoding="utf-8")
 
 
@@ -217,7 +229,9 @@ def main(argv: Optional[list[str]] = None) -> int:
             print(f"::error::{problem}")
         if problems:
             return 1
-        print(f"{args.count} shards ran {parts[0]['all_total']} tests, each exactly once.")
+        total, before = parts[0]["all_total"], parts[0].get("passed_before", 0)
+        print(f"{args.count} shards ran {total} tests, each exactly once. "
+              f"{before} passed earlier + {total} now = {before + total} selected.")
         return 0
     measured: dict[str, float] = {}
     for directory in args.directories:

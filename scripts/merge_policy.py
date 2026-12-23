@@ -303,8 +303,10 @@ def main(argv: list[str]) -> int:
         ap.error("--mutation-modules is required (mutation-scope's `modules` output)")
     matrix_at = ""
     if args.since is not None:
-        base = json.loads(args.since.read_text(encoding="utf-8"))["base"]
-        matrix_at = "" if base == tests_since.MASTER else base
+        since = json.loads(args.since.read_text(encoding="utf-8"))
+        # A narrowed selection has no matrix behind it.
+        base = since["base"]
+        matrix_at = "" if base == tests_since.MASTER or "only" in since else base
     verdict = evaluate(args.full_ci == "true", dict(args.result), args.base, args.files,
                        args.mutation_modules, matrix_at, args.version)
     run_affected_tests._publish(render_summary(verdict))

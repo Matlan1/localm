@@ -144,12 +144,15 @@ def parse_selection(exit_status: int, stdout: str, stderr: str, repo: Path | Non
 
 
 def _run_selector(depth: int, base: str, files: list[str] | None,
-                  max_share: float | None = None) -> subprocess.CompletedProcess:
+                  max_share: float | None = None,
+                  only: list[str] | None = None) -> subprocess.CompletedProcess:
     cmd = [sys.executable, str(SELECTOR), "--why", "--depth", str(depth), "--base", base]
     if max_share is not None:
         cmd += ["--max-share", str(max_share)]
     if files is not None:
         cmd += ["--files", *files]
+    if only is not None:
+        cmd += ["--only", *only]
     return subprocess.run(cmd, cwd=str(REPO), capture_output=True, text=True,
                           encoding="utf-8", errors="replace")
 
@@ -181,26 +184,29 @@ def _base_resolves(base: str) -> bool:
                            f"{base}^{{commit}}"], capture_output=True).returncode == 0
 
 
-def select(depth: int, base: str, files: list[str] | None) -> Selection:
+def select(depth: int, base: str, files: list[str] | None,
+           only: list[str] | None = None) -> Selection:
     """The selection to run: the selector's result at *depth*, or, when that
     is wide and *depth* is above 0, its result at depth 0 if that one selects
     test files. A depth-0 retry that is nothing or failed is returned as the
     original wide result, carrying the retry as its detail. A selection still
     wide at depth 0 is selected again at depth 0 with the limit lifted to
     WHOLE_SUITE_SHARE and returned with ``over_limit`` set; only a selection
-    of every test file stays wide. Without *files*, a *base* that does not
+    of every test file stays wide. With *only*, exactly those paths count as
+    changed, each compared with *base*. Without *files*, a *base* that does not
     resolve is a failed selection: the selector would diff HEAD against itself
     and select nothing."""
     if files is None and not _base_resolves(base):
         return Selection("failed", detail=f"base ref {base!r} does not resolve in this checkout, "
                                           "so the change cannot be computed (a shallow checkout "
                                           "has no origin/master)", exit_status=1, depth=depth)
-    proc = _run_selector(depth, base, files)
+    narrowed = {} if only is None else {"only": only}
+    proc = _run_selector(depth, base, files, **narrowed)
     selection = parse_selection(proc.returncode, proc.stdout, proc.stderr, depth=depth)
     if selection.mode != "wide":
         return selection
     if depth > 0:
-        proc0 = _run_selector(0, base, files)
+        proc0 = _run_selector(0, base, files, **narrowed)
         narrower = parse_selection(proc0.returncode, proc0.stdout, proc0.stderr, depth=0)
         if narrower.mode == "selected":
             narrower.wider = selection
@@ -210,7 +216,7 @@ def select(depth: int, base: str, files: list[str] | None) -> Selection:
                             f"{narrower.detail}").strip()
         if narrower.mode != "wide":
             return selection
-    procw = _run_selector(0, base, files, WHOLE_SUITE_SHARE)
+    procw = _run_selector(0, base, files, WHOLE_SUITE_SHARE, **narrowed)
     whole = parse_selection(procw.returncode, procw.stdout, procw.stderr, depth=0)
     if whole.mode == "selected":
         whole.wider = selection
@@ -312,13 +318,15 @@ def shard_count(selection: Selection) -> int:
     return max(1, min(MAX_SHARDS, math.ceil(len(selection.paths) / FILES_PER_SHARD)))
 
 
-def _shard_args(index: int, count: int, ids_out: Path) -> list[str]:
+def _shard_args(index: int, count: int, ids_out: Path, skip: Path | None = None) -> list[str]:
     """The pytest arguments that load tests/_shard.py and run shard *index*
-    of *count*, writing its node ids to *ids_out*."""
-    return ["-p", "tests._shard", "--shard", f"{index}/{count}", "--shard-ids-out", str(ids_out)]
+    of *count*, writing its node ids to *ids_out* and leaving out the ids listed
+    in *skip*."""
+    args = ["-p", "tests._shard", "--shard", f"{index}/{count}", "--shard-ids-out", str(ids_out)]
+    return args + (["--shard-skip", str(skip)] if skip else [])
 
 
-def make_plan(selection: Selection, extra: list[str]) -> dict:
+def make_plan(selection: Selection, extra: list[str], done: dict | None = None) -> dict:
     """The plan file's content for *selection*: its mode, depth, paths, shard
     count and the rendered step summary."""
     count = shard_count(selection)
@@ -327,8 +335,13 @@ def make_plan(selection: Selection, extra: list[str]) -> dict:
         summary += (f"\nSplit into **{count} shard(s)** per platform (one per {FILES_PER_SHARD} "
                     f"selected test files, at most {MAX_SHARDS}); shard I runs the selection with "
                     f"`-p tests._shard --shard I/{count}` added.\n")
-    return {"mode": selection.mode, "depth": selection.depth, "paths": list(selection.paths),
+    plan = {"mode": selection.mode, "depth": selection.depth, "paths": list(selection.paths),
             "count": count, "summary": summary}
+    if done and selection.mode == "selected":
+        plan["done"] = done
+        plan["summary"] += (f"\nNot run again, passed before and untouched since: "
+                            f"{', '.join(f'{len(ids)} test(s) on {name}' for name, ids in done.items())}.\n")
+    return plan
 
 
 def load_plan(path: Path) -> tuple[dict | None, str]:
@@ -360,11 +373,11 @@ def load_plan(path: Path) -> tuple[dict | None, str]:
     return plan, ""
 
 
-def write_plan(selection: Selection, path: Path, extra: list[str]) -> int:
+def write_plan(selection: Selection, path: Path, extra: list[str], done: dict | None = None) -> int:
     """Write the plan for *selection* to *path*, publish its summary and the
     GITHUB_OUTPUT outputs, run nothing. 0 for a ``selected`` or ``nothing``
     plan, 1 otherwise."""
-    plan = make_plan(selection, extra)
+    plan = make_plan(selection, extra, done)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(plan, indent=1) + "\n", encoding="utf-8")
     _publish(plan["summary"])
@@ -391,7 +404,12 @@ def run_shard(plan_path: Path, index: int, out_dir: Path, extra: list[str]) -> i
         return 1
     count = plan["count"]
     out_dir.mkdir(parents=True, exist_ok=True)
-    inline = _shard_args(index, count, (out_dir / f"ids-{index}.json").resolve())
+    skip = None
+    passed = plan.get("done", {}).get("windows-latest" if sys.platform == "win32" else "ubuntu-latest")
+    if passed:
+        skip = (out_dir / f"skip-{index}.json").resolve()
+        skip.write_text(json.dumps(passed), encoding="utf-8")
+    inline = _shard_args(index, count, (out_dir / f"ids-{index}.json").resolve(), skip)
     args = [*plan["paths"], *_PYTEST_ARGS, *extra]
     status = _run_pytest(args, inline)
     lines = [f"### Affected tests, shard {index}/{count}", "",
@@ -509,12 +527,28 @@ def main(argv: list[str]) -> int:
         ap.error("--plan, --shard-out and --plan-result go with --shard or --collect")
 
     also: list[str] = []
+    only: list[str] | None = None
+    done: dict[str, list[str]] = {}
     if args.since is not None:
         since = json.loads(args.since.read_text(encoding="utf-8"))
-        args.base, also = since["base"], since["also"]
-    selection = with_also(select(args.depth, args.base, args.files), also)
+        args.base, also, only = since["base"], since["also"], since.get("only")
+        done = since.get("done", {})
+    narrowed = {} if only is None else {"only": only}
+    selection = select(args.depth, args.base, args.files, **narrowed)
+    # A narrowing is cut to the normal selection, so a later push never runs more than a first.
+    normal = None if only is None else select(args.depth, "origin/master", args.files)
+    if normal and selection.mode not in ("selected", "nothing"):
+        selection, done = normal, {}
+    elif normal and normal.mode in ("selected", "nothing"):
+        selection.paths = [p for p in selection.paths if p in normal.paths]
+        also = [p for p in also if p in normal.paths]
+        selection.mode = "selected" if selection.paths else "nothing"
+    changed, told = set(selection.paths), selection.mode in ("selected", "nothing")
+    selection = with_also(selection, also)
     if args.plan_out is not None:
-        return write_plan(selection, args.plan_out, args.pytest_args)
+        # A file the change since selects runs whole.
+        done = {n: [i for i in v if i.split("::")[0] in set(selection.paths) - changed] for n, v in done.items()}
+        return write_plan(selection, args.plan_out, args.pytest_args, done if told else None)
     cmd = pytest_args(selection, args.pytest_args)
 
     if cmd is None:
