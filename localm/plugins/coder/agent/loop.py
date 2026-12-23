@@ -559,7 +559,7 @@ def unfounded_code(text: str, cwd, read_target=None) -> list[tuple[str, list[str
             path = _confine(root, cited.replace("\\", "/"))
         except (PermissionError, OSError, ValueError):
             continue
-        if read_target is not None and read_target(str(path)) is None:
+        if read_target is not None and read_target(cited.replace("\\", "/")) is None:
             continue
         if path not in contents:
             try:

@@ -1137,7 +1137,9 @@ class _ExecutionMixin:
                 "restricted session may not touch.")
             if interactive:
                 print_tool_error(call.name, result.output)
-            return self._deny_unconfirmed(call, result, "localm-data")
+            return self._deny_unconfirmed(
+                call, result, "localm-restricted",
+                summary="refused: localm's own data")
         if (data_hit is not None and self.patch_mode
                 and call.name in _PATCH_MODE_ELIGIBLE_TOOLS):
             result = ToolResult.error(
@@ -1675,10 +1677,11 @@ class _ExecutionMixin:
                 or call.name in _BROWSER_TOOLS \
                 or call.name == "search_tools":
             args["_session"] = self
-        # search_replace and the diagnosed file tools are told whether this session
-        # is restricted. Injected after the copy, so a model-supplied "_restricted"
+        # search_replace, the git reads and the diagnosed file tools are told
+        # whether this session is restricted. Injected after the copy, so a model-supplied "_restricted"
         # cannot win.
-        if call.name == "search_replace" or call.name in DIAGNOSED_TOOLS:
+        if (call.name in ("search_replace", "git_status", "git_diff", "git_log")
+                or call.name in DIAGNOSED_TOOLS):
             args["_restricted"] = self.restricted
         # In patch mode the read tools see the session's captured writes; outside
         # it they get None.
@@ -1865,7 +1868,9 @@ class _ExecutionMixin:
         return ToolResult(ok=True, output=note, summary=f"{rel} - unchanged, not resent")
 
     def _deny_unconfirmed(self, call: ToolCall, result: ToolResult,
-                          reason: str) -> ToolResult:
+                          reason: str,
+                          summary: str = "denied: confirmation required, none available",
+                          ) -> ToolResult:
         """Record that *call* needed a confirmation nobody could give, so the
         run's denial record, audit trail and event stream carry it, and return
         *result* as the call's answer."""
@@ -1873,8 +1878,7 @@ class _ExecutionMixin:
         with self._denied_lock:
             self._denied_unconfirmed.append((call.name, _call_key(call), reason))
         self._audit.notice("confirmation_denied", result.output)
-        self._emit("tool_result", tool=call.name, ok=False,
-                   summary="denied: confirmation required, none available")
+        self._emit("tool_result", tool=call.name, ok=False, summary=summary)
         return result
 
     def _record_captured_file(self, path_arg: str, tool: str) -> None:

@@ -306,7 +306,7 @@ def test_an_owner_session_is_asked_and_a_restricted_one_is_refused(keyed, name):
     result, denied = _reads(True, path, asked)
     assert not result.ok and asked == []
     assert "restricted session" in result.output
-    assert denied == [("read_file", "localm-data")]
+    assert denied == [("read_file", "localm-restricted")]
 
 
 @pytest.mark.parametrize("restricted", [False, True])
@@ -338,7 +338,8 @@ def _overwrites_settings(**kw):
 def test_a_refused_overwrite_does_not_quote_the_file(keyed, restricted):
     agent, result = _overwrites_settings(restricted=restricted)
     assert _MARKER not in result.output
-    assert agent.denied_unconfirmed == [("write_file", "localm-data")]
+    reason = "localm-restricted" if restricted else "localm-data"
+    assert agent.denied_unconfirmed == [("write_file", reason)]
 
 
 def test_a_declined_overwrite_does_not_quote_the_file(keyed):
@@ -922,13 +923,13 @@ def test_the_preview_of_a_project_file_is_shown(keyed):
 def test_hints_read_neither_a_protected_file_nor_one_outside(keyed, where):
     cwd, path = ((home_dir().parent, home_dir() / "config.json") if where == "protected"
                  else (keyed, keyed.parent / "elsewhere.json"))
-    path.write_text('{"note": "%s",\n' % _MARKER, encoding="utf-8")
+    path.write_text('{"note" "%s"}' % _MARKER, encoding="utf-8")
     agent = Agent(_StubBackend(), cwd=cwd, auto_approve=True, always_confirm=set())
     assert agent._lines_around(str(path), _MARKER) == ""
     reads = [_call("read_file", path=str(path))]
     agent._repeat_response_count = 10
     _stops, nudge = agent._repeat_breaker("same reply", reads)
-    assert _MARKER not in nudge
+    assert _MARKER not in nudge and f"{path}: " not in nudge
     cut = agent.tool_format.placeholder("write_file")
     agent.tool_format.progress_target = lambda _text: str(path)
     assert agent._file_over_limit(cut, 1) == ""
@@ -954,6 +955,16 @@ def test_shown_code_is_checked_only_against_a_readable_file(
     assert ("not found in" in sent) is checked
 
 
+def test_shown_code_asks_about_the_path_as_cited(keyed):
+    from localm.plugins.coder.agent.loop import unfounded_code
+    (keyed / "app.py").write_text("x = 1\n", encoding="utf-8")
+    asked: list = []
+    found = unfounded_code("Here is app.py:\n```python\ndef zz_absent():\n    pass\n```",
+                           keyed, lambda path: asked.append(path) or keyed / path)
+    assert asked == ["app.py"]
+    assert found == [("app.py", ["zz_absent"])]
+
+
 def test_hints_and_previews_stay_inside_a_scope(keyed):
     note = _secret_file(keyed / "note.json")
     agent = Agent(_StubBackend(), cwd=keyed, auto_approve=True, always_confirm=set(),
@@ -964,13 +975,13 @@ def test_hints_and_previews_stay_inside_a_scope(keyed):
 
 def test_hints_still_read_a_project_file(keyed):
     note = keyed / "note.json"
-    note.write_text('{"note": "%s",\n' % _MARKER, encoding="utf-8")
+    note.write_text('{"note" "%s"}' % _MARKER, encoding="utf-8")
     agent = Agent(_StubBackend(), cwd=keyed, auto_approve=True, always_confirm=set())
     assert agent._lines_around("note.json", _MARKER).startswith(" (lines ")
     agent._repeat_response_count = 10
     _stops, nudge = agent._repeat_breaker(
         "same reply", [_call("read_file", path="note.json")])
-    assert "note.json: " in nudge
+    assert "note.json: " in nudge and _MARKER in nudge
     agent.tool_format.progress_target = lambda _text: "note.json"
     assert "tokens" in agent._file_over_limit("cut", 1)
 
@@ -1030,4 +1041,184 @@ def test_an_owner_preview_opens_no_network_path(keyed, monkeypatch):
     session._on_agent_event({"type": "tool_call", "tool": "write_file",
                              "args": {"path": "//unc-host/share/x.txt", "content": "x"}})
     assert seen == []
+
+
+@pytest.mark.parametrize("restricted, said", [
+    (True, "a restricted session may not touch LocaLM's own data"),
+    (False, "needs an approval an unattended run cannot give"),
+])
+def test_a_denied_call_says_why_in_words(keyed, restricted, said):
+    from localm.plugins.coder.runner import describe_denied
+    events: list = []
+    cfg = _protected("config.json")
+    agent = Agent(_StubBackend(), cwd=home_dir().parent, auto_approve=True,
+                  always_confirm=set(), restricted=restricted, on_event=events.append)
+    agent._execute_tool(_call("read_file", path=str(cfg)), interactive=False)
+    assert said in describe_denied(agent.denied_unconfirmed)
+    summaries = [e["summary"] for e in events if e.get("type") == "tool_result"]
+    assert summaries and ("confirmation required" in summaries[-1]) is not restricted
+
+
+def test_a_disabled_read_file_reads_nothing_beside_a_call(keyed):
+    _secret_file(keyed / "note.json")
+    agent = Agent(_StubBackend(), cwd=keyed, auto_approve=True, always_confirm=set(),
+                  disabled_tools={"read_file"})
+    assert agent._unasked_read_target("note.json") is None
+
+
+def test_a_cut_write_looks_at_nothing_outside_the_project(keyed, monkeypatch):
+    outside = _secret_file(keyed.parent / "elsewhere.json")
+    _secret_file(keyed / "note.json")
+    agent = Agent(_StubBackend(), cwd=keyed, auto_approve=True, always_confirm=set())
+    assert agent._cut_target_state("note.json") is not None
+    assert agent._cut_target_state(str(outside)) is None
+    seen = _touches(monkeypatch, "unc-host")
+    assert agent._cut_target_state("//unc-host/share/x.txt") is None
+    assert seen == []
+
+
+# --------------------------------------------------------------------------- #
+#  Git tools of a restricted session in a project inside a larger repository    #
+# --------------------------------------------------------------------------- #
+
+def _run_git(repo: Path, *args: str) -> None:
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                    "-c", "core.autocrlf=false", *args],
+                   cwd=repo, check=True, capture_output=True)
+
+
+def _repo_around(project: Path, outside: Path) -> None:
+    """A repository holding *outside* and a file of *project*: one commit for
+    each, then an uncommitted change of both that holds the marker."""
+    repo = outside.parent
+    _run_git(repo, "init", "-q")
+    inside = project / "inside.txt"
+    project.mkdir(exist_ok=True)
+    inside.write_text("one\n", encoding="utf-8")
+    outside.write_text("one\n", encoding="utf-8")
+    _run_git(repo, "add", str(inside))
+    _run_git(repo, "commit", "-q", "-m", "inside-commit")
+    _run_git(repo, "add", str(outside))
+    _run_git(repo, "commit", "-q", "-m", "only-outside-commit")
+    inside.write_text("inside-change\n", encoding="utf-8")
+    outside.write_text(_MARKER + "\n", encoding="utf-8")
+
+
+def _git_tool(project: Path, restricted: bool, name: str, **args):
+    agent = Agent(_StubBackend(), cwd=project, auto_approve=True, always_confirm=set(),
+                  restricted=restricted)
+    return agent._execute_tool(_call(name, **args), interactive=False)
+
+
+@pytest.fixture
+def nested(tmp_path):
+    project = tmp_path / "repo" / "proj"
+    project.parent.mkdir()
+    _repo_around(project, project.parent / "outside.txt")
+    return project
+
+
+@pytest.mark.parametrize("name, args, owner_sees", [
+    ("git_diff", {}, _MARKER),
+    ("git_status", {}, "outside.txt"),
+    ("git_log", {}, "only-outside-commit"),
+    ("git_diff", {"path": "../outside.txt"}, _MARKER),
+    ("git_log", {"path": "../outside.txt"}, "only-outside-commit"),
+])
+def test_a_restricted_git_read_stays_in_the_project(nested, name, args, owner_sees):
+    owner = _git_tool(nested, False, name, **args)
+    assert owner.ok and owner_sees in owner.output, owner.output
+    shared = _git_tool(nested, True, name, **args)
+    assert owner_sees not in shared.output, shared.output
+    assert shared.ok is (not args)
+
+
+@pytest.mark.parametrize("name, args, seen", [
+    ("git_diff", {}, "inside-change"),
+    ("git_diff", {"path": "inside.txt"}, "inside-change"),
+    ("git_status", {}, "inside.txt"),
+    ("git_log", {}, "inside-commit"),
+    ("git_log", {"path": "inside.txt"}, "inside-commit"),
+])
+def test_a_restricted_git_read_still_shows_the_project(nested, name, args, seen):
+    result = _git_tool(nested, True, name, **args)
+    assert result.ok and seen in result.output, result.output
+
+
+def test_a_restricted_git_path_is_taken_literally(nested):
+    result = _git_tool(nested, True, "git_diff", path="*.txt")
+    assert _MARKER not in result.output and "inside-change" not in result.output
+
+
+def test_a_restricted_git_read_leaves_out_localm_data(keyed):
+    project = home_dir().parent
+    cfg = home_dir() / "config.json"
+    cfg.parent.mkdir(exist_ok=True)
+    cfg.write_text('{"a": 1}\n', encoding="utf-8")
+    _run_git(project, "init", "-q")
+    _run_git(project, "add", "-f", str(cfg))
+    _run_git(project, "commit", "-q", "-m", "settings")
+    cfg.write_text('{"a": "%s"}\n' % _MARKER, encoding="utf-8")
+    owner = _git_tool(project, False, "git_diff")
+    assert _MARKER in owner.output, owner.output
+    for args in ({}, {"path": str(cfg)}):
+        assert _MARKER not in _git_tool(project, True, "git_diff", **args).output
+    assert "config.json" not in _git_tool(project, True, "git_status").output
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="git follows a junction, not a symlink")
+@pytest.mark.parametrize("name", ["git_diff", "git_status"])
+def test_a_restricted_git_read_does_not_follow_a_junction_out(nested, name):
+    import _winapi
+    linked = nested / "linked"
+    linked.mkdir()
+    (linked / "tracked.txt").write_text("one\n", encoding="utf-8")
+    _run_git(nested, "add", str(linked))
+    _run_git(nested, "commit", "-q", "-m", "linked-commit")
+    target = nested.parent / "elsewhere"
+    target.mkdir()
+    (target / "tracked.txt").write_text(_MARKER + "\n", encoding="utf-8")
+    (target / (_MARKER + ".txt")).write_text("x\n", encoding="utf-8")
+    (linked / "tracked.txt").unlink()
+    linked.rmdir()
+    _winapi.CreateJunction(str(target), str(linked))
+    try:
+        owner = _git_tool(nested, False, name)
+        assert _MARKER in owner.output, owner.output
+        shared = _git_tool(nested, True, name)
+        assert shared.ok and _MARKER not in shared.output, shared.output
+    finally:
+        os.rmdir(linked)
+
+
+def test_a_restricted_git_log_does_not_follow_a_move_out_of_the_folder(nested):
+    repo = nested.parent
+    moved = repo / "moved.txt"
+    moved.write_text("a\nb\nc\n", encoding="utf-8")
+    _run_git(repo, "add", str(moved))
+    _run_git(repo, "commit", "-q", "-m", "outside-history-commit")
+    _run_git(repo, "mv", str(moved), str(nested / "moved.txt"))
+    _run_git(repo, "commit", "-q", "-m", "moved-in-commit", "--", "moved.txt",
+             "proj/moved.txt")
+    _run_git(repo, "config", "log.follow", "true")
+    owner = _git_tool(nested, False, "git_log", path="moved.txt")
+    assert "outside-history-commit" in owner.output, owner.output
+    shared = _git_tool(nested, True, "git_log", path="moved.txt")
+    assert shared.ok and "moved-in-commit" in shared.output, shared.output
+    assert "outside-history-commit" not in shared.output
+
+
+def test_a_restricted_git_log_at_the_repository_root_shows_head(nested):
+    root = nested.parent
+    _run_git(root, "commit", "-q", "--allow-empty", "-m", "empty-head-commit")
+    shared = _git_tool(root, True, "git_log", n=1)
+    assert "empty-head-commit" in shared.output, shared.output
+
+
+@pytest.mark.parametrize("spelled", [".", "./", "{project}", "sub/.."])
+def test_a_restricted_git_read_takes_the_folder_by_any_name(nested, spelled):
+    (nested / "sub").mkdir()
+    result = _git_tool(nested, True, "git_diff", path=spelled.format(project=nested))
+    assert result.ok and "inside-change" in result.output, result.output
+    assert _MARKER not in result.output
 

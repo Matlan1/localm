@@ -16,7 +16,7 @@ import re
 from pathlib import Path
 from typing import Optional
 
-from .base import ToolResult, _partial_on_timeout, _truncate, run_subprocess
+from .base import ToolResult, _confine, _partial_on_timeout, _truncate, run_subprocess
 
 _NULL_DEVICE = "NUL" if os.name == "nt" else "/dev/null"
 
@@ -106,31 +106,99 @@ _PATH_UNKNOWN = ("Path not found: {path} is not in the working tree and git has 
                  "no record of it, so there is nothing to show for it.")
 
 
-def _path_unknown(cwd: Path, path: str) -> bool:
+def _restricted_pathspecs(cwd: Path, path: str) -> list[str] | ToolResult:
+    """The pathspecs a restricted session's git read is limited to: *path*, taken
+    literally, or without one (or with one naming the folder) the whole project
+    folder, in both cases without localm's data folder. Empty when the folder is
+    the repository root and nothing has to be left out. The error to answer with
+    when *path* leaves the folder or is localm's own data, or git finds no
+    repository."""
+    from localm.config import home_dir
+    from localm.pathsafe import is_unc_or_device_path
+
+    from ..data_guard import protected_file
+    try:
+        root = cwd.resolve()
+        if path and not is_unc_or_device_path(path) and (root / path).resolve() == root:
+            path = ""
+        prefix = run_git(("rev-parse", "--show-prefix"), cwd, timeout=10)
+        if not prefix.ok:
+            return ToolResult.error(str(prefix.stderr).strip() or "git found no repository")
+        target = _confine(cwd, path or ".")
+        if path and protected_file(target) is not None:
+            return ToolResult.error(
+                f"'{path}' is localm's own data, which a restricted session may "
+                "not touch.")
+        home = home_dir().resolve()
+        specs = [f":(literal){target.relative_to(root).as_posix()}" if path else "."]
+        if home == root or home in root.parents:
+            return ToolResult.error(
+                "This folder is inside localm's data folder, which a restricted "
+                "session may not touch.")
+        if root in home.parents:
+            specs.append(f":(exclude,literal){home.relative_to(root).as_posix()}")
+        if specs == ["."] and not str(prefix.stdout).strip():
+            specs = []
+    except (PermissionError, OSError, ValueError) as exc:
+        return ToolResult.error(str(exc))
+    return specs
+
+
+def _linked_out_excludes(cwd: Path, specs: list[str]) -> list[str] | ToolResult:
+    """*specs* with an exclude for every changed, deleted or untracked file they
+    cover that a junction or link takes outside the project folder."""
+    listed = run_git(("ls-files", "-z", "--modified", "--deleted", "--others",
+                      "--exclude-standard", "--", *(specs or ["."])), cwd, timeout=15)
+    if not listed.ok:
+        return ToolResult.error(str(listed.stderr).strip() or "git could not list the files")
+    out = list(specs)
+    for name in dict.fromkeys(filter(None, str(listed.stdout).split("\0"))):
+        try:
+            _confine(cwd, name)
+        except PermissionError:
+            out.append(f":(exclude,literal){name}")
+    if len(out) > len(specs) and not specs:
+        out.insert(0, ".")
+    return out
+
+
+def _path_unknown(cwd: Path, path: str, spec: str = "") -> bool:
     """True when *path* is not on disk, not tracked and in no commit's history,
-    so an empty answer for it means "no such path", not "no changes"."""
+    so an empty answer for it means "no such path", not "no changes". *spec* is
+    the pathspec git is asked with, when it is not *path* itself."""
     try:
         if (cwd / path).exists():
             return False
     except (OSError, ValueError):
         return False
-    _, tracked = _git(cwd, "ls-files", "--error-unmatch", "--", path)
+    _, tracked = _git(cwd, "ls-files", "--error-unmatch", "--", spec or path)
     if tracked:
         return False
-    out, ok = _git(cwd, "log", "-1", "--all", "--format=%h", "--", path)
+    out, ok = _git(cwd, "log", "-1", "--all", "--format=%h", "--", spec or path)
     return ok and out == "(no output)"
 
 
-def tool_git_status(cwd: Path) -> ToolResult:
-    """Return the output of `git status --short` in the working directory."""
+def tool_git_status(cwd: Path, _restricted: bool = False) -> ToolResult:
+    """Return the output of `git status --short` in the working directory; for a
+    restricted session, of the working directory only."""
     refused = _refuse_risky(cwd, "git status")
     if refused is not None:
         return refused
-    out, ok = _git(cwd, "status", "--short", "--branch")
+    args = ["status", "--short", "--branch"]
+    if _restricted:
+        specs = _restricted_pathspecs(cwd, "")
+        if not isinstance(specs, ToolResult):
+            specs = _linked_out_excludes(cwd, specs)
+        if isinstance(specs, ToolResult):
+            return specs
+        if specs:
+            args += ["--", *specs]
+    out, ok = _git(cwd, *args)
     return ToolResult(ok=ok, output=out, summary=f"git status ({len(out.splitlines())} lines)")
 
 
-def tool_git_diff(cwd: Path, path: str = "", staged: bool = False) -> ToolResult:
+def tool_git_diff(cwd: Path, path: str = "", staged: bool = False,
+                  _restricted: bool = False) -> ToolResult:
     """
     Return `git diff` output.
 
@@ -138,6 +206,8 @@ def tool_git_diff(cwd: Path, path: str = "", staged: bool = False) -> ToolResult
     ----------
     path   : limit diff to this file or directory (optional)
     staged : if True, show staged changes (`git diff --cached`)
+
+    A restricted session sees the working directory only.
     """
     refused = _refuse_risky(cwd, "git diff")
     if refused is not None:
@@ -145,25 +215,46 @@ def tool_git_diff(cwd: Path, path: str = "", staged: bool = False) -> ToolResult
     args = ["diff", "--stat", "-p"]
     if staged:
         args.append("--cached")
-    if path:
-        args += ["--", path]
+    specs = [path] if path else []
+    if _restricted:
+        limited = _restricted_pathspecs(cwd, path)
+        if not isinstance(limited, ToolResult) and not staged:
+            limited = _linked_out_excludes(cwd, limited)
+        if isinstance(limited, ToolResult):
+            return limited
+        specs = limited
+        args.append("--relative")
+    if specs:
+        args += ["--", *specs]
     out, ok = _git(cwd, *args, timeout=15)
-    if ok and path and out == "(no output)" and _path_unknown(cwd, path):
+    if ok and path and specs and out == "(no output)" and _path_unknown(cwd, path, specs[0]):
         return ToolResult.error(_PATH_UNKNOWN.format(path=path))
     out, trunc = _truncate(out)
     return ToolResult(ok=ok, output=out, summary="git diff" + (" --cached" if staged else ""), truncated=trunc)
 
 
-def tool_git_log(cwd: Path, n: int = 10, path: str = "") -> ToolResult:
-    """Return the last n commits as a compact log."""
+def tool_git_log(cwd: Path, n: int = 10, path: str = "",
+                 _restricted: bool = False) -> ToolResult:
+    """Return the last n commits as a compact log; for a restricted session, the
+    commits of the working directory only."""
     refused = _refuse_risky(cwd, "git log")
     if refused is not None:
         return refused
     args = ["log", f"--max-count={n}", "--oneline", "--decorate"]
-    if path:
-        args += ["--", path]
-    out, ok = _git(cwd, *args)
-    if ok and path and out == "(no output)" and _path_unknown(cwd, path):
+    specs = [path] if path else []
+    env = None
+    if _restricted:
+        limited = _restricted_pathspecs(cwd, path)
+        if isinstance(limited, ToolResult):
+            return limited
+        specs = limited
+        # A user's log.follow would report commits of the file under other folders.
+        env = {**os.environ, "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "log.follow",
+               "GIT_CONFIG_VALUE_0": "false"}
+    if specs:
+        args += ["--", *specs]
+    out, ok = _git(cwd, *args, env=env)
+    if ok and path and specs and out == "(no output)" and _path_unknown(cwd, path, specs[0]):
         return ToolResult.error(_PATH_UNKNOWN.format(path=path))
     return ToolResult(ok=ok, output=out, summary=f"git log -{n}")
 

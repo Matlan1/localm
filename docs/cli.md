@@ -1103,7 +1103,7 @@ installed and enabled, and are always unavailable to a restricted session -
 "a restricted session never browses" is a deliberate exclusion, not an
 oversight. See [network.md](network.md#the-browser-plugin).
 
-Six things the table cannot express, and each of them matters:
+Things the table cannot express, and each of them matters:
 
 - **`fetch_url`, `web_search`, and `browser_navigate`/`browser_click`/`browser_fill`
   follow the network policy, not this column.** They confirm when `net_mode` is
@@ -1126,9 +1126,12 @@ Six things the table cannot express, and each of them matters:
   unavailable to a shared session until it is explicitly added, so this column
   fails closed rather than open.
 - **LocaLM's own data.** A tool call that reaches LocaLM's key, settings or
-  scheduled-job files, or runs `localm key` or `localm config`, needs your
-  approval of that exact call, even with writes auto-approved, and is denied
-  when nobody can be asked. A restricted session is refused and not asked.
+  scheduled-job files, or changes a key or a setting with `localm key` or
+  `localm config`, needs your approval of that exact call, even with writes
+  auto-approved, and is denied when nobody can be asked. A restricted session
+  is refused and not asked.
+- **A restricted session stays in its project folder.** Its file and git tools
+  see that folder only, also when it lies inside a larger repository.
 - **A restricted session leaves the project's coder configuration alone.** It
   starts no MCP server, loads no plugin tools or skills, and its write tools refuse
   any path inside a `.localcoder` directory, at any depth. A `search_replace`
