@@ -15,7 +15,7 @@ from tests.test_gui import web_app  # noqa: F401
 
 def _unresolvable(*a, **kw):
     raise netpolicy.UnresolvableHost(
-        "Could not resolve 'html.duckduckgo.com' to an address; refusing the "
+        "Could not resolve 'search.example' to an address; refusing the "
         "request rather than connecting through an unvalidated re-resolution.")
 
 
@@ -32,7 +32,8 @@ def test_describe_failure_says_the_name_did_not_resolve():
 
 
 @pytest.mark.parametrize("path, body, patch, prefix", [
-    ("/api/web/search", {"query": "linz"}, "localm.netpolicy.web_search", "Search failed: "),
+    ("/api/web/search", {"query": "linz"},
+     "localm.web_retrieval.providers.search_addresses", "Search failed: "),
     ("/api/web/fetch", {"url": "https://nope.example/"}, "localm.netpolicy.fetch_text",
      "Fetch failed: "),
 ])
@@ -51,7 +52,7 @@ def test_web_routes_answer_502_for_a_name_that_does_not_resolve(
 def test_a_policy_refusal_is_still_403(web_app, monkeypatch):  # noqa: F811
     def off(*a, **kw):
         raise netpolicy.NetworkPolicyError("Network access is off.", off=True)
-    monkeypatch.setattr("localm.netpolicy.web_search", off)
+    monkeypatch.setattr("localm.web_retrieval.providers.search_addresses", off)
     with TestClient(web_app) as client:
         r = client.post("/api/web/search", json={"query": "linz"})
     assert r.status_code == 403
@@ -59,14 +60,13 @@ def test_a_policy_refusal_is_still_403(web_app, monkeypatch):  # noqa: F811
 
 def test_a_search_that_failed_everywhere_is_not_prefixed_twice(web_app, monkeypatch):  # noqa: F811
     def failed(*a, **kw):
-        raise SearchProviderError("Web search failed on every search service localm "
-                                  "tried (DuckDuckGo: timed out).")
-    monkeypatch.setattr("localm.netpolicy.web_search", failed)
+        raise SearchProviderError("No search service gave a result.")
+    monkeypatch.setattr("localm.web_retrieval.providers.search_addresses", failed)
     monkeypatch.setattr("localm.config.load_config", lambda: {})
     with TestClient(web_app) as client:
         r = client.post("/api/web/search", json={"query": "linz"})
     assert r.status_code == 502
-    assert r.json()["detail"].startswith("Web search failed on every search service")
+    assert r.json()["detail"] == "No search service gave a result."
 
 
 def test_retrieve_records_an_unresolvable_search_as_failed():
@@ -74,8 +74,8 @@ def test_retrieve_records_an_unresolvable_search_as_failed():
     R = importlib.import_module("localm.web_retrieval.retrieve")
 
     class Provider:
-        name = "duckduckgo"
-        endpoint = "https://html.duckduckgo.com/html/"
+        name = "stub"
+        endpoint = "https://search.example/q"
 
         def search(self, query, n):
             _unresolvable()

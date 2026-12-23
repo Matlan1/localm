@@ -4,11 +4,11 @@ ci.yml, and the shape of that job.
 
 The policy's contract: lint and mutation-scope must succeed on every pull
 request; without the `full-ci` label python-pr-gate must succeed and the
-change must not be a release; with the label the matrix and gui-tests must
+change must not be a final release (a beta may be); with the label the matrix and gui-tests must
 succeed; mutation-test must succeed when mutation-scope selected a mutation
 shard, and otherwise blocks when it ran and failed and is neutral when it
 was skipped; a release
-PR without the label fails with the label named, every other PR merges
+PR of a final version without the label fails with the label named, every other PR merges
 without the matrix; a skipped, failed, cancelled or missing needed job never
 passes.
 The last section binds the script to the real tree and pins the ci.yml job so
@@ -215,7 +215,31 @@ def test_only_a_named_commit_lifts_the_label_for_a_release(mp, tmp_path, base, c
     since.write_text(json.dumps({"base": base, "also": []}), encoding="utf-8")
     results = [a for job, res in GREEN_UNLABELLED.items() for a in ("--result", f"{job}={res}")]
     assert mp.main(["--full-ci", "false", "--mutation-modules", "[]", "--files", "VERSION",
-                    "--since", str(since), *results]) == code
+                    "--version", "1.2.3", "--since", str(since), *results]) == code
+
+
+@pytest.mark.parametrize("version, code", [
+    ("1.2.3b1", 0), ("1.2.3b12\n", 0), ("1.2.3", 1), ("1.2.3rc1", 1), ("1.2.3b", 1),
+    ("1.2.3b1.dev0", 1), ("", 1)])
+def test_only_a_beta_needs_no_label(mp, version, code):
+    results = [a for job, res in GREEN_UNLABELLED.items() for a in ("--result", f"{job}={res}")]
+    assert mp.main(["--full-ci", "false", "--mutation-modules", "[]", "--files", "VERSION",
+                    "--version", version, *results]) == code
+
+
+@pytest.mark.parametrize("version, ok", [("1.2.3b1\n", True), ("1.2.3\n", False)])
+def test_the_version_is_read_from_the_version_file(mp, monkeypatch, tmp_path, version, ok):
+    (tmp_path / "VERSION").write_text(version, encoding="utf-8")
+    monkeypatch.setattr(mp, "REPO", tmp_path)
+    assert mp.evaluate(False, GREEN_UNLABELLED, "origin/master", ["VERSION"]).ok is ok
+
+
+@pytest.mark.parametrize("job", ["python-pr-gate", "python-pr-gate-windows", "lint"])
+def test_a_beta_still_needs_every_other_job(mp, job):
+    changed = mp.classify(["VERSION", "CHANGELOG.md"])
+    assert mp.decide(False, GREEN_UNLABELLED, changed, beta=True).ok
+    for result in ("failure", "skipped"):
+        assert not mp.decide(False, {**GREEN_UNLABELLED, job: result}, changed, beta=True).ok
 
 
 def test_a_release_with_the_label_and_a_green_matrix_passes(mp):
@@ -400,7 +424,7 @@ def test_main_passes_an_unlabelled_trust_boundary_change_and_lists_the_category(
 
 
 def test_main_fails_an_unlabelled_release():
-    proc = _run([*_GREEN_UNLABELLED_ARGS, "--files", "VERSION", "CHANGELOG.md"])
+    proc = _run([*_GREEN_UNLABELLED_ARGS, "--version", "1.2.3", "--files", "VERSION", "CHANGELOG.md"])
     assert proc.returncode == 1, proc.stdout + proc.stderr
     assert "**FAIL**" in proc.stdout
     assert "this is a release (VERSION changed)" in proc.stdout
@@ -475,7 +499,7 @@ def test_evaluate_reads_the_change_from_git_when_no_files_are_given(mp, monkeypa
     monkeypatch.setattr(mp.affected_tests, "changed_files",
                         lambda base: (seen.setdefault("base", base) and ["VERSION"],
                                       "deadbeef"))
-    v = mp.evaluate(False, GREEN_UNLABELLED, "origin/master", None)
+    v = mp.evaluate(False, GREEN_UNLABELLED, "origin/master", None, version="1.2.3")
     assert seen["base"] == "origin/master"
     assert not v.ok and "VERSION" in v.reasons[0]
 

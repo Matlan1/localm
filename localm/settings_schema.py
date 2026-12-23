@@ -1452,10 +1452,32 @@ CORE_FIELDS: list = [
     # receive the owner's queries - the same "where does data go" boundary that
     # makes bugreport_upload_url and update_url admin_only.
     SettingField("net_search_url", Widget.TEXT, "Search backend URL",
-                 "A SearXNG instance for web search; when set, searches use "
-                 "only this service. Blank uses the built-in search: DuckDuckGo, "
-                 "then Brave Search when DuckDuckGo fails (no key needed).",
+                 "Your own SearXNG server for web search; when set, searches use "
+                 "only this one. Blank uses the search services you switched on, "
+                 "or Wikipedia until you choose.",
                  group="Network", owner="web", tier=Tier.OWNER),
+    # Also chosen in the chat's "Allow web access?" window. Owner-only like
+    # net_search_url: it names who gets the search words. Its value keeps the
+    # order it is given in (_validate_search_services).
+    SettingField("web_search_services", Widget.LIST, "Search services",
+                 "Who gets your search words. LocaLM asks the ticked ones from top "
+                 "to bottom, until one answers. Most keep the words and may use them "
+                 "to train AI. None ticked = only Wikipedia, and the chat asks you.",
+                 group="Network", owner="web", tier=Tier.OWNER,
+                 options=["parallel", "keenable", "exa", "you", "tavily", "brave",
+                          "wikipedia"]),
+    SettingField("tavily_api_key", Widget.HIDDEN, "Tavily API key",
+                 "Your own key for web search with Tavily.",
+                 group="Network", owner="web", tier=Tier.OWNER, secret=True),
+    SettingField("exa_api_key", Widget.HIDDEN, "Exa API key",
+                 "Your own key for web search with Exa.",
+                 group="Network", owner="web", tier=Tier.OWNER, secret=True),
+    SettingField("keenable_api_key", Widget.HIDDEN, "Keenable API key",
+                 "Your own key for web search with Keenable.",
+                 group="Network", owner="web", tier=Tier.OWNER, secret=True),
+    SettingField("brave_search_api_key", Widget.HIDDEN, "Brave Search API key",
+                 "Your own key for web search with Brave.",
+                 group="Network", owner="web", tier=Tier.OWNER, secret=True),
     # owner="core", not "web": this is the GUI's own renderer, so it must stay
     # visible on an install with no web plugin. admin_only for the same reason
     # net_search_url is - it decides whether rendering a reply causes an outbound
@@ -1771,6 +1793,33 @@ _NULLABLE_INT_NUMBERS = frozenset({"spec_draft_tokens", "diffusion_steps", "embe
 _NULLABLE_FLOAT_NUMBERS = frozenset({"rag_rerank_min_score"})
 
 
+#: The short form ``localm config web_search_services`` takes for every service
+#: that needs no account, followed by Wikipedia.
+NO_ACCOUNT_SERVICES = "no-account"
+#: The ids ``web_search_services`` may hold. Equal to
+#: ``web_retrieval.services.SERVICE_IDS``; see
+#: test_the_setting_knows_exactly_the_services_of_the_table.
+WEB_SEARCH_SERVICE_IDS = ("parallel", "keenable", "exa", "you", "tavily", "brave",
+                          "wikipedia")
+_NO_ACCOUNT_IDS = ("parallel", "keenable", "exa", "you", "wikipedia")
+
+
+def _validate_search_services(key: str, val) -> Optional[list]:
+    """The service ids in *val* (a list or a comma-separated string) in order,
+    without repeats, or None for none. Raises ValueError on an unknown id."""
+    out: list = []
+    for item in _to_str_list(key, val):
+        name = item.strip().lower()
+        for one in (_NO_ACCOUNT_IDS if name == NO_ACCOUNT_SERVICES else (name,)):
+            if one not in WEB_SEARCH_SERVICE_IDS:
+                raise ValueError(
+                    f"{key}: {item!r} is not one of "
+                    f"{', '.join((*WEB_SEARCH_SERVICE_IDS, NO_ACCOUNT_SERVICES))}")
+            if one not in out:
+                out.append(one)
+    return out or None
+
+
 def _validate_sampler(key: str, val):
     """A value of an optional sampler (``sampler_values.checked``); a blank ``min_p`` is None."""
     if key == sampler_values.MIN_P and (val is None or (isinstance(val, str) and not val.strip())):
@@ -1823,6 +1872,8 @@ def _validate_one(key: str, val, field: SettingField, default):
         raise ValueError(f"{key}: {val!r} is not one of {field.options}")
 
     if widget == Widget.LIST:
+        if key == "web_search_services":
+            return _validate_search_services(key, val)
         items = _to_str_list(key, val)
         if field.options:
             unknown = [i for i in items if i not in field.options]

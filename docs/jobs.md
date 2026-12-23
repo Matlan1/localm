@@ -13,7 +13,11 @@ collection re-sync on a
 repeating schedule: a fixed interval or a 5-field cron expression. A chat job can
 search the web and fetch pages (up to the Web lookups per message setting, 100
 rounds when that is 0) unless
-`net_mode` is `off`; there is no per-run approval prompt. An in-app
+`net_mode` is `off`; there is no per-run approval prompt. Its searches go to
+the services you chose (`web_search_services`), or, until you choose, only to
+Wikipedia; the run's result records who answered, and `localm job run` and
+`localm job results` print it (see
+[network.md](network.md#the-search-services)). An in-app
 scheduler wakes periodically while a `localm gui` or `localm serve` process
 is up, runs every enabled job that is due, and records each run's result so
 you can read it later. Typical uses: a nightly "summarise today's changes"

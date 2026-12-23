@@ -36,6 +36,25 @@ def _provider_backend(name: str,
     return backend
 
 
+class NoKey(RuntimeError):
+    """There is no key to ask the provider with."""
+
+
+def pick(setting: str) -> str:
+    """List the models of the provider *setting* names, ask for one and save it.
+    Returns it, "" when nothing was picked. Raises :class:`NoKey` without a key,
+    and as the off-machine gate does."""
+    from .cli.repl import ask_for_model
+    from .providers import PROVIDERS
+    provider = PROVIDERS[KEYS[setting]]
+    backend = _provider_backend(provider.name)
+    if backend is None:
+        raise NoKey(f"No {provider.label} API key: save one with "
+                    f"localm config {provider.credential_key}.")
+    return ask_for_model(provider, backend, False,
+                         "Which model (number or name, blank to keep it as it is)")
+
+
 def check_saved(updates: dict) -> tuple:
     """``(refusal, warnings)`` for settings about to be saved. A provider model
     name the key does not have is refused; one that cannot be asked about is

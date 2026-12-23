@@ -279,6 +279,9 @@ class ConfirmRequest(BaseModel):
     # A plan approval only: "autorun" approves and switches on auto-run for the
     # task; "revise" (approved false) carries the note in feedback.
     verdict: Literal["approve", "autorun", "revise"] | None = None
+    # The first-time web search question only: what the approval switches on.
+    # Without it the approval keeps no choice.
+    search_choice: Literal["all", "wikipedia"] | None = None
     feedback: str = Field("", max_length=4000)
     # A turn-limit question only: the turns to give the task, 0 for no limit.
     extend_by: int | None = Field(None, ge=0, le=MAX_EXTEND)
@@ -994,6 +997,8 @@ async def create_session(req: CreateSessionRequest, request: Request):
     # The background jobs this session's agent may name to its model: every
     # job for the owner, else the ones this key's sessions started.
     session.agent.job_viewer = _jobctl.ANY if is_owner else principal
+    # Only the owner is asked which web search services to switch on.
+    session.agent.may_choose_search = is_owner
     # Whether THIS session is itself a resume, for the join-guard above: it
     # must be able to tell "a resume request landed on an already-resumed
     # session" (join it) apart from "a resume request landed on a plain,
@@ -1212,7 +1217,8 @@ async def session_confirm(session_id: str, req: ConfirmRequest, request: Request
     if not session.answer_confirm(req.confirm_id, req.approved,
                                   always_allow=req.always_allow,
                                   verdict=req.verdict, feedback=req.feedback,
-                                  extend_by=req.extend_by):
+                                  extend_by=req.extend_by,
+                                  search_choice=req.search_choice):
         raise HTTPException(409, "No matching pending confirmation")
     return {"status": "answered", "approved": req.approved,
             "always_allow": req.approved and req.always_allow}

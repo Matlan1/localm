@@ -111,6 +111,7 @@ def server(monkeypatch, tmp_path):
         (tmp_path / f"{name}.gguf").write_bytes(b"GGUF" + b"\0" * 60)
     save_registry({name: {"path": str(tmp_path / f"{name}.gguf")}
                    for name in (FIRST, SECOND)})
+    monkeypatch.delenv("LOCALM_RESTART_IN_PROGRESS", raising=False)
     monkeypatch.setattr("localm.winconsole.disable_quickedit", lambda: None)
     monkeypatch.setattr("localm.instances.resolve_root_dir", lambda *a, **k: "/proj")
     monkeypatch.setattr("localm.portmux.run_server", lambda *a, **k: (_ for _ in ()).throw(

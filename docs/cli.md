@@ -268,6 +268,21 @@ leaving the box blank and saving leaves the existing token alone - use the
 field's **Clear** button to remove it. Neither is ever echoed back by `localm
 info` or `localm config`.
 
+### Web search services and keys
+
+```bash
+localm config web_search_services no-account   # every service that needs no account, then Wikipedia
+localm config web_search_services wikipedia    # only Wikipedia
+localm config web_search_services ""           # no choice made
+localm config tavily_api_key                   # asks for the key without showing it
+localm config exa_api_key ""                   # removes a saved key
+```
+
+The other keys are `keenable_api_key` and `brave_search_api_key`. A search uses
+the saved key only, not one from an environment variable. What the services are,
+what they do with your search words and what a scheduled job searches before you
+choose is in [network.md](network.md#the-search-services).
+
 ### Register existing models
 
 ```bash
@@ -1018,7 +1033,7 @@ The key is kept in the data folder's `model_source_credentials.json`, limited to
 With these two providers the coder speaks their own tool format (Anthropic's Messages API, OpenAI's Responses API) and sends the model's reasoning back to it between steps.
 
 - Which model: `--model`, else `LOCALCODER_MODEL` or the project's `model` when your key has it, else the remembered one, else `claude-opus-5-6` or `gpt-6.3-astra` (the first model your key lists when it lacks that one). `--model` applies to that run only.
-- `/model` in an interactive session lists the models your key offers; `/model 2` or `/model <name>` switches and remembers the pick (in privacy mode the pick lasts for that session). The remembered models are the settings `coder_anthropic_model` and `coder_openai_model`, also in Settings > Plugins > Coder.
+- `/model` in an interactive session lists the models your key offers; `/model 2` or `/model <name>` switches and remembers the pick (in privacy mode the pick lasts for that session). The remembered models are the settings `coder_anthropic_model` and `coder_openai_model`, also in Settings > Plugins > Coder; `localm config coder_anthropic_model` without a value lists the models and asks which one to save.
 - A model name is checked with the provider before the first task, on `/model` and when saved in Settings. One your key does not have stops there with the closest names (for a remembered model that is gone, an interactive start instead lists the models and asks which to use); when the provider cannot be asked, a line says so and the name is used.
 - Only the settings you set are sent. A setting the model refuses is left out, and the coder says so.
 - When earlier messages change (compaction, `/forget`, `/cd`, `/reindex`, a trust change), the conversation is sent again as text and the model's earlier reasoning is not carried over.
@@ -1121,12 +1136,13 @@ installed and enabled, and are always unavailable to a restricted session -
 "a restricted session never browses" is a deliberate exclusion, not an
 oversight. See [network.md](network.md#the-browser-plugin).
 
-Six things the table cannot express, and each of them matters:
+Things the table cannot express, and each of them matters:
 
 - **`fetch_url`, `web_search`, and `browser_navigate`/`browser_click`/`browser_fill`
   follow the network policy, not this column.** They confirm when `net_mode` is
   `ask` (the default), auto-approve included, and run without asking when it is
-  `allow`. An unattended run, which cannot confirm, denies them under `ask` unless
+  `allow`; the first `web_search` asks in both while no search services are chosen
+  ([network.md](network.md#choosing-the-services)). An unattended run, which cannot confirm, denies them under `ask` unless
   `--allow-network` or the `coder_unattended_network` setting allows them (`git_push`
   too). `git_push` is refused when `net_mode` is `off`, and it refuses a remote or branch that begins
   with `-`. See [network.md](network.md).
@@ -1143,6 +1159,13 @@ Six things the table cannot express, and each of them matters:
 - **Restricted sessions are allowlisted, not denylisted.** A newly added tool is
   unavailable to a shared session until it is explicitly added, so this column
   fails closed rather than open.
+- **LocaLM's own data.** A tool call that reaches LocaLM's key, settings or
+  scheduled-job files, or changes a key or a setting with `localm key` or
+  `localm config`, needs your approval of that exact call, even with writes
+  auto-approved, and is denied when nobody can be asked. A restricted session
+  is refused and not asked.
+- **A restricted session stays in its project folder.** Its file and git tools
+  see that folder only, also when it lies inside a larger repository.
 - **A restricted session leaves the project's coder configuration alone.** It
   starts no MCP server, loads no plugin tools or skills, and its write tools refuse
   any path inside a `.localcoder` directory, at any depth. A `search_replace`

@@ -157,7 +157,9 @@ def test_the_helper_is_a_recorded_process_of_this_install(link, monkeypatch):
         pytest.skip(f"this checkout keeps no process records: {procs.problem()}")
     one = link()
     assert _ready(one), one.reason
-    entry = next((e for e in procs.list() if e.pid == one.pid), None)
+    # The recorded processes alone, without the programs below them.
+    recorded = procs._recorded(procs.root(), procs._table(), procs._PATIENCE_S)
+    entry = recorded.get(one.pid)
     assert entry is not None and entry.purpose == "freeze helper" and entry.recorded
     assert entry.parent == procs.current().key and entry.purpose in SERVER_OWNED
     if sys.platform == "linux":

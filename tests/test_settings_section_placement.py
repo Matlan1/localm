@@ -132,6 +132,7 @@ VISIBLE_FIELD_GROUP = {
     "net_mode": "Network", "net_allow": "Network", "net_deny": "Network",
     "net_allow_private": "Network", "net_allow_model_downloads": "Network",
     "net_search_url": "Network", "gui_proxy_remote_images": "Network",
+    "web_search_services": "Network",
     "browser_enabled": "Network", "browser_engine": "Network",
     "browser_headless": "Network", "browser_custom_domain_rules": "Network",
     "browser_allow": "Network", "browser_deny": "Network",
@@ -155,6 +156,8 @@ HIDDEN_RENDERED_BY = {
     "plugins_enabled": None, "plugins": None,
     "bugreport_upload_url": None, "bugreport_upload_token": None,
     "update_url": None, "update_token": None,
+    "tavily_api_key": None, "exa_api_key": None, "keenable_api_key": None,
+    "brave_search_api_key": None,
 }
 
 MEDIA_GROUP = "Media"

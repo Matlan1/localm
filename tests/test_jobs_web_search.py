@@ -15,7 +15,8 @@ from pathlib import Path
 import pytest
 
 from localm.plugins.builtin.jobs import webtool
-from tests._web_retrieval_fixtures import html_page, stub_retrieval
+from tests._web_retrieval_fixtures import (Transport, allow_public, html_page,
+                                          serve_wikipedia, stub_retrieval)
 from tests._net_config import set_config
 
 
@@ -452,6 +453,68 @@ def test_run_job_chat_uses_web_tool(home, monkeypatch):
     assert result["status"] == "ok"
     assert result["output"] == _ANSWER
     assert eng.unloaded == 0          # a passed-in (host) engine is never unloaded
+
+
+def _weather_job():
+    from localm.plugins.builtin.jobs.store import Job
+    return Job(name="weather", task_kind="chat", prompt="weather in Paris?",
+               schedule_kind="interval", schedule=3600)
+
+
+def _only_wikipedia(monkeypatch):
+    """No choice of search services, and a Wikipedia that answers."""
+    allow_public(monkeypatch)
+    t = Transport().install(monkeypatch)
+    serve_wikipedia(t, [("Paris", "", "Paris is the capital of France.")])
+    return t
+
+
+def test_a_run_without_a_choice_records_that_only_wikipedia_was_searched(
+        home, monkeypatch):
+    from localm.plugins.builtin.jobs.runner import run_job
+    from localm.web_retrieval.notice import NO_CHOICE_TEXT
+    t = _only_wikipedia(monkeypatch)
+    two_rounds = [_TOOL_CALL, _TOOL_CALL.replace("Paris", "Lyon"), _ANSWER]
+    eng = ScriptedEngine(two_rounds)
+
+    result = run_job(_weather_job(), engine=eng)
+
+    assert result["status"] == "ok", result
+    assert result["web_search"] == NO_CHOICE_TEXT
+    assert t.urls() and all("wikipedia.org" in u for u in t.urls())
+
+
+def test_a_run_that_searched_nothing_has_no_search_note(home, monkeypatch):
+    from localm.plugins.builtin.jobs.runner import run_job
+    monkeypatch.setenv("LOCALM_NET_MODE", "allow")
+
+    result = run_job(_weather_job(), engine=ScriptedEngine([_ANSWER]))
+
+    assert result["status"] == "ok", result
+    assert "web_search" not in result
+
+
+def test_job_run_and_job_results_print_who_answered(home, monkeypatch):
+    from click.testing import CliRunner
+
+    from localm import instances
+    from localm.plugins.builtin.jobs import cli, runner
+    from localm.plugins.builtin.jobs.store import JobStore
+
+    store = JobStore(home / "jobs")
+    job = store.add(_weather_job())
+    monkeypatch.setattr(cli, "_store", lambda: store)
+    monkeypatch.setattr(instances, "find_attachable", lambda *a, **k: None)
+    monkeypatch.setattr(runner, "run_job", lambda j, engine=None: {
+        "status": "ok", "output": "sunny", "error": None, "started": 1.0,
+        "finished": 2.0, "web_search": "Answered by Parallel."})
+
+    ran = CliRunner().invoke(cli.main, ["run", job.id])
+    shown = CliRunner().invoke(cli.main, ["results", job.id])
+
+    assert ran.exit_code == 0 and shown.exit_code == 0, ran.output + shown.output
+    assert "(web search: Answered by Parallel.)" in ran.output
+    assert "(web search: Answered by Parallel.)" in shown.output
 
 
 def test_web_tool_result_records_the_untrusted_body_as_a_range():

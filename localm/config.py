@@ -1260,7 +1260,11 @@ DEFAULT_CONFIG: dict = {
     "net_deny": [],             # domains always refused (wins over allow)
     "net_allow_private": False, # True = permit loopback/private targets (SSRF guard off)
     "net_allow_model_downloads": False,  # True = explicit downloads bypass net_mode=off
-    "net_search_url": None,     # SearXNG base URL; None = DuckDuckGo, then Brave (no key)
+    "net_search_url": None,     # SearXNG base URL; None = the services below
+    # The web search services to ask, in order (web_retrieval.services.SERVICE_IDS).
+    # None = no choice made yet: only Wikipedia is asked. Not read while
+    # net_search_url is set.
+    "web_search_services": None,
     # Display a remote image a model links in a reply, by fetching it SERVER-side
     # and streaming it back, so the browser never contacts the remote origin.
     # OFF by default and that is deliberate: a rendered remote image is the

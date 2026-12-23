@@ -9,22 +9,18 @@ import requests
 
 from localm import netpolicy
 from localm.web_retrieval import (
-    DuckDuckGoHTMLProvider,
     SearchProviderError,
     SearchResult,
     SearXNGProvider,
+    ServiceSearchProvider,
     provider_from_config,
     search,
 )
 from tests._web_retrieval_fixtures import (
-    BRAVE_SEARCH,
-    DDG_ENDPOINT,
-    LITE_ENDPOINT,
     FakeResponse,
     Transport,
     allow_public,
-    ddg_html,
-    ddg_no_results,
+    no_sleep,
     searx_json,
 )
 from tests._net_config import set_config
@@ -48,81 +44,6 @@ class _StubProvider:
         if self.exc is not None:
             raise self.exc
         return list(self.results)
-
-
-class TestDuckDuckGoHTMLProvider:
-    def test_parses_results_with_ranks_and_decodes_uddg(self, monkeypatch):
-        allow_public(monkeypatch)
-        t = Transport().install(monkeypatch)
-        t.route("POST", DDG_ENDPOINT, FakeResponse(text=ddg_html([
-            ("Example Docs", "https://example.com/docs", "Official documentation."),
-            ("Direct", "https://direct.example.org/page", "A direct link."),
-        ])))
-        out = DuckDuckGoHTMLProvider().search("example docs", 5)
-        assert [r.url for r in out] == ["https://example.com/docs",
-                                        "https://direct.example.org/page"]
-        assert [r.rank for r in out] == [1, 2]
-        assert all(r.provider == "duckduckgo-html" for r in out)
-        assert out[0].title == "Example Docs"
-        assert out[0].snippet == "Official documentation."
-        method, url, kw = t.calls[0]
-        assert (method, url) == ("POST", DDG_ENDPOINT)
-        assert kw["allow_redirects"] is False
-        assert kw["data"] == {"q": "example docs", "b": "", "kl": "wt-wt"}
-        assert kw["headers"]["Host"] == "html.duckduckgo.com"
-        assert kw["headers"]["Referer"] == "https://html.duckduckgo.com/"
-        assert kw["headers"]["Accept-Language"]
-        assert kw["headers"]["Accept"].startswith("text/html")
-
-    def test_max_results_and_caps(self, monkeypatch):
-        allow_public(monkeypatch)
-        rows = [(f"T{i} " + "x" * 400, f"https://r{i}.example/", "s " * 400)
-                for i in range(6)]
-        Transport().install(monkeypatch).route(
-            "POST", DDG_ENDPOINT, FakeResponse(text=ddg_html(rows)))
-        out = DuckDuckGoHTMLProvider().search("q", 4)
-        assert len(out) == 4
-        assert all(len(r.title) <= 300 and len(r.snippet) <= 500 for r in out)
-        assert "  " not in out[0].snippet
-
-    def test_redirect_refused(self, monkeypatch):
-        allow_public(monkeypatch)
-        Transport().install(monkeypatch).route(
-            "POST", DDG_ENDPOINT,
-            FakeResponse(status=302, redirect="http://127.0.0.1/"))
-        with pytest.raises(netpolicy.NetworkPolicyError, match="redirect"):
-            DuckDuckGoHTMLProvider().search("q", 5)
-
-    def test_http_error_propagates(self, monkeypatch):
-        allow_public(monkeypatch)
-        Transport().install(monkeypatch).route(
-            "POST", DDG_ENDPOINT, FakeResponse(status=503, text=""))
-        with pytest.raises(requests.HTTPError, match="HTTP 503"):
-            DuckDuckGoHTMLProvider().search("q", 5)
-
-    def test_no_results_page_yields_empty_list(self, monkeypatch):
-        allow_public(monkeypatch)
-        Transport().install(monkeypatch).route(
-            "POST", DDG_ENDPOINT, FakeResponse(text=ddg_no_results()))
-        assert DuckDuckGoHTMLProvider().search("q", 5) == []
-
-    def test_page_without_results_or_no_results_message_is_unreadable(
-            self, monkeypatch):
-        allow_public(monkeypatch)
-        Transport().install(monkeypatch).route(
-            "POST", DDG_ENDPOINT,
-            FakeResponse(text="<html><body>captcha?</body></html>"))
-        with pytest.raises(SearchProviderError) as info:
-            DuckDuckGoHTMLProvider().search("q", 5)
-        assert str(info.value) == ("DuckDuckGo answered with a page localm "
-                                   "could not read results from.")
-
-    def test_policy_off_refuses_before_any_request(self, monkeypatch):
-        set_config(monkeypatch, lambda: {"net_mode": "off"})
-        t = Transport().install(monkeypatch)
-        with pytest.raises(netpolicy.NetworkPolicyError):
-            DuckDuckGoHTMLProvider().search("q", 5)
-        assert t.calls == []
 
 
 class TestSearXNGProvider:
@@ -180,14 +101,11 @@ class TestSearXNGProvider:
 
 
 class TestProviderFromConfig:
-    def test_default_is_the_search_chain(self):
-        from localm.web_retrieval import (BraveSearchProvider,
-                                          DefaultSearchProvider,
-                                          DuckDuckGoLiteProvider)
+    def test_default_is_the_search_services_without_a_choice(self):
         p = provider_from_config({})
-        assert isinstance(p, DefaultSearchProvider)
-        assert [type(r) for r in p.routes] == [
-            DuckDuckGoHTMLProvider, DuckDuckGoLiteProvider, BraveSearchProvider]
+        assert isinstance(p, ServiceSearchProvider)
+        assert (p.notice.chosen, p.notice.services, p.notice.wikipedia) == (
+            False, [], True)
 
     def test_net_search_url_selects_searxng_and_strips_trailing_slash(self):
         p = provider_from_config({"net_search_url": "http://127.0.0.1:8080/"})
@@ -198,15 +116,15 @@ class TestProviderFromConfig:
         set_config(monkeypatch, lambda: {"net_search_url": "https://s.example"})
         assert isinstance(provider_from_config(), SearXNGProvider)
 
-    def test_unreadable_config_selects_duckduckgo_and_warns(self, monkeypatch,
-                                                            caplog):
+    def test_unreadable_config_asks_no_search_service_and_warns(
+            self, monkeypatch, caplog):
         def boom():
             raise OSError("config unreadable")
         monkeypatch.setattr("localm.config.load_config", boom)
         with caplog.at_level("WARNING", logger=netpolicy.logger.name):
             provider = provider_from_config()
-        from localm.web_retrieval import DefaultSearchProvider
-        assert isinstance(provider, DefaultSearchProvider)
+        assert isinstance(provider, ServiceSearchProvider)
+        assert provider.notice.services == []
         assert any("could not load config" in r.getMessage()
                    for r in caplog.records)
 
@@ -257,7 +175,7 @@ class TestNetpolicyWebSearchDelegate:
         assert set(out[0]) == {"title", "url", "snippet"}
         assert t.urls("POST") == []
 
-    def test_configured_searxng_failure_is_not_swapped_for_duckduckgo(
+    def test_configured_searxng_failure_is_not_swapped_for_another_service(
             self, monkeypatch):
         allow_public(monkeypatch, net_search_url="https://searx.example")
         t = Transport().install(monkeypatch)
@@ -276,109 +194,59 @@ def _reset_exc():
             "host", None, 10054, None)))
 
 
-def _ddg_ok():
-    return FakeResponse(text=ddg_html([
-        ("Matlan1/localm", "https://github.com/Matlan1/localm", "localm repo")]))
+class TestSearXNGResilience:
+    _ROUTE = "https://searx.example/search?*"
 
+    def _ok(self):
+        return FakeResponse(json_body=searx_json(
+            [("T", "https://a.example/", "c")]))
 
-class TestDuckDuckGoResilience:
     def test_reset_then_success_returns_results(self, monkeypatch):
-        from tests._web_retrieval_fixtures import no_sleep
         allow_public(monkeypatch)
         slept = no_sleep(monkeypatch)
         t = Transport().install(monkeypatch)
-        answers = [_reset_exc(), _ddg_ok()]
+        answers = [_reset_exc(), self._ok()]
 
         def flaky(url, **kw):
             nxt = answers.pop(0)
             if isinstance(nxt, Exception):
                 raise nxt
             return nxt
-        t.route("POST", DDG_ENDPOINT, flaky)
-        out = DuckDuckGoHTMLProvider().search("Matlan1 LocalM GitHub repository", 5)
-        assert [r.url for r in out] == ["https://github.com/Matlan1/localm"]
-        assert len(t.urls("POST")) == 2
+        t.route("GET", self._ROUTE, flaky)
+        out = SearXNGProvider("https://searx.example").search("q", 5)
+        assert [r.url for r in out] == ["https://a.example/"]
+        assert len(t.urls("GET")) == 2
         assert slept == [1.0]
 
-    def test_reset_everywhere_names_every_service_and_cause(self, monkeypatch):
-        from localm.web_retrieval import retrieve
-        from tests._web_retrieval_fixtures import no_sleep
-        allow_public(monkeypatch)
-        slept = no_sleep(monkeypatch)
-        t = Transport().install(monkeypatch)
-        reset = lambda url, **kw: (_ for _ in ()).throw(_reset_exc())  # noqa: E731
-        t.route("POST", DDG_ENDPOINT, reset)
-        t.route("POST", LITE_ENDPOINT, reset)
-        t.route("GET", BRAVE_SEARCH + "*", reset)
-        b = retrieve("Matlan1 LocalM GitHub repository")
-        assert b.search_status == "failed"
-        assert b.search_error == (
-            "Web search failed on every search service localm tried ("
-            "DuckDuckGo: html.duckduckgo.com closed the connection before "
-            "answering; DuckDuckGo lite: lite.duckduckgo.com closed the "
-            "connection before answering; Brave Search: search.brave.com "
-            "closed the connection before answering).")
-        for banned in ("10054", "localm config", "Try again", "try again"):
-            assert banned not in b.search_error
-        assert len(t.urls("POST")) == 6 and len(t.urls("GET")) == 3
-        assert slept == [1.0, 2.0] * 3
-
-    @pytest.mark.parametrize("status", [202, 403, 418, 429])
-    def test_bot_check_status_is_reported_and_not_retried(self, monkeypatch,
-                                                          status):
-        from localm.web_retrieval.providers import BOT_CHECK_MESSAGE
-        allow_public(monkeypatch)
-        t = Transport().install(monkeypatch)
-        t.route("POST", DDG_ENDPOINT, FakeResponse(status=status, text="x"))
-        with pytest.raises(SearchProviderError) as info:
-            DuckDuckGoHTMLProvider().search("q", 5)
-        assert str(info.value) == BOT_CHECK_MESSAGE
-        assert len(t.urls("POST")) == 1
-
-    def test_challenge_form_page_is_a_bot_check(self, monkeypatch):
-        from localm.web_retrieval.providers import (BOT_CHECK_MESSAGE,
-                                                    BotCheckError)
-        allow_public(monkeypatch)
-        t = Transport().install(monkeypatch)
-        t.route("POST", DDG_ENDPOINT, FakeResponse(text=(
-            '<html><body><form id="challenge-form" action="/anomaly">'
-            "</form></body></html>")))
-        with pytest.raises(BotCheckError) as info:
-            DuckDuckGoHTMLProvider().search("q", 5)
-        assert str(info.value) == BOT_CHECK_MESSAGE
-        assert len(t.urls("POST")) == 1
-
     def test_tls_failure_is_not_retried(self, monkeypatch):
-        from tests._web_retrieval_fixtures import no_sleep
         allow_public(monkeypatch)
         slept = no_sleep(monkeypatch)
         t = Transport().install(monkeypatch)
-        t.route("POST", DDG_ENDPOINT, lambda url, **kw: (_ for _ in ()).throw(
+        t.route("GET", self._ROUTE, lambda url, **kw: (_ for _ in ()).throw(
             requests.exceptions.SSLError("certificate verify failed")))
         with pytest.raises(requests.exceptions.SSLError):
-            DuckDuckGoHTMLProvider().search("q", 5)
-        assert len(t.urls("POST")) == 1 and slept == []
+            SearXNGProvider("https://searx.example").search("q", 5)
+        assert len(t.urls("GET")) == 1 and slept == []
 
     def test_requests_are_spaced(self, monkeypatch):
         import time
 
         from localm.web_retrieval import providers
-        from tests._web_retrieval_fixtures import no_sleep
         allow_public(monkeypatch)
         slept = no_sleep(monkeypatch)
         monkeypatch.setattr(providers, "_MIN_INTERVAL", 5.0)
-        monkeypatch.setitem(providers._last_request, "duckduckgo",
-                            time.monotonic())
-        Transport().install(monkeypatch).route("POST", DDG_ENDPOINT, _ddg_ok())
-        DuckDuckGoHTMLProvider().search("q", 5)
+        monkeypatch.setitem(providers._last_request,
+                            "searxng:https://searx.example", time.monotonic())
+        Transport().install(monkeypatch).route("GET", self._ROUTE, self._ok())
+        SearXNGProvider("https://searx.example").search("q", 5)
         assert len(slept) == 1 and 4.0 < slept[0] <= 5.0
 
     def test_user_agent_names_this_project(self, monkeypatch):
         import localm
         allow_public(monkeypatch)
         t = Transport().install(monkeypatch)
-        t.route("POST", DDG_ENDPOINT, _ddg_ok())
-        DuckDuckGoHTMLProvider().search("q", 5)
+        t.route("GET", self._ROUTE, self._ok())
+        SearXNGProvider("https://searx.example").search("q", 5)
         ua = t.calls[0][2]["headers"]["User-Agent"]
         assert f"localm/{localm.__version__}" in ua
         assert "+https://github.com/Matlan1/localm" in ua

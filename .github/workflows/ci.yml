@@ -545,13 +545,14 @@ jobs:
   #
   #   python-pr-gate-plan     lock check, hygiene, ruff, then the selection,
   #                           computed once: `run_affected_tests.py --plan-out`
-  #                           writes the plan (the selection, its depth and a
+  #                           writes the plan (the selection, its depth, a
   #                           shard count: one shard per 75 selected test
-  #                           files, at most 5) and fails exactly where the
+  #                           files, at most 5, and the test files of each
+  #                           shard per OS) and fails exactly where the
   #                           selection fails.
   #   python-pr-gate-shard    one job per (OS, shard) of the plan, Linux and
-  #                           Windows, each running its slice of the SAME
-  #                           selection through tests/_shard.py. Skipped when
+  #                           Windows, each loading and running only its own
+  #                           test files of the ONE selection. Skipped when
   #                           the plan selects no test file.
   #   python-pr-gate          the Linux and the Windows verdicts, the checks
   #   python-pr-gate-windows  merge-policy reads: each fails unless the plan
@@ -656,10 +657,9 @@ jobs:
           overwrite: true
           retention-days: 7
 
-  # One job per (OS, shard) of the plan. Each runs the plan's selection with
-  # `-p tests._shard --shard I/N`, so the shards of one OS split the same
-  # selection between them, and records its job status for the verdict job of
-  # its OS. Both OSes run the Linux plan's selection; tests that skip on Linux
+  # One job per (OS, shard) of the plan. Each runs the test files the plan
+  # deals it on its OS, together the plan's selection, and records its job
+  # status for the verdict job of its OS. Both OSes run the Linux plan's selection; tests that skip on Linux
   # (skipif not win32) run on Windows. See
   # test_the_windows_gate_runs_the_linux_gate_selection_on_windows.
   python-pr-gate-shard:
@@ -1310,15 +1310,15 @@ jobs:
   # Live canary for the web-search retrieval pipeline (ADR-0022 Phase 5, item
   # 25). Every OTHER test of localm.web_retrieval runs against a recorded
   # fixture double on purpose - offline PR CI must never depend on the
-  # internet - so nothing else here ever makes a real call to DuckDuckGo, Brave
-  # Search or a configured SearXNG instance. A markup change or a datacenter-IP
-  # rate limit would otherwise go unnoticed until a user hit it.
+  # internet - so nothing else here ever makes a real call to a web search
+  # service, Wikipedia or a configured SearXNG instance. A change at a service
+  # would otherwise go unnoticed until a user hit it.
   #
   # UNLIKE comfyui-pin-check/llama-rocm-pin-check above, this job is NOT left
   # to run on every trigger: `if:` restricts it to `schedule` and
   # `workflow_dispatch` ONLY, so it structurally cannot run on `pull_request`
-  # or the paths-scoped `push` above - a live scrape against a real search
-  # backend must never be a thing a PR's CI run does, non-blocking or not.
+  # or the paths-scoped `push` above - a live request to a real search
+  # service must never be a thing a PR's CI run does, non-blocking or not.
   # `continue-on-error: true` on top of that means even a schedule/dispatch
   # run can never fail the build - see scripts/check_web_search_canary.py,
   # which also always exits 0 on its own.
@@ -1349,7 +1349,7 @@ jobs:
           pip install --require-hashes --no-deps --no-build-isolation -r "$RUNNER_TEMP/requirements.txt"
           pip install --no-deps --no-build-isolation -e .
 
-      - name: Run one real search per search service and report whether each layout still parses
+      - name: Run one real search per search service and report whether each still answers
         continue-on-error: true
         run: python scripts/check_web_search_canary.py
 
@@ -1663,11 +1663,11 @@ jobs:
   # schedule. scripts/merge_policy.py reads those results and the change:
   # lint and mutation-scope must have succeeded; without the `full-ci`
   # label python-pr-gate must have succeeded and the change must not be a
-  # release (VERSION unchanged); with the label the test matrix and
+  # final release (VERSION unchanged, or a beta); with the label the test matrix and
   # gui-tests must have succeeded (without the label gui-tests runs its
   # steps only for a GUI change, on both hosts, and reads success otherwise);
   # mutation-test must have succeeded when mutation-scope selected any
-  # shard, and must not have failed otherwise (skipped is neutral then). A release PR without the label fails here with the
+  # shard, and must not have failed otherwise (skipped is neutral then). A final release PR without the label fails here with the
   # label named; every other PR merges without the matrix. A skipped
   # required job never passes.
   merge-policy:

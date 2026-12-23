@@ -19,14 +19,16 @@ A test file is selected when any of these holds:
     route);
   - it names a changed module by its dotted name (a monkeypatch target, an
     import written as a string), a changed script by file name, or a changed
-    non-Python file by file name;
+    non-Python file by file name (the whole name: `es.json` is not named by
+    `modules.json`);
   - a change to a module inside a package listed in _REEXPORT_FACADES also
     counts as a change to that package, and a change to a module inside a
     package mapped in _REEXPORT_MODULE_FACADES also counts as a change to the
     module it is mapped from, for both rules above, and that module counts as
     importing every module the package's modules import;
   - it is listed in _TREE_SCANNERS with a pattern a changed path matches (it
-    lists a folder of the checkout instead of importing the changed file);
+    lists a folder of the checkout instead of importing the changed file); when
+    nothing else selects it, its reason opens with SCAN_ONLY;
   - it imports a changed dependency, names it in a string literal, imports a
     module that imports it (a function-local import and a literal
     import_module() target count; with --depth N, also that module's
@@ -257,7 +259,7 @@ _TREE_SCANNERS: dict[str, tuple[tuple[str, ...], str]] = {
         ("localm/update_mechanism/*.py", "localm/_apply_update.py", "localm/update_package.py",
          "localm/updater_components.py", "localm/procs.py", "localm/_home_cfg.py", "localm/filetimes.py"),
         "copies the update program with the modules it takes along and starts the copy"),
-    "tests/plugins/coder/test_every_write_path_and_format.py": (
+    "tests/plugins/coder/test_write_tool_callers.py": (
         _LOCALM_PY, "reads every localm/*.py for callers of the coder's write tools"),
     "tests/test_check_pins.py": (_LOCALM_PY, "greps every tracked localm/*.py for pin-shaped constants"),
     "tests/test_selfcmd.py": (_LOCALM_PY, "runs the hygiene gate's launch check over every shipped file"),
@@ -462,6 +464,59 @@ _NOT_TREE_SCANNERS: dict[str, str] = {
     "tests/test_shell_entrypoints_executable.py": "reads the index mode of a fixed list of files",
     "tests/test_llama_pin_constant_and_currency.py": "names check_llama_abi.py as a workflow step without running it",
 }
+# {test file of _TREE_SCANNERS: how its tests that read the checkout depend on
+# nothing but the text and the names of tracked files}. When only the scan
+# selects such a file, these tests run on Linux alone. Any other file runs them
+# on both systems. test_the_registry_matches_the_walks_of_the_checkout refuses a
+# file whose reading tests touch the system (tests/_tree_walks.py system_signs).
+_TEXT_SCANS: dict[str, str] = {
+    "tests/plugins/coder/test_no_hardcoded_call_examples.py": "parses the text of localm/plugins/coder/*.py",
+    "tests/plugins/coder/test_providers.py": "searches the text of localm/plugins/*.py",
+    "tests/plugins/coder/test_write_tool_callers.py": "searches the text of localm/*.py",
+    "tests/test_amx_weights_windows.py": "searches the text of localm/*.py",
+    "tests/test_bugreport.py": "searches the text of docs/*",
+    "tests/test_bugreport_live_lookups.py": "parses the text of tests/*.py and localm/bugreport/*.py",
+    "tests/test_check_hygiene_import_cycles.py": "parses the text of localm/*.py",
+    "tests/test_config_reads_off_the_loop.py": "parses the text of localm/*.py",
+    "tests/test_config_write.py": "parses the text of localm/plugins/*.py",
+    "tests/test_doctor_exit_and_findings.py": "searches the text of localm/*.py",
+    "tests/test_event_loop_offload.py": "parses the text of localm/*.py",
+    "tests/test_gui_link_colours.py": "searches the text of the GUI/* and localm/plugins/builtin/*/static/*",
+    "tests/test_gui_no_import_reassignment.py": "searches the text of the GUI/*.js",
+    "tests/test_gui_render_loop.py": "searches the text of the GUI/*.js",
+    "tests/test_gui_slash_menu.py": "searches the text of the GUI/*.js",
+    "tests/test_hwdetect_recommended_is_legacy.py": "parses the text of localm/*.py",
+    "tests/test_i18n_language_setting.py": "compares the names of tracked files with a text",
+    "tests/test_installer_batch.py": "searches the text of *.bat",
+    "tests/test_media_delete_outputs_setting.py": "parses the text of localm/*.py",
+    "tests/test_native_fault_debug_log_hint.py": "parses the text of localm/inference/*.py",
+    "tests/test_native_stderr_redirect_scope.py": "parses the text of localm/*.py",
+    "tests/test_no_bare_secret_chmod.py": "parses the text of localm/*.py",
+    "tests/test_no_bare_uv_command.py": "parses the text of localm/*.py",
+    "tests/test_no_job_objects.py": "searches the text of localm/*.py, tests/*.py and others",
+    "tests/test_no_unguarded_json_parse.py": "parses the text of localm/*.py",
+    "tests/test_no_untracked_authorization_header_writes.py": "parses the text of localm/*.py",
+    "tests/test_one_server_switch_path.py": "parses the text of localm/*.py",
+    "tests/test_outbound_call_sites_contract.py": "parses the text of localm/*.py",
+    "tests/test_owner_predicate_single_owner.py": "parses the text of localm/*.py",
+    "tests/test_private_write_survives_a_reader.py": "parses the text of localm/*.py",
+    "tests/test_process_start_sites.py": "parses the text of localm/*.py, installer/*.py and others",
+    "tests/test_protocol.py": "searches the text of the GUI/i18n/*",
+    "tests/test_remote_backend_gate.py": "parses the text of localm/*.py",
+    "tests/test_residency.py": "searches the text of localm/*.py",
+    "tests/test_schedule_gate.py": "parses the text of .github/workflows/*",
+    "tests/test_scopes.py": "parses the text of localm/plugins/builtin/*",
+    "tests/test_session_mode_sentinel.py": "parses the text of localm/*.py",
+    "tests/test_speech_engine.py": "parses the text of localm/*.py",
+    "tests/test_streaming_response_closes_body.py": "parses the text of localm/*.py",
+    "tests/test_supply_chain_workflows.py": "parses the text of .github/workflows/*",
+    "tests/test_sysprog.py": "parses the text of localm/*.py",
+    "tests/test_terminal_control_safety.py": "parses the text of localm/*.py",
+    "tests/test_third_party_notices.py": "searches the text of the GUI/vendor/* and localm/plugins/builtin/tts/static/vendor/*",
+    "tests/test_time_sleep_replacements_are_thread_scoped.py": "parses the text of tests/*.py",
+}
+#: Opens the reason of a test file that only _TREE_SCANNERS selects (--why).
+SCAN_ONLY = "[scan] "
 _ROOT_DECLARATIONS = ("dependencies", "optional-dependencies", "dev-dependencies")
 _ROOT_METADATA_DECLARATIONS = ("requires-dist", "requires-dev", "provides-extras")
 _SOURCE_ROOTS = ("localm", "scripts", "tests")
@@ -605,6 +660,13 @@ def route_prefixes(source: str) -> set[str]:
                 if len(prefix) > 1:
                     out.add(prefix)
     return out
+
+
+def _whole_file_name(name: str) -> re.Pattern[str]:
+    """*name* where it is not part of a longer name: `es.json` in `docs/es.json`
+    and after a written escape (`\\nes.json`), not in `modules.json`, and `app.js`
+    not in `app.json`."""
+    return re.compile(r"(?:(?<![\w-])|(?<=\\[abfnrtv]))" + re.escape(name) + r"(?!\w)")
 
 
 class Graph:
@@ -1860,14 +1922,16 @@ def select(changed: list[str], graph: Graph, depth: int = 0, base_ref: str = "HE
            max_share: float | None = None,
            held: dict[str, float] | None = None,
            reach: dict[str, int] | None = None,
-           forced: list[str] | None = None) -> dict[str, list[str]]:
+           forced: list[str] | None = None,
+           scanned: set[str] | None = None) -> dict[str, list[str]]:
     """{test file: reasons} for the test files *changed* affects. With
     *max_share*, the importers of the changed modules that the most test files
     import are left out until the selection fits that share of the test
     files, as `follow` describes; the left-out importers and their shares go
     into *held* when a dict is passed, and the number of test files each
     changed or affected distribution selects into *reach*; when tests/conftest.py
-    makes the selection every test file, what forces it goes into *forced*."""
+    makes the selection every test file, what forces it goes into *forced*. The
+    test files only _TREE_SCANNERS selects go into *scanned*."""
     reasons: dict[str, list[str]] = {}
 
     def add(test: str, why: str) -> None:
@@ -1926,11 +1990,13 @@ def select(changed: list[str], graph: Graph, depth: int = 0, base_ref: str = "HE
                 for why in whys:
                     add(t, why)
 
+    scans: dict[str, int] = {}
     for rel in changed:
         for t, (patterns, why) in _TREE_SCANNERS.items():
             under = [p for p in patterns if fnmatch.fnmatchcase(rel, p)]
             if under and t in graph.test_imports:
                 add(t, f"{why} under {under[0]}: {rel} changed")
+                scans[t] = scans.get(t, 0) + 1
 
     changed_modules: set[str] = set()
     facades: set[str] = set()
@@ -1970,11 +2036,11 @@ def select(changed: list[str], graph: Graph, depth: int = 0, base_ref: str = "HE
             if rel.startswith("localm/"):
                 needles.append((f"names {mod}", re.compile(re.escape(mod) + r"\b")))
             else:
-                needles.append((f"names {Path(rel).name}", re.compile(re.escape(Path(rel).name))))
+                needles.append((f"names {Path(rel).name}", _whole_file_name(Path(rel).name)))
         else:
             name = Path(rel).name
             if name:
-                needles.append((f"names {name}", re.compile(re.escape(name))))
+                needles.append((f"names {name}", _whole_file_name(name)))
     for facade in sorted(facades - changed_modules):
         changed_modules.add(facade)
         needles.append((f"names {facade}", re.compile(re.escape(facade) + r"\b")))
@@ -2007,6 +2073,8 @@ def select(changed: list[str], graph: Graph, depth: int = 0, base_ref: str = "HE
         for t, whys in config_key_readers(graph, schema_keys, test_text, _SCHEMA_LABEL).items():
             for why in whys:
                 add(t, why)
+    if scanned is not None:
+        scanned.update(t for t, count in scans.items() if len(reasons[t]) == count)
     return reasons
 
 
@@ -2015,6 +2083,8 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--base", default="origin/master",
                     help="ref the committed changes are diffed from (via merge-base)")
     ap.add_argument("--files", nargs="*", help="use these changed paths instead of git")
+    ap.add_argument("--only", nargs="*", metavar="FILE",
+                    help="take exactly these paths as changed, each compared with --base")
     ap.add_argument("--depth", type=int, default=0,
                     help="follow importers of a changed module this many hops (default 0)")
     ap.add_argument("--why", action="store_true", help="print the reason next to each file")
@@ -2038,13 +2108,16 @@ def _run(args) -> int:
     graph = Graph()
     if args.files is not None:
         changed, base_ref = sorted(f.replace("\\", "/") for f in args.files), "HEAD"
+    elif args.only is not None:
+        changed, base_ref = sorted(f.replace("\\", "/") for f in args.only), args.base
     else:
         changed, base_ref = changed_files(args.base)
     held: dict[str, float] = {}
     reach: dict[str, int] = {}
     forced: list[str] = []
-    reasons = select(changed, graph, depth=args.depth, base_ref=base_ref,
-                     max_share=args.max_share, held=held, reach=reach, forced=forced)
+    scanned: set[str] = set()
+    reasons = select(changed, graph, depth=args.depth, base_ref=base_ref, max_share=args.max_share,
+                     held=held, reach=reach, forced=forced, scanned=scanned)
     selected = sorted(reasons)
     total = len(graph.test_files)
     share = len(selected) / total if total else 0.0
@@ -2054,7 +2127,8 @@ def _run(args) -> int:
         print(_TOO_WIDE)
     elif selected:
         for t in selected:
-            print(f"{t}  # {'; '.join(reasons[t])}" if args.why else t)
+            only = SCAN_ONLY if t in scanned else ""
+            print(f"{t}  # {only}{'; '.join(reasons[t])}" if args.why else t)
     else:
         print(_NOTHING_AFFECTED)
     print(f"{len(selected)} of {total} test files affected by {len(changed)} changed file(s)",

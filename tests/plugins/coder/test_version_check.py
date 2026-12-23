@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -27,6 +28,12 @@ def _fresh(monkeypatch):
     versioncheck._javac_major.clear()
     versioncheck._compile_commands.clear()
     monkeypatch.setattr(toolchains, "_python_lists", {})
+
+
+@pytest.fixture
+def no_time_limit(monkeypatch):
+    """A real compiler gets as long as this machine needs."""
+    monkeypatch.setattr(versioncheck, "COMPILE_TIMEOUT_S", None)
 
 
 def _java_project(tmp_path: Path, release: str = "8"):
@@ -167,7 +174,7 @@ def _cpp_project(tmp_path: Path, standard: str):
 
 
 @pytest.mark.skipif(_gpp() is None, reason="no g++ or clang++ on this machine")
-def test_a_cpp17_project_given_cpp20_syntax_gets_a_note_from_the_real_compiler(tmp_path):
+def test_a_cpp17_project_given_cpp20_syntax_gets_a_note_from_the_real_compiler(tmp_path, no_time_limit):
     ctx = _cpp_project(tmp_path, "17")
     note = other_syntax_note(tmp_path / "a.cpp", CPP20_ONLY, ctx)
     assert note is not None and "-std=c++17 reports in a.cpp" in note, note
@@ -175,14 +182,14 @@ def test_a_cpp17_project_given_cpp20_syntax_gets_a_note_from_the_real_compiler(t
 
 
 @pytest.mark.skipif(_gpp() is None, reason="no g++ or clang++ on this machine")
-def test_a_cpp20_project_gets_no_version_note_for_cpp20_syntax(tmp_path):
+def test_a_cpp20_project_gets_no_version_note_for_cpp20_syntax(tmp_path, no_time_limit):
     ctx = _cpp_project(tmp_path, "20")
     note = other_syntax_note(tmp_path / "a.cpp", CPP20_ONLY, ctx)
     assert note is None, note
 
 
 @pytest.mark.skipif(_gpp() is None, reason="no g++ or clang++ on this machine")
-def test_a_real_syntax_error_is_left_to_the_tree_sitter_note(tmp_path):
+def test_a_real_syntax_error_is_left_to_the_tree_sitter_note(tmp_path, no_time_limit):
     ctx = _cpp_project(tmp_path, "17")
     note = other_syntax_note(tmp_path / "a.cpp", "int main() { return 0 }\n", ctx)
     assert note is not None and "tree-sitter" in note and "-std=" not in note
@@ -190,7 +197,7 @@ def test_a_real_syntax_error_is_left_to_the_tree_sitter_note(tmp_path):
 
 @pytest.mark.skipif(shutil.which("gcc") is None and shutil.which("clang") is None,
                     reason="no gcc or clang on this machine")
-def test_a_c99_project_given_a_c23_keyword_gets_a_note(tmp_path):
+def test_a_c99_project_given_a_c23_keyword_gets_a_note(tmp_path, no_time_limit):
     (tmp_path / "CMakeLists.txt").write_text(
         "cmake_minimum_required(VERSION 3.16)\nproject(p C)\nset(CMAKE_C_STANDARD 99)\n")
     ctx = session_context(tmp_path)
@@ -229,7 +236,10 @@ def test_compilers_run_with_the_english_locale(tmp_path, monkeypatch):
     assert seen["LC_ALL"] == "C" and seen["LANG"] == "C"
 
 
-def test_a_compiler_that_cannot_run_is_warned_about_once_and_not_cached(tmp_path, monkeypatch, caplog):
+@pytest.mark.parametrize("error", [
+    OSError("not runnable"), subprocess.TimeoutExpired("javac", 10.0)], ids=["cannot run", "too slow"])
+def test_a_compiler_that_cannot_run_is_warned_about_once_and_not_cached(
+        tmp_path, monkeypatch, caplog, error):
     ctx = _java_project(tmp_path, "8")
     monkeypatch.setattr(LanguageContext, "tool",
                         lambda self, language, name, path=None: "/fake/javac"
@@ -237,7 +247,7 @@ def test_a_compiler_that_cannot_run_is_warned_about_once_and_not_cached(tmp_path
     versioncheck._warned.clear()
 
     def broken(argv, *, cwd, stdin=None):
-        raise OSError("not runnable")
+        raise error
 
     monkeypatch.setattr(versioncheck, "_run", broken)
     with caplog.at_level("DEBUG", logger="localm"):
@@ -250,7 +260,7 @@ def test_a_compiler_that_cannot_run_is_warned_about_once_and_not_cached(tmp_path
 
 
 @pytest.mark.skipif(shutil.which("javac") is None, reason="no javac on this machine")
-def test_a_real_javac_flags_a_record_in_a_java_8_project_only(tmp_path):
+def test_a_real_javac_flags_a_record_in_a_java_8_project_only(tmp_path, no_time_limit):
     ctx = _java_project(tmp_path, "8")
     exe = ctx.tool("java", "javac", tmp_path / "A.java")
     if exe is None or (versioncheck._javac_major_of(exe) or 0) < 16:

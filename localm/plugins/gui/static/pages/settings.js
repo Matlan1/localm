@@ -2354,6 +2354,9 @@ export async function refreshSettingsPage() {
     // subsection per plugin (image/music/video), edited per-plugin via the
     // /v1/media/config endpoint - not as flat keys here.
     if (field.group === "Media") continue;
+    // With a SearXNG address set, no other search service is asked.
+    if (field.key === "web_search_services" &&
+        fields.some((f) => f.key === "net_search_url" && f.default)) continue;
     const ctrl = buildSettingControl(field);
     if (!ctrl) continue;             // HIDDEN
     controls.push(ctrl);

@@ -343,6 +343,8 @@ _WEB_PLUGIN_ROUTES = {
     ('api', 'POST', '/api/web/lookups'): ('scope:web',),
     ('api', 'POST', '/api/web/retrieve'): ('scope:web',),
     ('api', 'POST', '/api/web/search'): ('scope:web',),
+    ('api', 'GET', '/api/web/services'): ('scope:web',),
+    ('api', 'POST', '/api/web/services/key'): ('scope:web',),
 }
 
 

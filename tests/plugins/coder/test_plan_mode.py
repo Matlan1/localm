@@ -386,11 +386,10 @@ def test_exit_plan_mode_unattended_and_misuse(tmp_path, monkeypatch):
 
 def test_gui_always_allow_is_never_kept_for_a_plan_approval():
     import threading
-    from localm.plugins.coder.sessions import CoderSession
+    from localm.plugins.coder.sessions import CoderSession, _PendingConfirm
 
     def fake(tool):
-        pending = SimpleNamespace(tool=tool, approved=None, exact=False,
-                                  answered=threading.Event())
+        pending = _PendingConfirm(id="c", tool=tool, args={}, diff=None)
         return SimpleNamespace(_lock=threading.Lock(), _pending={"c": pending},
                                allowed_tools=set())
 

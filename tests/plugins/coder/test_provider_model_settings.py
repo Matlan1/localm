@@ -2,6 +2,7 @@
 """The model settings of a provider key: the check on save and the listed ids."""
 # ruff: noqa: F811
 import pytest
+from click.testing import CliRunner
 
 from localm.plugins.coder import model_settings
 from tests._provider_standin import point_at, serving
@@ -147,3 +148,61 @@ def test_a_wrong_name_saved_with_a_new_key_stores_neither(
     assert r.status_code == 400
     assert "sk-new" not in r.text
     assert not get_credential("anthropic_api_key")
+
+
+# ---- `localm config` for the two model settings ------------------------------
+
+def config(*args, typed=None):
+    from localm.cli import main
+    return CliRunner().invoke(main, ["config", *args], input=typed)
+
+
+def saved(key="coder_anthropic_model"):
+    from localm.config import load_config
+    return load_config().get(key)
+
+
+@pytest.fixture
+def at_a_terminal(monkeypatch):
+    """Have ``localm config`` see a person at a terminal."""
+    monkeypatch.setattr("localm.cli.models._stdin_is_terminal", lambda: True)
+
+
+def test_config_without_a_value_lists_the_models_and_saves_the_pick(
+        standin, at_a_terminal):
+    result = config("coder_anthropic_model", typed="2\n")
+    assert result.exit_code == 0, result.output
+    assert "1. claude-sonnet-5-6" in result.output
+    assert "coder_anthropic_model = claude-haiku-5-5" in result.output
+    assert saved() == "claude-haiku-5-5"
+
+
+def test_config_with_a_blank_answer_saves_nothing(standin, at_a_terminal):
+    result = config("coder_anthropic_model", typed="\n")
+    assert result.exit_code == 0 and "Nothing changed." in result.output
+    assert saved() == ""
+
+
+def test_config_without_a_value_or_a_terminal_asks_for_one(standin, monkeypatch):
+    monkeypatch.setattr("localm.cli.models._stdin_is_terminal", lambda: False)
+    result = config("coder_anthropic_model")
+    assert result.exit_code != 0
+    assert "Give a value for coder_anthropic_model" in result.output
+    assert standin.requests == []
+
+
+def test_config_without_a_key_says_how_to_save_one(
+        standin, at_a_terminal, monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    result = config("coder_anthropic_model", typed="1\n")
+    assert result.exit_code != 0
+    assert "localm config anthropic_api_key" in result.output
+
+
+def test_config_refuses_a_name_the_key_lacks(standin):
+    result = config("coder_anthropic_model", "claude-haiku-55")
+    assert result.exit_code != 0
+    assert "Anthropic has no model claude-haiku-55" in " ".join(result.output.split())
+    assert saved() == ""
+    assert config("coder_anthropic_model", "claude-haiku-5-5").exit_code == 0
+    assert saved() == "claude-haiku-5-5"

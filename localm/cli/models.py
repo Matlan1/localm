@@ -2591,12 +2591,22 @@ def config_cmd(key, value):
         for warning in warnings:
             console.print(f"[yellow]{escape(warning)}[/yellow]")
         return
+    from localm.plugins.coder import model_settings
+    if value is None and key in model_settings.KEYS:
+        _pick_provider_model(key)
+        return
     if value is None:
         raise click.UsageError("Missing argument 'VALUE'.")
     try:
         validated = validate_update({key: value})
     except ValueError as e:
         raise click.ClickException(str(e)) from e
+    if key in model_settings.KEYS:
+        refusal, unchecked = model_settings.check_saved(validated)
+        if refusal:
+            raise click.ClickException(refusal)
+        for line in unchecked:
+            console.print(f"[yellow]{escape(line)}[/yellow]")
     if validated.get("require_auth") is True:
         from localm.auth import require_auth_refusal
         refusal = require_auth_refusal()
@@ -2623,6 +2633,31 @@ def config_cmd(key, value):
         note = saved_note(key)
         if note:
             console.print(f"[yellow]{escape(note)}[/yellow]")
+
+
+def _pick_provider_model(key: str) -> None:
+    """``localm config <model setting>`` without a value: pick from the
+    provider's list at a terminal."""
+    from localm.netpolicy import NetworkPolicyError
+    from localm.plugins.coder import model_settings
+    from localm.remotegate import OffMachineModelRefused
+    if not _stdin_is_terminal():
+        raise click.UsageError(
+            f"Give a value for {key}, or run this in a terminal to pick from "
+            "the list.")
+    try:
+        picked = model_settings.pick(key)
+    except (model_settings.NoKey, OffMachineModelRefused, NetworkPolicyError) as e:
+        raise click.ClickException(str(e)) from e
+    if not picked:
+        console.print("Nothing changed.")
+        return
+    from rich.markup import escape
+
+    from localm.config import load_config
+    if load_config().get(key) != picked:
+        raise click.ClickException(f"{key} was not saved.")
+    console.print(f"[green]✓[/green] {escape(key)} = {escape(picked)}")
 
 
 @main.command("gpus")

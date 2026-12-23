@@ -482,6 +482,10 @@ class Agent(
         # session: a tool name, or (tool, exact command) for shell-executing
         # tools. See _ExecutionMixin._session_allow_key.
         self._session_allowed: set = set()
+        # Whether the caller may choose the web search services (the owner), and
+        # the lock held while that question is asked. The top agent's count.
+        self.may_choose_search = True
+        self._search_lock = threading.Lock()
         # Full text of tool outputs too long to show, in memory only; read back
         # with read_output. One store per agent tree: a sub-agent shares its
         # parent's, so ids are unique and the size cap is one cap.
@@ -1296,7 +1300,9 @@ class Agent(
         """Tool calls the LAST run denied for want of a confirmation, as
         ``(tool name, reason)`` in call order, minus any call that later ran
         with identical arguments. ``reason`` is ``"lenient"`` when only the
-        call's loose format required confirmation, else ``"unconfirmable"``.
+        call's loose format required confirmation, ``"localm-data"`` or
+        ``"localm-restricted"`` for a call reaching localm's own data,
+        ``"kept-job"``, ``"untrusted-content"``, else ``"unconfirmable"``.
         Per-run, like ``last_run_ok``."""
         return [(name, reason) for name, _key, reason in self._denied_unconfirmed]
 
