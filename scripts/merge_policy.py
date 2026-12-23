@@ -14,14 +14,15 @@ whatever their results, and passes only when:
     touches a mutation-tested module never merges without that module's
     result. With no shard selected a skipped mutation-test is neutral;
   - without the `full-ci` label: python-pr-gate and python-pr-gate-windows
-    succeeded and the change is not a release (VERSION is unchanged), or
-    the pull request is tested from a commit whose two-platform matrix
-    finished (``--since``, the file scripts/tests_since.py wrote);
+    succeeded and the change is not a final release (VERSION is unchanged, or
+    names a beta such as 1.2.3b1), or the pull request is tested from a
+    commit whose two-platform matrix finished (``--since``, the file
+    scripts/tests_since.py wrote);
   - with the `full-ci` label: the test matrix and gui-tests succeeded.
 
-The two-platform matrix runs at release, not on an ordinary pull request: a
-release PR (one that changes VERSION) without the label fails with the label
-named, every other PR merges on python-pr-gate, python-pr-gate-windows, lint
+The two-platform matrix runs at a final release, not on an ordinary pull
+request: a final release PR (one that changes VERSION to a version without a
+beta suffix) without the label fails with the label named, every other PR merges on python-pr-gate, python-pr-gate-windows, lint
 and mutation-scope alone. A skipped, failed or missing result never reads as
 a pass.
 
@@ -68,6 +69,7 @@ ALWAYS_REQUIRED = ("lint", "mutation-scope")
 LABELLED_REQUIRED = ("test", "gui-tests")
 UNLABELLED_REQUIRED = ("python-pr-gate", "python-pr-gate-windows")
 RELEASE = "release"
+BETA = re.compile(r"\d+(?:\.\d+)*b\d+")
 
 # Category -> patterns. `**` matches across directories, `*` and `?` within
 # one path segment, a leading `!` excludes what it matches from the category.
@@ -191,11 +193,13 @@ class Verdict:
 
 def decide(full_ci: bool, results: dict[str, str],
            categories: dict[str, list[str]],
-           mutation_modules: list[str] | None = None, matrix_at: str = "") -> Verdict:
+           mutation_modules: list[str] | None = None, matrix_at: str = "",
+           beta: bool = False) -> Verdict:
     """Apply the policy to the label state, the needed jobs' results, the
     matched categories and the mutation shards mutation-scope selected.
     *matrix_at* is the commit whose finished matrix the pull request's tests
-    start from, "" when there is none."""
+    start from, "" when there is none. *beta* says that the version the change
+    leaves in VERSION is a beta."""
     reasons: list[str] = []
     state = {job: results.get(job, "missing") for job in JOBS}
     for job in JOBS:
@@ -209,7 +213,7 @@ def decide(full_ci: bool, results: dict[str, str],
         reasons.append(
             f"mutation-test: {state['mutation-test']} (must be success: this change "
             f"needs the mutation shards of {', '.join(mutation_modules)})")
-    if not full_ci and not matrix_at and RELEASE in categories:
+    if not full_ci and not matrix_at and not beta and RELEASE in categories:
         reasons.append(
             f"this is a release ({', '.join(categories[RELEASE])} changed) and a release "
             f"runs the two-platform test matrix, which runs only on a pull request "
@@ -219,13 +223,22 @@ def decide(full_ci: bool, results: dict[str, str],
                    categories=categories, mutation_modules=list(mutation_modules or []))
 
 
+def is_beta(version: str) -> bool:
+    """True for a version with a beta suffix, such as ``1.2.3b1``."""
+    return BETA.fullmatch(version.strip()) is not None
+
+
 def evaluate(full_ci: bool, results: dict[str, str], base: str,
              files: list[str] | None, mutation_modules: list[str] | None = None,
-             matrix_at: str = "") -> Verdict:
+             matrix_at: str = "", version: str | None = None) -> Verdict:
     """The verdict for the change git reports since the merge base with *base*
-    (or *files*)."""
+    (or *files*). *version* is what VERSION holds after the change; None reads
+    the file."""
     changed = files if files is not None else affected_tests.changed_files(base)[0]
-    return decide(full_ci, results, classify(changed), mutation_modules, matrix_at)
+    if version is None:
+        version = (REPO / "VERSION").read_text(encoding="utf-8")
+    return decide(full_ci, results, classify(changed), mutation_modules, matrix_at,
+                  beta=is_beta(version))
 
 
 def render_summary(verdict: Verdict) -> str:
@@ -284,6 +297,7 @@ def main(argv: list[str]) -> int:
                     help="the mutation shards mutation-scope selected, a JSON list of stems")
     ap.add_argument("--since", type=Path, metavar="FILE",
                     help="the file scripts/tests_since.py wrote")
+    ap.add_argument("--version", help="use this version instead of the VERSION file")
     args = ap.parse_args(argv)
     if args.mutation_modules is None:
         ap.error("--mutation-modules is required (mutation-scope's `modules` output)")
@@ -292,7 +306,7 @@ def main(argv: list[str]) -> int:
         base = json.loads(args.since.read_text(encoding="utf-8"))["base"]
         matrix_at = "" if base == tests_since.MASTER else base
     verdict = evaluate(args.full_ci == "true", dict(args.result), args.base, args.files,
-                       args.mutation_modules, matrix_at)
+                       args.mutation_modules, matrix_at, args.version)
     run_affected_tests._publish(render_summary(verdict))
     return 0 if verdict.ok else 1
 
