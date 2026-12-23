@@ -123,11 +123,14 @@ error: git@git.acme-corp.example:bob/secretrepo.git failed
   cause: Setup cannot find intranet. Intranet did not answer at intranet:8081
   cause: http://intranet:8081/simple refused
   cause: failed to open -e ./runtime (os error 2).
+  cause: dns error: failed to lookup address information: lonehost
+  cause: tcp connect error: soloserver:3128
+  cause: dns error: failed to lookup address information: Name or service not known
 error: Failed to fetch: `https://files.pythonhosted.org/packages/ab/numpy-2.whl`
   cause: http://127.0.0.1:9/simple/x/ refused, numpy==10.2.0.1 on Windows-11-10.0.26340
 """
 
-_SERVER_SECRETS = ("intranet", "acme", "tok3n", "pw99", "abcdef123456", "10.20.30.40", "93.184.216.34", "secretrepo", "fd00")
+_SERVER_SECRETS = ("lonehost", "soloserver", "intranet", "acme", "tok3n", "pw99", "abcdef123456", "10.20.30.40", "93.184.216.34", "secretrepo", "fd00")
 
 
 def _assert_only_public_servers(said: str) -> None:
@@ -135,7 +138,8 @@ def _assert_only_public_servers(said: str) -> None:
         assert private not in said.lower(), (private, said)
     assert "<other server>" in said
     for kept in ("https://files.pythonhosted.org/packages/ab/numpy-2.whl", "http://127.0.0.1",
-                 "numpy==10.2.0.1", "Windows-11-10.0.26340", "os error 111", "-e ./runtime (os error 2)."):
+                 "numpy==10.2.0.1", "Windows-11-10.0.26340", "os error 111", "-e ./runtime (os error 2).",
+                 "address information: Name or service not known"):
         assert kept in said, (kept, said)
 
 
