@@ -1089,7 +1089,7 @@ Read and update `<data dir>/config.json`. PATCH accepts only known keys and
 persists immediately; engine values (context sizes, GPU layers) apply on the
 next model load. These settings widen a trust boundary and are hidden from, and refused for, a
 non-owner `config:write` key - only an `admin`-scoped key or the open-mode
-owner may read or change them: `allow_network_drives`, `allowed_hosts`, `anthropic_api_key`, `binary_dir`, `bind_host`, `browser_allow`, `browser_custom_domain_rules`, `browser_deny`, `browser_enabled`, `browser_engine`, `bugreport_upload_token`, `bugreport_upload_url`, `canvas_allow_navigation`, `chat_mode`, `civitai_api_key`, `coder_anthropic_model`, `coder_background_jobs_per_run`, `coder_background_jobs_per_server`, `coder_background_servers`, `coder_mode`, `coder_openai_model`, `coder_reviewer`, `coder_reviewer_model`, `coder_unattended_network`, `coder_untrusted_provenance`, `comfy_api_url`, `comfy_launch_cmd`, `comfy_output_dir`, `comfy_workdir`, `cors_origins`, `credential_redirects`, `embedding_model`, `gui_preview_enabled`, `gui_preview_owner_only`, `gui_proxy_remote_images`, `hf_token`, `hf_trust_remote_code`, `keep_diagnostics`, `llama_runtime_history`, `llama_runtime_pin`, `memory_recall_in_privacy`, `memory_recall_in_privacy_chat`, `memory_recall_in_privacy_coder`, `metrics_enabled`, `mode`, `net_allow`, `net_allow_model_downloads`, `net_allow_private`, `net_deny`, `net_mode`, `net_search_url`, `openai_api_key`, `privacy_keep`, `rag_allowed_roots`, `rag_denied_roots`, `rag_indexing_mode`, `require_auth`, `spec_draft_model`, `temp_location`, `tls_cert`, `tls_enabled`, `tls_key`, `update_allow_prerelease`, `update_ignore_net_policy`, `update_token`, `update_url`.
+owner may read or change them: `allow_network_drives`, `allowed_hosts`, `anthropic_api_key`, `binary_dir`, `bind_host`, `brave_search_api_key`, `browser_allow`, `browser_custom_domain_rules`, `browser_deny`, `browser_enabled`, `browser_engine`, `bugreport_upload_token`, `bugreport_upload_url`, `canvas_allow_navigation`, `chat_mode`, `civitai_api_key`, `coder_anthropic_model`, `coder_background_jobs_per_run`, `coder_background_jobs_per_server`, `coder_background_servers`, `coder_mode`, `coder_openai_model`, `coder_reviewer`, `coder_reviewer_model`, `coder_unattended_network`, `coder_untrusted_provenance`, `comfy_api_url`, `comfy_launch_cmd`, `comfy_output_dir`, `comfy_workdir`, `cors_origins`, `credential_redirects`, `embedding_model`, `exa_api_key`, `gui_preview_enabled`, `gui_preview_owner_only`, `gui_proxy_remote_images`, `hf_token`, `hf_trust_remote_code`, `keenable_api_key`, `keep_diagnostics`, `llama_runtime_history`, `llama_runtime_pin`, `memory_recall_in_privacy`, `memory_recall_in_privacy_chat`, `memory_recall_in_privacy_coder`, `metrics_enabled`, `mode`, `net_allow`, `net_allow_model_downloads`, `net_allow_private`, `net_deny`, `net_mode`, `net_search_url`, `openai_api_key`, `privacy_keep`, `rag_allowed_roots`, `rag_denied_roots`, `rag_indexing_mode`, `require_auth`, `spec_draft_model`, `tavily_api_key`, `temp_location`, `tls_cert`, `tls_enabled`, `tls_key`, `update_allow_prerelease`, `update_ignore_net_policy`, `update_token`, `update_url`, `web_search_services`.
 The same rule covers `settings_custom`, `settings_help` and `settings_view`, the owner's own view of the Settings page and the length of its explanations.
 
 Two further keys, `plugins` and `plugins_enabled`, are plugin STATE rather than
@@ -1119,8 +1119,9 @@ the calls of a message in a tool-call section (Kimi K2, Kimi-Linear), `gemma4` f
 that template has a reasoning block; `null` when it cannot tell).
 PATCH ignores those twelve (and `warnings`), so a client can send back what it read, and returns
 the full merged config; a non-owner caller gets neither the owner-only keys nor
-their values. `hf_token`, `civitai_api_key`, `anthropic_api_key` and
-`openai_api_key` are kept in a separate owner-only
+their values. `hf_token`, `civitai_api_key`, `anthropic_api_key`,
+`openai_api_key`, `tavily_api_key`, `exa_api_key`, `keenable_api_key` and
+`brave_search_api_key` are kept in a separate owner-only
 file, not in `config.json`, and are written last, so an error leaves them
 unchanged. A new `embedding_model` that names a registered model of another type
 (a chat model, for example), a GGUF file whose header marks it as another type,
@@ -1626,6 +1627,39 @@ never overwritten: when the name is taken, `<stem>-2<ext>` up to `<stem>-99<ext>
 are tried in turn, and the answer is 409 when all are taken. `content` over
 64 MB is 413; a missing folder is 404. Returns `{"path", "parent", "name"}` of the
 file written.
+
+### Web search routes (web plugin)
+
+Scope: `web`.
+
+| Route | Purpose |
+|---|---|
+| `POST /api/web/retrieve` | Search, read the top result pages and return the evidence bundle. Body `{"query", "first_source"}`. |
+| `POST /api/web/lookups` | Run several searches and page reads at once, as a stream of server-sent events. |
+| `POST /api/web/search` | Search without reading pages. Body `{"query", "max_results"}`. Returns `{"query", "results", "notice"}`. |
+| `POST /api/web/fetch` | Read one page as text. Body `{"url", "max_chars"}`. |
+| `GET /api/web/services` | Who gets the search words: `{"own_server", "net_off", "chosen", "services": [{"id", "label", "words"}], "needs_key", "wikipedia", "can_change"}`. Without a choice, `services` lists those that "Allow" would switch on; `needs_key` names the chosen ones whose key is missing. `words` is `train`, `improve` or `keep`. No address and no key. |
+| `POST /api/web/services/key` | Owner only. Body `{"service", "key"}`: try the key with one search and save it when the service accepts it. Returns `{"ok", "reason"}`, with `warnings` when saved. 400 for a service that takes no key or a key that cannot be one, 403 for another caller or with network access off, 503 when the settings file cannot be read. |
+
+Which services are asked is the `web_search_services` setting
+([network.md](network.md#choosing-the-services)). Without a choice these routes
+search only Wikipedia.
+
+The answers of `/api/web/retrieve` and `/api/web/search`, and a finished search
+in `/api/web/lookups`, carry `notice`; it is `null` for a search at your own
+SearXNG server:
+
+```json
+{"chosen": true, "services": ["parallel", "keenable"], "wikipedia": true,
+ "answered": "keenable", "answered_label": "Keenable", "only_wikipedia": false,
+ "asked": [{"service": "parallel", "label": "Parallel", "reason": "busy",
+            "got_words": true}],
+ "text": "Answered by Keenable. Parallel was busy; it got your search words too."}
+```
+
+`asked` lists the services that gave no result, with `reason` one of `busy`,
+`silent`, `unreachable`, `unreadable`, `refused`, `denied`, `no_key`,
+`bad_key`, `used_up`, `nothing` or `no_page`.
 
 ### `/api/<image|video|music>/native-workflows`
 

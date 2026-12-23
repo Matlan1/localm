@@ -148,15 +148,17 @@ function Get-NetMode {
   return @($m, '')
 }
 
-# The Anthropic and OpenAI keys in the environment and in the data dir's
+# The Anthropic, OpenAI and web search keys in the environment and in the data dir's
 # model_source_credentials.json, longest first, those of 8 characters or more.
 function Get-SavedKeys {
-  $found = @($env:ANTHROPIC_API_KEY, $env:OPENAI_API_KEY)
+  $found = @($env:ANTHROPIC_API_KEY, $env:OPENAI_API_KEY, $env:TAVILY_API_KEY,
+    $env:EXA_API_KEY, $env:KEENABLE_API_KEY, $env:BRAVE_API_KEY)
   try {
     $path = Join-Path (Get-LocalmHome) 'model_source_credentials.json'
     if (Test-Path -LiteralPath $path -PathType Leaf) {
       $data = Get-Content -LiteralPath $path -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
-      $found += @($data.anthropic_api_key, $data.openai_api_key)
+      $found += @($data.anthropic_api_key, $data.openai_api_key, $data.tavily_api_key,
+        $data.exa_api_key, $data.keenable_api_key, $data.brave_search_api_key)
     }
   } catch {
     Write-Warning 'The saved API keys could not be read, so they are not removed from this report.'

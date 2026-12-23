@@ -256,6 +256,21 @@ leaving the box blank and saving leaves the existing token alone - use the
 field's **Clear** button to remove it. Neither is ever echoed back by `localm
 info` or `localm config`.
 
+### Web search services and keys
+
+```bash
+localm config web_search_services no-account   # every service that needs no account, then Wikipedia
+localm config web_search_services wikipedia    # only Wikipedia
+localm config web_search_services ""           # no choice made
+localm config tavily_api_key                   # asks for the key without showing it
+localm config exa_api_key ""                   # removes a saved key
+```
+
+The other keys are `keenable_api_key` and `brave_search_api_key`. A search uses
+the saved key only, not one from an environment variable. What the services are,
+what they do with your search words and what a scheduled job searches before you
+choose is in [network.md](network.md#the-search-services).
+
 ### Register existing models
 
 ```bash
@@ -1113,7 +1128,8 @@ Things the table cannot express, and each of them matters:
 - **`fetch_url`, `web_search`, and `browser_navigate`/`browser_click`/`browser_fill`
   follow the network policy, not this column.** They confirm when `net_mode` is
   `ask` (the default), auto-approve included, and run without asking when it is
-  `allow`. An unattended run, which cannot confirm, denies them under `ask` unless
+  `allow`; the first `web_search` asks in both while no search services are chosen
+  ([network.md](network.md#choosing-the-services)). An unattended run, which cannot confirm, denies them under `ask` unless
   `--allow-network` or the `coder_unattended_network` setting allows them (`git_push`
   too). `git_push` is refused when `net_mode` is `off`, and it refuses a remote or branch that begins
   with `-`. See [network.md](network.md).

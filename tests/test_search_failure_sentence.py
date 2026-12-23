@@ -16,7 +16,7 @@ class _Provider:
         self.endpoint = "https://search.example/q"
 
 
-@pytest.mark.parametrize("name", ["duckduckgo", "searxng"])
+@pytest.mark.parametrize("name", ["stub", "searxng"])
 @pytest.mark.parametrize("message", [
     "the reply is larger than 2000000 bytes; refusing to read it.",
     "the reply is larger than 2000000 bytes; refusing to read it",

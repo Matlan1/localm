@@ -646,47 +646,11 @@ class TestHtmlToText:
 #  Web search                                                         #
 # ------------------------------------------------------------------ #
 
-_DDG_HTML = """
-<html><body>
-<div class="result">
-  <h2 class="result__title">
-    <a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fdocs&amp;rut=x">Example <b>Docs</b></a>
-  </h2>
-  <a class="result__snippet" href="...">The documentation for Example.</a>
-</div>
-<div class="result">
-  <h2 class="result__title">
-    <a class="result__a" href="https://direct.example.org/page">Direct Result</a>
-  </h2>
-  <a class="result__snippet" href="...">A direct link snippet.</a>
-</div>
-</body></html>
-"""
-
-
 class TestWebSearch:
     def test_empty_query_rejected(self, monkeypatch):
         _with_config(monkeypatch, {"net_mode": "allow"})
         with pytest.raises(ValueError):
             web_search("   ")
-
-    def test_ddg_parsing(self, monkeypatch):
-        _with_config(monkeypatch, {"net_mode": "allow"})
-        monkeypatch.setattr(
-            "socket.getaddrinfo",
-            lambda host, port, *a, **k: [(2, 1, 6, "", ("93.184.216.34", 0))])
-
-        class _R(_ReadBody):
-            text = _DDG_HTML
-            def raise_for_status(self):
-                pass
-        _patch_session(monkeypatch, post=lambda url, **kw: _R())
-
-        results = web_search("example docs")
-        assert results[0]["url"] == "https://example.com/docs"   # uddg decoded
-        assert results[0]["title"] == "Example Docs"
-        assert "documentation" in results[0]["snippet"]
-        assert results[1]["url"] == "https://direct.example.org/page"
 
     def test_searxng_backend(self, monkeypatch):
         _with_config(monkeypatch, {
@@ -715,39 +679,36 @@ class TestWebSearch:
         assert results == [{"title": "T1", "url": "https://a.example/",
                             "snippet": "c1"}]
 
-    def _search_pages(self, monkeypatch, text):
-        from localm.web_retrieval import providers
-        _with_config(monkeypatch, {"net_mode": "allow"})
-        monkeypatch.setattr(providers, "_MIN_INTERVAL", 0.0)
-        monkeypatch.setattr(
-            "socket.getaddrinfo",
-            lambda host, port, *a, **k: [(2, 1, 6, "", ("93.184.216.34", 0))])
+    def _service(self, monkeypatch, answer=None, rows=None):
+        from tests._web_retrieval_fixtures import (ONE_SERVICE, Transport,
+                                                   allow_public, serve)
+        allow_public(monkeypatch, **ONE_SERVICE)
+        serve(Transport().install(monkeypatch), "keenable", rows,
+              answer=answer)
 
-        class _R(_ReadBody):
-            status_code = 200
-            def raise_for_status(self):
-                pass
-        _R.text = text
-        _patch_session(monkeypatch, post=lambda url, **kw: _R(),
-                       get=lambda url, **kw: _R())
+    def test_a_search_service_answers(self, monkeypatch):
+        self._service(monkeypatch, rows=[
+            ("Example Docs", "https://example.com/docs", "The documentation.")])
+        assert web_search("example docs") == [
+            {"title": "Example Docs", "url": "https://example.com/docs",
+             "snippet": "The documentation."}]
 
     def test_no_results_is_an_error(self, monkeypatch):
-        from tests._web_retrieval_fixtures import ddg_no_results
-        self._search_pages(monkeypatch, ddg_no_results())
+        self._service(monkeypatch, rows=[])
         with pytest.raises(RuntimeError) as info:
             web_search("anything")
-        assert str(info.value) == "The search returned no results."
+        assert str(info.value) == ("The search services found nothing. Keenable got "
+                                   "your search words.")
 
-    def test_unreadable_pages_are_an_error_naming_each_service(self,
+    def test_an_unreadable_answer_is_an_error_not_an_empty_one(self,
                                                                monkeypatch):
-        self._search_pages(monkeypatch, "<html><body>captcha?</body></html>")
+        from tests._web_retrieval_fixtures import FakeResponse
+        self._service(monkeypatch,
+                      answer=lambda kw: FakeResponse(body="<html>captcha?</html>"))
         with pytest.raises(RuntimeError) as info:
             web_search("anything")
-        message = str(info.value)
-        for service in ("DuckDuckGo:", "DuckDuckGo lite:", "Brave Search:"):
-            assert service in message
-        assert message.count("could not read results from") == 3
-        assert "no results" not in message
+        assert str(info.value) == ("No search service gave a result. Keenable "
+                                   "got your search words.")
 
     def test_mode_off_blocks_search(self, monkeypatch):
         _with_config(monkeypatch, {"net_mode": "off"})

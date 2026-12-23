@@ -116,14 +116,16 @@ scrub() {
       return $tok if $maint ne '' && $addr !~ /[^\x00-\x7f]/ && lc($addr) eq lc($maint);
       return $lead . '<redacted-email>' . $trail;
     }
-    my @keys = ($ENV{ANTHROPIC_API_KEY}, $ENV{OPENAI_API_KEY});
+    my @keys = ($ENV{ANTHROPIC_API_KEY}, $ENV{OPENAI_API_KEY}, $ENV{TAVILY_API_KEY},
+                $ENV{EXA_API_KEY}, $ENV{KEENABLE_API_KEY}, $ENV{BRAVE_API_KEY});
     my $keyfile = $ENV{RI_KEYFILE} // '';
     if ($keyfile ne '' && -e $keyfile) {
       if (open(my $fh, '<:raw', $keyfile)) {
         local $/;
         my $json = <$fh> // '';
         close $fh;
-        for my $name ('anthropic_api_key', 'openai_api_key') {
+        for my $name ('anthropic_api_key', 'openai_api_key', 'tavily_api_key',
+                      'exa_api_key', 'keenable_api_key', 'brave_search_api_key') {
           next unless $json =~ /"$name"\s*:\s*"((?:[^"\\]|\\.)*)"/;
           (my $v = $1) =~ s/\\(.)/$1/g;
           push @keys, $v;

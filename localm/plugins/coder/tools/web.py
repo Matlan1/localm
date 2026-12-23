@@ -96,6 +96,9 @@ def tool_web_search(
     the address a page was read from when it differs are echoed to stderr
     as network audit lines.
 
+    A search through the search services has their notice (who answered, who
+    got the search words) on its own line first, a failed one too.
+
     The evidence text is remote-controlled: the output is built with
     ``untrusted_span``, which neutralises it and records it as an untrusted
     range; the grounding label stays trusted.
@@ -128,21 +131,23 @@ def tool_web_search(
 
     if _privacy:
         # Every page read the retrieval attempted is an outbound request too.
-        for src in bundle.sources:
-            if src.retrieval_status != "skipped":
-                print(_strip(f"[localm privacy] web_search read: {src.url}"),
-                      file=_sys.stderr, flush=True)
-            if src.final_url and src.final_url != src.url:
-                print(_strip(f"[localm privacy] web_search read from: {src.final_url}"),
+        for address, final in bundle.page_requests:
+            print(_strip(f"[localm privacy] web_search read: {address}"),
+                  file=_sys.stderr, flush=True)
+            if final and final != address:
+                print(_strip(f"[localm privacy] web_search read from: {final}"),
                       file=_sys.stderr, flush=True)
 
+    notice = bundle.notice.text() if bundle.notice is not None else ""
     if bundle.search_status != "ok":
-        return ToolResult.error(
-            "Web search failed: "
-            + neutralise(bundle.search_error or bundle.search_status))
+        error = bundle.search_error or bundle.search_status
+        # A failure with no answer at all already reads as the notice does.
+        line = f"{notice}\n" if notice and error != notice else ""
+        return ToolResult.error(f"{line}Web search failed: {neutralise(error)}")
 
     return ToolResult.success(
-        compose(f"[{bundle.grounding_summary()}]\n",
+        compose(f"{notice}\n" if notice else "",
+                f"[{bundle.grounding_summary()}]\n",
                 untrusted_span(bundle.to_prompt_text())),
         summary=(f"web_search '{query[:50]}' ({len(bundle.sources)} sources, "
                  f"{bundle.pages_read} pages read, {bundle.grounding})"),

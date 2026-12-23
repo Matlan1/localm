@@ -822,7 +822,8 @@ def test_a_job_record_carries_the_routing_note(job_world, monkeypatch):
     monkeypatch.setattr(runner, "_creator_refusal", lambda job: None)
     monkeypatch.setattr(runner, "_served_engine",
                         lambda job, live, notes=None: notes.append("why not") or "eng")
-    monkeypatch.setattr(runner, "_run_chat", lambda job, engine=None: "answer")
+    monkeypatch.setattr(runner, "_run_chat",
+                        lambda job, engine=None, search_notes=None: "answer")
     record = runner.run_job(job_world)
     assert record["status"] == "ok", record
     assert record["routing"] == "why not"

@@ -17,13 +17,6 @@ from localm import netpolicy
 from localm.netpolicy import NetworkPolicyError, ResponseTooLarge, check_url
 from localm.web_retrieval import providers
 from tests._net_config import set_config
-from tests._web_retrieval_fixtures import (
-    DDG_ENDPOINT,
-    LITE_ENDPOINT,
-    FakeResponse,
-    Transport,
-    allow_public,
-)
 
 
 def _cfg(monkeypatch, **cfg):
@@ -246,16 +239,3 @@ class TestSearchProvidersCapped:
         with _Server(body, {"Content-Type": "application/json"}) as srv:
             results = providers.SearXNGProvider(srv.url).search("q", 5)
         assert [r.url for r in results] == ["https://ok.example"]
-
-    def test_default_chain_names_an_oversized_answer(self, monkeypatch):
-        allow_public(monkeypatch)
-        monkeypatch.setattr(providers, "_MAX_RESPONSE_BYTES", 1000)
-        big = FakeResponse(headers={"Content-Type": "text/html"}, body=b"a" * 5000)
-        transport = Transport().install(monkeypatch)
-        transport.route("POST", DDG_ENDPOINT, big)
-        transport.route("POST", LITE_ENDPOINT, big)
-        transport.route("GET", "https://search.brave.com/search*", big)
-        with pytest.raises(providers.SearchProviderError) as info:
-            providers.DefaultSearchProvider().search("q", 5)
-        assert "larger than localm reads" in str(info.value)
-        assert len(transport.urls()) == 3

@@ -17,12 +17,17 @@ from localm.config import DEFAULT_CONFIG
 # key" error instead of a silent write into config.json.
 SCHEMA_ONLY_CREDENTIAL_KEYS = {"hf_token", "civitai_api_key",
                                "anthropic_api_key", "openai_api_key"}
+# The same for the web search keys, which the Settings page draws itself
+# (Widget.HIDDEN).
+SEARCH_CREDENTIAL_KEYS = {"tavily_api_key", "exa_api_key", "keenable_api_key",
+                          "brave_search_api_key"}
 
 
 def test_schema_matches_config_keys_exactly():
     """Guards drift: every config key has a field and vice versa, except the
     documented schema-only credential keys above."""
-    field_keys = {f.key for f in ss.CORE_FIELDS} - SCHEMA_ONLY_CREDENTIAL_KEYS
+    field_keys = ({f.key for f in ss.CORE_FIELDS} - SCHEMA_ONLY_CREDENTIAL_KEYS
+                  - SEARCH_CREDENTIAL_KEYS)
     cfg_keys = set(DEFAULT_CONFIG)
     assert field_keys == cfg_keys, (
         f"only-in-config={cfg_keys - field_keys}, "
@@ -40,6 +45,15 @@ def test_credential_keys_are_deliberately_schema_only():
         assert key not in DEFAULT_CONFIG, f"{key} must not be in DEFAULT_CONFIG"
         assert by_key[key].secret is True
         assert by_key[key].widget == ss.Widget.SECRET
+        assert by_key[key].admin_only is True
+
+
+def test_search_keys_are_secret_owner_only_and_not_config_keys():
+    by_key = {f.key: f for f in ss.CORE_FIELDS}
+    for key in SEARCH_CREDENTIAL_KEYS:
+        assert key not in DEFAULT_CONFIG, f"{key} must not be in DEFAULT_CONFIG"
+        assert by_key[key].secret is True
+        assert by_key[key].widget == ss.Widget.HIDDEN
         assert by_key[key].admin_only is True
 
 
@@ -354,6 +368,8 @@ def test_admin_only_keys_lists_the_owner_only_settings():
         | {"settings_view", "settings_custom", "settings_help"}
         # Optional HF/CivitAI credentials (ADR-0015).
         | MODEL_SOURCE_CREDENTIAL_KEYS
+        # Who gets the web search words, and the keys sent along with them.
+        | {"web_search_services"} | SEARCH_CREDENTIAL_KEYS
         # The GUI-settable server bind + TLS trio.
         | NETWORK_BIND_OWNER_KEYS
         # The browser keys decide whether the coding agent may drive a real

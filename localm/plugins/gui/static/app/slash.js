@@ -7,7 +7,7 @@ import { addMessageRow, chat, chatBusy, chatSurfaceHeaders, currentConv, newConv
 import { activeSession, exportCoderSession, openFilesModal, switchActiveSessionModel } from "./coder.js";
 import { $, authHeaders, autoGrow, checkModelsBeforeGenerate, createMissingModelOffer, el, jobStatusWord, nearBottom, openModal, renderMarkdown, streamJob, toast } from "./helpers.js";
 import { t } from "./i18n.js";
-import { GROUNDING_PAGE_BACKED, applyPersona, exportConversation, lookupOutcomeNote, nextSourceId, openMemoryModal, personaCache, pluginSuggestion, refuseWithoutModel, rememberFact, requestWebTool, runChatTurn, runCompletion } from "./settings-perf.js";
+import { GROUNDING_PAGE_BACKED, applyPersona, exportConversation, WEB_DENIED_NOTE, askWebServices, lookupOutcomeNote, needsWebChoice, nextSourceId, openMemoryModal, personaCache, pluginSuggestion, refuseWithoutModel, rememberFact, requestWebTool, runChatTurn, runCompletion, webCallOutcomeEvent, webServices } from "./settings-perf.js";
 
 /* ================================================================ */
 /*  Slash commands                                                   */
@@ -169,8 +169,10 @@ export function runVideoInChat(promptText) { return runGenerationInChat(GENERATE
  *  conversation, and let the model answer from it citing source IDs. The
  *  explicit command is the consent for that one search and its bounded page
  *  reads; net_mode=off, the domain lists and the SSRF guard still apply on
- *  the server, only the per-chat web toggle is bypassed. */
-export async function runWebInChat(query) {
+ *  the server, only the per-chat web toggle is bypassed. When no choice of
+ *  search services is made yet, or *offer* is set and the choice is Wikipedia
+ *  alone, the first-time window is asked before anything is searched. */
+export async function runWebInChat(query, { offer = false } = {}) {
   if (!query) { toast(t("slash.usage.web"), true); return; }
   if (chatBusy()) { toast(t("chat.waitForReply"), true); return; }
   if (refuseWithoutModel()) return;
@@ -184,6 +186,20 @@ export async function runWebInChat(query) {
   saveConversations(conv);
   renderChat();
   await runChatTurn(async (signal) => {
+    const services = await webServices();
+    const again = offer && !!services && services.chosen && services.can_change &&
+      !services.net_off && !services.own_server && !services.services.length;
+    if (needsWebChoice(services) || again) {
+      const answer = await askWebServices([{ name: "web_search", target: query, typed: true }], services);
+      if (signal.aborted) return { stopped: true, liveRow: null };
+      if (answer === "deny") {
+        conv.messages.push(webCallOutcomeEvent({ name: "web_search", args: { query } },
+          "denied", WEB_DENIED_NOTE));
+        saveConversations(conv);
+        renderChat();
+        return runCompletion(conv);
+      }
+    }
     const firstSource = nextSourceId(conv);
     const ev = newToolEvent({ tool: "search", status: "running", query,
                               started_at: Date.now() });
@@ -210,6 +226,7 @@ export async function runWebInChat(query) {
         toast(t("slash.webSearchFailed", { message: e.message }), true);
         ev.status = "failed";
         ev.error = e.message;
+        if (e.notice) ev.notice = e.notice;
       }
     } finally {
       chat.webCall = null;

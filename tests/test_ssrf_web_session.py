@@ -223,23 +223,22 @@ class TestN3SearchRedirects:
             with pytest.raises(NetworkPolicyError, match="redirect"):
                 netpolicy.web_search("hello")
 
-    def test_ddg_redirect_refused(self, monkeypatch):
-        from localm.web_retrieval import providers
-        monkeypatch.setenv("LOCALM_NET_MODE", "allow")
-        monkeypatch.setattr(providers, "_MIN_INTERVAL", 0.0)
-        asked = []
-
-        def redirect(url, **kw):
-            asked.append(url)
-            return _FakeResp(status=302, location="http://127.0.0.1/")
-        with patch("localm.netpolicy._session_for", return_value=_FakeSession(
-                get=redirect, post=redirect)):
-            with pytest.raises(NetworkPolicyError, match="redirect"):
-                netpolicy.web_search("hello")
-        assert [u.split("?")[0] for u in asked] == [
-            "https://html.duckduckgo.com/html/",
-            "https://lite.duckduckgo.com/lite/",
-            "https://search.brave.com/search"]
+    def test_search_service_redirect_refused(self, monkeypatch):
+        from localm.web_retrieval.contracts import SearchProviderError
+        from tests._web_retrieval_fixtures import (FakeResponse, Transport,
+                                                   allow_public, asked, serve)
+        services = ["parallel", "keenable", "exa", "you"]
+        allow_public(monkeypatch, web_search_services=services)
+        transport = Transport().install(monkeypatch)
+        for service in services:
+            serve(transport, service, answer=lambda kw: FakeResponse(
+                status=302, redirect="http://127.0.0.1/"))
+        with pytest.raises(SearchProviderError):
+            netpolicy.web_search("hello")
+        assert asked(transport) == services
+        assert not [u for u in transport.urls() if "127.0.0.1" in u]
+        assert all(kw["allow_redirects"] is False
+                   for _m, _u, kw in transport.calls)
 
     def test_searxng_passes_allow_redirects_false(self, monkeypatch):
         _cfg(monkeypatch, net_search_url="https://searx.example")

@@ -13,7 +13,7 @@ import { t, tn } from "./i18n.js";
 import { emptyState, iconEl } from "./icons.js";
 import { confirmLoadLoop, confirmLoadText, maybeRoutePeer, modelCache, modelOptionText, refreshModels, warnOnModelPick } from "./models-sidebar.js";
 import { pickDirectory } from "./picker.js";
-import { composerEnterToSend, saveTextFile } from "./settings-perf.js";
+import { composerEnterToSend, saveTextFile, webNameList } from "./settings-perf.js";
 import { execCoderCommand, handleSlashSubmit } from "./slash.js";
 
 /* ================================================================ */
@@ -1005,6 +1005,20 @@ export function buildTurnLimitCard(s, ev) {
   return card;
 }
 
+/** Append what the first-time web search question says, for *offer* (the
+ *  confirm_request event's search_offer): the sentences of the chat window. */
+function appendCoderSearchOffer(inner, offer) {
+  const names = offer.services.map((s) => s.label);
+  inner.appendChild(el("p", "web-ask-say",
+    t("web.services.go", { first: names[0] }) + " " +
+    t("web.services.nextThenWikipedia",
+      { others: webNameList(names.slice(1), "web.services.orList") })));
+  const uses = [t("web.services.keep")];
+  if (offer.services.some((s) => s.id === "keenable")) uses.push(t("web.services.keenable"));
+  inner.appendChild(el("p", "web-ask-say", uses.join(" ")));
+  inner.appendChild(el("p", "web-ask-say", t("web.services.kept")));
+}
+
 export function buildConfirmCard(s, ev) {
   if (ev.tool === "exit_plan_mode") return buildPlanCard(s, ev);
   if (ev.tool === "turn_limit") return buildTurnLimitCard(s, ev);
@@ -1036,9 +1050,13 @@ export function buildConfirmCard(s, ev) {
   } else {
     inner.appendChild(el("pre", "diff", JSON.stringify(ev.args, null, 2)));
   }
-  const buttons = el("div", "buttons");
-  const yes = el("button", "btn-primary", t("coder.confirm.approveBtn"));
-  const no = el("button", "btn-secondary", t("coder.confirm.rejectBtn"));
+  const offer = ev.search_offer;
+  if (offer) appendCoderSearchOffer(inner, offer);
+  const buttons = el("div", offer ? "buttons web-ask-actions" : "buttons");
+  const yes = el("button", "btn-primary",
+    t(offer ? "web.ask.allow" : "coder.confirm.approveBtn"));
+  const no = el("button", "btn-secondary",
+    t(offer ? "web.ask.deny" : "coder.confirm.rejectBtn"));
   // "always allow" lives inside .buttons so the answered-state CSS hides it
   const allowCb = document.createElement("input");
   allowCb.type = "checkbox";
@@ -1046,18 +1064,27 @@ export function buildConfirmCard(s, ev) {
   allowLabel.appendChild(allowCb);
   allowLabel.appendChild(document.createTextNode(
     t("coder.confirm.alwaysAllow", { tool: ev.tool })));
-  const answer = async (approved) => {
+  const answer = async (approved, extra = {}) => {
     const alwaysAllow = approved && allowCb.checked;
     const ok = await postConfirmAnswer(s, ev.confirm_id,
-                                       { approved, always_allow: alwaysAllow });
+                                       { approved, always_allow: alwaysAllow, ...extra });
     if (!ok) return;
     if (alwaysAllow) toast(t("coder.confirm.autoApprovedToast", { tool: ev.tool }));
     resolveConfirmCard(s, ev.confirm_id, approved, false);
   };
-  yes.onclick = () => answer(true);
+  yes.onclick = () => answer(true, offer ? { search_choice: "all" } : {});
   no.onclick = () => answer(false);
   buttons.appendChild(yes);
   buttons.appendChild(no);
+  if (offer) {
+    const wiki = el("button", "btn-secondary", t("web.services.wikipedia"));
+    wiki.onclick = () => answer(true, { search_choice: "wikipedia" });
+    wiki.appendChild(el("span", "bsub", t("web.services.wikipediaSub")));
+    no.appendChild(el("span", "bsub", t("web.services.denySub")));
+    yes.appendChild(el("span", "bsub", t("web.services.allowSub")));
+    buttons.insertBefore(wiki, yes);
+    buttons.insertBefore(no, wiki);
+  }
   // No "always allow" box on an exact approval, which covers this call only.
   if (!ev.exact) buttons.appendChild(allowLabel);
   inner.appendChild(buttons);

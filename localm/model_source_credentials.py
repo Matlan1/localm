@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Owner-only credential store for optional third-party tokens and API keys
-(Hugging Face, CivitAI, Anthropic, OpenAI).
+(Hugging Face, CivitAI, Anthropic, OpenAI, and the web search services).
 
 Values never live in config.json: PATCH /v1/config and `localm config` both
 intercept these keys before they reach validate_update/update_config and route
@@ -29,6 +29,10 @@ _ENV_FALLBACK = {
     "civitai_api_key": "CIVITAI_API_KEY",
     "anthropic_api_key": "ANTHROPIC_API_KEY",
     "openai_api_key": "OPENAI_API_KEY",
+    "tavily_api_key": "TAVILY_API_KEY",
+    "exa_api_key": "EXA_API_KEY",
+    "keenable_api_key": "KEENABLE_API_KEY",
+    "brave_search_api_key": "BRAVE_API_KEY",
 }
 
 CREDENTIAL_KEYS = frozenset(_ENV_FALLBACK)
@@ -36,6 +40,14 @@ CREDENTIAL_KEYS = frozenset(_ENV_FALLBACK)
 # The API keys of online model providers. Each is printable ASCII without
 # spaces (see provider_key_problem).
 PROVIDER_CREDENTIAL_KEYS = frozenset({"anthropic_api_key", "openai_api_key"})
+
+# The API keys of web search services. A search uses the saved one only
+# (stored_credential), never one found in the environment.
+SEARCH_CREDENTIAL_KEYS = frozenset({
+    "tavily_api_key", "exa_api_key", "keenable_api_key", "brave_search_api_key"})
+
+# Keys sent in a request header: printable ASCII only, and removed from reports.
+HEADER_CREDENTIAL_KEYS = PROVIDER_CREDENTIAL_KEYS | SEARCH_CREDENTIAL_KEYS
 
 _MAX_CREDENTIAL_LEN = 4096
 
@@ -94,6 +106,14 @@ def get_credential(key: str) -> Optional[str]:
         if env_val is not None:
             return env_val
     return None
+
+
+def stored_credential(key: str) -> Optional[str]:
+    """The saved value for *key*, or None; the environment is not read. A
+    value that cannot be sent in a header (see ``provider_key_problem``)
+    counts as unset."""
+    value = _blank_to_none(_read_all().get(key))
+    return value if value and not provider_key_problem(value) else None
 
 
 def get_credential_source(key: str) -> Optional[str]:
@@ -168,7 +188,7 @@ def _saved_provider_keys() -> tuple:
     if cached_stamp == stamp:
         return True, keys
     records, read_ok = _read_all_checked()
-    found = (_blank_to_none(records.get(k)) for k in PROVIDER_CREDENTIAL_KEYS)
+    found = (_blank_to_none(records.get(k)) for k in HEADER_CREDENTIAL_KEYS)
     keys = tuple(value for value in found if value)
     if read_ok:
         _saved_keys_cache = (stamp, keys)
@@ -177,8 +197,8 @@ def _saved_provider_keys() -> tuple:
 
 def known_secrets() -> list:
     """Every provider API key this process can name, to remove from text that
-    leaves it: the remembered ones, and the saved and environment Anthropic and
-    OpenAI keys. Longest first. A saved key in an unreadable store file is not
+    leaves it: the remembered ones, and the saved and environment keys named in
+    HEADER_CREDENTIAL_KEYS. Longest first. A saved key in an unreadable store file is not
     included."""
     global _unreadable_warned
     with _held_secrets_lock:
@@ -189,7 +209,7 @@ def known_secrets() -> list:
         from localm.debuglog import logger
         logger.warning("%s cannot be read, so the keys saved in it are not removed "
                        "from reports", credentials_path().name)
-    from_env = (os.environ.get(_ENV_FALLBACK[k]) for k in PROVIDER_CREDENTIAL_KEYS)
+    from_env = (os.environ.get(_ENV_FALLBACK[k]) for k in HEADER_CREDENTIAL_KEYS)
     for value in (*saved, *from_env):
         text = str(value or "").strip()
         if len(text) >= _MIN_SECRET_LEN:
@@ -229,7 +249,7 @@ def validate_credential_updates(updates: dict) -> dict:
         if len(s) > _MAX_CREDENTIAL_LEN:
             raise ValueError(
                 f"{key}: too long ({len(s)} characters, max {_MAX_CREDENTIAL_LEN})")
-        if key in PROVIDER_CREDENTIAL_KEYS:
+        if key in HEADER_CREDENTIAL_KEYS:
             problem = provider_key_problem(s)
             if problem:
                 raise ValueError(f"{key}: {problem}")

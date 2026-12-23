@@ -178,24 +178,6 @@ class _Route:
 
 
 class TestSearch:
-    def test_no_further_service_is_asked(self):
-        stop = threading.Event()
-        first = _Route(error=RuntimeError("down"), on_call=stop.set)
-        second = _Route()
-        with pytest.raises(netpolicy.RequestCancelled):
-            providers.DefaultSearchProvider([first, second]).search(
-                "q", 5, cancelled=stop.is_set)
-        assert (first.calls, second.calls) == (1, 0)
-
-    def test_the_bot_check_wait_ends(self, monkeypatch):
-        route = _Route(error=providers.BotCheckError("bot check"))
-        monkeypatch.setattr(providers, "_BOT_CHECK_WAIT", 20.0)
-        monkeypatch.setattr(providers, "_SEARCH_BUDGET", 60.0)
-        stop = _cancel_after(0.4)
-        _raises_cancelled(lambda: providers.DefaultSearchProvider([route]).search(
-            "q", 5, cancelled=stop.is_set), 2.0)
-        assert route.calls == 1
-
     def test_no_retry_after_a_backoff_was_cancelled(self, monkeypatch):
         monkeypatch.setattr(providers, "_RETRY_BACKOFF", (20.0, 20.0))
         monkeypatch.setattr(providers, "is_transient", lambda exc: True)
