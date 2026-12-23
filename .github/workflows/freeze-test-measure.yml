@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        case: [normal, slowed, busy, every-second-lost, no-reading]
+        case: [normal, slowed, busy4, busy8, every-second-lost, no-reading]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
@@ -112,6 +112,7 @@ jobs:
               print("records:", len(records), "by the helper:", sum(r["source"] == "helper" for r in records),
                     "| freezes thrown away by the break:", sum(r["t"] == "lost" for r in got),
                     "| helper dropped:", [r["reason"] for r in got if r["t"] == "helper dropped"])
+              print("seconds of each record:", sorted(round(r["seconds"], 2) for r in records))
               if own:
                   print(f"a record's own time without the added one: min {own[0]:.2f} median "
                         f"{statistics.median(own):.2f} max {own[-1]:.2f} s")
@@ -126,8 +127,8 @@ jobs:
               run("new", 0, want="green")
           elif case == "slowed":
               run("new", 1, want="green")
-          elif case == "busy":
-              run("new", 0, load=2 * os.cpu_count(), want="green")
+          elif case.startswith("busy"):
+              run("new", 0, load=int(case[4:]), want="green")
           else:
               run("new", 0, case, want="red")
           print("\n===== result | expected | time | run")
