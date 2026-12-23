@@ -54,6 +54,7 @@ permanent public record of what shipped and are never rewritten; the in-progress
 - A bug report keeps the whole error trace, and as much of the log as the bug-report server takes, with errors first, also for a log of many megabytes and also from the report tools used when LocaLM cannot start.
 - On Windows the debug log no longer loses lines when several LocaLM processes write it at once, and model token numbers in it are no longer shown as removed secrets.
 - **Security: a request can no longer end up with more than its key allows.** What a key may do, and whose data it reaches, is now decided once, when the request arrives.
+- On Windows, a few records could now and then be lost: the files you chose to keep after a repair, the install record, a coder lesson's recovery copy, the temporary-folder setting, a running ComfyUI's record and a workflow's model names are now read reliably, and erasing the coder's memory is no longer reported as done when it could not be checked.
 - **Removing a split model never leaves half of it behind.** When another program had one of its files open, the others were deleted and the model stayed on the list. Now all files go or none, and the one in use is named. Removing every name of a loaded model at once is refused too.
 
 ## [0.3.6] - 2026-12-16

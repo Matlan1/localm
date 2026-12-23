@@ -38,8 +38,8 @@ been recorded (through the same checks). A step that was begun but never finishe
 while it could touch the user's profile is reported as a note.
 
 Stdlib only, plus ``localm._home_cfg``, ``localm.models_folder`` (the names localm uses in
-its data folder) and, inside the function that lists the files to remove, ``localm.procs``;
-these need the stdlib only themselves.
+its data folder) and, inside the functions that read the manifest and list the files to
+remove, ``localm.storekit`` and ``localm.procs``; these need the stdlib only themselves.
 """
 
 from __future__ import annotations
@@ -291,8 +291,10 @@ def _lib_entries(lib_dir: Optional[Path]) -> list:
 # --------------------------------------------------------------------------- #
 
 def load(root) -> Optional[dict]:
+    from localm.storekit import retry_refused
+    path = manifest_path(root)
     try:
-        data = json.loads(manifest_path(root).read_text(encoding="utf-8"))
+        data = json.loads(retry_refused(lambda: path.read_text(encoding="utf-8"), path=path))
     except (OSError, ValueError, RecursionError):
         return None
     return data if isinstance(data, dict) else None
