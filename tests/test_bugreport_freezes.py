@@ -576,15 +576,17 @@ def test_a_report_names_the_freezes_it_leaves_out(home, monkeypatch):
     now = time.time()
     monkeypatch.setattr("localm.procs.started_at", lambda pid: now - 600)
     monkeypatch.setattr(bugreport, "_armed_instance_id", "inst-a")
-    for n in (1, 2):
-        _write(home, f"hang_{n}_{os.getpid()}.log", _freeze_text("OTHER-RUN"), now - n * DAY)
+    two = _freeze_text("OTHER-RUN") + _freeze_text("OTHER-RUN").replace("08:04:05", "09:30:00")
+    for n, content in enumerate((two, "", "")):
+        _write(home, f"hang_{n}_{os.getpid()}.log", content, now - DAY)
     text = bugreport.save_user_report("a wrong answer", include_log=False).read_text(
         encoding="utf-8")
     assert "OTHER-RUN" not in text
-    assert ("## Server stall (the server stopped answering)\n(2 freeze records with the same "
-            "process id left out: written before this run started)") in text
+    assert ("## Freeze records left out\n(2 freeze records with the same process id left "
+            "out: written before this run started)") in text
+    assert "Server stall" not in text
     monkeypatch.setattr(bugreport, "_armed_instance_id", None)      # the command line
-    assert "Server stall" not in bugreport.save_user_report(
+    assert "left out" not in bugreport.save_user_report(
         "a wrong answer", include_log=False).read_text(encoding="utf-8")
 
 

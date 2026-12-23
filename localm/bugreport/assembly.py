@@ -207,7 +207,7 @@ def _context_diagnostic_sections(context: Optional[dict]) -> list:
     left_out = ctx.get("hang_left_out")
     if left_out:
         if not hang and not ctx.get("hang_unavailable"):
-            parts += ["", "## Server stall (the server stopped answering)"]
+            parts += ["", "## Freeze records left out"]
         parts.append(f"({left_out})")
     return parts
 
