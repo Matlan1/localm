@@ -7,9 +7,12 @@ import contextlib
 import socket
 import threading
 
+import pytest
 from click.testing import CliRunner
 
 from localm.plugins.gui import cli as guicli
+
+pytestmark = pytest.mark.usefixtures("ctrl_c_handler_restored")
 
 
 def test_native_window_close_waits_for_the_server_to_stop(monkeypatch):
