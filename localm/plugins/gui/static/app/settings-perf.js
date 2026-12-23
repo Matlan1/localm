@@ -3059,7 +3059,7 @@ export function parseMemoryHeader(resp) {
  *  request. */
 export async function runCompletion(conv, webDepth = 0, web = null) {
   if (!chat.busy || !chat.abort) {
-    return runChatTurn(() => runCompletion(conv, webDepth, web));
+    return runChatTurn(() => runCompletion(conv, webDepth, web), conv);
   }
   const signal = chat.abort.signal;
   if (signal.aborted) return { stopped: true, liveRow: null };
@@ -4159,15 +4159,17 @@ export async function processChatQueue() {
 let _claiming = false;
 
 /** Runs one chat turn. The turn owns a single AbortController (chat.abort,
- *  aborted by Stop) and chat.busy from the moment Stop is shown until
+ *  aborted by Stop or chat removal) and chat.busy while Stop is shown, until
  *  `work(signal)` settles; every phase (knowledge retrieval, compaction,
  *  streaming, web rounds) uses that one signal. Afterwards it clears both,
  *  restores Send and re-renders the transcript, keeping an unsaved live
  *  bubble (an error or an empty stopped reply) on screen. A finished turn
  *  then dispatches the next queued message; a stopped turn, and one that did
- *  not reach the server, leaves the queue as it is. Returns `{ stopped }`. */
-export async function runChatTurn(work) {
+ *  not reach the server, leaves the queue as it is; one ended by its chat's
+ *  removal dispatches too. Returns `{ stopped }`. */
+export async function runChatTurn(work, conv) {
   const ctrl = new AbortController();
+  ctrl.conv = conv;
   chat.busy = true;
   chat.abort = ctrl;
   const sendBtn = $("chat-send");
@@ -4204,7 +4206,7 @@ export async function runChatTurn(work) {
       sendBtn.title = t("chat.send");
     }
     document.querySelectorAll(".message-actions button").forEach((b) => (b.disabled = false));
-    if (!stopped && !unreachable) processChatQueue();
+    if ((!stopped || ctrl.chatRemoved) && !unreachable) processChatQueue();
   }
   return { stopped };
 }
@@ -4262,7 +4264,7 @@ export async function dispatchChatTurn(conv, text, attachments = [], docs = [], 
       if (signal.aborted) return { stopped: true };
     }
     return runCompletion(conv);
-  });
+  }, conv);
 }
 
 /** Holds a chat turn while a model load is announced, under a "waiting for
@@ -4561,7 +4563,7 @@ $("compact-conv").onclick = async () => {
   }
   if (chatBusy()) { toast(t("chat.waitForReply"), true); return; }
   // A turn of its own: a message sent meanwhile is queued, and Stop cancels it.
-  await runChatTurn(async (signal) => { await compactConversation(conv, signal); });
+  await runChatTurn(async (signal) => { await compactConversation(conv, signal); }, conv);
 };
 $("new-conv").onclick = () => { newConversation(); showView("chat"); };
 // Mobile top-bar new-chat button mirrors the sidebar +; also closes the drawer

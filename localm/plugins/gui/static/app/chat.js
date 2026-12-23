@@ -1886,6 +1886,7 @@ function dropDeletedElsewhere(conv, { quiet = false } = {}) {
     // What is typed for it stays in the message box.
     if (conv.id === _composerOwner && !draftIsEmpty(liveDraft())) _composerOwner = null;
     forgetDrafts([conv.id]);
+    endTurnOfRemovedChat();
     if (!quiet) toast(t("chat.conv.deletedElsewhere", { name }));
   }
   saveConversations();
@@ -1904,6 +1905,15 @@ for (const [event, value] of [["beforeunload", true], ["pagehide", true], ["page
   window.addEventListener(event, () => { _leaving = value; });
 }
 
+/** Ends the running turn when the chat it writes into is no longer listed. */
+function endTurnOfRemovedChat() {
+  const turn = chat.abort;
+  if (!turn?.conv || turn.signal.aborted) return;
+  if (chat.conversations.some((c) => c === turn.conv || c.id === turn.conv.id)) return;
+  turn.chatRemoved = true;
+  turn.abort();
+}
+
 /** Takes a chat deleted here out of the list, its drafts and its queued
  *  messages. */
 function removeDeleted(conv) {
@@ -1913,6 +1923,7 @@ function removeDeleted(conv) {
   chat.conversations = chat.conversations.filter((c) => c.id !== conv.id);
   if (wasActive) chat.activeId = chat.conversations[0]?.id || null;
   chat.queue = chat.queue.filter((q) => q.convId !== conv.id);
+  endTurnOfRemovedChat();
   forgetDrafts([conv.id]);
   saveConversations();
   renderConvList();
@@ -2026,6 +2037,7 @@ export function retainConversations(keep) {
     chat.activeId = chat.conversations[0]?.id || null;
   }
   chat.queue = chat.queue.filter((q) => chat.conversations.some((c) => c.id === q.convId));
+  endTurnOfRemovedChat();
   forgetDrafts(null, (id) => !chat.conversations.some((c) => c.id === id));
   saveConversations();
   renderConvList();
