@@ -119,6 +119,22 @@ def test_durations_file_decides_which_tests_share_a_shard(suite):
     assert _shard.verify_partition(parts, 2) == []
 
 
+def test_a_shard_of_whole_files_runs_all_of_their_tests_and_names_what_it_loaded(suite):
+    (suite / "test_delta.py").write_text(
+        "import pytest\n\n@pytest.mark.integration\ndef test_d():\n    pass\n", encoding="utf-8")
+    first = _shard_ids(suite, 1, 2, "--shard-whole-files", "test_alpha.py", "test_delta.py")
+    second = _shard_ids(suite, 2, 2, "--shard-whole-files", "test_beta.py", "test_gamma.py", "-n", "2")
+    assert (first["files"], second["files"]) == (["test_alpha.py", "test_delta.py"],
+                                                 ["test_beta.py", "test_gamma.py"])
+    assert first["platform"] == sys.platform
+    assert len(first["selected"]) == 9 and len(second["selected"]) == 4
+    assert all(part["executed"] == part["selected"] for part in (first, second))
+    assert _shard.verify_partition([first, second], 2) == []
+    assert any("ran in shards" in p for p in _shard.verify_partition([first, {**first, "index": 2}], 2))
+    split = {k: v for k, v in second.items() if k != "files"}
+    assert any("a split of single tests" in p for p in _shard.verify_partition([first, split], 2))
+
+
 def test_verify_partition_names_a_shard_that_never_reported(suite):
     parts = [_shard_ids(suite, i, 3) for i in (1, 2, 3)]
     problems = _shard.verify_partition(parts[:2], 3)
@@ -181,7 +197,10 @@ def test_a_run_records_measured_durations_and_merge_folds_the_small_ones(suite, 
     measured = json.loads(out.read_text(encoding="utf-8"))
     assert len(measured) == 13 and all(v >= 0 for v in measured.values())
     folded = _shard.merge_durations({"slow": 2.0, "fast1": 0.02, "fast2": 0.04})
-    assert folded == {"default": 0.03, "tests": {"slow": 2.0}}
+    assert folded == {"default": 0.03, "tests": {"slow": 2.0},
+                      "files": {"slow": 2.0, "fast1": 0.02, "fast2": 0.04}}
+    by_file = _shard.merge_durations({"t/a.py::x": 2.0, "t/a.py::C::y": 0.02, "t/b.py::z": 0.1})
+    assert by_file["files"] == {"t/a.py": 2.02, "t/b.py": 0.1}
     assert _shard.merge_durations({"only": 0.5})["default"] == _shard.UNKNOWN_WEIGHT
 
 
@@ -209,6 +228,9 @@ def test_the_committed_durations_for_each_ci_platform_are_well_formed(platform):
     assert len(tests) > 500
     assert all(node_id.startswith("tests/") and "::" in node_id for node_id in tests)
     assert all(seconds >= _shard.KEEP_AT_LEAST for seconds in tests.values())
+    files = json.loads(path.read_text(encoding="utf-8"))["files"]
+    assert len(files) > 1000 and all(path.startswith("tests/") for path in files)
+    assert sum(files.values()) >= sum(tests.values())
 
 
 def test_the_default_durations_file_is_named_for_the_running_platform():

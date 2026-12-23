@@ -210,9 +210,10 @@ def _zip(member, data):
     return out.getvalue()
 
 
-def _gate_runs(commits, plan_paths, done=None):
+def _gate_runs(commits, plan_paths, done=None, whole_files=False):
     """The API of one per pull request run for each commit of *commits*,
-    ``{sha: {(os, shard): (conclusion, node ids or None, log)}}``."""
+    ``{sha: {(os, shard): (conclusion, node ids or None, log)}}``. With
+    *whole_files* a shard's ids name its own tests and test files only."""
     order = list(commits)
     jobs, artifacts, logs, zips = {}, {}, {}, {}
     for n, sha in enumerate(order, 1):
@@ -229,7 +230,10 @@ def _gate_runs(commits, plan_paths, done=None):
                 total = len({i for (o, _), spec in commits[sha].items() if o == os_ for i in spec[1] or []})
                 if any(spec[1] is None for (o, _), spec in commits[sha].items() if o == os_):
                     total += 1
-                zips[job] = _zip(f"ids-{shard}.json", {"selected": ids, "all_total": total})
+                content = {"selected": ids, "all_total": total}
+                if whole_files:
+                    content |= {"all_total": len(ids), "files": sorted({i.split("::")[0] for i in ids})}
+                zips[job] = _zip(f"ids-{shard}.json", content)
 
     def api(path, text=False, raw=False):
         if path.endswith("/zip"):
@@ -250,9 +254,9 @@ A1, A2, B1 = "tests/test_a.py::one", "tests/test_a.py::two", "tests/test_b.py::t
 _PLAN = ["tests/test_a.py", "tests/test_b.py"]
 
 
-def _passed(commit, plan=_PLAN, done=None):
+def _passed(commit, plan=_PLAN, done=None, whole_files=False):
     return ts.passed_at(SHA, [{"id": 1, "created_at": "2026-12-23T10:00:00Z"}], "o/r",
-                        _gate_runs({SHA: commit}, plan, done))
+                        _gate_runs({SHA: commit}, plan, done, whole_files))
 
 
 def _both(first, second):
@@ -268,6 +272,19 @@ def test_a_cancelled_shard_leaves_its_tests_and_names_what_passed():
     left = _passed(_both(("success", [A1, B1], ""), ("cancelled", [A2], "")))
     assert left["carried"] == {"tests/test_a.py"}
     assert left["done"] == {os_: [A1] for os_ in _OS}
+
+
+def test_shards_of_whole_files_that_all_passed_leave_nothing():
+    left = _passed(_both(("success", [A1, A2], ""), ("success", [B1], "")), whole_files=True)
+    assert (left["carried"], left["failed"]) == (set(), set())
+
+
+def test_a_shard_of_whole_files_that_never_listed_its_tests_leaves_every_file_of_the_plan():
+    """One test of the missing shard's file passed in an earlier run; the other has not run yet."""
+    left = _passed(_both(("success", [A1, A2], ""), ("cancelled", None, "")), whole_files=True,
+                   done={os_: [B1] for os_ in _OS})
+    assert left["carried"] == set(_PLAN)
+    assert left["done"] == {os_: sorted([A1, A2, B1]) for os_ in _OS}
 
 
 def test_a_shard_without_its_ids_leaves_every_file_of_the_plan():
@@ -393,6 +410,7 @@ def test_the_plan_takes_the_paths_and_leaves_out_passed_tests_of_unchanged_files
 def test_a_shard_leaves_out_what_passed_on_its_system(tmp_path, monkeypatch, platform, left_out):
     plan = tmp_path / "plan.json"
     plan.write_text(json.dumps({"mode": "selected", "depth": 1, "paths": ["tests/test_version.py"], "count": 1,
+                                "parts": dict.fromkeys(("linux", "win32"), [["tests/test_version.py"]]),
                                 "done": {"ubuntu-latest": ["tests/test_version.py::a"]}}), encoding="utf-8")
     ran = []
     monkeypatch.setattr(rat.sys, "platform", platform)

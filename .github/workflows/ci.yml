@@ -545,13 +545,14 @@ jobs:
   #
   #   python-pr-gate-plan     lock check, hygiene, ruff, then the selection,
   #                           computed once: `run_affected_tests.py --plan-out`
-  #                           writes the plan (the selection, its depth and a
+  #                           writes the plan (the selection, its depth, a
   #                           shard count: one shard per 75 selected test
-  #                           files, at most 5) and fails exactly where the
+  #                           files, at most 5, and the test files of each
+  #                           shard per OS) and fails exactly where the
   #                           selection fails.
   #   python-pr-gate-shard    one job per (OS, shard) of the plan, Linux and
-  #                           Windows, each running its slice of the SAME
-  #                           selection through tests/_shard.py. Skipped when
+  #                           Windows, each loading and running only its own
+  #                           test files of the ONE selection. Skipped when
   #                           the plan selects no test file.
   #   python-pr-gate          the Linux and the Windows verdicts, the checks
   #   python-pr-gate-windows  merge-policy reads: each fails unless the plan
@@ -656,10 +657,9 @@ jobs:
           overwrite: true
           retention-days: 7
 
-  # One job per (OS, shard) of the plan. Each runs the plan's selection with
-  # `-p tests._shard --shard I/N`, so the shards of one OS split the same
-  # selection between them, and records its job status for the verdict job of
-  # its OS. Both OSes run the Linux plan's selection; tests that skip on Linux
+  # One job per (OS, shard) of the plan. Each runs the test files the plan
+  # deals it on its OS, together the plan's selection, and records its job
+  # status for the verdict job of its OS. Both OSes run the Linux plan's selection; tests that skip on Linux
   # (skipif not win32) run on Windows. See
   # test_the_windows_gate_runs_the_linux_gate_selection_on_windows.
   python-pr-gate-shard:
