@@ -135,6 +135,12 @@ def test_a_shard_of_whole_files_runs_all_of_their_tests_and_names_what_it_loaded
     assert any("a split of single tests" in p for p in _shard.verify_partition([first, split], 2))
 
 
+def test_a_file_given_by_single_tests_counts_as_loaded(suite):
+    ids = _shard_ids(suite, 1, 1, "--shard-whole-files", "test_alpha.py", "test_beta.py::test_b2", "-n", "2")
+    assert ids["files"] == ["test_alpha.py", "test_beta.py"]
+    assert [i for i in ids["selected"] if "beta" in i] == ["test_beta.py::test_b2"]
+
+
 def test_verify_partition_names_a_shard_that_never_reported(suite):
     parts = [_shard_ids(suite, i, 3) for i in (1, 2, 3)]
     problems = _shard.verify_partition(parts[:2], 3)

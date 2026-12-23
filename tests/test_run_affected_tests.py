@@ -885,6 +885,26 @@ def test_a_shard_gives_pytest_the_reading_tests(rat, repo, monkeypatch, scans, p
     assert run_pytest.call_args.args[0][:-4] == given
 
 
+def test_the_gate_accepts_what_pytest_really_ran_for_a_plan_with_scans(rat, repo, monkeypatch, scans, capsys):
+    """Plan, shard and verdict in a row, with the real pytest and the real shard plugin."""
+    real = rat._run_pytest
+    (repo / "pytest.ini").write_text("[pytest]\nmarkers =\n    integration: x\n", encoding="utf-8")
+    (repo / "tests" / "test_a.py").write_text("def test_whole():\n    pass\n", encoding="utf-8")
+    (repo / "tests" / "_shard.py").write_bytes((REPO_ROOT / "tests" / "_shard.py").read_bytes())
+    _plan(rat, monkeypatch, repo, _cp(0, scans, "3 of 9"))
+    monkeypatch.setattr(rat, "_run_pytest", real)
+    monkeypatch.setattr(rat, "_PYTEST_ARGS", ["-m", "not integration", "-n", "0", "-p", "no:cacheprovider"])
+    monkeypatch.setenv("PYTHONPATH", str(repo))
+    plan, out = repo / "plan" / "plan.json", repo / "shard-out"
+    assert rat.main(["--plan", str(plan), "--shard-out", str(out), "--shard", "1"]) == 0
+    ran = json.loads((out / "ids-1.json").read_text(encoding="utf-8"))["selected"]
+    text_scan = [] if sys.platform == "win32" else ["tests/test_text.py::TestT::test_reads"]
+    assert ran == ["tests/test_a.py::test_whole", "tests/test_scan.py::test_reads", *text_scan]
+    (out / "status-1.txt").write_text("success\n", encoding="utf-8")
+    verdict = rat.main(["--collect", str(out), "--plan", str(plan), "--plan-result", "success"])
+    assert verdict == 0, capsys.readouterr().out
+
+
 def test_a_file_selected_otherwise_or_failed_before_runs_whole(rat, repo, scans):
     selection = rat.parse_selection(0, scans.replace("[scan] walks", "imports localm.b; walks"), "", repo)
     assert sorted(selection.scans) == ["tests/test_text.py"]
