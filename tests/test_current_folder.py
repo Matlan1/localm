@@ -73,7 +73,7 @@ def test_the_shell_is_the_system_cmd(tmp_path):
     out = _run(tmp_path, """
         import pathlib
         from localm.plugins.coder.tools.registry import TOOL_REGISTRY
-        print(TOOL_REGISTRY["run_shell"].fn(pathlib.Path.cwd(), command="echo from-the-shell").output)
+        print(TOOL_REGISTRY["run_shell"].fn(pathlib.Path.cwd(), command="if 1==1 echo from-the-shell").output)
     """)
     assert "from-the-shell" in out and PLANTED not in out, out
 
