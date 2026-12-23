@@ -6,6 +6,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { loadAppWithPages, runScript } from "./harness.mjs";
 
 function makeFetch(routes) {
@@ -20,6 +21,14 @@ function makeFetch(routes) {
     return { ok: true, status: 200, text: async () => "",
       json: async () => ({ models: [], active: "", conversations: [], plugins: [] }) };
   };
+}
+
+const DE = JSON.parse(readFileSync(
+  new URL("../localm/plugins/gui/static/i18n/de.json", import.meta.url), "utf8"));
+
+/** Wait until *ready* returns true, at most 10 s; the assertion after it says what is missing. */
+async function until(ready) {
+  for (let i = 0; i < 400 && !ready(); i++) await new Promise((r) => setTimeout(r, 25));
 }
 
 async function flush() {
@@ -586,51 +595,189 @@ test("Runtime: a job that ends on a fallback says the choice was not used", asyn
   assert.doesNotMatch(status, /Runtime provisioned/);
 });
 
-test("Runtime: cuda on a machine with AMD graphics warns before installing", async () => {
-  const bodies = [];
-  const { window } = loadAppWithPages({ fetchImpl: makeFetch([
-    ["/api/runtime/check", NOTHING_INSTALLED],
-    ["/api/backend", { installed: null, vendor: "amd", recommended: "amd-rocm" }],
-    ["/api/runtime/update", (opts) => { bodies.push(opts.body); return { job_id: "j1" }; }],
-  ]) });
-  stubJobStream(window);
-  stubConfirm(window, { accept: false });
+// What /api/backend says about an RX 580 and about an RX 9070 XT.
+const RX580 = { installed: null, vendor: "amd", vendors: ["amd"], recommended: "vulkan",
+  gpu_state: "found", cards: ["AMD Radeon RX 580"], builds: [
+    { key: "vulkan", verdict: "best", reason: "driver-only", card: "RX 580", found: "" },
+    { key: "cpu", verdict: "runs", reason: "processor", card: "RX 580", found: "" },
+    { key: "amd-rocm", verdict: "other", reason: "amd-no-build", card: "RX 580", found: "" },
+    { key: "cuda", verdict: "other", reason: "needs-nvidia", card: "", found: "" }] };
+const RX9070 = { installed: "vulkan", vendor: "amd", vendors: ["amd"], recommended: "amd-rocm",
+  gpu_state: "found", cards: ["AMD Radeon RX 9070 XT"], builds: [
+    { key: "amd-rocm", verdict: "best", reason: "amd-build", card: "RX 9070 XT", found: "" },
+    { key: "hip", verdict: "runs", reason: "hip-beside-amd-rocm", card: "RX 9070 XT", found: "" },
+    { key: "vulkan", verdict: "runs", reason: "driver-only-beside", card: "RX 9070 XT", found: "" },
+    { key: "cpu", verdict: "runs", reason: "processor", card: "RX 9070 XT", found: "" },
+    { key: "cuda", verdict: "other", reason: "needs-nvidia", card: "", found: "" },
+    { key: "sycl", verdict: "other", reason: "needs-intel", card: "", found: "" }] };
+
+for (const [wanted, sentence] of [["cuda", /cuda: needs an NVIDIA card\./],
+  ["amd-rocm", /amd-rocm: has no build for your RX 580\./]]) {
+  test(`Runtime: ${wanted} on an RX 580 warns before installing`, async () => {
+    const bodies = [];
+    const { window } = loadAppWithPages({ fetchImpl: makeFetch([
+      ["/api/runtime/check", NOTHING_INSTALLED],
+      ["/api/backend", RX580],
+      ["/api/runtime/update", (opts) => { bodies.push(opts.body); return { job_id: "j1" }; }],
+    ]) });
+    stubJobStream(window);
+    stubConfirm(window, { accept: false });
+    const doc = window.document;
+    doc.getElementById("runtime-update-check").click();
+    await flush();
+    pick(doc, window, wanted);
+    doc.getElementById("runtime-update-apply").click();
+    await flush();
+    await flush();
+    assert.ok(window.__confirmCall, "a build for other hardware is confirmed first");
+    assert.match(window.__confirmCall.message, sentence);
+    assert.equal(bodies.length, 0, "declining sends nothing");
+  });
+}
+
+for (const [name, payload, wanted] of [["a build that runs here", RX580, "vulkan"],
+  ["a card that was not read", { ...RX580, gpu_state: "unknown", cards: [], builds: [
+    { key: "cuda", verdict: "unknown", reason: "for-nvidia", card: "", found: "" }] }, "cuda"],
+  ["the installed sycl on older Intel graphics", { installed: "sycl", gpu_state: "found",
+    cards: ["Intel UHD Graphics 620"], builds: [{ key: "sycl", verdict: "other",
+      reason: "intel-older", card: "UHD Graphics 620", found: "" }] }, "sycl"],
+  ["a server that says nothing about builds", { installed: null }, "cuda"]]) {
+  test(`Runtime: ${name} is installed without a warning`, async () => {
+    const bodies = [];
+    const { window } = loadAppWithPages({ fetchImpl: makeFetch([
+      ["/api/runtime/check", NOTHING_INSTALLED],
+      ["/api/backend", payload],
+      ["/api/runtime/update", (opts) => { bodies.push(opts.body); return { job_id: "j1" }; }],
+    ]) });
+    stubJobStream(window);
+    stubConfirm(window, { accept: false });
+    const doc = window.document;
+    pick(doc, window, wanted);
+    doc.getElementById("runtime-update-apply").click();
+    await flush();
+    await flush();
+    assert.equal(window.__confirmCall, null);
+    assert.equal(bodies.length, 1);
+  });
+}
+
+/** The Backend list as the page shows it: "group > text" per option. */
+function listed(doc) {
+  return [...doc.getElementById("runtime-backend").options].filter((o) => !o.hidden)
+    .map((o) => (o.parentElement.tagName === "OPTGROUP" ? `${o.parentElement.label} > ` : "")
+      + o.textContent);
+}
+
+test("Runtime: the Backend list speaks about the card of this machine", () => {
+  const { window } = loadAppWithPages({ fetchImpl: makeFetch([]) });
   const doc = window.document;
-  doc.getElementById("runtime-update-check").click();
-  await flush();
+  pick(doc, window, "hip");
+  window.dispatchEvent(new window.CustomEvent("localm:backend-info", { detail: RX9070 }));
+  runScript(window, `syncRuntimeBackendOptions(["auto", "vulkan", "cuda", "sycl", "hip", "cpu", "amd-rocm"]);`);
+  assert.deepEqual(listed(doc), [
+    "Keep the installed backend",
+    "auto - detect this machine's GPU",
+    "Runs on this PC > amd-rocm - the build for your RX 9070 XT, everything included (recommended)",
+    "Runs on this PC > hip - for AMD cards without an amd-rocm build, such as RX 5000; also runs on yours",
+    "Runs on this PC > vulkan - also runs on your RX 9070 XT, with just its normal driver; try it if amd-rocm has problems (installed)",
+    "Runs on this PC > cpu - runs on the processor only",
+    "For other hardware > cuda - needs an NVIDIA card",
+    "For other hardware > sycl - needs Intel graphics",
+  ]);
+  assert.equal(doc.getElementById("runtime-card").textContent, "Your graphics card: AMD Radeon RX 9070 XT");
+  assert.equal(doc.getElementById("runtime-card").hidden, false);
+  assert.equal(doc.getElementById("runtime-backend").value, "hip", "the selection stays");
+});
+
+test("Runtime: an earlier choice, a card without a name and an installed older sycl are worded", () => {
+  const { window } = loadAppWithPages({ fetchImpl: makeFetch([]) });
+  const doc = window.document;
+  window.dispatchEvent(new window.CustomEvent("localm:backend-info", { detail: {
+    installed: "vulkan", requested: "cuda", gpu_state: "found",
+    cards: ["NVIDIA GeForce RTX 4060"], unnamed_cards: ["AMD"], builds: [
+      { key: "cuda", verdict: "best", reason: "nvidia-build", card: "RTX 4060", found: "", maker: "" },
+      { key: "vulkan", verdict: "runs", reason: "driver-only-beside", card: "RTX 4060", found: "", maker: "" },
+      { key: "hip", verdict: "needs", reason: "hip-needs-rocm", card: "", found: "", maker: "AMD" }] } }));
+  assert.equal(doc.getElementById("runtime-card").textContent,
+    "Your graphics cards: NVIDIA GeForce RTX 4060, AMD graphics chip");
+  const lines = listed(doc);
+  assert.ok(lines.includes("Runs on this PC > cuda - for NVIDIA cards, everything included (your earlier choice, recommended)"), lines);
+  assert.ok(lines.includes("Runs on this PC > hip - runs on your AMD graphics chip once AMD's ROCm 7 or newer is installed"), lines);
+  window.dispatchEvent(new window.CustomEvent("localm:backend-info", { detail: {
+    installed: "sycl", requested: null, gpu_state: "found", cards: ["Intel UHD Graphics 620"], builds: [
+      { key: "vulkan", verdict: "best", reason: "driver-only", card: "UHD Graphics 620", found: "", maker: "" },
+      { key: "sycl", verdict: "other", reason: "intel-older", card: "UHD Graphics 620", found: "", maker: "" }] } }));
+  assert.ok(listed(doc).includes("Runs on this PC > sycl - the build you have now; officially for Intel graphics from the 11th generation on (installed)"), listed(doc));
+});
+
+test("Runtime: the server's answer words the list, and a new language words it again", async () => {
+  const { window } = loadAppWithPages({ fetchImpl: makeFetch([
+    ["/api/backend", RX9070], ["/i18n/de.json", DE]]) });
+  const doc = window.document;
+  const amd = () => listed(doc).find((line) => line.includes("amd-rocm - "));
+  await until(() => amd().endsWith("(recommended)"));
+  assert.equal(amd(), "Runs on this PC > amd-rocm - the build for your RX 9070 XT, everything included (recommended)");
+  pick(doc, window, "hip");
+  const button = () => doc.getElementById("runtime-update-apply").textContent;
+  assert.equal(button(), "Install hip");
+  runScript(window, 'setLanguageReloadOpen(true); applyLanguage("de");');
+  await until(() => amd().endsWith("(empfohlen)"));
+  assert.equal(button(), "hip installieren");
+  assert.equal(amd(), "Läuft auf diesem PC > amd-rocm - die Version für Ihre RX 9070 XT, alles dabei (empfohlen)");
+  assert.equal(doc.getElementById("runtime-card").textContent, "Ihre Grafikkarte: AMD Radeon RX 9070 XT");
+  assert.equal(doc.getElementById("runtime-backend").value, "hip", "the selection stays");
+});
+
+test("Runtime: the button names what is picked after every new answer", () => {
+  const { window } = loadAppWithPages({ fetchImpl: makeFetch([]) });
+  const doc = window.document, sel = doc.getElementById("runtime-backend");
+  const button = doc.getElementById("runtime-update-apply");
   pick(doc, window, "cuda");
-  doc.getElementById("runtime-update-apply").click();
-  await flush();
-  await flush();
-  assert.ok(window.__confirmCall, "a vendor mismatch is confirmed first");
-  assert.match(window.__confirmCall.message, /AMD/);
-  assert.match(window.__confirmCall.message, /NVIDIA/);
-  assert.equal(bodies.length, 0, "declining sends nothing");
-});
-
-test("backendVendorMismatch: only a vendor backend on a different, known vendor", () => {
-  const { window } = loadAppWithPages({ fetchImpl: makeFetch([]) });
-  const cases = [
-    ["cuda", "amd", true], ["cuda", "nvidia", false], ["cuda", null, false],
-    ["amd-rocm", "nvidia", true], ["hip", "amd", false], ["sycl", "amd", true],
-    ["vulkan", "amd", false], ["cpu", "nvidia", false], ["auto", "amd", false],
-  ];
-  for (const [wanted, vendor, expected] of cases) {
-    runScript(window, `window.__r = backendVendorMismatch(${JSON.stringify(wanted)}, ${JSON.stringify(vendor)});`);
-    assert.equal(window.__r, expected, `${wanted} on ${vendor}`);
+  for (const picked of ["cuda", "vulkan", "amd-rocm"]) {
+    for (const detail of [RX9070, RX580, { ...RX580, gpu_state: "unknown", cards: [] }]) {
+      sel.value = picked;
+      window.dispatchEvent(new window.CustomEvent("localm:backend-info", { detail }));
+      assert.equal(sel.value, picked);
+      assert.equal(button.textContent, `Install ${picked}`);
+      assert.equal(button.hidden, false);
+    }
   }
 });
 
-test("backendVendorMismatch: a hybrid machine with the needed vendor does not warn", () => {
+test("Runtime: a second answer rewords the list instead of doubling it", () => {
   const { window } = loadAppWithPages({ fetchImpl: makeFetch([]) });
-  const cases = [
-    ["sycl", ["nvidia", "intel"], false], ["cuda", ["nvidia", "amd"], false],
-    ["hip", ["nvidia", "intel"], true], ["cuda", [], false],
-  ];
-  for (const [wanted, vendors, expected] of cases) {
-    runScript(window, `window.__r = backendVendorMismatch(${JSON.stringify(wanted)}, ${JSON.stringify(vendors)});`);
-    assert.equal(window.__r, expected, `${wanted} on ${vendors}`);
+  const doc = window.document;
+  for (const detail of [RX9070, RX9070, RX580]) {
+    window.dispatchEvent(new window.CustomEvent("localm:backend-info", { detail }));
   }
+  const sel = doc.getElementById("runtime-backend");
+  assert.equal(sel.options.length, 9);
+  assert.equal(sel.querySelectorAll("optgroup").length, 2);
+  assert.equal([...sel.options].find((o) => o.value === "amd-rocm").textContent,
+    "amd-rocm - has no build for your RX 580");
+});
+
+test("Runtime: a card that was not read gets no recommendation, an old ROCm is named", () => {
+  const { window } = loadAppWithPages({ fetchImpl: makeFetch([]) });
+  const doc = window.document;
+  window.dispatchEvent(new window.CustomEvent("localm:backend-info", { detail: RX9070 }));
+  window.dispatchEvent(new window.CustomEvent("localm:backend-info", { detail: {
+    installed: null, gpu_state: "unknown", cards: [], builds: [
+      { key: "vulkan", verdict: "best", reason: "any-card", card: "", found: "" },
+      { key: "cuda", verdict: "unknown", reason: "for-nvidia", card: "", found: "" }] } }));
+  assert.equal(doc.querySelectorAll("#runtime-backend optgroup").length, 0, "no heading, no blank line");
+  assert.deepEqual(listed(doc).slice(-2), [
+    "vulkan - uses your graphics card if its driver supports Vulkan, otherwise the processor",
+    "cuda - for NVIDIA cards"]);
+  assert.match(doc.getElementById("runtime-card").textContent, /could not read your graphics card/);
+  const text = (key) => [...doc.getElementById("runtime-backend").options]
+    .find((o) => o.value === key).textContent;
+  assert.doesNotMatch(text("vulkan"), /recommended/);
+  window.dispatchEvent(new window.CustomEvent("localm:backend-info", { detail: {
+    installed: null, gpu_state: "found", cards: ["AMD"], builds: [
+      { key: "hip", verdict: "needs", reason: "hip-needs-rocm", card: "", found: "6.4" }] } }));
+  assert.equal(text("hip"),
+    "hip - runs on your graphics card once AMD's ROCm 7 or newer is installed; found: 6.4");
 });
 
 test("Runtime: the check names a runtime loaded from an override", async () => {

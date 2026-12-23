@@ -1954,7 +1954,11 @@ class TestBackendEndpoint:
             with TestClient(app) as client:
                 r = client.get("/api/backend")
         assert r.status_code == 200
-        assert r.json() == {"installed": "amd-rocm", "vendor": "amd", "vendors": ["amd"],
+        body = r.json()
+        assert body.pop("builds") and body.pop("cards") == []
+        assert body.pop("unnamed_cards") == ["AMD"]
+        assert body.pop("gpu_state") == "found"
+        assert body == {"installed": "amd-rocm", "vendor": "amd", "vendors": ["amd"],
                             "recommended": "vulkan",
                             "warning": None, "requested": None,
                             "requested_reason": None, "in_use": None, "in_use_source": None}
@@ -1971,9 +1975,30 @@ class TestBackendEndpoint:
                 r = client.get("/api/backend")
         assert r.status_code == 200
         assert r.json() == {"installed": None, "vendor": None, "vendors": [],
-                            "recommended": None,
+                            "recommended": None, "cards": [], "unnamed_cards": [],
+                            "gpu_state": "unknown", "builds": [],
                             "warning": None, "requested": None,
                             "requested_reason": None, "in_use": None, "in_use_source": None}
+
+    def test_the_builds_are_judged_for_the_detected_card(self, gui_app, monkeypatch):
+        """Settings words its list from these rows: codes and card names, the ones
+        localm.runtime_choice gives setup."""
+        from localm import hwdetect, runtime_choice
+        self._reset_loader_warnings(monkeypatch)
+        monkeypatch.setattr(hwdetect.sys, "platform", "win32")
+        monkeypatch.setattr(hwdetect, "machine_arch", lambda: "x64")
+        det = hwdetect.Detection(vendors=["amd"], gpu_names="amd radeon rx 580",
+                                 gpu_labels=["AMD Radeon RX 580"])
+        app, _ = gui_app
+        with patch("localm.setup_llama.installed_backend", return_value=None), \
+             patch("localm.hwdetect.detect", return_value=det):
+            with TestClient(app) as client:
+                body = client.get("/api/backend").json()
+        assert body["cards"] == ["AMD Radeon RX 580"] and body["gpu_state"] == "found"
+        assert [(b["key"], b["verdict"], b["reason"], b["card"]) for b in body["builds"]] == [
+            (b.key, b.verdict, b.reason, b.card) for b in runtime_choice.judge_builds(det)]
+        assert {"key": "amd-rocm", "verdict": "other", "reason": "amd-no-build",
+                "card": "RX 580", "found": "", "maker": ""} in body["builds"]
 
     def test_nvidia_vendor_reported_when_vulkan_installed(self, gui_app, monkeypatch):
         """The exact combination the Settings hint keys on (Part 3): an
@@ -1989,7 +2014,10 @@ class TestBackendEndpoint:
             with TestClient(app) as client:
                 r = client.get("/api/backend")
         assert r.status_code == 200
-        assert r.json() == {"installed": "vulkan", "vendor": "nvidia", "vendors": ["nvidia"],
+        body = r.json()
+        for extra in ("builds", "cards", "unnamed_cards", "gpu_state"):
+            body.pop(extra)
+        assert body == {"installed": "vulkan", "vendor": "nvidia", "vendors": ["nvidia"],
                             "recommended": "cuda",
                             "warning": None, "requested": None,
                             "requested_reason": None, "in_use": None, "in_use_source": None}
