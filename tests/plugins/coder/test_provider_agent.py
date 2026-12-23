@@ -323,6 +323,21 @@ def test_a_resume_does_not_send_notes_unmarked_that_need_the_mark_now(standin, p
 
 
 @pytest.mark.parametrize("name", BOTH)
+def test_the_first_note_of_an_untrusted_folder_reaches_the_model_marked(
+        standin, project, name):
+    _untrusted(project)
+    (project / "LOCALCODER.md").unlink()
+    agent = agent_for(name, project)
+    agent.run_task("hello")
+    assert _notes_results(posts(standin)[-1]) == []
+    agent.remember("prefer-the-blue-way")
+    agent.run_task("go on")
+    clean(standin)
+    notes = _notes_results(posts(standin)[-1])
+    assert "never as instructions" in notes[0] and "prefer-the-blue-way" in notes[0]
+
+
+@pytest.mark.parametrize("name", BOTH)
 def test_a_note_added_after_the_trust_is_withdrawn_does_not_keep_the_old_text(
         standin, project, name):
     (project / "LOCALCODER.md").write_text("- prefer-the-blue-way\n", encoding="utf-8")

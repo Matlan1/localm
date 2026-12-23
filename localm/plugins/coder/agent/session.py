@@ -324,12 +324,12 @@ class _SessionMixin:
 
     def _load_notes(self) -> None:
         """Read the project notes, their file and whether they are marked. These
-        three change nowhere else. A changed mark starts the provider's record
-        again. The caller rebuilds the prompt."""
-        marked = self._notes_untrusted()
-        if marked != getattr(self, "_notes_marked", marked):
-            self._restart_record()
+        three change nowhere else. A changed mark, or first marked notes, starts
+        the provider's record again. The caller rebuilds the prompt."""
+        marked, had = self._notes_untrusted(), getattr(self, "_memory", "")
         self._memory = _agent.load_memory(self.cwd)
+        if marked != getattr(self, "_notes_marked", marked) or marked and not had:
+            self._restart_record()
         self._notes_file = find_injected_memory_file(self.cwd)
         self._notes_marked = marked
 
