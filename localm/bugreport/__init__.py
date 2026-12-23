@@ -71,8 +71,8 @@ from localm.bugreport.diagnostics import (
     _ring_activity,
 )
 from localm.bugreport.logs import (
-    _LOG_TAIL_READ_BYTES, _find_run_log, _LOG_UNAVAILABLE_NO_FILE, _log_failure_reason,
-    _recent_log_tail_result, _recent_log_tail, _HANG_TRACE_MAX_AGE_S,
+    _find_run_log, _LOG_UNAVAILABLE_NO_FILE, _log_failure_reason,
+    _recent_log_tail_result, _recent_log_tail, hang_files_left_out,
     _recent_hang_traces, _recent_hang_traces_result, live_server_hang_trace,
     live_server_log_pid,
 )
@@ -135,11 +135,11 @@ __all__ = [
     "_diagnostics_allowed", "disarm_crash_guard", "_enabled_plugins",
     "_exit_path_for_marker", "_fatal_fault_line", "_find_run_log",
     "_first_chance_codes", "_format_error", "_gpu_inventory", "_handle_main_exception",
-    "_handle_thread_exception", "_handlers_installed", "_HANG_TRACE_MAX_AGE_S",
+    "_handle_thread_exception", "_handlers_installed", "hang_files_left_out",
     "_HEADER_SECRET_RE", "install_asyncio_handler", "install_global_handlers",
     "_is_fatal_fault_description", "_JSON_SECRET_RE", "_kv_lines",
     "live_server_hang_trace", "live_server_log_pid", "_loaded_model_info", "_localm_version", "LocalmError",
-    "_log_failure_reason", "_LOG_TAIL_READ_BYTES", "_LOG_UNAVAILABLE_NO_FILE",
+    "_log_failure_reason", "_LOG_UNAVAILABLE_NO_FILE",
     "mailto_url", "MAINTAINER_EMAIL", "_MAX_PREFILL_BODY", "_NATIVE_OP_LINE_RE",
     "_NOT_DETECTED", "offer_to_send", "_POSIX_FAULT_LINE_RE", "_QUERY_SECRET_RE",
     "RateLimitedError", "_raw_tail_truncation_signal", "_read_exit_record",

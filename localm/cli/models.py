@@ -2363,7 +2363,7 @@ def _print_activity(scheme: str, port, instance_token=None,
     ops = (payload or {}).get("operations") or []
     if not ops:
         console.print("[dim]No background operation running right now (downloads, "
-                      "indexing, media; a chat reply or a scheduled job is not "
+                      "indexing, media, a scheduled job run; a chat reply is not "
                       "listed here).[/dim]")
         return
     now = (payload or {}).get("now")
@@ -2481,8 +2481,9 @@ def cancel_cmd(operation_id):
     ended, and an in-process job (a RAG re-embed, a media generation) is asked
     to stop at its next checkpoint.
 
-    Scheduled jobs are a different thing under a different id space - use
-    `localm job` for those.
+    A scheduled job's run is listed while the server executes it: cancelling it
+    stops that run. The job and its schedule stay; manage them with
+    `localm job`.
     """
     from rich.markup import escape
 

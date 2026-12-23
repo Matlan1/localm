@@ -49,6 +49,11 @@ permanent public record of what shipped and are never rewritten; the in-progress
 - On Windows, coder MCP servers started with `npx` or another `.cmd` or `.bat` file now start. A script file given as the command is refused with what to set instead.
 - When the coder ends, its MCP servers end too, with the programs they started; a window a server opened, such as your browser, stays open. On Windows a program that was started through another one which has already ended can keep running.
 - A coder MCP server that crashes is reported at once, and the next call to one of its tools starts it again.
+- **Security: a key limited to certain folders could now and then be accepted without that limit (Windows).** If you use folder-limited keys, sign out any browser that signed in with one and sign it in again. Valid keys are also no longer turned away now and then, and a running server or a signed-in browser is no longer taken for gone.
+- Bug reports and the debug log leave out text you typed and text a model wrote, also where an error message repeats it; the rest of the message stays. An image prompt no longer appears split into words in the debug log, and a coder job's name is no longer logged.
+- A bug report keeps the whole error trace, and as much of the log as the bug-report server takes, with errors first, also for a log of many megabytes and also from the report tools used when LocaLM cannot start.
+- On Windows the debug log no longer loses lines when several LocaLM processes write it at once, and model token numbers in it are no longer shown as removed secrets.
+- **Security: a request can no longer end up with more than its key allows.** What a key may do, and whose data it reaches, is now decided once, when the request arrives.
 - **Removing a split model never leaves half of it behind.** When another program had one of its files open, the others were deleted and the model stayed on the list. Now all files go or none, and the one in use is named. Removing every name of a loaded model at once is refused too.
 
 ## [0.3.6] - 2026-12-16

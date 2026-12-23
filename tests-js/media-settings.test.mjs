@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { loadAppWithPages, runScript } from "./harness.mjs";
 
 // The schema carries the comfy_* media keys in group "Media". The settings form
@@ -117,6 +118,22 @@ test("media config renders one independent subsection per plugin", async () => {
   assert.ok(grid, "the three subsections sit inside a .media-settings-grid container");
   assert.equal(grid.querySelectorAll(".media-subsection").length, 3,
     "all three subsections are inside the grid");
+});
+
+test("the subsection headings follow the interface language", async () => {
+  const de = JSON.parse(readFileSync(
+    new URL("../localm/plugins/gui/static/i18n/de.json", import.meta.url), "utf-8"));
+  const base = makeFetch([]);
+  const { window: win } = loadAppWithPages({
+    seedLocalStorage: { "localm.language": "de" },
+    fetchImpl: async (url, opts) => (String(url).includes("/i18n/de.json")
+      ? { ok: true, status: 200, json: async () => de } : base(url, opts)),
+  });
+  await render(win);
+  const heads = [...win.document.querySelectorAll("#settings-sec-media .media-subsection")]
+    .map(headLabel);
+  assert.deepEqual(heads, ["Bilder", "Musik", "Video"]);
+  assert.ok(de["images.intro"].includes(`> ${heads[0]})`), "images.intro names that heading");
 });
 
 test("an old stored dtype is shown, and choosing default is a change Save writes", async () => {

@@ -1063,16 +1063,21 @@ class GGUFEmbedder:
         # The returned buffer must stay alive through
         # llama_model_load_from_file below. VRAM preflight lives in the PARENT
         # (IsolatedEmbedder, below), not here.
-        from localm.discover import apply_gpu_split, apply_main_gpu
-        if main_gpu is not None:
-            apply_main_gpu(mp, slot=main_gpu)
+        # n_gpu_layers 0: no GPU device at all (discover.apply_no_gpu).
+        from localm.discover import apply_gpu_split, apply_main_gpu, apply_no_gpu
+        if n_gpu_layers == 0:
+            _devices_keepalive = apply_no_gpu(mp)
         else:
-            apply_main_gpu(mp)
-        # gpu_split_ratios: the PARENT's already-resolved effective ratios, or
-        # its {llama.cpp device: share} placement. This isolated child must not
-        # probe for them itself (discover.resolve_auto_split_ratios).
-        _tensor_split_keepalive = apply_gpu_split(
-            mp, ratios_override=gpu_split_ratios)
+            if main_gpu is not None:
+                apply_main_gpu(mp, slot=main_gpu)
+            else:
+                apply_main_gpu(mp)
+            # gpu_split_ratios: the PARENT's already-resolved effective ratios,
+            # or its {llama.cpp device: share} placement. This isolated child
+            # must not probe for them itself
+            # (discover.resolve_auto_split_ratios).
+            _tensor_split_keepalive = apply_gpu_split(
+                mp, ratios_override=gpu_split_ratios)
         # One contiguous scope over both native calls below, entered once per
         # load. It groups and repeat-collapses llama_model_load_from_file's
         # per-tensor lines and llama_init_from_model's reserve lines, which

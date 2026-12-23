@@ -936,3 +936,47 @@ test("no translation carries text that was encoded twice (a Ã or Â followed by
     assert.deepEqual(bad, [], `${id} has double-encoded text`);
   }
 });
+
+test("every first-party plugin with a tab name has that exact name in the catalogs", async () => {
+  const { window } = await loadIn(null);
+  const en = evalIn(window, "I18N_EN");
+  const builtin = join(ROOT, "localm", "plugins", "builtin");
+  let seen = 0;
+  for (const name of readdirSync(builtin)) {
+    const manifest = join(builtin, name, "plugin.toml");
+    if (!existsSync(manifest)) continue;
+    const label = /^label = "(.*)"/m.exec(readFileSync(manifest, "utf-8"));
+    if (!label) continue;
+    seen += 1;
+    assert.equal(en[`plugins.label.${name}`], label[1], name);
+    for (const [lang, catalog] of Object.entries(CATALOGS)) {
+      assert.ok(catalog[`plugins.label.${name}`], `${lang} ${name}`);
+    }
+  }
+  assert.ok(seen >= 8, `expected the bundled tab names, found ${seen}`);
+});
+
+test("a first-party plugin's tab name follows the language, another plugin keeps its own", async () => {
+  const { window } = await loadIn(null, { withPages: true });
+  runScript(window, `
+    rebuildViews = function () {};
+    reconcileActiveView = function () {};
+    pluginState = [
+      { name: "image", builtin: true, active: true, tab: "images", group: "studio", icon: "image", label: "Images" },
+      { name: "music", builtin: true, active: true, tab: "music", group: "studio", icon: "music", label: "Music" },
+      { name: "mine", builtin: false, active: true, tab: "mine", group: "", icon: "code", label: "My Tool" },
+    ];
+    renderNav();`);
+  const text = (id) => window.document.getElementById(id).textContent.trim();
+  assert.equal(text("nav-images"), "Images");
+  await toGerman(window);
+  assert.equal(text("nav-images"), DE["plugins.label.image"], "repainted without a new render");
+  assert.equal(text("nav-music"), DE["plugins.label.music"]);
+  assert.equal(text("nav-mine"), "My Tool");
+  assert.ok(window.document.querySelector("#nav-images .nav-ic"), "the icon stays");
+  runScript(window, `window.__titles = [
+    pluginTitle({ name: "rag", builtin: true, label: "Knowledge" }),
+    pluginTitle({ name: "mine", builtin: false, label: "My Tool" }),
+  ];`);
+  assert.deepEqual([...window.__titles], [`${DE["plugins.label.rag"]} (rag)`, "My Tool (mine)"]);
+});

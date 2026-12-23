@@ -1048,6 +1048,14 @@ def test_real_tree_a_new_localm_module_selects_the_pin_scan_and_stays_targeted()
     assert len(selected) <= 0.25 * len(graph.test_files)
 
 
+@pytest.mark.parametrize("changed", [
+    "localm/rag/bm25.py", "localm/rag/_store/search.py", "localm/rag/rerank.py"])
+def test_real_tree_a_change_to_the_search_selects_the_recorded_gates(changed):
+    mod = _load()
+    graph = mod.Graph()
+    assert "tests/test_rag_rerank_replay.py" in mod.select([changed], graph)
+
+
 def test_real_tree_every_declared_scanner_is_a_test_file():
     mod = _load()
     graph = mod.Graph()

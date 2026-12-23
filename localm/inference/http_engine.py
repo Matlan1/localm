@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 from typing import Callable, Iterator, Optional
 
+from localm import typedtext
 from localm.inference.backends.base import (ContextCapacityExceededError,
                                             UnsupportedInputError, stall_limits_apply)
 
@@ -169,6 +170,7 @@ class HttpEngine:
             return (_CHAT_TIMEOUT_S, None)
         return _CHAT_TIMEOUT_S
 
+    @typedtext.remembering_chat
     def chat_stream(self, messages: list[dict], *,
                     max_tokens: Optional[int] = None,
                     temperature: Optional[float] = None,

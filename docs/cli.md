@@ -985,7 +985,7 @@ localm coder "make the suite pass" --until "pytest -x"       # one-shot, verifie
 localm coder --model mymodel --verify "pytest -x"            # interactive, same check per turn
 localm coder --model mymodel --seed 1234                     # reproducible sampling
 localm coder "add type hints" --cwd D:\path\to\repo --scope "src/**/*.py"   # other directory, confined file access
-localm coder "review this" --online --model gpt-4o           # OpenAI (--anthropic for Anthropic); key: see below
+localm coder "review this" --online --model gpt-6.3-astra    # OpenAI (--anthropic for Anthropic); key: see below
 localm coder --url http://localhost:11434/v1 --model llama3.2 --no-server   # any OpenAI-compatible server
 localm coder "fix the bug" --ci --output-format json         # CI: auto-approve, no colors; exit 0 done, 1 incomplete (max turns), 2 startup error
 localm coder "fix the bug" --yes --output-format jsonl     # unattended: the agent's events on stdout, one JSON object per line
@@ -1001,6 +1001,14 @@ localm config openai_api_key ""              # removes the saved key
 ```
 
 The key is kept in the data folder's `model_source_credentials.json`, limited to your account (localm warns when the folder cannot do that), and also set or removed in Settings > Plugins > Coder. A saved key is used instead of the environment variable. `localm coder doctor` says which of the two is in use. The key is never shown again, and it is sent only to that company's own address.
+
+With these two providers the coder speaks their own tool format (Anthropic's Messages API, OpenAI's Responses API) and sends the model's reasoning back to it between steps.
+
+- The defaults are `claude-opus-5-6` and `gpt-6.3-astra`; `--model` takes any other.
+- Only the settings you set are sent. A setting the model refuses is left out, and the coder says so.
+- When earlier messages change (compaction, `/forget`, `/cd`, `/reindex`, a trust change), the conversation is sent again as text and the model's earlier reasoning is not carried over.
+- In a project that is not trusted, `LOCALCODER.md` reaches the model as a tool result, not as part of its instructions.
+- Tool results are not shortened after they are sent; Claude clears old ones itself when the window fills, and a compaction summarises the session.
 
 `localm coder` and `localcoder` refuse to run (exit 1) until the coder plugin is installed and enabled: `localm plugin install coder`. The rest of the options:
 
@@ -1549,7 +1557,7 @@ localm stop --all                        # stop every running localm instance
 
 `localm run` (when no server is serving the directory) and `localm coder` start a background server that keeps running after the command exits (on Windows it starts with no console window); `localm gui` and `localm serve` run in the foreground until Ctrl+C. `localm stop` ends any of them - it asks the server to shut down cleanly (model unloaded, same as the GUI's Settings page), and force-ends the process if it does not confirm within `--timeout` seconds (default 10, and up to 12 more while the server ends a private image, music or video generation, which it says in its reply). While the server's app window is still saving a file, `localm stop` asks at the terminal whether to wait for it or quit anyway; run without a terminal it waits for the file up to `--timeout`, then cancels it and stops. A save that fails while waiting leaves the server running.
 
-`localm status` lists what that server is working on right now - a model pull, a RAG re-embed, a media generation - with each operation's id. `localm cancel <id>` stops one of them (a unique id prefix is enough); a pull's download is ended, and an in-process job stops at its next checkpoint. Scheduled jobs are a separate thing under their own ids - use `localm job` for those. A chat reply in progress is not listed either. A server started with `localm serve` reports its activity the same as one started with `localm gui`. When several servers serve the directory (`--new`), `status` names them all and commands attach to the one started first; `localm stop` without an id then lists them and stops none.
+`localm status` lists what that server is working on right now - a model pull, a RAG re-embed, a media generation - with each operation's id. `localm cancel <id>` stops one of them (a unique id prefix is enough); a pull's download is ended, and an in-process job stops at its next checkpoint. A scheduled job's run is listed while the server executes it, under its own operation id: cancelling it stops that run and leaves the job and its schedule, which `localm job` manages. A chat reply in progress is not listed either. A server started with `localm serve` reports its activity the same as one started with `localm gui`. When several servers serve the directory (`--new`), `status` names them all and commands attach to the one started first; `localm stop` without an id then lists them and stops none.
 
 `localm setup-embeddings` fetches a small on-device embedding model (default `bge-small-en-v1.5`) so semantic memory and RAG retrieval work without a lexical-only fallback; pass `--model` to choose a known key, a registered model, or a GGUF path (a reranker, a registered model of another type, or a GGUF file whose header marks it as a chat or other model is refused, as by `localm config embedding_model`). Switching to a different model than the one currently configured reports which existing Knowledge collections have embeddings and asks you to confirm before it happens (`-y`/`--yes` skips the confirmation) - see [docs/rag.md](rag.md#how-retrieval-works-and-why-its-lexical-first).
 

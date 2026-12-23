@@ -106,6 +106,11 @@ units = [
 ]
 
 [[tier]]
+name = "typed-text"
+role = "Removal of typed and generated text from technical text. Stdlib only, so the debug log cleans its lines with it."
+units = ["typedtext"]
+
+[[tier]]
 name = "identity"
 role = "Stable model identity: the ID every registry entry carries and the model_refs map a stored reference keeps beside a model name; and whose folder the models folder is. Below configuration, which reads both; above the stores."
 units = ["model_ids", "models_folder"]
