@@ -1110,6 +1110,16 @@ def shutdown_stt() -> None:
         _kill_worker()
 
 
+def release_for_exit() -> None:
+    """End the worker because this process ends, also in the middle of a transcription."""
+    mine = _mgr_lock.acquire(timeout=0.5)
+    try:
+        _kill_worker()
+    finally:
+        if mine:
+            _mgr_lock.release()
+
+
 # A daemon worker already dies with the parent, but tear it down explicitly at
 # interpreter exit so its queue feeder threads never delay shutdown.
 atexit.register(shutdown_stt)

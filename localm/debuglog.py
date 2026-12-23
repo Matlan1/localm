@@ -343,6 +343,11 @@ class _LogWriter:
         if self.on_writer_thread():
             self.handler._write(text, record)
             return
+        self.queue(text, record)
+
+    def queue(self, text: str, record) -> None:
+        """``put``, but never writes on the calling thread, not even on the writer
+        thread itself."""
         self._ensure_thread()
         with self._count_lock:
             if self._queued >= _MAX_QUEUED_RECORDS:

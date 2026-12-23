@@ -408,8 +408,9 @@ mode), the running server writes its recent activity to
 show what it did last. These are the lines of the in-memory activity list: operational
 lines, never chat content, and nothing of a request made in privacy mode unless "Keep
 diagnostics" is on. The file holds at most 128 KB. It is deleted at a normal stop, when
-privacy mode is switched on, and when the next start has read it for a report. In
-privacy mode without "Keep diagnostics" it is never written.
+the next start has read it for a report, and when privacy mode is switched on: at once
+from the Settings page, and with the server's next activity line when you change the
+mode in a terminal. In privacy mode without "Keep diagnostics" it is never written.
 
 ### What Linux recorded about a crash
 
@@ -417,8 +418,8 @@ Many Linux systems keep a record of every program that crashes. When the server 
 of its model processes crashes while diagnostics are kept, localm asks for that record
 with `coredumpctl` and takes one thing from it: the calls the crashed thread was in, by
 function, library and offset, at most 40. No command line, user name or computer name is
-taken, and localm writes no crash file itself. When there is nothing to read, the report or
-the log says why.
+taken. localm neither turns the system's crash files on nor writes a memory dump. When there
+is nothing to read, the report or the log says why.
 
 | `LOCALM_HANG_WATCHDOG` | Behaviour |
 | --- | --- |

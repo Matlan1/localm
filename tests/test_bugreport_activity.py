@@ -7,6 +7,7 @@ import os
 import re
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -97,7 +98,28 @@ def test_the_config_route_asks_at_once():
 
     from localm.inference.routes import config
     source = inspect.getsource(config)
-    assert source.index("update_config, lambda cfg") < source.index("activity.recheck()")
+    assert (source.index("update_config, lambda cfg") < source.index("activity.recheck()")
+            < source.index("set_credentials, cred_updates"))
+
+
+def test_a_line_logged_while_the_file_is_written_does_not_lock_the_log(
+        tmp_path, run_dir, monkeypatch):
+    real = activity._audit()
+
+    def allowed(**kw):
+        debuglog.logger.warning("logged while asking for the mode")
+        return real.diagnostics_allowed(**kw)
+
+    bugreport.arm_crash_guard(home=tmp_path, instance_id="i1")
+    monkeypatch.setattr(activity, "_audit", lambda: SimpleNamespace(
+        diagnostics_allowed=allowed, request_is_privacy=real.request_is_privacy))
+    activity.recheck()
+    assert _written(_file(run_dir), "logged while asking for the mode")
+    done = threading.Event()
+    threading.Thread(target=lambda: (debuglog.logger.info("from another thread"), done.set()),
+                     daemon=True).start()
+    assert done.wait(5)
+    assert _written(_file(run_dir), "from another thread")
 
 
 def test_the_file_stays_while_stopping_and_goes_at_the_end(tmp_path, run_dir):

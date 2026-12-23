@@ -34,9 +34,9 @@ class _ActivityFile(_OffThreadFileHandler):
     """The recent-activity entries of this run in the file *path*, without chat
     content, written on this handler's own writer thread. It asks
     ``audit.diagnostics_allowed`` for an empty entry and at most once a second for the
-    others: once that is False the file is deleted and nothing is written any more. An entry logged for a private request is written only when
-    diagnostics are kept in privacy mode too. Raises OSError when *path* cannot be
-    created."""
+    others: once that is False the file is deleted and nothing is written any more. An
+    entry logged for a private request is written only when diagnostics are kept in
+    privacy mode too. Raises OSError when *path* cannot be created."""
 
     def __init__(self, path) -> None:
         super().__init__(path, mode="w", encoding="utf-8", delay=True)
@@ -45,8 +45,9 @@ class _ActivityFile(_OffThreadFileHandler):
         self._fh = open(path, "w+b", buffering=0)
 
     def keep(self, entry: str) -> None:
-        """Queue *entry* (one or more lines). Never waits for the disk."""
-        self.writer().put(entry, _audit().request_is_privacy())  # type: ignore[arg-type]
+        """Queue *entry* (one or more lines). Never waits for the disk or for
+        ``_io_lock``, also when a write of this file logged it."""
+        self.writer().queue(entry, _audit().request_is_privacy())
 
     def _write(self, text: str, record) -> None:
         """Write *text*; *record* is True for an entry of a private request."""
@@ -58,10 +59,10 @@ class _ActivityFile(_OffThreadFileHandler):
                 allowed = _audit().diagnostics_allowed
                 now = time.monotonic()
                 if not text or now - self._asked >= 1.0:
+                    self._asked = now
                     if not allowed():
                         self._delete()
                         return
-                    self._asked = now
                 if record is True and not allowed(private_request=True):
                     return
                 for entry in withhold_content([text]) if text else []:

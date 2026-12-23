@@ -363,6 +363,8 @@ def register(app: FastAPI, ctx) -> None:
             raise HTTPException(504, f"Saving the config timed out: {e}") from e
         except ConfigUnreadable as e:
             raise HTTPException(409, str(e)) from e
+        from localm.bugreport import activity
+        activity.recheck()
         if cred_updates:
             try:
                 save_warnings.extend(
@@ -379,8 +381,6 @@ def register(app: FastAPI, ctx) -> None:
                               f"({e.strerror or type(e).__name__})")
                 _dbg.warning("credential write after a config save failed: %s", reason)
                 raise HTTPException(status, _credentials_not_saved(reason, bool(validated))) from e
-        from localm.bugreport import activity
-        activity.recheck()
         # update_config() returns the FULL merged config, not just the changed
         # keys, so an admin_only field's value is stripped from a non-owner's
         # response echo - the same boundary get_config applies above.

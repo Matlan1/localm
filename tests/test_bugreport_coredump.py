@@ -251,6 +251,41 @@ def test_a_fault_in_the_speech_to_text_worker_leaves_its_trace_in_the_log(
     assert list(diagnostics.glob("crash_*")) == []
 
 
+@pytest.mark.parametrize("busy", [False, True])
+def test_a_stop_ends_the_speech_to_text_worker_and_its_trace_file(diagnostics, busy):
+    from localm import voice
+    with voice._mgr_lock:
+        voice._kill_worker()
+        voice._spawn_worker()
+        proc = voice._proc
+    assert len(list(diagnostics.glob("crash_stt-worker_*"))) == 1
+    if busy:
+        voice._mgr_lock.acquire()
+    try:
+        voice.release_for_exit()
+    finally:
+        if busy:
+            voice._mgr_lock.release()
+    assert not proc.is_alive() and list(diagnostics.glob("crash_*")) == []
+
+
+def test_a_stop_ends_the_music_worker_and_its_trace_file(diagnostics, monkeypatch):
+    from localm.media.acestep_v1 import shared
+    shared.runner._spawn()
+    proc = shared.runner._proc
+    assert len(list(diagnostics.glob("crash_acestep-v1-worker_*"))) == 1
+    shared.release_for_exit()
+    assert not proc.is_alive() and list(diagnostics.glob("crash_*")) == []
+
+
+def test_the_server_s_stop_releases_both_workers():
+    import inspect
+
+    from localm.inference import http_server
+    source = inspect.getsource(http_server)
+    assert '("localm.voice", "localm.media.acestep_v1.shared")' in source
+
+
 def test_privacy_mode_asks_for_no_worker_trace(monkeypatch):
     monkeypatch.setattr(bugreport, "_diagnostics_allowed", lambda: False)
     assert coredump.worker_crash_trace_path("stt-worker") is None
