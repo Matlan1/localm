@@ -1374,7 +1374,13 @@ answer instead of a pytest run. The verification check never configures a new bu
 folder itself. Build-tool runs may take 600 seconds; pick part of the
 tests with the runner's own option in `extra_args` (`-Dtest=Name`, `--tests Name`,
 `--filter Name`, `-R regex`). `extra_args` reach the runner literally, also when it is
-a `.cmd` or `.bat` script on Windows. In a multi-module build, `run_tests path=<folder>`
+a `.cmd` or `.bat` script on Windows. For Go, `path` is a folder or a `_test.go` file; for
+Cargo it is a file in `tests/`, or the name of a test. A run in which no test ran is
+never reported as passed: the result says that no test ran and why, and it is an error
+when a `path` or `extra_args` matched nothing. When the verification check found nothing
+to run, the task still ends normally, the answer says so, and the changed files stay
+listed as not tested; a check you set yourself and `--until` go by the exit code. In a
+multi-module build, `run_tests path=<folder>`
 for a module (a folder with its own `pom.xml`, `build.gradle` or `CMakeLists.txt` under
 the root's) runs only that module from the root build: `mvn -pl <folder> -am` (which
 also builds and tests the modules it depends on), `gradle <project>:test` (the project

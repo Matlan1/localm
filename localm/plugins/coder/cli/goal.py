@@ -17,6 +17,7 @@ from ..verify import (
     is_inconclusive as _is_inconclusive,
     launch_failed as _launch_failed,
     run_verify as _run_verify,
+    unproven as _unproven,
     verify_feedback as _goal_feedback,
 )
 
@@ -71,6 +72,11 @@ def _run_goal_loop(agent: Agent, task: str, until_cmd: str, max_iters: int,
         if code == 0:
             print_success(
                 f"Goal met: `{until_cmd}` exited 0 after {attempt} iteration(s).")
+            state, why = _unproven(until_cmd, code, output)
+            if state:
+                print_warning("The goal command ended well, but "
+                              + (f"no test ran: {why}." if state == "none"
+                                 else f"tests failed: {why}."))
             return True, response
         if _is_inconclusive(until_cmd, code, did_not_start):
             # The check never ran (could not start, or collected nothing). No

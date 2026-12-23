@@ -448,6 +448,9 @@ class Agent(
         # answers. Consumers that want "was this verified" read this;
         # _last_run_ok keeps meaning "did the run itself complete".
         self._last_verify_state: Optional[str] = None
+        # Per-run: what the answer says when the newest check ended well and
+        # proved nothing, "" otherwise.
+        self._verify_unproven = ""
         # Per-run: the newest test run of this run (run_tests, or a run_shell
         # test command), as {"state", "detail"}; None when none ran.
         self._last_test_run: Optional[dict] = None
@@ -503,6 +506,8 @@ class Agent(
                              else SpillStore(ctx_window=self._known_ctx_window))
         self._undo_stack: list[dict] = []
         self._unverified_writes: set[str] = set()  # code files changed since last test run
+        # Code files of the same kind that a check looked at without testing them.
+        self._checked_untested: set[str] = set()
         # Changed-files tracker: rel path -> {original: bytes|None, writes: int,
         # last_tool: str}. The first-seen original is kept so session_diff()
         # can show the cumulative change, not just the last edit.

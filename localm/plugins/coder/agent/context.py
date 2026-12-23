@@ -1575,7 +1575,8 @@ ws     ::= [ \t\n\r]*
             state = (getattr(self, "_last_verify_state", None)
                      or "not run yet for the current request")
             verify_line = f"Verification `{_verify.command_text(verify_cmd)}`: {state}"
-        unverified = sorted(getattr(self, "_unverified_writes", None) or ())
+        unverified = sorted({*(getattr(self, "_unverified_writes", None) or ()),
+                             *(getattr(self, "_checked_untested", None) or ())})
         notes = list(getattr(self, "_durable_notes", None) or [])
         failing = ""
         last = self._newest_test_run()
