@@ -13,6 +13,8 @@ from typing import Optional, cast
 
 import click
 
+from localm.audit import mode_at_least_as_private
+
 from .. import model_catalog
 from ..agent import Agent
 from ..agent.checkpoint import STATE_FINISHED, checkpoint_state, describe_saved_session
@@ -472,7 +474,8 @@ def _provider_model_command(agent: Agent, provider, arg: str) -> None:
         return
     agent.set_model(new_model)
     print_success(f"Model switched to {new_model}.")
-    _remember_model(provider, new_model, agent.mode == SessionMode.PRIVACY)
+    _remember_model(provider, new_model,
+                    mode_at_least_as_private(agent.mode, SessionMode.PRIVACY))
 
 
 def _handle_command(raw: str, agent: Agent) -> bool:
