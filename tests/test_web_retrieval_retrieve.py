@@ -343,8 +343,9 @@ class TestSearchFailures:
                                              body="<html>captcha</html>"))
         b = retrieve(QUERY)
         assert b.search_status == "failed"
-        assert b.search_error == ("No search service gave a result. Keenable got "
-                                  "your search words.")
+        assert b.search_error == (
+            "The search services are busy right now. Try again in a few minutes. "
+            "Keenable got your search words.")
     def test_policy_off_raises(self, monkeypatch):
         set_config(monkeypatch, lambda: {"net_mode": "off"})
         with pytest.raises(netpolicy.NetworkPolicyError):
