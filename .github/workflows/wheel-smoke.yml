@@ -1,4 +1,7 @@
 name: Wheel smoke
+run-name: >-
+  ${{ (inputs.nightly || github.event_name == 'schedule') && 'nightly daily' ||
+  '' }}
 
 # Builds the wheel from the checkout, installs it into a fresh virtual environment
 # next to its hash-pinned locked dependencies, starts `localm gui --no-model
@@ -14,8 +17,13 @@ on:
       - "scripts/smoke_installed_localm.py"
       - ".github/workflows/wheel-smoke.yml"
   workflow_dispatch:
+    inputs:
+      nightly:
+        description: "daily or weekly: run as that night's scheduled run does"
+        type: string
+        default: ""
   schedule:
-    - cron: "23 4 * * 2"
+    - cron: "27 0 * * 2"
 
 concurrency:
   group: wheel-smoke-${{ github.event_name }}-${{ github.ref }}
@@ -32,7 +40,7 @@ jobs:
     name: anything new to test?
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    if: github.event_name == 'schedule'
+    if: github.event_name == 'schedule' || inputs.nightly
     permissions:
       actions: read
       contents: read
@@ -46,6 +54,8 @@ jobs:
       - id: gate
         env:
           GH_TOKEN: ${{ github.token }}
+          NIGHTLY: ${{ inputs.nightly }}
+          SCHEDULE: ${{ github.event.schedule }}
         run: python3 scripts/schedule_gate.py --workflow wheel-smoke.yml
 
   wheel-smoke:
