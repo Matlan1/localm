@@ -350,9 +350,9 @@ def _caller_identity(request: Request) -> tuple[bool, str | None, str | None]:
     live keystore key, so nothing is started or opened under a key whose revoke
     could not reach it."""
     from localm import auth
-    from localm.inference.http_server import principal_id
+    from localm.inference.http_server import principal_id, request_is_open
     is_owner, principal = _principal_from_request(request)
-    if not auth.any_key_configured():
+    if request_is_open(request):
         return is_owner, principal, None
     if is_owner and _presents_owner_key(request):
         return True, None, None

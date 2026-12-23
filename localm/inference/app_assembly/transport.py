@@ -103,7 +103,7 @@ class CredentialRecheckMiddleware:
         from fastapi import HTTPException
         from starlette.requests import Request
         try:
-            _hs._require_auth(Request(scope))
+            _hs.require_auth_again(Request(scope))
         except HTTPException:
             return False
         return True
