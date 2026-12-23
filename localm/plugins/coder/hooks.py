@@ -300,7 +300,10 @@ def run_hook(spec: HookSpec, payload: dict, project_dir: Path,
             argv, cwd=str(project_dir), stdin=subprocess.PIPE,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
     except Exception as e:
-        return HookOutcome(start_error=str(e) or type(e).__name__)
+        from localm import sysprog
+        hint = (sysprog.folder_hint(argv[:1], project_dir)
+                if isinstance(e, FileNotFoundError) and isinstance(argv, list) else "")
+        return HookOutcome(start_error=f"{str(e) or type(e).__name__}{'; ' + hint if hint else ''}")
 
     out: list = []
     err: list = []
@@ -330,7 +333,13 @@ def run_hook(spec: HookSpec, payload: dict, project_dir: Path,
 
         def _text(chunks: list) -> str:
             return b"".join(chunks).decode("utf-8", errors="replace").replace("\r\n", "\n")
-        return HookOutcome(stdout=_text(out), stderr=_text(err), **flags)
+        stderr = _text(err)
+        if proc.returncode not in (None, 0):
+            from localm import sysprog
+            hint = sysprog.folder_hint(sysprog.quoted_names(stderr), project_dir)
+            if hint:
+                stderr += f"\n{hint}"
+        return HookOutcome(stdout=_text(out), stderr=stderr, **flags)
 
     deadline = time.monotonic() + spec.timeout
     try:
