@@ -37,6 +37,7 @@ def calls(monkeypatch):
     backend.model_id = "stub-model"
     agent = MagicMock()
     agent._patch_chunks = []
+    agent.notes_news.return_value = None
     estimate = MagicMock(
         side_effect=lambda a, t, fmt: print(json.dumps({"estimate": "plan"}))
         if fmt == "json" else None)

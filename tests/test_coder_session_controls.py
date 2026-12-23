@@ -1019,6 +1019,9 @@ def test_the_repl_cd_refuses_the_same_move(tmp_path, monkeypatch):
         def set_cwd(self, d):
             self.moved_to = d
 
+        def notes_news(self):
+            return None
+
     agent = _Agent()
     warned: list = []
     monkeypatch.setattr(_repl, "print_warning", lambda m: warned.append(m))

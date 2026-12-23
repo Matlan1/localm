@@ -539,8 +539,9 @@ def print_task_footer(
 #  Status messages
 # ---------------------------------------------------------------------------
 
-def print_info(msg: str) -> None:
-    console.print(_sanitized_text(msg, style="dim"))
+def print_info(msg: str, *, to_stderr: bool = False) -> None:
+    """Print *msg* dimmed, on stderr when *to_stderr* is set."""
+    (err_console if to_stderr else console).print(_sanitized_text(msg, style="dim"))
 
 
 def print_warning(msg: str, *, to_stderr: bool = False) -> None:

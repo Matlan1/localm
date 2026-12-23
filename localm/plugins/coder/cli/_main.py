@@ -565,6 +565,8 @@ def main(
         agent, trust_flag=trust_hooks,
         can_prompt=(not ci and output_format != "json"
                     and sys.stdin.isatty() and sys.stdout.isatty()))
+    if notes := agent.notes_news():
+        print_info(notes[2], to_stderr=bool(task))
     if not task and agent.verify_cmd is not None:
         print_info(project_checks.status_line(agent))
 
