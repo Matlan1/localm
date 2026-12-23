@@ -507,6 +507,8 @@
   "coder.checks.declined": "Nicht geprüft: Sie haben zu den Prüfungen dieses Projekts Nein gesagt.",
   "coder.checks.askAgain": "Zu den Prüfungen dieses Projekts erneut fragen",
   "coder.checks.again": "LocaLM fragt wieder, bevor es die Prüfungen dieses Projekts ausführt.",
+  "coder.notes.given": "Projektnotizen: Das Modell bekommt {file}.",
+  "coder.notes.info": "Projektnotizen: Das Modell bekommt {file}, nur zur Information.",
   "coder.turnLimit.cardTitle": "Rundengrenze erreicht",
   "coder.turnLimit.body": "Diese Aufgabe hat {turns} ihrer {max_turns} Runden verbraucht. Gib ihr mehr Runden oder halte sie hier an.",
   "coder.turnLimit.moreLabel": "Weitere Runden (0: keine Grenze):",

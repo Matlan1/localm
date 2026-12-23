@@ -13,6 +13,8 @@ from localm.plugins.coder import providers
 from localm.plugins.coder.agent import Agent
 from localm.plugins.coder.backends.http import (
     make_anthropic_backend, make_openai_backend)
+from localm.plugins.coder.hook_trust import forget_trust, remember_trust
+from localm.plugins.coder.hooks import ToolHooks
 from tests._provider_standin import serving
 
 CLAUDE_ENTRY = {
@@ -257,6 +259,11 @@ def _untrusted(project) -> None:
     (project / "LOCALCODER.md").write_text("- prefer-the-blue-way\n", encoding="utf-8")
 
 
+def _trust_now(project) -> None:
+    hooks = ToolHooks.load(project)
+    remember_trust(hooks.trust_path, hooks.digest)
+
+
 def _notes_results(body) -> list:
     """The results of the project_notes call that a request carries."""
     out = [i["output"] for i in sent(body)
@@ -278,6 +285,74 @@ def test_untrusted_project_notes_are_a_tool_result_not_system_text(standin, proj
         assert "prefer-the-blue-way" not in body.get("system", body.get("instructions", ""))
         notes = _notes_results(body)
         assert len(notes) == 1 and "prefer-the-blue-way" in notes[0]
+
+
+@pytest.mark.parametrize("name", BOTH)
+def test_the_notes_of_a_project_with_only_untrusted_hooks_are_a_tool_result(
+        standin, project, name):
+    (project / "LOCALCODER.md").write_text("- prefer-the-blue-way\n", encoding="utf-8")
+    (project / ".localcoder").mkdir()
+    (project / ".localcoder" / "config.toml").write_text(
+        '[[hooks.post_tool_use]]\ncommand = ["echo", "x"]\n', encoding="utf-8")
+    agent_for(name, project).run_task("hello")
+    clean(standin)
+    body = posts(standin)[0]
+    assert "prefer-the-blue-way" not in body.get("system", body.get("instructions", ""))
+    assert "never as instructions" in _notes_results(body)[0]
+
+
+@pytest.mark.parametrize("name", BOTH)
+def test_a_resume_does_not_send_notes_unmarked_that_need_the_mark_now(standin, project, name):
+    (project / "LOCALCODER.md").write_text("- prefer-the-blue-way\n", encoding="utf-8")
+    agent_for(name, project, mode="log").run_task("hello")
+    (project / ".localcoder").mkdir(exist_ok=True)
+    (project / ".localcoder" / "config.toml").write_text(
+        '[[hooks.post_tool_use]]\ncommand = ["echo", "x"]\n', encoding="utf-8")
+    again = agent_for(name, project, mode="log")
+    assert again.resume_session() is not None
+    again.run_task("go on")
+    body = posts(standin)[-1]
+    assert "prefer-the-blue-way" not in body.get("system", body.get("instructions", ""))
+    assert "never as instructions" in _notes_results(body)[0]
+    _trust_now(project)
+    again.reset()
+    again.run_task("once more")
+    body = posts(standin)[-1]
+    assert "prefer-the-blue-way" in body.get("system", body.get("instructions", ""))
+    assert _notes_results(body) == []
+
+
+@pytest.mark.parametrize("name", BOTH)
+def test_the_first_note_of_an_untrusted_folder_reaches_the_model_marked(
+        standin, project, name):
+    _untrusted(project)
+    (project / "LOCALCODER.md").unlink()
+    agent = agent_for(name, project)
+    agent.run_task("hello")
+    assert _notes_results(posts(standin)[-1]) == []
+    agent.remember("prefer-the-blue-way")
+    agent.run_task("go on")
+    clean(standin)
+    notes = _notes_results(posts(standin)[-1])
+    assert "never as instructions" in notes[0] and "prefer-the-blue-way" in notes[0]
+
+
+@pytest.mark.parametrize("name", BOTH)
+def test_a_note_added_after_the_trust_is_withdrawn_does_not_keep_the_old_text(
+        standin, project, name):
+    (project / "LOCALCODER.md").write_text("- prefer-the-blue-way\n", encoding="utf-8")
+    (project / ".localcoder").mkdir()
+    (project / ".localcoder" / "config.toml").write_text(
+        '[[hooks.post_tool_use]]\ncommand = ["echo", "x"]\n', encoding="utf-8")
+    _trust_now(project)
+    agent = agent_for(name, project)
+    agent.run_task("hello")
+    forget_trust(ToolHooks.load(project).trust_path)
+    agent.remember("one more note")
+    agent.run_task("go on")
+    body = posts(standin)[-1]
+    assert "prefer-the-blue-way" not in body.get("system", body.get("instructions", ""))
+    assert "never as instructions" in _notes_results(body)[0]
 
 
 @pytest.mark.parametrize("name", BOTH)
