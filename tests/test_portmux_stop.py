@@ -162,9 +162,14 @@ def test_a_stop_delivers_the_bytes_already_queued_for_a_client(tmp_path, monkeyp
             await asyncio.sleep(0.2)
 
             async def read_all():
+                """Reads nothing until the stop has closed the listener."""
+                while listeners[0].is_serving():
+                    await asyncio.sleep(0.005)
+                await asyncio.sleep(0.2)
                 got = 0
-                while chunk := await loop.sock_recv(client, _MIB):
-                    got += len(chunk)
+                with contextlib.suppress(ConnectionError):
+                    while chunk := await loop.sock_recv(client, _MIB):
+                        got += len(chunk)
                 return got
 
             reading = asyncio.ensure_future(read_all())
