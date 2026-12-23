@@ -29,8 +29,8 @@ from tests.plugins.coder.test_session_test_gate import _call, _make_agent, _run
 ALWAYS, SESSION, NEVER, NOT_NOW = (True, True), (True, False), (False, True), (False, False)
 
 
-def _write(value: int) -> str:
-    return _call("write_file", path="mod.py", content=f"x = {value}\n")
+def _write(value: int, path: str = "mod.py") -> str:
+    return _call("write_file", path=path, content=f"x = {value}\n")
 
 
 _WRITE = _write(1)
@@ -105,7 +105,7 @@ def test_an_approved_write_asks_once_and_a_kept_yes_is_not_asked_again(project):
     person = _Person(ALWAYS)
     _run(_agent(project, person), "add x", [_WRITE])
     assert person.asked == [["the project's test command"]] and _runs(project) == 1
-    _run(_agent(project, _Person()), "change x", [_write(2)])
+    _run(_agent(project, _Person()), "add y", [_write(2, "other.py")])
     assert _runs(project) == 2
 
 
@@ -131,7 +131,7 @@ def test_what_each_answer_does_now_and_in_the_next_session(project, said, runs, 
     _run(agent, "add x", [_WRITE])
     _run(agent, "change x", [_write(2)])
     assert len(first.asked) == 1 and _runs(project) == runs * 2
-    _run(_agent(project, second), "change x", [_write(3)])
+    _run(_agent(project, second), "add y", [_write(3, "other.py")])
     assert bool(second.asked) is asked_again and _runs(project) == runs * 2
 
 
