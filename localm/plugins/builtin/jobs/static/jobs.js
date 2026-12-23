@@ -204,6 +204,8 @@ export function register(ctx) {
   page.appendChild(schedWarnEl);
 
   // Add-job form card.
+  // Draws the form's line about web search again.
+  let paintWeb = null;
   page.appendChild(buildForm());
   // Jobs list card.
   const listCard = el("div", "card");
@@ -252,7 +254,6 @@ export function register(ctx) {
   let schedulerWarning = "";
   // The job whose results the panel shows: {job, results (null while loading), error}.
   let shownResults = null;
-  let paintWeb = null;
 
   function paintWarning() {
     schedWarnEl.hidden = !schedulerWarning;

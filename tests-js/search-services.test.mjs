@@ -7,7 +7,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { dirname, join } from "node:path";
-import { loadApp, runScript } from "./harness.mjs";
+import { loadAppWithPages, runScript } from "./harness.mjs";
 import { bundleOf, lookupsResponse } from "./web-fixtures.mjs";
 
 const IDS = ["parallel", "keenable", "exa", "you", "tavily", "brave", "wikipedia"];
@@ -91,7 +91,7 @@ async function app({ order = [], keys = {}, canChange = true, netMode = "allow",
     if (path === "/api/web/retrieve") return jsonResp(bundleOf(body.query, ROWS));
     return jsonResp({});
   };
-  const { window } = loadApp({ fetchImpl: impl });
+  const { window } = loadAppWithPages({ fetchImpl: impl });
   window.maybeCompactConversation = async () => {};
   const queue = rounds.slice();
   window.readSSE = async (_r, onData) => {
