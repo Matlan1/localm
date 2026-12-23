@@ -318,6 +318,49 @@ def test_an_ordinary_file_is_untouched_by_both(keyed, restricted):
     assert result.ok and asked == [] and denied == [], result.output
 
 
+_SETTINGS = '{\n  "note": "%s"\n}\n' % _MARKER
+
+
+def _overwrites_settings(**kw):
+    """A ``write_file`` of the settings, a file not in the model's context."""
+    cfg = home_dir() / "config.json"
+    cfg.write_text(_SETTINGS, encoding="utf-8")
+    agent = Agent(_StubBackend(), cwd=home_dir().parent, auto_approve=True,
+                  always_confirm=set(), **kw)
+    result = agent._execute_tool(
+        _call("write_file", path=str(cfg), content="{}"), interactive=False)
+    assert cfg.read_text(encoding="utf-8") == _SETTINGS
+    assert not result.ok
+    return agent, result
+
+
+@pytest.mark.parametrize("restricted", [False, True])
+def test_a_refused_overwrite_does_not_quote_the_file(keyed, restricted):
+    agent, result = _overwrites_settings(restricted=restricted)
+    assert _MARKER not in result.output
+    assert agent.denied_unconfirmed == [("write_file", "localm-data")]
+
+
+def test_a_declined_overwrite_does_not_quote_the_file(keyed):
+    asked: list = []
+    _agent, result = _overwrites_settings(
+        confirm_handler=lambda call, **_kw: asked.append(call) or False)
+    assert len(asked) == 1
+    assert _MARKER not in result.output
+
+
+def test_an_approved_overwrite_still_keeps_unread_lines(keyed):
+    _agent, result = _overwrites_settings(confirm_handler=lambda call, **_kw: True)
+    assert "not in your context" in result.output
+
+
+@pytest.mark.parametrize("restricted", [False, True])
+def test_patch_mode_captures_nothing_of_a_protected_file(keyed, restricted):
+    agent, result = _overwrites_settings(restricted=restricted, patch_mode=True)
+    assert _MARKER not in result.output
+    assert _MARKER not in agent._patch_overlay.diff()
+
+
 def test_the_approval_handler_is_asked_for_that_exact_call(keyed):
     key = home_dir() / "auth.key"
     asked = []
@@ -826,3 +869,165 @@ def test_a_dotdot_after_a_link_under_the_user_home_is_named(tmp_path, monkeypatc
     monkeypatch.setenv("USERPROFILE", str(user_home))
     hit = _shell(cmd, tmp_path, data)
     assert hit and "settings" in hit, (cmd, hit)
+
+
+# --------------------------------------------------------------------------- #
+#  Reads made beside a tool call: previews and hints                          #
+# --------------------------------------------------------------------------- #
+
+def _previewed(cwd: Path, path: Path, *, restricted: bool) -> str:
+    """The events of a web session on *cwd* whose model asked to overwrite *path*."""
+    from localm.plugins.coder.sessions import CoderSession
+    session = CoderSession(cwd, _StubBackend(), auto_approve=True,
+                           auto_verify=False, restricted=restricted)
+    session.agent._execute_tool(
+        _call("write_file", path=str(path), content="{}"), interactive=False)
+    return str(session.history)
+
+
+def _secret_file(path: Path) -> Path:
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(_SETTINGS, encoding="utf-8")
+    return path
+
+
+def test_the_preview_reads_nothing_outside_the_project(keyed):
+    outside = _secret_file(keyed.parent / "elsewhere.json")
+    assert _MARKER not in _previewed(keyed, outside, restricted=True)
+
+
+@pytest.mark.parametrize("where", ["project", "outside", "settings"])
+def test_an_owner_preview_is_as_before(keyed, where):
+    from localm.plugins.coder.sessions import CoderSession
+    path = _secret_file({"project": keyed / "note.json",
+                         "outside": keyed.parent / "elsewhere.json",
+                         "settings": home_dir() / "config.json"}[where])
+    session = CoderSession(keyed, _StubBackend(), auto_approve=True, auto_verify=False)
+    session._on_agent_event({"type": "tool_call", "tool": "write_file",
+                             "args": {"path": str(path), "content": "{}"}})
+    assert _MARKER in str(session.history)
+
+
+def test_the_preview_shows_a_restricted_session_no_protected_file(keyed):
+    cfg = _secret_file(home_dir() / "config.json")
+    assert _MARKER not in _previewed(home_dir().parent, cfg, restricted=True)
+
+
+def test_the_preview_of_a_project_file_is_shown(keyed):
+    note = _secret_file(keyed / "note.json")
+    assert _MARKER in _previewed(keyed, note, restricted=True)
+
+
+@pytest.mark.parametrize("where", ["protected", "outside"])
+def test_hints_read_neither_a_protected_file_nor_one_outside(keyed, where):
+    cwd, path = ((home_dir().parent, home_dir() / "config.json") if where == "protected"
+                 else (keyed, keyed.parent / "elsewhere.json"))
+    path.write_text('{"note": "%s",\n' % _MARKER, encoding="utf-8")
+    agent = Agent(_StubBackend(), cwd=cwd, auto_approve=True, always_confirm=set())
+    assert agent._lines_around(str(path), _MARKER) == ""
+    reads = [_call("read_file", path=str(path))]
+    agent._repeat_response_count = 10
+    _stops, nudge = agent._repeat_breaker("same reply", reads)
+    assert _MARKER not in nudge
+    cut = agent.tool_format.placeholder("write_file")
+    agent.tool_format.progress_target = lambda _text: str(path)
+    assert agent._file_over_limit(cut, 1) == ""
+
+
+@pytest.mark.parametrize("where, checked", [("project", True), ("protected", False)])
+def test_shown_code_is_checked_only_against_a_readable_file(
+        keyed, monkeypatch, where, checked):
+    from localm.plugins.coder.backends.http import make_anthropic_backend
+    from tests._provider_standin import point_at, serving
+    cwd, path = ((keyed, keyed / "app.py") if where == "project"
+                 else (home_dir().parent, home_dir() / "config.json"))
+    path.write_text('{"note": "x"}\n', encoding="utf-8")
+    reply = (f"Here is {path.relative_to(cwd).as_posix()}:\n"
+             "```python\ndef zz_absent():\n    pass\n```")
+    with serving() as server:
+        point_at(server, monkeypatch)
+        server.script = [{"thinking": False, "text": reply}]
+        agent = Agent(make_anthropic_backend(model="claude-opus-5-6", api_key="sk-test"),
+                      cwd=cwd, auto_approve=True, always_confirm=set())
+        agent.chat("What do you think of this idea?")
+        sent = str([r["body"] for r in server.requests])
+    assert ("not found in" in sent) is checked
+
+
+def test_hints_and_previews_stay_inside_a_scope(keyed):
+    note = _secret_file(keyed / "note.json")
+    agent = Agent(_StubBackend(), cwd=keyed, auto_approve=True, always_confirm=set(),
+                  scope="src/**")
+    assert agent._unasked_read_target(str(note)) is None
+    assert agent._unasked_read_target("src/a.py") is not None
+
+
+def test_hints_still_read_a_project_file(keyed):
+    note = keyed / "note.json"
+    note.write_text('{"note": "%s",\n' % _MARKER, encoding="utf-8")
+    agent = Agent(_StubBackend(), cwd=keyed, auto_approve=True, always_confirm=set())
+    assert agent._lines_around("note.json", _MARKER).startswith(" (lines ")
+    agent._repeat_response_count = 10
+    _stops, nudge = agent._repeat_breaker(
+        "same reply", [_call("read_file", path="note.json")])
+    assert "note.json: " in nudge
+    agent.tool_format.progress_target = lambda _text: "note.json"
+    assert "tokens" in agent._file_over_limit("cut", 1)
+
+
+_OUTSIDE_WRITES = {
+    "write_file": {"content": "{}"},
+    "edit_file": {"old": "not there", "new": "x"},
+    "patch_file": {"diff": "@@ -1,1 +1,1 @@\n-not there\n+x\n"},
+}
+
+
+@pytest.mark.parametrize("name", sorted(_OUTSIDE_WRITES))
+@pytest.mark.parametrize("patch_mode", [False, True])
+def test_a_write_outside_the_project_shows_nothing_of_the_file(keyed, name, patch_mode):
+    outside = _secret_file(keyed.parent / "elsewhere.json")
+    agent = Agent(_StubBackend(), cwd=keyed, auto_approve=True, always_confirm=set(),
+                  restricted=True, patch_mode=patch_mode)
+    result = agent._execute_tool(
+        _call(name, path=str(outside), **_OUTSIDE_WRITES[name]), interactive=False)
+    assert not result.ok and "outside the working directory" in result.output
+    assert _MARKER not in result.output
+    assert _MARKER not in agent._patch_overlay.diff()
+    assert outside.read_text(encoding="utf-8") == _SETTINGS
+
+
+def _touches(monkeypatch, host: str) -> list:
+    """The file calls made on a path naming *host* from here on."""
+    seen: list = []
+    for method in ("resolve", "stat", "is_file", "exists", "read_bytes", "read_text"):
+        real = getattr(Path, method)
+
+        def spy(self, *a, _real=real, _method=method, **kw):
+            if host in str(self):
+                seen.append(_method)
+                raise OSError("not dialled in a test")
+            return _real(self, *a, **kw)
+        monkeypatch.setattr(Path, method, spy)
+    return seen
+
+
+@pytest.mark.parametrize("patch_mode", [False, True])
+def test_a_write_to_a_network_path_opens_nothing_there(keyed, monkeypatch, patch_mode):
+    agent = Agent(_StubBackend(), cwd=keyed, auto_approve=True, always_confirm=set(),
+                  patch_mode=patch_mode)
+    seen = _touches(monkeypatch, "unc-host")
+    result = agent._execute_tool(
+        _call("write_file", path="//unc-host/share/x.txt", content="x"),
+        interactive=False)
+    assert not result.ok
+    assert seen == []
+
+
+def test_an_owner_preview_opens_no_network_path(keyed, monkeypatch):
+    from localm.plugins.coder.sessions import CoderSession
+    session = CoderSession(keyed, _StubBackend(), auto_approve=True, auto_verify=False)
+    seen = _touches(monkeypatch, "unc-host")
+    session._on_agent_event({"type": "tool_call", "tool": "write_file",
+                             "args": {"path": "//unc-host/share/x.txt", "content": "x"}})
+    assert seen == []
+

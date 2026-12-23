@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Optional
 
 from localm.audit import SessionMode
+from localm.pathsafe import is_unc_or_device_path
 from .diffutil import (
     compute_multifile_diff,
     compute_search_replace_diff,
@@ -662,6 +663,13 @@ class CoderSession:
                     restricted=bool(getattr(self.agent, "restricted", False)))
             path_arg = call.args.get("path", "")
             if not path_arg or call.name not in ("write_file", "edit_file"):
+                return None
+            # A network or device path is never opened for a preview.
+            if is_unc_or_device_path(str(path_arg)):
+                return None
+            # A restricted session is shown only what its read_file reads.
+            if (getattr(self.agent, "restricted", False)
+                    and self.agent._unasked_read_target(str(path_arg)) is None):
                 return None
             old_text = read_old_content(self.cwd, path_arg)
             return compute_tool_diff(call.name, call.args, old_text)

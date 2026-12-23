@@ -152,9 +152,9 @@ def test_a_wrong_name_saved_with_a_new_key_stores_neither(
 
 # ---- `localm config` for the two model settings ------------------------------
 
-def config(*args):
+def config(*args, typed=None):
     from localm.cli import main
-    return CliRunner().invoke(main, ["config", *args])
+    return CliRunner().invoke(main, ["config", *args], input=typed)
 
 
 def saved(key="coder_anthropic_model"):
@@ -164,20 +164,13 @@ def saved(key="coder_anthropic_model"):
 
 @pytest.fixture
 def at_a_terminal(monkeypatch):
-    """Have the person answer *answers* to the prompts."""
+    """Have ``localm config`` see a person at a terminal."""
     monkeypatch.setattr("localm.cli.models._stdin_is_terminal", lambda: True)
-
-    def answer(*answers):
-        replies = iter(answers)
-        monkeypatch.setattr("click.termui.visible_prompt_func",
-                            lambda prompt="": next(replies))
-    return answer
 
 
 def test_config_without_a_value_lists_the_models_and_saves_the_pick(
         standin, at_a_terminal):
-    at_a_terminal("2")
-    result = config("coder_anthropic_model")
+    result = config("coder_anthropic_model", typed="2\n")
     assert result.exit_code == 0, result.output
     assert "1. claude-sonnet-5-6" in result.output
     assert "coder_anthropic_model = claude-haiku-5-5" in result.output
@@ -185,8 +178,8 @@ def test_config_without_a_value_lists_the_models_and_saves_the_pick(
 
 
 def test_config_with_a_blank_answer_saves_nothing(standin, at_a_terminal):
-    at_a_terminal("")
-    assert config("coder_anthropic_model").exit_code == 0
+    result = config("coder_anthropic_model", typed="\n")
+    assert result.exit_code == 0 and "Nothing changed." in result.output
     assert saved() == ""
 
 
@@ -201,8 +194,7 @@ def test_config_without_a_value_or_a_terminal_asks_for_one(standin, monkeypatch)
 def test_config_without_a_key_says_how_to_save_one(
         standin, at_a_terminal, monkeypatch):
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-    at_a_terminal("1")
-    result = config("coder_anthropic_model")
+    result = config("coder_anthropic_model", typed="1\n")
     assert result.exit_code != 0
     assert "localm config anthropic_api_key" in result.output
 
