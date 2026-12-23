@@ -147,8 +147,10 @@ def read_records() -> list[dict]:
 def read_record(api_url: str) -> Optional[dict]:
     """The record for *api_url*, or None when there is none or it cannot be
     read or parsed. Never raises."""
+    from localm.storekit import retry_refused
     try:
-        return _parse(record_path(api_url).read_text(encoding="utf-8"))
+        path = record_path(api_url)
+        return _parse(retry_refused(lambda: path.read_text(encoding="utf-8"), path=path))
     except OSError:
         return None
 
