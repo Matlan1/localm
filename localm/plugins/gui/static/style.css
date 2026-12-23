@@ -1684,7 +1684,8 @@ pre:hover .canvas-btn { opacity: 1; }
   border: 0; border-radius: 6px; background: transparent; color: var(--text-dim);
   padding: 6px 13px; font: inherit; font-size: 13px; cursor: pointer;
 }
-.settings-views button:hover { color: var(--text); }
+.settings-views button:hover:not(:disabled) { color: var(--text); }
+.settings-views button:disabled { opacity: 0.5; cursor: default; }
 .settings-views button[aria-pressed="true"] {
   background: var(--accent-soft); color: var(--accent); font-weight: 600;
 }

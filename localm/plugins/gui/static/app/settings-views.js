@@ -64,6 +64,8 @@ export let _settingsRevealed = new Set();
 let _settingsViewOnServer = false;
 let _settingsViewSaves = 0;
 let _settingsViewChanges = 0;
+// Whether the stored view was read. Until then the control is disabled.
+let _settingsViewKnown = false;
 let _settingsViewSaved = Promise.resolve();
 let _settingsTickTimer = null;
 
@@ -84,12 +86,9 @@ export function settingItemName(field) {
 export function adoptSettingsView(fields, changesBefore) {
   const view = fields.find((f) => f.key === "settings_view");
   const custom = fields.find((f) => f.key === "settings_custom");
-  const wasOnServer = _settingsViewOnServer;
+  if (_settingsViewSaves || _settingsTickTimer || changesBefore !== _settingsViewChanges) return;
+  _settingsViewKnown = true;
   _settingsViewOnServer = !!(view && custom);
-  if (_settingsViewSaves || _settingsTickTimer || changesBefore !== _settingsViewChanges) {
-    if (_settingsViewOnServer && !wasOnServer) storeSettingsView();
-    return;
-  }
   let stored = _settingsViewOnServer ? { view: view.default, custom: custom.default } : null;
   if (!stored) {
     try { stored = JSON.parse(safeStorageGet(SETTINGS_VIEW_KEY) || "null"); }
@@ -353,7 +352,8 @@ function focusSettingsView() {
 /** Mark the pressed view button and label the Edit button. */
 export function paintSettingsViewControl() {
   for (const b of document.querySelectorAll("#settings-views [data-view]")) {
-    b.setAttribute("aria-pressed", String(b.dataset.view === _settingsView));
+    b.disabled = !_settingsViewKnown;
+    b.setAttribute("aria-pressed", String(_settingsViewKnown && b.dataset.view === _settingsView));
   }
   const edit = $("settings-view-edit");
   if (!edit) return;

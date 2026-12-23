@@ -39,15 +39,15 @@ const MEDIA = { plugins: ["image", "music"].map((plugin) => ({
 
 let PATCHES = [];
 
-function makeFetch(opts) {
-  const { plugins, patchStatus = 200, schemaGate } = opts;
+function makeFetch(page) {
+  const { plugins, patchStatus = 200, schemaGate } = page;
   const json = (data, status = 200) => ({
     ok: status < 400, status, statusText: String(status), json: async () => data, text: async () => "",
   });
   return async (url, opts = {}) => {
     const method = opts.method || "GET";
     if (url === "/v1/config/schema") {
-      const answer = json({ fields: fields(opts.view, opts.custom) });
+      const answer = json({ fields: fields(page.view, page.custom) });
       if (schemaGate) await schemaGate.wait;
       return answer;
     }
@@ -424,18 +424,21 @@ test("an answer asked for before a choice does not undo it", async () => {
   assert.ok(doc.querySelectorAll(".view-tick").length > 0);
 });
 
-test("a view chosen before the first answer is stored on the server once it is known", async () => {
+test("the view can be chosen only once the stored one is known", async () => {
   const schemaGate = {};
   let open;
   schemaGate.wait = new Promise((r) => { open = r; });
-  const { press, $ } = await setup({ view: "basic", schemaGate });
-  press("custom");
+  const { press, shown, $ } = await setup({ view: "custom", custom: ["f:mode"], schemaGate });
+  press("basic");
   await drain();
-  assert.deepEqual(PATCHES, []);
   open();
   await drain(30);
+  assert.deepEqual(PATCHES, [], "the stored ticks were not overwritten");
   assert.equal($("settings-views").querySelector('[aria-pressed="true"]').dataset.view, "custom");
-  assert.deepEqual(PATCHES.at(-1), { settings_view: "custom", settings_custom: [] });
+  assert.ok(shown("f:mode"));
+  press("basic");
+  await drain();
+  assert.deepEqual(PATCHES, [{ settings_view: "basic", settings_custom: ["f:mode"] }]);
 });
 
 test("a view changed elsewhere ends the editing on this page", async () => {
