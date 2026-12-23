@@ -34,10 +34,10 @@ _WHY = {
     samplers.TEMPERATURE_ZERO: "the temperature is 0, so the most likely word always wins",
     samplers.CODING: "values from Settings are not used for code",
     samplers.FORMAT: "values from Settings are not used for a reply bound to a format",
-    samplers.MODEL: "this model cannot use it",
-    samplers.RUNTIME: "the installed llama.cpp runtime cannot use it; run "
+    samplers.MODEL: "not possible with this model",
+    samplers.RUNTIME: "not possible with the installed llama.cpp runtime; run "
                       "'localm setup-llama --force'",
-    samplers.OLDER_PEER: "the localm that answered is too old for it",
+    samplers.OLDER_PEER: "the localm that answered is too old",
 }
 _OFF_WORDS = ("off", "none", "no")
 
@@ -145,8 +145,8 @@ def reported(engine, before: dict, given: Mapping[str, Any]) -> dict:
 def why(reason: str) -> str:
     """The words for a *reason* of a sampler report."""
     if reason in LABELS:
-        return f"it cannot run together with {LABELS[reason]}"
-    return _WHY.get(reason) or f"{reason} switches it off"
+        return f"not possible together with {LABELS[reason]}"
+    return _WHY.get(reason) or f"switched off by {reason}"
 
 
 def unused_line(report: Mapping[str, Any]) -> Optional[str]:
@@ -186,7 +186,7 @@ def listing(given: Mapping[str, Any], report: Optional[Mapping[str, Any]] = None
             if source == "this chat" or family not in named:
                 on.add(family)
                 lines.append(f"{LABELS[family]} ({source}): off, {stops}={values[stops]} "
-                             f"switches it off; /sampler {stops}={START[stops]}")
+                             f"switches that off; /sampler {stops}={START[stops]}")
     if not lines:
         lines.append("No optional sampler is on.")
     lines.append("Switch on with /sampler NAME, off with /sampler NAME off, "

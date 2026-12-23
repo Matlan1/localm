@@ -361,7 +361,7 @@ def test_a_sampler_comes_back_with_its_saved_values():
 
 def test_a_value_that_switches_its_sampler_off_is_explained():
     saved = _saved(dry_multiplier=0.8, dry_penalty_last_n=0)
-    assert "DRY (Settings): off, dry_penalty_last_n=0 switches it off; " \
+    assert "DRY (Settings): off, dry_penalty_last_n=0 switches that off; " \
            "/sampler dry_penalty_last_n=1024" in C.listing({}, None, saved)
     assert C.change({}, "dry", saved)["dry_penalty_last_n"] == 1024
     given = C.change({}, "dry_penalty_last_n=0", saved)
@@ -382,13 +382,13 @@ def test_the_lines_say_what_is_on_and_why_not():
     assert "mirostat" in lines and "  dry " not in lines
     assert C.listing({}, None, _saved())[0] == "No optional sampler is on."
     assert C.unused_line({"skipped": {"xtc": "mirostat", "top_k": "mirostat"}}) == (
-        "not used: XTC (it cannot run together with Mirostat)")
+        "not used: XTC (not possible together with Mirostat)")
     assert C.unused_line({"skipped": {"xtc": "model", "min_p": "model", "dry": "peer"}}) == (
-        "not used: XTC, Min-p (this model cannot use it); "
-        "DRY (the localm that answered is too old for it)")
+        "not used: XTC, Min-p (not possible with this model); "
+        "DRY (the localm that answered is too old)")
     assert C.unused_line({"used": ["dry"], "skipped": {}}) is None
     for reason in ("temperature", "coding", "format", "model", "runtime", "peer"):
-        assert "switches it off" not in C.why(reason)
+        assert "switched off by" not in C.why(reason)
 
 
 def test_the_chat_command_changes_the_next_reply(home, capsys):  # noqa: F811
@@ -406,7 +406,7 @@ def test_the_run_option_reaches_the_reply_and_names_what_was_not_used(home, caps
     engine.count_tokens = lambda text: 1
     _stream_once(engine, HI, temperature=1.0, samplers={**DRY, **XTC})
     assert engine.chat_stream.call_args.kwargs["samplers"] == XTC
-    assert "not used: DRY (this model cannot use it)" in capsys.readouterr().out
+    assert "not used: DRY (not possible with this model)" in capsys.readouterr().out
 
 
 class _Loaded:
@@ -475,7 +475,7 @@ def test_the_chat_uses_what_the_command_switched_on(home, monkeypatch, capsys): 
     engine.load()
     chat_mod._interactive(engine, None, {"temperature": 0.8, "samplers": {}})
     assert [o["samplers"] for o in _Loaded.sent] == [{**DRY, **XTC}, DRY, DRY]
-    assert capsys.readouterr().out.count("not used: Mirostat (this model cannot use it)") == 1
+    assert capsys.readouterr().out.count("not used: Mirostat (not possible with this model)") == 1
 
 
 def test_a_wrong_run_option_is_refused_before_anything_loads(home):  # noqa: F811
@@ -493,10 +493,10 @@ def test_the_config_command_says_what_is_still_off(home):  # noqa: F811
         return " ".join(r.output.split())
     assert "Switch it on with: localm config dry_multiplier 0.8" in config("dry_base", "2")
     assert "not used" not in config("xtc_probability", "0.5")
-    assert "not used: XTC (it cannot run together with Mirostat)" in config("mirostat", "2")
+    assert "not used: XTC (not possible together with Mirostat)" in config("mirostat", "2")
     assert saved_values()["mirostat"] == 2
     config("mirostat", "0")
-    assert "not used: DRY (dry_penalty_last_n switches it off)" in (
+    assert "not used: DRY (switched off by dry_penalty_last_n)" in (
         config("dry_multiplier", "0.8") + config("dry_penalty_last_n", "0"))
     for name in ("adaptive_target", "top_n_sigma", "dry_penalty_last_n"):
         assert f"{name} = -1" in config(name, "-1")
