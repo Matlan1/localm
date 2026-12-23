@@ -1,6 +1,6 @@
 """Every AMD family setup-llama can install the self-contained amd-rocm build for
-is recommended by setup on Windows and named in the amd-rocm menu label, so a newly
-pinned family cannot fall behind the menu."""
+is recommended by setup on Windows and offered first in its list, so a newly pinned
+family cannot fall behind the list."""
 from __future__ import annotations
 
 import pytest
@@ -21,7 +21,7 @@ NAMED = [f for f in FAMILIES if _names(f)]
 
 
 def _card(family: str) -> str:
-    return f"amd radeon {_names(family)[0]}70 xt"
+    return f"amd radeon {_names(family)[0]}070 xt"
 
 
 def _detection(family: str) -> Detection:
@@ -69,26 +69,16 @@ def test_a_chip_its_family_build_leaves_out_is_recommended_hip_on_windows(monkey
 
 
 @pytest.mark.parametrize("family", FAMILIES)
-def test_the_amd_rocm_label_names_the_given_family(family):
-    label = setup_spec.backend_label("amd-rocm", "win32", family)
-    assert pins._AMD_ROCM_ASSET_TAG[family] in label
-    others = [t for f, t in pins._AMD_ROCM_ASSET_TAG.items() if f != family]
-    assert not any(t in label for t in others)
-    rows = {key: text for _n, key, text in setup_spec.backend_menu("amd-rocm", "win32", "x64", family)}
-    assert pins._AMD_ROCM_ASSET_TAG[family] in rows["amd-rocm"]
-
-
-@pytest.mark.parametrize("family", FAMILIES)
-def test_the_cli_menu_labels_amd_rocm_from_the_detected_card(monkeypatch, capsys, family):
+def test_the_setup_list_offers_amd_rocm_first_to_every_pinned_family(monkeypatch, family):
     _windows(monkeypatch)
     det = _detection(family)
-    monkeypatch.setattr(hwdetect, "detect", lambda: det)
-    assert setup_spec.main(["backend-menu", "amd-rocm"]) == 0
-    first = capsys.readouterr().out.splitlines()[0]
-    assert f"({pins._AMD_ROCM_ASSET_TAG[family]})" in first
+    det.gpu_labels = ["AMD Radeon Test 1"]
+    first = next(r for r in setup_spec.backend_rows(det) if r.key)
+    assert (first.key, first.mark) == ("amd-rocm", setup_spec.RECOMMENDED)
+    assert first.text == "the build for your Radeon Test 1, everything included"
 
 
-def test_a_menu_render_never_detects_and_the_cli_detects_once(monkeypatch, capsys):
+def test_a_list_never_detects_and_the_command_detects_once(monkeypatch, capsys, tmp_path):
     _windows(monkeypatch)
     calls = []
 
@@ -97,25 +87,11 @@ def test_a_menu_render_never_detects_and_the_cli_detects_once(monkeypatch, capsy
         return Detection(vendors=["amd"], gpu_names=_card("gfx120x"))
 
     monkeypatch.setattr(hwdetect, "detect", fake_detect)
-    setup_spec.backend_menu("amd-rocm")
-    for key in setup_spec.offered_backends():
-        setup_spec.backend_label(key)
+    setup_spec.backend_rows(Detection())
     assert calls == []
-    setup_spec.main(["backend-menu", "amd-rocm"])
+    setup_spec.main(["backend-menu", "--keys", str(tmp_path / "keys.txt")])
     capsys.readouterr()
     assert len(calls) == 1
-
-
-def test_the_amd_rocm_label_without_a_detected_family_names_every_pinned_family():
-    label = setup_spec.backend_label("amd-rocm", "win32")
-    for tag in pins._AMD_ROCM_ASSET_TAG.values():
-        assert tag.removeprefix("gfx").removesuffix("X") in label
-    assert hwdetect.amd_rocm_label("") == label
-
-
-def test_the_hip_label_says_the_windows_build_fetches_its_libraries():
-    assert "needs the ROCm runtime" not in setup_spec.backend_label("hip", "win32")
-    assert "needs the ROCm runtime" in setup_spec.backend_label("hip", "linux")
 
 
 def test_an_amd_card_outside_the_pinned_families_is_not_given_amd_rocm(monkeypatch):

@@ -175,15 +175,20 @@ EXIT_UNINSTALL_FAILED = 45
 BASE_EXTRAS = spec.BASE_EXTRAS
 
 
-def backend_choices(recommended: Optional[str] = None, family: str = "") -> list[tuple]:
-    """The runtime menu for this machine, from localm.setup_spec: the console
-    menu's entries in its order (*recommended* first, when given), each listed
-    once, then "own"."""
-    keys = [k for _, k, _ in spec.backend_menu(recommended or "", family=family)[1:-1]]
-    if recommended and recommended in dict(spec.BACKENDS):
-        keys = [recommended] + [k for k in keys if k != recommended]
-    return ([(key, f"{key} - {spec.backend_label(key, family=family)}") for key in keys]
-            + [(spec.OWN, spec.OWN_LABEL)])
+def backend_rows(det=None) -> list:
+    """The list of runtimes for the machine *det* (an ``hwdetect.Detection``; None:
+    one whose card could not be read), from localm.setup_spec: the console list's
+    entries and headings, with the recommended entry named instead of numbered."""
+    from localm import hwdetect, runtime_location
+    det = hwdetect.Detection(probe_ok=False) if det is None else det
+    return spec.backend_rows(det, installed=runtime_location.installed_record(), numbered=False)
+
+
+def backend_choices(det=None) -> list[tuple]:
+    """``(backend, text)`` for every entry of :func:`backend_rows`, in its order."""
+    return [(r.key, r.text if r.key == spec.OWN else
+             f"{r.key} - {r.text}" + (f"   {r.mark}" if r.mark else ""))
+            for r in backend_rows(det) if r.key]
 
 
 RECOMMENDED_PLUGINS = spec.RECOMMENDED_PLUGINS
@@ -305,21 +310,21 @@ def _tooling_fields(root: Path, portable: bool = True) -> dict:
     return fields
 
 
-def detect_recommendation() -> tuple:
-    """(vendor, recommended_backend, amd_family) from localm.hwdetect, imported
-    straight out of this source tree; amd_family names the AMD card's family for
-    the amd-rocm label and is "" when none is recognised. Never raises: an
-    undetectable machine offers the same menu with vulkan preselected, which is
-    the universal fallback."""
+def detect_machine():
+    """This machine's ``hwdetect.Detection``, imported straight out of this source
+    tree. Never raises: a detection that fails is one whose card could not be read."""
+    sys.path.insert(0, str(ROOT))
+    from localm import hwdetect
     try:
-        sys.path.insert(0, str(ROOT))
-        from localm import hwdetect
-        det = hwdetect.detect()
-        vendor = det.vendors[0] if det.vendors else None
-        return (vendor, hwdetect.recommended_install_backend(det),
-                hwdetect.amd_rocm_family(det))
-    except Exception:
-        return None, "vulkan", ""
+        return hwdetect.detect()
+    except Exception as e:
+        return hwdetect.Detection(probe_ok=False, probe_error=str(e))
+
+
+def recommended_backend(det) -> str:
+    """The backend localm recommends for the machine *det*."""
+    from localm import hwdetect
+    return hwdetect.recommended_install_backend(det)
 
 
 def torch_spec_for(backend: str) -> tuple:
@@ -1537,7 +1542,9 @@ class Wizard:
         self.messagebox = messagebox
         self.theme = detect_theme() if theme is None else theme
         self.palette = PALETTES[self.theme]
-        self.vendor, self.recommended, self.amd_family = detect_recommendation()
+        self.machine = detect_machine()
+        self.recommended = recommended_backend(self.machine)
+        self.first_backend = backend_choices(self.machine)[0][0]
         self.plugin_rows = plugin_choices()
         self.index = 0
         self.installing = False
@@ -1556,7 +1563,7 @@ class Wizard:
         self.container.pack(fill="both", expand=True)
 
         # SETUP-Q: backend
-        self.backend_var = tk.StringVar(value=self.recommended)
+        self.backend_var = tk.StringVar(value=self.first_backend)
         # SETUP-Q: gpu-use
         self.gpu_var = tk.BooleanVar(value=spec.default_yes("gpu-use"))
         # SETUP-Q: data-folder
@@ -1804,21 +1811,23 @@ class Wizard:
     def _build_runtime_page(self):
         ttk = self.ttk
         page = self._page("Inference runtime")
-        detected = (f"Detected: {self.vendor.upper()} graphics" if self.vendor
-                    else "No GPU detected")
-        self._heading(page, "Inference runtime", f"{detected}.")
-        if self.recommended != "cpu":
-            ttk.Checkbutton(page, text=f"Use GPU acceleration ({self.vendor or 'GPU'}) - "
-                                       "clear for CPU only",
+        self._heading(page, "Inference runtime")
+        if self.machine.vendors and self.recommended != "cpu":
+            ttk.Checkbutton(page, text="Use GPU acceleration - clear for CPU only",
                             variable=self.gpu_var,
-                            command=self._on_gpu_toggled).pack(anchor="w", pady=(0, 8))
+                            command=self._on_gpu_toggled).pack(anchor="w", pady=(4, 4))
         ttk.Label(page, text="Which inference runtime should LocaLM use?",
                   font=("Segoe UI", 10, "bold")).pack(anchor="w")
-        for key, desc in backend_choices(self.recommended, self.amd_family):
-            suffix = (f"   {spec.RECOMMENDED_SUFFIX}"
-                      if key == self.recommended else "")
-            ttk.Radiobutton(page, text=desc + suffix, value=key,
-                            variable=self.backend_var).pack(anchor="w")
+        ttk.Style(self.root).configure("Wrap.TRadiobutton", wraplength=560)
+        texts = dict(backend_choices(self.machine))
+        for entry in backend_rows(self.machine):
+            if entry.key:
+                ttk.Radiobutton(page, text=texts[entry.key], value=entry.key,
+                                variable=self.backend_var,
+                                style="Wrap.TRadiobutton").pack(anchor="w")
+            else:
+                ttk.Label(page, text=entry.text, wraplength=590,
+                          style="Dim.TLabel").pack(anchor="w", pady=(6, 0))
         row = ttk.Frame(page)
         ttk.Label(row, text="Your build folder (with the last option; blank = "
                             "skip):").pack(side="left")
@@ -1832,7 +1841,8 @@ class Wizard:
         if not self.gpu_var.get():
             self.backend_var.set("cpu")
         elif self.backend_var.get() == "cpu":
-            self.backend_var.set(self.recommended)
+            self.backend_var.set(self.first_backend if self.first_backend != "cpu"
+                                 else self.recommended)
 
     def _build_location_page(self):
         ttk = self.ttk
@@ -2026,7 +2036,7 @@ class Wizard:
         """Why the current page cannot be left, or empty."""
         if (self.pages[self.index][0] == "Inference runtime"
                 and self.own_dir_var.get().strip() and self.backend_var.get() != spec.OWN):
-            return ("A build folder is set: choose 'I will build / provide my own', "
+            return ("A build folder is set: choose 'I will build or provide my own', "
                     "or clear the folder.")
         if self.pages[self.index][0] == "Where things live":
             if not self.portable_var.get() and not self.path_var.get().strip():

@@ -145,9 +145,9 @@ def _provision_backend(chosen: str, target: Path, sha256: Optional[str],
 
 
 def _warn_off_profile(chosen: str):
-    """One-line heads-up when a vendor-specific backend was chosen for a vendor
-    we did NOT detect. We respect the user's choice - no block, no nag, no
-    re-prompt - just flag it once so a misclick is visible.
+    """One-line heads-up when the chosen backend is made for other hardware than
+    the detected card, by its maker or by its chip. We respect the user's choice -
+    no block, no nag, no re-prompt - just flag it once so a misclick is visible.
 
     Returns the ``hwdetect.Detection`` used for the check (or ``None`` if it
     was never computed, or detection failed), so a caller that needs the SAME
@@ -155,21 +155,19 @@ def _warn_off_profile(chosen: str):
     present instead of a generic "not found" hedge - does not need a second,
     redundant ``hwdetect.detect()`` call, and the two can never see different
     hardware if detection is non-deterministic (e.g. a flaky WMI query)."""
-    vendor_specific = {"cuda": "nvidia", "amd-rocm": "amd", "hip": "amd",
-                       "sycl": "intel", "metal": "apple"}
-    owner = vendor_specific.get(chosen)
-    if not owner:
+    if chosen not in ("cuda", "amd-rocm", "hip", "sycl", "metal"):
         return None
     try:
-        from localm import hwdetect
+        from localm import hwdetect, runtime_choice, setup_spec
         det = hwdetect.detect()
+        verdict, why = setup_spec.build_text(chosen, det)
     except Exception:
         return None
-    vendors = det.vendors or []
-    if vendors and owner not in vendors:
-        seen = ", ".join(vendors)
-        console.print(f"[yellow]Heads up:[/yellow] Picked [bold]{chosen}[/bold] but detected [bold]{seen}[/bold].\n"
-                      "[yellow]Proceeding. Hardware must be present.[/yellow]")
+    if det.vendors and verdict == runtime_choice.OTHER:
+        seen = ", ".join(det.gpu_labels or [hwdetect.vendor_label(v) for v in det.vendors])
+        console.print(f"[yellow]Heads up:[/yellow] [bold]{chosen}[/bold] {escape(why)}. "
+                      f"This PC has: {escape(seen)}.\n"
+                      "[yellow]Going on with your choice; it is tested after the download.[/yellow]")
     return det
 
 
@@ -296,7 +294,7 @@ def _hip_backend_note() -> str:
     build needs a system ROCm/HIP runtime."""
     if sys.platform == "win32":
         return "AMD ROCm build + ROCm libraries from AMD's packages"
-    return "AMD ROCm build (needs the ROCm/HIP runtime present)"
+    return "AMD ROCm build (needs AMD's ROCm 7 or newer on this machine)"
 
 
 # Backends that only make sense on their GPU: a build that loads but registers
@@ -394,7 +392,7 @@ def _provision_with_fallback(chosen: str, target: Path, sha256: Optional[str],
 
     notes = {
         "vulkan": "universal GPU build (AMD/NVIDIA/Intel via the display driver)",
-        "amd-rocm": "self-contained AMD ROCm build (RX 6000 / 7000 / 9000)",
+        "amd-rocm": "self-contained AMD ROCm build for this card's family",
         "cuda": "NVIDIA CUDA build + self-contained runtime",
         "sycl": _sycl_backend_note(),
         "hip": _hip_backend_note(),

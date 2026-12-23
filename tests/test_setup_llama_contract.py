@@ -1204,7 +1204,7 @@ def test_nothing_loading_raises_a_reportable_error_naming_every_attempt(world):
 
 
 @pytest.mark.parametrize("vendors, lines", [
-    (["amd"], ["Heads up: Picked cuda but detected amd. Proceeding. Hardware must be present.",
+    (["amd"], ["Heads up: cuda needs an NVIDIA card. This PC has: AMD. Going on with your choice; it is tested after the download.",
                "Could not run nvidia-smi - this machine looks like AMD, not NVIDIA."]),
     ([], ["Could not run nvidia-smi - no NVIDIA driver detected here (or it is not on PATH)."]),
 ])

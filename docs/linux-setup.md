@@ -141,7 +141,7 @@ architecture build llama.cpp yourself (below).
 .venv/bin/localm setup-llama                     # auto-detect (the policy in gpu-setup.md)
 .venv/bin/localm setup-llama --backend vulkan   # any GPU, no vendor toolkit
 .venv/bin/localm setup-llama --backend cuda      # NVIDIA (needs the driver; fetches its own CUDA runtime)
-.venv/bin/localm setup-llama --backend hip       # AMD ROCm (needs ROCm runtime)
+.venv/bin/localm setup-llama --backend hip       # AMD ROCm (needs ROCm 7 or newer)
 .venv/bin/localm setup-llama --backend sycl      # Intel GPU, incl. integrated (needs the oneAPI runtime)
 .venv/bin/localm setup-llama --backend cpu       # no GPU
 .venv/bin/localm setup-llama --backend metal     # Apple Silicon (macOS only)

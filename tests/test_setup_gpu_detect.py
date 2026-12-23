@@ -15,6 +15,7 @@ commands and a stub .venv/bin/python - no real GPU hardware needed either way.
 from __future__ import annotations
 
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -51,9 +52,14 @@ def _mark_executable(path: Path) -> None:
                    env=bash_env())
 
 
-def _make_stub(bin_dir: Path, name: str) -> None:
+def _probe() -> str:
+    """detect_gpu() and the function it calls."""
+    return _function_body("nvidia_smi_has_no_card") + _function_body("detect_gpu")
+
+
+def _make_stub(bin_dir: Path, name: str, body: str = "exit 0") -> None:
     stub = bin_dir / name
-    stub.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    stub.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
     _mark_executable(stub)
 
 
@@ -62,7 +68,7 @@ def _run_detect_gpu(tmp_path: Path, *, stub_names: list[str]) -> str:
     bin_dir.mkdir()
     for name in stub_names:
         _make_stub(bin_dir, name)
-    script = _function_body("detect_gpu") + "\ndetect_gpu\n"
+    script = _probe() + "\ndetect_gpu\n"
     env = dict(os.environ)
     env["PATH"] = str(bin_dir)   # isolate: no real nvidia-smi/rocminfo must leak in
     result = subprocess.run([_bash(), "-c", script], capture_output=True,
@@ -170,8 +176,9 @@ def test_no_cpu_override_from_the_shell_probe_remains():
 def _write_python_stub(root: Path, *, hw: str | None, hint: str | None,
                        menu: str | None = None) -> None:
     """.venv/bin/python answering hwdetect, setup_spec backend-hint and
-    backend-menu with canned text (shell builtins only), recording the
-    backend-menu argument in menu_args.txt."""
+    backend-menu with canned text (shell builtins only): the "number key text"
+    lines of *menu* are printed as the list and "number key" goes to the file named
+    last. The backend-menu arguments are recorded in menu_args.txt."""
     bin_dir = root / ".venv" / "bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
     lines = ["#!/bin/sh"]
@@ -179,11 +186,12 @@ def _write_python_stub(root: Path, *, hw: str | None, hint: str | None,
         lines.append(f'if [ "$2" = localm.hwdetect ] && [ -z "$3" ]; then printf "%s\\n" "{hw}"; fi')
     if hint is not None:
         lines.append(f'if [ "$3" = backend-hint ]; then printf "%s\\n" "{hint}"; fi')
-    lines.append('if [ "$3" = backend-menu ]; then printf "%s\\n" "$4" >> menu_args.txt; fi')
+    lines.append('if [ "$3" = backend-menu ]; then printf "%s\\n" "$*" >> menu_args.txt; fi')
     if menu is not None:
         (root / "menu.txt").write_text(menu, encoding="utf-8")
-        lines.append('if [ "$3" = backend-menu ]; then while IFS= read -r l; do '
-                     'printf "%s\\n" "$l"; done < menu.txt; fi')
+        lines.append('if [ "$3" = backend-menu ]; then for f in "$@"; do :; done; '
+                     'while read -r n k l; do printf "%s\\n" "    [$n] $k $l"; '
+                     'printf "%s %s\\n" "$n" "$k" >> "$f"; done < menu.txt; fi')
     lines.append("exit 0")
     stub = bin_dir / "python"
     stub.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -211,9 +219,9 @@ def _run_rec(tmp_path: Path, *, hw: str | None, hint: str | None = "vulkan|cuda|
         'say() { printf "%s\\n" "$*"; }\n'
         f'ask() {{ echo "ASKED $1" >&2; echo {answer}; }}\n'
         f'YES={1 if yes else 0}\nIS_MACOS={is_macos}\n'
-        + _function_body("detect_gpu")
+        + _probe()
         + _rec_block()
-        + '\nprintf "REC=%s\\n" "$REC"\n'
+        + '\nprintf "CPU_ONLY=%s.\\nREC=%s\\n" "$CPU_ONLY" "$REC"\n'
     )
     env = dict(os.environ)
     env["PATH"] = str(bin_dir)   # isolate: no real nvidia-smi/rocminfo must leak in
@@ -233,10 +241,33 @@ def test_hwdetect_gpu_wins_over_a_shell_probe_that_found_none(tmp_path):
     assert _rec(out) == "vulkan"
 
 
+@pytest.mark.parametrize("says, found", [
+    ("NVIDIA-SMI has failed because it couldn't communicate with the NVIDIA driver.", "cpu"),
+    ("No devices were found", "cpu"),
+    ("GPU 0: NVIDIA GeForce RTX 4070 (UUID: GPU-1)", "cuda"),
+    ("some new wording", "cuda"),
+])
+def test_an_nvidia_smi_that_says_there_is_no_card_does_not_count(tmp_path, says, found):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    _make_stub(bin_dir, "nvidia-smi", f'printf "%s\\n" "{says}"')
+    _make_stub(bin_dir, "timeout", 'shift; exec "$@"')
+    env = dict(os.environ, PATH=str(bin_dir))
+    r = subprocess.run([_bash(), "-c", _probe() + "\ndetect_gpu\n"], capture_output=True,
+                       text=True, cwd=tmp_path, env=env, timeout=30)
+    assert r.stdout.strip() == found, r.stderr
+
+
 def test_answering_no_to_the_gpu_question_recommends_cpu(tmp_path):
     out = _run_rec(tmp_path, hw="amd vulkan", answer="n")
     assert "ASKED" in out
-    assert _rec(out) == "cpu"
+    assert _rec(out) == "cpu" and "CPU_ONLY=cpu." in out
+
+
+def test_a_card_that_was_not_read_is_not_asked_about(tmp_path):
+    out = _run_rec(tmp_path, hw="unknown vulkan", answer="n")
+    assert "ASKED" not in out
+    assert _rec(out) == "vulkan" and "CPU_ONLY=." in out
 
 
 def test_yes_mode_asks_nothing_and_keeps_the_gpu_backend(tmp_path):
@@ -291,23 +322,23 @@ def test_the_shell_probe_fallback_keeps_metal_before_the_generic_vulkan_case():
 
 
 # ---------------------------------------------------------------------------
-# The backend menu (G3): rows from `python -m localm.setup_spec backend-menu
-# REC`, printed as "    [N] label"; the prompt is "Pick 1-<last> [1]: "; a
+# The backend menu (G3): `python -m localm.setup_spec backend-menu [cpu] --keys
+# FILE` prints the list and writes the numbers; the prompt is "Pick 1-<last> [1]: "; a
 # number with no row prints a line and uses REC; no rows: a [!] line and REC.
 # ---------------------------------------------------------------------------
 
 ROWS = (
-    "1\tvulkan\tvulkan - any GPU, no vendor toolkit   (recommended for your hardware)\n"
-    "2\tvulkan\tvulkan - any GPU, no vendor toolkit   (same as [1])\n"
-    "3\tcuda\tcuda - NVIDIA, peak performance\n"
-    "4\tcpu\tcpu - no GPU\n"
-    "5\town\tI will build / provide my own (skip the download)\n"
+    "1 vulkan - runs on your card   (recommended)\n"
+    "2 cuda - needs an NVIDIA card\n"
+    "3 hip - needs an AMD card\n"
+    "4 cpu - runs on the processor only\n"
+    "5 own - I will build or provide my own (skip the download)\n"
 )
 
 
 def _backend_menu_block() -> str:
     src = SETUP_SH.read_text(encoding="utf-8")
-    start = src.index("# The menu: `python -m localm.setup_spec backend-menu REC`")
+    start = src.index("# The menu: `python -m localm.setup_spec backend-menu [cpu] --keys FILE`")
     end = src.index('\nif [ "$LOCALM_BIN_OK" != 1 ]; then\n', start)
     return src[start:end]
 
@@ -323,7 +354,8 @@ def _answers_ask(tmp_path: Path, answers: list[str]) -> str:
 
 
 def _run_menu(tmp_path: Path, *, rec: str, bpick: str, rows: str | None = ROWS,
-              env: dict | None = None, then: tuple = ()) -> subprocess.CompletedProcess:
+              env: dict | None = None, then: tuple = (),
+              cpu_only: str = "") -> subprocess.CompletedProcess:
     if rows is not None or env is None:
         _write_python_stub(tmp_path, hw=None, hint=None, menu=rows)
     script = (
@@ -331,7 +363,7 @@ def _run_menu(tmp_path: Path, *, rec: str, bpick: str, rows: str | None = ROWS,
         'say() { printf "%s\\n" "$*"; }\n'
         + _answers_ask(tmp_path, [bpick, *then])
         + _function_body("ask_pick")
-        + f'REC="{rec}"\n'
+        + f'REC="{rec}"\nCPU_ONLY="{cpu_only}"\n'
         + _backend_menu_block()
         + '\nprintf "BACKEND=%s\\n" "$BACKEND"\n'
     )
@@ -348,19 +380,21 @@ def _backend(result) -> str:
 def test_every_spec_row_is_listed_with_its_label(tmp_path):
     r = _run_menu(tmp_path, rec="vulkan", bpick="1")
     for line in ROWS.splitlines():
-        n, _key, label = line.split("\t")
-        assert f"    [{n}] {label}" in r.stdout
+        n, text = line.split(" ", 1)
+        assert f"    [{n}] {text}" in r.stdout
     assert "Pick 1-5 [1]: " in r.stderr
-    assert "Recommended for your hardware: vulkan" in r.stdout
     assert _backend(r) == "vulkan"
 
 
-def test_the_recommendation_is_passed_to_the_spec(tmp_path):
-    _run_menu(tmp_path, rec="cuda", bpick="1")
-    assert (tmp_path / "menu_args.txt").read_text(encoding="utf-8").split() == ["cuda"]
+@pytest.mark.parametrize("cpu_only", ["", "cpu"])
+def test_only_the_wish_for_the_processor_is_passed_to_the_spec(tmp_path, cpu_only):
+    _run_menu(tmp_path, rec="cuda", bpick="1", cpu_only=cpu_only)
+    assert (tmp_path / "menu_args.txt").read_text(encoding="utf-8").split()[2:] == [
+        "backend-menu", *([cpu_only] if cpu_only else []), "--keys", ".venv/localm-menu-keys.txt"]
+    assert not (tmp_path / ".venv" / "localm-menu-keys.txt").exists()
 
 
-@pytest.mark.parametrize("bpick, backend", [("2", "vulkan"), ("3", "cuda"), ("4", "cpu"),
+@pytest.mark.parametrize("bpick, backend", [("2", "cuda"), ("3", "hip"), ("4", "cpu"),
                                             ("5", "own")])
 def test_a_listed_number_picks_its_backend(tmp_path, bpick, backend):
     r = _run_menu(tmp_path, rec="vulkan", bpick=bpick)
@@ -374,7 +408,7 @@ def test_an_answer_the_menu_does_not_list_is_asked_again(tmp_path, bpick):
     assert r.stderr.count("Pick 1-5 [1]: ") == 2
     assert "  [!] Type a number from 1 to 5." in r.stderr
     assert "is not offered" not in r.stdout
-    assert _backend(r) == "cuda"
+    assert _backend(r) == "hip"
 
 
 def test_a_blank_answer_takes_the_first_row(tmp_path):
@@ -395,9 +429,9 @@ def test_the_load_tested_note_is_kept(tmp_path):
     assert "(your pick is load-tested; on failure you can retry after fixing the" in r.stdout
 
 
-def test_the_real_spec_menu_parses(tmp_path):
+def test_the_real_list_is_shown_and_its_numbers_give_the_backends(tmp_path):
     """The real interpreter and the real localm.setup_spec behind
-    .venv/bin/python: every row is listed, and the last number picks "own"."""
+    .venv/bin/python: the list is shown, and its last number picks "own"."""
     from localm import setup_spec
 
     bin_dir = tmp_path / ".venv" / "bin"
@@ -406,12 +440,13 @@ def test_the_real_spec_menu_parses(tmp_path):
     stub = bin_dir / "python"
     stub.write_text(f'#!/bin/sh\nexec "{exe}" "$@"\n', encoding="utf-8")
     _mark_executable(stub)
-    rows = setup_spec.backend_menu("cpu", family=setup_spec.detected_amd_family())
+    last = len(setup_spec.offered_backends()) + 1
     env = dict(os.environ, PYTHONPATH=str(ROOT))
-    r = _run_menu(tmp_path, rec="cpu", bpick=rows[-1][0], rows=None, env=env)
-    for n, _key, label in rows:
-        assert f"    [{n}] {label}" in r.stdout, r.stdout
-    assert f"Pick 1-{rows[-1][0]} [1]: " in r.stderr
+    r = _run_menu(tmp_path, rec="cpu", bpick=str(last), rows=None, env=env)
+    for key in setup_spec.offered_backends():
+        assert re.search(rf"^    \[\d\] {re.escape(key)} +- ", r.stdout, re.M), r.stdout
+    assert f"    [{last}] {setup_spec.OWN_LABEL}" in r.stdout
+    assert f"Pick 1-{last} [1]: " in r.stderr
     assert _backend(r) == "own"
 
 
@@ -452,7 +487,7 @@ def _run_detect_gpu_with_uname(tmp_path: Path, *, os_name: str, arch: str,
     for name in stub_names or []:
         _make_stub(bin_dir, name)
     _make_uname_stub(bin_dir, os_name=os_name, arch=arch)
-    script = _function_body("detect_gpu") + "\ndetect_gpu\n"
+    script = _probe() + "\ndetect_gpu\n"
     env = dict(os.environ)
     env["PATH"] = str(bin_dir)   # isolate: no real nvidia-smi/rocminfo/uname must leak in
     result = subprocess.run([_bash(), "-c", script], capture_output=True,

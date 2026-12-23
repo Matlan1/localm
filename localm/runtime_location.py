@@ -17,6 +17,10 @@ from typing import Optional
 PACKAGE = "localm_llama_runtime"
 LOADABLE_LIBS = ("llama.dll", "libllama.so", "libllama.dylib")
 
+#: The file in the runtime folder that records which backend is installed
+#: (``setup_llama.runtime_dir`` writes it and documents its format).
+BACKEND_MARKER = ".localm-backend"
+
 
 def install_root() -> Path:
     """The folder that holds the ``localm`` package this process runs."""
@@ -41,3 +45,16 @@ def provisioned_lib_dir() -> Optional[Path]:
     (not set up yet). Raises as :func:`runtime_lib_dir` does."""
     d = runtime_lib_dir()
     return d if any((d / name).exists() for name in LOADABLE_LIBS) else None
+
+
+def installed_record() -> tuple:
+    """``(backend, family)`` of the runtime installed here, from its marker:
+    ``("amd-rocm", "gfx120x")``. The family is "" when none is recorded; both are ""
+    when no runtime is installed or its marker cannot be read. Never raises."""
+    try:
+        folder = provisioned_lib_dir()
+        parts = (folder / BACKEND_MARKER).read_text(encoding="utf-8").split() if folder else []
+    except (OSError, ImportError, AttributeError, TypeError, ValueError):
+        return "", ""
+    family = next((p[4:] for p in parts[1:] if p.startswith("for=")), "")
+    return (parts[0], family) if parts else ("", "")

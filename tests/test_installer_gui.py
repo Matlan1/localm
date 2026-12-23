@@ -819,7 +819,7 @@ class TestBackendMenu:
         assert "metal" not in [k for k, _ in gui.backend_choices()]
 
     @pytest.mark.parametrize("arch, expected", [
-        ("arm64", ["metal", "cpu", "own"]),
+        ("arm64", ["cpu", "metal", "own"]),
         ("x64", ["cpu", "own"]),
     ])
     def test_macos_offers_only_backends_with_a_macos_build(self, gui, monkeypatch,
@@ -837,15 +837,15 @@ class TestBackendMenu:
         monkeypatch.setattr(gui, "IS_WINDOWS", False)
         assert [k for k, _ in gui.backend_choices()] == ["vulkan", "cuda", "cpu", "own"]
 
-    def test_x64_menus_are_unchanged(self, gui, monkeypatch):
+    def test_the_x64_lists_for_a_card_that_was_not_read(self, gui, monkeypatch):
         from localm import hwdetect
         monkeypatch.setattr(hwdetect, "machine_arch", lambda: "x64")
         monkeypatch.setattr(gui.sys, "platform", "linux")
         assert [k for k, _ in gui.backend_choices()] == [
-            "vulkan", "cuda", "hip", "sycl", "cpu", "own"]
+            "vulkan", "hip", "cuda", "sycl", "cpu", "own"]
         monkeypatch.setattr(gui.sys, "platform", "win32")
         assert [k for k, _ in gui.backend_choices()] == [
-            "vulkan", "cuda", "hip", "amd-rocm", "sycl", "cpu", "own"]
+            "vulkan", "amd-rocm", "hip", "cuda", "sycl", "cpu", "own"]
 
     def test_hip_is_offered(self, gui):
         """An AMD box with a ROCm toolkit is recommended hip by hwdetect."""
@@ -2346,7 +2346,9 @@ def test_cpu_only_selects_the_cpu_runtime_and_gpu_brings_the_recommendation_back
         gui, monkeypatch):
     tk = pytest.importorskip("tkinter")
     from tkinter import filedialog, ttk
-    monkeypatch.setattr(gui, "detect_recommendation", lambda: ("nvidia", "cuda", ""))
+    from localm import hwdetect, runtime_location
+    monkeypatch.setattr(gui, "detect_machine", lambda: hwdetect.Detection(vendors=["nvidia"]))
+    monkeypatch.setattr(runtime_location, "installed_record", lambda: ("", ""))
     root = build_tk_root(tk.Tk)
     root.withdraw()
     try:

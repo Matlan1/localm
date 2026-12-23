@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Optional
 
 from localm.debuglog import logger
+from localm.rocm_paths import rocm_runtime_dirs
 
 _loaded_lib: Optional[ctypes.CDLL] = None
 # Whether load_lib() saw at least one ggml COMPUTE BACKEND registered. None until
@@ -188,49 +189,6 @@ def last_runtime_resolution_warning() -> Optional[str]:
     already logged in this process; calling this does not itself probe anything."""
     parts = [w for w in (_last_broken_runtime_warning, _last_explicit_lib_warning) if w]
     return "; ".join(parts) if parts else None
-
-
-def rocm_runtime_dirs() -> list[Path]:
-    """ROCm runtime library directories: the rocm-sdk wheels in this venv, plus
-    ``/opt/rocm`` on Linux. These hold amdhip64/rocblas/hipblas and the other
-    libraries a HIP-linked llama build needs at load time. Globbed (not
-    hardcoded) so any gfx target's package is picked up."""
-    found: list[Path] = []
-    roots = set()
-    try:
-        import site
-        for p in site.getsitepackages():
-            roots.add(Path(p))
-        user = site.getusersitepackages()
-        if user:
-            roots.add(Path(user))
-    except Exception:
-        pass
-
-    if sys.platform == "win32":
-        roots.add(Path(sys.prefix) / "Lib" / "site-packages")
-        subdirs = ("_rocm_sdk_*/bin",)
-    else:
-        roots.add(Path(sys.prefix) / "lib")
-        subdirs = ("_rocm_sdk_*/lib", "_rocm_sdk_*/lib64")
-
-    for root in roots:
-        for pat in subdirs:
-            try:
-                for d in root.glob(pat):
-                    if d.is_dir():
-                        found.append(d)
-            except OSError:
-                continue
-
-    if sys.platform.startswith("linux"):
-        for sys_dir in (Path("/opt/rocm/lib"), Path("/opt/rocm/lib64")):  # hygiene-ok: generic ROCm system path
-            try:
-                if sys_dir.is_dir():
-                    found.append(sys_dir)
-            except OSError:
-                continue
-    return found
 
 
 def hip_library_dirs(binary_dir: Optional[Path]) -> list[Path]:

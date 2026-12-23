@@ -16,8 +16,10 @@ question here.
 
 CLI (one answer per line on stdout, exit 0; exit 2 on a usage error):
 
-    python -m localm.setup_spec backend-menu <recommended>
-        "<number>\\t<backend>\\t<label>" per menu entry, in menu order
+    python -m localm.setup_spec backend-menu [cpu] --keys <file>
+        prints the list of llama.cpp builds for this machine as setup shows it and
+        writes "<number> <backend>" per entry to <file>; with ``cpu`` the processor
+        build comes first, as the user's choice
     python -m localm.setup_spec backend-hint
         the offered backends as "a|b|c", or "backend" when there are none
     python -m localm.setup_spec extras [app-window]
@@ -38,7 +40,6 @@ from __future__ import annotations
 
 import os
 import sys
-from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -205,39 +206,156 @@ def install_args(extras_csv: str, root=".") -> list | None:
     return sync_args(e.strip() for e in extras_csv.split(",") if e.strip())
 
 
-def detected_amd_family() -> str:
-    """The AMD family of this machine's GPU (a key of
-    ``hwdetect.AMD_ROCM_FAMILIES``), or "" when none is recognised. Runs a
-    hardware detection on every call: an entry point calls it once and passes
-    the result to ``backend_menu`` / ``backend_label``, which never detect."""
-    hw = _hw()
-    return hw.amd_rocm_family(hw.detect())
-
-
-def _amd_rocm_label(family: str) -> str:
-    """The amd-rocm label for *family*, or naming every family in
-    ``hwdetect.AMD_ROCM_FAMILIES`` when *family* is not one of them."""
-    return _hw().amd_rocm_label(family)
-
-
-# Backend menu order, with each label; a dict maps a platform to its own label
-# and a function of the AMD family ("" when unknown) computes it.
-BACKENDS: tuple[tuple[str, str | dict[str, str] | Callable[[str], str]], ...] = (
-    ("vulkan", "any GPU (AMD/NVIDIA/Intel), no vendor toolkit"),
-    ("cuda", "NVIDIA, peak performance (fetches the CUDA runtime for you)"),
-    ("hip", {"win32": "AMD ROCm/HIP, peak performance (fetches the ROCm libraries for you)",
-             "": "AMD ROCm/HIP, peak performance (needs the ROCm runtime)"}),
-    ("amd-rocm", _amd_rocm_label),
-    ("sycl", {"win32": "Intel GPU (incl. integrated), often faster than Vulkan, self-contained",
-              "": "Intel GPU (incl. integrated), often faster than Vulkan "
-                  "(needs a system oneAPI install)"}),
-    ("metal", "Apple Silicon, native GPU acceleration"),
-    ("cpu", "no GPU"),
-)
 OWN = "own"
-OWN_LABEL = "I will build / provide my own (skip the download)"
-RECOMMENDED_SUFFIX = "(recommended for your hardware)"
-SAME_SUFFIX = "(same as [1])"
+OWN_LABEL = "I will build or provide my own (skip the download)"
+RECOMMENDED = "(recommended)"
+INSTALLED = "(installed)"
+INSTALLED_RECOMMENDED = "(installed, recommended)"
+
+CARD_LINE = "Your graphics card: {card}"
+RUNS_HEADING = "Runs on this PC:"
+OTHER_HEADING = "For other hardware:"
+UNREAD_LINE = "LocaLM could not read your graphics card. Pick the build that fits it:"
+
+#: The sentence of each reason of ``runtime_choice.judge_builds``. ``{card}`` is the
+#: card's short name, ``{first}`` the recommended entry.
+REASONS = {
+    "amd-build": "the build for your {card}, everything included",
+    "amd-no-build": "has no build for your {card}",
+    "needs-amd-rx6000": "needs an AMD card, RX 6000 or newer",
+    "for-amd-rx6000": "for AMD cards, RX 6000 or newer",
+    "hip-downloads": "AMD's ROCm for your {card}; setup downloads the libraries it needs",
+    "hip-installed-rocm": "runs on your {card} with the ROCm on this PC",
+    "hip-beside-amd-rocm": "for AMD cards without an amd-rocm build, such as RX 5000; "
+                           "also runs on yours",
+    "hip-needs-rocm": "runs on your {card} once AMD's ROCm 7 or newer is installed",
+    "hip-no-support": "does not support your {card}",
+    "needs-amd": "needs an AMD card",
+    "for-amd": "for AMD cards",
+    "nvidia-build": "for NVIDIA cards, everything included",
+    "nvidia-arm": "needs a Blackwell card or newer on this ARM PC",
+    "needs-nvidia": "needs an NVIDIA card",
+    "for-nvidia": "for NVIDIA cards",
+    "intel-build": "for Intel graphics, everything included",
+    "intel-needs-oneapi": "for Intel graphics once Intel's oneAPI is installed",
+    "intel-older": "made for Intel graphics from the 11th generation on",
+    "needs-intel": "needs Intel graphics",
+    "for-intel": "for Intel graphics",
+    "driver-only": "runs on your {card} with just its normal driver",
+    "driver-only-linux": "runs on your {card} with its normal driver and Vulkan installed",
+    "driver-only-beside": "also runs on your {card}, with just its normal driver; "
+                          "try it if {first} has problems",
+    "driver-only-beside-linux": "also runs on your {card}, with its normal driver and Vulkan "
+                                "installed; try it if {first} has problems",
+    "any-card": "uses your graphics card if its driver supports Vulkan, otherwise the processor",
+    "needs-card": "needs a graphics card",
+    "apple": "for Apple Silicon",
+    "processor": "runs on the processor only",
+    "no-card": "no graphics card found; runs on the processor",
+}
+FOUND_SUFFIX = "; found: {found}"
+CPU_CHOSEN = "your choice: runs on the processor only"
+NO_CARD_NAME = "graphics card"
+
+
+def reason_text(build, first: str = "") -> str:
+    """The sentence of one ``runtime_choice.Build``; *first* names the recommended
+    entry ("[1]" or "amd-rocm")."""
+    text = REASONS[build.reason].format(card=build.card or NO_CARD_NAME, first=first)
+    return text + FOUND_SUFFIX.format(**build.params) if build.params.get("found") else text
+
+
+def build_text(key: str, det) -> tuple:
+    """``(verdict, sentence)`` of the build *key* on the machine *det*, or
+    ``("", "")`` when this system has no such build."""
+    from localm import runtime_choice
+    builds = runtime_choice.judge_builds(det)
+    best = next((b.key for b in builds if b.verdict == runtime_choice.BEST), "")
+    row = next((b for b in builds if b.key == key), None)
+    return (row.verdict, reason_text(row, best)) if row else ("", "")
+
+
+@dataclass(frozen=True)
+class MenuRow:
+    """One line of the list of builds: an entry (``number``, ``key`` and ``text``) or,
+    with an empty ``key``, a heading."""
+    text: str
+    number: str = ""
+    key: str = ""
+    mark: str = ""
+
+
+def _keeps_first(build, family: str, det) -> bool:
+    """Whether the installed *build* stays the first entry: not when no card of its
+    maker is here, nor when it was made for another AMD family (*family*, from the
+    marker) than the chip read now."""
+    from localm import runtime_choice
+    if build.verdict == runtime_choice.OTHER and build.reason in runtime_choice.OTHER_MAKER:
+        return False
+    if build.key in ("amd-rocm", "hip") and family and det.gpu_archs:
+        return any(_hw().family_of_arch(a) == family for a in det.gpu_archs)
+    return True
+
+
+def backend_rows(det, cpu_only: bool = False, installed: tuple = ("", ""),
+                 numbered: bool = True) -> list:
+    """The list of llama.cpp builds for the machine *det* (an ``hwdetect.Detection``)
+    as :class:`MenuRow` lines: the card, the builds that run here, the ones for other
+    hardware, then ``own``. The first entry is what Enter takes: the build in
+    *installed* (backend and card family, from ``runtime_location.installed_record``)
+    when it still fits a card of this machine, else the recommended one; cpu when
+    *cpu_only* (the user wants no graphics card). A sentence names the recommended
+    entry by its number, or by its backend without *numbered*. Never detects hardware."""
+    from localm import runtime_choice as rc
+    builds = rc.judge_builds(det)
+    unread = det.gpu_state == "unknown"
+    have = next((b for b in builds if b.key == installed[0] and _keeps_first(b, installed[1], det)),
+                None)
+    lead = next((b for b in builds if cpu_only and b.key == "cpu"), have)
+    if lead is not None:
+        builds = [lead] + [b for b in builds if b is not lead]
+    runs = [b for b in builds if b is lead or b.verdict != rc.OTHER]
+    other = [b for b in builds if b not in runs]
+    order = runs + other
+    first = next((f"[{n}]" if numbered else b.key for n, b in enumerate(order, 1)
+                  if b.verdict == rc.BEST), "")
+
+    def entry(b) -> MenuRow:
+        text = CPU_CHOSEN if cpu_only and b is lead else reason_text(b, first)
+        best = b.verdict == rc.BEST and not unread and not (cpu_only and b is lead)
+        mark = ((INSTALLED_RECOMMENDED if best else INSTALLED) if b is have
+                else RECOMMENDED if best else "")
+        return MenuRow(text, str(order.index(b) + 1), b.key, mark)
+
+    rows = []
+    if unread:
+        rows.append(MenuRow(UNREAD_LINE))
+    else:
+        labels = det.gpu_labels or [_hw().vendor_label(v) for v in det.vendors]
+        if labels:
+            rows.append(MenuRow(CARD_LINE.format(card=", ".join(labels))))
+        if runs:
+            rows.append(MenuRow(RUNS_HEADING))
+    rows += [entry(b) for b in runs]
+    if other:
+        rows.append(MenuRow(OTHER_HEADING))
+        rows += [entry(b) for b in other]
+    return rows + [MenuRow(OWN_LABEL, str(len(order) + 1), OWN)]
+
+
+def menu_text(rows: list) -> str:
+    """*rows* of :func:`backend_rows` as setup prints them on the console."""
+    width = max((len(r.key) for r in rows if r.key != OWN), default=0)
+    out = []
+    for r in rows:
+        if not r.key:
+            out += ["", f"  {r.text}"]
+        elif r.key == OWN:
+            out += ["", f"    [{r.number}] {r.text}"]
+        else:
+            mark = f"   {r.mark}" if r.mark else ""
+            out.append(f"    [{r.number}] {r.key:<{width}} - {r.text}{mark}")
+    return "\n".join(out) + "\n"
 
 
 def _hw():
@@ -245,41 +363,12 @@ def _hw():
     return hwdetect
 
 
-def backend_label(key: str, plat: str | None = None, family: str = "") -> str:
-    """The menu label of backend *key* on *plat* (default: this machine);
-    *family* is the detected AMD family for the amd-rocm label. Never detects
-    hardware. Raises KeyError for an unknown key."""
-    if key == OWN:
-        return OWN_LABEL
-    label = dict(BACKENDS)[key]
-    if callable(label):
-        return label(family)
-    if isinstance(label, dict):
-        plat = plat if plat is not None else _hw().platform_key()
-        return label.get(plat, label[""])
-    return label
-
-
 def offered_backends(plat: str | None = None, arch: str | None = None) -> list:
-    """The BACKENDS keys setup-llama has a prebuilt build of for *plat* and
-    *arch* (default: this machine), in menu order."""
+    """The backends setup-llama has a prebuilt build of for *plat* and *arch*
+    (default: this machine), vulkan first."""
     hw = _hw()
-    return [k for k, _ in BACKENDS if hw.has_prebuilt(k, plat, arch)]
-
-
-def backend_menu(recommended: str, plat: str | None = None,
-                 arch: str | None = None, family: str = "") -> list:
-    """The backend menu as ``(number, key, label)`` rows: 1 is *recommended*,
-    then every offered backend in BACKENDS order (the twin of 1 marked), then
-    ``own``. Numbers are consecutive strings starting at ``"1"``."""
-    rec_label = (backend_label(recommended, plat, family)
-                 if recommended in dict(BACKENDS) else recommended)
-    rows = [("1", recommended, f"{recommended} - {rec_label}   {RECOMMENDED_SUFFIX}")]
-    for key in offered_backends(plat, arch):
-        same = f"   {SAME_SUFFIX}" if key == recommended else ""
-        rows.append((str(len(rows) + 1), key, f"{key} - {backend_label(key, plat, family)}{same}"))
-    rows.append((str(len(rows) + 1), OWN, OWN_LABEL))
-    return rows
+    return [k for k in ("vulkan", "cuda", "hip", "amd-rocm", "sycl", "metal", "cpu")
+            if hw.has_prebuilt(k, plat, arch)]
 
 
 def backend_hint(plat: str | None = None, arch: str | None = None) -> str:
@@ -382,9 +471,13 @@ def menu_entry(kind: str, root) -> str:
 def main(argv=None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     cmd = args[0] if args else ""
-    if cmd == "backend-menu" and len(args) == 2:
-        for row in backend_menu(args[1], family=detected_amd_family()):
-            print("\t".join(row))
+    if cmd == "backend-menu" and args[-2:-1] == ["--keys"] and args[1:-2] in ([], ["cpu"]):
+        from localm import runtime_location
+        rows = backend_rows(_hw().detect(), cpu_only=args[1] == "cpu",
+                            installed=runtime_location.installed_record())
+        Path(args[-1]).write_text("".join(f"{r.number} {r.key}\n" for r in rows if r.key),
+                                  encoding="ascii")
+        sys.stdout.write(menu_text(rows))
         return 0
     if cmd == "backend-hint" and len(args) == 1:
         print(backend_hint())
@@ -411,7 +504,7 @@ def main(argv=None) -> int:
     if cmd == "menu-entry" and len(args) == 3 and args[1] in ("launcher", "gui"):
         sys.stdout.write(menu_entry(args[1], args[2]))
         return 0
-    print("usage: python -m localm.setup_spec backend-menu <recommended> | "
+    print("usage: python -m localm.setup_spec backend-menu [cpu] --keys <file> | "
           "backend-hint | extras [app-window] | install-args <extras> | plugins | plugin-defaults | "
           "menu-entry launcher|gui <install folder>",
           file=sys.stderr)

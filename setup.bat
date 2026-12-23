@@ -728,36 +728,38 @@ if "%VENDOR%"=="" set "VENDOR=none"
 if "%REC%"=="" set "REC=cpu"
 echo  Detected graphics vendor: %VENDOR%
 echo  Recommended inference backend: %REC%
-if /i "%VENDOR%"=="nvidia" echo  NVIDIA note: [1] cuda = peak performance, fetches a self-contained runtime (no Toolkit) and falls back to Vulkan if your driver is too old; pick vulkan for the no-download universal build.
 
 rem  Plain-language opt-out before the numbered menu below: on blank Enter that
 rem  menu defaults to REC, so a GPU box would otherwise fetch and load-test a
 rem  sizeable GPU runtime by default even for someone who wants CPU only.
 rem  Downgrades the DEFAULT the menu offers; cpu is still in the menu regardless.
-if /i not "%REC%"=="cpu" (
+rem  Not asked when the graphics card could not be read (VENDOR unknown).
+set "CPUONLY="
+if /i not "%REC%"=="cpu" if /i not "%VENDOR%"=="unknown" (
     set "GPUUSE="
     rem SETUP-Q: gpu-use
     set "ASKQ=  GPU acceleration looks available (%VENDOR%). Use it? [Y/n] (n = CPU only): " & call :ask GPUUSE
     if not defined GPUUSE set "GPUUSE=Y"
-    if /i "!GPUUSE:~0,1!"=="N" set "REC=cpu"
+    if /i "!GPUUSE:~0,1!"=="N" set "REC=cpu" & set "CPUONLY=cpu"
 )
 
 rem ---- choose the llama.cpp backend (recommended pre-selected) ---------------
-rem  `python -m localm.setup_spec backend-menu REC` prints the menu every setup
-rem  variant shows, one "number key label" row per entry: [1] is REC, then each
-rem  backend setup-llama has a build of for this OS and CPU architecture, then
-rem  "own". BKEY_<number> maps a picked number to its backend.
-echo.
-for /l %%i in (1,1,30) do set "BKEY_%%i=" & set "BLBL_%%i="
+rem  `python -m localm.setup_spec backend-menu [cpu] --keys FILE` prints the list
+rem  every setup variant shows and writes one "number key" line per entry to FILE:
+rem  the builds setup-llama has for this OS and CPU architecture, worded for the
+rem  card of this machine, then "own". BKEY_<number> maps a picked number to its
+rem  backend.
+for /l %%i in (1,1,30) do set "BKEY_%%i="
 set "BMAX="
-.venv\Scripts\python -m localm.setup_spec backend-menu %REC% > "%STMP%\localm_menu.txt" 2>nul
-if exist "%STMP%\localm_menu.txt" for /f "usebackq tokens=1,2,*" %%a in ("%STMP%\localm_menu.txt") do set "BKEY_%%a=%%b" & set "BLBL_%%a=%%c" & set "BMAX=%%a"
+:ask_backend
+del "%STMP%\localm_menu.txt" 2>nul
+echo.
+echo  Native inference runtime ^(llama.cpp^) - press Enter for [1]:
+.venv\Scripts\python -m localm.setup_spec backend-menu %CPUONLY% --keys "%STMP%\localm_menu.txt" 2>nul
+if exist "%STMP%\localm_menu.txt" for /f "usebackq tokens=1,2" %%a in ("%STMP%\localm_menu.txt") do set "BKEY_%%a=%%b" & set "BMAX=%%a"
 del "%STMP%\localm_menu.txt" 2>nul
 set "BACKEND="
 if not defined BMAX goto backend_menu_missing
-:ask_backend
-echo  Native inference runtime ^(llama.cpp^) - press Enter to accept the recommendation:
-for /l %%i in (1,1,!BMAX!) do if defined BKEY_%%i echo    [%%i] !BLBL_%%i!
 echo    ^(your pick is load-tested; a failure offers Vulkan, never a silent swap^)
 set "BSEL="
 rem SETUP-Q: backend
