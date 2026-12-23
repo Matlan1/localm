@@ -389,7 +389,9 @@ _TREE_SCANNERS: dict[str, tuple[tuple[str, ...], str]] = {
     "tests/test_routing_reading_pinned.py": (("tests/*.py",),
                                             "greps every test file for a direct routing reading override"),
     "tests/test_rag_rerank_gate_real.py": (_RERANK_CORPUS, "ingests the evaluation corpus"),
-    "tests/test_rag_rerank_replay.py": (_RERANK_CORPUS, "ingests the evaluation corpus"),
+    "tests/test_rag_rerank_replay.py": (
+        (*_RERANK_CORPUS, "localm/rag/*.py"),
+        "replays the search gates over the evaluation corpus"),
     "tests/test_rag_rerank_stage.py": (_RERANK_CORPUS, "ingests the evaluation corpus"),
     "tests/test_affected_tests.py": (_PY, "selects over the real import graph of the checkout"),
     "tests/test_affected_tests_indirect_reach.py": (_PY, "selects over the real import graph of the checkout"),

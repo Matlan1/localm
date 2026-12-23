@@ -5646,7 +5646,7 @@ def _principal_from_token(token, source):
     """Resolve a presented credential to ``(scopes, key_hash, fs_access,
     rag_roots)`` or None.
 
-    A ``header`` token is a raw API key -> ``auth.verify()``. A ``cookie`` token is
+    A ``header`` token is a raw API key -> ``auth.key_grant()``. A ``cookie`` token is
     now an OPAQUE SESSION ID -> the server-side session store (``localm.sessions``),
     which returns the scope / owning-key / fs-access / rag-roots SNAPSHOT taken at
     login. So a cookie session stays valid across an owner-key roll (the reported
@@ -5654,7 +5654,7 @@ def _principal_from_token(token, source):
     sha256 of the key that minted the session, so ``principal_id`` over a cookie
     matches the same key presented as a bearer (job ownership parity). ``rag_roots``
     is that credential's per-key RAG-indexing folder allowlist (see
-    ``auth.rag_roots_for`` / ``effective_rag_roots``); empty means no per-key
+    ``auth.key_grant`` / ``effective_rag_roots``); empty means no per-key
     restriction, exactly like ``fs_access``'s "none" is not the ADMIN answer."""
     if not token:
         return None
@@ -5664,13 +5664,11 @@ def _principal_from_token(token, source):
             return None
         return (set(rec.get("scopes", [])), rec.get("key_hash"),
                 rec.get("fs_access", "none"), list(rec.get("rag_roots", []) or []))
-    from localm.auth import _hash_key, fs_access_for, rag_roots_for, verify
-    held = verify(token)
-    if held is None:
+    from localm.auth import _hash_key, key_grant
+    grant = key_grant(token)
+    if grant is None:
         return None
-    fs = "host" if scopes.ADMIN in held else fs_access_for(token, "none")
-    rag_roots = [] if scopes.ADMIN in held else rag_roots_for(token, [])
-    return held, _hash_key(token), fs, rag_roots
+    return grant.scopes, _hash_key(token), grant.fs_access, grant.rag_roots
 
 
 def caller_minted_by_owner_key(request: Request) -> bool:
