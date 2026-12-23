@@ -237,7 +237,7 @@ def test_bat_a_crashed_data_folder_record_is_not_success(tmp_path):
     package = tmp_path / "localm"
     package.mkdir()
     (package / "__init__.py").write_text("", encoding="utf-8")
-    (package / "install_manifest.py").write_text("import os\nos._exit(0xC0000005)\n", encoding="utf-8")
+    (package / "install_manifest.py").write_text("import os\nos._exit(-1073741819)\n", encoding="utf-8")
     text = (ROOT / "setup.bat").read_text(encoding="utf-8", errors="replace")
     start = text.index("\n:portable_home\n")
     routine = text[start:text.index("\nrem ====", start)]
