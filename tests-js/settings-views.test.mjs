@@ -524,7 +524,10 @@ test("the texts on cards follow the length too, and what is about to be sent alw
   const visible = withStyles(doc);
   const text = (key) => doc.querySelector(`#view-settings .sub[data-i18n="${key}"]`);
   assert.equal(visible(text("settings.changelog.help")), false);
-  for (const key of ["settings.bug.attach.warning", "settings.bug.reviewHelp", "settings.bug.sendAnywayHelp"]) {
+  for (const id of ["bug-review-help", "bug-review-chars"]) {
+    assert.equal($(id).classList.contains("setting-help"), false, `${id} is never shortened or hidden`);
+  }
+  for (const key of ["settings.bug.attach.warning", "settings.bug.sendAnywayHelp"]) {
     assert.ok(text(key), key);
     assert.equal(text(key).classList.contains("setting-help"), false, `${key} is never shortened or hidden`);
   }

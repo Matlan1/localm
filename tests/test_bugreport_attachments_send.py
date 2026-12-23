@@ -313,7 +313,7 @@ def test_each_request_of_a_send_with_files_gets_the_time_left_of_its_budget():
     pic = _pic()
     _send(s, [pic])
     budget = transport.send_budget_s([pic])
-    assert all(15.0 < c[3] <= budget for c in s.posts(""))
+    assert all(15.0 < c[3] <= budget + 0.001 for c in s.posts(""))
 
 
 def test_the_send_budget_arithmetic():

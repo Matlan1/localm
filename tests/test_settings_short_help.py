@@ -52,7 +52,7 @@ def test_every_explanation_has_a_short_form(lang):
 # Texts under a card or a hand-built setting that are no explanation and so have no
 # short form: what is about to be sent or handed over, a state, a heading or a label.
 NOT_AN_EXPLANATION = {
-    "settings.bug.attach.warning", "settings.bug.reviewHelp", "settings.bug.sendAnywayHelp",
+    "settings.bug.attach.warning", "settings.bug.sendAnywayHelp",
     "settings.feedback.reviewHelp", "settings.perf.backendLabel", "settings.recentErrors.empty",
     "settings.companion.installHint", "settings.companion.pairingHelp",
     "settings.parts.help", "settings.parts.lastSteps",
