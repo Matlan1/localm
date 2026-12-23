@@ -35,6 +35,7 @@ def estimate_task(agent, task: str) -> dict:
     the token counter and the checkpoint are all left exactly as they were and
     the call is safe to make mid-session.
     """
+    agent.apply_project_trust()
     messages = [
         {"role": "system", "content": agent._system_prompt},
         {"role": "user", "content": estimate_prompt(task)},

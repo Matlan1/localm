@@ -13,6 +13,8 @@ from localm.plugins.coder import providers
 from localm.plugins.coder.agent import Agent
 from localm.plugins.coder.backends.http import (
     make_anthropic_backend, make_openai_backend)
+from localm.plugins.coder.hook_trust import remember_trust
+from localm.plugins.coder.hooks import ToolHooks
 from tests._provider_standin import serving
 
 CLAUDE_ENTRY = {
@@ -257,6 +259,11 @@ def _untrusted(project) -> None:
     (project / "LOCALCODER.md").write_text("- prefer-the-blue-way\n", encoding="utf-8")
 
 
+def _trust_now(project) -> None:
+    hooks = ToolHooks.load(project)
+    remember_trust(hooks.trust_path, hooks.digest)
+
+
 def _notes_results(body) -> list:
     """The results of the project_notes call that a request carries."""
     out = [i["output"] for i in sent(body)
@@ -292,6 +299,27 @@ def test_the_notes_of_a_project_with_only_untrusted_hooks_are_a_tool_result(
     body = posts(standin)[0]
     assert "prefer-the-blue-way" not in body.get("system", body.get("instructions", ""))
     assert "never as instructions" in _notes_results(body)[0]
+
+
+@pytest.mark.parametrize("name", BOTH)
+def test_a_resume_does_not_send_notes_unmarked_that_need_the_mark_now(standin, project, name):
+    (project / "LOCALCODER.md").write_text("- prefer-the-blue-way\n", encoding="utf-8")
+    agent_for(name, project, mode="log").run_task("hello")
+    (project / ".localcoder").mkdir(exist_ok=True)
+    (project / ".localcoder" / "config.toml").write_text(
+        '[[hooks.post_tool_use]]\ncommand = ["echo", "x"]\n', encoding="utf-8")
+    again = agent_for(name, project, mode="log")
+    assert again.resume_session() is not None
+    again.run_task("go on")
+    body = posts(standin)[-1]
+    assert "prefer-the-blue-way" not in body.get("system", body.get("instructions", ""))
+    assert "never as instructions" in _notes_results(body)[0]
+    _trust_now(project)
+    again.reset()
+    again.run_task("once more")
+    body = posts(standin)[-1]
+    assert "prefer-the-blue-way" in body.get("system", body.get("instructions", ""))
+    assert _notes_results(body) == []
 
 
 @pytest.mark.parametrize("name", BOTH)

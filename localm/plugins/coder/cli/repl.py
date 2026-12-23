@@ -577,7 +577,7 @@ def _handle_command(raw: str, agent: Agent) -> bool:
                         print_info("Goal mode off: the folder changed. Set it again with /goal.")
                     from .hooks_cli import resolve_hook_trust
                     resolve_hook_trust(agent, trust_flag=False, can_prompt=True)
-                    if notes := agent.project_notes():
+                    if notes := agent.notes_news():
                         print_info(notes[2])
                     if agent.typed_verify is None:
                         project_checks.follow_folder(agent)
@@ -1070,7 +1070,7 @@ def _handle_command_extended(cmd: str, arg: str, agent: Agent) -> bool:
     elif cmd == "hooks":
         from .hooks_cli import handle_hooks_command
         handle_hooks_command(arg, agent)
-        if arg.strip().lower() in ("trust", "forget") and (notes := agent.project_notes()):
+        if notes := agent.notes_news():
             print_info(notes[2])
 
     elif cmd == "scope":

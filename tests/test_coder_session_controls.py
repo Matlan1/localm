@@ -1019,7 +1019,7 @@ def test_the_repl_cd_refuses_the_same_move(tmp_path, monkeypatch):
         def set_cwd(self, d):
             self.moved_to = d
 
-        def project_notes(self):
+        def notes_news(self):
             return None
 
     agent = _Agent()

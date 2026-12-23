@@ -453,7 +453,7 @@ class CoderSession:
 
     def _say_project_notes(self) -> None:
         """Say in the feed when the model is given the project notes."""
-        if notes := self.agent.project_notes():
+        if notes := self.agent.notes_news():
             code, name, text = notes
             self._push({"type": "info", "code": code, "file": name, "text": text})
 

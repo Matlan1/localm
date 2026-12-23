@@ -6,15 +6,18 @@ the model is given them."""
 from __future__ import annotations
 
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
+from click.testing import CliRunner
 
 from localm.plugins.coder import display, hook_trust
 from localm.plugins.coder.agent import Agent
-from localm.plugins.coder.cli import goal, repl
+from localm.plugins.coder.cli import _main, goal, repl
 from localm.plugins.coder.hooks import ToolHooks
 from localm.plugins.coder.memory import UNTRUSTED_NOTES
 from localm.plugins.coder.sessions import CoderSession
+from localm.plugins.engine import PluginManager
 
 GIVEN = "Project notes: LOCALCODER.md is given to the model."
 INFO = "Project notes: LOCALCODER.md is given to the model, as information only."
@@ -46,9 +49,10 @@ def _agent(folder, **kwargs):
 
 def _marked(agent) -> bool:
     prompt = str(agent._system_prompt)
-    assert "use tabs" in prompt
-    before = prompt[:prompt.index("use tabs")]
-    return before.endswith(f"## Project Memory\n\n{UNTRUSTED_NOTES}\n\n")
+    marked = UNTRUSTED_NOTES in prompt
+    mark = f"{UNTRUSTED_NOTES}\n\n" if marked else ""
+    assert f"## Project Memory\n\n{mark}use tabs" in prompt
+    return marked
 
 
 def _trust(folder):
@@ -100,6 +104,10 @@ def test_a_sub_agent_in_a_copy_of_a_trusted_folder_is_not_told_otherwise(tmp_pat
     parent._tool_hooks.revoke()
     child._rebuild_system_prompt()
     assert _marked(child)
+    events = []
+    child.on_event = events.append
+    child.apply_project_trust(interactive=True)
+    assert events == []
 
 
 @pytest.mark.parametrize("answer, line", [("a", GIVEN), ("y", GIVEN), ("", AFTER_NO)])
@@ -118,9 +126,48 @@ def test_hooks_trust_and_forget_say_it_and_change_the_prompt(tmp_path, capsys):
     repl._handle_command("/hooks trust", agent)
     assert GIVEN in " ".join(capsys.readouterr().out.split()) and not _marked(agent)
     repl._handle_command("/hooks forget", agent)
-    assert AFTER_NO in " ".join(capsys.readouterr().out.split())
-    agent.apply_project_trust()
-    assert _marked(agent)
+    assert AFTER_NO in " ".join(capsys.readouterr().out.split()) and _marked(agent)
+    repl._handle_command("/hooks", agent)
+    assert "Project notes" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("restricted", [False, True])
+def test_a_task_follows_trust_given_and_withdrawn_elsewhere(tmp_path, restricted):
+    folder = _folder(tmp_path / "p")
+    sent = []
+    backend = SimpleNamespace(model_id="stub", native_tools=False)
+    backend.chat = lambda messages, **kw: sent.append(str(messages[0]["content"])) or "done"
+    session = CoderSession(folder, backend, auto_verify=False, restricted=restricted)
+
+    def task():
+        session.run_estimate("x")
+        return UNTRUSTED_NOTES in sent[-1], [
+            e["text"] for e in session.history if str(e.get("code", "")).startswith("notes_")]
+
+    assert task() == (False, [GIVEN])
+    (folder / ".localcoder").mkdir()
+    config = folder / ".localcoder" / "config.toml"
+    config.write_text(NEEDS_TRUST["hooks"][1], encoding="utf-8")
+    assert task() == (True, [GIVEN, INFO])
+    config.write_text(NEEDS_TRUST["hooks"][1] + "# changed\n", encoding="utf-8")
+    _trust(folder)
+    assert task() == (False, [GIVEN, INFO, GIVEN])
+    hook_trust.forget_trust(ToolHooks.load(folder).trust_path)
+    assert task() == (True, [GIVEN, INFO, GIVEN, INFO])
+
+
+@pytest.mark.parametrize("args, stream", [(["do x"], "stderr"), ([], "stdout")])
+def test_the_start_says_it_once_on_the_right_stream(tmp_path, monkeypatch, args, stream):
+    PluginManager(None).set_installed_state("coder", True)
+    backend = MagicMock(model_id="stub", native_tools=False, _base_url="http://127.0.0.1:9/v1")
+    monkeypatch.setattr(_main, "_build_backend", lambda *a, **k: backend)
+    monkeypatch.setattr(_main, "_repl", MagicMock())
+    monkeypatch.setattr(_main, "run_single_task", MagicMock())
+    monkeypatch.setattr(_main, "finish_agent", lambda a: None)
+    folder = _folder(tmp_path / "p")
+    result = CliRunner().invoke(_main.main, ["-m", "stub", "--cwd", str(folder), *args])
+    assert " ".join(getattr(result, stream).split()).count(GIVEN) == 1, result.output
+    assert " ".join(result.output.split()).count("Project notes:") == 1
 
 
 def test_the_page_is_told_at_the_start_after_a_move_and_after_a_yes(tmp_path):

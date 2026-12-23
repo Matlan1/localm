@@ -988,7 +988,7 @@ class _ContextMixin:
         _typed_now: str
 
         def _rebuild_system_prompt(self) -> None: ...
-        def _notes_untrusted(self) -> bool: ...
+        _notes_marked: bool
 
         def _emit(self, event_type: str, **data) -> None: ...
 
@@ -3605,7 +3605,7 @@ ws     ::= [ \t\n\r]*
         """Whether the project memory goes to the provider as a tool result
         instead of system text: a provider session in an untrusted project."""
         return bool(self._provider_record() is not None and str(self._memory)
-                    and self._notes_untrusted())
+                    and self._notes_marked)
 
     def _begin_provider_batch(self, calls: list) -> list:
         """Note that *calls* are about to run, and return each one's name and
@@ -3649,7 +3649,8 @@ ws     ::= [ \t\n\r]*
         of."""
         return hashlib.sha256(json.dumps(
             [str(self.cwd), str(self._memory), str(self._custom_instructions),
-             bool(getattr(self, "_project_trust_loaded", False))]
+             bool(getattr(self, "_project_trust_loaded", False)),
+             *([True] if self._notes_marked else [])]
         ).encode("utf-8", "replace")).hexdigest()
 
     def _accumulate_usage(self) -> None:

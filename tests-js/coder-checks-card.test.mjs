@@ -83,4 +83,7 @@ test("the page says in its own words when the model is given the project notes",
   assert.equal(line("notes_given"), "Project notes: LOCALCODER.md is given to the model.");
   assert.equal(line("notes_info"),
     "Project notes: LOCALCODER.md is given to the model, as information only.");
+  line("notes_given");
+  assert.equal(s.feedEl.childElementCount, 3);
+  assert.equal(line("notes_declined"), "raw");
 });

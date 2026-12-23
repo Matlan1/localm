@@ -198,6 +198,7 @@ class _SessionMixin:
         def _call_schemas(self) -> dict: ...
 
         def _notes_apart(self) -> bool: ...
+        parent: Any
         def _provider_record(self) -> Any: ...
         def save_checkpoint(self) -> bool: ...
 
@@ -284,6 +285,7 @@ class _SessionMixin:
         plugin tools and agent skills from the prompt after a reindex, memory
         reload or compaction.
         """
+        self._notes_marked = self._notes_untrusted()
         self._system_prompt = build_system_prompt(
             self.cwd,
             agent_name=self.name,
@@ -305,8 +307,8 @@ class _SessionMixin:
         )
 
     def _notes_untrusted(self) -> bool:
-        """Whether the project notes go to the model as information only. A
-        sub-agent follows the agent the user talks to."""
+        """Whether the project notes are to go to the model as information only,
+        read from the folder now. A sub-agent follows the agent the user talks to."""
         root: Any = self
         while root.parent is not None:
             root = root.parent
@@ -318,8 +320,25 @@ class _SessionMixin:
         none or they go to the provider apart."""
         if not self._memory or self._notes_apart():
             return ""
-        return (f"{UNTRUSTED_NOTES}\n\n{self._memory}" if self._notes_untrusted()
+        return (f"{UNTRUSTED_NOTES}\n\n{self._memory}" if self._notes_marked
                 else self._memory)
+
+    def _sync_notes(self) -> bool:
+        """Read the notes again and rebuild the prompt when the folder's trust is
+        not the one the prompt was built with. Returns whether it was."""
+        if self.parent is not None or self._notes_untrusted() == self._notes_marked:
+            return False
+        self._memory = _agent.load_memory(self.cwd)
+        self._rebuild_system_prompt()
+        self._restart_record()
+        return True
+
+    def notes_news(self) -> Optional[tuple[str, str, str]]:
+        """project_notes brought up to date, or None when that was said last."""
+        self._sync_notes()
+        notes = self.project_notes()
+        said, self._notes_said = getattr(self, "_notes_said", None), notes
+        return notes if notes != said else None
 
     def project_notes(self) -> Optional[tuple[str, str, str]]:
         """What the model is given of the project notes, as ``(code, file, line)``,
@@ -330,7 +349,7 @@ class _SessionMixin:
             return None
         name = (path.relative_to(self.cwd).as_posix()
                 if path.is_relative_to(self.cwd) else path.name)
-        if not self._notes_untrusted():
+        if not self._notes_marked:
             return "notes_given", name, f"Project notes: {name} is given to the model."
         hooks = getattr(self, "_tool_hooks", None)
         no = hooks is not None and hooks.revoked
@@ -448,6 +467,7 @@ class _SessionMixin:
             if self._system_override is not None
             else load_custom_instructions(cwd))
         self._init_tool_hooks(cwd)
+        self._notes_said = None
         self._rebuild_system_prompt()
         self._restart_record()
         self._warn_injected_file_limits()

@@ -50,7 +50,7 @@ def proj(home, tmp_path, monkeypatch):
     backend._base_url = "http://127.0.0.1:9/v1"
     agent = MagicMock()
     agent._patch_chunks = []
-    agent.project_notes.return_value = None
+    agent.notes_news.return_value = None
     agent.has_patch.return_value = False
     monkeypatch.setattr(_main, "_build_backend", lambda *a, **k: backend)
     monkeypatch.setattr(_main, "build_agent", lambda *a, **k: agent)

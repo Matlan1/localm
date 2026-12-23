@@ -90,7 +90,7 @@ class TestOneShotThatDoesNotFinish:
     def test_a_run_the_user_stopped_still_exits_0(self, proj, monkeypatch):
         agent = MagicMock()
         agent._patch_chunks = []
-        agent.project_notes.return_value = None
+        agent.notes_news.return_value = None
         agent.has_patch.return_value = False
         agent._user_stopped = True
         backend = MagicMock()

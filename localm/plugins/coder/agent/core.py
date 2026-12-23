@@ -24,6 +24,7 @@ from typing import Any, Callable, Optional
 import localm.plugins.coder.agent as _agent
 from localm.textguard import GuardedText, compose, compose_join, untrusted_span
 from ..backends.base import BaseLLMBackend
+from ..display import print_info
 from ..indexer import ProjectMap
 from ..patch_overlay import PatchOverlay
 from ..tools import SAFE_RESTRICTED_TOOLS
@@ -934,6 +935,20 @@ class Agent(
         return names
 
     def apply_project_trust(self, interactive: bool = False) -> bool:
+        """Bring the project's trust-gated files (_apply_project_files) and the
+        project notes in line with the project's current trust, and say what the
+        model is given of the notes when that changed. Returns whether anything
+        was re-read."""
+        applied = self._apply_project_files(interactive)
+        applied = self._sync_notes() or applied
+        shown = interactive or self.on_event is not None
+        if self.parent is None and shown and (notes := self.notes_news()):
+            if self.on_event is None:
+                print_info(notes[2])
+            self._emit("info", code=notes[0], file=notes[1], text=notes[2])
+        return applied
+
+    def _apply_project_files(self, interactive: bool) -> bool:
         """Bring the project's trust-gated files in line with its current trust
         (hook_trust.py): when that changed since they were last read, re-read
         the project memory, ``.localcoder/system.md`` (unless ``--system``
@@ -944,7 +959,7 @@ class Agent(
         hooks = getattr(self, "_tool_hooks", None)
         if hooks is None or self.restricted or self.parent is not None:
             return False
-        if not hooks.needs_trust():
+        if not hooks.has_project_items():
             return False
         trusted = hooks.refresh_trust()
         if not trusted and not hooks.has_commands() and hooks.claim_untrusted_report():
@@ -970,8 +985,6 @@ class Agent(
         backend: Any = self.backend
         if getattr(backend, "native_tools", False):
             backend.set_tools(self._native_tool_defs())
-        if notes := self.project_notes():
-            self._emit("info", code=notes[0], file=notes[1], text=notes[2])
         return True
 
     def report_deferred_mcp(self, interactive: bool) -> None:
