@@ -1765,7 +1765,8 @@ class VramSizingMixin:
             return False
         from localm.debuglog import logger as _dbg
         _dbg.warning("draft model %s does not fit in VRAM beside %s; it runs on the CPU",
-                     Path(str(self.spec_draft_model)).name, Path(self.model_path).name)
+                     Path(str(getattr(self, "spec_draft_model", None))).name,
+                     Path(self.model_path).name)
         return True
 
     def _spec_extra_vram_bytes(self) -> int:
