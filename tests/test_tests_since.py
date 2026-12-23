@@ -203,10 +203,12 @@ _OS = ("ubuntu-latest", "windows-latest")
 _SUMMARY_LINE = "2026-12-16T11:40:00.1Z ===== 1 failed, 1 passed in 3.20s ====="
 
 
-def _zip(member, data):
+def _zip(member, data, texts=None):
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w") as archive:
         archive.writestr(member, json.dumps(data))
+        for name, text in (texts or {}).items():
+            archive.writestr(name, text)
     return out.getvalue()
 
 
@@ -220,7 +222,7 @@ def _gate_runs(commits, plan_paths, done=None, whole_files=False):
         jobs[n], artifacts[n] = [], [{"name": "pr-gate-plan", "id": n * 1000}]
         plan = {"mode": "selected", "paths": plan_paths, **({"done": done} if done else {})}
         zips[n * 1000] = _zip("plan.json", plan)
-        for i, ((os_, shard), (conclusion, ids, log)) in enumerate(commits[sha].items(), 1):
+        for i, ((os_, shard), (conclusion, ids, log, *results)) in enumerate(commits[sha].items(), 1):
             job = n * 100 + i
             jobs[n].append({"id": job, "conclusion": conclusion,
                             "name": f"Python PR gate, tests ({os_}, shard {shard}/2)"})
@@ -233,7 +235,8 @@ def _gate_runs(commits, plan_paths, done=None, whole_files=False):
                 content = {"selected": ids, "all_total": total}
                 if whole_files:
                     content |= {"all_total": len(ids), "files": sorted({i.split("::")[0] for i in ids})}
-                zips[job] = _zip(f"ids-{shard}.json", content)
+                texts = {f"results-{shard}.jsonl": results[0]} if results else None
+                zips[job] = _zip(f"ids-{shard}.json", content, texts)
 
     def api(path, text=False, raw=False):
         if path.endswith("/zip"):
@@ -685,13 +688,15 @@ def test_a_failed_file_outside_the_normal_selection_still_runs(tmp_path, monkeyp
     red, carried, own = "tests/test_version.py", "tests/test_merge_policy.py", "tests/test_tests_since.py"
     since.write_text(json.dumps({"base": SHA, "also": [red, carried], "failed": [red], "only": ["x"]}),
                      encoding="utf-8")
+    since.write_text(json.dumps(json.loads(since.read_text(encoding="utf-8")) | {"red": [f"{red}::x"]}),
+                     encoding="utf-8")
     monkeypatch.setattr(rat, "select", lambda depth, base, files, only=None:
                         rat.Selection("selected", depth=depth, paths=[own]))
     monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
     monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
     assert rat.main(["--plan-out", str(plan), "--since", str(since)]) == 0
     written = json.loads(plan.read_text(encoding="utf-8"))
-    assert (written["paths"], written["failed"]) == ([own, red], [red])
+    assert (written["paths"], written["failed"], written["red"]) == ([own, red], [red], [f"{red}::x"])
 
 
 @pytest.mark.parametrize("second,still", [("cancelled", True), ("success", False)],
@@ -706,3 +711,59 @@ def test_an_inherited_failure_stays_one_until_its_file_has_passed(second, still)
         return api(path, **kwargs)
     left = ts.passed_at(SHA, [{"id": 1}], "o/r", inherited)
     assert left["failed"] == ({"tests/test_a.py"} if still else set())
+
+
+def _line(node_id, outcome="passed"):
+    return json.dumps([node_id, outcome]) + "\n"
+
+
+@pytest.mark.parametrize("last,counts", [
+    ('{"exit": 0}', True), ('{"exit": 2}', True), ("", True),
+    ('{"exit": 1}', False), ('{"exit": 3}', False), ('{"exit": 4}', False),
+], ids=["ended", "interrupted", "killed", "failed with no failed test", "internal error", "wrong call"])
+def test_what_counts_from_a_shards_results(last, counts):
+    assert ts.outcomes(_line(A1) + last) == ({A1} if counts else set(), set())
+
+
+def test_a_torn_line_is_no_result():
+    text = _line(A1) + _line(A2, "failed") + '["tests/test_b.py::three", "pas\n{"exit": 1}'
+    assert ts.outcomes(text) == ({A1}, {A2})
+
+
+def test_a_cancelled_shard_counts_every_test_that_has_a_result():
+    cancelled = ("cancelled", [A1, A2], "", _line(A1) + '{"exit": 2}')
+    left = _passed(_both(cancelled, ("cancelled", [B1], "")))
+    assert left["carried"] == set(_PLAN)
+    assert left["done"] == {os_: [A1] for os_ in _OS}
+
+
+def test_a_failed_file_runs_only_what_failed_or_has_no_result():
+    results = _line(A1) + _line(A2, "failed") + '{"exit": 1}'
+    failed = ("failure", [A1, A2], "FAILED tests/test_a.py::two - boom\n", results)
+    left = _passed(_both(failed, ("success", [B1], "")))
+    assert (left["carried"], left["failed"], left["red"]) == ({"tests/test_a.py"}, {"tests/test_a.py"}, {A2})
+    assert left["done"] == {os_: [A1] for os_ in _OS}
+
+
+@pytest.mark.parametrize("rerun,red", [(_line(A1), {A2}), (_line(A1) + _line(A2), set())],
+                         ids=["not run again yet", "passes now"])
+def test_an_inherited_failed_test_stays_failed_until_it_passes(rerun, red):
+    api = _gate_runs({SHA: _both(("cancelled", [A1, A2], "", rerun), ("success", [B1], ""))}, _PLAN)
+
+    def inherited(path, **kwargs):
+        if path.endswith("/1000/zip"):
+            return _zip("plan.json", {"mode": "selected", "paths": _PLAN, "red": [A2]})
+        return api(path, **kwargs)
+    assert ts.passed_at(SHA, [{"id": 1}], "o/r", inherited)["red"] == red
+
+
+def test_the_verdict_names_what_failed_before_and_passes_now(tmp_path, monkeypatch, capsys):
+    plan = tmp_path / "plan.json"
+    plan.write_text("{}", encoding="utf-8")
+    (tmp_path / "results-1.jsonl").write_text(_line(A2) + '{"exit": 0}', encoding="utf-8")
+    monkeypatch.setattr(rat, "load_plan", lambda path: (
+        {"mode": "selected", "summary": "S", "count": 1, "red": [A2, B1], "parts": {}}, ""))
+    monkeypatch.setattr(rat, "_verify_shards", lambda directory, count: (0, "all ran"))
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    assert rat.collect(tmp_path, plan, "success") == 0
+    assert f"Failed before, pass now: {A2}\n" in capsys.readouterr().out
