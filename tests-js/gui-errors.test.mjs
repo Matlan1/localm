@@ -291,11 +291,12 @@ test("the same error is sent at most once per five seconds, its repeats then as 
   const pass = holdClock(window);
   for (let i = 0; i < 4; i++) window.toast("storm", true);
   pass(4999);
+  window.toast("storm", true);
   await flush();
   assert.deepEqual(guiPosts(log).map((p) => p.message), ["storm"]);
   pass(1);
   await flush();
-  assert.deepEqual(guiPosts(log).map((p) => p.message), ["storm", "storm (repeated 3 more time(s))"]);
+  assert.deepEqual(guiPosts(log).map((p) => p.message), ["storm", "storm (repeated 4 more time(s))"]);
 });
 
 test("reports over the budget of 30 a minute are counted in one line, not lost", async () => {
@@ -307,10 +308,12 @@ test("reports over the budget of 30 a minute are counted in one line, not lost",
   await flush();
   assert.deepEqual(guiPosts(log).map((p) => p.message), sent);
   pass(1);
+  window.toast("the next minute", true);
   await flush();
   const msgs = guiPosts(log).map((p) => p.message);
-  assert.equal(msgs.length, 31);
+  assert.equal(msgs.length, 32);
   assert.match(msgs[30], /^3 more GUI error report/);
+  assert.equal(msgs[31], "the next minute");
 });
 
 test("an inline error (a failed update check) reaches the log and the Recent errors list once", async () => {
