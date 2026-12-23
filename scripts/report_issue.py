@@ -693,16 +693,17 @@ def _private_servers(text: str) -> list:
     addresses = [m.group(0) for m in _URL_RE.finditer(text)]
     for key, value in os.environ.items():
         if _INDEX_OR_PROXY_RE.match(key):
-            addresses += [a if "://" in a else "//" + a for a in value.split()]
+            values = (raw.strip("\"'<>") for raw in value.split())
+            addresses += [a if "://" in a else "//" + a for a in values if a]
     found = set()
     for address in addresses:
         try:
             host = (urllib.parse.urlsplit(address).hostname or "").lower()
         except ValueError:
             continue
-        # A name can be written with a closing dot, and a relative folder setting
-        # parses as the server "." or "..".
-        host = host.rstrip(".")
+        # An address can end in the punctuation of its sentence, and a relative
+        # folder setting parses as the server "." or "..".
+        host = host.rstrip(".,;}")
         if host and host not in _PUBLIC_HOSTS and host not in _LOOPBACK:
             found.add(host)
     return sorted(found, key=len, reverse=True)
@@ -764,7 +765,7 @@ def _hide_servers(text: str, servers: list) -> str:
             text = re.sub(r"(?<![\w.-])" + re.escape(server) + r"(?![\w-]|\.\w)", _OTHER_SERVER, text,
                           flags=re.IGNORECASE)
     text = _ADDRESS_RE.sub(_OTHER_SERVER, text)
-    return _IPV6_RUN_RE.sub(bare_ipv6, text)
+    return _IPV6_RUN_RE.sub(bare_ipv6, text) if any(":" in server for server in known) else text
 
 
 def _short_path(path: str) -> str:

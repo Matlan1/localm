@@ -342,10 +342,12 @@ function Shorten-SetupOutput([string]$t, [string]$root, [string]$context = '') {
   $other = '<other server>'
   $urlRe = '(?i)\b(?:git\+)?(?:https?|ssh|git|ftp|socks5h?)://[^\s"''`<>)]+'
   $addresses = New-Object System.Collections.Generic.List[string]
-  foreach ($m in [regex]::Matches($t + "`n" + $context, $urlRe)) { $addresses.Add($m.Value) }
+  # [uri] refuses a host that ends in the punctuation of its sentence.
+  foreach ($m in [regex]::Matches($t + "`n" + $context, $urlRe)) { $addresses.Add($m.Value.TrimEnd('.', ',', ';', '}')) }
   foreach ($e in (Get-ChildItem env:)) {
     if ($e.Name -notmatch '(?i)^(?:(?:UV|PIP)_\w*(?:INDEX|LINKS)\w*|(?:https?|all)_proxy)$') { continue }
     foreach ($a in ($e.Value -split '\s+')) {
+      $a = $a.Trim('"', "'", '<', '>')
       if ($a) { if ($a -notmatch '://') { $a = 'http://' + $a }; $addresses.Add($a) }
     }
   }
@@ -353,10 +355,9 @@ function Shorten-SetupOutput([string]$t, [string]$root, [string]$context = '') {
   foreach ($a in $addresses) {
     # An IPv6 host is taken as written: [uri] spells it out in full.
     try { $h = if ($a -match '//(?:[^/\s]*@)?\[([^\]\s]+)\]') { $Matches[1] } else { ([uri]$a).Host } } catch { continue }
-    $h = $h.ToLower()
-    # A name can be written with a closing dot, and a relative folder setting
-    # parses as the server "." or "..".
-    $h = $h.TrimEnd('.')
+    # An address can end in the punctuation of its sentence, and a relative
+    # folder setting parses as the server "." or "..".
+    $h = ([string]$h).ToLower().TrimEnd('.', ',', ';', '}')
     if ($h -and $public -notcontains $h -and $loopback -notcontains $h) { $servers[$h] = $true }
   }
   $t = [regex]::Replace($t, $urlRe, [System.Text.RegularExpressions.MatchEvaluator]{ param($m)
@@ -399,7 +400,7 @@ function Shorten-SetupOutput([string]$t, [string]$root, [string]$context = '') {
   }
   # An IPv6 address written without brackets, with whatever colon or port is
   # stuck to it; only a known server inside the run is replaced.
-  $t = [regex]::Replace($t, '(?<![0-9A-Fa-f:])(?=[0-9A-Fa-f]{0,4}:[0-9A-Fa-f]{0,4}:)[0-9A-Fa-f:]+(?:%\w+)?', [System.Text.RegularExpressions.MatchEvaluator]{ param($m)
+  if (@($servers.Keys) -match ':') { $t = [regex]::Replace($t, '(?<![0-9A-Fa-f:])(?=[0-9A-Fa-f]{0,4}:[0-9A-Fa-f]{0,4}:)[0-9A-Fa-f:]+(?:%\w+)?', [System.Text.RegularExpressions.MatchEvaluator]{ param($m)
       $token = $m.Value
       $lead = if ($token.StartsWith(':') -and -not $token.StartsWith('::')) { 1 } else { 0 }
       $body = $token.Substring($lead)
@@ -412,7 +413,7 @@ function Shorten-SetupOutput([string]$t, [string]$root, [string]$context = '') {
       foreach ($form in $forms) {
         if ($servers.ContainsKey($form)) { return $token.Substring(0, $lead) + $other + $body.Substring($form.Length) }
       }
-      return $token })
+      return $token }) }
   $leaf = [System.Text.RegularExpressions.MatchEvaluator]{ param($m)
       $path = $m.Value
       if ($path -match '^(?i)[`"'']?(?:[A-Z]:[\\/]+(?:Windows|Program Files)|/(?:usr|s?bin|lib(?:64)?|etc|opt)/)') { return $path }

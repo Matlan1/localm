@@ -134,7 +134,7 @@ def no_python_said(tmp_path_factory):
     function = source[start:source.index("\n}\n", start) + 3]
     script = folder / "run.ps1"
     script.write_text(
-        function + "$table = Get-Content -Raw -Encoding UTF8 -LiteralPath $args[0] | ConvertFrom-Json\n"
+        "$ErrorActionPreference = 'Stop'\n" + function + "$table = Get-Content -Raw -Encoding UTF8 -LiteralPath $args[0] | ConvertFrom-Json\n"
         "$said = @{}\n"
         "foreach ($row in $table.cases.PSObject.Properties) {\n"
         "  $said[$row.Name] = [string](Shorten-SetupOutput $row.Value.text 'C:\\nowhere-x')\n"
