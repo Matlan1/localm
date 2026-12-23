@@ -1,0 +1,779 @@
+[
+ {
+  "name": "linux-build_deps_offline",
+  "platform": "linux",
+  "code": 2,
+  "cause": "server_unreachable",
+  "output": "Using Python 3.12.16 environment at: /srv/app/work/linux/build_deps_offline/v\nResolved 1 package in 55ms\n   Building needshatch @ file:///srv/app/fixtures/linux/projects/needshatch\nerror: Failed to build `needshatch @ file:///srv/app/fixtures/linux/projects/needshatch`\n  cause: Failed to resolve requirements from `build-system.requires`\n  cause: No solution found when resolving: `hatchling`\n  cause: Request failed after 3 retries in 6.4s\n  cause: Failed to fetch: http://127.0.0.1:53437/simple/hatchling/\n  cause: error sending request for url (http://127.0.0.1:53437/simple/hatchling/)\n  cause: client error (Connect)\n  cause: tcp connect error\n  cause: Connection refused (os error 111)"
+ },
+ {
+  "name": "linux-build_editable",
+  "platform": "linux",
+  "code": 1,
+  "cause": "build",
+  "output": "Using Python 3.12.16 environment at: /srv/app/work/linux/build_editable/v\nResolved 1 package in 57ms\n   Building editablefail @ file:///srv/app/fixtures/linux/projects/editablefail\nerror: Failed to build `editablefail @ file:///srv/app/fixtures/linux/projects/editablefail`\n  cause: The build backend returned an error\n  cause: Call to `backend.build_editable` failed (exit status: 1)\n\n         [stderr]\n         compiler says no\n         Traceback (most recent call last):\n           File \"<string>\", line 11, in <module>\n           File \"/srv/app/fixtures/linux/projects/editablefail/backend.py\", line 6, in build_wheel\n             raise RuntimeError('boom')\n         RuntimeError: boom\n\nhint: Build failures usually indicate a problem with the package or the build environment"
+ },
+ {
+  "name": "linux-build_missing_dep",
+  "platform": "linux",
+  "code": 1,
+  "cause": "no_version",
+  "output": "Using Python 3.12.16 environment at: /srv/app/work/linux/build_missing_dep/v\nerror: Failed to download and build `nodeps==1.0`\n  cause: Failed to resolve requirements from `build-system.requires`\n  cause: No solution found when resolving: `nothing-here`\n  cause: Because nothing-here was not found in the package registry and you require nothing-here, we can conclude that your requirements are unsatisfiable."
+ },
+ {
+  "name": "linux-build_noisy",
+  "platform": "linux",
+  "code": 1,
+  "cause": "build",
+  "output": "Using Python 3.12.16 environment at: /srv/app/work/linux/build_noisy/v\n   Building noisybuild==1.0\nerror: Failed to build `noisybuild==1.0`\n  cause: The build backend returned an error\n  cause: Call to `backend.build_wheel` failed (exit status: 1)\n\n         [stderr]\n         error: linking with `cc` failed\n         OSError: [Errno 28] No space left on device (os error 28)\n         tcp connect error: Connection refused (os error 111)\n         invalid peer certificate: UnknownIssuer\n         HTTP status client error (403 Forbidden) for url (http://x/)\n         failed to remove file `x`: Access is denied. (os error 5)\n         No solution found when resolving dependencies\n         Failed to download `x==1`\n         No interpreter found for Python 3.99\n         Traceback (most recent call last):\n           File \"<string>\", line 11, in <module>\n           File \"/srv/app/work/linux/build_noisy/cache/sdists-v11/index/bb9633f064431fe3/noisybuild/1.0/ZrR2yngVk4alyYNx/src/backend.py\", line 6, in build_wheel\n             raise RuntimeError('boom')\n         RuntimeError: boom\n\nhint: Build failures usually indicate a problem with the package or the build environment"
+ },
+ {
+  "name": "linux-build_sdist",
+  "platform": "linux",
+  "code": 1,
+  "cause": "build",
+  "output": "Using Python 3.12.16 environment at: /srv/app/work/linux/build_sdist/v\n   Building failbuild==1.0\nerror: Failed to build `failbuild==1.0`\n  cause: The build backend returned an error\n  cause: Call to `backend.build_wheel` failed (exit status: 1)\n\n         [stderr]\n         compiler says no\n         Traceback (most recent call last):\n           File \"<string>\", line 11, in <module>\n           File \"/srv/app/work/linux/build_sdist/cache/sdists-v11/index/bb9633f064431fe3/failbuild/1.0/4_Z6u1NvbgWyOc1t/src/backend.py\", line 6, in build_wheel\n             raise RuntimeError('boom')\n         RuntimeError: boom\n\nhint: Build failures usually indicate a problem with the package or the build environment"
+ },
+ {
+  "name": "linux-ctrlc_build",
+  "platform": "linux",
+  "code": -2,
+  "cause": "stop",
+  "output": "Using Python 3.12.16 environment at: /srv/app/work/linux/ctrlc_build/v\n   Building slowbuild==1.0"
+ },
+ {
+  "name": "linux-ctrlc_download",
+  "platform": "linux",
+  "code": -2,
+  "cause": "stop",
+  "output": "Using Python 3.12.16 environment at: /srv/app/work/linux/ctrlc_download/v\nResolved 1 package in 122ms\nDownloading aaa (2.0MiB)"
+ },
+ {
+  "name": "linux-ctrlc_resolve",
+  "platform": "linux",
+  "code": -2,
+  "cause": "stop",
+  "output": "Using Python 3.12.16 environment at: /srv/app/work/linux/ctrlc_resolve/v"
+ },
+ {
+  "name": "linux-direct_url_404",
+  "platform": "linux",
+  "code": 1,
+  "cause": "file_missing",
+  "output": "Using Python 3.12.16 environment at: /srv/app/work/linux/direct_url_404/v\nerror: Failed to download `aaa @ http://127.0.0.1:44393/f404/files/aaa-1.0-py3-none-any.whl`\n  cause: Failed to fetch: http://127.0.0.1:44393/f404/files/aaa-1.0-py3-none-any.whl\n  cause: HTTP status client error (404 Not Found) for url (http://127.0.0.1:44393/f404/files/aaa-1.0-py3-none-any.whl)"
+ },
+ {
+  "name": "linux-fit_name",
+  "platform": "linux",
+  "code": 1,
+  "cause": "no_version",
+  "output": "Using Python 3.12.16 environment at: /srv/app/work/linux/fit_name/v\nerror: No solution found when resolving dependencies\n  cause: Because no-such-package-here was not found in the package registry and you require no-such-package-here, we can conclude that your requirements are unsatisfiable."
+ },
+ {
+  "name": "linux-fit_no_index",
+  "platform": "linux",
+  "code": 1,
+  "cause": "no_version",
+  "output": "Using Python 3.12.16 environment at: /srv/app/work/linux/fit_no_index/v\nerror: No solution found when resolving dependencies\n  cause: Because aaa was not found in the provided package locations and you require aaa, we can conclude that your requirements are unsatisfiable.\n\nhint: Packages were unavailable because index lookups were disabled and no additional package locations were provided (try: `--find-links <uri>`)"
+ },
+ {
+  "name": "linux-fit_offline",
+  "platform": "linux",
+  "code": 1,
+  "cause": "offline",
+  "output": "Using Python 3.12.16 environment at: /srv/app/work/linux/fit_offline/v\nerror: No solution found when resolving dependencies\n  cause: Because aaa was not found in the cache and you require aaa, we can conclude that your requirements are unsatisfiable.\n\nhint: Packages were unavailable because the network was disabled. When the network is disabled, registry packages may only be read from the cache."
+ },
+ {
+  "name": "linux-fit_platform",
+  "platform": "linux",
+  "code": 1,
+  "cause": "no_version",
+  "output": "Using Python 3.12.16 environment at: /srv/app/work/linux/fit_platform/v\nerror: No solution found when resolving dependencies\n  cause: Because otherplat==1.0 has no wheels with a matching platform tag (e.g., `manylinux_2_39_x86_64`) and only otherplat==1.0 is available, we can conclude that all versions of otherplat cannot be used.\n         And because you require otherplat, we can conclude that your requirements are unsatisfiable.\n\nhint: Wheels are available for `otherplat` (v1.0) on the following platform: `macosx_11_0_arm64`"
+ },
+ {
+  "name": "linux-fit_requires_python",
+  "platform": "linux",
+  "code": 1,
+  "cause": "no_version",
+  "output": "Using Python 3.12.16 environment at: /srv/app/work/linux/fit_requires_python/v\nerror: No solution found when resolving dependencies\n  cause: Because needsnewpy==1.0 requires Python >=3.99 and only needsnewpy==1.0 is available, we can conclude that all versions of needsnewpy cannot be used.\n         And because you require needsnewpy, we can conclude that your requirements are unsatisfiable."
+ },
+ {
+  "name": "linux-fit_version",
+  "platform": "linux",
+  "code": 1,
+  "cause": "no_version",
+  "output": "Using Python 3.12.16 environment at: /srv/app/work/linux/fit_version/v\nerror: No solution found when resolving dependencies\n  cause: Because there is no version of aaa==9.9 and you require aaa==9.9, we can conclude that your requirements are unsatisfiable."
+ },
+ {
+  "name": "linux-full_build",
+  "platform": "linux",
+  "code": 1,
+  "cause": "build",
+  "output": "Using Python 3.12.16 environment at: /srv/app/work/linux/full_build/v\nResolved 1 package in 60ms\n   Building fulltmp @ file:///srv/app/fixtures/linux/projects/fulltmp\nerror: Failed to build `fulltmp @ file:///srv/app/fixtures/linux/projects/fulltmp`\n  cause: The build backend returned an error\n  cause: Call to `backend.build_editable` failed (exit status: 1)\n\n         [stderr]\n         Traceback (most recent call last):\n           File \"<string>\", line 11, in <module>\n           File \"/srv/app/fixtures/linux/projects/fulltmp/backend.py\", line 2, in build_editable\n             open('/srv/app/mnt/full-build/x', 'wb').write(b'x' * (8 << 20))\n         OSError: [Errno 28] No space left on device\n\nhint: Build failures usually indicate a problem with the package or the build environment"
+ },
+ {
+  "name": "linux-full_cache",
+  "platform": "linux",
+  "code": 1,
+  "cause": "no_space",
+  "output": "Using Python 3.12.16 environment at: /srv/app/work/linux/full_cache/v\nResolved 1 package in 338ms\nDownloading big (40.0MiB)\nerror: Failed to download `big==1.0`\n  cause: Failed to extract archive: big-1.0-py3-none-any.whl\n  cause: I/O operation failed during extraction\n  cause: failed to write to file `/srv/app/mnt/full_cache-cache/cache/.tmpmTZSmh/big/blob.bin`: No space left on device (os error 28)"
+ },
+ {
+  "name": "linux-full_shared",
+  "platform": "linux",
+  "code": 2,
+  "cause": "no_space",
+  "output": "Using Python 3.12.16 environment at: /srv/app/mnt/full_shared/v\nResolved 1 package in 303ms\nDownloading big (40.0MiB)\n Downloaded big\nPrepared 1 package in 269ms\nerror: Failed to install: big-1.0-py3-none-any.whl (big==1.0)\n  cause: Failed to copy to `/srv/app/mnt/full_shared/v/lib/python3.12/site-packages/big/blob.bin`\n  cause: failed to copy file from /srv/app/mnt/full_shared/cache/archive-v0/L2e8B29NeYHP5QrD/big/blob.bin to /srv/app/mnt/full_shared/v/lib/python3.12/site-packages/big/.tmpLnI9pg: No space left on device (os error 28)"
+ },
+ {
+  "name": "linux-full_uv_venv",
+  "platform": "linux",
+  "code": 2,
+  "cause": "no_space",
+  "output": "Using CPython 3.12.16 interpreter at: /srv/app/python\nCreating virtual environment at: /srv/app/mnt/full_uv_venv-venv/v\nerror: Failed to create virtual environment\n  cause: failed to write to file `/srv/app/mnt/full_uv_venv-venv/v/CACHEDIR.TAG`: No space left on device (os error 28)"
+ },
+ {
+  "name": "linux-full_venv",
+  "platform": "linux",
+  "code": 2,
+  "cause": "no_space",
+  "output": "Using Python 3.12.16 environment at: /srv/app/mnt/full_venv-venv/v\nResolved 1 package in 378ms\nDownloading big (40.0MiB)\n Downloaded big\nPrepared 1 package in 699ms\nerror: Failed to install: big-1.0-py3-none-any.whl (big==1.0)\n  cause: Failed to copy to `/srv/app/mnt/full_venv-venv/v/lib/python3.12/site-packages/big/blob.bin`\n  cause: failed to copy file from /srv/app/work/linux/full_venv/cache/archive-v0/guOIIhstLzeO6bgY/big/blob.bin to /srv/app/mnt/full_venv-venv/v/lib/python3.12/site-packages/big/.tmprTtP1T: No space left on device (os error 28)"
+ },
+ {
+  "name": "linux-http401_file",
+  "platform": "linux",
+  "code": 2,
+  "cause": "access_refused",
+  "output": "Using Python 3.12.16 environment at: /srv/app/work/linux/http401_file/v\nResolved 1 package in 122ms\nerror: Failed to download `aaa==1.0`\n  cause: Failed to fetch: http://127.0.0.1:44393/f401/files/aaa-1.0-py3-none-any.whl\n  cause: HTTP status client error (401 Unauthorized) for url (http://127.0.0.1:44393/f401/files/aaa-1.0-py3-none-any.whl)"
+ },
+ {
+  "name": "linux-http401_index",
+  "platform": "linux",
+  "code": 1,
+  "cause": "access_refused",
+  "output": "Using Python 3.12.16 environment at: /srv/app/work/linux/http401_index/v\nerror: No solution found when resolving dependencies\n  cause: Because aaa was not found in the package registry and you require aaa, we can conclude that your requirements are unsatisfiable.\n\nhint: An index URL (http://127.0.0.1:44393/i401/simple) could not be queried due to a lack of valid authentication credentials (401 Unauthorized)"
+ },
+ {
+  "name": "linux-http403_file",
+  "platform": "linux",
+  "code": 2,
+  "cause": "access_refused",
+  "output": "Using Python 3.12.16 environment at: /srv/app/work/linux/http403_file/v\nResolved 1 package in 126ms\nerror: Failed to download `aaa==1.0`\n  cause: Failed to fetch: http://127.0.0.1:44393/f403/files/aaa-1.0-py3-none-any.whl\n  cause: HTTP status client error (403 Forbidden) for url (http://127.0.0.1:44393/f403/files/aaa-1.0-py3-none-any.whl)"
+ },
+ {
+  "name": "linux-http403_index",
+  "platform": "linux",
+  "code": 1,
+  "cause": "access_refused",
+  "output": "Using Python 3.12.16 environment at: /srv/app/work/linux/http403_index/v\nerror: No solution found when resolving dependencies\n  cause: Because aaa was not found in the package registry and you require aaa, we can conclude that your requirements are unsatisfiable.\n\nhint: An index (http://127.0.0.1:44393/i403/simple) returned a 403 Forbidden error. Check that the index URL is correct and the credentials are valid."
+ },
+ {
+  "name": "linux-http404_file",
+  "platform": "linux",
+  "code": 1,
+  "cause": "file_missing",
+  "output": "Using Python 3.12.16 environment at: /srv/app/work/linux/http404_file/v\nResolved 1 package in 109ms\nerror: Failed to download `aaa==1.0`\n  cause: Failed to fetch: http://127.0.0.1:44393/f404/files/aaa-1.0-py3-none-any.whl\n  cause: HTTP status client error (404 Not Found) for url (http://127.0.0.1:44393/f404/files/aaa-1.0-py3-none-any.whl)"
+ },
+ {
+  "name": "linux-http404_index",
+  "platform": "linux",
+  "code": 1,
+  "cause": "no_version",
+  "output": "Using Python 3.12.16 environment at: /srv/app/work/linux/http404_index/v\nerror: No solution found when resolving dependencies\n  cause: Because aaa was not found in the package registry and you require aaa, we can conclude that your requirements are unsatisfiable."
+ },
+ {
+  "name": "linux-http500_file",
+  "platform": "linux",
+  "code": 2,
+  "cause": "server_error",
+  "output": "Using Python 3.12.16 environment at: /srv/app/work/linux/http500_file/v\nResolved 1 package in 137ms\nerror: Failed to download `aaa==1.0`\n  cause: Request failed after 3 retries in 12.2s\n  cause: Failed to fetch: http://127.0.0.1:44393/f500/files/aaa-1.0-py3-none-any.whl\n  cause: HTTP status server error (500 Internal Server Error) for url (http://127.0.0.1:44393/f500/files/aaa-1.0-py3-none-any.whl)"
+ },
+ {
+  "name": "linux-http500_index",
+  "platform": "linux",
+  "code": 2,
+  "cause": "server_error",
+  "output": "Using Python 3.12.16 environment at: /srv/app/work/linux/http500_index/v\nerror: Request failed after 3 retries in 6.0s\n  cause: Failed to fetch: http://127.0.0.1:44393/i500/simple/aaa/\n  cause: HTTP status server error (500 Internal Server Error) for url (http://127.0.0.1:44393/i500/simple/aaa/)"
+ },
+ {
+  "name": "linux-killed_sigkill",
+  "platform": "linux",
+  "code": -9,
+  "cause": "unknown",
+  "output": "Using Python 3.12.16 environment at: /srv/app/work/linux/killed_sigkill/v\nResolved 1 package in 139ms\nDownloading aaa (2.0MiB)"
+ },
+ {
+  "name": "linux-killed_sigterm",
+  "platform": "linux",
+  "code": -15,
+  "cause": "unknown",
+  "output": "Using Python 3.12.16 environment at: /srv/app/work/linux/killed_sigterm/v\nResolved 1 package in 121ms\nDownloading aaa (2.0MiB)"
+ },
+ {
+  "name": "linux-late_dry",
+  "platform": "linux",
+  "code": 2,
+  "cause": "download_broke",
+  "output": "Using Python 3.12.16 environment at: /srv/app/work/linux/late_dry/v\nResolved 2 packages in 163ms\nDownloading aaa (2.0MiB)\nDownloading bbb (12.0MiB)\nDownloading bbb (12.0MiB)\nDownloading aaa (2.0MiB)\nDownloading bbb (12.0MiB)\nDownloading aaa (2.0MiB)\nDownloading bbb (12.0MiB)\nDownloading bbb (12.0MiB)\nDownloading aaa (2.0MiB)\nDownloading aaa (2.0MiB)\nDownloading bbb (12.0MiB)\nDownloading aaa (2.0MiB)\nDownloading bbb (12.0MiB)\nDownloading aaa (2.0MiB)\nDownloading aaa (2.0MiB)\nerror: Failed to download `aaa==1.0`\n  cause: Failed to write to the distribution cache\n  cause: error decoding response body\n  cause: request or response body error\n  cause: error reading a body from connection\n  cause: end of file before message length reached"
+ },
+ {
+  "name": "linux-late_reset",
+  "platform": "linux",
+  "code": 2,
+  "cause": "download_broke",
+  "output": "Using Python 3.12.16 environment at: /srv/app/work/linux/late_reset/v\nResolved 2 packages in 315ms\nDownloading aaa (2.0MiB)\nDownloading bbb (12.0MiB)\nDownloading aaa (2.0MiB)\nDownloading bbb (12.0MiB)\nDownloading bbb (12.0MiB)\nDownloading aaa (2.0MiB)\nDownloading bbb (12.0MiB)\nDownloading bbb (12.0MiB)\nDownloading aaa (2.0MiB)\nDownloading aaa (2.0MiB)\nDownloading bbb (12.0MiB)\nDownloading aaa (2.0MiB)\nDownloading bbb (12.0MiB)\nDownloading aaa (2.0MiB)\nDownloading bbb (12.0MiB)\nerror: Failed to download `bbb==1.0`\n  cause: Failed to write to the distribution cache\n  cause: error decoding response body\n  cause: request or response body error\n  cause: error reading a body from connection\n  cause: Connection reset by peer (os error 104)"
+ },
+ {
+  "name": "linux-late_truncated",
+  "platform": "linux",
+  "code": 2,
+  "cause": "download_broke",
+  "output": "Using Python 3.12.16 environment at: /srv/app/work/linux/late_truncated/v\nResolved 2 packages in 168ms\nDownloading aaa (2.0MiB)\nDownloading bbb (12.0MiB)\nDownloading bbb (12.0MiB)\nDownloading aaa (2.0MiB)\nDownloading bbb (12.0MiB)\nDownloading aaa (2.0MiB)\nDownloading aaa (2.0MiB)\nDownloading aaa (2.0MiB)\nDownloading aaa (2.0MiB)\nDownloading bbb (12.0MiB)\nDownloading bbb (12.0MiB)\nDownloading aaa (2.0MiB)\nDownloading bbb (12.0MiB)\nDownloading aaa (2.0MiB)\nerror: Failed to download `aaa==1.0`\n  cause: Failed to write to the distribution cache\n  cause: error decoding response body\n  cause: request or response body error\n  cause: error reading a body from connection\n  cause: end of file before message length reached"
+ },
+ {
+  "name": "linux-net_conntimeout",
+  "platform": "linux",
+  "code": 2,
+  "cause": "server_no_answer",
+  "output": "Using Python 3.12.16 environment at: /srv/app/work/linux/net_conntimeout/v\nerror: Request failed after 3 retries in 21.7s\n  cause: Failed to fetch: http://10.255.255.1/simple/aaa/\n  cause: error sending request for url (http://10.255.255.1/simple/aaa/)\n  cause: operation timed out"
+ },
+ {
+  "name": "linux-net_proxy_refused",
+  "platform": "linux",
+  "code": 2,
+  "cause": "server_unreachable",
+  "output": "Using Python 3.12.16 environment at: /srv/app/work/linux/net_proxy_refused/v\nerror: Request failed after 3 retries in 6.8s\n  cause: Failed to fetch: http://pypi.example.invalid/simple/aaa/\n  cause: error sending request for url (http://pypi.example.invalid/simple/aaa/)\n  cause: client error (Connect)\n  cause: tcp connect error\n  cause: Connection refused (os error 111)"
+ },
+ {
+  "name": "linux-net_readtimeout_file",
+  "platform": "linux",
+  "code": 2,
+  "cause": "download_broke",
+  "output": "Using Python 3.12.16 environment at: /srv/app/work/linux/net_readtimeout_file/v\nResolved 1 package in 150ms\nDownloading aaa (2.0MiB)\nDownloading aaa (2.0MiB)\nDownloading aaa (2.0MiB)\nDownloading aaa (2.0MiB)\nDownloading aaa (2.0MiB)\nDownloading aaa (2.0MiB)\nDownloading aaa (2.0MiB)\nDownloading aaa (2.0MiB)\nerror: Failed to download `aaa==1.0`\n  cause: Failed to write to the distribution cache\n  cause: Failed to download distribution due to network timeout. Try increasing UV_HTTP_TIMEOUT (current value: 3s)."
+ },
+ {
+  "name": "linux-net_readtimeout_index",
+  "platform": "linux",
+  "code": 2,
+  "cause": "server_no_answer",
+  "output": "Using Python 3.12.16 environment at: /srv/app/work/linux/net_readtimeout_index/v\nerror: Request failed after 3 retries in 17.4s\n  cause: Failed to fetch: http://127.0.0.1:44393/stallidx/simple/aaa/\n  cause: error sending request for url (http://127.0.0.1:44393/stallidx/simple/aaa/)\n  cause: operation timed out"
+ },
+ {
+  "name": "linux-net_refused",
+  "platform": "linux",
+  "code": 2,
+  "cause": "server_unreachable",
+  "output": "Using Python 3.12.16 environment at: /srv/app/work/linux/net_refused/v\nerror: Request failed after 3 retries in 6.7s\n  cause: Failed to fetch: http://127.0.0.1:59455/simple/aaa/\n  cause: error sending request for url (http://127.0.0.1:59455/simple/aaa/)\n  cause: client error (Connect)\n  cause: tcp connect error\n  cause: Connection refused (os error 111)"
+ },
+ {
+  "name": "linux-net_unknownhost",
+  "platform": "linux",
+  "code": 2,
+  "cause": "server_not_found",
+  "output": "Using Python 3.12.16 environment at: /srv/app/work/linux/net_unknownhost/v\nerror: Request failed after 3 retries in 5.9s\n  cause: Failed to fetch: http://no-such-host.invalid/simple/aaa/\n  cause: error sending request for url (http://no-such-host.invalid/simple/aaa/)\n  cause: client error (Connect)\n  cause: dns error\n  cause: error resolving DNS\n  cause: failed to lookup address information: Name or service not known"
+ },
+ {
+  "name": "linux-perm_cache",
+  "platform": "linux",
+  "code": 2,
+  "cause": "no_permission",
+  "output": "error: Failed to inspect Python interpreter from provided path at `/srv/app/mnt/perm_cache/v`\n  cause: Failed to query Python interpreter\n  cause: Permission denied (os error 13) at path \"/srv/app/mnt/perm_cache/cache/.tmp3newg5\""
+ },
+ {
+  "name": "linux-perm_readonly_fs",
+  "platform": "linux",
+  "code": 2,
+  "cause": "read_only",
+  "output": "error: Could not acquire lock\n  cause: Could not create temporary file\n  cause: Read-only file system (os error 30) at path \"/srv/app/mnt/perm_readonly_fs/cache/.tmpU0AWaE\""
+ },
+ {
+  "name": "linux-perm_site_packages",
+  "platform": "linux",
+  "code": 2,
+  "cause": "no_permission",
+  "output": "Using Python 3.12.16 environment at: /srv/app/mnt/perm_site_packages/v\nResolved 1 package in 100ms\nDownloading aaa (2.0MiB)\n Downloaded aaa\nPrepared 1 package in 24ms\nerror: Failed to install: aaa-1.0-py3-none-any.whl (aaa==1.0)\n  cause: Failed to create directory `/srv/app/mnt/perm_site_packages/v/lib/python3.12/site-packages/aaa-1.0.dist-info`\n  cause: failed to create directory `/srv/app/mnt/perm_site_packages/v/lib/python3.12/site-packages/aaa-1.0.dist-info`: Permission denied (os error 13)"
+ },
+ {
+  "name": "linux-perm_venv_parent",
+  "platform": "linux",
+  "code": 2,
+  "cause": "no_permission",
+  "output": "Using CPython 3.12.16 interpreter at: /srv/app/python\nCreating virtual environment at: /srv/app/mnt/perm_venv_parent/locked/v\nerror: Failed to create virtual environment\n  cause: failed to create directory `/srv/app/mnt/perm_venv_parent/locked/v`: Permission denied (os error 13)"
+ },
+ {
+  "name": "linux-py_broken_exe",
+  "platform": "linux",
+  "code": 2,
+  "cause": "python",
+  "output": "error: Failed to inspect Python interpreter from provided path at `/srv/app/work/linux/py_broken/python`\n  cause: Failed to query Python interpreter at `/srv/app/work/linux/py_broken/python`\n  cause: Exec format error (os error 8)"
+ },
+ {
+  "name": "linux-py_download_404",
+  "platform": "linux",
+  "code": 2,
+  "cause": "file_missing",
+  "output": "error: Failed to download `http://127.0.0.1:44393/i404/simple/20261215/cpython-3.12.16%2B20261215-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz`\n  cause: HTTP status client error (404 Not Found) for url (http://127.0.0.1:44393/i404/simple/20261215/cpython-3.12.16%2B20261215-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz)"
+ },
+ {
+  "name": "linux-py_download_blocked",
+  "platform": "linux",
+  "code": 2,
+  "cause": "python",
+  "output": "error: No interpreter found for Python 3.99 in managed installations or search path\n\nhint: uv embeds available Python downloads and may require an update to install new versions. Consider retrying on a newer version of uv."
+ },
+ {
+  "name": "linux-py_download_refused",
+  "platform": "linux",
+  "code": 2,
+  "cause": "server_unreachable",
+  "output": "error: Request failed after 3 retries in 13.1s\n  cause: Failed to download `http://127.0.0.1:57751/20261215/cpython-3.12.16%2B20261215-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz`\n  cause: error sending request for url (http://127.0.0.1:57751/20261215/cpython-3.12.16%2B20261215-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz)\n  cause: client error (Connect)\n  cause: tcp connect error\n  cause: Connection refused (os error 111)"
+ },
+ {
+  "name": "linux-py_no_venv",
+  "platform": "linux",
+  "code": 2,
+  "cause": "python",
+  "output": "error: No virtual environment or system Python installation found for path `/srv/app/work/linux/nowhere/.venv`; run `uv venv` to create an environment"
+ },
+ {
+  "name": "linux-py_path_missing",
+  "platform": "linux",
+  "code": 2,
+  "cause": "python",
+  "output": "error: No interpreter found at path `/srv/app/work/linux/nowhere/python`"
+ },
+ {
+  "name": "linux-py_venv_orphan",
+  "platform": "linux",
+  "code": 2,
+  "cause": "python",
+  "output": "error: No virtual environment or system Python installation found for directory `/srv/app/work/linux/py_venv_orphan/v`; run `uv venv` to create an environment"
+ },
+ {
+  "name": "linux-py_version_missing",
+  "platform": "linux",
+  "code": 2,
+  "cause": "python",
+  "output": "error: No interpreter found for Python 3.99 in managed installations or search path"
+ },
+ {
+  "name": "linux-tls_expired",
+  "platform": "linux",
+  "code": 2,
+  "cause": "cert",
+  "output": "Using Python 3.12.16 environment at: /srv/app/work/linux/tls_expired/v\nerror: Failed to fetch: https://127.0.0.1:44661/ok/simple/aaa/\n  cause: error sending request for url (https://127.0.0.1:44661/ok/simple/aaa/)\n  cause: client error (Connect)\n  cause: invalid peer certificate: certificate expired: verification time 1798032053 (UNIX), but certificate is not valid after 1577923200 (220108853 seconds ago)"
+ },
+ {
+  "name": "linux-tls_self",
+  "platform": "linux",
+  "code": 2,
+  "cause": "cert_unknown_issuer",
+  "output": "Using Python 3.12.16 environment at: /srv/app/work/linux/tls_self/v\nerror: Failed to fetch: https://127.0.0.1:38683/ok/simple/aaa/\n  cause: error sending request for url (https://127.0.0.1:38683/ok/simple/aaa/)\n  cause: client error (Connect)\n  cause: invalid peer certificate: UnknownIssuer\n\nhint: Consider enabling use of system TLS certificates with the `--system-certs` command-line flag"
+ },
+ {
+  "name": "linux-tls_self_system",
+  "platform": "linux",
+  "code": 2,
+  "cause": "cert_unknown_issuer",
+  "output": "Using Python 3.12.16 environment at: /srv/app/work/linux/tls_self_system/v\nerror: Failed to fetch: https://127.0.0.1:38683/ok/simple/aaa/\n  cause: error sending request for url (https://127.0.0.1:38683/ok/simple/aaa/)\n  cause: client error (Connect)\n  cause: invalid peer certificate: UnknownIssuer"
+ },
+ {
+  "name": "linux-tls_wrongname",
+  "platform": "linux",
+  "code": 2,
+  "cause": "cert",
+  "output": "Using Python 3.12.16 environment at: /srv/app/work/linux/tls_wrongname/v\nerror: Failed to fetch: https://127.0.0.1:36317/ok/simple/aaa/\n  cause: error sending request for url (https://127.0.0.1:36317/ok/simple/aaa/)\n  cause: client error (Connect)\n  cause: invalid peer certificate: certificate not valid for name \"127.0.0.1\"; certificate is only valid for DnsName(\"other.example\")"
+ },
+ {
+  "name": "win-build_deps_offline",
+  "platform": "win32",
+  "code": 2,
+  "cause": "server_unreachable",
+  "output": "Using Python 3.12.14 environment at: C:\\app\\work\\win\\build_deps_offline\\v\nResolved 1 package in 1ms\n   Building needshatch @ file:///C:/app\nerror: Failed to build `needshatch @ file:///C:/app`\n  cause: Failed to resolve requirements from `build-system.requires`\n  cause: No solution found when resolving: `hatchling`\n  cause: Request failed after 3 retries in 13.9s\n  cause: Failed to fetch: http://127.0.0.1:51482/simple/hatchling/\n  cause: error sending request for url (http://127.0.0.1:51482/simple/hatchling/)\n  cause: client error (Connect)\n  cause: tcp connect error\n  cause: No connection could be made because the target machine actively refused it. (os error 10061)"
+ },
+ {
+  "name": "win-build_editable",
+  "platform": "win32",
+  "code": 1,
+  "cause": "build",
+  "output": "Using Python 3.12.14 environment at: C:\\app\\work\\win\\build_editable\\v\nResolved 1 package in 1ms\n   Building editablefail @ file:///C:/app\nerror: Failed to build `editablefail @ file:///C:/app`\n  cause: The build backend returned an error\n  cause: Call to `backend.build_editable` failed (exit code: 1)\n\n         [stderr]\n         compiler says no\n         Traceback (most recent call last):\n           File \"<string>\", line 11, in <module>\n           File \"C:\\app\\fixtures\\win\\projects\\editablefail\\backend.py\", line 6, in build_wheel\n             raise RuntimeError('boom')\n         RuntimeError: boom\n\nhint: Build failures usually indicate a problem with the package or the build environment"
+ },
+ {
+  "name": "win-build_missing_dep",
+  "platform": "win32",
+  "code": 1,
+  "cause": "no_version",
+  "output": "Using Python 3.12.14 environment at: C:\\app\\work\\win\\build_missing_dep\\v\nerror: Failed to download and build `nodeps==1.0`\n  cause: Failed to resolve requirements from `build-system.requires`\n  cause: No solution found when resolving: `nothing-here`\n  cause: Because nothing-here was not found in the package registry and you require nothing-here, we can conclude that your requirements are unsatisfiable."
+ },
+ {
+  "name": "win-build_noisy",
+  "platform": "win32",
+  "code": 1,
+  "cause": "build",
+  "output": "Using Python 3.12.14 environment at: C:\\app\\work\\win\\build_noisy\\v\n   Building noisybuild==1.0\nerror: Failed to build `noisybuild==1.0`\n  cause: The build backend returned an error\n  cause: Call to `backend.build_wheel` failed (exit code: 1)\n\n         [stderr]\n         error: linking with `cc` failed\n         OSError: [Errno 28] No space left on device (os error 28)\n         tcp connect error: Connection refused (os error 111)\n         invalid peer certificate: UnknownIssuer\n         HTTP status client error (403 Forbidden) for url (http://x/)\n         failed to remove file `x`: Access is denied. (os error 5)\n         No solution found when resolving dependencies\n         Failed to download `x==1`\n         No interpreter found for Python 3.99\n         Traceback (most recent call last):\n           File \"<string>\", line 11, in <module>\n           File \"C:\\app\\work\\win\\build_noisy\\cache\\sdists-v11\\index\\863945f521d7e6bb\\noisybuild\\1.0\\Fk-SwdIu1_5MTBEa\\src\\backend.py\", line 6, in build_wheel\n             raise RuntimeError('boom')\n         RuntimeError: boom\n\nhint: Build failures usually indicate a problem with the package or the build environment"
+ },
+ {
+  "name": "win-build_sdist",
+  "platform": "win32",
+  "code": 1,
+  "cause": "build",
+  "output": "Using Python 3.12.14 environment at: C:\\app\\work\\win\\build_sdist\\v\n   Building failbuild==1.0\nerror: Failed to build `failbuild==1.0`\n  cause: The build backend returned an error\n  cause: Call to `backend.build_wheel` failed (exit code: 1)\n\n         [stderr]\n         compiler says no\n         Traceback (most recent call last):\n           File \"<string>\", line 11, in <module>\n           File \"C:\\app\\work\\win\\build_sdist\\cache\\sdists-v11\\index\\863945f521d7e6bb\\failbuild\\1.0\\LcuUcKThwi875WDU\\src\\backend.py\", line 6, in build_wheel\n             raise RuntimeError('boom')\n         RuntimeError: boom\n\nhint: Build failures usually indicate a problem with the package or the build environment"
+ },
+ {
+  "name": "win-ctrlc_build",
+  "platform": "win32",
+  "code": 3221225786,
+  "cause": "stop",
+  "output": "Using Python 3.12.14 environment at: C:\\app\\work\\win\\ctrlc_build\\v\n   Building slowbuild==1.0"
+ },
+ {
+  "name": "win-ctrlc_download",
+  "platform": "win32",
+  "code": 3221225786,
+  "cause": "stop",
+  "output": "Using Python 3.12.14 environment at: C:\\app\\work\\win\\ctrlc_download\\v\nResolved 1 package in 9ms\nDownloading aaa (2.0MiB)"
+ },
+ {
+  "name": "win-ctrlc_resolve",
+  "platform": "win32",
+  "code": 3221225786,
+  "cause": "stop",
+  "output": "Using Python 3.12.14 environment at: C:\\app\\work\\win\\ctrlc_resolve\\v"
+ },
+ {
+  "name": "win-direct_url_404",
+  "platform": "win32",
+  "code": 1,
+  "cause": "file_missing",
+  "output": "Using Python 3.12.14 environment at: C:\\app\\work\\win\\direct_url_404\\v\nerror: Failed to download `aaa @ http://127.0.0.1:52582/f404/files/aaa-1.0-py3-none-any.whl`\n  cause: Failed to fetch: http://127.0.0.1:52582/f404/files/aaa-1.0-py3-none-any.whl\n  cause: HTTP status client error (404 Not Found) for url (http://127.0.0.1:52582/f404/files/aaa-1.0-py3-none-any.whl)"
+ },
+ {
+  "name": "win-fit_name",
+  "platform": "win32",
+  "code": 1,
+  "cause": "no_version",
+  "output": "Using Python 3.12.14 environment at: C:\\app\\work\\win\\fit_name\\v\nerror: No solution found when resolving dependencies\n  cause: Because no-such-package-here was not found in the package registry and you require no-such-package-here, we can conclude that your requirements are unsatisfiable."
+ },
+ {
+  "name": "win-fit_no_index",
+  "platform": "win32",
+  "code": 1,
+  "cause": "no_version",
+  "output": "Using Python 3.12.14 environment at: C:\\app\\work\\win\\fit_no_index\\v\nerror: No solution found when resolving dependencies\n  cause: Because aaa was not found in the provided package locations and you require aaa, we can conclude that your requirements are unsatisfiable.\n\nhint: Packages were unavailable because index lookups were disabled and no additional package locations were provided (try: `--find-links <uri>`)"
+ },
+ {
+  "name": "win-fit_offline",
+  "platform": "win32",
+  "code": 1,
+  "cause": "offline",
+  "output": "Using Python 3.12.14 environment at: C:\\app\\work\\win\\fit_offline\\v\nerror: No solution found when resolving dependencies\n  cause: Because aaa was not found in the cache and you require aaa, we can conclude that your requirements are unsatisfiable.\n\nhint: Packages were unavailable because the network was disabled. When the network is disabled, registry packages may only be read from the cache."
+ },
+ {
+  "name": "win-fit_platform",
+  "platform": "win32",
+  "code": 1,
+  "cause": "no_version",
+  "output": "Using Python 3.12.14 environment at: C:\\app\\work\\win\\fit_platform\\v\nerror: No solution found when resolving dependencies\n  cause: Because otherplat==1.0 has no wheels with a matching platform tag (e.g., `win_amd64`) and only otherplat==1.0 is available, we can conclude that all versions of otherplat cannot be used.\n         And because you require otherplat, we can conclude that your requirements are unsatisfiable.\n\nhint: Wheels are available for `otherplat` (v1.0) on the following platform: `macosx_11_0_arm64`"
+ },
+ {
+  "name": "win-fit_requires_python",
+  "platform": "win32",
+  "code": 1,
+  "cause": "no_version",
+  "output": "Using Python 3.12.14 environment at: C:\\app\\work\\win\\fit_requires_python\\v\nerror: No solution found when resolving dependencies\n  cause: Because needsnewpy==1.0 requires Python >=3.99 and only needsnewpy==1.0 is available, we can conclude that all versions of needsnewpy cannot be used.\n         And because you require needsnewpy, we can conclude that your requirements are unsatisfiable."
+ },
+ {
+  "name": "win-fit_version",
+  "platform": "win32",
+  "code": 1,
+  "cause": "no_version",
+  "output": "Using Python 3.12.14 environment at: C:\\app\\work\\win\\fit_version\\v\nerror: No solution found when resolving dependencies\n  cause: Because there is no version of aaa==9.9 and you require aaa==9.9, we can conclude that your requirements are unsatisfiable."
+ },
+ {
+  "name": "win-http401_file",
+  "platform": "win32",
+  "code": 2,
+  "cause": "access_refused",
+  "output": "Using Python 3.12.14 environment at: C:\\app\\work\\win\\http401_file\\v\nResolved 1 package in 12ms\nerror: Failed to download `aaa==1.0`\n  cause: Failed to fetch: http://127.0.0.1:52582/f401/files/aaa-1.0-py3-none-any.whl\n  cause: HTTP status client error (401 Unauthorized) for url (http://127.0.0.1:52582/f401/files/aaa-1.0-py3-none-any.whl)"
+ },
+ {
+  "name": "win-http401_index",
+  "platform": "win32",
+  "code": 1,
+  "cause": "access_refused",
+  "output": "Using Python 3.12.14 environment at: C:\\app\\work\\win\\http401_index\\v\nerror: No solution found when resolving dependencies\n  cause: Because aaa was not found in the package registry and you require aaa, we can conclude that your requirements are unsatisfiable.\n\nhint: An index URL (http://127.0.0.1:52582/i401/simple) could not be queried due to a lack of valid authentication credentials (401 Unauthorized)"
+ },
+ {
+  "name": "win-http403_file",
+  "platform": "win32",
+  "code": 2,
+  "cause": "access_refused",
+  "output": "Using Python 3.12.14 environment at: C:\\app\\work\\win\\http403_file\\v\nResolved 1 package in 9ms\nerror: Failed to download `aaa==1.0`\n  cause: Failed to fetch: http://127.0.0.1:52582/f403/files/aaa-1.0-py3-none-any.whl\n  cause: HTTP status client error (403 Forbidden) for url (http://127.0.0.1:52582/f403/files/aaa-1.0-py3-none-any.whl)"
+ },
+ {
+  "name": "win-http403_index",
+  "platform": "win32",
+  "code": 1,
+  "cause": "access_refused",
+  "output": "Using Python 3.12.14 environment at: C:\\app\\work\\win\\http403_index\\v\nerror: No solution found when resolving dependencies\n  cause: Because aaa was not found in the package registry and you require aaa, we can conclude that your requirements are unsatisfiable.\n\nhint: An index (http://127.0.0.1:52582/i403/simple) returned a 403 Forbidden error. Check that the index URL is correct and the credentials are valid."
+ },
+ {
+  "name": "win-http404_file",
+  "platform": "win32",
+  "code": 1,
+  "cause": "file_missing",
+  "output": "Using Python 3.12.14 environment at: C:\\app\\work\\win\\http404_file\\v\nResolved 1 package in 8ms\nerror: Failed to download `aaa==1.0`\n  cause: Failed to fetch: http://127.0.0.1:52582/f404/files/aaa-1.0-py3-none-any.whl\n  cause: HTTP status client error (404 Not Found) for url (http://127.0.0.1:52582/f404/files/aaa-1.0-py3-none-any.whl)"
+ },
+ {
+  "name": "win-http404_index",
+  "platform": "win32",
+  "code": 1,
+  "cause": "no_version",
+  "output": "Using Python 3.12.14 environment at: C:\\app\\work\\win\\http404_index\\v\nerror: No solution found when resolving dependencies\n  cause: Because aaa was not found in the package registry and you require aaa, we can conclude that your requirements are unsatisfiable."
+ },
+ {
+  "name": "win-http500_file",
+  "platform": "win32",
+  "code": 2,
+  "cause": "server_error",
+  "output": "Using Python 3.12.14 environment at: C:\\app\\work\\win\\http500_file\\v\nResolved 1 package in 10ms\nerror: Failed to download `aaa==1.0`\n  cause: Request failed after 3 retries in 8.0s\n  cause: Failed to fetch: http://127.0.0.1:52582/f500/files/aaa-1.0-py3-none-any.whl\n  cause: HTTP status server error (500 Internal Server Error) for url (http://127.0.0.1:52582/f500/files/aaa-1.0-py3-none-any.whl)"
+ },
+ {
+  "name": "win-http500_index",
+  "platform": "win32",
+  "code": 2,
+  "cause": "server_error",
+  "output": "Using Python 3.12.14 environment at: C:\\app\\work\\win\\http500_index\\v\nerror: Request failed after 3 retries in 8.2s\n  cause: Failed to fetch: http://127.0.0.1:52582/i500/simple/aaa/\n  cause: HTTP status server error (500 Internal Server Error) for url (http://127.0.0.1:52582/i500/simple/aaa/)"
+ },
+ {
+  "name": "win-killed_stop_process",
+  "platform": "win32",
+  "code": 4294967295,
+  "cause": "unknown",
+  "output": "Using Python 3.12.14 environment at: C:\\app\\work\\win\\killed_stop_process\\v\nResolved 1 package in 8ms\nDownloading aaa (2.0MiB)"
+ },
+ {
+  "name": "win-killed_taskkill",
+  "platform": "win32",
+  "code": 1,
+  "cause": "unknown",
+  "output": "Using Python 3.12.14 environment at: C:\\app\\work\\win\\killed_taskkill\\v\nResolved 1 package in 9ms\nDownloading aaa (2.0MiB)"
+ },
+ {
+  "name": "win-killed_terminateprocess",
+  "platform": "win32",
+  "code": 1,
+  "cause": "unknown",
+  "output": "Using Python 3.12.14 environment at: C:\\app\\work\\win\\killed_terminateprocess\\v\nResolved 1 package in 8ms\nDownloading aaa (2.0MiB)"
+ },
+ {
+  "name": "win-late_dry",
+  "platform": "win32",
+  "code": 2,
+  "cause": "download_broke",
+  "output": "Using Python 3.12.14 environment at: C:\\app\\work\\win\\late_dry\\v\nResolved 2 packages in 16ms\nDownloading aaa (2.0MiB)\nDownloading bbb (12.0MiB)\nDownloading aaa (2.0MiB)\nDownloading bbb (12.0MiB)\nDownloading aaa (2.0MiB)\nDownloading bbb (12.0MiB)\nDownloading aaa (2.0MiB)\nDownloading aaa (2.0MiB)\nDownloading aaa (2.0MiB)\nDownloading aaa (2.0MiB)\nDownloading bbb (12.0MiB)\nDownloading bbb (12.0MiB)\nDownloading bbb (12.0MiB)\nDownloading aaa (2.0MiB)\nerror: Failed to download `aaa==1.0`\n  cause: Failed to write to the distribution cache\n  cause: error decoding response body\n  cause: request or response body error\n  cause: error reading a body from connection\n  cause: end of file before message length reached"
+ },
+ {
+  "name": "win-late_reset",
+  "platform": "win32",
+  "code": 2,
+  "cause": "download_broke",
+  "output": "Using Python 3.12.14 environment at: C:\\app\\work\\win\\late_reset\\v\nResolved 2 packages in 19ms\nDownloading aaa (2.0MiB)\nDownloading bbb (12.0MiB)\nDownloading bbb (12.0MiB)\nDownloading aaa (2.0MiB)\nDownloading bbb (12.0MiB)\nDownloading aaa (2.0MiB)\nDownloading bbb (12.0MiB)\nDownloading bbb (12.0MiB)\nDownloading bbb (12.0MiB)\nDownloading aaa (2.0MiB)\nDownloading aaa (2.0MiB)\nDownloading bbb (12.0MiB)\nDownloading aaa (2.0MiB)\nDownloading aaa (2.0MiB)\nDownloading bbb (12.0MiB)\nerror: Failed to download `bbb==1.0`\n  cause: Failed to write to the distribution cache\n  cause: error decoding response body\n  cause: request or response body error\n  cause: error reading a body from connection\n  cause: An existing connection was forcibly closed by the remote host. (os error 10054)"
+ },
+ {
+  "name": "win-late_truncated",
+  "platform": "win32",
+  "code": 2,
+  "cause": "download_broke",
+  "output": "Using Python 3.12.14 environment at: C:\\app\\work\\win\\late_truncated\\v\nResolved 2 packages in 18ms\nDownloading aaa (2.0MiB)\nDownloading bbb (12.0MiB)\nDownloading aaa (2.0MiB)\nDownloading bbb (12.0MiB)\nDownloading bbb (12.0MiB)\nDownloading aaa (2.0MiB)\nDownloading bbb (12.0MiB)\nDownloading bbb (12.0MiB)\nDownloading aaa (2.0MiB)\nDownloading aaa (2.0MiB)\nDownloading aaa (2.0MiB)\nDownloading bbb (12.0MiB)\nDownloading aaa (2.0MiB)\nDownloading bbb (12.0MiB)\nDownloading bbb (12.0MiB)\nerror: Failed to download `bbb==1.0`\n  cause: Failed to write to the distribution cache\n  cause: error decoding response body\n  cause: request or response body error\n  cause: error reading a body from connection\n  cause: end of file before message length reached"
+ },
+ {
+  "name": "win-net_conntimeout",
+  "platform": "win32",
+  "code": 2,
+  "cause": "server_no_answer",
+  "output": "Using Python 3.12.14 environment at: C:\\app\\work\\win\\net_conntimeout\\v\nerror: Request failed after 3 retries in 23.6s\n  cause: Failed to fetch: http://10.255.255.1/simple/aaa/\n  cause: error sending request for url (http://10.255.255.1/simple/aaa/)\n  cause: operation timed out"
+ },
+ {
+  "name": "win-net_proxy_refused",
+  "platform": "win32",
+  "code": 2,
+  "cause": "server_unreachable",
+  "output": "Using Python 3.12.14 environment at: C:\\app\\work\\win\\net_proxy_refused\\v\nerror: Request failed after 3 retries in 18.9s\n  cause: Failed to fetch: http://pypi.example.invalid/simple/aaa/\n  cause: error sending request for url (http://pypi.example.invalid/simple/aaa/)\n  cause: client error (Connect)\n  cause: tcp connect error\n  cause: No connection could be made because the target machine actively refused it. (os error 10061)"
+ },
+ {
+  "name": "win-net_readtimeout_file",
+  "platform": "win32",
+  "code": 2,
+  "cause": "download_broke",
+  "output": "Using Python 3.12.14 environment at: C:\\app\\work\\win\\net_readtimeout_file\\v\nResolved 1 package in 11ms\nDownloading aaa (2.0MiB)\nDownloading aaa (2.0MiB)\nDownloading aaa (2.0MiB)\nDownloading aaa (2.0MiB)\nDownloading aaa (2.0MiB)\nDownloading aaa (2.0MiB)\nDownloading aaa (2.0MiB)\nDownloading aaa (2.0MiB)\nerror: Failed to download `aaa==1.0`\n  cause: Failed to write to the distribution cache\n  cause: Failed to download distribution due to network timeout. Try increasing UV_HTTP_TIMEOUT (current value: 3s)."
+ },
+ {
+  "name": "win-net_readtimeout_index",
+  "platform": "win32",
+  "code": 2,
+  "cause": "server_no_answer",
+  "output": "Using Python 3.12.14 environment at: C:\\app\\work\\win\\net_readtimeout_index\\v\nerror: Request failed after 3 retries in 19.8s\n  cause: Failed to fetch: http://127.0.0.1:52582/stallidx/simple/aaa/\n  cause: error sending request for url (http://127.0.0.1:52582/stallidx/simple/aaa/)\n  cause: operation timed out"
+ },
+ {
+  "name": "win-net_refused",
+  "platform": "win32",
+  "code": 2,
+  "cause": "server_unreachable",
+  "output": "Using Python 3.12.14 environment at: C:\\app\\work\\win\\net_refused\\v\nerror: Request failed after 3 retries in 16.2s\n  cause: Failed to fetch: http://127.0.0.1:52600/simple/aaa/\n  cause: error sending request for url (http://127.0.0.1:52600/simple/aaa/)\n  cause: client error (Connect)\n  cause: tcp connect error\n  cause: No connection could be made because the target machine actively refused it. (os error 10061)"
+ },
+ {
+  "name": "win-net_unknownhost",
+  "platform": "win32",
+  "code": 2,
+  "cause": "server_not_found",
+  "output": "Using Python 3.12.14 environment at: C:\\app\\work\\win\\net_unknownhost\\v\nerror: Request failed after 3 retries in 7.6s\n  cause: Failed to fetch: http://no-such-host.invalid/simple/aaa/\n  cause: error sending request for url (http://no-such-host.invalid/simple/aaa/)\n  cause: client error (Connect)\n  cause: dns error\n  cause: error resolving DNS\n  cause: No such host is known. (os error 11001)"
+ },
+ {
+  "name": "win-perm_cache",
+  "platform": "win32",
+  "code": 2,
+  "cause": "no_permission",
+  "output": "error: Could not acquire lock\n  cause: failed to open file `C:\\app\\work\\win\\perm_cache\\cache\\.lock`: Access is denied. (os error 5)"
+ },
+ {
+  "name": "win-perm_site_packages",
+  "platform": "win32",
+  "code": 2,
+  "cause": "no_permission",
+  "output": "Using Python 3.12.14 environment at: C:\\app\\work\\win\\perm_site_packages\\v\nResolved 1 package in 11ms\nDownloading aaa (2.0MiB)\n Downloaded aaa\nPrepared 1 package in 7ms\nerror: Failed to install: aaa-1.0-py3-none-any.whl (aaa==1.0)\n  cause: Failed to create directory `C:\\app\\work\\win\\perm_site_packages\\v\\Lib\\site-packages\\aaa`\n  cause: failed to create directory `C:\\app\\work\\win\\perm_site_packages\\v\\Lib\\site-packages\\aaa`: Access is denied. (os error 5)"
+ },
+ {
+  "name": "win-perm_venv_parent",
+  "platform": "win32",
+  "code": 2,
+  "cause": "no_permission",
+  "output": "Using CPython 3.12.14 interpreter at: C:\\app\\.venv\\Scripts\\python.exe\nCreating virtual environment at: C:\\app\\work\\win\\perm_venv_parent\\locked\\v\nerror: Failed to create virtual environment\n  cause: failed to create directory `C:\\app\\work\\win\\perm_venv_parent\\locked\\v`: Access is denied. (os error 5)"
+ },
+ {
+  "name": "win-py_broken_exe",
+  "platform": "win32",
+  "code": 2,
+  "cause": "python",
+  "output": "error: Failed to inspect Python interpreter from provided path at `C:\\app\\work\\win\\py_broken\\python.exe`\n  cause: Failed to query Python interpreter at `C:\\app\\work\\win\\py_broken\\python.exe`\n  cause: This version of %1 is not compatible with the version of Windows you're running. Check your computer's system information and then contact the software publisher. (os error 216)"
+ },
+ {
+  "name": "win-py_download_404",
+  "platform": "win32",
+  "code": 2,
+  "cause": "file_missing",
+  "output": "error: Failed to download `http://127.0.0.1:51474/i404/simple/20261215/cpython-3.12.16%2B20261215-x86_64-pc-windows-msvc-install_only_stripped.tar.gz`\n  cause: HTTP status client error (404 Not Found) for url (http://127.0.0.1:51474/i404/simple/20261215/cpython-3.12.16%2B20261215-x86_64-pc-windows-msvc-install_only_stripped.tar.gz)"
+ },
+ {
+  "name": "win-py_download_blocked",
+  "platform": "win32",
+  "code": 2,
+  "cause": "python",
+  "output": "error: No interpreter found for Python 3.99 in managed installations, search path, or registry\n\nhint: uv embeds available Python downloads and may require an update to install new versions. Consider retrying on a newer version of uv."
+ },
+ {
+  "name": "win-py_download_refused",
+  "platform": "win32",
+  "code": 2,
+  "cause": "server_unreachable",
+  "output": "error: Request failed after 3 retries in 13.6s\n  cause: Failed to download `http://127.0.0.1:51518/20261215/cpython-3.12.16%2B20261215-x86_64-pc-windows-msvc-install_only_stripped.tar.gz`\n  cause: error sending request for url (http://127.0.0.1:51518/20261215/cpython-3.12.16%2B20261215-x86_64-pc-windows-msvc-install_only_stripped.tar.gz)\n  cause: client error (Connect)\n  cause: tcp connect error\n  cause: No connection could be made because the target machine actively refused it. (os error 10061)"
+ },
+ {
+  "name": "win-py_no_venv",
+  "platform": "win32",
+  "code": 2,
+  "cause": "python",
+  "output": "error: No virtual environment or system Python installation found for path `C:\\app\\work\\win\\nowhere\\.venv`; run `uv venv` to create an environment"
+ },
+ {
+  "name": "win-py_path_missing",
+  "platform": "win32",
+  "code": 2,
+  "cause": "python",
+  "output": "error: No interpreter found at path `C:\\app\\work\\win\\nowhere\\python.exe`"
+ },
+ {
+  "name": "win-py_venv_orphan",
+  "platform": "win32",
+  "code": 2,
+  "cause": "python",
+  "output": "error: No virtual environment or system Python installation found for directory `C:\\app\\work\\win\\py_venv_orphan\\v`; run `uv venv` to create an environment"
+ },
+ {
+  "name": "win-py_version_missing",
+  "platform": "win32",
+  "code": 2,
+  "cause": "python",
+  "output": "error: No interpreter found for Python 3.99 in managed installations, search path, or registry"
+ },
+ {
+  "name": "win-tls_expired",
+  "platform": "win32",
+  "code": 2,
+  "cause": "cert",
+  "output": "Using Python 3.12.14 environment at: C:\\app\\work\\win\\tls_expired\\v\nerror: Failed to fetch: https://127.0.0.1:52594/ok/simple/aaa/\n  cause: error sending request for url (https://127.0.0.1:52594/ok/simple/aaa/)\n  cause: client error (Connect)\n  cause: invalid peer certificate: certificate expired: verification time 1798030834 (UNIX), but certificate is not valid after 1577923200 (220107634 seconds ago)"
+ },
+ {
+  "name": "win-tls_self",
+  "platform": "win32",
+  "code": 2,
+  "cause": "cert_unknown_issuer",
+  "output": "Using Python 3.12.14 environment at: C:\\app\\work\\win\\tls_self\\v\nerror: Failed to fetch: https://127.0.0.1:52583/ok/simple/aaa/\n  cause: error sending request for url (https://127.0.0.1:52583/ok/simple/aaa/)\n  cause: client error (Connect)\n  cause: invalid peer certificate: UnknownIssuer\n\nhint: Consider enabling use of system TLS certificates with the `--system-certs` command-line flag"
+ },
+ {
+  "name": "win-tls_self_system",
+  "platform": "win32",
+  "code": 2,
+  "cause": "cert_unknown_issuer",
+  "output": "Using Python 3.12.14 environment at: C:\\app\\work\\win\\tls_self_system\\v\nerror: Failed to fetch: https://127.0.0.1:52583/ok/simple/aaa/\n  cause: error sending request for url (https://127.0.0.1:52583/ok/simple/aaa/)\n  cause: client error (Connect)\n  cause: invalid peer certificate: UnknownIssuer"
+ },
+ {
+  "name": "win-tls_wrongname",
+  "platform": "win32",
+  "code": 2,
+  "cause": "cert",
+  "output": "Using Python 3.12.14 environment at: C:\\app\\work\\win\\tls_wrongname\\v\nerror: Failed to fetch: https://127.0.0.1:52590/ok/simple/aaa/\n  cause: error sending request for url (https://127.0.0.1:52590/ok/simple/aaa/)\n  cause: client error (Connect)\n  cause: invalid peer certificate: certificate not valid for name \"127.0.0.1\"; certificate is only valid for DnsName(\"other.example\")"
+ },
+ {
+  "name": "win-use_dir_is_cwd",
+  "platform": "win32",
+  "code": 2,
+  "cause": "file_in_use",
+  "output": "Using Python 3.12.14 environment at: C:\\app\\work\\win\\use_dir_is_cwd\\v\nResolved 1 package in 29ms\nPrepared 1 package in 5ms\nerror: failed to remove directory `C:\\app\\work\\win\\use_dir_is_cwd\\v\\Lib\\site-packages\\ccc\\sub`: The process cannot access the file because it is being used by another process. (os error 32)"
+ },
+ {
+  "name": "win-use_loaded_pyd",
+  "platform": "win32",
+  "code": 2,
+  "cause": "file_in_use",
+  "output": "Using Python 3.12.14 environment at: C:\\app\\work\\win\\use_loaded_pyd\\v\nResolved 1 package in 7ms\nPrepared 1 package in 5ms\nerror: failed to remove file `C:\\app\\work\\win\\use_loaded_pyd\\v\\Lib\\site-packages\\ccc/_ext.pyd`: Access is denied. (os error 5)"
+ },
+ {
+  "name": "win-use_open_datafile",
+  "platform": "win32",
+  "code": 2,
+  "cause": "file_in_use",
+  "output": "Using Python 3.12.14 environment at: C:\\app\\work\\win\\use_open_datafile\\v\nResolved 1 package in 8ms\nPrepared 1 package in 5ms\nerror: failed to remove file `C:\\app\\work\\win\\use_open_datafile\\v\\Lib\\site-packages\\ccc/data.txt`: The process cannot access the file because it is being used by another process. (os error 32)"
+ },
+ {
+  "name": "win-use_running_entrypoint_exe",
+  "platform": "win32",
+  "code": 2,
+  "cause": "file_in_use",
+  "output": "Using Python 3.12.14 environment at: C:\\app\\work\\win\\use_running_entrypoint_exe\\v\nResolved 1 package in 7ms\nPrepared 1 package in 4ms\nerror: failed to remove file `C:\\app\\work\\win\\use_running_entrypoint_exe\\v\\Lib\\site-packages\\../../Scripts/ccc-run.exe`: Access is denied. (os error 5)"
+ },
+ {
+  "name": "win-use_venv_clear_open_file",
+  "platform": "win32",
+  "code": 2,
+  "cause": "file_in_use",
+  "output": "Using CPython 3.12.14 interpreter at: C:\\app\\.venv\\Scripts\\python.exe\nCreating virtual environment at: C:\\app\\work\\win\\use_venv_clear_open_file\\v\nerror: Failed to create virtual environment\n  cause: failed to remove directory `C:\\app\\work\\win\\use_venv_clear_open_file\\v\\Lib`: The process cannot access the file because it is being used by another process. (os error 32)"
+ },
+ {
+  "name": "win-use_venv_clear_python_running",
+  "platform": "win32",
+  "code": 2,
+  "cause": "file_in_use",
+  "output": "Using CPython 3.12.14 interpreter at: C:\\app\\.venv\\Scripts\\python.exe\nCreating virtual environment at: C:\\app\\work\\win\\use_venv_clear_python_running\\v\nerror: Failed to create virtual environment\n  cause: failed to remove directory `C:\\app\\work\\win\\use_venv_clear_python_running\\v\\Scripts`: Access is denied. (os error 5)"
+ }
+]

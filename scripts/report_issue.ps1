@@ -304,6 +304,49 @@ function Read-Log([string]$path) {
   } finally { $fs.Dispose() }
 }
 
+# The text a setup step printed, made safe to publish: the localm folder becomes
+# <localm>, other paths outside Windows keep only their last name, and addresses
+# outside the public package servers keep only scheme and host.
+function Shorten-SetupOutput([string]$t, [string]$root) {
+  $ic = [System.Text.RegularExpressions.RegexOptions]::IgnoreCase
+  $t = [regex]::Replace($t, 'file:/{2,}[^\s"''`<>)]+', [System.Text.RegularExpressions.MatchEvaluator]{ param($m)
+      '`' + [uri]::UnescapeDataString(($m.Value -replace '^file:(//(?=/)|/{2,}(?=[A-Za-z]:))', '')) + '`' })
+  $labels = @(@($root, '<localm>'), @($env:TEMP, '<temp>'), @($env:USERPROFILE, '~'))
+  foreach ($pair in $labels) {
+    $folder = $pair[0]
+    if (-not $folder -or $folder.Length -le 3) { continue }
+    foreach ($v in @($folder, $folder.Replace('\', '/'), $folder.Replace('\', '\\'))) {
+      $t = [regex]::Replace($t, [regex]::Escape($v), $pair[1], $ic)
+    }
+  }
+  $t = [regex]::Replace($t, '(?i)\b(https?://)([^\s/"''`<>)]+)([^\s"''`<>)]*)', [System.Text.RegularExpressions.MatchEvaluator]{ param($m)
+      $server = $m.Groups[2].Value -replace '^.*@', ''
+      $public = 'pypi.org', 'files.pythonhosted.org', 'download.pytorch.org', 'download-r2.pytorch.org', 'github.com', 'objects.githubusercontent.com', 'release-assets.githubusercontent.com', 'huggingface.co'
+      if ($public -contains $server) { $m.Groups[1].Value + $server + ($m.Groups[3].Value -replace '[?#].*$', '') } else { $m.Groups[1].Value + $server } })
+  $leaf = [System.Text.RegularExpressions.MatchEvaluator]{ param($m)
+      $path = $m.Value
+      if ($path -match '^(?i)[`"]?[A-Z]:[\\/](Windows|Program Files)') { return $path }
+      $quote = ''
+      if ($path[0] -eq '"' -or $path[0] -eq '`') { $quote = [string]$path[0]; $path = $path.Trim($path[0]) }
+      $quote + '<folder>\' + ($path.TrimEnd('\', '/', ':', ',', '.') -split '[\\/]')[-1] + $quote }
+  $t = [regex]::Replace($t, '([`"])(?:[A-Za-z]:|~)[\\/][^`"\r\n]*\1', $leaf)
+  # A folder name may hold spaces when a separator follows it.
+  return [regex]::Replace($t, '(?<![A-Za-z0-9>])(?:[A-Za-z]:|~)[\\/](?:[^\\/\r\n"''`<>|:]*[^\\/\r\n"''`<>|:\s][\\/])*[^\s"''`<>|]*', $leaf)
+}
+
+$repo = Split-Path -Parent $PSScriptRoot
+$failLog = Join-Path $repo '.localm-setup-failure.log'
+if (Test-Path -LiteralPath $failLog) {
+  try {
+    $failed = (Scrub (Shorten-SetupOutput (Read-Log $failLog) $repo)).Trim()
+    $room = [Math]::Max(1000, 59300 - $body.Length)
+    if ($failed.Length -gt $room) { $failed = "(The beginning was cut to fit.)`n" + $failed.Substring($failed.Length - $room) }
+  } catch {
+    $failed = 'The output of the failed step was left out because it could not be read or cleaned.'
+  }
+  $body = $body.Replace("## How it was filed", "## What the failed step printed`n$fence`n" + $failed + "`n$fence`n`n## How it was filed")
+}
+
 if ($logPath -and (Test-Path -LiteralPath $logPath)) {
   try {
     $log = Read-Log (Resolve-Path -LiteralPath $logPath).ProviderPath

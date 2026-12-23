@@ -95,6 +95,8 @@ QUESTIONS: tuple = (
     Question("replace-venv", "n"),
     Question("venv-lockers", "y", platforms=("win32",)),
     Question("venv-retry", "y"),
+    Question("step-retry", "y"),
+    Question("step-retry-unsure", "n"),
     Question("keep-data", "y"),
     Question("data-offline", "1", (("1", "stop"), ("2", "choose"))),
     Question("data-folder", "1", (("1", "portable"), ("2", "custom"))),

@@ -63,6 +63,8 @@ MANIFEST_NAME = ".localm-install.json"
 PENDING_NAME = ".localm-uninstall-pending"
 JOURNAL_NAME = ".localm-setup-journal"
 SETUP_TMP_NAME = ".localm-setup-tmp"
+#: Where setup keeps the output of a failed step for the problem report.
+SETUP_FAILURE_NAME = ".localm-setup-failure.log"
 HOME_CFG_NAME = _home_cfg.NAME
 PORTABLE_HOME = "home"
 SCHEMA_VERSION = 3
@@ -1787,7 +1789,7 @@ def _plan(root: Path, m: Optional[dict], *, purge_data: bool,
     # Scratch files setup.bat keeps in the clone while it runs, and the files that
     # name the running processes.
     from localm import procs
-    for scratch in (root / SETUP_TMP_NAME, root / procs.FOLDER):
+    for scratch in (root / SETUP_TMP_NAME, root / procs.FOLDER, root / SETUP_FAILURE_NAME):
         if scratch.exists() or _is_link(scratch):
             items.append(_Item(scratch, "data-entry", "remove"))
 

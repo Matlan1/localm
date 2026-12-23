@@ -11,6 +11,23 @@ permanent public record of what shipped and are never rewritten; the in-progress
 
 ## [Unreleased]
 
+### Changed
+
+- When a step of setup fails, setup now says why and what to do (no connection, a
+  download that broke off, a file in use, a full disk, a package that does not
+  build, and more) and asks "Try again?". It tries once by itself only where
+  waiting can help. A setup that works looks as before.
+- A problem report after a failed setup now holds what the failed step printed,
+  with your folder names, package-index addresses and account name removed, and
+  `report-issue.bat` / `report-issue.sh` run by hand attaches it too.
+
+### Fixed
+
+- The setup window: on a new install, "Yes, send it" now sends the report.
+- Windows setup no longer counts a program that crashed as a successful step.
+- Running setup again after a failed install no longer leaves a half-installed
+  package.
+
 ## [0.3.7b1] - 2026-12-23
 
 ### Security

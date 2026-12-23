@@ -1,0 +1,248 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""scripts/setup_failure.py: the cause of a failed uv step, what setup says about
+it, and the record kept for the report."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "scripts" / "setup_failure.py"
+CASES = json.loads((ROOT / "tests" / "fixtures" / "setup_failures.json").read_text(encoding="utf-8"))
+
+
+def _load():
+    spec = importlib.util.spec_from_file_location("setup_failure_under_test", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+sf = _load()
+
+
+@pytest.mark.parametrize("case", CASES, ids=[c["name"] for c in CASES])
+def test_recorded_uv_failure_is_named(case):
+    assert sf.classify(case["output"], case["code"], case["platform"]) == case["cause"]
+
+
+def test_a_build_backends_own_output_decides_nothing():
+    text = ("error: Failed to build `noisy==1.0`\n"
+            "  cause: The build backend returned an error\n"
+            "  cause: Call to `b.build_wheel` failed (exit status: 1)\n\n"
+            "         [stderr]\n"
+            "         OSError: [Errno 28] No space left on device (os error 28)\n"
+            "         invalid peer certificate: UnknownIssuer\n")
+    assert sf.classify(text, 1, "linux") == "build"
+
+
+def test_a_line_uv_broke_over_two_lines_is_read_as_one():
+    text = ("error: Request failed after 3 retries\n"
+            "  cause: No connection could be made because the target machine actively refused it. (os error\n"
+            "         10061)\n")
+    assert sf.classify(text, 2, "win32") == "server_unreachable"
+
+
+@pytest.mark.parametrize("platform,number,cause", [
+    ("win32", 112, "no_space"), ("win32", 39, "no_space"), ("linux", 39, "unknown"),
+    ("darwin", 28, "no_space"), ("darwin", 61, "server_unreachable"), ("linux", 61, "unknown"),
+])
+def test_error_numbers_are_read_per_platform(platform, number, cause):
+    text = f"error: Failed to install\n  cause: something (os error {number})\n"
+    assert sf.classify(text, 2, platform) == cause
+
+
+@pytest.mark.parametrize("code", [130, -2, 0xC000013A, 0xC000013A - (1 << 32)])
+def test_a_person_stopping_it_is_no_failure(code):
+    assert sf.classify("error: anything", code) == "stop"
+    assert sf.action("stop") == sf.EXIT_STOP
+    assert sf.describe("stop", "") == ""
+
+
+def test_only_a_broken_download_and_an_unanswered_server_are_tried_without_asking():
+    causes = {c["cause"] for c in CASES} | {"file_missing", "unknown"}
+    assert {c for c in causes if sf.action(c) == sf.EXIT_AUTO} == {"download_broke", "server_no_answer"}
+    assert sf.action("download_broke", again=True) == sf.EXIT_ASK_YES
+    assert sf.action("cert_unknown_issuer") == sf.EXIT_CERT
+    assert sf.action("cert_unknown_issuer", again=True) == sf.EXIT_ASK_NO
+    assert sf.action("unknown") == sf.EXIT_ASK_NO
+
+
+def _case(name):
+    return next(c for c in CASES if c["name"] == name)
+
+
+def _said(name, **kwargs):
+    case = _case(name)
+    return sf.describe(case["cause"], case["output"], platform=case["platform"], **kwargs)
+
+
+def test_the_words_for_a_server_that_cannot_be_reached():
+    assert _said("win-net_refused") == ("Setup cannot reach 127.0.0.1. Check your internet connection, "
+                                        "VPN or proxy, then press Enter to go on.")
+
+
+def test_the_words_for_a_download_that_broke_off():
+    assert _said("win-late_truncated") == ("The download broke off. Trying once more; finished packages "
+                                           "are kept.")
+    assert _said("win-late_truncated", again=True) == "The download broke off again."
+
+
+def test_the_words_name_the_file_and_fall_back_to_a_program(monkeypatch):
+    monkeypatch.setattr(sf, "_holders", lambda path: [])
+    assert _said("win-use_loaded_pyd") == "A program is holding _ext.pyd. Close it, then press Enter to go on."
+    monkeypatch.setattr(sf, "_holders", lambda path: ["python.exe"])
+    assert _said("win-use_loaded_pyd").startswith("python.exe is holding _ext.pyd.")
+
+
+def test_the_words_for_a_package_that_does_not_build_name_the_right_way_to_report():
+    offered = _said("win-build_sdist")
+    assert offered.startswith("failbuild could not be built.")
+    assert offered.endswith("answer y. If not, please send the report that setup offers next, "
+                            "it helps us fix this.")
+    assert _said("win-build_sdist", offer=False).endswith(
+        "please send a report with report-issue.bat, it helps us fix this.")
+    unattended = _said("linux-build_sdist", yes=True)
+    assert "answer y" not in unattended
+    assert unattended.endswith("please send a report with report-issue.sh, it helps us fix this.")
+
+
+def test_the_words_for_no_version_and_an_unknown_error():
+    assert _said("win-fit_version").startswith("The package server has no version of aaa for this system. "
+                                               "Please send the report that setup offers next")
+    unknown = sf.describe("unknown", "error: something new\n  cause: never seen before\n")
+    assert unknown.splitlines()[0] == "Setup does not recognise this error. This is the error:"
+    assert "never seen before" in unknown
+
+
+def test_nothing_the_words_say_names_the_maintainer():
+    for case in CASES:
+        said = sf.describe(case["cause"], case["output"], platform=case["platform"])
+        assert "maintainer" not in said.lower(), case["name"]
+
+
+def test_clean_text_keeps_the_last_drawing_of_a_redrawn_line():
+    assert sf.clean_text("\x1b[1m10%\r100%\x1b[0m\n\x1b[2K\x1b[31merror\x1b[0m: x\n") == "100%\nerror: x"
+
+
+def test_rows_already_on_screen_are_left_out():
+    before = ["Setup", "", "Installing localm ...", ""]
+    after = before[:3] + ["error: x", "  cause: y"]
+    assert sf.since(before, after) == (["error: x", "  cause: y"], False)
+    assert sf.since(before, ["only the end"]) == (["only the end"], True)
+
+
+def _helper(*args, env=None):
+    return subprocess.run([sys.executable, "-I", "-S", str(SCRIPT), *args], capture_output=True,
+                          text=True, encoding="utf-8", errors="replace", timeout=120, env=env)
+
+
+def _fails(message, code=2):
+    return [sys.executable, "-c",
+            f"import sys; sys.stderr.write({message!r}); sys.exit({code})"]
+
+
+REFUSED = ("error: Request failed after 3 retries\n  cause: Failed to fetch: http://127.0.0.1:9/simple/x/\n"
+           "  cause: client error (Connect)\n")
+
+
+def test_probe_starts():
+    assert _helper("probe").returncode == 0
+
+
+def test_a_command_that_works_says_nothing_and_writes_nothing(tmp_path):
+    log = tmp_path / "home" / "bug-reports" / "setup-failure.log"
+    result = _helper("run", "--log", str(log), "--step", "Installing", "--",
+                     sys.executable, "-c", "print('done')")
+    assert (result.returncode, result.stdout.strip(), log.exists()) == (0, "done", False)
+
+
+def test_a_failed_command_is_named_recorded_and_still_shown(tmp_path):
+    log = tmp_path / "home" / "bug-reports" / "setup-failure.log"
+    result = _helper("run", "--log", str(log), "--step", "Installing localm", "--", *_fails(REFUSED))
+    assert result.returncode == sf.EXIT_ASK_YES, result.stderr
+    assert "client error (Connect)" in result.stderr
+    assert "Setup cannot reach 127.0.0.1." in result.stdout
+    written = log.read_text(encoding="utf-8")
+    assert "=== setup step: Installing localm" in written
+    assert "exit code: 2" in written and "cause: server_unreachable" in written
+    assert "http://127.0.0.1:9/simple/x/" in written
+
+
+def test_each_failed_step_is_added_to_the_record(tmp_path):
+    log = tmp_path / "log"
+    for step in ("one", "two"):
+        _helper("run", "--log", str(log), "--step", step, "--", *_fails(REFUSED))
+    written = log.read_text(encoding="utf-8")
+    assert written.index("=== setup step: one") < written.index("=== setup step: two")
+
+
+def test_a_quiet_step_shows_nothing_until_it_fails(tmp_path):
+    log = tmp_path / "log"
+    worked = _helper("run", "--log", str(log), "--step", "s", "--quiet", "--",
+                     sys.executable, "-c", "import sys; print('out'); sys.stderr.write('err')")
+    assert (worked.returncode, worked.stdout, worked.stderr) == (0, "", "")
+    failed = _helper("run", "--log", str(log), "--step", "s", "--quiet", "--", *_fails(REFUSED))
+    assert failed.returncode == sf.EXIT_ASK_YES
+    assert "client error (Connect)" in failed.stderr
+
+
+def test_a_log_that_cannot_be_written_is_said_and_the_command_still_ran(tmp_path):
+    blocked = tmp_path / "a-file"
+    blocked.write_text("x", encoding="utf-8")
+    result = _helper("run", "--log", str(blocked / "log"), "--step", "s", "--", *_fails(REFUSED))
+    assert result.returncode == sf.EXIT_ASK_YES
+    assert sf.NOT_RECORDED in result.stdout
+    assert "client error (Connect)" in result.stderr
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a pseudo-terminal is the Linux and macOS path")
+def test_relay_under_a_terminal(tmp_path):
+    import pty
+    import termios
+
+    log = tmp_path / "log"
+    child = [sys.executable, "-c",
+             "import os, sys; sys.stderr.write('tty %s\\n' % os.isatty(2)); "
+             "sys.stderr.write('error: x\\n  cause: client error (Connect)\\n'); sys.exit(2)"]
+    master, slave = pty.openpty()
+    try:
+        process = subprocess.Popen(
+            [sys.executable, "-I", "-S", str(SCRIPT), "run", "--log", str(log), "--step", "s",
+             "--", *child], stdin=slave, stdout=slave, stderr=slave, close_fds=True)
+        os.close(slave)
+        slave = -1
+        shown = b""
+        while True:
+            try:
+                chunk = os.read(master, 4096)
+            except OSError:
+                break
+            if not chunk:
+                break
+            shown += chunk
+        assert process.wait(timeout=60) == sf.EXIT_ASK_YES
+    finally:
+        os.close(master)
+        if slave >= 0:
+            os.close(slave)
+    assert b"tty True" in shown
+    assert "tty True" in log.read_text(encoding="utf-8")
+    assert "cause: server_unreachable" in log.read_text(encoding="utf-8")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows Restart Manager")
+def test_the_program_holding_a_file_is_named(tmp_path):
+    held = tmp_path / "held.bin"
+    held.write_bytes(b"x")
+    with open(held, "rb"):
+        assert sf._holders(str(held)), "Restart Manager named no holder"
+        assert sf._holders(str(tmp_path)), "no holder found for a folder holding it"
+    assert sf._holders(str(held)) == []

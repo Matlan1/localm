@@ -5,7 +5,12 @@
 from __future__ import annotations
 
 import contextlib
+import datetime
+import functools
+import hashlib
+import os
 import sys
+import traceback
 from pathlib import Path
 from typing import Optional
 
@@ -30,6 +35,7 @@ from localm.setup_llama.provision import (BUILD_UNUSABLE_EXIT, _provision_with_f
                                           _refuse_other_backend)
 from localm.setup_llama.rocm_cpu import installed_cpu_overlay
 import localm.setup_llama as _sl
+from localm.setup_llama import load_probe
 
 # The complete set of values --backend accepts, and the ONE place that decides
 # it. Public and module-level rather than inline in the click.Choice below,
@@ -40,6 +46,73 @@ import localm.setup_llama as _sl
 # _auto_backend, and it is the right default for a first provision.
 BACKENDS: tuple[str, ...] = ("auto", "vulkan", "cuda", "sycl", "hip", "cpu",
                                "metal", "amd-rocm")
+
+
+def _describe_build(folder: Path) -> list:
+    """Name, size, date and sha256 of the llama libraries in *folder*; no folder
+    path. A file that cannot be read is listed with the reason."""
+    lines = []
+    for lib in sorted(folder.glob("*llama*")):
+        try:
+            stat = lib.stat()
+            digest = hashlib.sha256(lib.read_bytes()).hexdigest()
+            when = datetime.datetime.fromtimestamp(stat.st_mtime).date().isoformat()
+            lines.append(f"{lib.name}: {stat.st_size} bytes, {when}, sha256 {digest}")
+        except OSError as e:
+            lines.append(f"{lib.name}: could not be read ({e.__class__.__name__})")
+    return lines
+
+
+def _record_failure(log: str, code, own_build: bool, from_dir=None, error: str = "") -> None:
+    """Append what this command printed, the last load test's whole output and,
+    for a build the user supplied, that build's libraries to *log*. A log that
+    cannot be written is said on the console."""
+    parts = [console.export_text(clear=False).strip(), error, load_probe.last_failed_output]
+    if own_build:
+        folder = Path(from_dir) if from_dir else _sl._repo_runtime_lib()
+        parts.append("Own llama.cpp build:\n" + "\n".join(_describe_build(folder)))
+    entry = (f"=== setup step: setup-llama\nwhen: {datetime.datetime.now().astimezone().isoformat(timespec='seconds')}\n"
+             f"exit code: {code}\n\n" + "\n\n".join(p for p in parts if p) + "\n\n")
+    try:
+        Path(log).parent.mkdir(parents=True, exist_ok=True)
+        with open(log, "a", encoding="utf-8", errors="replace", newline="\n") as out:
+            out.write(entry)
+    except OSError as e:
+        console.print(f"[yellow]This step's output could not be recorded "
+                      f"({e.__class__.__name__}).[/yellow]")
+
+
+def _keeps_failure(command):
+    """When $LOCALM_SETUP_FAILURE_LOG names a file (setup sets it), a run that
+    fails appends its output there for the problem report."""
+    @functools.wraps(command)
+    def run(*args, **kwargs):
+        log = os.environ.get("LOCALM_SETUP_FAILURE_LOG")
+        if not log:
+            return command(*args, **kwargs)
+        def own_build() -> bool:
+            return (bool(kwargs.get("from_dir"))
+                    or _sl._provisioned_backend(_sl._repo_runtime_lib()) == "custom")
+
+        console.record = True
+        from_dir = kwargs.get("from_dir")
+        try:
+            return command(*args, **kwargs)
+        except SystemExit as e:
+            if e.code not in (None, 0):
+                _record_failure(log, e.code, own_build(), from_dir)
+            raise
+        except (click.Abort, click.exceptions.Exit):
+            raise
+        except click.ClickException as e:
+            _record_failure(log, e.exit_code, own_build(), from_dir, e.format_message())
+            raise
+        except Exception:
+            _record_failure(log, 1, own_build(), from_dir, traceback.format_exc())
+            raise
+        finally:
+            console.record = False
+    return run
 
 
 @click.command("setup-llama", context_settings={"help_option_names": ["-h", "--help"]})
@@ -99,6 +172,7 @@ BACKENDS: tuple[str, ...] = ("auto", "vulkan", "cuda", "sycl", "hip", "cpu",
               help="Non-interactive: accept the recommended action at every prompt "
                    "(e.g. fetch the self-contained CUDA runtime). Used by the "
                    "one-click installer and for scripted setups.")
+@_keeps_failure
 def main(from_dir: Optional[str], backend: str, url: Optional[str],
          sha256: Optional[str], force: bool, tag: Optional[str],
          rollback: bool, assume_yes: bool, cuda_line: Optional[str] = None,

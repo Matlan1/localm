@@ -46,6 +46,7 @@ import platform
 import re
 import socket
 import sys
+import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -585,6 +586,103 @@ def scrub(text: str) -> str:
 
 
 # --------------------------------------------------------------------------- #
+#  The output of a setup step that failed                                      #
+# --------------------------------------------------------------------------- #
+
+#: Where setup.bat, setup.sh, the setup window and setup-llama keep the output
+#: of a failed step.
+SETUP_FAILURE_LOG = REPO_ROOT / ".localm-setup-failure.log"
+
+_PUBLIC_HOSTS = ("pypi.org", "files.pythonhosted.org", "download.pytorch.org",
+                 "download-r2.pytorch.org", "github.com", "objects.githubusercontent.com",
+                 "release-assets.githubusercontent.com", "huggingface.co")
+#: Standard system folders: a path under one of these is kept whole.
+_SYSTEM_ROOTS = ("c:/windows", "c:/program files", "/usr/", "/bin/", "/sbin/", "/lib/",  # hygiene-ok
+                 "/lib64/", "/etc/", "/opt/")
+_URL_RE = re.compile(r"(?i)\b(?:https?|socks5h?)://[^\s\"'`<>)]+")
+_INDEX_OR_PROXY_RE = re.compile(r"(?i)^(?:(?:UV|PIP)_\w*(?:INDEX|LINKS)\w*|(?:https?|all)_proxy)$")
+_QUOTED_PATH_RE = re.compile(r"([`\"])((?:[A-Za-z]:[\\/]|\\\\|/|~[\\/])[^`\"\n]*)\1")
+#: A folder name in a path, spaces allowed inside it but not at its end.
+_SEGMENT = r"[^\\/\r\n\"'`<>|:]*[^\\/\r\n\"'`<>|:\s]"
+_BARE_PATH_RE = re.compile(r"(?<![A-Za-z0-9:/\\.>_-])(?:[A-Za-z]:[\\/]|/(?=[^\s/\"'`<>|:]+/)|~[\\/])"
+                           r"(?:" + _SEGMENT + r"[\\/])*[^\s\"'`<>|]*")
+_FILE_URL_RE = re.compile(r"file:/{2,}[^\s\"'`<>)]+")
+
+
+def _file_url_path(match) -> str:
+    """The path a ``file:`` address names, decoded and in backticks."""
+    path = re.sub(r"^file:(?://(?=/)|/{2,}(?=[A-Za-z]:))", "", match.group(0))
+    return "`" + urllib.parse.unquote(path) + "`"
+
+
+def _short_url(url: str) -> str:
+    """A public host's URL without its query; any other URL as scheme and host."""
+    parts = urllib.parse.urlsplit(url)
+    host = parts.hostname or ""
+    if host in _PUBLIC_HOSTS:
+        return f"{parts.scheme}://{host}{parts.path}"
+    return f"{parts.scheme}://{host}"
+
+
+def _short_path(path: str) -> str:
+    """A system path as it is; any other absolute path as its last name."""
+    tail = ""
+    while path and path[-1] in ":,.;)]":
+        path, tail = path[:-1], path[-1] + tail
+    if path.replace("\\", "/").lower().startswith(_SYSTEM_ROOTS):
+        return path + tail
+    name = re.split(r"[\\/]", path.rstrip("\\/"))[-1]
+    return f"<folder>/{name}{tail}"
+
+
+def clean_setup_output(text: str) -> str:
+    """*text* a setup step printed, made safe to publish: the localm folder and
+    the temporary folder become labels, other paths outside the system keep only
+    their last name, package-index and proxy addresses are reduced to scheme and
+    host, and :func:`scrub` runs over the rest."""
+    for key, value in os.environ.items():
+        if _INDEX_OR_PROXY_RE.match(key):
+            for url in value.split():
+                if "://" in url:
+                    parts = urllib.parse.urlsplit(url)
+                    text = text.replace(url.rstrip("/"), f"{parts.scheme}://{parts.hostname or ''}")
+    flags = re.IGNORECASE if sys.platform == "win32" else 0
+    text = _FILE_URL_RE.sub(_file_url_path, text)
+    labels = [(str(REPO_ROOT), "<localm>"), (tempfile.gettempdir(), "<temp>")]
+    try:
+        labels.append((str(Path.home()), "~"))
+    except (OSError, RuntimeError):
+        pass  # scrub() still removes the account name from a path under a home root
+    for folder, label in labels:
+        for form in (folder, folder.replace("\\", "/"), folder.replace("\\", "\\\\")):
+            if len(form) > 3:
+                text = re.sub(re.escape(form), lambda _m, l=label: l, text, flags=flags)
+    text = _URL_RE.sub(lambda m: _short_url(m.group(0)), text)
+    text = _QUOTED_PATH_RE.sub(lambda m: m.group(1) + _short_path(m.group(2)) + m.group(1), text)
+    text = _BARE_PATH_RE.sub(lambda m: _short_path(m.group(0)), text)
+    return scrub(text)
+
+
+def setup_failure_text(room: int) -> str:
+    """The recorded output of failed setup steps, cleaned, at most *room*
+    characters with the end kept. "" when nothing was recorded; a one-line note
+    when it cannot be read or cleaned."""
+    try:
+        raw = SETUP_FAILURE_LOG.read_text(encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        return ""
+    except OSError:
+        return "The recorded output of the failed step could not be read."
+    try:
+        cleaned = clean_setup_output(raw).strip()
+    except Exception:
+        return "The output of the failed step was left out because it could not be cleaned."
+    if len(cleaned) > room:
+        cleaned = "(The beginning was cut to fit.)\n" + cleaned[-max(room, 1000):]
+    return cleaned
+
+
+# --------------------------------------------------------------------------- #
 #  Minimal, safe diagnostics                                                   #
 # --------------------------------------------------------------------------- #
 
@@ -642,12 +740,20 @@ def _digest_log(path: Path, digest_mod, max_chars: int) -> str:
     return scrub(digest.strip())[-max_chars:] if digest else ""
 
 
+def _modified(path: Path) -> float:
+    """When *path* was last written, or 0.0 when that cannot be read."""
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return 0.0
+
+
 def _newest_log(explicit: str | None = None,
-                max_chars: int = _REPORT_MAX_CHARS) -> tuple:
+                max_chars: int = _REPORT_MAX_CHARS, after: float = 0.0) -> tuple:
     """``(path, scrubbed digest, note)`` for a relevant log.
 
     Looks at an explicit path first, else the newest *.log under the clone's
-    home/logs, then home. The digest comes from localm/_log_digest.py, the same
+    home/logs, then home, written after *after* (a file time). The digest comes from localm/_log_digest.py, the same
     filter the in-app reporter uses, so records that carry chat content are
     dropped. *note* is a one-line reason when no log is attached although one
     was found (the digest module did not load, or no candidate could be read);
@@ -667,6 +773,7 @@ def _newest_log(explicit: str | None = None,
                                          reverse=True)
             except OSError:
                 continue
+        candidates = [p for p in candidates if _modified(p) >= after]
     if not candidates:
         return None, "", ""
     digest_mod = _load_log_digest()
@@ -719,7 +826,7 @@ def collect_diagnostics() -> dict:
 # --------------------------------------------------------------------------- #
 
 def build_body(summary: str, description: str, diag: dict,
-               log_path, log_tail: str, log_note: str = "") -> str:
+               log_path, log_tail: str, log_note: str = "", failure: str = "") -> str:
     """Render the editable markdown report (already-scrubbed inputs)."""
     lines = [
         f"# localm bug report: {summary}",
@@ -727,6 +834,11 @@ def build_body(summary: str, description: str, diag: dict,
         "## What happened",
         (description.strip() or "(no description given)"),
         "",
+    ]
+    if failure:
+        fence = "````" if "```" in failure else "```"
+        lines += ["## What the failed step printed", fence, failure, fence, ""]
+    lines += [
         "## How it was filed",
         "- Filed via the standalone report-issue tool (localm could not start, so "
         "the normal in-app reporter was unavailable).",
@@ -829,13 +941,15 @@ def _timestamp() -> str:
 SAVED_REPORT_PREFIX = "SAVED_REPORT="
 
 
-def send_saved(path: Path, summary: str, send_anyway: bool = False) -> int:
+def send_saved(path: Path, summary: str, send_anyway: bool = False,
+               confirmed: bool = False) -> int:
     """Send the report saved at *path* as it is, titled *summary*: the second
     step of a caller that first had the report saved (no terminal) and then
     asked whether to send it. Nothing new is built or saved. Network access off
     sends nothing and returns :data:`NET_OFF_EXIT` unless *send_anyway*; a
-    setting that cannot be read sends nothing unless *send_anyway* (no one here
-    can confirm). Returns 0 when it was sent, else 1."""
+    setting that cannot be read sends nothing unless *send_anyway* or
+    *confirmed* (the person saw this report and said yes to sending it). Returns
+    0 when it was sent, else 1."""
     try:
         body = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as e:
@@ -853,7 +967,7 @@ def send_saved(path: Path, summary: str, send_anyway: bool = False) -> int:
         print(f"  The report is saved at {path}; email it to {MAINTAINER_EMAIL} if you "
               "prefer.")
         return NET_OFF_EXIT
-    if mode is None and not send_anyway:
+    if mode is None and not (send_anyway or confirmed):
         print(f"  localm's Network access setting could not be read: {why}. No one can "
               f"confirm sending here, so nothing was sent. The report is saved at {path}; "
               f"email it to {MAINTAINER_EMAIL}.")
@@ -883,6 +997,9 @@ def main(argv=None) -> int:
                     help="send the report already saved at this path, without "
                          "building or saving another one; exits "
                          f"{NET_OFF_EXIT} when Network access is off")
+    ap.add_argument("--confirmed", action="store_true",
+                    help="with --send-saved: the person saw this report and said "
+                         "yes to sending it")
     ap.add_argument("--send-anyway", action="store_true",
                     help="send the report now, also while Network access is off: "
                          "one connection to the bug-report server for this report "
@@ -891,7 +1008,7 @@ def main(argv=None) -> int:
 
     if args.send_saved:
         return send_saved(Path(args.send_saved), args.summary.strip(),
-                          send_anyway=args.send_anyway)
+                          send_anyway=args.send_anyway, confirmed=args.confirmed)
 
     interactive = stdin_is_interactive()
 
@@ -919,9 +1036,12 @@ def main(argv=None) -> int:
     # The log gets the room the rest of the report leaves.
     room = _REPORT_MAX_CHARS - _REPORT_MARGIN_CHARS - len(
         build_body(scrub(summary), scrub(description), diag, None, "", ""))
-    log_path, log_tail, log_note = _newest_log(args.log or None, max(room, 4000))
+    failure = setup_failure_text(room - 200)
+    log_path, log_tail, log_note = _newest_log(args.log or None,
+                                               max(room - len(failure), 4000),
+                                               after=_modified(SETUP_FAILURE_LOG) if failure else 0.0)
     body = build_body(scrub(summary), scrub(description), diag, log_path, log_tail,
-                      log_note)
+                      log_note, failure)
 
     # Resolved before the preview so the destination is shown in it.
     url, token = read_proxy()

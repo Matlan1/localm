@@ -37,6 +37,7 @@ setup-gui.sh, which remove it after the window closes (exit code 42).
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import queue
@@ -457,6 +458,7 @@ def _env_for(plan: Plan) -> dict:
     same containment setup.bat's Portable option gives."""
     env = dict(os.environ)
     env["LOCALM_SETUP"] = "1"
+    env["LOCALM_SETUP_FAILURE_LOG"] = str(failure_log())
     if _CERTS["system"]:
         env["UV_SYSTEM_CERTS"] = "1"
     else:
@@ -612,6 +614,7 @@ def run_steps(steps: list[Step], emit: Callable[[str], None],
     the end). A step that fails stays open in the journal; ``complete`` is written
     only when the run reaches the end."""
     failures: list[str] = []
+    _RECORDED.clear()
     for i, step in enumerate(steps):
         on_step(i, len(steps), step.label)
         if step.key:
@@ -627,6 +630,11 @@ def run_steps(steps: list[Step], emit: Callable[[str], None],
             if step.key:
                 journal(emit, "done", step.key)
     journal(emit, "complete")
+    if not failures and not _RECORDED:
+        try:
+            failure_log().unlink(missing_ok=True)
+        except OSError as e:
+            emit(f"[!] could not remove the record of an earlier failure: {e}")
     return failures, None
 
 
@@ -652,6 +660,7 @@ def contained_uv_step(plan: Plan) -> Optional[Step]:
         try:
             exe = tool.bootstrap_uv(ROOT, emit=emit)
         except tool.UvBootstrapError as e:
+            failure_tools().record(failure_log(), "Installing uv", 1, "unknown", str(e))
             raise StepFailed(str(e)) from None
         emit(f"uv is installed in the folder: {exe}")
     return Step("Installing uv into this folder", install, key="uv-portable")
@@ -733,7 +742,8 @@ def create_venv(plan: Plan, emit: Callable[[str], None]) -> None:
     attrib_tried = wait_tried = False
     while True:
         lines: list = []
-        if _run(uv_argv(*args), emit, plan, allow_fail=True, collect=lines) == 0:
+        code = _run(uv_argv(*args), emit, plan, allow_fail=True, collect=lines)
+        if code == 0:
             return
         text = "\n".join(lines)
         if _CERTS["system"] and "certificate" in text.lower():
@@ -772,6 +782,11 @@ def create_venv(plan: Plan, emit: Callable[[str], None]) -> None:
             else:
                 reason = "unknown_lock"
         emit("[!] Could not create the environment.")
+        tools = failure_tools()
+        cause = tools.classify(tools.clean_text(text), code)
+        if cause not in ("file_in_use", "unknown", "stop"):
+            for words in tools.describe(cause, text, again=True).splitlines():
+                emit("    " + words)
         if reason == "lockers_declined":
             emit("    A LocaLM process from this folder was still running and "
                  "holding .venv locked. Close it, then try again.")
@@ -787,6 +802,8 @@ def create_venv(plan: Plan, emit: Callable[[str], None]) -> None:
         # SETUP-Q: venv-retry
         if ASK is None or not ask_yes("venv-retry",
                                       "Could not create the environment. Try again?"):
+            _RECORDED.append("venv")
+            tools.record(failure_log(), "Creating .venv", code, tools.classify(text, code), text)
             raise StepFailed("the Python environment could not be created")
         attrib_tried = wait_tried = False
 
@@ -836,6 +853,76 @@ _SAVED_REPORT_PREFIX = "SAVED_REPORT="
 _NET_OFF_EXIT = 3
 
 
+def failure_tools():
+    """scripts/setup_failure.py of this clone: it names the cause of a failed uv
+    command and keeps its output for the report."""
+    name = "localm_setup_failure"
+    module = sys.modules.get(name)
+    if module is None:
+        spec_ = importlib.util.spec_from_file_location(name, _SRC / "scripts" / "setup_failure.py")
+        module = importlib.util.module_from_spec(spec_)
+        spec_.loader.exec_module(module)
+        sys.modules[name] = module
+    return module
+
+
+# Whether a step of this run has written to the record of failed steps.
+_RECORDED: list = []
+
+
+def failure_log() -> Path:
+    """Where the output of a failed step is kept for the problem report."""
+    return ROOT / ".localm-setup-failure.log"
+
+
+def run_uv(args: list[str], emit: Callable[[str], None], plan: Plan, *, step: str,
+           allow_fail: bool = False) -> int:
+    """``uv ARGS`` for the step named *step*, as :func:`_run` runs it. After a
+    failure the cause is named in the log and recorded, and the command is tried
+    again: by itself when waiting can help, else when the person says yes. Every
+    try after a failure passes ``--reinstall``. Returns 0 when it worked. When it
+    is given up: the exit code with *allow_fail*, else raises StepFailed."""
+    tools = failure_tools()
+    extra: list[str] = []
+    again = False
+    while True:
+        lines: list = []
+        code = _run(uv_argv(*args, *extra), emit, plan, allow_fail=True, collect=lines)
+        if code == 0:
+            return 0
+        text = tools.clean_text("\n".join(lines))
+        cause = tools.classify(text, code)
+        if cause == "cert_unknown_issuer" and not _CERTS["system"]:
+            again = True
+        _RECORDED.append(step)
+        if not tools.record(failure_log(), step, code, cause, text):
+            emit(tools.NOT_RECORDED)
+        words = tools.describe(cause, text, again=again, offer=not allow_fail)
+        for line in words.splitlines():
+            emit(line)
+        action = tools.action(cause, again)
+        if "--reinstall" not in args:
+            extra = ["--reinstall"]
+        if action == tools.EXIT_CERT:
+            _CERTS["system"] = False
+        if action in (tools.EXIT_AUTO, tools.EXIT_CERT):
+            again = True
+            continue
+        if action in (tools.EXIT_ASK_YES, tools.EXIT_ASK_NO) and ASK is not None:
+            if action == tools.EXIT_ASK_YES:
+                # SETUP-Q: step-retry
+                retry = ask_yes("step-retry", f"{words}\n\nTry again?")
+            else:
+                # SETUP-Q: step-retry-unsure
+                retry = ask_yes("step-retry-unsure", f"{words}\n\nTry again?")
+            if retry:
+                continue
+        if allow_fail:
+            return code
+        said = tools.describe(cause, text, again=True, yes=True)
+        raise StepFailed(" ".join(said.split()) or f"uv exited {code}")
+
+
 def reporter_script() -> Path:
     """The standalone problem reporter of this clone, scripts/report_issue.py."""
     return ROOT / "scripts" / "report_issue.py"
@@ -868,6 +955,8 @@ def report_problem(summary: str, detail: str, confirm: Callable[[str, bool], boo
             out = subprocess.run([sys.executable, str(script), "--summary", summary,
                                   "--detail", detail, *extra], cwd=str(ROOT),
                                  capture_output=True, text=True, timeout=180,
+                                 encoding="utf-8", errors="replace",
+                                 env={**os.environ, "PYTHONIOENCODING": "utf-8"},
                                  stdin=subprocess.DEVNULL,
                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         except (OSError, subprocess.SubprocessError) as e:
@@ -890,7 +979,7 @@ def report_problem(summary: str, detail: str, confirm: Callable[[str, bool], boo
     if not confirm("The report above was saved on this computer. Send it to the "
                    "maintainer now?", True):
         return code
-    code = reporter("--send-saved", saved[-1])
+    code = reporter("--send-saved", saved[-1], "--confirmed")
     if code != _NET_OFF_EXIT:
         return code
     if not confirm("Network access is off, so the report was not sent. Send this one "
@@ -993,20 +1082,22 @@ def build_steps(plan: Plan, resume: Optional[dict] = None) -> list[Step]:
             emit(line)
     steps.append(Step("Recording where data lives", data_dir, key="data-folder"))
 
+    def resumed(step: str) -> list[str]:
+        return ["--reinstall"] if step in cut_short else []
+
     def install_localm(emit):
         try:
             locked = spec.install_args(plan.extras, ROOT)
             if locked is None:
                 emit("uv.lock was not found in this folder: installing the newest "
                      "versions the project allows instead of the locked set.")
-                _run(uv_argv("pip", "install", "-p", ".venv", "-e", f".[{plan.extras}]"),
-                     emit, plan)
+                run_uv(["pip", "install", "-p", ".venv", "-e", f".[{plan.extras}]",
+                        *resumed("install-localm")], emit, plan, step="Installing LocaLM")
             else:
-                _run(uv_argv(*locked), emit, plan)
+                run_uv([*locked, *resumed("install-localm")], emit, plan,
+                       step="Installing LocaLM")
         except StepFailed as e:
-            raise StepFailed(f"{str(e).rstrip('.')}. If a LocaLM program is still running from this "
-                             "folder, close it and run setup again and pick install "
-                             "again / repair; until then this folder is partly "
+            raise StepFailed(f"{str(e).rstrip('.')}. Until then this folder is partly "
                              "updated. Your chats, settings and models are untouched."
                              ) from None
         if left and _run([str(venv_python(ROOT)), "-I", "-S", str(ROOT / "localm" / "update_mechanism"),
@@ -1016,7 +1107,8 @@ def build_steps(plan: Plan, resume: Optional[dict] = None) -> list[Step]:
 
     def install_runtime_pkg(emit):
         # Carries llama.dll + ggml inside the venv; setup-llama fills it below.
-        _run(uv_argv("pip", "install", "-p", ".venv", "-e", "./runtime"), emit, plan)
+        run_uv(["pip", "install", "-p", ".venv", "-e", "./runtime", *resumed("runtime-package")],
+               emit, plan, step="Installing the native runtime package")
     steps.append(Step("Installing the native runtime package", install_runtime_pkg,
                       key="runtime-package"))
 
@@ -1027,22 +1119,24 @@ def build_steps(plan: Plan, resume: Optional[dict] = None) -> list[Step]:
         if not spec:
             emit("No PyTorch stack needed for this backend (GGUF chat does not use it).")
             return
+        def torch_uv(args: list[str], step: str) -> int:
+            return run_uv([*args, *resumed("torch")], emit, plan, step=step, allow_fail=True)
+
         if spec == "-e .[gpu]":
-            codes = [_run(uv_argv("pip", "install", "-p", ".venv", "-e", ".[gpu,audio]"),
-                          emit, plan, allow_fail=True)]
+            codes = [torch_uv(["pip", "install", "-p", ".venv", "-e", ".[gpu,audio]"],
+                              "Installing PyTorch")]
         else:
-            codes = [_run(uv_argv("pip", "install", "-p", ".venv", *spec.split()),
-                          emit, plan, allow_fail=True)]
+            codes = [torch_uv(["pip", "install", "-p", ".venv", *spec.split()],
+                              "Installing PyTorch")]
             codes.append(_run([str(venv_python(ROOT)), "-m", "localm.hwdetect", "torch-pins",
                                "--out", TORCH_PINS_FILE], emit, plan, allow_fail=True))
-            codes.append(_run(uv_argv("pip", "install", "-p", ".venv", "-e", ".[hf,audio]",
-                                      "-c", TORCH_PINS_FILE),
-                              emit, plan, allow_fail=True))
+            codes.append(torch_uv(["pip", "install", "-p", ".venv", "-e", ".[hf,audio]",
+                                   "-c", TORCH_PINS_FILE], "Installing transformers"))
             coupled = [_run([str(venv_python(ROOT)), "-m", "localm.hwdetect", "torch-coupled",
                              "--out", TORCH_COUPLED_FILE], emit, plan, allow_fail=True)]
-            coupled.append(_run(uv_argv("pip", "install", "-p", ".venv", "-r",
-                                        TORCH_COUPLED_FILE, "-c", TORCH_PINS_FILE),
-                                emit, plan, allow_fail=True))
+            coupled.append(torch_uv(["pip", "install", "-p", ".venv", "-r",
+                                     TORCH_COUPLED_FILE, "-c", TORCH_PINS_FILE],
+                                    "Installing timm and open_clip"))
             if any(coupled):
                 emit("[!] timm / open_clip install failed. Image and CLIP models need them. "
                      "(see docs/gpu-setup.md)")
