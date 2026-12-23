@@ -2382,6 +2382,7 @@
   "web.ask.title": "Autoriser l'accès au web ?",
   "web.ask.fetch": "Le modèle veut récupérer une page web pour :",
   "web.ask.search": "Le modèle veut chercher sur le web et lire les premières pages de résultats pour :",
+  "web.ask.typed": "LocaLM va chercher sur le web et lire les premières pages de résultats pour :",
   "web.ask.remember": "Ne plus demander pendant cette session",
   "web.ask.deny": "Refuser",
   "web.ask.allow": "Autoriser",

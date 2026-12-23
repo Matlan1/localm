@@ -943,7 +943,7 @@ function appendWebAskTargets(body, call) {
   const one = Array.isArray(call) ? call[0] || {} : call || {};
   const args = one.args || {};
   const target = one.target || args.query || args.url || "";
-  const ask = one.name === "fetch_url" ? "web.ask.fetch" : "web.ask.search";
+  const ask = one.name === "fetch_url" ? "web.ask.fetch" : one.typed ? "web.ask.typed" : "web.ask.search";
   if (many) {
     body.appendChild(el("p", "", t("web.ask.many", { count: call.length })));
     const list = el("ul", "web-ask-list");

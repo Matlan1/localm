@@ -2170,6 +2170,7 @@
   "web.ask.title": "Webzugriff erlauben?",
   "web.ask.fetch": "Das Modell möchte eine Webseite abrufen für:",
   "web.ask.search": "Das Modell möchte im Web suchen und die besten Ergebnisseiten lesen für:",
+  "web.ask.typed": "LocaLM sucht im Web und liest die besten Ergebnisseiten für:",
   "web.ask.remember": "In dieser Sitzung nicht mehr fragen",
   "web.ask.deny": "Ablehnen",
   "web.ask.allow": "Erlauben",

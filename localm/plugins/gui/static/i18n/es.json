@@ -2382,6 +2382,7 @@
   "web.ask.title": "¿Permitir el acceso a la web?",
   "web.ask.fetch": "El modelo quiere obtener una página web para:",
   "web.ask.search": "El modelo quiere buscar en la web y leer las primeras páginas de resultados para:",
+  "web.ask.typed": "LocaLM buscará en la web y leerá las primeras páginas de resultados para:",
   "web.ask.remember": "No volver a preguntar en esta sesión",
   "web.ask.deny": "Denegar",
   "web.ask.allow": "Permitir",

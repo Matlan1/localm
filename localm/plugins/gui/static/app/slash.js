@@ -190,7 +190,7 @@ export async function runWebInChat(query, { offer = false } = {}) {
     const again = offer && !!services && services.chosen && services.can_change &&
       !services.own_server && !services.services.length;
     if (needsWebChoice(services) || again) {
-      const answer = await askWebServices([{ name: "web_search", target: query }], services);
+      const answer = await askWebServices([{ name: "web_search", target: query, typed: true }], services);
       if (signal.aborted) return { stopped: true, liveRow: null };
       if (answer === "deny") {
         conv.messages.push(webCallOutcomeEvent({ name: "web_search", args: { query } },

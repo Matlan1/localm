@@ -2093,6 +2093,7 @@ export const I18N_EN = {
   "web.ask.title": "Allow web access?",
   "web.ask.fetch": "The model wants to fetch a web page for:",
   "web.ask.search": "The model wants to search the web and read the top result pages for:",
+  "web.ask.typed": "LocaLM will search the web and read the top result pages for:",
   "web.ask.many": "The model wants to run these {count} web lookups at the same time:",
   "web.ask.remember": "Don't ask again this session",
   "web.ask.deny": "Deny",
