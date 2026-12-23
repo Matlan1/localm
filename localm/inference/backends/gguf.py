@@ -912,8 +912,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             # _load_native both read the same value.
             self.effective_gpu_layers = self._effective_gpu_layers()
             # A memory reading that failed raised the overhead: place the draft again.
-            if (self._reading_failed and getattr(self, "spec_source", None) == "draft"
-                    and self.draft_model_on_gpu and not self._decide_draft_placement()):
+            if self._draft_moved_after_failed_reading():
                 self.effective_gpu_layers = self._effective_gpu_layers()
             self._check_vram()
             try:

@@ -249,9 +249,10 @@ class TestLiveCeiling:
         monkeypatch.setattr(GgufWorker, "_observe_budget", lambda self: None)
         monkeypatch.setattr(GgufWorker, "_shared_gpu_bytes", staticmethod(lambda *a, **k: 7 * GIB))
         w = _worker(tmp_path)
+        w._llm._born_outside = 5
         w._start_budget_watch()
         assert w._shared_at_load == 7 * GIB
-        assert w._llm._shared_baseline_taken is True
+        assert w._llm._born_outside_at_baseline == 5
 
     def test_unreadable_vram_keeps_the_load_window(self, tmp_path, ram):
         ram["available"] = 0

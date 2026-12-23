@@ -4468,11 +4468,9 @@ class LlamaCpp:
     # Bytes of the live context the guard knowingly let be created outside video
     # memory (_init_context).
     _born_outside = 0
-    # Set by the worker's budget watch once it has read this process's shared GPU
-    # memory after the load.
-    _shared_baseline_taken = False
-    # True while the live context was made after that reading.
-    _born_after_baseline = False
+    # _born_outside of the context that was live when the worker's budget watch
+    # read this process's shared GPU memory after the load; None when not read.
+    _born_outside_at_baseline: Optional[int] = None
 
     def _recreate_slots_context(self, target: int, offload_kqv: bool) -> None:
         """Replace the context with an empty one of *target* cells for the slot
@@ -4847,7 +4845,6 @@ class LlamaCpp:
         ctx, in_ram = _alloc_guard.create_with_ram_retry(create, cp, ram_holds_kv)
         self._kv_downgraded = in_ram
         self._born_outside = _alloc_guard.born_outside
-        self._born_after_baseline = self._shared_baseline_taken
         if ctx:
             self._record_compute(marks[-1])
         return ctx

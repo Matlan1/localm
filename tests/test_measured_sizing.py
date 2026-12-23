@@ -1247,6 +1247,21 @@ def test_an_expert_placement_is_made_again_after_a_failed_reading(unread, monkey
     assert (250 * LAYERS - 100 * budget.moe_cpu_layers) * MIB + budget.kv + floor <= 14000 * MIB
 
 
+def test_a_draft_is_moved_off_before_the_placement_is_announced(unread, monkeypatch):
+    unread.spec_source = "draft"
+    unread.spec_draft_model = "draft.gguf"
+    unread.draft_model_on_gpu = True
+    monkeypatch.setattr(unread, "_plan_gpu_placement", lambda: None)
+    monkeypatch.setattr(unread, "_decide_draft_placement",
+                        lambda: setattr(unread, "draft_model_on_gpu", False) or False)
+    seen = []
+    real = unread._auto_gpu_layers_budget
+    monkeypatch.setattr(unread, "_auto_gpu_layers_budget",
+                        lambda: seen.append(unread.draft_model_on_gpu) or real())
+    unread._effective_gpu_layers()
+    assert seen == [True, False]
+
+
 def test_the_logits_rows_follow_a_context_smaller_than_the_micro_batch(unread):
     unread.n_ctx = 1024
     assert unread._logits_overhead_bytes() == _logits(1024) + (256 + 300) * MIB

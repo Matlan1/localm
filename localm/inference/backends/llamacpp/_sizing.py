@@ -1754,6 +1754,20 @@ class VramSizingMixin:
         self.draft_model_on_gpu = on_gpu
         return on_gpu
 
+    def _draft_moved_after_failed_reading(self) -> bool:
+        """Place a draft model that is on the GPU again after a memory reading
+        of this load has failed. True when it moved to the CPU, which is logged
+        at WARNING. Reads free VRAM, like :meth:`_decide_draft_placement`."""
+        if not (self._reading_failed and getattr(self, "spec_source", None) == "draft"
+                and getattr(self, "draft_model_on_gpu", False)):
+            return False
+        if self._decide_draft_placement():
+            return False
+        from localm.debuglog import logger as _dbg
+        _dbg.warning("draft model %s does not fit in VRAM beside %s; it runs on the CPU",
+                     Path(str(self.spec_draft_model)).name, Path(self.model_path).name)
+        return True
+
     def _spec_extra_vram_bytes(self) -> int:
         """VRAM the configured draft source needs beyond the main model and
         context: the MTP draft context or the draft model."""
@@ -2927,8 +2941,8 @@ class VramSizingMixin:
         measured before the context is created (``LlamaCpp.measure_compute_buffer``),
         less the part of the live context's logged one that is in video memory
         (the logged size, less what the video memory guard let be created outside
-        it when that was at the load and was not the MoE expert cache; all of the
-        target when the size was not logged),
+        it that the free figure does not already leave out, the MoE expert cache
+        not counted; all of the target when the size was not logged),
         never below 0. With *measure* False it creates no measuring context
         when the sizes measured so far give an estimate
         (``LlamaCpp.compute_buffer_estimate``). 0 when the target cannot be
@@ -2953,15 +2967,24 @@ class VramSizingMixin:
             _dbg.debug("compute buffer of the %d-token context not measured (%s)",
                        n_ctx, type(exc).__name__)
             target, live = None, None
-        outside = getattr(llm, "_born_outside", 0)
         moe = getattr(llm, "moe_cache_bytes", 0)
-        if (isinstance(outside, int) and isinstance(moe, int) and moe > 0
-                and abs(outside - moe) <= _REFUSED_CACHE_SLACK_BYTES):
-            outside = 0  # the refused buffer was the MoE expert cache
-        # Bytes created after the load's shared memory reading are already taken
-        # off the free figure (_vram_pushed_out).
-        if (live is not None and isinstance(outside, int)
-                and getattr(llm, "_born_after_baseline", False) is not True):
+
+        def compute_outside(name: str) -> Optional[int]:
+            size = getattr(llm, name, None)
+            if not isinstance(size, int):
+                return None
+            # A refused buffer of the MoE expert cache's size is that cache.
+            is_cache = (isinstance(moe, int) and moe > 0
+                        and abs(size - moe) <= _REFUSED_CACHE_SLACK_BYTES)
+            return 0 if is_cache else size
+
+        outside = compute_outside("_born_outside") or 0
+        at_load = compute_outside("_born_outside_at_baseline")
+        if at_load is not None:
+            # What was born outside after the load's shared memory reading is
+            # already taken off the free figure (_vram_pushed_out).
+            outside = min(outside, at_load)
+        if live is not None:
             live = max(0, live - outside)
         if target is None:
             if not self._compute_unmeasured_warned:
@@ -4506,6 +4529,8 @@ class VramSizingMixin:
             self._record_gpu_sizing("configured", self.n_gpu_layers)
             return self.n_gpu_layers
         budget = self._auto_gpu_layers_budget()
+        if budget is not None and self._draft_moved_after_failed_reading():
+            budget = self._auto_gpu_layers_budget()
         if budget is None:
             # Unmeasurable VRAM still needs a working default: attempt the
             # configured value. A debug line rather than a per-load console
