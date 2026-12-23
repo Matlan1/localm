@@ -59,6 +59,11 @@ def test_nothing_private_is_left_in_what_a_step_printed(reporter, monkeypatch, t
     assert "<localm>" in cleaned
 
 
+def test_a_file_address_without_spaces_gets_no_extra_quotes(reporter):
+    said = reporter.clean_setup_output("x `localm @ file:///D:/Work/clone` y")
+    assert said == "x `localm @ <folder>/clone` y"
+
+
 def test_what_setup_passed_as_detail_is_cleaned_too(reporter, monkeypatch, tmp_path, capsys):
     monkeypatch.setenv("UV_INDEX_URL", "https://packages.corp.example/tok3n-in-path/simple")
     log = tmp_path / ".localm-setup-failure.log"

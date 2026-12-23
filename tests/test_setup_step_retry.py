@@ -408,6 +408,26 @@ def test_window_a_first_broken_python_download_is_not_called_a_second(tmp_path, 
     assert "The download broke off." in said and "again." not in said
 
 
+@pytest.mark.parametrize("cause, start", [
+    ("Setup cannot reach x. Then run setup again.", "In setup, pick install again"),
+    ("x, then run setup again.", "In setup, pick install again"),
+    ("Something broke.", "Run setup again and pick install again"),
+])
+def test_window_a_failed_install_says_once_to_run_setup_again(tmp_path, monkeypatch, cause, start):
+    gui, _calls_, _asked, shown = _gui(tmp_path, monkeypatch, [], [])
+
+    def given_up(*args, **kwargs):
+        raise gui.StepFailed(cause)
+
+    monkeypatch.setattr(gui, "run_uv", given_up)
+    step = next(s for s in gui.build_steps(gui.Plan(backend="cpu")) if s.key == "install-localm")
+    with pytest.raises(gui.StepFailed) as failed:
+        step.run(shown.append)
+    said = str(failed.value)
+    assert start in said and "partly updated" in said
+    assert said.lower().count("run setup again") == 1, said
+
+
 def test_window_a_question_that_cannot_be_shown_counts_as_no(tmp_path, monkeypatch):
     gui, _calls_, _asked, _shown = _gui(tmp_path, monkeypatch, [], [])
 

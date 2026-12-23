@@ -316,7 +316,9 @@ function Shorten-SetupOutput([string]$t, [string]$root) {
       if ($m.Groups[1].Success) { '\\' } else { '' } }, $ic)
   $t = [regex]::Replace($t, 'file:/{2,}[^\s"''`<>)]+', [System.Text.RegularExpressions.MatchEvaluator]{ param($m)
       $p = $m.Value.Substring(5) -replace '^/+(?=[A-Za-z]:)', '' -replace '^////+', '//' -replace '^///(?!/)', '/'
-      '`' + [uri]::UnescapeDataString($p) + '`' })
+      $p = [uri]::UnescapeDataString($p)
+      # Backticks keep a path with spaces in one piece for the quoted-path rule.
+      if ($p.Contains(' ')) { '`' + $p + '`' } else { $p } })
   $labels = @(@($root, '<localm>'), @($env:TEMP, '<temp>'), @($env:USERPROFILE, '~'))
   foreach ($pair in $labels) {
     $folder = $pair[0]

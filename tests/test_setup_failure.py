@@ -149,6 +149,16 @@ def test_rows_already_on_screen_are_left_out():
     assert sf.join_rows(full + rows("error: x")) == "Setup\n" + "x" * 80 + "error: x"
 
 
+def test_a_rename_onto_a_file_in_use_is_named_with_that_file(monkeypatch):
+    text = ("error: Failed to install: numpy-2.5.4.whl (numpy==2.5.4)\n"
+            "  cause: failed to rename file from D:\\v\\numpy\\.tmpHK2 to "
+            "D:\\v\\numpy\\_multiarray_umath.pyd: Access is denied. (os error 5)\n")
+    assert sf.classify(text, 2, "win32") == "file_in_use"
+    monkeypatch.setattr(sf, "_holders", lambda path: ["Python"])
+    assert sf.describe("file_in_use", text, platform="win32").startswith(
+        "Python is holding _multiarray_umath.pyd.")
+
+
 def test_a_line_uv_broke_is_recorded_whole(tmp_path):
     log = tmp_path / "failed.log"
     sf.record(log, "s", 2, "unknown", "error: failed to remove file `C:\\Users\\John\n"

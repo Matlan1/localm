@@ -219,6 +219,9 @@ def classify(text: str, code: int, platform: str | None = None) -> str:
         return "access_refused"
     if errno("in_use") and re.search(r"(?i)failed to (remove (file|directory)|persist)", blob):
         return "file_in_use"
+    # Windows answers "access is denied" for a rename onto a file in use.
+    if system == "win32" and errno("denied") and "failed to rename file" in blob:
+        return "file_in_use"
     if errno("space"):
         return "no_space"
     if errno("read_only"):
@@ -257,7 +260,8 @@ def _package(blob: str) -> str:
 
 
 def _error_path(blob: str) -> str:
-    path = (_first(r"(?:remove (?:file|directory)|persist temporary file to|copy to|create directory|"
+    path = (_first(r"rename file from .+? to (.+?): ", blob)
+            or _first(r"(?:remove (?:file|directory)|persist temporary file to|copy to|create directory|"
                    r"open file|write to file) `([^`]+)`", blob)
             or _first(r'at path "([^"]+)"', blob))
     return path[4:] if path.startswith("\\\\?\\") else path

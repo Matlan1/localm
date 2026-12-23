@@ -622,8 +622,9 @@ def _file_url_path(match) -> str:
     path = match.group(0)[len("file:"):]
     path = re.sub(r"^/+(?=[A-Za-z]:)", "", path)
     path = re.sub(r"^////+", "//", path)
-    path = re.sub(r"^///(?!/)", "/", path)
-    return "`" + urllib.parse.unquote(path) + "`"
+    path = urllib.parse.unquote(re.sub(r"^///(?!/)", "/", path))
+    # Backticks keep a path with spaces in one piece for the quoted-path rule.
+    return "`" + path + "`" if " " in path else path
 
 
 def _join_wrapped(text: str) -> str:

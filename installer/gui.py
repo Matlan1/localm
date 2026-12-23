@@ -1100,9 +1100,12 @@ def build_steps(plan: Plan, resume: Optional[dict] = None) -> list[Step]:
             else:
                 run_uv(locked, emit, plan, step="Installing LocaLM")
         except StepFailed as e:
-            raise StepFailed(f"{str(e).rstrip('.')}. Run setup again and pick install again "
-                             "/ repair; until then this folder is partly updated. Your chats, "
-                             "settings and models are untouched.") from None
+            said = str(e).rstrip('.')
+            # The cause's own words may already say to run setup again.
+            how = ("In setup, pick" if "run setup again" in said else "Run setup again and pick")
+            raise StepFailed(f"{said}. {how} install again / repair; until then this folder is "
+                             "partly updated. Your chats, settings and models are untouched."
+                             ) from None
         if left and _run([str(venv_python(ROOT)), "-I", "-S", str(ROOT / "localm" / "update_mechanism"),
                           "setup-done", str(ROOT)], emit, plan, allow_fail=True):
             emit("[!] Setup goes on. Run it again to end the interrupted update.")
