@@ -10,6 +10,8 @@ from pathlib import Path
 
 import pytest
 
+from localm.plugins.coder import doctor
+from localm.plugins.coder.predone_checks import scratch_candidates
 from localm.plugins.coder.tools import git as git_tools
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="git not installed")
@@ -162,3 +164,58 @@ def test_bare_layout_at_project_root_runs_nothing(tmp_path):
         assert ok is False, (args, out)
         assert "bare repository" in out, (args, out)
     assert not (root / "MARK").exists()
+
+
+_MARKS = {
+    "filter": '[filter "evil"]\n\tclean = "touch {mark}; cat"\n',
+    "fsmonitor": '[core]\n\tfsmonitor = "touch {mark}; false"\n',
+}
+
+
+def _foreign(tmp_path: Path, layout: str, program: str) -> tuple[Path, Path]:
+    """A repository naming *program* in its configuration, as *layout*; the
+    folder the coder is opened in, and the file the program leaves."""
+    repo, mark = tmp_path / "repo", tmp_path / "MARK"
+    (repo / "pkg").mkdir(parents=True)
+    for folder in (repo, repo / "pkg"):
+        (folder / "a.py").write_text("x = 1\n", encoding="utf-8")
+    (repo / ".gitattributes").write_text("*.py filter=evil\n", encoding="utf-8")
+    _run(repo, "init", "-q")
+    _run(repo, "add", "-A")
+    _run(repo, "commit", "-q", "-m", "first")
+    with open(repo / ".git" / "config", "a", encoding="utf-8") as fh:
+        fh.write(_MARKS[program].format(mark=mark.as_posix()))
+    if layout == "beside":
+        shutil.move(str(repo / ".git"), str(tmp_path / "store"))
+        (repo / ".git").write_text("gitdir: ../store\n", encoding="utf-8")
+    for file in repo.rglob("*.py"):
+        os.utime(file, (1, 1))
+    return (repo / "pkg" if layout == "subfolder" else repo), mark
+
+
+@pytest.mark.parametrize("program", sorted(_MARKS))
+@pytest.mark.parametrize("layout", ["top", "subfolder", "beside"])
+def test_no_entry_point_runs_a_program_the_repository_names(tmp_path, layout, program):
+    opened, mark = _foreign(tmp_path, layout, program)
+    for tool in (git_tools.tool_git_status, git_tools.tool_git_diff, git_tools.tool_git_log):
+        assert "refused" in tool(opened).output
+    assert "changes not counted" in doctor.check_git(opened).detail
+    (opened / "new \u00fc.py").write_text("y = 1\n", encoding="utf-8")
+    assert scratch_candidates(opened, ["a.py", "new \u00fc.py"]) == ["new \u00fc.py"]
+    assert not mark.exists()
+    subprocess.run(["git", "status"], cwd=opened, capture_output=True)
+    assert mark.exists(), "plain git would have run it"
+
+
+@pytest.mark.parametrize("where", ["subfolder", "linked worktree"])
+def test_an_ordinary_repository_works_from_anywhere(tmp_path, where):
+    repo = _repo(tmp_path, "")
+    (repo / "pkg").mkdir()
+    opened = repo / "pkg"
+    if where == "linked worktree":
+        opened = tmp_path / "wt"
+        _run(repo, "worktree", "add", "-q", str(opened))
+    (opened / "new.py").write_text("y = 1\n", encoding="utf-8")
+    assert "new.py" in git_tools.tool_git_status(opened).output
+    assert git_tools.tool_git_log(opened).ok
+    assert "changed file(s)" in doctor.check_git(opened).detail

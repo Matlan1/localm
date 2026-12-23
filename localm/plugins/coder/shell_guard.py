@@ -1654,7 +1654,8 @@ def _repo_config_risky(dotgit: str, base: str, root: str, depth: int = 0) -> boo
         sub_git = os.path.join(sub, ".git")
         if not os.path.lexists(sub_git):
             continue
-        if depth >= _MAX_SUBMODULE_DEPTH or _repo_config_risky(sub_git, sub, root, depth + 1):
+        if depth >= _MAX_SUBMODULE_DEPTH or _repo_config_risky(
+                sub_git, sub, _repository_root(sub, root), depth + 1):
             return True
     return False
 
@@ -1672,15 +1673,50 @@ def _repo_at(d: str) -> Optional[str]:
     return None
 
 
+def _repository_root(start: str, root: str) -> str:
+    """The innermost folder that holds *root* and all of the repository git
+    uses for a command run in *start*: its work tree, the git directory a
+    ``.git`` file names and the shared one a ``commondir`` file names. *root*
+    itself when there is no repository. A part on another drive or on the
+    network is left out. Raises OSError or ValueError."""
+    d = os.path.realpath(start)
+    while (gitdir := _repo_at(d)) is None:
+        if os.path.dirname(d) == d:
+            return root
+        d = os.path.dirname(d)
+    parts = [os.path.realpath(root), d]
+    for pointer, prefix in ((gitdir, "gitdir:"), (None, "")):
+        pointer = pointer or os.path.join(gitdir, "commondir")
+        if os.path.isfile(pointer):
+            with open(pointer, encoding="utf-8", errors="replace") as fh:
+                target = fh.read().strip()[len(prefix):].strip()
+            if _network_path(target):
+                break
+            gitdir = os.path.realpath(os.path.join(os.path.dirname(pointer), target))
+            parts.append(gitdir)
+    drive = os.path.splitdrive(parts[0])[0].lower()
+    return os.path.commonpath([p for p in parts if os.path.splitdrive(p)[0].lower() == drive])
+
+
 def _git_runs_programs(start: str, root: str) -> bool:
-    """True when the repository git uses for a command run in *start* is
-    inside the project and its local configuration or hook scripts can make a
-    read command run a program, or cannot be read. The repository is looked up
-    from *start* as written and from *start* with its links resolved (git uses
-    the resolved one); either being risky makes the answer True. At each folder
-    a ``.git`` entry is used first, then the folder itself when it is a git
-    directory (a bare repository). A repository above the project is not looked
-    at."""
+    """True when the local configuration or hook scripts of the repository git
+    uses for a command run in *start* can make a read command run a program,
+    or cannot be read, wherever that repository lies: inside the project
+    *root*, above it, or where a ``.git`` file points
+    (:func:`_repository_root`)."""
+    try:
+        whole = _repository_root(start, root)
+    except (OSError, ValueError):
+        return True
+    return any(_git_runs_programs_below(start, top) for top in dict.fromkeys((root, whole)))
+
+
+def _git_runs_programs_below(start: str, root: str) -> bool:
+    """:func:`_git_runs_programs` for a repository inside *root*; False for any
+    other. The repository is looked up from *start* as written and from *start*
+    with its links resolved (git uses the resolved one); either being risky
+    makes the answer True. At each folder a ``.git`` entry is used first, then
+    the folder itself when it is a git directory (a bare repository)."""
     d = start
     while _inside(d, root):
         try:

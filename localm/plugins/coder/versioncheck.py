@@ -26,6 +26,7 @@ import threading
 from pathlib import Path
 from typing import Optional
 
+from localm.config import user_command_env
 from localm.debuglog import logger
 
 from .toolchains import LanguageContext
@@ -78,7 +79,7 @@ def release_number(version: str) -> Optional[int]:
 def _run(argv: list[str], *, cwd: str, stdin: Optional[bytes] = None) -> tuple[int, str]:
     """``(exit code, stderr + stdout)`` of *argv* run without a console window;
     raises OSError or ``subprocess.TimeoutExpired``."""
-    env = {**os.environ, "LC_ALL": "C", "LANG": "C", "LANGUAGE": "en"}
+    env = {**user_command_env(), "LC_ALL": "C", "LANG": "C", "LANGUAGE": "en"}
     done = subprocess.run(argv, input=stdin, stdin=None if stdin is not None else subprocess.DEVNULL,
                           capture_output=True, timeout=COMPILE_TIMEOUT_S, env=env,
                           creationflags=_NO_WINDOW, cwd=cwd, check=False)

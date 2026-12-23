@@ -16,6 +16,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
 
+from localm.config import user_command_env
+
 from .session_tests import test_file_kind
 
 _SCRATCH_SUFFIXES = frozenset({
@@ -27,19 +29,19 @@ LINT_IDLE_TIMEOUT_S = 120.0
 _PYTHON_SUFFIXES = (".py",)
 _JS_SUFFIXES = (".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx")
 
-_GIT_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
-def _git(cwd: Path, *args: str) -> Optional[str]:
-    """The stdout of ``git *args`` in *cwd*, or None when git is missing or
-    fails."""
-    try:
-        done = subprocess.run(
-            ["git", *args], cwd=cwd, capture_output=True, text=True, timeout=30,
-            creationflags=_GIT_NO_WINDOW)
-    except (OSError, subprocess.SubprocessError):
+def _listed(cwd: Path, *args: str) -> Optional[list[str]]:
+    """The paths ``git ls-files *args`` prints in *cwd*, relative to *cwd*, or
+    None when git is missing or fails. Runs no program the repository names:
+    ``ls-files`` compares no file contents, so it starts no filter, and the
+    hardened git starts no fsmonitor."""
+    from .tools.git import run_git
+    done = run_git(("ls-files", "-z", *args), cwd, timeout=30)
+    if done.error is not None or done.returncode != 0:
         return None
-    return done.stdout if done.returncode == 0 else None
+    return [p for p in done.stdout.split("\0") if p]
 
 
 def _read(path: Path) -> str:
@@ -61,25 +63,11 @@ def scratch_candidates(cwd: Path, written: list[str], task: str = "") -> list[st
                        if (cwd / p).is_file() and Path(p).suffix in _SCRATCH_SUFFIXES})
     if not existing:
         return []
-    status = _git(cwd, "status", "--porcelain=v1", "-uall", "--", *existing)
-    if status is None:
-        return []
-    prefix = (_git(cwd, "rev-parse", "--show-prefix") or "").strip()
-    untracked = []
-    for line in status.splitlines():
-        if not line.startswith("??"):
-            continue
-        rel = line[3:].strip().strip('"')
-        if prefix:
-            if not rel.startswith(prefix):
-                continue
-            rel = rel[len(prefix):]
-        untracked.append(rel)
+    untracked = _listed(cwd, "--others", "--exclude-standard", "--", *existing)
     if not untracked:
         return []
-    tracked = _git(cwd, "ls-files") or ""
     tracked_tests_by_dir: set[str] = {
-        Path(t).parent.as_posix() for t in tracked.splitlines() if test_file_kind(t)}
+        Path(t).parent.as_posix() for t in _listed(cwd) or [] if test_file_kind(t)}
     texts = {p: _read(cwd / p) for p in existing}
     found = []
     for rel in untracked:
@@ -213,7 +201,7 @@ def _tool_command(cwd: Path, name: str, files: list[str]) -> Optional[list[str]]
         return None
     probe = subprocess.run(
         [python, "-m", name, "--version"], cwd=cwd, capture_output=True, text=True,
-        timeout=60, creationflags=_GIT_NO_WINDOW)
+        timeout=60, creationflags=_NO_WINDOW, env=user_command_env())
     if probe.returncode != 0:
         return None
     base = [python, "-m", name]
