@@ -710,7 +710,7 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
 .svc-row { border-top: 1px solid var(--border); padding: 7px 0; }
 .svc-row:first-child { border-top: none; }
 .svc-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
-.svc-list .svc-head .svc-name { flex: 1; min-width: 190px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 0; font-size: 13px; cursor: pointer; }
+.svc-list .svc-head .svc-name { flex: 1; min-width: 110px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 0; font-size: 13px; cursor: pointer; }
 .svc-list .svc-name input { width: auto; margin: 0; }
 .svc-name b { font-weight: 600; color: var(--text-dim); }
 .svc-row.on .svc-name b { color: var(--text); }
