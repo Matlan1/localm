@@ -164,7 +164,7 @@ def _warn_off_profile(chosen: str):
     except Exception:
         return None
     if det.vendors and verdict == runtime_choice.OTHER:
-        seen = ", ".join(det.gpu_labels or [hwdetect.vendor_label(v) for v in det.vendors])
+        seen = ", ".join(setup_spec.card_names(det))
         console.print(f"[yellow]Heads up:[/yellow] [bold]{chosen}[/bold] {escape(why)}. "
                       f"This PC has: {escape(seen)}.\n"
                       "[yellow]Going on with your choice; it is tested after the download.[/yellow]")

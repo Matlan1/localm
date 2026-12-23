@@ -450,6 +450,32 @@ def test_the_real_list_is_shown_and_its_numbers_give_the_backends(tmp_path):
     assert _backend(r) == "own"
 
 
+@pytest.mark.parametrize("row, args", [
+    ("1 vulkan - x", "--backend vulkan"),
+    ("1 vulkan --keep-choice", "--backend vulkan --keep-choice"),
+    ("1 own-build - x", "--yes"),
+])
+def test_the_picked_entry_decides_the_setup_llama_options(tmp_path, row, args):
+    n, key, option = row.split(" ", 2)
+    _write_python_stub(tmp_path, hw=None, hint=None, menu=f"{n} {key} x\n2 own y\n")
+    localm = tmp_path / ".venv" / "bin" / "localm"
+    localm.write_text('#!/bin/sh\necho "CALLED $*"\n', encoding="utf-8")
+    _mark_executable(localm)
+    src = SETUP_SH.read_text(encoding="utf-8")
+    start = src.index('if [ "$LOCALM_BIN_OK" != 1 ]; then\n  # .venv/bin/localm never got installed')
+    provision = src[start:src.index("\nstep_done native-runtime", start)]
+    menu = _backend_menu_block()
+    if option.startswith("--"):
+        menu = menu.replace('BACKEND_MENU="$(cat', f'echo "{row}" > "$MENU_KEYS"\nBACKEND_MENU="$(cat', 1)
+    script = ('set -euo pipefail\nsay() { printf "%s\\n" "$*"; }\n' + _answers_ask(tmp_path, [n])
+              + _function_body("ask_pick") + 'REC=cpu\nCPU_ONLY=""\nYES=0\nSL_FORCE=""\n'
+              'LOCALM_BIN_OK=1\nSL_BACKENDS=x\n' + menu + "\n" + provision + "\n")
+    r = subprocess.run([_bash(), "-c", script], capture_output=True, text=True, cwd=tmp_path,
+                       timeout=60, env=bash_env(None))
+    assert r.returncode == 0, r.stderr
+    assert [ln for ln in r.stdout.splitlines() if "CALLED" in ln] == [f"CALLED setup-llama {args}"]
+
+
 def test_no_backend_list_is_hardcoded_in_the_menu():
     src = SETUP_SH.read_text(encoding="utf-8")
     code = "\n".join(ln for ln in src.splitlines() if not ln.lstrip().startswith("#"))

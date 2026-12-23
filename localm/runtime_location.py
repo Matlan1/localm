@@ -11,8 +11,9 @@ the answer. Imports nothing of localm.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
-from typing import Optional
+from typing import NamedTuple, Optional
 
 PACKAGE = "localm_llama_runtime"
 LOADABLE_LIBS = ("llama.dll", "libllama.so", "libllama.dylib")
@@ -20,6 +21,19 @@ LOADABLE_LIBS = ("llama.dll", "libllama.so", "libllama.dylib")
 #: The file in the runtime folder that records which backend is installed
 #: (``setup_llama.runtime_dir`` writes it and documents its format).
 BACKEND_MARKER = ".localm-backend"
+
+#: The file beside it that records the backend the user chose while a different one
+#: is installed (written and documented there too).
+CHOICE_MARKER = ".localm-backend-choice"
+
+
+class Installed(NamedTuple):
+    """The runtime installed here: its ``backend`` ("custom" for a build the user
+    supplied), the card ``family`` it was made for, and the backend the user chose
+    when that is another one (``choice``). "" for what is not recorded."""
+    backend: str = ""
+    family: str = ""
+    choice: str = ""
 
 
 def install_root() -> Path:
@@ -47,14 +61,22 @@ def provisioned_lib_dir() -> Optional[Path]:
     return d if any((d / name).exists() for name in LOADABLE_LIBS) else None
 
 
-def installed_record() -> tuple:
-    """``(backend, family)`` of the runtime installed here, from its marker:
-    ``("amd-rocm", "gfx120x")``. The family is "" when none is recorded; both are ""
-    when no runtime is installed or its marker cannot be read. Never raises."""
+def installed_record() -> Installed:
+    """What the markers in the runtime folder say about the runtime installed here;
+    an empty :class:`Installed` when none is installed or its marker cannot be read.
+    Never raises."""
     try:
         folder = provisioned_lib_dir()
         parts = (folder / BACKEND_MARKER).read_text(encoding="utf-8").split() if folder else []
     except (OSError, ImportError, AttributeError, TypeError, ValueError):
-        return "", ""
+        return Installed()
+    if not parts:
+        return Installed()
     family = next((p[4:] for p in parts[1:] if p.startswith("for=")), "")
-    return (parts[0], family) if parts else ("", "")
+    try:
+        choice = json.loads((folder / CHOICE_MARKER).read_text(encoding="utf-8"))["requested"]
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        choice = ""
+    if not isinstance(choice, str) or choice == parts[0]:
+        choice = ""
+    return Installed(parts[0], family, choice)

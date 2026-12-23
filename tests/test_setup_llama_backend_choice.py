@@ -117,6 +117,18 @@ def test_old_driver_with_yes_records_the_driver_reason(box, monkeypatch):
     assert "460.0" in choice["reason"]
 
 
+def test_keep_choice_leaves_the_record_when_the_installed_backend_is_named(box):
+    box.gpu["cuda"] = _NO_GPU
+    assert _run(["--backend", "cuda", "--force", "--yes"]).exit_code == 0
+    kept = _run(["--backend", "vulkan", "--keep-choice", "--yes"])
+    assert kept.exit_code == 0, kept.output
+    assert sl.backend_choice()["requested"] == "cuda"
+    assert "Your choice 'cuda' is not in use" in _flat(kept.output)
+    assert box.provisioned == ["cuda", "vulkan"], "nothing is downloaded again"
+    assert _run(["--backend", "vulkan", "--yes"]).exit_code == 0
+    assert sl.backend_choice() is None
+
+
 def test_choice_that_loads_clears_an_earlier_record(box):
     box.gpu["cuda"] = _NO_GPU
     assert _run(["--backend", "cuda", "--force", "--yes"]).exit_code == 0

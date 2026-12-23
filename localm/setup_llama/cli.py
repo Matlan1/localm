@@ -175,7 +175,8 @@ def main(from_dir: Optional[str], backend: str, url: Optional[str],
     if into is None and _settle(target):
         force = True
 
-    if _keeps_existing_install(target, lib_name, backend, force, assume_yes, from_dir):
+    if _keeps_existing_install(target, lib_name, backend, force, assume_yes, from_dir,
+                               keep_choice):
         return
     if not from_dir:
         _refuse_when_net_off()
@@ -436,10 +437,11 @@ def _say_staged_cuda(cuda_line: str, target: Path) -> None:
 
 
 def _keeps_existing_install(target: Path, lib_name: str, backend: str, force: bool,
-                            assume_yes: bool, from_dir: Optional[str] = None) -> bool:
+                            assume_yes: bool, from_dir: Optional[str] = None,
+                            keep_choice: bool = False) -> bool:
     """Whether the runtime already in *target* is kept, which ends the command.
     False means provisioning goes ahead; what it replaces has then been
-    printed."""
+    printed. *keep_choice* leaves a recorded choice of another backend in place."""
     already = (target / lib_name).exists()
     if already and not force:
         # Backend-aware guard: 'auto' means "give me something that works",
@@ -478,7 +480,7 @@ def _keeps_existing_install(target: Path, lib_name: str, backend: str, force: bo
                 force = True
                 console.print("[yellow]Replacing existing build...[/yellow]")
             else:
-                if want != "auto":
+                if want != "auto" and not keep_choice:
                     _accept_installed_backend(target, want)
                 else:
                     _print_pending_choice(target)

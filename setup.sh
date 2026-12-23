@@ -1050,7 +1050,9 @@ esac
 # The menu: `python -m localm.setup_spec backend-menu [cpu] --keys FILE` prints
 # the list every setup variant shows and writes one "number key" line per entry to
 # FILE: the builds setup-llama has for this OS and CPU architecture, worded for the
-# card of this machine, then "own".
+# card of this machine, then "own". A further word on a line is an option for
+# setup-llama ("--keep-choice"). "own-build" is the user's own build that is
+# installed and stays.
 MENU_KEYS=.venv/localm-menu-keys.txt
 rm -f "$MENU_KEYS"
 say ""
@@ -1061,8 +1063,9 @@ BACKEND_MENU="$(cat "$MENU_KEYS" 2>/dev/null || true)"
 BACKEND_MENU="${BACKEND_MENU//$'\r'/}"
 rm -f "$MENU_KEYS"
 BACKEND=""
+SL_OPT=""
 _last=""
-while read -r _n _k; do
+while read -r _n _k _o; do
   [ -n "$_n" ] || continue
   _last="$_n"
 done <<< "$BACKEND_MENU"
@@ -1075,8 +1078,8 @@ else
   say "     silent swap to a different backend)"
   # SETUP-Q: backend
   bpick="$(ask_pick "  Pick 1-$_last [1]: " 1 "$_last")"
-  while read -r _n _k; do
-    if [ -n "$_n" ] && [ "$_n" = "$bpick" ]; then BACKEND="$_k"; fi
+  while read -r _n _k _o; do
+    if [ -n "$_n" ] && [ "$_n" = "$bpick" ]; then BACKEND="$_k"; SL_OPT="$_o"; fi
   done <<< "$BACKEND_MENU"
   # A number the menu did not list on this machine falls back to the recommendation.
   if [ -z "$BACKEND" ]; then
@@ -1104,11 +1107,15 @@ elif [ "$BACKEND" = own ]; then
     RUNTIME_OK=0
     RETRY_HINT=".venv/bin/localm setup-llama --backend $SL_BACKENDS"
   fi
+elif [ "$BACKEND" = own-build ]; then
+  .venv/bin/localm setup-llama --yes || handle_provision_failure \
+    ".venv/bin/localm setup-llama --yes" \
+    "Checking the installed llama.cpp runtime failed during setup."
 else
   SL_YES=""
   if [ "$YES" = 1 ]; then SL_YES="--yes"; fi
   # shellcheck disable=SC2086
-  .venv/bin/localm setup-llama --backend "$BACKEND" $SL_FORCE $SL_YES || handle_provision_failure \
+  .venv/bin/localm setup-llama --backend "$BACKEND" $SL_FORCE $SL_OPT $SL_YES || handle_provision_failure \
     ".venv/bin/localm setup-llama --backend $BACKEND --force" \
     "Provisioning the native llama.cpp runtime (--backend $BACKEND) failed during setup."
 fi

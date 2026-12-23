@@ -748,15 +748,17 @@ rem  `python -m localm.setup_spec backend-menu [cpu] --keys FILE` prints the lis
 rem  every setup variant shows and writes one "number key" line per entry to FILE:
 rem  the builds setup-llama has for this OS and CPU architecture, worded for the
 rem  card of this machine, then "own". BKEY_<number> maps a picked number to its
-rem  backend.
-for /l %%i in (1,1,30) do set "BKEY_%%i="
+rem  backend, BOPT_<number> to a further setup-llama option ("--keep-choice").
+rem  "own-build" is the user's own build that is installed and stays.
+for /l %%i in (1,1,30) do set "BKEY_%%i=" & set "BOPT_%%i="
+set "SLOPT="
 set "BMAX="
 :ask_backend
 del "%STMP%\localm_menu.txt" 2>nul
 echo.
 echo  Native inference runtime ^(llama.cpp^) - press Enter for [1]:
 .venv\Scripts\python -m localm.setup_spec backend-menu %CPUONLY% --keys "%STMP%\localm_menu.txt" 2>nul
-if exist "%STMP%\localm_menu.txt" for /f "usebackq tokens=1,2" %%a in ("%STMP%\localm_menu.txt") do set "BKEY_%%a=%%b" & set "BMAX=%%a"
+if exist "%STMP%\localm_menu.txt" for /f "usebackq tokens=1,2,3" %%a in ("%STMP%\localm_menu.txt") do set "BKEY_%%a=%%b" & set "BOPT_%%a=%%c" & set "BMAX=%%a"
 del "%STMP%\localm_menu.txt" 2>nul
 set "BACKEND="
 if not defined BMAX goto backend_menu_missing
@@ -768,7 +770,7 @@ if not defined BSEL set "BSEL=1"
 call :check_pick BSEL !BMAX! || goto ask_backend
 set "BNUM=1"
 for /f "delims=0123456789" %%x in ("!BSEL!") do set "BNUM=0"
-if "!BNUM!"=="1" if defined BKEY_%BSEL% set "BACKEND=!BKEY_%BSEL%!"
+if "!BNUM!"=="1" if defined BKEY_%BSEL% set "BACKEND=!BKEY_%BSEL%!" & set "SLOPT=!BOPT_%BSEL%!"
 rem  A number the menu did not list on this machine falls back to the recommendation.
 if not defined BACKEND if "!BNUM!"=="1" echo   [!BSEL!] is not offered on this machine; using !REC!.
 if not defined BACKEND set "BACKEND=!REC!"
@@ -853,8 +855,19 @@ if /i "%BACKEND%"=="own" (
         set "RUNTIME_OK=0"
         set "PFHINT=.venv\Scripts\localm setup-llama --backend <!SLB!>"
     )
+) else if /i "%BACKEND%"=="own-build" (
+    .venv\Scripts\localm setup-llama --yes
+    if "!errorlevel!"=="3" (
+        set "RUNTIME_OK=0"
+        set "VCMISSING=1"
+        set "PFHINT=.venv\Scripts\localm setup-llama"
+    ) else if errorlevel 1 (
+        set "PFHINT=.venv\Scripts\localm setup-llama --yes"
+        set "PFDETAIL=Checking the installed llama.cpp runtime failed during setup."
+        call :provision_failed || exit /b 1
+    )
 ) else (
-    .venv\Scripts\localm setup-llama --backend %BACKEND% %SLFORCE%
+    .venv\Scripts\localm setup-llama --backend %BACKEND% %SLFORCE% %SLOPT%
     if "!errorlevel!"=="3" (
         set "RUNTIME_OK=0"
         set "VCMISSING=1"

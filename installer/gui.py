@@ -368,6 +368,7 @@ class Plan:
     plugin_deps: bool = True          # install the pip extras those need
     replace_venv: bool = False        # recreate an existing .venv
     own_build_dir: str = ""           # with backend "own": the build to copy in
+    keep_choice: bool = False         # setup-llama --keep-choice
 
     @property
     def extras(self) -> str:
@@ -1057,17 +1058,24 @@ def build_steps(plan: Plan, resume: Optional[dict] = None) -> list[Step]:
     if plan.backend != spec.OWN:
         def provision(emit):
             force = ["--force"] if "native-runtime" in cut_short else []
-            code = _run([localm_exe, "setup-llama", "--backend", plan.backend, *force],
+            args = ["--backend", plan.backend, *force]
+            if plan.keep_choice:
+                args.append("--keep-choice")
+            if plan.backend == spec.OWN_INSTALLED:
+                args = ["--yes"]
+            code = _run([localm_exe, "setup-llama", *args],
                         emit, plan, allow_fail=True, answers=True)
             if code == spec.VC_RUNTIME_ABSENT_EXIT:
                 vc_runtime_absent(localm_exe)
             if code != 0:
                 runtime_failed(
-                    emit, f'"{localm_exe}" setup-llama --backend {plan.backend} --force',
+                    emit, f'"{localm_exe}" setup-llama ' + (
+                        "--yes" if plan.backend == spec.OWN_INSTALLED
+                        else f"--backend {plan.backend} --force"),
                     f"Provisioning the native llama.cpp runtime (--backend "
                     f"{plan.backend}) failed during setup.")
             installed = installed_backend(ROOT)
-            if installed and installed != plan.backend:
+            if installed and plan.backend not in (installed, spec.OWN_INSTALLED):
                 raise StepFailed(
                     f"the {plan.backend} runtime did not load here; {installed} is "
                     f"installed and in use. Retry: \"{localm_exe}\" setup-llama "
@@ -1544,7 +1552,9 @@ class Wizard:
         self.palette = PALETTES[self.theme]
         self.machine = detect_machine()
         self.recommended = recommended_backend(self.machine)
-        self.first_backend = backend_choices(self.machine)[0][0]
+        entries = [r for r in backend_rows(self.machine) if r.key]
+        self.first_backend = entries[0].key
+        self.keep_choice_for = {r.key for r in entries if r.keep_choice}
         self.plugin_rows = plugin_choices()
         self.index = 0
         self.installing = False
@@ -1566,6 +1576,7 @@ class Wizard:
         self.backend_var = tk.StringVar(value=self.first_backend)
         # SETUP-Q: gpu-use
         self.gpu_var = tk.BooleanVar(value=spec.default_yes("gpu-use"))
+        self.backend_var.trace_add("write", self._on_backend_picked)
         # SETUP-Q: data-folder
         self.portable_var = tk.BooleanVar(
             value=spec.default_choice("data-folder") == "portable")
@@ -1834,6 +1845,10 @@ class Wizard:
         ttk.Entry(row, textvariable=self.own_dir_var, width=26).pack(side="left", padx=6)
         ttk.Button(row, text="Browse...", command=self._browse_build).pack(side="left")
         row.pack(anchor="w", pady=(6, 0), padx=(22, 0))
+
+    def _on_backend_picked(self, *_event) -> None:
+        """The GPU box is ticked for every runtime but cpu."""
+        self.gpu_var.set(self.backend_var.get() != "cpu")
 
     def _on_gpu_toggled(self) -> None:
         """CPU only selects the cpu runtime; GPU again selects the recommendation
@@ -2104,6 +2119,7 @@ class Wizard:
             plugin_deps=bool(self.deps_var.get()),
             replace_venv=bool(self.replace_venv_var.get()),
             own_build_dir=self.own_dir_var.get().strip(),
+            keep_choice=self.backend_var.get() in self.keep_choice_for,
         )
 
     def _browse_build(self) -> None:

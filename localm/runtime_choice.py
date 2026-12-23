@@ -26,13 +26,15 @@ ORDER = ("amd-rocm", "hip", "cuda", "sycl", "metal", "vulkan", "cpu")
 #: Reasons for which a build cannot use a card of this machine: no card of its maker
 #: is here, it has no code for the card, or the libraries it links do not load.
 CANNOT_RUN = frozenset({"needs-amd-rx6000", "needs-amd", "needs-nvidia", "needs-intel",
-                        "amd-no-build", "hip-no-support", "hip-needs-rocm", "nvidia-arm"})
+                        "amd-no-build", "hip-no-support", "hip-needs-rocm", "nvidia-arm",
+                        "needs-card"})
 
 
 class Build(NamedTuple):
     """One build for this machine. ``reason`` is a code, ``card`` the short name of
     the graphics card the row is about ("RX 9070 XT", "" when it has none to show),
-    ``params`` further values of the reason (``found``: the installed ROCm version)."""
+    ``params`` further values: ``found``, the installed ROCm version, and ``maker``,
+    the maker ("AMD") of a card that has no name to show."""
     key: str
     verdict: str
     reason: str
@@ -127,13 +129,13 @@ def _sycl(det, best: str) -> tuple:
 
 def _vulkan(det, best: str) -> tuple:
     if not det.vendors:
-        return OTHER, "needs-card"
+        return (UNKNOWN, "any-card") if det.other_gpus else (OTHER, "needs-card")
     linux = "-linux" if sys.platform != "win32" else ""
     return RUNS, ("driver-only" if best == "vulkan" else "driver-only-beside") + linux
 
 
 def _cpu(det, best: str) -> tuple:
-    no_card = det.gpu_state == "none" and sys.platform != "darwin"
+    no_card = det.gpu_state == "none" and not det.other_gpus and sys.platform != "darwin"
     return RUNS, "no-card" if no_card else "processor"
 
 
@@ -169,8 +171,10 @@ def judge_builds(det: hwdetect.Detection) -> list:
             verdict, reason, *rest = judge(det, best)
             extra = rest[0] if rest else {}
         covers = _AMD_COVERS.get(key)
-        card = short_card(_amd_card(det, covers) if covers
-                          else card_label(det, vendor or main_vendor(det)))
+        maker = vendor or main_vendor(det)
+        card = short_card(_amd_card(det, covers) if covers else card_label(det, maker))
+        if not card and maker in det.vendors:
+            extra = {**extra, "maker": hwdetect.vendor_label(maker)}
         rows.append(Build(key, BEST if key == best else verdict, reason, card, extra))
     rank = {BEST: 0, RUNS: 1, UNKNOWN: 2 if not unread else 1, NEEDS: 3, OTHER: 4}
     return sorted(rows, key=lambda b: rank[b.verdict])

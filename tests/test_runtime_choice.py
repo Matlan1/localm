@@ -86,6 +86,11 @@ MACHINES = {
     "UHD 620": (WIN, machine("Intel UHD Graphics 620"), """
         vulkan best driver-only | cpu runs processor | amd-rocm other needs-amd-rx6000
         hip other needs-amd | cuda other needs-nvidia | sycl other intel-older"""),
+    "UHD P630": (WIN, machine("Intel UHD Graphics P630"), """
+        vulkan best driver-only | cpu runs processor | amd-rocm other needs-amd-rx6000
+        hip other needs-amd | cuda other needs-nvidia | sycl other intel-older"""),
+    "Snapdragon X": (("win32", "arm64"), Detection(other_gpus=["Qualcomm Adreno X1-85 GPU"]), """
+        cpu best processor | vulkan unknown any-card | cuda other needs-nvidia"""),
     "no graphics card": (WIN, Detection(), """
         cpu best no-card | amd-rocm other needs-amd-rx6000 | hip other needs-amd
         cuda other needs-nvidia | sycl other needs-intel | vulkan other needs-card"""),
@@ -116,6 +121,11 @@ MACHINES = {
         LINUX, Detection(vendors=["amd"], rocm="ready"), """
         hip best hip-installed-rocm | vulkan runs driver-only-beside-linux | cpu runs processor
         cuda other needs-nvidia | sycl other needs-intel"""),
+    "Linux, RTX 4060 beside an AMD chip without a name": (
+        LINUX, Detection(vendors=["nvidia", "amd"], gpu_archs=["gfx1036"], rocm="absent",
+                         gpu_labels=["NVIDIA GeForce RTX 4060"]), """
+        cuda best nvidia-build | vulkan runs driver-only-beside-linux | cpu runs processor
+        hip needs hip-needs-rocm | sycl other needs-intel"""),
     "Linux, Arc A770": (LINUX, machine("Intel Arc A770"), """
         vulkan best driver-only-linux | cpu runs processor | sycl needs intel-needs-oneapi
         hip other needs-amd | cuda other needs-nvidia"""),
@@ -172,7 +182,8 @@ def test_the_judgement_holds_codes_and_card_names_only(on):
         for b in runtime_choice.judge_builds(det):
             assert re.fullmatch(r"[a-z0-9-]+", b.reason), b
             assert b.reason in setup_spec.REASONS
-            assert set(b.params) <= {"found"}
+            assert set(b.params) <= {"found", "maker"}
+            assert b.params.get("maker", "AMD") in ("AMD", "NVIDIA", "Intel", "Apple")
             assert b.card == "" or any(b.card in n for n in det.gpu_labels), b
 
 
@@ -243,6 +254,48 @@ def test_an_nvidia_smi_counts_unless_it_says_there_is_no_card(on, monkeypatch, t
     assert hwdetect.recommended_install_backend(det) == best
     if "RTX" in smi:
         assert det.gpu_labels == ["NVIDIA GeForce RTX 4070"]
+
+
+@pytest.mark.parametrize("said, label, card", [
+    ("Tesla T4", "NVIDIA Tesla T4", "Tesla T4"),
+    ("GRID T4-4Q", "NVIDIA GRID T4-4Q", "GRID T4-4Q"),
+    ("NVIDIA A100-SXM4-40GB", "NVIDIA A100-SXM4-40GB", "A100-SXM4-40GB"),
+])
+def test_a_card_only_nvidia_smi_knows_keeps_its_name(on, monkeypatch, said, label, card):
+    monkeypatch.setattr(hwdetect, "_win_gpu_names", lambda: ("", False))
+    monkeypatch.setattr(hwdetect, "_nvidia_smi_cards", lambda: [said])
+    monkeypatch.setattr(hwdetect.shutil, "which", lambda n: None)
+    det = hwdetect.detect()
+    assert det.vendors == ["nvidia"] and det.gpu_labels == [label]
+    text = _text(det)
+    assert f"Your graphics card: {label}\n" in text and f"also runs on your {card}," in text
+
+
+@pytest.mark.parametrize("name, other, first", [
+    ("Qualcomm(R) Adreno(TM) X1-85 GPU", ["Qualcomm Adreno X1-85 GPU"],
+     "cpu    - runs on the processor only"),
+    ("Microsoft Basic Display Adapter", [], "cpu    - no graphics card found; runs on the processor"),
+])
+def test_a_graphics_chip_localm_has_no_build_for_is_not_called_missing(on, monkeypatch, name, other,
+                                                                      first):
+    on("win32", "arm64")
+    monkeypatch.setattr(hwdetect, "_win_gpu_names", lambda: (name, True))
+    monkeypatch.setattr(hwdetect, "_nvidia_smi_cards", lambda: [])
+    monkeypatch.setattr(hwdetect.shutil, "which", lambda n: None)
+    det = hwdetect.detect()
+    assert det.other_gpus == other and hwdetect.recommended_install_backend(det) == "cpu"
+    text = _text(det)
+    assert f"[1] {first}   (recommended)" in text
+    assert ("needs a graphics card" in text) is not bool(other)
+    assert ("Your graphics card: Qualcomm Adreno X1-85 GPU" in text) is bool(other)
+
+
+def test_an_amd_chip_without_a_name_is_not_mistaken_for_the_other_card(on):
+    system, det, _ = MACHINES["Linux, RTX 4060 beside an AMD chip without a name"]
+    on(*system)
+    text = _text(det)
+    assert "Your graphics cards: NVIDIA GeForce RTX 4060, AMD graphics chip\n" in text
+    assert "hip    - runs on your AMD graphics chip once AMD's ROCm 7 or newer is installed" in text
 
 
 def test_an_nvidia_smi_that_hangs_counts_as_nvidia_within_its_limit(on, monkeypatch, tmp_path):
@@ -385,8 +438,12 @@ def test_the_processor_as_the_users_choice_comes_first_without_a_recommendation(
     assert "try it if [2] has problems" in lines[3]
 
 
+def _entries(det, **kw) -> list:
+    return [r for r in setup_spec.backend_rows(det, **kw) if r.key]
+
+
 def _first(det, installed) -> tuple:
-    row = next(r for r in setup_spec.backend_rows(det, installed=installed) if r.key)
+    row = _entries(det, installed=installed)[0]
     return row.key, row.mark
 
 
@@ -395,16 +452,26 @@ def _first(det, installed) -> tuple:
     ("RX 640", ("vulkan", ""), ("vulkan", "(installed, recommended)")),
     ("RX 9070 XT beside Intel graphics", ("vulkan", ""), ("vulkan", "(installed)")),
     ("UHD 620", ("sycl", ""), ("sycl", "(installed)")),
-    ("card not read", ("cpu", ""), ("cpu", "(installed)")),
     ("RX 9070 XT", ("amd-rocm", "gfx120x"), ("amd-rocm", "(installed, recommended)")),
-    # It cannot use the card, the card it was made for is gone, or nothing localm
-    # knows is installed.
+    # A build of the user's own stays.
+    ("RX 9070 XT", ("custom", ""), ("own-build", "(installed)")),
+    ("card not read", ("custom", ""), ("own-build", "(installed)")),
+    # A backend the user chose and did not get is offered again.
+    ("RTX 4070", ("vulkan", "", "cuda"), ("cuda", "(your earlier choice, recommended)")),
+    ("RX 9070 XT", ("vulkan", "", "hip"), ("hip", "(your earlier choice)")),
+    ("RX 580", ("cpu", "", "vulkan"), ("vulkan", "(your earlier choice, recommended)")),
+    ("card not read", ("cpu", "", "vulkan"), ("vulkan", "(your earlier choice)")),
+    # It cannot use a card, the card it was made for is gone, or nothing is installed.
+    ("RX 9070 XT", ("cpu", ""), ("amd-rocm", "(recommended)")),
+    ("card not read", ("cpu", ""), ("vulkan", "")),
+    ("no graphics card", ("cpu", ""), ("cpu", "(installed, recommended)")),
+    ("no graphics card", ("vulkan", ""), ("cpu", "(recommended)")),
+    ("RX 9070 XT", ("vulkan", "", "cuda"), ("amd-rocm", "(recommended)")),
     ("RX 580", ("hip", ""), ("vulkan", "(recommended)")),
     ("RX 640", ("amd-rocm", "gfx103x"), ("vulkan", "(recommended)")),
     ("Linux, RX 7800 XT, ROCm 6", ("hip", ""), ("vulkan", "(recommended)")),
     ("RX 9070 XT", ("cuda", "cuda-12"), ("amd-rocm", "(recommended)")),
     ("RX 5700 XT", ("amd-rocm", "gfx120x"), ("hip", "(recommended)")),
-    ("RX 9070 XT", ("custom", ""), ("amd-rocm", "(recommended)")),
     ("RX 9070 XT", ("", ""), ("amd-rocm", "(recommended)")),
 ])
 def test_a_repeated_setup_offers_the_installed_build_first(on, name, installed, first):
@@ -418,8 +485,33 @@ def test_enter_never_takes_a_build_the_list_calls_unusable(on):
         on(*system)
         builds = {b.key: b for b in runtime_choice.judge_builds(det)}
         for installed in builds:
-            first, _mark = _first(det, (installed, ""))
-            assert builds[first].reason not in runtime_choice.CANNOT_RUN, (name, installed)
+            for choice in ("", *builds):
+                first, _mark = _first(det, (installed, "", choice))
+                assert builds[first].reason not in runtime_choice.CANNOT_RUN, (name, installed, choice)
+                assert first != "cpu" or hwdetect.recommended_install_backend(det) == "cpu"
+
+
+def test_enter_leaves_a_choice_recorded_that_it_does_not_take(on):
+    """The first entry keeps the record of a choice that cannot come first; an entry
+    the user goes to and the wish for the processor do not."""
+    det = MACHINES["RX 9070 XT"][1]
+    kept = {r.key for r in _entries(det, installed=("vulkan", "", "cuda")) if r.keep_choice}
+    assert kept == {"amd-rocm"}
+    for kw in (dict(installed=("vulkan", "", "hip")), dict(installed=("vulkan", "")),
+               dict(installed=("vulkan", "", "cuda"), cpu_only=True)):
+        assert not any(r.keep_choice for r in _entries(det, **kw)), kw
+
+
+def test_a_build_of_the_users_own_is_listed_beside_the_processor_as_choice(on):
+    rows = _entries(MACHINES["RX 9070 XT"][1], installed=("custom", ""), cpu_only=True)
+    assert [(r.number, r.key) for r in rows[:3]] == [("1", "cpu"), ("2", "own-build"), ("3", "amd-rocm")]
+
+
+def test_an_installed_build_is_not_said_to_be_for_other_hardware(on):
+    rows = _entries(MACHINES["UHD 620"][1], installed=("sycl", ""))
+    assert rows[0].text == ("the build you have now; officially for Intel graphics from the "
+                            "11th generation on")
+    assert "made for Intel graphics from the 11th generation on" in _text(MACHINES["UHD 620"][1])
 
 
 def test_an_installed_build_that_cannot_run_keeps_its_mark(on):
@@ -455,14 +547,19 @@ def test_an_update_keeps_the_installed_build_whatever_is_recommended_now(on, mon
 
 def test_the_installed_record_reads_the_marker(monkeypatch, tmp_path):
     monkeypatch.setattr(runtime_location, "runtime_lib_dir", lambda: tmp_path)
-    assert runtime_location.installed_record() == ("", "")
+    assert runtime_location.installed_record() == ("", "", "")
     marker = tmp_path / runtime_location.BACKEND_MARKER
     marker.write_text("amd-rocm b1415-cpu-b13614 for=gfx120x\n", encoding="utf-8")
-    assert runtime_location.installed_record() == ("", ""), "no library, so nothing is installed"
+    assert runtime_location.installed_record() == ("", "", ""), "no library, so nothing is installed"
     (tmp_path / runtime_location.LOADABLE_LIBS[0]).touch()
-    assert runtime_location.installed_record() == ("amd-rocm", "gfx120x")
+    assert runtime_location.installed_record() == ("amd-rocm", "gfx120x", "")
     marker.write_text("vulkan\n", encoding="utf-8")
-    assert runtime_location.installed_record() == ("vulkan", "")
+    choice = tmp_path / runtime_location.CHOICE_MARKER
+    for text, read in (('{"requested": "cuda", "reason": "x"}', "cuda"),
+                       ('{"requested": "vulkan"}', ""), ("not json", ""), ("[1]", ""),
+                       ('{"requested": 5}', "")):
+        choice.write_text(text, encoding="utf-8")
+        assert runtime_location.installed_record() == ("vulkan", "", read), text
 
 
 def test_the_command_prints_the_list_and_writes_the_keys(on, monkeypatch, tmp_path, capsys):
@@ -476,6 +573,9 @@ def test_the_command_prints_the_list_and_writes_the_keys(on, monkeypatch, tmp_pa
     assert keys.read_text(encoding="ascii") == "1 amd-rocm\n2 hip\n3 vulkan\n4 cpu\n5 cuda\n6 sycl\n7 own\n"
     assert setup_spec.main(["backend-menu", "cpu", "--keys", str(keys)]) == 0
     assert keys.read_text(encoding="ascii").startswith("1 cpu\n2 amd-rocm\n")
+    monkeypatch.setattr(runtime_location, "installed_record", lambda: ("vulkan", "", "cuda"))
+    assert setup_spec.main(["backend-menu", "--keys", str(keys)]) == 0
+    assert keys.read_text(encoding="ascii").startswith("1 amd-rocm --keep-choice\n2 hip\n")
     for bad in (["backend-menu"], ["backend-menu", "vulkan", "--keys", "x"], ["backend-menu", "--keys"]):
         assert setup_spec.main(bad) == 2
 

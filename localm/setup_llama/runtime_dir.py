@@ -56,7 +56,7 @@ _BACKEND_MARKER = runtime_location.BACKEND_MARKER
 # is installed (the chosen one could not be used here), with the reason. JSON:
 # {"requested": "<backend>", "reason": "<text>"}. Kept across _clear_target, so a
 # re-provision of the installed fallback does not erase the user's choice.
-_CHOICE_MARKER = ".localm-backend-choice"
+_CHOICE_MARKER = runtime_location.CHOICE_MARKER
 
 # Prefix of the marker token that records the card family a build was chosen for.
 _FAMILY_KEY = "for="

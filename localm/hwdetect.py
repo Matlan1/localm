@@ -155,6 +155,9 @@ class Detection:
 
     # Display names of the adapters of the vendors above ("AMD Radeon RX 9070 XT").
     gpu_labels: list = field(default_factory=list)
+    # Display names of graphics chips no build but vulkan and cpu could serve
+    # (Qualcomm Adreno), whose maker is not in ``vendors``.
+    other_gpus: list = field(default_factory=list)
     # Linux with an AMD GPU: "ready" when the hip build's ROCm libraries load, "old"
     # when a ROCm is installed and they do not, "absent" without one. "" elsewhere.
     rocm: str = ""
@@ -310,6 +313,10 @@ def _adapter_label(line: str) -> str:
     return " ".join(re.sub(r"[^A-Za-z0-9 .+/()-]", " ", text).split())
 
 
+# Adapter names of graphics chips by makers outside VENDORS.
+_OTHER_GPU = re.compile(r"\badreno\b", re.I)
+
+
 def label_vendor(label: str) -> str:
     """The vendor (one of VENDORS) an adapter's display name belongs to, or ""."""
     low = label.lower()
@@ -391,7 +398,9 @@ def detect(venv: Optional[Path] = None) -> Detection:
     # Priority order, de-duplicated.
     ordered = [v for v in VENDORS if v in found]
     recommended = "vulkan" if ordered else "cpu"
-    labels = [_adapter_label(line) for line in listed.splitlines()] + list(smi_cards or [])
+    labels = [_adapter_label(line) for line in listed.splitlines()]
+    labels += [n if "nvidia" in n.lower() else f"NVIDIA {n}"
+               for n in map(_adapter_label, smi_cards or []) if n]
     rocm, rocm_version = (linux_rocm_state(venv) if "amd" in ordered and sys.platform != "win32"
                           else ("", ""))
     # probe_ok/probe_error describe the enumeration, not the conclusion, and are
@@ -402,6 +411,7 @@ def detect(venv: Optional[Path] = None) -> Detection:
                      gpu_archs=amd_gpu_archs() if "amd" in ordered else [],
                      probe_error=("" if probe_ok else probe_error),
                      gpu_labels=[n for n in labels if label_vendor(n) in ordered],
+                     other_gpus=[n for n in labels if _OTHER_GPU.search(n) and not label_vendor(n)],
                      rocm=rocm, rocm_version=rocm_version)
 
 
@@ -707,7 +717,7 @@ def amd_card_is_discrete(det: Detection) -> bool:
 
 
 # Intel graphics older than the 11th processor generation, by adapter name.
-_INTEL_OLDER = re.compile(r"\bhd graphics\b|\buhd graphics 6\d\d\b|\biris (?:pro|plus|graphics)\b")
+_INTEL_OLDER = re.compile(r"\bhd graphics\b|\buhd graphics p?6\d\d\b|\biris (?:pro|plus|graphics)\b")
 
 
 def intel_sycl_covers(det: Detection) -> bool:

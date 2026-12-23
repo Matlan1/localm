@@ -18,8 +18,10 @@ CLI (one answer per line on stdout, exit 0; exit 2 on a usage error):
 
     python -m localm.setup_spec backend-menu [cpu] --keys <file>
         prints the list of llama.cpp builds for this machine as setup shows it and
-        writes "<number> <backend>" per entry to <file>; with ``cpu`` the processor
-        build comes first, as the user's choice
+        writes "<number> <backend>" per entry to <file>, followed by --keep-choice
+        where ``setup-llama`` is to get that option; with ``cpu`` the processor build
+        comes first, as the user's choice. The backend is ``own`` for a build the user
+        will name and ``own-build`` for one that is installed and stays
     python -m localm.setup_spec backend-hint
         the offered backends as "a|b|c", or "backend" when there are none
     python -m localm.setup_spec extras [app-window]
@@ -208,9 +210,11 @@ def install_args(extras_csv: str, root=".") -> list | None:
 
 OWN = "own"
 OWN_LABEL = "I will build or provide my own (skip the download)"
-RECOMMENDED = "(recommended)"
-INSTALLED = "(installed)"
-INSTALLED_RECOMMENDED = "(installed, recommended)"
+#: The entry that keeps a build of the user's own that is installed.
+OWN_INSTALLED = "own-build"
+OWN_INSTALLED_LABEL = "your own build; it stays as it is, nothing is downloaded"
+#: The marks behind an entry, in the order they are written.
+CHOSEN, INSTALLED, RECOMMENDED = "your earlier choice", "installed", "recommended"
 
 CARD_LINE = "Your graphics card: {card}"
 CARDS_LINE = "Your graphics cards: {card}"
@@ -240,6 +244,8 @@ REASONS = {
     "needs-nvidia": "needs an NVIDIA card",
     "for-nvidia": "for NVIDIA cards",
     "intel-build": "for Intel graphics, everything included",
+    "intel-older-installed": "the build you have now; officially for Intel graphics from the "
+                             "11th generation on",
     "intel-needs-oneapi": "for Intel graphics once Intel's oneAPI is installed",
     "intel-older": "made for Intel graphics from the 11th generation on",
     "needs-intel": "needs Intel graphics",
@@ -259,12 +265,18 @@ REASONS = {
 FOUND_SUFFIX = "; found: {found}"
 CPU_CHOSEN = "your choice: runs on the processor only"
 NO_CARD_NAME = "graphics card"
+UNNAMED_CARD = "{maker} graphics chip"
 
 
-def reason_text(build, first: str = "") -> str:
+def reason_text(build, first: str = "", installed: bool = False) -> str:
     """The sentence of one ``runtime_choice.Build``; *first* names the recommended
-    entry ("[1]" or "amd-rocm")."""
-    text = REASONS[build.reason].format(card=build.card or NO_CARD_NAME, first=first)
+    entry ("[1]" or "amd-rocm"), *installed* says that it is the installed build."""
+    maker = build.params.get("maker")
+    card = build.card or (UNNAMED_CARD.format(maker=maker) if maker else NO_CARD_NAME)
+    reason = build.reason
+    if installed and f"{reason}-installed" in REASONS:
+        reason += "-installed"
+    text = REASONS[reason].format(card=card, first=first)
     return text + FOUND_SUFFIX.format(**build.params) if build.params.get("found") else text
 
 
@@ -278,73 +290,115 @@ def build_text(key: str, det) -> tuple:
     return (row.verdict, reason_text(row, best)) if row else ("", "")
 
 
+def card_names(det) -> list:
+    """The graphics cards of *det* (an ``hwdetect.Detection``) by name, a maker whose
+    card has none as "AMD graphics chip"."""
+    hw = _hw()
+    named = {hw.label_vendor(n) for n in det.gpu_labels}
+    return [*det.gpu_labels, *(UNNAMED_CARD.format(maker=hw.vendor_label(v))
+                               for v in det.vendors if v not in named), *det.other_gpus]
+
+
 @dataclass(frozen=True)
 class MenuRow:
-    """One line of the list of builds: an entry (``number``, ``key`` and ``text``) or,
-    with an empty ``key``, a heading."""
+    """One line of the list of builds: an entry (``number``, ``key``, ``text`` and
+    ``mark``) or, with an empty ``key``, a heading. ``keep_choice``: taking this entry
+    leaves the recorded choice of another backend as it is (``setup-llama
+    --keep-choice``)."""
     text: str
     number: str = ""
     key: str = ""
     mark: str = ""
+    keep_choice: bool = False
 
 
-def _keeps_first(build, family: str, det) -> bool:
-    """Whether the installed *build* stays the first entry: not when it cannot use a
-    card of this machine (``runtime_choice.CANNOT_RUN``), nor when it was made for
+def _uses_a_card(build, family: str, det) -> bool:
+    """Whether *build* can come first as the installed or chosen one: not when it is
+    the processor build, cannot use a card of this machine (``runtime_choice.CANNOT_RUN``), nor when it was made for
     another AMD family (*family*, from the marker) than the chip read now."""
     from localm import runtime_choice
-    if build.reason in runtime_choice.CANNOT_RUN:
+    if build.key == "cpu" or build.reason in runtime_choice.CANNOT_RUN:
         return False
     if build.key in ("amd-rocm", "hip") and family and det.gpu_archs:
         return any(_hw().family_of_arch(a) == family for a in det.gpu_archs)
     return True
 
 
-def backend_rows(det, cpu_only: bool = False, installed: tuple = ("", ""),
+def _lead(builds: list, det, cpu_only: bool, installed):
+    """The build of *builds* that comes first: cpu when *cpu_only*; else the backend the
+    user chose while a different one is installed; else the installed one; each only
+    when it can use a card of this machine. None for the recommended one."""
+    by_key = {b.key: b for b in builds}
+    if cpu_only:
+        return by_key.get("cpu")
+    if installed.choice:
+        chosen = by_key.get(installed.choice)
+        return chosen if chosen is not None and _uses_a_card(chosen, "", det) else None
+    have = by_key.get(installed.backend)
+    return have if have is not None and _uses_a_card(have, installed.family, det) else None
+
+
+def backend_rows(det, cpu_only: bool = False, installed: tuple = (),
                  numbered: bool = True) -> list:
     """The list of llama.cpp builds for the machine *det* (an ``hwdetect.Detection``)
     as :class:`MenuRow` lines: the card, the builds that run here, the ones for other
-    hardware, then ``own``. The first entry is what Enter takes: the build in
-    *installed* (backend and card family, from ``runtime_location.installed_record``)
-    when it still fits a card of this machine, else the recommended one; cpu when
-    *cpu_only* (the user wants no graphics card). A sentence names the recommended
-    entry by its number, or by its backend without *numbered*. Never detects hardware."""
+    hardware, then ``own``.
+
+    The first entry is what Enter takes. *installed* (``runtime_location.Installed``)
+    decides it: a build of the user's own stays; a recorded choice that is not in use
+    is offered again; the installed build stays when it can use a card of this
+    machine; otherwise it is the recommended one. With *cpu_only* (the user wants no
+    graphics card) it is cpu. An entry is marked as earlier choice, installed and
+    recommended. A sentence names the recommended entry by its number, or by its
+    backend without *numbered*. Never detects hardware."""
     from localm import runtime_choice as rc
+    from localm import runtime_location
+    installed = runtime_location.Installed(*installed)
     builds = rc.judge_builds(det)
     unread = det.gpu_state == "unknown"
-    have = next((b for b in builds if b.key == installed[0]), None)
-    keeps = have if have is not None and _keeps_first(have, installed[1], det) else None
-    lead = next((b for b in builds if cpu_only and b.key == "cpu"), keeps)
+    own = installed.backend == "custom"
+    lead = _lead(builds, det, cpu_only, installed)
     if lead is not None:
         builds = [lead] + [b for b in builds if b is not lead]
     runs = [b for b in builds if b is lead or b.verdict != rc.OTHER]
     other = [b for b in builds if b not in runs]
-    order = runs + other
-    first = next((f"[{n}]" if numbered else b.key for n, b in enumerate(order, 1)
+    keys = [b.key for b in runs + other]
+    if own:
+        keys.insert(1 if cpu_only else 0, OWN_INSTALLED)
+    number = {key: str(n) for n, key in enumerate([*keys, OWN], 1)}
+    first = next((f"[{number[b.key]}]" if numbered else b.key for b in builds
                   if b.verdict == rc.BEST), "")
 
     def entry(b) -> MenuRow:
-        text = CPU_CHOSEN if cpu_only and b is lead else reason_text(b, first)
-        best = b.verdict == rc.BEST and not unread and not (cpu_only and b is lead)
-        mark = ((INSTALLED_RECOMMENDED if best else INSTALLED) if b is have
-                else RECOMMENDED if best else "")
-        return MenuRow(text, str(order.index(b) + 1), b.key, mark)
+        for_cpu = cpu_only and b is lead
+        have = b.key == installed.backend
+        marks = [m for m, on in ((CHOSEN, b.key == installed.choice), (INSTALLED, have),
+                                 (RECOMMENDED, b.verdict == rc.BEST and not unread and not for_cpu))
+                 if on]
+        keeps = (b.key == keys[0] and not cpu_only
+                 and bool(installed.choice) and installed.choice != b.key)
+        return MenuRow(CPU_CHOSEN if for_cpu else reason_text(b, first, have), number[b.key],
+                       b.key, f"({', '.join(marks)})" if marks else "", keeps)
 
+    entries = [entry(b) for b in runs]
+    if own:
+        entries.insert(1 if cpu_only else 0, MenuRow(
+            OWN_INSTALLED_LABEL, number[OWN_INSTALLED], OWN_INSTALLED, f"({INSTALLED})"))
     rows = []
     if unread:
         rows.append(MenuRow(UNREAD_LINE))
     else:
-        labels = det.gpu_labels or [_hw().vendor_label(v) for v in det.vendors]
-        if labels:
-            line = CARDS_LINE if len(labels) > 1 else CARD_LINE
-            rows.append(MenuRow(line.format(card=", ".join(labels))))
-        if runs:
+        cards = card_names(det)
+        if cards:
+            line = CARDS_LINE if len(cards) > 1 else CARD_LINE
+            rows.append(MenuRow(line.format(card=", ".join(cards))))
+        if entries:
             rows.append(MenuRow(RUNS_HEADING))
-    rows += [entry(b) for b in runs]
+    rows += entries
     if other:
         rows.append(MenuRow(OTHER_HEADING))
         rows += [entry(b) for b in other]
-    return rows + [MenuRow(OWN_LABEL, str(len(order) + 1), OWN)]
+    return rows + [MenuRow(OWN_LABEL, number[OWN], OWN)]
 
 
 def menu_text(rows: list) -> str:
@@ -479,7 +533,8 @@ def main(argv=None) -> int:
         from localm import runtime_location
         rows = backend_rows(_hw().detect(), cpu_only=args[1] == "cpu",
                             installed=runtime_location.installed_record())
-        Path(args[-1]).write_text("".join(f"{r.number} {r.key}\n" for r in rows if r.key),
+        Path(args[-1]).write_text("".join(
+            f"{r.number} {r.key}{' --keep-choice' if r.keep_choice else ''}\n" for r in rows if r.key),
                                   encoding="ascii")
         sys.stdout.write(menu_text(rows))
         return 0
