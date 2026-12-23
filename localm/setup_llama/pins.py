@@ -19,14 +19,14 @@ from localm.hwdetect import AMD_ROCM_FAMILIES
 # no separate HIP SDK. See rocm-canary-forge/windows-native for the provenance.
 DEFAULT_URL = (
     "https://github.com/lemonade-sdk/llamacpp-rocm/releases/download/"
-    "b1404/llama-b1404-windows-rocm-gfx103X-x64.zip"
+    "b1415/llama-b1415-windows-rocm-gfx103X-x64.zip"
 )
 
 
 # sha256 of the DEFAULT_URL asset, used when the release lookup is unavailable.
 # Named rather than repeated inline so the URL and its pin cannot drift apart.
 DEFAULT_URL_SHA256 = (
-    "55a94c645a71a982c2ce0c1e01ce4e916d6eb5baf59bb92798fa23d8449dc5b6"
+    "4d393048c3c8c44d6ecc5c71bb5441a36058a5dcba8789e12129f4372c1a7db8"
 )
 
 
@@ -35,7 +35,7 @@ DEFAULT_URL_SHA256 = (
 # which bind every layout from lemonade b1288 on, so an already-provisioned
 # runtime keeps working. (b1xxx here are lemonade-sdk tags, NOT ggml-org ones -
 # the two schemes collide; see inference/backends/llamacpp/_structs.py.)
-_ROCM_TAG = "b1404"
+_ROCM_TAG = "b1415"
 
 
 # The upstream llama.cpp release built from the SAME commit as _ROCM_TAG. Its
@@ -44,7 +44,7 @@ _ROCM_TAG = "b1404"
 # instruction-set option off. The variant binds to that build's ggml-base, so
 # this must name the upstream release of _ROCM_TAG's commit. See
 # localm/setup_llama/rocm_cpu.py.
-_ROCM_CPU_TAG = "b13170"
+_ROCM_CPU_TAG = "b13614"
 _ROCM_CPU_ASSET = f"llama-{_ROCM_CPU_TAG}-bin-win-cpu-x64.zip"
 
 # The amd-rocm build identity recorded in the runtime marker once the SIMD CPU
@@ -221,30 +221,32 @@ _PINNED_FALLBACK_SHA256 = {
     "llama-b13361-bin-win-vulkan-x64.zip": "987b5fc2058fdbefac6cd17eeafb3cc64304ecb3a9a829ea9f1f3b88ed7467e4",
     "llama-b13361-ui.tar.gz": "2f0d2953b7f5fce8e3900f46e4414fb88d46a4517ee50ffd421640cd2ae6fdcc",
     "llama-b13361-xcframework.zip": "25f52a04b364275170e82d1ed4972f087e010fb411bfec1b8465659270de33f8",
-    # tag b1404 ROCm assets (llama.cpp b03a763b5bb0, ROCm 10.4.0a20261210)
-    "llama-b1404-windows-rocm-gfx103X-x64.zip": "55a94c645a71a982c2ce0c1e01ce4e916d6eb5baf59bb92798fa23d8449dc5b6",
-    "llama-b1404-windows-rocm-gfx110X-x64.zip": "95c6b7e197e5362fd2476e452a710be14bd37ae7db9d832558e49cb78f9ef580",
-    "llama-b1404-windows-rocm-gfx1150-x64.zip": "c364b670d67157bda02de02afe6cf442d7767f19fab3a055eb4f53329262d10e",
-    "llama-b1404-windows-rocm-gfx1151-x64.zip": "4d17d5c9dd34b2b74135a7b485cb543c66b758a51c923c22a2b985dc4530cce0",
-    "llama-b1404-windows-rocm-gfx1152-x64.zip": "6cafa39d05d1d6971129797fc35f068a5185c07c11ff3fb72ddee4fdb51025a0",
-    "llama-b1404-windows-rocm-gfx1153-x64.zip": "aa0600c194e1da8719411e1abf69340049bf247f9877e607e935df3f0a6cccbb",
-    "llama-b1404-windows-rocm-gfx117X-x64.zip": "15668f827badc41a7456f8f959b9894ccfc7642aefa3783ed13033cb6ad273b1",
-    "llama-b1404-windows-rocm-gfx120X-x64.zip": "ed2b699f88fc2d5ade2f5b117ec8a9f449b5a1f8e648fff31707acdd611eacde",
-    "llama-b1404-windows-rocm-gfx908-x64.zip": "200b0c2ee221849496697c4025a7b90a1f0442df390a88d18971bfd2af9d37b5",
-    "llama-b1404-windows-rocm-gfx90a-x64.zip": "f6553d3a148569f13d80a7db5f6a9e0e1e54c66ff43905158923601e1c6b3b3c",
-    "llama-b1404-ubuntu-rocm-gfx103X-x64.zip": "74149bb10d7d086355f6412c697504453b27030622adea8cad46796ae2f1bd25",
-    "llama-b1404-ubuntu-rocm-gfx110X-x64.zip": "b92f1ac8b477f5b4843a7632cfc840c1df94c2162754b72ffb24b7bf7360b990",
-    "llama-b1404-ubuntu-rocm-gfx1150-x64.zip": "7481dbf4099c6ba575ddcdcd2e2ac5ff4197866e06b3f1d6c15ce731370fe35d",
-    "llama-b1404-ubuntu-rocm-gfx1151-x64.zip": "b19c4ee0668fe956989172feacfbb007f6eb8db74e663dcb4f49048c0482edea",
-    "llama-b1404-ubuntu-rocm-gfx1152-x64.zip": "b07c7811c85959bc08adfed884fdee78fe719a977fbf26c589c8187e6296973a",
-    "llama-b1404-ubuntu-rocm-gfx1153-x64.zip": "d28c2a7a064148d845888495223cb650fb1ce32cd62b6f4913604fc69528e98d",
-    "llama-b1404-ubuntu-rocm-gfx117X-x64.zip": "e24745663bf1900baa6ddeab3a0b5144eabdecddf3cebe0b3cba24e5a2de4018",
-    "llama-b1404-ubuntu-rocm-gfx120X-x64.zip": "bf9dc616f65c3ac71447d9dea543c716dcb608e6a51790b189ccd7f15e4355db",
-    "llama-b1404-ubuntu-rocm-gfx908-x64.zip": "46e16d28f0dee8bbc64541c72c3629d2f3f7fc068273262c6c2b253873657baf",
-    "llama-b1404-ubuntu-rocm-gfx90a-x64.zip": "f03406cdffae51843f921f84b80d5a1dcf1fc5c20ca9f77914123af1ad4e6015",
-    # tag b13170 upstream Windows CPU archive (_ROCM_CPU_ASSET), the amd-rocm
+    # tag b1415 ROCm assets (llama.cpp de66854b3240, ROCm 10.4.0a20261222)
+    "llama-b1415-windows-rocm-gfx103X-x64.zip": "4d393048c3c8c44d6ecc5c71bb5441a36058a5dcba8789e12129f4372c1a7db8",
+    "llama-b1415-windows-rocm-gfx110X-x64.zip": "f7214e3d7e0141b77e6ec2fc30ac672fbfab3b5c5b5ae6c3b1893626c6303414",
+    "llama-b1415-windows-rocm-gfx1150-x64.zip": "e49ae3819898cf0692ddc2218a9fa32f0d9ccc19f63c100cce90c749397e73d6",
+    "llama-b1415-windows-rocm-gfx1151-x64.zip": "be3e4904afc8f644b90294d61f8dc7ddf1fbeceaeb876d865acf32db539f5d57",
+    "llama-b1415-windows-rocm-gfx1152-x64.zip": "ebf5c854e6ab4100f27c9d0b0d26667b8ddf32f1082dbc5b2f6e03f15ceb31d3",
+    "llama-b1415-windows-rocm-gfx1153-x64.zip": "845b9749be44e42b71aab4ee2c4d5c21ce38ee7531feaaee27c9229913db542c",
+    "llama-b1415-windows-rocm-gfx117X-x64.zip": "53ed0464836ef6247f00debaf31e11562a1c940c7012d171fced15e9704b0194",
+    "llama-b1415-windows-rocm-gfx120X-x64.zip": "aeca8fb712d389cfe4fc56f169e12ce14042d8d2aa1597439fd9bc08de6bd1e9",
+    "llama-b1415-windows-rocm-gfx906-x64.zip": "9cd54f4900040551674e280b1d64f163ae6e5bfe502df04ad5353f64066ffdda",
+    "llama-b1415-windows-rocm-gfx908-x64.zip": "206fc47d036db37fe11ce4e5457a6010f2fb8e95b31eb4356bb8830a68559c21",
+    "llama-b1415-windows-rocm-gfx90a-x64.zip": "5a64601c70c8df2355c13f5efbe8e0464a4ab440df6674fdde245ffb784857b4",
+    "llama-b1415-ubuntu-rocm-gfx103X-x64.zip": "a4db5e27c5dba9d9fdbf91d9c64fcbe32dbbaeca53a83cd71c00c97f1e4399db",
+    "llama-b1415-ubuntu-rocm-gfx110X-x64.zip": "3de0c89e08a0e59186c74ea3d2c23a69da894025fb86765b9f584b9f0813c20d",
+    "llama-b1415-ubuntu-rocm-gfx1150-x64.zip": "c91ba93bc92a8206df7f4d709f9e08ad569aee6c29c01b17ea724e4b14e63d83",
+    "llama-b1415-ubuntu-rocm-gfx1151-x64.zip": "0b78b2b76fa0d725aa3f10a754b5e15164d4bfb32786dd323f9d735c6fd5865b",
+    "llama-b1415-ubuntu-rocm-gfx1152-x64.zip": "60c5d6052a32dfba88b6f3a3f9e06644e438a811fa3ee8869578591e12bc3f0a",
+    "llama-b1415-ubuntu-rocm-gfx1153-x64.zip": "3283cac5c50337c308ada488fcb4ba2fa81dea5715f543b9638e1e534eae4e50",
+    "llama-b1415-ubuntu-rocm-gfx117X-x64.zip": "aa732e059478980447bb4816529d794f5ff2b1e2d77ce453f0395e344af749f8",
+    "llama-b1415-ubuntu-rocm-gfx120X-x64.zip": "87896d5d93ff4f03d09384e2b8e57d426299dbd15554fb44e896d0bc083ad3d3",
+    "llama-b1415-ubuntu-rocm-gfx906-x64.zip": "dbd5a1d0c8f11200a9648a1a50ed5247a80caf9329a8bb19367d8bdd8a8e86bf",
+    "llama-b1415-ubuntu-rocm-gfx908-x64.zip": "622885078136a13dbc764c674132a6c9cecf95d5aaf4f679551646f2b13ee70c",
+    "llama-b1415-ubuntu-rocm-gfx90a-x64.zip": "91d35e05c98df2bf27dfd360839cc3d799811e86c6ea803b1282ef4f95251cbb",
+    # tag b13614 upstream Windows CPU archive (_ROCM_CPU_ASSET), the amd-rocm
     # build's SIMD CPU backend
-    "llama-b13170-bin-win-cpu-x64.zip": "a4b0fa83f3cea21eec1239c8739ec1494fcfcbf3e5d5a6f62942146d0bf4e780",
+    "llama-b13614-bin-win-cpu-x64.zip": "0ea7d7e3b26fe07c9c70a79937792c4a5c7c815061e6898fb8882103aa450d56",
     # tag b13170 upstream macOS x64 archive (_MACOS_X64_TAG), the Intel Mac build
     "llama-b13170-bin-macos-x64.tar.gz": "4cf88a6ee9c217901d6e7c574f6299acb85839a81bb8ea35678387f8bae35ddb",
 }

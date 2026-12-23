@@ -1,4 +1,8 @@
 name: Fuzz
+run-name: >-
+  ${{ (inputs.nightly == 'weekly' || github.event.schedule == '17 0 * * 0,3') && 'nightly weekly' ||
+  (inputs.nightly || github.event_name == 'schedule') && 'nightly daily' ||
+  '' }}
 
 # Property-based fuzzing of the untrusted-input parsers (tests/fuzz/).
 #
@@ -15,14 +19,18 @@ on:
   schedule:
     # The first cron asks the changes job; the second always runs, which also
     # keeps the example database in the cache.
-    - cron: "13 2 * * 1,2,4,5,6"
-    - cron: "13 2 * * 0,3"
+    - cron: "17 0 * * 1,2,4,5,6"
+    - cron: "17 0 * * 0,3"
   workflow_dispatch:
     inputs:
       examples:
         description: "Hypothesis max_examples per property"
         default: "2000"
         type: string
+      nightly:
+        description: "daily or weekly: run as that night's scheduled run does"
+        type: string
+        default: ""
   pull_request:
     paths:
       - ".github/workflows/fuzz.yml"
@@ -31,8 +39,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: fuzz-${{ github.ref }}
-  cancel-in-progress: true
+  group: fuzz-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # Says run=false when nothing this workflow tests changed since its last
@@ -42,7 +50,7 @@ jobs:
     name: anything new to test?
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    if: github.event_name == 'schedule' && github.event.schedule == '13 2 * * 1,2,4,5,6'
+    if: github.event_name == 'schedule' || inputs.nightly
     permissions:
       actions: read
       contents: read
@@ -56,7 +64,9 @@ jobs:
       - id: gate
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/schedule_gate.py --workflow fuzz.yml --ignore '*.md' --ignore 'docs/*'
+          NIGHTLY: ${{ inputs.nightly }}
+          SCHEDULE: ${{ github.event.schedule }}
+        run: python3 scripts/schedule_gate.py --workflow fuzz.yml --ignore '*.md' --ignore 'docs/*' --weekly '17 0 * * 0,3'
 
   fuzz:
     needs: changes

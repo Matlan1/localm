@@ -20,8 +20,8 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parents[1]
 _CI = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 
-NIGHTLY = "23 3 * * 0,2-6"
-WEEKLY = "37 6 * * 1"
+NIGHTLY = "7 0 * * 0,2-6"
+WEEKLY = "7 0 * * 1"
 
 NIGHTLY_JOBS = {"test-shard", "test", "gui-tests", "optional-stacks", "lint", "voice-stack",
                 "proxy-tests", "native-decode"}
@@ -137,12 +137,14 @@ class _Eval:
         raise AssertionError(f"unsupported function {name}")
 
 
-def _scenario(event: str, schedule: str = "", labels: tuple = (), run_abi: bool = False) -> dict:
+def _scenario(event: str, schedule: str = "", labels: tuple = (), run_abi: bool = False,
+              nightly: str = "") -> dict:
     return {
         "github.event_name": event,
         "github.event.schedule": schedule,
         "github.event.pull_request.labels.*.name": list(labels),
         "inputs.run_abi": run_abi or None,
+        "inputs.nightly": nightly or None,
     }
 
 
@@ -203,13 +205,21 @@ def test_no_other_workflow_shares_a_cron_slot():
     assert checked >= 1
 
 
-def test_the_nightly_run_runs_exactly_the_matrix_jobs_and_lint():
-    assert _jobs_that_run(_scenario("schedule", NIGHTLY)) == NIGHTLY_JOBS | {GATE}
+_DAILY_STARTS = {"cron": _scenario("schedule", NIGHTLY),
+                 "dispatch": _scenario("workflow_dispatch", nightly="daily")}
+_WEEKLY_STARTS = {"cron": _scenario("schedule", WEEKLY),
+                  "dispatch": _scenario("workflow_dispatch", nightly="weekly")}
 
 
-def test_a_nightly_run_with_nothing_new_runs_only_the_gate():
-    scenario = {**_scenario("schedule", NIGHTLY), "needs.changes.outputs.run": "false"}
-    assert _jobs_that_run(scenario) == {GATE}
+@pytest.mark.parametrize("start", sorted(_DAILY_STARTS))
+def test_the_nightly_run_runs_exactly_the_matrix_jobs_and_lint(start):
+    assert _jobs_that_run(_DAILY_STARTS[start]) == NIGHTLY_JOBS | {GATE}
+
+
+@pytest.mark.parametrize("scenario", [*_DAILY_STARTS.values(), *_WEEKLY_STARTS.values()],
+                         ids=["daily cron", "daily dispatch", "weekly cron", "weekly dispatch"])
+def test_a_run_the_gate_says_no_to_runs_only_the_gate(scenario):
+    assert _jobs_that_run({**scenario, "needs.changes.outputs.run": "false"}) == {GATE}
 
 
 @pytest.mark.parametrize("answer", ["true", "", None])
@@ -219,7 +229,7 @@ def test_a_nightly_run_without_a_no_from_the_gate_runs_everything(answer):
 
 
 @pytest.mark.parametrize("event,schedule", [
-    ("schedule", WEEKLY), ("workflow_dispatch", ""), ("pull_request", ""), ("push", ""),
+    ("workflow_dispatch", ""), ("pull_request", ""), ("push", ""),
 ])
 def test_the_gate_runs_on_no_other_trigger(event, schedule):
     assert GATE not in _jobs_that_run(_scenario(event, schedule))
@@ -232,8 +242,9 @@ def test_the_evaluator_skips_a_job_behind_a_skipped_one_without_a_status_functio
     assert _ancestors(jobs, "c") == {"a", "b"}
 
 
-def test_the_weekly_run_runs_everything_it_ran_before_the_split():
-    assert _jobs_that_run(_scenario("schedule", WEEKLY)) == WEEKLY_JOBS
+@pytest.mark.parametrize("start", sorted(_WEEKLY_STARTS))
+def test_the_weekly_run_runs_everything_it_ran_before_the_split(start):
+    assert _jobs_that_run(_WEEKLY_STARTS[start]) == WEEKLY_JOBS | {GATE}
 
 
 def test_every_weekly_only_job_is_absent_from_the_nightly_run():
@@ -277,7 +288,7 @@ def test_the_evaluator_fires_a_job_that_runs_on_every_schedule():
     ctx = _scenario("schedule", NIGHTLY)
     assert _Eval("github.event_name == 'schedule'", ctx).run()
     assert not _Eval(
-        "github.event_name == 'schedule' && github.event.schedule == '37 6 * * 1'", ctx).run()
+        "github.event_name == 'schedule' && github.event.schedule == '7 0 * * 1'", ctx).run()
 
 
 def test_the_voice_stack_runs_its_steps_on_a_pull_request_only_for_voice_changes():
