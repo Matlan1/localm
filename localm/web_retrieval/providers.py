@@ -322,12 +322,13 @@ def is_policy_refusal(exc: BaseException) -> bool:
 @dataclass
 class _Turn:
     """When a service may be asked next: ``free_at`` after the last search at
-    it, ``rests_until`` after its ``failures`` in a row, with the key
-    (fingerprint) in use when it failed."""
+    it, ``rests_until`` after its ``failures`` in a row, with the ``reason`` of
+    the last one and the key (fingerprint) in use when it failed."""
 
     free_at: float = 0.0
     rests_until: float = 0.0
     failures: int = 0
+    reason: str = ""
     key: str = ""
 
 
@@ -355,6 +356,7 @@ def _rest(service_id: str, key: str, asked_at: float,
         if turn.rests_until > asked_at:
             return
         turn.failures += 1
+        turn.reason = failure.reason
         if failure.reason in (services.BAD_KEY, services.USED_UP):
             seconds = REST_LONGEST
         elif failure.retry_after is not None:
@@ -363,6 +365,17 @@ def _rest(service_id: str, key: str, asked_at: float,
             seconds = min(REST_LONGEST,
                           REST_FIRST * 2.0 ** min(turn.failures - 1, 20))
         turn.rests_until = _clock() + seconds
+
+
+def _key_problem(service_id: str, key: str) -> str:
+    """``BAD_KEY`` or ``USED_UP`` while the service rests because of *key*,
+    else ""."""
+    with _turns_lock:
+        turn = _turns.get(service_id)
+        if turn is None or turn.key != key or turn.rests_until <= _clock():
+            return ""
+        return (turn.reason if turn.reason in (services.BAD_KEY, services.USED_UP)
+                else "")
 
 
 def _answered(service_id: str, key: str) -> None:
@@ -413,6 +426,7 @@ class ServiceSearchProvider:
 
     def pages_unread(self) -> None:
         """Record that no page the finder named could be read."""
+        self._not_refused += 1
         self.notice.add(self.notice.answered, services.NO_PAGE, got_words=True)
         self.notice.answered = ""
         self.finder = False
@@ -458,8 +472,9 @@ class ServiceSearchProvider:
         if failure.reason == services.NOTHING:
             self._empty += 1
         self.notice.add(service_id, failure.reason, got_words=got_words)
-        logger.info("web search: %s gave no result (%s)",
-                    services.label(service_id), failure.reason)
+        logger.info("web search: %s gave no result (%s%s)",
+                    services.label(service_id), failure.reason,
+                    f", {failure.detail}" if failure.detail else "")
         return failure
 
     def _ask_services(self, query: str, max_results: int, started: float,
@@ -468,10 +483,12 @@ class ServiceSearchProvider:
         keys: dict[str, Optional[str]] = {}
         for service in list(self._left):
             keys[service.id] = self._key_of(service.key) if service.key else None
-            if service.needs_key and not keys[service.id]:
+            reason = (services.NO_KEY if service.needs_key and not keys[service.id]
+                      else _key_problem(service.id,
+                                        services.key_fingerprint(keys[service.id])))
+            if reason:
                 self._left.remove(service)
-                self._failed(service.id,
-                             services.ServiceFailure(services.NO_KEY), False)
+                self._failed(service.id, services.ServiceFailure(reason), False)
         while self._left and self._empty < 2:
             taken = self._take_turn(keys, finish_by)
             if taken is None:
@@ -589,6 +606,10 @@ def try_key(service: services.Service, key: str, words: str) -> str:
         return exc.reason
     except netpolicy.NetworkPolicyError:
         return services.DENIED
+    except Exception as exc:
+        logger.warning("web search: the answer of %s could not be handled (%s)",
+                       service.label, type(exc).__name__)
+        return services.UNREADABLE
     _answered(service.id, services.key_fingerprint(key))
     return ""
 

@@ -181,10 +181,10 @@ chat runs them through `POST /api/web/lookups`
 events: `lookups` (each lookup's index, tool and question or URL), `start`,
 `result` (a lookup's outcome) and `end` (the next free source number). It is answered
 403 with network access off.
-Requests to one search service share one rate limit, whoever sends them:
-they are spaced at least a second apart (a SearXNG instance included), and a
-bot check or rate-limit answer from an address holds every next request to that
-address back for three seconds.
+Requests to your own search server (below) share one rate limit, whoever sends
+them: they are spaced at least a second apart, and a rate-limit answer holds
+the next request back for three seconds. The search services have their own
+spacing and rests (below).
 
 Once the results are in, localm waits at most 15 seconds for all of the
 page reads together, and a page that keeps trickling in is cut off; a
@@ -204,19 +204,97 @@ The original URL must pass the domain rules first, and each endpoint is
 checked like any other request, so with a `net_allow` list the endpoint is
 used only when its host is allowed too; otherwise the page itself is read.
 
-The default backend is a chain of no-key search services - no account, no API
-key, nothing to configure: DuckDuckGo's HTML page, then DuckDuckGo's lite page,
-then Brave Search. A search whose connection is reset or cut is sent again (up
-to three tries); when a service still fails, answers with a bot check or
-returns a page without results it can read, localm moves on to the next one. A
-page counts as "no results" only when it says so itself, and that answer ends
-the search; any other page without readable results is reported as a failure.
-A service that
-answered with a bot check is asked once more after a short pause. Only when
-every service failed does the search report it, naming each one's cause. A
-query can therefore reach Brave Search when DuckDuckGo does not answer.
+### The search services
 
-A configured SearXNG instance is the only service a search asks: localm
+Without an address of your own (`net_search_url`, below), a search goes to
+search services of other companies. They need no account:
+
+| id | service | on after "Allow" | your own key |
+|---|---|---|---|
+| `parallel` | Parallel | 1st | no |
+| `keenable` | Keenable (personal use only) | 2nd | `keenable_api_key` |
+| `exa` | Exa | 3rd | `exa_api_key` |
+| `you` | You.com | 4th | no |
+| `tavily` | Tavily | only with a key | `tavily_api_key`, needed |
+| `brave` | Brave, page addresses only | only with a key | `brave_search_api_key`, needed |
+| `wikipedia` | Wikipedia, an encyclopedia | last | no |
+
+Each company receives your search words and may use them as its own terms say
+(as read on 2026-12-23): Parallel, Keenable, Exa and You.com keep them and may
+use them to train AI; Tavily keeps them and may use them to improve its
+products; Brave keeps them for up to 90 days. Keenable is for personal use
+only.
+
+A request carries the search words, the program's name and version and, for a
+service with a saved key, that key. localm adds no name, account or other
+detail about you; the company sees the address your connection comes from.
+
+### Choosing the services
+
+`web_search_services` lists the services to ask, in order. Only the owner can
+read or change it.
+
+```bash
+localm config web_search_services no-account        # Parallel, Keenable, Exa, You.com, then Wikipedia
+localm config web_search_services exa,wikipedia     # these two, in this order
+localm config web_search_services wikipedia         # only Wikipedia
+localm config web_search_services ""                # no choice made
+```
+
+Until a choice is made, scheduled jobs and the HTTP API search only Wikipedia,
+and say so. The chat window asks before the first search instead; "Allow"
+there saves all services that need no account, "Only Wikipedia" saves that.
+
+A key is saved in an owner-only file, not in `config.json`, and is sent only to
+its own service. Give the command without a value to type the key unseen:
+
+```bash
+localm config tavily_api_key
+localm config web_search_services tavily,parallel,keenable,exa,you,wikipedia
+```
+
+Saving a key does not switch its service on; the list does. A key that is only
+in an environment variable (`TAVILY_API_KEY`, `EXA_API_KEY`,
+`KEENABLE_API_KEY`, `BRAVE_API_KEY`) is not used.
+
+### When a service does not answer
+
+One service is asked at a time, in the order of the list, and each at most once
+per search. A service that is busy, refuses, cannot be reached, sends an answer
+localm cannot read or does not answer within 6 seconds is followed by the next
+one. A service that found nothing is followed by one more. Asking and waiting
+for services ends after 24 seconds, so that time is left for Wikipedia within
+the 30 seconds of a search. A service that was busy, refused, stayed silent or
+sent an unreadable answer rests 5 seconds, twice as long after each further
+failure, up to an hour, or for the time it names; a service whose key was
+refused or is used up rests an hour or until the key is changed. When every
+service left is resting or was asked too recently, the search waits for the
+first one that is free. Two searches at Exa start
+at least 2 seconds apart, at You.com 3 seconds. The rests are kept per running
+localm process. A search that no service answered is not run a second time.
+
+Wikipedia is searched in the interface language, then in English, German,
+Spanish and French until one has results, one request at a time.
+
+Brave is used to find pages only. localm drops the titles and descriptions it
+sends, reads up to five of the pages itself and leaves out every page it did
+not read, address included. When none can be read, the next service is asked.
+`POST /api/web/search` reads no pages and therefore skips Brave.
+
+Where localm cannot read a page, text that the search service sent for it
+stands in, unless the domain lists refuse that page's address. The
+`net_mode`, `net_allow`, `net_deny` and private-address checks apply to every
+service; with a `net_allow` list, add the services' hosts you want
+(`mcp.parallel.ai`, `api.keenable.ai`, `mcp.exa.ai`, `api.you.com`,
+`api.tavily.com`, `api.search.brave.com`, `wikipedia.org`).
+
+A search says which service answered and which others received the words before
+it (the `notice`, see [server-api.md](server-api.md#web-search-routes-web-plugin)).
+
+### Your own search server
+
+A configured SearXNG instance is the only service a search asks, whatever
+`web_search_services` holds, and Wikipedia is not asked either: localm
 removes a stray `/search` path or query from the configured URL and reads the
 instance's HTML results page when its JSON format is turned off. When the
 instance returns no results while some of its own search engines failed, the

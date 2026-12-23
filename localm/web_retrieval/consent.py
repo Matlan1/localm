@@ -20,9 +20,10 @@ OFFER_LINES = (
     "Your search words leave this computer and go to Parallel. If it does not "
     "answer: Keenable, Exa or You.com, last Wikipedia.",
     "These companies keep them and may use them to train AI. Keenable is for "
-    "private use only; for work, leave it out: localm config "
+    "personal use only. To leave one out: localm config "
     "web_search_services parallel,exa,you,wikipedia",
-    "Your choice is kept, also for scheduled jobs and connected apps.",
+    "Your choice is kept, also for scheduled jobs and connected apps. Change it "
+    "any time in Settings.",
 )
 
 

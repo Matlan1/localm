@@ -1389,14 +1389,16 @@ CORE_FIELDS: list = [
                  "only this one. Blank uses the search services you switched on, "
                  "or Wikipedia until you choose.",
                  group="Network", owner="web", tier=Tier.OWNER),
-    # HIDDEN: chosen in the chat's "Allow web access?" window. Also accepted by
-    # PATCH /v1/config and `localm config web_search_services`. Owner-only like
-    # net_search_url: it names who gets the search words.
-    SettingField("web_search_services", Widget.HIDDEN, "Search services",
-                 "The web search services to ask, in order: parallel, keenable, exa, "
-                 "you, tavily, brave, wikipedia; no-account = all that need no "
-                 "account. Blank = only Wikipedia.",
-                 group="Network", owner="web", tier=Tier.OWNER),
+    # Also chosen in the chat's "Allow web access?" window. Owner-only like
+    # net_search_url: it names who gets the search words. Its value keeps the
+    # order it is given in (_validate_search_services).
+    SettingField("web_search_services", Widget.LIST, "Search services",
+                 "Who gets your search words. LocaLM asks the ticked ones from top "
+                 "to bottom, until one answers. Most keep the words and may use them "
+                 "to train AI. None ticked = only Wikipedia, and the chat asks you.",
+                 group="Network", owner="web", tier=Tier.OWNER,
+                 options=["parallel", "keenable", "exa", "you", "tavily", "brave",
+                          "wikipedia"]),
     SettingField("tavily_api_key", Widget.HIDDEN, "Tavily API key",
                  "Your own key for web search with Tavily.",
                  group="Network", owner="web", tier=Tier.OWNER, secret=True),
@@ -1791,6 +1793,8 @@ def _validate_one(key: str, val, field: SettingField, default):
         raise ValueError(f"{key}: {val!r} is not one of {field.options}")
 
     if widget == Widget.LIST:
+        if key == "web_search_services":
+            return _validate_search_services(key, val)
         items = _to_str_list(key, val)
         if field.options:
             unknown = [i for i in items if i not in field.options]
@@ -1844,8 +1848,6 @@ def _validate_one(key: str, val, field: SettingField, default):
             return _validate_settings_custom(key, val)
         if key == "key_presets":
             return _validate_key_presets(val)
-        if key == "web_search_services":
-            return _validate_search_services(key, val)
         if key == "main_gpu_index":
             # A HIDDEN NUMBER-shaped field (the dedicated GPU selector renders it,
             # not the generic number box - see its schema comment). val may arrive

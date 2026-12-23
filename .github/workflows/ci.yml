@@ -1295,15 +1295,15 @@ jobs:
   # Live canary for the web-search retrieval pipeline (ADR-0022 Phase 5, item
   # 25). Every OTHER test of localm.web_retrieval runs against a recorded
   # fixture double on purpose - offline PR CI must never depend on the
-  # internet - so nothing else here ever makes a real call to DuckDuckGo, Brave
-  # Search or a configured SearXNG instance. A markup change or a datacenter-IP
-  # rate limit would otherwise go unnoticed until a user hit it.
+  # internet - so nothing else here ever makes a real call to a web search
+  # service, Wikipedia or a configured SearXNG instance. A change at a service
+  # would otherwise go unnoticed until a user hit it.
   #
   # UNLIKE comfyui-pin-check/llama-rocm-pin-check above, this job is NOT left
   # to run on every trigger: `if:` restricts it to `schedule` and
   # `workflow_dispatch` ONLY, so it structurally cannot run on `pull_request`
-  # or the paths-scoped `push` above - a live scrape against a real search
-  # backend must never be a thing a PR's CI run does, non-blocking or not.
+  # or the paths-scoped `push` above - a live request to a real search
+  # service must never be a thing a PR's CI run does, non-blocking or not.
   # `continue-on-error: true` on top of that means even a schedule/dispatch
   # run can never fail the build - see scripts/check_web_search_canary.py,
   # which also always exits 0 on its own.
@@ -1334,7 +1334,7 @@ jobs:
           pip install --require-hashes --no-deps --no-build-isolation -r "$RUNNER_TEMP/requirements.txt"
           pip install --no-deps --no-build-isolation -e .
 
-      - name: Run one real search per search service and report whether each layout still parses
+      - name: Run one real search per search service and report whether each still answers
         continue-on-error: true
         run: python scripts/check_web_search_canary.py
 

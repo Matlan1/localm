@@ -31,7 +31,7 @@ export const SETTINGS_BASIC = [
   "f:chat_system_prompt", "f:temperature", "f:max_tokens",
   "f:models_show_scan_marks", "f:hf_token", "c:avatars",
   // Server & network
-  "f:bind_host", "c:sec-companion", "c:sec-server", "f:net_mode",
+  "f:bind_host", "c:sec-companion", "c:sec-server", "f:net_mode", "f:web_search_services",
   // Security
   "c:keys-card",
   // Plugins

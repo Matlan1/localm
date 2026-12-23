@@ -19,13 +19,13 @@ from localm import netpolicy
 from localm.web_retrieval import retrieve
 from localm.web_retrieval.sites import site_reader
 from tests._web_retrieval_fixtures import (
-    DDG_ENDPOINT,
+    ONE_SERVICE,
     FakeResponse,
     Transport,
     allow_public,
-    ddg_html,
     html_page,
     html_response,
+    serve,
 )
 
 README = ("# localm\n\nlocalm is an offline local-LLM inference and plugin "
@@ -61,13 +61,12 @@ def _api_readme(text: str, name: str = "README.rst") -> FakeResponse:
 
 
 def _search(t: Transport, url: str, snippet: str = "repo snippet") -> None:
-    t.route("POST", DDG_ENDPOINT,
-            FakeResponse(text=ddg_html([("Hit", url, snippet)])))
+    serve(t, "keenable", [("Hit", url, snippet)])
 
 
 class TestGitHubRepository:
     def test_search_hit_reads_the_raw_readme(self, monkeypatch):
-        allow_public(monkeypatch)
+        allow_public(monkeypatch, **ONE_SERVICE)
         t = Transport().install(monkeypatch)
         _search(t, REPO)
         t.route("GET", RAW_README, _text(README))
@@ -80,7 +79,7 @@ class TestGitHubRepository:
         assert REPO not in t.urls("GET") and API_README not in t.urls("GET")
 
     def test_raw_missing_falls_back_to_the_rest_readme(self, monkeypatch):
-        allow_public(monkeypatch)
+        allow_public(monkeypatch, **ONE_SERVICE)
         t = Transport().install(monkeypatch)
         _search(t, REPO)
         t.route("GET", RAW_README, FakeResponse(status=404, body="404: Not Found"))
@@ -91,7 +90,7 @@ class TestGitHubRepository:
         assert t.urls("GET") == [RAW_README, API_README]
 
     def test_both_endpoints_failing_falls_back_to_the_page(self, monkeypatch):
-        allow_public(monkeypatch)
+        allow_public(monkeypatch, **ONE_SERVICE)
         t = Transport().install(monkeypatch)
         _search(t, REPO)
         t.route("GET", RAW_README, FakeResponse(status=404))
@@ -102,7 +101,7 @@ class TestGitHubRepository:
         assert b.sources[0].final_url == REPO
 
     def test_page_failure_is_what_gets_reported(self, monkeypatch):
-        allow_public(monkeypatch)
+        allow_public(monkeypatch, **ONE_SERVICE)
         t = Transport().install(monkeypatch)
         _search(t, REPO)
         t.route("GET", RAW_README, FakeResponse(status=404))
@@ -112,7 +111,7 @@ class TestGitHubRepository:
         assert b.sources[0].error == "github.com had a server error, HTTP 503"
 
     def test_denied_github_is_refused_before_any_request(self, monkeypatch):
-        allow_public(monkeypatch, net_deny=["github.com"])
+        allow_public(monkeypatch, net_deny=["github.com"], **ONE_SERVICE)
         t = Transport().install(monkeypatch)
         _search(t, REPO)
         b = retrieve("localm repository", search_candidates=1)
@@ -121,7 +120,8 @@ class TestGitHubRepository:
         assert t.urls("GET") == []
 
     def test_allow_list_without_raw_hosts_reads_the_page(self, monkeypatch):
-        allow_public(monkeypatch, net_allow=["github.com", "duckduckgo.com"])
+        allow_public(monkeypatch, net_allow=["github.com", "keenable.ai"],
+                     **ONE_SERVICE)
         t = Transport().install(monkeypatch)
         _search(t, REPO)
         t.route("GET", API_README, FakeResponse(status=404))
@@ -154,11 +154,11 @@ class TestGitHubRepository:
 
     def test_repo_and_tree_hits_with_the_same_readme_count_once(self,
                                                                 monkeypatch):
-        allow_public(monkeypatch)
+        allow_public(monkeypatch, **ONE_SERVICE)
         t = Transport().install(monkeypatch)
-        t.route("POST", DDG_ENDPOINT, FakeResponse(text=ddg_html([
+        serve(t, "keenable", [
             ("Repo", REPO, "repo snippet"),
-            ("Tree", REPO + "/tree/master", "tree snippet")])))
+            ("Tree", REPO + "/tree/master", "tree snippet")])
         t.route("GET", RAW_README, _text(README))
         t.route("GET", "https://raw.githubusercontent.com/Matlan1/localm/"
                 "master/README.md", _text(README + "\n"))
@@ -224,7 +224,7 @@ def _se(items) -> FakeResponse:
 
 class TestStackExchange:
     def test_question_reads_from_the_api(self, monkeypatch):
-        allow_public(monkeypatch)
+        allow_public(monkeypatch, **ONE_SERVICE)
         t = Transport().install(monkeypatch)
         _search(t, SO_URL, "so snippet")
         t.route("GET", SO_API_Q, _se([{
@@ -245,7 +245,7 @@ class TestStackExchange:
         assert SO_URL not in t.urls("GET")
 
     def test_api_failure_falls_back_to_the_blocked_page(self, monkeypatch):
-        allow_public(monkeypatch)
+        allow_public(monkeypatch, **ONE_SERVICE)
         t = Transport().install(monkeypatch)
         _search(t, SO_URL, "so snippet")
         t.route("GET", SO_API_Q, FakeResponse(status=400, body="{}"))
@@ -324,7 +324,7 @@ class TestCoderPrivacyEcho:
 
     def test_web_search_echoes_endpoints(self, monkeypatch, capsys, tmp_path):
         from localm.plugins.coder.tools.web import tool_web_search
-        allow_public(monkeypatch)
+        allow_public(monkeypatch, **ONE_SERVICE)
         t = Transport().install(monkeypatch)
         _search(t, REPO)
         t.route("GET", RAW_README, _text(README))

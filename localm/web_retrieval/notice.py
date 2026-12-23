@@ -28,7 +28,7 @@ NO_CHOICE_TEXT = (
     "Only Wikipedia was searched, because no search service is switched on. "
     "To switch them on: localm config web_search_services no-account (your "
     "search words then go to Parallel, Keenable, Exa and You.com, which keep "
-    "them and may use them to train AI; Keenable is for private use only).")
+    "them and may use them to train AI; Keenable is for personal use only).")
 
 
 def _names(ids: list[str]) -> str:
@@ -77,6 +77,9 @@ class SearchNotice:
 
     def _outcome(self) -> str:
         reasons = {a["reason"] for a in self.asked if a["service"] != WIKIPEDIA}
+        if self.only_finders:
+            return (f"{_names(self.services)} only finds pages, and no page is "
+                    "read here. Switch on another service.")
         if self.answered and not self.only_wikipedia:
             return f"Answered by {label(self.answered)}."
         if self.only_wikipedia:
@@ -91,12 +94,14 @@ class SearchNotice:
             if NOTHING in reasons:
                 return ("The search services found nothing, so Wikipedia was "
                         "searched.")
-            return "Only Wikipedia was searched."
+            return ("Only Wikipedia was searched." if reasons else
+                    "Only Wikipedia was searched, as you chose.")
         every = {a["reason"] for a in self.asked}
         if every and every <= {UNREACHABLE}:
             return "LocaLM could not reach the internet."
         if not self.services and every & _PASSING:
-            return "Wikipedia is busy right now. Try again in a moment."
+            return ("Wikipedia is busy because of other searches of this LocaLM. "
+                    "Try again in a moment.")
         if every & _PASSING:
             return ("The search services are busy right now. Try again in a few "
                     "minutes.")
@@ -107,12 +112,12 @@ class SearchNotice:
         out = [self._outcome()]
         for ids, sentence in (
                 (self._with(BAD_KEY), "{} does not accept your key any more."),
-                (self._with(USED_UP), "Your searches at {} are used up."),
+                (self._with(USED_UP), "Your free searches at {} are used up."),
                 (self._with(NO_KEY), "{} needs a key first."),
                 (self._with(DENIED), "Your network settings do not allow {}.")):
             out += [sentence.format(label(i)) for i in ids]
         for entry in self.asked:
-            if entry["reason"] == NO_PAGE:
+            if entry["reason"] == NO_PAGE and not self.only_finders:
                 out.append(f"LocaLM could not read the pages {entry['label']} found."
                            if entry["got_words"] else
                            f"{entry['label']} only finds pages and does not "

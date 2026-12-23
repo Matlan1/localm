@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""The in-app report scrubber removes the Anthropic and OpenAI keys localm knows,
-whatever their shape."""
+"""The in-app report scrubber removes the Anthropic, OpenAI and web search keys
+localm knows, whatever their shape."""
 from __future__ import annotations
 
 import pytest
@@ -12,23 +12,30 @@ from tests._provider_standin import serving
 
 ASK = [{"role": "user", "content": "hi"}]
 
+KEYS = [("anthropic_api_key", "ANTHROPIC_API_KEY"),
+        ("openai_api_key", "OPENAI_API_KEY"),
+        ("tavily_api_key", "TAVILY_API_KEY"),
+        ("exa_api_key", "EXA_API_KEY"),
+        ("keenable_api_key", "KEENABLE_API_KEY"),
+        ("brave_search_api_key", "BRAVE_API_KEY")]
+
 
 @pytest.fixture(autouse=True)
 def home(tmp_path, monkeypatch):
     folder = tmp_path / ".localm"
     folder.mkdir()
     monkeypatch.setenv("LOCALM_HOME", str(folder))
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    for _key, env_name in KEYS:
+        monkeypatch.delenv(env_name, raising=False)
     return folder
 
 
-@pytest.mark.parametrize("name", ["anthropic", "openai"])
-def test_the_saved_and_the_environment_key_are_removed(monkeypatch, name):
-    set_credentials({f"{name}_api_key": f"PLAINCANARY-saved-{name}"})
-    monkeypatch.setenv(f"{name.upper()}_API_KEY", f"PLAINCANARY-env-{name}")
+@pytest.mark.parametrize("key,env_name", KEYS)
+def test_the_saved_and_the_environment_key_are_removed(monkeypatch, key, env_name):
+    set_credentials({key: f"PLAINCANARY-saved-{key}"})
+    monkeypatch.setenv(env_name, f"PLAINCANARY-env-{key}")
     out = scrub._scrub_secrets(
-        f"a PLAINCANARY-saved-{name} b PLAINCANARY-env-{name} c")
+        f"a PLAINCANARY-saved-{key} b PLAINCANARY-env-{key} c")
     assert out == "a <redacted> b <redacted> c"
     assert scrub._scrub_secrets(out) == out
 

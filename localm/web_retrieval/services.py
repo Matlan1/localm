@@ -21,7 +21,9 @@ import contextvars
 import email.utils
 import hashlib
 import json
+import logging
 import re
+import ssl
 import threading
 import time
 import urllib.parse
@@ -32,6 +34,8 @@ from localm import __version__, netpolicy
 
 from .contracts import SearchProviderError, SearchResult
 from .errors import failure_kind
+
+logger = logging.getLogger(__name__)
 
 BUSY = "busy"
 SILENT = "silent"
@@ -78,6 +82,7 @@ _KEY_RE = re.compile(r"\b401\b|\b403\b|api.?key|unauthori[sz]ed",
                      re.IGNORECASE)
 _USED_UP_RE = re.compile(r"\b402\b|credits?\b.{0,40}\b(?:exhausted|used up)"
                          r"|insufficient.{0,10}credit", re.IGNORECASE)
+_ERROR_CODE_RE = re.compile(r"[A-Za-z][A-Za-z_-]{2,59}")
 _NO_RESULTS_RE = re.compile(r"\bno (?:search )?results?\b", re.IGNORECASE)
 _EXA_ENTRY_RE = re.compile(
     r"(?:\A|\n---\n\s*)Title:[ \t]*([^\n]*)\nURL:[ \t]*(\S+)[^\n]*(?=\n|\Z)")
@@ -87,13 +92,16 @@ _EXA_HEADER_RE = re.compile(
 
 class ServiceFailure(SearchProviderError):
     """One service gave no result. ``reason`` is one of ``REASONS``;
-    ``retry_after`` the seconds the service asked to wait, or None. The
-    message holds the reason only."""
+    ``retry_after`` the seconds the service asked to wait, or None; ``detail``
+    the HTTP status or the kind of transport failure, for the log. The message
+    holds the reason only."""
 
-    def __init__(self, reason: str, retry_after: Optional[float] = None):
+    def __init__(self, reason: str, retry_after: Optional[float] = None,
+                 detail: str = ""):
         super().__init__(reason)
         self.reason = reason
         self.retry_after = retry_after
+        self.detail = detail
 
 
 @dataclass(frozen=True)
@@ -155,6 +163,7 @@ class Exchange:
         if self._ipv4_only:
             kwargs["ipv4_only"] = True
         netpolicy.check_cancelled(self.cancelled)
+        netpolicy.check_url(url)
         self._notify(url)
         if words:
             self.words_sent = True
@@ -173,14 +182,33 @@ class Exchange:
             raise ServiceFailure(UNREADABLE) from None
         except Exception as exc:
             kind = failure_kind(exc)
-            if words and kind in ("refused", "unreachable", "connect-timeout"):
+            if words and (kind in ("refused", "unreachable", "connect-timeout")
+                          or _certificate_refused(exc)):
                 self.words_sent = False
             raise ServiceFailure({
                 "refused": UNREACHABLE, "unreachable": UNREACHABLE,
                 "tls": UNREACHABLE, "connect-timeout": SILENT,
                 "read-timeout": SILENT, "budget": SILENT,
                 "incomplete": UNREADABLE,
-            }.get(kind, REFUSED)) from None
+            }.get(kind, REFUSED), detail=(
+                kind if kind != "other" else type(exc).__name__)) from None
+
+
+def _certificate_refused(exc: BaseException) -> bool:
+    """True when *exc* comes from a certificate that did not pass the check,
+    so the connection ended before anything was sent on it."""
+    seen: set[int] = set()
+    todo: list = [exc]
+    while todo and len(seen) < 12:
+        cur = todo.pop()
+        if not isinstance(cur, BaseException) or id(cur) in seen:
+            continue
+        seen.add(id(cur))
+        if isinstance(cur, ssl.SSLCertVerificationError):
+            return True
+        todo += [getattr(cur, "reason", None), cur.__cause__, cur.__context__,
+                 *cur.args]
+    return False
 
 
 def _retry_after(resp) -> Optional[float]:
@@ -208,16 +236,18 @@ def _check_status(resp, with_key: bool) -> None:
     code = getattr(resp, "status_code", 0)
     if 200 <= code < 300:
         return
+    detail = f"HTTP {code}"
     if code == 429:
-        raise ServiceFailure(BUSY, _retry_after(resp))
+        raise ServiceFailure(BUSY, _retry_after(resp), detail)
     if code in (402, 432, 433):
-        raise ServiceFailure(USED_UP if with_key else BUSY, _retry_after(resp))
+        raise ServiceFailure(USED_UP if with_key else BUSY, _retry_after(resp),
+                             detail)
     if with_key and (code in (401, 403) or (
             code == 422 and "TOKEN" in (resp.text or "")[:4000].upper())):
-        raise ServiceFailure(BAD_KEY)
+        raise ServiceFailure(BAD_KEY, detail=detail)
     if code == 503:
-        raise ServiceFailure(BUSY, _retry_after(resp))
-    raise ServiceFailure(REFUSED)
+        raise ServiceFailure(BUSY, _retry_after(resp), detail)
+    raise ServiceFailure(REFUSED, detail=detail)
 
 
 def _json_body(resp):
@@ -628,7 +658,25 @@ def wikipedia_endpoint(language: str) -> str:
 
 
 def _wikipedia_pages(language: str, params: dict, ex: Exchange) -> list[dict]:
-    """The pages of one MediaWiki query, sent through the gate."""
+    """The pages of one MediaWiki query. A reply that holds an error instead of
+    pages is asked for once more while there is time."""
+    try:
+        return _wikipedia_query(language, params, ex)
+    except _WikipediaError as exc:
+        logger.info("web search: Wikipedia answered with an error (%s), asking "
+                    "once more", exc.detail)
+        if ex.finish_by - time.monotonic() < 2 * _WIKIPEDIA_MIN_TIME:
+            raise
+        return _wikipedia_query(language, params, ex)
+
+
+class _WikipediaError(ServiceFailure):
+    """Wikipedia's reply holds an error; ``detail`` is its machine code."""
+
+
+def _wikipedia_query(language: str, params: dict, ex: Exchange) -> list[dict]:
+    """The pages of one MediaWiki query, sent through the gate. Raises
+    ``_WikipediaError`` for a reply that holds an error."""
     query = urllib.parse.urlencode({
         "action": "query", "format": "json", "formatversion": 2,
         "explaintext": 1, "prop": "extracts|info", "inprop": "url", **params})
@@ -643,8 +691,13 @@ def _wikipedia_pages(language: str, params: dict, ex: Exchange) -> list[dict]:
         _gate.leave()
     _check_status(resp, False)
     data = _json_body(resp)
-    if not isinstance(data, dict) or "error" in data:
-        raise ServiceFailure(REFUSED)
+    if not isinstance(data, dict):
+        raise ServiceFailure(UNREADABLE)
+    if "error" in data:
+        error = data["error"]
+        code = str(error.get("code") or "") if isinstance(error, dict) else ""
+        raise _WikipediaError(REFUSED, detail=(
+            code if _ERROR_CODE_RE.fullmatch(code) else "API error"))
     pages = (data.get("query") or {}).get("pages", [])
     if not isinstance(pages, list):
         raise ServiceFailure(UNREADABLE)

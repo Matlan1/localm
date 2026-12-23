@@ -11,8 +11,9 @@ import { restoreRecentGuiErrors, setRecentGuiErrorStore } from "./client-log.js"
 import { t, tn, tOr } from "./i18n.js";
 import { emptyState, iconEl } from "./icons.js";
 import { modelCache, modelSelect, warnOnModelPick } from "./models-sidebar.js";
-import { openMemoryModal, pluginState, processChatQueue, renderQueuedIndicator, runCompletion, speak, setWebAskSession, toolEventPrompt } from "./settings-perf.js";
+import { openMemoryModal, pluginState, processChatQueue, renderQueuedIndicator, runCompletion, speak, setWebAskSession, toolEventPrompt, webNameList, webServicesKnown } from "./settings-perf.js";
 import { showView } from "./tabs.js";
+import { runWebInChat } from "./slash.js";
 import { applyCoderRailSide } from "./coder.js";
 
 /* ================================================================ */
@@ -4139,6 +4140,104 @@ export function toolEventNotice(ev) {
   return ev.reason === "ignored" ? t("chat.tool.notice.ignored") : "";
 }
 
+// Reasons of a search service (web_retrieval.services) that pass by themselves.
+const WEB_PASSING = ["busy", "silent", "refused", "unreadable"];
+// The line for a reason that the person can act on, by reason.
+const WEB_REASON_KEYS = {
+  bad_key: "chat.web.badKey", used_up: "chat.web.usedUp",
+  no_key: "chat.web.noKey", denied: "chat.web.notAllowed",
+};
+
+/** The sentence that says how a search with *notice* (SearchNotice) ended. */
+function webOutcomeLine(notice) {
+  const asked = notice.asked || [];
+  const others = asked.filter((a) => a.service !== "wikipedia");
+  if (notice.answered && !notice.only_wikipedia) {
+    return t("chat.web.answeredBy", { service: notice.answered_label });
+  }
+  if (notice.only_wikipedia) {
+    if (!notice.chosen) return t("chat.web.noChoice");
+    if (others.some((a) => WEB_PASSING.includes(a.reason))) return t("chat.web.busyWikipedia");
+    if (!others.length) return t("chat.web.chosenWikipedia");
+    if (others.every((a) => a.reason === "unreachable")) return t("chat.web.unreachableWikipedia");
+    if (others.some((a) => a.reason === "nothing")) return t("chat.web.nothingWikipedia");
+    return t("chat.web.onlyWikipedia");
+  }
+  if (asked.length && asked.every((a) => a.reason === "unreachable")) return t("chat.web.noInternet");
+  if (asked.some((a) => WEB_PASSING.includes(a.reason))) {
+    if ((notice.services || []).length) return t("chat.web.busy");
+    return t(asked.some((a) => a.reason === "busy")
+      ? "chat.web.wikipediaBusy" : "chat.web.wikipediaUnavailable");
+  }
+  return t("chat.web.noService");
+}
+
+/** The lines under a search's card, in the UI language, built from the codes of
+ *  the event's notice (never its text): how it ended, what the person can act
+ *  on, and every service that got the search words without answering. [] when
+ *  there is nothing to say, as for a search at the person's own server. */
+export function webSearchLines(ev) {
+  if (ev.tool !== "search") return [];
+  if (ev.status !== "done" && ev.status !== "failed") return [];
+  const notice = ev.notice;
+  if (!notice) return [];
+  const asked = notice.asked || [];
+  const lines = [webOutcomeLine(notice)];
+  for (const [reason, key] of Object.entries(WEB_REASON_KEYS)) {
+    for (const a of asked) if (a.reason === reason) lines.push(t(key, { service: a.label }));
+  }
+  for (const a of asked) {
+    if (a.reason !== "no_page") continue;
+    lines.push(t(a.got_words ? "chat.web.pagesUnread" : "chat.web.findsOnly", { service: a.label }));
+  }
+  const got = asked.filter((a) => a.got_words && a.service !== "wikipedia");
+  const say = (key, entries) => {
+    if (!entries.length) return;
+    lines.push(tn(key, entries.length,
+      { names: webNameList(entries.map((a) => a.label), "web.services.andList") }));
+  };
+  if (notice.answered && !notice.only_wikipedia) {
+    say("chat.web.wasBusy", got.filter((a) => a.reason === "busy"));
+    say("chat.web.gaveNothing", got.filter((a) => a.reason !== "busy"));
+  } else {
+    say("chat.web.gotWords", got);
+  }
+  return lines;
+}
+
+/** Append the lines and buttons under a search's card to *row*. A button
+ *  searches the event's question again at the end of the chat, as a typed /web.
+ *  The button that changes the choice of services is shown to the owner; anyone
+ *  else is told to ask the owner. */
+function appendSearchOffer(row, ev) {
+  const lines = webSearchLines(ev);
+  if (!lines.length) return;
+  const box = el("div", "search-offer");
+  box.appendChild(el("span", "", lines.join(" ")));
+  row.appendChild(box);
+  const button = (label, opts) => {
+    const b = el("button", "btn-secondary", t(label));
+    b.onclick = () => runWebInChat(ev.query, opts);
+    box.appendChild(b);
+  };
+  const notice = ev.notice;
+  const passing = (notice.asked || []).some(
+    (a) => a.service !== "wikipedia" && WEB_PASSING.includes(a.reason));
+  const busy = passing && (notice.only_wikipedia ? notice.chosen : !notice.answered);
+  if (busy) {
+    button("chat.web.retry");
+    return;
+  }
+  const byChoice = notice.only_wikipedia &&
+    (!notice.chosen || !(notice.asked || []).some((a) => a.service !== "wikipedia"));
+  if (!byChoice) return;
+  webServicesKnown().then((info) => {
+    if (!info || info.own_server) return;
+    if (info.can_change) button("chat.web.search", { offer: true });
+    else box.appendChild(el("span", "", t("web.services.askOwner")));
+  });
+}
+
 /** Render a tool event: a control note as a one-line notice, anything else as
  *  a collapsed activity-and-sources card whose summary line (tool, query or
  *  URL, status, grounding, source count, elapsed time) expands to the source
@@ -4156,12 +4255,14 @@ export function addToolEventRow(container, ev, opts = {}) {
     return { row, card: null, body: null };
   }
   const card = el("details", "tool-card");
-  card.dataset.status = ev.status || "done";
+  const onlyWikipedia = ev.status === "done" && !!(ev.notice && ev.notice.only_wikipedia);
+  card.dataset.status = onlyWikipedia ? "skipped" : ev.status || "done";
   const summary = el("summary", "tool-summary");
   summary.appendChild(iconEl(ev.tool === "fetch" ? "file" : "web", "ic"));
   summary.appendChild(el("span", "tool-title", toolEventTitle(ev)));
   summary.appendChild(el("span", "tool-status",
-    t(TOOL_STATUS_KEYS[ev.status] || TOOL_STATUS_KEYS.done)));
+    t(onlyWikipedia ? "chat.tool.status.onlyWikipedia"
+      : TOOL_STATUS_KEYS[ev.status] || TOOL_STATUS_KEYS.done)));
   if (ev.status === "done" && TOOL_GROUNDING_KEYS[ev.grounding]) {
     summary.appendChild(el("span", "tool-grounding", t(TOOL_GROUNDING_KEYS[ev.grounding])));
   }
@@ -4224,6 +4325,7 @@ export function addToolEventRow(container, ev, opts = {}) {
   if (notice) body.appendChild(el("div", "tool-notice", notice));
   card.appendChild(body);
   row.appendChild(card);
+  appendSearchOffer(row, ev);
   appendToolEventMeta(row, ev, opts);
   container.appendChild(row);
   return { row, card, body };

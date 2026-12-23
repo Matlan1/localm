@@ -253,6 +253,8 @@ def _outcome_event(outcome) -> dict:
     else:
         ev["error"] = neutralise(outcome.error)
         ev["refused"] = outcome.refused
+        if outcome.bundle is not None and outcome.bundle.notice is not None:
+            ev["notice"] = outcome.bundle.notice.to_dict()
         if outcome.extra.get("reply_cap"):
             ev["reply_cap"] = batch.MAX_LOOKUPS
     return ev

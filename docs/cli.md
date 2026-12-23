@@ -256,6 +256,21 @@ leaving the box blank and saving leaves the existing token alone - use the
 field's **Clear** button to remove it. Neither is ever echoed back by `localm
 info` or `localm config`.
 
+### Web search services and keys
+
+```bash
+localm config web_search_services no-account   # every service that needs no account, then Wikipedia
+localm config web_search_services wikipedia    # only Wikipedia
+localm config web_search_services ""           # no choice made
+localm config tavily_api_key                   # asks for the key without showing it
+localm config exa_api_key ""                   # removes a saved key
+```
+
+The other keys are `keenable_api_key` and `brave_search_api_key`. A search uses
+the saved key only, not one from an environment variable. What the services are,
+what they do with your search words and what a scheduled job searches before you
+choose is in [network.md](network.md#the-search-services).
+
 ### Register existing models
 
 ```bash

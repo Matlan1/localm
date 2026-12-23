@@ -16,7 +16,8 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional, Sequence
 
-from localm.storekit import replace_file
+from localm.storekit import ConfigUnreadable, replace_file
+from localm.web_retrieval.consent import choice_needed, keep_choice
 
 import localm.plugins.coder.agent as _agent
 from ..display import (
@@ -26,6 +27,8 @@ from ..display import (
     requiring_exact_approval,
     print_tool_call, print_tool_error, print_tool_result, reset_diff_preview,
     tool_call_text,
+    SEARCH_WIKIPEDIA, SearchQuestion, confirm_search, offering_search_choice,
+    search_question,
 )
 from ..diffutil import (
     compute_multifile_diff, unified_diff_lines,
@@ -65,6 +68,8 @@ _LANGUAGE_NOTE_TOOLS = frozenset({"read_file", "write_file", "edit_file", "edit_
 
 # Held while an agent's _session_allowed set is changed or copied.
 _SESSION_ALLOWED_LOCK = threading.Lock()
+# Held while a session's search-question lock is created.
+_SEARCH_LOCK_GUARD = threading.Lock()
 _CALL_CONTEXT = threading.local()
 _CALL_SEQUENCE = itertools.count(1)
 
@@ -1423,6 +1428,15 @@ class _ExecutionMixin:
             session_allowed = self._session_allowed = set()
         if needs_confirm and session_allowable and allow_key in session_allowed:
             needs_confirm = False
+        # Before a search with no choice of search services made, the person is
+        # asked, under net_mode "allow", auto_approve and a session allow too.
+        # The answer approves this call.
+        if call.name == "web_search" and can_ask:
+            settled = self._settle_search_choice(call, interactive)
+            if isinstance(settled, ToolResult):
+                return settled
+            if settled:
+                needs_confirm = False
         # A call certain to fail is answered, not put to a person. Never for one
         # that reaches localm's own data: the answer quotes the file.
         if needs_confirm and data_hit is None:
@@ -1547,46 +1561,14 @@ class _ExecutionMixin:
                         "final answer what could not be done. (The user can run "
                         "interactively, or use the restricted coder for "
                         "unattended runs.)")
+                    if call.name == "web_search" and net_ask and not (forced or tainted):
+                        result = ToolResult.error(
+                            f"{result.output} Allow it with --allow-network or "
+                            '"Network tools in unattended coder runs" in Settings.')
                     reason = "unconfirmable"
                 return self._deny_unconfirmed(call, result, reason)
             if not approved:
-                reject_reason = consume_reject_reason()
-                unanswered = consume_unanswered()
-                ended = consume_prompt_ended()
-                if not unanswered and not ended:
-                    self._user_declines += 1
-                self._remember_refusal(call, asked_again=unanswered or bool(ended))
-                if ended:
-                    self._stop_for_prompt_end(ended)
-                    if interactive:
-                        _agent.print_warning(f"[stopped: {ended}]")
-                    err_msg = (
-                        f"{call.name} was not run: {prompt_end_phrase(ended)}, "
-                        "so the run is stopping.")
-                    summary = f"stopped: {ended}"
-                    self._audit_result_as(call, prompt_end_audit_summary(ended))
-                elif unanswered:
-                    err_msg = (
-                        f"{call.name} was not run: nobody answered the approval "
-                        "request before it timed out. The user did not refuse "
-                        "it; do not report that they did.")
-                    summary = APPROVAL_TIMEOUT_SUMMARY
-                elif reject_reason:
-                    err_msg = f"Rejected by user: {reject_reason}"
-                    summary = REJECTED_SUMMARY
-                else:
-                    err_msg = "Rejected by user."
-                    summary = REJECTED_SUMMARY
-                result = ToolResult.error(err_msg)
-                if summary == REJECTED_SUMMARY:
-                    result = self._track_tool_failure(call, result, rejected=True)
-                if interactive:
-                    print_tool_result(call.name, result, verbose=False)
-                # The GUI matches REJECTED_SUMMARY to drop its duplicate card.
-                # See test_rejection_event_summary_is_the_literal_the_gui_matches.
-                self._emit("tool_result", tool=call.name, ok=False,
-                           summary=summary)
-                return result
+                return self._not_approved(call, interactive)
 
         # Snapshot file content before undoable writes so /undo can restore it and
         # the changed-files tracker can diff against the original. A list, because
@@ -1842,6 +1824,99 @@ class _ExecutionMixin:
         self._emit("tool_result", tool=call.name, ok=False,
                    summary="denied: confirmation required, none available")
         return result
+
+    def _not_approved(self, call: ToolCall, interactive: bool) -> ToolResult:
+        """The result of *call* after its confirmation was not approved: it was
+        rejected, nobody answered, or the prompt ended."""
+        reject_reason = consume_reject_reason()
+        unanswered = consume_unanswered()
+        ended = consume_prompt_ended()
+        if not unanswered and not ended:
+            self._user_declines += 1
+        self._remember_refusal(call, asked_again=unanswered or bool(ended))
+        if ended:
+            self._stop_for_prompt_end(ended)
+            if interactive:
+                _agent.print_warning(f"[stopped: {ended}]")
+            err_msg = (
+                f"{call.name} was not run: {prompt_end_phrase(ended)}, "
+                "so the run is stopping.")
+            summary = f"stopped: {ended}"
+            self._audit_result_as(call, prompt_end_audit_summary(ended))
+        elif unanswered:
+            err_msg = (
+                f"{call.name} was not run: nobody answered the approval "
+                "request before it timed out. The user did not refuse "
+                "it; do not report that they did.")
+            summary = APPROVAL_TIMEOUT_SUMMARY
+        else:
+            err_msg = (f"Rejected by user: {reject_reason}" if reject_reason
+                       else "Rejected by user.")
+            summary = REJECTED_SUMMARY
+        result = ToolResult.error(err_msg)
+        if summary == REJECTED_SUMMARY:
+            result = self._track_tool_failure(call, result, rejected=True)
+        if interactive:
+            print_tool_result(call.name, result, verbose=False)
+        # The GUI matches REJECTED_SUMMARY to drop its duplicate card.
+        # See test_rejection_event_summary_is_the_literal_the_gui_matches.
+        self._emit("tool_result", tool=call.name, ok=False, summary=summary)
+        return result
+
+    def _search_root(self):
+        """The top agent of this coder session. Its ``may_choose_search`` is
+        False when the session's caller is not the owner."""
+        agent = self
+        while getattr(agent, "parent", None) is not None:
+            agent = agent.parent
+        return agent
+
+    def _settle_search_choice(self, call: ToolCall, interactive: bool):
+        """Ask which search services to use when no choice was made and the
+        session's caller is the owner, one question at a time per session.
+        Needs a confirm handler or a terminal.
+
+        Returns False when nothing was asked, True when the person approved the
+        search (a choice they made is saved first), or the ``ToolResult`` of a
+        call that does not run."""
+        root = self._search_root()
+        if getattr(root, "may_choose_search", True) is False or not choice_needed():
+            return False
+        with _SEARCH_LOCK_GUARD:
+            lock = getattr(root, "_search_lock", None)
+            if lock is None:
+                lock = root._search_lock = threading.Lock()
+        while not lock.acquire(timeout=0.1):
+            if self._cancel_check():
+                return ToolResult.error("web_search was not run: the run is stopping.")
+        try:
+            if not choice_needed():
+                return False
+            question = SearchQuestion()
+            consume_prompt_ended()
+            with offering_search_choice(question), offering_session_allow(False), \
+                    requiring_exact_approval(True):
+                if self.confirm_handler is not None:
+                    approved = self._invoke_confirm_counted(call)
+                else:
+                    approved = self._confirm_tool(call)
+            if not approved:
+                return self._not_approved(call, interactive)
+            if question.choice:
+                try:
+                    keep_choice(wikipedia_only=question.choice == SEARCH_WIKIPEDIA)
+                except (ConfigUnreadable, OSError) as e:
+                    result = ToolResult.error(
+                        "web_search was not run: the choice of search services "
+                        f"could not be saved: {e}")
+                    if interactive:
+                        print_tool_error(call.name, result.output)
+                    self._emit("tool_result", tool=call.name, ok=False,
+                               summary="not run: the choice could not be saved")
+                    return result
+            return True
+        finally:
+            lock.release()
 
     def _record_captured_file(self, path_arg: str, tool: str) -> None:
         """Record a file a patch-mode call captured a diff for. Kept apart from
@@ -2664,6 +2739,10 @@ class _ExecutionMixin:
         confirm_diff = _agent.confirm_diff
         print_diff_preview = _agent.print_diff_preview
         reset_diff_preview()
+        question = search_question()
+        if question is not None and call.name == "web_search":
+            question.choice = confirm_search()
+            return bool(question.choice)
         if call.name in ("write_file", "edit_file"):
             path_arg = call.args.get("path", "")
             old_content, readable = read_old_content_checked(self.cwd, path_arg)

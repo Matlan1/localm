@@ -501,7 +501,8 @@ class TestSharedRateLimit:
             t.join()
         assert sorted(waits) == pytest.approx([0.15, 0.30, 0.45])
 
-    def test_a_bot_check_holds_back_every_next_request_to_that_address(self, monkeypatch):
+    def test_a_rate_limit_holds_back_every_next_request_to_that_address(
+            self, monkeypatch):
         clock = [100.0]
         slept = []
         monkeypatch.setattr(providers, "_clock", lambda: clock[0])
@@ -515,18 +516,19 @@ class TestSharedRateLimit:
             is_permanent_redirect = False
             headers: dict = {}
 
+            def raise_for_status(self):
+                raise RuntimeError("HTTP 429")
+
         monkeypatch.setattr("localm.netpolicy.check_url", lambda *a, **k: None)
         monkeypatch.setattr("localm.netpolicy.pinned_request", lambda *a, **k: Resp())
-        with pytest.raises(providers.BotCheckError):
-            providers._request("GET", "https://svc.example/", service="svc", label="Svc",
-                               timeout=5, headers={}, bot_statuses=frozenset({429}))
+        with pytest.raises(RuntimeError):
+            providers.SearXNGProvider("https://svc.example").search("q", 3)
         slept.clear()
-        providers._pace("svc", "svc.example")          # another caller, right after
-        assert slept and slept[0] == pytest.approx(providers._BOT_CHECK_WAIT, abs=0.01)
+        providers._pace("other", "svc.example")        # another caller, right after
+        assert slept and slept[0] == pytest.approx(providers._RATE_LIMIT_WAIT, abs=0.01)
         slept.clear()
-        clock[0] = providers._last_request["svc"] + providers._MIN_INTERVAL   # past the spacing
-        providers._pace("svc", "lite.svc.example")
-        assert slept == [], "another address of the service is not held up"
+        providers._pace("third", "lite.svc.example")
+        assert slept == [], "another address is not held up"
 
     def test_searxng_requests_share_the_instance_spacing(self, monkeypatch):
         paced = []
@@ -735,6 +737,26 @@ class TestLookupsRoute:
         assert "<|im_end|>" not in results[3]["page"]["text"]
         starts = [e["index"] for e in evs if e["type"] == "start"]
         assert sorted(starts) == [0, 3]
+
+    def test_a_failed_search_keeps_its_notice(self, web_client, monkeypatch):
+        from localm.web_retrieval import SearchNotice
+        client, auth = web_client
+        monkeypatch.setenv("LOCALM_NET_MODE", "allow")
+
+        def retrieve(q, **kw):
+            notice = SearchNotice(chosen=True, services=["parallel"])
+            notice.add("parallel", "busy", got_words=True)
+            return EvidenceBundle(query=q, provider="services",
+                                  search_error="busy", notice=notice)
+
+        monkeypatch.setattr("localm.web_retrieval.retrieve", retrieve)
+        r = client.post("/api/web/lookups", headers=auth, json={
+            "calls": [{"name": "web_search", "args": {"query": "a"}}]})
+        result = next(e["result"] for e in _events(r.text) if e["type"] == "result")
+        assert result["status"] == "failed"
+        assert result["notice"]["asked"] == [
+            {"service": "parallel", "label": "Parallel", "reason": "busy",
+             "got_words": True}]
 
     def test_network_access_off_is_403_like_the_other_web_routes(
             self, web_client, monkeypatch):

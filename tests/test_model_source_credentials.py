@@ -42,6 +42,9 @@ def app_env(tmp_path, monkeypatch):
     monkeypatch.delenv("CIVITAI_API_KEY", raising=False)
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    for name in ("TAVILY_API_KEY", "EXA_API_KEY", "KEENABLE_API_KEY",
+                 "BRAVE_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("LOCALM_HOME", str(home))
     monkeypatch.setattr(cfg, "HOME_DIR", home)
     monkeypatch.setattr(cfg, "MODELS_DIR", home / "models")
@@ -78,6 +81,9 @@ def isolated_home(tmp_path, monkeypatch):
     monkeypatch.delenv("CIVITAI_API_KEY", raising=False)
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    for name in ("TAVILY_API_KEY", "EXA_API_KEY", "KEENABLE_API_KEY",
+                 "BRAVE_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("LOCALM_HOME", str(home))
     monkeypatch.setattr(cfg, "HOME_DIR", home)
     monkeypatch.setattr(cfg, "MODELS_DIR", home / "models")
@@ -999,3 +1005,75 @@ def test_set_credentials_warns_when_the_file_is_not_owner_only(isolated_home, mo
     assert len(warnings) == 1
     assert "model_source_credentials.json" in warnings[0]
     assert "sk-test-two" not in warnings[0]
+
+
+# --------------------------------------------------------------------------- #
+#  web search keys                                                            #
+# --------------------------------------------------------------------------- #
+
+SEARCH_KEYS = [("tavily_api_key", "TAVILY_API_KEY"), ("exa_api_key", "EXA_API_KEY"),
+               ("keenable_api_key", "KEENABLE_API_KEY"),
+               ("brave_search_api_key", "BRAVE_API_KEY")]
+
+
+@pytest.mark.parametrize("key,env_name", SEARCH_KEYS)
+def test_a_search_uses_the_saved_key_only(isolated_home, monkeypatch, key, env_name):
+    from localm.model_source_credentials import (get_credential_source,
+                                                 set_credentials,
+                                                 stored_credential)
+    monkeypatch.setenv(env_name, "sk-test-from-env")
+    assert stored_credential(key) is None
+    assert get_credential_source(key) == "env"
+    set_credentials({key: "sk-test-stored"})
+    assert stored_credential(key) == "sk-test-stored"
+    set_credentials({key: ""})
+    assert stored_credential(key) is None
+
+
+@pytest.mark.parametrize("key,env_name", SEARCH_KEYS)
+@pytest.mark.parametrize("bad", ["sk-test-CANARY with space", "sk-test-CANARY\nsecond",
+                                 "sk-test-CANARY\u2013dash", "sk-test-CANARY\x00"])
+def test_search_key_with_space_newline_or_non_ascii_refused(isolated_home, key,
+                                                            env_name, bad):
+    from localm.model_source_credentials import get_credential, set_credentials
+    with pytest.raises(ValueError) as caught:
+        set_credentials({key: bad})
+    assert "CANARY" not in str(caught.value)
+    assert get_credential(key) is None
+
+
+@pytest.mark.parametrize("key,env_name", SEARCH_KEYS)
+def test_a_hand_edited_search_key_that_cannot_be_sent_counts_as_unset(
+        isolated_home, key, env_name):
+    from localm.model_source_credentials import credentials_path, stored_credential
+    credentials_path().write_text(json.dumps({key: "sk-test\nX-Injected: 1"}),
+                                  encoding="utf-8")
+    assert stored_credential(key) is None
+
+
+@pytest.mark.parametrize("key,env_name", SEARCH_KEYS)
+def test_owner_saves_a_search_key_and_it_never_reaches_config_json(
+        app_env, key, env_name):
+    c, scoped, home = app_env
+    from localm.model_source_credentials import stored_credential
+    assert c.patch("/v1/config", headers=_scoped(scoped),
+                   json={key: "sk-test-CANARY"}).status_code == 403
+    assert stored_credential(key) is None
+    r = c.patch("/v1/config", headers=_owner(), json={key: "sk-test-CANARY"})
+    assert r.status_code == 200, r.text
+    assert stored_credential(key) == "sk-test-CANARY"
+    assert "CANARY" not in r.text
+    assert "CANARY" not in c.get("/v1/config/schema", headers=_owner()).text
+    config = home / "config.json"
+    assert not config.is_file() or "CANARY" not in config.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("key,env_name", SEARCH_KEYS)
+def test_config_command_saves_a_search_key_outside_config_json(
+        isolated_home, key, env_name):
+    from localm.cli.models import config_cmd
+    from localm.model_source_credentials import stored_credential
+    config_cmd.callback(key=key, value="sk-test-CANARY")
+    assert stored_credential(key) == "sk-test-CANARY"
+    config = isolated_home / "config.json"
+    assert not config.is_file() or "CANARY" not in config.read_text(encoding="utf-8")
