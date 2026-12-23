@@ -16,12 +16,16 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import os
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Callable, Optional
 
 REPAIR_SNAPSHOT = "repair-venv"
+#: The folder in the data folder's updates folder of the copy of uv a repair runs.
+REPAIR_UV = "repair-uv"
 # Which localm versions run on which install record because an update kept the
 # dependencies and so did not rewrite it: {version: record version}.
 KEPT_RECORD_FILE = "kept-install-record.json"
@@ -353,12 +357,54 @@ def _repair_record(root: Path, uc, copy: Path):
                           "repaired", reason=str(e)) from None
 
 
+def _drop_uv_copy(say: Callable) -> None:
+    """Delete the copy of uv a repair runs (:func:`_uv_outside`), also one a killed run
+    left. One that cannot be deleted is said through *say* and logged."""
+    from localm import updater
+    folder = updater._updates_dir() / REPAIR_UV
+    try:
+        shutil.rmtree(folder)
+    except FileNotFoundError:
+        pass
+    except OSError as e:
+        line = f"The copy of uv in {folder} could not be deleted: {e}"
+        logging.getLogger("localm").warning(line)
+        say(line)
+
+
+@contextlib.contextmanager
+def _uv_outside(cmd: list, venv: Path, say: Callable):
+    """Yields the command *cmd* for a run that moves and replaces the files of *venv*.
+    On Windows, when the program of *cmd* is inside *venv*, a copy of it outside *venv*
+    takes its place and is deleted at the end of the block; else *cmd* as it is. Raises
+    LocalmError, with nothing changed, when the copy cannot be made."""
+    from localm import updater
+    from localm.bugreport import LocalmError
+    program = Path(os.path.realpath(cmd[0]))
+    if os.name != "nt" or not program.is_relative_to(os.path.realpath(venv)):
+        yield cmd
+        return
+    _drop_uv_copy(say)
+    try:
+        try:
+            folder = updater._updates_dir() / REPAIR_UV
+            folder.mkdir()
+            shutil.copy2(program, folder / program.name)
+        except OSError as e:
+            raise LocalmError("could not copy uv out of the venv, so nothing was repaired",
+                              reason=str(e)) from None
+        yield [str(folder / program.name), *cmd[1:]]
+    finally:
+        _drop_uv_copy(say)
+
+
 def _reinstall_deps(root: Path, *, runner: Optional[Callable], say: Callable) -> str:
     """Reinstall localm and its dependencies into the venv of *root* with the
     install's own uv from its ``uv.lock``, keeping a copy of the venv first
     and putting it back when the step fails. On Windows the files of the packages uv
     replaces are first moved out of the venv, and put back when the step fails
-    (``uc.move_replaced_aside``); the snapshot stays when any file is not back. Returns a
+    (``uc.move_replaced_aside``), and a uv that is inside the venv runs from a copy
+    (:func:`_uv_outside`); the snapshot stays when any file is not back. Returns a
     one-line note. Raises LocalmError."""
     from localm import _apply_update as au
     from localm import updater, updater_components as uc
@@ -374,6 +420,16 @@ def _reinstall_deps(root: Path, *, runner: Optional[Callable], say: Callable) ->
                           reason="; ".join(left[:5]) + f". They are in "
                           f"{uc._move_aside_dir(venv)}: close the programs that use them, "
                           "then run the repair again")
+    with _uv_outside(cmd, venv, say) as cmd:
+        return _swap_deps(root, cmd, uc, runner=runner, say=say)
+
+
+def _swap_deps(root: Path, cmd: list, uc, *, runner: Optional[Callable], say: Callable) -> str:
+    """The step of :func:`_reinstall_deps` that changes the venv of *root*, with the
+    uv command *cmd* and *uc*, the module ``updater_components``."""
+    from localm import updater
+    from localm.bugreport import LocalmError
+    venv = root / ".venv"
     snap = updater._updates_dir() / REPAIR_SNAPSHOT
     try:
         uc.snapshot([uc.DEPS], snap, root=root)
@@ -454,6 +510,7 @@ def repair(*, installed=None, defer: bool = False, runner: Optional[Callable] = 
     notes: list = []
     restart = False
     with updater._apply_lock("repair"):
+        _drop_uv_copy(say)
         parts = installed_parts(root)
         version = _version.read_version()
         if parts["install_record_matches"] is False or parts["deps_problems"]:
