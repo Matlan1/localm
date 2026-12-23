@@ -390,8 +390,8 @@ class ServiceSearchProvider:
 
     *order* holds ids of ``services.SERVICE_IDS``; None or an empty list means
     that no choice was made, and only Wikipedia is asked. *language* is the
-    Wikipedia asked first. With *finders* False a service that gives page
-    addresses only is not asked. *key_of* returns the saved key of a
+    Wikipedia asked first. With *finders* False (the caller reads no pages) a
+    service with ``only_read`` is not asked. *key_of* returns the saved key of a
     credential, or None.
 
     One instance is one search. After ``search`` returned, ``notice`` says who
@@ -420,7 +420,7 @@ class ServiceSearchProvider:
         self._refusal: Optional[netpolicy.NetworkPolicyError] = None
         self._not_refused = 0
         if not finders:
-            for service in [s for s in self._left if s.finder]:
+            for service in [s for s in self._left if s.only_read]:
                 self._left.remove(service)
                 self.notice.add(service.id, services.NO_PAGE, got_words=False)
 
@@ -585,9 +585,11 @@ class ServiceSearchProvider:
             if not found:
                 raise services.ServiceFailure(services.NOTHING)
         except Exception as exc:
-            self._failed(services.WIKIPEDIA, exc,
-                         bool(box) and box[0].words_sent)
-            return []
+            found = box[0].so_far if box else []
+            if not found:
+                self._failed(services.WIKIPEDIA, exc,
+                             bool(box) and box[0].words_sent)
+                return []
         self.notice.answered = services.WIKIPEDIA
         return found
 
@@ -758,7 +760,7 @@ def provider_from_config(config: Optional[dict] = None, *,
 def search_addresses(query: str, max_results: int = 5
                      ) -> tuple[list[SearchResult], Optional[SearchNotice]]:
     """One search for a caller that reads no pages: ``(results, notice)``. A
-    service that only finds pages is not asked; when nothing else is switched
+    service with ``only_read`` is not asked; when nothing else is switched
     on, the results are empty and the notice says why. The notice is None for
     a search at a configured SearXNG instance. Raises as ``search`` does."""
     provider = provider_from_config(finders=False)
@@ -782,5 +784,7 @@ def search(query: str, max_results: int = 5,
         provider = provider_from_config()
     results = provider.search(query, max_results)
     if not results:
-        raise SearchProviderError(NO_RESULTS_MESSAGE)
+        notice = getattr(provider, "notice", None)
+        raise SearchProviderError(notice.text() if notice is not None
+                                  else NO_RESULTS_MESSAGE)
     return results

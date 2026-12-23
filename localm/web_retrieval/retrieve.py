@@ -335,8 +335,9 @@ def retrieve(
         sent = by_id[s.id].text if s.id in by_id else ""
         if s.id in pages:
             inputs.append((s.id, CHUNK_PAGE, pages[s.id].text))
-        elif sent.strip() and s.retrieval_status != STATUS_DUPLICATE \
-                and _address_allowed(s.url):
+        elif sent.strip() and not _address_allowed(s.url):
+            s.snippet, s.grounding = "", GROUNDING_FAILED
+        elif sent.strip() and s.retrieval_status != STATUS_DUPLICATE:
             if s.grounding == GROUNDING_FAILED:
                 s.grounding = GROUNDING_SNIPPET_ONLY
             inputs.append((s.id, CHUNK_SNIPPET, sent))
@@ -422,5 +423,6 @@ def _search_and_read(
                 cancelled=cancelled)
         pages.update(_read_pages(to_fetch, fetch, timeout, deadline,
                                  on_endpoint, cancelled))
+        bundle.page_requests += [(s.url, s.final_url or "") for s in to_fetch]
         _drop_duplicate_pages(to_fetch, pages)
     return results, {s.id: pages[s.id] for s in sources if s.id in pages}

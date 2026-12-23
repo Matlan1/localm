@@ -26,7 +26,7 @@ _PASSING = frozenset({BUSY, SILENT, REFUSED, UNREADABLE})
 
 NO_CHOICE_TEXT = (
     "Only Wikipedia was searched, because no search service is switched on. "
-    "To switch them on: localm config web_search_services no-account (your "
+    "The owner can switch them on: localm config web_search_services no-account (your "
     "search words then go to Parallel, Keenable, Exa and You.com, which keep "
     "them and may use them to train AI; Keenable is for personal use only).")
 
@@ -94,14 +94,22 @@ class SearchNotice:
             if NOTHING in reasons:
                 return ("The search services found nothing, so Wikipedia was "
                         "searched.")
-            return ("Only Wikipedia was searched." if reasons else
-                    "Only Wikipedia was searched, as you chose.")
+            if not reasons:
+                return "Only Wikipedia was searched, as you chose."
+            return ("The results come from Wikipedia only."
+                    if any(a["got_words"] for a in self.asked)
+                    else "Only Wikipedia was searched.")
         every = {a["reason"] for a in self.asked}
         if every and every <= {UNREACHABLE}:
             return "LocaLM could not reach the internet."
+        if every and every <= {NOTHING}:
+            return ("The search services found nothing." if self.services
+                    else "Wikipedia found nothing.")
         if not self.services and every & _PASSING:
-            return ("Wikipedia is busy because of other searches of this LocaLM. "
-                    "Try again in a moment.")
+            if any(a["reason"] == BUSY and not a["got_words"] for a in self.asked):
+                return ("Wikipedia is busy because of other searches of this "
+                        "LocaLM. Try again in a moment.")
+            return "Wikipedia is busy right now. Try again in a moment."
         if every & _PASSING:
             return ("The search services are busy right now. Try again in a few "
                     "minutes.")

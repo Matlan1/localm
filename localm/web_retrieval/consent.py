@@ -35,13 +35,14 @@ def choice_needed(config: Optional[dict] = None) -> bool:
 
 
 def keep_choice(*, wikipedia_only: bool = False) -> None:
-    """Save the choice: every service that needs no account, or Wikipedia
-    alone. Leaves a choice that is already there alone. Raises
-    ``storekit.ConfigUnreadable`` when the config cannot be read."""
+    """Save the choice: every service that needs no account, unless a choice
+    was saved meanwhile, or Wikipedia alone, which replaces any other choice.
+    Raises ``storekit.ConfigUnreadable`` when the config cannot be read."""
     from localm.config import update_config
 
     def put(cfg: dict) -> None:
-        if choice_needed(cfg):
-            cfg["web_search_services"] = ([WIKIPEDIA] if wikipedia_only
-                                          else list(ALL_NO_ACCOUNT))
+        if wikipedia_only:
+            cfg["web_search_services"] = [WIKIPEDIA]
+        elif choice_needed(cfg):
+            cfg["web_search_services"] = list(ALL_NO_ACCOUNT)
     update_config(put)

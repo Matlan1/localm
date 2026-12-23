@@ -131,12 +131,11 @@ def tool_web_search(
 
     if _privacy:
         # Every page read the retrieval attempted is an outbound request too.
-        for src in bundle.sources:
-            if src.retrieval_status != "skipped":
-                print(_strip(f"[localm privacy] web_search read: {src.url}"),
-                      file=_sys.stderr, flush=True)
-            if src.final_url and src.final_url != src.url:
-                print(_strip(f"[localm privacy] web_search read from: {src.final_url}"),
+        for address, final in bundle.page_requests:
+            print(_strip(f"[localm privacy] web_search read: {address}"),
+                  file=_sys.stderr, flush=True)
+            if final and final != address:
+                print(_strip(f"[localm privacy] web_search read from: {final}"),
                       file=_sys.stderr, flush=True)
 
     notice = bundle.notice.text() if bundle.notice is not None else ""

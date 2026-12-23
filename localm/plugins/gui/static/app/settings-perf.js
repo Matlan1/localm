@@ -1047,7 +1047,7 @@ export function askWebServices(call, info) {
     };
     const keep = async (answer) => {
       const services = answer === "allow" ? offered : [];
-      const locked = [wiki, allow];
+      const locked = [deny, wiki, allow];
       for (const b of locked) b.disabled = true;
       failed.textContent = "";
       try {
@@ -1057,10 +1057,17 @@ export function askWebServices(call, info) {
         for (const b of locked) b.disabled = false;
         return;
       }
+      if (!finish(answer)) {
+        // Closed while it was being saved: the choice from before counts.
+        await saveWebServices(info.chosen
+          ? [...info.services.map((s) => s.id), ...(info.wikipedia ? ["wikipedia"] : [])] : [])
+          .catch((e) => toast(t("settings.perf.saveFailedToast", { message: e.message }), true));
+        return;
+      }
       lastWebServices = { ...info, chosen: true, services, wikipedia: true };
-      if (finish(answer) && cb.checked) webAskSession = true;
+      if (cb.checked) webAskSession = true;
     };
-    button("btn-secondary", "web.ask.deny", "web.services.denySub", () => {
+    const deny = button("btn-secondary", "web.ask.deny", "web.services.denySub", () => {
       if (cb.checked) webAskSession = false;
       finish("deny");
     });
@@ -3928,11 +3935,12 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
       const searches = fresh.filter((lk) => lk.name !== "fetch_url");
       if (searches.length && web.services === undefined) web.services = await webServices();
       let refused = [];
-      if (searches.length && needsWebChoice(web.services)) {
+      if (webAskSession === false) {
+        refused = fresh;
+      } else if (searches.length && needsWebChoice(web.services)) {
         // Under net_mode=allow the page reads of this reply are not asked about.
         const listed = web.ask ? fresh : searches;
-        const answer = webAskSession === false || web.searchDenied
-          ? "deny" : await askWebServices(listed, web.services);
+        const answer = web.searchDenied ? "deny" : await askWebServices(listed, web.services);
         if (signal.aborted) return { stopped: true, liveRow: null };
         if (answer === "deny") {
           web.searchDenied = true;

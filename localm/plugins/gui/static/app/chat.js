@@ -4161,12 +4161,15 @@ function webOutcomeLine(notice) {
     if (!others.length) return t("chat.web.chosenWikipedia");
     if (others.every((a) => a.reason === "unreachable")) return t("chat.web.unreachableWikipedia");
     if (others.some((a) => a.reason === "nothing")) return t("chat.web.nothingWikipedia");
-    return t("chat.web.onlyWikipedia");
+    return t(others.some((a) => a.got_words) ? "chat.web.resultsWikipedia" : "chat.web.onlyWikipedia");
   }
   if (asked.length && asked.every((a) => a.reason === "unreachable")) return t("chat.web.noInternet");
+  if (asked.length && asked.every((a) => a.reason === "nothing")) {
+    return t(others.length ? "chat.web.nothing" : "chat.web.wikipediaNothing");
+  }
   if (asked.some((a) => WEB_PASSING.includes(a.reason))) {
     if ((notice.services || []).length) return t("chat.web.busy");
-    return t(asked.some((a) => a.reason === "busy")
+    return t(asked.some((a) => a.reason === "busy" && !a.got_words)
       ? "chat.web.wikipediaBusy" : "chat.web.wikipediaUnavailable");
   }
   return t("chat.web.noService");

@@ -71,6 +71,9 @@ TEXT_CAP = 4_000
 #: Characters of a Wikipedia article that are kept.
 ARTICLE_CAP = 60_000
 MAX_RESPONSE_BYTES = 4 * 1024 * 1024
+#: Seconds a connection to one address may take. Two of them fit inside the
+#: time of one service.
+CONNECT_TIMEOUT = 2.5
 #: The longest wait taken from a service's Retry-After, in seconds.
 MAX_RETRY_AFTER = 3600.0
 
@@ -84,10 +87,6 @@ _USED_UP_RE = re.compile(r"\b402\b|credits?\b.{0,40}\b(?:exhausted|used up)"
                          r"|insufficient.{0,10}credit", re.IGNORECASE)
 _ERROR_CODE_RE = re.compile(r"[A-Za-z][A-Za-z_-]{2,59}")
 _NO_RESULTS_RE = re.compile(r"\bno (?:search )?results?\b", re.IGNORECASE)
-_EXA_ENTRY_RE = re.compile(
-    r"(?:\A|\n---\n\s*)Title:[ \t]*([^\n]*)\nURL:[ \t]*(\S+)[^\n]*(?=\n|\Z)")
-_EXA_HEADER_RE = re.compile(
-    r"\A(?:\s*(?:Published|Author|Highlights|Text|Score|ID):[^\n]*(?:\n|\Z))+")
 
 
 class ServiceFailure(SearchProviderError):
@@ -112,7 +111,9 @@ class Service:
     service. ``gap`` is the least number of seconds between two searches at
     it. ``key`` is the credential that holds the person's key (None when
     localm takes no key for it) and ``needs_key`` says it answers no search
-    without one. The results of a ``finder`` are page addresses only.
+    without one. The results of a ``finder`` are page addresses only, which
+    localm reads itself; with ``only_read`` an address leaves localm only once
+    its page was read, so a search that reads no page does not ask it.
     ``words`` is what the company may do with the search words and
     ``key_page`` where a key is made. With ``ipv4_only`` no IPv6 address is
     dialled."""
@@ -128,6 +129,7 @@ class Service:
     key: Optional[str] = None
     needs_key: bool = False
     finder: bool = False
+    only_read: bool = False
     words: str = WORDS_TRAIN
     key_page: str = ""
     ipv4_only: bool = False
@@ -139,13 +141,15 @@ class Exchange:
     ``words_sent`` turns True when the request that carries the search words
     is handed to the transport, and back to False when no connection was
     opened for it. *finish_by* is a ``time.monotonic()`` value no request
-    waits past."""
+    waits past. ``so_far`` holds results that stand when the exchange ends
+    before it is complete."""
 
     def __init__(self, finish_by: float, cancelled, notify: Callable[[str], None],
                  *, ipv4_only: bool = False):
         self.finish_by = finish_by
         self.cancelled = cancelled
         self.words_sent = False
+        self.so_far: list[SearchResult] = []
         self._notify = notify
         self._ipv4_only = ipv4_only
 
@@ -154,8 +158,9 @@ class Exchange:
         """One policy-checked request; returns the response with its body
         read. Raises ``ServiceFailure``, a ``NetworkPolicyError`` for a
         refusal by the network policy, or ``netpolicy.RequestCancelled``."""
+        left = max(self.finish_by - time.monotonic(), 0.1)
         kwargs: dict = {
-            "timeout": max(self.finish_by - time.monotonic(), 0.1),
+            "timeout": (min(CONNECT_TIMEOUT, left / 2), left),
             "headers": {**(headers or {}), "User-Agent": netpolicy._USER_AGENT},
             "cancelled": self.cancelled}
         if body is not None:
@@ -165,26 +170,25 @@ class Exchange:
         netpolicy.check_cancelled(self.cancelled)
         netpolicy.check_url(url)
         self._notify(url)
+        sent_before = self.words_sent
         if words:
             self.words_sent = True
         try:
             return netpolicy.pinned_request(
                 method, url, max_bytes=MAX_RESPONSE_BYTES, **kwargs)
         except netpolicy.UnresolvableHost:
-            if words:
-                self.words_sent = False
+            self.words_sent = sent_before
             raise ServiceFailure(UNREACHABLE) from None
         except netpolicy.NetworkPolicyError:
-            if words:
-                self.words_sent = False
+            self.words_sent = sent_before
             raise
         except netpolicy.ResponseTooLarge:
             raise ServiceFailure(UNREADABLE) from None
         except Exception as exc:
             kind = failure_kind(exc)
-            if words and (kind in ("refused", "unreachable", "connect-timeout")
-                          or _certificate_refused(exc)):
-                self.words_sent = False
+            if kind in ("refused", "unreachable", "connect-timeout") \
+                    or _certificate_refused(exc):
+                self.words_sent = sent_before
             raise ServiceFailure({
                 "refused": UNREACHABLE, "unreachable": UNREACHABLE,
                 "tls": UNREACHABLE, "connect-timeout": SILENT,
@@ -468,13 +472,16 @@ def _read_you(text: str) -> list[dict]:
 
 
 def _read_exa(text: str) -> list[dict]:
-    found = list(_EXA_ENTRY_RE.finditer(text))
+    """The page addresses alone. The answer is one text in which the words of
+    a page cannot be told from the entry of another page, so titles and
+    excerpts are dropped here. See test_a_page_cannot_forge_a_source_through_exa."""
+    lines = text.split("\n")
+    found = [{"url": line[4:].strip(), "title": "", "text": ""}
+             for before, line in zip(lines, lines[1:], strict=False)
+             if line.startswith("URL:") and before.startswith("Title:")]
     if not found and not _NO_RESULTS_RE.search(text[:400]):
         raise ServiceFailure(UNREADABLE)
-    ends = [m.start() for m in found[1:]] + [len(text)]
-    return [{"url": m.group(2), "title": m.group(1),
-             "text": _EXA_HEADER_RE.sub("", text[m.end():end].lstrip("\n")).strip()}
-            for m, end in zip(found, ends, strict=True)]
+    return found
 
 
 def _read_keenable(data) -> list[dict]:
@@ -508,7 +515,7 @@ SERVICES: dict[str, Service] = {s.id: s for s in (
     Service("exa", "Exa", "https://mcp.exa.ai/mcp",
             _mcp, _read_exa, tool="web_search_exa",
             arguments=lambda q, n: {"query": q, "numResults": n},
-            gap=2.0, key="exa_api_key", ipv4_only=True,
+            gap=2.0, key="exa_api_key", ipv4_only=True, finder=True,
             key_page="https://dashboard.exa.ai/api-keys"),
     Service("you", "You.com", "https://api.you.com/mcp/free",
             _mcp, _read_you, tool="you-search",
@@ -518,7 +525,7 @@ SERVICES: dict[str, Service] = {s.id: s for s in (
             words=WORDS_IMPROVE, key_page="https://app.tavily.com/home"),
     Service("brave", "Brave", "https://api.search.brave.com/res/v1/web/search",
             _brave, _read_brave, key="brave_search_api_key", needs_key=True,
-            finder=True, words=WORDS_KEEP,
+            finder=True, only_read=True, words=WORDS_KEEP,
             key_page="https://api-dashboard.search.brave.com/app/keys"),
 )}
 
@@ -544,17 +551,23 @@ def _web_url(url) -> str:
         return ""
 
 
+def _clean(text) -> str:
+    """*text* as a string that can be written as UTF-8: a lone surrogate
+    becomes "?"."""
+    return str(text or "").encode("utf-8", "replace").decode("utf-8")
+
+
 def _to_results(service: Service, items: list[dict], count: int) -> list[SearchResult]:
     """At most *count* results from parsed *items*. Raises ``ServiceFailure``
     when there are items and none has a usable address."""
     out: list[SearchResult] = []
     for item in items:
-        url = _web_url(item["url"])
+        url = _clean(_web_url(item["url"]))
         if not url:
             continue
-        text = str(item["text"] or "").strip()[:TEXT_CAP]
+        text = _clean(item["text"]).strip()[:TEXT_CAP]
         out.append(SearchResult(
-            title=" ".join(str(item["title"] or "").split())[:TITLE_CAP],
+            title=" ".join(_clean(item["title"]).split())[:TITLE_CAP],
             url=url, snippet=" ".join(text.split())[:SNIPPET_CAP],
             rank=len(out) + 1, provider=service.id, text=text))
         if len(out) >= count:
@@ -720,6 +733,7 @@ def ask_wikipedia(words: str, count: int, language: str,
         pages = [p for p in pages if _web_url(p.get("fullurl"))]
         if not pages:
             continue
+        ex.so_far = _articles(pages)
         for i, page in enumerate(pages):
             empty = not str(page.get("extract") or "").strip()
             if not empty and (i >= _WIKIPEDIA_WHOLE or _gate.waiting):
@@ -734,13 +748,19 @@ def ask_wikipedia(words: str, count: int, language: str,
             text = str(more[0].get("extract") or "") if more else ""
             if text.strip():
                 page["extract"] = text
-        out = []
-        for page in pages:
-            text = str(page.get("extract") or "").strip()[:ARTICLE_CAP]
-            out.append(SearchResult(
-                title=str(page.get("title") or "")[:TITLE_CAP],
-                url=_web_url(page.get("fullurl")),
-                snippet=" ".join(text.split())[:SNIPPET_CAP], rank=len(out) + 1,
-                provider=WIKIPEDIA, text=text, whole_page=bool(text)))
-        return out
+            ex.so_far = _articles(pages)
+        return ex.so_far
     return []
+
+
+def _articles(pages: list[dict]) -> list[SearchResult]:
+    """The results for the articles *pages* of a MediaWiki reply."""
+    out = []
+    for page in pages:
+        text = _clean(page.get("extract")).strip()[:ARTICLE_CAP]
+        out.append(SearchResult(
+            title=_clean(page.get("title"))[:TITLE_CAP],
+            url=_clean(_web_url(page.get("fullurl"))),
+            snippet=" ".join(text.split())[:SNIPPET_CAP], rank=len(out) + 1,
+            provider=WIKIPEDIA, text=text, whole_page=bool(text)))
+    return out

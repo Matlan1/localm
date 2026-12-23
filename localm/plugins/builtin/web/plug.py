@@ -367,11 +367,12 @@ def _is_owner(request: Request) -> bool:
 def web_services_endpoint(request: Request):
     """Who gets the search words: ``own_server`` (a SearXNG address is set and
     is the only one asked), ``chosen`` (a choice of services was made),
-    ``services`` (those switched on, or, without a choice, those "Allow" would
-    switch on), each with ``id``, ``label`` and ``words`` (what the company may
+    ``services`` (those switched on that a search can ask, so not one whose key
+    is missing, or, without a choice, those "Allow" would switch on), each with ``id``, ``label`` and ``words`` (what the company may
     do with the words), ``wikipedia``, and ``can_change`` (the caller is the
     owner). Names only: no address and no key."""
     from localm import netpolicy
+    from localm.model_source_credentials import stored_credential
     from localm.web_retrieval import providers, services
     cfg = netpolicy._config()
     chosen = providers.chosen_services(cfg)
@@ -379,7 +380,9 @@ def web_services_endpoint(request: Request):
     return {"own_server": bool(cfg.get("net_search_url")),
             "chosen": bool(chosen),
             "services": [{"id": s.id, "label": s.label, "words": s.words}
-                         for s in map(services.SERVICES.get, ids) if s is not None],
+                         for s in map(services.SERVICES.get, ids)
+                         if s is not None and not (
+                             s.needs_key and not stored_credential(s.key or ""))],
             "wikipedia": services.WIKIPEDIA in ids,
             "can_change": _is_owner(request)}
 

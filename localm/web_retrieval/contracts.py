@@ -187,7 +187,9 @@ class EvidenceBundle:
     provider rank order after duplicate removal; ``chunks`` are grouped by
     source in that order and, within a source, by offset. ``notice`` says which
     search service answered and who else got the search words; None for a search
-    at a configured SearXNG instance.
+    at a configured SearXNG instance. ``page_requests`` holds ``(address,
+    final address or "")`` for every page localm requested, read or not; it is
+    in no rendering of the bundle.
     """
 
     query: str
@@ -199,6 +201,7 @@ class EvidenceBundle:
     sources: list[Source] = field(default_factory=list)
     chunks: list[EvidenceChunk] = field(default_factory=list)
     notice: Optional[SearchNotice] = None
+    page_requests: list[tuple[str, str]] = field(default_factory=list, repr=False)
 
     @property
     def grounding(self) -> str:
