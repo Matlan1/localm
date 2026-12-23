@@ -1353,6 +1353,7 @@ function _renderMarkdownInto(box, source) {
  *                      one shared unnamed scope - correct only where there is a
  *                      single stream of content per page session. */
 export function renderMarkdown(target, text, opts = {}) {
+  target._mdSource = text || "";
   const { think, open, rest } = opts.document
     ? { think: null, open: false, rest: text || "" }
     : (({ think, open, rest }) => ({ think, open, rest: formatToolCalls(rest) }))(splitThink(scrubMarkers(text)));
