@@ -5704,12 +5704,19 @@ def _request_principal(request: Request):
     return record[credential]
 
 
+def look_only(request: Request) -> Request:
+    """*request* without the answers kept for it: what is asked of the result is
+    looked up anew and not kept. For a question that does not admit the request,
+    one asked before its route has checked it above all."""
+    scope = dict(request.scope)
+    scope.pop(_CALLER_SCOPE_KEY, None)
+    return Request(scope)
+
+
 def require_auth_again(request: Request) -> None:
     """``_require_auth`` asked anew, ignoring the answer kept for *request*. For
     a response that stays open and has to end when its key is revoked."""
-    scope = dict(request.scope)
-    scope.pop(_CALLER_SCOPE_KEY, None)
-    _require_auth(Request(scope))
+    _require_auth(look_only(request))
 
 
 def caller_minted_by_owner_key(request: Request) -> bool:

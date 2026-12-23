@@ -279,8 +279,9 @@ def add_origin_guard(app: FastAPI, cors_cfg: Any) -> None:
                 and request.url.path not in _OLLAMA_CROSS_ORIGIN_OK
                 and request.url.path not in _ANTHROPIC_CROSS_ORIGIN_OK
                 and request.url.path not in _RESPONSES_CROSS_ORIGIN_OK):
-            from localm.auth import ct_equal, require_auth_enabled
-            if _hs.request_is_open(request) and not require_auth_enabled():
+            from localm.auth import (any_key_configured, ct_equal,
+                                     require_auth_enabled)
+            if not any_key_configured() and not require_auth_enabled():
                 token = getattr(request.app.state, "shell_token", None)
                 # A keyless LOCAL process (`localm status`, the MCP
                 # server_activity tool) has no way to obtain shell_token - it is
@@ -353,7 +354,7 @@ def add_keyless_network_gate(app: FastAPI) -> None:
     Exempt: ``/health`` and ``/whoami`` (unauthenticated in protected mode too),
     and a request presenting this instance's attach token
     (``app.state.instance_token``, a 0600 file only the local OS user can read).
-    The check asks anew for each request, so setting a key
+    The check re-reads ``any_key_configured()`` per request, so setting a key
     lifts it without a restart. The first refusal per app is logged at WARNING."""
     _EXEMPT = frozenset({"/health", "/whoami"})
 
@@ -362,8 +363,8 @@ def add_keyless_network_gate(app: FastAPI) -> None:
         st = request.app.state
         if request.url.path in _EXEMPT or not _hs.network_bind_needs_key(request.app):
             return await call_next(request)
-        from localm.auth import ct_equal
-        if not _hs.request_is_open(request):
+        from localm.auth import any_key_configured, ct_equal
+        if any_key_configured():
             return await call_next(request)
         inst_token = getattr(st, "instance_token", None)
         if inst_token and ct_equal(_hs._bearer_token(request), inst_token):

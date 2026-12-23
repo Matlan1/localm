@@ -196,7 +196,7 @@ class RequestPrivacyMiddleware:
         from localm.audit import SessionMode
         try:
             from starlette.requests import Request
-            return _hs.request_session_mode(Request(scope)) == SessionMode.PRIVACY
+            return _hs.request_session_mode(_hs.look_only(Request(scope))) == SessionMode.PRIVACY
         except Exception as e:   # noqa: BLE001
             from localm.debuglog import logger as _dbg
             _dbg.warning("could not resolve the session mode of a request (%s: %s); "
@@ -236,7 +236,7 @@ class CoderRequestMiddleware:
     @staticmethod
     def _is_coder(scope) -> bool:
         from starlette.requests import Request
-        return _hs._owner_caller_headers(Request(scope))[0] == "coder"
+        return _hs._owner_caller_headers(_hs.look_only(Request(scope)))[0] == "coder"
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http" or not self._names_coder(scope):

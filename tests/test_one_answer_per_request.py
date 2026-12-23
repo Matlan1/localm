@@ -7,6 +7,7 @@ Nothing that fails or changes after that answer gives the request more.
 from __future__ import annotations
 
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -159,6 +160,33 @@ def test_a_route_in_a_mounted_app_answers_for_its_own_caller():
     assert ask(second) == {"id": hs.principal_id(_request(second)), "roots": []}
 
 
+@pytest.mark.parametrize("token", ["not-a-key-not-a-key", None],
+                         ids=["unknown token", "no token"])
+def test_a_route_with_no_check_of_its_own_is_not_open_when_a_key_is_configured(token):
+    _limited()
+    app = hs.create_app(_engine())
+
+    @app.get("/asks-without-checking")
+    def asks(request: Request):
+        refused = []
+        for helper in (hs.principal_id, hs.memory_principal, hs.effective_rag_roots):
+            try:
+                helper(request)
+            except HTTPException as e:
+                refused.append(e.status_code)
+        return {"state": hs.caller_auth_state(request),
+                "scopes": hs.caller_scopes(request),
+                "operator": hs.caller_is_operator(request),
+                "grants": hs.caller_grants(request, scopes.MODELS_READ),
+                "fs": hs.effective_fs_access(request),
+                "refused": refused}
+
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    assert TestClient(app).get("/asks-without-checking", headers=headers).json() == {
+        "state": "anonymous", "scopes": None, "operator": False, "grants": False,
+        "fs": "none", "refused": [401, 401, 401]}
+
+
 def test_a_coder_session_is_not_started_under_a_key_revoked_meanwhile():
     from localm.plugins.builtin.coder.plug import _caller_identity
     made = auth.create_key("coder", [scopes.CODER])
@@ -168,3 +196,63 @@ def test_a_coder_session_is_not_started_under_a_key_revoked_meanwhile():
     with pytest.raises(HTTPException) as refused:
         _caller_identity(request)
     assert refused.value.status_code == 401
+
+
+def test_a_coder_job_is_not_started_under_an_admin_key_revoked_meanwhile(monkeypatch):
+    from localm.plugins.builtin.coder.plug import _caller_identity
+    made = auth.create_key("second admin", [scopes.ADMIN], allow_privileged=True)
+    auth.create_key("stays", [scopes.CODER])
+    request = _request(made["key"])
+    hs._enforce_request(request, scopes.CODER)
+    assert auth.revoke_key(made["id"]) is True
+    with pytest.raises(HTTPException) as refused:
+        _caller_identity(request)
+    assert refused.value.status_code == 401
+
+
+@pytest.mark.parametrize("headers,lookup", [
+    ({"X-Client-Id": "coder"}, "_owner_caller_headers"),
+    ({"X-Localm-Session-Mode": "privacy"}, "request_session_mode"),
+], ids=["coder request", "privacy request"])
+def test_a_look_before_the_route_does_not_admit_the_request(monkeypatch, headers, lookup):
+    made = auth.create_key("admin", [scopes.ADMIN], allow_privileged=True)
+    auth.create_key("stays", ["models:read"])
+    app = hs.create_app(_engine())
+    real, seen = getattr(hs, lookup), []
+
+    def look_then_revoke(request):
+        answer = real(request)
+        if not seen:
+            seen.append(auth.revoke_key(made["id"]))
+        return answer
+
+    monkeypatch.setattr(hs, lookup, look_then_revoke)
+    reply = TestClient(app).get(
+        "/v1/keys", headers={"Authorization": f"Bearer {made['key']}", **headers})
+    assert seen == [True]
+    assert reply.status_code == 401
+
+
+def test_the_open_mode_guard_does_not_admit_the_request(monkeypatch):
+    app = hs.create_app(_engine())
+    real, seen = auth.any_key_configured, []
+
+    def open_then_keyed():
+        if not seen:
+            seen.append(real())
+            auth.create_key("first", ["models:read"])
+            return False
+        return real()
+
+    monkeypatch.setattr(auth, "any_key_configured", open_then_keyed)
+    reply = TestClient(app).post(
+        "/v1/models/unload", json={},
+        headers={"Authorization": f"Bearer {app.state.shell_token}"})
+    assert seen == [False]
+    assert reply.status_code == 401
+
+
+def _engine():
+    engine = MagicMock()
+    engine.display_name = "test-model"
+    return engine
