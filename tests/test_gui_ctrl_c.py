@@ -6,10 +6,13 @@
 from __future__ import annotations
 
 import io
+import os
 import signal
+import subprocess
 import sys
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 from rich.console import Console
@@ -176,11 +179,22 @@ _STEPS = (("marker", "localm.plugins.gui.cli._console_close_cleanup"),
           ("held", "localm.media.held.discard_all"))
 
 
+class _Left(BaseException):
+    pass
+
+
 def _forced_end(monkeypatch, done, **instead):
     for name, target in _STEPS:
         monkeypatch.setattr(target, instead.get(name, lambda name=name: done.append(name)))
-    monkeypatch.setattr("os._exit", lambda code: done.append(code))
-    cli._end_now()
+    def leave(code):
+        done.append(code)
+        raise _Left
+
+    monkeypatch.setattr("os._exit", leave)
+    if sys.platform == "win32":
+        monkeypatch.setattr("_winapi.ExitProcess", leave)
+    with pytest.raises(_Left):
+        cli._end_now()
 
 
 def test_a_forced_end_runs_every_step_in_order_and_exits(monkeypatch):
@@ -210,6 +224,41 @@ def test_a_hanging_step_does_not_hold_up_the_exit(monkeypatch):
         assert done == ["marker", "jobs", "comfy", "held", 130]
     finally:
         release.set()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the .NET runtime is Windows only")
+def test_a_forced_end_does_not_wait_for_the_dotnet_runtime(tmp_path):
+    pytest.importorskip("clr_loader")
+    child = (
+        "import time, clr\n"
+        "import localm.inference.http_server, localm.jobmanager, localm.media.held\n"
+        "import localm.media.comfy_client, localm.plugins.coder.background\n"
+        "from localm.plugins.gui import cli\n"
+        "print(time.time(), flush=True)\n"
+        "cli._end_now()\n")
+    done = subprocess.run([sys.executable, "-c", child], capture_output=True, text=True,
+                          env=dict(os.environ, LOCALM_HOME=str(tmp_path)),
+                          creationflags=subprocess.CREATE_NO_WINDOW, timeout=120)
+    ended = time.time()
+    assert done.returncode == 130, done.stderr
+    assert ended - float(done.stdout.split()[0]) < 1.5
+
+
+def test_a_press_inside_a_press_does_not_hang(monkeypatch, said):
+    server = _Server(monkeypatch)
+    server.thread.start()
+    handler, _, _ = _ctrl_c(server)
+
+    def saving_files():
+        monkeypatch.setattr(appface, "saving_files", lambda: ([], 0))
+        handler.press()
+        return [], 0
+
+    monkeypatch.setattr(appface, "saving_files", saving_files)
+    pressing = threading.Thread(target=handler.press, daemon=True)
+    pressing.start()
+    pressing.join(5)
+    assert not pressing.is_alive()
 
 
 # ------------------------------------------------- taking Ctrl+C from the library
@@ -298,3 +347,21 @@ def test_an_ignored_ctrl_c_stays_ignored(_default_sigint):
     with portmux.route_stop_signals((), serving_elsewhere=True, on_interrupt=lambda: None):
         assert signal.getsignal(signal.SIGINT) is signal.SIG_IGN
     assert signal.getsignal(signal.SIGINT) is signal.SIG_IGN
+
+
+def test_a_press_after_the_server_has_ended_goes_to_the_same_handler(monkeypatch, _default_sigint):
+    pressed, stopped = [], threading.Event()
+    stopped.set()
+    monkeypatch.setattr(appface, "run_native_window", lambda *a, **k: True)
+    monkeypatch.setattr(appface, "route_window_interrupt", lambda handler: "")
+    monkeypatch.setattr(cli._CtrlC, "press", lambda self: pressed.append(True))
+
+    cli._serve_beside_native_window(
+        lambda: None, SimpleNamespace(self_host="127.0.0.1", port=1), "http://127.0.0.1:1/",
+        on_quit=lambda: None, server_stopped=stopped)
+
+    try:
+        signal.raise_signal(signal.SIGINT)
+    except KeyboardInterrupt:
+        pytest.fail("Ctrl+C raised while the process was exiting")
+    assert pressed == [True]

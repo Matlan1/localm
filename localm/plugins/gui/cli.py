@@ -1404,6 +1404,9 @@ def _end_now() -> None:
     for thread in started:
         thread.join(max(0.0, deadline - time.monotonic()))
     flush_log_handlers()
+    if sys.platform == "win32":
+        import _winapi
+        _winapi.ExitProcess(130)  # ends without the .NET runtime's 2 s exit step
     os._exit(130)
 
 
@@ -1417,7 +1420,7 @@ class _CtrlC:
         self._server = server_thread
         self._end_now = end_now
         self._clock = clock
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._state = "idle"   # "idle", "waiting" for a save, "stopping"
         self._told_at = 0.0
 
@@ -1505,6 +1508,7 @@ def _serve_beside_native_window(serve, plan: _BindPlan, open_url: str, *, on_qui
     while the server is still running, a browser tab opens instead and "browser"
     is recorded for a restart; once the server has stopped, no tab opens.
     Returns once the server thread has ended."""
+    import signal
     import socket
     from localm import appface, portmux
     from localm.inference import http_server as hs
@@ -1540,6 +1544,8 @@ def _serve_beside_native_window(serve, plan: _BindPlan, open_url: str, *, on_qui
         # Returns only once the server thread has ended.
         # See test_native_window_close_waits_for_the_server_to_stop.
         server_thread.join()
+    # A press while the process is still exiting.
+    signal.signal(signal.SIGINT, lambda *_: ctrl_c.press())
 
 
 @click.command("gui")
