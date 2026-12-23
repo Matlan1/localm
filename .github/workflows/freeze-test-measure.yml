@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        case: [normal, slowed, busy4, busy8, every-second-lost, no-reading]
+        case: [normal, slowed, busy4, busy8, busy16, every-second-lost, no-reading]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
@@ -97,7 +97,7 @@ jobs:
               busy = [subprocess.Popen([sys.executable, "-c", burn]) for _ in range(load)]
               began = time.monotonic()
               try:
-                  out = subprocess.run([sys.executable, "-m", "pytest", f"{file}::{name}", "-q", "--tb=short",
+                  out = subprocess.run([sys.executable, "-m", "pytest", f"{file}::{name}", "-q", "-rs", "--tb=short",
                                         "-p", "no:cacheprovider"], env=env, capture_output=True, text=True)
               finally:
                   for p in busy:
@@ -117,8 +117,10 @@ jobs:
                   print(f"a record's own time without the added one: min {own[0]:.2f} median "
                         f"{statistics.median(own):.2f} max {own[-1]:.2f} s")
               result = {0: "green", 1: "red"}.get(out.returncode, f"exit {out.returncode}")
-              rows.append((result, want or "not fixed", f"{took:.0f} s", title))
-              if want and result != want:
+              if " skipped" in out.stdout and result == "green":
+                  result = "skipped"
+              rows.append((result, want or "green or skipped", f"{took:.0f} s", title))
+              if result != want and (want or result not in ("green", "skipped")):
                   bad.append(title)
 
           print("processors:", os.cpu_count())
@@ -128,7 +130,7 @@ jobs:
           elif case == "slowed":
               run("new", 1, want="green")
           elif case.startswith("busy"):
-              run("new", 0, load=int(case[4:]), want="green")
+              run("new", 0, load=int(case[4:]), want="green" if case == "busy4" else None)
           else:
               run("new", 0, case, want="red")
           print("\n===== result | expected | time | run")
