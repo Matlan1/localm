@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import html
 import logging
 import re
@@ -597,6 +598,23 @@ def _serve(uvicorn, app, host, port, ssl_certfile, ssl_keyfile, log_level) -> No
                                ssl_keyfile=ssl_keyfile)
 
 
+@functools.cache
+def _http_protocol_ignoring_closed_connections():
+    """uvicorn's own HTTP protocol class, except that bytes handed to a
+    connection it has already closed are ignored."""
+    from uvicorn.protocols.http.auto import AutoHTTPProtocol
+
+    class IgnoringClosedConnections(AutoHTTPProtocol):
+        transport: asyncio.Transport
+
+        def data_received(self, data: bytes) -> None:
+            # The Windows event loop can deliver bytes after close().
+            if not self.transport.is_closing():
+                super().data_received(data)
+
+    return IgnoringClosedConnections
+
+
 def _run_uvicorn_on_socket(uvicorn, app, host, port, *, log_level,
                            ssl_certfile=None, ssl_keyfile=None) -> None:
     """The last-resort direct uvicorn bind, on a socket built the same way the
@@ -614,7 +632,8 @@ def _run_uvicorn_on_socket(uvicorn, app, host, port, *, log_level,
     Either server is stoppable by _request_stop, from any thread, while it
     serves, and a Ctrl+C (KeyboardInterrupt) ends either one normally."""
     config_kwargs = dict(app=app, log_level=log_level,
-                         timeout_graceful_shutdown=GRACEFUL_SHUTDOWN_TIMEOUT)
+                         timeout_graceful_shutdown=GRACEFUL_SHUTDOWN_TIMEOUT,
+                         http=_http_protocol_ignoring_closed_connections())
     if ssl_certfile:
         config_kwargs.update(ssl_certfile=ssl_certfile, ssl_keyfile=ssl_keyfile)
     try:
@@ -784,6 +803,7 @@ async def _serve_async(app, host, port, ssl_certfile, ssl_keyfile, log_level) ->
         app, host="127.0.0.1", port=0, log_level=log_level,
         ssl_certfile=ssl_certfile, ssl_keyfile=ssl_keyfile,
         timeout_graceful_shutdown=GRACEFUL_SHUTDOWN_TIMEOUT,
+        http=_http_protocol_ignoring_closed_connections(),
     )
     server = _register_server(uvicorn.Server(config))
     serve_task = asyncio.ensure_future(server.serve())
@@ -840,7 +860,8 @@ async def _serve_async_plain(app, host, port, log_level) -> None:
     import uvicorn
 
     config = uvicorn.Config(app, host="127.0.0.1", port=0, log_level=log_level,
-                            timeout_graceful_shutdown=GRACEFUL_SHUTDOWN_TIMEOUT)
+                            timeout_graceful_shutdown=GRACEFUL_SHUTDOWN_TIMEOUT,
+                            http=_http_protocol_ignoring_closed_connections())
     server = _register_server(uvicorn.Server(config))
     serve_task = asyncio.ensure_future(server.serve())
     _track_server(server, serve_task)
