@@ -8,7 +8,9 @@ import asyncio
 import contextlib
 import gc
 import socket
+import ssl
 import sys
+import time
 
 import pytest
 
@@ -53,14 +55,14 @@ def _front_listeners(monkeypatch, wrap=None) -> list:
     return listeners
 
 
-async def _serve(use_tls, tmp_path, listeners):
+async def _serve(use_tls, tmp_path, listeners, app=_app):
     """A served port as ``(task, port)``, returned once it is listening."""
     port = _free_port()
     if use_tls:
         cert, key = tls.ensure_cert(tmp_path, hostnames=["127.0.0.1"])
-        serving = portmux._serve_async(_app, "127.0.0.1", port, cert, key, "warning")
+        serving = portmux._serve_async(app, "127.0.0.1", port, cert, key, "warning")
     else:
-        serving = portmux._serve_async_plain(_app, "127.0.0.1", port, "warning")
+        serving = portmux._serve_async_plain(app, "127.0.0.1", port, "warning")
     task = asyncio.ensure_future(serving)
     async with asyncio.timeout(10):
         while not listeners:
@@ -322,5 +324,182 @@ def test_an_error_reaches_the_default_handler_when_there_was_none(monkeypatch):
         with contextlib.suppress(Exception):
             loop.call_exception_handler({"message": "plain"})
         assert seen == ["plain"]
+
+    asyncio.run(go())
+
+
+_GET = b"GET / HTTP/1.1\r\nHost: x\r\n\r\n"
+
+
+async def _client(use_tls, tmp_path, port):
+    context = None
+    if use_tls:
+        context = ssl.create_default_context(cafile=str(tls.ca_cert_path(tmp_path)))
+    return await asyncio.open_connection(
+        "127.0.0.1", port, ssl=context,
+        server_hostname="127.0.0.1" if context else None)
+
+
+def _served_protocol():
+    """uvicorn's protocol object for the one connection it is serving."""
+    (server,) = list(portmux._servers)
+    (protocol,) = list(server.server_state.connections)
+    return protocol
+
+
+@_BOTH
+def test_bytes_handed_to_a_connection_uvicorn_closed_are_ignored(
+        use_tls, tmp_path, monkeypatch):
+    listeners = _front_listeners(monkeypatch)
+
+    async def go():
+        task, port = await _serve(use_tls, tmp_path, listeners)
+        reader, writer = await _client(use_tls, tmp_path, port)
+        writer.write(_GET)
+        async with asyncio.timeout(5):
+            await reader.readuntil(b"ok")
+        protocol = _served_protocol()
+        protocol.shutdown()
+        # What the Windows event loop does with bytes it had already read.
+        protocol.data_received(_GET)
+        writer.close()
+        await _stop(task)
+
+    asyncio.run(go())
+
+
+@pytest.mark.skipif(sys.platform != "win32",
+                    reason="only the Windows event loop delivers after close()")
+def test_a_request_read_as_the_stop_closes_its_connection_reports_nothing(
+        tmp_path, monkeypatch):
+    from uvicorn.protocols.http.h11_impl import H11Protocol
+
+    listeners = _front_listeners(monkeypatch)
+    upstream: list = []
+    raced: list = []
+    calls: list = []
+    real_open = portmux._open_upstream
+    real_shutdown = H11Protocol.shutdown
+
+    async def open_upstream(internal_port):
+        opened = await real_open(internal_port)
+        upstream.append(opened[1])
+        return opened
+
+    def racing_shutdown(self):
+        """Completes a read of one more request, then closes: the loop has the
+        bytes and has not yet handed them over."""
+        upstream[-1].write(_GET)
+        deadline = time.monotonic() + 5
+        while not self.transport._read_fut.done() and time.monotonic() < deadline:
+            self.loop._proactor.select(0.05)
+        raced.append(self.transport._read_fut.done())
+        real_shutdown(self)
+
+    async def app(scope, receive, send):
+        if scope["type"] == "http":
+            calls.append(scope["path"])
+        await _app(scope, receive, send)
+
+    monkeypatch.setattr(portmux, "_open_upstream", open_upstream)
+    monkeypatch.setattr(H11Protocol, "shutdown", racing_shutdown)
+
+    async def go():
+        reported: list = []
+        asyncio.get_running_loop().set_exception_handler(
+            lambda _loop, context: reported.append(context.get("exception")))
+        task, port = await _serve(False, tmp_path, listeners, app)
+        reader, writer = await _client(False, tmp_path, port)
+        writer.write(_GET)
+        async with asyncio.timeout(5):
+            await reader.readuntil(b"ok")
+        await _stop(task)
+        for _ in range(5):
+            await asyncio.sleep(0.01)
+        writer.close()
+        assert raced == [True]
+        assert reported == []
+        assert calls == ["/"]
+
+    asyncio.run(go())
+
+
+@_BOTH
+def test_an_upload_running_when_the_stop_begins_is_still_answered(
+        use_tls, tmp_path, monkeypatch):
+    listeners = _front_listeners(monkeypatch)
+
+    async def go():
+        running = asyncio.Event()
+
+        async def count(scope, receive, send):
+            if scope["type"] == "lifespan":
+                return await _app(scope, receive, send)
+            size, more = 0, True
+            running.set()
+            while more:
+                message = await receive()
+                size += len(message.get("body", b""))
+                more = message.get("more_body", False)
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+            await send({"type": "http.response.body", "body": b"got %d" % size})
+
+        task, port = await _serve(use_tls, tmp_path, listeners, count)
+        reader, writer = await _client(use_tls, tmp_path, port)
+        writer.write(b"POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 10\r\n\r\n12345")
+        async with asyncio.timeout(5):
+            await running.wait()
+        for server in list(portmux._servers):
+            server.should_exit = True
+        await asyncio.sleep(0.4)
+        writer.write(b"67890")
+        async with asyncio.timeout(5):
+            assert b"got 10" in await reader.read(-1)
+        writer.close()
+        done, _ = await asyncio.wait({task}, timeout=10)
+        assert done
+
+    asyncio.run(go())
+
+
+@_BOTH
+def test_a_websocket_upgrade_still_hands_the_connection_over(
+        use_tls, tmp_path, monkeypatch):
+    from uvicorn.protocols.websockets import auto
+
+    class Echo(asyncio.Protocol):
+        def __init__(self, **kwargs):
+            self.upgraded = False
+
+        def connection_made(self, transport):
+            self.transport = transport
+
+        def data_received(self, data):
+            if not self.upgraded:
+                self.upgraded = True
+                self.transport.write(b"HTTP/1.1 101 Switching Protocols\r\n\r\n")
+            else:
+                self.transport.write(b"echo:" + data)
+
+        def shutdown(self):
+            self.transport.close()
+
+        def connection_lost(self, exc):
+            pass
+
+    monkeypatch.setattr(auto, "AutoWebSocketsProtocol", Echo)
+    listeners = _front_listeners(monkeypatch)
+
+    async def go():
+        task, port = await _serve(use_tls, tmp_path, listeners)
+        reader, writer = await _client(use_tls, tmp_path, port)
+        writer.write(b"GET / HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\n"
+                     b"Upgrade: websocket\r\n\r\n")
+        async with asyncio.timeout(5):
+            await reader.readuntil(b"101 Switching Protocols\r\n\r\n")
+            writer.write(b"ping")
+            assert await reader.readexactly(9) == b"echo:ping"
+        writer.close()
+        await _stop(task)
 
     asyncio.run(go())

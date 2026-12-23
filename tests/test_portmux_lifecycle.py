@@ -1159,6 +1159,7 @@ def test_run_server_plain_falls_back_to_uvicorns_own_bind_on_unexpected_error(
         # stop as the primary path; without it a Ctrl+C on the degraded path
         # waits for the longest open response.
         "timeout_graceful_shutdown": portmux.GRACEFUL_SHUTDOWN_TIMEOUT,
+        "http": portmux._http_protocol_ignoring_closed_connections(),
     }, None)]
     assert calls[-1] == ("cleared", None)
     assert ("portmux: could not build the listening socket for 127.0.0.1:8002 "
@@ -1348,6 +1349,7 @@ def test_run_server_tls_falls_back_to_uvicorns_own_bind_on_unexpected_error(
     assert runs == [({
         "app": _bare_app, "host": "0.0.0.0", "port": 8443, "log_level": "warning",
         "timeout_graceful_shutdown": portmux.GRACEFUL_SHUTDOWN_TIMEOUT,
+        "http": portmux._http_protocol_ignoring_closed_connections(),
         "ssl_certfile": "cert.pem", "ssl_keyfile": "key.pem",
     }, None)]
     assert calls[-1] == ("cleared", None)
