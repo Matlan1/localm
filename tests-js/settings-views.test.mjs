@@ -52,7 +52,12 @@ function makeFetch(page) {
       return answer;
     }
     if (url === "/v1/config" && method === "PATCH") {
-      PATCHES.push(JSON.parse(opts.body));
+      const sent = JSON.parse(opts.body);
+      PATCHES.push(sent);
+      if (patchStatus < 400 && "settings_view" in sent) {
+        page.view = sent.settings_view;
+        page.custom = sent.settings_custom;
+      }
       return json({}, patchStatus);
     }
     if (url === "/v1/media/config") return json(MEDIA);
@@ -65,6 +70,10 @@ function makeFetch(page) {
     return json({ models: [], active: "", conversations: [], plugins: [] });
   };
 }
+
+/** The cards of the page a person sees: active ones that are offered to this user. */
+const cards = (doc) => [...doc.querySelectorAll("#settings-content .settings-section.active")]
+  .filter((n) => !n.hidden && !n.classList.contains("sec-hidden"));
 
 async function drain(times = 12) {
   for (let i = 0; i < times; i++) await new Promise((r) => setTimeout(r, 0));
@@ -291,7 +300,7 @@ test("Custom without a tick says what to do and can start from Basic", async () 
   press("custom");
   assert.match($("settings-view-note").textContent, /Nothing chosen yet/);
   assert.equal(shown("f:temperature"), false);
-  assert.equal(doc.querySelectorAll("#settings-content .settings-section.active").length, 0,
+  assert.equal(cards(doc).length, 0,
     "no card is left without its settings");
   assert.equal($("settings-view-foot").hidden, true);
   $("settings-view-note").querySelector("button").click();
@@ -310,7 +319,7 @@ test("Edit shows every setting with a tick box, locked, and Done stores the tick
   assert.ok(shown("f:n_ctx") && shown("f:binary_dir"));
   const tick = item("f:n_ctx").querySelector(":scope > .view-tick");
   assert.equal(tick.checked, false);
-  assert.equal(tick.getAttribute("aria-label"), "Show n ctx in Custom");
+  assert.equal(tick.getAttribute("aria-label"), "Show Context window (initial) in Custom");
   const input = item("f:n_ctx").querySelector("[data-key]");
   assert.ok(input.closest("[inert]"), "the setting is locked");
 
@@ -338,7 +347,9 @@ test("Custom puts its sections on one page in the order of the row", async () =>
   const { doc, groups, $, win } = await setup({ view: "custom",
     custom: ["r:language", "f:n_ctx", "r:perf-pinned-models", "f:net_mode", "m:image:native_steps"] });
 
-  const order = [...doc.querySelectorAll("#settings-content .settings-view-group, #settings-content .settings-section.active")]
+  const seen = cards(doc);
+  const order = [...doc.querySelectorAll("#settings-content .settings-view-group, #settings-content .settings-section")]
+    .filter((n) => n.classList.contains("settings-view-group") || seen.includes(n))
     .map((n) => n.classList.contains("settings-view-group") ? n.dataset.group.toUpperCase() : n.dataset.group);
   assert.deepEqual(order,
     ["MODEL", "model", "model", "SERVER", "server", "MEDIA", "media", "SYSTEM", "system"]);
@@ -350,8 +361,7 @@ test("Custom puts its sections on one page in the order of the row", async () =>
   runScript(win, "refreshSettingsPage();");
   await drain(30);
   assert.ok($("sec-appearance") && $("sec-performance") && $("sec-logs"));
-  const again = [...doc.querySelectorAll("#settings-content .settings-section.active")].map((n) => n.dataset.group);
-  assert.deepEqual(again, ["model", "model", "server", "media", "system"]);
+  assert.deepEqual(cards(doc).map((n) => n.dataset.group), ["model", "model", "server", "media", "system"]);
 });
 
 test("a page that could not be loaded keeps the cards of index.html", async () => {
