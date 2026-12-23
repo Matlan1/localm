@@ -13,7 +13,6 @@ from localm.bugreport.logs import (
     _find_run_log, _recent_hang_traces_result, _recent_log_tail_result, hang_files_left_out,
     run_freezes,
 )
-from localm.bugreport.assembly import trim_trace_for_report
 from localm.bugreport.crash_guard import _activity_path_for_record, _all_crash_markers, _all_crash_stopping_records, _read_exit_record, _trace_path_for_marker, _trace_path_for_stopping_record
 import localm.bugreport as _br
 
@@ -424,7 +423,7 @@ def _report_one_crash_marker(d, marker, home, interactive: bool):
         if exit_record:
             ctx["prior_exit"] = exit_record
         if trace:
-            ctx["native_trace"] = trim_trace_for_report(trace)
+            ctx["native_trace"] = trace
         if _went_on_after(faulted_at, active_at):
             ctx["native_trace_survived"] = True
             trace, faulted_at = "", None
@@ -513,7 +512,7 @@ def _report_one_stopping_record(d, record, home, interactive: bool):
             return None
         ctx: dict[str, Any] = {"prior_run": dict(info, stage="stopping"),
                "last_activity": last_activity,
-               "native_trace": trim_trace_for_report(text)}
+               "native_trace": text}
         tail, log_unavailable = _recent_log_tail_result(home, pid=info.get("pid"))
         if tail:
             ctx["recent_log_tail"] = tail

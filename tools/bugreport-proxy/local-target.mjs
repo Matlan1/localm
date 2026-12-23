@@ -31,6 +31,7 @@ const env = {
   TARGET_REPO: "example/localm", GITHUB_TOKEN: "local-target", SHARED_SECRET: secret,
   ATTACHMENTS: bucket, QUOTA: quota, PUBLIC_BASE_URL: origin,
   RATE_LIMIT: { limit: async () => ({ success: true }) },
+  ATTACH_RATE_LIMIT: { limit: async () => ({ success: true }) },
 };
 
 const realFetch = globalThis.fetch;
