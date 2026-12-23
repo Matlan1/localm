@@ -280,6 +280,42 @@ def test_auto_approved_write_cannot_change_the_scheduled_jobs(keyed):
     assert jobs.read_text(encoding="utf-8") == "[]"
 
 
+def _protected(name: str) -> Path:
+    path = home_dir() / name
+    path.parent.mkdir(exist_ok=True)
+    if not path.exists():
+        path.write_text("[]", encoding="utf-8")
+    return path
+
+
+def _reads(restricted: bool, path: Path, asked: list):
+    agent = Agent(_StubBackend(), cwd=home_dir().parent, auto_approve=True,
+                  always_confirm=set(), restricted=restricted,
+                  confirm_handler=lambda call, **_kw: asked.append(call) or True)
+    return agent._execute_tool(_call("read_file", path=str(path)), interactive=False)
+
+
+@pytest.mark.parametrize("name", ["jobs/jobs.json", "config.json"])
+def test_an_owner_session_is_asked_and_a_restricted_one_is_refused(keyed, name):
+    path = _protected(name)
+    asked: list = []
+    assert _reads(False, path, asked).ok
+    assert len(asked) == 1
+    asked = []
+    result = _reads(True, path, asked)
+    assert not result.ok and asked == []
+    assert "restricted session" in result.output
+
+
+@pytest.mark.parametrize("restricted", [False, True])
+def test_an_ordinary_file_is_untouched_by_both(keyed, restricted):
+    path = home_dir().parent / "notes.txt"
+    path.write_text("hello", encoding="utf-8")
+    asked: list = []
+    result = _reads(restricted, path, asked)
+    assert result.ok and asked == [], result.output
+
+
 def test_the_approval_handler_is_asked_for_that_exact_call(keyed):
     key = home_dir() / "auth.key"
     asked = []
