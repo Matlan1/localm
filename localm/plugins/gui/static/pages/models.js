@@ -3266,37 +3266,76 @@ export async function runtimeKeepInstalled(installed) {
   refreshBackendInfo();
 }
 
-// What each vendor-specific backend needs, by detected GPU vendor.
-const BACKEND_VENDOR = { cuda: "nvidia", "amd-rocm": "amd", hip: "amd", sycl: "intel", metal: "apple" };
-const VENDOR_NAMES = { nvidia: "NVIDIA", amd: "AMD", intel: "Intel", apple: "Apple" };
+// The last /api/backend payload, null until one arrived.
+let backendInfo = null;
 
-/** Whether installing *wanted* on a machine whose detected GPU vendors are
- *  *vendors* (an array, or one vendor string) needs a warning first: a
- *  vendor-specific backend whose vendor is not among the detected ones.
- *  Unknown hardware (no vendor) never warns. Pure. */
-export function backendVendorMismatch(wanted, vendors) {
-  const needs = BACKEND_VENDOR[wanted];
-  const seen = (Array.isArray(vendors) ? vendors : [vendors]).filter(Boolean);
-  return !!(needs && seen.length && !seen.includes(needs));
+/** The judged row (`builds` of an /api/backend payload) of backend *key*, or
+ *  null when the payload has none. Pure. */
+export function runtimeBuild(data, key) {
+  return ((data && data.builds) || []).find((b) => b.key === key) || null;
 }
 
-/** Run *proceed* after confirming a vendor mismatch, or straight away when
- *  /api/backend shows none (or cannot be read). */
+/** The sentence saying what *build* (a `builds` row of *data*) is for on this
+ *  machine, in the page's language. */
+export function runtimeBuildText(data, build) {
+  const best = data.builds.find((b) => b.verdict === "best");
+  const text = t(`settings.runtime.reason.${build.reason}`, {
+    card: build.card || t("settings.runtime.noCardName"), first: best ? best.key : "" });
+  return build.found ? text + t("settings.runtime.foundSuffix", { found: build.found }) : text;
+}
+
+/** Word and group the Backend select for this machine from an /api/backend
+ *  payload: the card above it, the builds that run here, then the ones for other
+ *  hardware, in the payload's order. The selection stays. A payload without
+ *  `builds` changes nothing. */
+export function syncRuntimeBuilds(data) {
+  const sel = $("runtime-backend"), cardEl = $("runtime-card");
+  if (!sel || !data || !(data.builds || []).length) return;
+  const unread = data.gpu_state === "unknown", cards = data.cards || [];
+  if (cardEl) {
+    cardEl.hidden = !unread && !cards.length;
+    cardEl.textContent = unread ? t("settings.runtime.cardUnread")
+      : t(cards.length > 1 ? "settings.runtime.cards" : "settings.runtime.card",
+        { card: cards.join(", ") });
+  }
+  const chosen = sel.value;
+  const options = new Map([...sel.options].map((o) => [o.value, o]));
+  const groups = { runs: document.createElement("optgroup"), other: document.createElement("optgroup") };
+  groups.runs.label = unread ? "" : t("settings.runtime.groupRuns");
+  groups.other.label = t("settings.runtime.groupOther");
+  for (const build of data.builds) {
+    const opt = options.get(build.key);
+    if (!opt) continue;
+    const best = build.verdict === "best" && !unread, installed = build.key === data.installed;
+    const mark = best && installed ? "markBoth" : best ? "markRecommended" : installed ? "markInstalled" : "";
+    opt.textContent = `${build.key} - ${runtimeBuildText(data, build)}`
+      + (mark ? " " + t(`settings.runtime.${mark}`) : "");
+    (build.verdict === "other" ? groups.other : groups.runs).append(opt);
+  }
+  sel.querySelectorAll("optgroup").forEach((g) => g.remove());
+  for (const g of [groups.runs, groups.other]) if (g.children.length) sel.append(g);
+  sel.value = chosen;
+}
+window.addEventListener("localm:backend-info", (e) => {
+  backendInfo = e.detail;
+  syncRuntimeBuilds(backendInfo);
+});
+document.addEventListener("localm:language", () => syncRuntimeBuilds(backendInfo));
+
+/** Run *proceed* after confirming a build made for other hardware than this
+ *  machine's, or straight away when /api/backend judges it otherwise (or cannot
+ *  be read). */
 async function confirmBackendHardware(wanted, proceed) {
-  let vendors = [];
+  let data = null;
   try {
     const r = await fetch("/api/backend", { headers: authHeaders() });
-    if (r.ok) {
-      const d = await r.json();
-      vendors = Array.isArray(d.vendors) ? d.vendors : [d.vendor].filter(Boolean);
-    }
+    if (r.ok) data = await r.json();
   } catch { /* unreadable: treated as unknown hardware */ }
-  if (!backendVendorMismatch(wanted, vendors)) { proceed(); return; }
+  const build = runtimeBuild(data, wanted);
+  if (!build || build.verdict !== "other") { proceed(); return; }
   confirmDanger(
     t("settings.runtime.mismatchTitle", { wanted }),
-    t("settings.runtime.mismatchBody", {
-      wanted, vendor: vendors.map((v) => VENDOR_NAMES[v] || v).join(" + "),
-      needs: VENDOR_NAMES[BACKEND_VENDOR[wanted]] + " graphics" }),
+    t("settings.runtime.mismatchBody", { wanted, why: runtimeBuildText(data, build) }),
     t("settings.runtime.mismatchConfirm", { wanted }), proceed);
 }
 

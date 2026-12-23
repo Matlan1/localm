@@ -359,6 +359,7 @@ export async function refreshBackendInfo() {
       return;
     }
     const data = await r.json();
+    window.dispatchEvent(new CustomEvent("localm:backend-info", { detail: data }));
     // Independent of "installed": a runtime-resolution warning (a broken
     // localm_llama_runtime install, a bad LLAMA_CPP_LIB override) can be set
     // even before setup-llama has ever provisioned a marker.

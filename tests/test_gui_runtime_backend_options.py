@@ -70,3 +70,38 @@ def test_auto_is_offered():
     """'auto' is what a bare `localm setup-llama` resolves through, and a real
     member of BACKENDS rather than a sentinel, so it must be selectable."""
     assert "auto" in _runtime_backend_options()
+
+
+def _catalogs() -> dict:
+    """Every ``settings.runtime.*`` text per language."""
+    import json
+    out = {p.stem: json.loads(p.read_text(encoding="utf-8"))
+           for p in sorted((STATIC_DIR / "i18n").glob("*.json"))}
+    en = (STATIC_DIR / "app" / "i18n-en.js").read_text(encoding="utf-8")
+    out["en"] = {k: json.loads(v) for k, v in
+                 re.findall(r'^  "(settings\.runtime\.[^"]+)": (".*"),$', en, re.M)}
+    return out
+
+
+def test_every_reason_has_its_sentence_in_every_language_and_setups_words_in_english():
+    from localm import setup_spec
+    prefix = "settings.runtime.reason."
+    catalogs = _catalogs()
+    assert {"de", "en", "es", "fr"} <= set(catalogs)
+    for lang, texts in catalogs.items():
+        sentences = {k[len(prefix):]: v for k, v in texts.items() if k.startswith(prefix)}
+        assert set(sentences) == set(setup_spec.REASONS), lang
+        for code, english in setup_spec.REASONS.items():
+            assert set(re.findall(r"{\w+}", sentences[code])) == set(re.findall(r"{\w+}", english)), (
+                lang, code)
+    en = catalogs["en"]
+    assert {k[len(prefix):]: v for k, v in en.items() if k.startswith(prefix)} == setup_spec.REASONS
+    assert en["settings.runtime.card"] == setup_spec.CARD_LINE
+    assert en["settings.runtime.cards"] == setup_spec.CARDS_LINE
+    assert en["settings.runtime.markRecommended"] == setup_spec.RECOMMENDED
+    assert en["settings.runtime.markInstalled"] == setup_spec.INSTALLED
+    assert en["settings.runtime.markBoth"] == setup_spec.INSTALLED_RECOMMENDED
+    assert en["settings.runtime.foundSuffix"] == setup_spec.FOUND_SUFFIX
+    assert en["settings.runtime.noCardName"] == setup_spec.NO_CARD_NAME
+    assert en["settings.runtime.groupRuns"] + ":" == setup_spec.RUNS_HEADING
+    assert en["settings.runtime.groupOther"] + ":" == setup_spec.OTHER_HEADING
