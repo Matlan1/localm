@@ -254,8 +254,11 @@ def test_a_tokenizer_on_its_own_engine_has_nothing_to_guard(redos, monkeypatch):
 @pytest.mark.parametrize("sources", [
     _own_engine_sources(vocab_extra="std::regex re(pattern);\n"),
     _own_engine_sources(engine="#include <regex>\n"),
-    _own_engine_sources(engine="std::wsregex_iterator it;\n")])
-def test_an_own_engine_tokenizer_that_still_names_std_regex_is_checked(
+    _own_engine_sources(engine="std::wsregex_iterator it;\n"),
+    _own_engine_sources(vocab_extra="words = unicode_regex_split(text, exprs);\n"),
+    {**_own_engine_sources(),
+     "llama-vocab.cpp": "words = unicode_regex_split(text, exprs);\n"}])
+def test_a_tokenizer_that_can_still_reach_std_regex_is_checked(
         redos, monkeypatch, sources):
     monkeypatch.setattr(redos, "_fetch_bytes",
                         lambda ref, name: sources[name].encode())

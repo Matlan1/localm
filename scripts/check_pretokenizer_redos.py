@@ -454,12 +454,15 @@ def name_problems(vocab_src: str, unicode_src: str, guarded, safe=None) -> list:
 _OWN_ENGINE_SOURCES = ("llama-vocab.h", "llama-vocab-regex.cpp")
 _OWN_ENGINE_NAMESPACE = "llama_vocab_regex_dsl"
 _STD_REGEX = re.compile(r"\bstd::w?s?regex\w*|#\s*include\s*<regex>")
+#: The call that splits text by pattern strings, which the own engine replaces.
+_PATTERN_STRING_SPLIT = re.compile(r"\bunicode_regex_split\b")
 
 
 def uses_own_engine(vocab_src: str) -> bool:
     """Whether llama-vocab.cpp matches pre-tokenizer patterns with llama.cpp's
-    own engine."""
-    return _OWN_ENGINE_NAMESPACE in vocab_src
+    own engine, and no longer splits any text by pattern strings."""
+    return (_OWN_ENGINE_NAMESPACE in vocab_src
+            and not _PATTERN_STRING_SPLIT.search(vocab_src))
 
 
 def reaches_no_std_regex(sources: list) -> bool:
@@ -473,8 +476,8 @@ def _source_text(ref: str, name: str) -> str:
 
 def check_names(ref: str) -> list:
     """:func:`name_problems` of llama.cpp at *ref* against localm's table, or []
-    when the tokenizer at *ref* uses llama.cpp's own engine and no tokenizer
-    source names std::regex, so no pattern can reach it. Raises Unreadable when
+    when the tokenizer at *ref* uses llama.cpp's own engine alone and no
+    tokenizer source names std::regex, so no pattern can reach it. Raises Unreadable when
     the sources cannot be read, SystemExit or OSError when they cannot be
     fetched."""
     vocab_src = _source_text(ref, "llama-vocab.cpp")
