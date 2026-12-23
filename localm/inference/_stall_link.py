@@ -149,7 +149,7 @@ class HelperLink:
         self._warned = ""
         self._asked = 0
         self._entry = None
-        #: The helper's process id, None when none runs or it has not said it yet.
+        #: The helper's process id, None when none runs or, on Linux, it has not said it yet.
         self.pid: Optional[int] = None
 
     @property

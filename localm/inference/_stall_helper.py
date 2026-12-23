@@ -17,8 +17,8 @@ and ``switch_number`` are the same is true for every thread but the last
 holder. The last holder's stack is read twice and reported as moving when the
 two differ.
 
-Its first message is ``pid``; the server answers with ``hello`` once this process
-may read it. On Linux it is started with ``--detach``: it then leaves the process
+Its first message is ``pid``. The server sends ``hello`` once this process may read
+it: on Windows at once, on Linux after ``pid``. On Linux it is started with ``--detach``: it then leaves the process
 the server started, which ends at once, and runs in a session of its own.
 
 Messages are one JSON object per line. From the server: ``hello`` (see
