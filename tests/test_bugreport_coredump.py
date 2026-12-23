@@ -4,6 +4,7 @@ that take ``debuglog.arm_child_crash_trace``."""
 
 import functools
 import os
+import signal
 import subprocess
 import time
 from types import SimpleNamespace
@@ -163,7 +164,7 @@ def test_a_worker_s_record_is_asked_for_until_it_is_there(linux, monkeypatch, ca
     monkeypatch.setattr(bugreport, "_diagnostics_allowed", lambda: True)
     linux.answers = ["No match found.", "No match found.", _INFO]
     with caplog.at_level("INFO", logger="localm"):
-        coredump.log_worker_crash("gguf worker", SimpleNamespace(pid=4242, exitcode=-6))
+        coredump.log_worker_crash("gguf worker", SimpleNamespace(pid=4242, exitcode=-signal.SIGABRT))
         text = _logged(caplog, "#16 _start")
     assert len(linux.asked) == 3
     assert text.count("gguf worker: the crashed thread, recorded by the system:") == 2
@@ -175,13 +176,13 @@ def test_a_worker_s_missing_record_is_named_once(linux, monkeypatch, caplog):
     monkeypatch.setattr(bugreport, "_diagnostics_allowed", lambda: True)
     linux.answers = ["No match found."]
     with caplog.at_level("INFO", logger="localm"):
-        coredump.log_worker_crash("gguf worker", SimpleNamespace(pid=4242, exitcode=-6))
+        coredump.log_worker_crash("gguf worker", SimpleNamespace(pid=4242, exitcode=-signal.SIGABRT))
         text = _logged(caplog, "no crash record")
     assert len(linux.asked) == 3 and text.count("gguf worker:") == 1
 
 
 @pytest.mark.parametrize("code, allowed", [
-    (None, True), (0, True), (1, True), (-9, True), (-15, True), (-6, False)])
+    (None, True), (0, True), (1, True), (-9, True), (-15, True), (-signal.SIGABRT, False)])
 def test_no_question_without_a_crash_or_in_privacy_mode(linux, monkeypatch, code, allowed):
     monkeypatch.setattr(bugreport, "_diagnostics_allowed", lambda: allowed)
     monkeypatch.setattr(coredump.threading, "Thread", lambda **k: pytest.fail("asked"))
