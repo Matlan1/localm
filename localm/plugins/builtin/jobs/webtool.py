@@ -613,7 +613,9 @@ def _short_of_room(engine, messages: list) -> bool:
 def _note_searches(outcomes: list, notes) -> None:
     """Append what the notice of every search in *outcomes* says to the list
     *notes* (None for no list), each text once."""
-    for outcome in outcomes if notes is not None else ():
+    if notes is None:
+        return
+    for outcome in outcomes:
         notice = outcome.bundle.notice if outcome.bundle is not None else None
         if notice is not None and notice.text() not in notes:
             notes.append(notice.text())

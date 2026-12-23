@@ -68,8 +68,6 @@ _LANGUAGE_NOTE_TOOLS = frozenset({"read_file", "write_file", "edit_file", "edit_
 
 # Held while an agent's _session_allowed set is changed or copied.
 _SESSION_ALLOWED_LOCK = threading.Lock()
-# Held while a session's search-question lock is created.
-_SEARCH_LOCK_GUARD = threading.Lock()
 _CALL_CONTEXT = threading.local()
 _CALL_SEQUENCE = itertools.count(1)
 
@@ -1880,12 +1878,9 @@ class _ExecutionMixin:
         search (a choice they made is saved first), or the ``ToolResult`` of a
         call that does not run."""
         root = self._search_root()
-        if getattr(root, "may_choose_search", True) is False or not choice_needed():
+        if not root.may_choose_search or not choice_needed():
             return False
-        with _SEARCH_LOCK_GUARD:
-            lock = getattr(root, "_search_lock", None)
-            if lock is None:
-                lock = root._search_lock = threading.Lock()
+        lock = root._search_lock
         while not lock.acquire(timeout=0.1):
             if self._cancel_check():
                 return ToolResult.error("web_search was not run: the run is stopping.")
