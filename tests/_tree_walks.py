@@ -379,21 +379,10 @@ def _of_the_checkout(module: str) -> bool:
             or (module.startswith("_") and module != "__future__"))
 
 
-def reading_tests(source: str) -> tuple[set[str], set[str]]:
-    """``(tests that can read the checkout, all tests)`` of a test file, each as
-    ``name`` or ``Class::name``. A test can read it when it reaches, through the
-    file's own functions, fixtures and module-level names, a walk `tree_walks`
-    finds, a path taken from `__file__`, or a name imported from tests/ or
-    scripts/. An automatic fixture that does makes it every test. A file that
-    does not parse has none."""
-    try:
-        tree = ast.parse(source)
-    except SyntaxError:
-        return set(), set()
+def _reading(tree: ast.Module, source: str, imported: set[str]) -> tuple[set[_Unit], list[_Unit]]:
+    """``(units that reach the checkout, all units)`` of a module, where a name
+    in *imported* reaches it too."""
     walks = [line for line, _kind in tree_walks(source)]
-    imported = {(a.asname or a.name).split(".")[0] for n in ast.walk(tree)
-                if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names
-                if _of_the_checkout(getattr(n, "module", None) or a.name)}
     units = _units(tree)
     reading = {u for u in units if _names_a_checkout_path(u.node) or u.mentions & imported
                or any(u.first <= line <= (u.node.end_lineno or 0) for line in walks)}
@@ -401,8 +390,33 @@ def reading_tests(source: str) -> tuple[set[str], set[str]]:
         names = {name for u in reading for name in u.binds}
         more = {u for u in units if u not in reading and u.mentions & names}
         if not more:
-            break
+            return reading, units
         reading |= more
+
+
+def reading_fixtures(source: str) -> set[str]:
+    """The fixtures of a conftest.py that can read the checkout."""
+    reading, _units_of_it = _reading(ast.parse(source), source, set())
+    return {u.qualname for u in reading if u.qualname
+            and any("fixture" in ast.unparse(d) for d in u.node.decorator_list)}
+
+
+def reading_tests(source: str) -> tuple[set[str], set[str]]:
+    """``(tests that can read the checkout, all tests)`` of a test file, each as
+    ``name`` or ``Class::name``. A test can read it when it reaches, through the
+    file's own functions, fixtures and module-level names, a walk `tree_walks`
+    finds, a path taken from `__file__`, or a name imported from tests/ or
+    scripts/. An automatic fixture that does makes it every test. A fixture of a
+    conftest.py is not followed (see `reading_fixtures`). A file that does not
+    parse has none."""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return set(), set()
+    imported = {(a.asname or a.name).split(".")[0] for n in ast.walk(tree)
+                if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names
+                if _of_the_checkout(getattr(n, "module", None) or a.name)}
+    reading, units = _reading(tree, source, imported)
     every = {u.qualname for u in units if u.is_test}
     return (every if any(u.autouse for u in reading) else {u.qualname for u in reading if u.is_test}), every
 

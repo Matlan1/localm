@@ -15,7 +15,7 @@ therefore goes through loop.run_in_executor().
 These tests reproduce the mechanism directly: hold embedder._LOCK on a
 background thread (standing in for an in-progress IsolatedEmbedder load) and
 assert a TRIVIAL, unrelated coroutine scheduled concurrently on the SAME event
-loop still gets to run promptly.
+loop still gets to run while the lock is held.
 """
 
 from __future__ import annotations
@@ -23,12 +23,16 @@ from __future__ import annotations
 import asyncio
 import functools
 import threading
-import time
+import traceback
+from unittest.mock import patch
 
 import pytest
 
 from localm.inference import embedder as emb
 import localm.inference.http_server as hs
+
+# Seconds after which a wait counts as a hang.
+_HANG_S = 30
 
 
 @pytest.fixture(autouse=True)
@@ -59,55 +63,77 @@ def hsclean():
     hs._inference_sem = None
 
 
-async def _assert_event_loop_stays_responsive(make_awaitable, *, lock_hold_s=2.0):
-    """Hold embedder._LOCK on a background thread for *lock_hold_s* seconds,
-    then run ``await make_awaitable()`` concurrently with a trivial coroutine
-    on the same loop. Fails when the trivial coroutine does not get to run
-    promptly, which means the call under test blocked the WHOLE event loop
-    rather than just its own task."""
-    hold_started = threading.Event()
-    release_lock = threading.Event()
+class _WatchedLock:
+    """Stands in for ``embedder._LOCK``: passes everything on to *real* and calls
+    *asked* with the asking thread's id before it does."""
+
+    def __init__(self, real, asked):
+        self._real, self._asked = real, asked
+
+    def acquire(self, *args, **kwargs):
+        self._asked(threading.get_ident())
+        return self._real.acquire(*args, **kwargs)
+
+    def release(self):
+        self._real.release()
+
+    def __enter__(self):
+        return self.acquire()
+
+    def __exit__(self, *exc):
+        self.release()
+
+
+async def _assert_event_loop_stays_responsive(make_awaitable):
+    """Run ``await make_awaitable()`` beside a trivial coroutine on the same loop while
+    a background thread holds embedder._LOCK, and return its result.
+
+    The lock is let go when the trivial coroutine has run or the loop's own thread asks
+    for the lock. Fails when that thread asks for it at any time during the call, when
+    no other thread does, or when neither happened within ``_HANG_S``."""
+    real, loop_thread = emb._LOCK, threading.get_ident()
+    held, let_go = threading.Event(), threading.Event()
+    on_the_loop, elsewhere, gave_up = [], [], []
+
+    def _asked(thread):
+        if thread == loop_thread:
+            on_the_loop.append("".join(traceback.format_stack(limit=6)[:-2]))
+            let_go.set()
+        else:
+            elsewhere.append(thread)
 
     def _hold():
-        with emb._LOCK:
-            hold_started.set()
-            release_lock.wait(timeout=lock_hold_s + 5)
-
-    holder = threading.Thread(target=_hold, daemon=True)
-    holder.start()
-    assert hold_started.wait(timeout=2), "background lock holder never started"
-
-    trivial_ran_at = []
+        with real:
+            held.set()
+            if not let_go.wait(_HANG_S):
+                gave_up.append(True)
 
     async def _trivial():
         # A genuinely-blocked loop cannot advance even a no-op coroutine
         # through its own await points.
         for _ in range(3):
             await asyncio.sleep(0)
-        trivial_ran_at.append(time.monotonic())
+        let_go.set()
 
-    t0 = time.monotonic()
-    trivial_task = asyncio.ensure_future(_trivial())
-    main_task = asyncio.ensure_future(make_awaitable())
-    try:
-        await asyncio.wait_for(trivial_task, timeout=lock_hold_s * 0.5)
-    except TimeoutError:
-        release_lock.set()
-        holder.join(timeout=5)
-        pytest.fail(
-            "a concurrent trivial coroutine never got to run while the call "
-            "under test held embedder._LOCK-contended work on the event "
-            "loop itself - the whole server would freeze, not just this "
-            "request, for as long as an embedder load takes")
-    trivial_elapsed = trivial_ran_at[0] - t0
+    holder = threading.Thread(target=_hold, daemon=True)
+    with patch.object(emb, "_LOCK", _WatchedLock(real, _asked)):
+        holder.start()
+        assert held.wait(_HANG_S), "background lock holder never started"
+        trivial = asyncio.ensure_future(_trivial())
+        try:
+            result = await asyncio.wait_for(make_awaitable(), 2 * _HANG_S)
+            await trivial
+        finally:
+            let_go.set()
+            holder.join(_HANG_S)
 
-    release_lock.set()
-    result = await asyncio.wait_for(main_task, timeout=10)
-    holder.join(timeout=5)
-
-    assert trivial_elapsed < lock_hold_s * 0.5, (
-        f"a concurrent trivial coroutine took {trivial_elapsed:.2f}s to run "
-        f"(lock held for {lock_hold_s}s) - the event loop was blocked")
+    assert not on_the_loop, (
+        "the call under test asked for embedder._LOCK on the event loop itself - the "
+        "whole server would freeze, not just this request, for as long as an embedder "
+        "load takes:\n" + on_the_loop[0])
+    assert not gave_up, (
+        f"the event loop ran nothing else for {_HANG_S} s while embedder._LOCK was held")
+    assert elsewhere, "the call under test never asked for embedder._LOCK"
     return result
 
 

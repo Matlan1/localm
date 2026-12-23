@@ -891,6 +891,28 @@ def test_a_file_selected_otherwise_or_failed_before_runs_whole(rat, repo, scans)
     assert rat.with_also(selection, ["tests/test_text.py"]).scans == {}
 
 
+def test_a_carried_scan_stays_a_scan_and_a_failed_or_changed_file_runs_whole(rat, repo, monkeypatch, scans):
+    """A later push after a cancelled run: both scanning files are carried over,
+    tests/test_scan.py failed there, and the change since selects tests/test_a.py."""
+    def selected(depth, base, files, only=None):
+        lines = _why("tests/test_a.py  # imports localm.a") if only else scans
+        return rat.parse_selection(0, lines, "", repo)
+    monkeypatch.setattr(rat, "select", selected)
+    since, plan = repo / "since.json", repo / "plan.json"
+    text = {"tests": ["TestT::test_reads"], "linux_only": True}
+
+    def planned(failed, also):
+        since.write_text(json.dumps({"base": "b" * 40, "also": also, "failed": failed, "only": ["localm/a.py"]}),
+                         encoding="utf-8")
+        assert rat.main(["--plan-out", str(plan), "--since", str(since)]) == 0
+        return json.loads(plan.read_text(encoding="utf-8"))
+    both = ["tests/test_scan.py", "tests/test_text.py"]
+    assert planned([], both)["scans"] == {
+        "tests/test_scan.py": {"tests": ["test_reads"], "linux_only": False}, "tests/test_text.py": text}
+    assert planned(["tests/test_scan.py"], both)["scans"] == {"tests/test_text.py": text}
+    assert planned([], ["tests/test_a.py", "tests/test_text.py"])["scans"] == {"tests/test_text.py": text}
+
+
 def test_a_shard_left_without_a_file_on_one_platform_runs_nothing_and_passes(rat, repo, monkeypatch, scans):
     _plan(rat, monkeypatch, repo, _cp(0, _why("tests/test_text.py  # [scan] parses localm/*.py"), "1 of 9"))
     plan = repo / "plan" / "plan.json"
