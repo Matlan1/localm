@@ -364,11 +364,17 @@ def test_the_size_cap_test_above_would_fail_without_the_cap(tmp_path, monkeypatc
 # ---------------------------------------------------------------------------
 
 def test_a_huge_repeat_of_an_alternation_compiles_without_ending_the_process():
-    """``(ab|c){1000000}`` compiles through ``_compile_model_pattern`` in a child
-    process, which exits normally."""
-    code = ("from localm.plugins.coder.tools.files import _compile_model_pattern\n"
-            "_compile_model_pattern(r'(ab|c){1000000}', 0)\n"
-            "print('compiled')\n")
+    """``(ab|c){100000}`` compiles through ``_compile_model_pattern`` on a thread
+    with a 256 KiB stack, in a child process that exits normally."""
+    code = ("import threading\n"
+            "from localm.plugins.coder.tools.files import _compile_model_pattern\n"
+            "def compile_it():\n"
+            "    _compile_model_pattern(r'(ab|c){100000}', 0)\n"
+            "    print('compiled', flush=True)\n"
+            "threading.stack_size(256 * 1024)\n"
+            "worker = threading.Thread(target=compile_it)\n"
+            "worker.start()\n"
+            "worker.join()\n")
     run = subprocess.run(
         [sys.executable, "-c", code], cwd=Path(__file__).resolve().parents[1],
         capture_output=True, text=True, timeout=120)
