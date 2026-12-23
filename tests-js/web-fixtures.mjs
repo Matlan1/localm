@@ -44,7 +44,7 @@ export function bundleOf(query, results, extra = {}) {
     grounding, grounding_summary: summary, budget_chars: 12000,
     per_source_cap_chars: 4000, total_chars: chunks.reduce((n, c) => n + c.text.length, 0),
     sources, chunks, prompt_text: lines.join("\n"), untrusted_fields: ["prompt_text"],
-    ...extra,
+    notice: null, ...extra,
   };
 }
 

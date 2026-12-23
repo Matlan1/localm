@@ -697,7 +697,8 @@ class TestWebSearch:
         self._service(monkeypatch, rows=[])
         with pytest.raises(RuntimeError) as info:
             web_search("anything")
-        assert str(info.value) == "The search returned no results."
+        assert str(info.value) == ("The search services found nothing. Keenable got "
+                                   "your search words.")
 
     def test_an_unreadable_answer_is_an_error_not_an_empty_one(self,
                                                                monkeypatch):
