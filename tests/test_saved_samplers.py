@@ -146,6 +146,35 @@ def test_what_the_model_cannot_run(home):  # noqa: F811
     assert found.skipped == {"dry": "runtime"}
 
 
+def test_a_mirostat_the_model_cannot_run_keeps_nothing_else_out(home):  # noqa: F811
+    _save(mirostat=2, typical_p=0.9, min_p=0.1)
+    engine = _engine(refused=("mirostat", "mirostat_tau", "mirostat_eta"))
+    found = choose(engine, {}, temperature=1.0, truncation={"top_k": 5}, use_saved=True)
+    assert found.used == ("typical", "min_p") and found.skipped == {"mirostat": "model"}
+    assert found.options() == {"samplers": {"typical_p": 0.9}, "min_p": 0.1}
+
+
+@pytest.mark.parametrize("saved, temperature", [({}, 0), ({"mirostat": 2}, 1.0)])
+def test_a_text_diffusion_model_never_gets_a_saved_min_p(home, saved, temperature):  # noqa: F811
+    from localm.inference.backends.gguf import GgufBackend
+    _save(min_p=0.05, **saved)
+    engine = GgufBackend.__new__(GgufBackend)
+    engine.is_diffusion, engine.display_name = True, "d"
+    found = own_chat(engine, temperature=temperature)
+    assert found.options() == {} and found.skipped["min_p"] == "model"
+
+
+def test_a_companion_value_alone_owns_its_family_too(home):  # noqa: F811
+    _save(**XTC)
+    served = _served()
+    r = served.chat(temperature=1.0, xtc_threshold=0.3, **ASK)
+    assert _sent(served) is None
+    assert json.loads(r.headers["X-Localm-Samplers"]) == {
+        "used": [], "skipped": {"xtc": "xtc_probability"}}
+    assert served.chat(temperature=1.0, xtc_threshold=7, **ASK).status_code == 422
+    assert served.chat(temperature=1.0, xtc_threshold=7).status_code == 200
+
+
 # ------------------------------------------------------------------ who gets them
 
 
@@ -229,6 +258,48 @@ def test_a_chat_job_gets_them_and_memory_does_not(home):  # noqa: F811
     assert not {"samplers", "min_p"} & set(engine.chat_stream.call_args.kwargs)
 
 
+def test_a_chat_job_with_web_tools_keeps_them(home):  # noqa: F811
+    from localm.plugins.builtin.jobs import webtool
+    _save(**DRY, min_p=0.1)
+    engine = _engine()
+    engine.validate_grammar = lambda *a, **k: None
+    assert webtool._complete(engine, HI, grammar_pair=('root ::= "x"', ["<tool_call>"])) == "ok"
+    sent = engine.chat_stream.call_args.kwargs
+    assert sent["samplers"] == DRY and sent["min_p"] == 0.1
+    assert sent["grammar_lazy"] is True and sent["grammar"] == 'root ::= "x"'
+
+
+def _posted(run) -> dict:
+    """The body *run* posts through an ``HttpEngine`` it is called with."""
+    sent: dict = {}
+
+    def post(url, json=None, **kw):
+        sent.update(json)
+        return MagicMock(status_code=200, headers={}, iter_lines=lambda **k: iter(()))
+    with patch("requests.post", post):
+        run(HttpEngine("http://127.0.0.1:1", model="m", display_name="m"))
+    return sent
+
+
+def test_a_chat_job_another_localm_answers_leaves_them_to_it(home):  # noqa: F811
+    from localm.plugins.builtin.jobs import webtool
+    _save(**DRY, min_p=0.1)
+    body = _posted(lambda engine: webtool._complete(engine, HI))
+    assert body["sampler_options"] == {"use_saved": True, "skip_unsupported": True}
+    assert not {"dry_multiplier", "min_p"} & set(body)
+
+
+def test_a_summary_of_the_chat_gets_none(home):  # noqa: F811
+    from localm.cli.chat import _collect_summary
+    _save(**DRY, min_p=0.1)
+    engine = _engine()
+    assert _collect_summary(engine, HI, 9) == "ok"
+    names = {"samplers", "sampler_options", "min_p"}
+    assert not names & set(engine.chat_stream.call_args.kwargs)
+    body = _posted(lambda attached: _collect_summary(attached, HI, 9))
+    assert body["messages"] == HI and not {*names, "dry_multiplier"} & set(body)
+
+
 def test_the_page_asks_for_them():
     source = (Path(cfg.__file__).parent / "plugins/gui/static/app/settings-perf.js").read_text(
         encoding="utf-8")
@@ -253,13 +324,7 @@ def test_an_attached_run_leaves_them_to_the_server(home):  # noqa: F811
     _save(**DRY)
     engine = HttpEngine("http://127.0.0.1:1", model="m", display_name="m")
     options, report = C.turn_options({"samplers": {**XTC, "min_p": 0.2}}, engine)
-    sent = {}
-
-    def post(url, json=None, **kw):
-        sent.update(json)
-        return MagicMock(status_code=200, headers={}, iter_lines=lambda **k: iter(()))
-    with patch("requests.post", post):
-        list(engine.chat_stream(HI, **options))
+    sent = _posted(lambda attached: list(attached.chat_stream(HI, **options)))
     assert {k: sent.get(k) for k in (*XTC, "min_p")} == {**XTC, "min_p": 0.2}
     assert sent["sampler_options"] == {"use_saved": True, "skip_unsupported": True}
     assert "dry_multiplier" not in sent
@@ -285,6 +350,28 @@ def test_switching_in_the_terminal():
             C.change(C.change({}, "xtc", saved), spec, saved)
 
 
+def test_a_sampler_comes_back_with_its_saved_values():
+    saved = _saved(dry_multiplier=1.5, typical_p=0.8, min_p=0.2)
+    for name, field, value in (("dry", "dry_multiplier", 1.5), ("typical", "typical_p", 0.8)):
+        off = C.change({}, f"{name} off", saved)
+        assert C.change(off, name, saved)[field] == value
+    assert C.change({}, "min_p", saved) == {"min_p": 0.2}
+    assert C.change({"min_p": 0.0}, "min_p on", _saved()) == {"min_p": 0.05}
+
+
+def test_a_value_that_switches_its_sampler_off_is_explained():
+    saved = _saved(dry_multiplier=0.8, dry_penalty_last_n=0)
+    assert "DRY (Settings): off, dry_penalty_last_n=0 switches it off; " \
+           "/sampler dry_penalty_last_n=1024" in C.listing({}, None, saved)
+    assert C.change({}, "dry", saved)["dry_penalty_last_n"] == 1024
+    given = C.change({}, "dry_penalty_last_n=0", saved)
+    assert given["dry_penalty_last_n"] == 0
+    assert any("DRY (this chat): off" in line for line in C.listing(given, None, saved))
+    assert C.change({}, "dry_multiplier=0", saved) == {"dry_multiplier": 0.0}
+    with pytest.raises(ValueError, match="dry_base needs a value.*dry=off"):
+        C.change({}, "dry_base=off", saved)
+
+
 def test_the_lines_say_what_is_on_and_why_not():
     lines = "\n".join(C.listing({**XTC, "min_p": 0.0}, {"skipped": {"xtc": "temperature"}},
                                 _saved(**DRY, min_p=0.3)))
@@ -296,6 +383,9 @@ def test_the_lines_say_what_is_on_and_why_not():
     assert C.listing({}, None, _saved())[0] == "No optional sampler is on."
     assert C.unused_line({"skipped": {"xtc": "mirostat", "top_k": "mirostat"}}) == (
         "not used: XTC (it cannot run together with Mirostat)")
+    assert C.unused_line({"skipped": {"xtc": "model", "min_p": "model", "dry": "peer"}}) == (
+        "not used: XTC, Min-p (this model cannot use it); "
+        "DRY (the localm that answered is too old for it)")
     assert C.unused_line({"used": ["dry"], "skipped": {}}) is None
     for reason in ("temperature", "coding", "format", "model", "runtime", "peer"):
         assert "switches it off" not in C.why(reason)
@@ -319,6 +409,75 @@ def test_the_run_option_reaches_the_reply_and_names_what_was_not_used(home, caps
     assert "not used: DRY (this model cannot use it)" in capsys.readouterr().out
 
 
+class _Loaded:
+    """A model ``localm run`` loads in this process; ``sent`` holds the options of
+    each reply."""
+    sent: list = []
+    loaded = supports_images = supports_audio = False
+    supports_grammar = True
+
+    def __init__(self, path, display_name=None, **kw):
+        self.model_path, self.display_name = path, display_name or "m"
+
+    def __enter__(self):
+        self.loaded = True
+        return self
+
+    def __exit__(self, *exc):
+        self.loaded = False
+
+    def load(self):
+        self.loaded = True
+
+    def unsupported_sampling(self, options):
+        return [n for n in options if n.startswith("mirostat")]
+
+    def sampler_refusal(self, names):
+        return None
+
+    def chat_stream(self, messages, **options):
+        type(self).sent.append(options)
+        yield "hello"
+
+    def count_tokens(self, text):
+        return 1
+
+    def context_capacity(self):
+        return 4096
+
+
+def test_the_run_option_goes_all_the_way(home, tmp_path, monkeypatch):  # noqa: F811
+    from localm.cli import main
+    monkeypatch.setattr("localm.inference.engine.Engine", _Loaded)
+    monkeypatch.setattr(_Loaded, "sent", [])
+    _save(**DRY)
+    model = tmp_path / "m.gguf"
+    model.write_bytes(b"GGUF" + b"\0" * 64)
+    r = CliRunner().invoke(main, ["run", str(model), "--no-server", "-p", "hi",
+                                  "--sampler", "xtc", "--sampler", "min_p=0.2"])
+    assert r.exit_code == 0, r.output
+    assert _Loaded.sent[-1]["samplers"] == {**DRY, **XTC} and _Loaded.sent[-1]["min_p"] == 0.2
+
+
+def test_the_chat_uses_what_the_command_switched_on(home, monkeypatch, capsys):  # noqa: F811
+    from localm.cli import chat as chat_mod
+    monkeypatch.setattr(_Loaded, "sent", [])
+    _save(**DRY)
+    typed = iter(["/sampler xtc", "hi", "/sampler xtc off", "/sampler mirostat", "hi", "hi"])
+
+    def ask(_prompt):
+        try:
+            return next(typed)
+        except StopIteration:
+            raise EOFError from None
+    monkeypatch.setattr(chat_mod.console, "input", ask)
+    engine = _Loaded("m.gguf")
+    engine.load()
+    chat_mod._interactive(engine, None, {"temperature": 0.8, "samplers": {}})
+    assert [o["samplers"] for o in _Loaded.sent] == [{**DRY, **XTC}, DRY, DRY]
+    assert capsys.readouterr().out.count("not used: Mirostat (this model cannot use it)") == 1
+
+
 def test_a_wrong_run_option_is_refused_before_anything_loads(home):  # noqa: F811
     from localm.cli import main
     r = CliRunner().invoke(main, ["run", "nothing-here", "--sampler", "foo"])
@@ -336,3 +495,8 @@ def test_the_config_command_says_what_is_still_off(home):  # noqa: F811
     assert "not used" not in config("xtc_probability", "0.5")
     assert "not used: XTC (it cannot run together with Mirostat)" in config("mirostat", "2")
     assert saved_values()["mirostat"] == 2
+    config("mirostat", "0")
+    assert "not used: DRY (dry_penalty_last_n switches it off)" in (
+        config("dry_multiplier", "0.8") + config("dry_penalty_last_n", "0"))
+    for name in ("adaptive_target", "top_n_sigma", "dry_penalty_last_n"):
+        assert f"{name} = -1" in config(name, "-1")

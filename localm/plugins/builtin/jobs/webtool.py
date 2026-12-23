@@ -514,8 +514,8 @@ def _tool_call_grammar(engine):
 def _complete(engine, messages: list, *, grammar_pair=None,
               stop_requested=None) -> str:
     """One reply of *engine*, with the samplers saved in Settings that it can run."""
-    from localm.inference.saved_samplers import own_chat
-    kwargs = own_chat(engine).options()
+    from localm.inference.saved_samplers import reply_options
+    kwargs, _ = reply_options(engine)
     if grammar_pair:
         grammar, triggers = grammar_pair
         engine.validate_grammar(grammar, lazy=True)

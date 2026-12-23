@@ -60,13 +60,25 @@ def choose(engine, requested: Mapping[str, Any], *, temperature: float,
             barred = samplers.CODING
         elif strict:
             barred = samplers.FORMAT
-    plain = samplers.resolve(requested, temperature=temperature, truncation=truncation)
-    found = plain if saved is None else samplers.resolve(
-        requested, temperature=temperature, truncation=truncation, saved=saved)
-    if barred is not None:
-        extra = {name: barred for name in found.used if name not in plain.used}
-        found = Resolution(plain.values, plain.used, {**plain.skipped, **extra}, plain.min_p)
-    return _runnable(engine, found, plain, skip_unsupported)
+
+    def come_to(asked: Mapping[str, Any], stored: Optional[Mapping[str, Any]]) -> Resolution:
+        plain = samplers.resolve(asked, temperature=temperature, truncation=truncation)
+        found = plain if stored is None else samplers.resolve(
+            asked, temperature=temperature, truncation=truncation, saved=stored)
+        if barred is not None:
+            extra = {name: barred for name in found.used if name not in plain.used}
+            found = Resolution(plain.values, plain.used, {**plain.skipped, **extra},
+                               plain.min_p)
+        return _runnable(engine, found, plain, skip_unsupported)
+
+    found = come_to(requested, saved)
+    reason = found.skipped.get("mirostat")
+    if reason not in (samplers.MODEL, samplers.RUNTIME):
+        return found
+    # A mirostat the engine cannot run keeps nothing else from being used.
+    rest = {k: v for k, v in requested.items() if samplers.family_of(k) != "mirostat"}
+    return come_to(rest, None if saved is None else {**saved, "mirostat": 0}).without(
+        {"mirostat": reason})
 
 
 def own_chat(engine, given: Optional[Mapping[str, Any]] = None, *,
@@ -76,18 +88,34 @@ def own_chat(engine, given: Optional[Mapping[str, Any]] = None, *,
     the engine cannot run. *temperature* None takes the one in Settings."""
     given = dict(given or {})
     if temperature is None:
-        from localm.config import load_config
-        temperature = float(load_config()["temperature"])
+        from localm.config import DEFAULT_CONFIG, load_config
+        temperature = float(load_config().get("temperature", DEFAULT_CONFIG["temperature"]))
     return choose(engine, {k: v for k, v in given.items() if k != MIN_P},
                   temperature=temperature, truncation={MIN_P: given.get(MIN_P)},
                   use_saved=True, skip_unsupported=True)
+
+
+def reply_options(engine, given: Optional[Mapping[str, Any]] = None, *,
+                  temperature: Optional[float] = None) -> tuple[dict, Optional[Resolution]]:
+    """``(options, found)`` for one reply of *engine* in localm's own chat: the
+    arguments of ``chat_stream`` and what they come to (``own_chat``). For a server
+    (an ``HttpEngine``, which has a ``sampler_report``) the *given* values are passed
+    on, the server adds those of its own Settings, and *found* is None."""
+    if not hasattr(engine, "sampler_report"):
+        found = own_chat(engine, given, temperature=temperature)
+        return found.options(), found
+    given = dict(given or {})
+    min_p = given.pop(MIN_P, None)
+    return {"sampler_options": {"use_saved": True, "skip_unsupported": True},
+            **({"samplers": given} if given else {}),
+            **({} if min_p is None else {MIN_P: min_p})}, None
 
 
 def _runnable(engine, found: Resolution, plain: Resolution, skip: bool) -> Resolution:
     """*found* without what *engine* cannot run. *plain* is what the request alone
     comes to: unless *skip*, a sampler in it is refused instead."""
     options = dict(found.values)
-    if MIN_P in found.used and (skip or MIN_P not in plain.used):
+    if found.min_p is not None and (skip or plain.min_p is None):
         options[MIN_P] = found.min_p
     refused = list(engine.unsupported_sampling(options)) if options else []
     if not refused:

@@ -62,7 +62,7 @@ note printed to say so, so later messages are not refused for it.
 optional sampler: `dry` (stops repeated phrases), `xtc` (less predictable wording),
 `min_p`, `dynatemp`, `typical`, `top_n_sigma`, `mirostat` or `adaptive`. `dry` alone
 starts with working values, `dry_multiplier=1.2` sets one of them, and `dry=off`
-switches it off. `min_p=off` is no cut at all; without it a GGUF model uses 0.05.
+switches it off. `min_p=off` is no cut at all; with nothing set or saved a GGUF model uses 0.05.
 `/sampler` shows what is on and why something was not used. To keep a sampler on,
 save its values, for example `localm config dry_multiplier 0.8`: they count in this
 app's chat, `localm run` and chat jobs, not in the coder, for code models, or for

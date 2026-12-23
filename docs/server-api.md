@@ -282,7 +282,7 @@ server. They work on `/v1/chat/completions`, `/v1/completions`, `/v1/responses` 
 | `adaptive_target`, with `adaptive_decay` (0.9) | adaptive-p: prefers words near a chosen likelihood. The target alone switches it on. | `adaptive_target: -1` |
 | `mirostat` (1 or 2), with `mirostat_tau` (5), `mirostat_eta` (0.1) | keeps the surprise of the text at a steady level | `mirostat: 0` |
 
-- **What was used:** when a request sets one, the response header
+- **What was used:** when a request sets one, or a saved one applies or is left out, the header
   `X-Localm-Samplers` says so as JSON: `{"used": ["dry"], "skipped": {"xtc": "temperature"}}`.
   `used` names the sampler: `dry`, `top_n_sigma`, `typical`, `xtc`, `dynatemp`, `adaptive`,
   `mirostat`. `skipped` maps such a name, or `top_k`, `top_p` or `min_p`, to the reason; a field
@@ -290,7 +290,7 @@ server. They work on `/v1/chat/completions`, `/v1/completions`, `/v1/responses` 
   carries the report in `localm_headers`, on `/v1/messages`, `/v1/responses` and the Ollama
   routes as `localm_samplers` in the last object (`message_delta`, the finished Response, the
   `done` line).
-  `min_p` is reported the same way when a request sets it.
+  `min_p` is reported the same way when the request sets it or a saved value applies.
 - **The values saved in Settings** (`localm config dry_multiplier 0.8`) are for LocaLM's own
   chat. A chat request gets them only when it asks with
   `"sampler_options": {"use_saved": true}`, and only for a sampler it names no field of. They

@@ -514,7 +514,7 @@ CORE_FIELDS: list = [
                  "tools (any client) or to a code model, unless they send their own. "
                  "1.0 is none; higher can drop the dot in self.name.",
                  group="Chat", owner="chat", min=0, step=0.05, tier=Tier.CONFIG_WRITE),
-    # HIDDEN: the optional samplers are one panel, not seventeen boxes.
+    # The optional samplers: no field of their own on the settings page.
     SettingField("dry_multiplier", Widget.HIDDEN, "DRY strength",
                  "Stops the model from repeating phrases. 0 is off; 0.8 is a "
                  "good start. Counts in this app's chat, localm run and chat "
@@ -538,7 +538,7 @@ CORE_FIELDS: list = [
                  "jobs.",
                  group="Chat", owner="chat", tier=Tier.CONFIG_WRITE),
     SettingField("xtc_threshold", Widget.HIDDEN, "XTC threshold",
-                 "Skips only words at least this likely. Above 0.5 XTC is off.",
+                 "Skips only words at least this likely. With more than 0.5 XTC is off.",
                  group="Chat", owner="chat", tier=Tier.CONFIG_WRITE),
     SettingField("min_p", Widget.HIDDEN, "Min-p",
                  "Drops words less likely than this share of the best one. Not "
@@ -551,7 +551,7 @@ CORE_FIELDS: list = [
                  group="Chat", owner="chat", tier=Tier.CONFIG_WRITE),
     SettingField("top_n_sigma", Widget.HIDDEN, "Top-n-sigma",
                  "Keeps words within this many standard deviations of the best "
-                 "one. 0 and below is off. Counts in this app's chat, localm run "
+                 "one. 0 or less is off. Counts in this app's chat, localm run "
                  "and chat jobs.",
                  group="Chat", owner="chat", tier=Tier.CONFIG_WRITE),
     SettingField("dynatemp_range", Widget.HIDDEN, "Dynamic temperature range",
@@ -563,7 +563,7 @@ CORE_FIELDS: list = [
                  "How the temperature follows the model's uncertainty.",
                  group="Chat", owner="chat", tier=Tier.CONFIG_WRITE),
     SettingField("adaptive_target", Widget.HIDDEN, "Adaptive-p target",
-                 "Prefers words of this likelihood. Below 0 is off. Counts in "
+                 "Prefers words of this likelihood. A negative value is off. Counts in "
                  "this app's chat, localm run and chat jobs.",
                  group="Chat", owner="chat", tier=Tier.CONFIG_WRITE),
     SettingField("adaptive_decay", Widget.HIDDEN, "Adaptive-p decay",

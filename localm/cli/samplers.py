@@ -14,7 +14,7 @@ from typing import Any, Mapping, Optional
 
 from localm.inference import samplers
 from localm.inference.samplers import FAMILIES, MIN_P, OFF, START, VALUES
-from localm.inference.saved_samplers import own_chat, saved_values
+from localm.inference.saved_samplers import reply_options, saved_values
 
 LABELS = {
     "dry": "DRY", "xtc": "XTC", MIN_P: "Min-p", "dynatemp": "Dynamic temperature",
@@ -66,22 +66,33 @@ def change(given: Mapping[str, Any], spec: str,
     name, text = (re.split(r"\s*=\s*|\s+", spec.strip(), maxsplit=1) + [""])[:2]
     text = text.strip()
     family = _family(name)
+    stored = saved_values() if saved is None else saved
     if family == MIN_P:
-        value = START[MIN_P] if not text or text.lower() == "on" else (
-            0.0 if text.lower() in _OFF_WORDS else _checked(MIN_P, text))
+        value = given.get(MIN_P) or stored[MIN_P] or START[MIN_P]
+        if text.lower() in _OFF_WORDS:
+            value = 0.0
+        elif text and text.lower() != "on":
+            value = _checked(MIN_P, text)
         return {**given, MIN_P: value}
     switch = FAMILIES[family]
+    field = name.strip().lower().replace("-", "_")
+    field = field if field in VALUES else switch
     out = {k: v for k, v in given.items() if samplers.family_of(k) != family}
     if text.lower() in _OFF_WORDS:
+        if field != switch:
+            raise ValueError(f"{field} needs a value. To switch {LABELS[family]} off: "
+                             f"{family}=off")
         return {**out, switch: OFF[switch]}
-    stored = saved_values() if saved is None else saved
     values = {k: given.get(k, stored[k]) for k, v in VALUES.items() if v.family == family}
-    if family not in samplers.families_in_use(values):
-        values[switch] = START[switch]
+    if not _strong(family, values[switch]):
+        values[switch] = stored[switch] if _strong(family, stored[switch]) else START[switch]
     if text and text.lower() != "on":
-        field = name.strip().lower().replace("-", "_")
-        field = field if field in values else switch
         values[field] = _checked(field, text)
+        if not _strong(family, values[switch]):
+            return {**out, switch: OFF[switch]}
+    stops = samplers.SWITCHED_OFF_BY.get(family)
+    if stops and stops != field and family not in samplers.families_in_use(values):
+        values[stops] = START[stops]
     out.update(values)
     try:
         samplers.resolve({k: v for k, v in out.items() if k != MIN_P}, temperature=1.0)
@@ -91,6 +102,11 @@ def change(given: Mapping[str, Any], spec: str,
         raise ValueError(f"{LABELS[family]} cannot run together with {LABELS[other]}. "
                          f"Switch that off first: {other}=off") from None
     return out
+
+
+def _strong(family: str, value: Any) -> bool:
+    """Whether *value* as its main value switches *family* on."""
+    return family in samplers.families_in_use({FAMILIES[family]: value})
 
 
 def _checked(name: str, text: str) -> Any:
@@ -104,20 +120,13 @@ def turn_options(gen_opts: Mapping[str, Any], engine) -> tuple[dict, dict]:
     """``(options, report)``: the arguments of ``chat_stream`` for one reply, from
     *gen_opts* with its ``samplers`` (what the user gave), and what is known of them
     before the reply. For an engine in this process the values of Settings are added
-    here; a server (an engine with a ``sampler_report``) adds them itself."""
+    here; a server adds them itself (``saved_samplers.reply_options``)."""
     options = dict(gen_opts)
-    given = options.pop("samplers", None) or {}
-    if not hasattr(engine, "sampler_report"):
-        found = own_chat(engine, given, temperature=options.get("temperature"))
-        options.update(found.options())
-        return options, {"used": list(found.used), "skipped": found.skipped}
-    options["sampler_options"] = {"use_saved": True, "skip_unsupported": True}
-    fields = {k: v for k, v in given.items() if k != MIN_P}
-    if fields:
-        options["samplers"] = fields
-    if given.get(MIN_P) is not None:
-        options[MIN_P] = given[MIN_P]
-    return options, {}
+    added, found = reply_options(engine, options.pop("samplers", None),
+                                 temperature=options.get("temperature"))
+    options.update(added)
+    return options, {} if found is None else {"used": list(found.used),
+                                              "skipped": found.skipped}
 
 
 def reported(engine, before: dict, given: Mapping[str, Any]) -> dict:
@@ -145,7 +154,11 @@ def unused_line(report: Mapping[str, Any]) -> Optional[str]:
     skipped = {k: v for k, v in (report.get("skipped") or {}).items() if k in LABELS}
     if not skipped:
         return None
-    return "not used: " + "; ".join(f"{LABELS[k]} ({why(v)})" for k, v in skipped.items())
+    names: dict[str, list[str]] = {}
+    for name, reason in skipped.items():
+        names.setdefault(reason, []).append(LABELS[name])
+    return "not used: " + "; ".join(
+        f"{', '.join(labels)} ({why(reason)})" for reason, labels in names.items())
 
 
 def listing(given: Mapping[str, Any], report: Optional[Mapping[str, Any]] = None,
@@ -169,6 +182,11 @@ def listing(given: Mapping[str, Any], report: Optional[Mapping[str, Any]] = None
                 shown += " (no cut)"
             note = f"; not used in the last reply: {why(skipped[family])}" if family in skipped else ""
             lines.append(f"{LABELS[family]} ({source}): {shown}{note}")
+        for family, stops in samplers.switched_off(values, found).items():
+            if source == "this chat" or family not in named:
+                on.add(family)
+                lines.append(f"{LABELS[family]} ({source}): off, {stops}={values[stops]} "
+                             f"switches it off; /sampler {stops}={START[stops]}")
     if not lines:
         lines.append("No optional sampler is on.")
     lines.append("Switch on with /sampler NAME, off with /sampler NAME off, "
@@ -184,7 +202,7 @@ def saved_note(name: str) -> Optional[str]:
     found = samplers.resolve({}, temperature=1.0, saved=stored)
     family = samplers.family_of(name)
     if family is not None and name != FAMILIES[family] and (
-            family not in samplers.families_in_use(stored)):
+            not _strong(family, stored[FAMILIES[family]])):
         return (f"{LABELS[family]} is off. Switch it on with: localm config "
                 f"{FAMILIES[family]} {START[FAMILIES[family]]}")
     return unused_line({"skipped": found.skipped})

@@ -2559,7 +2559,7 @@ def _stdin_is_terminal() -> bool:
     return stdin_is_interactive()
 
 
-@main.command("config")
+@main.command("config", context_settings={"ignore_unknown_options": True})
 @click.argument("key")
 @click.argument("value", required=False)
 def config_cmd(key, value):

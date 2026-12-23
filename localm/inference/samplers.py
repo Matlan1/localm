@@ -37,7 +37,7 @@ NOT_WITH_MIROSTAT = ("top_n_sigma", "typical", "xtc", "dynatemp", "adaptive")
 TEMPERATURE_ZERO = "temperature"
 MIROSTAT_ON = "mirostat"
 # (family, its field that switches it off although the main one is on)
-_SWITCHED_OFF_BY = {"dry": "dry_penalty_last_n", "xtc": "xtc_threshold"}
+SWITCHED_OFF_BY = {"dry": "dry_penalty_last_n", "xtc": "xtc_threshold"}
 OLDER_PEER = "peer"
 CODING = "coding"
 FORMAT = "format"
@@ -148,12 +148,15 @@ def resolve(requested: Mapping[str, Any], *, temperature: float,
                     f"mirostat and {name} cannot be used together, because mirostat "
                     f"chooses the words by itself. Send mirostat: 0 or "
                     f"{name}: {OFF[name]:g}.")
-    skipped = _switched_off(requested, families)
+    skipped = switched_off(requested, families)
     named = {family_of(name) for name, value in requested.items() if value is not None}
     stored = {family: values for family, values in families_in_use(saved or {}).items()
               if family not in named}
-    skipped.update({family: why for family, why in _switched_off(saved or {}, stored).items()
+    skipped.update({family: why for family, why in switched_off(saved or {}, stored).items()
                     if family not in named})
+    skipped.update({family: FAMILIES[family] for family in families_in_use(saved or {})
+                    if family in named and family not in families and family not in skipped
+                    and requested.get(FAMILIES[family]) is None})
     beside = next((f for f in families if f in NOT_WITH_MIROSTAT), None)
     if beside is not None and stored.pop("mirostat", None):
         skipped["mirostat"] = beside
@@ -174,10 +177,10 @@ def resolve(requested: Mapping[str, Any], *, temperature: float,
     return Resolution(values, tuple(sorted(used, key=_REPORT_ORDER.index)), skipped, min_p)
 
 
-def _switched_off(given: Mapping[str, Any], families: Mapping[str, Any]) -> dict[str, str]:
+def switched_off(given: Mapping[str, Any], families: Mapping[str, Any]) -> dict[str, str]:
     """The families *given* sets to a working strength that are off all the same,
     each with the field that switches it off."""
-    return {family: name for family, name in _SWITCHED_OFF_BY.items()
+    return {family: name for family, name in SWITCHED_OFF_BY.items()
             if family not in families and (given.get(FAMILIES[family]) or 0) > 0}
 
 
@@ -199,9 +202,15 @@ def _without_effect(families: Mapping[str, Any], temperature: float,
 
 def without_unused_companions(data: Mapping[str, Any]) -> dict[str, Any]:
     """*data*, the raw fields of a request, without the companion fields of every
-    family that its main field leaves off, whatever their values are."""
+    family that its main field leaves off, whatever their values are. A request that
+    asks for the saved values keeps those of a family it does not name the main field
+    of."""
     out = dict(data)
+    options = data.get("sampler_options")
+    use_saved = isinstance(options, dict) and bool(options.get("use_saved"))
     for family, switch in FAMILIES.items():
+        if use_saved and data.get(switch) is None:
+            continue
         if _leaves_off(family, data.get(switch)):
             for name, value in VALUES.items():
                 if value.family == family and name != switch:
