@@ -3,11 +3,12 @@
 
 :func:`check` names the first protected target a call reaches, or returns None:
 
-* a file in localm's data folder (``config.home_dir()``) that holds a credential
-  or the settings: the owner key, the scoped key store, the owner key records,
-  the browser session store, ``config.json`` and its ``.bak``, the model-source
-  credentials, the running-instance registry (attach tokens), the TLS
-  private keys and the coder's hook and MCP server trust store;
+* a file in localm's data folder (``config.home_dir()``) that holds a credential,
+  the settings or the scheduled jobs: the owner key, the scoped key store, the
+  owner key records, the browser session store, ``config.json`` and its
+  ``.bak``, the model-source credentials, the running-instance registry (attach
+  tokens), the TLS private keys, the coder's hook and MCP server trust store and
+  everything under ``jobs/``;
 * the data folder itself (listing, reading or archiving it whole);
 * a shell command naming one of those paths (also as ``$LOCALM_HOME/...`` and
   in a ``--opt=value`` flag), deleting, moving or changing the permissions of a
@@ -48,6 +49,7 @@ _FILE_LABELS: tuple[tuple[str, str], ...] = (
     ("tls/ca.key", "localm's local CA private key"),
     ("tls/server.key", "localm's TLS server private key"),
     ("coder-hook-trust.json", "localm's coder hook and MCP server trust store"),
+    ("jobs", "localm's scheduled jobs"),
 )
 _FOLDER_LABEL = "localm's data folder"
 

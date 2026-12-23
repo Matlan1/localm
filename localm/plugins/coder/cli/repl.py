@@ -426,11 +426,15 @@ def _remember_model(provider, model: str, private: bool) -> None:
         print_warning(f"The pick was not saved: {e}")
 
 
-def ask_for_model(provider, backend, private: bool) -> str:
-    """List the models the key offers and ask which to use now, until the answer
-    names one. Returns it, remembered unless *private*; "" for a blank answer,
-    an interrupted one, or when there is no list."""
+def ask_for_model(provider, backend, private: bool,
+                  question: str = "Which model now (number or name, blank to stop)"
+                  ) -> str:
+    """List the models the key offers and ask *question* until the answer names
+    one. Returns it, remembered unless *private*; "" for a blank answer, an
+    interrupted one, or when there is no list, which is said."""
     listed = backend.provider_models()
+    if listed.problem:
+        print_warning(listed.problem)
     if listed.problem or not listed.entries:
         return ""
     _print_model_list(provider, listed, "")
@@ -439,8 +443,7 @@ def ask_for_model(provider, backend, private: bool) -> str:
     while not model:
         try:
             answer = click.prompt(
-                "Which model now (number or name, blank to stop)",
-                default="", show_default=False).strip()
+                question, default="", show_default=False).strip()
         except click.Abort:
             return ""
         if not answer:
