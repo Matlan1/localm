@@ -22,7 +22,7 @@ import localm.config as config
 import localm.install_manifest as im
 import localm.model_manager as mm
 from localm import models_folder as mf
-from localm.model_manager import registry as reg_mod
+from localm.model_manager import placing, registry as reg_mod
 
 
 def gguf(path: Path) -> Path:
@@ -193,7 +193,8 @@ def test_a_copied_data_folder_keeps_the_answer(tmp_path, use):
     assert mf.is_shared(mf.own_folder(tmp_path / "copy"))
 
 
-@pytest.mark.parametrize("command", [["info"], ["list"], ["doctor", "--help"], ["config"]])
+@pytest.mark.parametrize("command", [["info"], ["list"], ["doctor", "--help"],
+                                     ["config", "update_url", ""]])
 def test_every_first_command_leaves_the_right_answer(tmp_path, command):
     home = _files(tmp_path / "home", "models/pub/repo/T.gguf")
     env = {**os.environ, "LOCALM_HOME": str(home), "PYTHONUTF8": "1"}
@@ -369,14 +370,14 @@ def test_a_split_model_goes_whole_or_not_at_all(tmp_path, use, monkeypatch):
     own = use(tmp_path / "home")
     parts = {gguf(own / f"Big-Q4-0000{i}-of-00002.gguf").name for i in (1, 2)}
     name = next(iter(scan()))
-    real = Path.rename
+    real = placing.move_new
 
-    def _second_is_open(self, target):
-        if self.name.startswith("Big-Q4-00002"):
-            raise PermissionError(13, "in use", str(self))
-        return real(self, target)
+    def _second_is_open(src, dest):
+        if src.name.startswith("Big-Q4-00002"):
+            raise PermissionError(13, "in use", str(src))
+        return real(src, dest)
     with monkeypatch.context() as m:
-        m.setattr(Path, "rename", _second_is_open)
+        m.setattr(placing, "move_new", _second_is_open)
         done = mm.remove_models([name])
     assert done[0].error.startswith("Nothing deleted, the file is in use: ")
     assert files(own) == parts and name in config.load_registry()
@@ -388,14 +389,14 @@ def test_a_file_that_cannot_get_its_name_back_is_named(tmp_path, use, monkeypatc
     own = use(tmp_path / "home")
     for i in (1, 2):
         gguf(own / f"Big-Q4-0000{i}-of-00002.gguf")
-    name, real = next(iter(scan())), Path.rename
+    name, real = next(iter(scan())), placing.move_new
 
-    def _stuck(self, target):
-        if self.suffix == ".rm" or self.name.startswith("Big-Q4-00002"):
-            raise PermissionError(13, "in use", str(self))
-        return real(self, target)
+    def _stuck(src, dest):
+        if src.suffix == ".rm" or src.name.startswith("Big-Q4-00002"):
+            raise PermissionError(13, "in use", str(src))
+        return real(src, dest)
     with monkeypatch.context() as m:
-        m.setattr(Path, "rename", _stuck)
+        m.setattr(placing, "move_new", _stuck)
         said = mm.remove_models([name])[0].error
     left = next(own.glob(".*.rm"))
     assert said.startswith("Nothing deleted, the file is in use: ")
@@ -608,7 +609,6 @@ def test_paths_are_kept_through_models_and_survive_a_move_of_the_target(moved, t
 
 
 def test_localm_replaces_only_its_own_files_after_a_link(moved, tmp_path):
-    from localm.model_manager import placing
     big = tmp_path / "big"
     theirs = gguf(big / "Theirs-Q4.gguf")
     for dest, mine in ((big / "Old-Q4.gguf", True), (theirs, False)):
@@ -627,7 +627,7 @@ def test_deleting_an_unfinished_download_spares_another_programs_folder(moved, t
     folder = _files(tmp_path / "big" / "Repo", "config.json", "part.bin")
     if marked:
         (folder / reg_mod.SNAPSHOT_CLAIM).write_text('{"repo": "o/Repo"}', encoding="utf-8")
-    pending_pulls._delete_partials({"files": [], "parts": [], "snapshot": {
+    pending_pulls._delete_partials({"request": {}, "files": [], "parts": [], "snapshot": {
         "dir": str(moved / "models" / "Repo"), "name": "Repo", "created": True, "size": 10**9}})
     assert folder.is_dir() is not marked
 

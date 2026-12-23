@@ -390,6 +390,7 @@ def _really_killed(lib: _Library, nth: int) -> None:
 
 @pytest.fixture
 def lib(home):
+    _file(home / "registry.json", "{}")    # a data folder localm has used
     return _Library(home)
 
 

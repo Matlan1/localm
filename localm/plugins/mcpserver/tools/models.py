@@ -294,9 +294,7 @@ def build(engines: EngineCache) -> dict[str, dict]:
         model = args.get("model", "")
         if not model:
             return _text_result("'model' is required", is_error=True)
-        delete_file = args.get("delete_file")
-        if delete_file is not None and not isinstance(delete_file, bool):
-            return _text_result("'delete_file' must be true or false", is_error=True)
+        delete_file = bool_arg(args, "delete_file")
         from localm.model_manager import remove_models as _rm
         from localm.config import load_registry
         reg = load_registry()

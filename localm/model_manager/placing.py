@@ -161,12 +161,12 @@ def note_own(path: Path) -> None:
 
 
 def put_new(src: Path, dest: Path) -> None:
-    """:func:`_put_new`, and note *dest* as localm's own."""
-    _put_new(src, dest)
+    """:func:`move_new`, and note *dest* as localm's own."""
+    move_new(src, dest)
     note_own(dest)
 
 
-def _put_new(src: Path, dest: Path) -> None:
+def move_new(src: Path, dest: Path) -> None:
     """Give the file or folder *src* the name *dest* instead of its own. Raises
     FileExistsError, with nothing changed, when *dest* exists. Where no system call
     renames without replacing, a file is linked and its old name removed; where links do

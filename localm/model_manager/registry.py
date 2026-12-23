@@ -5126,12 +5126,12 @@ def _delete_files(target: Path) -> Optional[Path]:
     try:
         for p in _model_files(target):
             q = p.with_name(f".{secrets.token_hex(4)}.rm")
-            p.rename(q)
+            placing.move_new(p, q)
             aside.append((q, p))
     except OSError as in_use:
         for q, p in reversed(aside):
             try:
-                q.rename(p)
+                placing.move_new(q, p)
             except OSError:
                 left = q
         if left is not None:
