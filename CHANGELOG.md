@@ -15,8 +15,11 @@ permanent public record of what shipped and are never rewritten; the in-progress
 
 ### Security
 
-- On Windows, a `git.exe`, `cmd.exe` or other program lying in a project folder can no longer run in place of the real tool when LocaLM is started there (the coder's own git calls ran such a file without asking, and an approved `git status` ran it too). If a command, hook or MCP entry relied on a program in the project folder by its bare name, write `.\name`.
 - A shared (restricted) coder key can no longer see files outside its project or LocaLM's own files through the preview of a change or the Git tools.
+- **The coder starts no program that a downloaded project names in its git settings.** A project unpacked with its `.git` folder can name programs there that git starts by itself. The coder's git tools already avoided them, but not when it was opened in a subfolder, not in `localm coder doctor`, and not in the check for left-over files at the end of a task.
+- On Windows, a `git.exe`, `cmd.exe` or other program lying in a project folder can no longer run in place of the real tool when LocaLM is started there (the coder's own git calls ran such a file without asking, and an approved `git status` ran it too). If a command, hook or MCP entry relied on a program in the project folder by its bare name, write `.\name`.
+- **Libraries with published security fixes are updated.** Among them the web server library (Starlette) and the PDF reader (pypdf).
+- **One kind of very large search pattern written by a model no longer ends LocaLM.** It crashed the whole program from the coder's file search.
 
 ### Added
 
@@ -40,6 +43,8 @@ permanent public record of what shipped and are never rewritten; the in-progress
 - The llama.cpp build for AMD GPUs (ROCm) moved to lemonade b1415 (llama.cpp b13614). `localm update` moves an existing AMD install to it.
 - **Setup shows which inference runtime fits your graphics card.** The list names your card, puts the builds that run on this PC first with the recommended one marked, says in one line what each is for, and lists the ones for other hardware below with what they need. Every build stands in it once. `setup.bat`, `setup.sh` and the setup window show the same list.
 - **Setup recommends another build for some PCs.** An AMD card in a PC with Intel graphics gets the build made for the card (and AMD's PyTorch instead of Intel's). On Linux, `hip` is recommended only when ROCm 7 or newer is installed and the build supports the card. Cards such as the RX 640 and Intel graphics before the 11th generation get `vulkan`, and so does a PC whose card could not be read: that build uses the card if it can and the processor otherwise. When you run setup again, Enter keeps the build you have, your own included, as long as it can use your card; a backend you chose earlier that could not be used then is offered again. An update never swaps an installed build.
+- **Settings shows which inference runtime fits your graphics card.** Settings > Inference runtime names your card, puts the builds that run on this PC first, says in one line what each is for, and marks the recommended one, the installed one and one you chose earlier. It uses the same judgement and wording as setup, in English, German, Spanish and French.
+- **Before a commit the coder names the programs git will start.** In a project with its own git filters (`git lfs install --local`, `nbstripout`, `git-crypt`) the question lists them; a one-shot run or an MCP task commits there only when you allowed it (`--yes`, or `yes` with `--coder-shell`). In such a project `git_status`, `git_diff` and `git_log` now also refuse when the coder is opened in a subfolder or a linked worktree, as they already did at the top.
 - **Web search works again, without an account.** DuckDuckGo and Brave Search refuse automatic searches, so web search failed for everyone without a search server of their own. LocaLM no longer reads their pages. Before the first search LocaLM asks whether it may use Parallel, Keenable, Exa and You.com, and says what they do with your search words; when one does not answer, it goes on to the next, and the search shows who answered and who else got the words. In a chat nothing is searched before you choose; scheduled jobs and apps that use the API search only Wikipedia until then. You can change the choice under Settings > Server & network > Search services, and use a key of your own with `localm config` (Tavily, Exa, Keenable, Brave). Keenable is for personal use only. If you set a SearXNG address, nothing changes. If you limit the allowed sites, add the services you want to use.
 
 ### Fixed
@@ -99,8 +104,12 @@ permanent public record of what shipped and are never rewritten; the in-progress
 - Switching the interface language no longer logs warnings about the Knowledge page while its plugin is off.
 - A graphics driver tool left over from a removed NVIDIA card, or on Linux a ROCm left over from a removed AMD card, no longer makes LocaLM treat the PC as one with that card.
 - **Windows: quitting from the app window no longer waits 2 seconds.** Shut down server, the tray menu's Stop LocaLM and closing the window (with quit on close) left the process running for about 2 more seconds after it had finished stopping.
+- The coder's syntax check no longer reports an error in some valid C# files.
 - **The coder asks before touching scheduled jobs.** The jobs file now needs your approval like the settings file does.
 - **`localm config coder_anthropic_model` and `coder_openai_model` without a value list your key's models** and save the one you pick; a name typed there is checked first. `localm coder doctor` no longer calls a model missing that is past the first page of a long list.
+- Linters, syntax checks and version questions of the coder no longer see LocaLM's own `LOCALM_*` variables, like the project's tests and commands before.
+- **ComfyUI uses your AMD card in a PC with Intel graphics.** A ComfyUI that LocaLM installed there got the PyTorch made for Intel, which cannot use the AMD card. A new one now gets AMD's, for RX 6000 and newer. One you already have stays as it is until you say so: Settings > Media, `localm comfy status` and `localm doctor` tell you and how to switch (several GB).
+- A "delete all" that could not delete every chat no longer goes on to say that a chat it did delete was deleted in another tab or browser, when a reply was being written into that chat. A chat you start while it is running, and that it did not delete, stays in the list and is saved.
 
 ## [0.3.6] - 2026-12-16
 
