@@ -148,6 +148,18 @@ def test_a_session_is_found_while_the_session_file_is_replaced(monkeypatch, tran
     assert len(refused) == 3
 
 
+def test_a_session_file_that_stays_refused_is_waited_for_once(monkeypatch, transient):
+    sid = sessions.create(scopes={"models:read"}, key_hash="a" * 64)
+    monkeypatch.setitem(sessions._CACHE, "mtime", None)
+    waits = []
+    monkeypatch.setattr(storekit, "_transient_backoff", waits.append)
+    _refuse(monkeypatch, sessions.sessions_file(), _ALWAYS)
+
+    assert sessions.lookup(sid) is None
+    assert sessions.lookup(sid) is None
+    assert len(waits) == storekit._REPLACE_RETRIES - 1, "the second lookup waited again"
+
+
 def _entry(name: str, text: str) -> Path:
     folder = instances.run_dir(config.HOME_DIR)
     folder.mkdir(parents=True, exist_ok=True)
@@ -202,10 +214,15 @@ def test_a_real_replace_loop_never_refuses_a_key_or_drops_its_limit():
     path = auth.keystore_file()
     body = path.read_text(encoding="utf-8")
     stop = threading.Event()
+    writes, failures = [], []
 
     def rewrite():
-        while not stop.is_set():
-            storekit.atomic_write_private(path, body, retrying=True)
+        try:
+            while not stop.is_set():
+                storekit.atomic_write_private(path, body, retrying=True)
+                writes.append(1)
+        except Exception as e:
+            failures.append(e)
 
     writer = threading.Thread(target=rewrite)
     writer.start()
@@ -220,5 +237,7 @@ def test_a_real_replace_loop_never_refuses_a_key_or_drops_its_limit():
     finally:
         stop.set()
         writer.join()
+    assert failures == []
+    assert len(writes) > 10
     assert checked > 100
     assert wrong == []

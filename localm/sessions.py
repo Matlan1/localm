@@ -116,7 +116,7 @@ def _load() -> list:
     hold a JSON list, raises so callers can fail CLOSED (lookup treats a load failure as 'no valid session')."""
     path = sessions_file()
     try:
-        st = retry_refused(path.stat, path=path)
+        st = retry_refused(path.stat)
     except FileNotFoundError:
         return []
     except OSError:

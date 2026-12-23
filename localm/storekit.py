@@ -620,8 +620,7 @@ _no_wait_until: dict[str, float] = {}
 def retry_refused(step: Callable[[], _T], *, path: Optional[Path] = None) -> _T:
     """``step()``, retried with a bounded backoff (about 1 s in all) while a
     transient Windows ``PermissionError`` refuses it: another process replacing
-    the file or holding it open. Every read of a file that is replaced while it
-    can be read goes through this. The last refusal, any refusal on POSIX and
+    the file or holding it open. The last refusal, any refusal on POSIX and
     every other error are raised.
 
     *path* names the file *step* reads. Once a wait for it has run out, the next
