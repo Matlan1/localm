@@ -43,6 +43,7 @@ import re
 import signal
 import sys
 import threading
+import traceback
 import weakref
 from typing import Callable, Optional
 
@@ -667,17 +668,8 @@ def _run_uvicorn_own_bind(uvicorn, host, port, config_kwargs) -> None:
 
 
 def _track_conn_task(inflight: set[asyncio.Task], coro) -> None:
-    """Schedule *coro* as a tracked, fire-and-forget per-connection task.
-
-    ``asyncio.start_server``'s ``client_connected_cb`` gives no way to keep a
-    reference to the Task it creates when the callback returns a coroutine
-    (``asyncio.streams.StreamReaderProtocol`` just does ``loop.create_task(res)``
-    and drops it) - so a connection still blocked in ``_relay``/``_pump`` at
-    shutdown is invisible to ``Server.wait_closed()`` (which only waits for the
-    LISTENING socket to stop accepting, never for handler tasks already running)
-    and is destroyed mid-flight when the event loop tears down ("Task was
-    destroyed but it is pending!"). Tracking the Task here lets shutdown cancel
-    and await it instead."""
+    """Schedule *coro* as a per-connection task, kept in *inflight* until it
+    ends so that a stop can cancel and await it."""
     task = asyncio.ensure_future(coro)
     inflight.add(task)
     task.add_done_callback(inflight.discard)
@@ -692,6 +684,79 @@ async def _cancel_inflight_conns(inflight: set[asyncio.Task]) -> None:
         t.cancel()
     if pending:
         await asyncio.gather(*pending, return_exceptions=True)
+
+
+class _Front:
+    """The connections one public listener has accepted: a task per connection
+    running ``handle(reader, writer)``, and every transport, which a stop closes
+    itself."""
+
+    def __init__(self, handle):
+        self._handle = handle
+        self._tasks: set[asyncio.Task] = set()
+        self._transports: weakref.WeakSet = weakref.WeakSet()
+        self._closing = False
+
+    def connected(self, reader, writer) -> None:
+        """``start_server``'s callback. A connection announced once
+        :meth:`close` has begun is dropped."""
+        if self._closing:
+            writer.transport.abort()
+            return
+        self._transports.add(writer.transport)
+        _track_conn_task(self._tasks, self._handle(reader, writer))
+
+    async def close(self, listener) -> None:
+        """Close *listener* and every connection it accepted, and return once
+        all are gone. Bytes already queued for a client have
+        ``GRACEFUL_SHUTDOWN_TIMEOUT`` seconds to leave; a client that has not
+        taken them by then is cut off."""
+        self._closing = True
+        listener.close()
+        await _cancel_inflight_conns(self._tasks)
+        for transport in list(self._transports):
+            if not transport.is_closing():
+                transport.close()
+        try:
+            await asyncio.wait_for(listener.wait_closed(), GRACEFUL_SHUTDOWN_TIMEOUT)
+        except TimeoutError:
+            # Only transports with bytes left: abort() on one that has already
+            # finished closing raises.
+            unread = [t for t in self._transports if t.get_write_buffer_size()]
+            _log.debug("portmux: stopping, %d connection(s) not reading were cut off",
+                       len(unread))
+            for transport in unread:
+                transport.abort()
+            await listener.wait_closed()
+
+
+def _accepted_after_close(context) -> bool:
+    """True for the loop error the Windows event loop raises when a connection
+    arrives while its listening socket is being closed."""
+    error = context.get("exception")
+    if not isinstance(error, AssertionError) or error.__traceback__ is None:
+        return False
+    callback = getattr(context.get("handle"), "_callback", None)
+    if not getattr(callback, "__qualname__", "").endswith("_start_serving.<locals>.loop"):
+        return False
+    return traceback.extract_tb(error.__traceback__)[-1].name == "_attach"
+
+
+def _quiet_accept_after_close(loop) -> None:
+    """Log the error :func:`_accepted_after_close` names at DEBUG instead of
+    reporting it. Every other error of *loop* goes to the handler it had."""
+    previous = loop.get_exception_handler()
+
+    def handle(loop, context):
+        if _accepted_after_close(context):
+            _log.debug("portmux: a connection arrived while its listener was closing "
+                       "and was dropped")
+        elif previous is None:
+            loop.default_exception_handler(context)
+        else:
+            previous(loop, context)
+
+    loop.set_exception_handler(handle)
 
 
 def _internal_port(server) -> Optional[int]:
@@ -728,18 +793,16 @@ async def _serve_async(app, host, port, ssl_certfile, ssl_keyfile, log_level) ->
         await serve_task
         return
     _harden_uvicorn_logging()
+    _quiet_accept_after_close(asyncio.get_running_loop())
 
-    inflight: set[asyncio.Task] = set()
-
-    def _on_conn(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
-        _track_conn_task(inflight, _handle_conn(reader, writer, internal_port, port))
+    front = _Front(lambda reader, writer: _handle_conn(reader, writer, internal_port, port))
 
     # Family-aware listening socket, not start_server(host=..., port=...):
     # asyncio forces IPV6_V6ONLY on every AF_INET6 socket it builds, which would
     # make `-H ::` IPv6-only.
     _lsock = create_listen_socket(host, port)
     try:
-        demux = await asyncio.start_server(_on_conn, sock=_lsock)
+        demux = await asyncio.start_server(front.connected, sock=_lsock)
     except BaseException:
         _lsock.close()
         raise
@@ -757,15 +820,7 @@ async def _serve_async(app, host, port, ssl_certfile, ssl_keyfile, log_level) ->
     finally:
         if wakeup_task:
             wakeup_task.cancel()
-        demux.close()
-        # Cancel in-flight connections BEFORE wait_closed(): it blocks until every
-        # accepted connection has detached, which never happens on its own for one
-        # parked mid-_relay/_pump.
-        await _cancel_inflight_conns(inflight)
-        try:
-            await demux.wait_closed()
-        except Exception:         # pragma: no cover
-            pass
+        await front.close(demux)
         server.should_exit = True
 
 
@@ -793,20 +848,18 @@ async def _serve_async_plain(app, host, port, log_level) -> None:
         await serve_task
         return
     _harden_uvicorn_logging()
+    _quiet_accept_after_close(asyncio.get_running_loop())
 
     state = {"warned": False, "count": 0}
-    inflight: set[asyncio.Task] = set()
-
-    def _on_conn(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
-        _track_conn_task(
-            inflight, _handle_conn_plain(reader, writer, internal_port, port, state))
+    front = _Front(lambda reader, writer: _handle_conn_plain(
+        reader, writer, internal_port, port, state))
 
     # Family-aware listening socket, not start_server(host=..., port=...):
     # asyncio forces IPV6_V6ONLY on every AF_INET6 socket it builds, which would
     # make `-H ::` IPv6-only.
     _lsock = create_listen_socket(host, port)
     try:
-        demux = await asyncio.start_server(_on_conn, sock=_lsock)
+        demux = await asyncio.start_server(front.connected, sock=_lsock)
     except BaseException:
         _lsock.close()
         raise
@@ -824,13 +877,7 @@ async def _serve_async_plain(app, host, port, log_level) -> None:
     finally:
         if wakeup_task:
             wakeup_task.cancel()
-        demux.close()
-        # Cancel in-flight connections BEFORE wait_closed(); see _serve_async.
-        await _cancel_inflight_conns(inflight)
-        try:
-            await demux.wait_closed()
-        except Exception:         # pragma: no cover
-            pass
+        await front.close(demux)
         server.should_exit = True
 
 
@@ -911,6 +958,8 @@ async def _connect_within(internal_port, seconds):
     it is not open after *seconds*. A connect the event loop already completed
     counts even when the loop itself was late."""
     task = asyncio.ensure_future(asyncio.open_connection("127.0.0.1", internal_port))
+    # Reads the outcome, so a refusal nobody awaited is not reported as a crash.
+    task.add_done_callback(lambda done: done.cancelled() or done.exception())
     try:
         await asyncio.wait({task}, timeout=seconds)
         for _ in range(20):

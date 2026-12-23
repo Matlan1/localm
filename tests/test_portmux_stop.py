@@ -1,0 +1,270 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Stopping a served port ends, whatever connections are open or arriving, and a
+stop files no crash report. Real sockets and the real serve functions."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import gc
+import socket
+import sys
+
+import pytest
+
+pytest.importorskip("uvicorn")
+
+from localm import portmux, tls
+
+_MIB = 1024 * 1024
+
+
+async def _app(scope, receive, send):
+    if scope["type"] == "lifespan":
+        while True:
+            message = await receive()
+            kind = message["type"].rsplit(".", 1)[1]
+            await send({"type": "lifespan.%s.complete" % kind})
+            if kind == "shutdown":
+                return
+    await send({"type": "http.response.start", "status": 200, "headers": []})
+    await send({"type": "http.response.body", "body": b"ok"})
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def _front_listeners(monkeypatch, wrap=None) -> list:
+    """Every public listener portmux opens from here on; *wrap* replaces its
+    accept callback."""
+    real = asyncio.start_server
+    listeners: list = []
+
+    async def start_server(callback, *args, **kwargs):
+        if wrap is not None:
+            callback = wrap(callback, listeners)
+        listeners.append(await real(callback, *args, **kwargs))
+        return listeners[-1]
+
+    monkeypatch.setattr(portmux.asyncio, "start_server", start_server)
+    return listeners
+
+
+async def _serve(use_tls, tmp_path, listeners):
+    """A served port as ``(task, port)``, returned once it is listening."""
+    port = _free_port()
+    if use_tls:
+        cert, key = tls.ensure_cert(tmp_path, hostnames=["127.0.0.1"])
+        serving = portmux._serve_async(_app, "127.0.0.1", port, cert, key, "warning")
+    else:
+        serving = portmux._serve_async_plain(_app, "127.0.0.1", port, "warning")
+    task = asyncio.ensure_future(serving)
+    async with asyncio.timeout(10):
+        while not listeners:
+            assert not task.done(), task.exception()
+            await asyncio.sleep(0.01)
+    return task, port
+
+
+async def _stop(task) -> None:
+    """Ask the server to stop, as Ctrl+C does, and require that it ends."""
+    for server in list(portmux._servers):
+        server.should_exit = True
+    done, _ = await asyncio.wait({task}, timeout=10)
+    assert done, "the stop did not end within 10 s"
+    task.result()
+
+
+async def _closed_by_the_server(client) -> bool:
+    client.setblocking(False)
+    try:
+        async with asyncio.timeout(5):
+            return await asyncio.get_running_loop().sock_recv(client, 1) == b""
+    except ConnectionError:
+        return True
+
+
+_BOTH = pytest.mark.parametrize("use_tls", [False, True], ids=["plain", "tls"])
+
+
+@_BOTH
+def test_a_stop_closes_a_connection_whose_task_never_ran(use_tls, tmp_path, monkeypatch):
+    listeners = _front_listeners(monkeypatch)
+    real = portmux._track_conn_task
+
+    def cancelled_at_once(inflight, coro):
+        real(inflight, coro)
+        for task in list(inflight):
+            task.cancel()
+
+    monkeypatch.setattr(portmux, "_track_conn_task", cancelled_at_once)
+
+    async def go():
+        task, port = await _serve(use_tls, tmp_path, listeners)
+        with socket.create_connection(("127.0.0.1", port)) as client:
+            await asyncio.sleep(0.2)
+            await _stop(task)
+            assert await _closed_by_the_server(client)
+
+    asyncio.run(go())
+
+
+@_BOTH
+def test_a_stop_closes_a_connection_announced_after_it_began(use_tls, tmp_path, monkeypatch):
+    held: list = []
+
+    def announce_late(callback, listeners):
+        def on_accept(reader, writer):
+            async def later():
+                while listeners[0].is_serving():
+                    await asyncio.sleep(0.005)
+                callback(reader, writer)
+            held.append(asyncio.ensure_future(later()))
+        return on_accept
+
+    listeners = _front_listeners(monkeypatch, announce_late)
+
+    async def go():
+        task, port = await _serve(use_tls, tmp_path, listeners)
+        with socket.create_connection(("127.0.0.1", port)) as client:
+            await asyncio.sleep(0.2)
+            assert held
+            await _stop(task)
+            assert await _closed_by_the_server(client)
+
+    asyncio.run(go())
+
+
+def _sends_then_waits(monkeypatch, size):
+    """Every connection gets *size* bytes queued and is then held open."""
+    async def handle(reader, writer, internal_port, public_port, state):
+        try:
+            writer.write(b"x" * size)
+            await asyncio.Event().wait()
+        finally:
+            writer.close()
+
+    monkeypatch.setattr(portmux, "_handle_conn_plain", handle)
+
+
+def test_a_stop_delivers_the_bytes_already_queued_for_a_client(tmp_path, monkeypatch):
+    listeners = _front_listeners(monkeypatch)
+    _sends_then_waits(monkeypatch, 24 * _MIB)
+
+    async def go():
+        loop = asyncio.get_running_loop()
+        task, port = await _serve(False, tmp_path, listeners)
+        with socket.create_connection(("127.0.0.1", port)) as client:
+            client.setblocking(False)
+            await asyncio.sleep(0.2)
+
+            async def read_all():
+                got = 0
+                while chunk := await loop.sock_recv(client, _MIB):
+                    got += len(chunk)
+                return got
+
+            reading = asyncio.ensure_future(read_all())
+            await _stop(task)
+            async with asyncio.timeout(10):
+                assert await reading == 24 * _MIB
+
+    asyncio.run(go())
+
+
+def test_a_stop_cuts_off_a_client_that_reads_nothing(tmp_path, monkeypatch):
+    listeners = _front_listeners(monkeypatch)
+    _sends_then_waits(monkeypatch, 64 * _MIB)
+    monkeypatch.setattr(portmux, "GRACEFUL_SHUTDOWN_TIMEOUT", 0.3)
+
+    async def go():
+        task, port = await _serve(False, tmp_path, listeners)
+        with socket.create_connection(("127.0.0.1", port)):
+            await asyncio.sleep(0.2)
+            await _stop(task)
+
+    asyncio.run(go())
+
+
+def test_a_cancelled_connect_that_was_refused_reports_nothing():
+    async def go():
+        loop = asyncio.get_running_loop()
+        reported: list = []
+        loop.set_exception_handler(lambda _loop, context: reported.append(context["message"]))
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            closed_port = s.getsockname()[1]
+        for passes in range(12):
+            connecting = asyncio.ensure_future(portmux._connect_within(closed_port, 1.0))
+            for _ in range(passes):
+                await asyncio.sleep(0)
+            connecting.cancel()
+            await asyncio.gather(connecting, return_exceptions=True)
+            await asyncio.sleep(0.05)
+            gc.collect()
+            await asyncio.sleep(0)
+        assert reported == []
+
+    asyncio.run(go())
+
+
+@pytest.mark.skipif(sys.platform != "win32",
+                    reason="only the Windows event loop raises for this")
+def test_a_connection_accepted_as_the_listener_closes_reports_nothing(tmp_path, monkeypatch):
+    listeners = _front_listeners(monkeypatch)
+    logged: list = []
+    monkeypatch.setattr(portmux._log, "debug", lambda msg, *a: logged.append(msg % a))
+
+    async def go():
+        reported: list = []
+        asyncio.get_running_loop().set_exception_handler(
+            lambda _loop, context: reported.append(context))
+        task, port = await _serve(False, tmp_path, listeners)
+        with socket.create_connection(("127.0.0.1", port)):
+            await asyncio.sleep(0)
+            listeners[0].close()
+            await asyncio.sleep(0.1)
+        await _stop(task)
+        assert reported == []
+        assert any("listener was closing" in line for line in logged), logged
+
+    asyncio.run(go())
+
+
+def test_every_other_loop_error_still_reaches_the_handler(tmp_path, monkeypatch):
+    listeners = _front_listeners(monkeypatch)
+
+    async def go():
+        loop = asyncio.get_running_loop()
+        reported: list = []
+        loop.set_exception_handler(lambda _loop, context: reported.append(context["exception"]))
+        task, _port = await _serve(False, tmp_path, listeners)
+
+        def fail(error):
+            raise error
+
+        errors = [RuntimeError("boom"), AssertionError("somebody else's")]
+        for error in errors:
+            loop.call_soon(fail, error)
+        await asyncio.sleep(0.05)
+        await _stop(task)
+        assert reported == errors
+
+    asyncio.run(go())
+
+
+def test_an_error_reaches_the_default_handler_when_there_was_none(monkeypatch):
+    async def go():
+        loop = asyncio.get_running_loop()
+        seen: list = []
+        monkeypatch.setattr(loop, "default_exception_handler",
+                            lambda context: seen.append(context["message"]))
+        portmux._quiet_accept_after_close(loop)
+        with contextlib.suppress(Exception):
+            loop.call_exception_handler({"message": "plain"})
+        assert seen == ["plain"]
+
+    asyncio.run(go())
