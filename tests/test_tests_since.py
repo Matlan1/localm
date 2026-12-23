@@ -148,9 +148,8 @@ def test_a_per_pull_request_run_narrows_and_runs_what_failed_there(api):
 
 def _two_per_pull_request_runs():
     """*SHA* selected from commit bbb, whose run selected from origin/master."""
-    names = list(_gate())
-
     def api(path, text=False):
+        names = list(_gate())
         if path.endswith("/logs"):
             run = int(path.split("/")[-2]) // 10
             return f"tests are selected from {'b' * 40 if run == 1 else MASTER_RUN}\n"
