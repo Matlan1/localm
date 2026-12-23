@@ -1052,7 +1052,7 @@ def test_a_job_pinned_to_a_model_that_cannot_load_ends_as_an_error_carrying_the_
         t.join(5)
         loop.close()
     assert record["status"] == "error"
-    assert f"could not load plain: {refusal}" in record["error"]
+    assert f"Could not load plain: {refusal}" in record["error"]
 
 
 def test_a_pinned_job_whose_model_cannot_load_never_runs_on_the_live_model(job_world, monkeypatch):
@@ -1072,7 +1072,7 @@ def test_a_pinned_job_whose_model_cannot_load_never_runs_on_the_live_model(job_w
     t.start()
     monkeypatch.setattr(hs, "_server_loop", loop)
     try:
-        with pytest.raises(RuntimeError, match="could not load plain"):
+        with pytest.raises(RuntimeError, match="Could not load plain"):
             runner._served_engine(job_world, live)
     finally:
         loop.call_soon_threadsafe(loop.stop)

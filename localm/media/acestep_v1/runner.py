@@ -97,6 +97,7 @@ class V1Runner:
 
     def __init__(self, worker_job: Optional[Callable] = None) -> None:
         self.worker_job = worker_job
+        self._crash_trace_path = None
         self._proc = None
         self._req_q = None
         self._resp_q = None
@@ -135,6 +136,7 @@ class V1Runner:
 
     def _spawn(self) -> None:
         from localm._mp_spawn import ensure_spawn_uses_venv_python
+        from localm.bugreport.coredump import worker_crash_trace_path
 
         from ._child import worker_main
         ensure_spawn_uses_venv_python()
@@ -142,8 +144,10 @@ class V1Runner:
         self._req_q = ctx.Queue()
         self._resp_q = ctx.Queue()
         self._cancel = ctx.Event()
+        self._crash_trace_path = worker_crash_trace_path("acestep-v1-worker")
         self._proc = ctx.Process(target=worker_main,
-                                 args=(self._req_q, self._resp_q, self._cancel, None, self.worker_job),
+                                 args=(self._req_q, self._resp_q, self._cancel,
+                                       self._crash_trace_path, self.worker_job),
                                  name="localm-acestep-v1-worker", daemon=True)
         self._proc.start()
 
@@ -187,6 +191,8 @@ class V1Runner:
             except _queue.Empty:
                 if not proc.is_alive():
                     reason = self._exit_reason()
+                    from localm.bugreport.coredump import log_worker_crash
+                    log_worker_crash("ACE-Step v1 worker", proc)
                     self._reset()
                     if cancel_deadline is not None:
                         raise V1Cancelled() from None
@@ -277,6 +283,9 @@ class V1Runner:
             raise
 
     def _reset(self) -> None:
+        from localm.debuglog import take_child_crash_trace
+        take_child_crash_trace(self._crash_trace_path, "ACE-Step v1 worker")
+        self._crash_trace_path = None
         for q in (self._req_q, self._resp_q):
             if q is not None:
                 try:

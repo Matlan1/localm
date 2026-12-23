@@ -124,6 +124,8 @@ class SdRunner:
         return describe_exit_code(None if self._proc is None else self._proc.exitcode)
 
     def _crash_detail(self) -> str:
+        from localm.bugreport.coredump import log_worker_crash
+        log_worker_crash("sd.cpp worker", self._proc)
         return self._native_trace_detail() + self._native_output_detail()
 
     def _native_output_detail(self) -> str:

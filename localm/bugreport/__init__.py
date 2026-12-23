@@ -117,6 +117,7 @@ _handlers_installed = False
 _crash_trace_fh = None   # kept alive so faulthandler can write to it
 _crash_trace_instance_id = None   # which instance_id currently owns _crash_trace_fh
 _armed_instance_id = None   # instance_id of the last arm_crash_guard() in THIS process
+_activity_file = None   # the open file of activity.start(), None when there is none
 # Diagnostics a higher layer adds to every report, {field: callable() -> value}
 # (diagnostics.add_source).
 _diagnostic_sources = {}

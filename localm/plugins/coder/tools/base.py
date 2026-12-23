@@ -707,8 +707,15 @@ def run_subprocess(
     """
     argv = platform_shell(argv_or_cmd) if shell_wrap else argv_or_cmd
     env = command_env(env)
-    return _run_cancellable(argv, cwd, timeout=timeout, env=env, cancel=cancel,
-                            idle_timeout=idle_timeout)
+    result = _run_cancellable(argv, cwd, timeout=timeout, env=env, cancel=cancel,
+                              idle_timeout=idle_timeout)
+    said = result.stderr
+    if result.returncode not in (None, 0) and isinstance(said, str):
+        from localm import sysprog
+        hint = sysprog.folder_hint(sysprog.quoted_names(said), cwd)
+        if hint:
+            result.stderr = f"{said}\n{hint}"
+    return result
 
 
 def _read_pipe(stream, sink: _PipeSink, last_output: Optional[list] = None) -> None:

@@ -346,6 +346,9 @@ def test_admin_only_keys_lists_the_owner_only_settings():
         # folder creation/rename, log export and RAG indexing treat as a normal
         # local folder.
         | {"allow_network_drives"}
+        # How the Settings page looks to the owner; any other key keeps its own
+        # choice in the browser.
+        | {"settings_view", "settings_custom"}
         # Optional HF/CivitAI credentials (ADR-0015).
         | MODEL_SOURCE_CREDENTIAL_KEYS
         # The GUI-settable server bind + TLS trio.

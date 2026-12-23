@@ -92,7 +92,7 @@ Thread 0x0002 (most recent call first):
   Authorization: <redacted>
 ```
 
-## Recent activity (in-memory log)
+## Last activity of the run that crashed
 ```
 12:00:00 INFO localm: loaded ~/models/private-model.gguf
 12:00:01 WARNING localm: GET http://<redacted>@<host>.local/?sig=<redacted> failed

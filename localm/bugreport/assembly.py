@@ -15,6 +15,10 @@ from localm.bugreport.diagnostics import _localm_version, _ring_activity, collec
 import localm.bugreport as _br
 from localm import typedtext
 
+# Characters of the crashed run's last activity a crash report shows.
+_LAST_ACTIVITY_CHARS = 8_000
+
+
 def short_title(text: str, limit: int = 120) -> str:
     """*text* cut to *limit* characters between two words, with "..." when it was
     cut."""
@@ -141,8 +145,13 @@ def _context_diagnostic_sections(context: Optional[dict]) -> list:
     ctx = context or {}
     native = ctx.get("native_trace")
     if native:
-        sections.append(Section("## Native fault trace",
-                                _br._scrub_secrets(str(native)), fenced=True))
+        trace = _br._scrub_secrets(str(native))
+        if ctx.get("native_trace_survived"):
+            sections.append(Section("## Native fault trace", "\n".join((
+                "```", trace, "```",
+                "(the run went on after this fault, so it is not what ended it)"))))
+        else:
+            sections.append(Section("## Native fault trace", trace, fenced=True))
     module = ctx.get("native_module")
     if isinstance(module, dict):
         sections.append(Section("## Faulting module (recorded by Windows)",
@@ -153,6 +162,12 @@ def _context_diagnostic_sections(context: Optional[dict]) -> list:
         sections.append(Section(
             "## Faulting module (recorded by Windows)",
             f"(not collected: {_br._scrub_secrets(str(ctx['native_module_missing']))[:200]})"))
+    crashed = "## Crashed thread (recorded by the system)"
+    if ctx.get("crashed_thread"):
+        sections.append(Section(crashed, _br._scrub_secrets("\n".join(ctx["crashed_thread"])),
+                                fenced=True))
+    elif ctx.get("crashed_thread_missing"):
+        sections.append(Section(crashed, f"(not collected: {ctx['crashed_thread_missing']})"))
     prior_exit = ctx.get("prior_exit")
     if isinstance(prior_exit, dict) and isinstance(prior_exit.get("exit_code"), int):
         from localm._mp_spawn import describe_exit_code
@@ -194,6 +209,17 @@ def _context_diagnostic_sections(context: Optional[dict]) -> list:
         else:
             sections[-1].text += f"\n({left_out})"
     return sections
+
+
+def _last_activity_section(text: str) -> Section:
+    """The section with the last activity *text* of the run a crash report is about."""
+    title = "## Last activity of the run that crashed"
+    if not text.strip():
+        return Section(title, "(none was kept)")
+    body, failure = _redacted(text, "the last activity")
+    if failure:
+        return Section(title, f"(not collected: {failure})")
+    return Section(title, body[-_LAST_ACTIVITY_CHARS:], fenced=True)
 
 
 def _redacted(text: str, what: str) -> tuple:
@@ -311,7 +337,9 @@ def build_sections(summary: str, reason: str = "",
     # Always-on in-memory breadcrumbs (INFO+; no chat content) so even a non-debug
     # report shows what the app was doing right before the problem.
     ring = _ring_activity()
-    if ring:
+    if ctx.get("prior_run"):
+        sections.append(_last_activity_section(str(ctx.get("last_activity") or "")))
+    elif ring:
         sections.append(Section("## Recent activity (in-memory log)",
                                 _br._scrub_secrets("\n".join(ring[-80:]))[-4000:], fenced=True))
 
