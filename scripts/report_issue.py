@@ -605,7 +605,7 @@ _URL_RE = re.compile(r"(?i)\b(?:git\+)?(?:https?|ssh|git|ftp|socks5h?)://[^\s\"'
 _OTHER_SERVER = "<other server>"
 _LOOPBACK = ("localhost", "127.0.0.1", "::1")
 #: ``user@server:path``, the short form of a git or ssh address.
-_SCP_RE = re.compile(r"(?<![\w.+-])[\w.+-]+@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+):(?!\d)[\w./~-]+")
+_SCP_RE = re.compile(r"(?<![\w.+-])[\w.+-]{1,64}@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+):(?!\d)[\w./~-]+")
 #: A server named alone by the words before it.
 _NAMED_SERVER_RE = re.compile(
     r"(?i)(lookup address information:\s*|tcp connect error:\s*|not valid for name [\\\"']*|DnsName\([\\\"']*)"
@@ -622,9 +622,10 @@ _ADDRESS_RE = re.compile(
 _INDEX_OR_PROXY_RE = re.compile(r"(?i)^(?:(?:UV|PIP)_\w*(?:INDEX|LINKS)\w*|(?:https?|all)_proxy)$")
 #: The ``\\?\`` and ``\\?\UNC\`` prefixes of a Windows path.
 _VERBATIM_RE = re.compile(r"[\\/]{2,}\?[\\/]+(UNC[\\/]+)?", re.IGNORECASE)
-#: A quoted absolute path. A quote mark followed by a letter does not close it.
+#: A quoted absolute path of at most 1024 characters after its start. A quote
+#: mark followed by a letter does not close it. The bound keeps the search linear.
 _QUOTED_PATH_RE = re.compile(
-    r"""([`"'])((?:[A-Za-z]:[\\/]|\\\\|//|/|~[\\/])(?:(?!\1(?![A-Za-z]))[^\n])*)\1""")
+    r"""([`"'])((?:[A-Za-z]:[\\/]|\\\\|//|/|~[\\/])(?:(?!\1(?![A-Za-z]))[^\n]){0,1024})\1""")
 #: A folder name in a path, spaces allowed inside it but not at its end.
 _SEGMENT = r"[^\\/\r\n\"`<>|:]*[^\\/\r\n\"`<>|:\s]"
 _BARE_PATH_RE = re.compile(

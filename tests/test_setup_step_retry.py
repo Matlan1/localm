@@ -303,7 +303,7 @@ def test_bat_numeric_errorlevel_tests_follow_only_windows_own_tools():
     code = [line for line in lines
             if line and not line.lower().startswith(("rem ", "rem\t", "::", 'set "'))]
     wrong = []
-    for before, line in zip(code, code[1:]):
+    for before, line in zip(code, code[1:], strict=False):
         if re.search(r"(?i)\bif\s+(not\s+)?errorlevel\s+1\b", line):
             if not re.match(r"(?i)(where|findstr)\b", before):
                 wrong.append(f"{before} -> {line}")

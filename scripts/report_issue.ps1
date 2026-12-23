@@ -355,7 +355,7 @@ function Shorten-SetupOutput([string]$t, [string]$root, [string]$context = '') {
       if ($public -contains $h) { $scheme + '://' + $h + $u.AbsolutePath }
       elseif ($loopback -contains $h) { $scheme + '://' + $h }
       else { $scheme + '://' + $other } })
-  $t = [regex]::Replace($t, '(?<![\w.+-])[\w.+-]+@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+):(?!\d)[\w./~-]+', [System.Text.RegularExpressions.MatchEvaluator]{ param($m)
+  $t = [regex]::Replace($t, '(?<![\w.+-])[\w.+-]{1,64}@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+):(?!\d)[\w./~-]+', [System.Text.RegularExpressions.MatchEvaluator]{ param($m)
       if ($public -contains $m.Groups[1].Value.ToLower()) { $m.Value } else { $other } })
   $t = [regex]::Replace($t, '(?i)(lookup address information:\s*|tcp connect error:\s*|not valid for name [\\"'']*|DnsName\([\\"'']*)((?:\*\.)?[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+)(?::\d+)?', [System.Text.RegularExpressions.MatchEvaluator]{ param($m)
       if ($public -contains $m.Groups[2].Value.ToLower()) { $m.Value } else { $m.Groups[1].Value + $other } })
@@ -379,7 +379,7 @@ function Shorten-SetupOutput([string]$t, [string]$root, [string]$context = '') {
       if ($names.Count -eq 1 -and ($path.StartsWith('\\') -or $path.StartsWith('//'))) { return $quote + '<host>' + $quote }
       $quote + '<folder>\' + $names[-1] + $quote }
   # Quoted paths first: a quote mark followed by a letter does not close one.
-  $t = [regex]::Replace($t, '([`"''])(?:[A-Za-z]:[\\/]|\\\\|//|~[\\/])(?:(?!\1(?![A-Za-z]))[^\r\n])*\1', $leaf)
+  $t = [regex]::Replace($t, '([`"''])(?:[A-Za-z]:[\\/]|\\\\|//|~[\\/])(?:(?!\1(?![A-Za-z]))[^\r\n]){0,1024}\1', $leaf)
   # A folder name may hold spaces when a separator follows it.
   return [regex]::Replace($t, '(?:(?<![A-Za-z0-9])[A-Za-z]:[\\/]+|(?<![A-Za-z0-9:/\\.>_-])(?:(?:\\\\+|//)(?=[^\\/\s"''`<>|])|~[\\/]))(?:[^\\/\r\n"`<>|:]*[^\\/\r\n"`<>|:\s][\\/]+)*[^\s"`<>|]*', $leaf)
 }

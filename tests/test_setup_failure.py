@@ -222,7 +222,8 @@ def test_a_record_that_cannot_be_read_now_changes_nothing(tmp_path):
     assert (site / "locked-1.0.dist-info" / "METADATA").exists()
 
 
-def test_a_healthy_package_with_very_long_paths_is_left_alone(tmp_path, max_path):
+@pytest.mark.usefixtures("max_path")
+def test_a_healthy_package_with_very_long_paths_is_left_alone(tmp_path):
     deep = "/".join(["d" * 40] * 6)
     site = tmp_path / ".venv" / "Lib" / "site-packages"
     _package(tmp_path, "deep", record=False)
@@ -344,7 +345,6 @@ def test_a_log_that_cannot_be_written_is_said_and_the_command_still_ran(tmp_path
 @pytest.mark.skipif(sys.platform == "win32", reason="a pseudo-terminal is the Linux and macOS path")
 def test_relay_under_a_terminal(tmp_path):
     import pty
-    import termios
 
     log = tmp_path / "log"
     child = [sys.executable, "-c",

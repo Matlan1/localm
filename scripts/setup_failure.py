@@ -66,7 +66,8 @@ _ERRNOS = {
                "in_use": (), "denied": (13,), "read_only": (30,)},
 }
 
-_ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]")
+# A title sequence's end marker is optional here, so a search never backs up over it.
+_ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*\x07?|\x1b[@-_]")
 _UV_HEADS = ("error: ", "  cause: ", "hint: ")
 
 
@@ -171,7 +172,7 @@ def _package_name(info: Path) -> tuple:
 def _constraint_names(command: list) -> set:
     """The package names the ``-c`` constraints files of *command* pin."""
     names: set = set()
-    for flag, value in zip(command, command[1:]):
+    for flag, value in zip(command, command[1:], strict=False):
         if flag != "-c":
             continue
         try:
@@ -325,7 +326,8 @@ def _holders(path: str) -> list:
     try:
         target = Path(path)
         if target.is_dir():
-            files = [str(p) for _n, p in zip(range(500), (p for p in target.rglob("*") if p.is_file()))]
+            files = [str(p) for _n, p in zip(range(500), (p for p in target.rglob("*") if p.is_file()),
+                                          strict=False)]
         else:
             files = [str(target)]
         if not files:
