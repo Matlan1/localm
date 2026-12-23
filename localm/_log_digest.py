@@ -464,7 +464,7 @@ def _content_withheld_notice(n: int) -> str:
             "included in a bug report) ...")
 
 
-def build_digest(text: str, *, max_chars: int = 6000) -> str:
+def build_digest(text: str, *, max_chars: int = 6000, collapse: bool = True) -> str:
     """The full pipeline: parse -> drop chat-content records (and everything
     until resync, see _drop_content_records) -> collapse near-duplicate
     benign runs -> keep every error in full -> fit *max_chars*, trimming
@@ -487,26 +487,20 @@ def build_digest(text: str, *, max_chars: int = 6000) -> str:
         notice = _content_withheld_notice(withheld) if withheld else ""
         if not records:
             return notice
-        lines = collapse_records(records)
+        lines = (collapse_records(records) if collapse
+                 else [line for record in records for line in record["lines"]])
         digest = "\n".join(lines).strip()
         full = "\n".join(p for p in (notice, digest) if p).strip()
         if len(full) <= max_chars:
             return full
-        return _fit_budget(records, max_chars, content_notice=notice)
+        fitted = _fit_budget(records, max_chars, content_notice=notice)
+        if collapse:
+            return fitted
+        dropped = full.count("\n") - fitted.count("\n")
+        return (f"... ({dropped} older log lines are not shown and are not sent. Every "
+                f"error is kept.) ...\n{fitted}")
     except Exception:
         return ""
-
-
-def fit_digest(digest: str, max_chars: int) -> str:
-    """*digest* (``build_digest``'s text) in at most *max_chars* characters:
-    as it is when it fits, else with the oldest benign lines left out first and
-    errors kept (``_fit_budget``)."""
-    if len(digest) <= max_chars:
-        return digest
-    lines = digest.splitlines()
-    notice = lines[0] if lines[0].startswith("... (") else ""
-    return _fit_budget(parse_records("\n".join(lines[1:] if notice else lines)),
-                       max_chars, content_notice=notice)
 
 
 # Marker for an error kept only in part (see _fit_budget).

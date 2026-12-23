@@ -11,7 +11,6 @@ from typing import Any, Optional
 from localm.bugreport.logs import (
     _find_run_log, _recent_hang_traces_result, _recent_log_tail_result, run_freezes,
 )
-from localm.bugreport.assembly import trim_trace_for_report
 from localm.bugreport.crash_guard import _all_crash_markers, _all_crash_stopping_records, _read_exit_record, _trace_path_for_marker, _trace_path_for_stopping_record
 import localm.bugreport as _br
 
@@ -368,7 +367,7 @@ def _report_one_crash_marker(d, marker, home, interactive: bool):
         if exit_record:
             ctx["prior_exit"] = exit_record
         if trace:
-            ctx["native_trace"] = trim_trace_for_report(trace)
+            ctx["native_trace"] = trace
         # Attach the crashed run's own log tail (matched by pid) so the report is
         # actionable even with no native trace (window-close / OS-kill leave none).
         tail, log_unavailable = _recent_log_tail_result(home, pid=info.get("pid"))
@@ -454,7 +453,7 @@ def _report_one_stopping_record(d, record, home, interactive: bool):
                 "not reported: %s", record.name, _not_reported_reason(readable))
             return None
         ctx: dict[str, Any] = {"prior_run": dict(info, stage="stopping"),
-               "native_trace": trim_trace_for_report(text)}
+               "native_trace": text}
         tail, log_unavailable = _recent_log_tail_result(home, pid=info.get("pid"))
         if tail:
             ctx["recent_log_tail"] = tail

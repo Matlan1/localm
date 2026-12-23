@@ -13,7 +13,8 @@ from typing import Optional
 from localm.bugreport._common import console, MAINTAINER_EMAIL
 from localm.console import markup_safe
 from localm.bugreport.errors import LocalmError, RateLimitedError
-from localm.bugreport.assembly import build_report
+from localm.bugreport.assembly import build_sections, render_report
+from localm.bugreport.persistence import split_for_upload
 from localm.bugreport.attachments import AttachmentRefused, load_files, file_lines, sidecar_dir
 from localm.bugreport.transport import SEND_ANYWAY_EFFECT, SEND_ANYWAY_FLAG, mailto_url
 import localm.bugreport as _br
@@ -59,8 +60,9 @@ def report_failure(*, summary: str, reason: str = "",
                                  prompt=prompt):
             return None
 
-    text = build_report(summary, reason=reason, error=error, context=context)
-    path = _br.save_report(text)
+    sections = build_sections(summary, reason=reason, error=error, context=context)
+    text = render_report(sections)
+    path = _br.save_report(text, sections=sections)
     if path is not None:
         console.print(f"[dim]A bug report was saved (edit it before sending):[/dim] {markup_safe(path)}",
                       soft_wrap=True)
@@ -269,6 +271,8 @@ def _auto_send(summary: str, path: Optional[Path], text: str,
     if files is None:
         return False
     _say_files_sent(path, body)
+    body, parts = split_for_upload(path, body)
+    files = files + parts
     try:
         res = _br.upload_report(summary, body, url=up_url, token=up_token,
                                 send_anyway=send_anyway, kind=kind, attachments=files)
@@ -353,9 +357,11 @@ def _upload_with_retries(summary: str, path: Optional[Path], text: str, up_url, 
         if files is None:
             return
         _say_files_sent(path, report[1])
+        issue_text, parts = split_for_upload(path, report[1])
         try:
-            res = _br.upload_report(report[0], report[1], url=up_url, token=up_token,
-                                    send_anyway=send_anyway, kind=kind, attachments=files)
+            res = _br.upload_report(report[0], issue_text, url=up_url, token=up_token,
+                                    send_anyway=send_anyway, kind=kind,
+                                    attachments=files + parts)
             _print_sent(res)
             break
         except RateLimitedError as e:
