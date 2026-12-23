@@ -535,14 +535,19 @@ def main(argv: list[str]) -> int:
         done = since.get("done", {})
     narrowed = {} if only is None else {"only": only}
     selection = select(args.depth, args.base, args.files, **narrowed)
-    # A narrowing that would run everything gives way to the normal selection.
-    if only is not None and selection.mode not in ("selected", "nothing"):
-        selection, done = select(args.depth, "origin/master", args.files), {}
+    # A narrowing is cut to the normal selection, so a later push never runs more than a first.
+    normal = None if only is None else select(args.depth, "origin/master", args.files)
+    if normal and selection.mode not in ("selected", "nothing"):
+        selection, done = normal, {}
+    elif normal and normal.mode in ("selected", "nothing"):
+        selection.paths = [p for p in selection.paths if p in normal.paths]
+        also = [p for p in also if p in normal.paths]
+        selection.mode = "selected" if selection.paths else "nothing"
     changed, told = set(selection.paths), selection.mode in ("selected", "nothing")
     selection = with_also(selection, also)
     if args.plan_out is not None:
         # A file the change since selects runs whole.
-        done = {name: [i for i in ids if i.split("::")[0] not in changed] for name, ids in done.items()}
+        done = {n: [i for i in v if i.split("::")[0] in set(selection.paths) - changed] for n, v in done.items()}
         return write_plan(selection, args.plan_out, args.pytest_args, done if told else None)
     cmd = pytest_args(selection, args.pytest_args)
 

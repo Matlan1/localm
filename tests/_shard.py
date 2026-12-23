@@ -230,8 +230,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         if problems:
             return 1
         total, before = parts[0]["all_total"], parts[0].get("passed_before", 0)
-        print(f"{args.count} shards ran {total} tests, each exactly once."
-              + (f" {before} passed earlier + {total} now = {before + total} selected." if before else ""))
+        print(f"{args.count} shards ran {total} tests, each exactly once. "
+              f"{before} passed earlier + {total} now = {before + total} selected.")
         return 0
     measured: dict[str, float] = {}
     for directory in args.directories:

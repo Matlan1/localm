@@ -124,8 +124,7 @@ def _git(*args: str) -> str:
 
 
 def narrowed(named: str, head: str, master: str = MASTER) -> list[str]:
-    """The files that differ between *named* and *head*, and the new name of one
-    of them that master renamed in the checkout."""
+    """The files that differ between *named* and *head*, renames by master followed."""
     paths = _git("diff", "--no-renames", "--name-only", "-z", named, head).split("\0")
     base = _git("merge-base", master, head).strip()
     moved = _git("diff", "-M", "--diff-filter=R", "--name-status", "-z", base, "HEAD").split("\0")
@@ -139,8 +138,7 @@ def _is_release(head: str) -> bool:
 
 
 def failed_files(log: str) -> set[str]:
-    """The test files a job log names as failed. Raises :class:`Refused` when a
-    failure names another file under tests/."""
+    """The test files a log names as failed; :class:`Refused` for another file under tests/."""
     found = set()
     for line in log.splitlines():
         line = _ANSI.sub("", _STAMP.sub("", line))
@@ -303,7 +301,6 @@ def passed_at(sha: str, runs: list[dict], repo: str, api=_api) -> dict | None:
         done[name] = {i for i in done[name] if i.split("::")[0] not in failed}
     left = {i.split("::")[0] for name in OSES for i in seen[name] - done[name]}
     carried = plan_paths & left if known >= set(OSES) else set(plan_paths)
-    # A file that failed to import is in no list of a shard that did not finish.
     for name in unfinished:
         carried |= plan_paths - {i.split("::")[0] for i in seen[name] | done[name]}
     return {"carried": carried, "failed": failed,
@@ -361,7 +358,6 @@ def resolve(event: dict, repo: str, api=_api, is_ancestor=_is_ancestor, narrow=n
             also = sorted(f for f in owed if (REPO / f).is_file())
             if owed - set(also) - set(paths):
                 return {**normal, "why": f"{min(owed - set(also) - set(paths))} is gone"}
-            # Node ids of another shard plugin prove nothing.
             done = {} if "tests/_shard.py" in paths else left["done"]
             return {"base": sha, "also": also, "only": paths, "since": sha, "done": done}
     except (OSError, ValueError, KeyError, http.client.HTTPException, subprocess.CalledProcessError) as why:

@@ -376,7 +376,8 @@ def test_the_plan_takes_the_paths_and_leaves_out_passed_tests_of_unchanged_files
     since.write_text(json.dumps({"base": "HEAD", "also": ["tests/test_version.py"], "only": ["x"], "done": {
         "ubuntu-latest": ["tests/test_version.py::a", "tests/test_tests_since.py::b"]}}), encoding="utf-8")
     monkeypatch.setattr(rat, "select", lambda depth, base, files, only=None: rat.Selection(
-        "selected", depth=depth, paths=["tests/test_tests_since.py"]) if only == ["x"] else None)
+        "selected", depth=depth, paths=["tests/test_tests_since.py"] if only == ["x"]
+        else ["tests/test_tests_since.py", "tests/test_version.py"]))
     monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
     monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
     assert rat.main(["--plan-out", str(plan), "--since", str(since)]) == 0
@@ -448,6 +449,9 @@ def test_a_path_equal_to_the_base_still_selects_its_tests(path, expected, capsys
 
 @pytest.mark.parametrize("failed", [["tests/test_tests_since.py"], []], ids=["a failed file", "none failed"])
 def test_no_change_of_its_own_runs_only_what_failed_and_ends_green(tmp_path, monkeypatch, failed):
+    real = rat.select
+    monkeypatch.setattr(rat, "select", lambda depth, base, files, only=None: real(depth, base, files, only)
+                        if only is not None else rat.Selection("selected", depth=depth, paths=list(failed)))
     since, plan = tmp_path / "since.json", tmp_path / "plan.json"
     since.write_text(json.dumps({"base": "HEAD", "also": failed, "only": []}), encoding="utf-8")
     monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
@@ -623,3 +627,19 @@ def test_a_narrowing_that_would_run_everything_runs_the_normal_selection(tmp_pat
     assert rat.main(["--plan-out", str(plan), "--since", str(since)]) == 0
     written = json.loads(plan.read_text(encoding="utf-8"))
     assert written["paths"] == ["tests/test_tests_since.py", "tests/test_version.py"] and "done" not in written
+
+
+def test_master_merged_in_with_foreign_changes_runs_only_the_pull_requests_part(tmp_path, monkeypatch):
+    since, plan = tmp_path / "since.json", tmp_path / "plan.json"
+    since.write_text(json.dumps({"base": SHA, "also": ["tests/test_version.py", "tests/test_merge_policy.py"],
+                                 "only": ["x"], "done": {"ubuntu-latest": ["tests/test_merge_policy.py::a"]}}),
+                     encoding="utf-8")
+    own, foreign = "tests/test_tests_since.py", "tests/test_shard.py"
+    monkeypatch.setattr(rat, "select", lambda depth, base, files, only=None: rat.Selection(
+        "selected", depth=depth, paths=[own, foreign] if only else [own, "tests/test_version.py"]))
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    assert rat.main(["--plan-out", str(plan), "--since", str(since)]) == 0
+    written = json.loads(plan.read_text(encoding="utf-8"))
+    assert written["paths"] == [own, "tests/test_version.py"]
+    assert not any(written.get("done", {}).values())
