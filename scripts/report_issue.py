@@ -616,6 +616,9 @@ _LONE_SERVER_RE = re.compile(
     r"(?im)((?:lookup address information|tcp connect error):[ \t]*)([A-Za-z0-9_-]+)(?::\d+)?(?=[ \t]*$)")
 #: A word that can be a server's name, with its port when it has one.
 _WORD_RE = re.compile(r"(?<![\w.-])(\w(?:[\w.-]*\w)?)(:\d+)?")
+#: An IPv6 address written without brackets; only a known server is replaced.
+_BARE_IPV6_RE = re.compile(
+    r"(?<![\w:.])(?=[0-9A-Fa-f]{0,4}:[0-9A-Fa-f]{0,4}:)[0-9A-Fa-f:]{2,39}(?![\w:])")
 #: Words that come right before or after a server's name; a one-word name is one
 #: only there, or with a port.
 _BEFORE_SERVER = ("cannot find ", "cannot reach ", "address information: ", 'for name "', 'DnsName("')
@@ -696,8 +699,10 @@ def _private_servers(text: str) -> list:
             host = (urllib.parse.urlsplit(address).hostname or "").lower()
         except ValueError:
             continue
-        # A relative folder setting parses as the server "." or "..".
-        if host.strip(".") and host not in _PUBLIC_HOSTS and host not in _LOOPBACK:
+        # A name can be written with a closing dot, and a relative folder setting
+        # parses as the server "." or "..".
+        host = host.rstrip(".")
+        if host and host not in _PUBLIC_HOSTS and host not in _LOOPBACK:
             found.add(host)
     return sorted(found, key=len, reverse=True)
 
@@ -737,7 +742,8 @@ def _hide_servers(text: str, servers: list) -> str:
     if known:
         # One pass over the words, however many servers there are.
         text = _WORD_RE.sub(word, text)
-    return _ADDRESS_RE.sub(_OTHER_SERVER, text)
+    text = _ADDRESS_RE.sub(_OTHER_SERVER, text)
+    return _BARE_IPV6_RE.sub(lambda m: _OTHER_SERVER if m.group(0).lower() in known else m.group(0), text)
 
 
 def _short_path(path: str) -> str:

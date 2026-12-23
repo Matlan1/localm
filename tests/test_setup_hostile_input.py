@@ -32,6 +32,7 @@ CASES = {
     "lone server": ("report_issue", "_LONE_SERVER_RE", _fill(" ", "tcp connect error:") + "a b"),
     "server words": ("report_issue", "_WORD_RE", _fill("a.")),
     "address": ("report_issue", "_ADDRESS_RE", _fill("a:", "[")),
+    "bare ipv6": ("report_issue", "_BARE_IPV6_RE", _fill("a:")),
     "address in a url": ("report_issue", "_URL_RE", _fill("http://a")),
     "file address": ("report_issue", "_FILE_URL_RE", _fill("/", "file:")),
     "wrapped lines": ("report_issue", "_join_wrapped", _fill("   x\n", "error: a\n")),
@@ -82,6 +83,7 @@ PS_CASES = {
     "named server": "$text = 'tcp connect error: ' + ('a.' * 100000)",
     "lone server": "$text = 'tcp connect error:' + (' ' * 200000) + 'a b'",
     "address": "$text = '[' + ('a:' * 100000)",
+    "bare ipv6": "$text = 'http://[fd00::1]/ ' + ('a:' * 100000)",
     "wrapped lines": "$text = \"error: a`n\" + (\"   x`n\" * 40000)",
     "many servers": "$text = -join (0..8000 | ForEach-Object { \"http://h$_.corp.example/ \" })",
 }

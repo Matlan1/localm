@@ -2459,7 +2459,7 @@ class TestReportProblem:
         runs = [line for line in logged if line.startswith("REPORTER")]
         assert runs == ["REPORTER --summary setup broke --detail uv exited 2 --save-only",
                         "REPORTER --summary setup broke --detail uv exited 2 "
-                        f"--send-saved {saved}"]
+                        f"--send-saved {saved} --confirmed"]
         assert not [line for line in logged if line.startswith("SAVED_REPORT=")]
 
     def _net_off_reporter(self, gui):

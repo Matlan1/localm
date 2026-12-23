@@ -104,74 +104,62 @@ def test_the_no_python_reporter_cleans_the_same_paths(tmp_path):
         assert private not in done.stdout, (private, done.stdout)
 
 
-_SERVER_SETTINGS = {"UV_FIND_LINKS": "./wheels",
-                    "UV_INDEX_URL": "https://bob:tok3n@nexus.acme-corp.example/repo/simple/",
-                    "HTTPS_PROXY": "http://bob:pw99@proxy.acme-corp.example:3128"}
-
-_SERVER_LINES = """error: Failed to fetch: `https://bob:tok3n@nexus.acme-corp.example/repo/simple/numpy/`
-hint: see https://pkgs.acme-corp.example/feed?token=ABCDEF123456
-  cause: proxy error http://bob:pw99@proxy.acme-corp.example:3128/ refused
-  cause: tcp connect error: 10.20.30.40:3128 Connection refused (os error 111)
-  cause: connect to [fd00::ace:1]:3128 and 93.184.216.34 failed
-  cause: dns error: failed to lookup address information: nexus.acme-corp.example
-  cause: dns error: failed to lookup address information: other.acme-corp.example
-  cause: certificate is only valid for DnsName("cert.acme-corp.example")
-error: git@git.acme-corp.example:bob/secretrepo.git failed
-  cause: Failed to fetch: git+https://code.acme-corp.example/team/secretrepo
-  cause: NEXUS.ACME-CORP.EXAMPLE did not answer
-  cause: certificate not valid for name "pypi.org"; only valid for DnsName("*.acme-corp.example")
-  cause: Setup cannot find intranet. Intranet did not answer at intranet:8081
-  cause: http://intranet:8081/simple refused
-  cause: failed to open -e ./runtime (os error 2).
-  cause: dns error: failed to lookup address information: lonehost
-  cause: tcp connect error: soloserver:3128
-  cause: dns error: failed to lookup address information: Name or service not known
-error: Failed to fetch: `https://files.pythonhosted.org/packages/ab/numpy-2.whl`
-  cause: http://127.0.0.1:9/simple/x/ refused, numpy==10.2.0.1 on Windows-11-10.0.26340
-"""
-
-_SERVER_SECRETS = ("lonehost", "soloserver", "intranet", "acme", "tok3n", "pw99", "abcdef123456", "10.20.30.40", "93.184.216.34", "secretrepo", "fd00")
+# One table of printed lines: what each must no longer hold, and what it must keep.
+# Both reporters are run over every row.
+TABLE = json.loads((ROOT / "tests" / "fixtures" / "setup_report_cases.json").read_text(encoding="utf-8"))
 
 
-def _assert_only_public_servers(said: str) -> None:
-    for private in _SERVER_SECRETS:
-        assert private not in said.lower(), (private, said)
-    assert "<other server>" in said
-    for kept in ("https://files.pythonhosted.org/packages/ab/numpy-2.whl", "http://127.0.0.1",
-                 "numpy==10.2.0.1", "Windows-11-10.0.26340", "os error 111", "-e ./runtime (os error 2).",
-                 "address information: Name or service not known"):
-        assert kept in said, (kept, said)
+def _assert_row(name: str, said: str) -> None:
+    for private in TABLE["private"]:
+        assert private not in said.lower(), (name, private, said)
+    for kept in TABLE["cases"][name]["kept"]:
+        assert kept in said, (name, kept, said)
 
 
-def test_a_private_server_is_never_named(reporter, monkeypatch):
-    for key, value in _SERVER_SETTINGS.items():
+@pytest.mark.parametrize("name", list(TABLE["cases"]))
+def test_a_reported_line_holds_nothing_private(reporter, monkeypatch, name):
+    for key, value in TABLE["settings"].items():
         monkeypatch.setenv(key, value)
-    _assert_only_public_servers(reporter.clean_setup_output(_SERVER_LINES))
+    _assert_row(name, reporter.clean_setup_output(TABLE["cases"][name]["text"]))
+
+
+@pytest.fixture(scope="module")
+def no_python_said(tmp_path_factory):
+    """Every row of the table through the PowerShell reporter, in one process."""
+    if sys.platform != "win32":
+        pytest.skip("Windows PowerShell")
+    folder = tmp_path_factory.mktemp("ps")
+    source = (ROOT / "scripts" / "report_issue.ps1").read_text(encoding="utf-8")
+    start = source.index("function Shorten-SetupOutput")
+    function = source[start:source.index("\n}\n", start) + 3]
+    script = folder / "run.ps1"
+    script.write_text(
+        function + "$table = Get-Content -Raw -Encoding UTF8 -LiteralPath $args[0] | ConvertFrom-Json\n"
+        "$said = @{}\n"
+        "foreach ($row in $table.cases.PSObject.Properties) {\n"
+        "  $said[$row.Name] = [string](Shorten-SetupOutput $row.Value.text 'C:\\nowhere-x')\n"
+        "}\n"
+        "[IO.File]::WriteAllText($args[1], (ConvertTo-Json $said), (New-Object Text.UTF8Encoding $false))\n",
+        encoding="utf-8")
+    out = folder / "said.json"
+    done = subprocess.run(
+        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script),
+         str(ROOT / "tests" / "fixtures" / "setup_report_cases.json"), str(out)],
+        capture_output=True, text=True, errors="replace", timeout=120, env={**os.environ, **TABLE["settings"]},
+        creationflags=subprocess.CREATE_NO_WINDOW)
+    assert out.is_file(), (done.stdout, done.stderr)
+    return json.loads(out.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("name", list(TABLE["cases"]))
+def test_the_no_python_reporter_holds_nothing_private(no_python_said, name):
+    _assert_row(name, no_python_said[name])
 
 
 def test_a_server_named_only_in_the_record_is_hidden_in_the_detail(reporter):
     record = "  cause: Failed to fetch: https://intranet.acme-corp.example/simple/x/"
     said = reporter.clean_setup_output("Setup cannot find Intranet.acme-corp.example. proxy ok", record)
     assert said == "Setup cannot find <other server>. proxy ok"
-
-
-def test_the_no_python_reporter_never_names_a_private_server(tmp_path, monkeypatch):
-    if sys.platform != "win32":
-        pytest.skip("Windows PowerShell")
-    for key, value in _SERVER_SETTINGS.items():
-        monkeypatch.setenv(key, value)
-    source = (ROOT / "scripts" / "report_issue.ps1").read_text(encoding="utf-8")
-    start = source.index("function Shorten-SetupOutput")
-    function = source[start:source.index("\n}\n", start) + 3]
-    planted = tmp_path / "planted.txt"
-    planted.write_text(_SERVER_LINES, encoding="utf-8")
-    script = tmp_path / "run.ps1"
-    script.write_text(function + "Shorten-SetupOutput (Get-Content -Raw -LiteralPath $args[0]) 'C:\\nowhere-x'\n",
-                      encoding="utf-8")
-    done = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script),
-                           str(planted)], capture_output=True, text=True, errors="replace", timeout=120,
-                          creationflags=subprocess.CREATE_NO_WINDOW)
-    _assert_only_public_servers(done.stdout)
 
 
 def test_the_no_python_reporter_cleans_the_title_too(tmp_path, monkeypatch):

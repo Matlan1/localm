@@ -351,9 +351,13 @@ function Shorten-SetupOutput([string]$t, [string]$root, [string]$context = '') {
   }
   $servers = @{}
   foreach ($a in $addresses) {
-    try { $h = ([uri]$a).Host.Trim('[', ']').ToLower() } catch { continue }
-    # A relative folder setting parses as the server "." or "..".
-    if ($h.Trim('.') -and $public -notcontains $h -and $loopback -notcontains $h) { $servers[$h] = $true }
+    # An IPv6 host is taken as written: [uri] spells it out in full.
+    try { $h = if ($a -match '//(?:[^/\s]*@)?\[([^\]\s]+)\]') { $Matches[1] } else { ([uri]$a).Host } } catch { continue }
+    $h = $h.ToLower()
+    # A name can be written with a closing dot, and a relative folder setting
+    # parses as the server "." or "..".
+    $h = $h.TrimEnd('.')
+    if ($h -and $public -notcontains $h -and $loopback -notcontains $h) { $servers[$h] = $true }
   }
   $t = [regex]::Replace($t, $urlRe, [System.Text.RegularExpressions.MatchEvaluator]{ param($m)
       try { $u = [uri]$m.Value; $h = $u.Host.Trim('[', ']').ToLower() } catch { return $other }
@@ -387,18 +391,21 @@ function Shorten-SetupOutput([string]$t, [string]$root, [string]$context = '') {
         return $m.Value })
   }
   $t = [regex]::Replace($t, '(?<![\w.=<>~!+-])(?!127\.|0\.0\.0\.0)(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?::\d+)?(?![\w-]|\.\d)|\[(?!::1\])(?=[0-9A-Fa-f.%]*:[0-9A-Fa-f.%]*:)[0-9A-Fa-f:.%]+\](?::\d+)?', $other)
+  # An IPv6 address written without brackets; only a known server is replaced.
+  $t = [regex]::Replace($t, '(?<![\w:.])(?=[0-9A-Fa-f]{0,4}:[0-9A-Fa-f]{0,4}:)[0-9A-Fa-f:]{2,39}(?![\w:])', [System.Text.RegularExpressions.MatchEvaluator]{ param($m)
+      if ($servers.ContainsKey($m.Value)) { $other } else { $m.Value } })
   $leaf = [System.Text.RegularExpressions.MatchEvaluator]{ param($m)
       $path = $m.Value
-      if ($path -match '^(?i)[`"'']?[A-Z]:[\\/]+(Windows|Program Files)') { return $path }
+      if ($path -match '^(?i)[`"'']?(?:[A-Z]:[\\/]+(?:Windows|Program Files)|/(?:usr|s?bin|lib(?:64)?|etc|opt)/)') { return $path }
       $quote = ''
       if ($path[0] -eq '"' -or $path[0] -eq '`' -or $path[0] -eq [char]39) { $quote = [string]$path[0]; $path = $path.Trim($path[0]) }
       $names = @($path.TrimEnd('\', '/', ':', ',', '.', ';', ')', ']', [char]39) -split '[\\/]+' | Where-Object { $_ })
       if ($names.Count -eq 1 -and ($path.StartsWith('\\') -or $path.StartsWith('//'))) { return $quote + '<host>' + $quote }
       $quote + '<folder>\' + $names[-1] + $quote }
   # Quoted paths first: a quote mark followed by a letter does not close one.
-  $t = [regex]::Replace($t, '([`"''])(?:[A-Za-z]:[\\/]|\\\\|//|~[\\/])(?:(?!\1(?![A-Za-z]))[^\r\n]){0,1024}\1', $leaf)
+  $t = [regex]::Replace($t, '([`"''])(?:[A-Za-z]:[\\/]|\\\\|//|/|~[\\/])(?:(?!\1(?![A-Za-z]))[^\r\n]){0,1024}\1', $leaf)
   # A folder name may hold spaces when a separator follows it.
-  return [regex]::Replace($t, '(?:(?<![A-Za-z0-9])[A-Za-z]:[\\/]+|(?<![A-Za-z0-9:/\\.>_-])(?:(?:\\\\+|//)(?=[^\\/\s"''`<>|])|~[\\/]))(?:[^\\/\r\n"`<>|:]*[^\\/\r\n"`<>|:\s][\\/]+)*[^\s"`<>|]*', $leaf)
+  return [regex]::Replace($t, '(?:(?<![A-Za-z0-9])[A-Za-z]:[\\/]+|(?<![A-Za-z0-9:/\\.>_-])(?:(?:\\\\+|//)(?=[^\\/\s"''`<>|])|/(?=[^\s/\"''`<>|:]+/)|~[\\/]))(?:[^\\/\r\n"`<>|:]*[^\\/\r\n"`<>|:\s][\\/]+)*[^\s"`<>|]*', $leaf)
 }
 
 $repo = Split-Path -Parent $PSScriptRoot
