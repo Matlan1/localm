@@ -440,6 +440,8 @@ _NOT_TREE_SCANNERS: dict[str, str] = {
     "tests/test_dependabot_groups.py": "uses the selector's requirement parsing only",
     "tests/test_run_affected_tests.py": "runs the selector with a stand-in or for one named file",
     "tests/test_affected_tests_conftest.py": "runs the selector on a repository in tmp_path",
+    "tests/test_shard.py": "lists the test files of a folder in tmp_path",
+    "tests/test_tests_since.py": "reads run results with tests/_shard.py, which lists no folder for that",
     "tests/test_rollback_standalone.py": "lists the update backup folder of an install in tmp_path",
     "tests/test_update_watchdog.py": "lists the update backup folder of an install in tmp_path",
     "tests/test_update_all_or_nothing.py": "lists the update backup folder of an install in tmp_path",
