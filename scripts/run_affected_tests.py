@@ -326,7 +326,8 @@ def _shard_args(index: int, count: int, ids_out: Path, skip: Path | None = None)
     return args + (["--shard-skip", str(skip)] if skip else [])
 
 
-def make_plan(selection: Selection, extra: list[str], done: dict | None = None) -> dict:
+def make_plan(selection: Selection, extra: list[str], done: dict | None = None,
+              failed: list[str] | None = None) -> dict:
     """The plan file's content for *selection*: its mode, depth, paths, shard
     count and the rendered step summary."""
     count = shard_count(selection)
@@ -337,6 +338,8 @@ def make_plan(selection: Selection, extra: list[str], done: dict | None = None) 
                     f"`-p tests._shard --shard I/{count}` added.\n")
     plan = {"mode": selection.mode, "depth": selection.depth, "paths": list(selection.paths),
             "count": count, "summary": summary}
+    if failed:
+        plan["failed"] = failed
     if done and selection.mode == "selected":
         plan["done"] = done
         plan["summary"] += (f"\nNot run again, passed before and untouched since: "
@@ -373,11 +376,12 @@ def load_plan(path: Path) -> tuple[dict | None, str]:
     return plan, ""
 
 
-def write_plan(selection: Selection, path: Path, extra: list[str], done: dict | None = None) -> int:
+def write_plan(selection: Selection, path: Path, extra: list[str], done: dict | None = None,
+               failed: list[str] | None = None) -> int:
     """Write the plan for *selection* to *path*, publish its summary and the
     GITHUB_OUTPUT outputs, run nothing. 0 for a ``selected`` or ``nothing``
     plan, 1 otherwise."""
-    plan = make_plan(selection, extra, done)
+    plan = make_plan(selection, extra, done, failed)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(plan, indent=1) + "\n", encoding="utf-8")
     _publish(plan["summary"])
@@ -529,10 +533,11 @@ def main(argv: list[str]) -> int:
     also: list[str] = []
     only: list[str] | None = None
     done: dict[str, list[str]] = {}
+    failed: list[str] = []
     if args.since is not None:
         since = json.loads(args.since.read_text(encoding="utf-8"))
         args.base, also, only = since["base"], since["also"], since.get("only")
-        done = since.get("done", {})
+        done, failed = since.get("done", {}), since.get("failed", [])
     narrowed = {} if only is None else {"only": only}
     selection = select(args.depth, args.base, args.files, **narrowed)
     # A narrowing is cut to the normal selection, so a later push never runs more than a first.
@@ -541,14 +546,15 @@ def main(argv: list[str]) -> int:
         selection, done = normal, {}
     elif normal and normal.mode in ("selected", "nothing"):
         selection.paths = [p for p in selection.paths if p in normal.paths]
-        also = [p for p in also if p in normal.paths]
+        # A file that failed runs again, whatever the normal selection says.
+        also = [p for p in also if p in normal.paths or p in failed]
         selection.mode = "selected" if selection.paths else "nothing"
     changed, told = set(selection.paths), selection.mode in ("selected", "nothing")
     selection = with_also(selection, also)
     if args.plan_out is not None:
         # A file the change since selects runs whole.
         done = {n: [i for i in v if i.split("::")[0] in set(selection.paths) - changed] for n, v in done.items()}
-        return write_plan(selection, args.plan_out, args.pytest_args, done if told else None)
+        return write_plan(selection, args.plan_out, args.pytest_args, done if told else None, failed)
     cmd = pytest_args(selection, args.pytest_args)
 
     if cmd is None:
