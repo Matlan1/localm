@@ -104,35 +104,20 @@ def _watch(psutil, proc, timeout: float, max_bytes: int) -> tuple:
             used = 0
         peak = max(peak, used)
         if used > max_bytes:
-            _stop_tree(psutil, ps)
+            _stop(proc)
             return f"it used more than {max_bytes >> 20} MiB of memory", peak
         if time.monotonic() > deadline:
-            _stop_tree(psutil, ps)
+            _stop(proc)
             return f"it took longer than {int(timeout)} seconds", peak
         time.sleep(0.05)
     return "", peak
 
 
-def _stop_tree(psutil, ps) -> None:
-    """Kill *ps* and everything it started, and wait until all of them have ended, at most
-    ``STOP_WAIT`` seconds for all together. What still runs then is named in the debug log."""
-    try:
-        victims = [*ps.children(recursive=True), ps]
-    except psutil.Error:
-        victims = [ps]
-    for p in victims:
-        try:
-            p.kill()
-        except psutil.Error:
-            pass
-    try:
-        left = psutil.wait_procs(victims, timeout=STOP_WAIT)[1]
-    except psutil.Error as exc:
-        logger.debug("model check: could not wait for its stopped processes: %s", exc)
-        return
-    if left:
-        logger.debug("model check: still running %g s after it was stopped: pid %s", STOP_WAIT,
-                     ", ".join(str(p.pid) for p in left))
+def _stop(proc) -> None:
+    """End *proc* and everything it started and wait for all of it, at most ``STOP_WAIT`` seconds."""
+    from .. import install_manifest
+    install_manifest.end_child(proc.pid, STOP_WAIT)
+    proc.poll()
 
 
 class LoaderAnswer(NamedTuple):

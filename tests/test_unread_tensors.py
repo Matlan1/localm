@@ -8,6 +8,7 @@ import sys
 
 import pytest
 
+from localm import install_manifest
 from localm.model_manager import model_scan, unread_tensors
 from localm.model_manager.template_lint import Finding, ScanReport
 from localm.model_manager.unread_tensors import LoaderAnswer
@@ -226,81 +227,53 @@ def test_a_stopped_child_takes_its_own_children_with_it(tmp_path):
     assert not psutil.pid_exists(pid) or psutil.Process(pid).status() == psutil.STATUS_ZOMBIE
 
 
-def _stop_with_two_programs_below(tmp_path, monkeypatch, kill_below):
-    """Run a child that starts two programs writing to its own output and then grows past the
-    memory limit. *kill_below(process, kill)* takes the place of killing one of the two. Returns
-    what run_bounded gave, the two processes and the debug lines."""
+def _stop_with_a_program_below(tmp_path, monkeypatch):
+    """Run a child whose own child writes to the same output and grows past the memory limit.
+    Returns what run_bounded gave, the pid of that program and the debug lines."""
     import tempfile
-    psutil = pytest.importorskip("psutil")
-    pids = tmp_path / "pids"
-    scratch = tmp_path / "scratch"
-    scratch.mkdir()
-    monkeypatch.setattr(tempfile, "tempdir", str(scratch))
-    code = ("import subprocess, sys, time\n"
-            "ps = [subprocess.Popen([sys._base_executable, '-c', 'import time; time.sleep(120)'],"
-            " stdout=sys.stdout, stderr=sys.stderr) for _ in range(2)]\n"
-            f"open({str(pids)!r}, 'w').write(' '.join(str(p.pid) for p in ps))\n"
-            "b = bytearray(300 << 20)\n"
+    pid_file = tmp_path / "pid"
+    (tmp_path / "scratch").mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "scratch"))
+    below = f"import os, time\nwhile not os.path.exists({str(pid_file)!r}): time.sleep(0.01)\n" \
+            "b = bytearray(300 << 20)\ntime.sleep(120)"
+    code = ("import os, subprocess, sys, time\n"
+            f"p = subprocess.Popen([sys._base_executable, '-c', {below!r}], stdout=sys.stdout, stderr=sys.stderr)\n"
+            f"open({str(pid_file) + '.new'!r}, 'w').write(str(p.pid))\n"
+            f"os.replace({str(pid_file) + '.new'!r}, {str(pid_file)!r})\n"
             "time.sleep(120)")
-    below, lines = {}, []
-    real_kill = psutil.Process.kill
-
-    def kill(self):
-        if str(self.pid) in pids.read_text().split():
-            below[self.pid] = self
-            kill_below(self, lambda: real_kill(self))
-        else:
-            real_kill(self)
-
-    monkeypatch.setattr(psutil.Process, "kill", kill)
+    lines = []
     monkeypatch.setattr(unread_tensors.logger, "debug", lambda msg, *args: lines.append(msg % args))
     ran = unread_tensors.run_bounded([sys.executable, "-c", code], 100, 200 << 20)
-    assert len(below) == 2, "both programs were in the tree that was stopped"
-    return ran, list(below.values()), lines
-
-
-def _runs(process) -> bool:
-    import psutil
-    try:
-        return process.is_running() and process.status() != psutil.STATUS_ZOMBIE
-    except psutil.NoSuchProcess:
-        return False
+    return ran, int(pid_file.read_text()), lines
 
 
 def test_a_stopped_child_is_over_once_all_it_started_has_ended(tmp_path, monkeypatch):
-    import threading
-    timers = []
-
-    def slow_to_end(process, kill):
-        timers.append(threading.Timer(1.0, kill))
-        timers[-1].start()
-
-    try:
-        ran, below, lines = _stop_with_two_programs_below(tmp_path, monkeypatch, slow_to_end)
-        still = [p.pid for p in below if _runs(p)]
-    finally:
-        for timer in timers:
-            timer.join()
-    assert still == []
-    assert "more than 200 MiB" in ran.stopped
+    ran, below, lines = _stop_with_a_program_below(tmp_path, monkeypatch)
+    assert not install_manifest._alive(below)
+    assert "more than 200 MiB" in ran.stopped and ran.code is None
     assert lines == [] and list((tmp_path / "scratch").iterdir()) == []
 
 
 def test_a_program_that_does_not_end_is_named_in_the_log_and_the_answer_still_comes(tmp_path, monkeypatch):
-    import psutil
-    monkeypatch.setattr(unread_tensors, "STOP_WAIT", 0.5)
-    waits, wait_procs, kills = [], psutil.wait_procs, []
-    monkeypatch.setattr(psutil, "wait_procs", lambda procs, timeout=None: waits.append((len(procs), timeout))
-                        or wait_procs(procs, timeout=timeout))
+    stop, kept = install_manifest._stop, []
+
+    def refuses(pid, timeout=8.0, *, start=None):
+        if str(pid) == (tmp_path / "pid").read_text():
+            kept.append((pid, start))
+            return False
+        return stop(pid, timeout, start=start)
+
+    monkeypatch.setattr(install_manifest, "_stop", refuses)
     try:
-        ran, below, lines = _stop_with_two_programs_below(tmp_path, monkeypatch, lambda p, kill: kills.append(kill))
-        assert all(_runs(p) for p in below)
+        ran, below, lines = _stop_with_a_program_below(tmp_path, monkeypatch)
+        assert install_manifest._alive(below)
     finally:
-        for kill in kills:
-            kill()
+        for pid, start in kept:
+            stop(pid, start=start)
     assert "more than 200 MiB" in ran.stopped and ran.code is None
-    assert len(waits) == 1 and waits[0][0] >= 3 and waits[0][1] == 0.5
-    assert "still running 0.5 s" in lines[0] and all(str(p.pid) in lines[0] for p in below)
+    assert "still running" in lines[0] and lines[0].endswith(f": {below}")
+    if sys.platform == "win32":
+        assert "could not be deleted" in lines[1]
 
 
 def test_a_stopped_or_crashed_runtime_is_unreadable_not_clean(monkeypatch, tmp_path):
@@ -489,22 +462,13 @@ def test_the_model_list_summary_carries_the_checks_that_were_not_made(tmp_path, 
 
 def test_stopping_a_child_that_already_exited_does_not_raise():
     import subprocess
-    psutil = pytest.importorskip("psutil")
+    import time
     proc = subprocess.Popen([sys.executable, "-c", "pass"])
-    ps = psutil.Process(proc.pid)
-    proc.wait()
-
-    class Gone:
-        pid = proc.pid
-        def children(self, recursive=False):
-            raise psutil.NoSuchProcess(proc.pid)
-        def kill(self):
-            raise psutil.NoSuchProcess(proc.pid)
-        def wait(self, timeout=None):
-            raise psutil.NoSuchProcess(proc.pid)
-
-    unread_tensors._stop_tree(psutil, Gone())
-    unread_tensors._stop_tree(psutil, ps)
+    until = time.monotonic() + 60
+    while install_manifest._alive(proc.pid) and time.monotonic() < until:
+        time.sleep(0.05)
+    unread_tensors._stop(proc)
+    assert proc.returncode == 0
 
 
 def _runtime_folder(tmp_path, monkeypatch, size=10):

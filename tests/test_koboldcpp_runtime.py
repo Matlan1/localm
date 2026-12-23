@@ -19,6 +19,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from localm import install_manifest
 from localm.media.koboldcpp import pins, runtime
 
 BODY = b"MZ-not-really-koboldcpp" + os.urandom(4096)
@@ -356,6 +357,53 @@ def test_cancel_during_the_download_stops_it_and_installs_nothing(monkeypatch):
                         unpack=_fake_unpack(ran), version_of=_version)
     assert resp.reads == 3 and ran == []
     assert runtime.installed("nocuda") is None
+    assert not list(runtime.runtimes_root().glob(".koboldcpp-*"))
+
+
+def test_a_cancelled_unpack_is_over_once_all_it_started_has_ended(tmp_path):
+    folder = tmp_path / "unpack"
+    folder.mkdir()
+    pid_file = tmp_path / "pid"
+    work = folder / "work.py"
+    # The program loads a library from the folder and holds it until it has ended.
+    work.write_text("import _ctypes, ctypes, os, shutil, time\n"
+                    "if os.name == 'nt':\n"
+                    "    shutil.copy(_ctypes.__file__, 'own.dll')\n"
+                    "    own = ctypes.WinDLL(os.path.abspath('own.dll'))\n"
+                    "b = bytearray(300 << 20)\n"
+                    f"open({str(pid_file) + '.new'!r}, 'w').write(str(os.getpid()))\n"
+                    f"os.replace({str(pid_file) + '.new'!r}, {str(pid_file)!r})\n"
+                    "time.sleep(120)\n", encoding="utf-8")
+    python = getattr(sys, "_base_executable", sys.executable)
+    if sys.platform == "win32":
+        fake = folder / "unpack.cmd"
+        fake.write_text(f'@"{python}" "{work}"\r\n@rem\r\n', encoding="utf-8")
+    else:
+        fake = folder / "unpack"
+        fake.write_text(f"#!/bin/sh\n'{python}' '{work}'\ntrue\n", encoding="utf-8")
+    until = time.monotonic() + 100
+    with pytest.raises(runtime.InstallCancelled):
+        runtime._unpack(fake, folder / "staging", folder,
+                        cancel_check=lambda: pid_file.exists() or time.monotonic() > until)
+    assert not install_manifest._alive(int(pid_file.read_text()))
+    shutil.rmtree(folder)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="only Windows keeps a file that is open from being deleted")
+def test_a_cancelled_install_says_so_when_its_folder_is_still_held(fake_release):
+    held = []
+
+    def unpack(binary, staging, tmp):
+        held.append(open(tmp / "held", "w"))
+        raise runtime.InstallCancelled("unpacking was cancelled")
+
+    try:
+        with pytest.raises(runtime.InstallCancelled):
+            runtime.install("nocuda", unpack=unpack, version_of=_version)
+    finally:
+        for f in held:
+            f.close()
+    assert runtime.install("nocuda", unpack=_fake_unpack(), version_of=_version).launcher.is_file()
     assert not list(runtime.runtimes_root().glob(".koboldcpp-*"))
 
 

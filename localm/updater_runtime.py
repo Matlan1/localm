@@ -538,24 +538,10 @@ def classify_holders(found: list, root, *, home=None, procs=None,
 def _stop_tree(tree: list, deadline: float, starts: Optional[dict] = None) -> list:
     """Terminate every pid of *tree* (deepest first) and wait, until *deadline*,
     for each to exit; a pid with a start time in *starts* is ended only while it
-    is still that process (``install_manifest._stop``). Returns the pids still
+    is still that process (``install_manifest.stop_tree``). Returns the pids still
     running."""
-    import time
-
     from localm import install_manifest
-    starts = starts or {}
-    left = []
-    for pid in tree:
-        budget = max(0.1, min(_STOP_WAIT_S, deadline - time.monotonic()))
-        try:
-            gone = install_manifest._stop(pid, timeout=budget, start=starts.get(pid))
-        except Exception as e:
-            from localm.debuglog import logger
-            logger.warning("update: could not stop process %s: %s", pid, e)
-            gone = False
-        if not gone:
-            left.append(pid)
-    return left
+    return install_manifest.stop_tree(tree, deadline, starts, each=_STOP_WAIT_S)
 
 
 # Seconds a background server asked to stop (POSIX) gets to finish its own
