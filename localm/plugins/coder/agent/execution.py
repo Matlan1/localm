@@ -1356,7 +1356,7 @@ class _ExecutionMixin:
         if call.name in _GIT_START_TOOLS:
             from ..tools.git import git_programs, git_start_note
             programs = git_programs(self.cwd)
-            if not self.git_programs_allowed(programs):
+            if not self.git_programs_allowed(programs, self.cwd):
                 git_note = git_start_note(programs)
         # A tool that runs project code beside the shell pair faces the hook-run
         # gate: refused when run_shell is disabled while writes run unconfirmed,
@@ -1502,7 +1502,7 @@ class _ExecutionMixin:
                         approved = self._invoke_confirm_counted(call)
                     else:
                         approved = self._confirm_tool(call)
-                if approved and programs:
+                if approved and git_note:
                     with _SESSION_ALLOWED_LOCK:
                         self._root_agent()._approved_git_programs |= set(programs)
                 if consume_confirm_always() and approved and session_allowable:
@@ -2046,12 +2046,19 @@ class _ExecutionMixin:
             agent = agent.parent
         return agent
 
-    def git_programs_allowed(self, programs) -> bool:
-        """Whether git may start *programs* (tools.git.git_programs) with no
-        further question: there are none, a person approved each of them
-        earlier in this session, or run_shell runs without a question."""
-        return (set(programs) <= self._root_agent()._approved_git_programs
-                or (self.auto_approve and self._hook_run_gate() is None))
+    def git_programs_allowed(self, programs, cwd: Path) -> bool:
+        """Whether git may start *programs* (tools.git.git_programs) in *cwd*
+        with no further question: there are none, run_shell runs without a
+        question, or a person approved each of them earlier in this session.
+        While files are written without a question, that approval does not
+        cover a program such a file can change (tools.git.git_program_can_change)."""
+        gate = self._hook_run_gate()
+        if not programs or (self.auto_approve and gate is None):
+            return True
+        if not set(programs) <= self._root_agent()._approved_git_programs:
+            return False
+        from ..tools.git import git_program_can_change
+        return gate is None or not any(git_program_can_change(cwd, p) for p in programs)
 
     def _session_allowed_tools(self) -> set[str]:
         """Names of the tools allowed without asking for the rest of the

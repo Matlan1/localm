@@ -585,7 +585,7 @@ def unapproved_programs(parent, worktree: Path) -> str:
     *parent* nobody approved any."""
     from .git import git_programs, git_start_note
     programs = git_programs(worktree)
-    if not programs or (parent is not None and parent.git_programs_allowed(programs)):
+    if not programs or (parent is not None and parent.git_programs_allowed(programs, worktree)):
         return ""
     return (f"the work was not committed and stays in {worktree}: "
             f"{git_start_note(programs)} Nobody approved that. Look at that folder's "

@@ -69,6 +69,9 @@ def repo_runs_programs(cwd: Path) -> bool:
         return True
 
 
+_UNREAD_SETTINGS = "git settings that could not be read"
+
+
 def git_programs(cwd: Path) -> tuple[str, ...]:
     """The programs git may start when files of the repository at *cwd* are
     committed or checked out (shell_guard.commit_programs); one entry saying so
@@ -77,7 +80,31 @@ def git_programs(cwd: Path) -> tuple[str, ...]:
     try:
         return tuple(shell_guard.commit_programs(str(cwd)))
     except (OSError, ValueError) as e:
-        return (f"git settings that could not be read ({type(e).__name__})",)
+        return (f"{_UNREAD_SETTINGS} ({type(e).__name__})",)
+
+
+def git_program_can_change(cwd: Path, program: str) -> bool:
+    """Whether a file written in the project at *cwd* can change what *program*
+    (:func:`git_programs`) does: a word of it names a file, folder or Python
+    module that exists in the project now, or cannot be placed (a variable, a
+    wildcard, an escaped space), or it stands for settings kept elsewhere."""
+    if program.startswith((_UNREAD_SETTINGS, "settings from ")) or re.search(r"[$`~*?\[]|\\ ", program):
+        return True
+    words = {w.strip("\"'") for w in re.split(r"[\s;|&=()<>]+", program)}
+    words |= {a or b for a, b in re.findall(r'"([^"]+)"|\'([^\']+)\'', program)}
+    folders = [Path(cwd)]
+    while not (folders[-1] / ".git").exists() and folders[-1].parent != folders[-1]:
+        folders.append(folders[-1].parent)
+    top = os.path.realpath(folders[-1])
+    for word in words - {""}:
+        module = word.replace(".", "/")
+        for folder in folders:
+            for name in (word, module, module + ".py"):
+                path = os.path.join(folder, name)
+                real = os.path.normcase(os.path.realpath(path))
+                if os.path.exists(path) and real.startswith(os.path.normcase(top)):
+                    return True
+    return False
 
 
 def git_start_note(programs: tuple[str, ...]) -> str:

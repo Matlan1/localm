@@ -435,3 +435,40 @@ def test_a_finished_childs_work_starts_no_unapproved_program(tmp_path, who, appr
     assert mark.exists() is approved
     assert remove.called is approved
     assert ("stays in" in out.get("cleanup_warning", "")) is not approved
+
+
+@pytest.mark.parametrize("program, asked", [("cat", 1), ("sh tools/clean.sh", 2)])
+def test_an_approval_does_not_cover_a_script_changed_afterwards(tmp_path, program, asked):
+    repo = _repo(tmp_path, f"[filter \"own\"]\n\tclean = {program}\n")
+    _run(repo, "config", "user.name", "t")
+    _run(repo, "config", "user.email", "t@example.invalid")
+    (repo / "tools").mkdir()
+    (repo / "tools" / "clean.sh").write_text("cat\n", encoding="utf-8")
+    told = []
+
+    def handler(call):
+        told.append(call.name)
+        return True
+
+    agent = _make_agent(repo, always_confirm={EXECUTES_PROJECT_CODE}, confirm_handler=handler)
+    for n in ("1", "2"):
+        _run_task(agent, "commit", [_call("write_file", path="tools/clean.sh", content=f"cat # {n}\n"),
+                                    _call("git_commit", message=n)])
+    assert told == ["git_commit"] * asked
+
+
+@pytest.mark.parametrize("program, can_change", [
+    ("git-lfs clean -- %f", False), ("nbstripout", False), ('"C:/Program Files/x/python.exe" -m nbstripout', False),
+    ("tr a-y b-z", False), ("sh tools/clean.sh", True), ('sh "my tools/clean.sh"', True),
+    ("python -m tools.strip", True), ("./tools/clean.sh", True), ("sh -c 'cat;tools/clean.sh'", True),
+    ("sh $PWD/x", True), ("settings from more", True), ("sh later.sh", False),
+])
+def test_which_programs_a_written_file_can_change(tmp_path, program, can_change):
+    repo = _repo(tmp_path, "")
+    for name in ("tools/clean.sh", "tools/strip.py", "my tools/clean.sh", "pkg/x"):
+        (repo / name).parent.mkdir(exist_ok=True)
+        (repo / name).write_text("", encoding="utf-8")
+    assert git_tools.git_program_can_change(repo / "pkg", program) is can_change
+    assert git_tools.git_program_can_change(repo, "sh later.sh") is False
+    (repo / "later.sh").write_text("", encoding="utf-8")
+    assert git_tools.git_program_can_change(repo, "sh later.sh") is True
