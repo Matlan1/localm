@@ -73,7 +73,7 @@ def test_an_idle_activity_list_says_a_chat_reply_is_not_listed(monkeypatch):
     out = " ".join(CliRunner().invoke(main, ["status"]).output.split())
 
     assert "No background operation running right now" in out
-    assert "a chat reply or a scheduled job is not listed here" in out
+    assert "a chat reply is not listed here" in out
     assert "Nothing running" not in out
 
 

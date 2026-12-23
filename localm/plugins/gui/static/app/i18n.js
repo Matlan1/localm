@@ -70,7 +70,7 @@ export function t(key, params) {
 }
 
 /** Whether a key resolves in the active catalog or in English. */
-function hasKey(key) {
+export function hasKey(key) {
   return typeof _catalog[key] === "string" || typeof I18N_EN[key] === "string";
 }
 
@@ -79,6 +79,12 @@ function hasKey(key) {
  *  server-supplied text) is expected, not a typo. */
 export function tOr(key, fallback, params) {
   return hasKey(key) ? t(key, params) : fallback;
+}
+
+/** The name a plugin is shown by: a first-party plugin's in the interface
+ *  language, any other plugin's own label. */
+export function pluginLabel(p) {
+  return p.builtin ? tOr(`plugins.label.${p.name}`, p.label) : p.label;
 }
 
 /** The translation of the first key in `keys` the catalog carries, else

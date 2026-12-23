@@ -424,6 +424,44 @@ class TestCalibratedScoreGate:
         self._registry(monkeypatch, **{name: {"model_type": "embedding"}})
         assert rr.calibrated_min_score(name) is None
 
+    def _measured_file(self, tmp_path, monkeypatch, content=b"measured reranker"):
+        """A file registered without a sha256 that stands for a measured one."""
+        import hashlib
+
+        from localm.config import update_registry
+        path = tmp_path / "added-by-hand.gguf"
+        path.write_bytes(content)
+        digest = hashlib.sha256(content).hexdigest()
+        monkeypatch.setattr(rr, "CALIBRATED_FILE_SIZES", frozenset({len(content)}))
+        monkeypatch.setitem(rr.CALIBRATED_MIN_SCORES, digest, 0.5)
+        monkeypatch.setitem(rr.CALIBRATED_LEAN_SCORES, digest, 0.05)
+        update_registry(lambda reg: reg.update(mine={"path": str(path)}))
+        return path, digest
+
+    def test_a_measured_file_registered_without_a_hash_is_still_calibrated(
+            self, home, tmp_path, monkeypatch):
+        from localm.config import load_registry
+        _, digest = self._measured_file(tmp_path, monkeypatch)
+        assert rr.calibrated_min_score("mine") == 0.5
+        assert rr.calibrated_lean_score("mine") == 0.05
+        assert load_registry()["mine"]["sha256"] == digest
+
+    def test_a_file_of_another_size_is_not_read_for_its_hash(
+            self, home, tmp_path, monkeypatch):
+        from localm.config import load_registry
+        self._measured_file(tmp_path, monkeypatch)
+        monkeypatch.setattr(rr, "CALIBRATED_FILE_SIZES", frozenset({1}))
+        read = []
+        monkeypatch.setattr(rr, "_sha256_file", read.append)
+        assert rr.calibrated_min_score("mine") is None
+        assert read == [] and "sha256" not in load_registry()["mine"]
+
+    def test_a_registered_file_that_is_gone_is_not_calibrated(
+            self, home, tmp_path, monkeypatch):
+        path, _ = self._measured_file(tmp_path, monkeypatch)
+        path.unlink()
+        assert rr.calibrated_min_score("mine") is None
+
     def test_an_unregistered_name_is_not_calibrated(self, monkeypatch):
         self._registry(monkeypatch)
         assert rr.calibrated_min_score("ghost") is None

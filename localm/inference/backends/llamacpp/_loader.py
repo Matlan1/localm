@@ -83,14 +83,22 @@ _last_broken_runtime_warning: Optional[str] = None
 _last_warned_broken_runtime: Optional[str] = None
 
 
+def explicit_lib_dir(value: str) -> Path:
+    """The folder that ``LLAMA_CPP_LIB=value`` names: the folder *value* is in when
+    *value* is a file or, not being a folder, ends like a library, else *value*."""
+    path = Path(value)
+    a_file = os.path.isfile(path) or (
+        path.suffix.lower() in (".dll", ".so", ".dylib") and not os.path.isdir(path))
+    return path.parent if a_file else path
+
+
 def _candidate_dirs() -> list[Path]:
     """Directories that may hold the native library, in priority order."""
     dirs: list[Path] = []
 
     explicit = os.environ.get("LLAMA_CPP_LIB")
     if explicit:
-        p = Path(explicit)
-        dirs.append(p.parent if p.suffix else p)
+        dirs.append(explicit_lib_dir(explicit))
 
     try:
         from localm.config import load_config
@@ -156,8 +164,7 @@ def runtime_binary_dir() -> Optional[Path]:
         _warned_explicit_lib = False
         _last_explicit_lib_warning = None
     else:
-        p = Path(explicit)
-        explicit_dir = p.parent if p.suffix else p
+        explicit_dir = explicit_lib_dir(explicit)
         if result == explicit_dir:
             # The override resolves correctly (now, or as always): nothing to
             # warn about, and a fix must clear any earlier warning.
@@ -678,10 +685,6 @@ def load_lib() -> ctypes.CDLL:
     name = lib_filename()
     explicit = os.environ.get("LLAMA_CPP_LIB")
     binary_dir = _settled_binary_dir(explicit)
-    if explicit and not binary_dir:
-        # An explicit path straight at the file whose parent lacks the usual
-        # layout - still honour it.
-        binary_dir = Path(explicit).parent
     if binary_dir is None or not (binary_dir / name).exists():
         raise RuntimeError(f"Cannot find {name} - {RUNTIME_MISSING_TEXT}.")
     lib_path = binary_dir / name

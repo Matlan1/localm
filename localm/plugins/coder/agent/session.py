@@ -5,6 +5,7 @@ the Markdown transcript). Mixed into Agent."""
 
 from __future__ import annotations
 
+import re
 import threading
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -192,6 +193,13 @@ class _SessionMixin:
 
         def _call_schemas(self) -> dict: ...
 
+        def _notes_apart(self) -> bool: ...
+        def _provider_record(self) -> Any: ...
+        def save_checkpoint(self) -> bool: ...
+
+        @property
+        def _checkpoint_path(self) -> Path: ...
+
         @property
         def tool_format(self) -> Any: ...
 
@@ -239,6 +247,7 @@ class _SessionMixin:
         self._durable_notes = []
         self._pinned_requests = []
         self._pinned_requests_dropped = 0
+        self.__dict__.pop("_provider_rec", None)
         self._usage_base = None
         self._compact_futile = False
         self._server_compacted = False
@@ -275,7 +284,7 @@ class _SessionMixin:
             self.cwd,
             agent_name=self.name,
             project_map=self._project_map,
-            memory=self._memory,
+            memory="" if self._notes_apart() else self._memory,
             model_name=getattr(self, "_family_id", self._model_name),  # family id, not the alias
             extra_tool_docs=compose_join("\n\n", [
                 d for d in (self._mcp_docs, self._plugin_docs, self._skill_docs) if d
@@ -396,6 +405,7 @@ class _SessionMixin:
             if self._system_override is not None
             else load_custom_instructions(cwd))
         self._rebuild_system_prompt()
+        self._restart_record()
         self._warn_injected_file_limits()
         self._init_tool_hooks(cwd)
         hooks = getattr(self, "_tool_hooks", None)
@@ -431,6 +441,7 @@ class _SessionMixin:
         """Rebuild the full project map and regenerate the system prompt."""
         self._project_map = self._build_project_map(self.cwd)
         self._rebuild_system_prompt()
+        self._restart_record()
         return self._project_map.file_count()
 
     def _warn_injected_file_limits(self) -> None:
@@ -465,14 +476,49 @@ class _SessionMixin:
         """Append a bullet to the memory file and refresh the system prompt."""
         p = remember(self.cwd, text)
         self.reload_memory()
+        record = self.__dict__.get("_provider_rec")
+        if record is not None:
+            record.instruct(f"The user added this to the project memory: {text}")
         return p
 
     def forget(self, pattern: str) -> tuple:
         """Remove matching bullets from the memory file and refresh the system prompt."""
+        before = str(self._memory)
         p, n = forget(self.cwd, pattern)
         if n:
             self.reload_memory()
+            self._forget_in_history(before)
         return p, n
+
+    def _restart_record(self) -> None:
+        """Have the provider's record start again with the next request."""
+        record = self.__dict__.get("_provider_rec")
+        if record is not None:
+            record.invalidate()
+
+    def _forget_in_history(self, before: str) -> None:
+        """For a provider session: take the memory entries in *before* that are
+        no longer in the memory out of the conversation, and start the record
+        again."""
+        if self._provider_record() is None:
+            return
+        kept = str(self._memory)
+        gone = [line.lstrip("-* ").strip() for line in before.splitlines()
+                if line.lstrip().startswith(("-", "*")) and line not in kept]
+        for message in self._messages:
+            content = message.get("content")
+            if isinstance(content, str):
+                for entry in gone:
+                    if entry:
+                        content = re.sub(
+                            # a whole word, also right after a written \n, \t or \r
+                            rf"(?:(?<!\w)|(?<=\\[ntr])){re.escape(entry)}(?!\w)",
+                            "[forgotten]", content)
+                message["content"] = content
+        self._restart_record()
+        # The saved session holds the text too.
+        if self._checkpoint_path.is_file():
+            self.save_checkpoint()
 
     def save_history(self, path: Path) -> None:
         """Write the conversation as JSON to *path*, creating its folder."""

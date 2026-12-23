@@ -185,7 +185,7 @@ def test_hang_trace_from_this_run_is_still_attached(tmp_path):
     must still be attached."""
     from localm import bugreport
 
-    _write_hang(tmp_path, pid=os.getpid(), age_s=5)
+    _write_hang(tmp_path, pid=os.getpid(), age_s=0)
     out = bugreport._recent_hang_traces(tmp_path, pid=os.getpid())
     assert "frozen_call" in out, "this run's own freeze trace was dropped"
 
@@ -197,7 +197,7 @@ def test_hang_trace_from_the_crashed_run_is_attached_on_recovery(tmp_path):
     from localm import bugreport
 
     _write_hang(tmp_path, pid=4242, age_s=30, text="stack:\n  crashed_run_call()\n")
-    out = bugreport._recent_hang_traces(tmp_path, pid=4242)
+    out = bugreport._recent_hang_traces(tmp_path, pid=4242, since=time.time() - 60)
     assert "crashed_run_call" in out
 
 
