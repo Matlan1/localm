@@ -185,7 +185,7 @@ test("a delete that fails leaves the reply running", async () => {
   assert.ok(await waitFor(() => !win.chatBusy()));
 });
 
-test("delete all that keeps some chats ends the reply of a chat it removed", async () => {
+test("delete all that keeps some chats ends the reply of a chat it removed and does not save it", async () => {
   const server = twoChats();
   intercept(server, "DELETE", "/api/conversations/c2", async () =>
     ({ ok: false, status: 500, statusText: "x", headers: { get: () => null }, json: async () => ({}) }));
@@ -196,6 +196,99 @@ test("delete all that keeps some chats ends the reply of a chat it removed", asy
   await win.__done;
   assert.equal(rowOf(win, "Doomed"), undefined);
   await ended(win, reply);
+  // Longer than the wait before a save is sent.
+  await settle(900);
+  const removed = server.calls.indexOf("DELETE /api/conversations/c1");
+  assert.ok(removed >= 0);
+  assert.deepEqual(server.calls.slice(removed).filter((c) => c === "PUT /api/conversations/c1"), []);
+  assert.match(win.document.getElementById("toast").textContent, /could not be deleted/);
+});
+
+const refused = () =>
+  ({ ok: false, status: 500, statusText: "x", headers: { get: () => null }, json: async () => ({}) });
+
+/** Presses "delete all" and confirms it. `window.__done` settles when it has run. */
+function deleteAll(win) {
+  runScript(win, "confirmDanger = (a, b, c, fn) => { window.__done = fn(); };");
+  win.document.getElementById("gui-clear-convs").onclick();
+}
+
+/** Makes the DELETE of c2 wait; the returned function refuses it. */
+function holdSecondDelete(server) {
+  let answer;
+  intercept(server, "DELETE", "/api/conversations/c2", () => new Promise((r) => { answer = r; }));
+  return async () => {
+    assert.ok(await waitFor(() => answer), "the delete of c2 is asked for");
+    answer(refused());
+  };
+}
+
+test("a reply that ends while delete all is still running is not saved", async () => {
+  const server = twoChats();
+  const refuse = holdSecondDelete(server);
+  const win = await boot(server, { load: loadAppWithPages });
+  const reply = await replying(server, win);
+  deleteAll(win);
+  assert.ok(await waitFor(() => server.deleted.has("c1")));
+  await drain();
+  reply.finish();
+  assert.ok(await waitFor(() => !win.chatBusy()));
+  await settle(900);
+  assert.deepEqual(server.calls.filter((c) => c === "PUT /api/conversations/c1"), []);
+  await refuse();
+  await win.__done;
+  assert.match(win.document.getElementById("toast").textContent, /could not be deleted/);
+});
+
+test("delete all does not store a chat whose first save was still waiting", async () => {
+  const server = twoChats();
+  intercept(server, "DELETE", "/api/conversations/c2", async () => refused());
+  const win = await boot(server, { load: loadAppWithPages });
+  win.newConversation();
+  type(win, "not stored yet");
+  assert.ok(await waitFor(() => server.replies.length === 1));
+  const id = conv(win, "not stored yet").id;
+  assert.ok(!server.files.has(id));
+  deleteAll(win);
+  await win.__done;
+  await ended(win, server.replies[0]);
+  await settle(900);
+  assert.equal(conv(win, "not stored yet"), undefined);
+  assert.ok(!server.files.has(id), "the chat delete all took away is not stored");
+});
+
+test("a chat still listed after an OK delete is saved again", async () => {
+  const server = twoChats();
+  intercept(server, "DELETE", "/api/conversations/c2", async () =>
+    ({ ok: true, status: 200, headers: { get: () => null }, json: async () => ({}) }));
+  const win = await boot(server, { load: loadAppWithPages });
+  deleteAll(win);
+  await win.__done;
+  await open(win, "Other");
+  type(win, "after the delete");
+  assert.ok(await waitFor(() => server.replies.length === 1));
+  server.replies[0].finish();
+  assert.ok(await waitFor(() => !win.chatBusy()));
+  assert.ok(await waitFor(() => server.files.get("c2").messages.length === 3), "the new turn is stored");
+});
+
+test("a chat started while delete all runs and not yet stored stays and is saved", async () => {
+  const server = twoChats();
+  const refuse = holdSecondDelete(server);
+  const win = await boot(server, { load: loadAppWithPages });
+  deleteAll(win);
+  assert.ok(await waitFor(() => server.deleted.has("c1")));
+  win.newConversation();
+  type(win, "started meanwhile");
+  assert.ok(await waitFor(() => server.replies.length === 1));
+  await refuse();
+  await win.__done;
+  const id = conv(win, "started meanwhile")?.id;
+  assert.ok(id, "the new chat is still listed");
+  assert.ok(!server.replies[0].signal.aborted);
+  server.replies[0].finish();
+  assert.ok(await waitFor(() => !win.chatBusy()));
+  assert.ok(await waitFor(() => server.files.get(id)?.messages.length === 2));
 });
 
 test("a chat dropped as deleted elsewhere ends its reply", async () => {

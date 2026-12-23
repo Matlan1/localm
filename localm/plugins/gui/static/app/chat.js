@@ -2006,7 +2006,11 @@ export async function deleteAllServerConversations() {
     if (!data.enabled) return result(true);
     const listed = [...(data.conversations || []).map((c) => c.id), ...(data.unreadable || [])];
     for (const id of listed) {
-      if (deleted.delete(id)) failed.add(id);
+      if (!deleted.delete(id)) continue;
+      failed.add(id);
+      // Still stored after all, so it is saved again.
+      const back = chat.conversations.find((c) => c.id === id);
+      if (back) back.deleted = false;
     }
     const todo = [...new Set([...listed, ...onTheirWay.keys()])].filter((id) => !failed.has(id));
     if (!todo.length) return result(false);
@@ -2016,15 +2020,15 @@ export async function deleteAllServerConversations() {
           method: "DELETE",
           headers: { ...authHeaders(), ...storeHeader({ inst: data.instance, prin: data.principal }) },
         });
+        // A chat is not saved again once its own delete has succeeded.
+        const gone = r.ok && (onTheirWay.get(id) || chat.conversations.find((c) => c.id === id));
+        if (gone) gone.deleted = true;
         return r.ok;
       } catch {
         return false;
       }
     }));
-    todo.forEach((id, i) => {
-      (outcomes[i] ? deleted : failed).add(id);
-      if (outcomes[i] && onTheirWay.has(id)) onTheirWay.get(id).deleted = true;
-    });
+    todo.forEach((id, i) => (outcomes[i] ? deleted : failed).add(id));
     onTheirWay.clear();
   }
 }
@@ -2032,7 +2036,7 @@ export async function deleteAllServerConversations() {
 /** Keep only the conversations *keep* accepts, here and in this browser's cache,
  *  and repaint the list and the chat. */
 export function retainConversations(keep) {
-  for (const c of chat.conversations) if (!keep(c)) _deletedHere.add(c.id);
+  for (const c of chat.conversations) if (!keep(c)) { c.deleted = true; _deletedHere.add(c.id); }
   chat.conversations = chat.conversations.filter(keep);
   if (!chat.conversations.some((c) => c.id === chat.activeId)) {
     chat.activeId = chat.conversations[0]?.id || null;
