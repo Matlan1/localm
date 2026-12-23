@@ -266,6 +266,7 @@ def passed_at(sha: str, runs: list[dict], repo: str, api=_api) -> dict | None:
             done[name] |= set(plan.get("done", {}).get(name, []))
         finished = finished or plan["mode"] == "nothing"
         listed: dict[str, set[str]] = {name: set() for name in OSES}
+        loaded: dict[str, set[str]] = {name: set() for name in OSES}
         for job in _jobs(run, repo, api):
             match = _SHARD.fullmatch(str(job.get("name", "")))
             if not match or not match["gate"] or match["os"] not in OSES:
@@ -276,7 +277,10 @@ def passed_at(sha: str, runs: list[dict], repo: str, api=_api) -> dict | None:
             selected = set(ids["selected"]) if ids else set()
             listed[os_name] |= selected
             seen[os_name] |= selected
-            if ids and len(listed[os_name]) == ids.get("all_total"):
+            # A shard of whole files lists its own tests only, one of a split the total of all shards.
+            loaded[os_name] |= set((ids or {}).get("files", []))
+            if ids and (loaded[os_name] >= set(plan["paths"]) if "files" in ids
+                        else len(listed[os_name]) == ids.get("all_total")):
                 known.add(os_name)
             conclusion = job.get("conclusion")
             if conclusion == "failure":

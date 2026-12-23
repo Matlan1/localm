@@ -120,9 +120,10 @@ matrix with coverage, which runs on a PR carrying the `full-ci` label in place
 of the gate.
 
 The plan splits the selection into shards: one per 75 selected test files,
-at most 5. `python-pr-gate-shard` runs each shard on ubuntu-latest and on
-windows-latest (`tests/_shard.py`, the split the full matrix uses), so a wide
-selection runs in parallel and a test that skips on Linux (`skipif` not win32)
+at most 5. For each platform it deals the test files to the shards, evenly by
+the seconds in `tests/shard_durations_*.json`, and `python-pr-gate-shard` runs
+each shard on ubuntu-latest and on windows-latest with its own files only, so a
+wide selection runs in parallel and a test that skips on Linux (`skipif` not win32)
 runs on every pull request that selects it. A change that selects no test
 file runs no shard.
 `python-pr-gate` (the Linux shards) and `python-pr-gate-windows` (the Windows

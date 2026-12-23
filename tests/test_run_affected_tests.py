@@ -671,9 +671,8 @@ def test_the_parts_take_about_the_same_time_by_the_seconds_of_each_file(rat, rep
     monkeypatch.setattr(rat, "REPO", repo)
     paths = [f"tests/test_{n}.py" for n in "abcdef"]
     _durations(repo, "linux", dict(zip(paths, (100, 60, 40, 5, 5, 5), strict=True)))
-    assert rat.deal(paths, 2, "linux") == [["tests/test_a.py", "tests/test_f.py"],
-                                           ["tests/test_b.py", "tests/test_c.py", "tests/test_d.py",
-                                            "tests/test_e.py"]]
+    assert rat.deal(paths, 2, "linux") == [["tests/test_a.py", "tests/test_d.py", "tests/test_f.py"],
+                                           ["tests/test_b.py", "tests/test_c.py", "tests/test_e.py"]]
     assert rat.deal(paths[::-1], 2, "linux") == rat.deal(paths, 2, "linux")
     assert [len(p) for p in rat.deal(paths, 2, "win32")] == [3, 3], "each platform has its own seconds"
 
@@ -686,7 +685,17 @@ def test_a_file_without_seconds_weighs_the_mean_and_a_passed_test_nothing(rat, r
                {slow: 89})
     assert rat.deal(paths, 2, "linux") == [
         ["tests/test_a.py"], ["tests/test_b.py", "tests/test_c.py", "tests/test_new.py"]]
-    assert rat.deal(paths, 2, "linux", [slow])[0] == ["tests/test_a.py", "tests/test_new.py"]
+    assert rat.deal(paths, 2, "linux", [slow]) == [
+        ["tests/test_new.py"], ["tests/test_a.py", "tests/test_b.py", "tests/test_c.py"]]
+
+
+def test_the_loading_of_a_file_counts_in_its_weight(rat, repo, monkeypatch):
+    """Sixty files without test time take their two workers 36 seconds to load on Linux."""
+    monkeypatch.setattr(rat, "REPO", repo)
+    slow, quick = "tests/test_slow.py", [f"tests/test_q{i:02d}.py" for i in range(60)]
+    _durations(repo, "linux", {slow: 20, **dict.fromkeys(quick, 0)})
+    first, second = rat.deal([slow, *quick], 2, "linux")
+    assert slow in first and (len(first), len(second)) == (14, 47)
 
 
 # --- the sharded gate: one shard ---------------------------------------------

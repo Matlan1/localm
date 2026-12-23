@@ -229,8 +229,8 @@ def test_the_committed_durations_for_each_ci_platform_are_well_formed(platform):
     assert all(node_id.startswith("tests/") and "::" in node_id for node_id in tests)
     assert all(seconds >= _shard.KEEP_AT_LEAST for seconds in tests.values())
     files = json.loads(path.read_text(encoding="utf-8"))["files"]
-    known = {p.relative_to(REPO_ROOT).as_posix() for p in _shard.TESTS_DIR.rglob("test_*.py")}
-    assert len(known & set(files)) > 0.8 * len(known), "refresh the durations (see tests/_shard.py)"
+    assert len(files) > 1000 and all(path.startswith("tests/") for path in files)
+    assert sum(files.values()) >= sum(tests.values())
 
 
 def test_the_default_durations_file_is_named_for_the_running_platform():

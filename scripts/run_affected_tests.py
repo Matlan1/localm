@@ -398,7 +398,8 @@ def load_plan(path: Path) -> tuple[dict | None, str]:
     """``(plan, "")`` for a well-formed plan file, else ``(None, problem)``.
     Well-formed: a known mode; every path an existing tests/**/test_*.py file;
     a ``selected`` plan with paths, the count shard_count() gives them and
-    parts that deal each path to exactly one shard per platform; any other plan without paths and a count of 1."""
+    parts that deal each path to exactly one shard per platform; any other
+    plan without paths and a count of 1."""
     try:
         plan = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as e:

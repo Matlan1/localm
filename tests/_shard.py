@@ -98,7 +98,10 @@ def digest(node_ids: Iterable[str]) -> str:
 
 def verify_partition(parts: list[dict], count: int) -> list[str]:
     """Problems with ``parts`` (loaded ``--shard-ids-out`` files) as a partition of one
-    selection into ``count`` shards. Empty when every selected test ran in exactly one."""
+    selection into ``count`` shards. Empty when every selected test ran in exactly one.
+    For shards of whole files (``--shard-whole-files``) it says that all shards reported
+    and none ran a test of another; that their files are the whole selection is for the
+    caller to check against its plan."""
     problems: list[str] = []
     seen_indexes = sorted(p["index"] for p in parts)
     if seen_indexes != list(range(1, count + 1)):
