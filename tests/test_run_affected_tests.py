@@ -952,6 +952,42 @@ def test_a_shard_left_without_a_file_on_one_platform_runs_nothing_and_passes(rat
     assert rat.main(["--collect", str(repo / "shard-out"), "--plan", str(plan), "--plan-result", "success"]) == 0
 
 
+# --- the whole suite, dealt by file ---------------------------------------------
+
+def test_the_whole_suite_is_dealt_run_and_verified_by_file(rat, repo, monkeypatch):
+    """Two shards of every test file with the real pytest and the real check: a
+    file that skips itself and one with integration tests only count as loaded."""
+    for name, source in {
+        "__init__.py": "", "_shard.py": (REPO_ROOT / "tests" / "_shard.py").read_text(encoding="utf-8"),
+        "test_skips.py": "import pytest\npytest.skip('no', allow_module_level=True)\n",
+        "test_outside.py": "import pytest\n@pytest.mark.integration\ndef test_net():\n    assert False\n",
+    }.items():
+        (repo / "tests" / name).write_text(source, encoding="utf-8")
+    (repo / "pytest.ini").write_text("[pytest]\nmarkers =\n    integration: x\n", encoding="utf-8")
+    monkeypatch.setattr(rat, "REPO", repo)
+    env = dict(os.environ, PYTHONPATH=str(repo))
+    env.pop("PYTEST_ADDOPTS", None)
+
+    def python(*args):
+        return subprocess.run([sys.executable, *args], cwd=repo, env=env, capture_output=True, text=True, timeout=120)
+    dealt = []
+    for i in (1, 2):
+        assert rat.main(["--every-file", f"{i}/2", str(repo / "out" / f"files-{i}.txt")]) == 0
+        dealt += (repo / "out" / f"files-{i}.txt").read_text(encoding="utf-8").split()
+        run = python("-m", "pytest", f"@out/files-{i}.txt", "-p", "tests._shard", "--shard", f"{i}/2",
+                     "--shard-whole-files", "--shard-ids-out", f"out/ids-{i}.json", "-m", "not integration",
+                     "-p", "no:cacheprovider", "-q")
+        assert run.returncode in (0, 5), run.stdout + run.stderr
+        (repo / "out" / f"status-{i}.txt").write_text("success\n", encoding="utf-8")
+    assert sorted(dealt) == ["tests/sub/test_b.py", "tests/test_a.py", "tests/test_outside.py", "tests/test_skips.py"]
+    verify = ("-m", "tests._shard", "verify", "out", "--count", "2", "--every-file")
+    good = python(*verify)
+    assert good.returncode == 0, good.stdout + good.stderr
+    (repo / "tests" / "test_later.py").write_text("def test_l():\n    pass\n", encoding="utf-8")
+    bad = python(*verify)
+    assert bad.returncode == 1 and "tests/test_later.py was loaded by no shard" in bad.stdout
+
+
 # --- the sharded gate: the verdict --------------------------------------------
 
 _REAL_FILES = sorted(p.relative_to(REPO_ROOT).as_posix() for p in (REPO_ROOT / "tests").glob("test_*.py"))

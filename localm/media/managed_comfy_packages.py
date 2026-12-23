@@ -11,13 +11,14 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, Mapping, Optional
 
 from localm import selfcmd
 from localm.update_mechanism import shared
 
 # Seconds one pip command may take.
 _TIMEOUT_S = 7200
+_INTEL_TRITON = "triton-xpu"
 
 
 def _pip(python: Path, *args: str) -> list:
@@ -42,11 +43,12 @@ class _Set:
 
 
 def prepare(place, python: Path, requirements: Path, *, on_progress, say: Callable,
-            run: Callable) -> bool:
+            run: Callable, keep_torch: bool = False) -> bool:
     """Stage what brings the managed venv of *python* to this machine's PyTorch
     (``managed_comfy_fresh.comfy_torch_spec``) and to *requirements*, for the update
     *place* (``update_mechanism.steps.Place``). Returns False when nothing has to be
-    installed. *run* is ``managed_comfy_provision._run``. Raises
+    installed. *run* is ``managed_comfy_provision._run``, *keep_torch* as in
+    :func:`torch_args`. Raises
     ``managed_comfy_update.PrepareError`` and OSError."""
     from localm.media.managed_comfy_provision import _tail
     from localm.media.managed_comfy_update import PrepareError
@@ -85,7 +87,7 @@ def prepare(place, python: Path, requirements: Path, *, on_progress, say: Callab
         fetched.update(p[0] for p in new)
 
     wanted, fetched = _Set(), set()
-    torch = torch_args(site)
+    torch = torch_args(site, keep=keep_torch)
     constraints: list = []
     if torch:
         say("Fetching the pinned PyTorch for the managed venv ...")
@@ -117,7 +119,8 @@ def prepare(place, python: Path, requirements: Path, *, on_progress, say: Callab
             "--ignore-installed", "--no-compile", "--no-input", "--find-links", str(wheels),
             "--prefix", disk.short_path(short), "-r", str(listing))
         disk.move(short, stage, disk.Wait())
-        packages.note_staged(place.root, place.id, mover.VENV, wanted.found)
+        packages.note_staged(place.root, place.id, mover.VENV, wanted.found, leaving(
+            shared.updater_components.dists(site), {n: p[1] for n, p in wanted.found.items()}))
     except mover.Refused as e:
         raise PrepareError(str(e)) from e
     disk.remove_tree(place.path / steps_packages.PIP_WHEELS)
@@ -130,13 +133,56 @@ def _unpacked(wheel: Path) -> int:
         return sum(i.file_size for i in z.infolist())
 
 
-def torch_args(site: Path) -> Optional[list]:
+def leaving(installed: Mapping, coming: Mapping) -> list:
+    """The names among the packages *installed* (``updater_components.dists``) that go
+    when the packages *coming* (``{name: version}``) replace Intel's build of PyTorch by
+    another: Intel's build of Triton, whose module ``triton`` PyTorch takes for one that
+    works with its device."""
+    torch = coming.get("torch") or ""
+    gone = _torch(installed).endswith("+xpu") and torch and not torch.endswith("+xpu")
+    return [_INTEL_TRITON] if gone and _INTEL_TRITON in installed.keys() - coming.keys() else []
+
+
+def torch_args(site: Path, *, keep: bool = False) -> Optional[list]:
     """The pip arguments that install the PyTorch this machine's managed ComfyUI uses,
-    None when the packages in *site* are the exact versions it pins, or it pins none."""
-    from localm.media.managed_comfy_fresh import comfy_torch_install_args, comfy_torch_spec
-    args = comfy_torch_install_args(comfy_torch_spec())
+    None when the packages in *site* are the exact versions it pins, or it pins none, or
+    with *keep* when ``updater_components.keeps_intel_torch`` holds for the installed one."""
+    from localm import hwdetect
+    from localm.media import managed_comfy_fresh as fresh
+    det = hwdetect.detect()
+    args = fresh.comfy_torch_install_args(fresh.comfy_torch_spec(det))
+    installed = shared.updater_components.dists(site)
+    if keep and shared.updater_components.keeps_intel_torch(_torch(installed), args, det.vendors):
+        return None
     pinned = [r for r in shared.updater_components._requirements_in(args) if "==" in r]
-    return args if pinned and (
-        shared.updater_components.unsatisfied(pinned, shared.updater_components.dists(site))) else None
+    return args if pinned and shared.updater_components.unsatisfied(pinned, installed) else None
 
 
+def _torch(installed: Mapping) -> str:
+    return (installed.get("torch") or {}).get("version") or ""
+
+
+def torch_version(root: Path) -> str:
+    """The version of the PyTorch in the managed ComfyUI at *root*, "" without one."""
+    site = shared.updater_components.site_packages(root / "venv")
+    return _torch(shared.updater_components.dists(site)) if site else ""
+
+
+def unfit_torch(root: Path) -> Optional[dict]:
+    """``{"build", "card"}`` when the managed ComfyUI at *root*, at a version localm
+    pins, holds a PyTorch made for Intel graphics while this PC's AMD card would get
+    AMD's (``updater_components.keeps_intel_torch``), else None. Detects the hardware,
+    which starts programs, only for such a PyTorch."""
+    from localm import hwdetect
+    from localm.media import managed_comfy_fresh as fresh
+    from localm.media import source_archive
+    build = torch_version(root)
+    marker = shared.updater_components._read_json(root / fresh.MARKER_FILENAME) or {}
+    if (not build.endswith("+xpu") or not marker.get("comfyui_version")
+            or source_archive.tree_commit(root) is None):
+        return None
+    det = hwdetect.detect()
+    args = fresh.comfy_torch_install_args(fresh.comfy_torch_spec(det))
+    if not shared.updater_components.keeps_intel_torch(build, args, det.vendors):
+        return None
+    return {"build": build, "card": fresh.amd_card(det)}

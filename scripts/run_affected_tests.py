@@ -157,10 +157,7 @@ def parse_selection(exit_status: int, stdout: str, stderr: str, repo: Path | Non
 
 
 def _reading_tests(source: str) -> tuple[set[str], set[str]]:
-    spec = importlib.util.spec_from_file_location("_tree_walks", REPO / "tests" / "_tree_walks.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module.reading_tests(source)
+    return _tests_module("_tree_walks").reading_tests(source)
 
 
 def scans_of(reasons: dict[str, str], repo: Path) -> dict[str, dict]:
@@ -189,6 +186,27 @@ def paths_on(platform: str, paths: list[str], scans: dict[str, dict]) -> list[st
 def targets(paths: list[str], scans: dict[str, dict]) -> list[str]:
     """What pytest is given for *paths*: a file, or its tests that read the checkout."""
     return [t for p in paths for t in ([f"{p}::{name}" for name in scans.get(p, {}).get("tests", [])] or [p])]
+
+
+def _tests_module(name: str):
+    """The helper module *name* of tests/, loaded by its path."""
+    spec = importlib.util.spec_from_file_location(name, REPO / "tests" / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def write_every_file(shard: str, out: Path) -> int:
+    """Write shard ``I/N``'s part of every test file of the suite to *out*, one per
+    line: the ``@file`` of a pytest run that loads nothing else."""
+    helper = _tests_module("_shard")
+    index, count = helper.parse_shard(shard)
+    platform = "win32" if sys.platform == "win32" else "linux"
+    part = deal(helper.every_test_file(REPO / "tests"), count, platform)[index - 1]
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text("\n".join(part) + "\n", encoding="utf-8")
+    print(f"shard {shard}: {len(part)} test files")
+    return 0
 
 
 def _run_selector(depth: int, base: str, files: list[str] | None,
@@ -642,6 +660,9 @@ def main(argv: list[str]) -> int:
                            "that runs under either shell")
     mode.add_argument("--collect", type=Path, metavar="DIR",
                       help="verify the shard results in DIR against the --plan file")
+    mode.add_argument("--every-file", nargs=2, metavar=("I/N", "FILE"),
+                      help="write shard I of N of every test file of the suite to FILE, a pytest "
+                           "@file, and run nothing")
     ap.add_argument("--plan", type=Path, metavar="FILE", help="the plan file --plan-out wrote")
     ap.add_argument("--shard-out", type=Path, metavar="DIR",
                     help="with --shard: the directory the shard's ids-I.json goes to")
@@ -650,6 +671,8 @@ def main(argv: list[str]) -> int:
     ap.add_argument("pytest_args", nargs="*", help="arguments after -- are passed to pytest")
     args = ap.parse_args(argv)
 
+    if args.every_file is not None:
+        return write_every_file(args.every_file[0], Path(args.every_file[1]))
     if args.shard_env is not None:
         value = os.environ.get(args.shard_env, "")
         if not value.strip().isdigit():

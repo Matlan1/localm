@@ -249,10 +249,15 @@ jobs:
       - name: Create the results directory
         run: mkdir shard-out
 
+      # Each shard loads only its own test files, dealt evenly by their measured
+      # seconds; the test job checks that the five together loaded every file.
+      - name: Test files of this shard
+        run: python scripts/run_affected_tests.py --every-file ${{ matrix.shard }}/5 shard-out/files-${{ matrix.shard }}.txt
+
       - name: Tests (this shard)
         run: >-
-          python -m pytest -p tests._shard
-          --shard ${{ matrix.shard }}/5
+          python -m pytest "@shard-out/files-${{ matrix.shard }}.txt" -p tests._shard
+          --shard ${{ matrix.shard }}/5 --shard-whole-files
           --shard-ids-out shard-out/ids-${{ matrix.shard }}.json
           --shard-durations-out shard-out/durations-${{ matrix.shard }}.json
           -m "not integration" -n auto --durations=25 -rs
@@ -343,10 +348,10 @@ jobs:
           path: shard-out
 
       # Fails unless all five shards of this OS reported, each job ended in
-      # success, their selections are identical, no test ran in two shards and
-      # their union is the whole selection.
+      # success, no test ran in two shards and together they loaded every test
+      # file of tests/ exactly once.
       - name: Every test ran in exactly one shard
-        run: python -m tests._shard verify shard-out --count 5 --coverage-files
+        run: python -m tests._shard verify shard-out --count 5 --coverage-files --every-file
 
       # TEST-1: the coverage ratchet. pyproject.toml [tool.coverage.report]
       # sets fail_under=78, and `coverage report` reads it, so this step fails

@@ -56,7 +56,9 @@ localm comfy setup                 # provision localm's own ComfyUI - media rout
   llama.cpp backend selects the torch variant: CUDA for NVIDIA, ROCm for AMD, XPU
   for Intel, CPU otherwise - CPU torch runs but is impractically slow for the
   shipped FLUX workflow), and adds only the custom nodes its shipped workflows
-  need (today just city96's GGUF loader, for GGUF image models).
+  need (today just city96's GGUF loader, for GGUF image models). An AMD card comes
+  before Intel graphics in the same PC when AMD publishes a PyTorch for it (RX 6000 or
+  newer); AMD graphics inside a processor come after an Intel card.
 
 Either path can download several GB and take a while; localm tells you which path
 it is running before it starts. A fresh install always starts with clean custom
@@ -229,6 +231,14 @@ the two versions and moves each file it replaces or removes there to
 It only touches the managed instance. By default it does not update ComfyUI's Python
 packages, which can be several GB; pass `--reinstall-requirements` when a new pin
 changed them. They are fetched first too, and put back when the update fails.
+
+A managed ComfyUI an older localm set up on a PC with an AMD card and Intel graphics may
+hold the PyTorch made for Intel, which cannot use the AMD card. localm leaves it in place
+when it updates itself, and says so in `localm comfy status`, `localm doctor` and
+**Settings -> Media**. To switch to AMD's, run `localm comfy update
+--reinstall-requirements`, or tick the box there and press **Update** (several GB).
+Intel's build of Triton goes with it, so that PyTorch does not take it for one that works
+with the AMD card.
 
 The same update is available from **Settings -> Media**: the managed-ComfyUI panel
 shows the installed version next to the version localm ships, an **Update**

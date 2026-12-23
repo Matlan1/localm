@@ -28,6 +28,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
 
+from localm.config import user_command_env
 from localm.debuglog import logger
 
 from .toolchains import LanguageContext, PythonJudge, active_context
@@ -346,7 +347,8 @@ def _run_formatter(argv: list[str], text: str) -> tuple[Optional[str], Optional[
     accept), ``subprocess.TimeoutExpired`` when it did not finish."""
     done = subprocess.run(argv, input=text.encode("utf-8"), capture_output=True,
                           timeout=TOOL_TIMEOUT_S, creationflags=_NO_WINDOW,
-                          cwd=os.path.dirname(argv[0]) or None, check=False)
+                          cwd=os.path.dirname(argv[0]) or None, check=False,
+                          env=user_command_env())
     if done.returncode == 0:
         return None, None
     err = (done.stderr or b"").decode("utf-8", "replace")

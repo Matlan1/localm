@@ -224,6 +224,10 @@ def _check_git(work_dir: Path) -> Check:
     branch = _git(work_dir, "symbolic-ref", "--short", "-q", "HEAD")
     label = (branch.stdout.strip() if branch.returncode == 0
              else "detached HEAD")
+    from .tools.git import repo_runs_programs
+    if repo_runs_programs(work_dir):
+        return Check("git", INFO, f"branch {label}; changes not counted: this "
+                     "repository's configuration or hooks can run programs")
     status = _git(work_dir, "status", "--porcelain")
     if status.returncode != 0:
         return Check("git", WARN,

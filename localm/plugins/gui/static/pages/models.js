@@ -3415,37 +3415,94 @@ export async function runtimeKeepInstalled(installed) {
   refreshBackendInfo();
 }
 
-// What each vendor-specific backend needs, by detected GPU vendor.
-const BACKEND_VENDOR = { cuda: "nvidia", "amd-rocm": "amd", hip: "amd", sycl: "intel", metal: "apple" };
-const VENDOR_NAMES = { nvidia: "NVIDIA", amd: "AMD", intel: "Intel", apple: "Apple" };
+// The last /api/backend payload, null until one arrived.
+let backendInfo = null;
 
-/** Whether installing *wanted* on a machine whose detected GPU vendors are
- *  *vendors* (an array, or one vendor string) needs a warning first: a
- *  vendor-specific backend whose vendor is not among the detected ones.
- *  Unknown hardware (no vendor) never warns. Pure. */
-export function backendVendorMismatch(wanted, vendors) {
-  const needs = BACKEND_VENDOR[wanted];
-  const seen = (Array.isArray(vendors) ? vendors : [vendors]).filter(Boolean);
-  return !!(needs && seen.length && !seen.includes(needs));
+/** The judged row (`builds` of an /api/backend payload) of backend *key*, or
+ *  null when the payload has none. Pure. */
+export function runtimeBuild(data, key) {
+  return ((data && data.builds) || []).find((b) => b.key === key) || null;
 }
 
-/** Run *proceed* after confirming a vendor mismatch, or straight away when
- *  /api/backend shows none (or cannot be read). */
+/** Whether *build* is the sycl build installed on Intel graphics older than the
+ *  ones it is made for: it counts as one that runs here. */
+function keepsOlderSycl(data, build) {
+  return build.reason === "intel-older" && build.key === data.installed;
+}
+
+/** The sentence saying what *build* (a `builds` row of *data*) is for on this
+ *  machine, in the page's language. */
+export function runtimeBuildText(data, build) {
+  const best = data.builds.find((b) => b.verdict === "best");
+  const card = build.card || (build.maker
+    ? t("settings.runtime.unnamedCard", { maker: build.maker }) : t("settings.runtime.noCardName"));
+  const reason = keepsOlderSycl(data, build) ? "intel-older-installed" : build.reason;
+  const text = t(`settings.runtime.reason.${reason}`, { card, first: best ? best.key : "" });
+  return build.found ? text + t("settings.runtime.foundSuffix", { found: build.found }) : text;
+}
+
+/** Word and group the Backend select for this machine from an /api/backend
+ *  payload: the card above it, the builds that run here, then the ones for other
+ *  hardware, in the payload's order; without headings when the card could not be
+ *  read. The selection stays. A payload without `builds` changes nothing. */
+export function syncRuntimeBuilds(data) {
+  const sel = $("runtime-backend"), cardEl = $("runtime-card");
+  if (!sel || !data || !(data.builds || []).length) return;
+  const unread = data.gpu_state === "unknown";
+  const cards = [...(data.cards || []), ...(data.unnamed_cards || [])
+    .map((maker) => t("settings.runtime.unnamedCard", { maker }))];
+  if (cardEl) {
+    cardEl.hidden = !unread && !cards.length;
+    cardEl.textContent = unread ? t("settings.runtime.cardUnread")
+      : t(cards.length > 1 ? "settings.runtime.cards" : "settings.runtime.card",
+        { card: cards.join(", ") });
+  }
+  const chosen = sel.value;
+  const options = new Map([...sel.options].map((o) => [o.value, o]));
+  const groups = { runs: document.createElement("optgroup"), other: document.createElement("optgroup") };
+  groups.runs.label = t("settings.runtime.groupRuns");
+  groups.other.label = t("settings.runtime.groupOther");
+  for (const build of data.builds) {
+    const opt = options.get(build.key);
+    if (!opt) continue;
+    const installed = build.key === data.installed, marks = [];
+    if (build.key === data.requested && !installed) marks.push(t("settings.runtime.markChosen"));
+    if (installed) marks.push(t("settings.runtime.markInstalled"));
+    if (build.verdict === "best" && !unread) marks.push(t("settings.runtime.markRecommended"));
+    opt.textContent = `${build.key} - ${runtimeBuildText(data, build)}`
+      + (marks.length ? ` (${marks.join(", ")})` : "");
+    const other = build.verdict === "other" && !keepsOlderSycl(data, build);
+    (other ? groups.other : unread ? sel : groups.runs).append(opt);
+  }
+  sel.querySelectorAll("optgroup").forEach((g) => g.replaceWith(...g.children));
+  for (const g of [groups.runs, groups.other]) if (g.children.length) sel.append(g);
+  sel.value = chosen;
+}
+/** Word the Backend select again, then the button for what is picked in it. */
+function syncRuntimeCard() {
+  syncRuntimeBuilds(backendInfo);
+  syncRuntimeApply();
+}
+window.addEventListener("localm:backend-info", (e) => {
+  backendInfo = e.detail;
+  syncRuntimeCard();
+});
+document.addEventListener("localm:language", syncRuntimeCard);
+
+/** Run *proceed* after confirming a build made for other hardware than this
+ *  machine's, or straight away when /api/backend judges it otherwise (or cannot
+ *  be read). */
 async function confirmBackendHardware(wanted, proceed) {
-  let vendors = [];
+  let data = null;
   try {
     const r = await fetch("/api/backend", { headers: authHeaders() });
-    if (r.ok) {
-      const d = await r.json();
-      vendors = Array.isArray(d.vendors) ? d.vendors : [d.vendor].filter(Boolean);
-    }
+    if (r.ok) data = await r.json();
   } catch { /* unreadable: treated as unknown hardware */ }
-  if (!backendVendorMismatch(wanted, vendors)) { proceed(); return; }
+  const build = runtimeBuild(data, wanted);
+  if (!build || build.verdict !== "other" || keepsOlderSycl(data, build)) { proceed(); return; }
   confirmDanger(
     t("settings.runtime.mismatchTitle", { wanted }),
-    t("settings.runtime.mismatchBody", {
-      wanted, vendor: vendors.map((v) => VENDOR_NAMES[v] || v).join(" + "),
-      needs: VENDOR_NAMES[BACKEND_VENDOR[wanted]] + " graphics" }),
+    t("settings.runtime.mismatchBody", { wanted, why: runtimeBuildText(data, build) }),
     t("settings.runtime.mismatchConfirm", { wanted }), proceed);
 }
 

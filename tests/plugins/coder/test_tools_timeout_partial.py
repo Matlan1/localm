@@ -110,7 +110,8 @@ class TestRunTestsTimeout:
 
 
 class TestGitTimeout:
-    def test_partial_output_included(self, tmp_path):
+    def test_partial_output_included(self, tmp_path, monkeypatch):
+        monkeypatch.setattr("localm.plugins.coder.tools.git.repo_runs_programs", lambda cwd: False)
         exc = _timeout_exc(output="On branch master")
         with patch_launch(side_effect=exc):
             r = tool_git_status(tmp_path)

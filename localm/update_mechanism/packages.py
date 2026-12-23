@@ -188,14 +188,16 @@ def _staged_path(stage: Path) -> Path:
     return stage.with_name(stage.name + ".json")
 
 
-def note_staged(root, update_id: str, step: str, installed: Iterable[str]) -> None:
+def note_staged(root, update_id: str, step: str, installed: Iterable[str],
+                leaving: Iterable[str] = ()) -> None:
     """Take what another program than uv put into the empty :func:`.mover.stage_folder`
     of *step* as staged: the packages *installed* (canonical names), in place of the
-    ones of these names in the venv. Raises like :func:`stage_packages`."""
+    ones of these names in the venv. The packages *leaving* go without another in their
+    place. Raises like :func:`stage_packages`."""
     venv = mover.venv_of(root, step)
     site = _site(venv)
     stage = stage_folder(root, update_id, step=step)
-    wanted = [(name, "", False) for name, _f in _infos(site, installed)]
+    wanted = [(name, "", False) for name, _f in _infos(site, {*installed, *leaving})]
     staged = _Staged(set(_leaving(venv, site, wanted)), set(installed), set())
     _check_stage(stage, _site(stage), staged)
     staged.write(_staged_path(stage))

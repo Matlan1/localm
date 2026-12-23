@@ -49,7 +49,7 @@ def _prepare(root: Path, update_id: str, uv: str, say: Say) -> dict:
     tree = Path(__file__).resolve().parents[2]
     out: dict = {"format": steps_update.FORMAT, "torch": [], "uv": None, "parts": [], "kept": [], "notes": []}
     plans = {p["name"]: p for p in uc.plan(tree, root, deep=True)}
-    out["notes"] += [p["note"] for p in plans.values() if p["note"] and not p["update"]]
+    out["notes"] += uc.remarks(plans.values())
     runtime = ur.plan(tree, root)
     if runtime["note"] and not runtime["reprovision"]:
         out["notes"].append(runtime["note"])
@@ -221,7 +221,7 @@ def _prepare_comfyui(root: Path, update_id: str, plan: dict, say: Say) -> dict:
         job.own_part(root, update_id, folder)
         prepared = mcu.prepare(steps.Place(folder, update_id), folder, repo=mcu.COMFYUI_REPO,
                                target=mcu.COMFYUI_PINNED_COMMIT, version=None, reinstall=True,
-                               on_progress=say, say=say)
+                               on_progress=say, say=say, keep_torch=True)
     except mcu.PrepareError as e:
         raise PrepareFailed(f"the managed ComfyUI could not be prepared: {e}") from e
     finally:

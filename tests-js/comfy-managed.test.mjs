@@ -650,3 +650,19 @@ test("Reattach to an in-progress setup (installing state): a spinner appears nex
     "spinner shown next to the pill (there is no button in this state)");
   assert.match(win.document.querySelector(".comfy-managed-elapsed").textContent, /still working/i);
 });
+
+test("a PyTorch made for Intel graphics is named above the tick box, a fitting one is not", async () => {
+  const { window: win } = loadAppWithPages({ fetchImpl: makeFetch([], {
+    installed: true, statusExtra: { updatable: true, torch_unfit: { build: "2.16.0+xpu", card: "RX 9070 XT" } } }) });
+  await render(win);
+  const line = win.document.querySelector(".comfy-managed-torch");
+  assert.ok(line, "the line is shown");
+  assert.match(line.textContent, /made for Intel graphics and cannot use your RX 9070 XT/);
+  assert.ok(line.nextElementSibling.classList.contains("comfy-managed-reinstall"), "the tick box follows it");
+
+  const { window: fits } = loadAppWithPages({ fetchImpl: makeFetch([], {
+    installed: true, statusExtra: { updatable: true, torch_unfit: null } }) });
+  await render(fits);
+  assert.equal(fits.document.querySelector(".comfy-managed-torch"), null);
+  assert.ok(fits.document.querySelector(".comfy-managed-reinstall"));
+});
