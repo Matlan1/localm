@@ -12,6 +12,7 @@ from unittest.mock import MagicMock
 from pathlib import Path
 
 from tests.plugins.coder.launch_stub import patch_launch
+from localm.plugins.coder.tools import git as git_tools
 from localm.plugins.coder.tools import (
     _git,
     tool_git_status,
@@ -23,6 +24,13 @@ from localm.plugins.coder.tools import (
 # ---------------------------------------------------------------------------
 #  Helpers
 # ---------------------------------------------------------------------------
+
+@pytest.fixture(autouse=True)
+def _repository_already_judged(request, monkeypatch):
+    """The tests with a mocked git see only the command they are about."""
+    if request.cls is not TestGitIntegration:
+        monkeypatch.setattr(git_tools, "repo_runs_programs", lambda cwd: False)
+
 
 def _make_proc(stdout="", stderr="", returncode=0):
     """Build a mock CompletedProcess."""

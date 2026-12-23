@@ -140,11 +140,11 @@ def _stage_patches(root: Path, staged: Path) -> list:
 
 
 def prepare(place, root: Path, *, repo: str, target: str, version: Optional[str],
-            reinstall: bool, on_progress: ProgressCb, say) -> Prepared:
+            reinstall: bool, on_progress: ProgressCb, say, keep_torch: bool = False) -> Prepared:
     """Prepare the update of the managed ComfyUI at *root* to *target* in *place*
     (``update_mechanism.steps.Place`` of *root*), with its pinned custom nodes and its
-    Python packages when *reinstall*. Changes nothing of the installed one. Raises
-    :class:`PrepareError`."""
+    Python packages when *reinstall*, its PyTorch as in ``managed_comfy_packages.torch_args``
+    with *keep_torch*. Changes nothing of the installed one. Raises :class:`PrepareError`."""
     from localm.update_mechanism import disk, mover, steps
     previous = _rev_parse_head(root)
     if previous is None:
@@ -173,7 +173,7 @@ def prepare(place, root: Path, *, repo: str, target: str, version: Optional[str]
                             else installed) / "requirements.txt"
             out.packages = managed_comfy_packages.prepare(
                 place, mc._venv_python_path(root), requirements, on_progress=on_progress,
-                say=say, run=_run)
+                say=say, run=_run, keep_torch=keep_torch)
         _update_marker(staged, target, version, previous, out.outcomes, installed=installed)
         _leave_to_user(place, installed, staged, out, say)
         steps.plan_staged(root, place.id, mover.TREE, remove=out.removed)
@@ -326,12 +326,14 @@ def update_managed_comfy(cfg: Optional[dict] = None, *, on_progress: ProgressCb 
                          comfyui_repo: Optional[str] = None,
                          target_commit: Optional[str] = None,
                          target_version: Optional[str] = None,
-                         reinstall_requirements: bool = False) -> ProvisionResult:
+                         reinstall_requirements: bool = False,
+                         keep_torch: bool = False) -> ProvisionResult:
     """Advance localm's managed ComfyUI to the pinned commit with the localm patch set
     applied; a failure leaves the previous one.
 
     ``comfyui_repo`` / ``target_commit`` / ``target_version`` are injection points for
-    an offline test; production callers pass none and get the shipped pin. Returns an
+    an offline test; production callers pass none and get the shipped pin. *keep_torch*
+    is for a call the user did not start (:func:`prepare`). Returns an
     honest ProvisionResult: ``status`` is "updated" on success, "noop" when already at
     the pin (patches re-verified), else an error status with the prior install intact."""
     cfg = cfg if cfg is not None else load_config()
@@ -368,8 +370,10 @@ def update_managed_comfy(cfg: Optional[dict] = None, *, on_progress: ProgressCb 
     acquired, busy = _acquire_update_lock()
     if not acquired:
         return _result(False, "busy", busy)
+    from localm.media.managed_comfy_packages import torch_version
     from localm.update_mechanism import steps
     try:
+        torch_was = torch_version(root)
         unsettled = mc.why_managed_comfy_is_unsettled(steps.SETTLE_WAIT_S)
         if unsettled:
             return _result(False, "error",
@@ -378,7 +382,7 @@ def update_managed_comfy(cfg: Optional[dict] = None, *, on_progress: ProgressCb 
             try:
                 prepared = prepare(work, root, repo=repo, target=target,
                                    version=target_version, reinstall=reinstall_requirements,
-                                   on_progress=on_progress, say=_say)
+                                   on_progress=on_progress, say=_say, keep_torch=keep_torch)
             except PrepareError as e:
                 why = str(e) if target == prev_commit else (
                     f"Could not update ComfyUI to {target[:12]}: {e}")
@@ -411,6 +415,9 @@ def update_managed_comfy(cfg: Optional[dict] = None, *, on_progress: ProgressCb 
             msg = (f"Updated localm's managed ComfyUI to ComfyUI {target[:12]} "
                    f"and re-applied localm's patches.")
             status = "updated"
+        torch_now = torch_version(root)
+        if torch_was and torch_now != torch_was:
+            msg += f" PyTorch is now {torch_now} (was {torch_was})."
         if prepared.deps_changed and not reinstall_requirements:
             msg += (" ComfyUI's requirements.txt changed at this pin; if ComfyUI "
                     "misbehaves, re-run with --reinstall-requirements.")

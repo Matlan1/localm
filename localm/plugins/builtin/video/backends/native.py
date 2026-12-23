@@ -562,19 +562,21 @@ def _write_mp4(out_path: Path, result: dict, fps: int) -> None:
     try:
         with av.open(str(tmp), mode="w", format="mp4") as container:
             vs = container.add_stream("libx264", rate=int(fps))
-            vs.width = w - w % 2
-            vs.height = h - h % 2
-            vs.pix_fmt = "yuv420p"
-            vs.options = {"crf": "18"}
+            video = vs.codec_context
+            video.width = w - w % 2
+            video.height = h - h % 2
+            video.pix_fmt = "yuv420p"
+            video.options = {"crf": "18"}
             audio = result.get("audio")
             astream = None
             if audio:
                 astream = container.add_stream("aac", rate=int(audio["sample_rate"]))
-                astream.layout = "mono" if audio["channels"] == 1 else "stereo"
+                astream.codec_context.layout = ("mono" if audio["channels"] == 1
+                                                else "stereo")
             for raw in result["frames"]:
                 img = Image.frombytes(mode, (w, h), raw).convert("RGB")
-                if (vs.width, vs.height) != (w, h):
-                    img = img.crop((0, 0, vs.width, vs.height))
+                if (video.width, video.height) != (w, h):
+                    img = img.crop((0, 0, video.width, video.height))
                 frame = av.VideoFrame.from_image(img)
                 for packet in vs.encode(frame):
                     container.mux(packet)

@@ -311,6 +311,16 @@ MCP `run_coder_task` tool, a scheduled job) never takes `auto_approve` from the
 project. `LOCALCODER.md` at the project root is read without that prompt, as
 project notes, and a skill whose file or folder is a link is refused.
 
+**Git settings can name programs, too.** The settings in a project's own `.git` folder
+can make git start a program: a filter (`git lfs install --local`, `nbstripout`,
+`git-crypt`), a hook, a file monitor. A clone does not bring them, a downloaded archive
+with its `.git` folder does. The coder's own look at a repository (`git_status`,
+`git_diff`, `git_log`, `localm coder doctor`, the check for left-over files) starts none
+of them: where such a setting exists, it refuses or leaves that part out. Before a commit
+or parallel agents, the question names the programs git will start. A run nobody
+watches commits in such a repository only with `--yes`, or where it may run shell
+commands anyway.
+
 ## Model trust boundaries
 
 - **A model name from the API, an MCP client, or a scheduled job must be one

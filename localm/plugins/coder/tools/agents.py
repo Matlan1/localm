@@ -579,9 +579,25 @@ def _drop_empty_child_branch(repo: Path, branch: str, base: str, out: dict) -> N
     out["branch_deleted"] = branch
 
 
-def _finalize_isolated_child(info: dict):
+def unapproved_programs(parent, worktree: Path) -> str:
+    """Why no git may run in a finished child's *worktree*, "" when it may: its
+    git settings now start programs *parent* has no approval for. Without a
+    *parent* nobody approved any."""
+    from .git import git_programs, git_start_note
+    programs = git_programs(worktree)
+    if not programs or (parent is not None and parent.git_programs_allowed(programs, worktree)):
+        return ""
+    return (f"the work was not committed and stays in {worktree}: "
+            f"{git_start_note(programs)} Nobody approved that. Look at that folder's "
+            "git settings before you use git there.")
+
+
+def _finalize_isolated_child(info: dict, parent=None):
     """Teardown closure: commit the child's work, capture its diff, remove its
-    worktree. Runs on the JOB's worker thread; touches no parent state.
+    worktree. Runs on the JOB's worker thread; touches no parent state. A
+    worktree whose git settings start unapproved programs is left as it is
+    (:func:`unapproved_programs`), unless a person approved *parent*'s dispatch,
+    which covers everything the child does.
 
     Branch durable, worktree transient - the same contract dispatch_parallel uses:
     returning a path to a directory we just deleted would be useless, and leaving
@@ -597,6 +613,11 @@ def _finalize_isolated_child(info: dict):
         out: dict = {"branch": info["branch"], "base": base,
                      "worktree": str(worktree), "file_count": 0, "diff": ""}
 
+        refusal = "" if parent is not None and not parent.auto_approve else (
+            unapproved_programs(parent, worktree))
+        if refusal:
+            out["cleanup_warning"] = refusal
+            return out
         msg = f"coder background child '{info['name']}' ({info['run_id']})"
         committed, ok = git_commit_all_in(worktree, msg)
         if not ok:
@@ -749,7 +770,7 @@ def tool_spawn_agent_background(
         job = get_registry().submit(
             lambda: AgentJob(child, full_task, label=name, token=token,
                              fallback=_fallback,
-                             finalize=_finalize_isolated_child(info),
+                             finalize=_finalize_isolated_child(info, _parent_agent),
                              # Attributed to the PARENT's session, not the
                              # child's own agent: the child is an implementation
                              # detail of this call, and the session that asked

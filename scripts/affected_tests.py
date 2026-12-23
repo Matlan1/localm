@@ -259,6 +259,9 @@ _TREE_SCANNERS: dict[str, tuple[tuple[str, ...], str]] = {
         ("localm/update_mechanism/*.py", "localm/_apply_update.py", "localm/update_package.py",
          "localm/updater_components.py", "localm/procs.py", "localm/_home_cfg.py", "localm/filetimes.py"),
         "copies the update program with the modules it takes along and starts the copy"),
+    "tests/plugins/coder/test_child_environment.py": (
+        ("localm/plugins/coder/*.py",),
+        "parses every coder module for program starts that pass no environment"),
     "tests/plugins/coder/test_write_tool_callers.py": (
         _LOCALM_PY, "reads every localm/*.py for callers of the coder's write tools"),
     "tests/test_check_pins.py": (_LOCALM_PY, "greps every tracked localm/*.py for pin-shaped constants"),
@@ -436,10 +439,14 @@ _NOT_TREE_SCANNERS: dict[str, str] = {
     "tests/test_config_reading.py": "loads scripts.report_issue, whose log glob reads the data folder, not the checkout",
     "tests/test_confirm_sdcpp_runtime.py": "reads the sd.cpp pin file only",
     "tests/test_confirm_comfyui_runtime.py": "writes a source record into a ComfyUI tree in tmp_path",
+    "tests/test_comfy_torch_choice.py": "writes a source record into a ComfyUI tree in tmp_path; of the "
+                                        "checkout it uses fixed files and the running code",
     "tests/test_bump_gguf_node_pin.py": "runs the pin scan on a copy in tmp_path",
     "tests/test_dependabot_groups.py": "uses the selector's requirement parsing only",
     "tests/test_run_affected_tests.py": "runs the selector with a stand-in or for one named file",
     "tests/test_affected_tests_conftest.py": "runs the selector on a repository in tmp_path",
+    "tests/test_shard.py": "lists the test files of a folder in tmp_path",
+    "tests/test_tests_since.py": "reads run results with tests/_shard.py, which lists no folder for that",
     "tests/test_rollback_standalone.py": "lists the update backup folder of an install in tmp_path",
     "tests/test_update_watchdog.py": "lists the update backup folder of an install in tmp_path",
     "tests/test_update_all_or_nothing.py": "lists the update backup folder of an install in tmp_path",

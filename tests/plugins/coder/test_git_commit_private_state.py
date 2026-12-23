@@ -154,8 +154,8 @@ def test_repl_history_is_ignored_by_plain_git_add(repo, monkeypatch):
         write_history_file=lambda path: Path(path).write_text("typed secret\n",
                                                               encoding="utf-8"))
     monkeypatch.setitem(sys.modules, "readline", fake)
-    monkeypatch.setattr(atexit, "register", saved.append)
     agent = _make_agent(repo, SessionMode.FULL)
+    monkeypatch.setattr(atexit, "register", saved.append)
     repl._setup_readline(agent)
     assert saved
     saved[0]()
@@ -191,11 +191,12 @@ def test_history_is_not_persisted_when_it_cannot_be_kept_out_of_git(repo, monkey
         set_history_length=lambda *a: None, get_line_buffer=lambda: "",
         write_history_file=lambda path: None)
     monkeypatch.setitem(sys.modules, "readline", fake)
+    agent = _make_agent(repo, SessionMode.FULL)
     monkeypatch.setattr(atexit, "register", saved.append)
 
     def boom(_p):
         raise OSError("read-only")
 
     monkeypatch.setattr(repl, "ensure_private_state_ignored", boom)
-    repl._setup_readline(_make_agent(repo, SessionMode.FULL))
+    repl._setup_readline(agent)
     assert saved == []

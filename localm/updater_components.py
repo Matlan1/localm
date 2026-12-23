@@ -353,10 +353,14 @@ def _extras(root: Path, names) -> list:
 
 _COMFY_INFO = (
     "import json\n"
+    "from localm import hwdetect\n"
     "from localm.media import managed_comfy_fresh as f\n"
-    "spec = f.comfy_torch_spec()\n"
+    "det = hwdetect.detect()\n"
+    "spec = f.comfy_torch_spec(det)\n"
+    "card = getattr(f, 'amd_card', lambda d: '')(det)\n"
     "nodes = [[n.name, n.repo, n.commit] for n in f.required_custom_nodes().nodes]\n"
-    "print(json.dumps({'torch': f.comfy_torch_install_args(spec), 'nodes': nodes}))\n")
+    "print(json.dumps({'torch': f.comfy_torch_install_args(spec), 'nodes': nodes,\n"
+    "                  'vendors': det.vendors, 'card': card}))\n")
 
 
 def _ask_tree(root: Path, argv: list) -> Optional[str]:
@@ -392,8 +396,9 @@ def torch_args(root: Path, backend: str) -> Optional[str]:
 
 def comfy_info(root: Path) -> Optional[dict]:
     """The managed ComfyUI's PyTorch install arguments and pinned custom nodes
-    the tree at *root* chooses on this machine: ``{"torch": [args], "nodes":
-    [[name, repo, commit]]}``, or None when it cannot be asked."""
+    the tree at *root* chooses on this machine, with the makers of its graphics and the
+    name of its AMD card: ``{"torch": [args], "nodes": [[name, repo, commit]],
+    "vendors": [...], "card": name}``, or None when it cannot be asked."""
     from localm import selfcmd
     out = _ask_tree(root, selfcmd.code_argv(_COMFY_INFO))
     if out is None:
@@ -568,7 +573,7 @@ def _current_tag(entries: list, preferred: Optional[str]) -> Optional[str]:
 def _new(name: str) -> dict:
     return {"name": name, "label": LABELS[name], "installed": False, "current": None,
             "target": None, "update": False, "check": False, "items": [], "kept": False,
-            "note": None}
+            "stays": None, "note": None}
 
 
 def _plan_tagged(name: str, staged: Optional[dict], installed_pin: Optional[dict],
@@ -636,25 +641,51 @@ def _comfy_installed(root: Path) -> bool:
             and (root / _COMFY_MARKER).is_file())
 
 
-def _comfy_extra_changes(tree: Path, root: Path) -> Optional[list]:
+def keeps_intel_torch(version: str, torch_args, vendors) -> bool:
+    """Whether an update leaves the installed PyTorch *version* as it is because it is
+    Intel's build ("2.9.1+xpu"), Intel graphics are among the *vendors* of this PC, and
+    *torch_args* (``managed_comfy_fresh.comfy_torch_install_args``) pins another maker's. Only a user's
+    own ``comfy update --reinstall-requirements`` replaces it."""
+    return (version.endswith("+xpu") and "intel" in vendors
+            and any(str(a).startswith("torch==") and not str(a).endswith("+xpu")
+                    for a in torch_args))
+
+
+#: What is said about a PyTorch :func:`keeps_intel_torch` leaves in place.
+INTEL_TORCH_SWITCH = ("it cannot use your {card}. To switch: localm comfy update "
+                      "--reinstall-requirements (downloads several GB)")
+INTEL_TORCH_STATUS = "{build}, made for Intel graphics; " + INTEL_TORCH_SWITCH
+INTEL_TORCH_KEPT = ("kept the PyTorch of the managed ComfyUI ({build}, made for Intel graphics); "
+                    + INTEL_TORCH_SWITCH)
+
+
+def _comfy_extra_changes(tree: Path, root: Path) -> Optional[tuple]:
     """What of the managed ComfyUI at *root* differs from the pinned PyTorch
-    and custom nodes the tree at *tree* chooses: a list of short descriptions,
-    or None when the tree cannot be asked."""
+    and custom nodes the tree at *tree* chooses: a list of short descriptions, and the
+    sentence about a PyTorch that stays (:func:`keeps_intel_torch`) or
+    None. None when the tree cannot be asked."""
     info = comfy_info(tree)
     if info is None:
         return None
-    out = []
+    out: list = []
+    kept = None
     site = site_packages(_comfy_venv(root))
-    pinned = [r for r in _requirements_in(info.get("torch") or []) if "==" in r]
+    torch = info.get("torch") or []
+    pinned = [r for r in _requirements_in(torch) if "==" in r]
     if site is not None and pinned:
-        out += [f"PyTorch: {u}" for u in unsatisfied(pinned, dists(site))]
+        installed = dists(site)
+        build = (installed.get("torch") or {}).get("version") or ""
+        if keeps_intel_torch(build, torch, info.get("vendors") or []):
+            kept = INTEL_TORCH_KEPT.format(build=build, card=info.get("card") or "AMD Radeon")
+        else:
+            out += [f"PyTorch: {u}" for u in unsatisfied(pinned, installed)]
     for name, _repo, commit in info.get("nodes") or []:
         node = root / "custom_nodes" / str(name)
         if node.is_dir():
             head = _git_head(node)
             if head is not None and head != commit:
                 out.append(f"custom node {name}: {head[:12]} (wants {str(commit)[:12]})")
-    return out
+    return out, kept
 
 
 def _plan_comfy(staged: Optional[dict], home, tree: Path, deep: bool) -> dict:
@@ -693,7 +724,8 @@ def _plan_comfy(staged: Optional[dict], home, tree: Path, deep: bool) -> dict:
             out["note"] = ("could not ask this release which PyTorch and custom nodes the "
                            "managed ComfyUI uses; they were left as they are")
         else:
-            changes += extra
+            changes += extra[0]
+            out.update(kept=extra[1] is not None, stays=extra[1], note=extra[1])
     if changes:
         out["update"] = True
         out["items"] = changes
@@ -853,14 +885,15 @@ def plan(staged_root, installed_root, *, home=None, deep: bool = True) -> list:
     *installed_root* (data dir *home*, default the configured one) must do to
     each component, in :data:`ORDER`: a list of ``{"name", "label",
     "installed", "current", "target", "update", "check", "items", "kept",
-    "note"}``.
+    "stays", "note"}``.
 
     ``update`` is True only for an installed component whose installed version
     differs from the staged tree's pin and that the user did not choose
     themselves (``kept`` True, named in ``note``). ``items`` are the sd.cpp
     backends or KoboldCpp builds to install, the PyTorch step's argv lists, or
-    the ComfyUI changes. ``note`` is a one-line, user-facing sentence for the
-    update summary, or None.
+    the ComfyUI changes. ``stays`` is the sentence about a part of an updated
+    component that is left as it is, or None (:func:`remarks`). ``note`` is a
+    one-line, user-facing sentence for the update summary, or None.
 
     The PyTorch stack and the managed ComfyUI's PyTorch and custom nodes are
     decided by running the staged tree's own code (:func:`_ask_tree`); with
@@ -901,6 +934,13 @@ def summary(plans) -> Optional[str]:
     """The notes of *plans* as one line, or None when none has one."""
     notes = [p["note"] for p in plans or [] if p.get("note")]
     return "; ".join(notes) or None
+
+
+def remarks(plans) -> list:
+    """What to say about *plans* besides the updates they make: the note of each one that
+    updates nothing, and what another leaves in place (its ``stays``)."""
+    said = [p.get("stays") if p["update"] else p["note"] for p in plans]
+    return [s for s in said if s]
 
 
 def needs_finish(plans) -> bool:
@@ -2301,6 +2341,8 @@ def _commands(p: dict, root: Path):
         cmd = selfcmd.argv("comfy", "update")
         if '"--reinstall-requirements"' in _tree_text(root, "localm/cli/comfy.py"):
             cmd.append("--reinstall-requirements")
+            if '"--keep-torch"' in _tree_text(root, "localm/cli/comfy.py"):
+                cmd.append("--keep-torch")
         yield cmd
 
 
@@ -2607,7 +2649,7 @@ def finish_pending(*, root=None, home=None, runner: Optional[Callable] = None,
             except OSError as e:
                 _warn("update: could not record which packages the PyTorch step changed: %s; "
                       "a rollback puts back every package that differs", e)
-        rest = summary([p for p in plans if not p["update"]])
+        rest = "; ".join(remarks(plans))
         status.update(state="updated", note="; ".join(
             ("updated the " + p["label"] + (f": {p['current']} -> {p['target']}"
                                             if p["name"] in ("sdcpp", "koboldcpp", "uv")

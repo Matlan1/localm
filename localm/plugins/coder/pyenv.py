@@ -32,6 +32,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
+from localm.config import user_command_env
+
 PROJECT_VENV_NAMES = (".venv", "venv", "env", ".env")
 
 _PROBE_TIMEOUT_S = 15
@@ -94,7 +96,8 @@ def _probe_has_pytest(exe: str) -> bool:
         done = subprocess.run(
             [exe, "-I", "-c", "import pytest"], stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            timeout=_PROBE_TIMEOUT_S, creationflags=flags, check=False)
+            timeout=_PROBE_TIMEOUT_S, creationflags=flags, check=False,
+            env=user_command_env())
         ok = done.returncode == 0
     except (OSError, subprocess.SubprocessError):
         ok = False

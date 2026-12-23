@@ -593,7 +593,15 @@ export function buildSettingControl(field) {
           box.appendChild(row);
           return check;
         });
-        read = () => boxes.filter((c) => c.checked).map((c) => c.value);
+        // A saved order other than the options' own stays: newly ticked options
+        // go behind the saved ones, Wikipedia last.
+        const at = (v) => field.options.indexOf(v);
+        const saved = (Array.isArray(value) ? value : []).filter((v) => at(v) >= 0);
+        const place = (c) => (c.value === "wikipedia" ? Infinity
+          : saved.includes(c.value) ? saved.indexOf(c.value) : saved.length + at(c.value));
+        const inOrder = saved.every((v, i) => i === 0 || at(saved[i - 1]) < at(v))
+          ? boxes : [...boxes].sort((x, y) => place(x) - place(y));
+        read = () => inOrder.filter((c) => c.checked).map((c) => c.value);
         const write = (v) => {
           for (const c of boxes) c.checked = Array.isArray(v) && v.includes(c.value);
           markSettingDirty(boxes[0]);
@@ -3688,6 +3696,11 @@ export async function renderManagedComfyPanel(host, toggleFields) {
       // The blocking reason as TEXT, not only a hover title - a disabled button with
       // no visible explanation is exactly the opaque dead end this route exists to fix.
       host.appendChild(el("div", "sub", st.update_blocked_reason));
+    }
+
+    if (st.torch_unfit) {
+      host.appendChild(el("div", "sub comfy-managed-torch",
+        t("settings.comfy.torchUnfit", { card: st.torch_unfit.card })));
     }
 
     const deps = el("label", "comfy-managed-reinstall");
