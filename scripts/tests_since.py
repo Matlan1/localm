@@ -289,6 +289,7 @@ def passed_at(sha: str, runs: list[dict], repo: str, api=_api) -> dict | None:
     inherited: set[str] = set()
     cured: set[str] = set()
     whole: set[str] = set()
+    scanned: set[str] = set()
     known: set[str] = set()
     finished = False
     unfinished: set[str] = set()
@@ -305,6 +306,7 @@ def passed_at(sha: str, runs: list[dict], repo: str, api=_api) -> dict | None:
                 for name in OSES}
         owed_failures |= set(plan.get("failed", []))
         inherited |= set(plan.get("red", []))
+        scanned |= set(plan.get("scans", {}))
         for name in OSES:
             owed[name] |= here[name]
             done[name] |= set(plan.get("done", {}).get(name, []))
@@ -334,9 +336,12 @@ def passed_at(sha: str, runs: list[dict], repo: str, api=_api) -> dict | None:
                 except Refused:
                     named = set()
                 failed |= named
-            if conclusion != "success":
-                unfinished.add(os_name)
             results = files.get(f"results-{index}.jsonl")
+            # Whether every test of the shard ran; without results only that counts.
+            complete = conclusion == "success" or (results is None and conclusion == "failure"
+                                                   and bool(named) and _ran_all(log, len(selected)))
+            if not complete:
+                unfinished.add(os_name)
             if results is not None:
                 # Every test that has a result counts, however the job ended.
                 passed, broken = outcomes(results)
@@ -345,18 +350,21 @@ def passed_at(sha: str, runs: list[dict], repo: str, api=_api) -> dict | None:
                 red |= broken
                 finished = finished or bool(passed or broken)
                 continue
-            # A shard without one counts when it ran every test.
+            if not complete:
+                continue
             if conclusion == "failure":
-                if not named or not _ran_all(log, len(selected)):
-                    continue
                 whole |= named
-                unfinished.discard(os_name)
-            if conclusion in ("success", "failure") and ids:
+            if ids:
                 finished = True
                 done[os_name] |= selected
     if not finished:
         return None
-    red |= inherited - cured
+    if known >= set(OSES):
+        # A test that is no longer collected cannot pass: it is forgotten.
+        collected = set().union(*seen.values())
+        judged = {i.split("::")[0] for i in collected} - scanned
+        inherited = {i for i in inherited if i in collected or i.split("::")[0] not in judged}
+    red |= {i for i in inherited - cured if i.split("::")[0] in plan_paths}
     failed |= {i.split("::")[0] for i in red}
     for name in OSES:
         done[name] = {i for i in done[name] if i not in red and i.split("::")[0] not in whole}

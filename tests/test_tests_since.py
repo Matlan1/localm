@@ -767,3 +767,22 @@ def test_the_verdict_names_what_failed_before_and_passes_now(tmp_path, monkeypat
     monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
     assert rat.collect(tmp_path, plan, "success") == 0
     assert f"Failed before, pass now: {A2}\n" in capsys.readouterr().out
+
+
+def test_an_inherited_failed_test_that_is_gone_is_forgotten():
+    api = _gate_runs({SHA: _both(("success", [A1], ""), ("success", [B1], ""))}, _PLAN)
+
+    def inherited(path, **kwargs):
+        if path.endswith("/1000/zip"):
+            return _zip("plan.json", {"mode": "selected", "paths": _PLAN,
+                                      "red": ["tests/test_a.py::renamed_since", "tests/test_gone.py::x"]})
+        return api(path, **kwargs)
+    left = ts.passed_at(SHA, [{"id": 1}], "o/r", inherited)
+    assert (left["red"], left["failed"]) == (set(), set())
+
+
+def test_a_shard_that_ran_everything_does_not_finish_another_shard():
+    ran_all = ("failure", [B1], "FAILED tests/test_b.py::three - boom\n== 1 failed in 1.0s ==\n")
+    commit = {("ubuntu-latest", 1): ("cancelled", [B1], ""), ("ubuntu-latest", 2): ran_all,
+              ("windows-latest", 1): ("success", [A1, B1], ""), ("windows-latest", 2): ("success", [A2], "")}
+    assert "tests/test_a.py" in _passed(commit)["carried"]

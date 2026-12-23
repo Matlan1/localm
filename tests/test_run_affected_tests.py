@@ -747,7 +747,8 @@ def test_a_shard_runs_the_plan_selection_with_the_shard_plugin(rat, repo, monkey
     run_pytest.assert_called_once_with(
         ["tests/test_a.py", "tests/sub/test_b.py", "-m", "not integration", "-n", "auto", "-x"],
         ["-p", "tests._shard", "--shard", "1/1", "--shard-whole-files", "--shard-ids-out",
-         str((repo / "shard-out" / "ids-1.json").resolve())])
+         str((repo / "shard-out" / "ids-1.json").resolve()), "--shard-results-out",
+         str((repo / "shard-out" / "results-1.jsonl").resolve())])
     assert "shard 1/1" in text and "-p tests._shard --shard 1/1" in text
 
 
