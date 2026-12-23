@@ -29,6 +29,11 @@ def _truncate_body(body: str) -> str:
     return body[:_MAX_PREFILL_BODY] + "\n\n... (truncated - see the saved report file)"
 
 
+def mail_is_cut(body: str) -> bool:
+    """True when ``mailto_url`` puts only the start of *body* into the mail."""
+    return len(_br._scrub_secrets(body)) > _MAX_PREFILL_BODY
+
+
 def mailto_url(summary: str, body: str, kind: str = "bug") -> str:
     """A ``mailto:`` link to MAINTAINER_EMAIL whose subject (prefixed
     ``localm <kind>:``) and body are *summary* and *body* after ``_scrub_secrets``, the body truncated to
@@ -434,10 +439,11 @@ def _check_deadline(deadline) -> None:
 
 
 def _call_timeout(timeout: float, deadline) -> float:
-    """The socket timeout of one request: *timeout*, or what is left before *deadline*."""
+    """The socket timeout of one request: *timeout* without a *deadline*, else what
+    is left before it."""
     if deadline is None:
         return timeout
-    return max(1.0, min(timeout, deadline - time.monotonic()))
+    return max(1.0, deadline - time.monotonic())
 
 
 def _status_in(err) -> Optional[int]:
@@ -571,7 +577,7 @@ def attachments_supported(url: Optional[str] = None, token: Optional[str] = None
             result = (False, "The bug-report server has reached its file storage limit for now. "
                              "Reports without files still send." if full
                       else "The bug-report server cannot store files right now.")
-            _CAPABILITY[url] = (time.monotonic(), result, [])
+            _CAPABILITY[url] = (time.monotonic(), result, [], None)
             return result
         listed = reply.get("types")
         types = [t for t in listed if isinstance(t, str)] if isinstance(listed, list) else []
@@ -592,8 +598,28 @@ def attachments_supported(url: Optional[str] = None, token: Optional[str] = None
         result = (False, "The bug-report server cannot store files yet.")
     else:
         return (False, f"The bug-report server answered HTTP {int(status)} when asked about files.")
-    _CAPABILITY[url] = (time.monotonic(), result, types)
+    most = reply.get("max_files") if int(status) == 200 else None
+    _CAPABILITY[url] = (time.monotonic(), result, types,
+                        most if isinstance(most, int) else None)
     return _for_kind(result, types, kind)
+
+
+def server_cannot_take(count: int, url: Optional[str] = None,
+                       token: Optional[str] = None) -> bool:
+    """True only when the bug-report server answered that it cannot take *count*
+    text files with one report; False when it can, when none is configured and
+    when it could not be asked. Never raises."""
+    if url is None or token is None:
+        cfg_url, cfg_token = _br.upload_config()
+        url = cfg_url if url is None else url
+        token = cfg_token if token is None else token
+    if not url:
+        return False
+    supported, _reason = attachments_supported(url, token, kind="text")
+    hit = _CAPABILITY.get(url)
+    if not hit or time.monotonic() - hit[0] >= _CAPABILITY_TTL_S:
+        return False
+    return not supported or (hit[3] is not None and count > hit[3])
 
 
 _KIND_TYPES = {"image": ("image/png", "image/jpeg"), "text": ("text/plain",)}

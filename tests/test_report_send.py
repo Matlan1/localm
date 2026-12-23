@@ -1,0 +1,185 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Sending a report built in sections: the parts that go as files, a server that
+cannot take them, the edit route, and what the terminal says."""
+
+from __future__ import annotations
+
+import json
+from unittest.mock import MagicMock
+
+import pytest
+from fastapi.testclient import TestClient
+
+from localm import bugreport
+from localm.bugreport import consent, persistence, transport
+from localm.inference.http_server import create_app
+
+URL = "https://proxy.example"
+ERROR_LINE = "12:00 ERROR quorvat decoder stopped"
+
+
+@pytest.fixture(autouse=True)
+def _state(monkeypatch):
+    transport._CAPABILITY.clear()
+    transport._FILE_KEYS.clear()
+    bugreport.STAGED.clear()
+    monkeypatch.setattr(transport, "refuse_when_network_off", lambda *a, **k: None)
+    monkeypatch.setattr(bugreport, "upload_config", lambda: (URL, "tok"))
+    yield
+    transport._CAPABILITY.clear()
+    transport._FILE_KEYS.clear()
+
+
+class Server:
+    """A fake bug-report server behind the uploader."""
+
+    def __init__(self, *, caps=200, max_files=11, file_status=201):
+        self.caps, self.max_files, self.file_status = caps, max_files, file_status
+        self.files: dict = {}
+        self.reports: list = []
+
+    def __call__(self, url, data, headers, timeout):
+        if url.endswith("/attachments") and data is None:
+            if self.caps is None:
+                raise bugreport.LocalmError("down", reason="down", stage="unreachable", hint="down")
+            return self.caps, json.dumps({"ok": True, "types": ["text/plain"], "sweep_age_hours": 1,
+                                          "max_files": self.max_files})
+        if url.endswith("/attachments"):
+            if self.file_status != 201:
+                return self.file_status, "{}"
+            key = f"{len(self.files) + 1:032x}"
+            self.files[key] = (headers["X-Localm-Name"], data)
+            return 201, json.dumps({"ok": True, "key": key})
+        self.reports.append(json.loads(data))
+        return 201, json.dumps({"ok": True, "url": "https://github.com/x/y/issues/9"})
+
+
+@pytest.fixture
+def server(monkeypatch):
+    def use(**kw):
+        fake = Server(**kw)
+        monkeypatch.setattr(transport, "_urllib_opener", fake)
+        return fake
+    return use
+
+
+def _saved(log=ERROR_LINE):
+    sections = bugreport.build_sections("decoder stopped", context={"recent_log_tail": log})
+    text = bugreport.render_report(sections)
+    return persistence.save_report(text, sections=sections), text
+
+
+def _send(path, text):
+    return bugreport.upload_saved_report("decoder stopped", path, text)
+
+
+def _file_texts(fake):
+    return {name: data.decode("utf-8") for name, data in fake.files.values()}
+
+
+def test_the_log_goes_as_a_file_and_not_in_the_issue(server):
+    fake = server()
+    path, text = _saved()
+    _send(path, text)
+    assert ERROR_LINE not in fake.reports[0]["body"]
+    assert ERROR_LINE in _file_texts(fake)["log.txt"]
+    assert [a["name"] for a in fake.reports[0]["attachments"]] == ["log.txt"]
+
+
+@pytest.mark.parametrize("kw", [{"caps": 404}, {"max_files": 0}, {"caps": None, "file_status": 404}])
+def test_a_server_without_files_gets_a_report_that_fits_whole_in_the_issue(server, kw):
+    fake = server(**kw)
+    path, text = _saved()
+    _send(path, text)
+    assert ERROR_LINE in fake.reports[0]["body"]
+    assert "attachments" not in fake.reports[0] and not fake.files
+
+
+@pytest.mark.parametrize("kw", [{"caps": 404}, {"max_files": 0}, {"caps": None, "file_status": 404}])
+def test_a_server_without_files_is_sent_nothing_when_the_report_does_not_fit(server, kw):
+    fake = server(**kw)
+    path, text = _saved("\n".join([ERROR_LINE] * 3000))
+    with pytest.raises(bugreport.LocalmError) as caught:
+        _send(path, text)
+    assert not fake.reports
+    assert caught.value.stage == "parts_unsupported"
+    assert "Remove the log and freeze lists" in caught.value.hint
+
+
+def test_a_server_that_could_not_be_asked_still_gets_the_files(server):
+    fake = server(caps=None)
+    path, text = _saved()
+    _send(path, text)
+    assert "log.txt" in _file_texts(fake)
+
+
+def test_the_terminal_says_how_long_the_report_is_and_what_goes_as_files(server, capsys):
+    server()
+    path, text = _saved()
+    consent.offer_to_send("decoder stopped", path, text, auto_send=True)
+    out = " ".join(capsys.readouterr().out.split())
+    assert "characters in the public issue" in out
+    assert "as files (log.txt)" in out
+
+
+def test_a_nul_or_broken_character_does_not_stop_the_report_being_saved():
+    path, text = _saved("12:00 ERROR a\x00b\udc80c")
+    assert path is not None
+    assert "12:00 ERROR ab?c" in path.read_text(encoding="utf-8")
+
+
+# ------------------------------- the edit route ------------------------------
+
+_SHELL = "shell"
+
+
+def _client():
+    engine = MagicMock()
+    engine.display_name = "stub-model"
+    engine.is_loaded = True
+    app = create_app(engine)
+    app.state.shell_token = _SHELL
+    return TestClient(app, raise_server_exceptions=False)
+
+
+def _draft(client):
+    hdrs = {"Authorization": f"Bearer {_SHELL}"}
+    saved = client.post("/api/bug-report", headers=hdrs,
+                        json={"description": "loading a model"}).json()
+    return hdrs, saved
+
+
+def test_the_edit_route_saves_the_boxes_under_the_same_headings():
+    with _client() as c:
+        hdrs, saved = _draft(c)
+        texts = [s["text"] for s in saved["sections"]]
+        texts[1] = "I typed this instead"
+        r = c.post("/api/bug-report/edit", headers=hdrs, json={
+            "filename": saved["filename"], "sha256": saved["report_sha256"], "texts": texts})
+        data = r.json()
+        assert r.status_code == 200, data
+        assert data["text_changed"] is False
+        assert [s["heading"] for s in data["sections"]] == [s["heading"] for s in saved["sections"]]
+        assert data["sections"][1]["text"] == "I typed this instead"
+
+
+def test_the_edit_route_says_when_cleaning_changed_a_text():
+    with _client() as c:
+        hdrs, saved = _draft(c)
+        texts = [s["text"] for s in saved["sections"]]
+        texts[1] = "my key is api_key=" + "sk-" + "q" * 30
+        data = c.post("/api/bug-report/edit", headers=hdrs, json={
+            "filename": saved["filename"], "sha256": saved["report_sha256"], "texts": texts}).json()
+        assert data["text_changed"] is True
+        assert "q" * 30 not in data["report_markdown"]
+
+
+@pytest.mark.parametrize("change,status", [({"sha256": "0" * 64}, 409), ({"texts": ["one"]}, 400),
+                                           ({"filename": "../x.md"}, 400)])
+def test_the_edit_route_refuses_what_is_not_the_shown_draft(change, status):
+    with _client() as c:
+        hdrs, saved = _draft(c)
+        body = {"filename": saved["filename"], "sha256": saved["report_sha256"],
+                "texts": [s["text"] for s in saved["sections"]], **change}
+        assert c.post("/api/bug-report/edit", headers=hdrs, json=body).status_code == status
+        assert persistence.read_saved_report(saved["filename"])

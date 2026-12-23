@@ -3117,6 +3117,7 @@ export const I18N_EN = {
   "settings.bug.previewLabel": "Bug report to send",
   "settings.bug.confirmSendButton": "Send this report",
   "settings.bug.cancelSendButton": "Don't send",
+  "settings.bug.dropFilesButton": "Remove log and freeze lists, then send",
   "settings.bug.sendAnywayButton": "Send anyway",
   "settings.bug.sendAnywayHelp":
     "Network access is off. Send anyway makes one connection to the bug-report server to send this report only. Network access stays off.",

@@ -15,6 +15,7 @@ from typing import Callable, Optional, Sequence, TypeGuard
 from localm.bugreport.attachments import (
     REPORT_MAX_CHARS, Attachment, AttachmentRefused, load_files, file_line, file_lines,
     remove_sidecar, save_sidecar, sidecar_dir)
+from localm.bugreport.errors import LocalmError
 from localm.bugreport.logs import _recent_hang_traces_result, _recent_log_tail_result
 from localm.bugreport.assembly import (
     FEEDBACK_KINDS, _strip_report_footer, build_feedback, build_feedback_edit, build_sections,
@@ -56,6 +57,41 @@ def split_for_upload(path: Optional[Path], text: str) -> tuple:
                              "a part of the report") for name, data in files]
 
 
+#: Said when the server cannot take the files and the whole text does not fit the issue.
+PARTS_UNSUPPORTED_HINT = ("This bug-report server cannot take files. Remove the log and freeze "
+                          "lists and send, or download the report and email it.")
+
+
+def upload_saved_report(title: str, path: Optional[Path], text: str, files: Sequence = (), *,
+                        url: Optional[str] = None, token: Optional[str] = None,
+                        **send) -> dict:
+    """Send the report *text* saved at *path* with the user's *files*; the parts
+    ``split_for_upload`` cuts off go as further files. To a server that cannot
+    take them the whole text goes in the issue when it fits. *send* is passed to
+    ``upload_report``, whose result is returned. Raises LocalmError (stage
+    ``parts_unsupported``) when it does not fit, and whatever ``upload_report``
+    raises."""
+    issue_text, parts = split_for_upload(path, text)
+    files = list(files)
+
+    def _send(body: str, attached: list) -> dict:
+        return _br.upload_report(title, body, url=url, token=token, attachments=attached, **send)
+
+    if not parts:
+        return _send(issue_text, files)
+    if not _br.server_cannot_take(len(files) + len(parts), url, token):
+        try:
+            return _send(issue_text, files + parts)
+        except LocalmError as e:
+            if e.stage != "attachments_unsupported":
+                raise
+    if layout.utf16_len(_strip_report_footer(text)) <= layout.ISSUE_CHARS:
+        return _send(text, files)
+    raise LocalmError("the bug-report server cannot take files",
+                      reason="the report does not fit the issue without them",
+                      stage="parts_unsupported", hint=PARTS_UNSUPPORTED_HINT)
+
+
 def report_sections(path: Path, text: str) -> Optional[list]:
     """The sections of the report *text* saved at *path*, or None when localm kept
     no headings for it."""
@@ -85,7 +121,7 @@ def save_edited_report(filename: str, texts: list, *,
         if sections is None or len(sections) != len(texts):
             raise ValueError("the report has no such sections")
         for section, text in zip(sections, texts, strict=True):
-            text = text.replace("\x00", "").encode("utf-8", "replace").decode("utf-8")
+            text = layout.clean(text)
             section.text = _br._scrub_secrets(scrub(text) if scrub is not None else text)
         files = load_files(old, before)
         path = _br.save_report(render_report(sections), sections=sections)

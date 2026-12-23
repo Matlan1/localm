@@ -80,12 +80,13 @@ def _strip_unreleased(markdown: str) -> str:
     return "".join(ln for ln in kept if not _UNRELEASED_LINKDEF.match(ln))
 
 
-async def _saved_report_response(save, show, what: str) -> dict:
+async def _saved_report_response(save, show, what: str, *, operator: bool = False) -> dict:
     """Run *save* (blocking; returns the saved path or None) off the event loop and
     return the save routes' response: the file's name, path and text, with the
     digest the send route checks. When the file cannot be read back, its text and
     digest are left out. HTTPException 500 when nothing was saved, 504 when saving
-    took too long, both naming *what* was being saved."""
+    took too long, both naming *what* was being saved. A report with sections
+    carries ``can_send_anyway`` when Network access is off and *operator* is True."""
     from localm import bugreport
     try:
         path = await run_in_threadpool_bounded(save, timeout=_BUG_REPORT_SAVE_TIMEOUT_S)
@@ -107,6 +108,9 @@ async def _saved_report_response(save, show, what: str) -> dict:
     if sections is not None:
         result["sections"] = [{"heading": s.heading, "text": s.text, "place": s.place,
                                "fenced": s.fenced} for s in sections]
+        from localm import config
+        if operator and config.network_mode() == "off":
+            result["can_send_anyway"] = True
     return result
 
 
@@ -230,7 +234,8 @@ def register(app: FastAPI, ctx) -> None:
                 scrub=None if show is str else show, attachments=attached)
 
         try:
-            result = await _saved_report_response(_save, show, "bug report")
+            result = await _saved_report_response(_save, show, "bug report",
+                                                  operator=_hs.caller_is_operator(request))
         except bugreport.AttachmentRefused as e:
             raise HTTPException(400, e.reason) from e
         folder = bugreport.saved_files_folder(result["filename"]) if result.get("filename") else None
@@ -481,7 +486,8 @@ def register(app: FastAPI, ctx) -> None:
                                                 scrub=None if show is str else show)
 
         try:
-            result = await _saved_report_response(_save, show, "bug report")
+            result = await _saved_report_response(_save, show, "bug report",
+                                                  operator=_hs.caller_is_operator(request))
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
         result["text_changed"] = [s["text"].rstrip("\n") for s in result.get("sections", [])] != [
@@ -541,16 +547,16 @@ def register(app: FastAPI, ctx) -> None:
             raise HTTPException(409, e.reason) from e
         # With pictures the send has its own deadline (send_budget_s), and the offload
         # waits five seconds longer so that deadline, not this clock, ends the send.
-        upload_budget = (bugreport.send_budget_s(pictures) + 5.0 if pictures
+        saved = bugreport.saved_report_path(filename)
+        _, parts = await asyncio.to_thread(bugreport.split_for_upload, saved, text)
+        upload_budget = (bugreport.send_budget_s(pictures + parts) + 5.0 if pictures or parts
                          else _BUG_REPORT_UPLOAD_TIMEOUT_S)
 
         # Off the event loop: a blocking HTTPS POST to the upload proxy on
         # upload_report's own 15s socket timeout.
         def _upload():
-            issue_text, parts = bugreport.split_for_upload(
-                bugreport.saved_report_path(filename), text)
-            return bugreport.upload_report(title, issue_text, send_anyway=send_anyway, kind=kind,
-                                           attachments=pictures + parts)
+            return bugreport.upload_saved_report(title, saved, text, pictures,
+                                                 send_anyway=send_anyway, kind=kind)
 
         try:
             up = await run_in_threadpool_bounded(_upload, timeout=upload_budget)

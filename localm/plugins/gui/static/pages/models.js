@@ -2209,6 +2209,7 @@ function _showBugReview(sections) {
     }
   } else {
     _showBugSendAnyway(false);
+    _showBugDropFiles(false);
     if (panel) panel.hidden = true;
     showReviewFiles(null);
     if ($("bug-preview")) $("bug-preview").replaceChildren();
@@ -2222,6 +2223,33 @@ function _showBugReview(sections) {
 function _showBugSendAnyway(show) {
   const box = $("bug-anyway");
   if (box) box.hidden = !show;
+}
+
+// The offer to send without the log and freeze lists, for a server that cannot
+// take files.
+function _showBugDropFiles(show) {
+  const button = $("bug-drop-files"), confirm = $("bug-confirm-send");
+  if (button) button.hidden = !show;
+  if (confirm) confirm.hidden = show;
+}
+
+// Empty the boxes that go as files, then send.
+function dropBugFilesAndSend() {
+  const rep = _reviewedBugReport;
+  if (!rep) return;
+  const parts = [...$("bug-preview").children];
+  rep.sections.forEach((s, i) => {
+    const area = parts[i] && parts[i].querySelector("textarea");
+    if (area && _BUG_FILES[s.place]) area.value = "";
+  });
+  _countBugSections(rep.sections);
+  sendReviewedBugReport(false, rep);
+}
+
+// Lock or unlock every box of the report on review.
+function _lockBugSections(locked) {
+  for (const area of $("bug-preview") ? $("bug-preview").querySelectorAll("textarea") : [])
+    area.readOnly = locked;
 }
 
 function _clearBugFields() {
@@ -2298,6 +2326,7 @@ export async function submitBugReport(review) {
         sections: data.sections };
       _showBugReview(data.sections);
       showReviewFiles(sentFiles);
+      _showBugSendAnyway(data.can_send_anyway === true);
       if (out) {
         out.hidden = false;
         out.textContent = t("settings.bug.reviewPrompt", { where }) + filesNote;
@@ -2333,9 +2362,11 @@ export async function sendReviewedBugReport(isRetry = false, rep = _reviewedBugR
   anyway = false) {
   if (!rep || rep !== _reviewedBugReport) return;
   const buttons = ["bug-confirm-send", "bug-cancel-send", "bug-retry", "bug-send", "bug-upload",
-    "bug-send-anyway"].map((id) => $(id)).filter(Boolean);
+    "bug-send-anyway", "bug-drop-files"].map((id) => $(id)).filter(Boolean);
   for (const b of buttons) b.disabled = true;
+  _lockBugSections(true);
   _showBugSendAnyway(false);
+  _showBugDropFiles(false);
   const out = $("bug-result");
   try {
     if (!await _saveBugEdits(rep, out)) return;
@@ -2358,7 +2389,8 @@ export async function sendReviewedBugReport(isRetry = false, rep = _reviewedBugR
     }
     const sent = !!data.uploaded;
     const uploadFailed = !sent && data.upload_error && !data.rate_limited;
-    const refused = data.upload_stage === "not_filed" || data.upload_stage === "network_off";
+    const refused = ["not_filed", "network_off", "parts_unsupported"].includes(data.upload_stage);
+    _showBugDropFiles(!sent && data.upload_stage === "parts_unsupported");
     _showBugActions({ retry: !sent && !refused, download: !sent && !!_lastBugReport });
     _showBugSendAnyway(!sent && data.upload_stage === "network_off" && data.can_send_anyway === true);
     if (out) {
@@ -2394,6 +2426,7 @@ export async function sendReviewedBugReport(isRetry = false, rep = _reviewedBugR
     toast(t("settings.bug.fileFailed", { message: e.message }), true);
   } finally {
     for (const b of buttons) b.disabled = false;
+    _lockBugSections(false);
   }
 }
 
@@ -2551,6 +2584,7 @@ if ($("bug-retry")) $("bug-retry").onclick = () => sendReviewedBugReport();
 if ($("bug-send-anyway")) $("bug-send-anyway").onclick = () =>
   sendReviewedBugReport(false, _reviewedBugReport, true);
 if ($("bug-download")) $("bug-download").onclick = () => downloadBugReport();
+if ($("bug-drop-files")) $("bug-drop-files").onclick = () => dropBugFilesAndSend();
 
 // Release notes longer than this (characters or lines) start collapsed behind
 // "Show all".

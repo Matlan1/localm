@@ -36,6 +36,14 @@ class Section:
     place: str = ISSUE
     fenced: bool = False
 
+    def __post_init__(self) -> None:
+        self.heading, self.text = clean(self.heading), clean(self.text)
+
+
+def clean(text: str) -> str:
+    """*text* without NUL characters and with broken Unicode replaced."""
+    return text.replace("\x00", "").encode("utf-8", "replace").decode("utf-8")
+
 
 def _body(section: Section, headings: set) -> str:
     """The text of *section* as written: heading lines quoted with ``> ``, the

@@ -1839,6 +1839,7 @@
   "settings.bug.previewLabel": "Zu sendender Fehlerbericht",
   "settings.bug.confirmSendButton": "Diesen Bericht senden",
   "settings.bug.cancelSendButton": "Nicht senden",
+  "settings.bug.dropFilesButton": "Protokoll und Hänger-Listen entfernen, dann senden",
   "settings.bug.sendAnywayButton": "Trotzdem senden",
   "settings.bug.sendAnywayHelp": "Der Netzwerkzugriff ist aus. Trotzdem senden baut eine Verbindung zum Fehlerbericht-Server auf, nur um diesen Bericht zu senden. Der Netzwerkzugriff bleibt aus.",
   "settings.bug.reviewPrompt": "Gespeichert: {where}  -  prüfen Sie ihn unten und drücken Sie dann Diesen Bericht senden.",
