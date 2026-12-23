@@ -231,7 +231,8 @@ def classify(text: str, code: int, platform: str | None = None) -> str:
     def errno(kind: str) -> bool:
         return any(f"(os error {n})" in blob for n in numbers[kind])
 
-    if re.search(r"Call to `[^`]*build[^`]*` failed", blob) or has("Build failures usually indicate"):
+    if (any("build" in name for name in re.findall(r"Call to `([^`]*)` failed", blob))
+            or has("Build failures usually indicate")):
         return "build"
     if has("invalid peer certificate: UnknownIssuer"):
         return "cert_unknown_issuer"
@@ -299,8 +300,16 @@ def _package(blob: str) -> str:
     return re.split(r" @ |==", name)[0].strip().rstrip(".")
 
 
+def _renamed_onto(blob: str) -> str:
+    """The destination in "rename file from X to Y: ...", or ""."""
+    at = blob.find("rename file from ")
+    to = blob.find(" to ", at + 1) if at >= 0 else -1
+    end = blob.find(": ", to + 4) if to >= 0 else -1
+    return blob[to + 4:end] if end >= 0 else ""
+
+
 def _error_path(blob: str) -> str:
-    path = (_first(r"rename file from .+? to (.+?): ", blob)
+    path = (_renamed_onto(blob)
             or _first(r"(?:remove (?:file|directory)|persist temporary file to|copy to|create directory|"
                    r"open file|write to file) `([^`]+)`", blob)
             or _first(r'at path "([^"]+)"', blob))

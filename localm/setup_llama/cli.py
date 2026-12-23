@@ -116,7 +116,8 @@ def _keeps_failure(command):
                     or _sl._provisioned_backend(_sl._repo_runtime_lib()) == "custom")
 
         # Everything printed is also written unwrapped, so no path is split.
-        kept = SafeConsole(file=io.StringIO(), width=4096, force_terminal=False, highlight=False)
+        printed = io.StringIO()
+        kept = SafeConsole(file=printed, width=4096, force_terminal=False, highlight=False)
         previous = console.__dict__.get("print")
         show = console.print
 
@@ -125,7 +126,7 @@ def _keeps_failure(command):
             kept.print(*objects, **options)
 
         def failed(code, error: str = "") -> None:
-            _record_failure(log, code, kept.file.getvalue(), own_build(), from_dir, error)
+            _record_failure(log, code, printed.getvalue(), own_build(), from_dir, error)
 
         console.print = both
         from_dir = kwargs.get("from_dir")

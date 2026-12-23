@@ -312,11 +312,16 @@ function Shorten-SetupOutput([string]$t, [string]$root, [string]$context = '') {
   $ic = [System.Text.RegularExpressions.RegexOptions]::IgnoreCase
   # Lines uv broke are joined again, so a path split at a space is whole.
   $t = $t -replace "`r`n", "`n"
-  # One wrapped line per pass, until a pass changes nothing.
-  do { $before = $t
-       $t = [regex]::Replace($t, '(?m)^((?:error: |  cause: |hint: )[^\n]*)\n {3,}(?=\S)', '$1 ')
-  } while ($t -cne $before)
-  $t = [regex]::Replace($t, '[\\/]{2,}\?[\\/]+(UNC[\\/]+)?', [System.Text.RegularExpressions.MatchEvaluator]{ param($m)
+  $joined = New-Object System.Text.StringBuilder
+  $open = $false; $first = $true
+  foreach ($line in ($t -split "`n")) {
+    if ($open -and $line -match '^ {3}' -and $line.Trim()) { [void]$joined.Append(' ').Append($line.Trim()); continue }
+    $open = $line -cmatch '^(?:error: |  cause: |hint: )'
+    if (-not $first) { [void]$joined.Append("`n") }
+    [void]$joined.Append($line); $first = $false
+  }
+  $t = $joined.ToString()
+  $t = [regex]::Replace($t, '(?<![\\/])[\\/]{2,}\?[\\/]+(UNC[\\/]+)?', [System.Text.RegularExpressions.MatchEvaluator]{ param($m)
       if ($m.Groups[1].Success) { '\\' } else { '' } }, $ic)
   $t = [regex]::Replace($t, 'file:/{2,}[^\s"''`<>)]+', [System.Text.RegularExpressions.MatchEvaluator]{ param($m)
       $p = $m.Value.Substring(5) -replace '^/+(?=[A-Za-z]:)', '' -replace '^////+', '//' -replace '^///(?!/)', '/'
@@ -336,18 +341,19 @@ function Shorten-SetupOutput([string]$t, [string]$root, [string]$context = '') {
   $loopback = 'localhost', '127.0.0.1', '::1'
   $other = '<other server>'
   $urlRe = '(?i)\b(?:git\+)?(?:https?|ssh|git|ftp|socks5h?)://[^\s"''`<>)]+'
-  $addresses = @([regex]::Matches($t + "`n" + $context, $urlRe) | ForEach-Object { $_.Value })
+  $addresses = New-Object System.Collections.Generic.List[string]
+  foreach ($m in [regex]::Matches($t + "`n" + $context, $urlRe)) { $addresses.Add($m.Value) }
   foreach ($e in (Get-ChildItem env:)) {
     if ($e.Name -notmatch '(?i)^(?:(?:UV|PIP)_\w*(?:INDEX|LINKS)\w*|(?:https?|all)_proxy)$') { continue }
     foreach ($a in ($e.Value -split '\s+')) {
-      if ($a) { if ($a -notmatch '://') { $a = 'http://' + $a }; $addresses += $a }
+      if ($a) { if ($a -notmatch '://') { $a = 'http://' + $a }; $addresses.Add($a) }
     }
   }
-  $servers = @()
+  $servers = @{}
   foreach ($a in $addresses) {
     try { $h = ([uri]$a).Host.Trim('[', ']').ToLower() } catch { continue }
     # A relative folder setting parses as the server "." or "..".
-    if ($h.Trim('.') -and $public -notcontains $h -and $loopback -notcontains $h) { $servers += $h }
+    if ($h.Trim('.') -and $public -notcontains $h -and $loopback -notcontains $h) { $servers[$h] = $true }
   }
   $t = [regex]::Replace($t, $urlRe, [System.Text.RegularExpressions.MatchEvaluator]{ param($m)
       try { $u = [uri]$m.Value; $h = $u.Host.Trim('[', ']').ToLower() } catch { return $other }
@@ -359,15 +365,26 @@ function Shorten-SetupOutput([string]$t, [string]$root, [string]$context = '') {
       if ($public -contains $m.Groups[1].Value.ToLower()) { $m.Value } else { $other } })
   $t = [regex]::Replace($t, '(?i)(lookup address information:\s*|tcp connect error:\s*|not valid for name [\\"'']*|DnsName\([\\"'']*)((?:\*\.)?[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+)(?::\d+)?', [System.Text.RegularExpressions.MatchEvaluator]{ param($m)
       if ($public -contains $m.Groups[2].Value.ToLower()) { $m.Value } else { $m.Groups[1].Value + $other } })
-  foreach ($h in ($servers | Select-Object -Unique | Sort-Object -Property Length -Descending)) {
-    # A one-word name is a server only with a port, or right before or after
-    # words that come with a server's name.
-    $name = [regex]::Escape($h)
-    $pattern = if ($h.Contains('.') -or $h.Contains(':')) { '(?<![\w.-])' + $name + '(?::\d+)?(?![\w-]|\.\w)' } else {
-      '(?<![\w.-])' + $name + ':\d+(?![\w-])' +
-      '|(?:(?<=cannot find )|(?<=cannot reach )|(?<=address information: )|(?<=for name ")|(?<=DnsName\("))' + $name + '(?![\w-]|\.\w)' +
-      '|(?<![\w.-])' + $name + '(?= did not answer| has a problem| refused access| does not have| has no version)' }
-    $t = [regex]::Replace($t, $pattern, $other, $ic)
+  # A one-word name that ends the line of a lookup or connect error.
+  $t = [regex]::Replace($t, '(?im)((?:lookup address information|tcp connect error):[ \t]*)([A-Za-z0-9_-]+)(?::\d+)?(?=[ \t]*$)', [System.Text.RegularExpressions.MatchEvaluator]{ param($m)
+      if ($loopback -contains $m.Groups[2].Value.ToLower()) { $m.Value } else { $m.Groups[1].Value + $other } })
+  if ($servers.Count) {
+    # One pass over the words, however many servers there are. A one-word name
+    # is a server only with a port, or right before or after words that come
+    # with a server's name.
+    $whole = $t
+    $t = [regex]::Replace($t, '(?<![\w.-])(\w(?:[\w.-]*\w)?)(:\d+)?', [System.Text.RegularExpressions.MatchEvaluator]{ param($m)
+        $name = $m.Groups[1].Value
+        if (-not $servers.ContainsKey($name)) { return $m.Value }
+        if ($name.Contains('.') -or $m.Groups[2].Success) { return $other }
+        foreach ($words in 'cannot find ', 'cannot reach ', 'address information: ', 'for name "', 'DnsName("') {
+          if ($m.Index -ge $words.Length -and [string]::Compare($whole, $m.Index - $words.Length, $words, 0, $words.Length, [StringComparison]::OrdinalIgnoreCase) -eq 0) { return $other }
+        }
+        $end = $m.Index + $m.Length
+        foreach ($words in ' did not answer', ' has a problem', ' refused access', ' does not have', ' has no version') {
+          if ($whole.Length - $end -ge $words.Length -and [string]::Compare($whole, $end, $words, 0, $words.Length, [StringComparison]::OrdinalIgnoreCase) -eq 0) { return $other }
+        }
+        return $m.Value })
   }
   $t = [regex]::Replace($t, '(?<![\w.=<>~!+-])(?!127\.|0\.0\.0\.0)(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?::\d+)?(?![\w-]|\.\d)|\[(?!::1\])(?=[0-9A-Fa-f.%]*:[0-9A-Fa-f.%]*:)[0-9A-Fa-f:.%]+\](?::\d+)?', $other)
   $leaf = [System.Text.RegularExpressions.MatchEvaluator]{ param($m)

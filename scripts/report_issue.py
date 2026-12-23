@@ -610,6 +610,12 @@ _SCP_RE = re.compile(r"(?<![\w.+-])[\w.+-]{1,64}@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]
 _NAMED_SERVER_RE = re.compile(
     r"(?i)(lookup address information:\s*|tcp connect error:\s*|not valid for name [\\\"']*|DnsName\([\\\"']*)"
     r"((?:\*\.)?[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+)(?::\d+)?")
+#: A one-word server name that ends the line of a lookup or connect error. The
+#: system's own words there ("Name or service not known") are more than one.
+_LONE_SERVER_RE = re.compile(
+    r"(?im)((?:lookup address information|tcp connect error):[ \t]*)([A-Za-z0-9_-]+)(?::\d+)?(?=[ \t]*$)")
+#: A word that can be a server's name, with its port when it has one.
+_WORD_RE = re.compile(r"(?<![\w.-])(\w(?:[\w.-]*\w)?)(:\d+)?")
 #: Words that come right before or after a server's name; a one-word name is one
 #: only there, or with a port.
 _BEFORE_SERVER = ("cannot find ", "cannot reach ", "address information: ", 'for name "', 'DnsName("')
@@ -621,7 +627,7 @@ _ADDRESS_RE = re.compile(
     r"|\[(?!::1\])(?=[0-9A-Fa-f.%]*:[0-9A-Fa-f.%]*:)[0-9A-Fa-f:.%]+\](?::\d+)?")
 _INDEX_OR_PROXY_RE = re.compile(r"(?i)^(?:(?:UV|PIP)_\w*(?:INDEX|LINKS)\w*|(?:https?|all)_proxy)$")
 #: The ``\\?\`` and ``\\?\UNC\`` prefixes of a Windows path.
-_VERBATIM_RE = re.compile(r"[\\/]{2,}\?[\\/]+(UNC[\\/]+)?", re.IGNORECASE)
+_VERBATIM_RE = re.compile(r"(?<![\\/])[\\/]{2,}\?[\\/]+(UNC[\\/]+)?", re.IGNORECASE)
 #: A quoted absolute path of at most 1024 characters after its start. A quote
 #: mark followed by a letter does not close it. The bound keeps the search linear.
 _QUOTED_PATH_RE = re.compile(
@@ -708,25 +714,37 @@ def _hide_servers(text: str, servers: list) -> str:
     text = _URL_RE.sub(lambda m: _short_url(m.group(0)), text)
     text = _SCP_RE.sub(named, text)
     text = _NAMED_SERVER_RE.sub(named, text)
-    for server in servers:
-        name = re.escape(server)
-        if "." in server or ":" in server:
-            pattern = r"(?<![\w.-])" + name + r"(?::\d+)?(?![\w-]|\.\w)"
-        else:
-            before = "|".join(f"(?<={re.escape(words)})" for words in _BEFORE_SERVER)
-            after = "|".join(re.escape(words) for words in _AFTER_SERVER)
-            pattern = (rf"(?<![\w.-]){name}:\d+(?![\w-])|(?:{before}){name}(?![\w-]|\.\w)"
-                       rf"|(?<![\w.-]){name}(?={after})")
-        text = re.sub(pattern, _OTHER_SERVER, text, flags=re.IGNORECASE)
+    text = _LONE_SERVER_RE.sub(
+        lambda m: m.group(0) if m.group(2).lower() in _LOOPBACK else m.group(1) + _OTHER_SERVER, text)
+    known = set(servers)
+    whole = text
+
+    def word(match) -> str:
+        name, port = match.group(1), match.group(2)
+        if name.lower() not in known:
+            return match.group(0)
+        if "." in name or port:
+            return _OTHER_SERVER
+        # A one-word name is an ordinary word unless words that come with a
+        # server's name stand right before or after it.
+        start, end = match.span()
+        named_here = any(whole[max(start - len(words), 0):start].lower() == words.lower()
+                         for words in _BEFORE_SERVER)
+        named_here = named_here or any(whole[end:end + len(words)].lower() == words
+                                       for words in _AFTER_SERVER)
+        return _OTHER_SERVER if named_here else match.group(0)
+
+    if known:
+        # One pass over the words, however many servers there are.
+        text = _WORD_RE.sub(word, text)
     return _ADDRESS_RE.sub(_OTHER_SERVER, text)
 
 
 def _short_path(path: str) -> str:
     """A system path as it is; any other absolute path as its last name, a
     network server alone as ``<host>``."""
-    tail = ""
-    while path and path[-1] in ":,.;)]'":
-        path, tail = path[:-1], path[-1] + tail
+    stripped = path.rstrip(":,.;)]'")
+    path, tail = stripped, path[len(stripped):]
     if path.replace("\\", "/").lower().startswith(_SYSTEM_ROOTS):
         return path + tail
     names = [name for name in re.split(r"[\\/]+", path) if name]
