@@ -237,10 +237,9 @@ def _running_server():
 
 
 def _call_interruptibly(fn):
-    """``fn()`` on a worker thread while the calling thread waits in short
-    slices: Ctrl+C then raises KeyboardInterrupt during the wait, on Windows
-    too, where it is not delivered inside a blocking socket read. Returns what
-    *fn* returns, or raises what it raises."""
+    """``fn()``, run on a worker thread while this thread waits in short slices,
+    so Ctrl+C is raised during the wait (Windows does not deliver it inside a
+    socket read). Returns or raises what *fn* does."""
     box: dict = {}
     done = threading.Event()
 

@@ -638,9 +638,8 @@ class _RunawayGuard:
 
 
 class _StopWhileThinking(BaseException):
-    """Raised from the reasoning sink once a stop was asked, to leave a reply
-    that is still sending reasoning. A backend's ``except Exception`` around
-    the sink does not catch it."""
+    """Raised from the reasoning sink once a stop was asked. A backend's
+    ``except Exception`` around the sink does not catch it."""
 
 
 class _CallProgress:
