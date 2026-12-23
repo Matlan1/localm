@@ -1,13 +1,16 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""scripts/tests_since.py: a pull request that names a commit with a finished
-test matrix is tested from there on, plus what failed there; one that names a
-per pull request run is narrowed to what the pull request changed since; any
-other line is refused. A per pull request run is never the whole suite."""
+"""scripts/tests_since.py: a later push runs what changed since the newest commit
+with a finished shard, what failed there and what has not passed there; a line
+naming a commit with a finished test matrix is tested from there on. A per pull
+request run is never the whole suite."""
 
 import importlib.util
+import io
 import json
 import subprocess
 import sys
+import types
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -33,16 +36,10 @@ rat = _load("run_affected_tests")
 
 
 HEAD, BASE = "d" * 40, "e" * 40
-MASTER_RUN = "origin/master"
 
 
-def _event(line):
-    return {"pull_request": {"body": f"What changed\n\n{line}\r\n\nmore", "head": {"sha": HEAD}}}
-
-
-def _narrowed(also):
-    """What a named commit with a per pull request run behind it gives."""
-    return {"base": BASE, "also": also, "only": ["localm/a.py"], "since": SHA}
+def _event(line=""):
+    return {"pull_request": {"body": f"What changed\n\n{line}\r\n\nmore", "head": {"sha": HEAD, "ref": "pr"}}}
 
 
 def _api(conclusions, logs=None, sha=SHA):
@@ -66,11 +63,14 @@ def _matrix(**changed):
     return out
 
 
-def _resolve(event, api, ancestor=True, release=False):
+def _resolve(event, api, ancestor=True, release=False, commits=(HEAD, SHA)):
     def narrow(sha, head):
-        assert (sha, head) == (SHA, HEAD)
-        return BASE, ["localm/a.py"]
-    return ts.resolve(event, "o/r", api, lambda sha: ancestor, narrow, lambda head: release)
+        assert head == HEAD
+        return ["localm/a.py"]
+
+    def asked(path, **kwargs):
+        return {"artifacts": []} if "/artifacts" in path else api(path, **kwargs)
+    return ts.resolve(event, "o/r", asked, lambda sha: ancestor, narrow, lambda head: release, lambda head: commits)
 
 
 def test_without_the_line_the_selection_starts_at_master():
@@ -105,7 +105,7 @@ def test_a_matrix_with_a_missing_shard_or_system_is_refused():
                      _api({k: v for k, v in full.items() if k not in gone}))
 
 
-def _chain(gate=None, named="b" * 40, plan="success", base=None, said="selected from"):
+def _chain(gate=None, named="b" * 40, plan="success", base=None):
     """The API of two runs: *SHA* ran the gate from commit bbb, which ran the matrix."""
     gate_jobs = {f"Python PR gate, tests ({os}, shard 1/1)": "success" for os in ts.OSES}
     gate_jobs.update(gate or {})
@@ -116,7 +116,7 @@ def _chain(gate=None, named="b" * 40, plan="success", base=None, said="selected 
     def api(path, text=False):
         if path.endswith("/logs"):
             name = names[int(path.split("/")[-2])][1]
-            return (f"2026-12-16T11:40:00.1Z tests are {said} {named}, plus x\n" if "plan" in name
+            return (f"2026-12-16T11:40:00.1Z tests are selected from {named}, plus x\n" if "plan" in name
                     else "2026-12-16T11:40:00.1Z tests/test_gui.py:3: AssertionError\n")
         if "/jobs?" in path:
             run = SHA if "/runs/1/" in path else "b" * 40
@@ -132,115 +132,6 @@ def test_a_run_that_continues_a_finished_matrix_counts_like_one():
     assert _resolve(line, _chain()) == {"base": SHA, "also": []}
     red = {"Python PR gate, tests (windows-latest, shard 1/1)": "failure"}
     assert _resolve(line, _chain(red)) == {"base": SHA, "also": ["tests/test_gui.py"]}
-
-
-_RED = {"Python PR gate, tests (windows-latest, shard 1/1)": "failure"}
-_NARROWED = "narrowed to the changes since"
-
-
-@pytest.mark.parametrize("api", [
-    _chain(_RED, named=MASTER_RUN, base={}),
-    _chain(_RED, said=_NARROWED),
-], ids=["a run from master", "a narrowed run of a matrix commit"])
-def test_a_per_pull_request_run_narrows_and_runs_what_failed_there(api):
-    assert _resolve(_event(f"Tests already run at: {SHA}"), api) == _narrowed(["tests/test_gui.py"])
-
-
-def _two_per_pull_request_runs():
-    """*SHA* selected from commit bbb, whose run selected from origin/master."""
-    def api(path, text=False):
-        names = list(_gate())
-        if path.endswith("/logs"):
-            run = int(path.split("/")[-2]) // 10
-            return f"tests are selected from {'b' * 40 if run == 1 else MASTER_RUN}\n"
-        if "/jobs?" in path:
-            run = int(path.split("/runs/")[1].split("/")[0])
-            return {"jobs": [{"id": run * 10 + i, "name": n, "conclusion": "success"}
-                             for i, n in enumerate(names)]}
-        sha = path.split("head_sha=")[1].split("&")[0]
-        return {"workflow_runs": [{"id": 1 if sha == SHA else 2, "head_sha": sha}]}
-    return api
-
-
-@pytest.mark.parametrize("api", [
-    _chain(named=MASTER_RUN, base={}),
-    _chain(said=_NARROWED),
-    _two_per_pull_request_runs(),
-], ids=["from master", "narrowed from a matrix commit", "two per pull request runs"])
-def test_a_per_pull_request_run_is_never_the_whole_suite(api):
-    with pytest.raises(ts.Refused, match="no finished test matrix"):
-        ts.failed_at(SHA, "o/r", api)
-
-
-@pytest.mark.parametrize("result,code", [
-    ({"base": SHA, "also": []}, 0),
-    (_narrowed([]), 1),
-], ids=["a matrix commit", "narrowed"])
-def test_a_narrowed_selection_is_no_release_matrix(tmp_path, monkeypatch, result, code):
-    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
-    policy = _load("merge_policy")
-    since = tmp_path / "since.json"
-    since.write_text(json.dumps(result), encoding="utf-8")
-    jobs = [arg for name in policy.JOBS for arg in ("--result", f"{name}=success")]
-    assert policy.main(["--full-ci", "false", *jobs, "--mutation-modules", "[]",
-                        "--since", str(since), "--files", "VERSION"]) == code
-
-
-@pytest.mark.parametrize("api", [
-    _chain({"Python PR gate, tests (windows-latest, shard 1/1)": "cancelled"}, named=MASTER_RUN, base={}),
-    _chain(plan="failure", named=MASTER_RUN, base={}),
-    _chain(said=_NARROWED, base={}),
-    _chain(named=SHA, said=_NARROWED),
-], ids=["gate cancelled", "plan failed", "narrowed to a commit without a run", "narrowed to itself"])
-def test_a_per_pull_request_run_that_does_not_count_is_refused(api):
-    with pytest.raises(ts.Refused, match="no finished test matrix"):
-        _resolve(_event(f"Tests already run at: {SHA}"), api)
-
-
-def _runs(*runs):
-    """The API of several runs of *SHA*: each ``(conclusion, jobs, failed file)``."""
-    def api(path, text=False):
-        if path.endswith("/logs"):
-            run, index = divmod(int(path.split("/")[-2]), 100)
-            name = list(runs[run][1])[index]
-            return (f"tests are selected from {MASTER_RUN}\n" if "plan" in name
-                    else f"FAILED {runs[run][2]}::test_x - AssertionError\n")
-        if "/jobs?" in path:
-            run = int(path.split("/runs/")[1].split("/")[0])
-            return {"jobs": [{"id": run * 100 + i, "name": n, "conclusion": c}
-                             for i, (n, c) in enumerate(runs[run][1].items())]}
-        return {"workflow_runs": [{"id": i, "head_sha": SHA, "conclusion": run[0]} for i, run in enumerate(runs)]}
-    return api
-
-
-def _gate(**changed):
-    jobs = {f"Python PR gate, tests ({os}, shard 1/1)": "success" for os in ts.OSES}
-    jobs["Python PR gate, plan (lock, hygiene, ruff, selection)"] = "success"
-    for key, value in changed.items():
-        jobs[f"Python PR gate, tests ({key}-latest, shard 1/1)"] = value
-    return jobs
-
-
-def test_what_failed_in_any_run_of_the_commit_runs_again():
-    api = _runs(("success", _gate(), ""),
-                ("failure", _gate(windows="failure"), "tests/test_gui.py"),
-                ("failure", _matrix(ubuntu_1="failure"), "tests/test_version.py"))
-    assert ts.failed_at(SHA, "o/r", api, per_pr=True) == ["tests/test_gui.py", "tests/test_version.py"]
-
-
-def test_a_cancelled_run_does_not_count():
-    with pytest.raises(ts.Refused, match="no finished test matrix"):
-        ts.failed_at(SHA, "o/r", _runs(("cancelled", _gate(), "")), per_pr=True)
-
-
-def test_summary_and_crashed_worker_lines_name_the_failed_files():
-    log = ("2026-12-16T11:40:00.1Z FAILED tests/test_a.py::test_one[x y] - boom\n"
-           "2026-12-16T11:40:00.1Z ERROR tests\\test_b.py - ImportError\n"
-           "[gw3] node down: worker crashed while running 'tests/sub/test_c.py::test_two'\n"
-           "ERROR    localm:engine.py:12 load failed for tests/test_d.py\n")
-    assert ts.failed_files(log) == {"tests/test_a.py", "tests/test_b.py", "tests/sub/test_c.py"}
-    with pytest.raises(ts.Refused, match="no test file"):
-        ts.failed_files("ERROR tests/conftest.py - SyntaxError\n")
 
 
 @pytest.mark.parametrize("api", [
@@ -304,20 +195,222 @@ def test_added_files_never_turn_a_refused_selection_into_a_run():
     assert rat.with_also(rat.Selection("nothing"), ["tests/test_none_such.py"]).mode == "failed"
 
 
-def test_the_plan_takes_the_narrowed_paths_to_the_selector(tmp_path, monkeypatch):
-    since = tmp_path / "since.json"
-    since.write_text(json.dumps({"base": "HEAD", "also": [], "only": ["localm/config.py"]}), encoding="utf-8")
-    asked = []
+MASTER_RUN = "origin/master"
+_OS = ("ubuntu-latest", "windows-latest")
+_SUMMARY_LINE = "2026-12-16T11:40:00.1Z ===== 1 failed, 1 passed in 3.20s ====="
 
-    def proc(cmd, **kwargs):
-        if str(rat.SELECTOR) in cmd:
-            asked.append(cmd[cmd.index("--only") + 1:] if "--only" in cmd else None)
-        return subprocess.CompletedProcess(cmd, 0, "", "")
-    monkeypatch.setattr(rat.subprocess, "run", proc)
+
+def _zip(member, data):
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as archive:
+        archive.writestr(member, json.dumps(data))
+    return out.getvalue()
+
+
+def _gate_runs(commits, plan_paths, done=None):
+    """The API of one per pull request run for each commit of *commits*,
+    ``{sha: {(os, shard): (conclusion, node ids or None, log)}}``."""
+    order = list(commits)
+    jobs, artifacts, logs, zips = {}, {}, {}, {}
+    for n, sha in enumerate(order, 1):
+        jobs[n], artifacts[n] = [], [{"name": "pr-gate-plan", "id": n * 1000}]
+        plan = {"mode": "selected", "paths": plan_paths, **({"done": done} if done else {})}
+        zips[n * 1000] = _zip("plan.json", plan)
+        for i, ((os_, shard), (conclusion, ids, log)) in enumerate(commits[sha].items(), 1):
+            job = n * 100 + i
+            jobs[n].append({"id": job, "conclusion": conclusion,
+                            "name": f"Python PR gate, tests ({os_}, shard {shard}/2)"})
+            logs[job] = log
+            if ids is not None:
+                artifacts[n].append({"name": f"pr-gate-shard-{os_}-{shard}", "id": job})
+                total = len({i for (o, _), spec in commits[sha].items() if o == os_ for i in spec[1] or []})
+                if any(spec[1] is None for (o, _), spec in commits[sha].items() if o == os_):
+                    total += 1
+                zips[job] = _zip(f"ids-{shard}.json", {"selected": ids, "all_total": total})
+
+    def api(path, text=False, raw=False):
+        if path.endswith("/zip"):
+            return zips[int(path.split("/")[-2])]
+        if path.endswith("/logs"):
+            return logs[int(path.split("/")[-2])]
+        if "/artifacts?" in path:
+            return {"artifacts": artifacts[int(path.split("/runs/")[1].split("/")[0])]}
+        if "/jobs?" in path:
+            return {"jobs": jobs[int(path.split("/runs/")[1].split("/")[0])]}
+        return {"workflow_runs": [{"id": n, "head_sha": sha, "created_at": "2026-12-23T10:00:00Z",
+                                   "event": "pull_request", "head_branch": "pr",
+                                   "head_repository": {"full_name": "o/r"}} for n, sha in enumerate(order, 1)]}
+    return api
+
+
+A1, A2, B1 = "tests/test_a.py::one", "tests/test_a.py::two", "tests/test_b.py::three"
+_PLAN = ["tests/test_a.py", "tests/test_b.py"]
+
+
+def _passed(commit, plan=_PLAN, done=None):
+    return ts.passed_at(SHA, [{"id": 1, "created_at": "2026-12-23T10:00:00Z"}], "o/r",
+                        _gate_runs({SHA: commit}, plan, done))
+
+
+def _both(first, second):
+    return {(os_, shard): spec for os_ in _OS for shard, spec in ((1, first), (2, second))}
+
+
+def test_when_every_shard_passed_nothing_is_left():
+    left = _passed(_both(("success", [A1, B1], ""), ("success", [A2], "")))
+    assert (left["carried"], left["failed"]) == (set(), set())
+
+
+def test_a_cancelled_shard_leaves_its_tests_and_names_what_passed():
+    left = _passed(_both(("success", [A1, B1], ""), ("cancelled", [A2], "")))
+    assert left["carried"] == {"tests/test_a.py"}
+    assert left["done"] == {os_: [A1] for os_ in _OS}
+
+
+def test_a_shard_without_its_ids_leaves_every_file_of_the_plan():
+    left = _passed(_both(("success", [A1, B1], ""), ("cancelled", None, "")))
+    assert left["carried"] == set(_PLAN)
+    assert left["done"] == {os_: [A1, B1] for os_ in _OS}
+
+
+def test_a_failed_shard_that_ran_all_its_tests_counts_except_the_failed_file():
+    log = f"2026-12-16T11:40:00.1Z FAILED tests/test_b.py::three - boom\n{_SUMMARY_LINE}\n"
+    left = _passed(_both(("failure", [A1, B1], log), ("success", [A2], "")))
+    assert left["failed"] == {"tests/test_b.py"}
+    assert left["carried"] == {"tests/test_b.py"}
+    assert left["done"] == {os_: [] for os_ in _OS}
+
+
+@pytest.mark.parametrize("log", [
+    "2026-12-16T11:40:00.1Z FAILED tests/test_b.py::three - boom\n",
+    "2026-12-16T11:40:00.1Z FAILED tests/test_b.py::three - boom\n== 1 failed in 3.20s ==\n",
+    "Interrupted: 1 error during collection\nERROR tests/test_b.py\n== 2 errors in 1.0s ==\n",
+    "2026-12-16T11:40:00.1Z FAILED tests/test_b.py::three - boom\n== 1 failed, 1 error in 3.20s ==\n",
+    "2026-12-16T11:40:00.1Z ERROR tests/conftest.py - boom\n== 2 passed in 3.20s ==\n",
+], ids=["no closing line", "stopped early", "collection error", "an error is no run", "no test file named"])
+def test_a_failed_shard_that_did_not_run_all_its_tests_does_not_count(log):
+    left = _passed(_both(("failure", [A1, B1], log), ("success", [A2], "")))
+    assert A1 not in left["done"]["ubuntu-latest"]
+    assert left["carried"] == set(_PLAN)
+
+
+def test_no_finished_shard_gives_nothing():
+    assert _passed(_both(("cancelled", [A1], ""), ("cancelled", [A2], ""))) is None
+
+
+def test_what_a_plan_inherited_stays_passed():
+    done = {os_: [B1] for os_ in _OS}
+    left = _passed(_both(("success", [A1], ""), ("cancelled", [A2], "")), done=done)
+    assert left["done"]["windows-latest"] == [A1]
+    assert left["carried"] == {"tests/test_a.py"}
+
+
+def test_the_newest_commit_with_a_finished_shard_is_taken(monkeypatch):
+    monkeypatch.delenv("GITHUB_RUN_ID", raising=False)
+    cancelled, passed = ("cancelled", [A1], ""), ("success", [A1], "")
+    api = _gate_runs({HEAD: _both(cancelled, cancelled), SHA: _both(passed, ("cancelled", [A2], ""))},
+                     ["tests/test_version.py"])
+    result = _resolve(_event(), api)
+    assert (result["since"], result["base"], result["only"]) == (SHA, SHA, ["localm/a.py"])
+    assert result["also"] == ["tests/test_version.py"]
+
+
+def test_this_run_and_a_release_are_left_alone(monkeypatch):
+    passed = ("success", [A1], "")
+    api = _gate_runs({HEAD: _both(passed, passed)}, _PLAN)
+    monkeypatch.setenv("GITHUB_RUN_ID", "1")
+    assert _resolve(_event(), api) == {"base": MASTER_RUN, "also": []}
+    monkeypatch.delenv("GITHUB_RUN_ID")
+    assert _resolve(_event(), api, release=True) == {
+        "base": MASTER_RUN, "also": [], "why": "a release is never narrowed"}
+
+
+def test_without_a_line_a_failing_api_runs_the_normal_selection():
+    def api(path, **kwargs):
+        raise OSError("rate limited")
+    assert _resolve(_event(), api) == {"base": MASTER_RUN, "also": [], "why": "rate limited"}
+
+
+def test_a_line_naming_a_commit_without_a_finished_shard_fails():
+    cancelled = ("cancelled", [A1], "")
+    with pytest.raises(ts.Refused, match="no finished test shard"):
+        _resolve(_event(f"Tests already run at: {SHA}"), _gate_runs({SHA: _both(cancelled, cancelled)}, _PLAN))
+
+
+def test_a_per_pull_request_run_is_never_the_whole_suite():
+    passed = ("success", [A1], "")
+    with pytest.raises(ts.Refused, match="no finished test matrix"):
+        ts.failed_at(SHA, "o/r", _gate_runs({SHA: _both(passed, passed)}, _PLAN))
+
+
+
+def test_summary_and_crashed_worker_lines_name_the_failed_files():
+    log = ("2026-12-16T11:40:00.1Z FAILED tests/test_a.py::test_one[x y] - boom\n"
+           "2026-12-16T11:40:00.1Z ERROR tests\\test_b.py - ImportError\n"
+           "[gw3] node down: worker crashed while running 'tests/sub/test_c.py::test_two'\n"
+           "ERROR    localm:engine.py:12 load failed for tests/test_d.py\n")
+    assert ts.failed_files(log) == {"tests/test_a.py", "tests/test_b.py", "tests/sub/test_c.py"}
+    with pytest.raises(ts.Refused, match="no test file"):
+        ts.failed_files("ERROR tests/conftest.py - SyntaxError\n")
+
+
+@pytest.mark.parametrize("result,code", [
+    ({"base": SHA, "also": []}, 0),
+    ({"base": BASE, "also": [], "only": [], "since": SHA, "done": {}}, 1),
+], ids=["a matrix commit", "narrowed"])
+def test_a_narrowed_selection_is_no_release_matrix(tmp_path, monkeypatch, result, code):
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    policy = _load("merge_policy")
+    since = tmp_path / "since.json"
+    since.write_text(json.dumps(result), encoding="utf-8")
+    jobs = [arg for name in policy.JOBS for arg in ("--result", f"{name}=success")]
+    assert policy.main(["--full-ci", "false", *jobs, "--mutation-modules", "[]",
+                        "--since", str(since), "--files", "VERSION"]) == code
+
+
+rat = _load("run_affected_tests")
+
+
+def test_the_plan_takes_the_paths_and_leaves_out_passed_tests_of_unchanged_files(tmp_path, monkeypatch):
+    since, plan = tmp_path / "since.json", tmp_path / "plan.json"
+    since.write_text(json.dumps({"base": "HEAD", "also": ["tests/test_version.py"], "only": ["x"], "done": {
+        "ubuntu-latest": ["tests/test_version.py::a", "tests/test_tests_since.py::b"]}}), encoding="utf-8")
+    monkeypatch.setattr(rat, "select", lambda depth, base, files, only=None: rat.Selection(
+        "selected", depth=depth, paths=["tests/test_tests_since.py"]) if only == ["x"] else None)
     monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
     monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
-    rat.main(["--plan-out", str(tmp_path / "plan.json"), "--since", str(since)])
-    assert asked and all(paths and paths[0] == "localm/config.py" for paths in asked)
+    assert rat.main(["--plan-out", str(plan), "--since", str(since)]) == 0
+    written = json.loads(plan.read_text(encoding="utf-8"))
+    assert written["done"] == {"ubuntu-latest": ["tests/test_version.py::a"]}
+    assert written["paths"] == ["tests/test_tests_since.py", "tests/test_version.py"]
+
+
+@pytest.mark.parametrize("platform,left_out", [("linux", ["tests/test_version.py::a"]), ("win32", None)])
+def test_a_shard_leaves_out_what_passed_on_its_system(tmp_path, monkeypatch, platform, left_out):
+    plan = tmp_path / "plan.json"
+    plan.write_text(json.dumps({"mode": "selected", "depth": 1, "paths": ["tests/test_version.py"], "count": 1,
+                                "done": {"ubuntu-latest": ["tests/test_version.py::a"]}}), encoding="utf-8")
+    ran = []
+    monkeypatch.setattr(rat.sys, "platform", platform)
+    monkeypatch.setattr(rat, "_run_pytest", lambda args, inline: ran.append(inline) or 0)
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    assert rat.run_shard(plan, 1, tmp_path / "out", []) == 0
+    skip = ran[0][ran[0].index("--shard-skip") + 1] if "--shard-skip" in ran[0] else None
+    assert (None if skip is None else json.loads(Path(skip).read_text(encoding="utf-8"))) == left_out
+
+
+def test_the_shard_plugin_deselects_passed_tests_before_the_split(tmp_path):
+    shard = importlib.import_module("tests._shard")
+    skip, ids = tmp_path / "skip.json", tmp_path / "ids.json"
+    skip.write_text(json.dumps([A1]), encoding="utf-8")
+    options = {"--shard": "1/1", "--shard-durations": None, "--shard-skip": str(skip), "--shard-ids-out": str(ids)}
+    deselected = []
+    config = types.SimpleNamespace(getoption=options.get, hook=types.SimpleNamespace(
+        pytest_deselected=lambda items: deselected.extend(items)))
+    items = [types.SimpleNamespace(nodeid=n) for n in (A1, A2, B1)]
+    shard.pytest_collection_modifyitems(config, items)
+    assert [i.nodeid for i in items] == [A2, B1] and [i.nodeid for i in deselected] == [A1]
+    assert json.loads(ids.read_text(encoding="utf-8"))["all_total"] == 2
 
 
 at = _load("affected_tests")
@@ -369,6 +462,8 @@ def test_no_change_of_its_own_runs_only_what_failed_and_ends_green(tmp_path, mon
 
 
 _LINES = "".join(f"line {n}\n" for n in range(40))
+
+
 _TWINS = "def a():\n    start()\n    one()\n    two()\n    three()\n    end()\n\n\ndef b():\n    start()\n    one()\n    two()\n    three()\n    end()\n"
 
 
@@ -396,17 +491,30 @@ def _repo(tmp_path, monkeypatch):
     return git, commit, named
 
 
-def test_what_only_came_in_with_master_does_not_count(tmp_path, monkeypatch):
+def test_master_counts_when_the_branch_merged_it_and_not_before(tmp_path, monkeypatch):
     git, commit, named = _repo(tmp_path, monkeypatch)
     git("checkout", "-q", "master")
-    commit(hub=_LINES + "master\n", both=_LINES.replace("line 30\n", "master 30\n"))
+    commit(hub=_LINES + "master\n")
+    git("checkout", "-q", "pr")
+    head = commit(added="new\n")
+    git("checkout", "-q", "--detach")
+    git("merge", "-q", "--no-edit", "master")
+    assert ts.narrowed(named, head, "master") == ["added.py"]
     git("checkout", "-q", "pr")
     git("merge", "-q", "--no-edit", "master")
-    head = commit(added="new\n")
-    base, paths = ts.narrowed(named, head, "master")
-    assert paths == ["added.py"]
-    compared = git("show", f"{base}:both.py")
-    assert "pr 3" in compared and "master 30" in compared
+    assert ts.narrowed(named, git("rev-parse", "HEAD"), "master") == ["added.py", "hub.py"]
+
+
+def test_a_file_master_renamed_is_selected_under_its_new_name(tmp_path, monkeypatch):
+    git, commit, named = _repo(tmp_path, monkeypatch)
+    head = commit(kept=_LINES + "pr\nagain\n")
+    git("checkout", "-q", "master")
+    git("mv", "kept.py", "renamed.py")
+    git("commit", "-q", "-m", "rename")
+    git("checkout", "-q", "pr")
+    git("checkout", "-q", "--detach")
+    git("merge", "-q", "--no-edit", "master")
+    assert "renamed.py" in ts.narrowed(named, head, "master")
 
 
 @pytest.mark.parametrize("files,expected", [
@@ -420,7 +528,7 @@ def test_what_only_came_in_with_master_does_not_count(tmp_path, monkeypatch):
 def test_what_the_pull_request_changed_since_counts(tmp_path, monkeypatch, files, expected):
     git, commit, named = _repo(tmp_path, monkeypatch)
     head = commit(**files) if files else named
-    assert ts.narrowed(named, head, "master")[1] == expected
+    assert ts.narrowed(named, head, "master") == expected
 
 
 def test_a_deleted_file_and_both_names_of_a_rename_count(tmp_path, monkeypatch):
@@ -428,72 +536,7 @@ def test_a_deleted_file_and_both_names_of_a_rename_count(tmp_path, monkeypatch):
     git("mv", "base.py", "moved.py")
     (tmp_path / "hub.py").unlink()
     head = commit()
-    assert ts.narrowed(named, head, "master")[1] == ["base.py", "hub.py", "moved.py"]
-
-
-def test_a_merge_of_master_that_conflicts_cannot_be_narrowed(tmp_path, monkeypatch):
-    git, commit, named = _repo(tmp_path, monkeypatch)
-    git("checkout", "-q", "master")
-    commit(both=_LINES.replace("line 3\n", "master 3\n"))
-    git("checkout", "-q", "pr")
-    git("merge", "-q", "master", check=False)
-    head = commit(both=_LINES.replace("line 3\n", "solved by hand\n"))
-    with pytest.raises(ts.Unclear, match="does not merge cleanly"):
-        ts.narrowed(named, head, "master")
-
-
-def test_a_line_that_cannot_be_narrowed_runs_the_normal_selection():
-    def narrow(sha, head):
-        raise ts.Unclear("master does not merge cleanly into the named commit")
-    result = ts.resolve(_event(f"Tests already run at: {SHA}"), "o/r", _chain(named=MASTER_RUN, base={}),
-                        lambda sha: True, narrow, lambda head: False)
-    assert result == {"base": MASTER_RUN, "also": [],
-                      "why": "master does not merge cleanly into the named commit"}
-
-
-@pytest.mark.parametrize("result,said", [
-    (_narrowed([]), f"tests are narrowed to the changes since {SHA}"),
-    ({"base": SHA, "also": []}, f"tests are selected from {SHA}"),
-    ({"base": MASTER_RUN, "also": [], "why": "no tool"}, "tests are selected from origin/master: no tool"),
-], ids=["narrowed", "from a matrix commit", "not narrowed"])
-def test_the_step_says_what_it_did(tmp_path, monkeypatch, capsys, result, said):
-    event = tmp_path / "event.json"
-    event.write_text("{}", encoding="utf-8")
-    monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
-    monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
-    monkeypatch.setattr(ts, "resolve", lambda *a: result)
-    assert ts.main(["--out", str(tmp_path / "o.json")]) == 0
-    assert capsys.readouterr().out.strip() == said
-
-
-def test_a_release_is_never_narrowed():
-    api = _chain(named=MASTER_RUN, base={})
-    assert _resolve(_event(f"Tests already run at: {SHA}"), api, release=True) == {
-        "base": MASTER_RUN, "also": [], "why": "a release is never narrowed"}
-    assert _resolve(_event(f"Tests already run at: {SHA}"), _chain(), release=True) == {"base": SHA, "also": []}
-
-
-def test_a_run_that_selected_nothing_counts_for_narrowing_only():
-    jobs = {name: "success" for name in ts._VERDICTS}
-    jobs["Python PR gate, plan (lock, hygiene, ruff, selection)"] = "success"
-    jobs["Python PR gate, tests (${{ matrix.os }}, shard ${{ matrix.shard }})"] = "skipped"
-    api = _runs(("success", jobs, ""))
-    assert ts.failed_at(SHA, "o/r", api, per_pr=True) == []
-    with pytest.raises(ts.Refused, match="no finished test matrix"):
-        ts.failed_at(SHA, "o/r", api)
-
-
-def test_master_the_head_has_not_merged_is_in_the_compared_text(tmp_path, monkeypatch):
-    git, commit, named = _repo(tmp_path, monkeypatch)
-    head = commit(added="new\n")
-    git("checkout", "-q", "master")
-    commit(hub=_LINES + "master\n")
-    git("checkout", "-q", "pr")
-    git("checkout", "-q", "--detach")
-    git("merge", "-q", "--no-edit", "master")
-    base, paths = ts.narrowed(named, head, "master")
-    assert paths == ["added.py"]
-    assert git("show", f"{base}:hub.py").endswith("master")
+    assert ts.narrowed(named, head, "master") == ["base.py", "hub.py", "moved.py"]
 
 
 def test_a_version_change_is_a_release(tmp_path, monkeypatch):
@@ -506,33 +549,77 @@ def test_a_version_change_is_a_release(tmp_path, monkeypatch):
     assert ts._is_release(git("rev-parse", "HEAD"))
 
 
-def test_a_file_master_renamed_is_selected_under_its_new_name(tmp_path, monkeypatch):
+def test_the_commits_of_a_pull_request_come_newest_first(tmp_path, monkeypatch):
     git, commit, named = _repo(tmp_path, monkeypatch)
-    head = commit(kept=_LINES + "pr\nagain\n")
-    git("checkout", "-q", "master")
-    git("mv", "kept.py", "renamed.py")
-    git("commit", "-q", "-m", "rename")
-    git("checkout", "-q", "pr")
-    git("checkout", "-q", "--detach")
-    git("merge", "-q", "--no-edit", "master")
-    assert "renamed.py" in ts.narrowed(named, head, "master")[1]
+    head = commit(added="new\n")
+    monkeypatch.setattr(ts, "MASTER", "master")
+    assert ts._commits(head) == [head, named]
 
 
-def test_a_commit_that_does_not_count_is_followed_once_however_many_runs_name_it():
-    asked = []
+@pytest.mark.parametrize("result,said", [
+    ({"base": BASE, "also": ["tests/test_a.py"], "only": [], "since": SHA, "done": {}},
+     f"tests are narrowed to the changes since {SHA}, plus 1 test file(s) that failed there or did not finish"),
+    ({"base": SHA, "also": []}, f"tests are selected from {SHA}"),
+    ({"base": "origin/master", "also": [], "why": "no tool"}, "tests are selected from origin/master: no tool"),
+], ids=["narrowed", "from a matrix commit", "not narrowed"])
+def test_the_step_says_what_it_did(tmp_path, monkeypatch, capsys, result, said):
+    event = tmp_path / "event.json"
+    event.write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
+    monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
+    monkeypatch.setattr(ts, "resolve", lambda *a: result)
+    assert ts.main(["--out", str(tmp_path / "o.json")]) == 0
+    assert capsys.readouterr().out.strip() == said
 
-    def api(path, text=False):
-        asked.append(path)
-        if path.endswith("/logs"):
-            return f"tests are narrowed to the changes since {int(path.split('/')[-2]) // 10 + 1:040d}\n"
-        if "/jobs?" in path:
-            commit = int(path.split("/runs/")[1].split("/")[0]) // 2
-            return {"jobs": [{"id": commit * 10 + i, "name": n, "conclusion": "success"}
-                             for i, n in enumerate(_gate())]}
-        commit = int(path.split("head_sha=")[1].split("&")[0])
-        ids = [commit * 2, commit * 2 + 1] if commit < 12 else []
-        return {"workflow_runs": [{"id": i, "head_sha": f"{commit:040d}", "conclusion": "success"} for i in ids]}
 
-    with pytest.raises(ts.Refused):
-        ts.failed_at(f"{0:040d}", "o/r", api, 25, per_pr=True)
-    assert len([p for p in asked if "head_sha=" in p]) <= 13
+def test_a_run_of_another_repository_or_branch_is_left_alone(monkeypatch):
+    monkeypatch.delenv("GITHUB_RUN_ID", raising=False)
+    api = _gate_runs({HEAD: _both(("success", [A1], ""), ("success", [A2], ""))}, _PLAN)
+
+    def foreign(path, **kwargs):
+        reply = api(path, **kwargs)
+        for run in reply.get("workflow_runs", []) if isinstance(reply, dict) else []:
+            run["head_repository"] = {"full_name": "someone/fork"}
+        return reply
+    assert _resolve(_event(), foreign) == {"base": MASTER_RUN, "also": []}
+
+
+def test_an_artifact_that_cannot_be_had_leaves_its_tests_to_run():
+    api = _gate_runs({SHA: _both(("success", [A1, B1], ""), ("success", [A2], ""))}, _PLAN)
+
+    def gone(path, **kwargs):
+        if path.endswith("/102/zip"):
+            raise OSError("410 Gone")
+        return api(path, **kwargs)
+    left = ts.passed_at(SHA, [{"id": 1, "created_at": "2026-12-23T10:00:00Z"}], "o/r", gone)
+    assert left["carried"] == set(_PLAN) and A2 not in left["done"]["ubuntu-latest"]
+
+
+def test_the_verdict_says_what_passed_earlier_and_now(tmp_path, capsys):
+    shard = importlib.import_module("tests._shard")
+    ids = {"index": 1, "count": 1, "all_total": 2, "all_sha256": shard.digest([A2, B1]),
+           "selected": [A2, B1], "passed_before": 1, "passed_sha256": shard.digest([A1])}
+    (tmp_path / "ids-1.json").write_text(json.dumps(ids), encoding="utf-8")
+    (tmp_path / "status-1.txt").write_text("success", encoding="utf-8")
+    assert shard.main(["verify", str(tmp_path), "--count", "1"]) == 0
+    assert "1 passed earlier + 2 now = 3 selected" in capsys.readouterr().out
+
+
+def test_a_file_missing_from_a_cancelled_shards_list_is_not_dropped():
+    commit = {("ubuntu-latest", 1): ("success", [A1, B1], ""), ("ubuntu-latest", 2): ("success", [A2], ""),
+              ("windows-latest", 1): ("success", [A1], ""), ("windows-latest", 2): ("cancelled", [A2], "")}
+    assert "tests/test_b.py" in _passed(commit)["carried"]
+
+
+def test_a_narrowing_that_would_run_everything_runs_the_normal_selection(tmp_path, monkeypatch):
+    since, plan = tmp_path / "since.json", tmp_path / "plan.json"
+    since.write_text(json.dumps({"base": SHA, "also": ["tests/test_version.py"], "only": ["x"], "done": {
+        "ubuntu-latest": ["tests/test_version.py::a"]}}), encoding="utf-8")
+    monkeypatch.setattr(rat, "select", lambda depth, base, files, only=None:
+                        rat.Selection("wide") if only else rat.Selection(
+                            "selected", depth=depth, paths=["tests/test_tests_since.py"]))
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    assert rat.main(["--plan-out", str(plan), "--since", str(since)]) == 0
+    written = json.loads(plan.read_text(encoding="utf-8"))
+    assert written["paths"] == ["tests/test_tests_since.py", "tests/test_version.py"] and "done" not in written
