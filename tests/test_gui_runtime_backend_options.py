@@ -100,7 +100,8 @@ def test_every_reason_has_its_sentence_in_every_language_and_setups_words_in_eng
     assert en["settings.runtime.cards"] == setup_spec.CARDS_LINE
     assert en["settings.runtime.markRecommended"] == setup_spec.RECOMMENDED
     assert en["settings.runtime.markInstalled"] == setup_spec.INSTALLED
-    assert en["settings.runtime.markBoth"] == setup_spec.INSTALLED_RECOMMENDED
+    assert en["settings.runtime.markChosen"] == setup_spec.CHOSEN
+    assert en["settings.runtime.unnamedCard"] == setup_spec.UNNAMED_CARD
     assert en["settings.runtime.foundSuffix"] == setup_spec.FOUND_SUFFIX
     assert en["settings.runtime.noCardName"] == setup_spec.NO_CARD_NAME
     assert en["settings.runtime.groupRuns"] + ":" == setup_spec.RUNS_HEADING

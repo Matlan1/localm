@@ -677,6 +677,27 @@ test("Runtime: the Backend list speaks about the card of this machine", () => {
   assert.equal(doc.getElementById("runtime-backend").value, "hip", "the selection stays");
 });
 
+test("Runtime: an earlier choice, a card without a name and an installed older sycl are worded", () => {
+  const { window } = loadAppWithPages({ fetchImpl: makeFetch([]) });
+  const doc = window.document;
+  window.dispatchEvent(new window.CustomEvent("localm:backend-info", { detail: {
+    installed: "vulkan", requested: "cuda", gpu_state: "found",
+    cards: ["NVIDIA GeForce RTX 4060"], unnamed_cards: ["AMD"], builds: [
+      { key: "cuda", verdict: "best", reason: "nvidia-build", card: "RTX 4060", found: "", maker: "" },
+      { key: "vulkan", verdict: "runs", reason: "driver-only-beside", card: "RTX 4060", found: "", maker: "" },
+      { key: "hip", verdict: "needs", reason: "hip-needs-rocm", card: "", found: "", maker: "AMD" }] } }));
+  assert.equal(doc.getElementById("runtime-card").textContent,
+    "Your graphics cards: NVIDIA GeForce RTX 4060, AMD graphics chip");
+  const lines = listed(doc);
+  assert.ok(lines.includes("Runs on this PC > cuda - for NVIDIA cards, everything included (your earlier choice, recommended)"), lines);
+  assert.ok(lines.includes("Runs on this PC > hip - runs on your AMD graphics chip once AMD's ROCm 7 or newer is installed"), lines);
+  window.dispatchEvent(new window.CustomEvent("localm:backend-info", { detail: {
+    installed: "sycl", requested: null, gpu_state: "found", cards: ["Intel UHD Graphics 620"], builds: [
+      { key: "vulkan", verdict: "best", reason: "driver-only", card: "UHD Graphics 620", found: "", maker: "" },
+      { key: "sycl", verdict: "other", reason: "intel-older", card: "UHD Graphics 620", found: "", maker: "" }] } }));
+  assert.ok(listed(doc).includes("Runs on this PC > sycl - the build you have now; officially for Intel graphics from the 11th generation on (installed)"), listed(doc));
+});
+
 test("Runtime: a second answer rewords the list instead of doubling it", () => {
   const { window } = loadAppWithPages({ fetchImpl: makeFetch([]) });
   const doc = window.document;

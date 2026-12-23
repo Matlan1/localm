@@ -185,10 +185,11 @@ def register(app: FastAPI, ctx) -> None:
         or "LLAMA_CPP_LIB"), every detected GPU vendor (``vendors``; ``vendor``
         is the first), the user's chosen backend when a different one is
         installed (``requested``, ``requested_reason``), the display names of the
-        graphics cards (``cards``), whether they could be read (``gpu_state``:
-        "found", "none" or "unknown"), every build this system can install judged
-        for them (``builds``: ``key``, ``verdict``, ``reason``, ``card`` and
-        ``found`` of ``localm.runtime_choice.Build``), plus enough hardware
+        graphics cards (``cards``) and the makers of the ones without a name
+        (``unnamed_cards``), whether they could be read (``gpu_state``: "found",
+        "none" or "unknown"), every build this system can install judged for them
+        (``builds``: ``key``, ``verdict``, ``reason``, ``card``, ``found`` and
+        ``maker`` of ``localm.runtime_choice.Build``), plus enough hardware
         context for Settings to show it and, at most, offer a dismissable hint -
         NEVER to auto-switch anything. An update must never
         silently re-provision a different backend than the one already
@@ -218,6 +219,7 @@ def register(app: FastAPI, ctx) -> None:
             vendor = recommended = None
             vendors: list = []
             cards: list = []
+            unnamed: list = []
             builds: list = []
             gpu_state = "unknown"
             try:
@@ -226,15 +228,17 @@ def register(app: FastAPI, ctx) -> None:
                 vendor = det.vendors[0] if det.vendors else None
                 recommended = hwdetect.recommended_install_backend(det)
                 gpu_state = det.gpu_state
-                cards = list(det.gpu_labels) or [hwdetect.vendor_label(v) for v in det.vendors]
+                cards = [*det.gpu_labels, *det.other_gpus]
+                named = {hwdetect.label_vendor(n) for n in det.gpu_labels}
+                unnamed = [hwdetect.vendor_label(v) for v in det.vendors if v not in named]
                 builds = [{"key": b.key, "verdict": b.verdict, "reason": b.reason, "card": b.card,
-                           "found": b.params.get("found", "")}
+                           "found": b.params.get("found", ""), "maker": b.params.get("maker", "")}
                           for b in runtime_choice.judge_builds(det)]
             except Exception:
                 pass
             return {"installed": installed, "vendor": vendor, "vendors": vendors,
                     "recommended": recommended,
-                    "cards": cards, "gpu_state": gpu_state, "builds": builds,
+                    "cards": cards, "unnamed_cards": unnamed, "gpu_state": gpu_state, "builds": builds,
                     "warning": _loader.last_runtime_resolution_warning(),
                     "requested": choice["requested"] if choice else None,
                     "requested_reason": choice["reason"] if choice else None,

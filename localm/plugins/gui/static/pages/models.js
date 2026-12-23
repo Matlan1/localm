@@ -3279,8 +3279,11 @@ export function runtimeBuild(data, key) {
  *  machine, in the page's language. */
 export function runtimeBuildText(data, build) {
   const best = data.builds.find((b) => b.verdict === "best");
-  const text = t(`settings.runtime.reason.${build.reason}`, {
-    card: build.card || t("settings.runtime.noCardName"), first: best ? best.key : "" });
+  const card = build.card || (build.maker
+    ? t("settings.runtime.unnamedCard", { maker: build.maker }) : t("settings.runtime.noCardName"));
+  const reason = build.reason === "intel-older" && build.key === data.installed
+    ? "intel-older-installed" : build.reason;
+  const text = t(`settings.runtime.reason.${reason}`, { card, first: best ? best.key : "" });
   return build.found ? text + t("settings.runtime.foundSuffix", { found: build.found }) : text;
 }
 
@@ -3291,7 +3294,9 @@ export function runtimeBuildText(data, build) {
 export function syncRuntimeBuilds(data) {
   const sel = $("runtime-backend"), cardEl = $("runtime-card");
   if (!sel || !data || !(data.builds || []).length) return;
-  const unread = data.gpu_state === "unknown", cards = data.cards || [];
+  const unread = data.gpu_state === "unknown";
+  const cards = [...(data.cards || []), ...(data.unnamed_cards || [])
+    .map((maker) => t("settings.runtime.unnamedCard", { maker }))];
   if (cardEl) {
     cardEl.hidden = !unread && !cards.length;
     cardEl.textContent = unread ? t("settings.runtime.cardUnread")
@@ -3306,11 +3311,14 @@ export function syncRuntimeBuilds(data) {
   for (const build of data.builds) {
     const opt = options.get(build.key);
     if (!opt) continue;
-    const best = build.verdict === "best" && !unread, installed = build.key === data.installed;
-    const mark = best && installed ? "markBoth" : best ? "markRecommended" : installed ? "markInstalled" : "";
+    const installed = build.key === data.installed, marks = [];
+    if (build.key === data.requested && !installed) marks.push(t("settings.runtime.markChosen"));
+    if (installed) marks.push(t("settings.runtime.markInstalled"));
+    if (build.verdict === "best" && !unread) marks.push(t("settings.runtime.markRecommended"));
     opt.textContent = `${build.key} - ${runtimeBuildText(data, build)}`
-      + (mark ? " " + t(`settings.runtime.${mark}`) : "");
-    (build.verdict === "other" ? groups.other : groups.runs).append(opt);
+      + (marks.length ? ` (${marks.join(", ")})` : "");
+    const keeps = installed && build.reason === "intel-older";
+    (build.verdict === "other" && !keeps ? groups.other : groups.runs).append(opt);
   }
   sel.querySelectorAll("optgroup").forEach((g) => g.remove());
   for (const g of [groups.runs, groups.other]) if (g.children.length) sel.append(g);
