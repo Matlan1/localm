@@ -5,6 +5,7 @@ normal report carries the freeze diagnosis with them - no env var, no py-spy."""
 
 import json
 import os
+import time
 
 import localm.config as cfg
 from localm import bugreport
@@ -92,6 +93,7 @@ def test_live_server_hang_trace_attaches_live_servers_freeze(tmp_path, monkeypat
     # still running while the reporter runs `localm bug-report`.
     server_pid = 4242424
     monkeypatch.setattr(instances, "pid_alive", lambda pid: pid == server_pid)
+    monkeypatch.setattr("localm.procs.started_at", lambda pid: time.time() - 60)
     _seed_registry(home, pid=server_pid)
     _seed_hang(home, name=f"hang_2026-07-10_120000_{server_pid}.log",
                body="LIVE-SRV-MARKER event loop stalled 30.0s\n frame\n")

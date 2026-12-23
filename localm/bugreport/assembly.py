@@ -204,6 +204,11 @@ def _context_diagnostic_sections(context: Optional[dict]) -> list:
     elif ctx.get("hang_unavailable"):
         parts += ["", "## Server stall (the server stopped answering)",
                   f"(not collected: {_br._scrub_secrets(str(ctx['hang_unavailable']))[:200]})"]
+    left_out = ctx.get("hang_left_out")
+    if left_out:
+        if not hang and not ctx.get("hang_unavailable"):
+            parts += ["", "## Freeze records left out"]
+        parts.append(f"({left_out})")
     return parts
 
 
