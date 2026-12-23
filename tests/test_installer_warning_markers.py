@@ -52,6 +52,7 @@ def test_every_known_site_uses_the_double_caret_escape(bat):
     sites = [
         'echo  [^^!] uv (the Python package manager localm builds on) is not installed.',
         'echo  [^^!] uv still is not callable after the install attempt.',
+        'echo  [^^!] .venv in this folder is a file, not a folder. Setup stops so that the',
         'echo  [^^!] Could not create the environment.',
         'echo  [^^!] Install failed - see the error above.',
         'if not defined INSARGS echo  [^^!] Installing the newest versions the project allows instead of the locked set.',

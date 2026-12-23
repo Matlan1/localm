@@ -109,10 +109,12 @@ def lyric_ids(tokenizer, lyrics: str) -> list:
             lang = "en" if line.startswith("[") or language == "zxx" else language
             if re.search(r"[一-鿿]", line) and lang != "ja":
                 try:
-                    from pypinyin import Style, lazy_pinyin
+                    from pypinyin import Style, lazy_pinyin, load_single_dict
                 except ImportError as e:
                     raise V1Error("ACE-Step v1 music with Chinese lyrics needs the Python package "
                                   "pypinyin; " + INSTALL_STEP) from e
+                # 們 is read with the neutral tone first. See test_traditional_men_keeps_the_neutral_tone.
+                load_single_dict({ord("們"): "men,mèn,mén"})
                 line = "".join(lazy_pinyin(line, style=Style.TONE3, neutral_tone_with_five=True))
                 lang = "zh-cn"
             elif lang == "zh":
