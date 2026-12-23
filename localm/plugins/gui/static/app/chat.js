@@ -4529,6 +4529,7 @@ export function renderChat() {
   pruneClipUrls(conv);
   syncPinModelToggle(conv);
   syncChatParams(conv);
+  showSamplerReport(conv && conv.messages);
   syncComposer(conv);
   // R40: a not-yet-loaded conversation (server index row) hydrates its body on
   // first render, then re-renders. Try once per row (a failed/offline load sets
@@ -4634,7 +4635,6 @@ export function renderChat() {
   // and a completed turn's stats must survive a reload instead of vanishing.
   const lastMsg = conv.messages[conv.messages.length - 1];
   updateUsageDisplay(lastMsg && lastMsg.role === "assistant" ? lastMsg.usage : null);
-  showSamplerReport(conv.messages);
   if (typeof renderQueuedIndicator === "function") renderQueuedIndicator();
 }
 

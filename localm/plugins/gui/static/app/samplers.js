@@ -184,7 +184,10 @@ export function samplerPanel(box, { settings = false, onChange = () => {}, penal
   function kind(s) {
     const name = main(s);
     if (name in given) {
-      if (samplerOn(s, given[name] === "" && !settings ? start[name] : given[name])) return "chat";
+      const value = given[name] === "" && !settings ? start[name] : given[name];
+      // 0 takes a saved min-p out of this chat.
+      const zero = s.id === "min_p" && !settings && Number(value) === 0 && Number(saved[name]) > 0;
+      if (samplerOn(s, value) && !zero) return "chat";
       return !settings && samplerOn(s, saved[name]) ? "off" : null;
     }
     return !settings && samplerOn(s, saved[name]) ? "saved" : null;

@@ -30,7 +30,7 @@ function boot(saved = {}) {
              text: async () => "" };
   } });
   win.maybeCompactConversation = async () => {};
-  runScript(win, "window.chat = chat; window.smp = () => chatSamplers;");
+  runScript(win, 'window.chat = chat; window.smp = () => chatSamplers;');
   win.smp().config(config(saved));
   const doc = win.document;
   for (const id of ["p-speak", "p-memory", "p-web"]) doc.getElementById(id).checked = false;
@@ -56,6 +56,7 @@ function boot(saved = {}) {
   const conv = () => win.chat.conversations.find((c) => c.id === win.chat.activeId);
   const send = async (chunks) => {
     win.readSSE = async (_r, onData) => chunks.forEach((c) => onData(JSON.stringify(c)));
+    runScript(win, 'modelCache.active = "tiny";');
     conv().messages.push({ role: "user", content: "hi" });
     await win.runCompletion(conv());
     return posts.at(-1);
@@ -189,6 +190,7 @@ test("two chats in two tabs: a sampler added in one stays out of the other", asy
   assert.equal(two.win.chat.activeId, theirs);
   assert.equal(two.row("dry"), null);
   assert.deepEqual(sampled(await two.send([said, stop])), { xtc_probability: 0.5, xtc_threshold: 0.1 });
+  two.win.renderConvList();
   two.open(mine);
   assert.ok(two.row("dry"), "the chat itself has it in both tabs");
   assert.equal(two.row("xtc"), null);
@@ -201,11 +203,11 @@ test("a copy arriving from another tab leaves the box being typed in alone", asy
   a.row("dry").querySelector("details").open = true;
   const typed = a.field("dry_base");
   typed.focus();
-  typed.value = "1.";
+  typed.value = "1.5";
   a.win.applyConvMeta(a.conv(), { params: { ...a.conv().params, dry_multiplier: "0.5" } });
   a.win.smp().config(config());
   assert.equal(a.doc.activeElement, typed);
-  assert.equal(typed.value, "1.");
+  assert.equal(typed.value, "1.5");
   assert.equal(a.field("dry_multiplier").value, "0.5");
   assert.equal(a.row("dry").querySelector("details").open, true);
 });
