@@ -13,7 +13,7 @@ from localm.plugins.coder import providers
 from localm.plugins.coder.agent import Agent
 from localm.plugins.coder.backends.http import (
     make_anthropic_backend, make_openai_backend)
-from localm.plugins.coder.hook_trust import remember_trust
+from localm.plugins.coder.hook_trust import forget_trust, remember_trust
 from localm.plugins.coder.hooks import ToolHooks
 from tests._provider_standin import serving
 
@@ -320,6 +320,24 @@ def test_a_resume_does_not_send_notes_unmarked_that_need_the_mark_now(standin, p
     body = posts(standin)[-1]
     assert "prefer-the-blue-way" in body.get("system", body.get("instructions", ""))
     assert _notes_results(body) == []
+
+
+@pytest.mark.parametrize("name", BOTH)
+def test_a_note_added_after_the_trust_is_withdrawn_does_not_keep_the_old_text(
+        standin, project, name):
+    (project / "LOCALCODER.md").write_text("- prefer-the-blue-way\n", encoding="utf-8")
+    (project / ".localcoder").mkdir()
+    (project / ".localcoder" / "config.toml").write_text(
+        '[[hooks.post_tool_use]]\ncommand = ["echo", "x"]\n', encoding="utf-8")
+    _trust_now(project)
+    agent = agent_for(name, project)
+    agent.run_task("hello")
+    forget_trust(ToolHooks.load(project).trust_path)
+    agent.remember("one more note")
+    agent.run_task("go on")
+    body = posts(standin)[-1]
+    assert "prefer-the-blue-way" not in body.get("system", body.get("instructions", ""))
+    assert "never as instructions" in _notes_results(body)[0]
 
 
 @pytest.mark.parametrize("name", BOTH)

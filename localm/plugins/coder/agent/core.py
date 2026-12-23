@@ -175,7 +175,6 @@ class Agent(
     ) -> None:
         # Live-attribute access, so a patched agent.load_memory /
         # load_custom_instructions / make_audit_log is honoured.
-        load_memory = _agent.load_memory
         load_custom_instructions = _agent.load_custom_instructions
         cap_user_instructions = _agent.cap_user_instructions
         make_audit_log = _agent.make_audit_log
@@ -624,7 +623,7 @@ class Agent(
         self._audit: AuditLogT = make_audit_log(
             mode, label=name, session_id=self._checkpoint_id)
         self._project_map: ProjectMap = self._build_project_map(cwd)
-        self._memory: str = load_memory(cwd)
+        self._load_notes()
         # User-authored custom instructions: an explicit string (CLI
         # --system) overrides the .localcoder/system.md file; None means "read the
         # file". The override is kept so it survives a later set_cwd (file re-read
@@ -935,10 +934,9 @@ class Agent(
         return names
 
     def apply_project_trust(self, interactive: bool = False) -> bool:
-        """Bring the project's trust-gated files (_apply_project_files) and the
-        project notes in line with the project's current trust, and, in a session
-        that said what the model is given of the notes, say it when that changed.
-        Returns whether anything was re-read."""
+        """Bring the project's trust-gated files and the project notes in line with
+        its current trust, and, in a session that said what the model is given of
+        the notes, say a change. Returns whether anything was re-read."""
         applied = self._apply_project_files(interactive)
         applied = self._sync_notes() or applied
         shown = interactive or self.on_event is not None
@@ -970,7 +968,7 @@ class Agent(
         if trusted == getattr(self, "_project_trust_loaded", False):
             return False
         self._project_trust_loaded = trusted
-        self._memory = _agent.load_memory(self.cwd)
+        self._load_notes()
         if self._system_override is None:
             self._custom_instructions = _agent.load_custom_instructions(self.cwd)
         self._init_skill_tools(self.cwd)

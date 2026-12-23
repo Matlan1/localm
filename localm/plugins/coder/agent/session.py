@@ -285,7 +285,6 @@ class _SessionMixin:
         plugin tools and agent skills from the prompt after a reindex, memory
         reload or compaction.
         """
-        self._notes_marked = self._notes_untrusted()
         self._system_prompt = build_system_prompt(
             self.cwd,
             agent_name=self.name,
@@ -323,14 +322,24 @@ class _SessionMixin:
         return (f"{UNTRUSTED_NOTES}\n\n{self._memory}" if self._notes_marked
                 else self._memory)
 
+    def _load_notes(self) -> None:
+        """Read the project notes, their file and whether they are marked. These
+        three change nowhere else. A changed mark starts the provider's record
+        again. The caller rebuilds the prompt."""
+        marked = self._notes_untrusted()
+        if marked != getattr(self, "_notes_marked", marked):
+            self._restart_record()
+        self._memory = _agent.load_memory(self.cwd)
+        self._notes_file = find_injected_memory_file(self.cwd)
+        self._notes_marked = marked
+
     def _sync_notes(self) -> bool:
-        """Read the notes again and rebuild the prompt when the folder's trust is
-        not the one the prompt was built with. Returns whether it was."""
+        """Load the notes again and rebuild the prompt when the folder's trust is
+        not the one they were loaded with. Returns whether it was."""
         if self.parent is not None or self._notes_untrusted() == self._notes_marked:
             return False
-        self._memory = _agent.load_memory(self.cwd)
+        self._load_notes()
         self._rebuild_system_prompt()
-        self._restart_record()
         return True
 
     def notes_news(self) -> Optional[tuple[str, str, str]]:
@@ -344,7 +353,7 @@ class _SessionMixin:
         """What the model is given of the project notes, as ``(code, file, line)``,
         or None when it is given none. *code* is ``notes_given``, ``notes_info``
         (as information only) or ``notes_declined`` (the same, after a no)."""
-        path = find_injected_memory_file(self.cwd)
+        path = self._notes_file
         if path is None or not self._memory:
             return None
         name = (path.relative_to(self.cwd).as_posix()
@@ -452,14 +461,12 @@ class _SessionMixin:
         self._migrate_checkpoint(self.cwd, cwd)
         # An "a" answer was given for the old project; the new one asks again.
         self._session_allowed = set()
-        load_memory = _agent.load_memory  # live: honour a patched agent.load_memory
         load_custom_instructions = _agent.load_custom_instructions
         moved = Path(cwd).resolve() != Path(self.cwd).resolve()
         self.cwd = cwd
         if moved:
             project_checks.follow_folder(self)
         self._project_map = self._build_project_map(cwd)
-        self._memory = load_memory(cwd)
         # An explicit --system override persists across a cwd change; otherwise
         # re-read the new cwd's .localcoder/system.md.
         self._custom_instructions = (
@@ -467,6 +474,7 @@ class _SessionMixin:
             if self._system_override is not None
             else load_custom_instructions(cwd))
         self._init_tool_hooks(cwd)
+        self._load_notes()
         self._notes_said = None
         self._rebuild_system_prompt()
         self._restart_record()
@@ -529,8 +537,7 @@ class _SessionMixin:
 
     def reload_memory(self) -> str:
         """Re-read the memory file from disk and rebuild the system prompt."""
-        load_memory = _agent.load_memory  # live: honour a patched agent.load_memory
-        self._memory = load_memory(self.cwd)
+        self._load_notes()
         self._rebuild_system_prompt()
         self._warn_injected_file_limits()
         return self._memory

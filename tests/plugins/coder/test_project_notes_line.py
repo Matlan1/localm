@@ -102,7 +102,7 @@ def test_a_sub_agent_in_a_copy_of_a_trusted_folder_is_not_told_otherwise(tmp_pat
     child = _agent(_folder(tmp_path / "copy", "hooks"), parent=parent)
     assert not _marked(child)
     parent._tool_hooks.revoke()
-    child._rebuild_system_prompt()
+    child.reload_memory()
     assert _marked(child)
     events = []
     child.on_event = events.append
@@ -154,6 +154,39 @@ def test_a_task_follows_trust_given_and_withdrawn_elsewhere(tmp_path, restricted
     assert task() == (False, [GIVEN, INFO, GIVEN])
     hook_trust.forget_trust(ToolHooks.load(folder).trust_path)
     assert task() == (True, [GIVEN, INFO, GIVEN, INFO])
+
+
+def test_the_terminal_says_a_change_made_elsewhere_once_at_the_next_task(tmp_path, capsys):
+    folder = _folder(tmp_path / "p", "hooks")
+    agent = _agent(folder)
+    assert agent.notes_news()[2] == INFO
+    _trust(folder)
+    agent.apply_project_trust(interactive=True)
+    agent.apply_project_trust(interactive=True)
+    assert " ".join(capsys.readouterr().out.split()) == GIVEN
+
+
+def test_the_line_names_the_file_the_model_was_given(tmp_path):
+    folder = _folder(tmp_path / "p", "instructions", notes="")
+    (folder / ".localcoder" / "memory.md").write_text("use tabs\n", encoding="utf-8")
+    _trust(folder)
+    agent = _agent(folder)
+    (folder / "LOCALCODER.md").write_text("use spaces\n", encoding="utf-8")
+    assert agent.project_notes()[1] == ".localcoder/memory.md"
+    agent.reload_memory()
+    assert agent.project_notes()[1] == "LOCALCODER.md" and "use spaces" in agent._system_prompt
+
+
+def test_notes_of_a_folder_no_longer_trusted_leave_a_restricted_session(tmp_path):
+    folder = _folder(tmp_path / "p", "instructions", notes="")
+    (folder / ".localcoder" / "memory.md").write_text("use tabs\n", encoding="utf-8")
+    _trust(folder)
+    agent = _agent(folder, restricted=True)
+    assert "use tabs" in agent._system_prompt
+    hook_trust.forget_trust(ToolHooks.load(folder).trust_path)
+    agent.reindex()
+    agent.apply_project_trust()
+    assert "use tabs" not in agent._system_prompt and agent.project_notes() is None
 
 
 @pytest.mark.parametrize("args, stream", [(["do x"], "stderr"), ([], "stdout")])
