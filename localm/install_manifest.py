@@ -1715,7 +1715,9 @@ def _plan(root: Path, m: Optional[dict], *, purge_data: bool,
             info["delete"] = False
             continue
         own_models = models_folder.own_folder(dp)
-        shared = models_folder.is_shared(own_models)
+        # A folder made for localm with nothing kept about its models folder is localm's.
+        shared = models_folder.is_shared(own_models) and (
+            mode != "owned" or (dp / models_folder.FILE).exists())
         if shared and own_models.is_dir():
             items.append(_Item(own_models, "data-entry", "remove"))
         if mode == "owned" and not shared:

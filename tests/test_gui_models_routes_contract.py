@@ -267,6 +267,8 @@ def _requests_for(app):
         ("POST", "/api/models/pull-comfy-source", {"filename": "not-curated.gguf"}),
         ("POST", "/api/models/comfy-source/lookup",
          {"filename": "x.pth", "class_type": "VAELoader", "input_name": "vae_name"}),
+        ("GET", "/api/models/off-list", None),
+        ("POST", "/api/models/put-back", {"key": "nope"}),
         ("POST", "/api/models/remove", {"model": "nope"}),
         ("POST", "/api/models/alias", {"model": "nope", "alias": "x"}),
         ("POST", "/api/models/rename", {"model": "nope", "new_name": "x"}),

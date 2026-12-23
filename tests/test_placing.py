@@ -693,9 +693,15 @@ class TestAReplacementThatRuns:
 
 class TestRemovingAModelThatWasBeingReplaced:
     def _killed(self, split, monkeypatch):
+        """Killed right after the first part was moved aside."""
         mm._register("m", split.models / split.NAMES[0])
-        assert _killed_after(monkeypatch, 9, "exclusive", split.place)
-        assert split.versions() == [None, "new"]
+        for nth in range(1, 60):
+            assert _killed_after(monkeypatch, nth, "exclusive", split.place)
+            if split.versions() == [None, "new"]:
+                return
+            assert split.put_back(*split.NAMES) is True
+            split.__init__(split.models.parent)
+        pytest.fail("the first part was never moved aside")
 
     def test_the_replacement_is_settled_first_and_nothing_comes_back(
             self, split, printed, monkeypatch):

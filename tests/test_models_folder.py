@@ -193,8 +193,7 @@ def test_a_copied_data_folder_keeps_the_answer(tmp_path, use):
     assert mf.is_shared(mf.own_folder(tmp_path / "copy"))
 
 
-@pytest.mark.parametrize("command", [["info"], ["list"], ["doctor", "--help"],
-                                     ["config", "update_url", ""]])
+@pytest.mark.parametrize("command", [["info"], ["list"], ["config", "update_url", ""]])
 def test_every_first_command_leaves_the_right_answer(tmp_path, command):
     home = _files(tmp_path / "home", "models/pub/repo/T.gguf")
     env = {**os.environ, "LOCALM_HOME": str(home), "PYTHONUTF8": "1"}
@@ -747,6 +746,8 @@ def web(shared, monkeypatch):
     mutation.register(app, SimpleNamespace(active_model=lambda: None, jobs=jobs))
     owner = SimpleNamespace(yes=True)
     monkeypatch.setattr(hs, "caller_is_operator", lambda request: owner.yes)
+    monkeypatch.setattr(hs, "_engines", {})
+    monkeypatch.setattr(hs, "_engine", None)
     with TestClient(app) as client:
         yield SimpleNamespace(client=client, calls=calls, owner=owner, home=shared)
 

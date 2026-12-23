@@ -3092,6 +3092,7 @@ _PATH_ARG_GUARDS = {
     ("pull_model", "file"): "hf-repo-file",
     ("generate_image", "output_path"): "new-image-in-media-folders",
     ("generate_image", "input_image"): "input-image-allowlist",
+    ("remove_model", "delete_file"): "true-or-false",
     ("run_coder_task", "cwd"): "unc-refused-and-coder-root",
     ("start_coder_task", "cwd"): "unc-refused-and-coder-root",
 }
