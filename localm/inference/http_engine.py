@@ -185,7 +185,9 @@ class HttpEngine:
                     thinking: Optional[bool] = None,
                     cache_prompt: Optional[bool] = None,
                     model: Optional[str] = None,
-                    samplers: Optional[dict] = None) -> Iterator[str]:
+                    min_p: Optional[float] = None,
+                    samplers: Optional[dict] = None,
+                    sampler_options: Optional[dict] = None) -> Iterator[str]:
         """Stream assistant tokens from the server's ``/v1/chat/completions``.
         *min_context* asks for a model whose trained window holds that many
         tokens; it only has an effect when ``pin_model`` is False. *model*
@@ -195,7 +197,8 @@ class HttpEngine:
         ``cache_prompt`` is sent when set. *samplers* maps fields of
         ``localm.inference.samplers.VALUES`` to values, sent as they are; what the
         server made of them (``{"used": [...], "skipped": {...}}``) is then in
-        ``sampler_report``, None when it reported nothing.
+        ``sampler_report``, None when it reported nothing. *sampler_options* is sent
+        as it is (``protocol.SamplerOptions``).
 
         Raises :class:`UnsupportedInputError` when the server refuses image input on
         a text-only model (so the REPL shows the same vision guidance as in-process),
@@ -221,7 +224,8 @@ class HttpEngine:
         for key, val in (("max_tokens", max_tokens), ("temperature", temperature),
                          ("top_p", top_p), ("top_k", top_k),
                          ("repeat_penalty", repeat_penalty), ("seed", seed),
-                         ("grammar", grammar), ("cache_prompt", cache_prompt)):
+                         ("grammar", grammar), ("cache_prompt", cache_prompt),
+                         ("min_p", min_p), ("sampler_options", sampler_options)):
             if val is not None:
                 body[key] = val
         if thinking is not None:
