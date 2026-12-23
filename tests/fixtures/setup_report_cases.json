@@ -12,6 +12,7 @@
     "linux folder": {"text": "error: failed to create directory `/home/hans/Kunden/geheim/.venv/lib`: Permission denied (os error 13)", "kept": ["lib", "(os error 13)"]},
     "mounted folder": {"text": "  cause: at path \"/mnt/daten/Kunden Akten/geheim/.tmpA1\"", "kept": [".tmpA1"]},
     "mac folder": {"text": "Using Python at /Users/hans/Kunden/geheim/bin/python3", "kept": ["python3"]},
+    "quoted linux folder with a colon": {"text": "error: failed to open file `/home/hans/geheim: alt/notiz.txt`: x", "kept": ["notiz.txt"]},
     "network share": {"text": "error: failed to copy to `\\\\NAS-HANS\\projekte\\geheim\\a.whl`: x", "kept": ["a.whl"]},
     "index address": {"text": "error: Failed to fetch: `https://hans:s3cr3tTok@nexus.acme-corp.example/repo/simple/numpy/`", "kept": ["<other server>"]},
     "address with a token": {"text": "hint: see https://pkgs.acme-corp.example/feed?token=ABCDEF123456", "kept": ["<other server>"]},
