@@ -221,7 +221,7 @@ def _prepare_comfyui(root: Path, update_id: str, plan: dict, say: Say) -> dict:
         job.own_part(root, update_id, folder)
         prepared = mcu.prepare(steps.Place(folder, update_id), folder, repo=mcu.COMFYUI_REPO,
                                target=mcu.COMFYUI_PINNED_COMMIT, version=None, reinstall=True,
-                               on_progress=say, say=say)
+                               on_progress=say, say=say, keep_torch=True)
     except mcu.PrepareError as e:
         raise PrepareFailed(f"the managed ComfyUI could not be prepared: {e}") from e
     finally:

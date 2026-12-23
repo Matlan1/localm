@@ -3439,6 +3439,7 @@
   "settings.comfy.newerPin": "eine neuere Festlegung",
   "settings.comfy.upToDate": "Auf dem Stand des ComfyUI, das localm mitliefert ({pinned}).",
   "settings.comfy.versionUnknown": "Die installierte ComfyUI-Version ließ sich nicht lesen, daher ist unbekannt, ob ein Update ansteht. Das Aktualisieren ist in jedem Fall sicher: Bei einem Fehler wird zurückgerollt.",
+  "settings.comfy.torchUnfit": "Das PyTorch dieses ComfyUI ist für Intel-Grafik gemacht und kann Ihre {card} nicht nutzen. Zum Wechseln wählen Sie das Kästchen unten an und drücken Sie Aktualisieren (lädt mehrere GB).",
   "settings.comfy.reinstallDeps": " Auch die Abhängigkeiten von ComfyUI neu installieren (nötig, wenn die neue Version sie geändert hat; langsamer)",
   "settings.comfy.commitLabel": "Erweitert: auf einen bestimmten Commit aktualisieren ",
   "settings.comfy.commitPlaceholder": "leer lassen für die mitgelieferte Festlegung",

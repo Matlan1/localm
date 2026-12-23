@@ -3673,6 +3673,11 @@ export async function renderManagedComfyPanel(host, toggleFields) {
       host.appendChild(el("div", "sub", st.update_blocked_reason));
     }
 
+    if (st.torch_unfit) {
+      host.appendChild(el("div", "sub comfy-managed-torch",
+        t("settings.comfy.torchUnfit", { card: st.torch_unfit.card })));
+    }
+
     const deps = el("label", "comfy-managed-reinstall");
     const depsBox = el("input");
     depsBox.type = "checkbox";

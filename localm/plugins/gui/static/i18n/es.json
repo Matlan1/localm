@@ -2154,6 +2154,7 @@
   "settings.comfy.pillNotSetUp": "sin configurar",
   "settings.comfy.pillUnknown": "desconocido",
   "settings.comfy.readyToast": "El ComfyUI de localm está listo",
+  "settings.comfy.torchUnfit": "El PyTorch de este ComfyUI está hecho para gráficos Intel y no puede usar tu {card}. Para cambiarlo, marca la casilla de abajo y pulsa Actualizar (descarga varios GB).",
   "settings.comfy.reinstallDeps": " Reinstalar también las dependencias de ComfyUI (necesario cuando la nueva versión las cambió; más lento)",
   "settings.comfy.remove": "Quitar",
   "settings.comfy.removeBody": "Esto elimina el ComfyUI propio de localm de la carpeta de datos. Tu propio ComfyUI no se toca y los modelos descargados se conservan.",

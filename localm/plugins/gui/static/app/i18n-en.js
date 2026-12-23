@@ -3041,6 +3041,7 @@ export const I18N_EN = {
   "settings.comfy.newerPin": "a newer pin",
   "settings.comfy.upToDate": "Up to date with the ComfyUI localm ships ({pinned}).",
   "settings.comfy.versionUnknown": "Could not read which ComfyUI version is installed, so it is unknown whether an update is due. Update is safe to run either way: it rolls back if it fails.",
+  "settings.comfy.torchUnfit": "This ComfyUI's PyTorch is made for Intel graphics and cannot use your {card}. To switch, tick the box below and press Update (downloads several GB).",
   "settings.comfy.reinstallDeps": " Also reinstall ComfyUI's dependencies (needed when the new version changed them; slower)",
   "settings.comfy.commitLabel": "Advanced: update to a specific commit ",
   "settings.comfy.commitPlaceholder": "leave blank for the shipped pin",
