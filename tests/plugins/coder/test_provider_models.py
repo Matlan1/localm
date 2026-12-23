@@ -1,11 +1,15 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The models a provider key offers, and which one a session uses."""
+from types import SimpleNamespace
+
 import click
 import pytest
 from click.core import ParameterSource
 
 from localm.plugins.coder import model_catalog
+from localm.plugins.coder.audit import SessionMode
 from localm.plugins.coder.cli import _main as cli_main
+from localm.plugins.coder.cli import repl
 from localm.plugins.coder.backends.http import (
     make_anthropic_backend,
     make_openai_backend,
@@ -357,3 +361,85 @@ def test_without_a_key_the_built_in_default_stands(standin, home, tmp_path, monk
     monkeypatch.delenv("CI", raising=False)
     assert started(tmp_path).model_id == "claude-opus-5-6"
     assert standin.requests == []
+
+
+# ---- /model in the interactive session --------------------------------------
+
+def session(mode=SessionMode.LOG, model="claude-fable-9"):
+    backend = make_anthropic_backend(model=model, api_key=KEY)
+    return SimpleNamespace(backend=backend, mode=mode, set_model=backend.set_model)
+
+
+def typed(agent, line, capsys):
+    repl._handle_command(line, agent)
+    return " ".join(capsys.readouterr().out.split())
+
+
+def remembered_model():
+    from localm.config import load_config
+    return load_config().get("coder_anthropic_model")
+
+
+def test_model_lists_what_the_key_offers_and_a_number_picks_one(keyed, capsys):
+    keyed.model_rows = [claude("claude-fable-9", name="Claude Fable 9"),
+                        claude("claude-sonnet-5-6"),
+                        claude("claude-opus-4-1", lifecycle="deprecated")]
+    agent = session()
+    said = typed(agent, "/model", capsys)
+    assert "1. claude-sonnet-5-6" in said
+    assert "2. claude-fable-9 (Claude Fable 9) current" in said
+    assert "3. claude-opus-4-1 deprecated" in said
+    said = typed(agent, "/model 1", capsys)
+    assert agent.backend.model_id == "claude-sonnet-5-6"
+    assert remembered_model() == "claude-sonnet-5-6"
+    assert "Model switched to claude-sonnet-5-6" in said
+
+
+def test_models_that_do_not_look_like_chat_are_listed_apart(standin, home, capsys):
+    standin.model_rows = [gpt("gpt-4o"), gpt("text-embedding-3-large")]
+    backend = make_openai_backend(model="gpt-4o", api_key=KEY)
+    agent = SimpleNamespace(backend=backend, mode=SessionMode.LOG,
+                            set_model=backend.set_model)
+    said = typed(agent, "/model", capsys)
+    assert said.index("1. gpt-4o") < said.index("Other models") \
+        < said.index("2. text-embedding-3-large")
+
+
+def test_a_wrong_name_keeps_the_model_and_shows_close_ones(keyed, capsys):
+    agent = session()
+    said = typed(agent, "/model claude-sonet-5-6", capsys)
+    assert agent.backend.model_id == "claude-fable-9"
+    assert not remembered_model()
+    assert "Anthropic has no model claude-sonet-5-6 for this key." in said
+    assert "Close names: claude-sonnet-5-6" in said
+
+
+def test_a_number_without_that_line_in_the_list_changes_nothing(keyed, capsys):
+    agent = session()
+    said = typed(agent, "/model 7", capsys)
+    assert agent.backend.model_id == "claude-fable-9"
+    assert "There is no model number 7" in said
+
+
+def test_a_pick_in_privacy_mode_is_not_saved_and_is_said(keyed, capsys):
+    agent = session(mode=SessionMode.PRIVACY)
+    said = typed(agent, "/model claude-sonnet-5-6", capsys)
+    assert agent.backend.model_id == "claude-sonnet-5-6"
+    assert not remembered_model()
+    assert "this session only" in said
+
+
+def test_a_name_that_cannot_be_checked_is_used_and_said(keyed, capsys):
+    keyed.model_status = 500
+    agent = session()
+    said = typed(agent, "/model claude-next", capsys)
+    assert agent.backend.model_id == "claude-next"
+    assert "claude-next was not checked" in said
+
+
+def test_a_list_that_cannot_be_read_is_said_with_the_current_model(keyed, capsys):
+    keyed.status = 500
+    keyed.reply = {"error": {"message": "no"}}
+    said = typed(session(), "/model", capsys)
+    assert "could not be read (HTTP 500)" in said
+    assert "Model: claude-fable-9" in said
