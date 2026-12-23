@@ -120,25 +120,26 @@ def join_uv_lines(text: str) -> str:
     return "\n".join(lines)
 
 
-def _incomplete(info: Path) -> bool:
-    """True when the installed package described by *info* (a .dist-info folder)
-    lacks a file its RECORD lists, or has one emptied, or has no RECORD."""
+def _state(info: Path) -> str:
+    """The state of the installed package described by *info* (a .dist-info
+    folder): "unusable" when it has no METADATA or no RECORD to uninstall it by,
+    "partial" when a file its RECORD lists is missing or emptied, else "whole"."""
     try:
         rows = list(csv.reader((info / "RECORD").read_text(encoding="utf-8").splitlines()))
     except (OSError, UnicodeError, csv.Error):
-        return True
+        return "unusable"
     if not rows or not (info / "METADATA").is_file():
-        return True
+        return "unusable"
     for row in rows:
         if not row or not row[0]:
             continue
         try:
             size = (info.parent / row[0]).stat().st_size
         except OSError:
-            return True
+            return "partial"
         if size == 0 and len(row) > 2 and row[2] not in ("", "0"):
-            return True
-    return False
+            return "partial"
+    return "whole"
 
 
 def _constraint_names(command: list) -> set:
@@ -159,9 +160,11 @@ def _constraint_names(command: list) -> set:
 def repair_args(command: list, root: Path) -> list:
     """``--reinstall-package=NAME`` for each package in *root*/.venv that is only
     partly there, when *command* is ``uv pip install`` or ``uv sync``; else [].
-    uv counts such a package as installed and would leave it so. In an install
-    constrained with ``-c``, the pinned packages, rocm packages and local builds
-    (``+`` versions) are left out: their index is not named by that command."""
+    uv counts such a package as installed and would leave it so. A .dist-info
+    folder uv cannot read or uninstall by is removed first, so uv installs that
+    package anew. In an install constrained with ``-c``, the pinned packages,
+    rocm packages and local builds (``+`` versions) are left out: their index is
+    not named by that command."""
     if command[1:2] != ["sync"] and command[1:3] != ["pip", "install"]:
         return []
     pinned = _constraint_names(command)
@@ -173,7 +176,11 @@ def repair_args(command: list, root: Path) -> list:
             name = name.lower().replace("_", "-")
             if pinned and (name in pinned or name.startswith("rocm") or "+" in version):
                 continue
-            if name and _incomplete(info):
+            state = _state(info) if name else "whole"
+            if state == "unusable":
+                # What cannot be removed is named for reinstalling instead.
+                shutil.rmtree(info, ignore_errors=True)
+            if state == "partial" or (state == "unusable" and info.exists()):
                 args.append(f"--reinstall-package={name}")
     return args
 

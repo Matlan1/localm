@@ -190,13 +190,29 @@ def test_only_partly_installed_packages_are_reinstalled(tmp_path):
     _package(tmp_path, "rocm_sdk", files={"rocm.py": (None, 3)})
     found = sorted(sf.repair_args(["uv", "pip", "install", "-p", ".venv", "x"], tmp_path))
     assert found == [f"--reinstall-package={n}"
-                     for n in ("emptied", "gone", "no-record", "rocm-sdk", "torch")]
+                     for n in ("emptied", "gone", "rocm-sdk", "torch")]
+    # no RECORD: uv could not uninstall it, so its metadata folder is removed
+    site = tmp_path / ".venv" / "Lib" / "site-packages"
+    assert not (site / "no_record-1.0.dist-info").exists()
+    assert (site / "whole-1.0.dist-info").exists()
     assert sorted(sf.repair_args(["uv", "sync", "--frozen"], tmp_path)) == found
     assert sf.repair_args(["uv", "venv", ".venv"], tmp_path) == []
     pins = tmp_path / "pins.txt"
     pins.write_text("gone==1.0\n", encoding="utf-8")
     constrained = sf.repair_args(["uv", "pip", "install", "x", "-c", str(pins)], tmp_path)
-    assert sorted(constrained) == [f"--reinstall-package={n}" for n in ("emptied", "no-record")]
+    assert sorted(constrained) == ["--reinstall-package=emptied"]
+
+
+def test_a_leftover_metadata_folder_is_removed_and_a_pinned_one_kept(tmp_path):
+    site = tmp_path / ".venv" / "Lib" / "site-packages"
+    leftover = site / "numpy-2.2.6.dist-info"
+    pinned = site / "torch-2.0+cu126.dist-info"
+    leftover.mkdir(parents=True)
+    pinned.mkdir()
+    pins = tmp_path / "pins.txt"
+    pins.write_text("torch==2.0+cu126\n", encoding="utf-8")
+    assert sf.repair_args(["uv", "pip", "install", "x", "-c", str(pins)], tmp_path) == []
+    assert not leftover.exists() and pinned.exists()
 
 
 def _helper(*args, env=None):
