@@ -185,7 +185,7 @@ test("a delete that fails leaves the reply running", async () => {
   assert.ok(await waitFor(() => !win.chatBusy()));
 });
 
-test("delete all that keeps some chats ends the reply of a chat it removed", async () => {
+test("delete all that keeps some chats ends the reply of a chat it removed and does not save it", async () => {
   const server = twoChats();
   intercept(server, "DELETE", "/api/conversations/c2", async () =>
     ({ ok: false, status: 500, statusText: "x", headers: { get: () => null }, json: async () => ({}) }));
@@ -196,6 +196,12 @@ test("delete all that keeps some chats ends the reply of a chat it removed", asy
   await win.__done;
   assert.equal(rowOf(win, "Doomed"), undefined);
   await ended(win, reply);
+  // Longer than the wait before a save is sent.
+  await settle(900);
+  const removed = server.calls.indexOf("DELETE /api/conversations/c1");
+  assert.ok(removed >= 0);
+  assert.deepEqual(server.calls.slice(removed).filter((c) => c === "PUT /api/conversations/c1"), []);
+  assert.match(win.document.getElementById("toast").textContent, /could not be deleted/);
 });
 
 test("a chat dropped as deleted elsewhere ends its reply", async () => {

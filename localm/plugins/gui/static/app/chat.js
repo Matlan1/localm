@@ -2031,7 +2031,7 @@ export async function deleteAllServerConversations() {
 /** Keep only the conversations *keep* accepts, here and in this browser's cache,
  *  and repaint the list and the chat. */
 export function retainConversations(keep) {
-  for (const c of chat.conversations) if (!keep(c)) _deletedHere.add(c.id);
+  for (const c of chat.conversations) if (!keep(c)) { c.deleted = true; _deletedHere.add(c.id); }
   chat.conversations = chat.conversations.filter(keep);
   if (!chat.conversations.some((c) => c.id === chat.activeId)) {
     chat.activeId = chat.conversations[0]?.id || null;
