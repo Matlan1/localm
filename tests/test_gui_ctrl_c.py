@@ -191,8 +191,6 @@ def _forced_end(monkeypatch, done, **instead):
         raise _Left
 
     monkeypatch.setattr("os._exit", leave)
-    if sys.platform == "win32":
-        monkeypatch.setattr("_winapi.ExitProcess", leave)
     with pytest.raises(_Left):
         cli._end_now()
 

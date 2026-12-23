@@ -8,10 +8,14 @@ import os
 import subprocess
 import sys
 import time
+from types import ModuleType
 
 import pytest
 
 from localm import debuglog
+
+#: The real step, taken before the suite's fixture replaces it.
+_EXIT_PAST_DOTNET = debuglog._exit_past_dotnet
 
 
 class _Left(BaseException):
@@ -27,12 +31,47 @@ def test_the_log_is_written_out_right_before_the_exit(monkeypatch):
 
     monkeypatch.setattr("localm.debuglog.flush_log_handlers", lambda: done.append("log"))
     monkeypatch.setattr("os._exit", leave)
-    monkeypatch.delitem(sys.modules, "clr", raising=False)
 
     with pytest.raises(_Left):
         debuglog.end_process(7)
 
     assert done == ["log", 7]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="ExitProcess is Windows only")
+def test_with_dotnet_loaded_the_process_ends_through_exitprocess(monkeypatch):
+    done: list = []
+
+    def leave(code):
+        done.append(code)
+        raise _Left
+
+    monkeypatch.setattr(debuglog, "_exit_past_dotnet", _EXIT_PAST_DOTNET)
+    monkeypatch.setattr("_winapi.ExitProcess", leave)
+    monkeypatch.setitem(sys.modules, "clr", ModuleType("clr"))
+
+    with pytest.raises(_Left):
+        debuglog.end_process(7)
+
+    assert done == [7]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="ExitProcess is Windows only")
+def test_a_test_that_stubs_os_exit_is_not_ended_by_the_dotnet_step(monkeypatch):
+    done: list = []
+
+    def leave(code):
+        done.append(code)
+        raise _Left
+
+    monkeypatch.setitem(sys.modules, "clr", ModuleType("clr"))
+    monkeypatch.setattr("_winapi.ExitProcess", lambda code: done.append("ExitProcess"))
+    monkeypatch.setattr("os._exit", leave)
+
+    with pytest.raises(_Left):
+        debuglog.end_process(7)
+
+    assert done == [7]
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="the .NET runtime is Windows only")
