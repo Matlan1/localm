@@ -13,7 +13,7 @@ run that selected from origin/master, or was narrowed to a commit that counts, i
 is narrowed: to the files that differ between the head and the named commit with
 the master the head has merged merged into it too, each compared with that state;
 when that merge cannot be made cleanly, the normal selection runs. Every test
-file that failed there runs again. A release (VERSION changed) is never narrowed. Anything else named in the line fails this
+file that failed there runs again. A release (VERSION changed) is not narrowed. Anything else named in the line fails this
 script, so a wrong line never selects less.
 
     python scripts/tests_since.py --out FILE
@@ -120,10 +120,10 @@ def _git(*args: str) -> str:
 
 
 def narrowed(named: str, head: str, master: str = MASTER) -> tuple[str, list[str]]:
-    """``(commit, paths)``: *commit* holds *named* with what *head* has merged of
-    *master* merged into it; *paths* differ between *commit* and *head*. Raises
-    :class:`Unclear` when there is not one merge base with *master*, the base did
-    not only move forward, the merge conflicts or a git command fails."""
+    """``(commit, paths)``: *commit* holds *named* with the *master* of the
+    checkout merged in; *paths* are what the pull request changed since. Raises
+    :class:`Unclear` on several merge bases, a base that moved back, a conflict
+    or a failed git command."""
     try:
         bases = [_git("merge-base", "--all", master, commit).split() for commit in (named, head)]
         if any(len(found) != 1 for found in bases):
@@ -138,11 +138,12 @@ def narrowed(named: str, head: str, master: str = MASTER) -> tuple[str, list[str
         if seen != after:
             tree = _git("merge-tree", "--write-tree", "--no-messages", f"--merge-base={after}", commit, seen)
             commit = _git("commit-tree", tree.split()[0], "-p", seen, "-m", "narrowing base").strip()
+            paths += _git("diff", "--no-renames", "--name-only", "-z", commit, "HEAD").split("\0")
     except subprocess.CalledProcessError as e:
         if "merge-tree" in e.cmd and e.returncode == 1:
             raise Unclear("master does not merge cleanly into the named commit") from e
         raise Unclear(f"git {e.cmd[3]} ended with {e.returncode}") from e
-    return commit, sorted(filter(None, paths))
+    return commit, sorted(set(filter(None, paths)))
 
 
 def _is_release(head: str) -> bool:
@@ -151,9 +152,8 @@ def _is_release(head: str) -> bool:
 
 
 def failed_files(log: str) -> set[str]:
-    """The test files a job log names as failed: by a traceback place, a FAILED or
-    ERROR line of pytest's summary or a worker that died. Raises :class:`Refused`
-    when such a line names another file under tests/."""
+    """The test files a job log names as failed (traceback, summary line or dead
+    worker). Raises :class:`Refused` when one names another file under tests/."""
     found = set()
     for line in log.splitlines():
         line = _ANSI.sub("", _STAMP.sub("", line))
@@ -206,9 +206,9 @@ def _continues(jobs: list[dict], repo: str, api) -> tuple[bool, str] | None:
     return found.pop() if len(found) == 1 else None
 
 
-def _counts(jobs: list[dict], sha: str, repo: str, api, chain: int, per_pr: bool) -> bool:
-    """Whether the per pull request run *jobs* of *sha* counts. Without *per_pr*
-    only one selected from a commit that has a matrix behind it does."""
+def _counts(jobs: list[dict], sha: str, repo: str, api, chain: int, per_pr: bool, walked: set[str]) -> bool:
+    """Whether the per pull request run *jobs* of *sha* counts; *walked* takes
+    the commits already followed. Without *per_pr* a matrix must be behind it."""
     before = _continues(jobs, repo, api)
     if before is None or before[1] == sha:
         return False
@@ -217,8 +217,9 @@ def _counts(jobs: list[dict], sha: str, repo: str, api, chain: int, per_pr: bool
         return False
     if start == MASTER:
         return True
-    if not chain:
+    if not chain or start in walked:
         return False
+    walked.add(start)
     try:
         failed_at(start, repo, api, chain - 1, per_pr)
     except Refused:
@@ -238,7 +239,7 @@ def failed_at(sha: str, repo: str, api=_api, chain: int = _CHAIN, per_pr: bool =
     does not, and the files are those that failed in any finished run of *sha*."""
     runs = api(f"/repos/{repo}/actions/workflows/{WORKFLOW}/runs?head_sha={sha}&per_page=50")
     files: set[str] = set()
-    counted = False
+    counted, walked = False, set()
     for run in runs.get("workflow_runs", []):
         if run.get("head_sha") != sha or (per_pr and run.get("conclusion") == "cancelled"):
             continue
@@ -256,7 +257,7 @@ def failed_at(sha: str, repo: str, api=_api, chain: int = _CHAIN, per_pr: bool =
                 shards = []
             if shards is None:
                 continue
-            counts = counted or _counts(jobs, sha, repo, api, chain, per_pr)
+            counts = counted or _counts(jobs, sha, repo, api, chain, per_pr, walked)
             if not counts and not per_pr:
                 continue
         for job in shards:
@@ -276,8 +277,7 @@ def failed_at(sha: str, repo: str, api=_api, chain: int = _CHAIN, per_pr: bool =
 
 def resolve(event: dict, repo: str, api=_api, is_ancestor=_is_ancestor, narrow=narrowed,
             released=_is_release) -> dict:
-    """``{"base", "also"}`` for the pull request *event*, with ``"only"`` and
-    ``"since"`` when narrowed, or ``"why"`` when it could not be."""
+    """``{"base", "also"}`` for the pull request *event*; ``"only"``, ``"since"`` or ``"why"``."""
     sha = named_commit((event.get("pull_request") or {}).get("body"))
     if sha is None:
         return {"base": MASTER, "also": []}
@@ -287,13 +287,13 @@ def resolve(event: dict, repo: str, api=_api, is_ancestor=_is_ancestor, narrow=n
     try:
         whole = failed_at(sha, repo, api)
     except Refused:
-        if released(head):
-            raise
         whole = None
     failed = failed_at(sha, repo, api, _NARROW_CHAIN, per_pr=True) if whole is None else whole
     also = [f for f in failed if (REPO / f).is_file()]
     if whole is not None:
         return {"base": sha, "also": also}
+    if released(head):
+        return {"base": MASTER, "also": also, "why": "a release is never narrowed"}
     try:
         commit, paths = narrow(sha, head)
     except Unclear as why:

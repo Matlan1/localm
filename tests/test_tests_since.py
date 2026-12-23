@@ -459,8 +459,8 @@ def test_the_step_says_what_it_did(tmp_path, monkeypatch, capsys, result, said):
 
 def test_a_release_is_never_narrowed():
     api = _chain(named=MASTER_RUN, base={})
-    with pytest.raises(ts.Refused, match="no finished test matrix"):
-        _resolve(_event(f"Tests already run at: {SHA}"), api, release=True)
+    assert _resolve(_event(f"Tests already run at: {SHA}"), api, release=True) == {
+        "base": MASTER_RUN, "also": [], "why": "a release is never narrowed"}
     assert _resolve(_event(f"Tests already run at: {SHA}"), _chain(), release=True) == {"base": SHA, "also": []}
 
 
@@ -495,3 +495,35 @@ def test_a_version_change_is_a_release(tmp_path, monkeypatch):
     git("add", "-A")
     git("commit", "-q", "-m", "v")
     assert ts._is_release(git("rev-parse", "HEAD"))
+
+
+def test_a_file_master_renamed_is_selected_under_its_new_name(tmp_path, monkeypatch):
+    git, commit, named = _repo(tmp_path, monkeypatch)
+    head = commit(kept=_LINES + "pr\nagain\n")
+    git("checkout", "-q", "master")
+    git("mv", "kept.py", "renamed.py")
+    git("commit", "-q", "-m", "rename")
+    git("checkout", "-q", "pr")
+    git("checkout", "-q", "--detach")
+    git("merge", "-q", "--no-edit", "master")
+    assert "renamed.py" in ts.narrowed(named, head, "master")[1]
+
+
+def test_a_commit_that_does_not_count_is_followed_once_however_many_runs_name_it():
+    asked = []
+
+    def api(path, text=False):
+        asked.append(path)
+        if path.endswith("/logs"):
+            return f"tests are narrowed to the changes since {int(path.split('/')[-2]) // 10 + 1:040d}\n"
+        if "/jobs?" in path:
+            commit = int(path.split("/runs/")[1].split("/")[0]) // 2
+            return {"jobs": [{"id": commit * 10 + i, "name": n, "conclusion": "success"}
+                             for i, n in enumerate(_gate())]}
+        commit = int(path.split("head_sha=")[1].split("&")[0])
+        ids = [commit * 2, commit * 2 + 1] if commit < 12 else []
+        return {"workflow_runs": [{"id": i, "head_sha": f"{commit:040d}", "conclusion": "success"} for i in ids]}
+
+    with pytest.raises(ts.Refused):
+        ts.failed_at(f"{0:040d}", "o/r", api, 25, per_pr=True)
+    assert len([p for p in asked if "head_sha=" in p]) <= 13
