@@ -234,13 +234,16 @@ ROCM = "2.11.0+rocm7.13.0"
 
 
 @pytest.mark.parametrize("installed,coming,gone", [
-    (["torch", "triton-xpu"], {"torch": ROCM}, ["triton-xpu"]),
-    (["torch", "triton-xpu"], {"torch": "2.17.0+xpu"}, []),
-    (["torch", "triton-xpu"], {"torch": "2.17.0+xpu", "triton-xpu": "3.10"}, []),
-    (["torch", "triton-xpu"], {"aiohttp": "3.0"}, []),
-    (["torch"], {"torch": ROCM}, [])])
+    ({"torch": XPU, "triton-xpu": "3.9.1"}, {"torch": ROCM}, ["triton-xpu"]),
+    ({"torch": XPU, "triton-xpu": "3.9.1"}, {"torch": "2.17.0+xpu"}, []),
+    ({"torch": XPU, "triton-xpu": "3.9.1"}, {"torch": ROCM, "triton-xpu": "3.10"}, []),
+    ({"torch": XPU, "triton-xpu": "3.9.1"}, {"aiohttp": "3.0"}, []),
+    ({"torch": "2.9.1+rocm7.13.0", "triton-xpu": "3.9.1"}, {"torch": ROCM}, []),
+    ({"torch": XPU, "triton": "3.5.0", "triton-windows": "3.5.0"}, {"torch": ROCM}, []),
+    ({"triton-xpu": "3.9.1"}, {"torch": ROCM}, [])])
 def test_intels_triton_goes_with_intels_pytorch(installed, coming, gone):
-    assert packages.leaving(dict.fromkeys(installed), coming) == gone
+    """Not with another maker's, and no Triton the user installed under another name."""
+    assert packages.leaving({n: {"version": v} for n, v in installed.items()}, coming) == gone
 
 
 def test_the_switch_takes_intels_triton_out(tmp_path, machine, monkeypatch):

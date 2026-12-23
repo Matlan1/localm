@@ -134,12 +134,13 @@ def _unpacked(wheel: Path) -> int:
 
 
 def leaving(installed: Mapping, coming: Mapping) -> list:
-    """The names among the packages *installed* that go when the packages *coming*
-    (``{name: version}``) bring a PyTorch other than Intel's build: Intel's build of
-    Triton, whose module ``triton`` PyTorch takes for one that works with its device."""
+    """The names among the packages *installed* (``updater_components.dists``) that go
+    when the packages *coming* (``{name: version}``) replace Intel's build of PyTorch by
+    another: Intel's build of Triton, whose module ``triton`` PyTorch takes for one that
+    works with its device."""
     torch = coming.get("torch") or ""
-    gone = torch and not torch.endswith("+xpu") and _INTEL_TRITON not in coming
-    return [_INTEL_TRITON] if gone and _INTEL_TRITON in installed else []
+    gone = _torch(installed).endswith("+xpu") and torch and not torch.endswith("+xpu")
+    return [_INTEL_TRITON] if gone and _INTEL_TRITON in installed.keys() - coming.keys() else []
 
 
 def torch_args(site: Path, *, keep: bool = False) -> Optional[list]:
@@ -157,7 +158,7 @@ def torch_args(site: Path, *, keep: bool = False) -> Optional[list]:
     return args if pinned and shared.updater_components.unsatisfied(pinned, installed) else None
 
 
-def _torch(installed: dict) -> str:
+def _torch(installed: Mapping) -> str:
     return (installed.get("torch") or {}).get("version") or ""
 
 
