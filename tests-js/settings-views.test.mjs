@@ -69,7 +69,7 @@ function makeFetch(page) {
     }
     if (url === "/v1/media/config") return json(MEDIA);
     if (url.startsWith("/v1/media/config/")) return json({ fields: MEDIA.plugins[0].fields });
-    if (url === "/v1/keys") return json({ keys: [], is_owner: true, presets: [] });
+    if (url === "/v1/keys") return json({ keys: [], is_owner: page.isOwner !== false, presets: [] });
     if (url === "/api/comfy/managed-status") return json({ installed: false, state: "absent" });
     if (url === "/api/capabilities") {
       return json({ plugins: plugins || [], core: null, fs_access: "host", update_available: true });
@@ -520,7 +520,7 @@ test("More opens a text while editing without ticking the setting", async () => 
 const document_ = (item) => item("f:mode").ownerDocument;
 
 test("the texts on cards follow the length too, and what is about to be sent always shows", async () => {
-  const { doc, item, $, win } = await setup({ view: "advanced", help: "off" });
+  const { doc, item, $, explain } = await setup({ view: "advanced", help: "off" });
   const visible = withStyles(doc);
   const text = (key) => doc.querySelector(`#view-settings .sub[data-i18n="${key}"]`);
   assert.equal(visible(text("settings.changelog.help")), false);
@@ -530,12 +530,36 @@ test("the texts on cards follow the length too, and what is about to be sent alw
   }
   assert.equal(visible(item("c:avatars").querySelector(".setting-help")), false);
 
-  $("settings-help").value = "short";
-  $("settings-help").dispatchEvent(new win.Event("change", { bubbles: true }));
+  explain("short");
   const short = text("settings.changelog.help").nextElementSibling;
   assert.ok(visible(short));
   assert.equal(short.querySelector(".setting-short-text").textContent, "What changed in each version.");
+  assert.equal(short.querySelector("[data-i18n]").dataset.i18n, "settings.changelog.help.short",
+    "a language change repaints it");
   assert.ok(visible(item("c:avatars").querySelector(".setting-short")));
+});
+
+test("the text about the rights of a key opens beside the note for the owner", async () => {
+  const { doc, $ } = await setup({ view: "advanced", help: "short", isOwner: false });
+  const visible = withStyles(doc);
+  assert.ok($("key-owner-note"), "the note shows for a caller who is not the owner");
+  assert.equal(visible($("key-scope-note")), false);
+  $("key-scope-note-short").querySelector("button").click();
+  assert.ok(visible($("key-scope-note")));
+  assert.equal(visible($("key-scope-note-short").querySelector(".setting-short-text")), false);
+});
+
+test("the short form of a text beside a setting follows that setting", async () => {
+  const other = await setup({ view: "custom", custom: ["f:n_ctx", "c:sec-server"], help: "short" });
+  const short = other.$("perf-reload-help").nextElementSibling;
+  assert.ok(short.classList.contains("setting-short"));
+  assert.ok(short.classList.contains("view-hidden"));
+
+  const { win, item, $ } = await setup({ view: "custom", custom: ["r:perf-main-gpu"], help: "short" });
+  assert.ok(item("r:perf-main-gpu").hidden, "not offered with one graphics card");
+  $("perf-reload-help").hidden = true;
+  runScript(win, "buildSettingsNav();");
+  assert.equal($("sec-performance").classList.contains("active"), false, "no card with nothing but a short text");
 });
 
 test("the short form of a text that is not offered is hidden and not found", async () => {

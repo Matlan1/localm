@@ -1038,7 +1038,7 @@ export function applyOwnerGate(isOwner, openMode) {
   if (!note) {
     note = el("div", "sub key-owner-note");
     note.id = "key-owner-note";
-    ($("key-scope-note") || box).insertAdjacentElement("afterend", note);
+    ($("key-scope-note-short") || box).insertAdjacentElement("afterend", note);
   }
   note.textContent = t(openMode ? "settings.keys.ownerOnlyOpenNote" : "settings.keys.ownerOnlyNote");
 }
