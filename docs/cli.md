@@ -1133,6 +1133,9 @@ Six things the table cannot express, and each of them matters:
   start a process, which a path check cannot bound, so a command can still reach
   outside the scope. Disable those tools for a hard boundary.
 
+**Programs in the project folder (Windows).** A command, a hook or an MCP entry that the coder
+runs does not find a program in the project folder by its bare name; write `.\name`.
+
 **Background jobs.** A job `run_shell_background` starts (a dev server, a watcher)
 stops when the run ends, unless you keep it. When a terminal session is attached to
 a localm server on this machine, the server runs its jobs, so a kept job runs on

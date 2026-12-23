@@ -17,12 +17,6 @@ KEYS = {"coder_anthropic_model": "anthropic", "coder_openai_model": "openai"}
 REVIEWER_KEY = "coder_reviewer_model"
 
 
-def _gate_mode() -> str:
-    """The coder's session mode now, as the off-machine gate takes it."""
-    from localm.audit import effective_mode
-    return effective_mode("coder").value
-
-
 def _provider_backend(name: str,
                       updates: Optional[dict] = None) -> Optional[HTTPBackend]:
     """A backend for provider *name*, or None without a key. The key is the one
@@ -35,7 +29,7 @@ def _provider_backend(name: str,
                else make_anthropic_backend)
     new = (updates or {}).get(PROVIDERS[name].credential_key)
     backend = factory(api_key=saved_key(name) if new is None
-                      else str(new).strip() or None, gate_mode=_gate_mode())
+                      else str(new).strip() or None, gate_mode=None)
     key = backend.provider_key_source()
     if key is None or key[1] is None:
         return None
@@ -84,7 +78,7 @@ def _served(url: str) -> dict:
     from .backends.http import HTTPBackend
     leaves = not is_loopback_host(check_url_shape(url))
     found = HTTPBackend(url.rstrip("/"), "-", pinned=leaves,
-                        gate_mode=_gate_mode()).probe()
+                        gate_mode=None).probe()
     if found["models"] is None:
         why = (f"HTTP {found['status']}" if found["status"] else "no answer")
         return _offer([], f"The reviewer server's model list could not be read ({why}).")

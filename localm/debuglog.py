@@ -33,7 +33,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 _ENV_VAR = "LOCALM_DEBUG"
 
@@ -281,10 +281,17 @@ class _RingBufferHandler(logging.Handler):
                 formatter = self.formatter or logging.Formatter()
                 exc_text = typedtext.clean_trace(
                     formatter.formatException(record.exc_info))
-            self._buf.append(_clip_record(render(record), exc_text))
+            self.keep(_clip_record(render(record), exc_text))
         except Exception:
             # A logging handler must never raise into the code that logged.
             self.handleError(record)
+
+    def keep(self, entry: str) -> None:
+        """Append *entry* and hand it to the sink of ``set_activity_sink``."""
+        with _activity_lock:
+            self._buf.append(entry)
+            if _activity_sink is not None:
+                _activity_sink(entry)
 
     def snapshot(self) -> list:
         return list(self._buf)
@@ -313,21 +320,29 @@ class _LogWriter:
         import queue
         self.handler = handler
         self._queue: queue.SimpleQueue = queue.SimpleQueue()
-        self._count_lock = threading.Lock()
+        # Reentrant, like every lock a log call takes: the garbage collector can run a
+        # ``__del__`` that logs on the thread that holds it.
+        # See test_a_log_call_inside_a_log_call_does_not_lock.
+        self._count_lock = threading.RLock()
         self._queued = 0
         self._dropped = 0
         self._thread: Optional[threading.Thread] = None
-        self._start_lock = threading.Lock()
+        self._start_lock = threading.RLock()
+        self._starting = False
 
     def _ensure_thread(self) -> None:
         if self._thread is not None and self._thread.is_alive():
             return
         with self._start_lock:
-            if self._thread is not None and self._thread.is_alive():
+            if self._starting or (self._thread is not None and self._thread.is_alive()):
                 return
-            self._thread = threading.Thread(target=self._run, name="localm-log-writer",
-                                            daemon=True)
-            self._thread.start()
+            self._starting = True
+            try:
+                self._thread = threading.Thread(target=self._run, name="localm-log-writer",
+                                                daemon=True)
+                self._thread.start()
+            finally:
+                self._starting = False
 
     def on_writer_thread(self) -> bool:
         return threading.current_thread() is self._thread
@@ -336,6 +351,11 @@ class _LogWriter:
         if self.on_writer_thread():
             self.handler._write(text, record)
             return
+        self.queue(text, record)
+
+    def queue(self, text: str, record) -> None:
+        """``put``, but never writes on the calling thread, not even on the writer
+        thread itself."""
         self._ensure_thread()
         with self._count_lock:
             if self._queued >= _MAX_QUEUED_RECORDS:
@@ -411,7 +431,7 @@ class _Writers:
     """Every ``_LogWriter`` in this process."""
 
     def __init__(self) -> None:
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._all: list[_LogWriter] = []
 
     def add(self, writer: _LogWriter) -> None:
@@ -440,7 +460,7 @@ class _Writers:
 
 
 _log_writer = _Writers()
-_writer_create_lock = threading.Lock()
+_writer_create_lock = threading.RLock()
 
 
 class _OffThreadEmit(logging.StreamHandler):
@@ -458,9 +478,10 @@ class _OffThreadEmit(logging.StreamHandler):
         writer = self._writer
         if writer is None:
             with _writer_create_lock:
+                new = _LogWriter(self)
                 writer = self._writer
                 if writer is None:
-                    writer = self._writer = _LogWriter(self)
+                    writer = self._writer = new
                     _log_writer.add(writer)
         return writer
 
@@ -633,6 +654,23 @@ def install_ring_buffer(capacity: int = _RING_CAPACITY) -> bool:
     _ring_handler = handler
     load_ring_buffer()
     return True
+
+
+_activity_lock = threading.RLock()
+_activity_sink: Optional[Callable[[str], None]] = None
+
+
+def set_activity_sink(sink: Optional[Callable[[str], None]]) -> None:
+    """Give *sink* the recent-activity entries there are, then every later one as it is
+    added; None ends it. *sink* must not wait or log: it is called on the logging
+    thread."""
+    global _activity_sink
+    with _activity_lock:
+        entries = recent_activity()
+        _activity_sink = sink
+        if sink is not None:
+            for entry in entries:
+                sink(entry)
 
 
 def recent_activity() -> list:
@@ -860,6 +898,44 @@ def child_crash_trace_path(tag: str) -> Path:
     d = logs_dir()
     d.mkdir(parents=True, exist_ok=True)
     return d / f"crash_{tag}_{os.getpid()}_{next(_crash_trace_counter)}.txt"
+
+
+_child_crash_trace_fh = None
+
+
+def arm_child_crash_trace(path, worker: str) -> None:
+    """Child side: point faulthandler at *path*, so a death by a native fault leaves a
+    trace the parent takes with :func:`take_child_crash_trace`. None arms nothing. A
+    failure is logged with *worker*, the kind of child, and never raised."""
+    global _child_crash_trace_fh
+    if path is None:
+        return
+    import faulthandler
+    try:
+        _child_crash_trace_fh = open(path, "w", encoding="utf-8")
+        faulthandler.enable(file=_child_crash_trace_fh, all_threads=fault_trace_all_threads())
+    except Exception as e:
+        logger.warning("%s: could not arm the native-fault trace (%s: %s); a native fault "
+                       "in this worker will produce no stack trace", worker,
+                       type(e).__name__, e)
+
+
+def take_child_crash_trace(path, worker: str) -> str:
+    """Parent side: the trace a dead child left at *path* (None: none was asked for),
+    logged with *worker* and deleted. "" when there is none. Never raises."""
+    if path is None:
+        return ""
+    try:
+        trace = Path(path).read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        trace = ""
+    try:
+        Path(path).unlink(missing_ok=True)
+    except OSError as e:
+        logger.debug("%s: the trace file could not be deleted: %s", worker, e)
+    if trace:
+        logger.error("%s native fault trace:\n%s", worker, trace)
+    return trace
 
 
 def enable_debug() -> Optional[Path]:
@@ -1091,7 +1167,7 @@ def record_native_line(text: str) -> None:
         return
     from localm import typedtext
     stamp = time.strftime("%Y-%m-%d %H:%M:%S")
-    _ring_handler._buf.append(
+    _ring_handler.keep(
         _clip_record(f"{stamp} INFO    localm.native: {typedtext.clean(text)}"))
 
 

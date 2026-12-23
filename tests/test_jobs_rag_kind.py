@@ -282,7 +282,7 @@ def test_run_job_reports_an_unreachable_folder_instead_of_deleting(home, docs):
     result = run_job(_rag_job(collection="kb"), engine=None)
 
     assert result["status"] == "error"
-    assert "nothing was synced" in result["error"]
+    assert "Nothing was synced" in result["error"]
     assert "nothing under it was indexed or flagged" in result["error"]
     assert Collection("kb").stats()["n_missing"] == 0
 
@@ -304,7 +304,7 @@ def test_run_job_applies_the_indexing_policy(home, docs):
     result = run_job(_rag_job(collection="kb"), engine=None)
 
     assert result["status"] == "error"
-    assert "nothing was synced" in result["error"]
+    assert "Nothing was synced" in result["error"]
     assert "denied list" in result["error"]
     coll = Collection("kb")
     assert not any(s.endswith("two.txt") for s in coll.documents())
@@ -334,7 +334,7 @@ def test_run_job_errors_cleanly_on_an_unknown_collection(home):
     from localm.plugins.builtin.jobs.runner import run_job
     result = run_job(_rag_job(collection="nope"), engine=None)
     assert result["status"] == "error"
-    assert "no such collection" in result["error"].lower()
+    assert "There is no collection" in result["error"]
 
 
 def test_a_rag_job_never_loads_a_chat_engine(home, docs, monkeypatch):

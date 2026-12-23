@@ -1030,6 +1030,8 @@ class ModelRunner:
         cached = self._death_cache
         if cached is not None and proc is not None and cached[0] is proc:
             return cached[1]
+        from localm.bugreport.coredump import log_worker_crash
+        log_worker_crash("gguf worker", self._proc)
         faults = self._native_fault_lines()
         trace = self._native_crash_trace()
         self._last_fault_text = trace + ("\n" + faults if faults else "")
