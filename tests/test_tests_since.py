@@ -664,3 +664,31 @@ def test_master_merged_in_with_foreign_changes_runs_only_the_pull_requests_part(
     written = json.loads(plan.read_text(encoding="utf-8"))
     assert written["paths"] == [own, "tests/test_version.py"]
     assert not any(written.get("done", {}).values())
+
+
+def test_a_failed_file_outside_the_normal_selection_still_runs(tmp_path, monkeypatch):
+    since, plan = tmp_path / "since.json", tmp_path / "plan.json"
+    red, carried, own = "tests/test_version.py", "tests/test_merge_policy.py", "tests/test_tests_since.py"
+    since.write_text(json.dumps({"base": SHA, "also": [red, carried], "failed": [red], "only": ["x"]}),
+                     encoding="utf-8")
+    monkeypatch.setattr(rat, "select", lambda depth, base, files, only=None:
+                        rat.Selection("selected", depth=depth, paths=[own]))
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    assert rat.main(["--plan-out", str(plan), "--since", str(since)]) == 0
+    written = json.loads(plan.read_text(encoding="utf-8"))
+    assert (written["paths"], written["failed"]) == ([own, red], [red])
+
+
+@pytest.mark.parametrize("second,still", [("cancelled", True), ("success", False)],
+                         ids=["not rerun yet", "passed since"])
+def test_an_inherited_failure_stays_one_until_its_file_has_passed(second, still):
+    api = _gate_runs({SHA: _both(("success", [A1], ""), (second, [A2], ""))}, ["tests/test_a.py"])
+
+    def inherited(path, **kwargs):
+        if path.endswith("/1000/zip"):
+            return _zip("plan.json", {"mode": "selected", "paths": ["tests/test_a.py"],
+                                      "failed": ["tests/test_a.py"]})
+        return api(path, **kwargs)
+    left = ts.passed_at(SHA, [{"id": 1}], "o/r", inherited)
+    assert left["failed"] == ({"tests/test_a.py"} if still else set())

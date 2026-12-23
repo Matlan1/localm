@@ -23,7 +23,8 @@ there, and every test of its plan not passed yet, each named by node id. Not for
 
     python scripts/tests_since.py --out FILE
 
-writes FILE, ``{"base": "<ref>", "also": ["tests/...", ...]}``, and prints the
+writes FILE, ``{"base": "<ref>", "also": ["tests/...", ...]}``, and when narrowed
+``"only"``, ``"since"``, ``"done"`` and ``"failed"`` (those of also), and prints the
 same in words. In GitHub Actions the pull request is read from
 GITHUB_EVENT_PATH and the API is asked with GITHUB_TOKEN (``actions: read``).
 
@@ -251,6 +252,7 @@ def passed_at(sha: str, runs: list[dict], repo: str, api=_api) -> dict | None:
     done: dict[str, set[str]] = {name: set() for name in OSES}
     seen: dict[str, set[str]] = {name: set() for name in OSES}
     failed: set[str] = set()
+    owed_failures: set[str] = set()
     known: set[str] = set()
     finished = False
     unfinished: set[str] = set()
@@ -262,6 +264,7 @@ def passed_at(sha: str, runs: list[dict], repo: str, api=_api) -> dict | None:
         if not plan or plan.get("mode") not in ("selected", "nothing"):
             continue
         plan_paths |= set(plan["paths"])
+        owed_failures |= set(plan.get("failed", []))
         for name in OSES:
             done[name] |= set(plan.get("done", {}).get(name, []))
         finished = finished or plan["mode"] == "nothing"
@@ -307,7 +310,8 @@ def passed_at(sha: str, runs: list[dict], repo: str, api=_api) -> dict | None:
     carried = plan_paths & left if known >= set(OSES) else set(plan_paths)
     for name in unfinished:
         carried |= plan_paths - {i.split("::")[0] for i in seen[name] | done[name]}
-    return {"carried": carried, "failed": failed,
+    # A failure a plan inherited stays one until its file has passed.
+    return {"carried": carried, "failed": failed | (owed_failures & carried),
             "done": {name: sorted(i for i in done[name] if i.split("::")[0] in carried) for name in OSES}}
 
 
@@ -361,7 +365,8 @@ def resolve(event: dict, repo: str, api=_api, is_ancestor=_is_ancestor, narrow=n
             if owed - set(also) - set(paths):
                 return {**normal, "why": f"{min(owed - set(also) - set(paths))} is gone"}
             done = {} if "tests/_shard.py" in paths else left["done"]
-            return {"base": sha, "also": also, "only": paths, "since": sha, "done": done}
+            return {"base": sha, "also": also, "failed": [f for f in also if f in left["failed"]],
+                    "only": paths, "since": sha, "done": done}
     except (OSError, ValueError, KeyError, http.client.HTTPException, subprocess.CalledProcessError) as why:
         if named is not None:
             raise
