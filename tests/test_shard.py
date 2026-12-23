@@ -141,6 +141,22 @@ def test_a_file_given_by_single_tests_counts_as_loaded(suite):
     assert [i for i in ids["selected"] if "beta" in i] == ["test_beta.py::test_b2"]
 
 
+def test_verify_every_file_names_what_was_left_out_loaded_twice_or_is_foreign(tmp_path):
+    tests = tmp_path / "tests"
+    (tests / "sub").mkdir(parents=True)
+    for name in ("test_a.py", "sub/test_b.py", "helper.py"):
+        (tests / name).touch()
+    a, b = "tests/test_a.py", "tests/sub/test_b.py"
+    assert _shard.every_test_file(tests) == [b, a]
+    assert _shard.verify_every_file([{"files": [a]}, {"files": [b]}], tests) == []
+    assert _shard.verify_every_file([{"files": [a]}, {"files": []}], tests) == [f"{b} was loaded by no shard"]
+    assert _shard.verify_every_file([{"files": [a, b]}, {"files": [b]}], tests) == [f"{b} was loaded by 2 shards"]
+    assert _shard.verify_every_file([{"files": [a, b, "tests/test_x.py"]}], tests) == [
+        "tests/test_x.py is no test file of the suite"]
+    assert _shard.verify_every_file([{"files": [a, b]}, {}], tests) == [
+        "a shard did not say which test files it loaded"]
+
+
 def test_verify_partition_names_a_shard_that_never_reported(suite):
     parts = [_shard_ids(suite, i, 3) for i in (1, 2, 3)]
     problems = _shard.verify_partition(parts[:2], 3)

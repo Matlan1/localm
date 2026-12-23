@@ -36,7 +36,9 @@ Command line, stdlib only:
 
     python -m tests._shard verify DIR --count N     DIR holds the shards' ids-*.json files
                                                     (--shard-ids-out) and status-*.txt files
-                                                    (each shard job's result)
+                                                    (each shard job's result); with
+                                                    --every-file the shards together loaded
+                                                    each test file of tests/ exactly once
     python -m tests._shard merge DIR... --out FILE  fold the durations-*.json files
                                                     (--shard-durations-out) of each DIR into
                                                     a durations file
@@ -95,6 +97,24 @@ def assign(node_ids: Iterable[str], default: float, durations: dict[str, float],
         out[node_id] = shard
         heapq.heappush(heap, (load + durations.get(node_id, default), shard))
     return out
+
+
+def every_test_file(tests: Path = TESTS_DIR) -> list[str]:
+    """Every test file under *tests*, as pytest names it from the folder above."""
+    return sorted(p.relative_to(tests.parent).as_posix() for p in tests.rglob("test_*.py"))
+
+
+def verify_every_file(parts: list[dict], tests: Path = TESTS_DIR) -> list[str]:
+    """Problems with *parts* as the whole suite: a test file no shard loaded, one that
+    two loaded, or one that is not under *tests*."""
+    if not all("files" in p for p in parts):
+        return ["a shard did not say which test files it loaded"]
+    loaded = [path for p in parts for path in p["files"]]
+    every = set(every_test_file(tests))
+    return ([f"{path} was loaded by no shard" for path in sorted(every - set(loaded))]
+            + [f"{path} was loaded by {loaded.count(path)} shards" for path in sorted(set(loaded))
+               if loaded.count(path) > 1]
+            + [f"{path} is no test file of the suite" for path in sorted(set(loaded) - every)])
 
 
 def digest(node_ids: Iterable[str]) -> str:
@@ -282,6 +302,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     verify.add_argument("--count", type=int, required=True)
     verify.add_argument("--coverage-files", action="store_true",
                         help="also require one coverage-N.dat per shard")
+    verify.add_argument("--every-file", action="store_true",
+                        help="also require that the shards loaded every test file of tests/ once")
     merge = sub.add_parser("merge", help="fold measured durations into a durations file")
     merge.add_argument("directories", type=Path, nargs="+")
     merge.add_argument("--out", type=Path, required=True)
@@ -292,6 +314,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         statuses = {int(p.stem.removeprefix("status-")): p.read_text(encoding="utf-8").strip()
                     for p in args.directory.glob("status-*.txt")}
         problems += verify_statuses(statuses, args.count)
+        if args.every_file:
+            problems += verify_every_file(parts)
         if args.coverage_files:
             problems += [f"shard {i} uploaded no coverage-{i}.dat"
                          for i in range(1, args.count + 1)
