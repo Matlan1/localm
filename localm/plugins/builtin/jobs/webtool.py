@@ -613,14 +613,14 @@ def _short_of_room(engine, messages: list) -> bool:
 
 
 def _note_searches(outcomes: list, notes) -> None:
-    """Append what the notice of every search in *outcomes* says to the list
-    *notes* (None for no list), each text once."""
+    """Append the notice (``SearchNotice.to_dict``) of every search in
+    *outcomes* to the list *notes* (None for no list), each text once."""
     if notes is None:
         return
     for outcome in outcomes:
         notice = outcome.bundle.notice if outcome.bundle is not None else None
-        if notice is not None and notice.text() not in notes:
-            notes.append(notice.text())
+        if notice is not None and notice.text() not in [n["text"] for n in notes]:
+            notes.append(notice.to_dict())
 
 
 def run_chat_with_web(engine, prompt: str, *, max_rounds=None,
@@ -639,7 +639,7 @@ def run_chat_with_web(engine, prompt: str, *, max_rounds=None,
     last case, and when the final turn does not fit, the oldest results are
     shortened until it does; raises ``ContextCapacityExceededError`` when it
     still does not. *notes*, when a list is given, receives who answered the
-    searches (``SearchNotice.text``), each text once."""
+    searches (``SearchNotice.to_dict``), each text once."""
     if not web_enabled():
         messages = [{"role": "system", "content": OFFLINE_SYSTEM},
                     {"role": "user", "content": prompt}]

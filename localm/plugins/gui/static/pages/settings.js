@@ -7,6 +7,7 @@ import { pickDirectory, pickFile } from "../app/picker.js";
 import { pluginActive, signOutSession } from "../app/init.js";
 import { $, applyChatBackground, authHeaders, clearImageProxyCache, confirmDanger, confirmDangerAsync, copyTextWithFeedback, el, fileToAvatarDataUri, fileToBackgroundDataUri, openModal, promptText, refreshCsrf, reloadApp, safeAvatarImageSrc, SHELL_TOKEN, showInlineError, streamJob, toast, whileBusy } from "../app/helpers.js";
 import { chat, refreshCtxLimit } from "../app/chat.js";
+import { buildServicesList } from "../app/search-services.js";
 import { onLanguageReload, t, tn, tOr, tOrFirst } from "../app/i18n.js";
 import { emptyState } from "../app/icons.js";
 import { keyGateErrorText, loginWithKeyResult, modelCache } from "../app/models-sidebar.js";
@@ -566,6 +567,19 @@ export function buildSettingControl(field) {
       break;
     }
     case "list": {
+      if (field.key === "web_search_services") {
+        const list = buildServicesList(field.options || [], value,
+          { onChange: () => markSettingDirty(list.node) });
+        wrap.appendChild(list.node);
+        appendFieldHelp(wrap, field);
+        const servicesCtrl = {
+          field, node: wrap, read: list.read, shown: list.read(),
+          write: (v) => { list.write(v); markSettingDirty(list.node); },
+        };
+        _controlByNode.set(list.node, servicesCtrl);
+        list.load();
+        return servicesCtrl;
+      }
       if ((field.options || []).length) {
         const box = el("div", "option-list");
         const boxes = field.options.map((opt) => {
@@ -580,15 +594,7 @@ export function buildSettingControl(field) {
           box.appendChild(row);
           return check;
         });
-        // A saved order other than the options' own stays: newly ticked options
-        // go behind the saved ones, Wikipedia last.
-        const at = (v) => field.options.indexOf(v);
-        const saved = (Array.isArray(value) ? value : []).filter((v) => at(v) >= 0);
-        const place = (c) => (c.value === "wikipedia" ? Infinity
-          : saved.includes(c.value) ? saved.indexOf(c.value) : saved.length + at(c.value));
-        const inOrder = saved.every((v, i) => i === 0 || at(saved[i - 1]) < at(v))
-          ? boxes : [...boxes].sort((x, y) => place(x) - place(y));
-        read = () => inOrder.filter((c) => c.checked).map((c) => c.value);
+        read = () => boxes.filter((c) => c.checked).map((c) => c.value);
         const write = (v) => {
           for (const c of boxes) c.checked = Array.isArray(v) && v.includes(c.value);
           markSettingDirty(boxes[0]);

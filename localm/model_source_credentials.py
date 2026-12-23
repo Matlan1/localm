@@ -132,6 +132,18 @@ def get_credential_source(key: str) -> Optional[str]:
     return None
 
 
+def credential_variable(key: str) -> str:
+    """The environment variable *key* can stand in, or ""."""
+    return _ENV_FALLBACK.get(key, "")
+
+
+def environment_credential(key: str) -> Optional[str]:
+    """The value of *key*'s environment variable, or None. The saved value is
+    not read."""
+    name = credential_variable(key)
+    return _blank_to_none(os.environ.get(name)) if name else None
+
+
 def is_credential_set(key: str) -> bool:
     """True when *key* has a non-empty value, either stored or from environment."""
     return get_credential(key) is not None

@@ -45,6 +45,9 @@ class ToolResult:
     # run_tests only: True when tests ran and passed, False when the run found
     # no test (it then checked nothing) or for any other tool.
     tests_ran: bool = False
+    # web_search only: who answered and who got the search words
+    # (SearchNotice.to_dict), for the session's window.
+    notice: dict | None = None
 
     @classmethod
     def success(cls, output: str, summary: str = "",

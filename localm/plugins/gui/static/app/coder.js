@@ -13,7 +13,8 @@ import { t, tn } from "./i18n.js";
 import { emptyState, iconEl } from "./icons.js";
 import { confirmLoadLoop, confirmLoadText, maybeRoutePeer, modelCache, modelOptionText, refreshModels, warnOnModelPick } from "./models-sidebar.js";
 import { pickDirectory } from "./picker.js";
-import { composerEnterToSend, saveTextFile, webNameList } from "./settings-perf.js";
+import { appendSearchOffer, openServicesWindow, searchWordsLines } from "./search-services.js";
+import { composerEnterToSend, saveTextFile, webServicesKnown } from "./settings-perf.js";
 import { execCoderCommand, handleSlashSubmit } from "./slash.js";
 
 /* ================================================================ */
@@ -1005,18 +1006,13 @@ export function buildTurnLimitCard(s, ev) {
   return card;
 }
 
-/** Append what the first-time web search question says, for *offer* (the
- *  confirm_request event's search_offer): the sentences of the chat window. */
-function appendCoderSearchOffer(inner, offer) {
-  const names = offer.services.map((s) => s.label);
-  inner.appendChild(el("p", "web-ask-say",
-    t("web.services.go", { first: names[0] }) + " " +
-    t("web.services.nextThenWikipedia",
-      { others: webNameList(names.slice(1), "web.services.orList") })));
-  const uses = [t("web.services.keep")];
-  if (offer.services.some((s) => s.id === "keenable")) uses.push(t("web.services.keenable"));
-  inner.appendChild(el("p", "web-ask-say", uses.join(" ")));
-  inner.appendChild(el("p", "web-ask-say", t("web.services.kept")));
+/** Write into *box* who gets the search words, for *offer* (the confirm_request
+ *  event's search_offer, or the answer of webServices): the sentences of the chat
+ *  window. */
+function sayCoderSearchOffer(box, offer) {
+  const lines = offer.own_server ? [t("web.services.ownOnly")]
+    : [...searchWordsLines(offer.services, offer.wikipedia), t("web.services.kept")];
+  box.replaceChildren(...lines.filter(Boolean).map((line) => el("p", "web-ask-say", line)));
 }
 
 export function buildConfirmCard(s, ev) {
@@ -1053,7 +1049,11 @@ export function buildConfirmCard(s, ev) {
     inner.appendChild(el("pre", "diff", JSON.stringify(ev.args, null, 2)));
   }
   const offer = ev.search_offer;
-  if (offer) appendCoderSearchOffer(inner, offer);
+  const said = el("div");
+  if (offer) {
+    sayCoderSearchOffer(said, offer);
+    inner.appendChild(said);
+  }
   const buttons = el("div", offer ? "buttons web-ask-actions" : "buttons");
   const yes = el("button", "btn-primary",
     t(offer ? "web.ask.allow" : "coder.confirm.approveBtn"));
@@ -1086,6 +1086,19 @@ export function buildConfirmCard(s, ev) {
     yes.appendChild(el("span", "bsub", t("web.services.allowSub")));
     buttons.insertBefore(wiki, yes);
     buttons.insertBefore(no, wiki);
+    const choose = el("button", "btn-secondary svc-text", t("web.services.choose"));
+    choose.type = "button";
+    // Saves the list, then approves; the server keeps a choice that is saved.
+    choose.onclick = () => openServicesWindow({
+      first: [...offer.services.map((s) => s.id), ...(offer.wikipedia ? ["wikipedia"] : [])],
+      wanted: () => !card.classList.contains("answered"),
+      saved: async () => {
+        const now = await webServicesKnown();
+        if (now) sayCoderSearchOffer(said, now);
+        await answer(true, { search_choice: "all" });
+      },
+    });
+    buttons.insertBefore(choose, no);
   }
   // No "always allow" box on an exact approval, which covers this call only.
   if (!ev.exact) buttons.appendChild(allowLabel);
@@ -1204,6 +1217,9 @@ export function handleCoderEvent(s, ev) {
           body.textContent = ev.output;
         } else if (ev.output) {
           body.appendChild(el("pre", "tool-output", ev.output));
+        }
+        if (ev.tool === "web_search") {
+          appendSearchOffer(card, { tool: "search", status: ev.ok ? "done" : "failed", notice: ev.notice });
         }
       } else if (ev.call_id && ev.summary !== REJECTED_SUMMARY) {
         // A result for a call that never got a card (stopped or cancelled

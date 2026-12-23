@@ -204,6 +204,8 @@ export function register(ctx) {
   page.appendChild(schedWarnEl);
 
   // Add-job form card.
+  // Draws the form's line about web search again.
+  let paintWeb = null;
   page.appendChild(buildForm());
   // Jobs list card.
   const listCard = el("div", "card");
@@ -442,6 +444,25 @@ export function register(ctx) {
     }
   }
 
+  // Run a chat job again for its web search; with how.offer the person first
+  // chooses who gets the search words.
+  async function searchAgain(job, how) {
+    if (how.offer && !await askForServices(job.name, true)) return;
+    panel.style.display = "none";
+    await runNow(job);
+  }
+
+  // Ask who gets the search words of the job called name when no choice was made
+  // yet, or, with again, when it is Wikipedia alone. False when the question was
+  // closed without an answer.
+  async function askForServices(name, again = false) {
+    if (!window.askWebServices) return true;
+    const info = await window.webServices();
+    if (!info || info.net_off || info.own_server || !info.can_change) return true;
+    if (info.chosen && !(again && !info.services.length)) return true;
+    return await window.askWebServices([{ name: "web_search", target: name, job: true }], info) !== "deny";
+  }
+
   // Ask the server to end the run. It says "stopped" only once the list no
   // longer shows the run.
   async function stopRun(job, btn) {
@@ -523,7 +544,7 @@ export function register(ctx) {
       body.appendChild(emptyStateEl("clock", tr("jobs.noRunsTitle"), tr("jobs.noRunsHint")));
       return;
     }
-    for (const r of results) {
+    for (const [at, r] of results.entries()) {
       const item = el("div", "job-result");
       const line = el("div", "job-meta sub");
       line.appendChild(el("span", null, fmtTime(r.finished || r.started)));
@@ -538,6 +559,18 @@ export function register(ctx) {
         ? (r.error || tr("jobs.noDetail"))
         : (r.output || tr("jobs.noOutput"));
       item.appendChild(pre);
+      // Who answered the run's web searches; the newest run has the buttons for
+      // the first search that needs them.
+      const notices = (window.appendSearchOffer && r.web_notices) || [];
+      const help = at === 0 ? notices.find((n) => window.searchTrouble(n)) : null;
+      for (const notice of notices) {
+        const search = { tool: "search", status: notice.answered ? "done" : "failed", notice };
+        if (notice === help) {
+          window.appendSearchOffer(item, search, (how) => searchAgain(job, how));
+        } else {
+          item.appendChild(el("div", "search-offer", window.webSearchLines(search).join(" ")));
+        }
+      }
       if (r.answered_by) {
         item.appendChild(el("div", "job-meta sub", tr("jobs.answeredBy", { model: r.answered_by })));
       }
@@ -648,13 +681,32 @@ export function register(ctx) {
     const collection = inputRow("jobs.collectionLabel", "text", "jobs-collection");
     i18nPlaceholder(collection.querySelector("input"), "jobs.collectionPlaceholder");
 
+    // Where the searches of a chat job go, with the button that opens the list.
+    const web = el("div", "search-offer");
+    web.id = "jobs-web";
+    paintWeb = async () => {
+      const info = window.webServices ? await window.webServices() : null;
+      clear(web);
+      if (!info || info.net_off || taskKind.querySelector("select").value !== "chat") return;
+      web.appendChild(el("span", null, tr("chat.tool.search") + ": " + (info.own_server
+        ? tr("web.services.ownOnly")
+        : window.webAskServicesLine(info) || tr("web.services.wikipediaOnly"))));
+      if (!info.can_change) return;
+      const choose = el("button", "btn-secondary", tr("web.services.choose"));
+      choose.type = "button";
+      choose.onclick = () => window.openServicesWindow({ saved: paintWeb });
+      web.appendChild(choose);
+    };
+    taskKind.querySelector("select").onchange = paintWeb;
+    paintWeb();
+
     const actions = el("div", "actions");
     const add = i18n(el("button", "btn-primary"), "jobs.addTitle");
     add.id = "jobs-add";
     actions.appendChild(add);
 
     [name, taskKind, prompt, schedContainer, model, cwd, scope, collection,
-      actions].forEach((n) => card.appendChild(n));
+      web, actions].forEach((n) => card.appendChild(n));
 
     add.onclick = async () => {
       const preset = schedKind.querySelector("select").value;
@@ -715,6 +767,8 @@ export function register(ctx) {
       } else if (!String(payload.prompt).trim()) {
         toast(tr("jobs.promptRequired"), true); return;
       }
+      if (payload.task_kind === "chat" && !await askForServices(payload.name)) return;
+      paintWeb();
       try {
         await api("", { method: "POST", body: JSON.stringify(payload) });
         toast(tr("jobs.added", { name: payload.name }));
@@ -789,6 +843,7 @@ export function register(ctx) {
     if (paintList) paintList();
     paintWarning();
     if (shownResults) paintResults();
+    if (paintWeb) paintWeb();
     for (const opt of view.querySelectorAll("#jobs-sched-day option")) {
       opt.textContent = weekdayName(Number(opt.value));
     }
@@ -805,7 +860,7 @@ export function register(ctx) {
   const prev = window.onViewShown;
   window.onViewShown = (name) => {
     if (prev) prev(name);
-    if (name === "jobs") refresh();
+    if (name === "jobs") { refresh(); if (paintWeb) paintWeb(); }
   };
 
   // If the Jobs tab is already the active view at load (e.g. restored), populate

@@ -481,6 +481,9 @@ def test_a_run_without_a_choice_records_that_only_wikipedia_was_searched(
 
     assert result["status"] == "ok", result
     assert result["web_search"] == NO_CHOICE_TEXT
+    (notice,) = result["web_notices"]
+    assert notice["only_wikipedia"] is True and notice["chosen"] is False
+    assert notice["text"] == NO_CHOICE_TEXT
     assert t.urls() and all("wikipedia.org" in u for u in t.urls())
 
 
@@ -491,7 +494,7 @@ def test_a_run_that_searched_nothing_has_no_search_note(home, monkeypatch):
     result = run_job(_weather_job(), engine=ScriptedEngine([_ANSWER]))
 
     assert result["status"] == "ok", result
-    assert "web_search" not in result
+    assert "web_search" not in result and "web_notices" not in result
 
 
 def test_job_run_and_job_results_print_who_answered(home, monkeypatch):
