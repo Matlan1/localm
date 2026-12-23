@@ -83,7 +83,8 @@ from localm.bugreport.assembly import (
     feedback_text, build_feedback_edit, edited_feedback_text, without_edit_note,
 )
 from localm.bugreport.persistence import (
-    save_report, _SAVE_REPORT_LOCK, save_user_report, read_saved_report, report_digest,
+    save_report, report_sections, save_edited_report, split_for_upload, saved_report_path,
+    _SAVE_REPORT_LOCK, save_user_report, read_saved_report, report_digest,
     save_feedback, saved_report_kind, remove_feedback_draft, load_saved_files, saved_files_folder,
 )
 from localm.bugreport.transport import (
@@ -149,7 +150,7 @@ __all__ = [
     "report_title_from_markdown", "FEEDBACK_KINDS", "build_feedback", "feedback_text", "build_feedback_edit", "edited_feedback_text",
     "without_edit_note", "read_saved_report", "report_digest",
     "_REPORTED_DISTS", "_retry_after_from", "_ring_activity", "_runtime_libs",
-    "_runtime_state", "_SAFE_CONFIG_KEYS", "_safe_config_subset", "save_report",
+    "_runtime_state", "_SAFE_CONFIG_KEYS", "_safe_config_subset", "save_report", "report_sections", "save_edited_report", "split_for_upload", "saved_report_path",
     "_SAVE_REPORT_LOCK", "save_user_report", "save_feedback", "saved_report_kind", "remove_feedback_draft", "load_saved_files", "saved_files_folder", "_scrub_home",
     "_scrub_query_and_header_secrets", "_scrub_secrets", "_scrub_url_creds",
     "_strip_report_footer", "report_for_review", "_trace_path_for_marker", "_trace_path_for_stopping_record",

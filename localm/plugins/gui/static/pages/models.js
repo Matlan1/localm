@@ -2132,12 +2132,76 @@ function _showBugActions({ retry, download }) {
   if (d) d.hidden = !download;
 }
 
-// Show (markdown) or close (null) the review panel. While it is open the
+const _BUG_FILES = { freeze: "freeze-lists.txt", log: "log.txt" };
+
+// The report on review as its sections: each heading fixed, the text under it
+// editable, the title alone without a box.
+function _renderBugSections(sections) {
+  const box = $("bug-preview");
+  if (!box) return;
+  box.replaceChildren(...(sections || []).map((s) => {
+    const part = el("div", "bug-section");
+    part.appendChild(el("div", "bug-section-head", s.heading));
+    if (!s.heading.startsWith("# ")) {
+      part.appendChild(el("div", "sub", t("settings.bug.place." + s.place)));
+      const area = document.createElement("textarea");
+      area.value = s.text;
+      area.rows = Math.min(12, s.text.split("\n").length + 1);
+      area.setAttribute("aria-label", s.heading.replace(/^#+ /, ""));
+      area.addEventListener("input", () => _countBugSections(sections));
+      part.appendChild(area);
+    }
+    return part;
+  }));
+  _countBugSections(sections);
+}
+
+// The text of every section as the boxes hold it, in order.
+function _bugSectionTexts(sections) {
+  const parts = $("bug-preview") ? [...$("bug-preview").children] : [];
+  return sections.map((s, i) => {
+    const area = parts[i] && parts[i].querySelector("textarea");
+    return area ? area.value : s.text;
+  });
+}
+
+// The lines above the sections: what becomes public, under which names, and
+// how long it is.
+function _countBugSections(sections) {
+  const texts = _bugSectionTexts(sections);
+  let issue = 0, files = 0;
+  const names = new Set();
+  sections.forEach((s, i) => {
+    const length = s.heading.length + 1 + texts[i].length;
+    if (_BUG_FILES[s.place]) {
+      files += length;
+      if (texts[i].trim()) names.add(_BUG_FILES[s.place]);
+    } else issue += length;
+  });
+  const help = $("bug-review-help"), chars = $("bug-review-chars");
+  if (help) {
+    help.textContent = names.size
+      ? t("settings.bug.reviewHelpFiles", { files: [...names].join(" " + t("settings.bug.and") + " ") })
+      : t("settings.bug.reviewHelpIssue");
+  }
+  if (chars) chars.textContent = t("settings.bug.chars", { chars: issue + files, issue, files });
+}
+
+// The report as the boxes hold it, as one markdown text.
+function _bugReviewText(rep) {
+  const texts = _bugSectionTexts(rep.sections);
+  return rep.sections.map((s, i) => {
+    const body = s.fenced ? "```\n" + texts[i] + "\n```" : texts[i];
+    return body ? s.heading + "\n" + body + "\n" : s.heading + "\n";
+  }).join("\n");
+}
+
+// Show (the sections) or close (null) the review panel. While it is open the
 // "Send to maintainer" button is hidden, so the card has one primary button.
-function _showBugReview(markdown) {
-  const panel = $("bug-review"), preview = $("bug-preview"), upBtn = $("bug-upload");
-  if (markdown != null) {
-    if (preview) preview.value = markdown;
+function _showBugReview(sections) {
+  const panel = $("bug-review"), upBtn = $("bug-upload");
+  if (sections != null) {
+    _renderBugSections(sections);
     if (panel) panel.hidden = false;
     if (upBtn && _bugUploadWasHidden === null) {
       _bugUploadWasHidden = upBtn.hidden;
@@ -2147,7 +2211,7 @@ function _showBugReview(markdown) {
     _showBugSendAnyway(false);
     if (panel) panel.hidden = true;
     showReviewFiles(null);
-    if (preview) preview.value = "";
+    if ($("bug-preview")) $("bug-preview").replaceChildren();
     if (upBtn && _bugUploadWasHidden !== null) upBtn.hidden = _bugUploadWasHidden;
     _bugUploadWasHidden = null;
   }
@@ -2170,7 +2234,8 @@ function _clearBugFields() {
 // Download the last saved report as a .md.
 function downloadBugReport() {
   if (!_lastBugReport || !_lastBugReport.markdown) return;
-  const blob = new Blob([_lastBugReport.markdown], { type: "text/markdown" });
+  const text = _reviewedBugReport ? _bugReviewText(_reviewedBugReport) : _lastBugReport.markdown;
+  const blob = new Blob([text], { type: "text/markdown" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
@@ -2228,9 +2293,10 @@ export async function submitBugReport(review) {
       ? { markdown: data.report_markdown, filename: data.filename || "bug-report.md" }
       : null;
     _showBugActions({ retry: false, download: !!_lastBugReport });
-    if (review && data.report_markdown && data.report_sha256 && data.filename) {
-      _reviewedBugReport = { filename: data.filename, sha256: data.report_sha256, where };
-      _showBugReview(data.report_markdown);
+    if (review && data.sections && data.report_sha256 && data.filename) {
+      _reviewedBugReport = { filename: data.filename, sha256: data.report_sha256, where,
+        sections: data.sections };
+      _showBugReview(data.sections);
       showReviewFiles(sentFiles);
       if (out) {
         out.hidden = false;
@@ -2272,6 +2338,7 @@ export async function sendReviewedBugReport(isRetry = false, rep = _reviewedBugR
   _showBugSendAnyway(false);
   const out = $("bug-result");
   try {
+    if (!await _saveBugEdits(rep, out)) return;
     const payload = { filename: rep.filename, sha256: rep.sha256 };
     if (anyway) payload.send_anyway = true;
     const r = await fetch("/api/bug-report/send", {
@@ -2328,6 +2395,30 @@ export async function sendReviewedBugReport(isRetry = false, rep = _reviewedBugR
   } finally {
     for (const b of buttons) b.disabled = false;
   }
+}
+
+// Save the boxes' text when it was changed. True when rep now names exactly
+// what the boxes show; false when the text must be read again first.
+async function _saveBugEdits(rep, out) {
+  const texts = _bugSectionTexts(rep.sections);
+  if (texts.every((text, i) => text === rep.sections[i].text)) return true;
+  const r = await fetch("/api/bug-report/edit", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...authHeaders() },
+    body: JSON.stringify({ filename: rep.filename, sha256: rep.sha256, texts }),
+  });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.detail || r.statusText);
+  Object.assign(rep, { filename: data.filename, sha256: data.report_sha256,
+    where: data.path || data.filename, sections: data.sections });
+  _lastBugReport = { markdown: data.report_markdown, filename: data.filename };
+  if (!data.text_changed) return true;
+  _renderBugSections(rep.sections);
+  if (out) {
+    out.hidden = false;
+    out.textContent = t("settings.feedback.editChanged", { where: rep.where });
+  }
+  return false;
 }
 
 // Close the review panel without sending. The saved report stays on disk.

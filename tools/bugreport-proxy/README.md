@@ -253,7 +253,7 @@ database makes the links of every filed picture stop working.
   that a text file is UTF-8 without a NUL byte (422 otherwise), and the object is stored under
   `pending/<key>` (a text file with the content type `text/plain; charset=utf-8`), where the
   key is signed by the Worker. Charged to the `ATTACH_RATE_LIMIT` binding (120 per 60 s) once per
-  started megabyte under the `att:<ip>` key, and once more per file when the report is filed.
+  started megabyte under the `att:<ip>` key, and once more per file when the report is filed (to `RATE_LIMIT` when that binding is missing).
 - `POST /` with `attachments: [{key, name, mime, sha256}]`: a key that is not one of this Worker's
   upload keys is refused (422) before any storage or counter call; each pending key is claimed for this
   report (a key is used by one report only; the claim is a row in the `claims` table that lapses after

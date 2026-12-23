@@ -48,23 +48,64 @@ def split_for_upload(path: Optional[Path], text: str) -> tuple:
     """``(issue text, files)`` of the report *text* saved at *path*: the parts
     that go as files (``Attachment``) cut off by the headings localm kept when it
     built it. *text* as it is, and no files, when it kept none."""
-    if path is None:
-        return text, []
-    try:
-        kept = json.loads(_layout_path(path).read_text(encoding="utf-8"))
-        sections = layout.split(layout.repair(_strip_report_footer(text), kept), kept)
-    except FileNotFoundError:
-        return text, []
-    except (OSError, ValueError, KeyError, TypeError) as e:
-        from localm.debuglog import logger
-        logger.warning("bug report: the headings of %s could not be read (%s), so it is sent "
-                       "as one text", path.name, type(e).__name__)
-        return text, []
-    if not sections:
+    sections = None if path is None else report_sections(path, text)
+    if sections is None:
         return text, []
     body, files = layout.upload_parts(sections)
     return body, [Attachment(name, "text", "text/plain", data, report_bytes_digest(data), 0,
                              "a part of the report") for name, data in files]
+
+
+def report_sections(path: Path, text: str) -> Optional[list]:
+    """The sections of the report *text* saved at *path*, or None when localm kept
+    no headings for it."""
+    try:
+        kept = json.loads(_layout_path(path).read_text(encoding="utf-8"))
+        return layout.split(layout.repair(_strip_report_footer(text), kept), kept) or None
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        from localm.debuglog import logger
+        logger.warning("bug report: the headings of %s could not be read (%s), so it is one "
+                       "text", path.name, type(e).__name__)
+        return None
+
+
+def save_edited_report(filename: str, texts: list, *,
+                       scrub: Optional[Callable[[str], str]] = None) -> Optional[Path]:
+    """Save the saved report *filename* again with *texts* as its section texts,
+    in order, under its own headings; its files move with it and the earlier
+    draft is removed. Returns the new path, or None on a write failure. Raises
+    ValueError when localm kept no headings for it or the number of texts is not
+    that of its sections."""
+    with _SAVE_REPORT_LOCK:
+        old = _saved_report_path(filename)
+        before = read_saved_report(filename)
+        sections = report_sections(old, before)
+        if sections is None or len(sections) != len(texts):
+            raise ValueError("the report has no such sections")
+        for section, text in zip(sections, texts, strict=True):
+            text = text.replace("\x00", "").encode("utf-8", "replace").decode("utf-8")
+            section.text = _br._scrub_secrets(scrub(text) if scrub is not None else text)
+        files = load_files(old, before)
+        path = _br.save_report(render_report(sections), sections=sections)
+        if path is None:
+            return None
+        if files:
+            try:
+                save_sidecar(path, files)
+            except OSError as e:
+                from localm.debuglog import logger
+                logger.warning("bug report: the files could not be saved: %s", e)
+                return None
+        for gone in (old, _layout_path(old)):
+            try:
+                gone.unlink(missing_ok=True)
+            except OSError as e:
+                from localm.debuglog import logger
+                logger.warning("bug report: the earlier draft was left in place: %s", e)
+        remove_sidecar(old)
+        return path
 
 
 def report_bytes_digest(data: bytes) -> str:
@@ -144,6 +185,11 @@ def read_saved_report(filename: object) -> str:
         return path.read_text(encoding="utf-8")
     except UnicodeDecodeError as e:
         raise OSError(f"{filename} is not valid UTF-8") from e
+
+
+def saved_report_path(filename: object) -> Path:
+    """The path of the saved report *filename*; raises ValueError for any other name."""
+    return _saved_report_path(filename)
 
 
 def _saved_report_path(filename: object) -> Path:

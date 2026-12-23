@@ -128,8 +128,12 @@ test("R47: the POST carries a browser client context (UA, page, viewport, consol
 const SAVED = {
   saved: true, filename: "bug-y.md", path: "/home/bug-reports/bug-y.md",
   maintainer: "owner@example.com",
-  report_markdown: "# localm bug report: studio froze\n\nthe whole text",
+  report_markdown: "# localm bug report: studio froze\n\n## What happened\nthe whole text\n",
   report_sha256: "a".repeat(64),
+  sections: [
+    { heading: "# localm bug report: studio froze", text: "", place: "issue", fenced: false },
+    { heading: "## What happened", text: "the whole text", place: "issue", fenced: false },
+  ],
 };
 
 function makeSendFetch(calls, sendResponses) {
@@ -160,8 +164,9 @@ test("Send to maintainer saves and shows the whole report; nothing is sent until
   assert.deepEqual(calls.map((c) => c.url), ["/api/bug-report"], "only the save was posted");
   assert.equal("upload" in calls[0].body, false, "the save carries no upload flag");
   assert.equal(doc.getElementById("bug-review").hidden, false, "review panel shown");
-  assert.equal(doc.getElementById("bug-preview").value, SAVED.report_markdown,
-    "the preview is the saved text");
+  const boxes = [...doc.querySelectorAll("#bug-preview textarea")];
+  assert.deepEqual(boxes.map((b) => b.value), ["the whole text"], "one box per section");
+  assert.match(doc.getElementById("bug-preview").textContent, /## What happened/);
   assert.equal(doc.getElementById("bug-upload").hidden, true,
     "Send to maintainer is hidden while the confirm button is on screen");
   assert.equal(doc.getElementById("bug-desc").value, "studio froze", "text kept until sent");
@@ -176,6 +181,32 @@ test("Send to maintainer saves and shows the whole report; nothing is sent until
   assert.equal(doc.getElementById("bug-review").hidden, true, "review panel closed");
   assert.equal(doc.getElementById("bug-upload").hidden, false, "Send to maintainer restored");
   assert.equal(doc.getElementById("bug-desc").value, "", "cleared once sent");
+});
+
+test("edited boxes are saved under the same headings before the send", async () => {
+  const calls = [];
+  const edited = { ...SAVED, filename: "bug-z.md", report_sha256: "b".repeat(64), text_changed: false,
+    sections: [SAVED.sections[0], { ...SAVED.sections[1], text: "shorter" }] };
+  const { window } = loadAppWithPages({ fetchImpl: async (url, opts = {}) => {
+    const u = String(url);
+    if (u.startsWith("/api/bug-report")) calls.push({ url: u, body: JSON.parse(opts.body || "{}") });
+    const data = u === "/api/bug-report" ? SAVED : u === "/api/bug-report/edit" ? edited
+      : u === "/api/bug-report/send" ? { uploaded: true }
+        : { models: [], active: "", conversations: [], plugins: [] };
+    return { ok: true, status: 200, text: async () => "", json: async () => data };
+  } });
+  const doc = window.document;
+  doc.getElementById("bug-desc").value = "studio froze";
+  doc.getElementById("bug-upload").click();
+  await flush();
+  doc.querySelector("#bug-preview textarea").value = "shorter";
+  doc.getElementById("bug-confirm-send").click();
+  await flush();
+  assert.deepEqual(calls.map((c) => c.url),
+    ["/api/bug-report", "/api/bug-report/edit", "/api/bug-report/send"]);
+  assert.deepEqual(calls[1].body,
+    { filename: "bug-y.md", sha256: SAVED.report_sha256, texts: ["", "shorter"] });
+  assert.deepEqual(calls[2].body, { filename: "bug-z.md", sha256: edited.report_sha256 });
 });
 
 test("Don't send closes the review without sending", async () => {

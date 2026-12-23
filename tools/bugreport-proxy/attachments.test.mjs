@@ -211,6 +211,21 @@ test("upload: the limiter is charged once per started megabyte under the att: ke
   assert.equal(b2.store.size, 0);
 });
 
+test("upload and report: without the file limiter the report limiter charges them", async () => {
+  const bucket = makeBucket();
+  const keys = [];
+  let allow = 3;  // one upload, the report, one filed file
+  const reports = { limit: async ({ key }) => { keys.push(key); return { success: allow-- > 0 }; } };
+  const env = envWith(bucket, { RATE_LIMIT: reports });
+  const entry = await uploaded(env, makePng());
+  const seen = [];
+  const { res } = await postWithPictures(env, [entry], seen);
+  assert.equal(res.status, 201);
+  assert.equal(keys.filter((k) => k.startsWith("att:")).length, 2);
+  const denied = await upload(env, makePng());
+  assert.equal(denied.res.status, 429);
+});
+
 // --------------------------- report with pictures -----------------------
 
 async function postWithPictures(env, entries, seen = []) {

@@ -103,6 +103,10 @@ async def _saved_report_response(save, show, what: str) -> dict:
         return result
     result["report_markdown"] = text
     result["report_sha256"] = bugreport.report_digest(text)
+    sections = bugreport.report_sections(path, text) if path.name.startswith("bug-") else None
+    if sections is not None:
+        result["sections"] = [{"heading": s.heading, "text": s.text, "place": s.place,
+                               "fenced": s.fenced} for s in sections]
     return result
 
 
@@ -444,6 +448,46 @@ def register(app: FastAPI, ctx) -> None:
                                removal["error"])
         return result
 
+    @app.post("/api/bug-report/edit",
+              dependencies=[Depends(require_scope(scopes.CONFIG_WRITE))])
+    async def edit_bug_report_ep(body: dict, request: Request):
+        """Save a bug report again with the section texts edited on review.
+
+        *body* is ``{"filename", "sha256", "texts"}``: the draft, the digest it
+        was shown with and one text per section, in order. The headings are the
+        ones localm kept for the draft. Returns what ``POST /api/bug-report``
+        returns, and ``text_changed``: True when a saved text is not the one sent
+        in, so it must be reviewed again. 400 for anything else, 409 when the
+        draft changed after it was shown."""
+        from localm import bugreport
+        filename, digest, texts = body.get("filename"), body.get("sha256"), body.get("texts")
+        if not (isinstance(digest, str) and isinstance(texts, list)
+                and all(isinstance(t, str) for t in texts)):
+            raise HTTPException(400, "Expected filename, sha256 and texts.")
+        try:
+            current = bugreport.read_saved_report(filename)
+        except ValueError as e:
+            raise HTTPException(400, "Not a saved bug report file name.") from e
+        except OSError as e:
+            raise HTTPException(404, "That saved bug report could not be read.") from e
+        if bugreport.report_digest(current) != digest.strip().lower():
+            raise HTTPException(
+                409, "The saved report changed after it was shown. Review it again "
+                     "before sending.")
+        show = _hs.path_formatter(request)
+
+        def _save():
+            return bugreport.save_edited_report(filename, texts,
+                                                scrub=None if show is str else show)
+
+        try:
+            result = await _saved_report_response(_save, show, "bug report")
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        result["text_changed"] = [s["text"].rstrip("\n") for s in result.get("sections", [])] != [
+            t.replace("\r\n", "\n").rstrip("\n") for t in texts]
+        return result
+
     @app.post("/api/bug-report/send",
               dependencies=[Depends(require_scope(scopes.CONFIG_WRITE))])
     async def send_bug_report_ep(body: dict, request: Request):
@@ -503,8 +547,10 @@ def register(app: FastAPI, ctx) -> None:
         # Off the event loop: a blocking HTTPS POST to the upload proxy on
         # upload_report's own 15s socket timeout.
         def _upload():
-            return bugreport.upload_report(title, text, send_anyway=send_anyway, kind=kind,
-                                           attachments=pictures)
+            issue_text, parts = bugreport.split_for_upload(
+                bugreport.saved_report_path(filename), text)
+            return bugreport.upload_report(title, issue_text, send_anyway=send_anyway, kind=kind,
+                                           attachments=pictures + parts)
 
         try:
             up = await run_in_threadpool_bounded(_upload, timeout=upload_budget)

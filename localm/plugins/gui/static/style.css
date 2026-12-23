@@ -3434,6 +3434,9 @@ input.auto-detected, select.auto-detected { color: var(--text-dim); font-style: 
 .bug-attach-editor-layer { position: absolute; inset: 0; cursor: crosshair; touch-action: none; }
 .bug-attach-mark { position: absolute; background: #000; outline: 2px solid #fff; }
 #bug-review-files, #feedback-review-files, #suggestion-review-files { margin-top: 8px; }
+.bug-section { margin-top: 8px; }
+.bug-section-head { font-weight: 600; }
+.bug-section textarea { width: 100%; }
 
 /* Workflow inputs on the media pages (app/workflow-fields.js). */
 .wf-fields { margin-top: 10px; }
