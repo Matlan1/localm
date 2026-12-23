@@ -241,7 +241,8 @@ test("no choice and not the owner: no question about services, the search goes o
   const asked = await app({ services, netMode: "ask", rounds: [content(SEARCH)] });
   const done = asked.window.runCompletion(asked.conv);
   await asked.opened();
-  assert.match(asked.body.textContent, /Ask the owner of this LocaLM to set up web search\./);
+  assert.match(asked.body.textContent,
+    /Only Wikipedia is searched\. Ask the owner of this LocaLM to set up web search\./);
   assert.doesNotMatch(asked.body.textContent, /Parallel/);
   asked.press("Allow");
   await done;
@@ -251,6 +252,26 @@ test("no choice and not the owner: no question about services, the search goes o
   await free.window.runCompletion(free.conv);
   assert.ok(!free.open());
   assert.deepEqual(free.searched(), ["vacuum"]);
+});
+
+test("a chosen service without its key: the window says so, not that Wikipedia is searched", async () => {
+  const services = info({ chosen: true, services: [], wikipedia: false, needs_key: ["Tavily"] });
+  const a = await app({ services, netMode: "ask", rounds: [content(SEARCH)] });
+  const done = a.window.runCompletion(a.conv);
+  await a.opened();
+  assert.equal(a.body.querySelector(".web-ask-say").textContent, "Tavily needs a key first.");
+  a.press("Deny");
+  await done;
+});
+
+test("/web with network access off: no window, nothing saved, the server's refusal is shown", async () => {
+  for (const [services, offer] of [[info({ net_off: true }), false],
+    [info({ net_off: true, chosen: true, services: [] }), true]]) {
+    const a = await app({ services });
+    await a.window.runWebInChat("linz museum", { offer });
+    assert.ok(!a.open());
+    assert.deepEqual([a.saved(), a.searched()], [[], ["linz museum"]]);
+  }
 });
 
 test("once chosen, the window names every service that is on", async () => {

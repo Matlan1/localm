@@ -366,23 +366,28 @@ def _is_owner(request: Request) -> bool:
 @_router.get("/api/web/services")
 def web_services_endpoint(request: Request):
     """Who gets the search words: ``own_server`` (a SearXNG address is set and
-    is the only one asked), ``chosen`` (a choice of services was made),
-    ``services`` (those switched on that a search can ask, so not one whose key
-    is missing, or, without a choice, those "Allow" would switch on), each with ``id``, ``label`` and ``words`` (what the company may
-    do with the words), ``wikipedia``, and ``can_change`` (the caller is the
-    owner). Names only: no address and no key."""
+    is the only one asked), ``net_off`` (network access is off), ``chosen`` (a
+    choice of services was made), ``services`` (those switched on that a search
+    can ask, or, without a choice, those "Allow" would switch on), each with
+    ``id``, ``label`` and ``words`` (what the company may do with the words),
+    ``needs_key`` (the labels of those switched on whose key is missing),
+    ``wikipedia``, and ``can_change`` (the caller is the owner). Names only: no
+    address and no key."""
     from localm import netpolicy
     from localm.model_source_credentials import stored_credential
     from localm.web_retrieval import providers, services
     cfg = netpolicy._config()
     chosen = providers.chosen_services(cfg)
     ids = chosen or [*services.NO_ACCOUNT, services.WIKIPEDIA]
+    listed = [s for s in map(services.SERVICES.get, ids) if s is not None]
+    no_key = [s.label for s in listed
+              if s.needs_key and not stored_credential(s.key or "")]
     return {"own_server": bool(cfg.get("net_search_url")),
+            "net_off": netpolicy.network_mode() == "off",
             "chosen": bool(chosen),
             "services": [{"id": s.id, "label": s.label, "words": s.words}
-                         for s in map(services.SERVICES.get, ids)
-                         if s is not None and not (
-                             s.needs_key and not stored_credential(s.key or ""))],
+                         for s in listed if s.label not in no_key],
+            "needs_key": no_key,
             "wikipedia": services.WIKIPEDIA in ids,
             "can_change": _is_owner(request)}
 

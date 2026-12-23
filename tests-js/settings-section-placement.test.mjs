@@ -95,3 +95,13 @@ test("no two Settings cards share a heading (search shows every group at once)",
   }
   assert.ok(n > CASES.length + 10, `expected the static cards too, saw ${n} headed cards`);
 });
+
+test("Search services has no entry while a SearXNG address is set", async () => {
+  for (const [address, shown] of [["", true], ["https://searx.example", false]]) {
+    const url = { ...field(["Network", "net_search_url", "text"]), default: address };
+    const list = { ...field(["Network", "web_search_services", "list"]), options: ["exa"], default: null };
+    const doc = await render([url, list]);
+    assert.ok(doc.querySelector('[data-field-key="net_search_url"]'));
+    assert.equal(!!doc.querySelector('[data-field-key="web_search_services"]'), shown);
+  }
+});

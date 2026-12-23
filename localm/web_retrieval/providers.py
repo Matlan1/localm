@@ -323,10 +323,12 @@ def is_policy_refusal(exc: BaseException) -> bool:
 class _Turn:
     """When a service may be asked next: ``free_at`` after the last search at
     it, ``rests_until`` after its ``failures`` in a row, with the ``reason`` of
-    the last one and the key (fingerprint) in use when it failed."""
+    the last one, when that was (``failed_at``) and the key (fingerprint) in use
+    when it failed."""
 
     free_at: float = 0.0
     rests_until: float = 0.0
+    failed_at: float = float("-inf")
     failures: int = 0
     reason: str = ""
     key: str = ""
@@ -347,24 +349,25 @@ def _next_free(turn: _Turn, key: str) -> float:
 
 def _rest(service_id: str, key: str, asked_at: float,
           failure: services.ServiceFailure) -> None:
-    """Record *failure* of a search that began at *asked_at*. A failure that
-    began before the current rest did adds nothing to it."""
+    """Record *failure* of a search that began at *asked_at*. While a rest that
+    began later runs, only a longer time that the service named itself, or that
+    a refused key costs, counts."""
+    named = (REST_LONGEST if failure.reason in (services.BAD_KEY, services.USED_UP)
+             else failure.retry_after)
     with _turns_lock:
         turn = _turns.setdefault(service_id, _Turn())
         if turn.key != key:
             turn.key, turn.failures, turn.rests_until = key, 0, 0.0
+        now = _clock()
         if turn.rests_until > asked_at:
-            return
-        turn.failures += 1
-        turn.reason = failure.reason
-        if failure.reason in (services.BAD_KEY, services.USED_UP):
-            seconds = REST_LONGEST
-        elif failure.retry_after is not None:
-            seconds = failure.retry_after
+            if named is None or now + named <= turn.rests_until:
+                return
         else:
-            seconds = min(REST_LONGEST,
-                          REST_FIRST * 2.0 ** min(turn.failures - 1, 20))
-        turn.rests_until = _clock() + seconds
+            turn.failures += 1
+        turn.reason = failure.reason
+        turn.failed_at = now
+        turn.rests_until = now + (named if named is not None else min(
+            REST_LONGEST, REST_FIRST * 2.0 ** min(turn.failures - 1, 20)))
 
 
 def _key_problem(service_id: str, key: str) -> str:
@@ -378,9 +381,13 @@ def _key_problem(service_id: str, key: str) -> str:
                 else "")
 
 
-def _answered(service_id: str, key: str) -> None:
+def _answered(service_id: str, key: str, asked_at: float) -> None:
+    """Record the answer to a search that began at *asked_at*. It ends the rest
+    of an earlier failure, not that of one recorded since."""
     with _turns_lock:
         turn = _turns.setdefault(service_id, _Turn())
+        if turn.failed_at >= asked_at:
+            return
         turn.key, turn.failures, turn.rests_until = key, 0, 0.0
 
 
@@ -556,11 +563,11 @@ class ServiceSearchProvider:
             failure = self._failed(service.id, exc,
                                    bool(box) and box[0].words_sent)
             if failure.reason == services.NOTHING:
-                _answered(service.id, mark)
+                _answered(service.id, mark, asked_at)
             elif failure.reason not in _NO_REST:
                 _rest(service.id, mark, asked_at, failure)
             return []
-        _answered(service.id, mark)
+        _answered(service.id, mark, asked_at)
         self.notice.answered = service.id
         self.finder = service.finder
         return found
@@ -612,7 +619,7 @@ def try_key(service: services.Service, key: str, words: str) -> str:
         logger.warning("web search: the answer of %s could not be handled (%s)",
                        service.label, type(exc).__name__)
         return services.UNREADABLE
-    _answered(service.id, services.key_fingerprint(key))
+    _answered(service.id, services.key_fingerprint(key), _clock())
     return ""
 
 

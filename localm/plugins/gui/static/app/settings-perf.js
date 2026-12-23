@@ -876,10 +876,10 @@ export function webServicesKnown() {
 }
 
 /** True when a search waits for the person to choose services first: *info*
- *  (webServices) says no SearXNG address is set, no choice is made and this
- *  caller may make it. */
+ *  (webServices) says network access is on, no SearXNG address is set, no
+ *  choice is made and this caller may make it. */
 export function needsWebChoice(info) {
-  return !!(info && !info.own_server && !info.chosen && info.can_change);
+  return !!(info && !info.net_off && !info.own_server && !info.chosen && info.can_change);
 }
 
 // The services that need no account, for a window opened while the saved choice
@@ -904,9 +904,14 @@ export function webNameList(names, key) {
  *  (webServices); "" when there is nothing to say. */
 function webAskServicesLine(info) {
   if (!info || info.own_server) return "";
-  if (!info.chosen) return info.can_change ? "" : t("web.services.askOwner");
+  if (!info.chosen) {
+    return info.can_change ? "" : t("web.services.wikipediaOnly") + " " + t("web.services.askOwner");
+  }
   const names = info.services.map((s) => s.label);
-  if (!names.length) return t("web.services.wikipediaOnly");
+  if (!names.length) {
+    return info.wikipedia ? t("web.services.wikipediaOnly")
+      : (info.needs_key || []).map((service) => t("chat.web.noKey", { service })).join(" ");
+  }
   const first = names[0];
   if (names.length === 1) {
     return t(info.wikipedia ? "web.services.laterOneWikipedia" : "web.services.laterOne", { first });

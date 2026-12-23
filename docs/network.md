@@ -246,7 +246,7 @@ and say so. The chat window and an attended coder ask before the first search
 instead, also when `net_mode` is `allow` or the coder approves calls by itself;
 "Allow" there saves all services that need no account, "Only Wikipedia" saves
 that, and "Deny" saves nothing. The same list has ticks under Settings > Server
-& network > Search services.
+& network > Search services, except while an address of your own is set.
 
 A key is saved in an owner-only file, not in `config.json`, and is sent only to
 its own service. Give the command without a value to type the key unseen:

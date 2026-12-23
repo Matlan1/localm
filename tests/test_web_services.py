@@ -249,7 +249,7 @@ def test_the_second_session_shares_the_deadline_of_the_first(net, monkeypatch):
     timeouts = []
 
     def answer(kw):
-        timeouts.append(kw["timeout"])
+        timeouts.append(kw["timeout"][1])
         if len(timeouts) == 1:
             time.sleep(0.3)
             return _gone_404()
@@ -534,8 +534,15 @@ def test_services_without_a_choice_are_those_allow_would_switch_on(
 
 def test_a_service_without_its_key_is_not_named_as_a_receiver(web_app, monkeypatch):  # noqa: F811
     allow_public(monkeypatch, web_search_services=["tavily", "parallel"])
-    names = [s["id"] for s in _get_services(web_app).json()["services"]]
-    assert names == ["parallel"]
+    data = _get_services(web_app).json()
+    assert [s["id"] for s in data["services"]] == ["parallel"]
+    assert data["needs_key"] == ["Tavily"]
+
+
+@pytest.mark.parametrize("mode", ["off", "ask", "allow"])
+def test_the_services_answer_says_when_network_access_is_off(web_app, monkeypatch, mode):  # noqa: F811
+    allow_public(monkeypatch, net_mode=mode)
+    assert _get_services(web_app).json()["net_off"] is (mode == "off")
 
 
 def test_services_of_a_choice_carry_names_only(web_app, monkeypatch):  # noqa: F811
@@ -545,8 +552,8 @@ def test_services_of_a_choice_carry_names_only(web_app, monkeypatch):  # noqa: F
     _not_the_owner(monkeypatch)
     response = _get_services(web_app)
     assert response.json() == {
-        "own_server": True, "chosen": True, "wikipedia": False,
-        "can_change": False,
+        "own_server": True, "net_off": False, "chosen": True, "wikipedia": False,
+        "can_change": False, "needs_key": [],
         "services": [{"id": "tavily", "label": "Tavily", "words": "improve"},
                      {"id": "brave", "label": "Brave", "words": "keep"}]}
     for secret in (KEY, "http", "searx.example"):

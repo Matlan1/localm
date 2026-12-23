@@ -188,7 +188,7 @@ export async function runWebInChat(query, { offer = false } = {}) {
   await runChatTurn(async (signal) => {
     const services = await webServices();
     const again = offer && !!services && services.chosen && services.can_change &&
-      !services.own_server && !services.services.length;
+      !services.net_off && !services.own_server && !services.services.length;
     if (needsWebChoice(services) || again) {
       const answer = await askWebServices([{ name: "web_search", target: query, typed: true }], services);
       if (signal.aborted) return { stopped: true, liveRow: null };

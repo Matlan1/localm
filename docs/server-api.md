@@ -1580,7 +1580,7 @@ Scope: `web`.
 | `POST /api/web/lookups` | Run several searches and page reads at once, as a stream of server-sent events. |
 | `POST /api/web/search` | Search without reading pages. Body `{"query", "max_results"}`. Returns `{"query", "results", "notice"}`. |
 | `POST /api/web/fetch` | Read one page as text. Body `{"url", "max_chars"}`. |
-| `GET /api/web/services` | Who gets the search words: `{"own_server", "chosen", "services": [{"id", "label", "words"}], "wikipedia", "can_change"}`. Without a choice, `services` lists those that "Allow" would switch on. `words` is `train`, `improve` or `keep`. No address and no key. |
+| `GET /api/web/services` | Who gets the search words: `{"own_server", "net_off", "chosen", "services": [{"id", "label", "words"}], "needs_key", "wikipedia", "can_change"}`. Without a choice, `services` lists those that "Allow" would switch on; `needs_key` names the chosen ones whose key is missing. `words` is `train`, `improve` or `keep`. No address and no key. |
 | `POST /api/web/services/key` | Owner only. Body `{"service", "key"}`: try the key with one search and save it when the service accepts it. Returns `{"ok", "reason"}`, with `warnings` when saved. 400 for a service that takes no key or a key that cannot be one, 403 for another caller or with network access off, 503 when the settings file cannot be read. |
 
 Which services are asked is the `web_search_services` setting

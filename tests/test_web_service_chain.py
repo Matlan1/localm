@@ -469,6 +469,47 @@ def test_an_answer_sets_the_rest_back(net, clock):
     assert _rest_left("keenable", clock) == pytest.approx(5)
 
 
+def _wait(seconds):
+    return _status(429, {"Retry-After": str(seconds)})
+
+
+@pytest.mark.parametrize("second, left", [
+    (lambda kw: json_response({"results": []}), 600), (_wait(3600), 3600),
+    (_wait(120), 600), (_status(500), 600)],
+    ids=["answer", "longer", "shorter", "unnamed"])
+def test_a_named_time_outlives_a_search_that_began_with_it(net, clock, second, left):
+    both = threading.Barrier(2, timeout=5)
+    answers = iter([_wait(600), second])
+
+    def answer(kw):
+        mine = next(answers)
+        both.wait()
+        until = time.monotonic() + 5
+        while mine is second and not _rest_left("keenable", clock) \
+                and time.monotonic() < until:
+            time.sleep(0.01)
+        return mine(kw)
+
+    serve(net, "keenable", answer=answer)
+    threads = [threading.Thread(target=_search, args=("keenable",))
+               for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(10)
+    assert len(asked(net)) == 2
+    assert _rest_left("keenable", clock) == pytest.approx(left)
+
+
+def test_a_named_time_replaces_a_short_rest_that_runs(clock):
+    began = clock.now
+    providers._rest("keenable", "", began, services.ServiceFailure(services.SILENT))
+    assert _rest_left("keenable", clock) == pytest.approx(5)
+    providers._rest("keenable", "", began,
+                    services.ServiceFailure(services.BUSY, 3600))
+    assert _rest_left("keenable", clock) == pytest.approx(3600)
+
+
 def test_failures_of_one_burst_count_once(net, clock):
     both = threading.Barrier(2, timeout=5)
 
@@ -530,7 +571,7 @@ def test_asking_ends_after_24_seconds_and_wikipedia_gets_the_rest(net, clock):
 
     def slow(service_id):
         def answer(kw):
-            timeouts[service_id] = kw["timeout"]
+            timeouts[service_id] = kw["timeout"][1]
             clock.now += 9
             return FakeResponse(status=500)
         return answer
@@ -539,7 +580,7 @@ def test_asking_ends_after_24_seconds_and_wikipedia_gets_the_rest(net, clock):
         serve(net, service_id, answer=slow(service_id))
 
     def handler(url, **kw):
-        timeouts["wikipedia"] = kw["timeout"]
+        timeouts["wikipedia"] = kw["timeout"][1]
         return json_response({"query": {"pages": [
             wikipedia_page(1, "Orchid", "An orchid.")]}})
 
@@ -558,7 +599,7 @@ def test_the_last_service_gets_only_the_time_that_is_left(net, clock):
     timeouts = []
 
     def slow(kw):
-        timeouts.append(kw["timeout"])
+        timeouts.append(kw["timeout"][1])
         clock.now += 10
         return FakeResponse(status=500)
 
