@@ -390,6 +390,7 @@ def _really_killed(lib: _Library, nth: int) -> None:
 
 @pytest.fixture
 def lib(home):
+    _file(home / "registry.json", "{}")    # a data folder localm has used
     return _Library(home)
 
 
@@ -692,8 +693,20 @@ class TestAReplacementThatRuns:
 
 class TestRemovingAModelThatWasBeingReplaced:
     def _killed(self, split, monkeypatch):
+        """Killed right after the first part was moved aside."""
         mm._register("m", split.models / split.NAMES[0])
-        assert _killed_after(monkeypatch, 9, "exclusive", split.place)
+        first, real = split.models / split.NAMES[0], placing.move_new
+        with monkeypatch.context() as m:
+            _use(m, "exclusive")
+
+            def _move(src, dest):
+                real(src, dest)
+                if src == first:
+                    _Kill(m, 0)
+                    raise _Killed
+            m.setattr(placing, "move_new", _move)
+            with pytest.raises(_Killed):
+                split.place()
         assert split.versions() == [None, "new"]
 
     def test_the_replacement_is_settled_first_and_nothing_comes_back(

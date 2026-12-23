@@ -45,6 +45,8 @@ def gui(tmp_path, monkeypatch):
     no test can write into the real clone."""
     mod = _load()
     monkeypatch.setattr(mod, "ROOT", tmp_path)
+    from localm import runtime_location
+    monkeypatch.setattr(runtime_location, "installed_record", runtime_location.Installed)
     return mod
 
 
@@ -819,7 +821,7 @@ class TestBackendMenu:
         assert "metal" not in [k for k, _ in gui.backend_choices()]
 
     @pytest.mark.parametrize("arch, expected", [
-        ("arm64", ["metal", "cpu", "own"]),
+        ("arm64", ["cpu", "metal", "own"]),
         ("x64", ["cpu", "own"]),
     ])
     def test_macos_offers_only_backends_with_a_macos_build(self, gui, monkeypatch,
@@ -837,15 +839,15 @@ class TestBackendMenu:
         monkeypatch.setattr(gui, "IS_WINDOWS", False)
         assert [k for k, _ in gui.backend_choices()] == ["vulkan", "cuda", "cpu", "own"]
 
-    def test_x64_menus_are_unchanged(self, gui, monkeypatch):
+    def test_the_x64_lists_for_a_card_that_was_not_read(self, gui, monkeypatch):
         from localm import hwdetect
         monkeypatch.setattr(hwdetect, "machine_arch", lambda: "x64")
         monkeypatch.setattr(gui.sys, "platform", "linux")
         assert [k for k, _ in gui.backend_choices()] == [
-            "vulkan", "cuda", "hip", "sycl", "cpu", "own"]
+            "vulkan", "hip", "cuda", "sycl", "cpu", "own"]
         monkeypatch.setattr(gui.sys, "platform", "win32")
         assert [k for k, _ in gui.backend_choices()] == [
-            "vulkan", "cuda", "hip", "amd-rocm", "sycl", "cpu", "own"]
+            "vulkan", "amd-rocm", "hip", "cuda", "sycl", "cpu", "own"]
 
     def test_hip_is_offered(self, gui):
         """An AMD box with a ROCm toolkit is recommended hip by hwdetect."""
@@ -2346,7 +2348,9 @@ def test_cpu_only_selects_the_cpu_runtime_and_gpu_brings_the_recommendation_back
         gui, monkeypatch):
     tk = pytest.importorskip("tkinter")
     from tkinter import filedialog, ttk
-    monkeypatch.setattr(gui, "detect_recommendation", lambda: ("nvidia", "cuda", ""))
+    from localm import hwdetect, runtime_location
+    monkeypatch.setattr(gui, "detect_machine", lambda: hwdetect.Detection(vendors=["nvidia"]))
+    monkeypatch.setattr(runtime_location, "installed_record", lambda: ("", ""))
     root = build_tk_root(tk.Tk)
     root.withdraw()
     try:
@@ -2358,8 +2362,73 @@ def test_cpu_only_selects_the_cpu_runtime_and_gpu_brings_the_recommendation_back
         wizard.gpu_var.set(True)
         wizard._on_gpu_toggled()
         assert wizard.current_plan().backend == "cuda"
+        for backend, ticked in (("cpu", False), ("vulkan", True), ("cpu", False), ("own", True)):
+            wizard.backend_var.set(backend)
+            assert wizard.gpu_var.get() is ticked, backend
     finally:
         root.destroy()
+
+
+@pytest.mark.parametrize("installed, backend, keep_choice", [
+    (("cpu", "", ""), "cuda", False), (("vulkan", "", "cuda"), "cuda", False),
+    (("vulkan", "", ""), "vulkan", False), (("vulkan", "", "sycl"), "cuda", False),
+    (("vulkan", "", "cpu"), "cuda", True),
+    (("custom", "", ""), "own-build", False)])
+def test_the_window_preselects_what_enter_takes_and_ticks_the_gpu_box(
+        gui, monkeypatch, installed, backend, keep_choice):
+    tk = pytest.importorskip("tkinter")
+    from tkinter import filedialog, ttk
+
+    from localm import hwdetect, runtime_location
+    monkeypatch.setattr(hwdetect.sys, "platform", "win32")
+    monkeypatch.setattr(hwdetect, "machine_arch", lambda: "x64")
+    monkeypatch.setattr(gui, "detect_machine", lambda: hwdetect.Detection(vendors=["nvidia"]))
+    monkeypatch.setattr(runtime_location, "installed_record", lambda: installed)
+    root = build_tk_root(tk.Tk)
+    root.withdraw()
+    try:
+        wizard = gui.Wizard(root, tk, ttk, filedialog)
+        plan = wizard.current_plan()
+        assert (plan.backend, plan.keep_choice) == (backend, keep_choice)
+        assert wizard.gpu_var.get() is True
+    finally:
+        root.destroy()
+
+
+@pytest.mark.parametrize("plan, args", [
+    (dict(backend="vulkan"), ["--backend", "vulkan"]),
+    (dict(backend="vulkan", keep_choice=True), ["--backend", "vulkan", "--keep-choice"]),
+    (dict(backend="own-build"), ["--yes"])])
+def test_the_window_hands_setup_llama_the_entrys_options(gui, monkeypatch, plan, args):
+    calls = []
+    monkeypatch.setattr(gui, "_run", lambda cmd, *a, **k: calls.append(cmd) or 0)
+    monkeypatch.setattr(gui, "installed_backend", lambda root: "custom"
+                        if plan["backend"] == "own-build" else plan["backend"])
+    _step(gui, gui.Plan(**plan), f"Provisioning the {plan['backend']}").run(lambda s: None)
+    assert calls[0][1:] == ["setup-llama", *args]
+
+
+def test_an_own_build_that_does_not_load_ends_with_the_recommended_one(gui, monkeypatch):
+    said = []
+    monkeypatch.setattr(gui, "_run", lambda cmd, *a, **k: 1)
+    monkeypatch.setattr(gui, "detect_machine", lambda: None)
+    monkeypatch.setattr(gui, "recommended_backend", lambda det: "cuda")
+    monkeypatch.setattr(gui, "ask_yes", lambda *a, **k: True)
+    with pytest.raises(gui.StepFailed, match="setup-llama --backend cuda"):
+        _step(gui, gui.Plan(backend="own-build"), "Provisioning the own-build").run(said.append)
+    assert "Your own llama.cpp build did not pass the load test. It stays installed." in said[0]
+
+
+def test_the_retry_after_a_failure_keeps_the_recorded_choice(gui, monkeypatch):
+    hints = []
+    monkeypatch.setattr(gui, "_run", lambda cmd, *a, **k: 1)
+    monkeypatch.setattr(gui, "runtime_failed", lambda emit, retry, detail: hints.append(retry))
+    monkeypatch.setattr(gui, "installed_backend", lambda root: "vulkan")
+    for keep in (False, True):
+        _step(gui, gui.Plan(backend="vulkan", keep_choice=keep), "Provisioning the vulkan").run(
+            lambda s: None)
+    assert [h.split("setup-llama ")[1] for h in hints] == [
+        "--backend vulkan --force", "--backend vulkan --force --keep-choice"]
 
 
 class TestReportProblem:

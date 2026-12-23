@@ -10,9 +10,8 @@ rem  you opt into the global `localm` command near the end.
 rem
 rem  Detects your GPU and provisions the matching llama.cpp backend, so an
 rem  NVIDIA, Intel, AMD, or CPU-only machine all get a working install. Vulkan
-rem  is the no-toolkit fallback (any GPU); CUDA/ROCm/SYCL are offered for
-rem  peak performance on NVIDIA/AMD/Intel respectively; CPU for machines
-rem  with no GPU.
+rem  runs on any GPU without a toolkit; CUDA/ROCm/SYCL are offered for
+rem  NVIDIA/AMD/Intel respectively; CPU for machines with no GPU.
 rem ===========================================================================
 cd /d "%~dp0"
 setlocal DisableDelayedExpansion
@@ -728,36 +727,40 @@ if "%VENDOR%"=="" set "VENDOR=none"
 if "%REC%"=="" set "REC=cpu"
 echo  Detected graphics vendor: %VENDOR%
 echo  Recommended inference backend: %REC%
-if /i "%VENDOR%"=="nvidia" echo  NVIDIA note: [1] cuda = peak performance, fetches a self-contained runtime (no Toolkit) and falls back to Vulkan if your driver is too old; pick vulkan for the no-download universal build.
 
 rem  Plain-language opt-out before the numbered menu below: on blank Enter that
 rem  menu defaults to REC, so a GPU box would otherwise fetch and load-test a
 rem  sizeable GPU runtime by default even for someone who wants CPU only.
 rem  Downgrades the DEFAULT the menu offers; cpu is still in the menu regardless.
-if /i not "%REC%"=="cpu" (
+rem  Not asked when the graphics card could not be read (VENDOR unknown).
+set "CPUONLY="
+if /i not "%REC%"=="cpu" if /i not "%VENDOR%"=="unknown" (
     set "GPUUSE="
     rem SETUP-Q: gpu-use
     set "ASKQ=  GPU acceleration looks available (%VENDOR%). Use it? [Y/n] (n = CPU only): " & call :ask GPUUSE
     if not defined GPUUSE set "GPUUSE=Y"
-    if /i "!GPUUSE:~0,1!"=="N" set "REC=cpu"
+    if /i "!GPUUSE:~0,1!"=="N" set "REC=cpu" & set "CPUONLY=cpu"
 )
 
 rem ---- choose the llama.cpp backend (recommended pre-selected) ---------------
-rem  `python -m localm.setup_spec backend-menu REC` prints the menu every setup
-rem  variant shows, one "number key label" row per entry: [1] is REC, then each
-rem  backend setup-llama has a build of for this OS and CPU architecture, then
-rem  "own". BKEY_<number> maps a picked number to its backend.
-echo.
-for /l %%i in (1,1,30) do set "BKEY_%%i=" & set "BLBL_%%i="
+rem  `python -m localm.setup_spec backend-menu [cpu] --keys FILE` prints the list
+rem  every setup variant shows and writes one "number key" line per entry to FILE:
+rem  the builds setup-llama has for this OS and CPU architecture, worded for the
+rem  card of this machine, then "own". BKEY_<number> maps a picked number to its
+rem  backend, BOPT_<number> to a further setup-llama option ("--keep-choice").
+rem  "own-build" is the user's own build that is installed and stays.
+for /l %%i in (1,1,30) do set "BKEY_%%i=" & set "BOPT_%%i="
+set "SLOPT="
 set "BMAX="
-.venv\Scripts\python -m localm.setup_spec backend-menu %REC% > "%STMP%\localm_menu.txt" 2>nul
-if exist "%STMP%\localm_menu.txt" for /f "usebackq tokens=1,2,*" %%a in ("%STMP%\localm_menu.txt") do set "BKEY_%%a=%%b" & set "BLBL_%%a=%%c" & set "BMAX=%%a"
+:ask_backend
+del "%STMP%\localm_menu.txt" 2>nul
+echo.
+echo  Native inference runtime ^(llama.cpp^) - press Enter for [1]:
+.venv\Scripts\python -m localm.setup_spec backend-menu %CPUONLY% --keys "%STMP%\localm_menu.txt" 2>nul
+if exist "%STMP%\localm_menu.txt" for /f "usebackq tokens=1,2,3" %%a in ("%STMP%\localm_menu.txt") do set "BKEY_%%a=%%b" & set "BOPT_%%a=%%c" & set "BMAX=%%a"
 del "%STMP%\localm_menu.txt" 2>nul
 set "BACKEND="
 if not defined BMAX goto backend_menu_missing
-:ask_backend
-echo  Native inference runtime ^(llama.cpp^) - press Enter to accept the recommendation:
-for /l %%i in (1,1,!BMAX!) do if defined BKEY_%%i echo    [%%i] !BLBL_%%i!
 echo    ^(your pick is load-tested; a failure offers Vulkan, never a silent swap^)
 set "BSEL="
 rem SETUP-Q: backend
@@ -766,7 +769,7 @@ if not defined BSEL set "BSEL=1"
 call :check_pick BSEL !BMAX! || goto ask_backend
 set "BNUM=1"
 for /f "delims=0123456789" %%x in ("!BSEL!") do set "BNUM=0"
-if "!BNUM!"=="1" if defined BKEY_%BSEL% set "BACKEND=!BKEY_%BSEL%!"
+if "!BNUM!"=="1" if defined BKEY_%BSEL% set "BACKEND=!BKEY_%BSEL%!" & set "SLOPT=!BOPT_%BSEL%!"
 rem  A number the menu did not list on this machine falls back to the recommendation.
 if not defined BACKEND if "!BNUM!"=="1" echo   [!BSEL!] is not offered on this machine; using !REC!.
 if not defined BACKEND set "BACKEND=!REC!"
@@ -851,14 +854,26 @@ if /i "%BACKEND%"=="own" (
         set "RUNTIME_OK=0"
         set "PFHINT=.venv\Scripts\localm setup-llama --backend <!SLB!>"
     )
+) else if /i "%BACKEND%"=="own-build" (
+    .venv\Scripts\localm setup-llama --yes
+    if "!errorlevel!"=="3" (
+        set "RUNTIME_OK=0"
+        set "VCMISSING=1"
+        set "PFHINT=.venv\Scripts\localm setup-llama"
+    ) else if errorlevel 1 (
+        set "PFHINT=.venv\Scripts\localm setup-llama --backend %REC%"
+        set "PFDETAIL=Your own llama.cpp build did not pass the load test. It stays installed."
+        call :provision_failed || exit /b 1
+    )
 ) else (
-    .venv\Scripts\localm setup-llama --backend %BACKEND% %SLFORCE%
+    .venv\Scripts\localm setup-llama --backend %BACKEND% %SLFORCE% %SLOPT%
     if "!errorlevel!"=="3" (
         set "RUNTIME_OK=0"
         set "VCMISSING=1"
         set "PFHINT=.venv\Scripts\localm setup-llama"
     ) else if errorlevel 1 (
         set "PFHINT=.venv\Scripts\localm setup-llama --backend %BACKEND% --force"
+        if defined SLOPT set "PFHINT=!PFHINT! !SLOPT!"
         set "PFDETAIL=Provisioning the native llama.cpp runtime (--backend %BACKEND%) failed during setup."
         call :provision_failed || exit /b 1
     )
@@ -1017,7 +1032,7 @@ rem  The backend setup-llama recorded as installed, when it differs from the pic
 set "INSTALLEDBK="
 if exist "runtime\localm_llama_runtime\lib\.localm-backend" for /f "usebackq tokens=1" %%a in ("runtime\localm_llama_runtime\lib\.localm-backend") do if not defined INSTALLEDBK set "INSTALLEDBK=%%a"
 set "BKSWAP=0"
-if "%RUNTIME_OK%"=="1" if /i not "%BACKEND%"=="own" if defined INSTALLEDBK if /i not "!INSTALLEDBK!"=="%BACKEND%" set "BKSWAP=1"
+if "%RUNTIME_OK%"=="1" if /i not "%BACKEND%"=="own" if /i not "%BACKEND%"=="own-build" if defined INSTALLEDBK if /i not "!INSTALLEDBK!"=="%BACKEND%" set "BKSWAP=1"
 if "%BKSWAP%"=="1" echo.
 if "%BKSWAP%"=="1" echo  [^^!] The %BACKEND% runtime did not load here; !INSTALLEDBK! is installed and in use.
 if "%BKSWAP%"=="1" echo      Retry %BACKEND% any time with:  .venv\Scripts\localm setup-llama --backend %BACKEND% --force

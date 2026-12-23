@@ -35,11 +35,11 @@ def _auto_backend() -> str:
     ``setup-llama`` and setup.bat / setup.sh can never drift:
 
       NVIDIA, any OS -> cuda (self-contained build + runtime fetch on both
-      Windows and Linux, peak performance); AMD on Windows (RX 6000 / 7000 / 9000)
-      -> the self-contained ROCm build; AMD elsewhere with a system ROCm/HIP
-      toolkit detected -> hip; Intel on Windows -> sycl (self-contained);
-      Apple Silicon -> metal; every other GPU (Intel on Linux, AMD with no
-      toolkit detected) -> vulkan; no GPU -> cpu."""
+      Windows and Linux, no Toolkit); AMD on Windows (RX 6000 / 7000 / 9000)
+      -> the self-contained ROCm build; AMD elsewhere with a system ROCm 7
+      or newer -> hip; Intel on Windows -> sycl (self-contained);
+      Apple Silicon -> metal; every other GPU (Intel on Linux, AMD without
+      it) -> vulkan, as for a card that could not be read; no GPU -> cpu."""
     try:
         from localm import hwdetect
         det = hwdetect.detect()
@@ -207,10 +207,12 @@ def _resolve_amd_rocm_asset() -> tuple[str, Optional[str], None]:
                "libraries it needs), or --backend vulkan."
                if hwdetect.amd_windows_backend(det) == "hip"
                else "Use --backend vulkan, which runs on any AMD GPU.")
+        from localm import runtime_choice, setup_spec
+        verdict, why = setup_spec.build_text("amd-rocm", det)
+        if verdict != runtime_choice.OTHER:
+            why = "is made per AMD card family, and this card's family could not be read"
         raise click.ClickException(
-            f"The amd-rocm build is made per AMD GPU family, and this machine's AMD GPU "
-            f"(adapter: {card}; chip: {chips}) is not one it is built for "
-            f"({hwdetect.amd_rocm_label('')}). {use}")
+            f"amd-rocm {why} (adapter: {card}; chip: {chips}). {use}")
     if asset_tag == "gfx103X":
         fallback_url, fallback_sha = DEFAULT_URL, DEFAULT_URL_SHA256
     else:

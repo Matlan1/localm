@@ -55,8 +55,7 @@ def test_report_failure_prints_the_saved_path_in_one_piece(tmp_path, monkeypatch
     console, buf = _narrow()
     monkeypatch.setattr(consent, "console", console)
     monkeypatch.setattr(br, "_diagnostics_allowed", lambda: True)
-    monkeypatch.setattr(br, "save_report", lambda text: report)
-    monkeypatch.setattr(consent, "build_report", lambda *a, **k: "text")
+    monkeypatch.setattr(br, "save_report", lambda text, **k: report)
     monkeypatch.setattr(consent, "offer_to_send", lambda *a, **k: None)
 
     consent.report_failure(summary="boom", interactive=False, assume_yes=True)

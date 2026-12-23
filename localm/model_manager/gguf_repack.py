@@ -494,7 +494,7 @@ def _locked(src: Path, cancel):
 
 
 def _write_converted(src: Path, targets: dict, cancel, announce, progress, how: str) -> None:
-    """Write the converted form of each part of *src* to a file beside it, check
+    """Write the converted form of each part of *src* to a file beside its target, check
     every one, then move each to ``targets[part]``. Nothing is moved, and every
     written file is deleted, unless all parts wrote and checked. *how* ends the
     announced line."""
@@ -502,15 +502,16 @@ def _write_converted(src: Path, targets: dict, cancel, announce, progress, how: 
     sizes = [p.stat().st_size for p in parts]
     total = sum(sizes)
     need = total + conversion_growth(src)
-    free = shutil.disk_usage(src.parent).free
+    into = targets[parts[0]].parent
+    free = shutil.disk_usage(into).free
     if free < need + _FREE_MARGIN_BYTES:
         raise ConversionImpossible(
-            f"converting {src.name} needs about {need >> 20} MiB free in {src.parent} but only "
+            f"converting {src.name} needs about {need >> 20} MiB free in {into} but only "
             f"{free >> 20} MiB is free")
-    _remove_unfinished(src.parent, [targets[p].name for p in parts])
+    _remove_unfinished(into, [targets[p].name for p in parts])
     if announce is not None:
         announce(f"Converting {src.name}, because llama.cpp cannot read its weight format: "
-                 f"writing about {need >> 20} MiB in {src.parent}. The weights keep their exact "
+                 f"writing about {need >> 20} MiB in {into}. The weights keep their exact "
                  f"values. {how}")
     written = {p: targets[p].with_name(f"{targets[p].name}.{os.getpid()}.{threading.get_ident()}"
                                        f"{_TMP_SUFFIX}") for p in parts}
@@ -608,9 +609,10 @@ def _refuse_unconvertible(src: Path) -> None:
 
 
 def convert_to_copy(src: Path, cancel=None, announce: Optional[Callable[[str], None]] = None,
-                    progress: Optional[Callable[[int, int], None]] = None) -> Path:
-    """Write the converted copy of the GGUF model *src* beside it (every part of
-    a split one) and return its path (:func:`copy_path`). The model's own files
+                    progress: Optional[Callable[[int, int], None]] = None,
+                    folder: Optional[Path] = None) -> Path:
+    """Write the converted copy of the GGUF model *src* into *folder*, or beside it (every
+    part of a split one), and return its path (named by :func:`copy_path`). The model's own files
     are not touched. A copy already there that needs no conversion is returned
     as it is.
 
@@ -622,16 +624,17 @@ def convert_to_copy(src: Path, cancel=None, announce: Optional[Callable[[str], N
     parts = _existing_parts(src)
     _refuse_unconvertible(src)
     with _locked(src, cancel):
-        targets = {p: copy_path(p) for p in parts}
+        targets = {p: (folder or p.parent) / copy_path(p).name for p in parts}
+        first = targets[parts[0]]
         there = [t for t in targets.values() if t.exists()]
         if there:
-            if len(there) == len(parts) and _is_converted(copy_path(src)):
-                return copy_path(src)
-            raise ConversionImpossible(f"{there[0].name} already exists in {src.parent}; "
+            if len(there) == len(parts) and _is_converted(first):
+                return first
+            raise ConversionImpossible(f"{there[0].name} already exists in {first.parent}; "
                                        "move or delete it, then convert again")
         _write_converted(src, targets, cancel, announce, progress,
                          "Your file is not changed.")
-    return copy_path(src)
+    return first
 
 
 def convert_in_place(src: Path, cancel=None, announce: Optional[Callable[[str], None]] = None,

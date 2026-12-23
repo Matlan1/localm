@@ -6,7 +6,9 @@ event-loop hang traces matched to a run.
 from __future__ import annotations
 
 import localm.bugreport as _br
-from localm.bugreport.attachments import REPORT_MAX_CHARS
+
+#: The most of a log or a freeze list a report holds: what the report window shows.
+REPORT_LOG_CHARS = 4_000_000
 
 
 def _find_run_log(home=None, pid=None):
@@ -98,7 +100,7 @@ def _no_log_reason(home, pid) -> str:
     return _LOG_UNAVAILABLE_NO_FILE
 
 
-def _recent_log_tail_result(home=None, pid=None, max_chars: int = REPORT_MAX_CHARS) -> tuple:
+def _recent_log_tail_result(home=None, pid=None, max_chars: int = REPORT_LOG_CHARS) -> tuple:
     """``(digest, unavailable_reason)`` - the digest _recent_log_tail returns,
     plus WHY it is empty when it is empty.
 
@@ -111,7 +113,7 @@ def _recent_log_tail_result(home=None, pid=None, max_chars: int = REPORT_MAX_CHA
             return "", _no_log_reason(home, pid)
         raw = chosen.read_text(encoding="utf-8", errors="replace")
         from localm._log_digest import build_digest
-        return _br._scrub_secrets(build_digest(raw, max_chars=max_chars)), ""
+        return _br._scrub_secrets(build_digest(raw, max_chars=max_chars, collapse=False)), ""
     except Exception as e:
         # Swallowed: collecting a log must never break the report it is attached
         # to. The caller is TOLD instead, so an unreadable log stays
@@ -119,7 +121,7 @@ def _recent_log_tail_result(home=None, pid=None, max_chars: int = REPORT_MAX_CHA
         return "", f"the log file could not be read ({_log_failure_reason(e)})"
 
 
-def _recent_log_tail(home=None, pid=None, max_chars: int = REPORT_MAX_CHARS) -> str:
+def _recent_log_tail(home=None, pid=None, max_chars: int = REPORT_LOG_CHARS) -> str:
     """A digest of the crashed run's OWN log, matched by the pid embedded in the
     log filename (localm_<date>_<time>_<pid>.log): EVERY warning/error (with its
     full traceback) from the whole run, with runs of near-duplicate benign lines
@@ -207,7 +209,7 @@ def run_freezes(home=None, *, pid=None, since=None) -> list:
         return []
 
 
-def _recent_hang_traces_result(home=None, max_chars: int = 20_000, *, pid=None,
+def _recent_hang_traces_result(home=None, max_chars: int = REPORT_LOG_CHARS, *, pid=None,
                                since=None) -> tuple:
     """The freezes captured by the run being reported, from all of its hang files
     (``<logs>/hang_<date>_<pid>.log``): the newest one with its stacks, cut to
@@ -239,7 +241,8 @@ def _recent_hang_traces_result(home=None, max_chars: int = 20_000, *, pid=None,
         return "", f"the hang trace could not be read or scrubbed ({type(e).__name__})"
 
 
-def _recent_hang_traces(home=None, max_chars: int = 20_000, *, pid=None, since=None) -> str:
+def _recent_hang_traces(home=None, max_chars: int = REPORT_LOG_CHARS, *, pid=None,
+                        since=None) -> str:
     """The trace of ``_recent_hang_traces_result`` alone."""
     return _recent_hang_traces_result(home, max_chars, pid=pid, since=since)[0]
 

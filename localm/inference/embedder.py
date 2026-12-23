@@ -276,8 +276,9 @@ def pooling_name(value: Optional[int]) -> str:
 
 
 def _embeddings_dir() -> Path:
+    from localm import models_folder
     from localm.config import home_dir
-    return home_dir() / "models" / "embeddings"
+    return models_folder.own_folder(home_dir()) / "embeddings"
 
 
 _URL_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]+://")
@@ -598,10 +599,16 @@ def resolve_embedding_model_path(*, allow_download: Optional[bool] = None,
         if damaged is None:
             _record_resolve_success(spec)
             return str(dest)
+        from localm.model_manager import is_shared_model_path
+        if is_shared_model_path(dest):
+            _set_resolve_outcome(spec, f"{damaged}; localm did not put {dest} there")
+            return None
         logger.warning("%s; fetching it again", damaged)
     result = _download_known(spec, repo, filename, dest, allow_download,
                              on_progress=on_progress)
     if result:
+        from localm.model_manager.placing import note_own
+        note_own(Path(result))
         _record_resolve_success(spec)
     return result
 

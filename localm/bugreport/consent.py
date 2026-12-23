@@ -13,9 +13,12 @@ from typing import Optional
 from localm.bugreport._common import console, MAINTAINER_EMAIL
 from localm.console import markup_safe
 from localm.bugreport.errors import LocalmError, RateLimitedError
-from localm.bugreport.assembly import build_report
-from localm.bugreport.attachments import AttachmentRefused, load_files, file_lines, sidecar_dir
-from localm.bugreport.transport import SEND_ANYWAY_EFFECT, SEND_ANYWAY_FLAG, mailto_url
+from localm.bugreport.assembly import _strip_report_footer, build_sections, render_report
+from localm.bugreport.persistence import split_for_upload, upload_saved_report
+from localm.bugreport.attachments import (
+    AttachmentRefused, load_files, file_lines, sidecar_dir, strip_file_lines)
+from localm.bugreport.transport import (
+    SEND_ANYWAY_EFFECT, SEND_ANYWAY_FLAG, mail_is_cut, mailto_url)
 import localm.bugreport as _br
 
 
@@ -59,8 +62,9 @@ def report_failure(*, summary: str, reason: str = "",
                                  prompt=prompt):
             return None
 
-    text = build_report(summary, reason=reason, error=error, context=context)
-    path = _br.save_report(text)
+    sections = build_sections(summary, reason=reason, error=error, context=context)
+    text = render_report(sections)
+    path = _br.save_report(text, sections=sections)
     if path is not None:
         console.print(f"[dim]A bug report was saved (edit it before sending):[/dim] {markup_safe(path)}",
                       soft_wrap=True)
@@ -151,9 +155,9 @@ def offer_to_send(summary: str, path: Optional[Path], text: str, *,
     actions = {}
     listed = _listed_files(path, text)
     if can_upload:
-        extra = f" and its {_file_count(listed)}: {_file_list(listed)}" if listed else ""
         console.print("  [1] Send to the maintainer now  "
-                      f"[dim](uploads the report{markup_safe(extra)} - no GitHub account needed)[/dim]")
+                      f"[dim](public: {markup_safe(_what_is_public(path, text, listed))} - no GitHub "
+                      "account needed)[/dim]", soft_wrap=True)
         actions["1"] = "upload"
     console.print("  [2] Email the maintainer  [dim](opens your mail app, works anywhere)[/dim]")
     console.print(f"  [3] I'll send it myself   [dim](Discord / email to {MAINTAINER_EMAIL})[/dim]")
@@ -184,6 +188,9 @@ def offer_to_send(summary: str, path: Optional[Path], text: str, *,
             from localm import procs
             procs.open_for_user(open_browser, mailto_url(*report, kind=kind))
             console.print(f"[green]Opened your mail app to {MAINTAINER_EMAIL}.[/green]")
+            if path is not None and mail_is_cut(report[1]):
+                console.print("[yellow]Your mail holds only the start of the report. Attach this "
+                              f"file: {markup_safe(path)}[/yellow]", soft_wrap=True)
             _say_files_stay(path)
         elif action == "self":
             console.print(f"[dim]Thanks. Send {markup_safe(where)} to {MAINTAINER_EMAIL} or on "
@@ -220,6 +227,42 @@ def _file_count(listed: list) -> str:
 
 def _file_list(listed: list) -> str:
     return ", ".join(f"{name} ({size // 1024 or 1} KB)" for name, size in listed)
+
+
+def _lengths(path: Optional[Path], body: str) -> tuple:
+    """``(issue characters, characters that go as files, names of those files)``
+    of the report *body* saved at *path*."""
+    issue_text, parts = split_for_upload(path, body)
+    issue = len(strip_file_lines(_strip_report_footer(issue_text)))
+    return (issue, sum(len(p.data.decode("utf-8", "replace")) for p in parts),
+            [p.name for p in parts])
+
+
+def _what_is_public(path: Optional[Path], text: str, listed: list) -> str:
+    """The menu's words for what a send of the report makes public."""
+    try:
+        body = path.read_text(encoding="utf-8") if path is not None else text
+    except (OSError, UnicodeDecodeError):
+        return "the report"
+    issue, in_files, _names = _lengths(path, body)
+    said = f"{issue} characters in the issue"
+    if in_files:
+        said += f", {in_files} as files"
+    if listed:
+        said += f" and your {_file_count(listed)}: {_file_list(listed)}"
+    return said
+
+
+def _say_what_goes(path: Optional[Path], body: str) -> None:
+    """Before an upload: how long the report is, what goes as files and where it is."""
+    issue, in_files, names = _lengths(path, body)
+    names += [name for name, _size in _listed_files(None, body)]
+    said = f"Sending {issue + in_files} characters: {issue} in the public issue"
+    if names:
+        said += f", {in_files} as files ({', '.join(names)})"
+    if path is not None:
+        said += f". Report: {path}"
+    console.print(f"[dim]{markup_safe(said)}[/dim]", soft_wrap=True)
 
 
 def _say_files_sent(path: Optional[Path], body: str) -> None:
@@ -268,17 +311,18 @@ def _auto_send(summary: str, path: Optional[Path], text: str,
     files = _saved_files(path, body)
     if files is None:
         return False
+    _say_what_goes(path, body)
     _say_files_sent(path, body)
     try:
-        res = _br.upload_report(summary, body, url=up_url, token=up_token,
-                                send_anyway=send_anyway, kind=kind, attachments=files)
+        res = upload_saved_report(summary, path, body, files, url=up_url, token=up_token,
+                                  send_anyway=send_anyway, kind=kind)
     except RateLimitedError as e:
         import time as _time
         console.print(f"[yellow]Rate limited. Retrying in {e.retry_after}s...[/yellow]")
         _time.sleep(e.retry_after)
         try:
-            res = _br.upload_report(summary, body, url=up_url, token=up_token,
-                                    send_anyway=send_anyway, kind=kind, attachments=files)
+            res = upload_saved_report(summary, path, body, files, url=up_url, token=up_token,
+                                      send_anyway=send_anyway, kind=kind)
         except LocalmError as e2:
             console.print(f"[yellow]Still could not send it.[/yellow] "
                           f"{e2.hint or e2.reason}")
@@ -318,6 +362,9 @@ def _print_sent(res) -> None:
     link = res.get("url") if isinstance(res, dict) else None
     console.print("[green]Sent to the maintainer.[/green]"
                   + (f" Tracking issue: {markup_safe(link)}" if link else ""))
+    if isinstance(res, dict) and res.get("inline"):
+        console.print("[yellow]The server could not take files, so the whole report is in the "
+                      "issue's text.[/yellow]", soft_wrap=True)
 
 
 def _read_report(summary: str, path: Optional[Path], text: str, where: str):
@@ -352,10 +399,11 @@ def _upload_with_retries(summary: str, path: Optional[Path], text: str, up_url, 
         files = _saved_files(path, report[1])
         if files is None:
             return
+        _say_what_goes(path, report[1])
         _say_files_sent(path, report[1])
         try:
-            res = _br.upload_report(report[0], report[1], url=up_url, token=up_token,
-                                    send_anyway=send_anyway, kind=kind, attachments=files)
+            res = upload_saved_report(report[0], path, report[1], files, url=up_url,
+                                      token=up_token, send_anyway=send_anyway, kind=kind)
             _print_sent(res)
             break
         except RateLimitedError as e:

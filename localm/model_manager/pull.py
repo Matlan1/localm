@@ -4,6 +4,7 @@ resumable downloads, hashing-on-the-wire, and GUI progress streaming."""
 
 import localm.model_manager as _mm  # read package-patchable names at call time
 from localm import instances
+from localm import models_folder
 
 import contextlib
 import errno
@@ -1164,6 +1165,10 @@ def _pull_model_unscanned(
     # charset-validated anywhere upstream, so both are escaped. `actual` is a
     # hashlib hexdigest and is escaped too.
     from rich.markup import escape
+    away = models_folder.not_connected_text(models_folder.data_folder(_mm.MODELS_DIR))
+    if away and dest_dir is None:
+        console.print(f"[red]{escape(away)}[/red]")
+        return False
     local: Optional[Path] = None
     try:
         local = Path(model_spec).expanduser()
@@ -1686,9 +1691,12 @@ def _snapshot_claim_held_by_other(dest: Path, repo_id: str,
 
 
 def _clear_snapshot_claim(dest: Path) -> None:
-    """Delete the marker of *dest* once the folder is registered. A marker that
-    cannot be deleted is logged; a registered folder ignores it."""
+    """Delete the marker of *dest* once the folder is registered, and note a folder that
+    had one as localm's own. A marker that cannot be deleted is logged; a registered folder
+    ignores it."""
     try:
+        if (dest / _SNAPSHOT_CLAIM).is_file():
+            placing.note_own(dest)
         (dest / _SNAPSHOT_CLAIM).unlink(missing_ok=True)
     except OSError as e:
         logger.warning("could not remove %s from %s: %s", _SNAPSHOT_CLAIM, dest, e)
@@ -2767,6 +2775,17 @@ def _replace_blockers(dest: Path, repo_id: str, revision: Optional[HfRevision],
     return out
 
 
+def _others_file_refused(dest: Path) -> bool:
+    """True, after saying so, when *dest* is a file of another program in a models folder
+    localm shares."""
+    from rich.markup import escape
+    if not os.path.lexists(dest) or not _mm.is_shared_model_path(dest):
+        return False
+    console.print(f"[red]Refusing to replace {escape(str(dest))}:[/red] localm did not put it "
+                  "there. Nothing was changed.")
+    return True
+
+
 def _redownload_refused(parts: "list[str]", base_dir: Path, repo_id: str,
                         digests: "dict[str, str]", revision: Optional[HfRevision],
                         model_name: str) -> bool:
@@ -2783,7 +2802,7 @@ def _redownload_refused(parts: "list[str]", base_dir: Path, repo_id: str,
                 "this file. Nothing was changed.")
             console.print(f"[dim]{_CIVITAI_REGISTRY_STEP}[/dim]")
             return True
-        if _projector_replace_refused(dest, f"hf:{repo_id}"):
+        if _projector_replace_refused(dest, f"hf:{repo_id}") or _others_file_refused(dest):
             return True
         taken = _replace_blockers(dest, repo_id, revision, model_name)
         if not taken:
@@ -3625,7 +3644,7 @@ def _snapshot_lock_path(model_name: str) -> Path:
     *model_name*: beside the models dir, in ``locks/``, so deleting the folder
     never touches it. The name is lower-cased because a case-insensitive
     filesystem resolves two spellings of a folder to one."""
-    return _mm.MODELS_DIR.parent / "locks" / ("snapshot-" + model_name.lower() + ".lock")
+    return models_folder.data_folder(_mm.MODELS_DIR) / "locks" / ("snapshot-" + model_name.lower() + ".lock")
 
 
 @contextlib.contextmanager
@@ -4007,12 +4026,17 @@ def _pull_hf_snapshot_locked(
     if dest.exists() and repo_siblings is not None:
         damaged = _snapshot_files_damaged(dest, repo_siblings, repo_id)
     claimed = _snapshot_claim_held_by_other(dest, repo_id, revision) if dest.exists() else None
+    others = (dest.exists() and not (dest / _SNAPSHOT_CLAIM).is_file()
+              and _mm.is_shared_model_path(dest))
+    if others and claimed is None:
+        claimed = ("", None)
     adopted = (claimed == ("", None) and not damaged and repo_siblings is not None
+               and not (others and redownload)
                and _snapshot_matches_listing(dest, repo_siblings))
     ours = dest.exists() and (dest / _SNAPSHOT_CLAIM).is_file() and claimed is None
     if adopted:
         claimed = None
-    if claimed == ("", None) and redownload:
+    if claimed == ("", None) and redownload and not others:
         console.print(
             f"[yellow]--redownload:[/yellow] fetching into {escape(str(dest))}, which holds "
             "files localm cannot match to a repo or revision.")
@@ -4411,7 +4435,7 @@ def _part_lock_dir(filename: str) -> Path:
     has already been through ``_safe_models_filename``, so it is a single path
     component and cannot escape this directory.
     """
-    return _mm.MODELS_DIR.parent / "locks" / ("pull-" + filename + ".lock")
+    return models_folder.data_folder(_mm.MODELS_DIR) / "locks" / ("pull-" + filename + ".lock")
 
 
 _LOCK_STAGING_PREFIX = ".pull-acq-"
@@ -5167,7 +5191,7 @@ def _url_redownload_refused(dest: Path, url: str) -> bool:
             "this file. Nothing was changed.")
         console.print(f"[dim]{_CIVITAI_REGISTRY_STEP}[/dim]")
         return True
-    if _projector_replace_refused(dest, url):
+    if _projector_replace_refused(dest, url) or _others_file_refused(dest):
         return True
     others = _url_owners(dest, url)
     if not others:
@@ -5649,8 +5673,8 @@ def _projector_replace_refused(dest: Path, source: str) -> bool:
 
 def _name_held_by_external_file(model_name: str, dest: Path) -> "str | None":
     """The path *model_name* is registered to when that is an existing file
-    outside the models folder other than *dest*, else None. A registration
-    whose file is gone, or that lives in the models folder, is not held."""
+    outside the models folder, or another program's in it, other than *dest*, else None.
+    A registration whose file is gone, or is localm's own, is not held."""
     reg = _mm.load_registry()
     entry = reg.get(model_name)
     if not isinstance(entry, dict):
@@ -5662,7 +5686,7 @@ def _name_held_by_external_file(model_name: str, dest: Path) -> "str | None":
         return None
     try:
         held_path = Path(held)
-        if not held_path.exists() or _mm.is_owned_model_path(held_path):
+        if not held_path.exists() or _mm.may_delete(held_path):
             return None
     except OSError:
         return None
@@ -5915,7 +5939,7 @@ def _civitai_refuse_replacing(dest: Path, resolved: Any) -> bool:
             "which model owns this file. Nothing was changed.")
         console.print(f"[dim]{_CIVITAI_REGISTRY_STEP}[/dim]")
         return True
-    if _projector_replace_refused(dest, resolved.source_tag):
+    if _projector_replace_refused(dest, resolved.source_tag) or _others_file_refused(dest):
         return True
     others = [o for o in _civitai_owners(dest) if o[1] != resolved.source_tag]
     if not others:

@@ -26,7 +26,7 @@ def _servers(monkeypatch, rows):
 
 
 def _reader(monkeypatch, result):
-    def fake(scheme, port, model, token=None, bind_host=None):
+    def fake(scheme, port, model, token=None, bind_host=None, going=(), delete_file=None):
         return result
     monkeypatch.setattr(sc, "read_model_file_hold", fake)
 

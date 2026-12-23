@@ -356,6 +356,8 @@ def _gui_module(tmp_path, monkeypatch):
     for name in (mod.STORE_ENV, mod.UV_ENV, mod.UV_INSTALLED_ENV, mod.BOOTSTRAP_ENV,
                  mod.REPOINTED_ENV, mod.SPLASH_ENV):
         monkeypatch.delenv(name, raising=False)
+    from localm import runtime_location
+    monkeypatch.setattr(runtime_location, "installed_record", runtime_location.Installed)
     return mod
 
 
@@ -446,7 +448,7 @@ def test_every_window_control_answers_a_spec_question(tmp_path, monkeypatch):
         root.destroy()
     expected = {a for qid, attrs in WINDOW_CONTROLS.items() for a in attrs
                 if sys.platform in spec.question(qid).platforms}
-    if w.recommended == "cpu":
+    if not w.machine.vendors or w.recommended == "cpu":
         expected.discard("gpu_var")
     assert bound == expected, (sorted(bound - expected), sorted(expected - bound))
 
@@ -461,7 +463,7 @@ def test_the_window_question_table_covers_the_spec():
 #  No variant keeps its own copy of a list the spec owns                       #
 # --------------------------------------------------------------------------- #
 
-BACKEND_NAMES = [k for k, _ in spec.BACKENDS]
+BACKEND_NAMES = ["vulkan", "cuda", "hip", "amd-rocm", "sycl", "metal", "cpu"]
 
 
 @pytest.mark.parametrize("name", ("setup.bat", "setup.sh", "installer/gui.py"))
@@ -516,18 +518,24 @@ def test_the_plugin_list_is_the_catalog_filtered_by_offered(tmp_path, monkeypatc
     assert [n for n, _ in gui.plugin_choices()] == expected
 
 
-@pytest.mark.parametrize("rec", [k for k in BACKEND_NAMES] + [""])
-def test_the_window_backend_menu_is_the_console_menu(tmp_path, monkeypatch, rec):
-    """The window lists the console menu's entries once each, recommendation first."""
+@pytest.mark.parametrize("name", ["RX 9070 XT", "RX 580", "RTX 4070", "card not read",
+                                  "Linux, RX 7800 XT, ROCm 6"])
+def test_the_window_shows_the_console_list(tmp_path, monkeypatch, name):
+    """The window has the console list's entries and headings, in its order and with
+    its sentences; it names the recommended entry where the console gives its number."""
+    from localm import hwdetect, runtime_location
+    from tests.test_runtime_choice import MACHINES
     gui = _gui_module(tmp_path, monkeypatch)
-    console = []
-    for _, k, _ in spec.backend_menu(rec):
-        if k not in console:
-            console.append(k)
-    if rec and rec not in spec.offered_backends():
-        console.remove(rec)
-        console.insert(0, rec)
-    assert [k for k, _ in gui.backend_choices(rec or None)] == [k for k in console if k]
+    (plat, arch), det, _ = MACHINES[name]
+    monkeypatch.setattr(hwdetect.sys, "platform", plat)
+    monkeypatch.setattr(hwdetect, "machine_arch", lambda: arch)
+    monkeypatch.setattr(runtime_location, "installed_record", lambda: ("", ""))
+    console, window = spec.backend_rows(det), gui.backend_rows(det)
+    best = next(r.key for r in console if r.key)
+    assert [(r.key, r.mark, r.text.replace("[1]", best)) for r in console] == [
+        (r.key, r.mark, r.text) for r in window]
+    assert "[1]" not in "".join(r.text for r in window)
+    assert [k for k, _ in gui.backend_choices(det)] == [r.key for r in window if r.key]
 
 
 # --------------------------------------------------------------------------- #
@@ -543,18 +551,3 @@ def test_question_ids_are_unique_and_defaults_are_valid():
         if q.choices:
             assert q.default in dict(q.choices), q.id
             assert [a for a, _ in q.choices] == [str(n) for n in range(1, len(q.choices) + 1)]
-
-
-@pytest.mark.parametrize("plat,arch", [("win32", "x64"), ("win32", "arm64"),
-                                       ("linux", "x64"), ("linux", "arm64"),
-                                       ("darwin", "arm64"), ("darwin", "x64")])
-def test_the_backend_menu_offers_only_prebuilt_backends(plat, arch):
-    from localm import hwdetect, setup_llama
-    rows = spec.backend_menu("cpu", plat, arch)
-    assert [n for n, _, _ in rows] == [str(i) for i in range(1, len(rows) + 1)]
-    keys = [k for _, k, _ in rows[1:-1]]
-    assert keys == [k for k in BACKEND_NAMES if hwdetect.has_prebuilt(k, plat, arch)]
-    assert rows[-1][1] == spec.OWN
-    for k in keys:
-        assert k in setup_llama.BACKENDS
-    assert sum(spec.SAME_SUFFIX in label for _, _, label in rows) == 1

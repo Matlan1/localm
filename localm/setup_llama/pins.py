@@ -316,8 +316,9 @@ _ASSET_MATCH = {
                         "bin-ubuntu-cuda-13"],
         },
         "sycl":   ["bin-ubuntu-sycl-fp16-x64", "bin-ubuntu-sycl-fp16", "bin-ubuntu-sycl"],
-        # Same versioned-name drift as the Windows entry above: 7.2 at the old
-        # fallback tag, 7.14 at the pinned one. Newest first, generic last.
+        # Same versioned names as the Windows entry above. The last one matches
+        # any version: the pinned tag's archive is named rocm-10.0 and links the
+        # libraries in rocm_paths.HIP_LINUX_LIBRARIES (ROCm 7 and newer).
         "hip":    ["bin-ubuntu-rocm-7.14-x64", "bin-ubuntu-rocm-7.2-x64", "bin-ubuntu-rocm"],
     },
     "darwin": {

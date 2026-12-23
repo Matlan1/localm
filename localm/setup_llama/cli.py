@@ -53,9 +53,9 @@ BACKENDS: tuple[str, ...] = ("auto", "vulkan", "cuda", "sycl", "hip", "cpu",
                    "back to vulkan if the driver is too old); the self-contained "
                    "ROCm build for AMD on Windows (RX 6000, 7000, 9000 and the other "
                    "families it is built for); hip for AMD elsewhere "
-                   "when a system ROCm/HIP toolkit is detected; sycl for Intel on "
+                   "when a system ROCm 7 or newer is installed; sycl for Intel on "
                    "Windows (self-contained); vulkan for Intel on Linux and for "
-                   "AMD with no toolkit detected; cpu if no GPU.")
+                   "AMD without it, and when the GPU cannot be read; cpu if no GPU.")
 @click.option("--url", default=None, help="Override with an explicit prebuilt archive URL.")
 @click.option("--sha256", "sha256", default=None,
               help="Expected sha256 of the downloaded archive. When given, the "
@@ -175,7 +175,8 @@ def main(from_dir: Optional[str], backend: str, url: Optional[str],
     if into is None and _settle(target):
         force = True
 
-    if _keeps_existing_install(target, lib_name, backend, force, assume_yes, from_dir):
+    if _keeps_existing_install(target, lib_name, backend, force, assume_yes, from_dir,
+                               keep_choice):
         return
     if not from_dir:
         _refuse_when_net_off()
@@ -436,10 +437,12 @@ def _say_staged_cuda(cuda_line: str, target: Path) -> None:
 
 
 def _keeps_existing_install(target: Path, lib_name: str, backend: str, force: bool,
-                            assume_yes: bool, from_dir: Optional[str] = None) -> bool:
+                            assume_yes: bool, from_dir: Optional[str] = None,
+                            keep_choice: bool = False) -> bool:
     """Whether the runtime already in *target* is kept, which ends the command.
     False means provisioning goes ahead; what it replaces has then been
-    printed."""
+    printed. *keep_choice* leaves a recorded choice of another backend in place.
+    Exits 1 when the kept runtime is the user's own build and does not load."""
     already = (target / lib_name).exists()
     if already and not force:
         # Backend-aware guard: 'auto' means "give me something that works",
@@ -478,12 +481,14 @@ def _keeps_existing_install(target: Path, lib_name: str, backend: str, force: bo
                 force = True
                 console.print("[yellow]Replacing existing build...[/yellow]")
             else:
-                if want != "auto":
+                if want != "auto" and not keep_choice:
                     _accept_installed_backend(target, want)
                 else:
                     _print_pending_choice(target)
                 _sl._ensure_importable()
                 _vc_runtime_for_kept_install(target, have)
+                if have == "custom":
+                    _prove_own_build()
                 return True
         if not from_dir:
             _refuse_when_net_off()
@@ -529,6 +534,22 @@ def _keeps_existing_install(target: Path, lib_name: str, backend: str, force: bo
         else:
             console.print(f"[yellow]Replacing {have} build with {want}.[/yellow]")
     return False
+
+
+def _prove_own_build() -> None:
+    """Load-test the installed build the user supplied. When it does not load, it
+    stays installed, the reason and the recommended backend are printed, and the
+    command exits 1."""
+    from localm import hwdetect
+    loaded, detail = _sl._native_loads_ok()
+    if loaded:
+        console.print("[green]OK - your own build loads on this machine.[/green]")
+        return
+    console.print(f"[red]Your own build does not load here:[/red] {escape(str(detail))}")
+    console.print("[yellow]It stays installed, but no model can load with it. The build "
+                  "recommended for this machine: localm setup-llama --backend "
+                  f"{hwdetect.recommended_install_backend()}[/yellow]")
+    sys.exit(1)
 
 
 def _accept_installed_backend(target: Path, installed: str) -> None:

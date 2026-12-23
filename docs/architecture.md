@@ -142,9 +142,10 @@ it ran; skipped is neutral then) and, on a PR without the `full-ci` label,
 `python-pr-gate` and `python-pr-gate-windows` succeeded and the change is not
 a release (`VERSION` unchanged); on a PR with the label, when the `test` matrix and `gui-tests`
 succeeded. `gui-tests` runs on both hosts on a pull request that
-carries the label; without it, on the Linux host only, and only when the
-change touches the GUI, its tests, or a file they read (a built-in plugin's
-`static/` folder or manifest, `localm/settings_schema.py`, `CHANGELOG.md`). The two-platform matrix runs at release, not on
+carries the label; without it, on both hosts when the change touches the GUI,
+its tests, or a file they read (a built-in plugin's `static/` folder or
+manifest, `localm/settings_schema.py`), and on the Linux host only when
+`CHANGELOG.md` is the only such file. The two-platform matrix runs at release, not on
 an ordinary pull request: a release PR without the label fails
 `merge-policy` with the label named, and every other PR merges on the four
 cheap jobs. Adding the label to an open PR leaves the earlier unlabelled

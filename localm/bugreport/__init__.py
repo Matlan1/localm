@@ -78,17 +78,18 @@ from localm.bugreport.logs import (
 )
 from localm.bugreport.assembly import (
     _format_error, _kv_lines, _app_state_lines, build_report, _report_footer,
-    _strip_report_footer, report_for_review, _client_lines, report_title, _TRACE_REPORT_LIMIT,
-    trim_trace_for_report, report_title_from_markdown, FEEDBACK_KINDS, build_feedback,
+    _strip_report_footer, report_for_review, _client_lines, report_title,
+    report_title_from_markdown, FEEDBACK_KINDS, build_feedback,
     feedback_text, build_feedback_edit, edited_feedback_text, without_edit_note,
 )
 from localm.bugreport.persistence import (
-    save_report, _SAVE_REPORT_LOCK, save_user_report, read_saved_report, report_digest,
+    save_report, report_sections, save_edited_report, split_for_upload, upload_saved_report, saved_report_path,
+    _SAVE_REPORT_LOCK, save_user_report, read_saved_report, report_digest,
     save_feedback, saved_report_kind, remove_feedback_draft, load_saved_files, saved_files_folder,
 )
 from localm.bugreport.transport import (
     _MAX_PREFILL_BODY, _truncate_body, mailto_url, upload_config, upload_available,
-    _retry_after_from, _classify_url_error, upload_report, attachments_supported, send_budget_s,
+    _retry_after_from, _classify_url_error, upload_report, attachments_supported, send_budget_s, server_cannot_take,
 )
 from localm.bugreport.consent import (
     report_failure, offer_to_send,
@@ -125,7 +126,8 @@ __all__ = [
     "Attachment", "AttachmentRefused", "STAGED", "Staging", "check_batch", "ensure_sendable",
     "file_capability", "file_line", "file_lines", "load_files", "remove_sidecar", "report_section",
     "safe_name", "sanitize", "save_sidecar", "sidecar_dir", "strip_file_lines", "unsendable_reason",
-    "attachments_supported", "send_budget_s",
+    "attachments_supported", "send_budget_s", "server_cannot_take",
+    "upload_saved_report",
     "_all_crash_markers", "_all_crash_stopping_records", "_APIKEY_RE", "_AUTH_HEADER_RE",
     "_app_state_lines", "arm_crash_guard", "_armed_instance_id", "armed_instance_id",
     "_BEARER_RE", "build_report", "stdin_is_interactive", "check_and_report_prior_crash",
@@ -150,11 +152,11 @@ __all__ = [
     "report_title_from_markdown", "FEEDBACK_KINDS", "build_feedback", "feedback_text", "build_feedback_edit", "edited_feedback_text",
     "without_edit_note", "read_saved_report", "report_digest",
     "_REPORTED_DISTS", "_retry_after_from", "_ring_activity", "_runtime_libs",
-    "_runtime_state", "_SAFE_CONFIG_KEYS", "_safe_config_subset", "save_report",
+    "_runtime_state", "_SAFE_CONFIG_KEYS", "_safe_config_subset", "save_report", "report_sections", "save_edited_report", "split_for_upload", "saved_report_path",
     "_SAVE_REPORT_LOCK", "save_user_report", "save_feedback", "saved_report_kind", "remove_feedback_draft", "load_saved_files", "saved_files_folder", "_scrub_home",
     "_scrub_query_and_header_secrets", "_scrub_secrets", "_scrub_url_creds",
     "_strip_report_footer", "report_for_review", "_trace_path_for_marker", "_trace_path_for_stopping_record",
-    "_TRACE_REPORT_LIMIT", "trim_trace_for_report", "_truncate_body",
+    "_truncate_body",
     "_TRUNCATION_CHECK_READ_BYTES", "upload_available", "upload_config",
     "upload_report", "_WIN_FAULT_CODE_RE", "_WIN_FAULT_LINE_RE",
 ]

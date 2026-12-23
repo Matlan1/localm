@@ -10,7 +10,7 @@ localm setup-llama                      # auto-detect
 localm setup-llama --backend vulkan     # any GPU
 localm setup-llama --backend cuda       # NVIDIA
 localm setup-llama --backend amd-rocm   # AMD, self-contained (Windows only)
-localm setup-llama --backend hip        # AMD, upstream ROCm build (Linux: needs a system ROCm)
+localm setup-llama --backend hip        # AMD, upstream ROCm build (Linux: needs a system ROCm 7 or newer)
 localm setup-llama --backend sycl       # Intel
 localm setup-llama --backend metal      # Apple Silicon (macOS only)
 localm setup-llama --backend cpu        # no GPU
@@ -21,10 +21,10 @@ See the table below for what each backend needs and when to pick it.
 
 | Backend | Runs on | Notes |
 |---|---|---|
-| `vulkan` | any AMD / NVIDIA / Intel GPU | the universal fallback - only the normal display driver, no CUDA/ROCm/oneAPI toolkit; auto-picked for Intel on Linux, for AMD on Linux with no ROCm/HIP toolkit detected, and on Windows for an AMD chip neither `amd-rocm` nor `hip` has |
-| `cuda` | NVIDIA | auto-picked on every OS (peak performance); setup fetches the CUDA runtime for you (no Toolkit) on both Windows and Linux, then load-tests and offers vulkan/cpu if it cannot load |
+| `vulkan` | any AMD / NVIDIA / Intel GPU | the universal fallback - only the normal display driver, no CUDA/ROCm/oneAPI toolkit; auto-picked for Intel on Linux, for AMD on Linux without ROCm 7 or newer, for an AMD chip neither `amd-rocm` nor `hip` has, for Intel graphics before the 11th generation, and when the graphics card could not be read (it then runs on the CPU if there is no usable card) |
+| `cuda` | NVIDIA | auto-picked on every OS; setup fetches the CUDA runtime for you (no Toolkit) on both Windows and Linux, then load-tests and offers vulkan/cpu if it cannot load |
 | `amd-rocm` | AMD RX 6000/7000/9000, Radeon PRO W6000/W7000, Radeon AI PRO R9700, Radeon 8060S/890M/860M/780M, Instinct MI100/MI200 (gfx103X/110X/1150/1151/1152/1153/117X/120X/908/90a), Windows only | self-contained ROCm build matched to your card's family (bundles its runtime, no toolkit needed); auto-picked on Windows for those cards; on Linux use `hip` or `--from` instead |
-| `hip` | AMD (any gfx) | upstream ROCm build; on Windows setup also fetches the ROCm libraries it links (hipBLAS, rocBLAS and their kernels for your GPU) from AMD's own packages, so no HIP SDK install is needed; on Linux it needs a system ROCm; auto-picked on Windows for an AMD chip that `hip` has and no `amd-rocm` build does, and on Linux when a system ROCm/HIP toolkit is detected |
+| `hip` | AMD RX 5000/6000/7000/9000, Radeon 610M to 890M and 8060S, Instinct MI100 and newer on Linux | upstream ROCm build; on Windows setup also fetches the ROCm libraries it links (hipBLAS, rocBLAS and their kernels for your GPU) from AMD's own packages, so no HIP SDK install is needed; on Linux it needs a system ROCm 7 or newer; auto-picked on Windows for an AMD chip that `hip` has and no `amd-rocm` build does, and on Linux when a system ROCm 7 or newer is installed and the build has the chip |
 | `sycl` | Intel GPU (Arc/Battlemage, or an 11th-gen+ Core integrated GPU) | self-contained on Windows (bundles the oneAPI runtime) and auto-picked there; needs a system oneAPI install on Linux, so it stays opt-in there |
 | `metal` | Apple Silicon | auto-picked on Apple Silicon (Intel Macs get `cpu`); experimental, Metal inference unverified - see the note below |
 | `cpu` | no GPU | always works |
@@ -118,8 +118,14 @@ gfx103X for RX 6000 and Radeon PRO W6000, gfx110X for RX 7000, Radeon PRO W7000
 and the Radeon 780M/760M/740M, gfx120X for RX 9000 and Radeon AI PRO R9700,
 gfx1151, gfx1150 and gfx1152 for the Radeon 8060S, 890M and 860M, and the
 gfx1153, gfx117X (gfx1170 and gfx1171), gfx908 and gfx90a builds for those chips. Setup recommends it for those
-cards. This is Windows only; on Linux use `--backend hip` (needs a system
-ROCm/HIP toolkit) instead.
+cards, also beside Intel graphics. This is Windows only; on Linux use `--backend hip` (needs a
+system ROCm 7 or newer) instead.
+
+Setup lists the builds for the card it finds: first the ones that run on this PC, with the
+recommended one marked, then the ones for other hardware and what they need. Every entry can be
+picked. When setup runs again, the installed build comes first as long as it can use your card. A
+backend you chose earlier that could not be used then is offered first instead. The entries are
+marked "installed", "your earlier choice" and "recommended".
 
 On Windows, a card whose chip no `amd-rocm` build contains, but whose kernels AMD
 publishes for the upstream `hip` build, gets `hip`: the RX 5000 series (gfx1010,
@@ -205,7 +211,7 @@ localm run mymodel --gpu-layers 20 --prompt "hello"
 ## NVIDIA (CUDA)
 
 The installer recommends **`cuda`** for NVIDIA on **both Windows and Linux**
-(peak performance, self-contained - see below). The universal alternative is
+(self-contained - see below). The universal alternative is
 `localm setup-llama --backend vulkan` (runs on the NVIDIA GPU through the
 normal driver, no CUDA toolkit) if you would rather skip the runtime download.
 
