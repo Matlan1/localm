@@ -1696,7 +1696,11 @@ pre:hover .canvas-btn { opacity: 1; }
 }
 .settings-help-length { display: inline-flex; align-items: center; gap: 8px; }
 .settings-help-length label { margin: 0; color: var(--text-dim); font-size: 13px; }
-.settings-help-length select { width: auto; margin: 0; padding: 6px 8px; font-size: 13px; }
+.settings-help-length select {
+  background: var(--bg-input); color: var(--text); border: 1px solid var(--border);
+  border-radius: 8px; padding: 6px 8px; font-size: 13px; cursor: pointer;
+}
+.settings-help-length select:disabled { opacity: 0.5; cursor: default; }
 /* How much explanation shows. A .setting-help with a short form is followed by its
    .setting-short, which also carries the button that opens the full text. */
 .settings-help-off .setting-help, .settings-help-off .setting-short,
@@ -3312,6 +3316,7 @@ input.auto-detected, select.auto-detected { color: var(--text-dim); font-style: 
   #conv-search { padding: 9px 11px; font-size: 16px; }  /* 16px: no iOS zoom-on-focus */
   /* Same 16px rule for the settings search box, and full width on a phone. */
   .settings-filter { flex-basis: 100%; max-width: none; padding: 9px 11px; font-size: 16px; }
+  .settings-help-length select { font-size: 16px; }
 
   /* Touch-sized table rows and buttons. */
   .data-table .name { font-size: 15px; }
