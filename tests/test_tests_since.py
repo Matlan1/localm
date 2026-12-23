@@ -786,3 +786,12 @@ def test_a_shard_that_ran_everything_does_not_finish_another_shard():
     commit = {("ubuntu-latest", 1): ("cancelled", [B1], ""), ("ubuntu-latest", 2): ran_all,
               ("windows-latest", 1): ("success", [A1, B1], ""), ("windows-latest", 2): ("success", [A2], "")}
     assert "tests/test_a.py" in _passed(commit)["carried"]
+
+
+def test_a_test_that_failed_on_one_system_stays_passed_on_the_other():
+    ok = _line(A1) + _line(A2) + '{"exit": 0}'
+    red = _line(A1) + _line(A2, "failed") + '{"exit": 1}'
+    commit = {("ubuntu-latest", 1): ("success", [A1, A2], "", ok), ("ubuntu-latest", 2): ("success", [B1], ""),
+              ("windows-latest", 1): ("failure", [A1, A2], "FAILED tests/test_a.py::two - x\n", red),
+              ("windows-latest", 2): ("success", [B1], "")}
+    assert _passed(commit)["done"] == {"ubuntu-latest": [A1, A2], "windows-latest": [A1]}

@@ -286,6 +286,7 @@ def passed_at(sha: str, runs: list[dict], repo: str, api=_api) -> dict | None:
     failed: set[str] = set()
     owed_failures: set[str] = set()
     red: set[str] = set()
+    red_on: dict[str, set[str]] = {name: set() for name in OSES}
     inherited: set[str] = set()
     cured: set[str] = set()
     whole: set[str] = set()
@@ -348,6 +349,7 @@ def passed_at(sha: str, runs: list[dict], repo: str, api=_api) -> dict | None:
                 done[os_name] |= passed
                 cured |= passed
                 red |= broken
+                red_on[os_name] |= broken
                 finished = finished or bool(passed or broken)
                 continue
             if not complete:
@@ -367,7 +369,7 @@ def passed_at(sha: str, runs: list[dict], repo: str, api=_api) -> dict | None:
     red |= {i for i in inherited - cured if i.split("::")[0] in plan_paths}
     failed |= {i.split("::")[0] for i in red}
     for name in OSES:
-        done[name] = {i for i in done[name] if i not in red and i.split("::")[0] not in whole}
+        done[name] = {i for i in done[name] if i not in red_on[name] and i.split("::")[0] not in whole}
     left = {i.split("::")[0] for name in OSES for i in seen[name] - done[name]}
     carried = plan_paths & left
     for name in set(OSES) - known:
