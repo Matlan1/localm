@@ -107,10 +107,10 @@ function askRemoval(plan) {
 /** Show the window for the models *names* and remove them when it is confirmed. *btn*
  *  shows the progress. */
 export async function openRemoveWindow(names, btn) {
-  await whileBusy(btn, t("models.remove.working"), async () => {
-    try {
-      const choice = await askRemoval(await send("/api/models/remove", { models: names, preview: true }));
-      if (!choice) return;
+  try {
+    const choice = await askRemoval(await send("/api/models/remove", { models: names, preview: true }));
+    if (!choice) return;
+    await whileBusy(btn, t("models.remove.working"), async () => {
       const { job_id } = await send("/api/models/remove", { models: names, ...choice });
       const stopped = [];
       const end = await streamJob(job_id, (line) => {
@@ -125,10 +125,10 @@ export async function openRemoveWindow(names, btn) {
           : stopped.join("\n") || t("models.remove.failed"), true);
       }
       _afterRemoval();
-    } catch (e) {
-      toast(e.message, true);
-    }
-  });
+    });
+  } catch (e) {
+    toast(e.message, true);
+  }
 }
 
 /** Draw the lines for models taken off the list and a models folder that is not connected. */

@@ -3451,4 +3451,8 @@ input.auto-detected, select.auto-detected { color: var(--text-dim); font-style: 
 .remove-list { max-height: 45vh; overflow: auto; }
 .remove-list p { margin: 4px 0; overflow-wrap: anywhere; }
 .remove-choice { display: flex; margin-top: 8px; }
+.remove-choice:has(:disabled) { opacity: .5; }
+.remove-list ~ .actions { display: flex; gap: 10px; margin-top: 14px; }
+#models-unload-all-btn { margin-left: auto; }
+#models-off-list { margin-top: 12px; }
 .off-list-model { display: flex; gap: 10px; align-items: center; justify-content: space-between; padding: 4px 0; }
