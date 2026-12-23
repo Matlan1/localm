@@ -217,8 +217,9 @@ node --test tools/bugreport-proxy/worker.test.mjs
 
 ## Pictures and files
 
-A bug report can carry up to 5 files, screenshots (PNG or JPEG) and text files (JSON, log, text,
-Markdown, YAML or CSV, sent as `text/plain`), 4 MB each. The issue shows a picture and links a text
+A bug report can carry up to 11 files: screenshots (PNG or JPEG) and text files (JSON, log, text,
+Markdown, YAML or CSV, sent as `text/plain`), 4 MB each. localm takes 5 from the reporter and adds
+the report's own parts (freeze lists, the log, the rest of a long text). The issue shows a picture and links a text
 file (`- [workflow.json](link) (31 KB)`), never its contents. They need the `ATTACHMENTS`
 R2 bucket, the `QUOTA` D1 database, `PUBLIC_BASE_URL` and `SHARED_SECRET`; without any of them, or
 while the database cannot be read, the picture routes answer 503 and a report that names files
@@ -235,7 +236,7 @@ or R2).
    deployment that already runs an older Worker, run it again before the deploy: it only adds the
    tables that are missing (`daily` and `keys` are new), and every statement is safe to repeat.
 4. Deploy: `wrangler deploy` (the bucket and the database must exist first; the deploy also
-   creates the two rate-limit bindings of `wrangler.toml`).
+   creates the rate-limit bindings of `wrangler.toml`).
 
 There is no picture secret to set: the Worker makes its own random key the first time it needs one
 and keeps it in the `keys` table of the database. It signs the keys of uploads and of filed
@@ -251,8 +252,8 @@ database makes the links of every filed picture stop working.
   `X-Localm-Name`. R2 verifies the digest, the Worker checks the picture signature and trailer or
   that a text file is UTF-8 without a NUL byte (422 otherwise), and the object is stored under
   `pending/<key>` (a text file with the content type `text/plain; charset=utf-8`), where the
-  key is signed by the Worker. Charged to the rate limit once per started megabyte under the
-  `att:<ip>` key.
+  key is signed by the Worker. Charged to the `ATTACH_RATE_LIMIT` binding (120 per 60 s) once per
+  started megabyte under the `att:<ip>` key, and once more per file when the report is filed.
 - `POST /` with `attachments: [{key, name, mime, sha256}]`: a key that is not one of this Worker's
   upload keys is refused (422) before any storage or counter call; each pending key is claimed for this
   report (a key is used by one report only; the claim is a row in the `claims` table that lapses after

@@ -10,7 +10,7 @@ import {
 } from "./quota.js";
 
 export const ATTACH_MAX_BYTES = 4194304;
-export const ATTACH_MAX_FILES = 5;
+export const ATTACH_MAX_FILES = 11;
 export const ATTACH_TYPES = { "image/png": "png", "image/jpeg": "jpg", "text/plain": "txt" };
 
 // The Content-Type an object of *mime* is stored and served with: a text file is always
@@ -275,10 +275,10 @@ export async function uploadPicture(request, env, authorized) {
   const digest = (request.headers.get("x-localm-sha256") || "").toLowerCase();
   if (!SHA_RE.test(digest)) return reply(400, { error: "X-Localm-Sha256 must be 64 hex digits" });
   const name = safeName(request.headers.get("x-localm-name"));
-  if (env.RATE_LIMIT) {
+  if (env.ATTACH_RATE_LIMIT) {
     const ip = request.headers.get("cf-connecting-ip") || "unknown";
     for (let i = 0; i < Math.ceil(size / MB); i++) {
-      const { success } = await env.RATE_LIMIT.limit({ key: `att:${ip}` });
+      const { success } = await env.ATTACH_RATE_LIMIT.limit({ key: `att:${ip}` });
       if (!success) return reply(429, { error: "rate limited: too many files from your network, please wait", retry_after: 30 });
     }
   }
@@ -374,9 +374,9 @@ export async function beginAttachments(entries, env, authorized, ip = "unknown")
     for (const p of parsed) {
       if (!(await keyIsSigned(env, p.key, "p"))) throw new Refused("a file was not uploaded or does not match");
     }
-    if (env.RATE_LIMIT) {
+    if (env.ATTACH_RATE_LIMIT) {
       for (let i = 0; i < n; i++) {
-        const { success } = await env.RATE_LIMIT.limit({ key: `att:${ip}` });
+        const { success } = await env.ATTACH_RATE_LIMIT.limit({ key: `att:${ip}` });
         if (!success) throw new Refused("rate limited: too many files from your network, please wait", 429);
       }
     }

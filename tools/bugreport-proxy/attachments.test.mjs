@@ -79,7 +79,7 @@ test("capability: limits and no sweep yet", async () => {
   assert.equal(res.status, 200);
   const body = await res.json();
   assert.equal(body.max_bytes, 4194304);
-  assert.equal(body.max_files, 5);
+  assert.equal(body.max_files, 11);
   assert.deepEqual(body.types, ["image/png", "image/jpeg", "text/plain"]);
   assert.equal(body.last_sweep, null);
   assert.equal(body.sweep_age_hours, null);
@@ -198,12 +198,14 @@ test("upload: the limiter is charged once per started megabyte under the att: ke
   const keys = [];
   const limiter = { limit: async ({ key }) => { keys.push(key); return { success: true }; } };
   const big = makePng(2.5 * 1048576);
-  const { res } = await upload(envWith(bucket, { RATE_LIMIT: limiter }), big, { headers: { "cf-connecting-ip": "9.9.9.9" } });
+  const reports = { limit: async () => assert.fail("a file must not use the report limit") };
+  const { res } = await upload(envWith(bucket, { ATTACH_RATE_LIMIT: limiter, RATE_LIMIT: reports }), big,
+    { headers: { "cf-connecting-ip": "9.9.9.9" } });
   assert.equal(res.status, 201);
   assert.deepEqual(keys, ["att:9.9.9.9", "att:9.9.9.9", "att:9.9.9.9"]);
   const refusing = { limit: async () => ({ success: false }) };
   const b2 = makeBucket();
-  const denied = await upload(envWith(b2, { RATE_LIMIT: refusing }), makePng());
+  const denied = await upload(envWith(b2, { ATTACH_RATE_LIMIT: refusing }), makePng());
   assert.equal(denied.res.status, 429);
   assert.ok(denied.body.retry_after > 0);
   assert.equal(b2.store.size, 0);
@@ -273,7 +275,7 @@ test("report: an unknown, mismatching, duplicated, malformed or excess picture f
     [good, good],
     [{ ...good, key: "../../../etc/passwd" }],
     [{ ...good, key: good.key.toUpperCase() }],
-    [good, good, good, good, good, good],
+    Array(12).fill(good),
     "not a list",
     [null],
   ];
@@ -286,6 +288,20 @@ test("report: an unknown, mismatching, duplicated, malformed or excess picture f
     assert.equal(seen.length, 0, "no GitHub call");
     assert.equal(bucket.store.size, before, "no copy and no record left");
   }
+});
+
+test("report: eleven files, the reporter's five and the report's own parts, are filed", async () => {
+  const bucket = makeBucket();
+  const env = envWith(bucket);
+  const entries = [];
+  for (let i = 0; i < 11; i++) {
+    const text = new TextEncoder().encode(`line ${i}\n`);
+    entries.push(await uploaded(env, text, { mime: "text/plain", name: `log-${i}.txt` }));
+  }
+  const seen = [];
+  const { res } = await postWithPictures(env, entries, seen);
+  assert.equal(res.status, 201);
+  assert.equal([...seen[0].body.body.matchAll(/^- \[log-\d+\.txt\]\(/gm)].length, 11);
 });
 
 test("report: an empty attachments list is a plain report that never touches storage", async () => {
@@ -423,7 +439,7 @@ test("report: each named picture costs a rate-limit token when the report is fil
   const taken = [];
   let allow = 100;
   const limiter = { limit: async ({ key }) => { taken.push(key); return { success: allow-- > 0 }; } };
-  const env = envWith(bucket, { RATE_LIMIT: limiter });
+  const env = envWith(bucket, { ATTACH_RATE_LIMIT: limiter });
   const a = await uploaded(env, makePng());
   const b = await uploaded(env, makePng(), { name: "b.png" });
   taken.length = 0;
