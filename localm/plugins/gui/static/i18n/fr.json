@@ -268,7 +268,7 @@
   "chat.samplers.why.temperature": "la température est à 0, donc le mot le plus probable gagne toujours",
   "chat.samplers.why.together": "impossible avec {name}",
   "chat.samplers.why.model": "impossible avec ce modèle",
-  "chat.samplers.why.runtime": "impossible avec le runtime llama.cpp installé ; lancez 'localm setup-llama --force'",
+  "chat.samplers.why.runtime": "impossible avec le runtime llama.cpp installé ; réinstallez-le dans Paramètres > Système > Mises à jour > Runtime d'inférence",
   "chat.samplers.why.coding": "les valeurs des Paramètres ne servent pas pour le code ; une valeur ajoutée dans ce chat, si",
   "chat.samplers.why.format": "les valeurs des Paramètres ne servent pas pour une réponse au format imposé ; une valeur ajoutée dans ce chat, si",
   "chat.samplers.why.peer": "le LocaLM qui a répondu est trop ancien",

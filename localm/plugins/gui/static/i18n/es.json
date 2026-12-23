@@ -268,7 +268,7 @@
   "chat.samplers.why.temperature": "la temperatura es 0, así que siempre gana la palabra más probable",
   "chat.samplers.why.together": "no es posible junto con {name}",
   "chat.samplers.why.model": "no es posible con este modelo",
-  "chat.samplers.why.runtime": "no es posible con el runtime de llama.cpp instalado; ejecuta 'localm setup-llama --force'",
+  "chat.samplers.why.runtime": "no es posible con el runtime de llama.cpp instalado; vuelve a instalarlo en Ajustes > Sistema > Actualizaciones > Runtime de inferencia",
   "chat.samplers.why.coding": "los valores de Ajustes no se usan para código; uno añadido en este chat sí",
   "chat.samplers.why.format": "los valores de Ajustes no se usan para una respuesta con formato fijo; uno añadido en este chat sí",
   "chat.samplers.why.peer": "el LocaLM que respondió es demasiado antiguo",

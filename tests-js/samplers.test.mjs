@@ -249,7 +249,7 @@ test("the row says whether the last reply used it, and why not", async () => {
 });
 
 for (const [reason, text] of [["mirostat", /together with Mirostat/], ["model", /this model/],
-  ["runtime", /llama\.cpp runtime/], ["coding", /not used for code/], ["format", /bound to a format/],
+  ["runtime", /Settings > System > Updates > Inference runtime/], ["coding", /not used for code/], ["format", /bound to a format/],
   ["dry_penalty_last_n", /Looks back \(tokens\) switches it off/]]) {
   test(`the reason ${reason} is said in words`, async () => {
     const a = boot({ dry_multiplier: 0.8 });
