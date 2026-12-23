@@ -332,7 +332,7 @@ function Shorten-SetupOutput([string]$t, [string]$root, [string]$context = '') {
     }
   }
   # Every server outside the public list becomes <other server>.
-  $public = 'pypi.org', 'files.pythonhosted.org', 'download.pytorch.org', 'download-r2.pytorch.org', 'github.com', 'objects.githubusercontent.com', 'release-assets.githubusercontent.com', 'huggingface.co'
+  $public = 'pypi.org', 'files.pythonhosted.org', 'download.pytorch.org', 'download-r2.pytorch.org', 'github.com', 'objects.githubusercontent.com', 'release-assets.githubusercontent.com', 'huggingface.co', 'api.github.com', 'repo.amd.com', 'snapshot.debian.org'
   $loopback = 'localhost', '127.0.0.1', '::1'
   $other = '<other server>'
   $urlRe = '(?i)\b(?:git\+)?(?:https?|ssh|git|ftp|socks5h?)://[^\s"''`<>)]+'
@@ -346,7 +346,8 @@ function Shorten-SetupOutput([string]$t, [string]$root, [string]$context = '') {
   $servers = @()
   foreach ($a in $addresses) {
     try { $h = ([uri]$a).Host.Trim('[', ']').ToLower() } catch { continue }
-    if ($h -and $public -notcontains $h -and $loopback -notcontains $h) { $servers += $h }
+    # A relative folder setting parses as the server "." or "..".
+    if ($h.Trim('.') -and $public -notcontains $h -and $loopback -notcontains $h) { $servers += $h }
   }
   $t = [regex]::Replace($t, $urlRe, [System.Text.RegularExpressions.MatchEvaluator]{ param($m)
       try { $u = [uri]$m.Value; $h = $u.Host.Trim('[', ']').ToLower() } catch { return $other }
@@ -356,12 +357,17 @@ function Shorten-SetupOutput([string]$t, [string]$root, [string]$context = '') {
       else { $scheme + '://' + $other } })
   $t = [regex]::Replace($t, '(?<![\w.+-])[\w.+-]+@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+):(?!\d)[\w./~-]+', [System.Text.RegularExpressions.MatchEvaluator]{ param($m)
       if ($public -contains $m.Groups[1].Value.ToLower()) { $m.Value } else { $other } })
-  $t = [regex]::Replace($t, '(?i)(lookup address information:\s*|tcp connect error:\s*|not valid for name [\\"'']*|DnsName\([\\"'']*)([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+)(?::\d+)?', [System.Text.RegularExpressions.MatchEvaluator]{ param($m)
+  $t = [regex]::Replace($t, '(?i)(lookup address information:\s*|tcp connect error:\s*|not valid for name [\\"'']*|DnsName\([\\"'']*)((?:\*\.)?[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+)(?::\d+)?', [System.Text.RegularExpressions.MatchEvaluator]{ param($m)
       if ($public -contains $m.Groups[2].Value.ToLower()) { $m.Value } else { $m.Groups[1].Value + $other } })
   foreach ($h in ($servers | Select-Object -Unique | Sort-Object -Property Length -Descending)) {
-    # A one-word name is an ordinary word unless a port follows it.
-    $port = if ($h.Contains('.') -or $h.Contains(':')) { '(?::\d+)?' } else { ':\d+' }
-    $t = [regex]::Replace($t, '(?<![\w.-])' + [regex]::Escape($h) + $port + '(?![\w-]|\.\w)', $other, $ic)
+    # A one-word name is a server only with a port, or right before or after
+    # words that come with a server's name.
+    $name = [regex]::Escape($h)
+    $pattern = if ($h.Contains('.') -or $h.Contains(':')) { '(?<![\w.-])' + $name + '(?::\d+)?(?![\w-]|\.\w)' } else {
+      '(?<![\w.-])' + $name + ':\d+(?![\w-])' +
+      '|(?:(?<=cannot find )|(?<=cannot reach )|(?<=address information: )|(?<=for name ")|(?<=DnsName\("))' + $name + '(?![\w-]|\.\w)' +
+      '|(?<![\w.-])' + $name + '(?= did not answer| has a problem| refused access| does not have| has no version)' }
+    $t = [regex]::Replace($t, $pattern, $other, $ic)
   }
   $t = [regex]::Replace($t, '(?<![\w.=<>~!+-])(?!127\.|0\.0\.0\.0)(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?::\d+)?(?![\w-]|\.\d)|\[(?!::1\])(?=[0-9A-Fa-f.%]*:[0-9A-Fa-f.%]*:)[0-9A-Fa-f:.%]+\](?::\d+)?', $other)
   $leaf = [System.Text.RegularExpressions.MatchEvaluator]{ param($m)
@@ -388,7 +394,12 @@ if (Test-Path -LiteralPath $failLog) {
   } catch {
     $failed = 'The output of the failed step was left out because it could not be read or cleaned.'
   }
-  # What setup passed as the detail can quote the same output.
+  # The title and the detail can name the same servers and folders.
+  try {
+    $clean = Shorten-SetupOutput $summary $repo (Read-Log $failLog)
+  } catch { $clean = 'localm would not start' }
+  $body = $body.Replace("# localm bug report: $summary`n", "# localm bug report: $clean`n")
+  $summary = $clean
   if ($detail) {
     try { $body = $body.Replace("## What happened`n$detail`n", "## What happened`n" + (Shorten-SetupOutput $detail $repo (Read-Log $failLog)) + "`n") }
     catch { $body = $body.Replace("## What happened`n$detail`n", "## What happened`nThe description was left out because it could not be cleaned.`n") }

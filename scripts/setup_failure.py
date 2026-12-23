@@ -294,7 +294,7 @@ def _package(blob: str) -> str:
     name = (_first(r"Failed to (?:build|download and build|download) `([^`]+)`", blob)
             or _first(r"there is no version of ([A-Za-z0-9._-]+)", blob)
             or _first(r"Because ([A-Za-z0-9._-]+) was not found", blob)
-            or _first(r"(?:you require|depends on) ([A-Za-z0-9][A-Za-z0-9._-]*)", blob))
+            or _first(r"(?:you require|depends on) (?!Python(?![\w.-]))([A-Za-z0-9][A-Za-z0-9._-]*)", blob))
     return re.split(r" @ |==", name)[0].strip().rstrip(".")
 
 

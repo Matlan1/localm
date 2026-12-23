@@ -595,7 +595,8 @@ SETUP_FAILURE_LOG = REPO_ROOT / ".localm-setup-failure.log"
 
 _PUBLIC_HOSTS = ("pypi.org", "files.pythonhosted.org", "download.pytorch.org",
                  "download-r2.pytorch.org", "github.com", "objects.githubusercontent.com",
-                 "release-assets.githubusercontent.com", "huggingface.co")
+                 "release-assets.githubusercontent.com", "huggingface.co", "api.github.com",
+                 "repo.amd.com", "snapshot.debian.org")
 #: Standard system folders: a path under one of these is kept whole.
 _SYSTEM_ROOTS = ("c:/windows", "c:/program files", "/usr/", "/bin/", "/sbin/", "/lib/",  # hygiene-ok
                  "/lib64/", "/etc/", "/opt/")
@@ -608,7 +609,11 @@ _SCP_RE = re.compile(r"(?<![\w.+-])[\w.+-]+@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+):
 #: A server named alone by the words before it.
 _NAMED_SERVER_RE = re.compile(
     r"(?i)(lookup address information:\s*|tcp connect error:\s*|not valid for name [\\\"']*|DnsName\([\\\"']*)"
-    r"([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+)(?::\d+)?")
+    r"((?:\*\.)?[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+)(?::\d+)?")
+#: Words that come right before or after a server's name; a one-word name is one
+#: only there, or with a port.
+_BEFORE_SERVER = ("cannot find ", "cannot reach ", "address information: ", 'for name "', 'DnsName("')
+_AFTER_SERVER = (" did not answer", " has a problem", " refused access", " does not have", " has no version")
 #: An IPv4 or bracketed IPv6 address. A version number after =, - or a letter is not one.
 _ADDRESS_RE = re.compile(
     r"(?<![\w.=<>~!+-])(?!127\.|0\.0\.0\.0)(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)"
@@ -684,7 +689,8 @@ def _private_servers(text: str) -> list:
             host = (urllib.parse.urlsplit(address).hostname or "").lower()
         except ValueError:
             continue
-        if host and host not in _PUBLIC_HOSTS and host not in _LOOPBACK:
+        # A relative folder setting parses as the server "." or "..".
+        if host.strip(".") and host not in _PUBLIC_HOSTS and host not in _LOOPBACK:
             found.add(host)
     return sorted(found, key=len, reverse=True)
 
@@ -702,10 +708,15 @@ def _hide_servers(text: str, servers: list) -> str:
     text = _SCP_RE.sub(named, text)
     text = _NAMED_SERVER_RE.sub(named, text)
     for server in servers:
-        # A one-word name is an ordinary word unless a port follows it.
-        port = r"(?::\d+)?" if "." in server or ":" in server else r":\d+"
-        text = re.sub(r"(?<![\w.-])" + re.escape(server) + port + r"(?![\w-]|\.\w)",
-                      _OTHER_SERVER, text, flags=re.IGNORECASE)
+        name = re.escape(server)
+        if "." in server or ":" in server:
+            pattern = r"(?<![\w.-])" + name + r"(?::\d+)?(?![\w-]|\.\w)"
+        else:
+            before = "|".join(f"(?<={re.escape(words)})" for words in _BEFORE_SERVER)
+            after = "|".join(re.escape(words) for words in _AFTER_SERVER)
+            pattern = (rf"(?<![\w.-]){name}:\d+(?![\w-])|(?:{before}){name}(?![\w-]|\.\w)"
+                       rf"|(?<![\w.-]){name}(?={after})")
+        text = re.sub(pattern, _OTHER_SERVER, text, flags=re.IGNORECASE)
     return _ADDRESS_RE.sub(_OTHER_SERVER, text)
 
 

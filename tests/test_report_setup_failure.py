@@ -104,7 +104,8 @@ def test_the_no_python_reporter_cleans_the_same_paths(tmp_path):
         assert private not in done.stdout, (private, done.stdout)
 
 
-_SERVER_SETTINGS = {"UV_INDEX_URL": "https://bob:tok3n@nexus.acme-corp.example/repo/simple/",
+_SERVER_SETTINGS = {"UV_FIND_LINKS": "./wheels",
+                    "UV_INDEX_URL": "https://bob:tok3n@nexus.acme-corp.example/repo/simple/",
                     "HTTPS_PROXY": "http://bob:pw99@proxy.acme-corp.example:3128"}
 
 _SERVER_LINES = """error: Failed to fetch: `https://bob:tok3n@nexus.acme-corp.example/repo/simple/numpy/`
@@ -118,11 +119,15 @@ hint: see https://pkgs.acme-corp.example/feed?token=ABCDEF123456
 error: git@git.acme-corp.example:bob/secretrepo.git failed
   cause: Failed to fetch: git+https://code.acme-corp.example/team/secretrepo
   cause: NEXUS.ACME-CORP.EXAMPLE did not answer
+  cause: certificate not valid for name "pypi.org"; only valid for DnsName("*.acme-corp.example")
+  cause: Setup cannot find intranet. Intranet did not answer at intranet:8081
+  cause: http://intranet:8081/simple refused
+  cause: failed to open -e ./runtime (os error 2).
 error: Failed to fetch: `https://files.pythonhosted.org/packages/ab/numpy-2.whl`
   cause: http://127.0.0.1:9/simple/x/ refused, numpy==10.2.0.1 on Windows-11-10.0.26340
 """
 
-_SERVER_SECRETS = ("acme", "tok3n", "pw99", "abcdef123456", "10.20.30.40", "93.184.216.34", "secretrepo", "fd00")
+_SERVER_SECRETS = ("intranet", "acme", "tok3n", "pw99", "abcdef123456", "10.20.30.40", "93.184.216.34", "secretrepo", "fd00")
 
 
 def _assert_only_public_servers(said: str) -> None:
@@ -130,7 +135,7 @@ def _assert_only_public_servers(said: str) -> None:
         assert private not in said.lower(), (private, said)
     assert "<other server>" in said
     for kept in ("https://files.pythonhosted.org/packages/ab/numpy-2.whl", "http://127.0.0.1",
-                 "numpy==10.2.0.1", "Windows-11-10.0.26340", "os error 111"):
+                 "numpy==10.2.0.1", "Windows-11-10.0.26340", "os error 111", "-e ./runtime (os error 2)."):
         assert kept in said, (kept, said)
 
 
@@ -163,6 +168,26 @@ def test_the_no_python_reporter_never_names_a_private_server(tmp_path, monkeypat
                            str(planted)], capture_output=True, text=True, errors="replace", timeout=120,
                           creationflags=subprocess.CREATE_NO_WINDOW)
     _assert_only_public_servers(done.stdout)
+
+
+def test_the_no_python_reporter_cleans_the_title_too(tmp_path, monkeypatch):
+    if sys.platform != "win32":
+        pytest.skip("Windows PowerShell")
+    (tmp_path / "scripts").mkdir()
+    shutil.copy(ROOT / "scripts" / "report_issue.ps1", tmp_path / "scripts")
+    (tmp_path / ".localm-setup-failure.log").write_text(
+        "=== setup step: x\n  cause: https://nexus.acme-corp.example/simple/ refused\n", encoding="utf-8")
+    data = tmp_path / "data"
+    data.mkdir()
+    monkeypatch.setenv("LOCALM_HOME", str(data))
+    monkeypatch.setenv("LOCALM_BUGREPORT_URL", "http://127.0.0.1:9/report")
+    done = subprocess.run(
+        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+         str(tmp_path / "scripts" / "report_issue.ps1"), "--summary", "cannot reach nexus.acme-corp.example"],
+        capture_output=True, text=True, errors="replace", timeout=120, stdin=subprocess.DEVNULL,
+        creationflags=subprocess.CREATE_NO_WINDOW)
+    assert "# localm bug report: cannot reach <other server>" in done.stdout, (done.stdout, done.stderr)
+    assert "acme" not in done.stdout.lower()
 
 
 @pytest.mark.parametrize("age, attached", [(-3600, False), (3600, True)])

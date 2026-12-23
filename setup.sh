@@ -407,7 +407,7 @@ fi
 # LOCALM_SETUP_REPAIR makes the uv steps look for half-installed packages: set
 # for an install again / repair and for a resumed setup.
 unset LOCALM_SETUP_REPAIR
-if [ -f .localm-install.json ] || [ -f .venv/.localm-venv ]; then
+if [ -f .localm-install.json ] || [ -f .venv/.localm-venv ] || [ -x .venv/bin/localm ]; then
   export LOCALM_SETUP_REPAIR=1
 fi
 if [ "$YES" != 1 ] && { [ -f .localm-install.json ] || [ -f .venv/.localm-venv ]; }; then

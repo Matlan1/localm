@@ -87,6 +87,7 @@ rem  LOCALM_SETUP_REPAIR makes the uv steps look for half-installed packages: se
 rem  for an install again / repair and for a resumed setup.
 set "LOCALM_SETUP_REPAIR="
 if "%HAVEINSTALL%"=="1" set "LOCALM_SETUP_REPAIR=1"
+if exist ".venv\Scripts\localm.exe" set "LOCALM_SETUP_REPAIR=1"
 if "%HAVEINSTALL%"=="0" goto fresh_install
 :ask_existing
 echo  LocaLM is already set up in this folder. What would you like to do?

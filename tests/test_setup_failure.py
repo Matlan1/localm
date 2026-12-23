@@ -247,6 +247,9 @@ def test_missing_compiled_python_files_are_not_a_broken_package(tmp_path):
      "conclude that your requirements are unsatisfiable.", "demo"),
     ("Because the current Python version does not satisfy Python>=3.99 and your project depends on "
      "other-demo, we can conclude that your project's requirements are unsatisfiable.", "other-demo"),
+    ("Because the current Python version (3.12.1) does not satisfy Python>=3.13 and demo==1.0 "
+     "depends on Python>=3.13, we can conclude that demo==1.0 cannot be used. And because you "
+     "require demo, your requirements are unsatisfiable.", "demo"),
 ])
 def test_no_version_names_the_package_uv_names(sentence, package):
     text = f"error: No solution found when resolving dependencies:\n  cause: {sentence}\n"

@@ -174,11 +174,12 @@ def test_sh_half_installed_packages_are_looked_for_only_when_something_can_be_br
 
 @needs_bash
 @pytest.mark.parametrize("present, expected", [([], "unset"), ([".localm-install.json"], "1"),
-                                               ([".venv/.localm-venv"], "1")])
+                                               ([".venv/.localm-venv"], "1"), ([".venv/bin/localm"], "1")])
 def test_sh_an_install_again_asks_for_the_repair_scan(tmp_path, present, expected):
     for name in present:
         (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
-        (tmp_path / name).write_text("{}", encoding="utf-8")
+        (tmp_path / name).write_text("#!/bin/sh\n", encoding="utf-8", newline="\n")
+        (tmp_path / name).chmod(0o755)
     source = (ROOT / "setup.sh").read_text(encoding="utf-8")
     block = _sh_between(source, "unset LOCALM_SETUP_REPAIR", "\nfi\n") + "\nfi\n"
     script = "set -euo pipefail\n" + block + 'echo "${LOCALM_SETUP_REPAIR:-unset}"\n'
@@ -190,10 +191,12 @@ def test_sh_an_install_again_asks_for_the_repair_scan(tmp_path, present, expecte
 
 
 @windows_only
-@pytest.mark.parametrize("present, expected", [([], "[]"), ([".localm-install.json"], "[1]")])
+@pytest.mark.parametrize("present, expected", [([], "[]"), ([".localm-install.json"], "[1]"),
+                                               ([".venv/Scripts/localm.exe"], "[1]")])
 def test_bat_an_install_again_asks_for_the_repair_scan(tmp_path, present, expected):
     for name in present:
-        (tmp_path / name).write_text("{}", encoding="utf-8")
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_bytes(b"MZ\0\0")     # looked for, never run
     text = (ROOT / "setup.bat").read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n")
     block = _block(text, 'set "HAVEINSTALL=0"', 'if "%HAVEINSTALL%"=="0" goto fresh_install')
     probe = tmp_path / "probe.bat"
@@ -215,6 +218,15 @@ def test_window_looks_for_half_installed_packages_only_on_a_resume_or_repair(
         (tmp_path / present).write_text("{}", encoding="utf-8")
     gui.build_steps(gui.Plan(backend="cpu"), resume)
     assert gui._REPAIR["on"] is expected
+
+
+def test_window_looks_for_them_when_only_the_localm_program_is_there(tmp_path, monkeypatch):
+    gui, _calls_, _asked, _shown = _gui(tmp_path, monkeypatch, [], [])
+    program = gui.venv_bin(tmp_path) / ("localm.exe" if gui.IS_WINDOWS else "localm")
+    program.parent.mkdir(parents=True)
+    program.write_bytes(b"MZ\0\0")     # looked for, never run
+    gui.build_steps(gui.Plan(backend="cpu"), None)
+    assert gui._REPAIR["on"] is True
 
 
 @needs_bash

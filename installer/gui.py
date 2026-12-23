@@ -1038,7 +1038,8 @@ def build_steps(plan: Plan, resume: Optional[dict] = None) -> list[Step]:
     cut_short = set((resume or {}).get("started") or [])
     _REPAIR["on"] = bool((resume or {}).get("exists")
                          or (ROOT / ".localm-install.json").is_file()
-                         or (ROOT / ".venv" / ".localm-venv").is_file())
+                         or (ROOT / ".venv" / ".localm-venv").is_file()
+                         or venv_is_ours(ROOT))
     # What earlier steps created, so the manifest records exactly that.
     state: dict = {}
 
