@@ -43,10 +43,12 @@ a rule in this module.
 
 from __future__ import annotations
 
+import functools
 import glob
 import hashlib
 import os
 import posixpath
+import re
 import stat
 import struct
 from dataclasses import dataclass
@@ -1175,8 +1177,12 @@ _GIT_RISKY_KEYS = {
     "core": frozenset({"fsmonitor", "pager", "hookspath"}),
     "diff": frozenset({"external", "textconv", "command"}),
     "log": frozenset({"showsignature"}),
-    "gpg": frozenset({"program"}),
+    "gpg": frozenset({"program", "defaultkeycommand"}),
+    "gc": frozenset({"recentobjectshook"}),
 }
+# Keys of any section that name a program for a connection to another repository.
+_GIT_FETCH_KEYS = frozenset({"uploadpack", "vcs", "sshcommand", "gitproxy", "askpass", "helper"})
+_MAX_GIT_ANSWER = 4_000_000
 _GIT_FALSE = frozenset({"false", "no", "off", "0"})
 _GIT_BOOL = _GIT_FALSE | {"true", "yes", "on", "1", ""}
 
@@ -1405,13 +1411,18 @@ def _git_config_risky(text: str,
             if eq and hooks_path_ok is not None and hooks_path_ok(value.strip()):
                 continue
             return True
-        value = value.strip().strip('"').strip().lower() if eq else "true"
-        if (section, key) == ("core", "fsmonitor") and value in _GIT_BOOL:
-            continue
-        if (section, key) == ("log", "showsignature") and value in _GIT_FALSE:
-            continue
-        return True
+        if _git_setting_risky(section, key, value.strip().strip('"') if eq else None):
+            return True
     return False
+
+
+def _git_setting_risky(section: str, key: str, value: Optional[str]) -> bool:
+    """Whether the git setting *key* of *section* (both in lower case) makes a
+    read command run a program. *value* None is a key written without one."""
+    value = "true" if value is None else value.strip().lower()
+    return (key in _GIT_RISKY_KEYS.get(section, ())
+            and not ((section, key) == ("core", "fsmonitor") and value in _GIT_BOOL)
+            and not ((section, key) == ("log", "showsignature") and value in _GIT_FALSE))
 
 
 _INDEX_HOOK = "post-index-change"
@@ -1566,12 +1577,18 @@ def _index_gitlinks(gitdir: str) -> list[str]:
     return paths
 
 
+def _plain_gitlink(rel: str) -> bool:
+    """Whether submodule path *rel* is a plain path below the work tree."""
+    return not (os.path.isabs(rel) or "\\" in rel or ":" in rel
+                or any(p in ("", ".", "..") for p in rel.split("/")))
+
+
 def _network_path(path: str) -> bool:
     """True for a UNC, device or other double-slash path."""
     return path.replace("\\", "/").startswith("//")
 
 
-def _repo_config_risky(dotgit: str, base: str, root: Optional[str], depth: int = 0) -> bool:
+def _repo_config_risky(dotgit: str, base: str, root: str, depth: int = 0) -> bool:
     """True when the repository whose git directory is *dotgit* (a ``.git``
     entry in work-tree root *base*, or *base* itself for a bare repository)
     can make a read command run a program: a local config file passes
@@ -1586,13 +1603,10 @@ def _repo_config_risky(dotgit: str, base: str, root: Optional[str], depth: int =
     target makes the answer True without being touched. A gitdir or commondir
     with a ``..`` after a link (see :func:`_dotdot_after_link`), a submodule
     path that is not a plain relative path, and submodules nested deeper than
-    :data:`_MAX_SUBMODULE_DEPTH` also make the answer True. With *root* None,
-    *dotgit* and *base* are what git itself named: files are read wherever they
-    lie, git is asked about each submodule too, and the hooks folder is the
-    caller's to judge. Raises OSError or ValueError when a file cannot be
-    read."""
-    root_real = _real(root) if root is not None else ""
-    prefix = os.path.realpath(root).rstrip(os.sep) + os.sep if root is not None else ""
+    :data:`_MAX_SUBMODULE_DEPTH` also make the answer True. Raises OSError or
+    ValueError when a file cannot be read."""
+    root_real = _real(root)
+    prefix = os.path.realpath(root).rstrip(os.sep) + os.sep
     real = os.path.realpath(dotgit)
     if not real.startswith(prefix):
         return False
@@ -1611,7 +1625,7 @@ def _repo_config_risky(dotgit: str, base: str, root: Optional[str], depth: int =
     primary: Optional[str] = None
     while gitdirs:
         nxt = gitdirs.pop()
-        if _dotdot_after_link(nxt, root or base):
+        if _dotdot_after_link(nxt, root):
             return True
         real = os.path.realpath(nxt)
         if not real.startswith(prefix) or real in seen:
@@ -1631,13 +1645,13 @@ def _repo_config_risky(dotgit: str, base: str, root: Optional[str], depth: int =
         common = os.path.join(real, "commondir")
         if os.path.isfile(common):
             with open(common, encoding="utf-8", errors="replace") as fh:
-                target = fh.read().rstrip("\r\n")
+                target = fh.read().strip()
             if _network_path(target):
                 return True
             gitdirs.append(target if os.path.isabs(target) else os.path.join(real, target))
 
     def hooks_path_ok(value: str) -> bool:
-        return root is None or _hooks_path_ok(value, base, root, root_real)
+        return _hooks_path_ok(value, base, root, root_real)
 
     for path, own in configs:
         real = os.path.realpath(path)
@@ -1649,18 +1663,13 @@ def _repo_config_risky(dotgit: str, base: str, root: Optional[str], depth: int =
     if primary is None or os.path.normcase(dotgit) == os.path.normcase(base):
         return False
     for rel in _index_gitlinks(primary):
-        parts = rel.split("/")
-        if (os.path.isabs(rel) or "\\" in rel or ":" in rel
-                or any(p in ("", ".", "..") for p in parts)):
+        if not _plain_gitlink(rel):
             return True
-        sub = os.path.join(base, *parts)
+        sub = os.path.join(base, *rel.split("/"))
         sub_git = os.path.join(sub, ".git")
         if not os.path.lexists(sub_git):
             continue
-        if root is None:
-            if _git_runs_programs(sub, sub, depth + 1):
-                return True
-        elif depth >= _MAX_SUBMODULE_DEPTH or _repo_config_risky(sub_git, sub, root, depth + 1):
+        if depth >= _MAX_SUBMODULE_DEPTH or _repo_config_risky(sub_git, sub, root, depth + 1):
             return True
     return False
 
@@ -1681,17 +1690,61 @@ def _repo_at(d: str) -> Optional[str]:
 def _git_repository(start: str) -> Optional[tuple[str, str, str]]:
     """The git directory, work-tree root and hooks folder git itself uses for a
     command run in *start*, or None when git finds no repository or cannot be
-    started. Runs no program the repository names. Raises OSError when git
-    gives no usable answer."""
+    started. Raises OSError when git gives no usable answer, a path holding a
+    line break included."""
+    said = _ask_git(start, "rev-parse", "--absolute-git-dir", "--is-inside-work-tree",
+                    "--show-cdup", "--git-path", "hooks")
+    if said is None:
+        return None
+    lines = re.fullmatch(r"([^\n]+)\n(?:true\n((?:\.\./)*)\n|false\n\n?)([^\n]+)\n", said)
+    if lines is None or not os.path.isdir(lines[1]):
+        raise OSError(f"git named no usable git directory for {start}")
+    return (lines[1], os.path.realpath(os.path.join(start, lines[2] or "")),
+            os.path.join(start, lines[3]))
+
+
+def _ask_git(start: str, *args: str) -> Optional[str]:
+    """What ``git *args`` prints in *start*, or None when git cannot be started
+    or fails. For the questions this module asks only: ``rev-parse`` and
+    ``config --list`` start no program a repository names. Raises OSError
+    when git does not finish or prints more than a configuration holds."""
     from .tools.base import run_subprocess
-    done = run_subprocess(["git", "rev-parse", "--absolute-git-dir", "--git-path", "hooks",
-                           "--show-cdup"], Path(start), timeout=10)
+    done = run_subprocess(["git", *args], Path(start), timeout=10)
     if done.not_found or (done.error is None and done.returncode):
         return None
-    gitdir, hooks, up = ((done.stdout or "").split("\n") + ["", ""])[:3]
-    if done.error is not None or not os.path.isdir(gitdir):
-        raise OSError(f"git named no usable git directory for {start}")
-    return gitdir, os.path.realpath(os.path.join(start, up)), os.path.join(start, hooks)
+    said = str(done.stdout or "")
+    if done.error is not None or done.timed_out or len(said) > _MAX_GIT_ANSWER:
+        raise OSError(f"git gave no usable answer for {start}")
+    return said
+
+
+def _git_settings_risky(start: str) -> bool:
+    """:func:`_git_config_risky` for the settings git itself reads in *start*
+    from the repository's own files (``.git/config``, its worktree file and
+    what they include), core.hooksPath aside. In a partial clone, whose read
+    commands may fetch, a setting that names a program for the connection
+    counts too. Raises OSError when git cannot list them."""
+    said = _ask_git(start, "config", "--list", "-z", "--show-scope")
+    if said is None:
+        said = _ask_git(start, "config", "--list", "-z", "--local", "--includes")
+        if said is None:
+            raise OSError(f"git cannot list the settings for {start}")
+        own = said.split("\0")[:-1]
+    else:
+        parts = said.split("\0")
+        own = [e for scope, e in zip(parts[::2], parts[1::2], strict=False)
+               if scope not in ("system", "global")]
+    settings = []
+    for entry in own:
+        key, eq, value = entry.partition("\n")
+        section, _, rest = key.lower().partition(".")
+        settings.append((section, rest.rpartition(".")[2], value if eq else None))
+    partial = any(key in ("promisor", "partialclone") for _s, key, _v in settings)
+    return any(
+        section in _GIT_RISKY_SECTIONS - {"include", "includeif"}
+        or ((section, key) != ("core", "hookspath") and _git_setting_risky(section, key, value))
+        or (partial and (key in _GIT_FETCH_KEYS or section == "protocol"))
+        for section, key, value in settings)
 
 
 def _git_runs_programs(start: str, root: str, depth: int = 0) -> bool:
@@ -1699,7 +1752,7 @@ def _git_runs_programs(start: str, root: str, depth: int = 0) -> bool:
     uses for a command run in *start* can make a read command run a program,
     or cannot be read. The repositories found inside the project *root* are
     judged first, without starting git (:func:`_git_runs_programs_below`), then
-    the one git names, wherever it lies."""
+    the one git names and its submodules, wherever they lie."""
     if depth > _MAX_SUBMODULE_DEPTH or _git_runs_programs_below(start, root):
         return True
     try:
@@ -1707,9 +1760,18 @@ def _git_runs_programs(start: str, root: str, depth: int = 0) -> bool:
         if used is None:
             return False
         gitdir, top, hooks = used
-        return _has_hook(hooks) or _repo_config_risky(gitdir, top, None, depth)
+        if (os.path.isdir(hooks) and _has_hook(hooks)) or _git_settings_risky(start):
+            return True
+        for rel in _index_gitlinks(gitdir):
+            if not _plain_gitlink(rel):
+                return True
+            sub = os.path.join(top, *rel.split("/"))
+            if (os.path.lexists(os.path.join(sub, ".git"))
+                    and _git_runs_programs(sub, sub, depth + 1)):
+                return True
     except (OSError, ValueError):
         return True
+    return False
 
 
 def _git_runs_programs_below(start: str, root: str) -> bool:
@@ -1752,8 +1814,10 @@ def _git_runs_programs_below(start: str, root: str) -> bool:
 
 
 def _read_only_segments(segments: Sequence[_Segment], root: str, root_real: str,
-                        search: tuple[list[str], list[str]]) -> bool:
-    """Whether every segment of one parse provably only reads inside *root*."""
+                        search: tuple[list[str], list[str]],
+                        git_risky: Callable[[str], bool]) -> bool:
+    """Whether every segment of one parse provably only reads inside *root*.
+    *git_risky* says whether git run in a folder can start a program."""
     current = root
     for seg in segments:
         if seg.subs:
@@ -1783,7 +1847,7 @@ def _read_only_segments(segments: Sequence[_Segment], root: str, root_real: str,
                 return False
             if any(op.lower() in _GIT_WRITING_WORDS for op in operands):
                 return False
-            if _git_runs_programs(current, root):
+            if git_risky(current):
                 return False
         else:
             if name == "find" and any(a.lower() in _FIND_ACTIONS or a in _FIND_RISKY
@@ -1847,7 +1911,8 @@ def is_read_only(command: str, cwd: Optional[Path | str]) -> bool:
     except (OSError, ValueError):
         return False
     dialects = ("mixed", "sh-nt", "cmd") if os.name == "nt" else _DIALECTS
+    git_risky = functools.cache(lambda folder: _git_runs_programs(folder, root))
     for segments in _parses(command, dialects):
-        if not segments or not _read_only_segments(segments, root, root_real, search):
+        if not segments or not _read_only_segments(segments, root, root_real, search, git_risky):
             return False
     return True

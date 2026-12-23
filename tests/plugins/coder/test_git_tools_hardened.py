@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from localm.plugins.coder import doctor
+from localm.plugins.coder import doctor, shell_guard
 from localm.plugins.coder.predone_checks import scratch_candidates
 from localm.plugins.coder.shell_guard import is_read_only
 from localm.plugins.coder.tools import git as git_tools
@@ -260,3 +260,39 @@ def test_a_file_outside_the_opened_folder_is_not_left_over(tmp_path):
     (repo / "up.py").write_text("y = 1\n", encoding="utf-8")
     assert scratch_candidates(repo / "pkg", ["../up.py"]) == []
     assert scratch_candidates(repo, ["up.py"]) == ["up.py"]
+
+
+@pytest.mark.parametrize("config, risky", [
+    ('[user][filter "evil"]clean = cat\n', True),
+    ('\ufeff[filter "evil"]\n\tclean = cat\n', True),
+    ('[remote "o"]\n\tpromisor = true\n\tuploadpack = ./x\n', True),
+    ('[core]\n\tsshCommand = ./x\n[remote "o"]\n\tpromisor = true\n', True),
+    ('[gpg "ssh"]\n\tdefaultKeyCommand = ./x\n', True),
+    ('[core]\n\thooksPath = "a\\nb"\n', True),
+    ('[remote "o"]\n\tpromisor = true\n\tpartialclonefilter = blob:none\n', False),
+    ('[core]\n\tsshCommand = ssh -i ~/.ssh/work\n', False),
+    ("[core]\n\tfsmonitor = true\n", False),
+])
+def test_settings_are_judged_as_git_reads_them(tmp_path, config, risky):
+    repo = _repo(tmp_path, "")
+    (repo / "pkg").mkdir()
+    file = repo / ".git" / "config"
+    file.write_text(config + file.read_text(encoding="utf-8"), encoding="utf-8")
+    assert git_tools.repo_runs_programs(repo / "pkg") is risky
+
+
+def test_a_users_own_hooks_path_that_is_no_folder_refuses_nothing(tmp_path, monkeypatch):
+    repo = _repo(tmp_path, "")
+    settings = tmp_path / "gitconfig"
+    settings.write_text(f"[core]\n\thooksPath = {os.devnull}\n", encoding="utf-8")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(settings))
+    assert git_tools.repo_runs_programs(repo) is False
+
+
+def test_one_command_asks_git_once_per_folder(tmp_path, monkeypatch):
+    repo = _repo(tmp_path, "")
+    asked = []
+    real = shell_guard._git_repository
+    monkeypatch.setattr(shell_guard, "_git_repository", lambda d: asked.append(d) or real(d))
+    assert is_read_only("git status", repo)
+    assert len(asked) == 1
