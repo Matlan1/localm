@@ -498,7 +498,8 @@ class GgufWorker(VramSizingMixin):
         generation can hold and ``diffusion_reply_tokens`` the reply length it
         is configured for. ``parallel_slots`` is how many replies the model
         decodes together, and ``parallel_note`` why that is fewer than
-        requested ("" when it is not).
+        requested ("" when it is not). ``samplers`` lists the optional sampler
+        families the runtime can run (``_api.supported_samplers``).
 
         Raises :class:`~localm.inference.backends.base.ModelLoadCancelled` if
         ``cancel_event`` was set during the load (native progress-callback
@@ -591,6 +592,7 @@ class GgufWorker(VramSizingMixin):
         self._report_released_pages()
         self._start_budget_watch()
         self._measure_two_compute_sizes()
+        from ._api import supported_samplers
         meta = {
             "n_layers": getattr(self._llm, "n_layers", None),
             "kv_bytes_per_token": getattr(self._llm, "kv_bytes_per_token", 0),
@@ -608,6 +610,7 @@ class GgufWorker(VramSizingMixin):
             "parallel_note": str(getattr(self._llm, "parallel_note", "") or ""),
             "speculation": self.spec_report,
             "context": self.live_context,
+            "samplers": list(supported_samplers()),
         }
         if meta["diffusion"]:
             meta["diffusion_capacity"] = int(getattr(self._llm, "_diffusion_capacity", 0) or 0)
@@ -953,9 +956,10 @@ class GgufWorker(VramSizingMixin):
         logprob_sink: Optional[list] = None,
         cache_prompt: bool = True,
         raw_prompt: Optional[str] = None,
+        samplers: Optional[dict] = None,
     ):
-        """Yield text tokens one at a time. *raw_prompt* is passed on to
-        ``LlamaCpp.create_chat_completion`` when set. With *logprobs* and *logprob_sink*,
+        """Yield text tokens one at a time. *raw_prompt* and *samplers* are passed
+        on to ``LlamaCpp.create_chat_completion`` when set. With *logprobs* and *logprob_sink*,
         each generated token's record is appended to *logprob_sink* before its
         text is yielded (see ``LlamaCpp.create_chat_completion``); a retry
         without the grammar empties it first. The caller (the runner's dispatch
@@ -1011,6 +1015,8 @@ class GgufWorker(VramSizingMixin):
                 kw["cache_prompt"] = False
             if raw_prompt is not None:
                 kw["raw_prompt"] = raw_prompt
+            if samplers:
+                kw["samplers"] = samplers
             return kw
 
         def _stream(g: Optional[str]):

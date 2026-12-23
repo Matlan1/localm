@@ -570,6 +570,10 @@ def ensure_peer_keeps_mode(peer: dict, api_key: Optional[str], mode) -> None:
             f"{where} would record this conversation in {got} mode")
 
 
+# What a peer's reply says about itself that the caller gets too.
+_PEER_REPLY_HEADERS = ("X-Localm-Samplers",)
+
+
 async def forward(route: PeerRoute, request, path: str, *,
                   body: Optional[bytes] = None, headers: Optional[dict] = None):
     """Forward *request* to *route*'s peer at the fixed literal *path*
@@ -720,6 +724,7 @@ async def forward(route: PeerRoute, request, path: str, *,
                 yield chunk
 
     media_type = resp.headers.get("content-type", "application/json")
+    kept = {name: resp.headers[name] for name in _PEER_REPLY_HEADERS if name in resp.headers}
     return StreamingResponse(
         _body_iter(), status_code=resp.status_code, media_type=media_type,
-        headers=dict(headers or {}))
+        headers={**(headers or {}), **kept})

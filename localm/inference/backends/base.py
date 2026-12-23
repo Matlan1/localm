@@ -940,10 +940,17 @@ class BaseBackend(ABC):
 
     def unsupported_sampling(self, options: dict) -> list:
         """The names of the sampling *options* (``{name: value}`` for ``min_p``,
-        ``presence_penalty``, ``frequency_penalty``) this backend cannot apply, in
+        ``presence_penalty``, ``frequency_penalty`` and the fields of the optional
+        samplers in use, ``samplers.Resolution.values``) this backend cannot apply, in
         order. Default: all of them, so a backend that never declared support
         refuses them rather than generating as if they were not set."""
         return list(options)
+
+    def sampler_refusal(self, names: list) -> Optional[str]:
+        """The whole message for optional samplers *names* that
+        :meth:`unsupported_sampling` listed, when something other than the model
+        is the cause; None otherwise."""
+        return None
 
     def validate_grammar(self, grammar: Optional[str], *, lazy: bool = False) -> None:
         """Check *grammar* against this backend before generation starts.
@@ -1035,6 +1042,7 @@ class BaseBackend(ABC):
         presence_penalty: Optional[float] = None,
         frequency_penalty: Optional[float] = None,
         cache_prompt: bool = True,
+        samplers: Optional[dict] = None,
     ) -> Iterator[str]:
         """
         Yield text tokens one at a time.
@@ -1066,6 +1074,10 @@ class BaseBackend(ABC):
             channel (see :func:`no_think_prompt`); ``None`` and ``True`` leave
             the model's default.  A model with no ``<think>`` or harmony
             convention is unaffected.
+        samplers:
+            The optional samplers in use (``samplers.Resolution.values``), passed
+            only when there are any and only to a backend whose
+            :meth:`unsupported_sampling` lists none of them.
         min_p, presence_penalty, frequency_penalty:
             OpenAI sampling options, passed only when the caller set them and
             only to a backend whose :meth:`unsupported_sampling` does not list

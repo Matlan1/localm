@@ -18,6 +18,7 @@ from typing import Any, AsyncIterator, Optional, Union
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from localm.inference import samplers
 from localm.inference.protocol import grammar_dropped_in, grammar_field
 
 STORE_MAX_RESPONSES = 256
@@ -45,6 +46,7 @@ CHAT_EXTRAS = (
     "top_k", "min_p", "repeat_penalty", "presence_penalty", "frequency_penalty", "seed",
     "stop", "grammar", "grammar_lazy", "grammar_triggers", "required_capabilities",
     "pin_model", "min_context", "context_reserve", "chat_template_kwargs", "cache_prompt",
+    *samplers.NAMES,
 )
 
 

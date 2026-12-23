@@ -8,6 +8,7 @@ from typing import Annotated, Any, Literal, Optional, Union
 
 from pydantic import BaseModel, Field, StrictBool, field_validator
 
+from localm.inference import samplers
 from localm.inference.backends.base import (
     AUDIO_CPU_FALLBACK_STATUS, GROWING_CONTEXT_STATUS, LOADING_MODEL_STATUS,
     VISION_CPU_FALLBACK_STATUS, WAITING_FOR_MODEL_STATUS)
@@ -171,12 +172,38 @@ class SamplingFields(BaseModel):
     frequency_penalty: Optional[float] = Field(None, ge=-2.0, le=2.0, allow_inf_nan=False)
     # Drops tokens whose probability is below min_p times the top token's.
     min_p: Optional[float] = Field(None, ge=0.0, le=1.0, allow_inf_nan=False)
+    # The optional samplers (localm.inference.samplers), with the names and
+    # meanings of llama.cpp's server. All are off unless set.
+    dry_multiplier: Optional[float] = Field(None, ge=0.0, allow_inf_nan=False)
+    dry_base: Optional[float] = Field(None, allow_inf_nan=False)
+    dry_allowed_length: Optional[int] = Field(None, ge=0, le=2147483647)
+    dry_penalty_last_n: Optional[int] = Field(None, ge=-1, le=2147483647)
+    dry_sequence_breakers: Optional[list[str]] = None
+    top_n_sigma: Optional[float] = Field(None, allow_inf_nan=False)
+    typical_p: Optional[float] = Field(None, ge=0.0, le=1.0, allow_inf_nan=False)
+    xtc_probability: Optional[float] = Field(None, ge=0.0, le=1.0, allow_inf_nan=False)
+    xtc_threshold: Optional[float] = Field(None, ge=0.0, le=1.0, allow_inf_nan=False)
+    dynatemp_range: Optional[float] = Field(None, ge=0.0, allow_inf_nan=False)
+    dynatemp_exponent: Optional[float] = Field(None, ge=0.0, allow_inf_nan=False)
+    adaptive_target: Optional[float] = Field(None, le=1.0, allow_inf_nan=False)
+    adaptive_decay: Optional[float] = Field(None, ge=0.0, le=0.99, allow_inf_nan=False)
+    mirostat: Optional[int] = Field(None, ge=0, le=2)
+    mirostat_tau: Optional[float] = Field(None, ge=0.0, allow_inf_nan=False)
+    mirostat_eta: Optional[float] = Field(None, ge=0.0, allow_inf_nan=False)
     # ``{"include_usage": true}`` adds a final chunk with empty ``choices`` and
     # the usage, before ``[DONE]``.
     stream_options: Optional[Any] = None
     # Choices per request: only 1 is served.
     n: Optional[int] = None
     logit_bias: Optional[Any] = None
+
+    @field_validator("dry_sequence_breakers")
+    @classmethod
+    def _breakers_are_usable(cls, v):
+        problem = None if v is None else samplers.breakers_problem(v)
+        if problem:
+            raise ValueError(problem)
+        return v
 
 
 class CompletionRequest(SamplingFields):

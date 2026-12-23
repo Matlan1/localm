@@ -146,7 +146,8 @@ def _finite_number(value: Any) -> TypeGuard[float]:
             and value == value and value not in (float("inf"), float("-inf")))
 
 
-_OPTION_PASSTHROUGH = ("temperature", "top_p", "top_k", "repeat_penalty", "seed")
+_OPTION_PASSTHROUGH = ("temperature", "top_p", "top_k", "repeat_penalty", "seed", "min_p",
+                       "typical_p", "mirostat", "mirostat_tau", "mirostat_eta")
 
 
 def options_to_fields(options: Optional[dict[str, Any]]

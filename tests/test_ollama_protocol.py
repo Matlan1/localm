@@ -47,11 +47,11 @@ def test_options_map_to_chat_fields():
     fields, stop, ignored = P.options_to_fields({
         "temperature": 0.2, "top_p": 0.9, "top_k": 40, "repeat_penalty": 1.1,
         "seed": 7, "num_predict": 64, "stop": ["</s>", ""],
-        "num_ctx": 8192, "mirostat": 2, "presence_penalty": None})
+        "num_ctx": 8192, "mirostat": 2, "num_thread": 4, "presence_penalty": None})
     assert fields == {"temperature": 0.2, "top_p": 0.9, "top_k": 40,
-                      "repeat_penalty": 1.1, "seed": 7, "max_tokens": 64}
+                      "repeat_penalty": 1.1, "seed": 7, "max_tokens": 64, "mirostat": 2}
     assert stop == ["</s>"]
-    assert ignored == ["mirostat", "num_ctx"]
+    assert ignored == ["num_ctx", "num_thread"]
 
 
 @pytest.mark.parametrize("num_predict", [-1, -2, 0, None])

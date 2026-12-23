@@ -31,6 +31,7 @@ from typing import (Any, Callable, Generator, Iterable, Iterator, Optional,
 from localm.native_stdio import CapturedNativeStdio as _CapturedStdio  # noqa: F401
 from localm.native_stdio import capture_native_stdio as _capture_stdio  # noqa: F401
 from localm.inference import pretokenizer_guard
+from localm.inference import samplers as sampler_table
 from localm.inference.backends.base import ContextCapacityExceededError, PerThread
 # Stop strings supplement llama_vocab_is_eog(); one definition for every backend.
 from localm.inference.backends.base import STOP_STRINGS as _STOP_STRINGS
@@ -1157,10 +1158,15 @@ def _build_sampler(
     grammar_triggers: Optional[list[str]] = None,
     penalty_freq: float = 0.0,
     penalty_present: float = 0.0,
+    samplers: Optional[dict[str, Any]] = None,
+    history: Sequence[int] = (),
+    window: int = 0,
 ) -> Any:
     """
     Construct a sampler chain:
-        [penalties] → top_k → top_p → min_p → temperature → dist
+        [penalties] → [DRY] → [top_n_sigma] → top_k → [typical] → top_p → min_p
+        → [XTC] → temperature (plain or dynamic) → dist (or adaptive-p)
+    With mirostat it is [penalties] → [DRY] → temperature → mirostat.
 
     With *grammar* the result is a :class:`_GrammarSampler` holding that chain
     and the grammar sampler beside it; without one it is the bare chain. Sample
@@ -1172,7 +1178,7 @@ def _build_sampler(
     and the DLL exports it - without it models prone to looping repeat the same
     marker lines until max_tokens. All three penalties look at the last 64
     sampled tokens. For temperature ≤ 0 greedy sampling replaces the
-    stochastic stages.
+    stochastic stages; penalties and DRY stay.
 
     Parameters
     ----------
@@ -1192,6 +1198,15 @@ def _build_sampler(
         become a strict constraint (a strict grammar stalls thinking models),
         and it must never silently become NO constraint either (the caller is
         told the reply matches a grammar it was never sampled against).
+    samplers:
+        The optional samplers in use, as ``samplers.Resolution.values``: every
+        value of each family in it. None or empty adds no stage. A family this
+        runtime cannot run raises :class:`UnsupportedInputError`.
+    history:
+        The prompt's token ids. Without a grammar, DRY counts the last of them
+        as said before.
+    window:
+        The context window in tokens, the most DRY looks back over.
     """
     from localm.inference.backends.base import (
         GRAMMAR_LAZY_NO_TRIGGERS_MESSAGE,
@@ -1262,12 +1277,18 @@ def _build_sampler(
             raise InvalidGrammarError(_INVALID_GRAMMAR_MSG)
     else:
         gsampler = None
-    beside = gsampler is not None and api.has_rejection_sampling()
+    extra = samplers or {}
+    # An adaptive-p sampler restarts its random numbers in a clone, and a grammar
+    # beside the chain clones the chain for every token. See
+    # test_adaptive_p_under_a_grammar_goes_on_with_its_random_numbers.
+    beside = (gsampler is not None and api.has_rejection_sampling()
+              and "adaptive_target" not in extra)
     if gsampler is not None and not beside:
-        from localm.debuglog import logger
-        logger.info("sampler: this llama build lacks %s; the grammar masks every "
-                    "candidate token at each step",
-                    ", ".join(api._REJECTION_SAMPLING_SYMBOLS))
+        if not api.has_rejection_sampling():
+            from localm.debuglog import logger
+            logger.info("sampler: this llama build lacks %s; the grammar masks every "
+                        "candidate token at each step",
+                        ", ".join(api._REJECTION_SAMPLING_SYMBOLS))
         api.llama_sampler_chain_add(chain, gsampler)
 
     def _refuse(exc: Exception) -> Exception:
@@ -1275,6 +1296,12 @@ def _build_sampler(
         if beside and gsampler is not None:
             api.llama_sampler_free(gsampler)
         return exc
+
+    if extra:
+        missing = [name for name in extra
+                   if sampler_table.family_of(name) not in api.supported_samplers()]
+        if missing:
+            raise _refuse(UnsupportedInputError(sampler_table.runtime_refusal(missing)))
 
     # Repetition penalty applies to greedy and stochastic sampling alike.
     # Newer builds take the vocabulary size as a leading argument; _api dispatches
@@ -1302,18 +1329,60 @@ def _build_sampler(
                     penalty_freq, penalty_present, n_vocab=n_vocab),
             )
 
+    if "dry_multiplier" in extra:
+        api.llama_sampler_chain_add(
+            chain, _dry_sampler(vocab, extra, () if grammar else history, window))
+
     if temperature <= 0.0:
         api.llama_sampler_chain_add(chain, api.llama_sampler_init_greedy())
+    elif "mirostat" in extra:
+        api.llama_sampler_chain_add(chain, api.llama_sampler_init_temp(temperature))
+        tau, eta = extra["mirostat_tau"], extra["mirostat_eta"]
+        api.llama_sampler_chain_add(chain, (
+            api.llama_sampler_init_mirostat_v2(seed, tau, eta) if extra["mirostat"] == 2
+            else api.llama_sampler_init_mirostat(
+                api.llama_vocab_n_tokens(vocab), seed, tau, eta)))
     else:
+        if "top_n_sigma" in extra:
+            api.llama_sampler_chain_add(
+                chain, api.llama_sampler_init_top_n_sigma(extra["top_n_sigma"]))
         api.llama_sampler_chain_add(chain, api.llama_sampler_init_top_k(top_k))
+        if "typical_p" in extra:
+            api.llama_sampler_chain_add(
+                chain, api.llama_sampler_init_typical(extra["typical_p"], 1))
         api.llama_sampler_chain_add(chain, api.llama_sampler_init_top_p(top_p, 1))
         api.llama_sampler_chain_add(chain, api.llama_sampler_init_min_p(min_p, 1))
-        api.llama_sampler_chain_add(chain, api.llama_sampler_init_temp(temperature))
-        api.llama_sampler_chain_add(chain, api.llama_sampler_init_dist(seed))
+        if "xtc_probability" in extra:
+            api.llama_sampler_chain_add(chain, api.llama_sampler_init_xtc(
+                extra["xtc_probability"], extra["xtc_threshold"], 1, seed))
+        api.llama_sampler_chain_add(chain, (
+            api.llama_sampler_init_temp_ext(temperature, extra["dynatemp_range"],
+                                            extra["dynatemp_exponent"])
+            if "dynatemp_range" in extra else api.llama_sampler_init_temp(temperature)))
+        api.llama_sampler_chain_add(chain, (
+            api.llama_sampler_init_adaptive_p(extra["adaptive_target"],
+                                              extra["adaptive_decay"], seed)
+            if "adaptive_target" in extra else api.llama_sampler_init_dist(seed)))
 
     if beside:
         return _GrammarSampler(chain, gsampler)
     return chain
+
+
+def _dry_sampler(vocab: Any, values: dict[str, Any], history: Sequence[int],
+                 window: int) -> Any:
+    """The DRY stage for *values* (the ``dry_*`` fields), told the last tokens of
+    *history*. It looks back over at most *window* tokens, and over all of them
+    for ``samplers.WHOLE_WINDOW``."""
+    last_n = values["dry_penalty_last_n"]
+    if last_n < 0 or last_n > window:
+        last_n = window
+    dry = api.llama_sampler_init_dry(
+        vocab, values["dry_multiplier"], values["dry_base"], values["dry_allowed_length"],
+        last_n, list(values["dry_sequence_breakers"]), window)
+    for token in history[-last_n:] if last_n else ():
+        api.llama_sampler_accept(dry, token)
+    return dry
 
 
 class _GrammarSampler:
@@ -2732,7 +2801,7 @@ class LlamaCpp:
         """
         Yield generated token ids one at a time. *sampling* holds extra
         :func:`_build_sampler` keywords (``min_p``, ``penalty_freq``,
-        ``penalty_present``). With *logprobs* every id is a
+        ``penalty_present``, ``samplers``). With *logprobs* every id is a
         :class:`._logprobs.ScoredToken` carrying that many alternatives.
 
         KV cache strategy: when this llama.cpp build exports the
@@ -2870,6 +2939,8 @@ class LlamaCpp:
                     grammar=grammar,
                     grammar_lazy=grammar_lazy,
                     grammar_triggers=grammar_triggers,
+                    history=prompt_tokens,
+                    window=self._whole_window(),
                     **(sampling or {}),
                 )
                 scorer = self._logprob_scorer(logprobs)
@@ -3415,6 +3486,7 @@ class LlamaCpp:
                     grammar=grammar,
                     grammar_lazy=grammar_lazy,
                     grammar_triggers=grammar_triggers,
+                    window=self._whole_window(),
                     **(sampling or {}),
                 )
                 scorer = self._logprob_scorer(logprobs)
@@ -3838,6 +3910,7 @@ class LlamaCpp:
                                 self._vision_kv = None
                                 pos, reused = self._prefill_vision(vprompt, needed)
                             encoded = self._mtmd.encode_count - encoded_before
+                            text_tokens = [t for c in vprompt.chunks for t in c.tokens or ()]
                         finally:
                             vprompt.free()
 
@@ -3859,6 +3932,8 @@ class LlamaCpp:
                     grammar=grammar,
                     grammar_lazy=grammar_lazy,
                     grammar_triggers=grammar_triggers,
+                    history=text_tokens,
+                    window=self._whole_window(),
                     **(sampling or {}),
                 )
                 scorer = self._logprob_scorer(logprobs)
@@ -4069,6 +4144,10 @@ class LlamaCpp:
                 f"shorten the conversation."
             )
         return min(max_new_tokens, room)
+
+    def _whole_window(self) -> int:
+        """The most tokens a conversation can come to in this model's context."""
+        return max(int(self._n_ctx_max or 0), int(self._ctx_capacity or 0))
 
     def _budget_cut(self, n_prompt: int, max_new_tokens: int) -> int:
         """The context a reply of *max_new_tokens* tokens to a prompt of
@@ -4999,6 +5078,8 @@ class LlamaCpp:
             grammar=grammar,
             grammar_lazy=grammar_lazy,
             grammar_triggers=grammar_triggers,
+            history=prompt_tokens,
+            window=self._whole_window(),
             **(sampling or {}),
         )
         try:
@@ -6665,6 +6746,7 @@ class LlamaCpp:
         logprob_sink: Optional[list] = None,
         cache_prompt: bool = True,
         raw_prompt: Optional[str] = None,
+        samplers: Optional[dict] = None,
         **_ignored,
     ):
         """
@@ -6684,9 +6766,12 @@ class LlamaCpp:
         ignored.
 
         A diffusion language model answers through ``_generate_diffusion``,
-        which polls *should_stop* between denoising steps, and refuses a
-        non-zero *min_p*, *presence_penalty* or *frequency_penalty* with
-        :class:`UnsupportedInputError`.
+        which polls *should_stop* between denoising steps, and refuses
+        *samplers* and a non-zero *min_p*, *presence_penalty* or
+        *frequency_penalty* with :class:`UnsupportedInputError`.
+
+        *samplers* holds the optional samplers in use
+        (``samplers.Resolution.values``).
 
         With *logprobs* (0 to ``MAX_TOP_LOGPROBS``) and *logprob_sink* (a list),
         every generated token is scored against the logits row it was sampled
@@ -6724,6 +6809,12 @@ class LlamaCpp:
             raise UnsupportedInputError(
                 "min_p, presence_penalty and frequency_penalty cannot be applied "
                 "by a diffusion language model")
+        if samplers:
+            if self.is_diffusion:
+                from localm.inference.backends.base import UnsupportedInputError
+                raise UnsupportedInputError(
+                    f"{', '.join(samplers)} cannot be applied by a diffusion language model")
+            sampling["samplers"] = samplers
         if raw_prompt is not None:
             messages = [{"role": "user", "content": raw_prompt}]
         if self.is_encoder_decoder:

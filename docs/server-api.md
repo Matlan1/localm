@@ -91,6 +91,7 @@ plus localm request extras:
 | Field | Notes |
 |---|---|
 | `top_k`, `repeat_penalty`, `min_p` | extra sampling controls; `min_p` (0 to 1) drops tokens less likely than `min_p` times the most likely one. With no `repeat_penalty` a request uses the Repeat penalty setting (`repeat_penalty`, 1.1 by default), except a coding request, which uses the Coding repeat penalty setting (`coding_repeat_penalty`, 1.0 by default): any request with `tools` and a `tool_choice` other than `"none"`, from any client (chat clients included), or one answered by a code model (a name with `coder`, such as `*-Coder-*`, `deepseek-coder` or `starcoder`, or `codellama`, `codestral`, `devstral`, `codegemma`, `*-code-*`). A `repeat_penalty` the request sends is always used. Also on `POST /v1/completions` (by the model) and the Ollama, Anthropic and Responses routes. |
+| `dry_multiplier`, `xtc_probability`, `typical_p`, `top_n_sigma`, `dynatemp_range`, `adaptive_target`, `mirostat` and the fields that go with them | optional samplers, off by default; see [Optional samplers](#optional-samplers) |
 | `seed` | the sampling seed: the same seed repeats the same random choices (see [Behaviour notes](#behaviour-notes) for why a reply can still differ) |
 | `stop` | A string or a list of up to 16 strings (each up to 1024 characters). The reply is cut before the first match, the generation ends there, and `finish_reason` is `stop`. A stop sequence inside a model's `<think>` block is not applied. Also accepted by `POST /v1/completions`. |
 | `tools`, `tool_choice`, `parallel_tool_calls` | OpenAI function tools; see [Tool calling](#tool-calling). |
@@ -265,6 +266,35 @@ the CPU, or the draft model did not fit in VRAM beside it). The field is `null` 
 
 A message with role `developer` is read as `system`.
 
+#### Optional samplers
+
+Off unless a request sets them. The names and values are those of llama.cpp's
+server. They work on `/v1/chat/completions`, `/v1/completions` and `/v1/responses`;
+the Ollama options `typical_p` and `mirostat*` work too.
+
+| Fields | What it does | Off (the default) |
+|---|---|---|
+| `dry_multiplier`, with `dry_base` (1.75), `dry_allowed_length` (2), `dry_penalty_last_n` (64), `dry_sequence_breakers` (`["\n", ":", "\"", "*"]`) | DRY: stops the model from repeating phrases. It looks back over `dry_penalty_last_n` tokens of the prompt and the reply, at most the context window; -1 means all of it. With a grammar it does not count the prompt. | `dry_multiplier: 0` |
+| `xtc_probability`, with `xtc_threshold` (0.1) | XTC: now and then skips the most likely words, for less predictable text | `xtc_probability: 0` |
+| `typical_p` | keeps words of ordinary likelihood | `typical_p: 1` |
+| `top_n_sigma` | keeps the words close to the most likely one | `top_n_sigma: -1` |
+| `dynatemp_range`, with `dynatemp_exponent` (1) | dynamic temperature: between `temperature` minus and plus the range, higher where the model is unsure | `dynatemp_range: 0` |
+| `adaptive_target`, with `adaptive_decay` (0.9) | adaptive-p: prefers words near a chosen likelihood. The target alone switches it on. | `adaptive_target: -1` |
+| `mirostat` (1 or 2), with `mirostat_tau` (5), `mirostat_eta` (0.1) | keeps the surprise of the text at a steady level | `mirostat: 0` |
+
+- **What was used:** when a request sets one, the response header
+  `X-Localm-Samplers` says so as JSON: `{"used": ["dry"], "skipped": {"xtc": "temperature"}}`.
+  A streamed reply that opened early carries it in `localm_headers`.
+- **Temperature 0:** the most likely word always wins, so only DRY has an effect. The
+  others are listed under `skipped` with the reason `temperature`.
+- **Mirostat** chooses the words by itself. `top_k`, `top_p` and `min_p` then have no
+  effect (reason `mirostat`), DRY and the penalties do. Together with XTC, `typical_p`,
+  `top_n_sigma`, `dynatemp_range` or `adaptive_target` the request is a 400.
+- **Models:** GGUF models can use all of them. A Hugging Face model can use `typical_p`; an
+  ExLlama or text diffusion model none. A field the model or the installed llama.cpp
+  runtime cannot use is a 400 that names it. DRY needs a runtime that
+  `localm setup-llama` installed.
+
 #### Log probabilities
 
 `logprobs: true` returns the log probability of each token of the reply's
@@ -397,7 +427,7 @@ had>, "detail": "<reason>"}` (a refusal while preparing puts it on the final
 chunk too). A generation that fails before any text, with a status in the
 table above, carries `localm_error` on its error chunk the same way. The
 response headers of an early-opened stream (`X-Localm-Memory`,
-`X-Localm-Model-Routing`, `X-Localm-Context-Compacted`) cannot be set once it is
+`X-Localm-Model-Routing`, `X-Localm-Context-Compacted`, `X-Localm-Samplers`) cannot be set once it is
 open; they arrive in one chunk with an empty `delta` and a `localm_headers`
 object, sent before the reply.
 
@@ -574,7 +604,7 @@ here. A reply generated without its grammar carries `localm_grammar: "dropped"`
 as on chat. Its usage block is narrower than chat's - see the table above.
 `prompt` is one string, or a list holding exactly one string. `echo: true`
 starts the reply text with the prompt, once. `presence_penalty`, `frequency_penalty`,
-`min_p` and `stream_options` work as on chat. `logprobs` (0 to 20) returns the
+`min_p`, the [optional samplers](#optional-samplers) and `stream_options` work as on chat. `logprobs` (0 to 20) returns the
 legacy `logprobs` object for a GGUF model: `tokens`, `token_logprobs`,
 `top_logprobs` (each a map of the most likely tokens, always including the
 sampled one) and `text_offset` (where each token starts in `text`); a streamed
@@ -657,7 +687,7 @@ tool calling, structured output and the response headers work the same way.
 | `include` | `reasoning.encrypted_content` and the built-in tool entries (`file_search_call.results`, `web_search_call.results`, `web_search_call.action.sources`, `message.input_image.image_url`, `computer_call_output.output.image_url`, `code_interpreter_call.outputs`) are accepted with no effect; a reasoning item carries no encrypted content. `message.output_text.logprobs` returns the log probabilities of the reply's text (see `top_logprobs` below). Any other value is a 400. |
 | `truncation` | `auto` or `disabled`; either way an over-long conversation is compacted as on chat. |
 | `metadata`, `user`, `prompt_cache_key`, `safety_identifier`, `service_tier`, `max_tool_calls` | Accepted; `metadata` is echoed, the rest have no effect. |
-| localm chat fields | `top_k`, `min_p`, `repeat_penalty`, `presence_penalty`, `frequency_penalty`, `seed`, `stop`, `grammar` (with `grammar_lazy`, `grammar_triggers`), `required_capabilities`, `pin_model`, `min_context`, `chat_template_kwargs` and `cache_prompt` (for example through an SDK's `extra_body`) are applied as on `/v1/chat/completions`; a reply generated without its grammar carries `localm_grammar: "dropped"` on the Response object (streamed, on the one in `response.completed` or `response.incomplete`). Other unknown fields have no effect and are named in the debug log. |
+| localm chat fields | `top_k`, `min_p`, the [optional samplers](#optional-samplers), `repeat_penalty`, `presence_penalty`, `frequency_penalty`, `seed`, `stop`, `grammar` (with `grammar_lazy`, `grammar_triggers`), `required_capabilities`, `pin_model`, `min_context`, `chat_template_kwargs` and `cache_prompt` (for example through an SDK's `extra_body`) are applied as on `/v1/chat/completions`; a reply generated without its grammar carries `localm_grammar: "dropped"` on the Response object (streamed, on the one in `response.completed` or `response.incomplete`). Other unknown fields have no effect and are named in the debug log. |
 | `top_logprobs` | 0 to 20, anything else is a 400. With `include: ["message.output_text.logprobs"]`, each token of the reply's text comes with that many of the most likely alternatives in the `output_text` part's `logprobs` (and, streamed, in each `response.output_text.delta` event, holding the entries the chat stream sent with that piece of text, so a token split across two deltas comes with the first, and in the `response.output_text.done` event, which carries all of them), in the shape of [Log probabilities](#log-probabilities): `token`, `logprob`, `bytes`, `top_logprobs`. Without the `include` it has no effect and `logprobs` stays `[]`. The rules and limits are the chat route's: a GGUF model reports them, and a model that cannot (or a streamed request while a plugin rewrites the stream) is a 400 naming the model; a reply a chat plugin rewrote comes back with `logprobs: []`. |
 | `background`, `conversation`, `prompt`, `text.verbosity` other than `medium` | A 400 naming the field. |
 
