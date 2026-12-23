@@ -33,7 +33,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 _ENV_VAR = "LOCALM_DEBUG"
 
@@ -281,10 +281,17 @@ class _RingBufferHandler(logging.Handler):
                 formatter = self.formatter or logging.Formatter()
                 exc_text = typedtext.clean_trace(
                     formatter.formatException(record.exc_info))
-            self._buf.append(_clip_record(render(record), exc_text))
+            self.keep(_clip_record(render(record), exc_text))
         except Exception:
             # A logging handler must never raise into the code that logged.
             self.handleError(record)
+
+    def keep(self, entry: str) -> None:
+        """Append *entry* and hand it to the sink of ``set_activity_sink``."""
+        with _activity_lock:
+            self._buf.append(entry)
+            if _activity_sink is not None:
+                _activity_sink(entry)
 
     def snapshot(self) -> list:
         return list(self._buf)
@@ -633,6 +640,22 @@ def install_ring_buffer(capacity: int = _RING_CAPACITY) -> bool:
     _ring_handler = handler
     load_ring_buffer()
     return True
+
+
+_activity_lock = threading.Lock()
+_activity_sink: Optional[Callable[[str], None]] = None
+
+
+def set_activity_sink(sink: Optional[Callable[[str], None]]) -> None:
+    """Give *sink* the recent-activity entries there are, then every later one as it is
+    added; None ends it. *sink* must not wait or log: it is called on the logging
+    thread."""
+    global _activity_sink
+    with _activity_lock:
+        _activity_sink = sink
+        if sink is not None:
+            for entry in recent_activity():
+                sink(entry)
 
 
 def recent_activity() -> list:
@@ -1091,7 +1114,7 @@ def record_native_line(text: str) -> None:
         return
     from localm import typedtext
     stamp = time.strftime("%Y-%m-%d %H:%M:%S")
-    _ring_handler._buf.append(
+    _ring_handler.keep(
         _clip_record(f"{stamp} INFO    localm.native: {typedtext.clean(text)}"))
 
 
