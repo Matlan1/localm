@@ -5,14 +5,18 @@ import json
 import logging
 import os
 import re
+import subprocess
+import sys
 import threading
 import time
-from types import SimpleNamespace
+from pathlib import Path
 
 import pytest
 
 from localm import bugreport, debuglog, instances
 from localm.bugreport import activity, assembly, crash_recovery
+
+ROOT = Path(__file__).resolve().parents[1]
 
 _FATAL = "Windows fatal exception: access violation\n\nThread 0x1 (most recent call first):\n"
 
@@ -102,24 +106,38 @@ def test_the_config_route_asks_at_once():
             < source.index("set_credentials, cred_updates"))
 
 
-def test_a_line_logged_while_the_file_is_written_does_not_lock_the_log(
-        tmp_path, run_dir, monkeypatch):
-    real = activity._audit()
+_LOCK = '''
+import os, sys, threading, time
+from pathlib import Path
+from localm import config, debuglog
+from localm.bugreport import activity
+debuglog.install_ring_buffer()
+path = Path(sys.argv[1], "a.log")
+settings = Path(config.CONFIG_FILE)
+settings.write_text('{"mode": "full"}', encoding="utf-8")
+activity.start(path)
+debuglog.logger.info("first")
+time.sleep(1.2)
+settings.write_text(sys.argv[2], encoding="utf-8")
+debuglog.logger.info("second")
+time.sleep(1.2)
+done = threading.Event()
+threading.Thread(target=lambda: (debuglog.logger.info("third"), done.set()), daemon=True).start()
+print("logging goes on" if done.wait(10) else "logging is locked", flush=True)
+os._exit(0)
+'''
 
-    def allowed(**kw):
-        debuglog.logger.warning("logged while asking for the mode")
-        return real.diagnostics_allowed(**kw)
 
-    bugreport.arm_crash_guard(home=tmp_path, instance_id="i1")
-    monkeypatch.setattr(activity, "_audit", lambda: SimpleNamespace(
-        diagnostics_allowed=allowed, request_is_privacy=real.request_is_privacy))
-    activity.recheck()
-    assert _written(_file(run_dir), "logged while asking for the mode")
-    done = threading.Event()
-    threading.Thread(target=lambda: (debuglog.logger.info("from another thread"), done.set()),
-                     daemon=True).start()
-    assert done.wait(5)
-    assert _written(_file(run_dir), "from another thread")
+@pytest.mark.parametrize("settings", ['{"mode": "full",', '{"mode": "full", "a_newer_key": 1}'],
+                         ids=["damaged settings", "an unknown setting"])
+def test_a_warning_of_the_settings_does_not_lock_the_log(tmp_path, settings):
+    """The settings are read while the file is written, and that reading logs. In a process
+    of its own: one whose log is locked does not end by itself."""
+    env = {k: v for k, v in os.environ.items() if k not in ("LOCALM_MODE", "LOCALM_KEEP_DIAGNOSTICS")}
+    done = subprocess.run([sys.executable, "-c", _LOCK, str(tmp_path), settings], cwd=ROOT,
+                          env=dict(env, LOCALM_HOME=str(tmp_path)), capture_output=True,
+                          text=True, timeout=60)
+    assert done.stdout.strip().endswith("logging goes on"), done.stdout + done.stderr[-1500:]
 
 
 def test_the_file_stays_while_stopping_and_goes_at_the_end(tmp_path, run_dir):
