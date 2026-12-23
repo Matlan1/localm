@@ -14,7 +14,7 @@ Run localm bug-report --send to send it now (no GitHub account needed) - or emai
 Sorry - asked.
 A bug report was saved (edit it before sending): <REPORT>
 How would you like to send it (edit the file first if you want)?
-  [1] Send to the maintainer now  (uploads the report - no GitHub account needed)
+  [1] Send to the maintainer now  (public: 1958 characters in the issue - no GitHub account needed)
   [2] Email the maintainer  (opens your mail app, works anywhere)
   [3] I'll send it myself   (Discord / email to {{MAINTAINER_EMAIL}})
   [Enter] not now
