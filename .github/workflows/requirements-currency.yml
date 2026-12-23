@@ -38,7 +38,7 @@ on:
       - "scripts/check_ci_requirements.py"
       - ".github/workflows/requirements-currency.yml"
   schedule:
-    - cron: "17 5 * * 4"
+    - cron: "37 0 * * 4"
   workflow_dispatch:
 
 permissions:

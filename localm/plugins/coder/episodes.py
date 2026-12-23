@@ -51,7 +51,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from localm.jsonl import dumps_line, dumps_lines, split_jsonl
-from localm.storekit import NamespaceLockRegistry
+from localm.storekit import NamespaceLockRegistry, retry_refused
 
 from localm.textguard import compose, compose_join, untrusted_span
 
@@ -386,8 +386,8 @@ class EpisodeStore:
             if af.is_file():
                 # split_jsonl, NOT str.splitlines(): the archive is delimited by
                 # line feed only.
-                prior = [ln for ln in split_jsonl(af.read_text(encoding="utf-8"))
-                         if ln.strip()]
+                text = retry_refused(lambda: af.read_text(encoding="utf-8"), path=af)
+                prior = [ln for ln in split_jsonl(text) if ln.strip()]
             now = time.time()
             # dumps_line, NOT json.dumps: escapes the same line-break-alikes on the
             # way out, so an archived episode cannot be split by a line reader.
@@ -428,7 +428,7 @@ class EpisodeStore:
         if not af.is_file():
             return []
         try:
-            text = af.read_text(encoding="utf-8")
+            text = retry_refused(lambda: af.read_text(encoding="utf-8"), path=af)
         except FileNotFoundError:
             return []                    # removed between the check and the read
         except OSError as e:

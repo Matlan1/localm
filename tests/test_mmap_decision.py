@@ -1092,6 +1092,7 @@ class TestRuntimeLazyGate:
     @pytest.mark.parametrize("build,expected", [
         ("b13029", True), ("b1400", True), ("b1400-cpu-b13029", True),
         ("b13361", True), ("b13170", True), ("b1404", True), ("b1404-cpu-b13170", True),
+        ("b1415", True), ("b1415-cpu-b13614", True), ("b1415-cpu-b13170", False),
         ("b13360", False), ("b1404-cpu-b13361", False), ("b13030", False), ("b20000", False), ("b10653", False), ("b1399", False),
         ("b1288", False), ("b1400-cpu-b13030", False), ("latest", False),
         ("garbage", False), ("", False)])
@@ -1107,6 +1108,7 @@ class TestRuntimeLazyGate:
         ("cpu", "b13361"), ("vulkan", "b13361"), ("cuda", "b13361"), ("hip", "b13361"),
         ("sycl", "b13361"), ("metal", "b13361"), ("cpu", "b13170"),
         ("amd-rocm", "b1404"), ("amd-rocm", "b1404-cpu-b13170"),
+        ("amd-rocm", "b1415-cpu-b13614"),
         ("vulkan", "b13029"), ("amd-rocm", "b1400-cpu-b13029")])
     def test_the_marker_every_pinned_backend_writes_is_read_back(self, tmp_path, backend, build):
         from localm.setup_llama import _record_provisioned_backend

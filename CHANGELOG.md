@@ -53,6 +53,7 @@ permanent public record of what shipped and are never rewritten; the in-progress
 - A bug report keeps the whole error trace and the whole log, also for a log of many megabytes. The report tools used when LocaLM cannot start keep the whole error trace and as much of the log as the bug-report server takes, errors first.
 - On Windows the debug log no longer loses lines when several LocaLM processes write it at once, and model token numbers in it are no longer shown as removed secrets.
 - **Security: a request can no longer end up with more than its key allows.** What a key may do, and whose data it reaches, is now decided once, when the request arrives.
+- On Windows, a few records could now and then be lost: the files you chose to keep after a repair, the install record, a coder lesson's recovery copy, the temporary-folder setting, a running ComfyUI's record and a workflow's model names are now read reliably, and erasing the coder's memory is no longer reported as done when it could not be checked.
 
 ## [0.3.6] - 2026-12-16
 

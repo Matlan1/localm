@@ -577,6 +577,7 @@ def checklist(cand: Candidate) -> str:
         "       tests/test_setup_llama_backends.py tests/test_setup_llama_contract.py",
         "       tests/test_llamacpp_abi.py tests/test_check_llama_abi.py",
         "       tests/test_bump_rocm_pin.py tests/test_confirm_rocm_runtime.py",
+        "       tests/test_mmap_lazy_tensors.py tests/test_mmap_decision.py",
         "  3. docs/llamacpp-binding.md names the bundled build and its struct layouts:",
         "       update it when the layout generation changed",
         "  4. CHANGELOG.md, [Unreleased]: one bullet, the bundled AMD (ROCm) runtime moved",
@@ -584,6 +585,11 @@ def checklist(cand: Candidate) -> str:
         "       must report the pin as current",
         "  6. python scripts/check_llama_log_contract.py --model <a small .gguf>",
         "       must pass: the context-growth gate parses llama.cpp's compute buffer line",
+        "  7. localm/model_manager/gguf.py LAZY_CHECKED_BUILDS: read lazy_read::add and",
+        f"       the TENSOR_READ_LAZY architectures at {cand.cpu_tag}, then add the new tag",
+        "       and build id there and in the two mmap tests of step 2",
+        "  8. compare MTP_GRAPH_ARCHITECTURES with refresh() of",
+        f"       scripts/check_mtp_arch_allowlist.py at {cand.cpu_tag}",
     ])
 
 
