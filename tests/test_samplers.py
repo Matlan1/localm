@@ -120,6 +120,15 @@ def test_unusable_breakers_are_named(bad):
     assert S.breakers_problem(bad)
 
 
+def test_repeated_breakers_reach_the_model_once_and_a_huge_list_is_refused(home):  # noqa: F811
+    served = _served()
+    r = served.chat(dry_multiplier=0.8, dry_sequence_breakers=["b", "a", "b"] * 341)
+    assert r.status_code == 200
+    assert _sent(served)["dry_sequence_breakers"] == ["b", "a"]
+    r = served.chat(dry_multiplier=0.8, dry_sequence_breakers=["a"] * 1025)
+    assert r.status_code == 422 and "at most 1024 texts" in r.text
+
+
 def test_usable_breakers_pass():
     assert S.breakers_problem([]) is None
     assert S.breakers_problem(["\n"] * 100 + ["x" * 40]) is None

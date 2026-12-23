@@ -19,6 +19,8 @@ from typing import Any, Iterable, Mapping, Optional
 INT32_MAX = 2147483647
 MAX_BREAKERS = 64
 MAX_BREAKER_BYTES = 40
+# Entries a list of breakers may have, repeats included.
+MAX_BREAKER_ENTRIES = 1024
 DRY_BREAKERS = ("\n", ":", '"', "*")
 DRY_BASE = 1.75
 
@@ -109,6 +111,8 @@ def breakers_problem(breakers: Any) -> Optional[str]:
     """What is wrong with a ``dry_sequence_breakers`` value, or None."""
     if not isinstance(breakers, (list, tuple)):
         return "must be a list of texts"
+    if len(breakers) > MAX_BREAKER_ENTRIES:
+        return f"can hold at most {MAX_BREAKER_ENTRIES} texts"
     if len(set(map(str, breakers))) > MAX_BREAKERS:
         return f"can hold at most {MAX_BREAKERS} different texts"
     for text in breakers:
@@ -123,13 +127,16 @@ def breakers_problem(breakers: Any) -> Optional[str]:
 
 def families_in_use(requested: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
     """Each family that *requested* switches on, in chain order, with all its
-    values: the requested ones and the defaults for the rest."""
+    values: the requested ones, each breaker once in the order given, and the
+    defaults for the rest."""
     out: dict[str, dict[str, Any]] = {}
     for family in FAMILIES:
         values = {}
         for name, value in VALUES.items():
             if value.family == family:
                 given = requested.get(name)
+                if name == "dry_sequence_breakers" and given is not None:
+                    given = list(dict.fromkeys(given))
                 values[name] = value.default if given is None else given
         if _is_on(family, values):
             if family == "dry" and not values["dry_base"] >= 1.0:
