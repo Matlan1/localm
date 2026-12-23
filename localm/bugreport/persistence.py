@@ -55,7 +55,9 @@ def split_for_upload(path: Optional[Path], text: str) -> tuple:
     if sections is None:
         return text, []
     body, files = layout.upload_parts(sections)
-    return body, [Attachment(name, "text", "text/plain", data, report_bytes_digest(data), 0,
+    if not files and body.rstrip("\n") == _strip_report_footer(text).rstrip("\n"):
+        return text, []
+    return body.rstrip("\n"), [Attachment(name, "text", "text/plain", data, report_bytes_digest(data), 0,
                              "a part of the report") for name, data in files]
 
 
@@ -111,7 +113,7 @@ def report_sections(path: Path, text: str) -> Optional[list]:
         return layout.split(layout.repair(_strip_report_footer(text), kept), kept) or None
     except FileNotFoundError:
         return None
-    except (OSError, ValueError, KeyError, TypeError) as e:
+    except (OSError, ValueError, KeyError, TypeError, RecursionError) as e:
         from localm.debuglog import logger
         logger.warning("bug report: the headings of %s could not be read (%s), so it is one "
                        "text", path.name, type(e).__name__)

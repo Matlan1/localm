@@ -731,13 +731,13 @@ def test_concurrent_save_user_report_calls_never_overlap(tmp_path, monkeypatch):
     overlap_detected = threading.Event()
     real_save_report = bugreport.save_report
 
-    def _instrumented_save_report(text, when=None):
+    def _instrumented_save_report(text, when=None, **kw):
         if in_critical_section.is_set():
             overlap_detected.set()
         in_critical_section.set()
         try:
             time.sleep(0.05)
-            return real_save_report(text, when=when)
+            return real_save_report(text, when=when, **kw)
         finally:
             in_critical_section.clear()
 
@@ -1200,7 +1200,7 @@ def test_report_failure_sends_edited_file_not_original(tmp_path, monkeypatch):
     monkeypatch.setattr("localm.config.home_dir", lambda: tmp_path)
     edited = tmp_path / "bug-reports" / "edited.md"
 
-    def fake_save(text, when=None):
+    def fake_save(text, when=None, **kw):
         edited.parent.mkdir(parents=True, exist_ok=True)
         edited.write_text("EDITED REPORT BODY", encoding="utf-8")
         return edited

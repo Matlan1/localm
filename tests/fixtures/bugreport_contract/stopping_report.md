@@ -67,7 +67,9 @@ Thread 0x00007f00 (most recent call first):
 ```
 ... (1 debug record(s) withheld - chat content is never included in a bug report) ...
 2026-10-09 11:59:00,001 INFO     localm: server start on <host>.local:8765
-2026-10-09 11:59:01,300 INFO     localm.http: GET /api/stats 200 3ms  (repeated 3x, 2026-10-09 11:59:01 .. 2026-10-09 11:59:01)
+2026-10-09 11:59:01,100 INFO     localm.http: GET /api/stats 200 1ms
+2026-10-09 11:59:01,200 INFO     localm.http: GET /api/stats 200 2ms
+2026-10-09 11:59:01,300 INFO     localm.http: GET /api/stats 200 3ms
 2026-10-09 11:59:02,003 WARNING  localm.net: GET http://<redacted>@<host>.local/?api_key=<redacted> failed for ~/models/private-model.gguf
 2026-10-09 11:59:03,004 ERROR    localm.engine: load failed
 Traceback (most recent call last):
