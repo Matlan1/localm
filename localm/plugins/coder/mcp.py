@@ -217,7 +217,10 @@ class MCPServer:
                    if sys.platform == "win32" else {"process_group": 0}),
             )
         except FileNotFoundError as e:
-            raise MCPError(f"MCP server '{self.name}': command not found: {self.command}") from e
+            from localm import sysprog
+            hint = sysprog.folder_hint([self.command], self.cwd or os.getcwd())
+            raise MCPError(f"MCP server '{self.name}': command not found: {self.command}"
+                           f"{'; ' + hint if hint else ''}") from e
         except OSError as e:
             raise MCPError(
                 f"MCP server '{self.name}': {self.command} could not be started: {e}") from e

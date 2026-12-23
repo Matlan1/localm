@@ -120,3 +120,24 @@ test("every key the two plugin pages name is in the English catalog", () => {
   assert.ok(seen > 100, `expected the pages' keys, found ${seen}`);
   assert.deepEqual(missing, []);
 });
+
+test("a language switch asks no knowledge route while the plugin is off", async () => {
+  for (const active of [false, true]) {
+    const asked = [];
+    const { window: win } = loadAppWithPages({
+      fetchImpl: async (url) => {
+        const u = String(url);
+        asked.push(u);
+        const cat = /\/i18n\/(\w+)\.json/.exec(u);
+        if (cat) return reply(JSON.parse(readFileSync(file(`gui/static/i18n/${cat[1]}.json`), "utf-8")));
+        if (u.includes("/api/capabilities")) return reply({ plugins: [{ name: "rag", active }] });
+        return reply({ plugins: [], conversations: [], collections: [] });
+      },
+    });
+    runScript(win, "refreshPluginCommands();");
+    await settle();
+    asked.length = 0;
+    await switchTo(win, "de");
+    assert.equal(asked.some((u) => u.includes("/api/rag/")), active, `rag active: ${active}`);
+  }
+});

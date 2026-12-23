@@ -249,7 +249,7 @@ def test_the_memory_job_fails_when_the_model_call_raises(memhome):
     with pytest.raises(RuntimeError) as ei:
         runner._run_memory(_memory_job(), engine=_Engine())
     msg = str(ei.value)
-    assert "memory synthesis failed" in msg and "evicted" in msg
+    assert "Memory synthesis failed" in msg and "evicted" in msg
     assert "no new durable facts" not in msg
 
     record = runner.run_job(_memory_job(), engine=_Engine())

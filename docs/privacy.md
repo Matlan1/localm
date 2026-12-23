@@ -288,7 +288,8 @@ which models:
   that keep two localm processes from loading models at once (`run/gpu-lease/`), the
   address and id of a private ComfyUI job in progress and the name of a History file that
   could not be deleted yet (`run/private-media/`), and the
-  crash marker of the running server, removed at a normal stop.
+  crash marker of the running server, removed at a normal stop. While diagnostics are
+  kept (section 2), a crash trace and the server's last activity lie beside it.
 - **Caches.** `<data dir>/cache/` holds what the GPU driver compiles for a model
   (`cache/comgr` on AMD ROCm) and package and download caches. On AMD ROCm the driver
   also makes empty `comgr-<pid>-...` folders in the temp folder; localm removes those of
@@ -399,6 +400,27 @@ including it. The report also carries the PC's memory and GPU memory and what th
 server is doing at the moment it is made. On Windows, a report about a crash also
 names the module and offset Windows recorded for it in its Application event log.
 
+### The last activity of a run that crashed
+
+While diagnostics are kept (`log` and `full` mode, or "Keep diagnostics" in privacy
+mode), the running server writes its recent activity to
+`<data dir>/run/server-crash-activity.<id>.log`, so that the report after a crash can
+show what it did last. These are the lines of the in-memory activity list: operational
+lines, never chat content, and nothing of a request made in privacy mode unless "Keep
+diagnostics" is on. The file holds at most 128 KB. It is deleted at a normal stop, when
+the next start has read it for a report, and when privacy mode is switched on: at once
+from the Settings page, and with the server's next activity line when you change the
+mode in a terminal. In privacy mode without "Keep diagnostics" it is never written.
+
+### What Linux recorded about a crash
+
+Many Linux systems keep a record of every program that crashes. When the server or one
+of its model processes crashes while diagnostics are kept, localm asks for that record
+with `coredumpctl` and takes one thing from it: the calls the crashed thread was in, by
+function, library and offset, at most 40. No command line, user name or computer name is
+taken. localm neither turns the system's crash files on nor writes a memory dump. When there
+is nothing to read, the report or the log says why.
+
 | `LOCALM_HANG_WATCHDOG` | Behaviour |
 | --- | --- |
 | unset (default) | On in `log`/`full` mode, and in `privacy` mode only when "Keep diagnostics" is on. Off in privacy mode otherwise (no automatic trace). |
@@ -451,6 +473,7 @@ report needs, even in privacy mode:
 - the hang watchdog trace,
 - the crash/restart breadcrumb log (`pre_restart.log` + the in-memory activity
   ring),
+- the last activity of the running server, for a report after a crash,
 - the bug report localm saves on its own when it hits an unexpected error, and
 - a debug log (operational lines only).
 

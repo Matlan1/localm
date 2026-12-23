@@ -10,7 +10,7 @@ from localm.media.acestep_v1 import V1BudgetRefused, V1Cancelled
 
 def fake_job(mode, payload, cache, on_event, cancel_check):
     """``ok`` writes a tone, ``slow`` runs until cancelled, ``slow-ignore`` runs until killed,
-    ``exit`` ends the process, ``budget`` refuses, ``chatty`` reports progress for 2.5 s before
+    ``exit`` ends the process, ``fault`` ends it by a native abort, ``budget`` refuses, ``chatty`` reports progress for 2.5 s before
     it finishes, ``silent`` says nothing for 30 s."""
     import numpy as np
 
@@ -18,6 +18,8 @@ def fake_job(mode, payload, cache, on_event, cancel_check):
 
     if mode == "exit":
         os._exit(134)
+    if mode == "fault":
+        os.abort()
     if mode == "silent":
         time.sleep(30)
     if mode == "chatty":
