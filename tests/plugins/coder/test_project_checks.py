@@ -26,7 +26,13 @@ from localm.plugins.coder.sessions import CoderSession, SessionUnavailable
 from tests.plugins.coder.test_session_test_gate import _call, _make_agent, _run
 
 ALWAYS, SESSION, NEVER, NOT_NOW = (True, True), (True, False), (False, True), (False, False)
-_WRITE = _call("write_file", path="mod.py", content="x = 1\n")
+
+
+def _write(value: int) -> str:
+    return _call("write_file", path="mod.py", content=f"x = {value}\n")
+
+
+_WRITE = _write(1)
 
 
 @pytest.fixture(autouse=True)
@@ -98,7 +104,7 @@ def test_an_approved_write_asks_once_and_a_kept_yes_is_not_asked_again(project):
     person = _Person(ALWAYS)
     _run(_agent(project, person), "add x", [_WRITE])
     assert person.asked == [["the project's test command"]] and _runs(project) == 1
-    _run(_agent(project, _Person()), "add x", [_WRITE])
+    _run(_agent(project, _Person()), "change x", [_write(2)])
     assert _runs(project) == 2
 
 
@@ -122,19 +128,19 @@ def test_what_each_answer_does_now_and_in_the_next_session(project, said, runs, 
     first, second = _Person(said), _Person(NOT_NOW)
     agent = _agent(project, first)
     _run(agent, "add x", [_WRITE])
-    _run(agent, "add x", [_WRITE])
+    _run(agent, "change x", [_write(2)])
     assert len(first.asked) == 1 and _runs(project) == runs * 2
-    _run(_agent(project, second), "add x", [_WRITE])
+    _run(_agent(project, second), "change x", [_write(3)])
     assert bool(second.asked) is asked_again and _runs(project) == runs * 2
 
 
 def test_a_question_without_an_answer_keeps_nothing_and_comes_back_next_task(project):
     person = _Person(None, SESSION)
     agent = _agent(project, person)
-    _run(agent, "add x", [_WRITE, _WRITE])
+    _run(agent, "add x", [_WRITE, _write(2)])
     assert len(person.asked) == 1 and _runs(project) == 0
     assert checks_answer(project) is None and not agent.checks_session
-    _run(agent, "add x", [_WRITE])
+    _run(agent, "change x", [_write(3)])
     assert len(person.asked) == 2 and _runs(project) == 1
 
 
@@ -231,7 +237,7 @@ def test_a_session_that_confirms_every_run_keeps_its_question_per_run(project):
                    always_confirm={EXECUTES_PROJECT_CODE},
                    confirm_handler=lambda call, agent=None: calls.append(call.name) or True)
     _run(agent, "add x", [_WRITE])
-    _run(agent, "add x", [_WRITE])
+    _run(agent, "change x", [_write(2)])
     assert calls == ["run_hook", "run_hook"] and _runs(project) == 2
 
 
