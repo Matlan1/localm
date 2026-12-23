@@ -13,7 +13,7 @@ import { keyGateErrorText, loginWithKeyResult, modelCache } from "../app/models-
 import { showView } from "../app/tabs.js";
 import { nativeModelSelect } from "../app/native-models.js";
 import { applyServerTtsConfig, browserVoiceOverride, caps, capsReady, clearBrowserVoiceOverride, refreshBackendInfo, refreshPerfEstimate, reloadActiveModelAfterSave, syncIndexSpaceHint, syncPerfCtxHelp, ttsProvider } from "../app/settings-perf.js";
-import { adoptSettingsView, applySettingsView, paintSettingsViewFoot, paintSettingsViewNote, revealSettings, settingItemName, shortHelpFor, settingsViewStacked, setupSettingsViews, stackSettings, unstackSettings } from "../app/settings-views.js";
+import { adoptSettingsView, applySettingsView, paintSettingsViewFoot, paintSettingsViewNote, revealSettings, settingItemName, settingsViewChanges, shortHelpFor, settingsViewStacked, setupSettingsViews, stackSettings, unstackSettings } from "../app/settings-views.js";
 
 /* ================================================================ */
 /*  Settings page                                                    */
@@ -2265,6 +2265,7 @@ export async function refreshSettingsPage() {
   _renderWhenClean = false;
   $("gui-api-key").value = "";   // HttpOnly key is unreadable; field is for entry only
   const form = $("config-form");
+  const viewChanges = settingsViewChanges();
   let fields;
   try {
     const r = await fetch("/v1/config/schema", { headers: authHeaders() });
@@ -2332,7 +2333,7 @@ export async function refreshSettingsPage() {
   // Schema order, which is the display order the schema already documents.
   const ordered = [...sections.values()];
 
-  adoptSettingsView(fields);
+  adoptSettingsView(fields, viewChanges);
   unstackSettings($("settings-content"));
   form.replaceChildren();
   // The two update-behavior toggles (update_allow_prerelease,
