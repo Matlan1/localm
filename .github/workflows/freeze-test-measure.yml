@@ -6,9 +6,13 @@ permissions:
   contents: read
 jobs:
   measure:
-    name: freeze test, slowed recording
+    name: freeze test (${{ matrix.case }})
     runs-on: windows-latest
-    timeout-minutes: 40
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [normal, slowed, busy, every-second-lost, no-reading]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
@@ -33,6 +37,8 @@ jobs:
           pip install --no-deps --no-build-isolation -e .
       - name: Measure
         shell: python
+        env:
+          MEASURE_CASE: ${{ matrix.case }}
         run: |
           import json, os, pathlib, statistics, subprocess, sys, time
 
@@ -115,11 +121,15 @@ jobs:
                   bad.append(title)
 
           print("processors:", os.cpu_count())
-          run("new", 0, want="green")
-          run("new", 1, want="green")
-          run("new", 0, load=2 * os.cpu_count(), want="green")
-          run("new", 0, "every-second-lost", want="red")
-          run("new", 0, "no-reading", want="red")
+          case = os.environ["MEASURE_CASE"]
+          if case == "normal":
+              run("new", 0, want="green")
+          elif case == "slowed":
+              run("new", 1, want="green")
+          elif case == "busy":
+              run("new", 0, load=2 * os.cpu_count(), want="green")
+          else:
+              run("new", 0, case, want="red")
           print("\n===== result | expected | time | run")
           for row in rows:
               print(" | ".join(row))
