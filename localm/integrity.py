@@ -83,8 +83,9 @@ def _updates(create: bool) -> Path:
 
 
 def _read_json(path: Path):
+    from localm.storekit import retry_refused
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        return json.loads(retry_refused(lambda: path.read_text(encoding="utf-8"), path=path))
     except (OSError, ValueError, RecursionError):
         return None
 

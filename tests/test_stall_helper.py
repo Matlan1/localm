@@ -1020,7 +1020,8 @@ def test_a_stack_that_moves_is_given_only_as_far_as_both_readings_agree():
 
 
 _ENDING = '''
-import ctypes, random, sys, threading, time
+import ctypes, json, random, sys, threading, time
+from localm.inference import _stall_link as sl
 from localm.inference import _stall_watch as sw
 hold = (ctypes.PyDLL("kernel32").Sleep if sys.platform == "win32"
         else lambda ms: ctypes.PyDLL(None).usleep(ms * 1000))
@@ -1032,34 +1033,180 @@ def churn():
     while True:
         for _ in range(20):
             deep(random.randint(50, 700))
-for _ in range(4):
-    threading.Thread(target=churn, daemon=True).start()
 gate = threading.Event()
 def idle(n):
     return gate.wait() if n == 0 else idle(n - 1)
 for _ in range(30):
     threading.Thread(target=idle, args=(20,), daemon=True).start()
 sw._ev.desktop_probe = lambda *a, **k: {"note": "off"}
+sl._SILENT_BEATS = 400  # 20 s of beats
 seen = []
-w = sw.StallWatch(threshold=0.25, poll=0.05, heartbeat_gap=lambda: None,
+w = sw.StallWatch(threshold=1.0, poll=0.05, heartbeat_gap=lambda: None,
                   loop_thread=threading.main_thread().ident)
 add = w._add
 w._add = lambda rec: (seen.append(rec["source"]), add(rec))
+alive = threading.Event()
+beat = w._link.beat
+w._link.beat = lambda names: (beat(names), alive.set())
+def whole_round():
+    # False: after 120 s it was still recording.
+    end = time.monotonic() + 120
+    for _ in range(2):
+        alive.clear()
+        recorded = len(seen)
+        while not alive.wait(60):
+            assert recorded < len(seen), "the stall watch gives no sign of life"
+            if time.monotonic() > end:
+                return False
+            recorded = len(seen)
+    return True
 w.start()
-end = time.time() + 15
-while not w.helper_ready and time.time() < end:
+end = time.monotonic() + 60
+while not w.helper_ready and time.monotonic() < end:
     time.sleep(0.05)
-start = time.time()
-while time.time() < start + 12 or (seen.count("helper") < 3 and time.time() < start + 60):
-    hold(int(190 + random.random() * 80))
-    time.sleep(0.1)
+assert w.helper_ready, w.helper_note
+for _ in range(4):
+    threading.Thread(target=churn, daemon=True).start()
+going = whole_round()
+freezes = lost = 0
+end = time.monotonic() + 150
+while going and time.monotonic() < end and (freezes < 12 or seen.count("helper") < 3):
+    before = len(seen)
+    long = freezes % 3 == 0
+    hold(1250 if long else random.randint(950, 1080))
+    over = time.monotonic()
+    while w._ticker._last < over:
+        time.sleep(0.01)
+    going = whole_round()
+    if going:
+        freezes += 1
+        lost += long and len(seen) == before
+note = w.helper_note
 w.stop()
-print("helper", seen.count("helper"))
+print(json.dumps({"freezes": freezes, "lost": lost, "recorded": len(seen),
+                  "helper": seen.count("helper"), "note": note}))
 '''
 
 
 def test_freezes_that_end_during_the_reading_do_not_end_the_server():
+    """Each freeze begins only after the stall watch has recorded the one before and
+    given a new sign of life, so the readings do not depend on how long a record takes.
+    The busy threads start once the helper is ready. Every freeze longer than the
+    threshold (every third one, at least three) is recorded.
+
+    Skipped, with what it saw, when recording the pauses the machine made by itself left
+    no time for nine freezes and none was lost."""
     out = subprocess.run([sys.executable, "-c", _ENDING], cwd=ROOT, capture_output=True,
-                         text=True, timeout=150)
+                         text=True, timeout=600)
     assert out.returncode == 0, (hex(out.returncode & 0xFFFFFFFF), out.stderr[-1500:])
-    assert int(out.stdout.split()[-1]) >= 3, out.stdout
+    got = json.loads(out.stdout.splitlines()[-1])
+    assert got["lost"] == 0, got
+    if got["freezes"] < 9 and got["recorded"] > 2 * got["freezes"]:
+        pytest.skip(f"this machine is too busy: {got}")
+    assert got["helper"] >= 3 and got["freezes"] >= 9, got
+
+
+# -- the first moments after the start --------------------------------------- #
+
+def test_a_freeze_right_after_the_start_is_read_while_it_lasts(link):
+    """The helper has what it needs when ``start`` returns, before anything it wrote
+    since was read."""
+    one = link()
+    assert one.pid is not None and not one._out
+    stop = threading.Event()
+    waits = threading.Thread(target=lambda: [None for _ in iter(lambda: stop.wait(0.01), True)])
+    waits.start()
+    try:
+        _hold_gil(3000)
+    finally:
+        stop.set()
+        waits.join()
+    shots: list = []
+    assert _wait_for(lambda: shots.extend(one.receive()) or shots)
+    assert one.ready and shots[0]["holder"] == threading.get_ident()
+    assert any(f[2] == "_hold_gil" for row in shots[0]["threads"]
+               if row["ident"] == shots[0]["holder"] for f in row["frames"])
+
+
+def test_time_in_which_the_server_could_not_listen_does_not_end_the_helper(link, monkeypatch):
+    monkeypatch.setattr(sl, "_START_S", 0.2)
+    one = link()
+    time.sleep(1.0)
+    one.beat(sw.native_names())
+    assert one.running, one.reason
+    assert _ready(one), one.reason
+
+
+def test_a_helper_that_never_answers_is_given_up_after_its_rounds(link, monkeypatch, tmp_path):
+    (tmp_path / "_stall_helper.py").write_text("import time; time.sleep(60)", encoding="utf-8")
+    monkeypatch.setattr(sl, "__file__", str(tmp_path / "_stall_link.py"))
+    monkeypatch.setattr(sl, "_START_S", 3.0)
+    monkeypatch.setattr(sl, "_ANSWER_S", 0.1)
+    one = link(poll=0.1)
+    for _ in range(30):
+        one.beat({})
+    assert one.running, one.reason
+    one.beat({})
+    assert not one.running
+    assert one.reason == "the freeze helper did not finish its start check"
+
+
+def test_a_slow_first_round_is_no_freeze(link):
+    """Until the first sign of life; after it a missing one is a freeze."""
+    one = link()
+    assert _ready(one), one.reason
+    time.sleep(3 * _THRESHOLD)
+    assert one.receive() == []
+    one.beat(sw.native_names())
+    shots: list = []
+    assert _wait_for(lambda: shots.extend(one.receive()) or shots)
+
+
+def test_the_check_thread_is_recorded_on_the_line_it_waits_on(monkeypatch):
+    """Also when it stood still on the way there."""
+    canary, real, asked = sl._Canary(), sw.live_frames, []
+    early = [("x.py", canary._inner.__code__.co_firstlineno, "_inner")]
+
+    def frames():
+        asked.append(1)
+        return {canary._thread.ident: early} if len(asked) < 4 else real()
+
+    monkeypatch.setattr(sw, "live_frames", frames)
+    try:
+        said = canary.start()
+        assert [tuple(f) for f in said["frames"]] == real()[said["ident"]]
+        assert said["frames"][0][1] > early[0][1]
+    finally:
+        canary.stop()
+
+
+def test_a_check_thread_missing_in_an_unsteady_reading_is_looked_for_again():
+    canary = {"ident": 7, "frames": [["x.py", 1, "f"]]}
+    row = {"ident": 7, "frames": canary["frames"]}
+    shots = [{"consistent": False, "threads": []}, {"consistent": True, "threads": [row]}]
+
+    class _Reader:
+        def snapshot(self):
+            return shots.pop(0)
+
+    sh.Watcher(lambda message: None)._check_canary(_Reader(), canary)
+    assert shots == []
+    shots.append({"consistent": True, "threads": []})
+    with pytest.raises(sh.LayoutError, match="was not found"):
+        sh.Watcher(lambda message: None)._check_canary(_Reader(), canary)
+
+
+def test_a_freeze_before_the_ticker_s_first_line_is_a_gap():
+    stop = threading.Event()
+    ticker = sw._Ticker(0.05, stop)
+    run = ticker._run
+    ticker._run = lambda: (time.sleep(0.5), run())
+    time.sleep(0.3)
+    began = time.monotonic()
+    ticker.start()
+    gaps: list = []
+    try:
+        assert _wait_for(lambda: gaps.extend(ticker.take()) or gaps)
+    finally:
+        stop.set()
+    assert gaps[0][0] >= began and gaps[0][1] - gaps[0][0] >= 0.5

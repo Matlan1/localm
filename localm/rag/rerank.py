@@ -6,10 +6,12 @@ chunks against the query with a registered reranker GGUF, as configured by
 from __future__ import annotations
 
 import math
+from pathlib import Path
 from typing import NamedTuple, Optional
 
 from localm.debuglog import logger as _log
 
+from ._store.indexing import _sha256_file
 from ._store.search import DEFAULT_RERANK_CANDIDATES
 from ._store.types import RerankFn
 
@@ -57,6 +59,10 @@ CALIBRATED_MIN_SCORES: dict[str, float] = {
     "22c9979ce4fbcdc5acdc310c6641c32797eff1aa980b8f7a2db8a8ea23429a48": 0.5,
 }
 
+#: The size in bytes of each measured reranker file: a registered file with no
+#: recorded sha256 is hashed only when its size is one of these.
+CALIBRATED_FILE_SIZES: frozenset[int] = frozenset({635676416, 639153184})
+
 #: The lower score, by the same sha256 and on the same scale, at which each
 #: measured reranker file leans toward relevant: ``RerankPlan.lean_score``.
 CALIBRATED_LEAN_SCORES: dict[str, float] = {
@@ -79,11 +85,43 @@ def calibrated_lean_score(name: str) -> Optional[float]:
 
 
 def _registered_sha256(name: str) -> str:
+    """The sha256 the registry records for *name*, else the one computed by
+    ``_hash_measured_size``, else ""."""
     from localm.config import load_registry
     entry = load_registry().get(name)
     if not isinstance(entry, dict):
         return ""
-    return str(entry.get("sha256") or "").lower()
+    return str(entry.get("sha256") or "").lower() or _hash_measured_size(name, entry)
+
+
+def _hash_measured_size(name: str, entry: dict) -> str:
+    """For a registered *name* with no recorded sha256 whose file is exactly as
+    large as a measured reranker file: hash that file, record the digest in the
+    registry and return it. "" for any other size, or when the file cannot be
+    read (logged at DEBUG)."""
+    from localm.config import update_registry
+    path = entry.get("path")
+    if not isinstance(path, str) or not path:
+        return ""
+    try:
+        if Path(path).stat().st_size not in CALIBRATED_FILE_SIZES:
+            return ""
+        digest = _sha256_file(Path(path))
+    except OSError as e:
+        _log.debug("could not hash reranker %r: %s", name, e)
+        return ""
+
+    def _record(reg: dict) -> None:
+        current = reg.get(name)
+        if (isinstance(current, dict) and current.get("path") == path
+                and not current.get("sha256")):
+            current["sha256"] = digest
+
+    try:
+        update_registry(_record)
+    except OSError as e:
+        _log.debug("could not record the sha256 of reranker %r: %s", name, e)
+    return digest
 
 
 def configured_min_score(cfg: dict, calibrated: Optional[float]) -> Optional[float]:

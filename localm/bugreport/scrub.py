@@ -104,6 +104,23 @@ _QUERY_SECRET_RE = re.compile(
 )
 
 
+# llama.cpp's line naming a model's special token: its number follows a name
+# ending in "token" and is followed by the token's text in quotes.
+_MODEL_TOKEN_HEAD_RE = re.compile(r"print_info: [A-Z]+(?: [A-Z]+)* token[ \t]*= \Z")
+_MODEL_TOKEN_VALUE_RE = re.compile(r"\d+ '")
+
+
+def _query_secret_replacement(m: re.Match) -> str:
+    """The replacement for a ``_QUERY_SECRET_RE`` match: the name with
+    ``<redacted>`` for the value, or the match as it is when it is a model's
+    special token number on a ``print_info:`` line."""
+    line_start = m.string.rfind("\n", 0, m.start()) + 1
+    if (_MODEL_TOKEN_VALUE_RE.match(m.string, m.end(1))
+            and _MODEL_TOKEN_HEAD_RE.search(m.string[line_start:m.end(1)])):
+        return m.group(0)
+    return m.group(1) + "<redacted>"
+
+
 # The same credential can arrive as a pasted HTTP header line instead of a URL
 # (a browser console error, a bundled log tail) - "X-Api-Key: <value>". Matched
 # by NAME like the query-string case above, over a small explicit set of
@@ -195,7 +212,7 @@ def _scrub_query_and_header_secrets(text: str) -> str:
     leaves an already-redacted value unchanged."""
     if not text:
         return text
-    text = _QUERY_SECRET_RE.sub(r"\1<redacted>", text)
+    text = _QUERY_SECRET_RE.sub(_query_secret_replacement, text)
     text = _AUTH_HEADER_RE.sub(r"\1<redacted>", text)
     text = _HEADER_SECRET_RE.sub(r"\1<redacted>", text)
     text = _JSON_SECRET_RE.sub(r"\1<redacted>", text)

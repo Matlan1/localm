@@ -22,6 +22,8 @@ from urllib.parse import quote, urlencode
 
 import requests
 
+from localm import typedtext
+
 from .. import model_catalog, providers
 from . import anthropic_api, openai_responses
 from .base import BaseLLMBackend
@@ -2010,6 +2012,7 @@ class HTTPBackend(BaseLLMBackend):
     # ------------------------------------------------------------------ #
 
     def chat(self, messages: list[dict], **kwargs) -> str:
+        typedtext.hand_fields(messages)
         self._last_usage = {}
         self._last_reasoning = ""
         self.last_finish_reason = ""
@@ -2035,7 +2038,9 @@ class HTTPBackend(BaseLLMBackend):
         from localm.jsonreply import response_json
         data = response_json(resp)
         if self.anthropic:
-            return self._parse_anthropic_response(data)
+            text = self._parse_anthropic_response(data)
+            typedtext.hand(text)
+            return text
         if data.get("usage"):
             self._last_usage = data["usage"]
         self._note_answer(data.get("model"), data.get("usage"))
@@ -2057,8 +2062,12 @@ class HTTPBackend(BaseLLMBackend):
             xml = self._tool_calls_to_xml(
                 tool_calls, cut=self.last_finish_reason == "length")
             text = (text + "\n" + xml).strip() if text else xml
+        if self.last_finish_reason != "error":
+            typedtext.hand(text)
+            typedtext.hand(self._last_reasoning)
         return text
 
+    @typedtext.remembering_chat
     def chat_stream(self, messages: list[dict],
                     on_reasoning: Optional[Callable[[str], None]] = None,
                     on_status: Optional[Callable[[str, Optional[str]], None]] = None,
@@ -2196,6 +2205,7 @@ class HTTPBackend(BaseLLMBackend):
                         _tc_buf[idx]["arguments"] += fn["arguments"]
 
         self._last_reasoning = "".join(_reasoning_parts)
+        typedtext.hand(self._last_reasoning)
         if not routing_noted:
             self._note_routing(headers)
         if not done and not self.last_finish_reason:

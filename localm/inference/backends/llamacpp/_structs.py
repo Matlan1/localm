@@ -694,11 +694,32 @@ class LlamaContextParamsV4(ctypes.Structure):
     ]
 
 
+class LlamaContextParamsV5(ctypes.Structure):
+    """V4 plus ``const char * kv_offload_dir`` inserted after
+    ``moe_cache_cpu_share`` (upstream b13576). NULL, the default, maps no
+    directory for the K/V of sparse attention layers."""
+
+    _fields_ = (
+        [f for f in LlamaContextParamsV4._fields_
+         if f[0] not in ("abort_callback", "abort_callback_data", "embeddings",
+                         "offload_kqv", "no_perf", "op_offload", "swa_full",
+                         "kv_unified", "_pad2", "samplers", "n_samplers",
+                         "ctx_other", "_reserved")]
+        + [("kv_offload_dir", ctypes.c_void_p)]   # [128]
+        + [f for f in LlamaContextParamsV4._fields_
+           if f[0] in ("abort_callback", "abort_callback_data", "embeddings",
+                       "offload_kqv", "no_perf", "op_offload", "swa_full",
+                       "kv_unified", "_pad2", "samplers", "n_samplers",
+                       "ctx_other")]
+        + [("_reserved", ctypes.c_uint8 * 40)])   # [184]
+
+
 # Self-consistency guards ONLY (these do NOT validate against the DLL - that
-# is _abi.verify_abi). All four layouts land at 224 bytes: V2's extra 4-byte
+# is _abi.verify_abi). All five layouts land at 224 bytes: V2's extra 4-byte
 # n_outputs_max_per_seq takes the place of V1's 4-byte alignment pad before
 # cb_eval, V3's 8-byte moe_cache_size comes out of the reserved pad, and so do
-# V4's 4-byte moe_cache_cpu_share and its 4-byte alignment pad.
+# V4's 4-byte moe_cache_cpu_share and its 4-byte alignment pad, and V5's 8-byte
+# kv_offload_dir.
 assert ctypes.sizeof(LlamaContextParamsV1) == 224, (
     f"LlamaContextParamsV1 size mismatch: {ctypes.sizeof(LlamaContextParamsV1)} != 224"
 )
@@ -710,6 +731,9 @@ assert ctypes.sizeof(LlamaContextParamsV3) == 224, (
 )
 assert ctypes.sizeof(LlamaContextParamsV4) == 224, (
     f"LlamaContextParamsV4 size mismatch: {ctypes.sizeof(LlamaContextParamsV4)} != 224"
+)
+assert ctypes.sizeof(LlamaContextParamsV5) == 224, (
+    f"LlamaContextParamsV5 size mismatch: {ctypes.sizeof(LlamaContextParamsV5)} != 224"
 )
 for _cls, _off in (
     (LlamaContextParamsV1, {"n_outputs_max": 20, "n_threads": 24,
@@ -741,6 +765,12 @@ for _cls, _off in (
                             "embeddings": 144, "offload_kqv": 145,
                             "kv_unified": 149, "samplers": 152,
                             "n_samplers": 160, "ctx_other": 168}),
+    (LlamaContextParamsV5, {"type_v": 108, "moe_cache_size": 112,
+                            "moe_cache_cpu_share": 120, "kv_offload_dir": 128,
+                            "abort_callback": 136, "abort_callback_data": 144,
+                            "embeddings": 152, "offload_kqv": 153,
+                            "kv_unified": 157, "samplers": 160,
+                            "n_samplers": 168, "ctx_other": 176}),
 ):
     for _name, _want in _off.items():
         _got = getattr(_cls, _name).offset

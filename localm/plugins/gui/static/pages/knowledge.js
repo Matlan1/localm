@@ -1093,11 +1093,11 @@ export function kbSearchModal(name) {
 }
 
 $("gui-clear-convs").onclick = () => {
-  const where = chat.persist
-    ? t("knowledge.clearConvs.scope.persisted") : t("knowledge.clearConvs.scope.browserOnly");
+  const where = chat.privacy
+    ? t("knowledge.clearConvs.scope.browserOnly") : t("knowledge.clearConvs.scope.persisted");
   confirmDanger(t("knowledge.clearConvs.confirm.title", { where }),
     t("knowledge.clearConvs.confirm.body"), t("knowledge.deleteConfirm.confirm"), async () => {
-      if (chat.persist) {
+      if (!chat.privacy) {
         // Clear the server store as well as this browser's copy. On a failure the
         // page stays, listing what is still stored, and says so.
         const out = await deleteAllServerConversations();

@@ -87,7 +87,7 @@ def test_the_files_of_the_run_make_a_report_that_names_each_freeze(run):
     home, said, _out = run
     files = sorted((home / "logs").glob("hang_*.log"))
     pid = int(files[0].stem.rsplit("_", 1)[1])
-    found = run_freezes(home, pid=pid)
+    found = run_freezes(home, pid=pid, since=0)
     assert not any(f.open_end for f in found), (
         (home / "helper-messages.txt").read_text("utf-8"), [f.began for f in found])
     held = next(f for f in found if _records(said, "c")[0]["id"] in f.ids)
@@ -101,7 +101,7 @@ def test_the_report_of_the_run_names_all_three_places(run):
     home, _said, _out = run
     files = sorted((home / "logs").glob("hang_*.log"))
     before = [f.read_bytes() for f in files]
-    text = _recent_hang_traces(home, pid=int(files[0].stem.rsplit("_", 1)[1]))
+    text = _recent_hang_traces(home, pid=int(files[0].stem.rsplit("_", 1)[1]), since=0)
     for func in ("hold_gil_in_a_c_call", "block_the_event_loop", "loop_in_python"):
         assert f"in {func}" in text, (func, text)
     assert [f.read_bytes() for f in files] == before

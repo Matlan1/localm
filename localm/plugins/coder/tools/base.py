@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Callable, Iterable, Optional, Union
 
 from localm import pathsafe
+from ..spill import MAX_TOTAL_CHARS
 
 log = logging.getLogger(__name__)
 
@@ -710,15 +711,15 @@ def run_subprocess(
                             idle_timeout=idle_timeout)
 
 
-def _read_pipe(stream, sink: bytearray, last_output: Optional[list] = None) -> None:
-    """Append everything *stream* yields to *sink* until EOF or a read error;
+def _read_pipe(stream, sink: _PipeSink, last_output: Optional[list] = None) -> None:
+    """Give everything *stream* yields to *sink* until EOF or a read error;
     each chunk stamps ``last_output[0]`` with the time it arrived."""
     try:
         while True:
             chunk = stream.read1(65536)
             if not chunk:
                 return
-            sink.extend(chunk)
+            sink.add(chunk)
             if last_output is not None:
                 last_output[0] = time.monotonic()
     except (OSError, ValueError):
@@ -730,6 +731,37 @@ def _decode_output(raw: bytearray) -> str:
     universal newlines."""
     return decode_command_output(raw).replace(
         "\r\n", "\n").replace("\r", "\n")
+
+
+class _PipeSink:
+    """What is kept of one pipe: its first and its last *half* bytes. After
+    :meth:`take`, which returns them decoded, nothing more is kept."""
+
+    def __init__(self, half: int = MAX_TOTAL_CHARS // 2) -> None:
+        self._half, self._cut, self._taken = half, 0, False
+        self._head, self._tail = bytearray(), bytearray()
+        self._lock = threading.Lock()
+
+    def add(self, chunk: bytes) -> None:
+        with self._lock:
+            if self._taken:
+                return
+            room = max(self._half - len(self._head), 0)
+            self._head += chunk[:room]
+            self._tail += chunk[room:]
+            extra = len(self._tail) - self._half
+            if extra > 0:
+                del self._tail[:extra]
+                self._cut += extra
+
+    def take(self) -> str:
+        with self._lock:
+            head, tail, cut = self._head, self._tail, self._cut
+            self._head, self._tail, self._taken = bytearray(), bytearray(), True
+        if not cut:
+            head += tail
+            return _decode_output(head)
+        return f"{_decode_output(head)}\n... [{cut} bytes not kept] ...\n{_decode_output(tail)}"
 
 
 def _drain(proc, readers, sinks) -> tuple[str, str]:
@@ -748,7 +780,7 @@ def _drain(proc, readers, sinks) -> tuple[str, str]:
                 stream.close()
             except Exception:
                 pass
-    return _decode_output(sinks[0]), _decode_output(sinks[1])
+    return sinks[0].take(), sinks[1].take()
 
 
 def _reap(proc) -> None:
@@ -807,7 +839,7 @@ def _run_cancellable(argv, cwd: Path, *, timeout: Optional[float], env: Optional
     except Exception as e:
         return SubprocessResult(ok=False, error=str(e))
 
-    sinks = (bytearray(), bytearray())
+    sinks = (_PipeSink(), _PipeSink())
     last_output = [time.monotonic()]
     readers = [
         threading.Thread(target=_read_pipe, args=(stream, sink, last_output), daemon=True)

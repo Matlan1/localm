@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Optional
 
 from localm import model_ids
+from localm.cancellation import Cancelled
 from localm.config import model_index
 from localm.pathsafe import is_unc_or_device_path
 from localm.storekit import replace_atomic, retry_refused
@@ -103,6 +104,14 @@ def _redact_owner_digests(raw: str) -> str:
             "after redacting %d owner field(s); the file is corrupt, so it may "
             "carry one in a form this cannot match", n)
     return out
+
+
+class RunStopped(Cancelled):
+    """The user stopped this run. ``text`` is what it had written so far."""
+
+    def __init__(self, text: str = "") -> None:
+        super().__init__("the run was stopped")
+        self.text = text
 
 
 @dataclass
@@ -244,11 +253,19 @@ def claim_is_live(claim) -> bool:
     return not instances.start_identity_differs(claim.get("start"), current)
 
 
+def claim_is_mine(claim) -> bool:
+    """True when *claim* is a live claim of this process: it runs the job, or
+    is still recording the run's result."""
+    return (isinstance(claim, dict) and claim.get("pid") == os.getpid()
+            and claim_is_live(claim))
+
+
 def _new_claim() -> dict:
     from localm import instances
     return {"pid": os.getpid(),
             "start": instances.process_start_identity(os.getpid()),
-            "token": uuid.uuid4().hex}
+            "token": uuid.uuid4().hex,
+            "at": time.time()}
 
 
 def cwd_unc_error(cwd) -> Optional[str]:

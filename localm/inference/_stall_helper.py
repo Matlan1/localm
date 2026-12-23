@@ -17,8 +17,8 @@ and ``switch_number`` are the same is true for every thread but the last
 holder. The last holder's stack is read twice and reported as moving when the
 two differ.
 
-Its first message is ``pid``; the server answers with ``hello`` once this process
-may read it. On Linux it is started with ``--detach``: it then leaves the process
+Its first message is ``pid``. The server sends ``hello`` once this process may read
+it: on Windows at once, on Linux after ``pid``. On Linux it is started with ``--detach``: it then leaves the process
 the server started, which ends at once, and runs in a session of its own.
 
 Messages are one JSON object per line. From the server: ``hello`` (see
@@ -553,7 +553,7 @@ class Watcher:
             self._reader = None
             self._send({"t": "unavailable", "reason": str(e)})
         else:
-            self._armed = self._greeted = True
+            self._greeted = True
             self._last, self._last_at = time.monotonic(), time.time()
             self._send({"t": "ready"})
 
@@ -561,11 +561,11 @@ class Watcher:
         for _ in range(20):
             shot = reader.snapshot()
             row = next((r for r in shot["threads"] if r["ident"] == canary["ident"]), None)
-            if row is None:
-                raise LayoutError("a thread that runs was not found")
-            if row["frames"] != canary["frames"] and not shot["consistent"]:
+            if not shot["consistent"] and (row is None or row["frames"] != canary["frames"]):
                 time.sleep(0.02)
                 continue
+            if row is None:
+                raise LayoutError("a thread that runs was not found")
             if row["frames"] != canary["frames"]:
                 raise LayoutError("a known stack was not read as it is")
             return
@@ -630,7 +630,7 @@ class Watcher:
 
     def _look(self, now: float) -> None:
         """Read the server when it is frozen. After ``beat`` a missing sign of life
-        is one, whatever the reason. After ``busy`` or ``resumed`` the server's own
+        is one, whatever the reason. After ``hello``, ``busy`` or ``resumed`` the server's own
         readings may be slow, so it is one only when a thread kept the GIL from
         another that waited for it, for the threshold."""
         if self._reader is None or not self._greeted:
