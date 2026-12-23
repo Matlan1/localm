@@ -11,6 +11,7 @@ to the one caller that needs them."""
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from pathlib import Path
@@ -68,20 +69,29 @@ def repo_runs_programs(cwd: Path) -> bool:
         return True
 
 
-def git_start_note(cwd: Path) -> str:
-    """One line naming the programs git may start when files of the repository
-    at *cwd* are committed or checked out, "" when there are none."""
+def git_programs(cwd: Path) -> tuple[str, ...]:
+    """The programs git may start when files of the repository at *cwd* are
+    committed or checked out (shell_guard.commit_programs); one entry saying so
+    when that cannot be told."""
     from .. import shell_guard
-    from ..hooks import display_safe
     try:
-        named = shell_guard.commit_programs(str(cwd))
-    except (OSError, ValueError):
-        return "This repository's git settings could not be checked: they may start programs."
-    if not named:
+        return tuple(shell_guard.commit_programs(str(cwd)))
+    except (OSError, ValueError) as e:
+        return (f"git settings that could not be read ({type(e).__name__})",)
+
+
+def git_start_note(programs: tuple[str, ...]) -> str:
+    """One line naming *programs* (:func:`git_programs`) for a question, each
+    quoted, with control and non-ASCII characters escaped, runs of spaces as
+    one and a long one marked as cut; "" when there are none."""
+    if not programs:
         return ""
-    shown = ", ".join(display_safe(n)[:80] for n in named[:3])
-    more = f" and {len(named) - 3} more" if len(named) > 3 else ""
-    return f"This repository's git settings start programs here: {shown}{more}."
+    shown = []
+    for program in programs[:3]:
+        text = " ".join(program.split())
+        shown.append(json.dumps(text[:80]) + (" (cut)" if len(text) > 80 else ""))
+    more = f" and {len(programs) - 3} more" if len(programs) > 3 else ""
+    return f"This repository's git settings start programs here: {', '.join(shown)}{more}."
 
 
 def run_git(argv_args: tuple, cwd: Path, *, timeout: float,

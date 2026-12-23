@@ -1718,7 +1718,7 @@ def _ask_git(start: str, *args: str) -> Optional[str]:
         return None
     except subprocess.TimeoutExpired as e:
         raise OSError(f"git did not answer for {start}") from e
-    return None if done.returncode else os.fsdecode(done.stdout)
+    return None if done.returncode else done.stdout.decode("utf-8", "surrogateescape")
 
 
 def _risky_git_settings(start: str) -> list[tuple[str, str, str]]:
@@ -1763,8 +1763,9 @@ def commit_programs(start: str, depth: int = 0) -> list[str]:
     used = _git_repository(start)
     if used is None:
         return []
-    found = [value for section, key, value in _risky_git_settings(start)
-             if section not in ("diff", "pager", "log")
+    found = [f"settings from {value}" if section == "includeif" else value
+             for section, key, value in _risky_git_settings(start)
+             if value.strip() and section not in ("diff", "pager", "log")
              and (section, key) not in (("core", "fsmonitor"), ("core", "pager"))
              and (section != "filter" or key in ("clean", "smudge", "process"))
              and (section != "hook" or key == "command")]

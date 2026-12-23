@@ -7,16 +7,18 @@ import os
 import shutil
 import subprocess
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
-from localm.plugins.coder import doctor, shell_guard
+from localm.plugins.coder import display, doctor, shell_guard
 from localm.plugins.coder.agent.constants import EXECUTES_PROJECT_CODE
-from localm.plugins.coder.display import exact_approval_reason
+from localm.plugins.coder.display import exact_approval_reason, exact_approval_required
 from localm.plugins.coder.predone_checks import scratch_candidates
 from localm.plugins.coder.runner import describe_denied
 from localm.plugins.coder.shell_guard import is_read_only
 from localm.plugins.coder.tools import git as git_tools
+from localm.plugins.coder.tools.agents import _finalize_isolated_child
 from tests.plugins.coder.test_session_test_gate import _call, _make_agent, _run as _run_task
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="git not installed")
@@ -215,8 +217,8 @@ def test_no_entry_point_runs_a_program_the_repository_names(tmp_path, layout, pr
     opened, mark = _foreign(tmp_path, layout, program)
     for tool in (git_tools.tool_git_status, git_tools.tool_git_diff, git_tools.tool_git_log):
         assert "refused" in tool(opened).output
-    named = git_tools.git_start_note(opened)
-    assert ("touch" in named) is (program == "filter")
+    named = git_tools.git_programs(opened)
+    assert ("touch" in "".join(named)) is (program == "filter")
     assert not is_read_only("git status", opened)
     assert "changes not counted" in doctor.check_git(opened).detail
     (opened / "new \u00fc.py").write_text("y = 1\n", encoding="utf-8")
@@ -304,14 +306,18 @@ def test_a_users_own_hooks_path_that_is_no_folder_refuses_nothing(tmp_path, monk
 
 @pytest.mark.parametrize("config, named", [
     ('[filter "nbstripout"]\n\tclean = nbstripout\n\tsmudge = cat\n\trequired = true\n',
-     "nbstripout, cat"),
-    ('[hook "x"]\n\tevent = pre-commit\n\tcommand = ./x\n', "./x"),
-    ('[gpg]\n\tprogram = ./sign\n', "./sign"),
+     '"nbstripout", "cat"'),
+    ('[hook "x"]\n\tevent = pre-commit\n\tcommand = ./x\n', '"./x"'),
+    ('[gpg]\n\tprogram = ./sign\n', '"./sign"'),
+    ('[filter "x"]\n\tclean =\n', ""),
+    ('[includeIf "onbranch:x"]\n\tpath = more\n', '"settings from more"'),
+    (f'[filter "x"]\n\tclean = "cat{" " * 90}; other"\n', '"cat ; other"'),
+    (f'[filter "x"]\n\tclean = {"a" * 99}\n', f'"{"a" * 80}" (cut)'),
     ("[core]\n\tfsmonitor = ./x\n\thooksPath = /h\n\tpager = less\n[diff]\n\texternal = ./x\n", ""),
     ("", ""),
 ])
 def test_the_question_names_what_a_commit_starts(tmp_path, config, named):
-    note = git_tools.git_start_note(_repo(tmp_path, config))
+    note = git_tools.git_start_note(git_tools.git_programs(_repo(tmp_path, config)))
     assert note == (f"This repository's git settings start programs here: {named}." if named else "")
 
 
@@ -371,4 +377,61 @@ def test_the_person_is_told_and_their_yes_commits(tmp_path, auto_approve, always
     _, made = _commit_run(tmp_path, auto_approve=auto_approve, always_confirm=always_confirm,
                           confirm_handler=handler)
     assert made
-    assert told == [("git_commit", "This repository's git settings start programs here: cat.")]
+    assert told == [("git_commit", "This repository's git settings start programs here: \"cat\".")]
+
+
+def test_a_name_that_is_not_utf8_refuses_nothing(tmp_path):
+    repo = _repo(tmp_path, "")
+    with open(repo / ".git" / "config", "ab") as fh:
+        fh.write(b"[user]\n\tname = J\xf6rg\n")
+    assert git_tools.repo_runs_programs(repo) is False
+    assert git_tools.git_programs(repo) == ()
+
+
+@pytest.mark.parametrize("asks", ["terminal", "page"])
+def test_an_always_does_not_cover_programs_named_later(tmp_path, monkeypatch, asks):
+    repo = _repo(tmp_path, "")
+    _run(repo, "config", "user.name", "t")
+    _run(repo, "config", "user.email", "t@example.invalid")
+    told = []
+
+    class Page:
+        allowed_tools: set = set()
+
+        def confirm(self, call):
+            if call.name in self.allowed_tools and not exact_approval_required():
+                return True
+            told.append(exact_approval_reason())
+            self.allowed_tools.add(call.name)
+            return True
+
+    def terminal(call):
+        told.append(exact_approval_reason())
+        display._last_confirm_always.set(True)
+        return True
+
+    agent = _make_agent(repo, auto_approve=False,
+                        confirm_handler=Page().confirm if asks == "page" else terminal)
+    _run_task(agent, "commit", [_call("git_commit", message="one")])
+    assert told == [None]
+    _run(repo, "config", "filter.own.clean", "cat")
+    for message in ("two", "three"):
+        (repo / "a.txt").write_text(message, encoding="utf-8")
+        _run_task(agent, "commit", [_call("git_commit", message=message)])
+    assert told == [None, 'This repository\'s git settings start programs here: "cat".']
+
+
+@pytest.mark.parametrize("who, approved", [
+    ("nobody", False), ("one-shot", False), ("approved before", True), ("person at dispatch", True)])
+def test_a_finished_childs_work_starts_no_unapproved_program(tmp_path, who, approved):
+    repo, mark = _foreign(tmp_path, "top", "filter")
+    parent = None if who == "nobody" else _make_agent(
+        repo, auto_approve=who != "person at dispatch", always_confirm={EXECUTES_PROJECT_CODE})
+    if parent is not None and who == "approved before":
+        parent._approved_git_programs = frozenset(git_tools.git_programs(repo))
+    info = {"worktree": repo, "repo": repo, "base": "HEAD", "branch": "b", "name": "n", "run_id": "r"}
+    with patch.object(git_tools, "git_worktree_remove", return_value=("", True)) as remove:
+        out = _finalize_isolated_child(info, parent)(None)
+    assert mark.exists() is approved
+    assert remove.called is approved
+    assert ("stays in" in out.get("cleanup_warning", "")) is not approved

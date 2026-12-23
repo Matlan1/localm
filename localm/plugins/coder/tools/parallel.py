@@ -575,6 +575,7 @@ def tool_dispatch_parallel(
     if _parent_agent is None:
         return ToolResult.error("dispatch_parallel requires a running parent agent")
     from .agents import patch_mode_refusal
+    from .agents import unapproved_programs
     refusal = patch_mode_refusal(_parent_agent, "dispatch_parallel")
     if refusal is not None:
         return refusal
@@ -803,6 +804,10 @@ def tool_dispatch_parallel(
         for worktree, _branch, outcome in created:
             if outcome.status in ("timeout", "interrupted", "not_started"):
                 continue
+            refusal = unapproved_programs(_parent_agent, worktree)
+            if refusal:
+                outcome.cleanup_warning = refusal
+                continue
             msg = f"coder child '{outcome.name}' ({run_id})"
             out, ok = git_commit_all_in(worktree, msg)
             if not ok:
@@ -850,6 +855,10 @@ def tool_dispatch_parallel(
                     f"worktree left in place at {worktree} (a live process still "
                     f"holds it); branch '{branch}' keeps any committed work"
                 )
+                continue
+            refusal = unapproved_programs(_parent_agent, worktree)
+            if refusal:
+                outcome.cleanup_warning = refusal
                 continue
             out, ok = git_worktree_remove(repo, worktree)
             if not ok:
