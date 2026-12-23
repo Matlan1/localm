@@ -644,7 +644,10 @@ def test_these_failures_cause_no_rest(net, clock, monkeypatch, case):
         allow_public(monkeypatch, net_deny=["keenable.ai"])
     service_id = "tavily" if case == "no key" else "keenable"
     serve(net, service_id, answer=_raising(_REFUSED_CONNECTION))
-    _search(service_id)
+    provider = _provider(service_id)
+    with pytest.raises((SearchProviderError, netpolicy.NetworkPolicyError)):
+        provider.search("orchid", 5)
+    assert _reasons(provider) == [(service_id, case.replace(" ", "_"), False)]
     assert _rest_left(service_id, clock) == 0
 
 
@@ -1127,9 +1130,9 @@ def test_the_sent_text_stands_in_for_a_page_that_cannot_be_read(net):
 def test_the_sent_text_of_a_denied_address_is_not_used(net, monkeypatch):
     allow_public(monkeypatch, net_deny=["denied.example"])
     bundle = _excerpt_bundle(net, "https://denied.example/a")
-    assert "ENDMARK" not in bundle.evidence_text()
-    assert bundle.chunks
-    assert all(c.text in bundle.sources[0].snippet for c in bundle.chunks)
+    assert "orchid museum is large" not in bundle.evidence_text() + json.dumps(bundle.to_dict())
+    assert [s.url for s in bundle.sources] == ["https://denied.example/a"]
+    assert bundle.chunks == []
     assert "https://denied.example/a" not in net.urls()
 
 

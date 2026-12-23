@@ -1007,7 +1007,7 @@ export function buildTurnLimitCard(s, ev) {
 
 /** Append what the first-time web search question says, for *offer* (the
  *  confirm_request event's search_offer): the sentences of the chat window. */
-function appendSearchOffer(inner, offer) {
+function appendCoderSearchOffer(inner, offer) {
   const names = offer.services.map((s) => s.label);
   inner.appendChild(el("p", "web-ask-say",
     t("web.services.go", { first: names[0] }) + " " +
@@ -1051,7 +1051,7 @@ export function buildConfirmCard(s, ev) {
     inner.appendChild(el("pre", "diff", JSON.stringify(ev.args, null, 2)));
   }
   const offer = ev.search_offer;
-  if (offer) appendSearchOffer(inner, offer);
+  if (offer) appendCoderSearchOffer(inner, offer);
   const buttons = el("div", offer ? "buttons web-ask-actions" : "buttons");
   const yes = el("button", "btn-primary",
     t(offer ? "web.ask.allow" : "coder.confirm.approveBtn"));
