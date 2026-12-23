@@ -43,7 +43,7 @@ def short_card(label: str) -> str:
     for "AMD Radeon RX 9070 XT", "Radeon 780M" for "AMD Radeon 780M Graphics"."""
     text = re.sub(r"^(?:AMD|NVIDIA|Intel)\s+", "", label.strip(), flags=re.I)
     text = re.sub(r"^Radeon\s+(?=RX\s)|^GeForce\s+(?=[RG]TX?\s)", "", text, flags=re.I)
-    return re.sub(r"(?<=\d[A-Z])\s+Graphics$", "", text)
+    return re.sub(r"\s+Graphics$", "", text) if re.search(r"\d", text) else text
 
 
 def _amd_label(labels: list) -> str:
@@ -73,7 +73,7 @@ def _amd_rocm(det, best: str) -> tuple:
     covers = hwdetect.amd_rocm_covers(det)
     if covers or best == "amd-rocm":
         return RUNS, "amd-build"
-    return (UNKNOWN, "for-amd-rx6000") if covers is None else (OTHER, "amd-no-build")
+    return (UNKNOWN, "amd-if-rx6000") if covers is None else (OTHER, "amd-no-build")
 
 
 def _hip(det, best: str) -> tuple:
@@ -89,7 +89,7 @@ def _hip(det, best: str) -> tuple:
             return NEEDS, "hip-needs-rocm", found
         return RUNS, "hip-installed-rocm"
     if covers is None and best != "hip":
-        return UNKNOWN, "for-amd"
+        return UNKNOWN, "amd-if-rx5000"
     return RUNS, "hip-beside-amd-rocm" if best == "amd-rocm" else "hip-downloads"
 
 

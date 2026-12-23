@@ -67,8 +67,8 @@ MACHINES = {
         vulkan best driver-only | cpu runs processor | amd-rocm other amd-no-build
         hip other hip-no-support | cuda other needs-nvidia | sycl other needs-intel"""),
     "AMD graphics without a model or chip": (WIN, machine("AMD Radeon Graphics"), """
-        vulkan best driver-only | cpu runs processor | amd-rocm unknown for-amd-rx6000
-        hip unknown for-amd | cuda other needs-nvidia | sycl other needs-intel"""),
+        vulkan best driver-only | cpu runs processor | amd-rocm unknown amd-if-rx6000
+        hip unknown amd-if-rx5000 | cuda other needs-nvidia | sycl other needs-intel"""),
     "RX 9070 XT beside Intel graphics": (
         WIN, machine(*RX9070, "Intel UHD Graphics 770", chips=["gfx1201"]), """
         amd-rocm best amd-build | hip runs hip-beside-amd-rocm | sycl runs intel-build
@@ -199,6 +199,7 @@ LSPCI = ("03:00.0 VGA compatible controller: Advanced Micro Devices, Inc. [AMD/A
     ("AMD Radeon(TM) Graphics", "AMD Radeon Graphics", "Radeon Graphics"),
     ("Intel(R) UHD Graphics 770", "Intel UHD Graphics 770", "UHD Graphics 770"),
     ("NVIDIA GeForce RTX 4070", "NVIDIA GeForce RTX 4070", "RTX 4070"),
+    ("Intel(R) Arc(TM) B580 Graphics", "Intel Arc B580 Graphics", "Arc B580"),
     (LSPCI, "AMD Radeon RX 9070/9070 XT/9070 GRE", "RX 9070/9070 XT/9070 GRE"),
     ("01:00.0 3D controller: NVIDIA Corporation AD104 [GeForce RTX 4070] (rev a1)",
      "NVIDIA GeForce RTX 4070", "RTX 4070"),

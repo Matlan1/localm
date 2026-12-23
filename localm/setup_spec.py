@@ -213,6 +213,7 @@ INSTALLED = "(installed)"
 INSTALLED_RECOMMENDED = "(installed, recommended)"
 
 CARD_LINE = "Your graphics card: {card}"
+CARDS_LINE = "Your graphics cards: {card}"
 RUNS_HEADING = "Runs on this PC:"
 OTHER_HEADING = "For other hardware:"
 UNREAD_LINE = "LocaLM could not read your graphics card. Pick the build that fits it:"
@@ -224,6 +225,8 @@ REASONS = {
     "amd-no-build": "has no build for your {card}",
     "needs-amd-rx6000": "needs an AMD card, RX 6000 or newer",
     "for-amd-rx6000": "for AMD cards, RX 6000 or newer",
+    "amd-if-rx6000": "runs if your card is an RX 6000 or newer",
+    "amd-if-rx5000": "runs if your card is an RX 5000 or newer",
     "hip-downloads": "AMD's ROCm for your {card}; setup downloads the libraries it needs",
     "hip-installed-rocm": "runs on your {card} with the ROCm on this PC",
     "hip-beside-amd-rocm": "for AMD cards without an amd-rocm build, such as RX 5000; "
@@ -333,7 +336,8 @@ def backend_rows(det, cpu_only: bool = False, installed: tuple = ("", ""),
     else:
         labels = det.gpu_labels or [_hw().vendor_label(v) for v in det.vendors]
         if labels:
-            rows.append(MenuRow(CARD_LINE.format(card=", ".join(labels))))
+            line = CARDS_LINE if len(labels) > 1 else CARD_LINE
+            rows.append(MenuRow(line.format(card=", ".join(labels))))
         if runs:
             rows.append(MenuRow(RUNS_HEADING))
     rows += [entry(b) for b in runs]
