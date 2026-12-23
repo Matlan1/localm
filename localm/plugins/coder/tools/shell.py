@@ -798,6 +798,11 @@ def tool_check_shell_job(cwd: Path, job_id: str, _owner: str | None = None,
     # consecutive-failure circuit breaker.
     ok = (st["state"] in ("running", "killed")
           or (st["result"] or {}).get("exit_code") == 0)
+    if not ok:
+        from localm import sysprog
+        hint = sysprog.folder_hint(sysprog.quoted_names(output), getattr(job, "cwd", cwd))
+        if hint:
+            output += f"\n<note>{hint}</note>"
     return ToolResult(ok=ok, output=output, summary=summary, truncated=trunc)
 
 

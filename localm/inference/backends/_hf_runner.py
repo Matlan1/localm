@@ -781,6 +781,8 @@ class HFRunner:
         Python exception escaping the worker body is logged with its traceback,
         but a hard ``os._exit`` produces no exception and therefore no
         traceback."""
+        from localm.bugreport.coredump import log_worker_crash
+        log_worker_crash("hf worker", self._proc)
         trace = self._native_crash_trace()
         native = self._exit_was_native_fault(trace_captured=bool(trace))
         if not trace:

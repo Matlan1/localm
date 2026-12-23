@@ -41,8 +41,9 @@ def worker_main(req_q, resp_q, cancel_event, crash_trace_path=None, job=None) ->
     """Child entry point: serve commands until "shutdown" or a closed queue. *job*
     (``job(payload, cache, on_event, cancel_check)``, a picklable callable) replaces
     ``engine.run`` as the code that makes one song."""
-    from localm.debuglog import attach_child_logging
+    from localm.debuglog import arm_child_crash_trace, attach_child_logging
     attach_child_logging()
+    arm_child_crash_trace(crash_trace_path, "ACE-Step v1 worker")
     from localm._mp_spawn import (add_venv_dll_directories, ignore_interrupt_signals,
                                   install_parent_death_watchdog,
                                   prepare_localm_process, suppress_native_error_dialogs)

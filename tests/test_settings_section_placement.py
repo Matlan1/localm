@@ -147,6 +147,7 @@ HIDDEN_RENDERED_BY = {
     "user_avatar": "pages/settings.js", "user_name": "pages/settings.js",
     "model_avatar_default": "pages/settings.js", "model_avatar_overrides": "pages/settings.js",
     "logo_style": "app/logo.js", "language": "app/i18n.js",
+    "settings_view": "app/settings-views.js", "settings_custom": "app/settings-views.js",
     "chat_background": "pages/settings.js", "key_presets": "pages/settings.js",
     "plugins_enabled": None, "plugins": None,
     "bugreport_upload_url": None, "bugreport_upload_token": None,

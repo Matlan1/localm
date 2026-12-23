@@ -6465,6 +6465,13 @@ def _shutdown_teardown(*, instance_id: Optional[str] = None) -> None:
         _speech_mod.release_for_exit()
     except Exception:
         _dbg_swallow("speech worker release during shutdown failed (non-fatal)")
+    # The speech-to-text and the music worker, when this process has used them.
+    for used in ("localm.voice", "localm.media.acestep_v1.shared"):
+        try:
+            if used in sys.modules:
+                sys.modules[used].release_for_exit()
+        except Exception:
+            _dbg_swallow(f"{used} release during shutdown failed (non-fatal)")
     _discard_held_media()
     _finish_comgr_temp()
     try:
