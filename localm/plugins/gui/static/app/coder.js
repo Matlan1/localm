@@ -1317,7 +1317,11 @@ export function handleCoderEvent(s, ev) {
     case "info": {
       flushAssistantBlock(s);
       if (ev.code === "checks_declined") feedInfoOnce(s, t("coder.checks.declined"));
-      else if (ev.text) feedInfoOnce(s, ev.text);
+      else if (ev.code === "notes_given") {
+        feedAppend(s, el("div", "feed-info", t("coder.notes.given", { file: ev.file })));
+      } else if (ev.code === "notes_info") {
+        feedAppend(s, el("div", "feed-info", t("coder.notes.info", { file: ev.file })));
+      } else if (ev.text) feedInfoOnce(s, ev.text);
       break;
     }
     case "episodes_recalled": {

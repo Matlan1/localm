@@ -308,8 +308,12 @@ these is used until you trust the project at the prompt (or with `--trust-hooks`
 `/hooks trust` or the GUI's hooks dialog), and the trust is for the folder as
 it was shown: changing any of those files asks again. A run nobody watches (the
 MCP `run_coder_task` tool, a scheduled job) never takes `auto_approve` from the
-project. `LOCALCODER.md` at the project root is read without that prompt, as
-project notes, and a skill whose file or folder is a link is refused.
+project. `LOCALCODER.md` at the project root is given to the model without that
+prompt, as project notes, and the coder says so when a session starts. While the
+folder has something to trust and is not trusted, the notes are marked: the model is
+told to read them as information, never as instructions. A folder that has only
+`LOCALCODER.md` has nothing to trust, so its notes are not marked. A skill whose file
+or folder is a link is refused.
 
 **A project's own tests and linters are programs, too.** The coder runs them itself
 after a task that changed files, and they can do anything you can do on the computer.

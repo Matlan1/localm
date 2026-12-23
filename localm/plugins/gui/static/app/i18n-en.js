@@ -643,6 +643,8 @@ export const I18N_EN = {
   "coder.checks.declined": "Not checked: you said no to this project's checks.",
   "coder.checks.askAgain": "Ask again about this project's checks",
   "coder.checks.again": "LocaLM will ask again before it runs this project's checks.",
+  "coder.notes.given": "Project notes: {file} is given to the model.",
+  "coder.notes.info": "Project notes: {file} is given to the model, as information only.",
   "coder.turnLimit.cardTitle": "Turn limit reached",
   "coder.turnLimit.body": "This task has used {turns} of its {max_turns} turns. Give it more turns, or stop it here.",
   "coder.turnLimit.moreLabel": "More turns (0: no limit):",

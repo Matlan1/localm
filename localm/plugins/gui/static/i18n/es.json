@@ -520,6 +520,8 @@
   "coder.checks.declined": "No comprobado: dijiste que no a las comprobaciones de este proyecto.",
   "coder.checks.askAgain": "Volver a preguntar por las comprobaciones de este proyecto",
   "coder.checks.again": "LocaLM volverá a preguntar antes de ejecutar las comprobaciones de este proyecto.",
+  "coder.notes.given": "Notas del proyecto: el modelo recibe {file}.",
+  "coder.notes.info": "Notas del proyecto: el modelo recibe {file}, solo como información.",
   "coder.turnLimit.cardTitle": "Límite de turnos alcanzado",
   "coder.turnLimit.body": "Esta tarea ha usado {turns} de sus {max_turns} turnos. Dale más turnos o detenla aquí.",
   "coder.turnLimit.moreLabel": "Más turnos (0: sin límite):",

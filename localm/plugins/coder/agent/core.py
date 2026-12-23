@@ -944,7 +944,7 @@ class Agent(
         hooks = getattr(self, "_tool_hooks", None)
         if hooks is None or self.restricted or self.parent is not None:
             return False
-        if not hooks.has_project_items():
+        if not hooks.needs_trust():
             return False
         trusted = hooks.refresh_trust()
         if not trusted and not hooks.has_commands() and hooks.claim_untrusted_report():
@@ -970,6 +970,8 @@ class Agent(
         backend: Any = self.backend
         if getattr(backend, "native_tools", False):
             backend.set_tools(self._native_tool_defs())
+        if notes := self.project_notes():
+            self._emit("info", code=notes[0], file=notes[1], text=notes[2])
         return True
 
     def report_deferred_mcp(self, interactive: bool) -> None:

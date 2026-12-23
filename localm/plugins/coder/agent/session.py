@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 import threading
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Optional
 
 import localm.plugins.coder.agent as _agent
 from localm.textguard import compose_join
@@ -16,7 +16,10 @@ from .. import project_checks
 from ..backends.base import ModelSwitchUnsupported
 from ..display import print_info
 from ..episodes import ReflectionAbandoned
-from ..memory import cap_user_instructions, forget, remember
+from ..memory import (
+    UNTRUSTED_NOTES, cap_user_instructions, find_injected_memory_file, forget,
+    notes_untrusted, remember,
+)
 from ..parser import results_follow, strip_calls_made
 from ..prompts import build_subagent_system_prompt, build_system_prompt
 from ..audit import SessionMode, unregister_coder_session_mode
@@ -285,7 +288,7 @@ class _SessionMixin:
             self.cwd,
             agent_name=self.name,
             project_map=self._project_map,
-            memory="" if self._notes_apart() else self._memory,
+            memory=self._notes_for_prompt(),
             model_name=getattr(self, "_family_id", self._model_name),  # family id, not the alias
             extra_tool_docs=compose_join("\n\n", [
                 d for d in (self._mcp_docs, self._plugin_docs, self._skill_docs) if d
@@ -300,6 +303,40 @@ class _SessionMixin:
                 self._language_line(),
                 project_checks.MODEL_NOTE if project_checks.declined(self) else ""))),
         )
+
+    def _notes_untrusted(self) -> bool:
+        """Whether the project notes go to the model as information only. A
+        sub-agent follows the agent the user talks to."""
+        root: Any = self
+        while root.parent is not None:
+            root = root.parent
+        hooks = getattr(root, "_tool_hooks", None)
+        return bool(hooks is not None and hooks.revoked) or notes_untrusted(root.cwd)
+
+    def _notes_for_prompt(self) -> str:
+        """The project notes as the system prompt carries them, "" when there are
+        none or they go to the provider apart."""
+        if not self._memory or self._notes_apart():
+            return ""
+        return (f"{UNTRUSTED_NOTES}\n\n{self._memory}" if self._notes_untrusted()
+                else self._memory)
+
+    def project_notes(self) -> Optional[tuple[str, str, str]]:
+        """What the model is given of the project notes, as ``(code, file, line)``,
+        or None when it is given none. *code* is ``notes_given``, ``notes_info``
+        (as information only) or ``notes_declined`` (the same, after a no)."""
+        path = find_injected_memory_file(self.cwd)
+        if path is None or not self._memory:
+            return None
+        name = (path.relative_to(self.cwd).as_posix()
+                if path.is_relative_to(self.cwd) else path.name)
+        if not self._notes_untrusted():
+            return "notes_given", name, f"Project notes: {name} is given to the model."
+        hooks = getattr(self, "_tool_hooks", None)
+        no = hooks is not None and hooks.revoked
+        return ("notes_declined" if no else "notes_info", name,
+                f"Project notes: {name} is {'still ' if no else ''}given to the model, "
+                "as information only.")
 
     def _language_line(self) -> str:
         """The project-language line of the system prompt, "" when none is known."""
@@ -410,10 +447,10 @@ class _SessionMixin:
             cap_user_instructions(self._system_override)
             if self._system_override is not None
             else load_custom_instructions(cwd))
+        self._init_tool_hooks(cwd)
         self._rebuild_system_prompt()
         self._restart_record()
         self._warn_injected_file_limits()
-        self._init_tool_hooks(cwd)
         hooks = getattr(self, "_tool_hooks", None)
         self._project_trust_loaded = bool(hooks is not None and hooks.trusted)
 

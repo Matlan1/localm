@@ -449,6 +449,13 @@ class CoderSession:
         self.agent.checks_asker = self._ask_project_checks
         self.agent.verify_off = self.verify_off
         self.agent.typed_verify = None if restricted else verify
+        self._say_project_notes()
+
+    def _say_project_notes(self) -> None:
+        """Say in the feed when the model is given the project notes."""
+        if notes := self.agent.project_notes():
+            code, name, text = notes
+            self._push({"type": "info", "code": code, "file": name, "text": text})
 
     @staticmethod
     def _no_check_reason(cwd: Path, ctx=None):
@@ -969,6 +976,7 @@ class CoderSession:
                 return False
         self.agent.set_cwd(cwd)
         self.cwd = cwd
+        self._say_project_notes()
         self.verify_cmd = self.agent.verify_cmd
         self.verify_reason = (
             None if self.restricted or self.verify_off or self.verify_cmd is not None
