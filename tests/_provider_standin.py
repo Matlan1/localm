@@ -9,12 +9,15 @@ reasoning whose conversation changed) is answered 400 and listed in
 per request; when it is empty the reply is the text "ok"."""
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import threading
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs
+
+from localm.plugins.coder import providers
 
 CHAT_REPLY = {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]}
 MESSAGES_REPLY = {"content": [{"type": "text", "text": "ok"}], "stop_reason": "end_turn"}
@@ -270,6 +273,13 @@ def _openai_events(reply: dict) -> list:
     events.append({"type": "response.completed",
                    "response": {k: v for k, v in reply.items() if k != "output"}})
     return events
+
+
+def point_at(server, monkeypatch):
+    """Make both providers' base URLs *server*'s."""
+    for name, provider in list(providers.PROVIDERS.items()):
+        monkeypatch.setitem(providers.PROVIDERS, name,
+                            dataclasses.replace(provider, base_url=f"{server.url}/{name}"))
 
 
 @contextmanager
