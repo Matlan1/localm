@@ -50,7 +50,8 @@ def clean(text: str) -> str:
 def _body(section: Section, headings: set) -> str:
     """The text of *section* as written: heading lines quoted with ``> ``, the
     server's lead line kept, and an emptied section saying so."""
-    lines = section.text.strip("\n").split("\n")
+    # A fenced text keeps its leading and trailing blank lines.
+    lines = (section.text if section.fenced else section.text.strip("\n")).split("\n")
     lines = [f"> {ln.strip()}" if ln.strip() in headings else ln for ln in lines]
     text = "\n".join(lines)
     lead = _LEADS.get(section.heading)

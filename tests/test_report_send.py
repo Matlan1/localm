@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 
 from localm import bugreport
 from localm.bugreport import consent, persistence, transport
+from localm.bugreport.assembly import build_sections, render_report
 from localm.inference.http_server import create_app
 
 URL = "https://proxy.example"
@@ -64,8 +65,8 @@ def server(monkeypatch):
 
 
 def _saved(log=ERROR_LINE):
-    sections = bugreport.build_sections("decoder stopped", context={"recent_log_tail": log})
-    text = bugreport.render_report(sections)
+    sections = build_sections("decoder stopped", context={"recent_log_tail": log})
+    text = render_report(sections)
     return persistence.save_report(text, sections=sections), text
 
 
