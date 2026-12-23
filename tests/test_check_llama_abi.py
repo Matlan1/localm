@@ -1242,8 +1242,8 @@ def test_a_void_function_bound_with_a_result_fails(monkeypatch, capsys):
 def offline_main(monkeypatch):
     """main() with the llama.h half stubbed: every pinned ref passes and the
     layouts it reports cover every layout, so only the speech half decides."""
-    layouts = iter(["v1", "v2", "v3", "v3", "v3"] * 4)
-    ctx_layouts = iter(["v1", "v2", "v2", "v3", "v4"] * 4)
+    layouts = iter(["v1", "v2", "v3", "v3", "v3", "v3"] * 4)
+    ctx_layouts = iter(["v1", "v2", "v2", "v3", "v4", "v5"] * 4)
     monkeypatch.setattr(abichk, "_fetch_header", lambda ref: "")
     monkeypatch.setattr(abichk, "_header_model_params_layout", lambda h: next(layouts))
     monkeypatch.setattr(abichk, "_header_context_params_layout",
@@ -1536,8 +1536,8 @@ def test_the_real_bindings_fail_against_a_header_missing_one(capsys):
 def offline_functions(monkeypatch):
     """main() with the struct, enum and speech halves stubbed, so the bound
     function check decides; *headers* maps ref -> llama.h text."""
-    layouts = iter(["v1", "v2", "v3", "v3", "v3"] * 4)
-    ctx_layouts = iter(["v1", "v2", "v2", "v3", "v4"] * 4)
+    layouts = iter(["v1", "v2", "v3", "v3", "v3", "v3"] * 4)
+    ctx_layouts = iter(["v1", "v2", "v2", "v3", "v4", "v5"] * 4)
     monkeypatch.setattr(abichk, "_fetch_header", lambda ref: "")
     monkeypatch.setattr(abichk, "_header_model_params_layout", lambda h: next(layouts))
     monkeypatch.setattr(abichk, "_header_context_params_layout",
