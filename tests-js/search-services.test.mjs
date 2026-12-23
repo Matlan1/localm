@@ -164,14 +164,22 @@ test("Settings: an order set in the terminal stays when one tick changes", async
   assert.deepEqual([...ctrl.read()], ["tavily", "you", "parallel", "exa", "keenable", "wikipedia"]);
 });
 
-test("Settings: the arrows change the order, Wikipedia stays last, the edit counts as unsaved", async () => {
+test("Settings: without an order of one's own every service keeps its usual place", async () => {
   const a = await app({ order: ["parallel", "exa", "wikipedia"] });
   const ctrl = await settingsList(a, ["parallel", "exa", "wikipedia"]);
+  assert.deepEqual(a.rows(ctrl.node), ["parallel", "keenable", "exa", "you", "tavily", "wikipedia", "brave"]);
+  a.part("keenable", "tick", ctrl.node).click();
+  assert.deepEqual([...ctrl.read()], ["parallel", "keenable", "exa", "wikipedia"]);
+});
+
+test("Settings: the arrows change the order, Wikipedia stays last, the edit counts as unsaved", async () => {
+  const a = await app({ order: ["parallel", "keenable", "exa", "wikipedia"] });
+  const ctrl = await settingsList(a, ["parallel", "keenable", "exa", "wikipedia"]);
   assert.equal(a.window.settingsDirty(), false);
   assert.equal(a.part("parallel", "up", ctrl.node).disabled, true);
   assert.equal(a.part("wikipedia", "up", ctrl.node), null);
   a.part("exa", "up", ctrl.node).click();
-  assert.deepEqual([...ctrl.read()], ["exa", "parallel", "wikipedia"]);
+  assert.deepEqual([...ctrl.read()], ["parallel", "exa", "keenable", "wikipedia"]);
   assert.equal(a.window.settingsDirty(), true);
   assert.equal(a.doc.activeElement.closest("[data-service]").dataset.service, "exa");
   a.part("exa", "down", ctrl.node).click();

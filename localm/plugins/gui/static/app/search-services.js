@@ -128,7 +128,9 @@ export function buildServicesList(ids, value, { onChange = () => {}, ownServer =
   const set = (v) => {
     const ticked = (Array.isArray(v) ? v : []).filter((id) => ids.includes(id));
     on = new Set(ticked);
-    order = [...new Set([...ticked, ...ids])].filter((id) => id !== WIKIPEDIA_ID);
+    // An order other than that of *ids* comes first, the rest behind it.
+    const usual = ticked.every((id, i) => i === 0 || ids.indexOf(ticked[i - 1]) < ids.indexOf(id));
+    order = [...new Set([...(usual ? [] : ticked), ...ids])].filter((id) => id !== WIKIPEDIA_ID);
   };
   const read = () => [...order, WIKIPEDIA_ID].filter((id) => on.has(id));
   const lacksKey = (s) => s.needs_key && !["stored", "unreadable"].includes(s.key);
