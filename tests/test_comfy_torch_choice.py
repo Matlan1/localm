@@ -157,9 +157,12 @@ def test_the_sentence_reaches_the_update_and_doctor(tmp_path, machine, monkeypat
     assert "it cannot use your RX 9070 XT" in shown
 
 
-def test_the_card_named_is_the_one_amds_pytorch_is_for():
-    det = _det(["amd", "intel"], "AMD Radeon RX 5700 XT", RX9070, UHD, archs=["gfx1010", "gfx1201"])
-    assert fresh.comfy_torch_spec(det).variant == "rocm"
+@pytest.mark.parametrize("archs,variant", [(["gfx1201", "gfx1010"], "rocm"), ([], "rocm"),
+                                           (["gfx1010", "gfx1201"], "xpu")])
+def test_of_two_amd_cards_the_one_amds_pytorch_is_for_is_named(archs, variant):
+    """AMD's PyTorch is taken only when the first card is one it is for."""
+    det = _det(["amd", "intel"], "AMD Radeon RX 5700 XT", RX9070, UHD, archs=archs)
+    assert fresh.comfy_torch_spec(det).variant == variant
     assert fresh.amd_card(det) == "RX 9070 XT"
 
 
