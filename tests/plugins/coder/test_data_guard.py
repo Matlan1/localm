@@ -1222,3 +1222,93 @@ def test_a_restricted_git_read_takes_the_folder_by_any_name(nested, spelled):
     assert result.ok and "inside-change" in result.output, result.output
     assert _MARKER not in result.output
 
+
+def _commit(repo: Path, path: Path, text: str) -> None:
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    _run_git(repo, "add", str(path))
+    _run_git(repo, "commit", "-q", "-m", f"add {path.name}")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="a case-only rename needs a "
+                    "file system that ignores case")
+def test_a_restricted_git_diff_shows_a_file_renamed_in_case_only(nested):
+    _commit(nested.parent, nested / "Readme.md", "one\n")
+    (nested / "Readme.md").rename(nested / "README.md")
+    (nested / "README.md").write_text("case-change\n", encoding="utf-8")
+    result = _git_tool(nested, True, "git_diff")
+    assert "case-change" in result.output, result.output
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows allows no colon in a name")
+def test_a_restricted_git_diff_shows_a_file_with_a_colon(nested):
+    _commit(nested.parent, nested / "a:b.txt", "one\n")
+    (nested / "a:b.txt").write_text("colon-change\n", encoding="utf-8")
+    result = _git_tool(nested, True, "git_diff")
+    assert "colon-change" in result.output, result.output
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="git follows a junction, not a symlink")
+def test_a_restricted_git_status_keeps_a_link_to_a_folder_inside(nested):
+    import _winapi
+    (nested / "real").mkdir()
+    (nested / "real" / "note.txt").write_text("x\n", encoding="utf-8")
+    _winapi.CreateJunction(str(nested / "real"), str(nested / "alias"))
+    try:
+        result = _git_tool(nested, True, "git_status")
+        assert result.ok and "alias/" in result.output, result.output
+    finally:
+        os.rmdir(nested / "alias")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="git follows a junction, not a symlink")
+def test_a_linked_folder_of_many_files_is_left_out_once(nested, monkeypatch):
+    import _winapi
+
+    from localm.plugins.coder.tools import git as git_tools
+    target = nested.parent / "many"
+    target.mkdir()
+    for i in range(300):
+        (target / f"file-with-a-fairly-long-name-{i:04d}.txt").write_text("x", encoding="utf-8")
+    _winapi.CreateJunction(str(target), str(nested / "linked"))
+    asked: list = []
+    real = git_tools.run_git
+
+    def spy(argv_args, *a, **kw):
+        asked.append(argv_args)
+        return real(argv_args, *a, **kw)
+    monkeypatch.setattr(git_tools, "run_git", spy)
+    try:
+        result = _git_tool(nested, True, "git_status")
+    finally:
+        os.rmdir(nested / "linked")
+    assert result.ok and "inside.txt" in result.output, result.output
+    status = [a for a in asked if a[0] == "status"][-1]
+    assert [a for a in status if a.startswith(":(exclude")] == [":(exclude,literal)linked"]
+
+
+@pytest.mark.parametrize("command", ["rev-parse", "ls-files"])
+def test_a_git_that_times_out_is_not_called_a_missing_repository(
+        nested, monkeypatch, command):
+    from types import SimpleNamespace
+
+    from localm.plugins.coder.tools import git as git_tools
+    real = git_tools.run_git
+
+    def slow(argv_args, *a, **kw):
+        if argv_args[0] == command:
+            return SimpleNamespace(not_found=False, timed_out=True, error=None,
+                                   ok=False, stdout="", stderr="")
+        return real(argv_args, *a, **kw)
+    monkeypatch.setattr(git_tools, "run_git", slow)
+    result = _git_tool(nested, True, "git_status")
+    assert not result.ok and f"git {command} timed out" in result.output, result.output
+
+
+def test_a_restricted_git_log_keeps_the_users_environment_settings(nested, monkeypatch):
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "core.abbrev")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "20")
+    result = _git_tool(nested, True, "git_log")
+    assert len(result.output.split()[0]) >= 20, result.output
+

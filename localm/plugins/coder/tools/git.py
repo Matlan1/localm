@@ -33,13 +33,13 @@ _NO_DRIVER_COMMANDS = frozenset({"diff", "log", "show"})
 _DROPPED_ENV = ("GIT_EXTERNAL_DIFF", "GIT_PAGER", "PAGER")
 
 
-def git_argv(*args: str) -> list[str]:
+def git_argv(*args: str, config: tuple[str, ...] = ()) -> list[str]:
     """Full argv for a git command that cannot run a program named by the
     repository: fsmonitor, hooks, ext:: transports and a discovered bare
     repository are switched off, and diff, log and show skip external diff
-    and textconv drivers."""
+    and textconv drivers. *config* adds ``key=value`` settings."""
     argv = ["git"]
-    for item in _HARDENING_CONFIG:
+    for item in (*_HARDENING_CONFIG, *config):
         argv += ["-c", item]
     if args and args[0] in _NO_DRIVER_COMMANDS:
         return [*argv, args[0], "--no-ext-diff", "--no-textconv", *args[1:]]
@@ -69,25 +69,32 @@ def repo_runs_programs(cwd: Path) -> bool:
 
 
 def run_git(argv_args: tuple, cwd: Path, *, timeout: float,
-            env: Optional[dict] = None):
+            env: Optional[dict] = None, config: tuple[str, ...] = ()):
     """Run a hardened git and return the raw SubprocessResult."""
-    return run_subprocess(git_argv(*argv_args), cwd, timeout=timeout, env=git_env(env))
+    return run_subprocess(git_argv(*argv_args, config=config), cwd, timeout=timeout,
+                          env=git_env(env))
 
 
-def _git(cwd: Path, *args: str, timeout: int = 10,
-         env: Optional[dict] = None) -> tuple[str, bool]:
+def _not_run(result, command: str) -> Optional[str]:
+    """Why the git *command* behind *result* did not run to its end, or None."""
+    if result.not_found:
+        return "git not found in PATH"
+    if result.timed_out:
+        return f"git {command} timed out{_partial_on_timeout(result)}"
+    return result.error
+
+
+def _git(cwd: Path, *args: str, timeout: int = 10, env: Optional[dict] = None,
+         config: tuple[str, ...] = ()) -> tuple[str, bool]:
     """Run a hardened git command and return (output, ok).
 
     *env* is the base environment (default ``os.environ``); the hardening
     variables are applied on top of it.
     """
-    result = run_git(args, cwd, timeout=timeout, env=env)
-    if result.not_found:
-        return "git not found in PATH", False
-    if result.timed_out:
-        return f"git {args[0]} timed out{_partial_on_timeout(result)}", False
-    if result.error is not None:
-        return result.error, False
+    result = run_git(args, cwd, timeout=timeout, env=env, config=config)
+    failed = _not_run(result, args[0])
+    if failed is not None:
+        return failed, False
     out = (result.stdout + result.stderr).strip() or "(no output)"
     return out, result.ok
 
@@ -111,8 +118,8 @@ def _restricted_pathspecs(cwd: Path, path: str) -> list[str] | ToolResult:
     literally, or without one (or with one naming the folder) the whole project
     folder, in both cases without localm's data folder. Empty when the folder is
     the repository root and nothing has to be left out. The error to answer with
-    when *path* leaves the folder or is localm's own data, or git finds no
-    repository."""
+    when *path* leaves the folder or is localm's own data, or git fails or finds
+    no repository."""
     from localm.config import home_dir
     from localm.pathsafe import is_unc_or_device_path
 
@@ -123,7 +130,9 @@ def _restricted_pathspecs(cwd: Path, path: str) -> list[str] | ToolResult:
             path = ""
         prefix = run_git(("rev-parse", "--show-prefix"), cwd, timeout=10)
         if not prefix.ok:
-            return ToolResult.error(str(prefix.stderr).strip() or "git found no repository")
+            return ToolResult.error(_not_run(prefix, "rev-parse")
+                                    or str(prefix.stderr).strip()
+                                    or "git found no repository")
         target = _confine(cwd, path or ".")
         if path and protected_file(target) is not None:
             return ToolResult.error(
@@ -145,24 +154,42 @@ def _restricted_pathspecs(cwd: Path, path: str) -> list[str] | ToolResult:
 
 
 def _linked_out_excludes(cwd: Path, specs: list[str]) -> list[str] | ToolResult:
-    """*specs* with an exclude for every changed, deleted or untracked file they
-    cover that a junction or link takes outside the project folder."""
+    """*specs* with an exclude for every place a junction or link takes a
+    changed, deleted or untracked file they cover outside the project folder:
+    the first part of the file's path that leaves it."""
+    from ..data_guard import _local_realpath
     listed = run_git(("ls-files", "-z", "--modified", "--deleted", "--others",
                       "--exclude-standard", "--", *(specs or ["."])), cwd, timeout=15)
     if not listed.ok:
-        return ToolResult.error(str(listed.stderr).strip() or "git could not list the files")
+        return ToolResult.error(_not_run(listed, "ls-files")
+                                or str(listed.stderr).strip()
+                                or "git could not list the files")
+    root = cwd.resolve()
+    inside: dict[str, bool] = {}
     out = list(specs)
-    for name in dict.fromkeys(filter(None, str(listed.stdout).split("\0"))):
-        try:
-            _confine(cwd, name)
-        except PermissionError:
-            out.append(f":(exclude,literal){name}")
+    for name in filter(None, str(listed.stdout).split("\0")):
+        parts = name.rstrip("/").split("/")
+        for depth in range(1, len(parts) + 1):
+            prefix = "/".join(parts[:depth])
+            if prefix not in inside:
+                try:
+                    real = _local_realpath(str(root / prefix))
+                    where = Path(real) if real else None
+                    inside[prefix] = where is not None and (
+                        where == root or root in where.parents)
+                except (OSError, ValueError):
+                    inside[prefix] = False
+                if not inside[prefix]:
+                    out.append(f":(exclude,literal){prefix}")
+            if not inside[prefix]:
+                break
     if len(out) > len(specs) and not specs:
         out.insert(0, ".")
     return out
 
 
-def _path_unknown(cwd: Path, path: str, spec: str = "") -> bool:
+def _path_unknown(cwd: Path, path: str, spec: str = "",
+                  config: tuple[str, ...] = ()) -> bool:
     """True when *path* is not on disk, not tracked and in no commit's history,
     so an empty answer for it means "no such path", not "no changes". *spec* is
     the pathspec git is asked with, when it is not *path* itself."""
@@ -174,7 +201,8 @@ def _path_unknown(cwd: Path, path: str, spec: str = "") -> bool:
     _, tracked = _git(cwd, "ls-files", "--error-unmatch", "--", spec or path)
     if tracked:
         return False
-    out, ok = _git(cwd, "log", "-1", "--all", "--format=%h", "--", spec or path)
+    out, ok = _git(cwd, "log", "-1", "--all", "--format=%h", "--", spec or path,
+                   config=config)
     return ok and out == "(no output)"
 
 
@@ -242,19 +270,19 @@ def tool_git_log(cwd: Path, n: int = 10, path: str = "",
         return refused
     args = ["log", f"--max-count={n}", "--oneline", "--decorate"]
     specs = [path] if path else []
-    env = None
+    config: tuple[str, ...] = ()
     if _restricted:
         limited = _restricted_pathspecs(cwd, path)
         if isinstance(limited, ToolResult):
             return limited
         specs = limited
         # A user's log.follow would report commits of the file under other folders.
-        env = {**os.environ, "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "log.follow",
-               "GIT_CONFIG_VALUE_0": "false"}
+        config = ("log.follow=false",)
     if specs:
         args += ["--", *specs]
-    out, ok = _git(cwd, *args, env=env)
-    if ok and path and specs and out == "(no output)" and _path_unknown(cwd, path, specs[0]):
+    out, ok = _git(cwd, *args, config=config)
+    if (ok and path and specs and out == "(no output)"
+            and _path_unknown(cwd, path, specs[0], config)):
         return ToolResult.error(_PATH_UNKNOWN.format(path=path))
     return ToolResult(ok=ok, output=out, summary=f"git log -{n}")
 
