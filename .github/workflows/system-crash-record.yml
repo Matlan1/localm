@@ -1,0 +1,70 @@
+name: System crash record
+on:
+  push:
+    branches: [claude/crash-report-content]
+    paths: [".github/workflows/system-crash-record.yml"]
+permissions:
+  contents: read
+jobs:
+  look:
+    name: what the system records of a crash (Ubuntu)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Install the system's crash recorder and make an ordinary user
+        run: |
+          sudo apt-get -qq update && sudo apt-get -qq install -y systemd-coredump gcc > /dev/null
+          cat /proc/sys/kernel/core_pattern; coredumpctl --version | head -1; id
+          sudo useradd -m plain; id plain
+      - name: A small program that crashes in a library, under Python's fault handler
+        run: |
+          mkdir -p /tmp/t && cd /tmp/t
+          cat > lib.c <<'C'
+          static volatile int *nowhere;
+          __attribute__((noinline)) static void inner_step(int n) { *nowhere = n; }
+          __attribute__((noinline)) void middle_step(int n) { inner_step(n + 1); __asm__(""); }
+          __attribute__((visibility("default"))) void outer_call(int n) { middle_step(n + 1); __asm__(""); }
+          C
+          gcc -O1 -fPIC -shared -o libsample.so lib.c
+          gcc -O1 -fPIC -shared -s -o libstripped.so lib.c
+          cat > crash.py <<'P'
+          import ctypes, faulthandler, os, sys, threading, time
+          faulthandler.enable(open(f"/tmp/t/trace-{os.getpid()}.txt", "w"), all_threads=True)
+          for _ in range(3):
+              threading.Thread(target=time.sleep, args=(60,), daemon=True).start()
+          lib = ctypes.CDLL(f"/tmp/t/{sys.argv[1]}")
+          print(os.getpid(), flush=True)
+          os.kill(os.getpid(), 6) if len(sys.argv) > 2 else lib.outer_call(1)
+          P
+          chmod 777 /tmp/t; chmod 644 /tmp/t/*
+      - name: Crash it and ask as each user
+        shell: bash
+        run: |
+          ask() {
+            who=$1; shift
+            echo "################ user $who, crash.py $*"
+            since=$(date '+%Y-%m-%d %H:%M:%S')
+            pid=$(sudo -u "$who" /usr/bin/python3 /tmp/t/crash.py "$@" 2>/dev/null | head -1)
+            echo "process $pid"
+            for wait in 0 1 2 5 10; do
+              sleep $wait
+              out=$(sudo -u "$who" env LC_ALL=C coredumpctl info -1 "$pid" --since "$since" --no-pager 2>&1); code=$?
+              echo "asked after another ${wait} s: exit $code, lines $(echo "$out" | wc -l)"
+              echo "$out" | grep -q "Stack trace of thread" && break
+            done
+            echo "$out" | grep -vE "Command Line|Hostname|Machine ID|Boot ID"
+            echo "---- Python's own trace"; sudo cat "/tmp/t/trace-$pid.txt" | head -8
+          }
+          ask plain libsample.so
+          ask plain libstripped.so
+          ask plain libsample.so abort
+          ask runner libsample.so
+          echo "################ another user's crash, asked by plain"
+          pid=$(sudo -u runner /usr/bin/python3 /tmp/t/crash.py libsample.so 2>/dev/null | head -1); sleep 5
+          sudo -u plain env LC_ALL=C coredumpctl info -1 "$pid" --no-pager 2>&1 | head -5
+          echo "################ nothing recorded"
+          sudo -u plain env LC_ALL=C coredumpctl info -1 1 --no-pager; echo "exit $?"
+          echo "################ no core allowed"
+          since=$(date '+%Y-%m-%d %H:%M:%S')
+          pid=$(sudo -u plain bash -c 'ulimit -c 0; /usr/bin/python3 /tmp/t/crash.py libsample.so' 2>/dev/null | head -1); sleep 5
+          sudo -u plain env LC_ALL=C coredumpctl info -1 "$pid" --since "$since" --no-pager 2>&1 | grep -vE "Command Line|Hostname|Machine ID|Boot ID"
