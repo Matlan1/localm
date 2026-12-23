@@ -517,10 +517,8 @@ export function appendSearchOffer(row, ev, again = null) {
   const ownServerFailed = ev.tool === "search" && ev.status === "failed" && !ev.notice;
   if (!lines.length && !ownServerFailed) return;
   const box = el("div", "search-offer");
-  if (lines.length) {
-    box.appendChild(el("span", "", lines.join(" ")));
-    row.appendChild(box);
-  }
+  if (lines.length) box.appendChild(el("span", "", lines.join(" ")));
+  row.appendChild(box);
   const button = (label, onClick) => {
     const b = el("button", "btn-secondary", t(label));
     b.type = "button";
@@ -532,12 +530,15 @@ export function appendSearchOffer(row, ev, again = null) {
   const { busy, byChoice, badKey } = trouble || {};
   if (busy && again) button("chat.web.retry", () => again({}));
   webServicesKnown().then((info) => {
-    if (!info || info.own_server !== ownServerFailed) return;
-    if (!info.can_change) {
-      if (byChoice) box.appendChild(el("span", "", t("web.services.askOwner")));
+    if (!info || info.own_server !== ownServerFailed) {
+      if (!lines.length) box.remove();
       return;
     }
-    if (!box.parentNode) row.appendChild(box);
+    if (!info.can_change) {
+      if (byChoice) box.appendChild(el("span", "", t("web.services.askOwner")));
+      if (!lines.length) box.remove();
+      return;
+    }
     const freeKey = (info.all || []).find((s) => s.id === FREE_KEY_ID);
     if (byChoice && again) button("chat.web.search", () => again({ offer: true }));
     else if (badKey) button("chat.web.changeKey", () => openServicesWindow({ focus: badKey.service }));

@@ -14,7 +14,7 @@ import { emptyState, iconEl } from "./icons.js";
 import { confirmLoadLoop, confirmLoadText, maybeRoutePeer, modelCache, modelOptionText, refreshModels, warnOnModelPick } from "./models-sidebar.js";
 import { pickDirectory } from "./picker.js";
 import { appendSearchOffer, openServicesWindow, searchWordsLines } from "./search-services.js";
-import { composerEnterToSend, saveTextFile } from "./settings-perf.js";
+import { composerEnterToSend, saveTextFile, webServicesKnown } from "./settings-perf.js";
 import { execCoderCommand, handleSlashSubmit } from "./slash.js";
 
 /* ================================================================ */
@@ -1006,12 +1006,13 @@ export function buildTurnLimitCard(s, ev) {
   return card;
 }
 
-/** Append what the first-time web search question says, for *offer* (the
- *  confirm_request event's search_offer): the sentences of the chat window. */
-function appendCoderSearchOffer(inner, offer) {
-  for (const line of [...searchWordsLines(offer.services, offer.wikipedia), t("web.services.kept")]) {
-    inner.appendChild(el("p", "web-ask-say", line));
-  }
+/** Write into *box* who gets the search words, for *offer* (the confirm_request
+ *  event's search_offer, or the answer of webServices): the sentences of the chat
+ *  window. */
+function sayCoderSearchOffer(box, offer) {
+  const lines = offer.own_server ? [t("web.services.ownOnly")]
+    : [...searchWordsLines(offer.services, offer.wikipedia), t("web.services.kept")];
+  box.replaceChildren(...lines.filter(Boolean).map((line) => el("p", "web-ask-say", line)));
 }
 
 export function buildConfirmCard(s, ev) {
@@ -1046,7 +1047,11 @@ export function buildConfirmCard(s, ev) {
     inner.appendChild(el("pre", "diff", JSON.stringify(ev.args, null, 2)));
   }
   const offer = ev.search_offer;
-  if (offer) appendCoderSearchOffer(inner, offer);
+  const said = el("div");
+  if (offer) {
+    sayCoderSearchOffer(said, offer);
+    inner.appendChild(said);
+  }
   const buttons = el("div", offer ? "buttons web-ask-actions" : "buttons");
   const yes = el("button", "btn-primary",
     t(offer ? "web.ask.allow" : "coder.confirm.approveBtn"));
@@ -1085,7 +1090,11 @@ export function buildConfirmCard(s, ev) {
     choose.onclick = () => openServicesWindow({
       first: [...offer.services.map((s) => s.id), ...(offer.wikipedia ? ["wikipedia"] : [])],
       wanted: () => !card.classList.contains("answered"),
-      saved: () => answer(true, { search_choice: "all" }),
+      saved: async () => {
+        const now = await webServicesKnown();
+        if (now) sayCoderSearchOffer(said, now);
+        await answer(true, { search_choice: "all" });
+      },
     });
     buttons.insertBefore(choose, no);
   }

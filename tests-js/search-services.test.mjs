@@ -564,6 +564,7 @@ test("a search that failed at the own server offers the list", async () => {
   const row = a.doc.createElement("div");
   a.window.addToolEventRow(row, { tool: "search", query: "q", status: "failed", error: "no answer" });
   await tick(60);
+  assert.ok(row.querySelector(".search-offer + .msg-meta"), "the button stands above the card's copy line");
   a.press("Choose services", row);
   await a.listShown();
   assert.equal(a.body.querySelector(".svc-own input").value, "http://192.168.1.10:8080");
@@ -658,6 +659,7 @@ test("coder: the list from the question is saved and the search approved", async
   await until(() => posted.length, "the answer");
   assert.deepEqual(a.patches(), [{ web_search_services: ["keenable", "exa", "you", "wikipedia"] }]);
   assert.deepEqual(posted, [{ confirm_id: "c1", approved: true, always_allow: false, search_choice: "all" }]);
+  assert.match(a.said(card)[0], /go to Keenable\. If it does not answer: Exa or You\.com, last Wikipedia\./);
 });
 
 test("coder: the list closed while it is being saved approves nothing", async () => {
