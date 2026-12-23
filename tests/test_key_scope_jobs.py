@@ -5,6 +5,7 @@ gated by OWNER-binding instead: only the creating key, or an admin/owner, may
 stream or cancel a job. A non-owner gets a 404, never a 403 that would confirm
 the unguessable id exists."""
 
+from fastapi import HTTPException
 import uuid
 from pathlib import Path
 
@@ -132,7 +133,7 @@ class TestJobOwnerBinding:
 class TestPrincipalId:
     def test_stable_and_distinct_and_none_without_token(self, scoped_app):
         """principal_id is the keystore hash: stable per key, distinct across keys,
-        None when no token is presented (open-mode / anonymous job creation)."""
+        refused when a key is configured and no token is presented."""
         from starlette.requests import Request
         from localm import auth
         from localm.inference.http_server import principal_id
@@ -147,4 +148,6 @@ class TestPrincipalId:
         assert principal_id(_req({"authorization": f"Bearer {a}"})) == auth._hash_key(a)
         assert (principal_id(_req({"authorization": f"Bearer {a}"}))
                 != principal_id(_req({"authorization": f"Bearer {b}"})))
-        assert principal_id(_req({})) is None
+        with pytest.raises(HTTPException) as refusal:
+            principal_id(_req({}))
+        assert refusal.value.status_code == 401

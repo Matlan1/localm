@@ -63,14 +63,14 @@ class TestRecordingIsCurrent:
     def test_every_call_the_gates_make_was_recorded(self, replay, replayed):
         assert replay.misses == [], replay.misses[:3]
 
-    def test_a_call_the_recording_lacks_is_loud(self, replay):
+    def test_a_call_the_recording_lacks_is_loud(self):
+        replay = ev.load_replay()
         fn = replay.rerank_fn("qwen3-reranker-0.6b-q8_0")
         with pytest.raises(ev.ReplayMiss):
             fn("a question nobody recorded", ["some text"])
         with pytest.raises(ev.ReplayMiss):
             replay.embed_fn(["a text nobody recorded"])
         assert len(replay.misses) == 2
-        replay.misses.clear()
 
 
 class TestScoreGateWithRecordedModels:

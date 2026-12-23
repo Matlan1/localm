@@ -358,8 +358,8 @@ def main(
 
     \b
     Use OpenAI or Anthropic (requires API keys):
-      localcoder --online --model gpt-4o "review this code"
-      localcoder --anthropic --model claude-opus-4-5 "add tests"
+      localcoder --online --model gpt-6.3-astra "review this code"
+      localcoder --anthropic --model claude-opus-5-6 "add tests"
 
     \b
     Background jobs (dev servers, watchers) the coder started:

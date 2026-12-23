@@ -478,24 +478,28 @@ class TestStop:
 
 class TestSharedRateLimit:
     def test_concurrent_requests_to_one_service_are_spaced(self, monkeypatch):
+        class SlowRead(dict):
+            """Holds each caller between reading the last slot and taking the next."""
+
+            def get(self, *args):
+                value = super().get(*args)
+                time.sleep(0.05)
+                return value
+
+        waits = []
         monkeypatch.setattr(providers, "_MIN_INTERVAL", 0.15)
-        monkeypatch.setattr(providers, "_last_request", {})
-        times = []
-        lock = threading.Lock()
+        monkeypatch.setattr(providers, "_last_request", SlowRead())
+        monkeypatch.setattr(providers, "_hold_until", {})
+        monkeypatch.setattr(providers, "_clock", lambda: 100.0)
+        monkeypatch.setattr(providers, "_sleep", waits.append)
 
-        def go():
-            providers._pace("svc", "svc.example")
-            with lock:
-                times.append(time.monotonic())
-
-        threads = [threading.Thread(target=go) for _ in range(4)]
+        threads = [threading.Thread(target=providers._pace, args=("svc", "svc.example"))
+                   for _ in range(4)]
         for t in threads:
             t.start()
         for t in threads:
             t.join()
-        times.sort()
-        gaps = [b - a for a, b in zip(times[:-1], times[1:], strict=True)]
-        assert all(g >= 0.13 for g in gaps), gaps
+        assert sorted(waits) == pytest.approx([0.15, 0.30, 0.45])
 
     def test_a_bot_check_holds_back_every_next_request_to_that_address(self, monkeypatch):
         clock = [100.0]

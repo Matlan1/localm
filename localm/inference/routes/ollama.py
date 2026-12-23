@@ -362,9 +362,9 @@ def register(app: FastAPI, ctx) -> None:
         when keys exist; in open mode, the GUI shell token (or this instance's
         attach token) on a same-origin or origin-less request, as
         POST /v1/models/unload requires."""
-        from localm.auth import any_key_configured, ct_equal, require_auth_enabled
+        from localm.auth import ct_equal, require_auth_enabled
         _hs._enforce_request(request, scopes.MODELS_WRITE)
-        if any_key_configured() or require_auth_enabled():
+        if not _hs.request_is_open(request) or require_auth_enabled():
             return
         presented = _hs._bearer_token(request)
         state = request.app.state

@@ -387,15 +387,12 @@ def _set_session_cookies(request, response, key: str) -> None:
     if *key* is not a valid key. The CSRF token is DERIVED from the session and
     fetched by the client from GET /api/session, so there is no separate CSRF
     cookie to set or to fall out of sync with the session."""
-    from localm import scopes as S
-    from localm.auth import (_hash_key, _is_owner_key, fs_access_for,
-                             rag_roots_for, verify)
+    from localm.auth import _hash_key, _is_owner_key, key_grant
     from localm.inference.http_server import start_session
-    held = verify(key)
-    if held is None:
+    grant = key_grant(key)
+    if grant is None:
         return
-    fs = "host" if S.ADMIN in held else fs_access_for(key, "none")
-    rag_roots = [] if S.ADMIN in held else rag_roots_for(key, [])
+    held, fs, rag_roots = grant
     try:
         # owner_key_minted is asked here, of the key actually presented, rather than
         # assumed from the call sites, so a session seeded from a scoped key answers

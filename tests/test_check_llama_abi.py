@@ -163,6 +163,24 @@ _GOOD_HEADER_CTX_V4 = _GOOD_HEADER_CTX_V3.replace(
 )
 
 
+# The same struct with kv_offload_dir inserted after moe_cache_cpu_share -
+# localm's context_params V5 layout. Native size 176 -> 184.
+_GOOD_HEADER_CTX_V5 = _GOOD_HEADER_CTX_V4.replace(
+    "    float  moe_cache_cpu_share;\n",
+    "    float  moe_cache_cpu_share;\n    const char * kv_offload_dir;\n",
+)
+
+
+def test_context_params_v5_header_matches_the_v5_class_and_not_the_v4_one(capsys):
+    assert abichk._header_context_params_layout(_GOOD_HEADER_CTX_V5) == "v5"
+    assert abichk._check("llama_context_params", _GOOD_HEADER_CTX_V5, "v1", "v5") == 0
+    out = capsys.readouterr().out
+    assert "upstream native size: 184" in out
+    assert "kv_offload_dir                 offset 128 size 8" in out
+    assert abichk._check("llama_context_params", _GOOD_HEADER_CTX_V5, "v1", "v4") > 0
+    assert abichk._check("llama_context_params", _GOOD_HEADER_CTX_V4, "v1", "v5") > 0
+
+
 def test_embedded_headers_are_the_three_real_layouts():
     """Guards the fixtures themselves: if the V2 or V3 edit above stopped
     producing a genuinely different llama_model_params, every test below would
@@ -295,6 +313,7 @@ def test_pinned_refs_cover_every_context_params_layout():
     header, or the seen_context_layouts gate in main() fails every run."""
     assert "ctx_v3" in abichk.LLAMA_ABI_REFS
     assert "ctx_v4" in abichk.LLAMA_ABI_REFS
+    assert "ctx_v5" in abichk.LLAMA_ABI_REFS
 
 
 def test_layout_natural_alignment():
@@ -1223,8 +1242,8 @@ def test_a_void_function_bound_with_a_result_fails(monkeypatch, capsys):
 def offline_main(monkeypatch):
     """main() with the llama.h half stubbed: every pinned ref passes and the
     layouts it reports cover every layout, so only the speech half decides."""
-    layouts = iter(["v1", "v2", "v3", "v3", "v3"] * 4)
-    ctx_layouts = iter(["v1", "v2", "v2", "v3", "v4"] * 4)
+    layouts = iter(["v1", "v2", "v3", "v3", "v3", "v3"] * 4)
+    ctx_layouts = iter(["v1", "v2", "v2", "v3", "v4", "v5"] * 4)
     monkeypatch.setattr(abichk, "_fetch_header", lambda ref: "")
     monkeypatch.setattr(abichk, "_header_model_params_layout", lambda h: next(layouts))
     monkeypatch.setattr(abichk, "_header_context_params_layout",
@@ -1517,8 +1536,8 @@ def test_the_real_bindings_fail_against_a_header_missing_one(capsys):
 def offline_functions(monkeypatch):
     """main() with the struct, enum and speech halves stubbed, so the bound
     function check decides; *headers* maps ref -> llama.h text."""
-    layouts = iter(["v1", "v2", "v3", "v3", "v3"] * 4)
-    ctx_layouts = iter(["v1", "v2", "v2", "v3", "v4"] * 4)
+    layouts = iter(["v1", "v2", "v3", "v3", "v3", "v3"] * 4)
+    ctx_layouts = iter(["v1", "v2", "v2", "v3", "v4", "v5"] * 4)
     monkeypatch.setattr(abichk, "_fetch_header", lambda ref: "")
     monkeypatch.setattr(abichk, "_header_model_params_layout", lambda h: next(layouts))
     monkeypatch.setattr(abichk, "_header_context_params_layout",

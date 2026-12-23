@@ -778,6 +778,13 @@ def _ctrl_c_handler_restored():
 
 
 @pytest.fixture(autouse=True)
+def _forget_typed_text():
+    """Text one test hands to the process is not removed from another's lines."""
+    from localm import typedtext
+    typedtext.registry.__init__()
+
+
+@pytest.fixture(autouse=True)
 def _isolate_localm_home(tmp_path, monkeypatch):
     """Give every test its own LOCALM_HOME.
 

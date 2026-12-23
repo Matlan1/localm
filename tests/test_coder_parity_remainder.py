@@ -332,6 +332,23 @@ def test_erase_removes_the_archive_too_and_counts_what_it_destroyed(
         assert keep.id and drop.id      # ids were real, not empty strings
 
 
+def test_an_erase_that_cannot_be_checked_is_never_reported_as_cleared(tmp_path, monkeypatch):
+    app, proj, owner = _owner(tmp_path, monkeypatch)
+    from localm.plugins.coder.episodes import EpisodeStore
+
+    def unreadable(self):
+        self.last_forgotten_ok = False
+        return []
+
+    with TestClient(app) as client:
+        _seed(proj, "one")
+        monkeypatch.setattr(EpisodeStore, "forgotten", unreadable)
+        r = client.request("DELETE", "/api/coder/episodes", headers=owner,
+                           json={"cwd": str(proj)})
+        assert r.status_code == 500, r.text
+        assert "could not be confirmed" in r.json()["detail"]
+
+
 def test_a_partial_erase_is_never_reported_as_cleared(tmp_path, monkeypatch):
     """The one episode operation with no undo, so "erased" has to be a MEASURED
     claim. A clear() that left records behind while answering 200 would be a

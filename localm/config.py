@@ -29,7 +29,7 @@ from localm.storekit import read_json as _read_json
 from localm.storekit import read_json_checked as _read_json_checked
 from localm.storekit import read_json_state as _read_json_state
 from localm.storekit import (_REPLACE_RETRIES, _is_transient_permission_error,
-                             _transient_backoff)
+                             _transient_backoff, retry_refused)
 from localm.storekit import replace_atomic as _replace_atomic
 from localm.storekit import store_lock as _cross_process_lock
 
@@ -554,7 +554,8 @@ def _stored_temp_location(home: Path) -> str:
     file or the key is absent or unreadable. Read straight from the file: this
     runs while ``localm.config`` is still being imported."""
     try:
-        data = json.loads((Path(home) / "config.json").read_text(encoding="utf-8-sig"))
+        path = Path(home) / "config.json"
+        data = json.loads(retry_refused(lambda: path.read_text(encoding="utf-8-sig"), path=path))
     except (OSError, ValueError, RecursionError):
         return ""
     value = data.get(TEMP_LOCATION_KEY) if isinstance(data, dict) else None
@@ -2505,6 +2506,8 @@ def _load_registry_now() -> dict:
             print(f"[localm] could not give models their IDs yet ({e}); "
                   "retrying on the next read.", file=sys.stderr)
     model_ids.follow_bases(reg, model_ids.build_index(reg))
+    from localm import typedtext
+    typedtext.keep_models(reg)
     return reg
 
 

@@ -45,7 +45,7 @@
 The loader resolves the native binary directory from project-local locations
 only - never a sibling folder elsewhere on disk - in this order:
 
-1. `LLAMA_CPP_LIB` environment variable (explicit path to `llama.dll`, for
+1. `LLAMA_CPP_LIB` environment variable (the path of `llama.dll` or of its folder, for
    one-off use)
 2. the `binary_dir` config key in `<data dir>/config.json`
 3. the `localm-llama-runtime` wheel bundled in this venv, populated by
@@ -139,6 +139,12 @@ misses computed on the CPU instead of uploaded, default 0) directly after
 `moe_cache_size`; b12190 is the last release without it. With its alignment pad
 it moves every field from `abort_callback` onward another 8 bytes later, which
 is `LlamaContextParamsV4`.
+
+ggml-org b13576 then inserted a `const char * kv_offload_dir` (directory for the
+K/V of sparse attention layers, default NULL, never set by localm) directly after
+`moe_cache_cpu_share`; every field from `abort_callback` onward moves another 8
+bytes later, which is `LlamaContextParamsV5` (the bundled amd-rocm build from
+lemonade b1415 on has it).
 No bare `LlamaContextParams` name - go through `_abi.context_params_class()` /
 `_api.llama_context_default_params()`.
 
@@ -165,8 +171,8 @@ b9682+ appended a trailing `ctx_other` (`struct llama_context *`), taking the
 native struct to 160 bytes; localm names it and over-allocates to 224 for
 headroom (unchanged by the V1/V2 split above: V2's extra 4-byte field exactly
 offsets V1's now-unneeded 4-byte manual alignment pad before `cb_eval`; V3's
-8-byte `moe_cache_size` comes out of the reserved pad, so all three layouts
-total 224 bytes).
+8-byte `moe_cache_size` comes out of the reserved pad, as do V4's and V5's
+fields, so every layout totals 224 bytes).
 
 ### `LlamaBatch` (56 bytes)
 
@@ -185,7 +191,7 @@ typedef struct {
 
 `verify_abi(lib)` runs once inside `load_lib()`, right after the native library
 loads and before any by-value struct crosses the FFI boundary. It first decides
-WHICH of the three `LlamaModelParams` and (independently) WHICH of the three
+WHICH of the three `LlamaModelParams` and (independently) WHICH of the five
 `LlamaContextParams` layouts is loaded - `detect_model_params_layout()` uses two
 independent signals: the `llama_load_mode_*` marker symbols split V1 from the
 V2/V3 family (their absence with V2- or V3-shaped bytes is a refusal), and the
@@ -193,9 +199,10 @@ default-params value fingerprint splits V2 from V3, since the `lazy_mode`
 insertion added no symbol; `detect_context_params_layout()` has no marker
 symbol for either of its insertions, so it rests on value fingerprints alone:
 the `ctx_type` / `-1` enum run splits V1 from the V2 family, and the boolean
-flag block (at 128 on V2, 136 on V3) splits V2 from V3. Both fall back to their
+flag block (at 128 on V2, 136 on V3, 144 on V4, 152 on V5) splits the V2 family.
+Both fall back to their
 historical V1 layout when inconclusive (the context axis falls back to V2 when
-only the V2/V3 split is inconclusive), and callers must not treat that
+only the split inside the V2 family is inconclusive, and that case is refused), and callers must not treat that
 fallback as a determination. `evaluate()` also refuses when the
 `abort_callback`, `abort_callback_data` or `samplers` default reads non-NULL,
 which is how a V2/V3 context misbind shows up. Under the `llama_load_mode_*`
@@ -257,7 +264,7 @@ A header-diff VERIFIER (not a generator). It parses `llama_model_params` /
 field's natural-alignment offset, and diffs them against `_structs.py`:
 
 ```
-python scripts/check_llama_abi.py                 # ALL pinned refs (LLAMA_ABI_REFS["v1"], ["v2"], ["v3"], ["ctx_v3"], ["ctx_v4"])
+python scripts/check_llama_abi.py                 # ALL pinned refs (LLAMA_ABI_REFS["v1"], ["v2"], ["v3"], ["ctx_v3"], ["ctx_v4"], ["ctx_v5"])
 python scripts/check_llama_abi.py --ref latest    # newest upstream release
 python scripts/check_llama_abi.py --header path/to/llama.h
 ```

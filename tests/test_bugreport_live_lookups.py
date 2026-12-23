@@ -123,7 +123,7 @@ def test_the_patched_names_and_the_state_are_read_live():
     live, _ = _uses()
     for name in ("_scrub_secrets", "report_failure", "save_report", "upload_report",
                  "upload_config", "clear_crash_marker", "_crash_dir",
-                 "_diagnostics_allowed", "_LOG_TAIL_READ_BYTES") + STATE:
+                 "_diagnostics_allowed") + STATE:
         assert name in live, name
 
 

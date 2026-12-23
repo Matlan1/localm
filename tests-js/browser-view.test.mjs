@@ -15,6 +15,7 @@ import assert from "node:assert/strict";
 import { JSDOM } from "jsdom";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { dirname, join } from "node:path";
+import { giveCatalog } from "./catalog.mjs";
 import { readFile } from "node:fs/promises";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -30,6 +31,7 @@ function makeEnv() {
     `<!DOCTYPE html><html><body><main id="main"></main></body></html>`,
     { url: "http://localhost:8642/" });
   const win = dom.window;
+  giveCatalog(win);
   const calls = [];
   win.fetch = async (url, opts = {}) => {
     calls.push({ url: String(url), method: (opts.method || "GET").toUpperCase() });

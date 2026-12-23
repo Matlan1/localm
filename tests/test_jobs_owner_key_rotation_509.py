@@ -24,6 +24,7 @@ shell.
 
 from __future__ import annotations
 
+from fastapi import HTTPException
 import json
 import time
 from pathlib import Path
@@ -342,15 +343,17 @@ def test_expired_admin_keystore_key_over_a_live_cookie_is_not_the_owner(home):
     assert auth.key_hash_live(kh) is False              # "not live"...
     assert sessions.lookup(sid) is not None             # ...and the RAW record lives
 
-    assert _caller_is_owner_key(req) is False, (
-        "an EXPIRED admin-scoped keystore key was stamped as the owner key - "
-        "that hands a revoked credential permanent shell (LM-DA-014)")
+    with pytest.raises(HTTPException) as refusal:
+        _caller_is_owner_key(req)
+    assert refusal.value.status_code == 401
 
     # This session is rejected outright rather than merely failing to count as the
     # owner: the exemption from the per-request keystore re-check keys on the
     # owner-key proof, which this record does not have.
     assert caller_scopes(req) is None
-    assert principal_id(req) is None
+    with pytest.raises(HTTPException) as refusal:
+        principal_id(req)
+    assert refusal.value.status_code == 401
 
 
 def test_an_unreadable_keystore_cannot_promote_a_key_to_owner(home, monkeypatch):
@@ -370,8 +373,9 @@ def test_an_unreadable_keystore_cannot_promote_a_key_to_owner(home, monkeypatch)
     monkeypatch.setattr(auth, "_load_keystore", lambda: [])
     assert auth.key_hash_live(kh) is False       # a LIVE key now reads as dead
 
-    assert _caller_is_owner_key(_cookie_request(sid)) is False, (
-        "a keystore read failure promoted a live scoped key to owner")
+    with pytest.raises(HTTPException) as refusal:
+        _caller_is_owner_key(_cookie_request(sid))
+    assert refusal.value.status_code == 401
 
 
 def test_the_owner_key_over_a_cookie_session_is_the_owner(home):
