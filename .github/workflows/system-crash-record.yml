@@ -1,0 +1,78 @@
+name: System crash record
+on:
+  push:
+    branches: [claude/crash-report-content]
+    paths: [".github/workflows/system-crash-record.yml"]
+permissions:
+  contents: read
+jobs:
+  look:
+    name: a crashed worker and the system's record (Ubuntu)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Create the project venv
+        run: python -m venv .venv && echo "$GITHUB_WORKSPACE/.venv/bin" >> "$GITHUB_PATH"
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+      - name: Install
+        run: |
+          pip install --require-hashes --no-deps -r .github/requirements/editable.txt
+          uv export --quiet --locked --no-emit-project --extra dev --extra rag -o "$RUNNER_TEMP/requirements.txt"
+          pip install --require-hashes --no-deps --no-build-isolation -r "$RUNNER_TEMP/requirements.txt"
+          pip install --no-deps --no-build-isolation -e .
+      - name: The system's crash recorder, an ordinary user, a copy that user may read
+        run: |
+          sudo apt-get -qq update && sudo apt-get -qq install -y systemd-coredump > /dev/null
+          cat /proc/sys/kernel/core_pattern; coredumpctl --version | head -1
+          sudo useradd -m plain
+          sudo cp -r "$GITHUB_WORKSPACE" /srv/localm && sudo chmod -R a+rX /srv/localm
+      - name: Crash the speech-to-text worker, then kill one hard
+        shell: bash
+        env:
+          ROOT: /srv/localm
+          PY: /srv/localm/.venv/bin/python
+          AS: sudo -u plain
+          ROUND: crash
+        run: |
+          set +e +o pipefail
+          W=$(mktemp -d /tmp/localm-crash.XXXX); chmod 777 "$W"; home="$W/home"; mkdir "$home"; chmod 777 "$home"
+          echo '{"mode": "full"}' > "$home/config.json"; chmod 666 "$home/config.json"
+          cat > "$W/worker.py" <<'P'
+          import logging, os, sys, time
+          from localm import debuglog, voice
+          if __name__ == "__main__":
+              logging.basicConfig(stream=sys.stdout, format="%(levelname)s %(message)s")
+              debuglog.logger.propagate = True
+              debuglog.logger.setLevel(logging.INFO)
+              if sys.argv[1] == "kill":
+                  import threading
+                  def end():
+                      while voice._proc is None or voice._proc.pid is None:
+                          time.sleep(0.05)
+                      time.sleep(1)
+                      os.kill(voice._proc.pid, 9)
+                  threading.Thread(target=end, daemon=True).start()
+              print("this process:", os.getpid(), "user", os.getuid(), flush=True)
+              try:
+                  voice._run_in_worker(b"x", "tiny", None, 60)
+              except voice.VoiceError as e:
+                  print("the caller gets:", e, flush=True)
+              time.sleep(float(sys.argv[2]))
+          P
+          chmod 755 "$W/worker.py"
+          run() {  # fault how wait
+            echo; echo "################ the speech-to-text worker: $2"
+            $AS env LOCALM_HOME="$home" HOME="$home" PYTHONPATH="$ROOT" PYTHONDONTWRITEBYTECODE=1 TMPDIR="$home" \
+              LOCALM_VOICE_FAULT_FOR_TEST="$1" bash -c "cd '$home'; exec '$PY' '$W/worker.py' '$2' $3" 2>&1
+            echo "trace files left: $($AS ls "$home/logs" 2>/dev/null | grep -c crash_)"
+          }
+          [ "$ROUND" = crash ] && run abort crash 12
+          run hang kill 3
+          echo; echo done
