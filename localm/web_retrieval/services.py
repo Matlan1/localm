@@ -444,7 +444,7 @@ def _read_exa(text: str) -> list[dict]:
     ends = [m.start() for m in found[1:]] + [len(text)]
     return [{"url": m.group(2), "title": m.group(1),
              "text": _EXA_HEADER_RE.sub("", text[m.end():end].lstrip("\n")).strip()}
-            for m, end in zip(found, ends)]
+            for m, end in zip(found, ends, strict=True)]
 
 
 def _read_keenable(data) -> list[dict]:

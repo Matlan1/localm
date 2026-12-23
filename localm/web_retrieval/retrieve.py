@@ -324,12 +324,12 @@ def retrieve(
             break
         provider.pages_unread()  # type: ignore[attr-defined]
 
-    by_id = {s.id: r for s, r in zip(bundle.sources, results)}
+    by_id = {s.id: r for s, r in zip(bundle.sources, results, strict=True)}
     if getattr(provider, "finder", False):
         bundle.sources = [s for s in bundle.sources if s.id in pages]
         bundle.renumber(1)
         by_id, pages = {}, {s.id: page for s, page in
-                            zip(bundle.sources, pages.values())}
+                            zip(bundle.sources, pages.values(), strict=True)}
     inputs: list[tuple[str, str, str]] = []
     for s in bundle.sources:
         sent = by_id[s.id].text if s.id in by_id else ""
@@ -407,7 +407,7 @@ def _search_and_read(
     bundle.sources = sources
 
     pages: dict[str, PageDocument] = {}
-    for source, result in zip(sources, results):
+    for source, result in zip(sources, results, strict=True):
         if result.whole_page:
             _use_sent_page(source, result, pages)
     if getattr(provider, "finder", False):
