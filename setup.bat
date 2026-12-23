@@ -10,9 +10,8 @@ rem  you opt into the global `localm` command near the end.
 rem
 rem  Detects your GPU and provisions the matching llama.cpp backend, so an
 rem  NVIDIA, Intel, AMD, or CPU-only machine all get a working install. Vulkan
-rem  is the no-toolkit fallback (any GPU); CUDA/ROCm/SYCL are offered for
-rem  peak performance on NVIDIA/AMD/Intel respectively; CPU for machines
-rem  with no GPU.
+rem  runs on any GPU without a toolkit; CUDA/ROCm/SYCL are offered for
+rem  NVIDIA/AMD/Intel respectively; CPU for machines with no GPU.
 rem ===========================================================================
 cd /d "%~dp0"
 setlocal DisableDelayedExpansion
@@ -874,6 +873,7 @@ if /i "%BACKEND%"=="own" (
         set "PFHINT=.venv\Scripts\localm setup-llama"
     ) else if errorlevel 1 (
         set "PFHINT=.venv\Scripts\localm setup-llama --backend %BACKEND% --force"
+        if defined SLOPT set "PFHINT=!PFHINT! !SLOPT!"
         set "PFDETAIL=Provisioning the native llama.cpp runtime (--backend %BACKEND%) failed during setup."
         call :provision_failed || exit /b 1
     )
@@ -1032,7 +1032,7 @@ rem  The backend setup-llama recorded as installed, when it differs from the pic
 set "INSTALLEDBK="
 if exist "runtime\localm_llama_runtime\lib\.localm-backend" for /f "usebackq tokens=1" %%a in ("runtime\localm_llama_runtime\lib\.localm-backend") do if not defined INSTALLEDBK set "INSTALLEDBK=%%a"
 set "BKSWAP=0"
-if "%RUNTIME_OK%"=="1" if /i not "%BACKEND%"=="own" if defined INSTALLEDBK if /i not "!INSTALLEDBK!"=="%BACKEND%" set "BKSWAP=1"
+if "%RUNTIME_OK%"=="1" if /i not "%BACKEND%"=="own" if /i not "%BACKEND%"=="own-build" if defined INSTALLEDBK if /i not "!INSTALLEDBK!"=="%BACKEND%" set "BKSWAP=1"
 if "%BKSWAP%"=="1" echo.
 if "%BKSWAP%"=="1" echo  [^^!] The %BACKEND% runtime did not load here; !INSTALLEDBK! is installed and in use.
 if "%BKSWAP%"=="1" echo      Retry %BACKEND% any time with:  .venv\Scripts\localm setup-llama --backend %BACKEND% --force

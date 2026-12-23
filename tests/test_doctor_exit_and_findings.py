@@ -6,6 +6,8 @@ The worker spawn check names a test-only fault switch left in the environment.""
 import ast
 import importlib
 import re
+import pytest
+
 from pathlib import Path
 
 import localm.cli as cli
@@ -112,6 +114,20 @@ def test_an_adapter_probe_that_did_not_run_is_reported(monkeypatch, capsys):
     recommended = hwdetect.recommended_install_backend()
     assert recommended == ("cpu" if hwdetect.platform_key() == "darwin" else "vulkan")
     assert "recommends the vulkan backend" in out
+
+
+@pytest.mark.parametrize("plat, arch, named", [
+    ("win32", "x64", "--backend cuda' (or"), ("linux", "x64", "--backend cuda' (or"),
+    ("linux", "arm64", "--backend cuda' chooses one by hand")])
+def test_the_backends_to_choose_by_hand_are_the_ones_of_this_system(monkeypatch, capsys, plat,
+                                                                    arch, named):
+    monkeypatch.setattr(hwdetect, "detect", lambda: hwdetect.Detection(probe_ok=False))
+    monkeypatch.setattr(hwdetect.sys, "platform", plat)
+    monkeypatch.setattr(hwdetect, "machine_arch", lambda: arch)
+    doctor_mod._check_adapter_probe()
+    out = " ".join(capsys.readouterr().out.split())
+    assert ("amd-rocm" in out) is (plat == "win32")
+    assert "chooses one by hand" in out and named in out, out
 
 
 def test_doctor_on_linux_without_lspci_says_what_to_install(monkeypatch, capsys):

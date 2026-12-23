@@ -9,6 +9,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -113,6 +114,11 @@ MACHINES = {
         LINUX, machine("AMD Radeon RX 580", chips=["gfx803"], rocm="ready", version="7.2"), """
         vulkan best driver-only-linux | cpu runs processor | hip other hip-no-support
         cuda other needs-nvidia | sycl other needs-intel"""),
+    "Linux, RX 580 beside a Ryzen 7000 chip, ROCm 7": (
+        LINUX, Detection(vendors=["amd"], gpu_archs=["gfx803", "gfx1036"], rocm="ready",
+                         gpu_labels=["AMD Radeon RX 580"], gpu_names="[amd/ati] radeon rx 580"), """
+        vulkan best driver-only-linux | hip runs hip-installed-rocm | cpu runs processor
+        cuda other needs-nvidia | sycl other needs-intel"""),
     "Linux, gfx1153, ROCm 7": (
         LINUX, machine("AMD Radeon Graphics", chips=["gfx1153"], rocm="ready"), """
         vulkan best driver-only-linux | cpu runs processor | hip other hip-no-support
@@ -209,6 +215,7 @@ LSPCI = ("03:00.0 VGA compatible controller: Advanced Micro Devices, Inc. [AMD/A
     ("AMD Radeon(TM) 780M Graphics", "AMD Radeon 780M Graphics", "Radeon 780M"),
     ("AMD Radeon(TM) Graphics", "AMD Radeon Graphics", "Radeon Graphics"),
     ("Intel(R) UHD Graphics 770", "Intel UHD Graphics 770", "UHD Graphics 770"),
+    ("Intel(R) Graphics", "Intel Graphics", "Intel Graphics"),
     ("NVIDIA GeForce RTX 4070", "NVIDIA GeForce RTX 4070", "RTX 4070"),
     ("Intel(R) Arc(TM) B580 Graphics", "Intel Arc B580 Graphics", "Arc B580"),
     (LSPCI, "AMD Radeon RX 9070/9070 XT/9070 GRE", "RX 9070/9070 XT/9070 GRE"),
@@ -222,15 +229,16 @@ def test_an_adapter_is_shown_by_its_name(line, label, card):
     assert runtime_choice.short_card(label) == card
 
 
-def _smi(monkeypatch, tmp_path, body: str) -> None:
-    """An nvidia-smi that runs the Python *body*."""
+def _smi(monkeypatch, tmp_path, body: str) -> list:
+    """An nvidia-smi that runs the Python *body*; the processes it starts."""
     script = tmp_path / "smi.py"
     script.write_text(body, encoding="utf-8")
-    monkeypatch.setattr(hwdetect.shutil, "which",
-                        lambda n: "nvidia-smi" if n == "nvidia-smi" else None)
-    real = subprocess.Popen
-    monkeypatch.setattr(hwdetect.subprocess, "Popen",
-                        lambda cmd, **kw: real([sys.executable, "-I", str(script)], **kw))
+    monkeypatch.setattr(hwdetect.shutil, "which", lambda n: None)
+    monkeypatch.setattr(hwdetect.sysprog, "find", lambda n: n)
+    real, started = subprocess.Popen, []
+    monkeypatch.setattr(hwdetect.subprocess, "Popen", lambda cmd, **kw: started.append(
+        real([sys.executable, "-I", str(script)], **kw)) or started[-1])
+    return started
 
 
 NO_DRIVER = ("print(\"NVIDIA-SMI has failed because it couldn't communicate with the NVIDIA "
@@ -299,9 +307,65 @@ def test_an_amd_chip_without_a_name_is_not_mistaken_for_the_other_card(on):
 
 
 def test_an_nvidia_smi_that_hangs_counts_as_nvidia_within_its_limit(on, monkeypatch, tmp_path):
-    _smi(monkeypatch, tmp_path, "import time; time.sleep(60)")
+    started = _smi(monkeypatch, tmp_path, "import time; time.sleep(60)")
     monkeypatch.setattr(hwdetect, "_NVIDIA_SMI_LIMIT_S", 1)
+    began = time.monotonic()
     assert hwdetect._nvidia_smi_cards() is None
+    assert time.monotonic() - began < 30
+    assert [p.poll() is not None for p in started] == [True], "it is ended, not left running"
+
+
+def _linux(on, monkeypatch, lspci, chips=(), wsl=False):
+    """detect() on a Linux machine with a ROCm installed and the *lspci* display lines."""
+    on("linux")
+    monkeypatch.setattr(hwdetect, "_linux_gpu_names", lambda: (lspci, True))
+    monkeypatch.setattr(hwdetect, "_nvidia_smi_cards", lambda: [])
+    monkeypatch.setattr(hwdetect, "amd_gpu_archs", lambda: list(chips))
+    monkeypatch.setattr(hwdetect, "linux_rocm_state", lambda venv=None: ("ready", "7.2"))
+    monkeypatch.setattr(hwdetect.shutil, "which", lambda n: "/x" if n == "rocminfo" else None)
+    monkeypatch.setattr(hwdetect.Path, "exists", lambda self: wsl)
+    return hwdetect.detect()
+
+
+INTEL_LINE = "00:02.0 VGA compatible controller: Intel Corporation AlderLake-S GT1 [UHD Graphics 770]"
+NVIDIA_LINE = "01:00.0 VGA compatible controller: NVIDIA Corporation AD104 [GeForce RTX 4070] (rev a1)"
+
+
+@pytest.mark.parametrize("lspci, kw, vendors", [
+    (NVIDIA_LINE, {}, ["nvidia"]),
+    (INTEL_LINE, {}, ["intel"]),
+    (NVIDIA_LINE, dict(chips=["gfx1201"]), ["nvidia", "amd"]),
+    (INTEL_LINE, dict(wsl=True), ["amd", "intel"]),
+    ("", {}, ["amd"]),
+])
+def test_a_rocm_left_from_an_earlier_card_is_no_amd_card(on, monkeypatch, lspci, kw, vendors):
+    det = _linux(on, monkeypatch, lspci, **kw)
+    assert det.vendors == vendors
+    assert ("AMD graphics chip" in _text(det)) is ("amd" in vendors)
+
+
+def test_a_processor_chip_with_rocm_code_does_not_stand_for_the_card_beside_it(on):
+    system, det, _ = MACHINES["Linux, RX 580 beside a Ryzen 7000 chip, ROCm 7"]
+    on(*system)
+    assert "hip    - runs on your AMD graphics chip with the ROCm on this PC" in _text(det)
+    assert "vulkan - runs on your RX 580 with" in _text(det)
+
+
+@pytest.mark.parametrize("chip", ["gfx902", "gfx909", "gfx90c", "gfx1033", "gfx1036"])
+def test_beside_an_arc_the_graphics_in_the_processor_are_not_the_card(on, chip):
+    det = machine("AMD Radeon Graphics", "Intel Arc B580", chips=[chip])
+    assert "[1] vulkan   - runs on your Arc B580 with just its normal driver" in _text(det)
+
+
+@pytest.mark.parametrize("labels", [
+    ("AMD Radeon R7 Graphics", "NVIDIA GeForce 840M"),
+    ("Intel HD Graphics 3000", "AMD Radeon HD 7610M"),
+])
+def test_a_number_in_another_name_is_no_amd_family(on, labels):
+    det = machine(*labels)
+    assert hwdetect.amd_gfx_family(det.gpu_names) == ""
+    verdicts = {b.key: b.verdict for b in runtime_choice.judge_builds(det)}
+    assert verdicts["amd-rocm"] == verdicts["hip"] == runtime_choice.OTHER
 
 
 def test_nvidia_smi_is_not_asked_when_an_adapter_name_says_nvidia(on, monkeypatch):
@@ -363,6 +427,15 @@ def test_the_installed_rocm_version_is_read_from_its_file(monkeypatch, tmp_path,
 def test_libraries_that_are_not_there_do_not_load(monkeypatch, tmp_path):
     monkeypatch.setattr(rocm_paths, "rocm_runtime_dirs", lambda venv=None: [tmp_path])
     monkeypatch.setattr(rocm_paths, "HIP_LINUX_LIBRARIES", ("libnot-there.so.7",))
+    assert rocm_paths.hip_libraries_load() is False
+
+
+def test_libraries_that_are_there_load(monkeypatch):
+    there = {"win32": "kernel32.dll", "darwin": "libSystem.B.dylib"}.get(sys.platform, "libc.so.6")
+    monkeypatch.setattr(rocm_paths, "rocm_runtime_dirs", lambda venv=None: [])
+    monkeypatch.setattr(rocm_paths, "HIP_LINUX_LIBRARIES", (there,))
+    assert rocm_paths.hip_libraries_load() is True
+    monkeypatch.setattr(rocm_paths, "HIP_LINUX_LIBRARIES", (there, "libnot-there.so.7"))
     assert rocm_paths.hip_libraries_load() is False
 
 
@@ -461,6 +534,9 @@ def _first(det, installed) -> tuple:
     ("RX 9070 XT", ("vulkan", "", "hip"), ("hip", "(your earlier choice)")),
     ("RX 580", ("cpu", "", "vulkan"), ("vulkan", "(your earlier choice, recommended)")),
     ("card not read", ("cpu", "", "vulkan"), ("vulkan", "(your earlier choice)")),
+    # A choice that does not run here as it is leaves the first place to the recommendation.
+    ("UHD 620", ("vulkan", "", "sycl"), ("vulkan", "(installed, recommended)")),
+    ("Linux, Arc A770", ("vulkan", "", "sycl"), ("vulkan", "(installed, recommended)")),
     # It cannot use a card, the card it was made for is gone, or nothing is installed.
     ("RX 9070 XT", ("cpu", ""), ("amd-rocm", "(recommended)")),
     ("card not read", ("cpu", ""), ("vulkan", "")),

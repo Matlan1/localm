@@ -356,6 +356,8 @@ def _gui_module(tmp_path, monkeypatch):
     for name in (mod.STORE_ENV, mod.UV_ENV, mod.UV_INSTALLED_ENV, mod.BOOTSTRAP_ENV,
                  mod.REPOINTED_ENV, mod.SPLASH_ENV):
         monkeypatch.delenv(name, raising=False)
+    from localm import runtime_location
+    monkeypatch.setattr(runtime_location, "installed_record", runtime_location.Installed)
     return mod
 
 
@@ -446,7 +448,7 @@ def test_every_window_control_answers_a_spec_question(tmp_path, monkeypatch):
         root.destroy()
     expected = {a for qid, attrs in WINDOW_CONTROLS.items() for a in attrs
                 if sys.platform in spec.question(qid).platforms}
-    if w.recommended == "cpu":
+    if not w.machine.vendors or w.recommended == "cpu":
         expected.discard("gpu_var")
     assert bound == expected, (sorted(bound - expected), sorted(expected - bound))
 

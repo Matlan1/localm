@@ -160,7 +160,8 @@ def test_a_runtime_for_another_family_is_reprovisioned(tmp_path, card, kept_path
     assert _keeps(tmp_path) is False
     out = capsys.readouterr().out
     assert "Already provisioned" not in out
-    assert "built for gfx103x" in out and "needs gfx120x" in out
+    assert "made for RX 6000 cards" in " ".join(out.split())
+    assert "needs the one for RX 9000 cards" in " ".join(out.split())
 
 
 def test_a_runtime_for_the_same_family_is_kept(tmp_path, card, kept_path_quiet, capsys):

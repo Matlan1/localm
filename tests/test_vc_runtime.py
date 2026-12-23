@@ -570,7 +570,7 @@ def test_setup_bat_reads_exit_3_after_every_setup_llama_run():
     lines = (_REPO / "setup.bat").read_text(encoding="utf-8").splitlines()
     runs = [i for i, line in enumerate(lines)
             if re.match(r"\s*\.venv\\Scripts\\localm setup-llama ", line)]
-    assert len(runs) == 2
+    assert len(runs) == 3
     for i in runs:
         assert lines[i + 1].strip() == 'if "!errorlevel!"=="3" ('
         block = "\n".join(lines[i + 2:i + 6])

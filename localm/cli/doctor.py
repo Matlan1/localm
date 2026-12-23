@@ -681,11 +681,14 @@ def _check_adapter_probe() -> None:
         return
     if det.gpu_state != "unknown":
         return
+    by_hand = [b for b in hwdetect.prebuilt_backends() if b not in ("vulkan", "cpu")]
+    choose = (f"; 'localm setup-llama --backend {by_hand[0]}'"
+              + (f" (or {', '.join(by_hand[1:])})" if by_hand[1:] else "")
+              + " chooses one by hand") if by_hand else ""
     console.print(f"  {_WARN_SYM}  graphics adapters could not be listed: "
                   f"{escape(det.probe_error or 'the probe did not run')}")
     console.print("       [dim]setup cannot tell which GPU this machine has and recommends the "
-                  "vulkan backend, which runs on the CPU without a usable card; 'localm "
-                  "setup-llama --backend cuda' (or hip, amd-rocm, sycl) chooses one by hand[/dim]")
+                  f"vulkan backend, which runs on the CPU without a usable card{choose}[/dim]")
 
 
 def _loader_gpu_type() -> int:
