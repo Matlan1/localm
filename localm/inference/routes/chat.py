@@ -59,8 +59,9 @@ from localm.inference.tool_calling import (
 from localm.inference.protocol import (
     CHECKING_GRAMMAR_STATUS, LOADING_MODEL_STATUS, PROCESSING_PROMPT_STATUS,
     RUNNING_CHAT_HOOKS_STATUS, ChatRequest, CompletionRequest, EmbeddingRequest,
-    RerankRequest, grammar_field, make_chunk_id,
+    RerankRequest, SamplerOptions, grammar_field, make_chunk_id,
 )
+from localm.inference.saved_samplers import SamplerUnsupportedError, choose
 from localm.streaming_response import StreamingResponse
 
 
@@ -187,32 +188,32 @@ def register(app: FastAPI, ctx) -> None:
                 {name: getattr(req, name) for name in samplers.NAMES}).header())
         return reply
 
-    def _resolve_samplers(engine, req) -> samplers.Resolution:
-        """What the optional sampler fields of *req* come to on *engine*. 400 for
-        two that cannot run together and for one the engine cannot run."""
+    def _resolve_samplers(engine, req, sampling: dict, *, tools: bool = False,
+                          strict: bool = False) -> samplers.Resolution:
+        """What the samplers of *req* come to on *engine* (``saved_samplers.choose``),
+        with the ``min_p`` to use put into *sampling*. *tools*: the request carries
+        callable tools; *strict*: the reply is bound to a format. 400 for two that
+        cannot run together and for one the engine cannot run."""
+        options = getattr(req, "sampler_options", None) or SamplerOptions()
         requested = {name: getattr(req, name) for name in samplers.NAMES
                      if getattr(req, name) is not None}
-        if not requested:
+        if not requested and "min_p" not in sampling and not options.use_saved:
             return samplers.Resolution()
         temperature = req.temperature
         if temperature is None:
             from localm.config import load_config
             temperature = load_config()["temperature"]
         try:
-            found = samplers.resolve(
-                requested, temperature=temperature,
-                truncation={name: getattr(req, name) for name in ("top_k", "top_p", "min_p")})
-        except samplers.SamplerConflictError as e:
+            found = choose(
+                engine, requested, temperature=temperature,
+                truncation={name: getattr(req, name) for name in ("top_k", "top_p", "min_p")},
+                use_saved=options.use_saved, skip_unsupported=options.skip_unsupported,
+                coding=tools, strict=strict)
+        except (samplers.SamplerConflictError, SamplerUnsupportedError) as e:
             raise HTTPException(400, str(e)) from e
-        if found.values:
-            refused = list(engine.unsupported_sampling(found.values))
-            if refused:
-                names = samplers.switches(refused)
-                listed = " and ".join(names)
-                them = "it" if len(names) == 1 else "them"
-                raise HTTPException(400, engine.sampler_refusal(names) or (
-                    f"The model {engine.display_name!r} cannot use {listed}. Leave "
-                    f"{them} out, or choose a GGUF model."))
+        sampling.pop("min_p", None)
+        if found.min_p is not None:
+            sampling["min_p"] = found.min_p
         return found
 
     def _check_logprobs(engine, stream_pipeline) -> None:
@@ -414,8 +415,12 @@ def register(app: FastAPI, ctx) -> None:
                                                               **_capability_route_header(route)})
 
             sampling = _sampling_kwargs(req)
-            _check_sampling(engine, sampling)
-            resolved_samplers = _resolve_samplers(engine, req)
+            skipping = bool(req.sampler_options and req.sampler_options.skip_unsupported)
+            _check_sampling(engine, {k: v for k, v in sampling.items()
+                                     if not (skipping and k == "min_p")})
+            resolved_samplers = _resolve_samplers(
+                engine, req, sampling, tools=bool(tools) and choice.kind != "none",
+                strict=fmt is not None or bool(req.grammar and not req.grammar_lazy))
             logprobs = logprobs_of(req)
             if logprobs is not None:
                 _check_logprobs(engine, pipeline if req.stream else None)
@@ -1074,7 +1079,7 @@ def register(app: FastAPI, ctx) -> None:
             messages = [{"role": "user", "content": prompt}]
             sampling = _sampling_kwargs(req)
             _check_sampling(engine, sampling)
-            resolved_samplers = _resolve_samplers(engine, req)
+            resolved_samplers = _resolve_samplers(engine, req, sampling)
             if response is not None:
                 response.headers.update(resolved_samplers.header())
 

@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Callable, Optional, TypeVar, cast
 
 from localm import _home_cfg, comgr_temp, hiprtc_std, mgmt_events
+from localm.sampler_values import SAVED_DEFAULTS
 from localm.storekit import (  # noqa: F401  (re-exported: callers use config.<name>)
     READ_ABSENT,
     READ_CURRENT,
@@ -870,6 +871,9 @@ DEFAULT_CONFIG: dict = {
     "top_k": 40,
     "repeat_penalty": 1.1,
     "coding_repeat_penalty": 1.0,
+    # The optional samplers of localm's own chat (the page, `localm run`, chat jobs),
+    # all off.
+    **SAVED_DEFAULTS,
     # Generation budget per reply. Thinking models (qwen3, deepseek-r1) spend
     # most of it reasoning, so 1024 cut answers mid-thought; this is a runaway
     # guard, not a cost control.

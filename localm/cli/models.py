@@ -2582,7 +2582,10 @@ def config_cmd(key, value):
 
     from localm.config import ConfigUnreadable
     from localm.model_source_credentials import CREDENTIAL_KEYS, set_credentials
+    from localm.sampler_values import SAVED_DEFAULTS
     from localm.settings_schema import validate_update
+
+    from .samplers import saved_note
     # Tokens and API keys are not config.json keys (see settings_schema.py's
     # comment above their SettingField entries): route them to their own
     # owner-only file instead of validate_update/update_config, and never echo
@@ -2631,6 +2634,10 @@ def config_cmd(key, value):
     # setting like mdns_name) has no such guarantee.
     shown = _without_credentials(key, validated[key])
     console.print(f"[green]✓[/green] {escape(str(key))} = {escape(str(shown))}")
+    if key in SAVED_DEFAULTS:
+        note = saved_note(key)
+        if note:
+            console.print(f"[yellow]{escape(note)}[/yellow]")
 
 
 @main.command("gpus")

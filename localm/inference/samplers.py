@@ -2,11 +2,10 @@
 """The optional samplers: DRY, XTC, typical, top-n-sigma, adaptive-p, mirostat
 and dynamic temperature.
 
-``VALUES`` is the one list of their request fields, with the names and default
-values of llama.cpp's server. Fields that work together form a family
-(``FAMILIES``); every family is off by default. ``resolve`` turns the fields of
-a request into the complete values of the families that are in use, and names
-each one that has no effect with the reason.
+``localm.sampler_values`` is the one list of their request fields. Fields that
+work together form a family (``FAMILIES``); every family is off by default.
+``resolve`` turns the fields of a request into the complete values of the families
+that are in use, and names each one that has no effect with the reason.
 
 Pure Python: no engine, no web framework, no native library."""
 
@@ -16,61 +15,23 @@ import json
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Mapping, Optional
 
-INT32_MAX = 2147483647
-MAX_BREAKERS = 64
-MAX_BREAKER_BYTES = 40
-# Entries a list of breakers may have, repeats included.
-MAX_BREAKER_ENTRIES = 1024
-DRY_BREAKERS = ("\n", ":", '"', "*")
-DRY_BASE = 1.75
+from localm.sampler_values import (
+    DRY_BASE, DRY_BREAKERS, FAMILIES, INT32_MAX, MAX_BREAKERS, MIN_P, NAMES, OFF,
+    SAVED_DEFAULTS, START, VALUES, WHOLE_WINDOW, Value, breakers_problem, checked,
+)
 
-# Look back over the model's whole context window (``dry_penalty_last_n``).
-WHOLE_WINDOW = -1
+__all__ = [
+    "DRY_BASE", "DRY_BREAKERS", "FAMILIES", "INT32_MAX", "MAX_BREAKERS", "MIN_P", "NAMES",
+    "OFF", "SAVED_DEFAULTS", "START", "VALUES", "WHOLE_WINDOW", "Value", "breakers_problem",
+    "checked",
+]
 
-
-@dataclass(frozen=True)
-class Value:
-    """One request field: its family, its default, and its inclusive limits
-    (None for no limit)."""
-    family: str
-    default: Any
-    low: Optional[float] = None
-    high: Optional[float] = None
-
-
-VALUES: dict[str, Value] = {
-    "dry_multiplier": Value("dry", 0.0, 0.0),
-    "dry_base": Value("dry", DRY_BASE),
-    "dry_allowed_length": Value("dry", 2, 0, INT32_MAX),
-    "dry_penalty_last_n": Value("dry", 64, WHOLE_WINDOW, INT32_MAX),
-    "dry_sequence_breakers": Value("dry", list(DRY_BREAKERS)),
-    "top_n_sigma": Value("top_n_sigma", -1.0),
-    "typical_p": Value("typical", 1.0, 0.0, 1.0),
-    "xtc_probability": Value("xtc", 0.0, 0.0, 1.0),
-    "xtc_threshold": Value("xtc", 0.1, 0.0, 1.0),
-    "dynatemp_range": Value("dynatemp", 0.0, 0.0),
-    "dynatemp_exponent": Value("dynatemp", 1.0, 0.0),
-    "adaptive_target": Value("adaptive", -1.0, None, 1.0),
-    "adaptive_decay": Value("adaptive", 0.9, 0.0, 0.99),
-    "mirostat": Value("mirostat", 0, 0, 2),
-    "mirostat_tau": Value("mirostat", 5.0, 0.0),
-    "mirostat_eta": Value("mirostat", 0.1, 0.0),
-}
-
-NAMES = tuple(VALUES)
-
-# Each family with the field that switches it on.
-FAMILIES: dict[str, str] = {
-    "dry": "dry_multiplier", "top_n_sigma": "top_n_sigma", "typical": "typical_p",
-    "xtc": "xtc_probability", "dynatemp": "dynatemp_range",
-    "adaptive": "adaptive_target", "mirostat": "mirostat",
-}
-
-# The value that switches each family off, as a request would send it.
-OFF = {name: VALUES[name].default for name in FAMILIES.values()}
+# The order a report names the samplers in.
+_REPORT_ORDER = ("dry", "top_n_sigma", "typical", MIN_P, "xtc", "dynatemp", "adaptive",
+                 "mirostat")
 
 # Families that cannot run with mirostat, which picks the word by itself.
-_NOT_WITH_MIROSTAT = ("top_n_sigma", "typical", "xtc", "dynatemp", "adaptive")
+NOT_WITH_MIROSTAT = ("top_n_sigma", "typical", "xtc", "dynatemp", "adaptive")
 
 # Why something set has no effect (``Resolution.skipped``).
 TEMPERATURE_ZERO = "temperature"
@@ -78,6 +39,10 @@ MIROSTAT_ON = "mirostat"
 # (family, its field that switches it off although the main one is on)
 _SWITCHED_OFF_BY = {"dry": "dry_penalty_last_n", "xtc": "xtc_threshold"}
 OLDER_PEER = "peer"
+CODING = "coding"
+FORMAT = "format"
+MODEL = "model"
+RUNTIME = "runtime"
 
 
 class SamplerConflictError(ValueError):
@@ -90,10 +55,28 @@ class Resolution:
     """What the sampler fields of a request come to. *values* holds every field
     of each family in use, *used* those families in chain order, *skipped* the
     names that were set and have no effect, each with its reason: ``temperature``,
-    ``mirostat``, ``peer``, or the field whose value switches the family off."""
+    ``peer``, ``coding`` (a saved value, on a coding request), ``format`` (a saved
+    value, on a reply bound to a format), ``model`` or ``runtime`` (cannot run it),
+    the family it cannot run beside, or the field whose value switches it off.
+    *min_p* is the min-p to generate with, None when none was set; it is named in
+    *used* and *skipped* as ``min_p``."""
     values: dict[str, Any] = field(default_factory=dict)
     used: tuple[str, ...] = ()
     skipped: dict[str, str] = field(default_factory=dict)
+    min_p: Optional[float] = None
+
+    def without(self, names: Mapping[str, str]) -> Resolution:
+        """The same without the families (or ``min_p``) *names* maps to the reason
+        they are left out for."""
+        values = {name: v for name, v in self.values.items() if family_of(name) not in names}
+        return Resolution(values, tuple(f for f in self.used if f not in names),
+                          {**self.skipped, **names}, None if MIN_P in names else self.min_p)
+
+    def options(self) -> dict[str, Any]:
+        """The ``samplers`` and ``min_p`` arguments of ``Engine.chat_stream``, without
+        those that are not set."""
+        return {**({"samplers": self.values} if self.values else {}),
+                **({} if self.min_p is None else {MIN_P: self.min_p})}
 
     def header(self) -> dict[str, str]:
         """``{"X-Localm-Samplers": <compact ASCII JSON>}`` with ``used`` and
@@ -105,24 +88,6 @@ class Resolution:
 
 
 HEADER = "X-Localm-Samplers"
-
-
-def breakers_problem(breakers: Any) -> Optional[str]:
-    """What is wrong with a ``dry_sequence_breakers`` value, or None."""
-    if not isinstance(breakers, (list, tuple)):
-        return "must be a list of texts"
-    if len(breakers) > MAX_BREAKER_ENTRIES:
-        return f"can hold at most {MAX_BREAKER_ENTRIES} texts"
-    if len(set(map(str, breakers))) > MAX_BREAKERS:
-        return f"can hold at most {MAX_BREAKERS} different texts"
-    for text in breakers:
-        if not isinstance(text, str) or not text or "\0" in text:
-            return "must hold texts that are not empty and have no zero character"
-        if len(text.encode("utf-8", "surrogatepass")) > MAX_BREAKER_BYTES:
-            return f"holds a text longer than {MAX_BREAKER_BYTES} bytes"
-        if any(0xD800 <= ord(c) <= 0xDFFF for c in text):
-            return "holds a text that is not valid Unicode"
-    return None
 
 
 def families_in_use(requested: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
@@ -158,12 +123,16 @@ def _is_on(family: str, values: Mapping[str, Any]) -> bool:
 
 
 def resolve(requested: Mapping[str, Any], *, temperature: float,
-            truncation: Optional[Mapping[str, Any]] = None) -> Resolution:
+            truncation: Optional[Mapping[str, Any]] = None,
+            saved: Optional[Mapping[str, Any]] = None) -> Resolution:
     """The samplers a request comes to.
 
     *requested* maps names of ``VALUES`` to the values sent (None counts as not
     sent), *temperature* is the one the reply is generated with, and
     *truncation* holds the ``top_k``, ``top_p`` and ``min_p`` the request set.
+    *saved* holds values from Settings (``SAVED_DEFAULTS``). One counts only when the
+    request names no value of its family; one that cannot run beside the others is
+    left out and named.
 
     DRY that looks back over 0 tokens and XTC with a threshold above 0.5 are off.
     At temperature 0 the most likely word always wins, so only DRY is in use.
@@ -172,27 +141,60 @@ def resolve(requested: Mapping[str, Any], *, temperature: float,
     cannot run beside it."""
     families = families_in_use(requested)
     if "mirostat" in families:
-        for other in _NOT_WITH_MIROSTAT:
+        for other in NOT_WITH_MIROSTAT:
             if other in families:
                 name = FAMILIES[other]
                 raise SamplerConflictError(
                     f"mirostat and {name} cannot be used together, because mirostat "
                     f"chooses the words by itself. Send mirostat: 0 or "
                     f"{name}: {OFF[name]:g}.")
-    skipped = {family: name for family, name in _SWITCHED_OFF_BY.items()
-               if family not in families and (requested.get(FAMILIES[family]) or 0) > 0}
+    skipped = _switched_off(requested, families)
+    named = {family_of(name) for name, value in requested.items() if value is not None}
+    stored = {family: values for family, values in families_in_use(saved or {}).items()
+              if family not in named}
+    skipped.update({family: why for family, why in _switched_off(saved or {}, stored).items()
+                    if family not in named})
+    beside = next((f for f in families if f in NOT_WITH_MIROSTAT), None)
+    if beside is not None and stored.pop("mirostat", None):
+        skipped["mirostat"] = beside
+    if "mirostat" in families or "mirostat" in stored:
+        for family in [f for f in stored if f in NOT_WITH_MIROSTAT]:
+            del stored[family]
+            skipped[family] = MIROSTAT_ON
+    families = {f: (families | stored)[f] for f in FAMILIES if f in families or f in stored}
+    cut = dict(truncation or {})
+    if cut.get(MIN_P) is None:
+        cut[MIN_P] = (saved or {}).get(MIN_P)
+    min_p = cut[MIN_P]
+    skipped.update(_without_effect(families, temperature, cut))
+    for family in [f for f in families if f in skipped]:
+        del families[family]
+    values = {name: v for family in families.values() for name, v in family.items()}
+    used = [*families, *([MIN_P] if min_p is not None and MIN_P not in skipped else [])]
+    return Resolution(values, tuple(sorted(used, key=_REPORT_ORDER.index)), skipped, min_p)
+
+
+def _switched_off(given: Mapping[str, Any], families: Mapping[str, Any]) -> dict[str, str]:
+    """The families *given* sets to a working strength that are off all the same,
+    each with the field that switches it off."""
+    return {family: name for family, name in _SWITCHED_OFF_BY.items()
+            if family not in families and (given.get(FAMILIES[family]) or 0) > 0}
+
+
+def _without_effect(families: Mapping[str, Any], temperature: float,
+                    cut: Mapping[str, Any]) -> dict[str, str]:
+    """What has no effect at *temperature* or beside mirostat, with the reason."""
+    skipped: dict[str, str] = {}
     if temperature <= 0:
-        for family in [f for f in families if f != "dry"]:
-            del families[family]
-            skipped[family] = TEMPERATURE_ZERO
+        skipped = {family: TEMPERATURE_ZERO for family in families if family != "dry"}
+        if cut.get(MIN_P):
+            skipped[MIN_P] = TEMPERATURE_ZERO
     elif "mirostat" in families:
-        cut = truncation or {}
         for name, neutral in (("top_k", lambda v: v <= 0), ("top_p", lambda v: v >= 1),
-                              ("min_p", lambda v: v <= 0)):
+                              (MIN_P, lambda v: v <= 0)):
             if cut.get(name) is not None and not neutral(cut[name]):
                 skipped[name] = MIROSTAT_ON
-    values = {name: v for family in families.values() for name, v in family.items()}
-    return Resolution(values, tuple(families), skipped)
+    return skipped
 
 
 def without_unused_companions(data: Mapping[str, Any]) -> dict[str, Any]:

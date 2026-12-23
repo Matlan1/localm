@@ -19,6 +19,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Optional
 
+from localm import sampler_values
+
 # Sanity ceiling for a gpu_split_indices entry: an index above it is a config
 # error (typo or malicious PATCH), never a legitimate one. It bounds the ctypes
 # tensor_split allocation this value eventually drives in
@@ -512,6 +514,71 @@ CORE_FIELDS: list = [
                  "tools (any client) or to a code model, unless they send their own. "
                  "1.0 is none; higher can drop the dot in self.name.",
                  group="Chat", owner="chat", min=0, step=0.05, tier=Tier.CONFIG_WRITE),
+    # HIDDEN: the optional samplers are one panel, not seventeen boxes.
+    SettingField("dry_multiplier", Widget.HIDDEN, "DRY strength",
+                 "Stops the model from repeating phrases. 0 is off; 0.8 is a "
+                 "good start. Counts in this app's chat, localm run and chat "
+                 "jobs.",
+                 group="Chat", owner="chat", tier=Tier.CONFIG_WRITE),
+    SettingField("dry_base", Widget.HIDDEN, "DRY growth",
+                 "How fast the penalty grows with the length of the repeat.",
+                 group="Chat", owner="chat", tier=Tier.CONFIG_WRITE),
+    SettingField("dry_allowed_length", Widget.HIDDEN, "DRY repeats allowed",
+                 "Repeats of up to this many tokens are free.",
+                 group="Chat", owner="chat", tier=Tier.CONFIG_WRITE),
+    SettingField("dry_penalty_last_n", Widget.HIDDEN, "DRY looks back (tokens)",
+                 "How far back DRY looks. -1 is the whole context window.",
+                 group="Chat", owner="chat", tier=Tier.CONFIG_WRITE),
+    SettingField("dry_sequence_breakers", Widget.HIDDEN, "DRY starts counting anew after",
+                 "Texts a repeat is never counted across, as a JSON list.",
+                 group="Chat", owner="chat", tier=Tier.CONFIG_WRITE),
+    SettingField("xtc_probability", Widget.HIDDEN, "XTC chance",
+                 "Now and then skips the most likely words, for less predictable "
+                 "text. 0 is off. Counts in this app's chat, localm run and chat "
+                 "jobs.",
+                 group="Chat", owner="chat", tier=Tier.CONFIG_WRITE),
+    SettingField("xtc_threshold", Widget.HIDDEN, "XTC threshold",
+                 "Skips only words at least this likely. Above 0.5 XTC is off.",
+                 group="Chat", owner="chat", tier=Tier.CONFIG_WRITE),
+    SettingField("min_p", Widget.HIDDEN, "Min-p",
+                 "Drops words less likely than this share of the best one. Not "
+                 "set, GGUF models use 0.05; 0 is no cut. Counts in this app's "
+                 "chat, localm run and chat jobs.",
+                 group="Chat", owner="chat", tier=Tier.CONFIG_WRITE),
+    SettingField("typical_p", Widget.HIDDEN, "Typical-p",
+                 "Keeps words of ordinary likelihood. 1 is off. Counts in this "
+                 "app's chat, localm run and chat jobs.",
+                 group="Chat", owner="chat", tier=Tier.CONFIG_WRITE),
+    SettingField("top_n_sigma", Widget.HIDDEN, "Top-n-sigma",
+                 "Keeps words within this many standard deviations of the best "
+                 "one. 0 and below is off. Counts in this app's chat, localm run "
+                 "and chat jobs.",
+                 group="Chat", owner="chat", tier=Tier.CONFIG_WRITE),
+    SettingField("dynatemp_range", Widget.HIDDEN, "Dynamic temperature range",
+                 "Varies the temperature by up to this much, higher where the "
+                 "model is unsure. 0 is off. Counts in this app's chat, localm "
+                 "run and chat jobs.",
+                 group="Chat", owner="chat", tier=Tier.CONFIG_WRITE),
+    SettingField("dynatemp_exponent", Widget.HIDDEN, "Dynamic temperature curve",
+                 "How the temperature follows the model's uncertainty.",
+                 group="Chat", owner="chat", tier=Tier.CONFIG_WRITE),
+    SettingField("adaptive_target", Widget.HIDDEN, "Adaptive-p target",
+                 "Prefers words of this likelihood. Below 0 is off. Counts in "
+                 "this app's chat, localm run and chat jobs.",
+                 group="Chat", owner="chat", tier=Tier.CONFIG_WRITE),
+    SettingField("adaptive_decay", Widget.HIDDEN, "Adaptive-p decay",
+                 "How slowly Adaptive-p reacts to the words before.",
+                 group="Chat", owner="chat", tier=Tier.CONFIG_WRITE),
+    SettingField("mirostat", Widget.HIDDEN, "Mirostat",
+                 "Holds the surprise level steady: 1 or 2 is the version, 0 is "
+                 "off. Counts in this app's chat, localm run and chat jobs.",
+                 group="Chat", owner="chat", tier=Tier.CONFIG_WRITE),
+    SettingField("mirostat_tau", Widget.HIDDEN, "Mirostat target",
+                 "The surprise level Mirostat aims at.",
+                 group="Chat", owner="chat", tier=Tier.CONFIG_WRITE),
+    SettingField("mirostat_eta", Widget.HIDDEN, "Mirostat rate",
+                 "How quickly Mirostat corrects itself.",
+                 group="Chat", owner="chat", tier=Tier.CONFIG_WRITE),
     SettingField("max_tokens", Widget.NUMBER, "Max tokens per reply",
                  "Upper limit on tokens per reply, a runaway guard not a target. "
                  "Thinking models need plenty of room. 0 = unlimited.",
@@ -1678,7 +1745,19 @@ _NULLABLE_INT_NUMBERS = frozenset({"spec_draft_tokens", "diffusion_steps", "embe
 _NULLABLE_FLOAT_NUMBERS = frozenset({"rag_rerank_min_score"})
 
 
+def _validate_sampler(key: str, val):
+    """A value of an optional sampler (``sampler_values.checked``); a blank ``min_p`` is None."""
+    if key == sampler_values.MIN_P and (val is None or (isinstance(val, str) and not val.strip())):
+        return None
+    try:
+        return sampler_values.checked(key, val)
+    except ValueError as e:
+        raise ValueError(f"{key}: {e}") from e
+
+
 def _validate_one(key: str, val, field: SettingField, default):
+    if key in sampler_values.SAVED_DEFAULTS:
+        return _validate_sampler(key, val)
     nullable = default is None
     widget = field.widget
 

@@ -290,6 +290,16 @@ server. They work on `/v1/chat/completions`, `/v1/completions`, `/v1/responses` 
   carries the report in `localm_headers`, on `/v1/messages`, `/v1/responses` and the Ollama
   routes as `localm_samplers` in the last object (`message_delta`, the finished Response, the
   `done` line).
+  `min_p` is reported the same way when a request sets it.
+- **The values saved in Settings** (`localm config dry_multiplier 0.8`) are for LocaLM's own
+  chat. A chat request gets them only when it asks with
+  `"sampler_options": {"use_saved": true}`, and only for a sampler it names no field of. They
+  are left out, with the reason `coding`, on a request with callable tools or to a code model,
+  and with the reason `format` on a reply bound to a strict grammar or a `response_format`.
+  A saved sampler that cannot run beside another one is left out with that one as the reason.
+  When another localm answers, its Settings count.
+- **`"sampler_options": {"skip_unsupported": true}`** leaves out what the model or its runtime
+  cannot use, with the reason `model` or `runtime`, instead of answering with a 400.
 - **Fields of a sampler that is off** are not looked at, whatever their values are.
 - **Temperature 0:** the most likely word always wins, so only DRY has an effect. The
   others are listed under `skipped` with the reason `temperature`.

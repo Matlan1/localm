@@ -272,12 +272,21 @@ def _zero_cap_as_omitted(v):
     return v
 
 
+class SamplerOptions(BaseModel):
+    """How a chat request wants its samplers handled. ``use_saved`` adds the sampler
+    values saved in Settings where the request names none of that sampler;
+    ``skip_unsupported`` leaves out what the model cannot run instead of a 400."""
+    use_saved: bool = False
+    skip_unsupported: bool = False
+
+
 class ChatRequest(SamplingFields):
     # None, not "localm": "localm" is truthy, so it must not also be the
     # field's own default, or an omitted field is indistinguishable from an
     # explicit "localm" request.
     model: Optional[str] = None
     messages: list[Message]
+    sampler_options: Optional[SamplerOptions] = None
     stream: bool = False
     # A request cap is >= 1, or 0 for "no request cap" (read as omitted: the
     # configured default applies); temperature/top_p/penalty must be finite (a

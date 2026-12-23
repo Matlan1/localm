@@ -513,11 +513,13 @@ def _tool_call_grammar(engine):
 
 def _complete(engine, messages: list, *, grammar_pair=None,
               stop_requested=None) -> str:
-    kwargs = {}
+    """One reply of *engine*, with the samplers saved in Settings that it can run."""
+    from localm.inference.saved_samplers import own_chat
+    kwargs = own_chat(engine).options()
     if grammar_pair:
         grammar, triggers = grammar_pair
         engine.validate_grammar(grammar, lazy=True)
-        kwargs = {"grammar": grammar, "grammar_triggers": triggers, "grammar_lazy": True}
+        kwargs.update(grammar=grammar, grammar_triggers=triggers, grammar_lazy=True)
     if stop_requested is None:
         return "".join(engine.chat_stream(messages, **kwargs)).strip()
     parts: list[str] = []
