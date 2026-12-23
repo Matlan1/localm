@@ -126,3 +126,24 @@ def test_the_three_model_boxes_name_where_their_ids_come_from():
     for key in ("coder_anthropic_model", "coder_openai_model",
                 "coder_reviewer_model"):
         assert fields[key]["suggest"] == f"/api/coder/model-suggestions/{key}"
+
+
+def test_a_key_saved_with_the_name_is_the_one_asked_with(standin, monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    refusal, _ = model_settings.check_saved(
+        {"coder_anthropic_model": "claude-haiku-55", "anthropic_api_key": "sk-new"})
+    assert "claude-haiku-55" in refusal
+    assert standin.requests[0]["headers"]["x-api-key"] == "sk-new"
+
+
+def test_a_wrong_name_saved_with_a_new_key_stores_neither(
+        standin, app_env, monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    from localm.model_source_credentials import get_credential
+    client, _scoped, _ = app_env
+    model_settings.register()
+    r = client.patch("/v1/config", headers=_owner(), json={
+        "coder_anthropic_model": "claude-haiku-55", "anthropic_api_key": "sk-new"})
+    assert r.status_code == 400
+    assert "sk-new" not in r.text
+    assert not get_credential("anthropic_api_key")

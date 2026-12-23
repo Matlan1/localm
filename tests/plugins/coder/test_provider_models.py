@@ -443,3 +443,33 @@ def test_a_list_that_cannot_be_read_is_said_with_the_current_model(keyed, capsys
     said = typed(session(), "/model", capsys)
     assert "could not be read (HTTP 500)" in said
     assert "Model: claude-fable-9" in said
+
+
+@pytest.mark.parametrize("source", [ParameterSource.ENVIRONMENT,
+                                    ParameterSource.DEFAULT])
+def test_without_a_key_the_environment_or_project_model_stands(
+        standin, home, tmp_path, monkeypatch, source):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setattr("localm.bugreport.stdin_is_interactive", lambda: True)
+    monkeypatch.delenv("CI", raising=False)
+    remember("claude-fable-9")
+    if source == ParameterSource.DEFAULT:
+        monkeypatch.setattr(cli_main, "load_project_config",
+                            lambda folder: {"model": "claude-haiku-5-5"})
+    assert started(tmp_path, "claude-haiku-5-5", source).model_id == "claude-haiku-5-5"
+
+
+def test_a_doctor_run_with_machine_output_says_it_on_stderr(keyed, tmp_path, capsys):
+    remember("claude-fable-8")
+    ctx = click.Context(click.Command("coder"))
+    ctx.set_parameter_source("api_key", ParameterSource.DEFAULT)
+    ctx.set_parameter_source("model", ParameterSource.DEFAULT)
+    with ctx:
+        backend = cli_main._build_backend(
+            "anthropic", None, None, "localm", False, None, False, False,
+            tmp_path, False, probe_only=True, machine_output=True,
+            session_mode="log")
+    said = capsys.readouterr()
+    assert said.out == ""
+    assert "Anthropic has no model claude-fable-8" in " ".join(said.err.split())
+    assert backend.model_id == "claude-fable-8"
