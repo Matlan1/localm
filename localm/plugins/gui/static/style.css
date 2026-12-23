@@ -999,7 +999,7 @@ pre:hover .canvas-btn { opacity: 1; }
   gap: 14px;
   grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
 }
-#params.open { display: grid; }
+#params.open { display: grid; max-height: max(240px, 100vh - 240px); overflow-y: auto; }
 #params label { font-size: 12px; color: var(--text-dim); display: block; margin-bottom: 4px; }
 #params .check-row label {
   display: flex; align-items: center; gap: 8px;
