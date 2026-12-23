@@ -14,6 +14,7 @@ own section.
 from __future__ import annotations
 
 import json
+import logging
 import math
 import re
 from dataclasses import dataclass, field
@@ -144,6 +145,9 @@ class SettingField:
     # An external link shown under the field's help text, as (url, label). Opens
     # in the caller's own browser tab (target=_blank), never embedded in-app.
     link: Optional[tuple] = None
+    # A GET route answering {"models": [...], "problem": str}: the GUI offers
+    # the ids in the text box, which still takes anything typed.
+    suggest: str = ""
 
     @property
     def admin_only(self) -> bool:
@@ -169,6 +173,8 @@ class SettingField:
             d["options"] = self.options
         if self.link is not None:
             d["link"] = {"url": self.link[0], "label": self.link[1]}
+        if self.suggest:
+            d["suggest"] = self.suggest
         for attr in ("min", "max", "step"):
             v = getattr(self, attr)
             if v is not None:
@@ -1124,17 +1130,20 @@ CORE_FIELDS: list = [
                  "The reviewer's model. Required for local (an installed model name or "
                  "a GGUF path). For openai, anthropic or a URL, blank uses the "
                  "provider's default or the agent's own model name.",
-                 group="Coder", owner="coder", tier=Tier.OWNER),
+                 group="Coder", owner="coder", tier=Tier.OWNER,
+                 suggest="/api/coder/model-suggestions/coder_reviewer_model"),
     SettingField("coder_anthropic_model", Widget.TEXT,
                  "Claude model",
                  "The model coder sessions on Anthropic start on. Blank: the "
-                 "first one your key lists. --model overrides it for one run.",
-                 group="Coder", owner="coder", tier=Tier.OWNER),
+                 "built-in default. --model overrides it for one run.",
+                 group="Coder", owner="coder", tier=Tier.OWNER,
+                 suggest="/api/coder/model-suggestions/coder_anthropic_model"),
     SettingField("coder_openai_model", Widget.TEXT,
                  "OpenAI model",
-                 "The model coder sessions on OpenAI start on. Blank: the first "
-                 "one your key lists. --model overrides it for one run.",
-                 group="Coder", owner="coder", tier=Tier.OWNER),
+                 "The model coder sessions on OpenAI start on. Blank: the "
+                 "built-in default. --model overrides it for one run.",
+                 group="Coder", owner="coder", tier=Tier.OWNER,
+                 suggest="/api/coder/model-suggestions/coder_openai_model"),
     # ---- Knowledge (RAG plugin) ----
     # All three are OWNER-ONLY: they define which host folders document indexing
     # may read (a filesystem-read boundary). Credential folders (.ssh, .aws, ...)
@@ -1953,6 +1962,43 @@ def _refuse_unsafe_path(key: str, path: str) -> None:
         reject_unsafe_path_string(path)
     except ValueError as e:
         raise ValueError(f"{key}: {e}: {path!r}") from e
+
+
+_save_checks: list = []
+
+
+def add_save_check(check) -> None:
+    """Have *check(changed)* asked before a settings save over the API. It
+    returns ``(refusal, warnings)``; a non-empty refusal stops the save. Adding
+    the same function again has no effect."""
+    if check not in _save_checks:
+        _save_checks.append(check)
+
+
+def remove_save_check(check) -> None:
+    """Stop asking *check*."""
+    if check in _save_checks:
+        _save_checks.remove(check)
+
+
+def run_save_checks(changed: dict) -> tuple:
+    """``(refusal, warnings)`` of every save check for the *changed* settings:
+    the first refusal, and all warnings. A check that raises is logged and adds
+    a warning."""
+    warnings: list = []
+    for check in list(_save_checks):
+        try:
+            refusal, said = check(changed)
+        except Exception as e:
+            logging.getLogger("localm").warning(
+                "A settings save check failed: %s", type(e).__name__)
+            warnings.append("A setting was saved without its check "
+                            f"({type(e).__name__}).")
+            continue
+        warnings.extend(said)
+        if refusal:
+            return refusal, warnings
+    return "", warnings
 
 
 def validate_update(updates: dict) -> dict:

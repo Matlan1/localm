@@ -220,7 +220,7 @@ def register(app: FastAPI, ctx) -> None:
         cannot be read answers 409 naming that file."""
         from localm.config import ConfigUnreadable, update_config
         from localm.settings_schema import (validate_update, admin_only_keys,
-                                            engine_managed_keys)
+                                            engine_managed_keys, run_save_checks)
         readonly = {"effective_mode", "effective_chat_mode", "effective_coder_mode",
                     "effective_net_mode", "net_mode_from_env", "warnings",
                     "effective_ctx_max", "effective_ctx_model",
@@ -325,6 +325,14 @@ def register(app: FastAPI, ctx) -> None:
             validated = validate_update(body)
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
+        from localm.config import load_config as _stored_cfg
+        stored_now = await run_in_threadpool(_stored_cfg)
+        refused, unchecked = await run_in_threadpool(
+            run_save_checks,
+            {k: v for k, v in validated.items() if v != stored_now.get(k)})
+        if refused:
+            raise HTTPException(400, refused)
+        save_warnings.extend(unchecked)
         is_owner = _hs.caller_is_operator(request)
         # Refuse to enable require_auth while no API key exists: the next keyless
         # request would 401 and the GUI sends no Bearer, so the toggle could never

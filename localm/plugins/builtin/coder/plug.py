@@ -2744,6 +2744,16 @@ def _follow_model_rename(old_name: str, new_name: str) -> None:
     follow_model_rename(old_name, new_name)
 
 
+@_owner_router.get("/api/coder/model-suggestions/{setting}",
+                   dependencies=[_owner_only(403, "Owner only")])
+async def model_suggestions(setting: str):
+    """The model ids the Settings box of *setting* offers."""
+    from fastapi.concurrency import run_in_threadpool
+
+    from localm.plugins.coder import model_settings
+    return await run_in_threadpool(model_settings.suggestions, setting)
+
+
 _router = APIRouter()
 _router.include_router(_safe_router)
 _router.include_router(_session_router)
@@ -2753,6 +2763,8 @@ _router.include_router(_jobs_router)
 
 def register(host) -> None:
     host.mount_router(_router)
+    from localm.plugins.coder import model_settings
+    model_settings.register()
     from localm import model_ids
     model_ids.add_rename_listener(_follow_model_rename)
     from localm.plugins.coder import background as _bg
@@ -2769,7 +2781,9 @@ def unregister() -> None:
     routes (stop included) are gone. Runs on every unload: disable, uninstall
     and a refresh to a new plugin version."""
     from localm.plugins.coder import background as _bg
+    from localm.plugins.coder import model_settings
     from localm.plugins.coder import ports as _ports
+    model_settings.unregister()
     _bg.remove_submit_listener(_ports.watch)
     _bg.remove_submit_listener(_stamp_session_key)
     from localm import auth as _auth

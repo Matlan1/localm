@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The model settings of a provider key: the check on save and the listed ids."""
+# ruff: noqa: F811
 import pytest
 
 from localm.plugins.coder import model_settings
