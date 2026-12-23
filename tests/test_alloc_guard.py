@@ -532,6 +532,21 @@ def test_the_load_time_context_keeps_its_kv_in_ram_after_a_refusal(gpu, monkeypa
     assert llm._offload_kqv is False and llm.take_kv_ram_notice() == 4096
 
 
+def test_a_context_knows_whether_it_was_made_after_the_loads_shared_memory_reading(
+        gpu, monkeypatch):
+    create = _native_create(gpu, kv_bytes=1000 * MIB, compute_bytes=500 * MIB)
+    init, Params = _init_through_api(monkeypatch, create)
+    api = MagicMock()
+    api.llama_init_from_model.side_effect = init
+    llm = make_bare_llama(_model_ptr=111, _ctx_ptr=None)
+    with patch("localm.inference.backends.llamacpp.llama.api", api):
+        llm._init_context(111, Params())
+        assert llm._born_after_baseline is False
+        llm._shared_baseline_taken = True
+        llm._init_context(111, Params())
+    assert llm._born_after_baseline is True
+
+
 def test_a_create_that_fails_after_its_first_chunk_is_not_charged_to_the_next_one(
         gpu, monkeypatch):
     """Through ``_api.llama_init_from_model``: a create that allocated its KV

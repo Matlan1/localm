@@ -658,6 +658,7 @@ class GgufWorker(VramSizingMixin):
         self._budget_tracker = BudgetDropTracker(LlamaCpp._KV_SPILL_BYTES)
         self._budget_ctx = None
         self._shared_at_load = self._shared_gpu_bytes(settle=True)
+        self._llm._shared_baseline_taken = self._shared_at_load is not None
         self._shared_by_adapter_at_load = self._shared_gpu_by_adapter()
         self._observe_budget()
         watch = BudgetWatch(self._observe_budget)

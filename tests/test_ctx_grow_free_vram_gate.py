@@ -183,6 +183,17 @@ class TestTheComputeBufferIsCharged:
         b._llm._born_outside = outside
         assert b._compute_growth_bytes(8192) == added
 
+    def test_a_buffer_created_after_the_load_is_not_taken_off_twice(self, tmp_path):
+        b = self._with(tmp_path, live=1_000_000, measured={8192: 1_600_000})
+        b._llm._born_outside = 1_000_000
+        b._llm._born_after_baseline = True
+        assert b._compute_growth_bytes(8192) == 600_000
+
+    def test_a_refused_expert_cache_leaves_the_compute_buffer_on_the_card(self, tmp_path):
+        b = self._with(tmp_path, live=1_000_000_000, measured={8192: 1_600_000_000})
+        b._llm.moe_cache_bytes = b._llm._born_outside = 2_000_000_000
+        assert b._compute_growth_bytes(8192) == 600_000_000
+
     def test_an_unlogged_live_buffer_charges_the_target_whole(self, tmp_path):
         b = self._with(tmp_path, live=None, measured={8192: 1_600_000})
         assert b._compute_growth_bytes(8192) == 1_600_000

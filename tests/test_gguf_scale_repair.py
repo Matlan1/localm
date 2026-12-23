@@ -15,6 +15,7 @@ import pytest
 
 from localm.inference.backends.base import ModelFileNeedsReconversionError, ModelLoadCancelled
 from localm.inference.backends.gguf import GgufBackend
+from localm.inference.backends.llamacpp._sizing import VramSizingMixin
 from localm.model_manager import gguf_scale_repair as repair
 from localm.model_manager.gguf import _gguf_header_layout
 
@@ -712,9 +713,14 @@ def test_a_model_without_a_current_scan_is_not_scanned_by_its_repair(home, tmp_p
     assert model_scan.integrity_state(entry(), src)[0] == model_scan.STATE_STALE
 
 
+_REAL_MEASURED_READ = VramSizingMixin._measured_read
+
+
 def _reading_refuses(monkeypatch, src):
     """A runtime reading that refuses *src* and answers for any other file."""
     from localm.inference.backends.llamacpp import _measured
+    monkeypatch.setattr(VramSizingMixin, "_measured_read", _REAL_MEASURED_READ)
+    monkeypatch.setattr(VramSizingMixin, "_measured_refusals", set())
     asked = []
 
     def read(params, n_ctx):
@@ -771,6 +777,51 @@ def test_superseding_a_load_during_the_repair_before_sizing_cancels_it(tmp_path,
     with pytest.raises(ModelLoadCancelled):
         backend.load()
     assert loads == [] and repair.existing_repaired_copy(src) is None
+
+
+def test_the_parallel_slot_sizing_can_already_repair(tmp_path, home, monkeypatch):
+    src = tmp_path / "m.gguf"
+    _build(src, _TENSORS)
+    armed = []
+    backend = _backend(tmp_path, monkeypatch, src, [])
+    monkeypatch.setattr(backend, "_requested_parallel_slots",
+                        lambda: armed.append(backend._repair_before_sizing) or 1)
+    backend.load()
+    assert armed == [True]
+
+
+@pytest.mark.parametrize("fits,sizings,failed", [(False, 2, True), (True, 1, True),
+                                                 (False, 1, False)])
+def test_a_draft_model_is_placed_again_after_a_failed_reading(
+        tmp_path, home, monkeypatch, fits, sizings, failed):
+    src = tmp_path / "m.gguf"
+    _build(src, _TENSORS)
+    backend = _backend(tmp_path, monkeypatch, src, [])
+    backend.spec_source = "draft"
+    answers = [True, fits]
+    sized = []
+
+    def decide():
+        backend.draft_model_on_gpu = answers.pop(0)
+        return backend.draft_model_on_gpu
+
+    def layers():
+        backend._reading_failed = failed
+        sized.append(backend.draft_model_on_gpu)
+        return 0
+    monkeypatch.setattr(backend, "_decide_draft_placement", decide)
+    monkeypatch.setattr(backend, "_effective_gpu_layers", layers)
+    monkeypatch.setattr(backend, "_requested_parallel_slots", lambda: 1)
+    backend.load()
+    assert len(sized) == sizings and sized[-1] is (sizings == 1)
+
+
+def test_a_fit_prediction_reads_an_existing_copy(tmp_path, home):
+    src = tmp_path / "m.gguf"
+    _build(src, _TENSORS)
+    assert GgufBackend(str(src))._measure_params(99, 0, 4096)["model_path"] == str(src)
+    copy = repair.ensure_repaired_copy(src).path
+    assert GgufBackend(str(src))._measure_params(99, 0, 4096)["model_path"] == str(copy)
 
 
 def test_the_fit_figures_read_an_existing_copy_and_write_none(tmp_path, home, monkeypatch):

@@ -86,6 +86,10 @@ MTP_DRAFT_COMPUTE_MARGIN_BYTES = 384 * 1024 * 1024
 # the runtime's reading fails.
 COMPUTE_GRAPH_BYTES = 256 * 1024 * 1024
 
+# How far the bytes the video memory guard refused may differ from the MoE expert
+# cache for the refused buffer to be that cache.
+_REFUSED_CACHE_SLACK_BYTES = 64 * 1024 * 1024
+
 
 def _sysstats():
     """The ``localm.sysstats`` module."""
@@ -2922,8 +2926,9 @@ class VramSizingMixin:
         live context's: the buffer llama.cpp reserves for *n_ctx* cells,
         measured before the context is created (``LlamaCpp.measure_compute_buffer``),
         less the part of the live context's logged one that is in video memory
-        (the logged size less what the video memory guard let be created outside
-        it; all of the target when that was not logged),
+        (the logged size, less what the video memory guard let be created outside
+        it when that was at the load and was not the MoE expert cache; all of the
+        target when the size was not logged),
         never below 0. With *measure* False it creates no measuring context
         when the sizes measured so far give an estimate
         (``LlamaCpp.compute_buffer_estimate``). 0 when the target cannot be
@@ -2949,7 +2954,14 @@ class VramSizingMixin:
                        n_ctx, type(exc).__name__)
             target, live = None, None
         outside = getattr(llm, "_born_outside", 0)
-        if live is not None and isinstance(outside, int):
+        moe = getattr(llm, "moe_cache_bytes", 0)
+        if (isinstance(outside, int) and isinstance(moe, int) and moe > 0
+                and abs(outside - moe) <= _REFUSED_CACHE_SLACK_BYTES):
+            outside = 0  # the refused buffer was the MoE expert cache
+        # Bytes created after the load's shared memory reading are already taken
+        # off the free figure (_vram_pushed_out).
+        if (live is not None and isinstance(outside, int)
+                and getattr(llm, "_born_after_baseline", False) is not True):
             live = max(0, live - outside)
         if target is None:
             if not self._compute_unmeasured_warned:
@@ -3866,6 +3878,9 @@ class VramSizingMixin:
                 fitting = self._smallest_fitting_n_cpu_moe(free, kv, overhead)
                 if fitting is not None:
                     fitting, figures = self._measured_moe_fit(free, fitting, all_layers)
+                    if figures is None and self._reading_failed and not failed_before:
+                        # The placement above was made before the reading failed.
+                        return self._layers_budget(reading)
                     if figures is not None:
                         model, kv = figures.model, figures.context
                         overhead = figures.compute + self._measured_extra_bytes(figures.compute)

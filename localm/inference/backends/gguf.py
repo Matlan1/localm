@@ -899,7 +899,6 @@ class GgufBackend(VramSizingMixin, BaseBackend):
                 _dbg.warning("draft model %s does not fit in VRAM beside %s; it runs "
                              "on the CPU", Path(str(self.spec_draft_model)).name,
                              Path(self.model_path).name)
-        self._set_parallel_copies(self._requested_parallel_slots())
         from localm.discover import (GpuSplitConfigError, end_shared_gpu_reading,
                                      start_shared_gpu_reading)
         # The sizing below reads the GPUs through one list_gpus probe;
@@ -907,10 +906,15 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         start_shared_gpu_reading()
         self._repair_before_sizing = True
         try:
+            self._set_parallel_copies(self._requested_parallel_slots())
             self._recall_vram_margin()
             # Resolve the effective GPU-layer count once, so _check_vram and
             # _load_native both read the same value.
             self.effective_gpu_layers = self._effective_gpu_layers()
+            # A memory reading that failed raised the overhead: place the draft again.
+            if (self._reading_failed and getattr(self, "spec_source", None) == "draft"
+                    and self.draft_model_on_gpu and not self._decide_draft_placement()):
+                self.effective_gpu_layers = self._effective_gpu_layers()
             self._check_vram()
             try:
                 self._load_native_repairing_scales()
@@ -1168,6 +1172,8 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         GPUs, which the placement plan sizes per device."""
         if gpu_layers == 0 or self.is_diffusion or getattr(self, "_gpu_placement", None):
             return None
+        if self._load_path is None:
+            self._use_repaired_copy()
         params: dict[str, Any] = dict(
             model_path=self._load_path or self.model_path,
             mmproj_path=None,

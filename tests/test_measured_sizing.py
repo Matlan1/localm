@@ -1236,6 +1236,17 @@ def test_a_failed_reading_charges_the_logits_of_one_micro_batch(unread):
     assert budget.layers == int(weights / (250 * LAYERS * MIB) * LAYERS)
 
 
+def test_an_expert_placement_is_made_again_after_a_failed_reading(unread, monkeypatch):
+    by_layer = {i: 100 * MIB for i in range(LAYERS)}
+    monkeypatch.setattr(unread, "_moe_expert_bytes_by_layer", lambda: by_layer)
+    monkeypatch.setattr(unread, "_vram_model_bytes", lambda n: (250 * LAYERS - 100 * n) * MIB)
+    monkeypatch.setattr(unread, "_free_vram_bytes", lambda: 14000 * MIB)
+    floor = _logits(2048) + (256 + 300) * MIB
+    budget = unread._auto_gpu_layers_budget()
+    assert budget.overhead == floor
+    assert (250 * LAYERS - 100 * budget.moe_cpu_layers) * MIB + budget.kv + floor <= 14000 * MIB
+
+
 def test_the_logits_rows_follow_a_context_smaller_than_the_micro_batch(unread):
     unread.n_ctx = 1024
     assert unread._logits_overhead_bytes() == _logits(1024) + (256 + 300) * MIB
@@ -1247,7 +1258,9 @@ def test_a_small_vocabulary_keeps_the_flat_overhead(unread):
 
 
 def test_a_split_keeps_the_flat_overhead_after_a_failed_reading(unread):
+    unread.vocab = 400000
     unread._reading_failed = True
+    assert unread._logits_overhead_bytes() > 2 * unread._VRAM_OVERHEAD_BYTES
     assert unread._split_overhead_bytes(2) == 2 * unread._VRAM_OVERHEAD_BYTES
 
 

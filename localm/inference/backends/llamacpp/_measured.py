@@ -250,9 +250,6 @@ def estimate_for_file(path: str, n_ctx: int, n_gpu_layers: int, n_cpu_moe: int, 
     configured = load_config().get("n_ctx") == int(n_ctx)
     backend: Any = create_backend(str(path), n_ctx=None if configured else int(n_ctx),
                                   n_gpu_layers=layers)
-    use_copy = getattr(backend, "_use_repaired_copy", None)
-    if use_copy is not None:
-        use_copy()
     planned = {}
     if measure and backend._trades_experts_for_context():
         reading = None if free is None else (int(free), total)
