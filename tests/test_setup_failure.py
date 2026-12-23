@@ -41,6 +41,10 @@ def test_a_build_backends_own_output_decides_nothing():
             "         OSError: [Errno 28] No space left on device (os error 28)\n"
             "         invalid peer certificate: UnknownIssuer\n")
     assert sf.classify(text, 1, "linux") == "build"
+    other = ("error: Failed to run the hook\n\n"
+             "      OSError: [Errno 28] No space left on device (os error 28)\n"
+             "      invalid peer certificate: UnknownIssuer\n")
+    assert sf.classify(other, 1, "linux") == "unknown"
 
 
 def test_a_line_uv_broke_over_two_lines_is_read_as_one():
