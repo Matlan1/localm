@@ -73,6 +73,7 @@ _NOT_WITH_MIROSTAT = ("top_n_sigma", "typical", "xtc", "dynatemp", "adaptive")
 # Why something set has no effect (``Resolution.skipped``).
 TEMPERATURE_ZERO = "temperature"
 MIROSTAT_ON = "mirostat"
+OLDER_PEER = "peer"
 
 
 class SamplerConflictError(ValueError):
@@ -180,6 +181,12 @@ def resolve(requested: Mapping[str, Any], *, temperature: float,
                 skipped[name] = MIROSTAT_ON
     values = {name: v for family in families.values() for name, v in family.items()}
     return Resolution(values, tuple(families), skipped)
+
+
+def unreported_by_peer(requested: Mapping[str, Any]) -> Resolution:
+    """What to report for a request another localm answered without saying what it
+    did with the samplers *requested*: none was used."""
+    return Resolution(skipped=dict.fromkeys(families_in_use(requested), OLDER_PEER))
 
 
 def family_of(name: str) -> Optional[str]:

@@ -132,6 +132,13 @@ out["greedy"] = {
     "under a grammar": draws(1, first, history=loop, temperature=0.0, dry_multiplier=0.8,
                              grammar='root ::= [a-z]*')}
 letters = 'root ::= [a-z]*'
+# One word at .3, six at .1, thirty far behind: sigma leaves the first seven,
+# and typical on those seven alone leaves out the likeliest and one more.
+steps = [.3] + [.1] * 6 + [.0033] * 30 + [0] * (N - 37)
+out["sigma and typical"] = sorted(set(draws(300, steps, top_n_sigma=1.0, typical_p=0.5)))
+uneven = [1.0 / (i % 50 + 1) for i in range(N)]
+out["mirostat under a grammar"] = [
+    len(set(draws(80, uneven, grammar=letters, mirostat=v))) for v in (1, 2)]
 out["grammar"] = {name: draws(60, flat, grammar=letters, **fields) for name, fields in (
     ("none", {}), ("adaptive", {"adaptive_target": 0.5}), ("mirostat", {"mirostat": 2}),
     ("xtc", {"xtc_probability": 0.5}), ("dry", {"dry_multiplier": 0.8}))}
@@ -238,6 +245,13 @@ def test_every_family_keeps_to_the_grammar(ran):
     for name, tokens in ran["grammar"].items():
         assert all(ord("a") <= t <= ord("z") or t in (ab, end) for t in tokens), name
         assert len(set(tokens)) >= 10, name
+
+
+def test_ruled_out_words_do_not_upset_typical_and_mirostat(ran):
+    kept = ran["sigma and typical"]
+    assert 0 not in kept and len(kept) == 5 and max(kept) <= 6
+    one, two = ran["mirostat under a grammar"]
+    assert one >= 10 and two >= 10
 
 
 def test_off_values_change_nothing(ran):

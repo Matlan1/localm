@@ -182,9 +182,9 @@ def test_a_missing_function_is_a_missing_family(monkeypatch):
 # ------------------------------------------------------------------ the chain
 
 
-def _chain(samplers=None, supported=tuple(S.FAMILIES), **kw):
+def _chain(samplers=None, supported=tuple(S.FAMILIES), api=None, **kw):
     """The stages ``_build_sampler`` adds, each as ``(function, arguments)``."""
-    api = MagicMock()
+    api = api or MagicMock()
     made = {}
 
     def recorder(name):
@@ -228,8 +228,9 @@ def test_the_stages_stand_in_llama_cpps_order():
     stages, _, _ = _chain(_values(**{k: v for k, v in ON.items()
                                      if not k.startswith("mirostat")}), repeat_penalty=1.1)
     assert [name for name, _ in stages] == [
-        "penalties", "dry", "top_n_sigma", "top_k", "typical", "top_p", "min_p", "xtc",
-        "temp_ext", "adaptive_p"]
+        "penalties", "dry", "top_n_sigma", "top_k", "min_p", "typical", "top_p", "min_p",
+        "xtc", "temp_ext", "adaptive_p"]
+    assert stages[4] == ("min_p", (1e-30, 1))
     by_name = dict(stages)
     assert by_name["dry"] == (1, 0.8, 1.5, 3, 256, ["\n", "§"], 4096)
     assert by_name["top_n_sigma"] == (1.5,) and by_name["typical"] == (0.9, 1)
@@ -244,7 +245,7 @@ def test_mirostat_keeps_dry_and_the_penalties(version, last):
     stages, _, _ = _chain(_values(mirostat=version, mirostat_tau=4.0, mirostat_eta=0.2,
                                   dry_multiplier=0.8), repeat_penalty=1.1)
     assert [name for name, _ in stages[:2]] == ["penalties", "dry"]
-    assert stages[2:] == [("temp", (0.7,)), last]
+    assert stages[2:] == [("min_p", (1e-30, 1)), ("temp", (0.7,)), last]
 
 
 @pytest.mark.parametrize("asked, window, used", [
@@ -270,8 +271,35 @@ def test_adaptive_p_takes_the_grammar_into_the_chain():
 
 
 def test_a_sampler_the_runtime_lacks_stops_the_reply_and_frees_the_chain():
-    with pytest.raises(UnsupportedInputError, match="dry_multiplier.*setup-llama --force"):
-        _chain(_values(dry_multiplier=0.8), supported=("xtc",))
+    for grammar, freed in ((None, 1), ('root ::= "x"', 2)):
+        api = MagicMock()
+        with pytest.raises(UnsupportedInputError, match="dry_multiplier.*setup-llama --force"):
+            _chain(_values(dry_multiplier=0.8), supported=("xtc",), api=api, grammar=grammar)
+        api.llama_sampler_init_dry.assert_not_called()
+        gone = [c.args[0] for c in api.llama_sampler_free.call_args_list]
+        assert api.llama_sampler_chain_init.return_value in gone and len(gone) == freed
+
+
+def test_an_encoder_decoder_model_does_not_count_its_prompt(monkeypatch):
+    built = {}
+
+    def build(**kw):
+        built.update(kw)
+        raise ZeroDivisionError
+    api = MagicMock()
+    api.llama_encode.return_value = 0
+    monkeypatch.setattr(L, "api", api)
+    monkeypatch.setattr(L, "_build_sampler", build)
+    llm = make_bare_llama(_model_ptr=1, _ctx_ptr=1, is_encoder_decoder=True,
+                          encoder_input_limit=512)
+    monkeypatch.setattr(llm, "encoder_tokens", lambda messages: [4, 5, 6])
+    monkeypatch.setattr(llm, "_decoder_start_token", lambda: 0)
+    values = _values(dry_multiplier=0.8)
+    with pytest.raises(ZeroDivisionError):
+        list(llm._generate_encoder_decoder([{"role": "user", "content": "x"}], 8, 0.7, 40,
+                                           0.9, 1.0, sampling={"samplers": values}))
+    assert built["samplers"] == values and built["window"] == 4096
+    assert "history" not in built
 
 
 @pytest.mark.parametrize("path, message", [
@@ -348,6 +376,21 @@ def test_hugging_face_takes_typical_only_and_exllama_none():
         "typical_p", "xtc_probability", "xtc_threshold"]
 
 
+@pytest.mark.parametrize("asked", [0.0, 0.5])
+def test_hugging_face_gets_a_typical_p_transformers_takes(asked):
+    from localm.inference.backends.hf import HFBackend
+    backend = HFBackend.__new__(HFBackend)
+    backend._runner = MagicMock(last_done={})
+    backend._runner.chat_stream.return_value = iter(())
+    with patch.object(HFBackend, "loaded", property(lambda self: True)):
+        list(backend.chat_stream([{"role": "user", "content": "hi"}],
+                                 samplers={"typical_p": asked}))
+    sent = backend._runner.chat_stream.call_args.kwargs["typical_p"]
+    assert sent == max(asked, 1e-6)
+    process = pytest.importorskip("transformers").generation.logits_process
+    process.TypicalLogitsWarper(mass=sent)
+
+
 def test_the_gguf_worker_passes_them_on():
     from localm.inference.backends.llamacpp._worker import GgufWorker
     worker = GgufWorker("m.gguf", None, 512, 0, None, 512)
@@ -393,6 +436,11 @@ def test_every_field_reaches_the_model_from_every_way_in(home, name):  # noqa: F
     r = served.client.post("/v1/responses", json={"model": "conf-model", "input": "hi", **fields})
     assert r.status_code == 200, r.text
     assert _sent(served) == expected
+    r = served.client.post("/v1/messages", json={
+        "model": "conf-model", "max_tokens": 9, "messages": [{"role": "user", "content": "hi"}],
+        **fields})
+    assert r.status_code == 200, r.text
+    assert _sent(served) == expected
     if name in OLLAMA_HAS:
         for path, body in (("/api/chat", {"messages": [{"role": "user", "content": "hi"}]}),
                            ("/api/generate", {"prompt": "hi", "raw": True})):
@@ -431,6 +479,31 @@ def test_the_reply_says_what_was_used_and_what_was_not(home):  # noqa: F811
             if stream:
                 sse(r)
             assert set(_sent(served)) == {n for n in S.NAMES if n.startswith("dry_")}
+
+
+@pytest.mark.parametrize("kind, header, expected", [
+    ("application/json", None, {"used": [], "skipped": {"dry": "peer"}}),
+    ("application/json", '{"used":["dry"],"skipped":{}}', {"used": ["dry"], "skipped": {}}),
+    ("text/event-stream", None, None)])
+def test_a_reply_of_another_localm_that_does_not_know_them(
+        home, monkeypatch, kind, header, expected):  # noqa: F811
+    from fastapi import Response
+
+    from localm import peer_routing
+    route = peer_routing.PeerRoute(model="conf-model", instance_id="p", host="127.0.0.1",
+                                   port=8123, scheme="http", api_key="stand-in-key")
+    monkeypatch.setattr(peer_routing, "get_route", lambda name: route)
+
+    async def forward(*args, **kwargs):
+        return Response("{}", media_type=kind,
+                        headers={"X-Localm-Samplers": header} if header else None)
+    monkeypatch.setattr(peer_routing, "forward", forward)
+    served = _served()
+    for call in (served.chat, served.complete):
+        r = call(dry_multiplier=0.8)
+        assert S.report_from_header(r.headers.get("X-Localm-Samplers")) == expected
+        assert header or "X-Localm-Samplers" not in call().headers
+    assert served.calls == []
 
 
 def test_the_temperature_from_settings_decides_when_the_request_names_none(home):  # noqa: F811

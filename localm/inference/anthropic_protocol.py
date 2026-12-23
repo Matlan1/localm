@@ -14,6 +14,7 @@ from typing import Any, AsyncIterator, Optional, Union
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from localm.inference import samplers
 from localm.inference.stop_sequences import normalize_stop
 
 _ERROR_TYPES = {
@@ -35,7 +36,7 @@ CROSS_ORIGIN_OK_PATHS = frozenset({"/v1/messages", "/v1/messages/count_tokens"})
 
 # localm chat fields a Messages request may carry; they are passed to the chat
 # route unchanged.
-CHAT_EXTRAS = ("cache_prompt",)
+CHAT_EXTRAS = ("cache_prompt", *samplers.NAMES)
 
 
 class AnthropicError(Exception):

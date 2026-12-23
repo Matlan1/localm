@@ -177,6 +177,16 @@ def register(app: FastAPI, ctx) -> None:
                 400, f"{', '.join(refused)} cannot be applied by model "
                      f"{engine.display_name!r}; omit {pronoun}")
 
+    def _name_unused_samplers(reply: Response, req) -> Response:
+        """*reply*, which another localm sent for *req*, saying that it used none of
+        the optional samplers when it is a complete answer that says nothing."""
+        kind = reply.headers.get("content-type", "")
+        if (reply.status_code == 200 and samplers.HEADER not in reply.headers
+                and not kind.startswith("text/event-stream")):
+            reply.headers.update(samplers.unreported_by_peer(
+                {name: getattr(req, name) for name in samplers.NAMES}).header())
+        return reply
+
     def _resolve_samplers(engine, req) -> samplers.Resolution:
         """What the optional sampler fields of *req* come to on *engine*. 400 for
         two that cannot run together and for one the engine cannot run."""
@@ -721,10 +731,10 @@ def register(app: FastAPI, ctx) -> None:
                 from localm.debuglog import logger as _dbg
                 _dbg.info("capability routing: %s (answered by peer %s)",
                           route.describe(), _peer.instance_id)
-            return await peer_routing.forward(
+            return _name_unused_samplers(await peer_routing.forward(
                 _peer, request, "/v1/chat/completions",
                 body=peer_routing.forward_body(_peer, await request.body()),
-                headers=_capability_route_header(route))
+                headers=_capability_route_header(route)), req)
 
         try:
             tools = validate_tools(req.tools)
@@ -1038,9 +1048,9 @@ def register(app: FastAPI, ctx) -> None:
             _routed_name = _hs._resolve_unnamed_model_name() or ""
         _route = peer_routing.get_route(_routed_name) if _routed_name else None
         if _route is not None:
-            return await peer_routing.forward(
+            return _name_unused_samplers(await peer_routing.forward(
                 _route, request, "/v1/completions",
-                body=peer_routing.forward_body(_route, await request.body()))
+                body=peer_routing.forward_body(_route, await request.body())), req)
 
         # Same resolution as /v1/chat/completions: an empty model is "no preference",
         # refused only when there is nothing to fall back to.

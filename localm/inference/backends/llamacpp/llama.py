@@ -1145,6 +1145,12 @@ _PENALTIES_UNSUPPORTED_MSG = (
     "has no penalties sampler")
 
 
+# A min_p that takes out only tokens an earlier stage ruled out (probability 0):
+# typical and mirostat 1 compute the logarithm of every token's probability. See
+# test_ruled_out_words_do_not_upset_typical_and_mirostat.
+_NO_CHANCE = 1e-30
+
+
 def _build_sampler(
     vocab: ctypes.c_void_p,
     temperature: float = 0.8,
@@ -1166,7 +1172,8 @@ def _build_sampler(
     Construct a sampler chain:
         [penalties] → [DRY] → [top_n_sigma] → top_k → [typical] → top_p → min_p
         → [XTC] → temperature (plain or dynamic) → dist (or adaptive-p)
-    With mirostat it is [penalties] → [DRY] → temperature → mirostat.
+    With mirostat it is [penalties] → [DRY] → temperature → mirostat. Tokens with
+    no chance at all are taken out ahead of typical and of mirostat.
 
     With *grammar* the result is a :class:`_GrammarSampler` holding that chain
     and the grammar sampler beside it; without one it is the bare chain. Sample
@@ -1336,6 +1343,7 @@ def _build_sampler(
     if temperature <= 0.0:
         api.llama_sampler_chain_add(chain, api.llama_sampler_init_greedy())
     elif "mirostat" in extra:
+        api.llama_sampler_chain_add(chain, api.llama_sampler_init_min_p(_NO_CHANCE, 1))
         api.llama_sampler_chain_add(chain, api.llama_sampler_init_temp(temperature))
         tau, eta = extra["mirostat_tau"], extra["mirostat_eta"]
         api.llama_sampler_chain_add(chain, (
@@ -1348,6 +1356,7 @@ def _build_sampler(
                 chain, api.llama_sampler_init_top_n_sigma(extra["top_n_sigma"]))
         api.llama_sampler_chain_add(chain, api.llama_sampler_init_top_k(top_k))
         if "typical_p" in extra:
+            api.llama_sampler_chain_add(chain, api.llama_sampler_init_min_p(_NO_CHANCE, 1))
             api.llama_sampler_chain_add(
                 chain, api.llama_sampler_init_typical(extra["typical_p"], 1))
         api.llama_sampler_chain_add(chain, api.llama_sampler_init_top_p(top_p, 1))

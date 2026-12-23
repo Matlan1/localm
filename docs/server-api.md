@@ -269,12 +269,12 @@ A message with role `developer` is read as `system`.
 #### Optional samplers
 
 Off unless a request sets them. The names and values are those of llama.cpp's
-server. They work on `/v1/chat/completions`, `/v1/completions` and `/v1/responses`;
-the Ollama options `typical_p` and `mirostat*` work too.
+server. They work on `/v1/chat/completions`, `/v1/completions`, `/v1/responses` and
+`/v1/messages`; the Ollama options `typical_p` and `mirostat*` work too.
 
 | Fields | What it does | Off (the default) |
 |---|---|---|
-| `dry_multiplier`, with `dry_base` (1.75), `dry_allowed_length` (2), `dry_penalty_last_n` (64), `dry_sequence_breakers` (`["\n", ":", "\"", "*"]`) | DRY: stops the model from repeating phrases. It looks back over `dry_penalty_last_n` tokens of the prompt and the reply, at most the context window; -1 means all of it. With a grammar it does not count the prompt. | `dry_multiplier: 0` |
+| `dry_multiplier`, with `dry_base` (1.75), `dry_allowed_length` (2), `dry_penalty_last_n` (64), `dry_sequence_breakers` (`["\n", ":", "\"", "*"]`) | DRY: stops the model from repeating phrases. It looks back over `dry_penalty_last_n` tokens of the prompt and the reply, at most the context window; -1 means all of it. With a grammar, and on an encoder-decoder model (T5), it does not count the prompt. | `dry_multiplier: 0` |
 | `xtc_probability`, with `xtc_threshold` (0.1) | XTC: now and then skips the most likely words, for less predictable text | `xtc_probability: 0` |
 | `typical_p` | keeps words of ordinary likelihood | `typical_p: 1` |
 | `top_n_sigma` | keeps the words close to the most likely one | `top_n_sigma: -1` |
@@ -287,6 +287,8 @@ the Ollama options `typical_p` and `mirostat*` work too.
   A streamed reply that opened early carries it in `localm_headers`.
 - **Temperature 0:** the most likely word always wins, so only DRY has an effect. The
   others are listed under `skipped` with the reason `temperature`.
+- **Another localm:** when the model runs in another localm that is too old to know these
+  fields, they have no effect and a reply that is not streamed lists them with the reason `peer`.
 - **Mirostat** chooses the words by itself. `top_k`, `top_p` and `min_p` then have no
   effect (reason `mirostat`), DRY and the penalties do. Together with XTC, `typical_p`,
   `top_n_sigma`, `dynatemp_range` or `adaptive_target` the request is a 400.

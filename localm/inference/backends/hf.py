@@ -704,7 +704,8 @@ class HFBackend(BaseBackend):
         if raw_prompt is not None:
             extra["raw_prompt"] = raw_prompt
         if samplers:
-            extra["typical_p"] = samplers["typical_p"]
+            # transformers wants more than 0; this keeps one token, as llama.cpp does at 0.
+            extra["typical_p"] = max(samplers["typical_p"], 1e-6)
         try:
             yield from self._runner.chat_stream(
                 first_chunk_timeout=self._first_token_timeout_seconds(),

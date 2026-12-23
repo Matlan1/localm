@@ -830,6 +830,8 @@ or with mirostat `[penalties] → [DRY] → temp → mirostat`.
 - `llama_sampler_init_dry` lost its `n_ctx_train` argument inside ggml 0.18.1. `_abi.dry_arity()`
   tells the two forms apart by the ggml version of a runtime `localm setup-llama` installed; on
   ggml 0.18.1 and on a build of the user's own it is not called and a DRY request is refused.
+- `typical` and `mirostat` compute the logarithm of every candidate's probability, so a `min_p` of 1e-30
+  ahead of them takes out the candidates an earlier stage or a grammar ruled out.
 - A clone of the adaptive-p sampler restarts its random numbers, so with adaptive-p the grammar
   is the chain's first stage instead of standing beside it.
 
