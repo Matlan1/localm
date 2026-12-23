@@ -936,13 +936,13 @@ class Agent(
 
     def apply_project_trust(self, interactive: bool = False) -> bool:
         """Bring the project's trust-gated files (_apply_project_files) and the
-        project notes in line with the project's current trust, and say what the
-        model is given of the notes when that changed. Returns whether anything
-        was re-read."""
+        project notes in line with the project's current trust, and, in a session
+        that said what the model is given of the notes, say it when that changed.
+        Returns whether anything was re-read."""
         applied = self._apply_project_files(interactive)
         applied = self._sync_notes() or applied
         shown = interactive or self.on_event is not None
-        if self.parent is None and shown and (notes := self.notes_news()):
+        if shown and "_notes_said" in self.__dict__ and (notes := self.notes_news()):
             if self.on_event is None:
                 print_info(notes[2])
             self._emit("info", code=notes[0], file=notes[1], text=notes[2])
