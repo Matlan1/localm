@@ -950,6 +950,11 @@ def build_steps(plan: Plan, resume: Optional[dict] = None) -> list[Step]:
     left = os.path.lexists(left_update)
 
     def venv(emit):
+        # A .venv file can point uv at another environment.
+        if (ROOT / ".venv").is_file():
+            raise StepFailed(".venv in this folder is a file, not a folder. Setup stops "
+                             "so that the environment it may point to is not changed. "
+                             "Move or delete the file, then run setup again.")
         if left:
             emit("An update of LocaLM was interrupted: .venv is made again.")
         elif (ROOT / ".venv").exists() and not plan.replace_venv and not (

@@ -62,6 +62,14 @@ def test_chinese_without_pypinyin_names_it(monkeypatch):
         text.lyric_ids(_Tok(), "你好 世界")
 
 
+def test_traditional_men_keeps_the_neutral_tone(monkeypatch):
+    pytest.importorskip("pypinyin")
+    monkeypatch.setattr(text, "_identify", lambda words: "zh")
+    tok = _Tok()
+    text.lyric_ids(tok, "我們的愛")
+    assert tok.seen == ["[zh-cn]wo3men5de5ai4"]
+
+
 def test_english_and_japanese_need_no_pypinyin(monkeypatch):
     real = builtins.__import__
 

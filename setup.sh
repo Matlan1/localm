@@ -86,8 +86,8 @@ uv_manual_hint() {  # the manual uv-install command; used from two call sites be
 }
 # The uv release this setup installs; its installer script runs only when its
 # sha256 matches UV_INSTALLER_SHA256.
-UV_INSTALLER_VERSION="0.13.16"
-UV_INSTALLER_SHA256="dfc0f16c69c46a5c94a153d6f77c36705a272dbb98b0ec6ce5dcfc0d6bf3742a"
+UV_INSTALLER_VERSION="0.13.17"
+UV_INSTALLER_SHA256="36f357cce9558b7679f91d20c67afb0f8d48f5d782c377683ce72bf85f1142bc"
 file_sha256() {  # file_sha256 FILE  ->  prints the hex sha256, or nothing when no hashing tool exists
   if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1
   elif command -v shasum >/dev/null 2>&1; then shasum -a 256 "$1" | cut -d' ' -f1
@@ -735,6 +735,14 @@ create_venv() {
   done
 }
 
+# A .venv file can point uv at another environment.
+if [ -f .venv ]; then
+  say ""
+  say "  [!] .venv in this folder is a file, not a folder. Setup stops so that the"
+  say "      environment it may point to is not changed. Move or delete the file,"
+  say "      then run setup again."
+  exit 1
+fi
 if [ "$RESUMING" = 1 ] && step_was_open venv && [ -d .venv ] && ! is_our_venv; then
   step_begin venv
   say ""
