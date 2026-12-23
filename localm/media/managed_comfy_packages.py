@@ -11,13 +11,14 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, Mapping, Optional
 
 from localm import selfcmd
 from localm.update_mechanism import shared
 
 # Seconds one pip command may take.
 _TIMEOUT_S = 7200
+_INTEL_TRITON = "triton-xpu"
 
 
 def _pip(python: Path, *args: str) -> list:
@@ -118,7 +119,8 @@ def prepare(place, python: Path, requirements: Path, *, on_progress, say: Callab
             "--ignore-installed", "--no-compile", "--no-input", "--find-links", str(wheels),
             "--prefix", disk.short_path(short), "-r", str(listing))
         disk.move(short, stage, disk.Wait())
-        packages.note_staged(place.root, place.id, mover.VENV, wanted.found)
+        packages.note_staged(place.root, place.id, mover.VENV, wanted.found, leaving(
+            shared.updater_components.dists(site), {n: p[1] for n, p in wanted.found.items()}))
     except mover.Refused as e:
         raise PrepareError(str(e)) from e
     disk.remove_tree(place.path / steps_packages.PIP_WHEELS)
@@ -129,6 +131,15 @@ def _unpacked(wheel: Path) -> int:
     import zipfile
     with zipfile.ZipFile(wheel) as z:
         return sum(i.file_size for i in z.infolist())
+
+
+def leaving(installed: Mapping, coming: Mapping) -> list:
+    """The names among the packages *installed* that go when the packages *coming*
+    (``{name: version}``) bring a PyTorch other than Intel's build: Intel's build of
+    Triton, whose module ``triton`` PyTorch takes for one that works with its device."""
+    torch = coming.get("torch") or ""
+    gone = torch and not torch.endswith("+xpu") and _INTEL_TRITON not in coming
+    return [_INTEL_TRITON] if gone and _INTEL_TRITON in installed else []
 
 
 def torch_args(site: Path, *, keep: bool = False) -> Optional[list]:

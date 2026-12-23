@@ -230,6 +230,49 @@ def test_the_tree_tells_the_makers_and_the_card(monkeypatch):
     assert isinstance(info["vendors"], list) and info["card"]
 
 
+ROCM = "2.11.0+rocm7.13.0"
+
+
+@pytest.mark.parametrize("installed,coming,gone", [
+    (["torch", "triton-xpu"], {"torch": ROCM}, ["triton-xpu"]),
+    (["torch", "triton-xpu"], {"torch": "2.17.0+xpu"}, []),
+    (["torch", "triton-xpu"], {"torch": "2.17.0+xpu", "triton-xpu": "3.10"}, []),
+    (["torch", "triton-xpu"], {"aiohttp": "3.0"}, []),
+    (["torch"], {"torch": ROCM}, [])])
+def test_intels_triton_goes_with_intels_pytorch(installed, coming, gone):
+    assert packages.leaving(dict.fromkeys(installed), coming) == gone
+
+
+def test_the_switch_takes_intels_triton_out(tmp_path, machine, monkeypatch):
+    """The real preparation of the update, with a stand-in for pip."""
+    import zipfile
+    from localm.update_mechanism import mover, steps
+    from localm.update_mechanism import packages as moved
+    machine(AMD_BESIDE_INTEL)
+    root = uc.comfy_root(tmp_path)
+    site = _install(root, XPU)
+    triton = site / "triton_xpu-3.9.1.dist-info"
+    triton.mkdir()
+    (triton / "METADATA").write_text("Name: triton_xpu\nVersion: 3.9.1\n", encoding="utf-8")
+
+    def pip(cmd, **kw):
+        if "--report" in cmd:
+            Path(cmd[cmd.index("--report") + 1]).write_text(json.dumps({"install": [
+                {"metadata": {"name": "torch", "version": ROCM},
+                 "download_info": {"url": "https://x/torch.whl"}}]}), encoding="utf-8")
+        elif "wheel" in cmd:
+            with zipfile.ZipFile(Path(cmd[cmd.index("--wheel-dir") + 1]) / "torch.whl", "w"):
+                pass
+        return True, ""
+    noted = []
+    monkeypatch.setattr(moved, "note_staged", lambda *a: noted.append(a))
+    with steps.Work(root) as work:
+        assert packages.prepare(work, site.parent.parent / "Scripts" / "python.exe", tmp_path / "none",
+                                on_progress=None, say=lambda m: None, run=pip) is True
+    (_root, _id, step, installed, gone), = noted
+    assert (step, list(installed), gone) == (mover.VENV, ["torch"], ["triton-xpu"])
+
+
 # ------------------------------ who passes what -------------------------------
 
 def test_an_update_of_localm_keeps_and_the_users_command_does_not(tmp_path, monkeypatch):

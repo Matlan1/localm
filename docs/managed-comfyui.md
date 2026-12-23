@@ -237,6 +237,8 @@ hold the PyTorch made for Intel, which cannot use the AMD card. localm leaves it
 when it updates itself, and says so in `localm comfy status`, `localm doctor` and
 **Settings -> Media**. To switch to AMD's, run `localm comfy update
 --reinstall-requirements`, or tick the box there and press **Update** (several GB).
+Intel's build of Triton goes with it, so that PyTorch does not take it for one that works
+with the AMD card.
 
 The same update is available from **Settings -> Media**: the managed-ComfyUI panel
 shows the installed version next to the version localm ships, an **Update**
