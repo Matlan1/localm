@@ -49,6 +49,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from localm.debuglog import logger
+from localm.inference import samplers as sampler_table
 
 from . import _api as api
 
@@ -81,9 +82,12 @@ _META_MIN_P = "general.sampling.min_p"
 _META_TEMP = "general.sampling.temp"
 _META_PENALTY_LAST_N = "general.sampling.penalty_last_n"
 _META_PENALTY_REPEAT = "general.sampling.penalty_repeat"
-_META_UNAPPLIED = ("general.sampling.sequence", "general.sampling.xtc_probability",
-                   "general.sampling.xtc_threshold", "general.sampling.mirostat",
-                   "general.sampling.mirostat_tau", "general.sampling.mirostat_eta")
+_META_XTC_PROBABILITY = "general.sampling.xtc_probability"
+_META_XTC_THRESHOLD = "general.sampling.xtc_threshold"
+_META_MIROSTAT = "general.sampling.mirostat"
+_META_MIROSTAT_TAU = "general.sampling.mirostat_tau"
+_META_MIROSTAT_ETA = "general.sampling.mirostat_eta"
+_META_UNAPPLIED = ("general.sampling.sequence",)
 
 DEFAULT_N_CTX = 8192
 _N_BATCH = 2048
@@ -830,6 +834,11 @@ class SamplingParams:
     temp: float
     penalty_last_n: int
     penalty_repeat: float
+    xtc_probability: float = 0.0
+    xtc_threshold: float = 0.1
+    mirostat: int = 0
+    mirostat_tau: float = 5.0
+    mirostat_eta: float = 0.1
 
 
 def _parse_int(raw: Optional[str], default: int) -> int:
@@ -850,6 +859,7 @@ def sampling_params_from_meta(read: Callable[[str], Optional[str]]) -> SamplingP
     """The sampler settings llama-tts would use for a model whose GGUF metadata
     is read by *read* (``key -> value string or None``): the TTS defaults,
     overridden by the model's ``general.sampling.*`` keys."""
+    off = sampler_table.VALUES
     return SamplingParams(
         top_k=_parse_int(read(_META_TOP_K), _DEFAULT_TOP_K),
         top_p=_parse_float(read(_META_TOP_P), _DEFAULT_TOP_P),
@@ -857,6 +867,11 @@ def sampling_params_from_meta(read: Callable[[str], Optional[str]]) -> SamplingP
         temp=_parse_float(read(_META_TEMP), _DEFAULT_TEMP),
         penalty_last_n=_parse_int(read(_META_PENALTY_LAST_N), _DEFAULT_PENALTY_LAST_N),
         penalty_repeat=_parse_float(read(_META_PENALTY_REPEAT), _DEFAULT_PENALTY_REPEAT),
+        xtc_probability=_parse_float(read(_META_XTC_PROBABILITY), off["xtc_probability"].default),
+        xtc_threshold=_parse_float(read(_META_XTC_THRESHOLD), off["xtc_threshold"].default),
+        mirostat=_parse_int(read(_META_MIROSTAT), off["mirostat"].default),
+        mirostat_tau=_parse_float(read(_META_MIROSTAT_TAU), off["mirostat_tau"].default),
+        mirostat_eta=_parse_float(read(_META_MIROSTAT_ETA), off["mirostat_eta"].default),
     )
 
 
@@ -1066,7 +1081,19 @@ class SpeechSynthesizer:
                 "being spoken. Remove it and try again.")
         return len(plain)
 
+    def _can_run(self, family: str) -> bool:
+        """Whether this runtime has the sampler *family* the model asks for; a
+        missing one is logged as a warning."""
+        if family in api.supported_samplers():
+            return True
+        logger.warning("speech model %s asks for the %s sampler, which the installed "
+                       "llama.cpp runtime does not have; speaking without it",
+                       Path(self.model_path).name, family)
+        return False
+
     def _build_chain(self, seed: int) -> Any:
+        """The sampler chain llama-tts builds for this model's settings; with
+        mirostat that is the token bans, the temperature and mirostat."""
         s = self._sampling
         chain = api.llama_sampler_chain_init(api.llama_sampler_chain_default_params())
         if self._suppress:
@@ -1076,12 +1103,24 @@ class SpeechSynthesizer:
             biases = (_LogitBias * len(self._suppress))(
                 *[_LogitBias(t, float("-inf")) for t in self._suppress])
             api.llama_sampler_chain_add(chain, fn(self._n_vocab, len(self._suppress), biases))
-        if s.penalty_last_n > 0 and s.penalty_repeat != 1.0 and api.has_penalties_sampler():
+        mirostat = s.mirostat in (1, 2) and self._can_run("mirostat")
+        if (s.penalty_last_n > 0 and s.penalty_repeat != 1.0 and not mirostat
+                and api.has_penalties_sampler()):
             api.llama_sampler_chain_add(chain, api.llama_sampler_init_penalties(
                 s.penalty_last_n, s.penalty_repeat, 0.0, 0.0, n_vocab=self._n_vocab))
+        if mirostat:
+            api.llama_sampler_chain_add(chain, api.llama_sampler_init_temp(s.temp))
+            api.llama_sampler_chain_add(chain, (
+                api.llama_sampler_init_mirostat_v2(seed, s.mirostat_tau, s.mirostat_eta)
+                if s.mirostat == 2 else api.llama_sampler_init_mirostat(
+                    self._n_vocab, seed, s.mirostat_tau, s.mirostat_eta)))
+            return chain
         api.llama_sampler_chain_add(chain, api.llama_sampler_init_top_k(s.top_k))
         api.llama_sampler_chain_add(chain, api.llama_sampler_init_top_p(s.top_p, 0))
         api.llama_sampler_chain_add(chain, api.llama_sampler_init_min_p(s.min_p, 0))
+        if s.xtc_probability > 0 and s.xtc_threshold <= 0.5 and self._can_run("xtc"):
+            api.llama_sampler_chain_add(chain, api.llama_sampler_init_xtc(
+                s.xtc_probability, s.xtc_threshold, 0, seed))
         api.llama_sampler_chain_add(chain, api.llama_sampler_init_temp(s.temp))
         api.llama_sampler_chain_add(chain, api.llama_sampler_init_dist(seed))
         return chain

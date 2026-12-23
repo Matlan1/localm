@@ -1350,6 +1350,97 @@ def llama_sampler_init_penalties(
     )(penalty_last_n, penalty_repeat, penalty_freq, penalty_present)
 
 
+_SAMPLER_SYMBOLS = {
+    "dry": ("llama_sampler_init_dry",),
+    "top_n_sigma": ("llama_sampler_init_top_n_sigma",),
+    "typical": ("llama_sampler_init_typical",),
+    "xtc": ("llama_sampler_init_xtc",),
+    "dynatemp": ("llama_sampler_init_temp_ext",),
+    "adaptive": ("llama_sampler_init_adaptive_p",),
+    "mirostat": ("llama_sampler_init_mirostat", "llama_sampler_init_mirostat_v2"),
+}
+
+
+def supported_samplers() -> tuple[str, ...]:
+    """The optional sampler families (``samplers.FAMILIES``) this runtime can
+    run: it exports their functions and, for DRY, its argument list is known
+    (``_abi.dry_arity``)."""
+    lib = load_lib()
+    found = [family for family, symbols in _SAMPLER_SYMBOLS.items()
+             if all(hasattr(lib, fn) for fn in symbols)]
+    if "dry" in found:
+        from ._abi import dry_arity
+        if dry_arity() == 0:
+            found.remove("dry")
+    return tuple(found)
+
+
+def llama_sampler_init_dry(vocab: ctypes.c_void_p, multiplier: float, base: float,
+                           allowed_length: int, last_n: int, breakers: list[str],
+                           window: int) -> ctypes.c_void_p:
+    """DRY sampler over the last *last_n* accepted tokens. *window* is the
+    context length an older runtime wants as an extra argument. Raises
+    RuntimeError, calling nothing, when this runtime's argument list is not
+    known (``_abi.dry_arity``)."""
+    from ._abi import dry_arity
+    texts = (ctypes.c_char_p * len(breakers))(*[b.encode("utf-8") for b in breakers])
+    tail = (multiplier, base, allowed_length, last_n, texts, len(breakers))
+    types = (ctypes.c_float, ctypes.c_float, ctypes.c_int32, ctypes.c_int32,
+             ctypes.POINTER(ctypes.c_char_p), ctypes.c_size_t)
+    arity = dry_arity()
+    if arity == 7:
+        return _bind("llama_sampler_init_dry", LlamaSampler, LlamaVocab, *types)(vocab, *tail)
+    if arity == 8:
+        return _bind("llama_sampler_init_dry", LlamaSampler, LlamaVocab,
+                     ctypes.c_int32, *types)(vocab, window, *tail)
+    raise RuntimeError("refusing to call llama_sampler_init_dry: this runtime's "
+                       "argument list is not known")
+
+
+def llama_sampler_init_top_n_sigma(n: float) -> ctypes.c_void_p:
+    return _bind("llama_sampler_init_top_n_sigma", LlamaSampler, ctypes.c_float)(n)
+
+
+def llama_sampler_init_typical(p: float, min_keep: int) -> ctypes.c_void_p:
+    return _bind("llama_sampler_init_typical", LlamaSampler,
+                 ctypes.c_float, ctypes.c_size_t)(p, min_keep)
+
+
+def llama_sampler_init_xtc(p: float, threshold: float, min_keep: int,
+                           seed: int) -> ctypes.c_void_p:
+    return _bind("llama_sampler_init_xtc", LlamaSampler, ctypes.c_float, ctypes.c_float,
+                 ctypes.c_size_t, ctypes.c_uint32)(p, threshold, min_keep, seed)
+
+
+def llama_sampler_init_temp_ext(temp: float, delta: float,
+                                exponent: float) -> ctypes.c_void_p:
+    """Dynamic temperature between *temp* - *delta* and *temp* + *delta*."""
+    return _bind("llama_sampler_init_temp_ext", LlamaSampler, ctypes.c_float,
+                 ctypes.c_float, ctypes.c_float)(temp, delta, exponent)
+
+
+def llama_sampler_init_adaptive_p(target: float, decay: float,
+                                  seed: int) -> ctypes.c_void_p:
+    """Adaptive-p; picks the token, so it goes last. A clone of it restarts its
+    random numbers from *seed*."""
+    return _bind("llama_sampler_init_adaptive_p", LlamaSampler, ctypes.c_float,
+                 ctypes.c_float, ctypes.c_uint32)(target, decay, seed)
+
+
+def llama_sampler_init_mirostat(n_vocab: int, seed: int, tau: float, eta: float,
+                                m: int = 100) -> ctypes.c_void_p:
+    """Mirostat 1; picks the token, so it goes last."""
+    return _bind("llama_sampler_init_mirostat", LlamaSampler, ctypes.c_int32,
+                 ctypes.c_uint32, ctypes.c_float, ctypes.c_float,
+                 ctypes.c_int32)(n_vocab, seed, tau, eta, m)
+
+
+def llama_sampler_init_mirostat_v2(seed: int, tau: float, eta: float) -> ctypes.c_void_p:
+    """Mirostat 2; picks the token, so it goes last."""
+    return _bind("llama_sampler_init_mirostat_v2", LlamaSampler, ctypes.c_uint32,
+                 ctypes.c_float, ctypes.c_float)(seed, tau, eta)
+
+
 def llama_sampler_init_grammar(
     vocab: ctypes.c_void_p,
     grammar_str: bytes,

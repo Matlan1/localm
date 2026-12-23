@@ -2770,6 +2770,7 @@ class HFWorker:
         presence_penalty: Optional[float] = None,
         frequency_penalty: Optional[float] = None,
         raw_prompt: Optional[str] = None,
+        typical_p: Optional[float] = None,
     ) -> Iterator[str]:
         # *raw_prompt*: the whole prompt, tokenised as given with the tokenizer's
         # own special tokens and no chat template; *messages* and *thinking* are
@@ -3012,6 +3013,8 @@ class HFWorker:
             )
             if min_p is not None:
                 gen_kwargs["min_p"] = min_p
+            if typical_p is not None:
+                gen_kwargs["typical_p"] = typical_p
         else:
             gen_kwargs["do_sample"] = False
 

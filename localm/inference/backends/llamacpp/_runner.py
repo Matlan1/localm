@@ -39,7 +39,7 @@ tagged-envelope style of ``voice.py`` rather than shipping exception objects):
     ("chat_stream", {messages, max_tokens, temperature, top_p, top_k,
                       repeat_penalty, grammar, grammar_lazy, grammar_triggers, seed,
                       thinking?, min_p?, presence_penalty?, frequency_penalty?,
-                      logprobs?, cache_prompt?, raw_prompt?})
+                      logprobs?, cache_prompt?, raw_prompt?, samplers?})
     ("chat_stream_mux", {sid, kwargs})   - multiplexed protocol only, see below
     ("count_tokens", text)
     ("count_messages_tokens", messages)
