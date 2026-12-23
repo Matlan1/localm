@@ -21,7 +21,8 @@
 sweep tools (grep, search_replace) skip such files.
 
 The agent requires an explicit approval of the exact call for a hit, under
-``auto_approve`` too, and denies it when no one can be asked. A best-effort
+``auto_approve`` too, and denies it when no one can be asked; a restricted
+session is refused a hit and never asked. A best-effort
 lexical check (plus ``os.path.realpath`` for file-tool paths and for the path
 operands and redirect targets of a shell command, never for a UNC or device
 path), not a

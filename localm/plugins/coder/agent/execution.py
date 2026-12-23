@@ -1274,6 +1274,17 @@ class _ExecutionMixin:
         # A call reaching localm's own credentials or settings needs an explicit
         # approval of this exact call, under auto_approve too.
         data_hit = self._data_guard_verdict(call)
+        # A restricted session is refused it, never asked.
+        if data_hit is not None and self.restricted:
+            result = ToolResult.error(
+                f"{call.name} was not run: it reaches {data_hit}, which a "
+                "restricted session may not touch.")
+            if interactive:
+                print_tool_error(call.name, result.output)
+            self._audit.notice("data_guard_refused", result.output)
+            self._emit("tool_result", tool=call.name, ok=False,
+                       summary="refused: localm's own data")
+            return result
         # Stopping a job the user kept running, or one another run started,
         # needs an explicit approval of this exact call naming that job, under
         # auto_approve too.
