@@ -14,6 +14,7 @@ from localm.plugins.coder.backends.http import (
     make_anthropic_backend,
     make_openai_backend,
 )
+from localm.plugins.coder.providers import saved_key
 from tests._provider_standin import point_at, serving
 
 KEY = "sk-test-0000000000000000"
@@ -102,9 +103,9 @@ def test_an_answer_that_is_not_a_model_list_is_a_problem_not_an_empty_list(stand
     assert result.problem
 
 
-def test_no_key_is_said(standin, monkeypatch):
+def test_no_key_is_said(standin, home, monkeypatch):
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    result = make_openai_backend().provider_models()
+    result = make_openai_backend(api_key=saved_key("openai")).provider_models()
     assert "openai_api_key" in result.problem
 
 
@@ -140,7 +141,7 @@ def test_an_openai_model_past_its_shutdown_date_is_not_found(standin):
 
 def test_a_name_cannot_change_what_is_asked_for(standin):
     check("openai", "a/../b?x=1")
-    assert standin.requests[-1]["path"] == "/openai/models/a%2F..%2Fb%3Fx%3D1"
+    assert standin.requests[-1]["path"] == "/v1/openai/models/a%2F..%2Fb%3Fx%3D1"
 
 
 @pytest.mark.parametrize("status, words", [

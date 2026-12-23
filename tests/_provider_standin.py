@@ -66,7 +66,7 @@ class Standin:
         """One page of ``model_rows``, starting after ``after_id``."""
         ids = [r.get("id") if isinstance(r, dict) else None for r in self.model_rows]
         after = (query.get("after_id") or query.get("after") or [None])[0]
-        start = ids.index(after) + 1 if after in ids else 0
+        start = ids.index(after) + 1 if after and after in ids else 0
         rows = self.model_rows[start:start + self.page_size]
         more = start + self.page_size < len(self.model_rows)
         return {"data": rows, "has_more": more,

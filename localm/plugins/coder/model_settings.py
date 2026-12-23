@@ -87,7 +87,7 @@ def _reviewer_offer() -> dict:
     target = str(load_config().get("coder_reviewer") or "").strip()
     low = target.lower()
     if low == "local":
-        from localm.model_manager.registry import load_registry
+        from localm.config import load_registry
         return _offer(sorted(load_registry()))
     if low in ("openai", "anthropic"):
         backend = _provider_backend(low)

@@ -89,7 +89,7 @@ def test_the_reviewer_field_lists_what_a_reviewer_url_serves(standin):
 
 def test_the_reviewer_field_lists_installed_models_for_local(standin, monkeypatch):
     configure(coder_reviewer="local")
-    monkeypatch.setattr("localm.model_manager.registry.load_registry",
+    monkeypatch.setattr("localm.config.load_registry",
                         lambda: {"mini": {}})
     assert model_settings.suggestions("coder_reviewer_model")["models"] == ["mini"]
 
