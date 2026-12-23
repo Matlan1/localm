@@ -1461,7 +1461,7 @@ class HTTPBackend(BaseLLMBackend):
         after = ""
         try:
             for _ in range(_MODEL_LIST_PAGES):
-                query = {"limit": 1000} if self.anthropic else {}
+                query: dict = {"limit": 1000} if self.anthropic else {}
                 if after:
                     query["after_id" if self.anthropic else "after"] = after
                 url = f"{self._base_url}/models"

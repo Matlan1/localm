@@ -3,18 +3,22 @@
 provider model name when it is saved, and the ids each setting's box offers."""
 from __future__ import annotations
 
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 from localm.netpolicy import NetworkPolicyError
 from localm.remotegate import OffMachineModelRefused
 
 from . import model_catalog
 
+if TYPE_CHECKING:
+    from .backends.http import HTTPBackend
+
 KEYS = {"coder_anthropic_model": "anthropic", "coder_openai_model": "openai"}
 REVIEWER_KEY = "coder_reviewer_model"
 
 
-def _provider_backend(name: str, updates: Optional[dict] = None) -> Optional[object]:
+def _provider_backend(name: str,
+                      updates: Optional[dict] = None) -> Optional[HTTPBackend]:
     """A backend for provider *name*, or None without a key. The key is the one
     *updates* is about to save, else the saved or environment one; a key
     *updates* removes leaves the environment one. Raises as the off-machine gate

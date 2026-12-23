@@ -9,6 +9,7 @@ import re
 import sys
 import time
 from pathlib import Path
+from typing import Optional, cast
 
 import click
 
@@ -460,7 +461,8 @@ def _provider_model_command(agent: Agent, provider, arg: str) -> None:
             print_warning(listed.problem)
             print_info(f"Model: {backend.model_id}")
             return
-        agent._model_choices = [entry.id for entry in listed.entries]
+        agent._model_choices = [  # pyright: ignore[reportAttributeAccessIssue]
+            entry.id for entry in listed.entries]
         _print_model_list(provider, listed, backend.model_id)
         print_info("Switch with /model <number or name>.")
         return
@@ -492,7 +494,8 @@ def _handle_command(raw: str, agent: Agent) -> bool:
 
     elif cmd == "model":
         source_of = getattr(agent.backend, "provider_key_source", None)
-        found = source_of() if callable(source_of) else None
+        found = cast("Optional[tuple]",
+                     source_of() if callable(source_of) else None)
         if found is not None:
             _provider_model_command(agent, found[0], arg)
         elif not arg:
