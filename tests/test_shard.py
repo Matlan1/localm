@@ -261,3 +261,43 @@ def test_verify_cli_can_require_each_shards_coverage_file(suite, tmp_path):
     assert _shard.main(argv) == 1
     (ids / "coverage-2.dat").write_bytes(b"x")
     assert _shard.main(argv) == 0
+
+
+_OUTCOMES = (
+    "import pytest\n"
+    "def test_passes():\n    pass\n"
+    "def test_fails():\n    assert 0\n"
+    "@pytest.mark.skip\ndef test_skipped():\n    pass\n"
+    "@pytest.mark.xfail\ndef test_expected_to_fail():\n    assert 0\n"
+    "@pytest.fixture\ndef broken():\n    yield\n    raise RuntimeError('teardown')\n"
+    "def test_teardown(broken):\n    pass\n"
+)
+
+
+def _results(suite_dir, body, *args):
+    (suite_dir / "test_outcomes.py").write_text(body, encoding="utf-8")
+    out = suite_dir / "results.jsonl"
+    run = _pytest(suite_dir, "test_outcomes.py", "--shard-results-out", str(out), *args)
+    lines = [json.loads(line) for line in out.read_text(encoding="utf-8").splitlines()]
+    return run.returncode, [tuple(x) if isinstance(x, list) else x for x in lines]
+
+
+@pytest.mark.parametrize("extra", [(), ("-n", "2")], ids=["one process", "xdist"])
+def test_every_finished_test_has_a_line_and_the_session_its_status(suite, extra):
+    code, lines = _results(suite, _OUTCOMES, *extra)
+    assert code == 1 and lines[-1] == {"exit": 1}
+    assert {name.split("::")[1]: outcome for name, outcome in lines[:-1]} == {
+        "test_passes": "passed", "test_skipped": "passed", "test_expected_to_fail": "passed",
+        "test_fails": "failed", "test_teardown": "failed"}
+
+
+def test_a_test_running_at_an_interrupt_has_no_line(suite):
+    code, lines = _results(suite, "def test_first():\n    pass\ndef test_stops():\n    raise KeyboardInterrupt\n")
+    assert code == 2
+    assert lines == [("test_outcomes.py::test_first", "passed"), {"exit": 2}]
+
+
+def test_the_lines_of_a_killed_process_are_already_on_disk(suite):
+    code, lines = _results(suite, "import os\ndef test_first():\n    pass\ndef test_dies():\n    os._exit(9)\n")
+    assert code == 9
+    assert lines == [("test_outcomes.py::test_first", "passed")]

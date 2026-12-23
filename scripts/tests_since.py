@@ -154,6 +154,26 @@ def failed_files(log: str) -> set[str]:
     return found
 
 
+def outcomes(text: str) -> tuple[set[str], set[str]]:
+    """``(passed, failed)`` node ids of a shard's results file (tests/_shard.py).
+    Both are empty when pytest ended with an internal or usage error, or with
+    status 1 and no failed test: something outside the tests failed. A torn or
+    unknown line is no result."""
+    passed, failed, status = set(), set(), None
+    for line in text.splitlines():
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(entry, dict):
+            status = entry.get("exit")
+        elif isinstance(entry, list) and len(entry) == 2 and entry[1] in ("passed", "failed"):
+            (passed if entry[1] == "passed" else failed).add(str(entry[0]))
+    if status in (3, 4) or (status == 1 and not failed):
+        return set(), set()
+    return passed - failed, failed
+
+
 def _matrix(jobs: list[dict], gate: bool = False) -> list[dict] | None:
     """The shard jobs when the matrix of both systems finished, else None;
     with *gate* the shards of the per-PR gate instead of the whole suite's."""
@@ -237,25 +257,40 @@ def _ran_all(log: str, count: int) -> bool:
     return False
 
 
-def _artifact(artifact_id: int, member: str, repo: str, api):
-    """The JSON in *member* of an artifact's zip, None when it cannot be had."""
+def _artifact(artifact_id: int | None, repo: str, api) -> dict[str, str]:
+    """The files of an artifact's zip as text; empty when it cannot be had."""
+    if artifact_id is None:
+        return {}
     try:
         body = api(f"/repos/{repo}/actions/artifacts/{artifact_id}/zip", raw=True)
         with zipfile.ZipFile(io.BytesIO(body)) as archive:
-            return json.loads(archive.read(member))
+            return {name: archive.read(name).decode("utf-8", errors="replace") for name in archive.namelist()}
     except (OSError, ValueError, KeyError, zipfile.BadZipFile, http.client.HTTPException):
+        return {}
+
+
+def _json(text: str | None):
+    try:
+        return json.loads(text or "")
+    except ValueError:
         return None
 
 
 def passed_at(sha: str, runs: list[dict], repo: str, api=_api) -> dict | None:
-    """``{"carried": files, "failed": files, "done": {os: node ids}}`` from
-    *runs* of *sha*; None without a finished shard."""
+    """``{"carried": files, "failed": files, "red": node ids, "done": {os: node
+    ids}}`` from *runs* of *sha*; None without a finished shard or a result."""
     plan_paths: set[str] = set()
     owed: dict[str, set[str]] = {name: set() for name in OSES}
     done: dict[str, set[str]] = {name: set() for name in OSES}
     seen: dict[str, set[str]] = {name: set() for name in OSES}
     failed: set[str] = set()
     owed_failures: set[str] = set()
+    red: set[str] = set()
+    red_on: dict[str, set[str]] = {name: set() for name in OSES}
+    inherited: set[str] = set()
+    cured: set[str] = set()
+    whole: set[str] = set()
+    scanned: set[str] = set()
     known: set[str] = set()
     finished = False
     unfinished: set[str] = set()
@@ -263,7 +298,7 @@ def passed_at(sha: str, runs: list[dict], repo: str, api=_api) -> dict | None:
         artifacts = {a["name"]: a["id"] for a in
                      api(f"/repos/{repo}/actions/runs/{run['id']}/artifacts?per_page=100").get("artifacts", [])
                      if not a.get("expired")}
-        plan = _artifact(artifacts["pr-gate-plan"], "plan.json", repo, api) if "pr-gate-plan" in artifacts else None
+        plan = _json(_artifact(artifacts.get("pr-gate-plan"), repo, api).get("plan.json"))
         if not plan or plan.get("mode") not in ("selected", "nothing"):
             continue
         plan_paths |= set(plan["paths"])
@@ -271,6 +306,8 @@ def passed_at(sha: str, runs: list[dict], repo: str, api=_api) -> dict | None:
         here = {name: {p for part in parts[_PLATFORM[name]] for p in part} if parts else set(plan["paths"])
                 for name in OSES}
         owed_failures |= set(plan.get("failed", []))
+        inherited |= set(plan.get("red", []))
+        scanned |= set(plan.get("scans", {}))
         for name in OSES:
             owed[name] |= here[name]
             done[name] |= set(plan.get("done", {}).get(name, []))
@@ -282,8 +319,8 @@ def passed_at(sha: str, runs: list[dict], repo: str, api=_api) -> dict | None:
             if not match or not match["gate"] or match["os"] not in OSES:
                 continue
             os_name, index = match["os"], int(match["i"])
-            artifact = f"pr-gate-shard-{os_name}-{index}"
-            ids = _artifact(artifacts[artifact], f"ids-{index}.json", repo, api) if artifact in artifacts else None
+            files = _artifact(artifacts.get(f"pr-gate-shard-{os_name}-{index}"), repo, api)
+            ids = _json(files.get(f"ids-{index}.json"))
             selected = set(ids["selected"]) if ids else set()
             listed[os_name] |= selected
             seen[os_name] |= selected
@@ -300,19 +337,39 @@ def passed_at(sha: str, runs: list[dict], repo: str, api=_api) -> dict | None:
                 except Refused:
                     named = set()
                 failed |= named
-                if not named or not _ran_all(log, len(selected)):
-                    unfinished.add(os_name)
-                    continue
-            elif conclusion != "success":
+            results = files.get(f"results-{index}.jsonl")
+            # Whether every test of the shard ran; without results only that counts.
+            complete = conclusion == "success" or (results is None and conclusion == "failure"
+                                                   and bool(named) and _ran_all(log, len(selected)))
+            if not complete:
                 unfinished.add(os_name)
+            if results is not None:
+                # Every test that has a result counts, however the job ended.
+                passed, broken = outcomes(results)
+                done[os_name] |= passed
+                cured |= passed
+                red |= broken
+                red_on[os_name] |= broken
+                finished = finished or bool(passed or broken)
                 continue
+            if not complete:
+                continue
+            if conclusion == "failure":
+                whole |= named
             if ids:
                 finished = True
                 done[os_name] |= selected
     if not finished:
         return None
+    if known >= set(OSES):
+        # A test that is no longer collected cannot pass: it is forgotten.
+        collected = set().union(*seen.values())
+        judged = {i.split("::")[0] for i in collected} - scanned
+        inherited = {i for i in inherited if i in collected or i.split("::")[0] not in judged}
+    red |= {i for i in inherited - cured if i.split("::")[0] in plan_paths}
+    failed |= {i.split("::")[0] for i in red}
     for name in OSES:
-        done[name] = {i for i in done[name] if i.split("::")[0] not in failed}
+        done[name] = {i for i in done[name] if i not in red_on[name] and i.split("::")[0] not in whole}
     left = {i.split("::")[0] for name in OSES for i in seen[name] - done[name]}
     carried = plan_paths & left
     for name in set(OSES) - known:
@@ -320,7 +377,7 @@ def passed_at(sha: str, runs: list[dict], repo: str, api=_api) -> dict | None:
     for name in unfinished:
         carried |= owed[name] - {i.split("::")[0] for i in seen[name] | done[name]}
     # A failure a plan inherited stays one until its file has passed.
-    return {"carried": carried, "failed": failed | (owed_failures & carried),
+    return {"carried": carried, "failed": failed | (owed_failures & carried), "red": red,
             "done": {name: sorted(i for i in done[name] if i.split("::")[0] in carried) for name in OSES}}
 
 
@@ -375,7 +432,7 @@ def resolve(event: dict, repo: str, api=_api, is_ancestor=_is_ancestor, narrow=n
                 return {**normal, "why": f"{min(owed - set(also) - set(paths))} is gone"}
             done = {} if "tests/_shard.py" in paths else left["done"]
             return {"base": sha, "also": also, "failed": [f for f in also if f in left["failed"]],
-                    "only": paths, "since": sha, "done": done}
+                    "only": paths, "since": sha, "done": done, "red": sorted(left["red"])}
     except (OSError, ValueError, KeyError, http.client.HTTPException, subprocess.CalledProcessError) as why:
         if named is not None:
             raise

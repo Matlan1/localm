@@ -15,6 +15,11 @@ Load it with ``python -m pytest -p tests._shard``. Options:
                                   file then also names every test file pytest loaded.
 * ``--shard-ids-out PATH``        write this shard's selected node ids and a digest of the
                                   whole selection as JSON.
+* ``--shard-results-out PATH``    write one line ``[node id, "passed"|"failed"]`` as soon as
+                                  a test's teardown is over, flushed at once, and a last
+                                  line ``{"exit": status}`` when the session ends. Skipped and
+                                  expected failures are "passed"; a test still running at an
+                                  interrupt or kill has no line.
 * ``--shard-durations-out PATH``  write the measured seconds (setup + call + teardown) of
                                   every test this run executed as JSON.
 
@@ -162,6 +167,7 @@ def pytest_addoption(parser):
     group.addoption("--shard-skip", default=None, metavar="PATH")
     group.addoption("--shard-whole-files", action="store_true")
     group.addoption("--shard-durations-out", default=None, metavar="PATH")
+    group.addoption("--shard-results-out", default=None, metavar="PATH")
 
 
 def _is_worker(config) -> bool:
@@ -222,17 +228,46 @@ def pytest_collection_modifyitems(config, items):
 
 
 _measured: dict[str, float] = {}
+_broken: set[str] = set()
+_results = None
+
+
+def pytest_configure(config):
+    global _results
+    out = config.getoption("--shard-results-out")
+    if out and not _is_worker(config):
+        Path(out).parent.mkdir(parents=True, exist_ok=True)
+        _results = open(out, "w", encoding="utf-8")
+
+
+def _record(entry) -> None:
+    _results.write(json.dumps(entry) + "\n")
+    _results.flush()
 
 
 def pytest_runtest_logreport(report):
     _measured[report.nodeid] = _measured.get(report.nodeid, 0.0) + report.duration
+    if _results is None:
+        return
+    if report.failed:
+        _broken.add(report.nodeid)
+    # xdist reports a test whose worker crashed with another "when", and nothing after it.
+    if report.when == "teardown" or report.when not in ("setup", "call"):
+        _record([report.nodeid, "failed" if report.nodeid in _broken else "passed"])
 
 
+@pytest.hookimpl(wrapper=True)
 def pytest_sessionfinish(session):
+    global _results
+    yield
     out = session.config.getoption("--shard-durations-out")
     if out and not _is_worker(session.config):
         Path(out).parent.mkdir(parents=True, exist_ok=True)
         Path(out).write_text(json.dumps(_measured, sort_keys=True), encoding="utf-8")
+    if _results is not None:
+        _record({"exit": int(session.exitstatus)})
+        _results.close()
+        _results = None
 
 
 def _load_dir(directory: Path, pattern: str) -> list[dict]:

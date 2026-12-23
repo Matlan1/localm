@@ -84,6 +84,7 @@ if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 import affected_tests  # noqa: E402
 import ci_runner_files  # noqa: E402
+import tests_since  # noqa: E402
 
 SELECTOR = REPO / "scripts" / "affected_tests.py"
 NOTHING_AFFECTED = "tests/NO_TEST_FILE_IS_AFFECTED"
@@ -427,12 +428,13 @@ def _shard_args(index: int, count: int, ids_out: Path, skip: Path | None = None)
     files given to shard *index* of *count*, writing the node ids to *ids_out*
     and leaving out the ids listed in *skip*."""
     args = ["-p", "tests._shard", "--shard", f"{index}/{count}", "--shard-whole-files",
-            "--shard-ids-out", str(ids_out)]
+            "--shard-ids-out", str(ids_out),
+            "--shard-results-out", str(ids_out.with_name(f"results-{index}.jsonl"))]
     return args + (["--shard-skip", str(skip)] if skip else [])
 
 
 def make_plan(selection: Selection, extra: list[str], done: dict | None = None,
-              failed: list[str] | None = None) -> dict:
+              failed: list[str] | None = None, red: list[str] | None = None) -> dict:
     """The plan file's content for *selection*: its mode, depth, paths, shard
     count, the paths of each shard per platform (``parts``, for a ``selected``
     plan) and the rendered step summary."""
@@ -451,6 +453,8 @@ def make_plan(selection: Selection, extra: list[str], done: dict | None = None,
                          for platform, (runner, _) in PLATFORMS.items()}
     if failed:
         plan["failed"] = failed
+    if red:
+        plan["red"] = red
     if done and selection.mode == "selected":
         plan["done"] = done
         plan["summary"] += (f"\nNot run again, passed before and untouched since: "
@@ -491,11 +495,11 @@ def load_plan(path: Path) -> tuple[dict | None, str]:
 
 
 def write_plan(selection: Selection, path: Path, extra: list[str], done: dict | None = None,
-               failed: list[str] | None = None) -> int:
+               failed: list[str] | None = None, red: list[str] | None = None) -> int:
     """Write the plan for *selection* to *path*, publish its summary and the
     GITHUB_OUTPUT outputs, run nothing. 0 for a ``selected`` or ``nothing``
     plan, 1 otherwise."""
-    plan = make_plan(selection, extra, done, failed)
+    plan = make_plan(selection, extra, done, failed, red)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(plan, indent=1) + "\n", encoding="utf-8")
     _publish(plan["summary"])
@@ -596,6 +600,12 @@ def collect(directory: Path, plan_path: Path, plan_result: str) -> int:
             problems += [ln.removeprefix("::error::") for ln in verified.splitlines()
                          if ln.startswith("::error::")] or [f"tests._shard verify exited {status}"]
     lines = [plan["summary"] if plan is not None else "### Affected tests (python-pr-gate)\n", ""]
+    passing: set[str] = set()
+    for path in directory.glob("results-*.jsonl"):
+        passing |= tests_since.outcomes(path.read_text(encoding="utf-8", errors="replace"))[0]
+    cured = sorted(passing.intersection((plan or {}).get("red", [])))
+    if cured:
+        lines += [f"Failed before, pass now: {', '.join(cured)}", ""]
     if problems:
         lines.append("**The gate fails**:")
         lines += [f"- {p}" for p in problems]
@@ -660,10 +670,11 @@ def main(argv: list[str]) -> int:
     only: list[str] | None = None
     done: dict[str, list[str]] = {}
     failed: list[str] = []
+    red: list[str] = []
     if args.since is not None:
         since = json.loads(args.since.read_text(encoding="utf-8"))
         args.base, also, only = since["base"], since["also"], since.get("only")
-        done, failed = since.get("done", {}), since.get("failed", [])
+        done, failed, red = since.get("done", {}), since.get("failed", []), since.get("red", [])
     narrowed = {} if only is None else {"only": only}
     selection = select(args.depth, args.base, args.files, **narrowed)
     # A narrowing is cut to the normal selection, so a later push never runs more than a first.
@@ -683,7 +694,7 @@ def main(argv: list[str]) -> int:
     if args.plan_out is not None:
         # A file the change since selects runs whole.
         done = {n: [i for i in v if i.split("::")[0] in set(selection.paths) - changed] for n, v in done.items()}
-        return write_plan(selection, args.plan_out, args.pytest_args, done if told else None, failed)
+        return write_plan(selection, args.plan_out, args.pytest_args, done if told else None, failed, red)
     cmd = pytest_args(selection, args.pytest_args)
 
     if cmd is None:

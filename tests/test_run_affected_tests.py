@@ -747,7 +747,8 @@ def test_a_shard_runs_the_plan_selection_with_the_shard_plugin(rat, repo, monkey
     run_pytest.assert_called_once_with(
         ["tests/test_a.py", "tests/sub/test_b.py", "-m", "not integration", "-n", "auto", "-x"],
         ["-p", "tests._shard", "--shard", "1/1", "--shard-whole-files", "--shard-ids-out",
-         str((repo / "shard-out" / "ids-1.json").resolve())])
+         str((repo / "shard-out" / "ids-1.json").resolve()), "--shard-results-out",
+         str((repo / "shard-out" / "results-1.jsonl").resolve())])
     assert "shard 1/1" in text and "-p tests._shard --shard 1/1" in text
 
 
@@ -901,6 +902,8 @@ def test_the_gate_accepts_what_pytest_really_ran_for_a_plan_with_scans(rat, repo
     ran = json.loads((out / "ids-1.json").read_text(encoding="utf-8"))["selected"]
     text_scan = [] if sys.platform == "win32" else ["tests/test_text.py::TestT::test_reads"]
     assert ran == ["tests/test_a.py::test_whole", "tests/test_scan.py::test_reads", *text_scan]
+    results = (out / "results-1.jsonl").read_text(encoding="utf-8")
+    assert rat.tests_since.outcomes(results) == (set(ran), set())
     (out / "status-1.txt").write_text("success\n", encoding="utf-8")
     verdict = rat.main(["--collect", str(out), "--plan", str(plan), "--plan-result", "success"])
     assert verdict == 0, capsys.readouterr().out
