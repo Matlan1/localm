@@ -166,6 +166,10 @@ def run():
     elif case == "the count":
         with handler.writer()._count_lock:
             handler.writer().queue("inside", None)
+    elif case == "the list of writers":
+        with debuglog._log_writer._lock:
+            handler.writer().queue("inside", None)
+        handler.writer().drain(5)
     elif case == "the start of the thread":
         start = threading.Thread.start
         writer = handler.writer()
@@ -173,8 +177,9 @@ def run():
             setattr(threading.Thread, "start", start), writer.queue("inside", None), start(self))
         writer.queue("after", None)
         writer.drain(5)
+        seen.append(f"threads {sum(t.name == 'localm-log-writer' for t in threading.enumerate())}")
     elif case == "the making of the writer":
-        make = debuglog._LogWriter.__init__
+        make, before = debuglog._LogWriter.__init__, len(debuglog._log_writer.all())
         def init(self, of):
             debuglog._LogWriter.__init__ = make
             handler.writer().queue("inside", None)
@@ -182,7 +187,7 @@ def run():
         debuglog._LogWriter.__init__ = init
         handler.writer().queue("after", None)
         handler.writer().drain(5)
-        assert debuglog._log_writer.all().count(handler.writer()) == 1
+        seen.append(f"writers {len(debuglog._log_writer.all()) - before}")
 
 worker = threading.Thread(target=run, daemon=True)
 worker.start()
@@ -195,8 +200,9 @@ os._exit(0)
 
 @pytest.mark.parametrize("case, seen", [
     ("the activity", ["before", "inside", "after"]), ("the count", None),
-    ("the start of the thread", ["after", "inside"]),
-    ("the making of the writer", ["inside", "after"])])
+    ("the list of writers", ["inside"]),
+    ("the start of the thread", ["after", "inside", "1"]),
+    ("the making of the writer", ["inside", "after", "1"])])
 def test_a_log_call_inside_a_log_call_does_not_lock(tmp_path, case, seen):
     """In a process of its own: one whose log is locked does not end by itself."""
     done = subprocess.run([sys.executable, "-c", _NESTED, case], cwd=ROOT,
