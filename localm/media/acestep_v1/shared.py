@@ -109,6 +109,12 @@ def free_if_idle() -> Optional[bool]:
         lock.release()
 
 
+def release_for_exit() -> None:
+    """End the worker because this process ends, also in the middle of a job."""
+    cancel_idle_timer()
+    runner.shutdown(grace=0)
+
+
 def is_busy() -> bool:
     """Whether a job holds ``lock``. Takes no lock."""
     return lock.locked()

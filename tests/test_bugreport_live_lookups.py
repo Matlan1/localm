@@ -17,7 +17,7 @@ PKG = Path(br.__file__).parent
 TESTS = Path(__file__).parent
 MOD = "localm.bugreport"
 STATE = ("_handlers_installed", "_crash_trace_fh", "_crash_trace_instance_id",
-         "_armed_instance_id")
+         "_armed_instance_id", "_activity_file")
 
 
 def _trees():

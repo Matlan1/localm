@@ -20,6 +20,9 @@ _HANG_SECTION_CHARS = 20000
 # The most of a report the traceback takes, and the least the log section gets.
 _ERROR_DETAIL_CHARS = 30_000
 _LOG_MIN_CHARS = 4_000
+
+# Characters of the crashed run's last activity a crash report shows.
+_LAST_ACTIVITY_CHARS = 8_000
 # Room left under the server's limit, which it counts in UTF-16 units.
 _REPORT_MARGIN_CHARS = 500
 # Stands in the report's parts where the log tail goes until its room is known.
@@ -164,6 +167,8 @@ def _context_diagnostic_sections(context: Optional[dict]) -> list:
     if native:
         parts += ["", "## Native fault trace", "```",
                   trim_trace_for_report(_br._scrub_secrets(str(native))), "```"]
+        if ctx.get("native_trace_survived"):
+            parts.append("(the run went on after this fault, so it is not what ended it)")
     module = ctx.get("native_module")
     if isinstance(module, dict):
         parts += ["", "## Faulting module (recorded by Windows)",
@@ -172,6 +177,12 @@ def _context_diagnostic_sections(context: Optional[dict]) -> list:
     elif ctx.get("native_module_missing"):
         parts += ["", "## Faulting module (recorded by Windows)",
                   f"(not collected: {_br._scrub_secrets(str(ctx['native_module_missing']))[:200]})"]
+    if ctx.get("crashed_thread"):
+        parts += ["", "## Crashed thread (recorded by the system)", "```",
+                  _br._scrub_secrets("\n".join(ctx["crashed_thread"])), "```"]
+    elif ctx.get("crashed_thread_missing"):
+        parts += ["", "## Crashed thread (recorded by the system)",
+                  f"(not collected: {ctx['crashed_thread_missing']})"]
     prior_exit = ctx.get("prior_exit")
     if isinstance(prior_exit, dict) and isinstance(prior_exit.get("exit_code"), int):
         from localm._mp_spawn import describe_exit_code
@@ -210,6 +221,17 @@ def _context_diagnostic_sections(context: Optional[dict]) -> list:
             parts += ["", "## Freeze records left out"]
         parts.append(f"({left_out})")
     return parts
+
+
+def _last_activity_section(text: str) -> list:
+    """The section with the last activity *text* of the run a crash report is about."""
+    title = "## Last activity of the run that crashed"
+    if not text.strip():
+        return ["", title, "(none was kept)"]
+    body, failure = _redacted(text, "the last activity")
+    if failure:
+        return ["", title, f"(not collected: {failure})"]
+    return ["", title, "```", body[-_LAST_ACTIVITY_CHARS:], "```"]
 
 
 def _redacted(text: str, what: str) -> tuple:
@@ -334,7 +356,9 @@ def build_report(summary: str, reason: str = "",
     # Always-on in-memory breadcrumbs (INFO+; no chat content) so even a non-debug
     # report shows what the app was doing right before the problem.
     ring = _ring_activity()
-    if ring:
+    if ctx.get("prior_run"):
+        parts += _last_activity_section(str(ctx.get("last_activity") or ""))
+    elif ring:
         parts += ["", "## Recent activity (in-memory log)", "```",
                   _br._scrub_secrets("\n".join(ring[-80:]))[-4000:], "```"]
 

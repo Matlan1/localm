@@ -28,11 +28,16 @@ import localm.bugreport as _br
 # --------------------------------------------------------------------------- #
 
 
+def _audit():
+    """The ``localm.audit`` module."""
+    from localm import audit
+    return audit
+
+
 def _diagnostics_allowed() -> bool:
     """audit.diagnostics_allowed(), False if it cannot be resolved. Never raises."""
     try:
-        from localm.audit import diagnostics_allowed
-        return bool(diagnostics_allowed())
+        return bool(_audit().diagnostics_allowed())
     except Exception:
         return False
 
@@ -75,6 +80,19 @@ def _crash_trace_path(d, instance_id: Optional[str]):
     if instance_id:
         return d / f"server-crash-trace.{instance_id}.txt"
     return d / "server-crash-trace.txt"
+
+
+def _activity_path(d, instance_id: Optional[str]):
+    if instance_id:
+        return d / f"server-crash-activity.{instance_id}.log"
+    return d / "server-crash-activity.log"
+
+
+def _activity_path_for_record(d, record):
+    """The file with the last activity of the run whose marker or stopping record
+    *record* is, derived from the record's own filename."""
+    middle = record.name.removeprefix("server-crash.").rpartition(".")[0]
+    return _activity_path(d, middle or None)
 
 
 def _exit_path_for_marker(d, marker):
@@ -162,7 +180,8 @@ def arm_crash_guard(context: Optional[dict] = None, home=None,
     """Mark that a server run is in progress, and when diagnostics are allowed
     (``audit.diagnostics_allowed()``: the log/full modes, or privacy mode with
     ``keep_diagnostics`` on) also open the native-fault trace file and enable
-    faulthandler on it. The marker is written in EVERY mode: it is the
+    faulthandler on it and start keeping the recent activity in a file beside it
+    (``activity.start``). The marker is written in EVERY mode: it is the
     liveness record the crash-recovery watchdog reads. If the process dies
     hard the marker survives; check_and_report_prior_crash() reports it on the
     next start. *instance_id* (``app.state.instance_id``, set by
@@ -175,11 +194,17 @@ def arm_crash_guard(context: Optional[dict] = None, home=None,
     import json
     import os
 
+    from localm.bugreport import activity
     from localm.debuglog import fault_trace_all_threads, logger
     try:
         d = _br._crash_dir(home)
         diagnostics = _br._diagnostics_allowed()
         if diagnostics:
+            try:
+                activity.start(_activity_path(d, instance_id))
+            except OSError as e:
+                logger.warning("bugreport: a crash report of this run will not hold its "
+                               "last activity: the file could not be created (%s)", e.strerror)
             _br._crash_trace_fh = open(_crash_trace_path(d, instance_id), "w",
                                    encoding="utf-8")
             _br._crash_trace_instance_id = instance_id
@@ -255,7 +280,7 @@ def clear_crash_marker(home=None, instance_id: Optional[str] = None) -> None:
 def release_crash_trace(home=None, instance_id: Optional[str] = None) -> None:
     """Disable faulthandler and close this process's native-fault trace file
     when *instance_id* is the instance that armed it here, then delete that
-    instance's trace file and then its stopping record (see
+    instance's trace file, its activity file and then its stopping record (see
     clear_crash_marker). The handle is closed before the unlink (an open handle
     blocks the unlink on Windows). A trace owned by another instance id stays
     open and attached. Never raises."""
@@ -271,7 +296,9 @@ def release_crash_trace(home=None, instance_id: Optional[str] = None) -> None:
         # leaks a file handle until process exit (imminent anyway); never raise.
         pass
     try:
+        from localm.bugreport import activity
         d = _br._crash_dir(home)
+        activity.stop(_activity_path(d, instance_id))
         _crash_trace_path(d, instance_id).unlink(missing_ok=True)
         _crash_stopping_path(d, instance_id).unlink(missing_ok=True)
     except Exception:
