@@ -605,6 +605,8 @@ def _http_protocol_ignoring_closed_connections():
     from uvicorn.protocols.http.auto import AutoHTTPProtocol
 
     class IgnoringClosedConnections(AutoHTTPProtocol):
+        transport: asyncio.Transport
+
         def data_received(self, data: bytes) -> None:
             # The Windows event loop can deliver bytes after close().
             if not self.transport.is_closing():
