@@ -252,7 +252,8 @@ def test_the_regions_match_exactly_once_on_the_real_tree(bump):
     assert m.group("tag") == sl._PINNED_TAG, "the upstream block is labelled with the pin"
     entries = m.group("entries").count("\n")
     elsewhere = bump._held_elsewhere(setup)
-    assert all(sl._ROCM_TAG in k or sl._ROCM_CPU_TAG in k for k in elsewhere)
+    others = (sl._ROCM_TAG, sl._ROCM_CPU_TAG, sl._MACOS_X64_TAG)
+    assert all(any(tag in k for tag in others) for k in elsewhere)
     assert entries + len(elsewhere) == len(sl._PINNED_FALLBACK_SHA256), \
         "the block spans every entry the ROCm blocks do not hold, and no key is written twice"
     assert bump.measured_backends(setup) == {

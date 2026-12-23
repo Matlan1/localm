@@ -1309,7 +1309,7 @@ class TestCommittedBaseline:
         assert "${{" not in scope_step["run"]
         cond = " ".join(scope["if"].split())
         for event in ("github.event_name == 'pull_request'", "github.event_name == 'workflow_dispatch'",
-                      "github.event.schedule == '37 6 * * 1'"):
+                      "github.event.schedule == '7 0 * * 1'"):
             assert event in cond
 
     def test_every_control_class_is_pinned_to_a_killed_mutant(self, baseline):

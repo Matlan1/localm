@@ -441,7 +441,7 @@ def test_runner_chat_no_engine_no_model_errors(home, monkeypatch):
     job = _make_job(task_kind="chat", prompt="hi")
     result = runner.run_job(job, engine=None)
     assert result["status"] == "error"
-    assert "engine" in result["error"].lower()
+    assert result["error"].startswith("No model to run this job.")
 
 
 def _install_routing_registry(monkeypatch):

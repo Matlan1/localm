@@ -4,7 +4,7 @@
 
 // --- ES module imports ---
 import { pickDirectory, pickFile } from "../app/picker.js";
-import { signOutSession } from "../app/init.js";
+import { pluginActive, signOutSession } from "../app/init.js";
 import { $, applyChatBackground, authHeaders, clearImageProxyCache, confirmDanger, confirmDangerAsync, copyTextWithFeedback, el, fileToAvatarDataUri, fileToBackgroundDataUri, openModal, promptText, refreshCsrf, reloadApp, safeAvatarImageSrc, SHELL_TOKEN, showInlineError, streamJob, toast, whileBusy } from "../app/helpers.js";
 import { chat, refreshCtxLimit } from "../app/chat.js";
 import { onLanguageReload, t, tn, tOr, tOrFirst } from "../app/i18n.js";
@@ -13,6 +13,7 @@ import { keyGateErrorText, loginWithKeyResult, modelCache } from "../app/models-
 import { showView } from "../app/tabs.js";
 import { nativeModelSelect } from "../app/native-models.js";
 import { applyServerTtsConfig, browserVoiceOverride, caps, capsReady, clearBrowserVoiceOverride, refreshBackendInfo, refreshPerfEstimate, reloadActiveModelAfterSave, syncIndexSpaceHint, syncPerfCtxHelp, ttsProvider } from "../app/settings-perf.js";
+import { adoptSettingsView, applySettingsView, paintSettingsViewFoot, paintSettingsViewNote, revealSettings, settingItemName, settingsViewChanges, shortHelpFor, settingsViewStacked, setupSettingsViews, stackSettings, unstackSettings } from "../app/settings-views.js";
 
 /* ================================================================ */
 /*  Settings page                                                    */
@@ -285,9 +286,58 @@ function fieldCatalogText(field, part, fallback) {
   return tOrFirst(keys, fallback);
 }
 
+/** Add the explanation of *field* to its row *wrap*, with its short form when the
+ *  catalog has one. */
+function appendFieldHelp(wrap, field) {
+  if (!field.help) return;
+  const full = el("div", "sub", fieldCatalogText(field, "help", field.help));
+  wrap.appendChild(full);
+  const short = shortHelpFor(full, fieldCatalogText(field, "short", ""));
+  if (short) wrap.appendChild(short);
+}
+
+/** Add the explanation with the catalog key *key*, and its short form `<key>.short`,
+ *  to *box*. */
+function appendCardHelp(box, key) {
+  const full = el("div", "sub", t(key));
+  box.append(full, shortHelpFor(full, t(key + ".short")));
+}
+
 /** Build one labelled control for a schema field. Returns { field, read } or
  *  null for HIDDEN fields (never rendered). */
 let _settingControlSeq = 0;
+
+/** Offer the ids field.suggest answers in the text box, which still takes any
+ *  typed value. They are asked for when the box is first focused; a list that
+ *  cannot be read is said under the box. */
+function offerModelIds(field, input, wrap) {
+  const list = document.createElement("datalist");
+  list.id = `suggest-${field.key}-${++_settingControlSeq}`;
+  input.setAttribute("list", list.id);
+  wrap.appendChild(list);
+  let asked = false;
+  input.addEventListener("focus", async () => {
+    if (asked) return;
+    asked = true;
+    let data = null;
+    try {
+      const r = await fetch(field.suggest, { headers: authHeaders() });
+      if (r.ok) data = await r.json();
+    } catch (e) {
+      console.warn("model ids not read", e);
+    }
+    if (!data) {
+      asked = false;
+      return;
+    }
+    for (const id of data.models || []) {
+      const option = document.createElement("option");
+      option.value = id;
+      list.appendChild(option);
+    }
+    if (data.problem) wrap.appendChild(el("div", "sub", data.problem));
+  });
+}
 
 export function buildSettingControl(field) {
   if (field.widget === "hidden") return null;
@@ -310,6 +360,7 @@ export function buildSettingControl(field) {
 
   const wrap = el("div");
   wrap.dataset.fieldKey = field.key;   // so cross-field wiring can find a control
+  wrap.dataset.viewItem = settingItemName(field);
   const label = el("label", "",
     fieldCatalogText(field, "label", field.label || field.key));
   label.title = field.key;
@@ -534,7 +585,7 @@ export function buildSettingControl(field) {
           markSettingDirty(boxes[0]);
         };
         wrap.appendChild(box);
-        if (field.help) wrap.appendChild(el("div", "sub", fieldCatalogText(field, "help", field.help)));
+        appendFieldHelp(wrap, field);
         const optionsCtrl = { field, node: wrap, read, write, shown: read() };
         for (const c of boxes) _controlByNode.set(c, optionsCtrl);
         return optionsCtrl;
@@ -604,7 +655,7 @@ export function buildSettingControl(field) {
       };
       wrap.appendChild(list);
       wrap.appendChild(add);
-      if (field.help) wrap.appendChild(el("div", "sub", fieldCatalogText(field, "help", field.help)));
+      appendFieldHelp(wrap, field);
       const listCtrl = { field, node: wrap, read, write, shown: read() };
       _controlByNode.set(list, listCtrl);
       return listCtrl;
@@ -748,7 +799,8 @@ export function buildSettingControl(field) {
   } else {
     wrap.appendChild(input);
   }
-  if (field.help) wrap.appendChild(el("div", "sub", fieldCatalogText(field, "help", field.help)));
+  if (field.suggest && input.type === "text") offerModelIds(field, input, wrap);
+  appendFieldHelp(wrap, field);
   // The server port: show the LIVE bound port when it is known and differs
   // from the persisted default above (an explicit -p override, or an
   // auto-bump onto a different free port never gets written back to disk).
@@ -1019,7 +1071,7 @@ export function applyOwnerGate(isOwner, openMode) {
   if (!note) {
     note = el("div", "sub key-owner-note");
     note.id = "key-owner-note";
-    ($("key-scope-note") || box).insertAdjacentElement("afterend", note);
+    ($("key-scope-note-short") || box).insertAdjacentElement("afterend", note);
   }
   note.textContent = t(openMode ? "settings.keys.ownerOnlyOpenNote" : "settings.keys.ownerOnlyNote");
 }
@@ -1122,6 +1174,9 @@ export async function refreshKeysPanel() {
       const note = el("div", "sub", t("settings.keys.scopeNote"));
       note.id = "key-scope-note";
       scopesBox.insertAdjacentElement("afterend", note);
+      const short = shortHelpFor(note, t("settings.keys.scopeNote.short"));
+      short.id = "key-scope-note-short";
+      note.after(short);
     }
   }
 
@@ -1501,6 +1556,9 @@ function filterTextOf(root, skipFields, parts = []) {
     if (node.nodeType === 3) { parts.push(node.nodeValue); continue; }   // text
     if (node.nodeType !== 1) continue;                                    // element
     if (filterHiddenFromUser(node)) continue;
+    if (node.classList.contains("setting-help-more")) continue;
+    if (node.classList.contains("setting-short") && node.previousElementSibling
+        && filterHiddenFromUser(node.previousElementSibling)) continue;
     if (skipFields && node.dataset && node.dataset.fieldKey) continue;
     filterTextOf(node, skipFields, parts);
   }
@@ -1519,6 +1577,27 @@ function filterMatches(text, terms) {
   return terms.every((t) => hay.includes(t));
 }
 
+/** Whether item *node* holds an edit that is not saved yet. */
+function holdsUnsavedEdit(node) {
+  for (const n of _dirtySettings) {
+    if (!n.isConnected || !node.contains(n)) continue;
+    const ctrl = _controlByNode.get(n);
+    if (!ctrl || settingControlChanged(ctrl)) return true;
+  }
+  return false;
+}
+
+/** Apply the view in force to the page. A search shows every setting. Returns how
+ *  many settings each group keeps back, by group id. */
+function syncSettingsView(content) {
+  return applySettingsView(content, {
+    searching: settingsFilterTerms().length > 0,
+    gated: filterHiddenFromUser,
+    unsaved: holdsUnsavedEdit,
+    pluginOn: pluginActive,
+  });
+}
+
 /** Apply the search box's current query to the whole page.
  *
  *  A section matches either through its own text (heading, hand-built rows), in
@@ -1532,6 +1611,13 @@ export function applySettingsFilter() {
   const note = $("settings-filter-empty");
   const terms = settingsFilterTerms();
 
+  if (terms.length) {
+    revealSettings([]);
+    unstackSettings(content);
+    syncSettingsView(content);
+    paintSettingsViewNote(true);
+    paintSettingsViewFoot(0);
+  }
   if (!terms.length) {
     for (const n of content.querySelectorAll(".filter-hidden")) n.classList.remove("filter-hidden");
     if (note) note.hidden = true;
@@ -1577,8 +1663,10 @@ export function clearSettingsFilter() {
   applySettingsFilter();
 }
 
-/** Show one top-level GROUP: activate every section assigned to it and hide the
- *  rest, then highlight its nav link. Sections stay `.active` in DOM order, so a
+/** Show one top-level GROUP: activate every section assigned to it that the view in
+ *  force has something in, hide the rest, then highlight its nav link. Null, when no
+ *  group has anything to show, leaves only the notes of the view. The Custom
+ *  view shows every group on one page and highlights none. Sections stay `.active` in DOM order, so a
  *  group renders its members stacked. Conditionally-hidden members (Updates/Issues
  *  via the `hidden` attribute, the owner-gated keys card via `.sec-hidden`) are
  *  still activated but kept invisible by their display:none !important rule, so
@@ -1590,15 +1678,33 @@ export function showSettingsGroup(groupId) {
   // async rebuild (the owner-only keys panel resolving, a post-save re-render)
   // must not yank the user back to a single group mid-search.
   if (settingsFilterTerms().length) { applySettingsFilter(); return; }
+  const kept = syncSettingsView(content);
+  const stacked = settingsViewStacked();
   for (const sec of content.querySelectorAll(".settings-section")) {
-    sec.classList.toggle("active", sectionTopGroup(sec) === groupId);
+    sec.classList.toggle("active", !sec.classList.contains("view-empty")
+      && (stacked || sectionTopGroup(sec) === groupId));
   }
+  if (stacked) {
+    stackSettings(content, SETTINGS_GROUPS.map((g) => ({ id: g.id, label: t("settings.group." + g.id) })));
+  } else {
+    unstackSettings(content);
+  }
+  paintSettingsViewNote();
+  paintSettingsViewFoot(kept[groupId] || 0);
   const nav = $("settings-nav");
   if (nav) {
     for (const link of nav.querySelectorAll(".settings-nav-link")) {
-      link.classList.toggle("active", link.dataset.target === groupId);
+      const on = !stacked && link.dataset.target === groupId;
+      link.classList.toggle("active", on);
+      if (on) link.setAttribute("aria-current", "true"); else link.removeAttribute("aria-current");
     }
   }
+}
+
+/** Show the section of *groupId* in the Custom view, which has them all on one page. */
+function scrollToSettingsGroup(groupId) {
+  const head = document.querySelector(`.settings-view-group[data-group="${groupId}"]`);
+  if (head && typeof head.scrollIntoView === "function") head.scrollIntoView({ block: "start" });
 }
 
 /** Jump to the GROUP that owns section *secId* and scroll that section into view,
@@ -1606,8 +1712,9 @@ export function showSettingsGroup(groupId) {
  *  resolving) cannot bounce the selection. Used by the command palette to reach
  *  "Keys & devices" (inside the Security group) directly. Accepts a raw section id
  *  ("keys-card") or a schema section id; falls back to treating the arg as a group
- *  id so older callers still work. */
-export function gotoSettingsSection(secId) {
+ *  id so older callers still work. What the link leads to shows in every view: *item*
+ *  (an element) alone, else everything in the section. */
+export function gotoSettingsSection(secId, item) {
   const sec = document.getElementById(secId)
     || document.getElementById("settings-sec-" + secId);
   const groupId = sec ? sectionTopGroup(sec)
@@ -1615,7 +1722,12 @@ export function gotoSettingsSection(secId) {
   if (!groupId) return;
   clearSettingsFilter();     // a deep link lands on a group, so leave the search
   _activeSettingsGroup = groupId;
-  showSettingsGroup(groupId);
+  const root = item ? item.closest("[data-view-item]") || item : sec;
+  if (root) {
+    revealSettings([root, ...root.querySelectorAll("[data-view-item]")]
+      .map((n) => n.dataset.viewItem).filter(Boolean));
+  }
+  buildSettingsNav();
   if (sec && typeof sec.scrollIntoView === "function") {
     sec.scrollIntoView({ block: "start" });
   }
@@ -1635,7 +1747,7 @@ export function gotoSetting(key) {
     }
     const input = row.querySelector("[data-key]");
     const sec = row.closest(".settings-section");
-    if (sec && sec.id) gotoSettingsSection(sec.id);
+    if (sec && sec.id) gotoSettingsSection(sec.id, row);
     if (typeof row.scrollIntoView === "function") row.scrollIntoView({ block: "center" });
     row.classList.add("setting-spotlight");
     setTimeout(() => row.classList.remove("setting-spotlight"), 4000);
@@ -1652,20 +1764,23 @@ function groupHasVisibleSection(content, groupId) {
   for (const sec of content.querySelectorAll(".settings-section")) {
     if (sectionTopGroup(sec) !== groupId) continue;
     if (sec.classList.contains("sec-hidden") || sec.hidden) continue;
+    if (sec.classList.contains("view-empty")) continue;
     return true;
   }
   return false;
 }
 
-/** (Re)build the left nav as ONE link per top-level group (SETTINGS_GROUPS order),
- *  listing only groups that currently have a visible section. The active group is
+/** (Re)build the row of sections as ONE link per top-level group (SETTINGS_GROUPS
+ *  order), listing only groups that currently have something to show. The active group is
  *  the user's explicit choice if still present, else the first group - chosen
  *  deterministically so a stray rebuild (e.g. the owner-only keys panel resolving)
  *  can never bounce the selection. */
 export function buildSettingsNav() {
   const nav = $("settings-nav"), content = $("settings-content");
   if (!nav || !content) return;
+  if (!settingsFilterTerms().length) syncSettingsView(content);
   const present = SETTINGS_GROUPS.filter((g) => groupHasVisibleSection(content, g.id));
+  const focused = nav.contains(document.activeElement) ? document.activeElement.dataset.target : null;
   nav.replaceChildren();
   for (const g of present) {
     const meta = SETTINGS_NAV_META[g.id] || {};
@@ -1676,12 +1791,14 @@ export function buildSettingsNav() {
     link.onclick = () => {
       clearSettingsFilter();     // picking a group means leaving the search view
       _activeSettingsGroup = g.id;
-      showSettingsGroup(g.id);
+      revealSettings([]);
+      buildSettingsNav();
+      if (settingsViewStacked()) scrollToSettingsGroup(g.id);
     };
     nav.appendChild(link);
+    if (focused === g.id) link.focus();
   }
-  const target = settingsTargetGroup(content);
-  if (target) showSettingsGroup(target);
+  showSettingsGroup(settingsTargetGroup(content));
 }
 
 // The nav labels are built from the catalog, so they are redrawn when the
@@ -1694,8 +1811,10 @@ onLanguageReload(() => {
   // other language-sensitive element on this page.
   const scopesBox = $("key-scopes");
   if (scopesBox) scopesBox.replaceChildren();
-  const scopeNote = $("key-scope-note");
-  if (scopeNote) scopeNote.remove();
+  for (const id of ["key-scope-note", "key-scope-note-short"]) {
+    const note = $(id);
+    if (note) note.remove();
+  }
   // The schema-driven fields (CORE_FIELDS label/help, section headings) are
   // painted from fetched data, not markup, so a language switch has to
   // re-fetch and redraw them. refreshSettingsPage() is already safe to call
@@ -2179,6 +2298,7 @@ export async function refreshSettingsPage() {
   _renderWhenClean = false;
   $("gui-api-key").value = "";   // HttpOnly key is unreadable; field is for entry only
   const form = $("config-form");
+  const viewChanges = settingsViewChanges();
   let fields;
   try {
     const r = await fetch("/v1/config/schema", { headers: authHeaders() });
@@ -2186,6 +2306,7 @@ export async function refreshSettingsPage() {
     fields = (await r.json()).fields || [];
   } catch (e) {
     if (myToken === _settingsRenderToken) {
+      unstackSettings($("settings-content"));
       form.replaceChildren(el("div", "sub", t("settings.loadFailed", { message: e.message })));
     }
     return;
@@ -2245,6 +2366,8 @@ export async function refreshSettingsPage() {
   // Schema order, which is the display order the schema already documents.
   const ordered = [...sections.values()];
 
+  adoptSettingsView(fields, viewChanges);
+  unstackSettings($("settings-content"));
   form.replaceChildren();
   // The two update-behavior toggles (update_allow_prerelease,
   // update_ignore_net_policy, both admin_only) render into the static "App
@@ -2292,6 +2415,7 @@ export async function refreshSettingsPage() {
 
     if (sec.label === "Voice") {
       const sttBox = el("div", "media-comfy-box voice-model-setup-box");
+      sttBox.dataset.viewWith = "f:voice_stt_model f:voice_stt_language";
       sttBox.appendChild(subCardHead(t("settings.voice.setupHead"), "mic", "cat-violet"));
       const sttStatus = el("div", "sub voice-setup-status", t("settings.voice.checking"));
       const sttActions = el("div", "actions");
@@ -2358,7 +2482,9 @@ export async function refreshSettingsPage() {
 
     if (sec.label === "Network"
         && sec.ctrls.some((c) => c.field && c.field.key === "browser_engine")) {
-      panel.appendChild(buildBrowserSetupBox());
+      const browserBox = buildBrowserSetupBox();
+      browserBox.dataset.viewWith = "f:browser_engine";
+      panel.appendChild(browserBox);
     }
 
     const actions = el("div", "actions");
@@ -2404,8 +2530,8 @@ export async function refreshSettingsPage() {
   // buildSettingsNav() still runs at the end and re-applies the same group; this
   // is deliberately idempotent rather than a replacement for it, because the
   // sections the builders below append need the nav rebuilt once they exist.
-  const activeNow = settingsTargetGroup($("settings-content"));
-  if (activeNow) showSettingsGroup(activeNow);
+  syncSettingsView($("settings-content"));
+  showSettingsGroup(settingsTargetGroup($("settings-content")));
 
   // Per-plugin Media (ComfyUI) config: one "Media" section (its own top-level
   // nav group) with a compact managed-ComfyUI panel on top and one subsection
@@ -2584,15 +2710,17 @@ export async function buildMediaSection(form, fields) {
   panel.dataset.group = "media";
   panel.dataset.secLabel = t("settings.sectionHeading.media");
   panel.appendChild(settingsSectionHead(t("settings.sectionHeading.media"), "media"));
-  panel.appendChild(el("div", "sub",
-    t("settings.media.intro")));
+  appendCardHelp(panel, "settings.media.intro");
 
   // S5: localm's OWN managed ComfyUI (set up / status / remove), plus the S1
   // coexistence field (comfy_target) it needs to be useful - a compact box of
   // its own, ahead of the three per-plugin boxes.
   const targetField = (fields || []).find(f => f.key === "comfy_target");
-  const managed = el("div", "media-comfy-box");
-  panel.appendChild(managed);
+  const managedBox = el("div", "media-comfy-box");
+  managedBox.dataset.viewItem = "c:comfy";
+  const managed = el("div");
+  managedBox.appendChild(managed);
+  panel.appendChild(managedBox);
   renderManagedComfyPanel(managed, { targetField });
 
   // SHARED media settings: every remaining visible group="Media" schema field
@@ -2611,9 +2739,9 @@ export async function buildMediaSection(form, fields) {
   const sharedCtrls = sharedFields.map(f => buildSettingControl(f)).filter(Boolean);
   if (sharedCtrls.length) {
     const box = el("div", "media-comfy-box");
+    box.dataset.viewBox = "";
     box.appendChild(subCardHead(t("settings.media.sharedHead"), "sliders", "cat-teal"));
-    box.appendChild(el("div", "sub",
-      t("settings.media.sharedHelp")));
+    appendCardHelp(box, "settings.media.sharedHelp");
     for (const ctrl of sharedCtrls) {
       box.appendChild(ctrl.node);
       // Same de-dup-then-register dance as the boxes below: a re-render must
@@ -2640,6 +2768,7 @@ export async function buildMediaSection(form, fields) {
   const placementField = (fields || []).find(f => f.key === "comfy_gpu_placement");
   if (placementField) {
     const box = el("div", "media-comfy-box");
+    box.dataset.viewBox = "";
     box.appendChild(subCardHead(t("settings.media.experimentalHead"), "warning", "cat-teal"));
     const ctrl = buildSettingControl(placementField);
     if (ctrl) {
@@ -2671,6 +2800,7 @@ export async function buildMediaSection(form, fields) {
     if (!p) continue;
     const sub = el("div", "media-subsection");
     sub.dataset.plugin = name;
+    sub.dataset.viewBox = "";
     _mediaSubs[name] = { sub, label: tOr(`settings.media.name.${name}`, p.label), fields: p.fields || [] };
     grid.appendChild(sub);
   }
@@ -2815,11 +2945,11 @@ export async function buildAvatarsSection(form, fields) {
   const panel = el("section", "card settings-section");
   panel.id = "settings-sec-avatars";
   panel.dataset.sec = "avatars";
+  panel.dataset.viewItem = "c:avatars";
   panel.dataset.group = "model";
   panel.dataset.secLabel = t("settings.sectionHeading.avatars");
   panel.appendChild(settingsSectionHead(t("settings.sectionHeading.avatars"), "model"));
-  panel.appendChild(el("div", "sub",
-    t("settings.avatars.intro")));
+  appendCardHelp(panel, "settings.avatars.intro");
 
   const userPicker = buildAvatarPicker(current.user_avatar || "");
   const userRow = el("div", "avatar-field-row");
@@ -3001,8 +3131,7 @@ export async function buildTtsSection(form) {
   panel.dataset.group = "plugins";
   panel.dataset.secLabel = t("settings.sectionHeading.tts");
   panel.appendChild(settingsSectionHead(t("settings.sectionHeading.tts"), "plugins"));
-  panel.appendChild(el("div", "sub",
-    t("settings.tts.intro")));
+  appendCardHelp(panel, "settings.tts.intro");
 
   const mkControl = (f) => {
     // A SELECT can only round-trip a value that is one of its options: a value
@@ -3098,6 +3227,7 @@ export async function buildTtsSection(form) {
   const override = browserVoiceOverride();
   if (override && override !== serverVoice) {
     const note = el("div", "sub tts-browser-override");
+    note.dataset.viewWith = "t:voice";
     note.append(t("settings.tts.browserPlays", { voice: voiceName(override) }));
     const clear = el("button", "btn-secondary tts-clear-override",
                      t("settings.tts.useServerDefault"));
@@ -3120,9 +3250,9 @@ export async function buildTtsSection(form) {
   const advanced = fields.filter(f => f.advanced);
   if (advanced.length) {
     const box = el("div", "media-comfy-box");
+    box.dataset.viewBox = "";
     box.appendChild(subCardHead(t("settings.tts.advancedHead"), "sliders", "cat-violet"));
-    box.appendChild(el("div", "sub",
-      t("settings.tts.advancedHelp")));
+    appendCardHelp(box, "settings.tts.advancedHelp");
     const advGrid = el("div", "settings-fields");
     for (const f of advanced) {
       const ctrl = mkControl(f);
@@ -3135,6 +3265,7 @@ export async function buildTtsSection(form) {
   const modelField = fields.find(f => f.key === "model") || {};
   const currentModel = modelField.value || "onnx-community/Kokoro-82M-v1.0-ONNX";
   const setupBox = el("div", "media-comfy-box tts-model-setup-box");
+  setupBox.dataset.viewWith = "t:voice t:model";
   setupBox.appendChild(subCardHead(t("settings.tts.setupHead"), "voice", "cat-violet"));
   const setupStatus = el("div", "sub tts-setup-status", t("settings.tts.checking"));
   const setupActions = el("div", "actions");
@@ -3463,6 +3594,7 @@ export async function renderManagedComfyPanel(host, toggleFields) {
       if (!field) continue;
       const ctrl = buildSettingControl(field);
       if (!ctrl) continue;
+      delete ctrl.node.dataset.viewItem;   // part of the item around this panel
       ctrls.push(ctrl);
       row.appendChild(ctrl.node);
     }
@@ -3759,8 +3891,7 @@ export async function renderManagedComfyPanel(host, toggleFields) {
     if (ok) renderManagedComfyPanel(host, toggleFields);
     return;
   }
-  host.appendChild(el("div", "sub",
-    t("settings.comfy.setupIntro")));
+  appendCardHelp(host, "settings.comfy.setupIntro");
 
   // Not installed: offer to set it up. Provisioning is long (multi-GB), so it runs
   // as a background job whose log streams into <pre> below - the request never blocks.
@@ -4050,6 +4181,10 @@ export function copyMediaFields(from, to) {
 
 /** Wire the search box (top level, like the other page controls). Typing filters
  *  live; Escape clears without leaving the page. */
+setupSettingsViews(() => {
+  if (settingsFilterTerms().length) applySettingsFilter();
+  else buildSettingsNav();
+});
 const _settingsFilterBox = $("settings-filter");
 if (_settingsFilterBox) {
   _settingsFilterBox.addEventListener("input", () => {
@@ -4083,6 +4218,7 @@ export async function saveMediaPlugin(name) {
     if (data && Array.isArray(data.fields) && _mediaSubs[name]) {
       _mediaSubs[name].fields = data.fields;
       renderMediaSubsection(name);
+      syncSettingsView($("settings-content"));
       renderIfWaitingAndClean();
     } else {
       refreshSettingsPage();   // fallback if the response shape is unexpected

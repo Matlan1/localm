@@ -96,7 +96,8 @@ def test_explicit_non_default_value_is_preserved(config_file):
     c["ctx_auto"] = False                     # falsy user value survives too
     cfg.save_config(c)
     stored = _stored(config_file)
-    assert stored == {"port": 9999, "ctx_auto": False}
+    assert stored == {"port": 9999, "ctx_auto": False,
+                      "config_version": cfg.CURRENT_CONFIG_VERSION}
     assert cfg.load_config()["port"] == 9999
     assert cfg.load_config()["ctx_auto"] is False
 
@@ -146,7 +147,8 @@ def test_nested_user_block_is_written_verbatim(config_file):
 
 def test_update_config_writes_the_delta(config_file):
     cfg.update_config(lambda c: c.update({"n_ctx": 2048}))
-    assert _stored(config_file) == {"n_ctx": 2048}
+    assert _stored(config_file) == {"n_ctx": 2048,
+                                    "config_version": cfg.CURRENT_CONFIG_VERSION}
     # The mutator and return value still see the full merged dict.
     result = cfg.update_config(lambda c: None)
     for key in cfg.DEFAULT_CONFIG:
@@ -308,6 +310,7 @@ def test_migrations_map_a_stored_boolean_remote_image_value():
     stored = {"gui_proxy_remote_images": True}
     cfg._apply_config_migrations(stored)
     assert stored == {"gui_proxy_remote_images": cfg.REMOTE_IMAGE_ON,
+                      "settings_view": "advanced", "settings_help": "full",
                       cfg.CONFIG_VERSION_KEY: cfg.CURRENT_CONFIG_VERSION}
 
 
@@ -356,6 +359,7 @@ def test_load_rewrites_a_file_whose_settings_were_migrated(home):
     assert cfg.load_config()["gui_proxy_remote_images"] == cfg.REMOTE_IMAGE_ON
     assert _stored(cfg.CONFIG_FILE) == {
         "gui_proxy_remote_images": cfg.REMOTE_IMAGE_ON,
+        "settings_view": "advanced", "settings_help": "full",
         cfg.CONFIG_VERSION_KEY: cfg.CURRENT_CONFIG_VERSION}
 
 
@@ -408,4 +412,5 @@ def test_update_config_follows_a_stored_model_reference_to_the_current_name(home
     assert "model_refs" not in seen
     assert _stored(cfg.CONFIG_FILE) == {
         "default_model": "new-name", "model_refs": {"new-name": "id-abc"},
+        "settings_view": "advanced", "settings_help": "full",
         cfg.CONFIG_VERSION_KEY: cfg.CURRENT_CONFIG_VERSION}

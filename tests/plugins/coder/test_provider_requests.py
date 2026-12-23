@@ -3,15 +3,13 @@
 loopback stand-in that enforces their rules."""
 from __future__ import annotations
 
-import dataclasses
 
 import pytest
 
-from localm.plugins.coder import providers
 from localm.plugins.coder.backends.http import (
     CoderServerError, HTTPBackend, make_anthropic_backend, make_openai_backend)
 from localm.plugins.coder.backends.record import ProviderRecord
-from tests._provider_standin import serving
+from tests._provider_standin import point_at, serving
 
 READ = {"type": "function", "function": {
     "name": "read_file", "description": "Read a file.",
@@ -31,12 +29,6 @@ def home(tmp_path, monkeypatch):
     folder = tmp_path / ".localm"
     folder.mkdir()
     monkeypatch.setenv("LOCALM_HOME", str(folder))
-
-
-def point_at(server, monkeypatch):
-    for name, provider in list(providers.PROVIDERS.items()):
-        monkeypatch.setitem(providers.PROVIDERS, name,
-                            dataclasses.replace(provider, base_url=f"{server.url}/{name}"))
 
 
 @pytest.fixture

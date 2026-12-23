@@ -48,6 +48,8 @@ from localm.inference import http_server as hs
 from localm.plugins.gui import cli as guicli
 from tests.conftest import make_console_wide_and_plain
 
+pytestmark = pytest.mark.usefixtures("ctrl_c_handler_restored")
+
 STRONG_KEY = "characterization-owner-key-0123456789"
 PEER_PORT = 8793
 

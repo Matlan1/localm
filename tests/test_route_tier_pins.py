@@ -152,6 +152,7 @@ _CODER_PLUGIN_ROUTES = {
     ('api', 'POST', '/api/coder/hooks/trust'): ('scope:coder', '_require_owner'),
     ('api', 'GET', '/api/coder/jobs'): ('scope:coder', '_require_coder_full'),
     ('api', 'GET', '/api/coder/languages'): ('scope:coder',),
+    ('api', 'GET', '/api/coder/model-suggestions/{setting}'): ('scope:coder', '_require_owner'),
     ('api', 'POST', '/api/coder/languages/install-python'): ('scope:coder', '_require_owner'),
     ('api', 'POST', '/api/coder/languages/probe'): ('scope:coder',),
     ('api', 'POST', '/api/coder/jobs'): ('scope:coder', '_require_coder_full'),
@@ -460,6 +461,7 @@ _OWNER_REFUSALS = {
     ("POST", "/api/coder/episodes/consolidate"): (403, "Owner only"),
     ("POST", "/api/coder/hooks/trust"): (404, "No tool hooks"),
     ("POST", "/api/coder/hooks/forget"): (404, "No tool hooks"),
+    ("GET", "/api/coder/model-suggestions/coder_anthropic_model"): (403, "Owner only"),
 }
 
 

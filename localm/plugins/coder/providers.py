@@ -13,18 +13,24 @@ class Provider:
     label: str            # the company's name, for messages
     base_url: str
     credential_key: str   # its key in localm.model_source_credentials
-    default_model: str
+    preferred: tuple      # model ids shown first; the first is the default
     key_url: str          # the page where a key is made
+
+    @property
+    def default_model(self) -> str:
+        return self.preferred[0]
 
 
 PROVIDERS: dict[str, Provider] = {
     "openai": Provider(
         name="openai", label="OpenAI", base_url="https://api.openai.com/v1",
-        credential_key="openai_api_key", default_model="gpt-6.3-astra",
+        credential_key="openai_api_key",
+        preferred=("gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra"),
         key_url="https://platform.openai.com/api-keys"),
     "anthropic": Provider(
         name="anthropic", label="Anthropic", base_url="https://api.anthropic.com/v1",
-        credential_key="anthropic_api_key", default_model="claude-opus-5-6",
+        credential_key="anthropic_api_key",
+        preferred=("claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5"),
         key_url="https://platform.claude.com/keys/api-keys"),
 }
 

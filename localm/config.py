@@ -886,6 +886,16 @@ DEFAULT_CONFIG: dict = {
     # The GUI reads it at boot and loads static/i18n/<id>.json; English is
     # built in and is the fallback for anything a catalog does not carry.
     "language": "en",
+    # Which settings the GUI's Settings page shows, as a SETTINGS_VIEW_IDS id: "basic",
+    # "advanced" (all of them) or "custom" (the ones named in settings_custom). A
+    # config.json from a version without this key reads as "advanced" (_CONFIG_STEPS).
+    "settings_view": "basic",
+    # The settings and cards ticked for the "custom" view, by their name on the page.
+    "settings_custom": [],
+    # How much explanation the Settings page shows, as a SETTINGS_HELP_IDS id: "off"
+    # (labels only), "short" (one line) or "full". A config.json from a version
+    # without this key reads as "full" (_CONFIG_STEPS).
+    "settings_help": "short",
     # A background image behind chat messages: "" or a data:image URI. See
     # settings_schema.py's _validate_background_value / _AVATAR_DATA_URI_RE.
     "chat_background": "",
@@ -1171,6 +1181,10 @@ DEFAULT_CONFIG: dict = {
     # Model name (or path) for a heterogeneous reviewer ("local"/cloud/URL); blank
     # uses a sensible provider default or the agent's own model name.
     "coder_reviewer_model": "",
+    # The model picked for coder sessions on Anthropic / OpenAI; blank picks the
+    # first one the key lists.
+    "coder_anthropic_model": "",
+    "coder_openai_model": "",
     # Constrain coder tool calls with a LAZY GBNF grammar: thinking/prose flow
     # free, but a started <tool_call> is forced to valid JSON (no malformed calls
     # to repair). ON by default for grammar-capable local backends. External API
@@ -1987,6 +2001,10 @@ def _config_remove(old: tuple) -> dict:
     return {"kind": "remove", "old": old}
 
 
+def _config_add(new: str, value) -> dict:
+    return {"kind": "add", "new": new, "value": value}
+
+
 def _map_remote_image_value(value):
     mapped = coerce_remote_image_mode(value)
     return value if mapped is None else mapped
@@ -1994,11 +2012,15 @@ def _map_remote_image_value(value):
 
 # Ordered migration steps; step N (1-based) takes a stored config from version
 # N-1 to N. Append only; never reorder or edit a released step. A step is a
-# rename (key path -> key path, optional value map) or a removal. A key path is
-# a tuple of keys, so a nested key is addressed as ("plugins", "x", "key").
+# rename (key path -> key path, optional value map), a removal, or an addition (a
+# top-level key and the value a file from before that step gets when it has none).
+# A key path is a tuple of keys, so a nested key is addressed as
+# ("plugins", "x", "key").
 _CONFIG_STEPS: tuple = (
     _config_rename(("gui_proxy_remote_images",), ("gui_proxy_remote_images",),
                    _map_remote_image_value),
+    _config_add("settings_view", "advanced"),
+    _config_add("settings_help", "full"),
 )
 CURRENT_CONFIG_VERSION = len(_CONFIG_STEPS)
 
@@ -2022,6 +2044,9 @@ def _config_path_parent(root: dict, path: tuple):
 
 
 def _apply_config_step(stored: dict, step: dict) -> None:
+    if step["kind"] == "add":
+        stored.setdefault(step["new"], step["value"])
+        return
     old = step["old"]
     src = _config_path_parent(stored, old)
     if src is None or old[-1] not in src:
@@ -2065,17 +2090,17 @@ def _apply_config_migrations(stored: dict) -> None:
 
 
 def _config_needs_migration(stored) -> bool:
-    """True when a migration step would change *stored*'s settings. A file that
-    only lacks the version stamp is not rewritten on load; the stamp is written
-    with the next save."""
+    """True when a rename or removal step would change *stored*'s settings. A file
+    that only lacks the version stamp or an added key is not rewritten on load;
+    both are written with the next save."""
     if not (isinstance(stored, dict) and stored
             and _stored_config_version(stored) < CURRENT_CONFIG_VERSION):
         return False
     migrated = copy.deepcopy(stored)
-    _apply_config_migrations(migrated)
-    migrated.pop(CONFIG_VERSION_KEY, None)
-    original = {k: v for k, v in stored.items() if k != CONFIG_VERSION_KEY}
-    return migrated != original
+    for step in _CONFIG_STEPS[_stored_config_version(stored):]:
+        if step["kind"] != "add":
+            _apply_config_step(migrated, step)
+    return migrated != stored
 
 
 def _warn_unknown_stored_keys(stored: dict) -> None:
@@ -2338,14 +2363,17 @@ def _set_keys(stored) -> set:
 
 def _config_for_disk(cfg: dict, written=()) -> dict:
     """The dict config.json stores for *cfg*: its user-set delta (_user_delta), the
-    ``_KEPT_WHEN_SET`` keys in *written*, and the ``model_refs`` of the model names
-    in both."""
+    ``_KEPT_WHEN_SET`` keys in *written*, the ``model_refs`` of the model names in
+    both, and the ``config_version``, which a file written for the first time gets
+    here. Empty when there is nothing to store."""
     from localm import model_ids
     cfg = dict(cfg)
     written = set(written) - _unset_blank_choices(cfg)
     delta = _user_delta(cfg)
     delta.update({k: cfg[k] for k in _KEPT_WHEN_SET.intersection(written) if k in cfg})
     model_ids.attach_refs(delta, model_ids.config_names(delta), model_index())
+    if delta:
+        delta.setdefault(CONFIG_VERSION_KEY, CURRENT_CONFIG_VERSION)
     return delta
 
 
@@ -2363,7 +2391,11 @@ def save_config(cfg: dict) -> None:
         delta = _config_for_disk(cfg, _set_keys(previous))
         _atomic_write_json(CONFIG_FILE, delta)
     _refill_after_write()
-    _record_config_saved(previous if isinstance(previous, dict) else {}, delta)
+    before = copy.deepcopy(previous) if isinstance(previous, dict) else {}
+    for step in _CONFIG_STEPS[_stored_config_version(before):] if before else ():
+        if step["kind"] == "add":
+            _apply_config_step(before, step)
+    _record_config_saved(before, delta)
 
 
 def _changed_config_keys(before: dict, after: dict) -> list:

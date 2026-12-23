@@ -6,6 +6,7 @@ trace, log and exit code, and filing the report on the next start.
 from __future__ import annotations
 
 import re
+import sys
 from typing import Any, Optional
 
 from localm.bugreport.logs import (
@@ -13,7 +14,7 @@ from localm.bugreport.logs import (
     run_freezes,
 )
 from localm.bugreport.assembly import trim_trace_for_report
-from localm.bugreport.crash_guard import _all_crash_markers, _all_crash_stopping_records, _read_exit_record, _trace_path_for_marker, _trace_path_for_stopping_record
+from localm.bugreport.crash_guard import _activity_path_for_record, _all_crash_markers, _all_crash_stopping_records, _read_exit_record, _trace_path_for_marker, _trace_path_for_stopping_record
 import localm.bugreport as _br
 
 
@@ -231,6 +232,9 @@ def _classify_prior_death(*, native_trace: str, hang_trace: str,
 #: together.
 _CRASH_SLACK_S = 2.0
 
+#: Seconds after a fault's trace from which activity shows that the run went on.
+_WENT_ON_S = 5.0
+
 #: Seconds the run may have logged on after its last freeze for the freeze still to
 #: be what it ended in.
 _FREEZE_TO_END_S = 120.0
@@ -278,18 +282,51 @@ def _last_freeze(home, pid, ended_at: Optional[float],
         return 0.0, True, ""
 
 
+def _take_activity(d, record, *, wanted: bool) -> tuple[str, Optional[float]]:
+    """``(text, at)``: the last activity kept by the run whose marker or stopping record
+    *record* is, and when it was last written (epoch seconds). The file is deleted.
+    ``("", None)`` when it is not *wanted*, missing or not readable. Never raises."""
+    from localm.bugreport import activity
+    path = _activity_path_for_record(d, record)
+    text, at = "", None
+    try:
+        if wanted and path.exists():
+            text = path.read_text(encoding="utf-8", errors="replace").strip()
+            at = path.stat().st_mtime
+    except Exception:
+        from localm.debuglog import logger
+        logger.debug("bugreport: the last activity could not be read", exc_info=True)
+    activity.stop(path)
+    return text, at
+
+
+def _went_on_after(faulted_at: Optional[float], active_at: Optional[float]) -> bool:
+    """Whether the run was active (*active_at*) more than ``_WENT_ON_S`` after the fault
+    whose trace was written at *faulted_at*: Windows, where a trace is also written for a
+    fault that is handled. False when either time is not known."""
+    return (sys.platform == "win32" and faulted_at is not None and active_at is not None
+            and active_at - faulted_at > _WENT_ON_S)
+
+
 def _native_fault_facts(ctx: dict, *, pid, started: float, trace: str,
                         exit_code: Optional[int]) -> Optional[dict]:
     """What Windows recorded about the native fault that ended process *pid*, also
     put into *ctx* (``native_module``, or ``native_module_missing`` with the reason).
-    None when the run did not end in a native fault or nothing was recorded."""
+    None when the run did not end in a native fault or nothing was recorded. On Linux
+    the crashed thread's stack from the system's record goes into *ctx*
+    (``crashed_thread``, or ``crashed_thread_missing`` with the reason, as on macOS)."""
     from localm._mp_spawn import death_was_a_native_fault
     if not (_fatal_fault_line(trace) or (
             exit_code is not None and death_was_a_native_fault(exit_code, posix=False))):
         return None
     if not isinstance(pid, int):
         return None
-    from localm.bugreport import winevent
+    from localm.bugreport import coredump, winevent
+    levels, none_why = coredump.crashed_thread(pid, started)
+    if levels:
+        ctx["crashed_thread"] = levels
+    elif none_why:
+        ctx["crashed_thread_missing"] = none_why
     event, missing = winevent.faulting_module(pid, started)
     if event:
         ctx["native_module"] = event
@@ -376,17 +413,21 @@ def _report_one_crash_marker(d, marker, home, interactive: bool):
             tp.unlink(missing_ok=True)
         except Exception:
             pass
+        last_activity, active_at = _take_activity(d, marker, wanted=report)
         exit_record = _read_exit_record(d, marker)
         if not report:
             logger.info(
                 "bugreport: prior hard crash detected (%s); not reported: %s",
                 marker.name, _not_reported_reason(readable))
             return None
-        ctx: dict[str, Any] = {"prior_run": info}
+        ctx: dict[str, Any] = {"prior_run": info, "last_activity": last_activity}
         if exit_record:
             ctx["prior_exit"] = exit_record
         if trace:
             ctx["native_trace"] = trim_trace_for_report(trace)
+        if _went_on_after(faulted_at, active_at):
+            ctx["native_trace_survived"] = True
+            trace, faulted_at = "", None
         # Attach the crashed run's own log tail (matched by pid) so the report is
         # actionable even with no native trace (window-close / OS-kill leave none).
         tail, log_unavailable = _recent_log_tail_result(home, pid=info.get("pid"))
@@ -444,10 +485,11 @@ def _report_one_stopping_record(d, record, home, interactive: bool):
         except (TypeError, ValueError):
             pass
         trace = _trace_path_for_stopping_record(d, record)
-        text = ""
+        text, faulted_at = "", None
         try:
             if trace.exists():
                 text = trace.read_text(encoding="utf-8", errors="replace").strip()
+                faulted_at = trace.stat().st_mtime
         except Exception:
             pass
         try:
@@ -458,16 +500,19 @@ def _report_one_stopping_record(d, record, home, interactive: bool):
             trace.unlink(missing_ok=True)
         except Exception:
             pass
+        wanted = _br._diagnostics_allowed() and info.get("diagnostics") is not False
+        last_activity, active_at = _take_activity(d, record, wanted=wanted)
         _read_exit_record(d, record)
         fatal_fault = _fatal_fault_line(text)
-        if not fatal_fault:
+        if not fatal_fault or _went_on_after(faulted_at, active_at):
             return None
-        if not (_br._diagnostics_allowed() and info.get("diagnostics") is not False):
+        if not wanted:
             logger.info(
                 "bugreport: native fault during a prior clean stop detected (%s); "
                 "not reported: %s", record.name, _not_reported_reason(readable))
             return None
         ctx: dict[str, Any] = {"prior_run": dict(info, stage="stopping"),
+               "last_activity": last_activity,
                "native_trace": trim_trace_for_report(text)}
         tail, log_unavailable = _recent_log_tail_result(home, pid=info.get("pid"))
         if tail:

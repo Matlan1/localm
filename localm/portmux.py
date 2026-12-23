@@ -169,9 +169,21 @@ def _on_stop_signal(signum, frame) -> None:
     signal.raise_signal(signum)
 
 
-def _deliver_woken_stops(sock, routed) -> None:
+def request_stop() -> None:
+    """End every server run_server() is serving, as a stop signal does. Does
+    nothing when no run_server() call is active."""
+    _request_stop()
+
+
+def ignore_interrupt(signum, frame) -> None:
+    """The SIGINT handler while the wakeup thread acts on Ctrl+C (see
+    route_stop_signals): does nothing."""
+
+
+def _deliver_woken_stops(sock, routed, on_interrupt=None) -> None:
     """Read signal numbers from the wakeup socket until it closes, requesting a
-    stop for each one in *routed*."""
+    stop for each one in *routed*. With *on_interrupt*, each SIGINT calls it
+    once; what it raises is logged."""
     while True:
         try:
             data = sock.recv(64)
@@ -179,16 +191,22 @@ def _deliver_woken_stops(sock, routed) -> None:
             return
         if not data:
             return
-        if any(number in routed for number in data):
-            _request_stop()
+        for number in data:
+            if on_interrupt is not None and number == signal.SIGINT:
+                try:
+                    on_interrupt()
+                except Exception:
+                    _log.warning("portmux: Ctrl+C could not be handled", exc_info=True)
+            elif number in routed:
+                _request_stop()
 
 
-def _start_stop_waker(routed):
+def _start_stop_waker(routed, on_interrupt=None):
     """Point signal.set_wakeup_fd at a socket pair and run _deliver_woken_stops
-    on its other end in a daemon thread, so a routed signal requests the stop
-    without waiting for the main thread to run Python code. Returns a callable
-    that restores the previous wakeup fd and ends the thread, or None (logged)
-    when the wakeup fd cannot be set."""
+    on its other end in a daemon thread, so a routed signal requests the stop,
+    and SIGINT calls *on_interrupt*, without waiting for the main thread to run
+    Python code. Returns a callable that restores the previous wakeup fd and
+    ends the thread, or None (logged) when the wakeup fd cannot be set."""
     import socket
     try:
         reader, writer = socket.socketpair()
@@ -204,7 +222,7 @@ def _start_stop_waker(routed):
         _log.warning("portmux: stop signals will wait for the main thread: %s", e)
         return None
     thread = threading.Thread(target=_deliver_woken_stops,
-                              args=(reader, {int(sig) for sig in routed}),
+                              args=(reader, {int(sig) for sig in routed}, on_interrupt),
                               name="localm-stop-signals", daemon=True)
     thread.start()
 
@@ -220,7 +238,8 @@ def _start_stop_waker(routed):
 
 
 @contextlib.contextmanager
-def route_stop_signals(names=STOP_SIGNALS, *, serving_elsewhere: bool = False):
+def route_stop_signals(names=STOP_SIGNALS, *, serving_elsewhere: bool = False,
+                       on_interrupt: Optional[Callable[[], None]] = None):
     """On the main thread, point every signal named in *names* that is at its
     default disposition (SIG_DFL) at _on_stop_signal for the duration of the
     block, then put SIG_DFL back on each one still pointing there. Ignored or
@@ -231,7 +250,13 @@ def route_stop_signals(names=STOP_SIGNALS, *, serving_elsewhere: bool = False):
     thread may sit in native code that does not return to Python, such as a
     webview loop), the routed signals also reach a helper thread through
     signal.set_wakeup_fd (see _start_stop_waker); the previous wakeup fd is
-    restored on exit. Yields the list of signals it routed."""
+    restored on exit. Yields the list of signals it routed.
+
+    With *on_interrupt* as well, and SIGINT at Python's default handler, SIGINT
+    raises no KeyboardInterrupt for the duration of the block: the helper thread
+    calls *on_interrupt* once for each, so it must return at once. An ignored or
+    otherwise handled SIGINT is left alone, and SIGINT is not taken when the
+    wakeup fd cannot be set."""
     routed = []
     if threading.current_thread() is threading.main_thread():
         for name in names:
@@ -244,12 +269,24 @@ def route_stop_signals(names=STOP_SIGNALS, *, serving_elsewhere: bool = False):
                     routed.append(sig)
             except (OSError, ValueError, RuntimeError):
                 pass
-    stop_waker = _start_stop_waker(routed) if routed and serving_elsewhere else None
+    interrupt = False
+    if (on_interrupt is not None and serving_elsewhere
+            and threading.current_thread() is threading.main_thread()
+            and signal.getsignal(signal.SIGINT) is signal.default_int_handler):
+        signal.signal(signal.SIGINT, ignore_interrupt)
+        interrupt = True
+    stop_waker = None
+    if serving_elsewhere and (routed or interrupt):
+        stop_waker = _start_stop_waker(routed, on_interrupt if interrupt else None)
+    if interrupt and stop_waker is None:
+        signal.signal(signal.SIGINT, signal.default_int_handler)
     try:
         yield routed
     finally:
         if stop_waker is not None:
             stop_waker()
+        if interrupt and signal.getsignal(signal.SIGINT) is ignore_interrupt:
+            signal.signal(signal.SIGINT, signal.default_int_handler)
         for sig in routed:
             try:
                 if signal.getsignal(sig) is _on_stop_signal:

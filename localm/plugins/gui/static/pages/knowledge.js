@@ -10,7 +10,7 @@ import { onLanguageReload, t, tn } from "../app/i18n.js";
 import { emptyState, iconEl } from "../app/icons.js";
 import { fitTable } from "../app/table-fit.js";
 import { pickPath } from "../app/picker.js";
-import { caps, refreshKbSelect } from "../app/settings-perf.js";
+import { caps, pluginReadable, refreshKbSelect } from "../app/settings-perf.js";
 
 // Selectable file types: rag/extract.py EXTRACTABLE_SUFFIXES plus
 // AUDIO_SUFFIXES. Files outside this set are shown greyed in the picker.
@@ -1118,5 +1118,5 @@ $("gui-clear-convs").onclick = () => {
 // The collections table and embedding panel are painted from fetched data, so
 // both are re-fetched and redrawn when the interface language changes.
 onLanguageReload(() => {
-  refreshKnowledgePage();
+  if (pluginReadable("rag")) refreshKnowledgePage();
 });

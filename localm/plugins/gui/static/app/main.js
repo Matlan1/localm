@@ -22,6 +22,7 @@ import * as m5 from "./models-sidebar.js";
 import * as m6 from "./chat.js";
 import * as m7 from "./cmdk.js";
 import * as m8 from "./settings-perf.js";
+import * as mViews from "./settings-views.js";
 import * as m9 from "./coder.js";
 import * as m10 from "./slash.js";
 import * as m11 from "./init.js";
@@ -35,7 +36,7 @@ import * as m18 from "../pages/music.js";
 import * as m19 from "../pages/video.js";
 import * as m20 from "../pages/knowledge.js";
 
-for (const mod of [m0, m1, mI18nEn, mI18n, mIcons, mPk, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11, m12, m13, m14, m15, m16, m17, m18, m19, m20]) {
+for (const mod of [m0, m1, mI18nEn, mI18n, mIcons, mPk, m2, m3, m4, m5, m6, m7, m8, mViews, m9, m10, m11, m12, m13, m14, m15, m16, m17, m18, m19, m20]) {
   for (const name of Object.keys(mod)) {
     try {
       Object.defineProperty(window, name, { get: () => mod[name], configurable: true, enumerable: true });

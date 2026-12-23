@@ -6463,6 +6463,13 @@ def _shutdown_teardown(*, instance_id: Optional[str] = None) -> None:
         _speech_mod.release_for_exit()
     except Exception:
         _dbg_swallow("speech worker release during shutdown failed (non-fatal)")
+    # The speech-to-text and the music worker, when this process has used them.
+    for used in ("localm.voice", "localm.media.acestep_v1.shared"):
+        try:
+            if used in sys.modules:
+                sys.modules[used].release_for_exit()
+        except Exception:
+            _dbg_swallow(f"{used} release during shutdown failed (non-fatal)")
     _discard_held_media()
     _finish_comgr_temp()
     try:
@@ -6500,10 +6507,18 @@ def _announce_isolated(instance_id: Optional[str]) -> None:
         pass
 
 
+# Set once the running server has printed that it is stopping.
+_stopping_announced = threading.Event()
+
+
 def _announce_stopping() -> None:
-    """Print the line that tells a console user the stop has begun.
+    """Print the line that tells a console user the stop has begun, once per
+    server run.
 
     Best-effort: a console that cannot be written to never blocks the stop."""
+    if _stopping_announced.is_set():
+        return
+    _stopping_announced.set()
     try:
         from localm.console import console
         console.print("[dim]Stopping localm...[/dim]")
@@ -10790,6 +10805,7 @@ def run_advertised(app, host: str, port: int, *, mode: str,
             # process here: the caller's own finally still closes a tray icon
             # and an mDNS advertisement.
             _announce_stopping()
+            _stopping_announced.clear()
             _shutdown_teardown(
                 instance_id=getattr(getattr(app, "state", None),
                                     "instance_id", None))

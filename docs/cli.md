@@ -999,7 +999,9 @@ The key is kept in the data folder's `model_source_credentials.json`, limited to
 
 With these two providers the coder speaks their own tool format (Anthropic's Messages API, OpenAI's Responses API) and sends the model's reasoning back to it between steps.
 
-- The defaults are `claude-opus-5-6` and `gpt-6.3-astra`; `--model` takes any other.
+- Which model: `--model`, else `LOCALCODER_MODEL` or the project's `model` when your key has it, else the remembered one, else `claude-opus-5-6` or `gpt-6.3-astra` (the first model your key lists when it lacks that one). `--model` applies to that run only.
+- `/model` in an interactive session lists the models your key offers; `/model 2` or `/model <name>` switches and remembers the pick (in privacy mode the pick lasts for that session). The remembered models are the settings `coder_anthropic_model` and `coder_openai_model`, also in Settings > Plugins > Coder.
+- A model name is checked with the provider before the first task, on `/model` and when saved in Settings. One your key does not have stops there with the closest names (for a remembered model that is gone, an interactive start instead lists the models and asks which to use); when the provider cannot be asked, a line says so and the name is used.
 - Only the settings you set are sent. A setting the model refuses is left out, and the coder says so.
 - When earlier messages change (compaction, `/forget`, `/cd`, `/reindex`, a trust change), the conversation is sent again as text and the model's earlier reasoning is not carried over.
 - In a project that is not trusted, `LOCALCODER.md` reaches the model as a tool result, not as part of its instructions.
@@ -1130,6 +1132,9 @@ Six things the table cannot express, and each of them matters:
 - **The `--scope` glob confines file tools only.** `run_shell` and `run_tests`
   start a process, which a path check cannot bound, so a command can still reach
   outside the scope. Disable those tools for a hard boundary.
+
+**Programs in the project folder (Windows).** A command, a hook or an MCP entry that the coder
+runs does not find a program in the project folder by its bare name; write `.\name`.
 
 **Background jobs.** A job `run_shell_background` starts (a dev server, a watcher)
 stops when the run ends, unless you keep it. When a terminal session is attached to
@@ -1550,7 +1555,7 @@ localm stop --all                        # stop every running localm instance
 
 `--cuda-line cuda-12|cuda-13` (Linux, with `--backend cuda`) fetches the CUDA build and runtime libraries of that line on a machine with no NVIDIA GPU, which is how the `cuda` and `cuda13` Docker images are built (see [docs/docker.md](docker.md)). The driver check and the load test are skipped, the runtime is recorded as not load-tested, and `localm doctor` tests it on the machine it runs on. A failed fetch exits with an error; it never falls back to another backend.
 
-`localm run` (when no server is serving the directory) and `localm coder` start a background server that keeps running after the command exits (on Windows it starts with no console window); `localm gui` and `localm serve` run in the foreground until Ctrl+C. `localm stop` ends any of them - it asks the server to shut down cleanly (model unloaded, same as the GUI's Settings page), and force-ends the process if it does not confirm within `--timeout` seconds (default 10, and up to 12 more while the server ends a private image, music or video generation, which it says in its reply). While the server's app window is still saving a file, `localm stop` asks at the terminal whether to wait for it or quit anyway; run without a terminal it waits for the file up to `--timeout`, then cancels it and stops. A save that fails while waiting leaves the server running.
+`localm run` (when no server is serving the directory) and `localm coder` start a background server that keeps running after the command exits (on Windows it starts with no console window); `localm gui` and `localm serve` run in the foreground until Ctrl+C, with or without the app window. On Linux, while the app window is still saving a file, Ctrl+C names it and localm stops once it is saved; a second press at least a second later quits anyway. A save that fails leaves localm running. Once Ctrl+C is stopping localm, another press at least a second later ends it within a few seconds. `localm stop` ends any of them - it asks the server to shut down cleanly (model unloaded, same as the GUI's Settings page), and force-ends the process if it does not confirm within `--timeout` seconds (default 10, and up to 12 more while the server ends a private image, music or video generation, which it says in its reply). While the server's app window is still saving a file, `localm stop` asks at the terminal whether to wait for it or quit anyway; run without a terminal it waits for the file up to `--timeout`, then cancels it and stops. A save that fails while waiting leaves the server running.
 
 `localm status` lists what that server is working on right now - a model pull, a RAG re-embed, a media generation - with each operation's id. `localm cancel <id>` stops one of them (a unique id prefix is enough); a pull's download is ended, and an in-process job stops at its next checkpoint. A scheduled job's run is listed while the server executes it, under its own operation id: cancelling it stops that run and leaves the job and its schedule, which `localm job` manages. A chat reply in progress is not listed either. A server started with `localm serve` reports its activity the same as one started with `localm gui`. When several servers serve the directory (`--new`), `status` names them all and commands attach to the one started first; `localm stop` without an id then lists them and stops none.
 

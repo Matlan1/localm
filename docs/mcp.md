@@ -276,6 +276,8 @@ args = ["server.js"]
 
 A batch file server of a project on a network share starts in the Windows folder, because `cmd.exe` cannot use a network folder; the coder says so when it starts it.
 
+On Windows, a program in the project folder is not found by its bare name, so that a folder cannot put its own file in the place of a tool: write `command = ".\\server.exe"`. The same holds for hooks and for the commands the coder runs (`.\build`).
+
 ### When a server stops or crashes
 
 When the coder ends, it ends every server it started and the programs those servers started, also when the coder is killed. To find a program whose starter is gone, such as a dev server left running by `npm run dev &`, LocaLM looks for its own label, the environment variable `STARTED_BY_LOCALM`, in your programs started after the server, and ends those that carry it. A program a server opened for you stays open: on Windows one that shows a window (your browser for a sign-in, for example), on Linux one connected to your display (with a forwarded display, one in a session of its own), on macOS one in a session of its own. A build server or similar helper that a server was the first to start ends too.
