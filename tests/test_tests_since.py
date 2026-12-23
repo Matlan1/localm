@@ -5,6 +5,7 @@ is refused."""
 
 import importlib.util
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -30,8 +31,16 @@ ts = _load("tests_since")
 rat = _load("run_affected_tests")
 
 
+HEAD = "d" * 40
+
+
 def _event(line):
-    return {"pull_request": {"body": f"What changed\n\n{line}\r\n\nmore"}}
+    return {"pull_request": {"body": f"What changed\n\n{line}\r\n\nmore", "head": {"sha": HEAD}}}
+
+
+def _counts(also, only=("localm/a.py",)):
+    """What a named commit that counts gives."""
+    return {"base": "origin/master", "also": also, "only": list(only), "since": SHA}
 
 
 def _api(conclusions, logs=None, sha=SHA):
@@ -56,7 +65,10 @@ def _matrix(**changed):
 
 
 def _resolve(event, api, ancestor=True):
-    return ts.resolve(event, "o/r", api, lambda sha: ancestor)
+    def own(sha, head):
+        assert (sha, head) == (SHA, HEAD)
+        return ["localm/a.py"]
+    return ts.resolve(event, "o/r", api, lambda sha: ancestor, own)
 
 
 def test_without_the_line_the_selection_starts_at_master():
@@ -71,8 +83,8 @@ def test_a_finished_matrix_gives_the_base_and_the_files_that_failed_there():
            "2026-12-16T11:40:00.1Z localm/config.py:5: ValueError\n"
            "2026-12-16T11:40:00.1Z tests/test_gone_since.py:1: AssertionError\n")
     api = _api(_matrix(windows_2="failure"), {"tests (windows-latest, shard 2/2)": log})
-    assert _resolve(_event(f"Tests already run at: {SHA}"), api) == {
-        "base": SHA, "also": ["tests/test_gui.py", "tests/test_version.py"]}
+    assert _resolve(_event(f"Tests already run at: {SHA}"), api) == _counts(
+        ["tests/test_gui.py", "tests/test_version.py"])
 
 
 @pytest.mark.parametrize("changed", [{"windows_1": "cancelled"}, {"ubuntu_2": "skipped"},
@@ -115,9 +127,15 @@ def _chain(gate=None, named="b" * 40, plan="success", base=None):
 
 def test_a_run_that_continues_a_finished_matrix_counts_like_one():
     line = _event(f"Tests already run at: {SHA}")
-    assert _resolve(line, _chain()) == {"base": SHA, "also": []}
+    assert _resolve(line, _chain()) == _counts([])
     red = {"Python PR gate, tests (windows-latest, shard 1/1)": "failure"}
-    assert _resolve(line, _chain(red)) == {"base": SHA, "also": ["tests/test_gui.py"]}
+    assert _resolve(line, _chain(red)) == _counts(["tests/test_gui.py"])
+
+
+def test_a_per_pull_request_run_from_master_counts_with_the_files_that_failed_there():
+    red = {"Python PR gate, tests (windows-latest, shard 1/1)": "failure"}
+    assert _resolve(_event(f"Tests already run at: {SHA}"),
+                    _chain(red, named="origin/master", base={})) == _counts(["tests/test_gui.py"])
 
 
 @pytest.mark.parametrize("api", [
@@ -165,13 +183,13 @@ def test_the_plan_runs_the_files_that_failed_beside_the_selection(tmp_path, monk
     since.write_text(json.dumps({"base": SHA, "also": ["tests/test_gui.py"]}), encoding="utf-8")
     asked = []
 
-    def select(depth, base, files):
-        asked.append(base)
+    def select(depth, base, files, only):
+        asked.append((base, only))
         return rat.Selection("nothing")
     monkeypatch.setattr(rat, "select", select)
     assert rat.main(["--plan-out", str(tmp_path / "plan.json"), "--since", str(since)]) == 0
     plan = json.loads((tmp_path / "plan.json").read_text(encoding="utf-8"))
-    assert asked == [SHA]
+    assert asked == [(SHA, None)]
     assert (plan["mode"], plan["paths"]) == ("selected", ["tests/test_gui.py"])
 
 
@@ -179,3 +197,102 @@ def test_added_files_never_turn_a_refused_selection_into_a_run():
     for mode in ("wide", "failed"):
         assert rat.with_also(rat.Selection(mode), ["tests/test_gui.py"]).mode == mode
     assert rat.with_also(rat.Selection("nothing"), ["tests/test_none_such.py"]).mode == "failed"
+
+
+def _repo(tmp_path, monkeypatch):
+    """A repository with master and a pull request branch; ``git`` runs in it."""
+    def git(*args):
+        return subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@t",
+                               "-c", "core.autocrlf=false", *args],
+                              check=True, capture_output=True, text=True).stdout.strip()
+
+    def commit(**files):
+        for name, text in files.items():
+            (tmp_path / f"{name}.py").write_text(text, encoding="utf-8")
+        git("add", "-A")
+        git("commit", "-q", "-m", "x")
+        return git("rev-parse", "HEAD")
+
+    git("init", "-q", "-b", "master")
+    lines = "".join(f"line {n}\n" for n in range(40))
+    commit(kept=lines, hub=lines, both=lines, base=lines)
+    git("checkout", "-q", "-b", "pr")
+    named = commit(kept=lines + "pr\n", both=lines.replace("line 3\n", "pr 3\n"))
+    monkeypatch.setattr(ts, "REPO", tmp_path)
+    return git, commit, lines, named
+
+
+def test_the_changes_since_the_named_commit_are_the_pull_requests_own(tmp_path, monkeypatch):
+    git, commit, lines, named = _repo(tmp_path, monkeypatch)
+    git("checkout", "-q", "master")
+    commit(hub=lines + "master\n")
+    git("checkout", "-q", "pr")
+    git("merge", "-q", "--no-edit", "master")
+    head = commit(added="new\n")
+    assert ts.own_changes(named, head, "master") == ["added.py"]
+
+
+def test_a_file_master_and_the_pull_request_both_changed_counts_once_merged(tmp_path, monkeypatch):
+    git, commit, lines, named = _repo(tmp_path, monkeypatch)
+    git("checkout", "-q", "master")
+    commit(both=lines.replace("line 5\n", "master 5\n"))
+    git("checkout", "-q", "pr")
+    subprocess.run(["git", "-C", str(tmp_path), "merge", "-q", "master"], capture_output=True)
+    head = commit(both=lines.replace("line 3\n", "solved by hand\n"))
+    assert ts.own_changes(named, head, "master") == ["both.py"]
+
+
+def test_a_later_change_of_an_already_changed_file_counts(tmp_path, monkeypatch):
+    git, commit, lines, named = _repo(tmp_path, monkeypatch)
+    head = commit(kept=lines + "pr\nagain\n")
+    assert ts.own_changes(named, head, "master") == ["kept.py"]
+    assert ts.own_changes(named, named, "master") == []
+
+
+def test_a_change_taken_back_counts(tmp_path, monkeypatch):
+    git, commit, lines, named = _repo(tmp_path, monkeypatch)
+    head = commit(kept=lines)
+    assert ts.own_changes(named, head, "master") == ["kept.py"]
+
+
+def test_a_deleted_file_and_both_names_of_a_rename_count(tmp_path, monkeypatch):
+    git, commit, lines, named = _repo(tmp_path, monkeypatch)
+    git("mv", "base.py", "moved.py")
+    (tmp_path / "hub.py").unlink()
+    head = commit()
+    assert ts.own_changes(named, head, "master") == ["base.py", "hub.py", "moved.py"]
+
+
+def test_the_paths_a_named_commit_leaves_reach_the_selector(tmp_path, monkeypatch):
+    since = tmp_path / "since.json"
+    since.write_text(json.dumps({"base": "HEAD", "also": [], "only": ["localm/config.py"]}), encoding="utf-8")
+    asked = []
+
+    def proc(cmd, **kwargs):
+        asked.append(cmd[cmd.index("--only") + 1:])
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+    monkeypatch.setattr(rat.subprocess, "run", proc)
+    rat.main(["--plan-out", str(tmp_path / "plan.json"), "--since", str(since)])
+    assert asked and all(paths[0] == "localm/config.py" for paths in asked)
+
+
+at = _load("affected_tests")
+
+
+def test_only_takes_exactly_those_paths_and_compares_them_with_the_base(monkeypatch, capsys):
+    seen = []
+    monkeypatch.setattr(at, "changed_files", lambda base: (["localm/other.py"], "BASE"))
+
+    def select(changed, graph, depth=0, base_ref="HEAD", **kwargs):
+        seen.append((changed, base_ref))
+        return {}
+    monkeypatch.setattr(at, "select", select)
+    at.main(["--only", "localm\\taken_back.py", "tests/test_gone.py"])
+    assert seen == [(["localm/taken_back.py", "tests/test_gone.py"], "BASE")]
+
+
+def test_a_taken_back_config_module_still_selects_the_tests_that_import_it():
+    graph = at.Graph()
+    selected = at.select(["localm/config.py"], graph, base_ref="HEAD")
+    importers = [t for t, names in graph.test_imports.items() if "localm.config" in names]
+    assert importers and set(importers) <= set(selected)

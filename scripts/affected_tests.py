@@ -2015,6 +2015,8 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--base", default="origin/master",
                     help="ref the committed changes are diffed from (via merge-base)")
     ap.add_argument("--files", nargs="*", help="use these changed paths instead of git")
+    ap.add_argument("--only", nargs="*", metavar="FILE",
+                    help="take exactly these paths as changed, each compared with --base")
     ap.add_argument("--depth", type=int, default=0,
                     help="follow importers of a changed module this many hops (default 0)")
     ap.add_argument("--why", action="store_true", help="print the reason next to each file")
@@ -2040,6 +2042,8 @@ def _run(args) -> int:
         changed, base_ref = sorted(f.replace("\\", "/") for f in args.files), "HEAD"
     else:
         changed, base_ref = changed_files(args.base)
+        if args.only is not None:
+            changed = sorted(f.replace("\\", "/") for f in args.only)
     held: dict[str, float] = {}
     reach: dict[str, int] = {}
     forced: list[str] = []

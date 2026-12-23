@@ -1,26 +1,32 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Which commit a pull request's Python tests are selected from.
+"""Which of a pull request's Python tests a later push has to run.
 
-Normally that is ``origin/master``. A pull request whose body holds the line
+Normally those its change against ``origin/master`` selects. A pull request whose
+body holds the line
 
     Tests already run at: <full commit id>
 
-is tested from that commit on: the tests of what changed since, plus every
-test file that failed there. The line counts only when that commit is an
-ancestor of HEAD and the CI workflow has a finished test matrix for it: every
-shard on ubuntu-latest and on windows-latest ended in success or failure. A
-commit whose run was itself selected from such a commit counts the same way,
-so each test runs again only when something changed under it or it failed.
+is tested only for what the pull request itself changed since that commit, plus
+every test file that failed there. The line counts when that commit is an
+ancestor of HEAD and the CI workflow has a finished run of it on ubuntu-latest
+and on windows-latest: every shard of the whole matrix, or of the per pull
+request run, ended in success or failure. A per pull request run that was
+itself narrowed to a commit counts when that commit counts in the same way.
 Anything else named in the line fails this script, so a wrong line never
 selects less.
 
+"What the pull request changed since" compares, per file, the change from the
+merge base with master to the named commit with the same at the head, so what
+only came in with a merge of master does not count, and a change that was taken
+back does.
+
     python scripts/tests_since.py --out FILE
 
-writes FILE, ``{"base": "<ref>", "also": ["tests/...", ...]}``, and prints the
-same in words. In GitHub Actions the pull request is read from
+writes FILE, ``{"base": "origin/master", "also": ["tests/...", ...]}`` and, when
+the line counts, ``"only": [changed paths]`` and ``"since": "<commit>"``, and
+prints the same in words. In GitHub Actions the pull request is read from
 GITHUB_EVENT_PATH and the API is asked with GITHUB_TOKEN (``actions: read``).
-
 Stdlib only.
 """
 
@@ -45,7 +51,7 @@ _SHA = re.compile(r"[0-9a-f]{40}")
 _SHARD = re.compile(r"(?P<gate>Python PR gate, )?tests \((?P<os>[a-z]+-latest), shard (?P<i>\d+)/(?P<n>\d+)\)")
 _PLAN = "Python PR gate, plan"
 #: What :func:`main` prints; the run of a later commit is followed back by it.
-_SELECTED_FROM = re.compile(r"tests are selected from ([0-9a-f]{40})\b")
+_SELECTED_FROM = re.compile(r"tests are selected from ([0-9a-f]{40}|origin/master)\b")
 #: How many runs back a commit is followed to the one with the whole matrix.
 _CHAIN = 5
 _STAMP = re.compile(r"^\S+Z ")
@@ -98,6 +104,32 @@ def named_commit(body: str | None) -> str | None:
 def _is_ancestor(sha: str) -> bool:
     return subprocess.run(["git", "-C", str(REPO), "merge-base", "--is-ancestor", sha, "HEAD"],
                           capture_output=True).returncode == 0
+
+
+def _git(*args: str) -> str:
+    return subprocess.run(["git", "-C", str(REPO), *args], check=True, capture_output=True,
+                          text=True, encoding="utf-8", errors="replace").stdout
+
+
+def _names(old: str, new: str) -> set[str]:
+    return set(filter(None, _git("diff", "--no-renames", "--name-only", "-z", old, new).split("\0")))
+
+
+def _change(old: str, new: str, path: str) -> str:
+    """The change of *path* from *old* to *new* without blob ids and line numbers."""
+    diff = _git("diff", "--no-renames", "--no-color", "--no-ext-diff", "--binary", old, new, "--", path)
+    return "\n".join("@@" if line.startswith("@@") else line
+                     for line in diff.split("\n") if not line.startswith("index "))
+
+
+def own_changes(named: str, head: str, master: str = MASTER) -> list[str]:
+    """The files whose change against their merge base with *master* differs
+    between *named* and *head*."""
+    before = _git("merge-base", master, named).strip()
+    after = _git("merge-base", master, head).strip()
+    old, new = _names(before, named), _names(after, head)
+    return sorted(path for path in old | new
+                  if _change(before, named, path) != _change(after, head, path))
 
 
 def failed_files(log: str) -> set[str]:
@@ -161,7 +193,8 @@ def failed_at(sha: str, repo: str, api=_api, chain: int = _CHAIN) -> list[str]:
             before = _continues(jobs, repo, api) if shards is not None else None
             if before is None or before == sha:
                 continue
-            failed_at(before, repo, api, chain - 1)
+            if before != MASTER:
+                failed_at(before, repo, api, chain - 1)
         files: set[str] = set()
         for job in shards:
             if job["conclusion"] == "success":
@@ -174,14 +207,17 @@ def failed_at(sha: str, repo: str, api=_api, chain: int = _CHAIN) -> list[str]:
     raise Refused(f"no finished test matrix on {' and '.join(OSES)} for {sha[:12]}")
 
 
-def resolve(event: dict, repo: str, api=_api, is_ancestor=_is_ancestor) -> dict:
-    """``{"base", "also"}`` for the pull request *event*."""
+def resolve(event: dict, repo: str, api=_api, is_ancestor=_is_ancestor, changes=own_changes) -> dict:
+    """``{"base", "also"}`` for the pull request *event*, with ``"only"`` and
+    ``"since"`` when the selection is narrowed to a named commit."""
     sha = named_commit((event.get("pull_request") or {}).get("body"))
     if sha is None:
         return {"base": MASTER, "also": []}
     if not is_ancestor(sha):
         raise Refused(f"{sha[:12]} is not part of this pull request")
-    return {"base": sha, "also": [f for f in failed_at(sha, repo, api) if (REPO / f).is_file()]}
+    also = [f for f in failed_at(sha, repo, api) if (REPO / f).is_file()]
+    return {"base": MASTER, "also": also, "only": changes(sha, event["pull_request"]["head"]["sha"]),
+            "since": sha}
 
 
 def main(argv: list[str]) -> int:
@@ -191,12 +227,12 @@ def main(argv: list[str]) -> int:
     try:
         event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
         result = resolve(event, os.environ["GITHUB_REPOSITORY"])
-    except (Refused, KeyError, OSError, ValueError) as e:
+    except (Refused, KeyError, OSError, ValueError, subprocess.CalledProcessError) as e:
         print(f"::error::tests since: {e if isinstance(e, Refused) else f'{type(e).__name__}: {e}'}")
         return 1
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(result), encoding="utf-8")
-    print(f"tests are selected from {result['base']}"
+    print(f"tests are selected from {result.get('since', result['base'])}"
           + (f", plus the files that failed there: {', '.join(result['also'])}" if result["also"] else ""))
     return 0
 

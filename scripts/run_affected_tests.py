@@ -144,12 +144,15 @@ def parse_selection(exit_status: int, stdout: str, stderr: str, repo: Path | Non
 
 
 def _run_selector(depth: int, base: str, files: list[str] | None,
-                  max_share: float | None = None) -> subprocess.CompletedProcess:
+                  max_share: float | None = None,
+                  only: list[str] | None = None) -> subprocess.CompletedProcess:
     cmd = [sys.executable, str(SELECTOR), "--why", "--depth", str(depth), "--base", base]
     if max_share is not None:
         cmd += ["--max-share", str(max_share)]
     if files is not None:
         cmd += ["--files", *files]
+    if only is not None:
+        cmd += ["--only", *only]
     return subprocess.run(cmd, cwd=str(REPO), capture_output=True, text=True,
                           encoding="utf-8", errors="replace")
 
@@ -181,26 +184,28 @@ def _base_resolves(base: str) -> bool:
                            f"{base}^{{commit}}"], capture_output=True).returncode == 0
 
 
-def select(depth: int, base: str, files: list[str] | None) -> Selection:
+def select(depth: int, base: str, files: list[str] | None,
+           only: list[str] | None = None) -> Selection:
     """The selection to run: the selector's result at *depth*, or, when that
     is wide and *depth* is above 0, its result at depth 0 if that one selects
     test files. A depth-0 retry that is nothing or failed is returned as the
     original wide result, carrying the retry as its detail. A selection still
     wide at depth 0 is selected again at depth 0 with the limit lifted to
     WHOLE_SUITE_SHARE and returned with ``over_limit`` set; only a selection
-    of every test file stays wide. Without *files*, a *base* that does not
+    of every test file stays wide. With *only*, exactly those paths count as
+    changed, each compared with *base*. Without *files*, a *base* that does not
     resolve is a failed selection: the selector would diff HEAD against itself
     and select nothing."""
     if files is None and not _base_resolves(base):
         return Selection("failed", detail=f"base ref {base!r} does not resolve in this checkout, "
                                           "so the change cannot be computed (a shallow checkout "
                                           "has no origin/master)", exit_status=1, depth=depth)
-    proc = _run_selector(depth, base, files)
+    proc = _run_selector(depth, base, files, only=only)
     selection = parse_selection(proc.returncode, proc.stdout, proc.stderr, depth=depth)
     if selection.mode != "wide":
         return selection
     if depth > 0:
-        proc0 = _run_selector(0, base, files)
+        proc0 = _run_selector(0, base, files, only=only)
         narrower = parse_selection(proc0.returncode, proc0.stdout, proc0.stderr, depth=0)
         if narrower.mode == "selected":
             narrower.wider = selection
@@ -210,7 +215,7 @@ def select(depth: int, base: str, files: list[str] | None) -> Selection:
                             f"{narrower.detail}").strip()
         if narrower.mode != "wide":
             return selection
-    procw = _run_selector(0, base, files, WHOLE_SUITE_SHARE)
+    procw = _run_selector(0, base, files, WHOLE_SUITE_SHARE, only)
     whole = parse_selection(procw.returncode, procw.stdout, procw.stderr, depth=0)
     if whole.mode == "selected":
         whole.wider = selection
@@ -509,10 +514,11 @@ def main(argv: list[str]) -> int:
         ap.error("--plan, --shard-out and --plan-result go with --shard or --collect")
 
     also: list[str] = []
+    only: list[str] | None = None
     if args.since is not None:
         since = json.loads(args.since.read_text(encoding="utf-8"))
-        args.base, also = since["base"], since["also"]
-    selection = with_also(select(args.depth, args.base, args.files), also)
+        args.base, also, only = since["base"], since["also"], since.get("only")
+    selection = with_also(select(args.depth, args.base, args.files, only), also)
     if args.plan_out is not None:
         return write_plan(selection, args.plan_out, args.pytest_args)
     cmd = pytest_args(selection, args.pytest_args)
