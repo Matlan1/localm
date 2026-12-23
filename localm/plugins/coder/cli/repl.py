@@ -1005,6 +1005,7 @@ def _handle_command_extended(cmd: str, arg: str, agent: Agent) -> bool:
                     "Set one with /goal <command>.")
             elif refused:
                 print_warning(refused)
+                return agent.quit_requested
             else:
                 print_success(
                     f"Goal mode: `{command_text(detected)}` must exit 0, up "

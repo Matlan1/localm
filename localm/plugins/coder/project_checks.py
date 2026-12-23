@@ -147,8 +147,13 @@ def _standing(agent, typed: bool) -> str:
     return "yes" if said else "open"
 
 
-def _piped_line(agent) -> str:
-    command = check_name(agent.verify_cmd) if agent.verify_cmd is not None else _TEST_COMMAND
+def _nobody_line(agent) -> str:
+    from .verify import command_text
+    if agent.verify_cmd is None:
+        return NOT_ASKED
+    command = check_name(agent.verify_cmd)
+    if command == _TEST_COMMAND:
+        command = command_text(agent.verify_cmd)
     return (f"Check found: `{command}`. Not run: LocaLM asks about it only when you type in "
             f'the terminal yourself. Use --verify "{command}" to run it, or --yes to allow '
             "everything.")
@@ -178,7 +183,7 @@ def refusal(agent, check: str, label: str, interactive: bool) -> Optional[str]:
             or check == "lint" and not project_linters(agent.cwd)):
         return None
     if standing == "nobody":
-        return Refusal(_piped_line(agent))
+        return Refusal(_nobody_line(agent))
     if agent.parent is None:
         ask(agent)
         said = answer(agent)
@@ -205,8 +210,9 @@ def goal_refusal(agent, command) -> str:
     """Why goal mode may not run the detected *command* in *agent*'s folder, ""
     when it may. Asks the person when their answer is missing."""
     agent.checks_unanswered = False
+    own = command == agent.verify_cmd and _own_config(agent)
     try:
-        if _standing(agent, False) == "open":
+        if _standing(agent, False) == "open" and not own:
             ask(agent, [check_name(command)])
         standing = _standing(agent, False)
     except TrustStoreUnreadable as e:
@@ -214,7 +220,7 @@ def goal_refusal(agent, command) -> str:
     if standing == "no":
         return (f"Goal mode stays off: you said no to `{check_name(command)}` in this folder "
                 "(/verify ask to be asked again).")
-    return NOT_ASKED if standing in ("open", "nobody") else ""
+    return NOT_ASKED if standing in ("open", "nobody") and not own else ""
 
 
 def ask(agent, listed: Optional[list[str]] = None) -> None:
@@ -304,7 +310,7 @@ def status_line(agent) -> str:
         return (f"Check found: `{name}`. Not run: you said no to this project's checks "
                 "(/verify ask to be asked again).")
     if standing in ("nobody", "open") and not _own_config(agent):
-        return (_piped_line(agent) if standing == "nobody" else
+        return (_nobody_line(agent) if standing == "nobody" else
                 f"Check found: `{name}`. LocaLM asks before it runs it here for the first time.")
     return (f"Verification: `{command_text(agent.verify_cmd)}` must exit 0 before a turn that "
             "changed files finishes (/verify off to disable).")
