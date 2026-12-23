@@ -322,14 +322,20 @@ def script_names(source: str) -> set[str]:
 
 _TESTS = (ast.FunctionDef, ast.AsyncFunctionDef)
 _CHECKOUT_PACKAGES = ("tests", "scripts")
+#: What a test that starts a Python of the checkout mentions.
+_STARTS_PYTHON = {"executable", "selfcmd", "multiprocessing"}
+#: Functions and names pytest applies to the tests of a class or module unasked.
+_APPLIED = {"setup_method", "setup_class", "setup_function", "setup_module", "setUp", "setUpClass",
+            "setUpModule", "pytestmark"}
 
 
 class _Unit:
     """A function, or a statement outside of one: the names it binds, the names
-    it mentions, and its node."""
+    it mentions, and its nodes, with the decorators and bases of its class."""
 
-    def __init__(self, node: ast.stmt, scope: str):
+    def __init__(self, node: ast.stmt, scope: str, header: list[ast.expr]):
         self.node = node
+        self.nodes = [node, *header]
         self.qualname = f"{scope}{node.name}" if isinstance(node, _TESTS) else ""
         if isinstance(node, _TESTS):
             self.binds = {node.name}
@@ -340,7 +346,7 @@ class _Unit:
             self.binds |= {scope.rstrip(":").rsplit("::", 1)[-1]} if scope else set()
             self.autouse = False
         self.mentions = set()
-        for n in ast.walk(node):
+        for n in (n for part in self.nodes for n in ast.walk(part)):
             if isinstance(n, ast.Name):
                 self.mentions.add(n.id)
             elif isinstance(n, ast.Attribute):
@@ -350,20 +356,46 @@ class _Unit:
             elif isinstance(n, ast.Constant) and isinstance(n.value, str) and n.value.isidentifier():
                 self.mentions.add(n.value)
         self.is_test = bool(self.qualname) and self.qualname.rsplit("::", 1)[-1].startswith("test")
+        if self.is_test:
+            self.mentions |= _APPLIED
         self.first = min([node.lineno, *(d.lineno for d in getattr(node, "decorator_list", []))])
 
 
 def _units(tree: ast.Module) -> list[_Unit]:
     units: list[_Unit] = []
 
-    def add(body: list[ast.stmt], scope: str) -> None:
+    def add(body: list[ast.stmt], scope: str, header: list[ast.expr]) -> None:
         for node in body:
             if isinstance(node, ast.ClassDef):
-                add(node.body, f"{scope}{node.name}::")
+                add(node.body, f"{scope}{node.name}::", [*header, *node.decorator_list, *node.bases])
             elif not isinstance(node, (ast.Import, ast.ImportFrom)):
-                units.append(_Unit(node, scope))
-    add(tree.body, "")
+                units.append(_Unit(node, scope, header))
+    add(tree.body, "", [])
     return units
+
+
+def _has_tests_without_a_name_here(tree: ast.Module) -> bool:
+    """Whether pytest finds tests in the file that `_units` does not name: under
+    an `if` or `try` outside of a function, or inherited by a test class."""
+    def in_blocks(body: list[ast.stmt]) -> bool:
+        for node in body:
+            if isinstance(node, ast.ClassDef):
+                bases = {ast.unparse(b).rsplit(".", 1)[-1] for b in node.bases}
+                if node.name.startswith("Test") and bases - {"object", "TestCase"} or in_blocks(node.body):
+                    return True
+            elif not isinstance(node, _TESTS) and any(
+                    isinstance(n, (*_TESTS, ast.ClassDef)) and n.name.lower().startswith("test")
+                    for n in ast.walk(node)):
+                return True
+        return False
+    return in_blocks(tree.body)
+
+
+def _checkout_imports(tree: ast.Module) -> set[str]:
+    """The names a module imports from tests/ or scripts/."""
+    return {(a.asname or a.name).split(".")[0] for n in ast.walk(tree)
+            if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names
+            if _of_the_checkout(getattr(n, "module", None) or a.name)}
 
 
 def _names_a_checkout_path(node: ast.AST) -> bool:
@@ -381,10 +413,10 @@ def _of_the_checkout(module: str) -> bool:
 
 def _reading(tree: ast.Module, source: str, imported: set[str]) -> tuple[set[_Unit], list[_Unit]]:
     """``(units that reach the checkout, all units)`` of a module, where a name
-    in *imported* reaches it too."""
+    in *imported* or a started Python reaches it too."""
     walks = [line for line, _kind in tree_walks(source)]
     units = _units(tree)
-    reading = {u for u in units if _names_a_checkout_path(u.node) or u.mentions & imported
+    reading = {u for u in units if _names_a_checkout_path(u.node) or u.mentions & (imported | _STARTS_PYTHON)
                or any(u.first <= line <= (u.node.end_lineno or 0) for line in walks)}
     while True:
         names = {name for u in reading for name in u.binds}
@@ -405,20 +437,20 @@ def reading_tests(source: str) -> tuple[set[str], set[str]]:
     """``(tests that can read the checkout, all tests)`` of a test file, each as
     ``name`` or ``Class::name``. A test can read it when it reaches, through the
     file's own functions, fixtures and module-level names, a walk `tree_walks`
-    finds, a path taken from `__file__`, or a name imported from tests/ or
-    scripts/. An automatic fixture that does makes it every test. A fixture of a
-    conftest.py is not followed (see `reading_fixtures`). A file that does not
-    parse has none."""
+    finds, a path taken from `__file__`, a name imported from tests/ or scripts/,
+    or a started Python. An automatic fixture that does makes it every test, and
+    so do tests this cannot name. Not followed: a fixture of a conftest.py (see
+    `reading_fixtures`) and a localm function that reads the checkout. A file
+    that does not parse has none."""
     try:
         tree = ast.parse(source)
     except SyntaxError:
         return set(), set()
-    imported = {(a.asname or a.name).split(".")[0] for n in ast.walk(tree)
-                if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names
-                if _of_the_checkout(getattr(n, "module", None) or a.name)}
-    reading, units = _reading(tree, source, imported)
+    reading, units = _reading(tree, source, _checkout_imports(tree))
     every = {u.qualname for u in units if u.is_test}
-    return (every if any(u.autouse for u in reading) else {u.qualname for u in reading if u.is_test}), every
+    if any(u.autouse for u in reading) or _has_tests_without_a_name_here(tree):
+        return every, every
+    return {u.qualname for u in reading if u.is_test}, every
 
 
 _SYSTEM_ATTRIBUTES = {
@@ -426,14 +458,29 @@ _SYSTEM_ATTRIBUTES = {
     "check_output", "Popen", "lstat"}
 _OS_ATTRIBUTES = {"name", "sep", "altsep", "linesep", "environ", "stat", "access", "listdir", "walk", "scandir"}
 _LISTINGS = {"rglob", "glob", "iterdir"}
+#: Methods that only read a value: a localm constant they are called on runs nothing.
+_VALUE_METHODS = {"items", "keys", "values", "splitlines", "finditer"}
+#: Helpers of tests/ that only run or read what they are given.
+_PLAIN_HELPERS = {"tests._one_scan", "tests._tree_walks"}
 
 
 def system_signs(source: str, tests: set[str]) -> set[str]:
     """What in *tests*, and in the functions and names of the file they reach,
     can make the result differ from one system to another: the system's name, a
     started process, bytes and line ends, text without a stated encoding, file
-    rights, links, path separators, and a folder listing kept in its order."""
-    units = _units(ast.parse(source))
+    rights, links, path separators, a folder listing kept in its order, a call
+    into localm, and a helper of tests/ or scripts/."""
+    tree = ast.parse(source)
+    units = _units(tree)
+    localm_names, helpers = set(), set()
+    for n in ast.walk(tree):
+        if isinstance(n, (ast.Import, ast.ImportFrom)):
+            for a in n.names:
+                module, name = getattr(n, "module", None) or a.name, (a.asname or a.name).split(".")[0]
+                if module.split(".")[0] == "localm":
+                    localm_names.add(name)
+                elif _of_the_checkout(module) and module not in _PLAIN_HELPERS:
+                    helpers.add(name)
     reached = [u for u in units if u.qualname in tests]
     while True:
         names = {name for u in reached for name in u.mentions}
@@ -442,9 +489,11 @@ def system_signs(source: str, tests: set[str]) -> set[str]:
             break
         reached += more
     signs: set[str] = set()
-    for node in (n for u in reached for n in ast.walk(u.node)):
-        if isinstance(node, ast.Name) and node.id == "subprocess":
-            signs.add("subprocess")
+    for node in (n for u in reached for part in u.nodes for n in ast.walk(part)):
+        if isinstance(node, ast.Name) and node.id in ("subprocess", "platform"):
+            signs.add(node.id)
+        elif isinstance(node, ast.Name) and node.id in helpers:
+            signs.add(f"the helper {node.id}")
         elif isinstance(node, ast.Constant) and node.value == "\\":
             signs.add("a backslash")
         elif isinstance(node, ast.Attribute):
@@ -454,6 +503,11 @@ def system_signs(source: str, tests: set[str]) -> set[str]:
                 signs.add(f"{owner}.{node.attr}".lstrip("."))
         if isinstance(node, ast.Call):
             called = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
+            owner = node.func
+            while isinstance(owner, ast.Attribute):
+                owner = owner.value
+            if isinstance(owner, ast.Name) and owner.id in localm_names and called not in _VALUE_METHODS:
+                signs.add(f"a call of localm's {called}")
             keywords = {k.arg for k in node.keywords}
             if "newline" in keywords:
                 signs.add("newline=")
