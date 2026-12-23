@@ -567,9 +567,8 @@ def test_a_coder_that_exits_ends_what_was_left(tmp_path):
                 stdin=subprocess.DEVNULL, stdout=log, stderr=log, timeout=90,
                 creationflags=_NO_WINDOW)
         assert done.returncode == 0, (tmp_path / "coder.log").read_text(errors="replace")
-        key = procs.key_of(int(_wait_for(tmp_path / "left")))
-        assert key is None or _gone(key, seconds=40), "what was left outlived the coder"
-        left = key
+        left = procs.key_of(int(_wait_for(tmp_path / "left")))
+        assert left is None or _gone(left, seconds=40), "what was left outlived the coder"
     finally:
         _kill(left)
 
