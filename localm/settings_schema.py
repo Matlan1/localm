@@ -81,6 +81,8 @@ LOGO_STYLE_IDS = ["local-m", "loca-lm", "localm"]
 LANGUAGE_IDS = ["en", "de", "es", "fr"]
 # The views of the Settings page (see config.py settings_view).
 SETTINGS_VIEW_IDS = ["basic", "advanced", "custom"]
+# How much explanation the Settings page shows (see config.py settings_help).
+SETTINGS_HELP_IDS = ["off", "short", "full"]
 # One name in settings_custom: a letter for the kind (f field, m media field,
 # t speech field, p field of an added plugin, r hand-built setting, c card), ":" and
 # its name. An added plugin names its settings freely.
@@ -704,6 +706,11 @@ CORE_FIELDS: list = [
     SettingField("settings_view", Widget.HIDDEN, "Settings view",
                  "Which settings the Settings page shows: basic, advanced (all of them) "
                  "or custom (the ones you ticked).",
+                 group="General", tier=Tier.OWNER),
+    # HIDDEN: chosen with the Explanations list above the settings.
+    SettingField("settings_help", Widget.HIDDEN, "Explanations in Settings",
+                 "How much explanation the Settings page shows: off (labels only), short "
+                 "(one line) or full.",
                  group="General", tier=Tier.OWNER),
     # HIDDEN: ticked on the Settings page itself while Custom is being edited.
     SettingField("settings_custom", Widget.HIDDEN, "Settings in the Custom view",
@@ -1762,6 +1769,11 @@ def _validate_one(key: str, val, field: SettingField, default):
             if s in SETTINGS_VIEW_IDS:
                 return s
             raise ValueError(f"{key}: {val!r} is not one of {SETTINGS_VIEW_IDS}")
+        if key == "settings_help":
+            s = str(val)
+            if s in SETTINGS_HELP_IDS:
+                return s
+            raise ValueError(f"{key}: {val!r} is not one of {SETTINGS_HELP_IDS}")
         if key == "settings_custom":
             return _validate_settings_custom(key, val)
         if key == "key_presets":
