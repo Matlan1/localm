@@ -32,8 +32,8 @@ choice (uv, its Python and its download cache stay inside the clone), a private
 `.venv`, data in `./home`, the GUI in a browser tab, on Linux an
 application-menu entry (a `.desktop` file in `~/.local/share/applications`),
 and no global `localm` command. It auto-detects your GPU and provisions the
-matching llama.cpp backend (CUDA for NVIDIA, HIP for AMD when a system ROCm/HIP
-toolkit is present, Metal on Apple Silicon, Vulkan as the universal fallback
+matching llama.cpp backend (CUDA for NVIDIA, HIP for AMD when ROCm 7 or newer is
+installed, Metal on Apple Silicon, Vulkan as the universal fallback
 otherwise, CPU with no GPU - see [gpu-setup.md](gpu-setup.md) for the full
 policy). `--yes` installs the recommended plugins (coder, rag, web, tts) without showing
 the picker; run `localm plugin setup` afterwards to change the selection. `localm` is not on your PATH afterwards:

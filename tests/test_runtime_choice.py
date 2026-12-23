@@ -260,7 +260,7 @@ def test_nvidia_smi_is_not_asked_when_an_adapter_name_says_nvidia(on, monkeypatc
 
 @pytest.mark.parametrize("name, older", [
     ("Intel(R) HD Graphics 530", True), ("Intel(R) UHD Graphics 630", True),
-    ("Intel(R) Iris(R) Plus Graphics", True), ("Intel(R) Iris(R) Xe Graphics", False),
+    ("Intel(R) Iris(R) Graphics 540", True), ("Intel(R) Iris(R) Plus Graphics", True), ("Intel(R) Iris(R) Xe Graphics", False),
     ("Intel(R) UHD Graphics 770", False), ("Intel(R) UHD Graphics", False),
     ("Intel(R) Arc(TM) B580 Graphics", False)])
 def test_the_intel_generation_is_read_from_the_name(on, name, older):
@@ -290,12 +290,13 @@ def test_an_amd_card_beside_intel_graphics_gets_amds_pytorch(on):
 def test_rocm_state_tells_ready_old_and_absent(on, monkeypatch):
     on("linux")
     monkeypatch.setattr(rocm_paths, "installed_rocm_version", lambda: "6.4")
-    monkeypatch.setattr(rocm_paths, "hip_libraries_load", lambda: False)
+    monkeypatch.setattr(rocm_paths, "hip_libraries_load", lambda venv: False)
     assert hwdetect.linux_rocm_state() == ("absent", "")
     monkeypatch.setattr(hwdetect, "_rocm_toolkit_present", lambda: True)
     assert hwdetect.linux_rocm_state() == ("old", "6.4")
-    monkeypatch.setattr(rocm_paths, "hip_libraries_load", lambda: True)
-    assert hwdetect.linux_rocm_state()[0] == "ready"
+    asked = []
+    monkeypatch.setattr(rocm_paths, "hip_libraries_load", lambda venv: asked.append(venv) or True)
+    assert hwdetect.linux_rocm_state("a venv")[0] == "ready" and asked == ["a venv"]
 
 
 @pytest.mark.parametrize("text, version", [("6.4.0-47\n", "6.4"), ("7.2.4", "7.2"), ("x", ""), ("", "")])
@@ -391,13 +392,16 @@ def _first(det, installed) -> tuple:
 
 @pytest.mark.parametrize("name, installed, first", [
     # An installed build stays the first entry although the recommendation is another now.
-    ("RX 640", ("amd-rocm", "gfx103x"), ("amd-rocm", "(installed)")),
+    ("RX 640", ("vulkan", ""), ("vulkan", "(installed, recommended)")),
     ("RX 9070 XT beside Intel graphics", ("vulkan", ""), ("vulkan", "(installed)")),
     ("UHD 620", ("sycl", ""), ("sycl", "(installed)")),
     ("card not read", ("cpu", ""), ("cpu", "(installed)")),
-    ("Linux, RX 7800 XT, ROCm 6", ("hip", ""), ("hip", "(installed)")),
     ("RX 9070 XT", ("amd-rocm", "gfx120x"), ("amd-rocm", "(installed, recommended)")),
-    # The card it was made for is gone, or nothing localm knows is installed.
+    # It cannot use the card, the card it was made for is gone, or nothing localm
+    # knows is installed.
+    ("RX 580", ("hip", ""), ("vulkan", "(recommended)")),
+    ("RX 640", ("amd-rocm", "gfx103x"), ("vulkan", "(recommended)")),
+    ("Linux, RX 7800 XT, ROCm 6", ("hip", ""), ("vulkan", "(recommended)")),
     ("RX 9070 XT", ("cuda", "cuda-12"), ("amd-rocm", "(recommended)")),
     ("RX 5700 XT", ("amd-rocm", "gfx120x"), ("hip", "(recommended)")),
     ("RX 9070 XT", ("custom", ""), ("amd-rocm", "(recommended)")),
@@ -407,6 +411,36 @@ def test_a_repeated_setup_offers_the_installed_build_first(on, name, installed, 
     system, det, _ = MACHINES[name]
     on(*system)
     assert _first(det, installed) == first
+
+
+def test_enter_never_takes_a_build_the_list_calls_unusable(on):
+    for name, (system, det, _) in MACHINES.items():
+        on(*system)
+        builds = {b.key: b for b in runtime_choice.judge_builds(det)}
+        for installed in builds:
+            first, _mark = _first(det, (installed, ""))
+            assert builds[first].reason not in runtime_choice.CANNOT_RUN, (name, installed)
+
+
+def test_an_installed_build_that_cannot_run_keeps_its_mark(on):
+    rows = setup_spec.backend_rows(MACHINES["RX 580"][1], installed=("hip", ""))
+    assert [(r.key, r.mark) for r in rows if r.mark] == [("vulkan", "(recommended)"),
+                                                         ("hip", "(installed)")]
+
+
+@pytest.mark.parametrize("cards, chips, key, sentence", [
+    (("AMD Radeon RX 5700 XT", "AMD Radeon 780M Graphics"), ["gfx1010", "gfx1103"], "amd-rocm",
+     "the build for your Radeon 780M, everything included"),
+    (("AMD Radeon RX 580", "AMD Radeon Graphics"), ["gfx1103"], "amd-rocm",
+     "the build for your Radeon Graphics, everything included"),
+    (("AMD Radeon RX 580", "AMD Radeon RX 570"), ["gfx1103"], "amd-rocm",
+     "the build for your graphics card, everything included"),
+    (("AMD Radeon Graphics", "AMD Radeon RX 9070 XT"), ["gfx1201", "gfx1036"], "amd-rocm",
+     "the build for your RX 9070 XT, everything included"),
+    (("AMD Radeon RX 580", "AMD Radeon RX 570"), [], "amd-rocm", "has no build for your RX 580"),
+])
+def test_of_two_amd_cards_the_one_the_build_is_for_is_named(on, cards, chips, key, sentence):
+    assert setup_spec.build_text(key, machine(*cards, chips=chips))[1] == sentence
 
 
 def test_an_update_keeps_the_installed_build_whatever_is_recommended_now(on, monkeypatch):

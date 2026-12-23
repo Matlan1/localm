@@ -11,15 +11,15 @@ Backends (``--backend``), so any machine has a working out-of-the-box path:
     with no user-installed toolkit: NVIDIA, any OS -> ``cuda`` (self-contained
     build + runtime fetch on both Windows and Linux, see below); AMD on Windows
     (RX 6000 / 7000 / 9000) -> the self-contained ROCm build; AMD elsewhere with a
-    system ROCm/HIP toolkit detected present -> ``hip``; Intel on Windows ->
-    ``sycl`` (self-contained); Intel on Linux, and AMD with no toolkit detected
+    system ROCm 7 or newer -> ``hip``; Intel on Windows ->
+    ``sycl`` (self-contained); Intel on Linux, and AMD without it
     -> ``vulkan`` (runs on NVIDIA/Intel/AMD through the normal display driver,
     no vendor toolkit); Apple Silicon -> ``metal``; no GPU -> ``cpu``. See
     ``hwdetect.recommended_install_backend`` for the full policy.
   * ``vulkan`` - universal GPU build from upstream llama.cpp (a no-toolkit
     fallback for any vendor; the default for Intel on Linux, and for AMD with
-    no ROCm/HIP toolkit detected).
-  * ``cuda`` - NVIDIA peak performance, self-contained on BOTH Windows and Linux:
+    no ROCm 7 or newer).
+  * ``cuda`` - NVIDIA, self-contained on BOTH Windows and Linux:
     the matching ``cudart`` runtime bundle (Windows) or CUDA runtime libraries
     (Linux, fetched from PyPI) are fetched alongside the build, so NO CUDA
     Toolkit is needed on either OS; a driver preflight + load-test fall back to
@@ -27,11 +27,11 @@ Backends (``--backend``), so any machine has a working out-of-the-box path:
     the detected GPU architecture on both platforms (Blackwell - sm_100/sm_120 -
     automatically gets the newer 13.x line; every older architecture stays on
     the broad-compatibility 12.x line).
-  * ``hip`` - AMD peak performance from upstream's ROCm build (a real
+  * ``hip`` - AMD, upstream's ROCm build (a real
     downloadable prebuilt binary on both Windows and Linux). On Windows setup
     adds the ROCm libraries it links and the kernels of this machine's GPUs from
-    AMD's own wheels (``hip_libraries.py``); on Linux it needs a system ROCm/HIP
-    toolkit present to load (see ``_rocm_toolkit_present`` in hwdetect.py).
+    AMD's own wheels (``hip_libraries.py``); on Linux it needs a system ROCm
+    7 or newer to load (see ``linux_rocm_state`` in hwdetect.py).
   * ``sycl`` / ``cpu`` - upstream llama.cpp prebuilts. ``sycl`` delivers peak
     Intel performance; the Windows build bundles the whole oneAPI DPC++
     runtime and is self-contained (the auto default on Windows), while the

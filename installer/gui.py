@@ -316,7 +316,7 @@ def detect_machine():
     sys.path.insert(0, str(ROOT))
     from localm import hwdetect
     try:
-        return hwdetect.detect()
+        return hwdetect.detect(venv=ROOT / ".venv")
     except Exception as e:
         return hwdetect.Detection(probe_ok=False, probe_error=str(e))
 
