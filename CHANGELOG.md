@@ -52,6 +52,7 @@ permanent public record of what shipped and are never rewritten; the in-progress
 - Bug reports and the debug log leave out text you typed and text a model wrote, also where an error message repeats it; the rest of the message stays. An image prompt no longer appears split into words in the debug log, and a coder job's name is no longer logged.
 - A bug report keeps the whole error trace and the whole log, also for a log of many megabytes. The report tools used when LocaLM cannot start keep the whole error trace and as much of the log as the bug-report server takes, errors first.
 - On Windows the debug log no longer loses lines when several LocaLM processes write it at once, and model token numbers in it are no longer shown as removed secrets.
+- **Security: a request can no longer end up with more than its key allows.** What a key may do, and whose data it reaches, is now decided once, when the request arrives.
 
 ## [0.3.6] - 2026-12-16
 

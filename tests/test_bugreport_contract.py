@@ -168,10 +168,11 @@ def world(monkeypatch, tmp_path):
     from localm import _version as version_mod
     from localm import instances
     from localm.bugreport import winevent
-    from localm import setup_llama
+    from localm import procs, setup_llama
     from localm.inference import http_server
     from localm.inference.backends.llamacpp import _loader
 
+    monkeypatch.setattr(procs, "started_at", lambda pid: time.time() - 3600)
     home = config.home_dir()
     logs = home / "logs"
     logs.mkdir(parents=True, exist_ok=True)
@@ -936,6 +937,8 @@ def _arm_dead_run(home: Path, *, diagnostics=True) -> None:
         {"pid": CRASH_PID, "exit_code": 3221225477, "watched_for_s": 30}),
         encoding="utf-8")
     _write_hang(home / "logs", CRASH_PID)
+    began = time.time() - 3600
+    os.utime(run / "server-crash.inst-a.marker", (began, began))
     _write_run_log(home / "logs", CRASH_PID, truncated=True)
 
 

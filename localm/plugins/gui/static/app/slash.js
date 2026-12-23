@@ -5,7 +5,7 @@
 // --- ES module imports ---
 import { addMessageRow, chat, chatBusy, chatSurfaceHeaders, currentConv, newConversation, newToolEvent, renderChat, renderConvList, saveConversations, trackLiveRow } from "./chat.js";
 import { activeSession, exportCoderSession, openFilesModal, switchActiveSessionModel } from "./coder.js";
-import { $, authHeaders, autoGrow, checkModelsBeforeGenerate, createMissingModelOffer, el, jobStatusWord, nearBottom, openModal, streamJob, toast } from "./helpers.js";
+import { $, authHeaders, autoGrow, checkModelsBeforeGenerate, createMissingModelOffer, el, jobStatusWord, nearBottom, openModal, renderMarkdown, streamJob, toast } from "./helpers.js";
 import { t } from "./i18n.js";
 import { GROUNDING_PAGE_BACKED, applyPersona, exportConversation, lookupOutcomeNote, nextSourceId, openMemoryModal, personaCache, pluginSuggestion, refuseWithoutModel, rememberFact, requestWebTool, runChatTurn, runCompletion } from "./settings-perf.js";
 
@@ -107,7 +107,8 @@ async function runGenerationInChat(spec, promptText) {
       renderChat();
     } else {
       outcome = t(spec.status, { status: jobStatusWord(end.status) });
-      body.textContent = outcome;
+      body.textContent = "";
+      renderMarkdown(body, outcome);
       await missing.offer();
     }
   } catch (e) {

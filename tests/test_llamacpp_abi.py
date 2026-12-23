@@ -19,12 +19,14 @@ import pytest
 from localm.inference.backends.llamacpp import _abi
 from localm.inference.backends.llamacpp._abi import (
     CONTEXT_PARAMS_V1, CONTEXT_PARAMS_V2, CONTEXT_PARAMS_V3, CONTEXT_PARAMS_V4,
+    CONTEXT_PARAMS_V5,
     MODEL_PARAMS_V1,
     MODEL_PARAMS_V2, MODEL_PARAMS_V3, AbiMismatch, evaluate, verify_abi,
 )
 from localm.inference.backends.llamacpp._structs import (
     LlamaContextParamsV1, LlamaContextParamsV2, LlamaContextParamsV3,
-    LlamaContextParamsV4, LlamaModelParamsV1, LlamaModelParamsV2, LlamaModelParamsV3,
+    LlamaContextParamsV4,
+    LlamaContextParamsV5, LlamaModelParamsV1, LlamaModelParamsV2, LlamaModelParamsV3,
 )
 
 
@@ -971,6 +973,7 @@ def test_context_params_class_and_layout_helpers():
     assert _abi.context_params_class(CONTEXT_PARAMS_V2) is LlamaContextParamsV2
     assert _abi.context_params_class(CONTEXT_PARAMS_V3) is LlamaContextParamsV3
     assert _abi.context_params_class(CONTEXT_PARAMS_V4) is LlamaContextParamsV4
+    assert _abi.context_params_class(CONTEXT_PARAMS_V5) is LlamaContextParamsV5
     assert _abi.context_params_layout(
         _FakeLib(good_model(), good_ctx_v2())) == CONTEXT_PARAMS_V2
 
@@ -1829,3 +1832,64 @@ def test_a_ctx_v4_flag_written_lands_on_the_v4_offset():
     assert struct.unpack_from("<Q", raw, 112)[0] == 1 << 30
     assert struct.unpack_from("<f", raw, 120)[0] == 0.5
     assert struct.unpack_from("<Q", raw, 128)[0] == 0
+
+
+# --------------------------------------------------------------------------- #
+#  llama_context_params V5 (kv_offload_dir inserted after moe_cache_cpu_share
+#  at upstream b13576). V5's flag block sits at 152, 8 bytes past V4's.
+# --------------------------------------------------------------------------- #
+
+def good_ctx_v5() -> LlamaContextParamsV5:
+    """llama_context_default_params() as upstream b13576 defines it:
+    kv_offload_dir NULL, every other default as V4."""
+    return _real_ctx_defaults(LlamaContextParamsV5)
+
+
+def test_ctx_v5_puts_kv_offload_dir_before_abort_callback():
+    assert LlamaContextParamsV5.moe_cache_cpu_share.offset == 120
+    assert LlamaContextParamsV5.kv_offload_dir.offset == 128
+    assert LlamaContextParamsV5.abort_callback.offset == 136
+    assert LlamaContextParamsV5.embeddings.offset == 152
+    assert LlamaContextParamsV5.offload_kqv.offset == 153
+    assert LlamaContextParamsV5.ctx_other.offset == 176
+    assert ctypes.sizeof(LlamaContextParamsV5) == ctypes.sizeof(LlamaContextParamsV4)
+
+
+def test_detects_ctx_v5_layout():
+    lib = _FakeLib(good_model_v3(), good_ctx_v5())
+    layout, notes, assumed = _abi.detect_context_params_layout(lib)
+    assert (layout, assumed) == (CONTEXT_PARAMS_V5, False), notes
+    v = verify_abi(lib)
+    assert v.status == "ok", v.failures
+    assert v.context_layout == CONTEXT_PARAMS_V5
+
+
+@pytest.mark.parametrize("flag", _TRUE_FLAGS)
+def test_ctx_v5_detection_survives_one_drifted_flag(flag):
+    cp = good_ctx_v5()
+    setattr(cp, flag, False)
+    layout, notes, assumed = _abi.detect_context_params_layout(
+        _FakeLib(good_model_v3(), cp))
+    assert (layout, assumed) == (CONTEXT_PARAMS_V5, False), notes
+
+
+def test_ctx_v5_and_v4_bytes_bound_as_each_other_are_refused():
+    for built, bound in ((good_ctx_v5, LlamaContextParamsV4),
+                         (good_ctx_v4, LlamaContextParamsV5)):
+        v = evaluate(good_model_v3(), _recast(built(), bound))
+        assert v.status == "mismatch", bound.__name__
+
+
+def test_a_layout_with_one_more_field_than_v5_is_refused():
+    """A further 8-byte field before abort_callback moves the flag block past
+    every known position, so nothing is bound to it."""
+    fields = list(LlamaContextParamsV5._fields_)
+    at = [name for name, *_ in fields].index("abort_callback")
+    fields = (fields[:at] + [("next_field", ctypes.c_void_p)] + fields[at:-1]
+              + [("_reserved", ctypes.c_uint8 * 32)])
+    unknown = type("LlamaContextParamsUnknown", (ctypes.Structure,),
+                   {"_fields_": fields})
+    lib = _FakeLib(good_model_v3(), _real_ctx_defaults(unknown))
+    assert _abi.detect_context_params_layout(lib)[2] is True
+    with pytest.raises(AbiMismatch):
+        verify_abi(lib)

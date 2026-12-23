@@ -368,11 +368,12 @@ class _Ticker:
         self._gaps: collections.deque = collections.deque(maxlen=_GAPS_KEPT)
 
     def start(self) -> None:
-        """Start the thread, which ends when *stop* is set."""
+        """Start the thread, which ends when *stop* is set. The time until its first
+        wake-up counts from this call."""
+        self._last = time.monotonic()
         threading.Thread(target=self._run, daemon=True, name="localm-stall-ticker").start()
 
     def _run(self) -> None:
-        self._last = time.monotonic()
         while not self._stop.wait(self._step):
             now = time.monotonic()
             if now - self._last >= 2 * self._step:

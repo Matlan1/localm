@@ -187,6 +187,12 @@ def _context_diagnostic_sections(context: Optional[dict]) -> list:
     elif ctx.get("hang_unavailable"):
         sections.append(Section(
             stall, f"(not collected: {_br._scrub_secrets(str(ctx['hang_unavailable']))[:200]})"))
+    left_out = ctx.get("hang_left_out")
+    if left_out:
+        if not hang and not ctx.get("hang_unavailable"):
+            sections.append(Section("## Freeze records left out", f"({left_out})"))
+        else:
+            sections[-1].text += f"\n({left_out})"
     return sections
 
 

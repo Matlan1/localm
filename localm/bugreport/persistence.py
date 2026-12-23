@@ -16,7 +16,9 @@ from localm.bugreport.attachments import (
     REPORT_MAX_CHARS, Attachment, AttachmentRefused, load_files, file_line, file_lines,
     remove_sidecar, save_sidecar, sidecar_dir)
 from localm.bugreport.errors import LocalmError
-from localm.bugreport.logs import _recent_hang_traces_result, _recent_log_tail_result
+from localm.bugreport.logs import (
+    _recent_hang_traces_result, _recent_log_tail_result, hang_files_left_out,
+)
 from localm.bugreport.assembly import (
     FEEDBACK_KINDS, _strip_report_footer, build_feedback, build_feedback_edit, build_sections,
     render_report, report_title,
@@ -396,6 +398,10 @@ def save_user_report(description: str = "", *, summary: str = "",
             context["hang_traces"] = hang
         elif hang_unavailable:
             context["hang_unavailable"] = hang_unavailable
+        # Only a server process writes hang files.
+        left_out = hang_files_left_out(pid=_os.getpid()) if _br.armed_instance_id() else ""
+        if left_out:
+            context["hang_left_out"] = left_out
         if isinstance(client, dict) and client:
             context["client"] = client
         if attachments:

@@ -5672,6 +5672,54 @@ def _principal_from_token(token, source):
     return grant.scopes, _hash_key(token), grant.fs_access, grant.rag_roots
 
 
+# The ASGI scope entry holding what the first question about a request found.
+_CALLER_SCOPE_KEY = "localm.caller"
+
+
+def _caller_record(request) -> dict:
+    """The answers kept for *request*, in its ASGI scope. A request with no dict
+    scope gets a fresh, unkept one."""
+    scope = getattr(request, "scope", None)
+    if not isinstance(scope, dict):
+        return {}
+    return scope.setdefault(_CALLER_SCOPE_KEY, {})
+
+
+def request_is_open(request: Request) -> bool:
+    """True when no key was configured the first time *request* was asked about.
+    Every later question about the same request gets that answer."""
+    record = _caller_record(request)
+    if "open" not in record:
+        from localm.auth import any_key_configured
+        record["open"] = not any_key_configured()
+    return record["open"]
+
+
+def _request_principal(request: Request):
+    """:func:`_principal_from_token` for the credential *request* presents,
+    looked up once per request and credential."""
+    record = _caller_record(request)
+    credential = _request_token(request)
+    if credential not in record:
+        record[credential] = _principal_from_token(*credential)
+    return record[credential]
+
+
+def look_only(request: Request) -> Request:
+    """*request* without the answers kept for it: what is asked of the result is
+    looked up anew and not kept. For a question that does not admit the request,
+    one asked before its route has checked it above all."""
+    scope = dict(request.scope)
+    scope.pop(_CALLER_SCOPE_KEY, None)
+    return Request(scope)
+
+
+def require_auth_again(request: Request) -> None:
+    """``_require_auth`` asked anew, ignoring the answer kept for *request*. For
+    a response that stays open and has to end when its key is revoked."""
+    _require_auth(look_only(request))
+
+
 def caller_minted_by_owner_key(request: Request) -> bool:
     """True when this caller's COOKIE SESSION was minted by the owner key itself.
 
@@ -5779,9 +5827,8 @@ def _enforce_request(request: Request, scope: Optional[str]) -> None:
     *scope* (None = 'any valid key') must be granted (the owner key implies every
     scope). Cookie-sourced auth on an unsafe method additionally requires a valid
     CSRF token (an HMAC derived from the session)."""
-    from localm.auth import (any_key_configured, config_unreadable_detail,
-                             ct_equal, require_auth_state)
-    if not any_key_configured():
+    from localm.auth import config_unreadable_detail, ct_equal, require_auth_state
+    if request_is_open(request):
         required, unreadable = require_auth_state()
         if required:
             if unreadable:
@@ -5797,8 +5844,8 @@ def _enforce_request(request: Request, scope: Optional[str]) -> None:
                 detail="Auth required but no API key configured "
                        "(set one via the launcher or LOCALM_API_KEY)")
         return  # open/dev mode
-    token, source = _request_token(request)
-    prin = _principal_from_token(token, source)
+    _token, source = _request_token(request)
+    prin = _request_principal(request)
     if prin is None:
         raise HTTPException(status_code=401, detail="Invalid or missing API key")
     held = prin[0]
@@ -5832,12 +5879,10 @@ def caller_scopes(request: Request) -> Optional[set]:
     "open mode" with "no valid credential": never read it as "is the owner".
     Use ``caller_auth_state`` to tell the two apart and ``caller_is_operator`` /
     ``caller_is_admin_key`` / ``caller_grants`` for authorisation decisions."""
-    from localm.auth import any_key_configured
-    if not any_key_configured():
+    if request_is_open(request):
         return None
-    token, source = _request_token(request)
-    prin = _principal_from_token(token, source)
-    return prin[0] if prin else None
+    prin = _request_principal(request)
+    return set(prin[0]) if prin else None
 
 
 CALLER_OPEN = "open"
@@ -5850,8 +5895,7 @@ def caller_auth_state(request: Request) -> str:
     ``CALLER_KEYED`` when a key is configured and the request presents a valid
     one, ``CALLER_ANONYMOUS`` when a key is configured and the request presents
     no valid credential."""
-    from localm.auth import any_key_configured
-    if not any_key_configured():
+    if request_is_open(request):
         return CALLER_OPEN
     return CALLER_ANONYMOUS if caller_scopes(request) is None else CALLER_KEYED
 
@@ -5860,8 +5904,7 @@ def caller_grants(request: Request, scope: str) -> bool:
     """True in open mode, or when the presented valid key grants *scope* (the
     ADMIN/owner key grants every scope). False for a request presenting no valid
     key while a key is configured."""
-    from localm.auth import any_key_configured
-    if not any_key_configured():
+    if request_is_open(request):
         return True
     held = caller_scopes(request)
     return held is not None and scopes.grants(held, scope)
@@ -5903,28 +5946,20 @@ def path_formatter(request: Request) -> Callable[[object], str]:
 
 def principal_id(request: Request) -> Optional[str]:
     """A stable, opaque per-key identity for the CURRENT caller, or None in open
-    mode / when no token is presented. It is the same SHA-256 the keystore stores
+    mode. It is the same SHA-256 the keystore stores
     (never the plaintext key), so it identifies the key WITHOUT exposing it, and
     is identical whether the key arrives via the Authorization header or the
     session cookie. Used to bind a background job to the key that created it
-    so only that key (or an admin/owner) may stream or cancel it."""
-    from localm.auth import any_key_configured
-    if not any_key_configured():
+    so only that key (or an admin/owner) may stream or cancel it.
+
+    Raises 401 when a key is configured and the request's key does not resolve:
+    None would read as the owner to every caller of this."""
+    if request_is_open(request):
         return None
-    token, source = _request_token(request)
-    if not token or not token.strip():
-        return None
-    # Route through _principal_from_token for BOTH sources: a cookie session
-    # for a non-ADMIN key must be re-validated against the
-    # live keystore the same way a bearer token is on every request, or a
-    # revoked/expired key's still-resident session can keep resolving a key
-    # hash here even though the same cookie is already rejected everywhere
-    # else auth is enforced.
-    prin = _principal_from_token(token, source)
-    if prin is not None:
-        held, key_hash, _fs, _rag_roots = prin
-        return key_hash
-    return None
+    prin = _request_principal(request)
+    if prin is None:
+        raise HTTPException(401, "The key of this request could not be resolved.")
+    return prin[1]
 
 
 def _owner_caller_headers(request: Request) -> tuple:
@@ -6023,11 +6058,9 @@ def effective_fs_access(request: Request) -> str:
     legacy key); no valid key -> "none". Filesystem reach is a per-credential
     dial kept INDEPENDENT of ownership, so an owner can pair one of their own
     devices with a lower-reach key."""
-    from localm.auth import any_key_configured
-    if not any_key_configured():
+    if request_is_open(request):
         return "host"                       # open/dev mode = loopback owner
-    token, source = _request_token(request)
-    prin = _principal_from_token(token, source)
+    prin = _request_principal(request)
     if prin is None:
         return "none"                       # keys configured, none/invalid presented
     held, _key_hash, fs, _rag_roots = prin
@@ -6047,17 +6080,15 @@ def preview_allowed(request: Request) -> bool:
     This decides what the GUI is OFFERED, not what a reply CONTAINS: the block
     is already in the caller's own DOM either way.
     """
-    from localm.auth import any_key_configured
     from localm.config import load_config
     cfg = load_config()
     if not cfg.get("gui_preview_enabled", True):
         return False
     if not cfg.get("gui_preview_owner_only", False):
         return True
-    if not any_key_configured():
+    if request_is_open(request):
         return True                         # open/dev mode = loopback owner
-    token, source = _request_token(request)
-    prin = _principal_from_token(token, source)
+    prin = _request_principal(request)
     if prin is None:
         return False
     held, _key_hash, _fs, _rag_roots = prin
@@ -6074,16 +6105,13 @@ def effective_rag_roots(request: Request) -> list:
     and the owner/ADMIN key always resolve to ``[]`` (unrestricted - a per-key
     allowlist exists to confine a LESSER credential, never the owner's own); any
     other valid key uses its stored rag_roots list (default ``[]`` for a legacy
-    key or one that never had one set); no valid key -> ``[]`` (the caller is
-    then refused elsewhere in the request pipeline, same as a missing fs_access
-    check - this function only ever narrows an already-authorized caller)."""
-    from localm.auth import any_key_configured
-    if not any_key_configured():
+    key or one that never had one set). Raises 401 when a key is configured and
+    the request's key does not resolve: ``[]`` would lift the limit."""
+    if request_is_open(request):
         return []                           # open/dev mode = loopback owner
-    token, source = _request_token(request)
-    prin = _principal_from_token(token, source)
+    prin = _request_principal(request)
     if prin is None:
-        return []
+        raise HTTPException(401, "The key of this request could not be resolved.")
     held, _key_hash, _fs, rag_roots = prin
     if scopes.ADMIN in held:
         return []                           # owner key / owner session

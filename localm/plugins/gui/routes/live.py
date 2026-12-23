@@ -30,7 +30,7 @@ import localm.plugins.gui.web as _web
 from localm import livefeed, portmux
 from localm.executor import get_plugin_executor
 from localm.inference import load_notices
-from localm.inference.http_server import _require_auth
+from localm.inference.http_server import _require_auth, require_auth_again
 from localm.plugins.gui.routes.load_notices import notices_for
 from localm.plugins.gui.routes.jobs import activity_snapshot
 from localm.streaming_response import StreamingResponse
@@ -107,7 +107,7 @@ def register(app: FastAPI, ctx) -> None:
                         last_auth = loop.time()
                         try:
                             await asyncio.get_running_loop().run_in_executor(
-                                get_plugin_executor(), _require_auth, request)
+                                get_plugin_executor(), require_auth_again, request)
                         except HTTPException:
                             return
                     if woke:
