@@ -188,27 +188,31 @@ def register(app: FastAPI, ctx) -> None:
                 {name: getattr(req, name) for name in samplers.NAMES}).header())
         return reply
 
-    def _resolve_samplers(engine, req, sampling: dict, *, tools: bool = False,
-                          strict: bool = False) -> samplers.Resolution:
+    async def _resolve_samplers(engine, req, sampling: dict, *, tools: bool = False,
+                                strict: bool = False) -> samplers.Resolution:
         """What the samplers of *req* come to on *engine* (``saved_samplers.choose``),
         with the ``min_p`` to use put into *sampling*. *tools*: the request carries
         callable tools; *strict*: the reply is bound to a format. 400 for two that
-        cannot run together and for one the engine cannot run."""
+        cannot run together and for one the engine cannot run. The settings are read
+        off the event loop, so a slow read is waited for; hold the engine's pin."""
         options = getattr(req, "sampler_options", None) or SamplerOptions()
         requested = {name: getattr(req, name) for name in samplers.NAMES
                      if getattr(req, name) is not None}
         if not requested and "min_p" not in sampling and not options.use_saved:
             return samplers.Resolution()
         temperature = req.temperature
-        if temperature is None:
+        cfg = None
+        if temperature is None or options.use_saved:
             from localm.config import load_config
-            temperature = load_config()["temperature"]
+            cfg = await asyncio.get_running_loop().run_in_executor(None, load_config)
+            if temperature is None:
+                temperature = cfg["temperature"]
         try:
             found = choose(
                 engine, requested, temperature=temperature,
                 truncation={name: getattr(req, name) for name in ("top_k", "top_p", "min_p")},
                 use_saved=options.use_saved, skip_unsupported=options.skip_unsupported,
-                coding=tools, strict=strict)
+                coding=tools, strict=strict, cfg=cfg)
         except (samplers.SamplerConflictError, SamplerUnsupportedError) as e:
             raise HTTPException(400, str(e)) from e
         sampling.pop("min_p", None)
@@ -418,7 +422,7 @@ def register(app: FastAPI, ctx) -> None:
             skipping = bool(req.sampler_options and req.sampler_options.skip_unsupported)
             _check_sampling(engine, {k: v for k, v in sampling.items()
                                      if not (skipping and k == "min_p")})
-            resolved_samplers = _resolve_samplers(
+            resolved_samplers = await _resolve_samplers(
                 engine, req, sampling, tools=bool(tools) and choice.kind != "none",
                 strict=fmt is not None or bool(req.grammar and not req.grammar_lazy))
             logprobs = logprobs_of(req)
@@ -1079,7 +1083,7 @@ def register(app: FastAPI, ctx) -> None:
             messages = [{"role": "user", "content": prompt}]
             sampling = _sampling_kwargs(req)
             _check_sampling(engine, sampling)
-            resolved_samplers = _resolve_samplers(engine, req, sampling)
+            resolved_samplers = await _resolve_samplers(engine, req, sampling)
             if response is not None:
                 response.headers.update(resolved_samplers.header())
 

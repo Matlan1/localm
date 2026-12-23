@@ -28,7 +28,7 @@ def saved_values(cfg: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
     out = {}
     for name, default in samplers.SAVED_DEFAULTS.items():
         value = cfg.get(name, default)
-        if value is not None and value != default:
+        if value is not None:
             try:
                 value = samplers.checked(name, value)
             except ValueError as e:
@@ -42,17 +42,18 @@ def saved_values(cfg: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
 def choose(engine, requested: Mapping[str, Any], *, temperature: float,
            truncation: Optional[Mapping[str, Any]] = None, use_saved: bool = False,
            skip_unsupported: bool = False, coding: bool = False,
-           strict: bool = False) -> Resolution:
+           strict: bool = False, cfg: Optional[Mapping[str, Any]] = None) -> Resolution:
     """The samplers *engine* answers a request with (``samplers.resolve``).
 
-    With *use_saved* the values of Settings are added, except on a coding request
+    With *use_saved* the values of Settings (*cfg*, default: config.json) are added,
+    except on a coding request
     (*coding*, or a code model) and on a reply bound to a format (*strict*), where
     they are named as skipped. What the engine cannot run is skipped and named when
     it comes from Settings or with *skip_unsupported*; otherwise
     :class:`SamplerUnsupportedError` is raised. A ``min_p`` of the request is only
     checked with *skip_unsupported*. Raises ``samplers.SamplerConflictError`` for two
     requested ones that cannot run together."""
-    saved = saved_values() if use_saved else None
+    saved = saved_values(cfg) if use_saved else None
     barred = None
     if saved is not None:
         from localm.inference.code_sampling import engine_model_id, is_code_model

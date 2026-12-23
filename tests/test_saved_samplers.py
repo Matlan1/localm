@@ -93,6 +93,13 @@ def test_a_broken_value_in_the_file_is_left_out_with_a_warning(caplog):
     assert "dry_multiplier in config.json" in caplog.text
 
 
+def test_a_whole_number_written_with_a_point_is_stored_as_a_whole_number():
+    found = saved_values({"dry_multiplier": 0.8, "dry_allowed_length": 2.0,
+                          "dry_penalty_last_n": 1024.0})
+    for name, value in (("dry_allowed_length", 2), ("dry_penalty_last_n", 1024)):
+        assert found[name] == value and type(found[name]) is int
+
+
 # ------------------------------------------------------------------ what they come to
 
 
@@ -208,6 +215,49 @@ def test_a_request_with_a_sampler_of_its_own_gets_only_that_one(home):  # noqa: 
     for call in (served.chat, served.complete):
         assert call(temperature=1.0, typical_p=0.9).status_code == 200
         assert _sent(served) == {"typical_p": 0.9} and "min_p" not in served.kwargs
+
+
+@pytest.fixture
+def slow_settings(home, monkeypatch):  # noqa: F811
+    """config.json takes longer to read than the event loop waits, from the moment a
+    request has its engine."""
+    import time
+
+    import localm.inference.http_server as hs
+    monkeypatch.setattr(cfg, "LOOP_KEPT_MAX_AGE_S", 0.0)
+    monkeypatch.setattr(cfg, "LOOP_READ_WAIT_S", 0.05)
+    monkeypatch.setattr(cfg, "LOOP_FRESH_READ_WAIT_S", 0.05)
+    read, get_engine, slow = cfg._read_json_checked, hs.get_engine, []
+
+    def reading(path, *args, **kw):
+        if slow and Path(path).name == "config.json":
+            time.sleep(0.4)
+        return read(path, *args, **kw)
+
+    async def getting(*args, **kw):
+        engine = await get_engine(*args, **kw)
+        slow.append(True)
+        return engine
+    monkeypatch.setattr(cfg, "_read_json_checked", reading)
+    monkeypatch.setattr(hs, "get_engine", getting)
+    cfg._loop_reads_invalidate()
+    yield slow
+    slow.clear()
+    cfg._loop_reads_invalidate()
+
+
+@pytest.mark.parametrize("saved, sent", [({}, None), (DRY, DRY)])
+def test_a_slow_settings_read_is_waited_for(slow_settings, saved, sent):
+    _save(temperature=0.9, **saved)
+    served = _served()
+    ask = {"sampler_options": {"use_saved": True, "skip_unsupported": True}}
+    r = served.chat(**ask)
+    assert slow_settings and r.status_code == 200, r.text
+    assert _sent(served) == sent
+    slow_settings.clear()
+    r = served.complete(min_p=0.1)
+    assert slow_settings and r.status_code == 200, r.text
+    assert served.kwargs["min_p"] == 0.1
 
 
 TOOL = [{"type": "function", "function": {"name": "f", "parameters": {"type": "object"}}}]
