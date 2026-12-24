@@ -227,6 +227,15 @@ def _preload_hip_libraries(binary_dir: Path, hip_dirs: list[Path]) -> None:
             _preload(path)
 
 
+def _preload_newer_libstdcxx(binary_dir: Path) -> None:
+    """Load the C++ library setup put into *binary_dir* while the system's is older, so
+    every library loaded after it uses that one."""
+    from localm import elf_deps
+    ours = binary_dir / elf_deps.LIBSTDCXX
+    if ours.is_file() and elf_deps.system_glibcxx() < elf_deps.LIBSTDCXX_HAS:
+        _preload(ours)
+
+
 def _runtime_ships_rocblas_data(dirs: list[Path]) -> bool:
     """Whether one of *dirs* holds ``rocblas.dll`` with its ``rocblas/library``
     kernel data beside it, which that rocBLAS reads without
@@ -649,6 +658,9 @@ def load_lib() -> ctypes.CDLL:
     _warn_if_not_bundled(binary_dir)
     from localm import comgr_temp
     comgr_temp.register_if_hip(binary_dir)
+
+    # Before any other library of the engine.
+    _preload_newer_libstdcxx(binary_dir)
 
     # Keep the Vulkan backend's model weights in DEDICATED VRAM. Must run before
     # ggml-vulkan initialises, i.e. before the preload below.

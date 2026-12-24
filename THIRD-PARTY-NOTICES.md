@@ -87,6 +87,7 @@ the license texts too:
 | AMD ROCm runtime libraries (GPU builds) | Permissive (MIT / BSD-style); see AMD's distribution |
 | LLVM OpenMP runtime (`libomp`, upstream Windows builds) | Apache-2.0 WITH LLVM-exception; kept beside it as `LICENSE.llvm-openmp` |
 | libgomp (GCC's OpenMP runtime, Linux; from Debian's `libgomp1` package) | GPL-3.0-or-later WITH GCC Runtime Library Exception 3.1; `setup-llama` writes the notice beside it as `LICENSE.libgomp` |
+| libstdc++ (GCC's C++ library, only on a Linux with an older one; from Debian's `libstdc++6` package) | GPL-3.0-or-later WITH GCC Runtime Library Exception 3.1; `setup-llama` writes the notice beside it as `LICENSE.libstdcxx` |
 
 Two more native runtimes are downloaded from their upstream releases at the user's request. This repository does not redistribute
 them, and localm adds or removes no license file:

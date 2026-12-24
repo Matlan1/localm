@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Minimal ELF64 little-endian ``DT_NEEDED`` reader, stdlib only.
+"""Minimal ELF64 little-endian ``DT_NEEDED`` reader, stdlib only, and the version of the
+C++ library a file names.
 
 Lets a caller ask "what shared libraries does this .so declare it needs"
 without shelling out to ``readelf``/``objdump``/``ldd`` - none of which is
@@ -7,6 +8,7 @@ guaranteed present on every Linux distribution localm runs on."""
 
 from __future__ import annotations
 
+import re
 import struct
 from pathlib import Path
 
@@ -16,6 +18,27 @@ _ELFDATA2LSB = 1
 _SHT_DYNAMIC = 6
 _DT_NULL = 0
 _DT_NEEDED = 1
+
+#: Debian's C++ library beside the engine, under a name no file asks for, and the newest
+#: GLIBCXX version it has.
+LIBSTDCXX, LIBSTDCXX_HAS = "libstdc++.so.6.0.30", (3, 4, 30)
+_SYSTEM_FOLDERS = ("/usr/lib64", "/usr/lib/x86_64-linux-gnu", "/usr/lib")
+
+
+def glibcxx(path: Path) -> tuple:
+    """The newest GLIBCXX version the file at *path* names, as a tuple: for libstdc++ the
+    newest it has, for another library the newest it needs. () for none, or a file that
+    cannot be read."""
+    try:
+        found = re.findall(rb"GLIBCXX_(\d+(?:\.\d+)+)", path.read_bytes())
+    except OSError:
+        return ()
+    return max((tuple(map(int, v.split(b"."))) for v in found), default=())
+
+
+def system_glibcxx() -> tuple:
+    """:func:`glibcxx` of the system's libstdc++, () when it is not in the usual folders."""
+    return next((v for d in _SYSTEM_FOLDERS if (v := glibcxx(Path(d) / "libstdc++.so.6"))), ())
 
 
 def needed_libraries(path: Path) -> list[str]:
