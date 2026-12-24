@@ -52,6 +52,7 @@ jobs:
           $B/python -m localm.hwdetect torch-pins --out .venv/localm-torch-pins.txt
           uv pip install -q -p .venv -e ".[hf,audio]" transformers==5.22.2 -c .venv/localm-torch-pins.txt
           uv pip list -p .venv 2>/dev/null | grep -iE "^(torch|torchvision|transformers|huggingface-hub|kernels|hf-xet|tokenizers|urllib3) " | tee ../before.txt
+          uv pip check -p .venv 2>&1 | grep -v "^Checked" | tee ../check-before.txt || true
       - name: The last release answers
         run: |
           cd ../app
@@ -73,7 +74,8 @@ jobs:
           $B/python -m localm.hwdetect torch-pins --out .venv/localm-torch-pins.txt
           while read -r step; do echo "> uv $step"; eval "uv $step" 2>&1 | tail -20; done < ../steps.txt
           uv pip list -p .venv 2>/dev/null | grep -iE "^(torch|torchvision|transformers|huggingface-hub|kernels|hf-xet|tokenizers|urllib3) " | tee ../after.txt
-          uv pip check -p .venv
+          uv pip check -p .venv 2>&1 | grep -v "^Checked" > ../check-after.txt || true
+          diff ../check-before.txt ../check-after.txt
           grep -qE "^transformers +5\.27\." ../after.txt
           grep -qE "^huggingface-hub +2\." ../after.txt
           grep -qE "^kernels +0\.19\." ../after.txt
@@ -108,25 +110,25 @@ jobs:
           cd ../app
           received() { awk '/eth0|ens|enp/ {s+=$2} END {print s}' /proc/net/dev; }
           partial() { find "$LOCALM_HOME" -name "*.incomplete" -printf "%s\n" 2>/dev/null | sort -n | tail -1; }
-          setsid $B/localm pull HuggingFaceTB/SmolLM2-360M-Instruct --name smol2 > ../kill.log 2>&1 &
+          setsid $B/localm pull Qwen/Qwen2.5-0.5B-Instruct --name qwen > ../kill.log 2>&1 &
           P=$!
           for i in $(seq 1 600); do
-            S=$(partial); [ "${S:-0}" -gt 150000000 ] && break; sleep 0.1
+            S=$(partial); [ "${S:-0}" -gt 400000000 ] && break; sleep 0.1
           done
           kill -KILL -- -$P; wait $P 2>/dev/null || true
           HAVE=$(partial); A=$(received)
-          $B/localm pull HuggingFaceTB/SmolLM2-360M-Instruct --name smol2 2>&1 | tail -4
+          $B/localm pull Qwen/Qwen2.5-0.5B-Instruct --name qwen 2>&1 | tail -4
           Z=$(received)
-          FULL=$(find "$LOCALM_HOME" -path "*360M*" -name "model.safetensors" -printf "%s\n" | head -1)
+          FULL=$(stat -c %s "$LOCALM_HOME/models/qwen/model.safetensors")
           echo "whole file $FULL, on disk after the kill $HAVE, fetched afterwards $((Z-A))"
           [ $((Z-A)) -lt $((FULL - HAVE / 2)) ]
-          $B/localm run smol2 --no-server --device cpu -t 0 -m 30 -p "What is the capital of France?" 2>&1 | tee ../answer-resumed.txt | tail -3
+          $B/localm run qwen --no-server --device cpu -t 0 -m 30 -p "What is the capital of France?" 2>&1 | tee ../answer-resumed.txt | tail -3
           grep -q Paris ../answer-resumed.txt
       - name: Logs
         if: always()
         run: |
-          find "$LOCALM_HOME/logs" -type f 2>/dev/null | head
-          grep -rhiE "error|traceback" "$LOCALM_HOME/logs" 2>/dev/null | sort | uniq -c | sort -rn | head -20
+          find "$LOCALM_HOME" -name "*.log" -type f | head
+          find "$LOCALM_HOME" -name "*.log" -type f -exec grep -hiE "error|traceback" {} + | sort | uniq -c | sort -rn | head -20 || true
 
   long-word:
     name: one long word on the page
