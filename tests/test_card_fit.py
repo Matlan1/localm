@@ -967,6 +967,36 @@ def test_the_notice_speaks_when_only_comfyuis_pytorch_is_of_another_family(insta
     assert (fit.sentence() if fit else "") == words
 
 
+def test_comfyuis_amd_pytorch_is_not_named_beside_an_nvidia_card(install, monkeypatch, tmp_path):
+    """The setup gives ComfyUI the PyTorch for the NVIDIA card or leaves it, never AMD's."""
+    from localm.media import managed_comfy
+    root = tmp_path / "comfy"
+    _amd_torch(root / "venv" / "Lib" / "site-packages", "gfx103X", "gfx103X")
+    monkeypatch.setattr(managed_comfy, "managed_comfy_paths", lambda: SimpleNamespace(root=root))
+    install.set("cuda b1 for=cuda-12", RTX, RX, **CHIP)
+    assert card_fit.misfit() is None
+
+
+def test_the_notice_reads_localms_own_pytorch(install, monkeypatch, tmp_path):
+    root = tmp_path / "inst"
+    _amd_torch(root / ".venv" / "Lib" / "site-packages", "gfx103X", "gfx103X")
+    monkeypatch.setattr(updater, "repo_root", lambda: root)
+    install.set("amd-rocm b1 for=gfx120x", RX, **CHIP)
+    install.torch, install.coming = "rocm7.13.0", {"update": True, "wanted": "rocm7.13.0"}
+    assert card_fit.misfit().torch == "RX 6000 cards"
+
+
+@pytest.mark.parametrize("built, planned", [("gfx103X", ["PyTorch: torch for RX 6000 cards"]), ("gfx120X", [])])
+def test_an_update_of_comfyui_exchanges_the_pytorch_of_another_family(pc, monkeypatch, tmp_path, built, planned):  # noqa: F811
+    det = pc(RX, archs=["gfx1201"])
+    site = tmp_path / "venv" / "Lib" / "site-packages"
+    _amd_torch(site, built, "gfx103X", "gfx120X")
+    wanted = managed_comfy_fresh.comfy_torch_install_args(comfy_torch_spec(det))
+    monkeypatch.setattr(updater_components, "comfy_info", lambda tree: {"torch": wanted})
+    monkeypatch.setattr(updater_components, "unsatisfied", lambda reqs, installed: [])
+    assert updater_components._comfy_extra_changes(tmp_path, tmp_path) == (planned, None)
+
+
 @pytest.mark.parametrize("name, chip, own, other", [
     (R6800, "gfx1030", "gfx103X", "gfx120X"), (RX, "gfx1201", "gfx120X", "gfx103X")])
 def test_a_half_install_gets_its_own_library_when_the_other_goes(pc, monkeypatch, tmp_path, name, chip, own, other):  # noqa: F811

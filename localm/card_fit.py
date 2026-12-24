@@ -164,8 +164,10 @@ def misfit(*, asked: bool = False) -> Optional[Misfit]:
                 version, uc.site_packages(updater.repo_root() / ".venv"), det)
             root = managed_comfy.managed_comfy_paths().root
             site = uc.site_packages(root / "venv")
-            comfy = managed_comfy_packages.torch_of_another_maker(root, det) or (site and _other_amd_cards(
-                managed_comfy_packages._torch(uc.dists(site)).partition("+")[2], site, det)) or ""
+            family = site and _other_amd_cards(
+                managed_comfy_packages._torch(uc.dists(site)).partition("+")[2], site, det)
+            comfy = managed_comfy_packages.torch_of_another_maker(root, det) or (
+                family if family and managed_comfy_packages.torch_to_set_up(root, det, any_maker=False) else "")
         names = [n for n in det.gpu_labels if inside or not hwdetect.in_processor(n)]
         key = [backend, sl._provisioned_family(lib) or "", torch, comfy, sorted(names)]
         record = card_family.read_cards(lib)
