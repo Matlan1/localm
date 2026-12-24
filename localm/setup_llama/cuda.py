@@ -38,17 +38,8 @@ from localm.setup_llama.pins import _CUDA_BUILDS, _CUDA_LINUX_GLIBC, _CUDA_TOOLK
 #  a reboot); a too-old driver is the single "you must do this part" branch.   #
 # --------------------------------------------------------------------------- #
 
-# Which upstream CUDA asset line to fetch is a function of the GPU's
-# ARCHITECTURE, not just the platform: upstream ships both a 12.x line (broad
-# compatibility - runs on any driver new enough for CUDA 12.4) and a 13.x line
-# (needed for Blackwell-class GPUs, but itself needing a newer driver and
-# dropping some pre-Turing arch support). NVIDIA Blackwell (datacenter sm_100,
-# consumer/workstation sm_120 - e.g. RTX 50-series) is not supported by our
-# pinned 12.4 build's fatbin: upstream only added Blackwell kernels starting
-# CUDA 12.8, and our pinned 12.x line is 12.4 (pins._CUDA_TOOLKIT). So a Blackwell card
-# needs the 13.x line; every older architecture stays on 12.x, the
-# broad-compatibility default. _CUDA_LINE is the fallback used when no
-# architecture information is available at all (see NvidiaInfo.cuda_line).
+# The CUDA line used when nothing is known about the GPU. Which line a GPU gets is decided
+# by pick_cuda_build from pins._CUDA_BUILDS.
 _CUDA_LINE = "cuda-12"
 
 # The CUDA lines upstream publishes an ARM64 build for, on Windows and Linux.
@@ -99,11 +90,11 @@ def _ver_at_least(parsed: tuple, minimum: tuple) -> bool:
 
 class CudaPick(NamedTuple):
     """A CUDA build for the cards of a machine: its *line*, the CUDA version the driver must
-    support for it there (None: no build has code for the cards), and whether the driver
-    *compiles* it on this machine at first use."""
+    support for it there (None: no build has code for the cards), and the chips of the
+    cards, newest first, for which the driver *compiles* it on this machine at first use."""
     line: str
     needs: Optional[tuple]
-    compiles: bool = False
+    compiles: tuple = ()
 
 
 def cuda_build_on(line: str, caps: list) -> Optional[CudaPick]:
@@ -119,13 +110,14 @@ def cuda_build_on(line: str, caps: list) -> Optional[CudaPick]:
     rest = [cap for cap in caps if cap not in code]
     if rest and min(rest) < min(ptx):
         return None
-    return CudaPick(line, toolkit if rest else (toolkit[0], 0), bool(rest))
+    return CudaPick(line, toolkit if rest else (toolkit[0], 0), tuple(sorted(rest, reverse=True)))
 
 
 def pick_cuda_build(caps: list, driver: Optional[tuple]) -> CudaPick:
     """The build for cards of the compute capabilities *caps* with a driver that supports
     CUDA *driver* (None: not known): of those that run, one with machine code for every
-    card, else the first; when none runs with the driver, the one that needs the oldest."""
+    card, else for the newest ones, else the first; when none runs with the driver, the one
+    that needs the oldest."""
     lines = _CUDA_BUILDS[_sl._platform_key(), _sl._machine_arch()]
     fits = [p for line in lines if (p := cuda_build_on(line, caps))]
     now = [p for p in fits if driver is None or _ver_at_least(driver, p.needs)]
@@ -549,8 +541,8 @@ def _cuda_setup_dialogue(info: NvidiaInfo, assume_yes: bool, det=None,
         and install vulkan only when the user agrees (always with --yes); the
         CUDA choice is kept. Declining exits 1 with nothing changed. When
         *explicit* is False (auto picked cuda), vulkan is used without asking.
-      * driver too old but of the line's own CUDA major, with *same_major_ok*
-        (re-provisioning an install that keeps its choice, as an update does)
+      * driver too old but of the line's own CUDA major, for a GPU whose chip is not
+        known or has no entry in ``pins._CUDA_BUILDS``, with *same_major_ok* (re-provisioning an install that keeps its choice, as an update does)
         -> CUDA is installed and the load test decides.
       * no NVIDIA detected, hardware unknown -> confirm-continue (No switches
         to vulkan). With --yes, CUDA is attempted and the load test decides.
@@ -606,7 +598,7 @@ def _cuda_setup_dialogue(info: NvidiaInfo, assume_yes: bool, det=None,
     # Driver too old: the one thing we cannot fetch for the user.
     if info.present and info.cuda_capability and not info.driver_ok:
         have = _ver_tuple(info.cuda_capability)
-        if same_major_ok and have and have[0] == need[0]:
+        if same_major_ok and have and have[0] == need[0] and not info.pick.compiles:
             console.print(f"  [yellow]![/yellow] NVIDIA driver {info.driver_version} supports "
                           f"CUDA {info.cuda_capability}; the {info.cuda_line} build targets CUDA "
                           f"{need[0]}.{need[1]}. Installing it; the load test decides whether "

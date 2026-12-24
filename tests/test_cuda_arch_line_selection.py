@@ -474,17 +474,9 @@ def test_an_older_card_with_a_driver_on_the_previous_13x_toolkit_keeps_cuda_12()
     assert sl._cuda_setup_dialogue(info, assume_yes=True) == ("cuda", True, None)
 
 
-def test_an_update_tries_cuda_again_on_a_driver_of_the_same_major_version():
-    info = sl.NvidiaInfo(present=True, gpu_name="GTX 1080", driver_version="535.00",
-                         cuda_capability="12.2", compute_capability="6.1")
-    assert info.driver_ok is False
-    assert sl._cuda_setup_dialogue(info, assume_yes=True, same_major_ok=True) == (
-        "cuda", True, None)
-
-
 def test_same_major_ok_never_helps_a_driver_of_an_older_major_version():
     info = sl.NvidiaInfo(present=True, gpu_name="GTX 1080", driver_version="520.00",
-                         cuda_capability="11.7", compute_capability="6.1")
+                         cuda_capability="11.7")
     backend, cudart, reason = sl._cuda_setup_dialogue(info, assume_yes=True, same_major_ok=True)
     assert (backend, cudart) == ("vulkan", False) and "cuda-12" in reason
 

@@ -319,10 +319,8 @@ _ASSET_MATCH = {
     "win32": {
         "cpu":    ["bin-win-cpu-{arch}"],
         "vulkan": ["bin-win-vulkan-{arch}"],
-        # Keyed by CUDA LINE (NvidiaInfo.cuda_line), not a flat preference
-        # list: a Blackwell-class GPU must never fall through to a 12.x asset
-        # even as a "closest match" fallback, since that build's fatbin has no
-        # kernels for it (see the _CUDA_LINE block for the full rationale).
+        # Keyed by CUDA line (NvidiaInfo.cuda_line), not a flat preference list: the
+        # lines have code for different chips (_CUDA_BUILDS).
         "cuda": {
             "cuda-12": [f"bin-win-cuda-{_CUDA_TOOLKIT['win']['cuda-12']}-{{arch}}",
                         "bin-win-cuda-12"],
@@ -347,7 +345,8 @@ _ASSET_MATCH = {
         "cuda": {
             "cuda-12": [f"bin-ubuntu-cuda-{_CUDA_TOOLKIT['ubuntu']['cuda-12']}-{{arch}}",
                         "bin-ubuntu-cuda-12"],
-            _CUDA_UPSTREAM: [f"bin-ubuntu-cuda-{_CUDA_TOOLKIT['ubuntu']['cuda-12']}-x64"],
+            _CUDA_UPSTREAM: [f"bin-ubuntu-cuda-{_CUDA_TOOLKIT['ubuntu']['cuda-12']}-{{arch}}",
+                             "bin-ubuntu-cuda-12"],
             "cuda-13": [f"bin-ubuntu-cuda-{_CUDA_TOOLKIT['ubuntu']['cuda-13']}-{{arch}}",
                         "bin-ubuntu-cuda-13"],
         },

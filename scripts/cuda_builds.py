@@ -3,6 +3,10 @@
 """Read out of llama.cpp's CUDA archives which GPU chips they have code for, and compare it
 with localm's table (``_CUDA_BUILDS`` and ``_CUDA_LINUX_GLIBC`` in localm/setup_llama/pins.py).
 
+The minor version of the toolkit is not in the files: that of upstream's builds is in their
+names, that of hybridgroup's in the build workflow of that repository. The major version is
+compared.
+
 A CUDA library holds "fat binaries": a header (magic 0xBA55ED50) and entries of machine code
 or PTX, each for one compute capability. setup-llama picks a build by them, so a build that
 gained or lost a chip has to be entered in the table before it is pinned.
@@ -68,6 +72,12 @@ def glibc(library: bytes) -> tuple:
                 re.findall(rb"GLIBC_(\d+(?:\.\d+)+)", library)), default=(0,))
 
 
+def cuda_major(library: bytes) -> str:
+    """The CUDA major version of the NVIDIA libraries *library* asks for, "" for none."""
+    found = re.search(rb"(?:lib(?:cudart|cublas)\.so\.|(?:cudart|cublas)64_)(\d+)", library)
+    return found[1].decode() if found else ""
+
+
 def members(archive: Path):
     """``(name, bytes)`` of every library in *archive*, read one at a time."""
     if archive.suffix == ".zip":
@@ -83,14 +93,15 @@ def members(archive: Path):
                 yield m.name.rsplit("/", 1)[-1], fh.read()
 
 
-def read(archive: Path) -> tuple[str, str, tuple]:
-    """``(code, ptx, glibc)`` of the build in *archive*: :func:`chips` of its CUDA library and
-    the newest :func:`glibc` any of its libraries names. ValueError without a CUDA library."""
+def read(archive: Path) -> tuple[str, str, str, tuple]:
+    """``(code, ptx, major, glibc)`` of the build in *archive*: :func:`chips` and
+    :func:`cuda_major` of its CUDA library and the newest :func:`glibc` any of its libraries
+    names. ValueError without a CUDA library."""
     found, newest = None, (0,)
     for name, data in members(archive):
         newest = max(newest, glibc(data))
         if _LIBRARY.fullmatch(name):
-            found = chips(data)
+            found = (*chips(data), cuda_major(data))
     if not found or not found[0]:
         raise ValueError(f"{archive.name} holds no CUDA library with code for a chip")
     return (*found, newest)
@@ -117,13 +128,14 @@ def problems(tag: str, table: dict, oldest_glibc: tuple, get, names=()) -> list[
         name = archive_name(pattern, tag, toolkit, names)
         try:
             archive = get(repo, name)
-            has_code, has_ptx, needs = read(archive)
+            has_code, has_ptx, major, needs = read(archive)
         except (OSError, ValueError, struct.error, tarfile.TarError, zipfile.BadZipFile) as e:
             out.append(f"{name}: {e}")
             continue
         if key[0] == "linux":
             newest = max(newest, needs)
-        for what, stated, there in (("machine code", code, has_code), ("PTX", ptx, has_ptx)):
+        for what, stated, there in (("machine code", code, has_code), ("PTX", ptx, has_ptx),
+                                    ("the CUDA runtime", toolkit.split(".")[0], major)):
             if stated != there:
                 out.append(f"{archive.name}: {what} for {there or 'nothing'}, "
                            f"the table says {stated} ({' '.join(key)})")

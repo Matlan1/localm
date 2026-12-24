@@ -60,9 +60,9 @@ def test_an_archive_is_read_with_the_glibc_of_all_its_libraries(tmp_path, name):
     lib, other = (("ggml-cuda.dll", "llama.dll") if name.endswith("zip")
                   else ("x/libggml-cuda.so", "x/libllama.so.1"))
     path = _archive(tmp_path / name, {
-        lib: _library([75], [75], b"GLIBC_2.4\0GLIBC_2.34\0"), other: b"GLIBC_2.38\0GLIBC_2.5\0",
+        lib: _library([75], [75], b"GLIBC_2.4\0GLIBC_2.34\0libcudart.so.12\0"), other: b"GLIBC_2.38\0GLIBC_2.5\0",
         "README": b"GLIBC_9.9"})
-    assert cuda_builds.read(path) == ("7.5", "7.5", (2, 38))
+    assert cuda_builds.read(path) == ("7.5", "7.5", "12", (2, 38))
 
 
 def test_an_archive_without_a_cuda_library_is_refused(tmp_path):
@@ -82,7 +82,7 @@ def made(tmp_path):
                  "llama-b9-bin-ubuntu-cuda-12.8-x64.tar.gz"]
         asked: list = []
 
-        def problems(self, change=None, glibc=b"GLIBC_2.38\0"):
+        def problems(self, change=None, glibc=b"GLIBC_2.38\0", major=None):
             self.asked = []
 
             def get(repo, name):
@@ -93,8 +93,10 @@ def made(tmp_path):
                 _, code, ptx = (change or {}).get(key) or self.table[key[:2]][key[2]]
                 chips = [[int(c.replace(".", "")) for c in part.split()] for part in (code, ptx)]
                 lib = "ggml-cuda.dll" if name.endswith("zip") else "libggml-cuda.so"
-                return _archive(tmp_path / name, {
-                    lib: _library(*chips, b"" if key[0] == "win32" else glibc)})
+                cuda = major or self.table[key[:2]][key[2]][0].split(".")[0]
+                text = (f"cudart64_{cuda}.dll\0".encode() if key[0] == "win32"
+                        else f"libcudart.so.{cuda}\0".encode() + glibc)
+                return _archive(tmp_path / name, {lib: _library(*chips, text)})
             return cuda_builds.problems("b9", self.table, (2, 38), get, self.names)
     return Made()
 
@@ -108,6 +110,8 @@ def test_a_chip_gained_or_lost_and_a_newer_glibc_are_named(made):
     assert made.problems({("linux", "x64", "cuda-12"): ("", "8.6 8.9", "7.5")}) == [
         "llama-b9-bin-ubuntu-cuda-x64.tar.gz: machine code for 8.6 8.9, the table says 7.5 "
         "(linux x64 cuda-12)"]
+    assert ("llama-b9-bin-ubuntu-cuda-x64.tar.gz: the CUDA runtime for 13, the table says 12 "
+            "(linux x64 cuda-12)") in made.problems(major="13")
     assert made.problems(glibc=b"GLIBC_2.40\0") == [
         "the Linux archives need glibc 2.40, _CUDA_LINUX_GLIBC says 2.38"]
 

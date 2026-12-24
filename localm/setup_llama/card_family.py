@@ -75,7 +75,7 @@ def current_family(backend: str) -> str:
         if backend == "cuda":
             from localm import setup_llama as sl
             info = sl.nvidia_preflight()
-            return info.cuda_line if info.present and info.compute_capability else ""
+            return info.cuda_line if info.present and info.caps else ""
     except Exception as e:  # noqa: BLE001 - a failed card read keeps the install
         logger.warning("could not read the %s card family: %s: %s", backend,
                        type(e).__name__, e)

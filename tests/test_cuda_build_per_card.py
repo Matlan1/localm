@@ -57,13 +57,15 @@ def _gets(info) -> str:
     ("win32", ["12.0", "6.1"], "13.0", "cuda-12", True),
     ("win32", ["8.9", "6.1"], "12.2", VULKAN, True),
     ("win32", ["6.1", "8.9"], "12.4", "cuda-12", True),
+    ("win32", ["7.5", "12.0"], "13.5", "cuda-13", True),   # ready code for the newest one
+    ("win32", ["7.5", "12.0"], "13.4", "cuda-12", True),
     ("linux", ["8.9", "6.1"], "12.8", UPSTREAM, True),
     ("linux", ["8.9", "12.0"], "13.0", UPSTREAM, False),
 ])
 def test_the_build_for_the_cards_and_the_driver(pc, system, caps, driver, build, compiles):
     info = pc(system, driver, *caps)
     assert _gets(info) == build
-    assert info.pick.compiles is compiles
+    assert bool(info.pick.compiles) is compiles
 
 
 @pytest.mark.parametrize("system", ["win32", "linux"])
@@ -78,6 +80,13 @@ def test_a_card_that_cannot_be_read_keeps_the_12_line_and_its_driver_floor(pc, s
                                                 ("9.0", "13.5", VULKAN)])
 def test_arm_keeps_its_one_build(pc, cap, driver, build):
     assert _gets(pc("linux", driver, cap, arch="arm64")) == build
+
+
+@pytest.mark.parametrize("cap, backend", [("6.1", VULKAN), ("N/A", "cuda")])
+def test_an_update_tries_cuda_on_a_driver_too_old_only_for_a_chip_it_cannot_judge(pc, cap, backend):
+    info = pc("win32", "12.2", cap)
+    assert info.driver_ok is False
+    assert sl._cuda_setup_dialogue(info, assume_yes=True, same_major_ok=True)[0] == backend
 
 
 def test_what_is_said_when_no_build_runs(pc, capsys):
@@ -151,6 +160,9 @@ def test_an_update_does_not_take_its_libraries_for_the_ones_from_pypi(tmp_path):
     assert updater_runtime._cuda_state(tmp_path, root, root) is not None
     marker.write_text(f"cuda b1 for={UPSTREAM}", encoding="utf-8")
     assert updater_runtime._cuda_state(tmp_path, root, root) is None
+    (tmp_path / "libcublas.so.12").unlink()
+    marker.write_text("cuda b1 for=cuda-12", encoding="utf-8")      # Windows, ARM: no PyPI library
+    assert updater_runtime._cuda_state(tmp_path, root, root) is None
 
 
 # ------------------------------------------------- a card that was changed
@@ -169,6 +181,26 @@ def test_a_card_is_a_changed_one_only_when_the_build_does_not_run_on_it(
     pc(system, driver, *caps)
     (tmp_path / ".localm-backend").write_text(f"cuda b1 for={built}", encoding="utf-8")
     assert card_family.moved_card(tmp_path, "cuda") == moved
+
+
+def test_cards_that_nvidia_smi_cannot_read_are_not_changed_ones(monkeypatch, tmp_path):
+    """After a driver update and before the restart nvidia-smi prints this one sentence."""
+    monkeypatch.setattr(sl, "_nvidia_smi", lambda *a: "Failed to initialize NVML: Driver/library "
+                                                      "version mismatch\n")
+    assert sl.nvidia_preflight().present
+    for built in ("cuda-12", "cuda-13", UPSTREAM):
+        (tmp_path / ".localm-backend").write_text(f"cuda b1 for={built}", encoding="utf-8")
+        assert card_family.moved_card(tmp_path, "cuda") is None
+
+
+def test_a_newer_toolkit_of_upstreams_linux_build_is_found_by_name(pc, monkeypatch):
+    pc("linux", "13.5", "12.0")
+    monkeypatch.setattr(sl, "_release_assets", lambda tag, repo=None: [
+        {"name": n, "browser_download_url": f"https://github.com/x/{n}"} for n in (
+            "cudart-llama-b9-bin-ubuntu-cuda-12.9-x64.tar.gz",
+            "llama-b9-bin-ubuntu-cuda-12.9-arm64.tar.gz", "llama-b9-bin-ubuntu-cuda-12.9-x64.tar.gz")])
+    url, _, _ = sl._resolve_backend_asset("cuda", UPSTREAM, "b9")
+    assert url.endswith("/llama-b9-bin-ubuntu-cuda-12.9-x64.tar.gz")
 
 
 # ------------------------------------------------- the container images

@@ -123,7 +123,7 @@ update the driver. Then run:
 localm setup-llama --backend cuda --force
 ```
 
-On 64-bit Intel and AMD Linux, the CUDA build for the RTX 20, 30 and 40 series comes from the project
+On 64-bit Intel and AMD Linux, the CUDA build for the GTX 16, RTX 20, 30 and 40 series comes from the project
 [hybridgroup/llama-cpp-builder](https://github.com/hybridgroup/llama-cpp-builder), and the CUDA libraries from PyPI. For the other
 cards, both come from llama.cpp itself.
 
