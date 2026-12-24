@@ -753,8 +753,7 @@ export function finalLineText(ev) {
   if (ev.end !== "tests fail" || !parts.length) parts.unshift(t(ev.ok ? "coder.final.taskFinished" : "coder.final.taskEnded"));
   if (ev.changed_files?.length) parts.push(t("coder.final.changed", { files: fewNames(ev.changed_files) }));
   const line = parts.join(" · ");
-  return line[0].toUpperCase() + line.slice(1)
-    + tn("coder.final.turnsTokens", ev.turns, { turns: ev.turns, tokens: ev.total_tokens });
+  return line[0].toUpperCase() + line.slice(1) + tn("coder.final.turnsTokens", ev.turns, { turns: ev.turns, tokens: ev.total_tokens });
 }
 
 /** Whether the info text *text* was already shown to the user since the last

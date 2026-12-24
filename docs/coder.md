@@ -259,7 +259,11 @@ localm coder --model MODEL --verify "pytest -x"
 ```
 
 On the page, fill in **Verification command**. In a running session use `/verify COMMAND`, `/verify auto` or `/verify off`.
-`--no-verify` starts without a check. A check may run for 10 minutes.
+`--no-verify` starts without a check.
+
+A check has no time limit. LocaLM ends one that prints nothing and uses no processor time for 10 minutes, and Stop ends a running one.
+An ended check gave no answer, which is not a failure. The agent is told so once, and the check runs again only if the agent then
+changes something. Otherwise the answer says that the check did not finish, and the task does not count as finished.
 
 ### For a single task
 

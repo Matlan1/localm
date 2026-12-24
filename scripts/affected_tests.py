@@ -194,7 +194,7 @@ _FIXTURE_ROOTS = ("localm", "tests")
 # Packages whose callers import and patch the package itself, which re-exports
 # its submodules' names. Each counts as importing every module its own modules
 # import.
-_REEXPORT_FACADES = ("localm.setup_llama", "localm.bugreport")
+_REEXPORT_FACADES = ("localm.setup_llama", "localm.bugreport", "localm.plugins.coder.languages")
 _DEPENDENCY_FILES = ("pyproject.toml", "uv.lock")
 _UNREAD_TOOL_TABLES = ("ruff", "basedpyright")
 _RESOLVER_TOOL_TABLES = ("uv",)
@@ -262,6 +262,9 @@ _TREE_SCANNERS: dict[str, tuple[tuple[str, ...], str]] = {
     "tests/plugins/coder/test_child_environment.py": (
         ("localm/plugins/coder/*.py",),
         "parses every coder module for program starts that pass no environment"),
+    "tests/plugins/coder/test_language_table.py": (
+        ("localm/plugins/coder/*.py",),
+        "searches every module of the coder for a second list of languages"),
     "tests/plugins/coder/test_write_tool_callers.py": (
         _LOCALM_PY, "reads every localm/*.py for callers of the coder's write tools"),
     "tests/test_check_pins.py": (_LOCALM_PY, "greps every tracked localm/*.py for pin-shaped constants"),
@@ -373,6 +376,8 @@ _TREE_SCANNERS: dict[str, tuple[tuple[str, ...], str]] = {
                                             "reads every GUI script and page for native browser dialogs"),
     "tests/test_page_texts_name_no_command.py": ((_GUI_STATIC + "*", "localm/plugins/builtin/*/static/*"),
                                                  "reads every text of the GUI for commands of the terminal"),
+    "tests/test_server_texts_have_a_remedy.py": (("localm/*.py", _GUI_STATIC + "*", "tests/data/server_texts_open.json"),
+                                                 "sends every string of the server through the GUI's list of remedies"),
     "tests/test_static_cache.py": (_GUI_JS, "checks the cache headers of every GUI script"),
     "tests/test_i18n_language_setting.py": ((_GUI_STATIC + "i18n/*",), "lists the GUI translation catalogs"),
     "tests/test_protocol.py": ((_GUI_STATIC + "i18n/*",), "reads every GUI translation catalog"),

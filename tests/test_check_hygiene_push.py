@@ -4,7 +4,8 @@
 Every test works in a small repository of its own that holds a copy of the script. The
 measure for --push is the run without options in a folder that equals the uploaded commit:
 both must name the same problems whenever origin/master is clean. Only an import circle is
-named by the full run alone; there --push names the import that goes up.
+named by the full run alone; there --push names the import that goes up. Only --push looks into
+earlier commits and into messages.
 """
 
 import importlib.util
@@ -54,7 +55,8 @@ TREE = {
     "README.md": "Text.\n",
     "docs/layering.toml": "".join(
         f'[[tier]]\nname = "{name}"\nrole = "r"\nunits = {json.dumps(units)}\n' for name, units in
-        (("top", ["app"]), ("middle", ["core", "plugins", "voice", "procs"]), ("low", ["util", "base", "debuglog"]))),
+        (("top", ["app"]), ("middle", ["core", "plugins", "voice", "procs", "_mp_spawn", "textnorm", "inference", "discover",
+                    "model_manager", "model_meta", "gpu_usage", "config", "vram"]), ("low", ["util", "base", "debuglog"]))),
     ".github/hygiene-import-baseline.json": json.dumps(
         {"deferred_up_imports": {"base -> core": 1, "util -> core": 1},
          "builtin_plugin_imports": {"localm/app/start.py -> chat": 1}}),
@@ -77,6 +79,10 @@ TREE = {
     "tests/test_routes.py": ROUTE_TEST,
     "tests/test_files.py": "def test_small(tmp_path):\n    (tmp_path / 'a').write_bytes(b'x' * 10)\n",
 }
+_listed = importlib.util.spec_from_file_location("ch_listed", SCRIPT)
+LISTED = importlib.util.module_from_spec(_listed)
+_listed.loader.exec_module(LISTED)
+TREE = {rel: "" for rel in LISTED._CHILD_PROCESS_MODULES} | TREE
 
 
 class Repo:
@@ -86,6 +92,7 @@ class Repo:
         self.git("init", "-q", "-b", "master")
         for key, value in (("user.email", "t@example.invalid"), ("user.name", "t"),
                            ("core.autocrlf", "false"), ("commit.gpgsign", "false"),
+                           ("tag.gpgsign", "false"), ("tag.forceSignAnnotated", "false"),
                            ("core.hooksPath", str(path / ".git" / "hooks"))):
             self.git("config", key, value)
         self.write(TREE)
@@ -183,6 +190,11 @@ MISTAKES = {
     "count changed alone": edited(".github/hygiene-import-baseline.json", '"util -> core": 1', '"util -> core": 2'),
     "plugin imported from outside": {"localm/core/more.py": "import localm.plugins.builtin.chat\n"},
     "print in a child process": {"localm/voice.py": "def say():\n    console.print(1)\n"},
+    "module of a child process renamed": {"localm/inference/embedder.py": None, "localm/inference/embed.py": ""},
+    "secret in a vendored file": {"docs/vendor/a.js": f"x\n{TOKEN}\n"},
+    "secret in a folder named lib": {"lib/a.txt": f"{TOKEN} {DASH}\n"},
+    "secret in a picture": {"docs/a.png": b"\x89PNG\r\n\x00\xfftEXtComment\x00" + f"{TOKEN}\n".encode()},
+    "secret in a file that is not UTF-8": {"docs/latin.txt": b"caf\xe9 " + f"{DASH}\n{TOKEN}\n".encode()},
     "test reads a field that is not there": edited("tests/test_routes.py", '"height"]', '"depth"]'),
     "field taken from a route": edited("localm/app/routes.py", ', "height": 2', ""),
     "relative barrier import": {"localm/core/reg.py": "from ..config import load_registry\nload_registry()\n"},
@@ -200,7 +212,7 @@ def test_a_mistake_is_refused_with_the_line_of_the_full_check(repo, capsys, name
     code, found, err = repo.upload(capsys)
     assert code == 1 and "whole tree" not in err
     of_commits = [f for f in found if f.startswith("commit ")]
-    assert bool(of_commits) == (name in ("secret", "internal file"))
+    assert bool(of_commits) == (name.startswith("secret") or name == "internal file")
     assert [f for f in found if f not in of_commits] == repo.everything(capsys)[1] != []
 
 
@@ -393,6 +405,36 @@ def test_what_a_later_commit_takes_out_again_is_refused(repo, capsys, rel, text,
     assert repo.upload(capsys)[0] == 0
 
 
+def test_vendored_files_are_searched_for_secrets_only(repo, capsys):
+    repo.write({"docs/vendor/a.js": f"// {DASH}\nconst home = '/home/someone/x';\n"})  # hygiene-ok
+    repo.commit()
+    assert repo.upload(capsys)[:2] == (0, []) == repo.everything(capsys)[:2]
+
+
+def test_a_secret_in_the_message_of_a_commit_is_refused(repo, capsys):
+    bad = repo.commit(f"first\n\nkey {TOKEN}")
+    repo.write({"README.md": "Other.\n"})
+    repo.commit()
+    code, found, _ = repo.upload(capsys)
+    assert code == 1 and len(found) == 1 and f"commit {bad[:9]}: its message: disclosure" in found[0]
+
+
+@pytest.mark.parametrize("new_commit", [False, True])
+def test_a_secret_in_the_message_of_a_tag_is_refused(repo, capsys, new_commit):
+    if new_commit:
+        repo.write({"README.md": "Other.\n"})
+        repo.commit()
+    repo.git("tag", "-a", "v1", "-m", f"key {TOKEN}")
+    repo.git("tag", "-a", "v2", "-m", "clean, on a tag", "v1")
+    for tag in ("v1", "v2"):
+        code, found, _ = repo.upload(capsys, repo.git("rev-parse", tag))
+        assert code == 1 and len(found) == 1
+        assert found[0].startswith("tag v1: its message: disclosure")
+        assert f"git tag -a v1 {repo.git('rev-parse', 'HEAD')[:9]}." in found[0]
+    repo.git("tag", "-a", "v3", "-m", "clean")
+    assert repo.upload(capsys, repo.git("rev-parse", "v3"))[0] == 0
+
+
 def test_a_secret_that_only_a_merge_brought_in_is_refused(repo, capsys):
     repo.write({"README.md": "ours\n"})
     repo.commit()
@@ -435,7 +477,7 @@ def test_the_commit_counts_and_not_the_folder(repo, capsys):
                 "localm/plugins/gui/static/app/loose.js": None})
     assert len(repo.upload(capsys)[1]) == 3
     repo.git("checkout", "-q", "-f", clean)
-    assert len(repo.upload(capsys, "work")[1]) == 3
+    assert len(repo.upload(capsys, repo.git("rev-parse", "work"))[1]) == 3
 
 
 def test_the_release_manifest_is_judged_by_the_commit(repo, capsys):
@@ -552,6 +594,34 @@ def test_a_secret_in_a_merge_of_a_file_git_calls_binary_is_refused(repo, capsys)
     repo.commit()
     code, found, _ = repo.upload(capsys)
     assert code == 1 and len(found) == 1 and f"commit {merge[:9]}: d.txt: disclosure" in found[0]
+
+
+@pytest.mark.parametrize("text", ["x\n" * 5000 + f"\0 {TOKEN}\n", f"\0 {TOKEN}\n"], ids=["far in", "at the start"])
+def test_a_secret_after_a_zero_byte_that_a_merge_adds_is_refused(repo, capsys, text):
+    repo.write({".gitattributes": "*.pdf diff\n"})
+    repo.commit()
+    repo.git("switch", "-qc", "side", "origin/master")
+    repo.write({"docs/side.md": "x\n"})
+    repo.commit()
+    repo.git("switch", "-q", "work")
+    repo.git("merge", "-q", "--no-commit", "--no-ff", "side")
+    repo.write({"doc.pdf": text})
+    merge = repo.commit("merged")
+    repo.write({"doc.pdf": None})
+    repo.commit()
+    code, found, _ = repo.upload(capsys)
+    assert code == 1 and len(found) == 1 and f"commit {merge[:9]}: doc.pdf: disclosure" in found[0]
+
+
+def test_a_symbolic_link_is_read_as_git_stores_it(repo, capsys):
+    try:
+        os.symlink(f"../{TOKEN}", repo.path / "docs" / "link")
+    except OSError:
+        pytest.skip("this account may not make symbolic links")
+    repo.git("config", "core.symlinks", "true")
+    repo.commit()
+    found = [f for f in repo.upload(capsys)[1] if not f.startswith("commit ")]
+    assert len(found) == 1 and found == repo.everything(capsys)[1]
 
 
 def test_a_merge_that_drops_a_binary_file_is_uploaded(repo, capsys):

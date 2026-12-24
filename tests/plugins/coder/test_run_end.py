@@ -917,3 +917,23 @@ def test_a_failed_test_stays_open_when_the_check_cannot_start(tmp_path):
     agent, answer, _ = _go(tmp_path, [_RUN, *["Red."] * 4], "run the tests", {"calc.py": _WRONG, "test_calc.py": _TEST},
                            verify_cmd=["npm-is-not-there", "test"])
     assert not agent.last_run_ok and "[tests fail: test_add in test_calc.py" in answer, answer
+
+
+_SILENT = "verification command timed out: no output for 600s"
+
+
+@pytest.mark.parametrize("check, outcome, refusal, note", [
+    ("ruff check .", {"stopped": True}, None, "[not finished: your check \"ruff check .\" did not finish"),
+    ("pytest -q", {"stopped": True}, None, "[the tests did not finish: stopped after 600 s without output]"),
+    ("pytest -q", {"cancelled": True}, None, ""),
+    ("pytest -q", {}, "nobody allowed it", "[not tested: running the project's checks was not allowed]")])
+def test_only_a_refused_check_is_called_not_allowed(tmp_path, monkeypatch, check, outcome, refusal, note):
+    from localm.plugins.coder import verify
+    from localm.plugins.coder.agent import Agent
+    monkeypatch.setattr(verify, "run_verify", lambda *a, **k: verify.VerifyOutcome(124, _SILENT, **outcome))
+    monkeypatch.setattr(Agent, "_verify_refusal", lambda *a, **k: refusal)
+    agent, answer, _ = _go(tmp_path, [_write("notes\n", "notes.txt"), *["Written."] * 3], "write notes.txt",
+                           verify_cmd=check)
+    assert agent.last_verify_state == "inconclusive" and note in answer, answer
+    assert ("not allowed" in answer) == bool(refusal), answer
+    assert bool(agent._run_end.tests()["why"]) == bool(refusal)

@@ -253,7 +253,8 @@ test("the local choice in the peer dialog shows the warning of the local model",
   assert.equal(shown(w), WARNING);
 });
 
-const NOTE_EN = readFileSync(join(STATIC, "app", "i18n-en.js"), "utf-8").match(/"models\.bundledCodeNote": "((?:[^"\\]|\\.)*)"/)[1].replace(/\\'/g, "'");
+const NOTE_EN = JSON.parse(readFileSync(join(STATIC, "app", "remedies.js"), "utf-8")
+  .match(/"models\.bundledCodeNote", "says": \[\s*("(?:[^"\\]|\\.)*")/)[1]) + ".";
 const DE = JSON.parse(readFileSync(join(STATIC, "i18n", "de.json"), "utf-8"));
 
 test("a notice that is showing is written again in the new language", async () => {

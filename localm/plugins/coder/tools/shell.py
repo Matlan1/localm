@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Optional, Union
 
 from localm.pathsafe import is_unc_or_device_path
+from .. import languages
 from ..pyenv import find_any_python, find_project_python
 from .base import (
     ToolResult,
@@ -1049,7 +1050,7 @@ def _append_caller_args(cmd: list[str], args: list[str]) -> list[str]:
 
 _PYTHON_PROJECT_FILES = ("pyproject.toml", "setup.py", "setup.cfg", "tox.ini",
                          "pytest.ini", "conftest.py", "Pipfile")
-_PY_SCAN_SKIP = {"node_modules", "venv", "env", "build", "dist", "target", "__pycache__"}
+_PY_SCAN_SKIP = languages.folders("python_files")
 
 
 def _has_py_file(folder: Path, depth: int) -> bool:
@@ -1207,7 +1208,7 @@ def _detect_test(cwd: Path) -> tuple[str, Any]:
     return "none", _no_runner_message(cwd)
 
 
-_JS_TEST_SUFFIXES = (".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx")
+_JS_TEST_SUFFIXES = languages.endings("tests", "js")
 
 
 def _file_language(name: str) -> Optional[str]:

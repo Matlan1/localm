@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
 
+from . import languages
 from .testrunners import TEST_IDLE_TIMEOUT_S
 
 # A line that asserts something, in the test styles of Python and JavaScript.
@@ -42,17 +43,16 @@ _DISABLER = re.compile(
 # An option that picks some of the tests; the word after it is its value.
 _PICKS = re.compile(r"-[kmt]|--(?:lf|last-failed|ff|failed-first|sw|stepwise|deselect|grep|filter"
                     r"|testNamePattern|test-name-pattern)(?:=.*)?")
-_JS_TEST_NAME = re.compile(r"\.(?:test|spec)\.(?:js|mjs|cjs|jsx|ts|tsx)$")
+_JS_TEST_NAME = re.compile(
+    r"\.(?:test|spec)(?:" + "|".join(map(re.escape, languages.endings("tests", "js"))) + ")$")
 
 _MAX_SHOWN = 5
 _MAX_COVERING_PER_FILE = 15
 _MAX_TEST_FILES_SCANNED = 5000
 _MAX_TEST_BYTES = 400_000
-_SKIPPED_DIRS = frozenset({
-    ".git", "node_modules", "__pycache__", ".venv", "venv", "env", "build", "dist",
-    "target", ".localcoder", ".pytest_cache", ".tox", ".mypy_cache"})
-_CODE_SUFFIXES = {".py": "python", ".js": "js", ".mjs": "js", ".cjs": "js",
-                  ".jsx": "js", ".ts": "js", ".tsx": "js"}
+_SKIPPED_DIRS = languages.folders("session_tests", ".localcoder")
+_CODE_SUFFIXES = {ending: family for family in ("python", "js")
+                  for ending in languages.endings("tests", family)}
 # The code, test and configuration files whose change outdates a test run.
 _COUNTED = re.compile(
     r"\.(?:pyi?|[mc]?[jt]sx?|vue|svelte|go|rs|java|kts?|scala|groovy|gradle|cs|fs|vb|cc?|cpp|hh?|hpp|rb|php"

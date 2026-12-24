@@ -123,7 +123,7 @@ def test_failed_restore_is_named_in_the_note(tmp_path):
 
 def test_missing_verify_program_is_could_not_run(tmp_path):
     from localm.plugins.coder.verify import launch_failed, run_verify
-    out = run_verify("nosuchprog_xyz --check", tmp_path, timeout=20)
+    out = run_verify("nosuchprog_xyz --check", tmp_path)
     assert out[0] == 125 and launch_failed(out)
     assert "nosuchprog_xyz" in out[1]
 
@@ -132,9 +132,9 @@ def test_existing_and_builtin_verify_commands_still_run(tmp_path):
     import sys
     from localm.plugins.coder.verify import launch_failed, run_verify
     py = f'"{sys.executable}" -c "raise SystemExit(3)"'
-    out = run_verify(py, tmp_path, timeout=60)
+    out = run_verify(py, tmp_path)
     assert out[0] == 3 and not launch_failed(out)
-    out = run_verify("echo hi", tmp_path, timeout=60)
+    out = run_verify("echo hi", tmp_path)
     assert out[0] == 0 and not launch_failed(out)
 
 

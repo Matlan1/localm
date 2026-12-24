@@ -140,10 +140,10 @@ class TestGoalVerifyTimeout:
 
         exc = _timeout_exc(output="1 passed\n2 running", stderr="slow fixture")
         with patch_launch(side_effect=exc):
-            code, output = cli._run_verify("slow-command", tmp_path, timeout=30)
+            code, output = cli._run_verify("slow-command", tmp_path)
 
         assert code == 124
-        assert "timed out after 30s" in output
+        assert "timed out: no output for 600s" in output
         assert "2 running" in output
         assert "STDERR:" in output and "slow fixture" in output
 
@@ -151,10 +151,10 @@ class TestGoalVerifyTimeout:
         import localm.plugins.coder.cli as cli
 
         with patch_launch(side_effect=_timeout_exc()):
-            code, output = cli._run_verify("slow-command", tmp_path, timeout=30)
+            code, output = cli._run_verify("slow-command", tmp_path)
 
         assert code == 124
-        assert "timed out after 30s" in output
+        assert "timed out: no output for 600s" in output
         assert "partial output" not in output
 
     def test_command_not_found_reports_failure_not_a_crash(self, tmp_path):
