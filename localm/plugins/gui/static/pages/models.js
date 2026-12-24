@@ -3108,7 +3108,7 @@ export async function updatePartsCheck() {
     if (away && !notes.some((note) => note.includes(away))) notes.push(`${away} ${t("said.runtimeCardBack")}`);
     if ($("update-parts-steps-head")) $("update-parts-steps-head").hidden = !notes.length;
     if ($("update-parts-steps")) $("update-parts-steps").replaceChildren(...notes.map(item));
-    if (kept && mayDo("settings")) $("update-parts-steps")?.appendChild(_updateKeptRuntime(kept.backend));
+    if (kept && mayDo("settings")) $("update-parts-steps")?.appendChild(_updateKeptRuntime());
   } catch (e) {
     block.hidden = true;
     console.warn("could not read the installed parts:", e);
@@ -3117,13 +3117,18 @@ export async function updatePartsCheck() {
 window.__localmPartsCheck = updatePartsCheck;
 onLanguageReload(() => { if ($("app-parts-block")?.hidden === false) updatePartsCheck(); });
 
-/** The button that updates the *backend* runtime an update kept. */
-function _updateKeptRuntime(backend) {
+let _keptUpdating = false;
+
+/** The button that updates the runtime an update kept. */
+function _updateKeptRuntime() {
   const btn = el("button", "btn-secondary", t("settings.parts.updateRuntime"));
+  btn.disabled = _keptUpdating;
   btn.onclick = async () => {
-    btn.disabled = true;
+    btn.disabled = _keptUpdating = true;
     $("runtime-update-status")?.scrollIntoView?.({ block: "center" });
-    await runtimeProvision(backend, "");
+    // No backend named: the installed one, and the recorded choice stays.
+    await runtimeProvision("", "");
+    _keptUpdating = false;
     await updatePartsCheck();
   };
   return btn;

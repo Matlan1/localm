@@ -545,6 +545,22 @@ def test_the_page_looks_again_once_a_setup_has_ended(page):
     assert page.get()["needed"] is None and page.get()["running"] is None
 
 
+def test_the_page_looks_again_once_the_runtime_was_changed_by_hand(page, pc, monkeypatch):
+    updating = []
+    monkeypatch.setattr(jobmanager.JobManager, "has_running", lambda self, kind: kind in updating)
+    assert page.judged()["needed"] and page.judged()["needed"]
+    assert len(page.asked) == 1
+    updating.append("runtime-update")
+    (pc.lib / ".localm-backend").write_text("amd-rocm b2", encoding="utf-8")
+    page.answer["needed"] = None
+    assert page.judged()["needed"] and len(page.asked) == 1
+    updating.clear()
+    assert page.judged()["needed"] is None and len(page.asked) == 2
+    monkeypatch.setattr(sl, "pinned_tag", lambda: "b1")
+    page.judged()
+    assert len(page.asked) == 3
+
+
 @pytest.mark.parametrize("kind, status, last", [
     ("setup-card", "failed", ("prepare", "pytorch")), ("comfy-update", "interrupted", ("exchange", "comfyui")),
     ("setup-card", "cancelled", None)])

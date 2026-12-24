@@ -22,7 +22,7 @@ async function page(s, posted = { status: "started" }, also = {}) {
   const reply = (body, ok = true) => ({ ok, status: ok ? 200 : 503, statusText: "",
     json: async () => body, text: async () => JSON.stringify(body), headers: new Map() });
   out.w = loadAppWithPages({ fetchImpl: async (url, init) => {
-    if (also[url]) return reply(typeof also[url] === "function" ? also[url](init) : also[url]);
+    if (also[url]) return reply(typeof also[url] === "function" ? await also[url](init) : also[url]);
     if (String(url) !== "/api/setup-card") return reply({ notices: [] });
     if (init?.method !== "POST") return reply(out.s);
     out.posts.push(JSON.parse(init.body));
@@ -176,8 +176,7 @@ const parts = (note, back) => ({ consistent: true, problems: [], last_steps: not
 
 test("a runtime kept without its card is updated here once the card is back", async () => {
   const sent = [];
-  const also = { "/api/update/parts": parts(NOTE + "\nkept your PyTorch 2.9", false),
-    "/api/runtime/update": (init) => { sent.push(JSON.parse(init.body)); return { job_id: "j" }; } };
+  const also = { "/api/update/parts": parts(NOTE + "\nkept your PyTorch 2.9", false) };
   const p = await page(state(), undefined, also);
   const steps = p.box("update-parts-steps");
   await p.w.updatePartsCheck();
@@ -189,8 +188,15 @@ test("a runtime kept without its card is updated here once the card is back", as
     assert.equal(p.box("app-parts-block").hidden, false);
     assert.equal(steps.textContent, `${KEPT} Once the card is back, update it here.Update the runtime`);
   }
+  let end;
+  also["/api/runtime/update"] = (init) => { sent.push(JSON.parse(init.body)); return new Promise((r) => { end = r; }); };
   await p.press("Update the runtime", steps);
-  assert.deepEqual(sent, [{ backend: "cuda" }]);
+  await p.w.updatePartsCheck();
+  await p.press("Update the runtime", steps);
+  assert.deepEqual(sent, [{}]);
+  end({ job_id: "j" });
+  for (let i = 0; i < 50 && steps.querySelector("button").disabled; i++) await new Promise((r) => setTimeout(r, 5));
+  assert.equal(steps.querySelector("button").disabled, false);
   p.w.setRights({ may: { settings: false } });
   await p.w.updatePartsCheck();
   assert.deepEqual(buttons(steps), []);

@@ -256,13 +256,14 @@ def installed_parts(root=None) -> dict:
 
 def _runtime_to_update(root: Path) -> Optional[dict]:
     from localm import hwdetect, setup_llama, updater_runtime
+    from localm.setup_llama.card_family import _BACKEND_MAKER
     lib = updater_runtime.runtime_lib(root)
     kept = updater_runtime.kept_runtime(lib)
     if not kept or (kept["why"], kept["backend"], kept["kept"]) != (
             updater_runtime.NO_CARD, setup_llama._provisioned_backend(lib), setup_llama._provisioned_build(lib)):
         return None
     det = hwdetect.detect()
-    back = (det.probe_ok and hwdetect.separate_card_vendors(det)
+    back = (det.probe_ok and _BACKEND_MAKER.get(kept["backend"]) in hwdetect.separate_card_vendors(det)
             and not setup_llama.foreign_build(kept["backend"], det))
     return {"backend": kept["backend"], "build": kept["kept"]} if back else None
 
@@ -285,15 +286,19 @@ def _last_steps(version: Optional[str], root=None) -> list:
     recorded under another localm version than *version*, or naming another install
     than *root* (a data folder two installs share), is left out; one that names no
     version or no install (written by an older build) is kept. A note both parts
-    recorded (a rollback) is listed once."""
+    recorded (a rollback) is listed once; the one about a runtime kept while its card was
+    away goes with that runtime."""
     import time
     out = []
     try:
         from localm import updater, updater_components, updater_runtime
         update = updater.last_result()
         if update:
+            kept = updater_runtime.kept_runtime(updater_runtime.runtime_lib(root or updater.repo_root()))
+            away = bool(kept) and kept["why"] == updater_runtime.NO_CARD
+            notes = [n for n in map(str, update.get("notes") or ()) if away or updater_runtime.NO_CARD not in n]
             update = dict(update, note="\n".join([str(update.get("note") or ""),
-                                                 *map(str, update.get("notes") or ())]).strip())
+                                                 *notes]).strip())
         for part, st in (("update", update),
                          ("runtime", updater_runtime.last_status()),
                          ("components", updater_components.last_status())):

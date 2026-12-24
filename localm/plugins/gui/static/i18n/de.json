@@ -4455,7 +4455,7 @@
   "said.netNoCheck": "Der Netzwerkzugriff ist ausgeschaltet, deshalb hat LocaLM nicht nachgesehen.",
   "said.noRuntime": "Die Laufzeit ist nicht installiert, deshalb läuft kein Modell.",
   "said.runtimeCardAway": "Die Laufzeit für Modelle ({backend}, {name}) wurde nicht aktualisiert: Ihre Grafikkarte war nicht im PC.",
-  "said.runtimeCardBack": "Sobald die Karte wieder da ist, aktualisieren Sie sie hier.",
+  "said.runtimeCardBack": "Sobald die Karte wieder da ist, aktualisieren Sie die Laufzeit hier.",
   "said.newerModel": "Das Modell wurde nicht geladen: Es ist neuer als die installierte Laufzeit, die selbst funktioniert.",
   "said.partsMissing": "Von diesem Modell fehlen Dateien: {any}.",
   "said.browserExtra": "Die Pakete, die das Browser-Plugin braucht, sind nicht installiert.",
