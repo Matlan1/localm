@@ -240,12 +240,24 @@ def test_one_offer_starts_one_run(tmp_path):
     assert not session.keep_fixing(offer) and not session.keep_fixing("")
 
 
+def test_an_old_offer_starts_nothing_after_a_newer_one(tmp_path):
+    session = _session(tmp_path, [_RUN, "Red.", *["I cannot."] * 6])
+    first = session._fix_id
+    assert session.keep_fixing(first)
+    _settled(session)
+    assert session._fix_id not in (None, first)
+    assert not session.keep_fixing(first) and not session.keep_fixing("")
+    assert not session.busy
+
+
 def test_a_new_message_takes_the_offer_back(tmp_path):
     session = _session(tmp_path, [_RUN, "Red.", "Four."])
     offer = _offers(session)[0][0]
     session.send_message("what is 2 + 2?")
     _settled(session)
     assert _offers(session) == [(offer, False), (None, False)]
+    order = [e["type"] for e in session.history if e["type"] in ("final", "keep_fixing", "user")]
+    assert order == ["user", "final", "keep_fixing", "keep_fixing", "user", "final"]
     assert not session.keep_fixing(offer)
 
 
