@@ -113,6 +113,7 @@ def _embed_fn():
         def _embed(texts):
             with native_console_paused():
                 return emb.embed(texts)
+        _embed.english_only = emb.english_only
         return _embed
     except Exception:                                          # noqa: BLE001
         # Best effort. Reported rather than swallowed, so a vectorless save is

@@ -3761,6 +3761,7 @@ const MEMORY_DEGRADE_LABELS = {
   no_vectors: "chat.memoryChip.noVectors",
   low_coverage: "chat.memoryChip.lowCoverage",
   dim_mismatch: "chat.memoryChip.dimMismatch",
+  model_language: "chat.memoryChip.modelLanguage",
   query_embed_failed: "chat.memoryChip.queryEmbedFailed",
 };
 

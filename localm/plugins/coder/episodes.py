@@ -43,7 +43,6 @@ import contextlib
 import hashlib
 import json
 import math
-import re
 import time
 from dataclasses import asdict, dataclass, field
 from difflib import SequenceMatcher
@@ -55,6 +54,7 @@ from localm.jsonl import (UNDECODED_BYTE, append_lines, dumps_line, read_lines,
 from localm.storekit import NamespaceLockRegistry, atomic_write, store_lock
 
 from localm.textguard import compose, compose_join, untrusted_span
+from localm.textlang import language_of, own_small_words
 
 # Cap on the per-project log. At the cap the LEAST VALUABLE episode is dropped,
 # not the oldest (see _episode_value), and it is archived first (see _archive).
@@ -95,14 +95,15 @@ _STOPWORDS = frozenset(
     "this to too under up us very was we were what when where which who will with "
     "would you your".split()
 )
-_WORD_RE = re.compile(r"[a-z0-9]+")
 
 
 def _content_tokens(text: str) -> str:
-    """Lowercased content words (stopwords removed), space-joined, for the lexical
-    relevance gate. Empty when *text* is all stopwords/punctuation."""
-    return " ".join(t for t in _WORD_RE.findall((text or "").lower())
-                    if t not in _STOPWORDS)
+    """Lowercased content words (stopwords and the small words of the language *text* is
+    in removed), space-joined, for the lexical relevance gate; an underscore separates
+    words. Empty when *text* is all stopwords/punctuation."""
+    from localm.rag.bm25 import tokenize
+    small = _STOPWORDS | own_small_words(text)
+    return " ".join(t for t in tokenize((text or "").replace("_", " ")) if t not in small)
 
 
 def _embed_fn():
@@ -611,12 +612,18 @@ class EpisodeStore:
             except Exception:
                 qv = None
             evs = self._vectors(texts, ef) if qv else None
+            from localm.memory.store import english_only
+            foreign = [english_only(ef) and language_of(t) not in (None, "en")
+                       for t in [task, *texts]]
+            if foreign[0]:
+                evs = None
             if evs and all(len(v) == len(qv) for v in evs if v):
                 # Reuse the memory library's cosine. Guarded so a missing or
                 # renamed helper degrades recall to lexical-only instead of raising.
                 try:
                     from localm.memory.store import _cosine
-                    cos = [(_cosine(qv, v) if v else 0.0) for v in evs]
+                    cos = [(_cosine(qv, v) if v and not other else 0.0)
+                           for v, other in zip(evs, foreign[1:], strict=True)]
                 except Exception:
                     cos = []
 

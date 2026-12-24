@@ -2713,6 +2713,7 @@ export const I18N_EN = {
   "chat.memoryChip.noVectors": "keyword match only - memories not embedded yet",
   "chat.memoryChip.lowCoverage": "partial semantic match - some memories not embedded yet",
   "chat.memoryChip.dimMismatch": "keyword match only - the embedding model changed",
+  "chat.memoryChip.modelLanguage": "keyword match only - the search model understands English only",
   "chat.memoryChip.queryEmbedFailed": "keyword match only - could not embed this message",
   "chat.memoryChip.used.one": "{count} remembered fact used for this reply",
   "chat.memoryChip.used.other": "{count} remembered facts used for this reply",

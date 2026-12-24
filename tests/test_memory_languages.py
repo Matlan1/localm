@@ -1,0 +1,116 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Facts in German, French and Spanish: small words make no fact fit, a shared real word
+does, and a search model made for English does not decide about them."""
+
+from __future__ import annotations
+
+import pytest
+
+from localm.inference.embedder import is_english_only
+from localm.memory import DeferredEmbed, MemoryRecord, MemoryStore
+from localm.memory.store import english_only
+from localm.plugins.coder.episodes import Episode, EpisodeStore
+
+FACTS = {
+    "en": ["I drive my car to work every day", "My son is allergic to nuts", "The war walk with my dad is in May",
+           "The plumber who did our boiler is called Pete", "I play the cello on Thursday evenings"],
+    "de": ["Ich habe seit 2018 eine Schilddr\u00fcsenunterfunktion", "Mein Zahnarzt ist in der Bahnhofstra\u00dfe",
+           "Die Kaltmiete f\u00fcr unsere Wohnung ist 940 Euro", "Ich singe am Montag im Kirchenchor",
+           "Meine Schwester Katrin heiratet im Mai und ich bin dabei"],
+    "fr": ["Je range ma Ventoline dans mon sac \u00e0 main", "Mon p\u00e8re a \u00e9t\u00e9 op\u00e9r\u00e9 de la hanche",
+           "Nous avons une petite maison \u00e0 Clisson", "Je ne mange plus de viande depuis deux ans",
+           "Le code du portail est derri\u00e8re la photo"],
+    "es": ["Mi perra Canela le tiene miedo a los petardos", "Tengo la tensi\u00f3n alta y tomo enalapril",
+           "Mi hija Luc\u00eda estudia en Salamanca", "Los domingos salgo en bici con el club",
+           "La llave est\u00e1 con la vecina del catorce"],
+}
+
+
+class _Alike:
+    """A search model to which all texts look alike."""
+
+    def __init__(self, english):
+        self.english_only = english
+
+    def embed(self, texts):
+        return [[1.0, 0.1] for _ in texts]
+
+
+def _store(tmp_path, lang, embed_fn=None):
+    store = MemoryStore("p", "chat", root=tmp_path / lang)
+    store.replace([MemoryRecord(text=t, source="user") for t in FACTS[lang]], embed_fn=embed_fn)
+    return store
+
+
+def _found(store, question, embed_fn=None, diagnostics=None):
+    return [r.text for r in store.recall(question, embed_fn=embed_fn, diagnostics=diagnostics)]
+
+
+UNRELATED = [("de", "Schreibe ein Gedicht \u00fcber den Herbst und die Bl\u00e4tter"), ("de", "Erz\u00e4hl mir einen Witz"),
+             ("fr", "Explique-moi la photosynth\u00e8se et comment \u00e7a marche dans une plante"),
+             ("fr", "Raconte-moi une blague"), ("es", "Escribe un poema sobre el oto\u00f1o y las hojas para la clase"),
+             ("es", "Cu\u00e9ntame un chiste")]
+ASKED = [("de", "Wann ist mein Zahnarzttermin?", 1), ("de", "seit wann hab ich das mit der Schilddr\u00fcse?", 0),
+         ("de", "Kaltmiete?", 2), ("de", "Was schenke ich Katrin?", 4), ("fr", "o\u00f9 est ma Ventoline ?", 0),
+         ("fr", "Code portail", 4), ("es", "\u00bfqu\u00e9 hago con Canela si hay petardos?", 0), ("es", "\u00bfla llave?", 4),
+         ("en", "Is my car insured?", 0), ("en", "What can I cook for my son?", 1), ("en", "When is the war walk?", 2)]
+
+
+@pytest.mark.parametrize("model", [None, _Alike(True)])
+@pytest.mark.parametrize("lang, message", UNRELATED)
+def test_an_unrelated_message_gets_no_fact(tmp_path, lang, message, model):
+    embed_fn = model and model.embed
+    assert _found(_store(tmp_path, lang, embed_fn), message, embed_fn) == []
+
+
+@pytest.mark.parametrize("model", [None, _Alike(True)])
+@pytest.mark.parametrize("lang, question, fact", ASKED)
+def test_a_question_that_shares_a_real_word_finds_its_fact(tmp_path, lang, question, fact, model):
+    embed_fn = model and model.embed
+    assert FACTS[lang][fact] in _found(_store(tmp_path, lang, embed_fn), question, embed_fn)
+
+
+def test_the_reply_is_told_why_only_words_were_searched(tmp_path):
+    model, told = _Alike(True), {}
+    store = _store(tmp_path, "de", model.embed)
+    _found(store, "Was koche ich heute f\u00fcr meine Schwester?", model.embed, told)
+    assert told["degrade_reason"] == "model_language"
+    _found(_store(tmp_path, "en", model.embed), "What should I cook for my son today?", model.embed, told)
+    assert told["degrade_reason"] is None
+
+
+def test_a_model_for_many_languages_still_decides(tmp_path):
+    model, told = _Alike(False), {}
+    store = _store(tmp_path, "de", model.embed)
+    assert _found(store, "Schreibe ein Gedicht \u00fcber den Herbst und die Bl\u00e4tter", model.embed, told)
+    assert told["degrade_reason"] is None
+
+
+def test_learning_compares_no_german_fact_by_an_english_model(tmp_path):
+    for english, near in ((True, -1), (False, 0)):
+        model = _Alike(english)
+        store = _store(tmp_path / str(english), "de", model.embed)
+        deferred = DeferredEmbed(lambda model=model: model.embed)
+        assert store.semantic_nearest("Ich bin nach M\u00fcnchen gezogen und wohne jetzt dort", store.all(), deferred)[0] == near
+
+
+def test_which_models_understand_only_english():
+    assert [is_english_only(p) for p in ("/m/bge-small-en-v1.5-q4_k_m.gguf", "/m/nomic-embed-text-v1.5.Q4_K_M.gguf",
+                                         "/m/gte-base-en-v1.5.gguf")] == [True] * 3
+    assert [is_english_only(p) for p in ("/m/embeddinggemma-300M-Q8_0.gguf", "/m/bge-m3-Q4_K_M.gguf",
+                                         "/en/multilingual-e5-small.gguf", "/m/qwen-encoder.gguf", "")] == [False] * 5
+    assert english_only(_Alike(True).embed) and not english_only(_Alike(False).embed) and not english_only(None)
+
+
+def test_lessons_are_found_in_german_and_russian_and_not_by_small_words(tmp_path, monkeypatch):
+    monkeypatch.setattr("localm.plugins.coder.episodes._embed_fn", lambda: None)
+    store = EpisodeStore(tmp_path)
+    for task, lesson in (("Die Pr\u00fcfung f\u00fcr die Rechnungen ist zu langsam", "Rechnungen im Block pr\u00fcfen, nicht einzeln"),
+                         ("\u0418\u0441\u043f\u0440\u0430\u0432\u0438\u0442\u044c \u043e\u0442\u0447\u0435\u0442 \u0437\u0430 \u043c\u0430\u0439", "\u041e\u0442\u0447\u0435\u0442 \u0431\u0435\u0440\u0435\u0442 \u0434\u0430\u0442\u044b \u0438\u0437 \u043a\u0430\u043b\u0435\u043d\u0434\u0430\u0440\u044f"),
+                         ("load_config fails on a missing file", "load_config needs a default path")):
+        store.add(Episode(task=task, lesson=lesson))
+    first = [e.task[:12] for e in store.recall("Warum ist die Pr\u00fcfung der Rechnungen so langsam?")]
+    assert first == ["Die Pr\u00fcfung f"]
+    assert len(store.recall("\u043e\u0442\u0447\u0435\u0442 \u0437\u0430 \u043c\u0430\u0439")) == 1
+    assert store.recall("Kannst du mir bitte erkl\u00e4ren, was das hier ist und wie es geht?") == []
+    assert len(store.recall("load config is broken")) == 1

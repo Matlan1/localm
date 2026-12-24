@@ -1620,6 +1620,7 @@ When a chat uses memories, the reply has the header `X-Localm-Memory` with JSON 
 | `embedder_failed` | The embedding model is installed but could not be loaded |
 | `no_vectors`, `low_coverage` | None, or too few, of the memories are prepared for search by meaning yet |
 | `dim_mismatch` | The embedding model changed |
+| `model_language` | The embedding model was made for English, and the message is in German, French or Spanish |
 | `query_embed_failed` | This message could not be embedded |
 
 `saved` says what became of a "remember this". It is `{"text", "status"}`, or `{"status", "facts": [...]}` for several facts.
