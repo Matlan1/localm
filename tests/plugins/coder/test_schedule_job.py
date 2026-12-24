@@ -97,12 +97,17 @@ def test_a_time_it_cannot_keep_is_refused_in_words(words):
     ("cron", "0 9 * * 7", {"kind": "weekly", "time": "09:00", "days": [6]}),
     ("cron", "0 9 * * 0-6", {"kind": "daily", "time": "09:00"}),
     ("cron", "* * * * *", {"kind": "minutes", "minutes": 1}), ("cron", "*/1 * * * *", {"kind": "minutes", "minutes": 1}),
-    ("cron", "0 9 * * xyz", {"kind": "other", "schedule": "0 9 * * xyz"}),
     ("cron", "*/5 9-17 * * 1-5", {"kind": "other", "schedule": "*/5 9-17 * * 1-5"}),
     ("cron", "0 9 1 * 1", {"kind": "other", "schedule": "0 9 1 * 1"}),
 ])
 def test_the_card_reads_any_time_line(kind, schedule, said):
     assert when(Job(name="n", prompt="p", schedule_kind=kind, schedule=schedule)) == said
+
+
+def test_a_time_line_nobody_can_read_is_shown_as_it_is():
+    job = Job(name="n", prompt="p", schedule_kind="cron", schedule="0 9 * * *")
+    job.schedule = "0 9 * * xyz"
+    assert when(job) == {"kind": "other", "schedule": "0 9 * * xyz"}
 
 
 @pytest.mark.parametrize("sentence", [
