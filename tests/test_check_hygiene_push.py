@@ -482,21 +482,36 @@ def test_a_manifest_ahead_of_the_branch_stops_no_upload(repo, capsys, monkeypatc
     assert repo.upload(capsys)[1] == ["docs/loose.md: not listed"]
 
 
-@pytest.mark.parametrize("why", ["script changed", "running script is another", "no origin/master"])
+@pytest.mark.parametrize("why", ["the branch changes the check", "no common start with origin/master"])
 def test_everything_is_checked_when_there_is_nothing_to_compare_with(repo, capsys, why):
     repo.write({"README.md": f"{DASH}\n"})
     repo.publish(repo.commit("a mistake that is on master already"))
     repo.write({"docs/new.md": "x\n"})
     script = repo.path / "scripts" / "check_hygiene.py"
-    if why == "script changed":
+    if "changes the check" in why:
         script.write_bytes(script.read_bytes() + b"# more\n")
     repo.commit()
-    if why == "running script is another":
-        script.write_bytes(script.read_bytes() + b"# more\n")
-    if why == "no origin/master":
+    if "origin/master" in why:
         repo.git("update-ref", "-d", "refs/remotes/origin/master")
     code, found, err = repo.upload(capsys)
-    assert code == 1 and "whole tree" in err and "README.md:1" in found[0]
+    assert code == 1 and "whole tree" in err and why in err and "README.md:1" in found[0]
+
+
+def test_an_older_branch_is_checked_for_what_it_changes(repo, capsys):
+    repo.write({"scripts/check_hygiene.py": "print('old')\n", "docs/there.md": f"{DASH}\n"})
+    repo.publish(repo.commit("an older check and a mistake on master"))
+    repo.write({"README.md": "Other.\n"})
+    repo.commit()
+    code, found, err = repo.upload(capsys)
+    assert code == 0 and found == [] and "whole tree" not in err
+    for name, files in MISTAKES.items():
+        repo.git("switch", "-qfC", "work", "origin/master")
+        repo.write(files)
+        repo.commit()
+        code, found, err = repo.upload(capsys)
+        assert code == 1 and found and "whole tree" not in err, name
+        full = set(repo.everything(capsys)[1])
+        assert full - {f for f in found} == {"docs/there.md:1: em-dash (U+2014) not allowed"}, name
 
 
 def test_the_whole_tree_of_a_commit_is_checked_in_workers_too(repo, capsys):
@@ -592,16 +607,6 @@ def test_a_replaced_commit_does_not_hide_a_secret(repo, capsys):
     repo.git("replace", bad, "origin/master")
     code, found, _ = repo.upload(capsys)
     assert code == 1 and "docs/a.md: disclosure" in found[0]
-
-
-def test_other_line_ends_of_the_script_on_disk_change_nothing(repo, capsys):
-    repo.git("config", "core.autocrlf", "true")
-    script = repo.path / "scripts" / "check_hygiene.py"
-    script.write_bytes(script.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
-    repo.write({"README.md": "Other.\n"})
-    repo.commit()
-    code, _, err = repo.upload(capsys)
-    assert code == 0 and "whole tree" not in err
 
 
 def test_an_upload_git_cannot_answer_for_is_refused(repo, capsys):
@@ -708,8 +713,11 @@ def test_an_older_branch_is_checked_by_the_script_of_the_main_checkout(repo):
         for args in (("add", "-A"), ("commit", "-qm", "x")):
             subprocess.run(["git", *args], cwd=other, check=True)
     commit({"scripts/check_hygiene.py": "print('old')\n"})
+    repo.publish(repo.git("rev-parse", "older"))
+    commit({"README.md": "Other.\n"})
     r = push(repo, "origin", "older", cwd=other)
     assert r.returncode == 0 and "Hygiene check passed." in r.stdout + r.stderr
+    assert "whole tree" not in r.stderr
     commit({"docs/a.md": f"{TOKEN}\n"})
     commit({"docs/a.md": "clean\n"})
     r = push(repo, "origin", "older", cwd=other)

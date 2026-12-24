@@ -2933,7 +2933,7 @@ def _run_checks(tracked: list[Path], workers: int) -> dict:
 
 # ---- --push: only what an upload changes -----------------------------------
 # T is the uploaded commit, M its merge-base with origin/master. Without an M, or when
-# the running script is not the one in both, every check runs over the whole of T.
+# this script differs between them, every check runs over the whole of T.
 _SCRIPT = "scripts/check_hygiene.py"
 _DIFF = ("diff-tree", "-r", "-c", "--root", "--no-renames", "--diff-filter=d")
 
@@ -3111,13 +3111,13 @@ def _check_upload(lines: str, workers: int, strict: bool) -> int:
             if not tracked:
                 raise _GitFailed("it has no files")
             start = _git("merge-base", _COMMIT.commit, "origin/master")
-            running = _git_text("hash-object", "--path=" + _SCRIPT, str(Path(__file__).resolve()))
             if start is not None and start.returncode == 0:
                 base = _CommitFiles(start.stdout.strip())
-            if base is None or {c.blobs.get(_SCRIPT, ("", ""))[1]
-                                for c in (base, _COMMIT)} != {running.strip()}:
-                print(f"Hygiene: checking the whole tree of {sent[:9]} (no common start with "
-                      "origin/master, or the check itself is another one).", file=sys.stderr)
+            why = ("it has no common start with origin/master" if base is None else
+                   "the branch changes the check itself"
+                   if base.blobs.get(_SCRIPT) != _COMMIT.blobs.get(_SCRIPT) else "")
+            if why:
+                print(f"Hygiene: checking the whole tree of {sent[:9]}: {why}.", file=sys.stderr)
                 found = _run_checks(tracked, workers)
             else:
                 found = _check_changes(base)
