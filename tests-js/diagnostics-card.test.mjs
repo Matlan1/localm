@@ -595,10 +595,12 @@ test("Remove takes every name of the file and says it is removed only when it is
 });
 
 test("the buttons for the Models page and for the runtime go there", async () => {
-  const win = load();
+  const report = scanned([line("warn", "lost", { kind: "missing" }), line("warn", "no runtime", { kind: "runtime-missing" })]);
+  const { window: win } = loadAppWithPages({ fetchImpl: async (url) => (
+    { ok: true, status: 200, json: async () => (String(url) === "/api/doctor" ? report : {}) }) });
   const went = [];
   win.installRuntimeFromElsewhere = () => { went.push("runtime"); };
-  win.renderDoctorReport(scanned([line("warn", "lost", { kind: "missing" }), line("warn", "no runtime", { kind: "runtime-missing" })]));
+  win.renderDoctorReport(report);
   for (const b of buttons(win)) b.onclick();
   await later();
   assert.deepEqual(went, ["runtime"]);

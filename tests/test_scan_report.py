@@ -359,7 +359,7 @@ def test_a_result_another_scan_stored_meanwhile_is_not_overwritten(tmp_path, mon
     real = model_scan._with_loader_asked
 
     def _meanwhile(rec, p):
-        model_scan._store(["ae"], record)
+        model_scan._store(["ae"], load_registry(), record)
         return real(rec, p)
     monkeypatch.setattr(model_scan, "_with_loader_asked", _meanwhile)
     assert model_scan.scan_registered()[0][2]["verdict"] == shown
@@ -372,7 +372,7 @@ def test_a_finding_of_the_renewed_result_is_shown_before_an_unfinished_one_under
     _register("b", path)
     stamp = model_scan.file_stamp(path)
     unfinished = model_scan.result_record(ScanReport(path="x", incomplete=["stopped"]), stamp)
-    model_scan._store(["b"], unfinished)
+    model_scan._store(["b"], load_registry(), unfinished)
     monkeypatch.setattr(model_scan, "_check_unused",
                         lambda path, parts, report: report.findings.append(Finding("c", "medium", "unread")))
     assert model_scan.scan_registered()[0][2]["verdict"] == "findings"
@@ -531,7 +531,7 @@ def test_only_the_error_a_note_quotes_loses_its_command(tmp_path):
     name = "pip install me (localm scan it).gguf"
     entry = {"integrity": model_scan.result_record(ScanReport(path=name), None)}
     entry["integrity"].update(verdict="incomplete", incomplete=[f"{name}: it failed (needs a: `pip install a`)"],
-                              not_judged=[f"{name}: not checked (run 'localm setup-llama')"])
+                              not_judged=[f"{name}: not checked (run 'localm setup-llama')"], skipped=[SKIP_BAD_LLAMA])
     path = tmp_path / name
     path.write_bytes(b"x")
     entry["integrity"]["stamp"] = model_scan.file_stamp(path)
@@ -541,7 +541,7 @@ def test_only_the_error_a_note_quotes_loses_its_command(tmp_path):
     assert f"({name}: it failed (needs a))" in model_scan.pick_warning(entry, path, "m", page=True)
 
 
-def test_a_result_is_not_stored_on_a_name_that_has_another_file_by_now(tmp_path, monkeypatch):
+def test_a_result_is_not_stored_on_a_name_that_has_another_file_by_now(tmp_path, monkeypatch, loader_accepts):
     first, other = (write_gguf(tmp_path / f"{n}.gguf", basic_tensors()) for n in ("first", "other"))
     _register("a", first)
     model_scan.scan_registered()

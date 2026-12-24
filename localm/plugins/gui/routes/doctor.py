@@ -129,7 +129,7 @@ def _since_the_scan(model: dict, registry: dict) -> tuple[list, bool]:
     for name, entry in sorted(registry.items()):
         path = _entry_path(entry)
         same = isinstance(entry, dict) and entry.get("id") in model["ids"]
-        if not same and path != model["path"]:
+        if not same and not (path and Path(path) == Path(model["path"])):
             continue
         try:
             summary = model_scan.integrity_summary(entry, Path(path)) if path else None
@@ -161,9 +161,10 @@ def _page_of(line: dict, registry: Optional[dict], lists: bool) -> dict:
 
 
 def _for_page(report: dict, lists: bool) -> dict:
-    """*report* with the lines of the model scan as the page shows them (``_page_of``)."""
+    """*report* with the lines of the model scan as the page shows them (``_page_of``). A
+    registry that cannot be read is read as an empty one, so its state is asked as well."""
     registry: Optional[dict] = config.load_registry()
-    if not registry and config.registry_unreadable():
+    if not registry and config._read_json_state(config.REGISTRY_FILE, {})[1] == config.READ_UNREADABLE:
         registry = None
     checks = []
     for check in report["checks"]:

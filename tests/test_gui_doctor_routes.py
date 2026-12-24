@@ -478,9 +478,12 @@ def _planted(tmp_path, *names, file="m.gguf"):
     return d.build_report([d.check_model_integrity()])
 
 
-def test_the_line_follows_its_model_and_says_what_was_done_to_it(app, tmp_path):
+def test_the_line_follows_its_model_and_says_what_was_done_to_it(app, tmp_path, loader_accepts):
     from localm.config import update_registry
+    from localm.model_manager import model_scan
+    from tests.test_gguf_integrity_scan import _register, basic_tensors, write_gguf
     report = _planted(tmp_path, "m")
+    path = tmp_path / "m.gguf"
 
     def _line():
         page = _show(client, app, report)["checks"][0]["findings"][0]["page"]
@@ -492,14 +495,15 @@ def test_the_line_follows_its_model_and_says_what_was_done_to_it(app, tmp_path):
         assert _line() == (["now"], "", "model now")
         assert client.post("/api/models/integrity/keep", json={"model": "now"}).status_code == 200
         assert _line() == (["now"], "kept", "model now")
-        # Another entry of the file, its scanned one gone.
-        update_registry(lambda reg: (reg.update(other={**reg["now"], "id": "another"}), reg.pop("now"), None)[2])
+        # Another entry of the file, written another way, its scanned one gone.
+        update_registry(lambda reg: (reg.update(other={**reg["now"], "id": "another", "path": path.as_posix()}),
+                                     reg.pop("now"), None)[2])
         assert _line() == (["other"], "kept", "model other")
         update_registry(lambda reg: reg.clear())
         assert _line() == (["m"], "removed", "model m")
-        # The same path with a file in which nothing is found is another model.
-        _planted(tmp_path, "m")
-        update_registry(lambda reg: reg["m"].update(integrity={**reg["m"]["integrity"], "verdict": "clean", "findings": []}))
+        # Another entry of the same path, with a file in which nothing is found, is another model.
+        _register("m", write_gguf(tmp_path / "m.gguf", basic_tensors()))
+        model_scan.scan_registered()
         assert _line() == (["m"], "removed", "model m")
 
 
