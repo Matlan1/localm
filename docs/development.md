@@ -118,13 +118,14 @@ result of the matching `scripts/confirm_*_runtime.py`. For llama.cpp, see
 
 | Check | Runs |
 |---|---|
-| `python-pr-gate`, `python-pr-gate-windows` | The affected tests on Linux and on Windows, after the lock file, hygiene and ruff checks |
+| `Python PR gate, plan` | The lock file, hygiene and ruff checks, then the selection of the affected tests |
+| `Python PR gate, tests` | The affected tests on Linux and on Windows, split into up to five jobs for each |
 | `mutation-scope` | Decides which of the jobs below the change needs. A job it does not need does not start |
 | `lint` | ruff, basedpyright, and zizmor for the workflow files |
 | `gui-tests` | `npm test`, if the change touches the web page, its tests or a file they read |
 | `proxy-tests`, `voice-stack`, `optional-stacks` | The update proxy, the speech tests, and the tests that need PyTorch or another optional package, each if the change touches its files |
 | `mutation-test` | Mutation tests of the security modules, only with the label `mutation-test` |
-| `merge-policy` | The summary of the checks above |
+| `merge-policy` | The summary of the checks above. If a test job failed, its first line names the system, the job and the failed tests |
 
 A later push runs only the tests affected since the last finished run, those that failed, and those that have not passed yet. A
 change to a module that most tests import runs all tests that import it. The other jobs in the table stay green after a later push
@@ -133,8 +134,8 @@ that changes none of the files they look at, and do not start again.
 A change that touches only the project's own tools (`.github/` and the scripts that are not part of a release) or the docs runs their
 tests on Linux only.
 
-If a change affects every test file, for example a pytest hook in `tests/conftest.py`, the two `python-pr-gate` checks fail without
-running any. The pull request then needs the label `full-ci`; ask a maintainer for it.
+If a change affects every test file, for example a pytest hook in `tests/conftest.py`, `Python PR gate, plan` fails and no
+test runs. The pull request then needs the label `full-ci`; ask a maintainer for it.
 
 Other jobs run for certain files, for example the install test on macOS or `native-decode`, which runs a real model. They do not block a
 merge, but fix what they find.
@@ -144,7 +145,7 @@ merge, but fix what they find.
 `master` accepts only pull requests whose `merge-policy` check has passed. An approving review is not required, and force pushes are
 blocked. The rules are in `.github/rulesets/master.json` and `scripts/merge_policy.py`.
 
-- Without a label, `mutation-scope`, `lint` and both `python-pr-gate` checks must pass. No other check in the table may fail.
+- Without a label, `mutation-scope`, `lint` and every `Python PR gate` check must pass. No other check in the table may fail.
 - With the label `full-ci`, the whole suite runs on Linux and Windows and must pass. A pull request that sets a final version in
   `VERSION` needs it. A beta does not.
 - With the label `mutation-test`, the mutation tests of the changed security modules must pass as well.

@@ -500,8 +500,8 @@ def test_no_change_of_its_own_runs_only_what_failed_and_ends_green(tmp_path, mon
     assert (written["mode"], written["paths"]) == (("selected", failed) if failed else ("nothing", []))
     if not failed:
         (tmp_path / "shards").mkdir()
-        assert rat.main(["--collect", str(tmp_path / "shards"), "--plan", str(plan),
-                         "--plan-result", "success"]) == 0
+        assert "nothing changed since" in written["reason"]
+        assert rat.collect(tmp_path / "shards", plan, "ubuntu-latest") == ([], [f"no test file is selected: {written['reason']}"])
 
 
 _LINES = "".join(f"line {n}\n" for n in range(40))

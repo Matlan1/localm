@@ -29,7 +29,7 @@ The selection, its reasons, the depth it was computed at and the mode are
 printed, and appended to the file named by GITHUB_STEP_SUMMARY when that
 variable is set.
 
-CI runs the gate in three steps, so a wide selection runs as parallel shards,
+CI runs the gate in steps, so a wide selection runs as parallel shards,
 each with its own test files (deal()):
 
   --plan-out FILE   select as above, never run pytest, and write the plan: the
@@ -44,22 +44,19 @@ each with its own test files (deal()):
                     plan deals it on this platform, and no other file is
                     loaded. Writes DIR/ids-I.json (--shard-ids-out of
                     tests/_shard.py). A plan that selects no test file fails.
-  --collect DIR --plan FILE --plan-result RESULT
-                    pass only when the plan job ended `success` and either
-                    the plan selected nothing and DIR holds no shard result,
-                    or `python -m tests._shard verify DIR --count N` passes
-                    (every shard 1..N reported success and no test ran in
-                    two), every shard loaded exactly the files the plan deals
-                    it and every test that ran is in one of them.
+scripts/merge_policy.py reads the plan and the shards' results with collect(): they
+pass only when the plan selected nothing and says why, and there is no shard
+result, or when `python -m tests._shard verify DIR --count N` passes (every
+shard 1..N reported success and no test ran in two), every shard loaded exactly
+the files the plan deals it and every test that ran is in one of them.
 
     python scripts/run_affected_tests.py [--depth N] [--base REF] [--files ...]
                                          [--dry-run] [-- pytest args]
     python scripts/run_affected_tests.py --plan-out FILE [--depth N] [--base REF] [--files ...]
                                          [--since FILE]
     python scripts/run_affected_tests.py --plan FILE --shard I --shard-out DIR [-- pytest args]
-    python scripts/run_affected_tests.py --collect DIR --plan FILE --plan-result RESULT
 
-Stdlib only, apart from the pytest it launches (and --collect, which runs
+Stdlib only, apart from the pytest it launches (and collect(), which runs
 tests/_shard.py and so needs pytest installed).
 """
 
@@ -122,6 +119,7 @@ class Selection:
     wider: Selection | None = None              # the wide result this one replaced
     over_limit: bool = False                    # selected, though wider than the selector's limit
     retry: str = ""                             # how the narrower runs ended, on a kept wide result
+    reason: str = ""                            # why no test file is left, on a ``nothing`` result
     #: The paths only a scan of the checkout selects, see scans_of().
     scans: dict[str, dict] = field(default_factory=dict)
 
@@ -139,7 +137,8 @@ def parse_selection(exit_status: int, stdout: str, stderr: str, repo: Path | Non
         return Selection("failed", detail=f"selector exited {exit_status}\n{stderr.strip()}".strip(),
                          exit_status=exit_status, depth=depth)
     if lines == [NOTHING_AFFECTED]:
-        return Selection("nothing", detail=stderr.strip(), depth=depth)
+        return Selection("nothing", detail=stderr.strip(), depth=depth,
+                         reason="no test file reaches a changed file")
     if not lines:
         return Selection("failed", detail="selector exited 0 and printed no selection",
                          exit_status=1, depth=depth)
@@ -492,6 +491,8 @@ def make_plan(selection: Selection, extra: list[str], done: dict | None = None,
                     f"own test files.\n")
     plan = {"mode": selection.mode, "depth": selection.depth, "paths": list(selection.paths),
             "count": count, "summary": summary}
+    if selection.mode == "nothing":
+        plan["reason"] = selection.reason
     if selection.mode == "selected":
         plan["scans"] = selection.scans
         plan["parts"] = {platform: deal(paths_on(platform, plan["paths"], selection.scans), count, platform,
@@ -513,7 +514,7 @@ def load_plan(path: Path) -> tuple[dict | None, str]:
     Well-formed: a known mode; every path an existing tests/**/test_*.py file;
     a ``selected`` plan with paths, the count shard_count() gives them and
     parts that deal each path to exactly one shard per platform; any other
-    plan without paths and a count of 1."""
+    plan without paths and a count of 1, a ``nothing`` plan with its reason."""
     try:
         plan = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as e:
@@ -533,6 +534,8 @@ def load_plan(path: Path) -> tuple[dict | None, str]:
         return None, f"the plan {path} is `selected` with no paths"
     if mode != "selected" and paths:
         return None, f"the plan {path} is `{mode}` yet names test files"
+    if mode == "nothing" and not (isinstance(plan.get("reason"), str) and plan["reason"].strip()):
+        return None, f"the plan {path} selects nothing and does not say why"
     if count != expected:
         return None, f"the plan {path} has shard count {count!r}, its selection needs {expected}"
     if mode == "selected" and (problem := _parts_problem(plan)):
@@ -609,24 +612,20 @@ def _verify_shards(directory: Path, count: int) -> tuple[int, str]:
     return proc.returncode, (proc.stdout + proc.stderr).strip()
 
 
-def collect(directory: Path, plan_path: Path, plan_result: str, system: str | None = None) -> int:
-    """The gate's verdict over the plan and the shard results in *directory*
-    (see the module docstring), for the shards of the runner *system* when that is
-    given. 0 passes, 1 fails; every reason it fails is printed as a ``::error::``
-    line and published with the plan's summary."""
+def collect(directory: Path, plan_path: Path, system: str) -> tuple[list[str], list[str]]:
+    """``(problems, notes)`` of the shard results of the runner *system* in
+    *directory*, against the plan at *plan_path* (see the module docstring).
+    They pass when there is no problem; how many shards there have to be is the
+    plan's to say."""
     problems: list[str] = []
     plan, problem = load_plan(plan_path) if plan_path.is_file() else (None, f"no plan at {plan_path}")
+    if plan is None:
+        return [problem], []
     results = sorted(directory.glob("ids-*.json")) + sorted(directory.glob("status-*.txt"))
-    verified = ""
-    if plan_result != "success":
-        problems.append(f"the plan job ended {plan_result!r}: its lock check, hygiene gate, ruff "
-                        "or selection failed or did not run, so no shard ran")
-    elif plan is None:
-        problems.append(problem)
-    elif plan["mode"] == "nothing" or (plan["mode"] == "selected" and system and not any(
-            paths_on(platform, plan["paths"], plan.get("scans", {}))
-            for platform, (runner, _) in PLATFORMS.items() if runner == system)):
-        verified = "no test file is selected" + (f" for {system}" if plan["mode"] == "selected" else "")
+    notes: list[str] = []
+    if not has_tests(plan, system):
+        notes.append(f"no test file is selected: {plan['reason']}" if plan["mode"] == "nothing"
+                     else "no test file is selected for this system")
         if results:
             problems.append(f"the plan selected no test file, yet {len(results)} shard result "
                             "file(s) were found")
@@ -651,24 +650,23 @@ def collect(directory: Path, plan_path: Path, plan_result: str, system: str | No
         if status != 0:
             problems += [ln.removeprefix("::error::") for ln in verified.splitlines()
                          if ln.startswith("::error::")] or [f"tests._shard verify exited {status}"]
-    lines = [plan["summary"] if plan is not None else "### Affected tests (python-pr-gate)\n", ""]
+        else:
+            notes.append(verified)
     passing: set[str] = set()
     for path in directory.glob("results-*.jsonl"):
         passing |= tests_since.outcomes(path.read_text(encoding="utf-8", errors="replace"))[0]
-    cured = sorted(passing.intersection((plan or {}).get("red", [])))
+    cured = sorted(passing.intersection(plan.get("red", [])))
     if cured:
-        lines += [f"Failed before, pass now: {', '.join(cured)}", ""]
-    if problems:
-        lines.append("**The gate fails**:")
-        lines += [f"- {p}" for p in problems]
-    elif plan is not None and plan["mode"] == "nothing":
-        lines.append("**The gate passes**: no test file is affected and no shard ran.")
-    else:
-        lines.append(f"**The gate passes**: {verified}")
-    for p in problems:
-        print(f"::error::{p}")
-    _publish("\n".join(lines) + "\n")
-    return 1 if problems else 0
+        notes.append(f"failed before, pass now: {', '.join(cured)}")
+    return problems, notes
+
+
+def has_tests(plan: dict, system: str) -> bool:
+    """Whether *plan* has something to run on the runner *system*; a plan that
+    was refused counts as one that has."""
+    return plan["mode"] != "nothing" and (plan["mode"] != "selected" or any(
+        paths_on(platform, plan["paths"], plan.get("scans", {}))
+        for platform, (runner, _) in PLATFORMS.items() if runner == system))
 
 
 def main(argv: list[str]) -> int:
@@ -692,18 +690,12 @@ def main(argv: list[str]) -> int:
     mode.add_argument("--shard-env", metavar="NAME",
                       help="--shard with I read from environment variable NAME, for a CI step "
                            "that runs under either shell")
-    mode.add_argument("--collect", type=Path, metavar="DIR",
-                      help="verify the shard results in DIR against the --plan file")
     mode.add_argument("--every-file", nargs=2, metavar=("I/N", "FILE"),
                       help="write shard I of N of every test file of the suite to FILE, the "
                            "--shard-files of tests/_shard.py, and run nothing")
     ap.add_argument("--plan", type=Path, metavar="FILE", help="the plan file --plan-out wrote")
     ap.add_argument("--shard-out", type=Path, metavar="DIR",
                     help="with --shard: the directory the shard's ids-I.json goes to")
-    ap.add_argument("--system", choices=[runner for runner, _ in PLATFORMS.values()],
-                    help="with --collect: the runner whose shards DIR holds")
-    ap.add_argument("--plan-result", metavar="RESULT",
-                    help="with --collect: how the job that wrote the plan ended")
     ap.add_argument("pytest_args", nargs="*", help="arguments after -- are passed to pytest")
     args = ap.parse_args(argv)
 
@@ -718,12 +710,8 @@ def main(argv: list[str]) -> int:
         if args.plan is None or args.shard_out is None:
             ap.error("--shard needs --plan and --shard-out")
         return run_shard(args.plan, args.shard, args.shard_out, args.pytest_args)
-    if args.collect is not None:
-        if args.plan is None or args.plan_result is None:
-            ap.error("--collect needs --plan and --plan-result")
-        return collect(args.collect, args.plan, args.plan_result, args.system)
-    if args.plan is not None or args.shard_out is not None or args.plan_result is not None:
-        ap.error("--plan, --shard-out and --plan-result go with --shard or --collect")
+    if args.plan is not None or args.shard_out is not None:
+        ap.error("--plan and --shard-out go with --shard")
 
     also: list[str] = []
     only: list[str] | None = None
@@ -746,6 +734,7 @@ def main(argv: list[str]) -> int:
         # A file that failed runs again, whatever the normal selection says.
         also = [p for p in also if p in normal.paths or p in failed]
         selection.mode = "selected" if selection.paths else "nothing"
+        selection.reason = "nothing changed since the run the selection starts from reaches a test file of this change"
     changed, told = set(selection.paths), selection.mode in ("selected", "nothing")
     # A file only carried over still runs just what the scan needs; one that failed runs whole.
     carried = {p: scan for p, scan in (normal.scans if normal else {}).items() if p not in failed}
