@@ -1676,7 +1676,7 @@
   "models.pull.downloading": "lädt herunter…  {bytes}",
   "models.pull.enterSpec": "Geben Sie eine Modellangabe ein",
   "models.pull.failedException": "Download fehlgeschlagen: {message}",
-  "models.pull.failedStatus": "fehlgeschlagen - siehe Log",
+  "models.pull.failedStatus": "fehlgeschlagen - siehe Protokoll",
   "models.pull.failedStatusShort": "fehlgeschlagen - siehe Log",
   "models.pull.failedToast": "Download fehlgeschlagen. Den Grund nennt das Protokoll.",
   "models.pull.fileOf": "Datei {index} von {count}: {name}",

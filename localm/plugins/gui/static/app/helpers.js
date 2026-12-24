@@ -2274,7 +2274,7 @@ export function createJobPreview(mountId) {
   };
 }
 
-/** Add *line* of a job's output, as the server wrote it, to *tail*, its last six lines, which stand as the reason when
+/** Add *line* of a job's output to *tail*, its last six lines, which stand as the reason when
  *  the job fails. Left out: blank lines and the records of localm's own log. */
 export function keepReason(tail, line) {
   if (!line || !line.trim() || /^(?:DEBUG|INFO|WARNING|ERROR|CRITICAL)\s+localm\b/.test(line)) return;
