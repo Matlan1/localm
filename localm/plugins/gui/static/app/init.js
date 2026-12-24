@@ -357,12 +357,11 @@ async function _readShellToken() {
 }
 
 /** Get this page's first shell token on a server without an API key: from the door
- *  it was served with, else from the one a fresh copy names. Does nothing on any
- *  other server. */
+ *  it was served with (window.__LOCALM_DOOR__), else from the one a fresh copy
+ *  names. */
 async function _firstShellToken() {
-  const door = window.__LOCALM_DOOR__;
-  if (SHELL_TOKEN || !door) return;
-  setShellToken(await _askDoor(door) || await _readShellToken());
+  if (SHELL_TOKEN) return;
+  setShellToken(await _askDoor(window.__LOCALM_DOOR__) || await _readShellToken());
 }
 
 // Refused shell token -> the promise of the token read after that refusal.
@@ -666,7 +665,8 @@ export async function runPluginProbes(probes = PLUGIN_BOOT_PROBES) {
 // 401 -> key gate, OR a one-shot stale-shell self-heal if a prior login should
 // already have authed; 200 -> unlock.
 export async function bootAuthProbe() {
-  await _firstShellToken();
+  // On every other server the first request goes out at once.
+  if (window.__LOCALM_DOOR__) await _firstShellToken();
   let status;
   let configUnreadable = false;
   try {

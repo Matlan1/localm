@@ -36,6 +36,7 @@ def app(monkeypatch):
     monkeypatch.setattr(local_door, "door_ports", lambda main: ())
     a = create_app(None)
     a.state.instance_mode, a.state.bind_host = "api", "127.0.0.1"
+    a.state.instance_port, a.state.instance_scheme = MAIN, "http"
     assert mount_gui_surface(a) is True
     a.state.local_door = LocalDoor(MAIN, token_for(a))
     yield a
