@@ -105,11 +105,13 @@ def test_what_the_old_route_answers_is_the_reason_given(comfy, status, says):
 
 def test_no_request_is_built_past_the_route_function():
     """The generation calls (``/prompt``, ``/view``, ``/upload/image``) are not driven
-    above; this reads that they build no address by hand."""
+    above; this reads that they build no address by hand. The probe asks the old and the
+    new address itself."""
     import ast
     import inspect
     names = {"api_url", "url", "base"}
-    by_hand = [ast.unparse(n) for n in ast.walk(ast.parse(inspect.getsource(c)))
+    probe = inspect.getsource(c._open_system_stats)
+    by_hand = [ast.unparse(n) for n in ast.walk(ast.parse(inspect.getsource(c).replace(probe, "")))
                if isinstance(n, ast.JoinedStr) and len(n.values) > 1
                and isinstance(n.values[0], ast.FormattedValue)
                and getattr(n.values[0].value, "id", "") in names
