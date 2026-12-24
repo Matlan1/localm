@@ -65,7 +65,7 @@ test("the question is German when the GUI is", async () => {
   window.__data = MOE;
   runScript(window, "window.__text = confirmLoadText(window.__data);");
   assert.match(window.__text, /^„coder“ passt nicht: Auch wenn ein Teil davon \(die Experten\) im Arbeitsspeicher liegt/);
-  assert.match(window.__text, /nach dem Entladen wären etwa 3000 MB frei \(entladen würden: 'chat-model', die gemeinsam benutzten Modelle/);
+  assert.match(window.__text, /nach dem Entladen wären etwa 3000 MB frei \(entladen würden: „chat-model“, die gemeinsam benutzten Modelle/);
 });
 
 test("the sidebar switch dialog shows the worded question", async () => {

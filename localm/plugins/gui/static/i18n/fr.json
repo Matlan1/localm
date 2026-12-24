@@ -1185,6 +1185,7 @@
   "common.toolCall.webRequest": "requête web : {arg}",
   "common.toolCall.webRequestBare": "requête web",
   "common.toolCall.webSearch": "recherche web : « {arg} »",
+  "common.quotedName": "« {name} »",
   "enhance.button": "Améliorer le prompt",
   "enhance.done": "Prompt amélioré. Modifiez-le avant de générer, ou cliquez sur Annuler.",
   "enhance.empty": "{model} a renvoyé une réponse vide.",

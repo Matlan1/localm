@@ -1170,6 +1170,7 @@
   "common.toolCall.webRequest": "Web-Anfrage: {arg}",
   "common.toolCall.webRequestBare": "Web-Anfrage",
   "common.toolCall.webSearch": "Web-Suche: \"{arg}\"",
+  "common.quotedName": "„{name}“",
   "enhance.button": "Prompt verbessern",
   "enhance.done": "Prompt verbessert. Vor dem Erzeugen anpassen oder rückgängig machen.",
   "enhance.empty": "{model} hat eine leere Antwort geliefert.",

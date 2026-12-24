@@ -1185,6 +1185,7 @@
   "common.toolCall.webRequest": "solicitud web: {arg}",
   "common.toolCall.webRequestBare": "solicitud web",
   "common.toolCall.webSearch": "búsqueda web: \"{arg}\"",
+  "common.quotedName": "«{name}»",
   "enhance.button": "Mejorar prompt",
   "enhance.done": "Prompt mejorado. Edítalo antes de generar, o pulsa Deshacer.",
   "enhance.empty": "{model} devolvió una respuesta vacía.",

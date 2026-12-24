@@ -173,6 +173,7 @@ export const I18N_EN = {
   "common.toolCall.webRequest": "web request: {arg}",
   "common.toolCall.webRequestBare": "web request",
   "common.toolCall.webSearch": "web search: \"{arg}\"",
+  "common.quotedName": "'{name}'",
 
   // ---- Chat view ----
   "chat.advanced": "Advanced",
