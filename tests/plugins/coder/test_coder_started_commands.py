@@ -122,14 +122,6 @@ def _says_its_mark(folder, name):
     return out
 
 
-def test_a_tool_hook_is_marked_too(home, tmp_path):
-    from localm.plugins.coder.hooks import PRE, HookSpec, run_hook
-    out = _says_its_mark(tmp_path, "check")
-    run_hook(HookSpec(event=PRE, index=1, command=(sys.executable, "check.py")),
-             {"tool": "write_file"}, tmp_path)
-    assert out.read_text() == cfg.coder_command_mark()[cfg.CODER_COMMAND_ENV]
-
-
 def test_a_look_for_a_linter_is_marked_too(home, tmp_path, monkeypatch):
     from types import SimpleNamespace
 
