@@ -88,7 +88,8 @@ def test_other_commands_are_no_test_run(command):
 @pytest.mark.parametrize("command", [
     'bash -c "cd api && pytest -q"', 'cmd /c "cd api && pytest -q"', 'ssh host "cd a && pytest -q"',
     'cmd /c "set CI=true && npm test"', 'wsl bash -lc "cd a && pytest -q"', 'docker compose exec web sh -c "cd /app && pytest -q"',
-    'mvn -Dargs="a>b" test'])
+    'mvn -Dargs="a>b" test', 'git bisect run sh -c "make && pytest -q"',
+    'docker compose exec web sh -c "python --version && pytest -q"'])
 def test_a_run_in_a_quoted_command_is_plain(command):
     call = runner_call(command)
     assert call is not None and call.own_exit and call.plain
@@ -107,9 +108,20 @@ def test_make_without_a_test_target_is_no_test_run(command):
     assert not runs_tests(command)
 
 
+@pytest.mark.parametrize("command, seen, own_exit", [
+    ("pip install -e . & pytest -q", True, True), ("git pull & npm test", True, True),
+    ("npx jest & echo done", True, False), ("pytest -q 2>&1", True, True),
+    ("nohup pytest -q > log 2>&1 &", True, False), ("git pull & git status", False, False)])
+def test_commands_joined_by_one_ampersand(command, seen, own_exit):
+    call = runner_call(command)
+    assert (call is not None, call is not None and call.own_exit) == (seen, own_exit)
+
+
 def test_what_may_be_a_test_run():
     for command in ("mytool --fast pytest -q", "pytest-3 -q", "./run-pytest.sh", "make unittests",
-                    "find . -name 'test_*.py' -exec python -m pytest {} +", "git bisect run pytest"):
+                    "find . -name 'test_*.py' -exec python -m pytest {} +", "git bisect run pytest",
+                    'npm test -- --testNamePattern "prints --help"',
+                    'bash -c "pytest --version && pytest -q"'):
         assert may_run_tests(command), command
     for command in ("pip install pytest", "echo pytest", "git commit -m 'run pytest'", "ls",
                     "pytest --version", "uv run pytest --collect-only"):
@@ -181,31 +193,51 @@ def test_a_run_that_started_no_test_is_no_red_run(tmp_path, monkeypatch, command
     assert not result.ok and read_test_run("run_shell", command, result) is None
 
 
-def test_a_missing_program_started_no_test_in_any_language(tmp_path):
-    call = runner_call("nosetests -q")
-    said = 'Der Befehl "nosetests" wurde nicht gefunden.'
-    assert never_started(call, "1", said, tmp_path)
-    after_a_step = runner_call("call env\\activate.bat && nosetests -q")
-    assert not never_started(after_a_step, "1", said, tmp_path)
+@pytest.mark.parametrize("command, output, started", [
+    ("nosetests -q", 'Der Befehl "nosetests" ist entweder falsch geschrieben oder unbekannt.', False),
+    ("cd web && nosetests -q", "'nosetests' n'est pas reconnu en tant que commande interne", False),
+    ("cd.. && python tests.py", "AssertionError: sum is wrong", True),
+    ("@echo off && python tests.py", "AssertionError: 'p' is wrong", True),
+])
+def test_cmd_names_the_program_it_did_not_find(tmp_path, monkeypatch, command, output, started):
+    (tmp_path / "web").mkdir()
+    monkeypatch.setattr("localm.plugins.coder.testcalls.sys.platform", "win32")
+    assert never_started(runner_call(command), "1", output, tmp_path) is not started
 
 
 _NO_PROGRAM = "is not recognized as an internal or external command"
 
 
-@pytest.mark.parametrize("command, windows, elsewhere", [
-    ("$env:CI='true'; npm test", True, False), ("CI=true npm test", True, False),
-    ("export CI=true && npm test", True, False), (". venv/activate && pytest", True, False),
-    ("cd web; npm test", True, False), ("cd web && npm test", False, False),
-    ("cd nowhere && npm test", True, True), ('cd "no where" && npm test', True, True),
-    ("cd $HOME/x && npm test", False, False),
+@pytest.mark.parametrize("command, output, windows, elsewhere", [
+    ("$env:CI='true'; npm test", f"'$env:CI' {_NO_PROGRAM}", True, False),
+    ("CI=true npm test", f"'CI' {_NO_PROGRAM}", True, False),
+    ("export CI=true && npm test", f"'export' {_NO_PROGRAM}", True, False),
+    (". venv/activate && pytest", f"'.' {_NO_PROGRAM}", True, False),
+    ("cd web; npm test", "The system cannot find the path specified.", True, False),
+    ("cd web && npm test", "npm error code 1", False, False),
+    ("cd nowhere && npm test", "no such folder", True, True),
+    ('cd "no where" && npm test', "no such folder", True, True),
+    ("cd $HOME/x && npm test", "npm error code 1", False, False),
+    ("cd `pwd` && npm test", "npm error code 1", False, False),
 ])
-def test_what_stops_a_command_before_its_test_run(tmp_path, monkeypatch, command, windows, elsewhere):
+def test_what_stops_a_command_before_its_test_run(
+        tmp_path, monkeypatch, command, output, windows, elsewhere):
     (tmp_path / "web").mkdir()
-    monkeypatch.setattr("localm.plugins.coder.verify._missing_program", lambda *a: None)
     for platform, stopped in (("win32", windows), ("linux", elsewhere)):
         monkeypatch.setattr("localm.plugins.coder.testcalls.sys.platform", platform)
-        assert never_started(runner_call(command), "1", "some error", tmp_path) is stopped
-        assert not never_started(runner_call(command), "1", "1 failed in 0.1s", tmp_path)
+        assert never_started(runner_call(command), "1", output, tmp_path) is stopped
+        assert not never_started(runner_call(command), "1", f"{output}\n1 failed in 0.1s", tmp_path)
+
+
+def test_cmd_never_reaches_a_run_after_a_semicolon(tmp_path, monkeypatch):
+    monkeypatch.setattr(shell, "run_subprocess", lambda *a, **k: SubprocessResult(
+        ok=True, returncode=0, stdout="", stderr=""))
+    states = []
+    for platform in ("win32", "linux"):
+        result = shell.tool_run_shell(tmp_path, "set CI=true; npm test")
+        monkeypatch.setattr("localm.plugins.coder.testcalls.sys.platform", platform)
+        states.append(read_test_run("run_shell", "set CI=true; npm test", result, tmp_path))
+    assert states == [None, {"state": "passed", "detail": ""}]
 
 
 @pytest.mark.parametrize("command, output", [
@@ -225,6 +257,10 @@ def test_a_missing_starter_started_no_test(command, output):
     ("pytest", 3, "INTERNALERROR> ValueError\n\nno tests ran in 0.01s"),
     ("npm test", 1, "npm error code 1\nnpm error command failed"),
     ("npm test", 1, 'npm error Missing script: "unit"'),
+    ("npm test", 1, f"'cross-env' {_NO_PROGRAM}"), ("npm test", 127, "sh: 1: cross-env: not found"),
+    ("python tests.py", 1, "/bin/sh: 1: timeout: not found\nAssertionError"),
+    ("python tests.py --list", 1, "AssertionError"),
+    ('ssh host "node --version && npm test"', 1, "v24.1.0\nnpm error code 1"),
     ("python tests.py", 2, "usage: tool [-h]\ntool: error: unrecognized arguments: --new"),
     ("python tests.py", 1, "'ffmpeg' is not recognized as an internal or external command\n"
                            "AssertionError"),

@@ -40,7 +40,8 @@ from ..confirm import consume_unanswered, invoke_confirm
 from .. import data_guard, shell_guard
 from ..parser import ToolCall
 from ..testresults import FAILED, NONE
-from ..testcalls import PASSED, RED, RunnerCall, may_run_tests, never_started, runner_call, verdict
+from ..testcalls import (
+    PASSED, RED, RunnerCall, cut_off_before, may_run_tests, never_started, runner_call, verdict)
 from ..tools import ToolResult
 from ..tools.base import restricted_write_refusal
 from ..tools.diagnostics import DIAGNOSED_TOOLS
@@ -160,7 +161,7 @@ def _shell_test_run(call: RunnerCall, code: str, text: str, cwd) -> Optional[dic
     ended with exit *code* and printed *text*. The exit code counts when it is
     the runner's, else the result lines in *text*; of several test runs only a
     failure. A run with an option that runs no test says nothing."""
-    if call.asks_only:
+    if call.asks_only or (cut_off_before(call) and not verdict(text)):
         return None
     if call.own_exit:
         if code == "0":
