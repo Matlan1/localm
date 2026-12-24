@@ -46,6 +46,15 @@ def _run_job(job, *, engine=None):
     return _runner.run_job(job, engine=engine)
 
 
+def _owner_in_force(job) -> Optional[str]:
+    """Who *job* belongs to: its creating key, or for a job with no owner
+    (created in open mode or in the terminal) the owner key only once a key
+    exists. None is everyone, in open mode."""
+    from localm import auth
+    from localm.media import held
+    return job.owner or (held.OWNER_ONLY if auth.any_key_configured() else None)
+
+
 def _list_as_operation(job, stop):
     """``runner.set_run_tracker``'s hook: list *job*'s run in the server's
     operations list, where cancelling it calls *stop*. Returns what ends the
@@ -55,11 +64,7 @@ def _list_as_operation(job, stop):
     manager = getattr(state, "jobs", None)
     if not isinstance(manager, JobManager):
         return None
-    # A job with no owner is listed for the owner key only once a key exists.
-    from localm import auth
-    from localm.media import held
-    owner = job.owner or (held.OWNER_ONLY if auth.any_key_configured() else None)
-    entry = manager.track("scheduled-job", owner=owner, label=job.name,
+    entry = manager.track("scheduled-job", owner=_owner_in_force(job), label=job.name,
                           on_cancel=stop)
 
     def finished(status: str) -> None:
@@ -408,24 +413,23 @@ def owned_job(job_id: str, request: Request) -> Job:
     Depends(owned_job)``), so a new per-job route cannot omit the ownership
     check by construction. A mismatch returns the SAME 404 as a missing id so a
     foreign jobs-scoped key cannot even confirm another principal's job exists.
-    owner=None (a tokenless / open-mode creation) stays unrestricted. Imports
+    A job with no owner is the owner's once a key exists (_owner_in_force). Imports
     http_server lazily (not at module level) so this plugin still imports
     cleanly under a headless/no-engine harness."""
     from localm.inference.http_server import job_owner_ok
     job = _store().get(job_id)
-    if job is None or not job_owner_ok(request, getattr(job, "owner", None)):
+    if job is None or not job_owner_ok(request, _owner_in_force(job)):
         raise HTTPException(404, f"No such job: {job_id}")
     return job
 
 
 @_router.get("/api/jobs")
 async def list_jobs(request: Request):
-    # Only the caller's OWN jobs (an admin/owner sees all; unowned legacy jobs are
-    # visible, matching job_owner_ok), so one jobs key cannot enumerate another
-    # principal's scheduled jobs.
+    # Only the caller's OWN jobs (an admin/owner sees all, jobs with no owner
+    # included), so one jobs key cannot enumerate another principal's scheduled jobs.
     from localm.inference.http_server import job_owner_ok
     return {"jobs": [_job_dict(j) for j in _store().list()
-                     if job_owner_ok(request, getattr(j, "owner", None))],
+                     if job_owner_ok(request, _owner_in_force(j))],
             "scheduler_warning": _scheduler.tick_error() if _scheduler else None}
 
 
@@ -494,8 +498,8 @@ async def update_job(job_id: str, req: JobUpdate, request: Request,
         raise HTTPException(
             403, "allow_shell needs the owner key or a coder:full key.")
     # EDITING an ALREADY shell-enabled job is privileged too. Without this a
-    # non-privileged caller could poison the prompt/cwd of an unowned (legacy/CLI/
-    # open-mode, owner=None) allow_shell job - which the run_now re-check protects,
+    # caller who may not schedule shell could poison the prompt/cwd of an
+    # allow_shell job it reaches - which the run_now re-check protects,
     # but the AUTONOMOUS SCHEDULER would then run with full shell on its next tick.
     # Gate the edit itself so the scheduler can only ever run an owner-authored prompt.
     if getattr(job, "allow_shell", False) and not can_shell:
@@ -548,9 +552,9 @@ async def delete_job(job_id: str, request: Request, job: Job = Depends(owned_job
 async def run_now(job_id: str, request: Request, job: Job = Depends(owned_job)):
     store = _store()
     # Defense in depth (crown-jewel invariant): an on-demand run of a SHELL-enabled
-    # job must re-check the CALLER, not just the stored flag - so an unowned/legacy
-    # allow_shell job (owner=None) can never be triggered into run_shell by a plain
-    # jobs key. The autonomous SCHEDULER path is unaffected (the owner set the flag).
+    # job must re-check the CALLER, not just the stored flag - so an allow_shell job
+    # can never be triggered into run_shell by a key that may not run one itself.
+    # The autonomous SCHEDULER path is unaffected (the owner set the flag).
     if getattr(job, "allow_shell", False) and not _caller_can_allow_shell(request):
         raise HTTPException(
             403, "running a shell-enabled job on demand needs the owner key or a "

@@ -120,8 +120,10 @@ In open mode (no key configured) these routes still need this instance's
 shell token or attach token, same as `/api/activity` below - a bare `curl`
 with no credentials is refused here too.
 Each job is bound to the key that created it: a `jobs`-scoped key sees and can
-touch only its own jobs (an owner/`admin` key sees every job); a job created
-with no key configured (open mode) is unrestricted. A foreign job id 404s the
+touch only its own jobs (an owner/`admin` key sees every job). A job created in
+the terminal or with no key configured (open mode) has no such key: once a key
+exists, only an owner/`admin` key sees and changes it. It keeps running, with
+the rights it was given. A foreign job id 404s the
 same as a nonexistent one, so a key can never confirm another principal's job
 even exists.
 

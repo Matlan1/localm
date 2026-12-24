@@ -14,8 +14,9 @@ from tests.test_jobs_owner_binding import (  # noqa: F401
 
 
 def test_a_plain_jobs_key_cannot_delete_a_shell_enabled_job(jobs_app, monkeypatch):  # noqa: F811
+    from localm.auth import _hash_key
     (b,) = _mk_keys(["jobs", "chat"])
-    _shell_job(owner=None)
+    _shell_job(owner=_hash_key(b))
     with TestClient(jobs_app) as c:
         jid = c.get("/api/jobs", headers=_h(b)).json()["jobs"][0]["id"]
         r = c.delete(f"/api/jobs/{jid}", headers=_h(b))
