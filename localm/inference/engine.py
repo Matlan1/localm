@@ -288,7 +288,7 @@ def held_to_training(n_ctx: int, model_path: str) -> int:
     from localm.model_manager.gguf import _gguf_capability_probe, gguf_window_limit
     meta = _gguf_capability_probe(Path(model_path))
     limit = gguf_window_limit(Path(model_path), meta) or (None,)
-    return min(int(n_ctx), *(w for w in (meta["context_length"], limit[0], n_ctx) if w))
+    return min([int(n_ctx)] + [w for w in (meta["context_length"], limit[0]) if w])
 
 
 def create_backend(

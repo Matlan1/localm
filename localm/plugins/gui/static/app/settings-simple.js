@@ -12,6 +12,7 @@ const grouped = (n) => Number(n).toLocaleString(currentLanguage(), { maximumFrac
 
 // name     the form is the item `s:<name>` of a view; its texts are settings.simple.<name>.*
 // choices  text key -> the value of each field it means; null is the field's shipped default
+// also     optional: fields the text of `other` reads; no choice writes them
 // now      optional: the choice in force for the values *v*, where comparing is not enough
 // other    the text for values *v* that no choice stands for
 // The first field of the first choice is the one the form is drawn before.
@@ -24,8 +25,11 @@ const SIMPLE_FORMS = [
       tokens64: { n_ctx: 65536, ctx_auto: null },
     },
     also: ["n_ctx_max"],
-    other: (v) => t("settings.simple.context." + (v.ctx_auto ? "start" : v.n_ctx_max ? "startMax" : "startNoMax"),
-      { start: grouped(v.n_ctx), max: grouped(v.n_ctx_max) }),
+    other: (v) => {
+      const end = v.ctx_auto || (v.n_ctx_max && v.n_ctx_max <= v.n_ctx) ? "start"
+        : v.n_ctx_max ? "startMax" : "startNoMax";
+      return t("settings.simple.context." + end, { start: grouped(v.n_ctx), max: grouped(v.n_ctx_max) });
+    },
   },
   {
     name: "gpu",
@@ -73,6 +77,9 @@ const SIMPLE_FORMS = [
 ];
 
 const settingOrDefault = (value, field) => value ?? field.shipped_default ?? null;
+/** The value in force for the stored *value*: a stored null switch is off. */
+const inForce = (value, field) => (value === null && field.widget === "toggle" ? false
+  : settingOrDefault(value, field));
 
 /**
  * Draw the simple form of every setting in *controls* (`{field, node, read, write,
@@ -95,7 +102,7 @@ export function addSimpleForms(controls) {
 
 function drawSimpleForm(form, keys, fields) {
   const text = (part) => t(`settings.simple.${form.name}.${part}`);
-  const values = (of) => Object.fromEntries(fields.map((c) => [c.field.key, settingOrDefault(of(c), c.field)]));
+  const values = (of) => Object.fromEntries(fields.map((c) => [c.field.key, inForce(of(c), c.field)]));
   const saved = values((c) => c.field.default);
   // An untouched control at its shipped default reads as undefined.
   const current = () => values((c) => {
@@ -110,7 +117,7 @@ function drawSimpleForm(form, keys, fields) {
   const wrap = el("div");
   wrap.dataset.viewItem = "s:" + form.name;
   wrap.dataset.fieldKey = "s:" + form.name;
-  wrap.dataset.simpleFor = fields.map((c) => c.field.key).join(" ");
+  wrap.dataset.simpleFor = keys.join(" ");
   const pick = document.createElement("select");
   pick.id = "setting-simple-" + form.name;
   const label = el("label", "", text("label"));

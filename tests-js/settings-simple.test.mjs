@@ -145,6 +145,9 @@ const SET_IN_ADVANCED = [
   ["context", { n_ctx: 8192, ctx_auto: false, n_ctx_max: 24576 }, "starts at 8,192, at most 24,576 tokens"],
   ["context", { ctx_auto: false, n_ctx_max: 0 }, "starts at 4,096 tokens, no upper limit"],
   ["context", { n_ctx: 8192 }, "starts at 8,192 tokens"],
+  ["context", { n_ctx: 32768, ctx_auto: false }, "starts at 32,768 tokens"],
+  ["context", { ctx_auto: null }, "starts at 4,096, at most 16,384 tokens"],
+  ["gpu", { n_gpu_layers_auto: null }, "all layers"],
   ["gpu", { n_gpu_layers: 40 }, "40 layers"],
   ["gpu", { n_gpu_layers: 999 }, "all layers"],
   ["gpu", { n_gpu_layers_auto: false }, "all layers"],
@@ -205,12 +208,27 @@ test("a form and its fields in Advanced are one setting", async () => {
   p.type("ctx_auto", false);
   p.press("basic");
   assert.equal(p.says("context"), "As set in Advanced: starts at 9,216, at most 16,384 tokens");
-  for (const key of ["n_ctx", "ctx_auto", "n_ctx_max"]) {
+  for (const key of ["n_ctx", "ctx_auto"]) {
     assert.equal(p.seen(p.raw(key)), false, `${key} stays behind its form while it is edited`);
   }
-  p.type("n_ctx_grow", "512");
+  p.type("n_ctx_max", "20480");
   p.press("basic");
-  assert.equal(p.seen(p.raw("n_ctx_grow")), true, "an edit without a form in the view shows");
+  assert.equal(p.says("context"), "As set in Advanced: starts at 9,216, at most 20,480 tokens");
+  assert.equal(p.seen(p.raw("n_ctx_max")), true, "an edit no choice stands for shows itself");
+});
+
+test("Apply in Live tuning is shown in the form at once, and can be taken back", async () => {
+  const p = await page();
+  const slider = p.doc.getElementById("perf-gpu-layers");
+  slider.value = "0";
+  slider.dispatchEvent(new p.win.Event("input", { bubbles: true }));
+  p.doc.getElementById("perf-apply").click();
+  await drain();
+  assert.equal(p.server.n_gpu_layers, 0);
+  assert.equal(p.says("gpu"), "Do not use it");
+  p.choose("gpu", "Automatic");
+  await p.save("gpu");
+  assert.equal(p.server.n_gpu_layers, 99);
 });
 
 test("Discard and a redraw keep form and fields together", async () => {

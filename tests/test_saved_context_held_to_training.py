@@ -44,6 +44,7 @@ def test_a_file_that_is_no_model_holds_nothing(tmp_path):
     (tmp_path / "x.gguf").write_bytes(b"\0" * 64)
     assert held_to_training(65536, str(tmp_path / "x.gguf")) == 65536
     assert held_to_training(65536, str(tmp_path / "missing.gguf")) == 65536
+    assert held_to_training(0, str(tmp_path / "missing.gguf")) == 0
 
 
 def test_a_load_uses_the_saved_size_up_to_the_trained_one(home, model):
