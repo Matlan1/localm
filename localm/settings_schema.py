@@ -2800,7 +2800,7 @@ TTS_FIELDS: list = [
              options=[repo for repo, _ in TTS_MODEL_OPTIONS]),
     TtsField("device", Widget.SELECT, "Compute device",
              "webgpu currently produces corrupted, buzzing audio on many GPUs, so Automatic "
-             "always uses the processor. Pick webgpu only to test whether that has been fixed.",
+             "always uses the processor. Pick webgpu only to test whether that is fixed.",
              options=list(TTS_DEVICES), advanced=True),
     TtsField("dtype", Widget.SELECT, "Model precision",
              "Automatic picks fp32 (clean audio). q8/fp16 download less but sound worse; q8 "

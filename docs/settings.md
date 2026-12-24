@@ -295,7 +295,7 @@ Voice and speed apply at once when you save them on the page. The other settings
 | **Default voice**<br>`voice` | The voice new browsers read replies in. Each browser can pick its own in chat, which overrides this for that browser. The A-F grade rates its training data; higher is better. | `af_heart` |
 | **Speaking speed**<br>`speed` | Playback rate for the voice generated in this browser. 1.0 is normal. The server's speech route speaks only at 1.0. | `1.0` (0.5 to 2) |
 | **Voice model**<br>`model` | Hugging Face repo id of the Kokoro model the browser downloads once and then caches. Blank uses the shipped default. Pick Custom to enter any other Kokoro-compatible repo id. | `onnx-community/Kokoro-82M-v1.0-ONNX` |
-| **Compute device**<br>`device` | webgpu currently produces corrupted, buzzing audio on many GPUs, so Automatic always uses the processor. Pick webgpu only to test whether that has been fixed. Choices: Automatic (`auto`), `webgpu`, Processor (`wasm`). | `auto` |
+| **Compute device**<br>`device` | webgpu currently produces corrupted, buzzing audio on many GPUs, so Automatic always uses the processor. Pick webgpu only to test whether that is fixed. Choices: Automatic (`auto`), `webgpu`, Processor (`wasm`). | `auto` |
 | **Model precision**<br>`dtype` | Automatic picks fp32 (clean audio). q8/fp16 download less but sound worse; q8 produced audible cracks on the WASM path. Choices: Automatic (`auto`), `fp32`, `fp16`, `q8`. | `auto` |
 
 ## Media

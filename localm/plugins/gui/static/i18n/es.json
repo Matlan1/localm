@@ -3423,7 +3423,7 @@
   "settings.field.topP.help": "Considera solo los tokens principales cuyas probabilidades suman esta fracción. 1.0 lo desactiva.",
   "settings.field.topP.short": "Más bajo descarta palabras improbables; 1.0 = desactivado.",
   "settings.field.topP.label": "Top-p (muestreo de núcleo)",
-  "settings.field.tts.device.help": "webgpu produce actualmente audio corrupto y con zumbidos en muchas GPUs, así que Automático siempre usa el procesador en su lugar. Elige webgpu solo para comprobar si eso se ha corregido.",
+  "settings.field.tts.device.help": "webgpu produce actualmente audio corrupto y con zumbidos en muchas GPUs, así que Automático siempre usa el procesador. Elige webgpu solo para comprobar si eso se ha corregido.",
   "settings.field.tts.device.short": "Déjalo en Automático: con webgpu la voz zumba en muchas GPU.",
   "settings.field.tts.device.label": "Dispositivo de cálculo",
   "settings.field.tts.device.option.wasm": "Procesador",
