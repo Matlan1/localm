@@ -155,8 +155,7 @@ def evidence_excerpt(text: str, start: int = 0, end: Optional[int] = None) -> st
 
 
 def from_file(value: object, quoted: bool = False) -> str:
-    """A name or value the scanned file holds, for a line of the scan: ``visible``, cut at
-    ``_EVIDENCE_CHARS`` with its full length behind it, and in quotes when *quoted*."""
+    """A name or value of the scanned file for a line of the scan: ``visible``, short, *quoted* in quotes."""
     text = str(value)
     shown = repr(text[:_EVIDENCE_CHARS]) if quoted else visible(text[:_EVIDENCE_CHARS])
     return shown + (f"... ({len(text):,} characters)" if len(text) > _EVIDENCE_CHARS else "")
