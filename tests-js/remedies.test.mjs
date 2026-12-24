@@ -181,7 +181,7 @@ test("the card on the installed parts says what differs and what the last update
   for (const [written, said] of NOTES) assert.equal(p.partsText(written), said);
   const choose = p.t("remedy.runtimeBackend", { backend: "vulkan" });
   assert.equal(p.partsText(`kept the vulkan runtime b1: this release's b2 did not work here (x). To try it again: ${COMMAND_OF("vulkan")}`),
-    `Die Laufzeit vulkan b1 wurde behalten. Die neuere, b2, funktionierte hier nicht (x). ${choose}`);
+    `Die Engine vulkan b1 wurde behalten. Die neuere, b2, funktionierte hier nicht (x). ${choose}`);
   const away = `kept the cuda runtime b1: no graphics card it can use is in this PC now. When the card is back: ${COMMAND_OF("cuda")}`;
   assert.equal(p.partsText(away), p.pageText(away), "this line has its own words");
 });
