@@ -718,7 +718,7 @@ function _sentence(remedy, gaps) {
  *  content or what a person typed. */
 export function pageText(text) {
   const out = String(text ?? "");
-  return /localm|pip install|_mode to | --[a-z]/.test(out) ? _swap(out, _PATTERNS) : out;
+  return /localm|pip install|_mode to |[ (]--[a-z]/.test(out) ? _swap(out, _PATTERNS) : out;
 }
 
 /** A line of the self-checks or of the model scan as the page says it. */
