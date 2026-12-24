@@ -47,8 +47,8 @@ _WATCHES = re.compile(r"^--(?:watch|watchall|ui)(?:=(?!false).*)?$", re.IGNORECA
 # Programs that start the program named after them, with the word that must come
 # first (none when they start it straight away).
 _STARTERS: dict[str, frozenset] = {
-    **{n: frozenset({"run"}) for n in ("uv", "poetry", "pipenv", "pdm", "hatch", "rye",
-                                       "conda", "mamba", "micromamba", "pipx", "coverage")},
+    **{n: frozenset({"run"}) for n in ("conda", "coverage", "hatch", "mamba", "micromamba",
+                                       "pdm", "pipenv", "pipx", "poetry", "rye", "uv")},
     **{n: frozenset() for n in ("npx", "bunx", "pnpx", "uvx", "env", "cross-env", "time", "nice",
                                 "sudo", "winpty", "xvfb-run", "timeout", "nohup", "stdbuf",
                                 "ionice", "wsl")},
