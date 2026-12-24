@@ -66,6 +66,13 @@ def test_every_route_refuses_a_long_fact_and_changes_nothing(client, store):
     assert len(store.corrections()) == 1 and store.forgotten() == []
 
 
+@pytest.mark.parametrize("text, begins", [
+    ("How we write reports: first the summary and " + "x" * 600, "How we write reports: first the summary"),
+    ("Two\nlines and " + "y" * 600, "Two lines and " + "y" * 26), ("z" * 600, "z" * 40)])
+def test_the_refusal_names_whole_first_words(text, begins):
+    assert FactTooLong(text).begins == begins
+
+
 def test_a_fact_at_the_limit_is_kept_whole_and_two_that_differ_at_the_end_are_two(client, store):
     one, two = "y" * (MAX_TEXT_LEN - 1) + "A", "y" * (MAX_TEXT_LEN - 1) + "B"
     for text in (one, two):

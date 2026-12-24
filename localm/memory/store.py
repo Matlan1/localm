@@ -53,7 +53,9 @@ class FactTooLong(ValueError):
 
     def __init__(self, text: str):
         self.chars, self.limit = len(text), MAX_TEXT_LEN
-        self.begins = " ".join(text[:40].split())
+        start = " ".join(text[:80].split())[:40]
+        whole = start.rpartition(" ")[0]
+        self.begins = whole if len(whole) > 15 else start
         super().__init__(f"this text has {self.chars} characters, and one fact can have at "
                          f"most {self.limit}. Shorten it or save it as several facts.")
 
