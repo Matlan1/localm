@@ -71,6 +71,8 @@ window.fetch = async function (input, init) {
           else h2["X-CSRF-Token"] = fresh;
           return await _rawFetch(input, { ...init, headers: h2 });
         }
+        // Signed in before, and the server has no key any more: load the page anew.
+        if (!fresh && _shellTokenRejectedBy(res)) onShellTokenRejected();
       }
     }
     // Open-mode counterpart (NEW-RESTART-DEAD-BUTTONS). The self-heal above can
@@ -355,8 +357,8 @@ async function _readShellToken() {
 }
 
 /** Get this page's first shell token on a server without an API key: from the door
- *  it was served with, else (a page from the cache names the door of an earlier
- *  run) from the one of a fresh copy. Does nothing on any other server. */
+ *  it was served with, else from the one a fresh copy names. Does nothing on any
+ *  other server. */
 async function _firstShellToken() {
   const door = window.__LOCALM_DOOR__;
   if (SHELL_TOKEN || !door) return;
@@ -693,12 +695,13 @@ export async function bootAuthProbe() {
     await onShellTokenRejected();
     return false;
   }
-  // No token on a server without a key. A page on this computer reloads once, in
-  // case its policy names the door of an earlier run; every other page is told to
-  // set a key.
+  // No token on a server without a key. A page on a loopback address reloads once;
+  // after that it offers Reload when the server named no door port. Every other page
+  // is told to set a key.
   if (status === 403 && window.__LOCALM_DOOR__) {
-    if (_onLoopback() && !_shellResetTried()) await onShellTokenRejected();
-    else lockUI(t("keygate.otherComputer"));
+    if (_onLoopback() && !(_shellResetTried() && window.__LOCALM_DOOR__.port)) {
+      await onShellTokenRejected();
+    } else lockUI(t("keygate.otherComputer"));
     return false;
   }
   if (status === 401) {
@@ -841,6 +844,7 @@ window.bootAuthProbe = bootAuthProbe;
   const pullToken = params.get("pull_token");  // spec-bound one-time grant, see below
   const viewParam = params.get("view");
   const sharedTo = params.get("shared");    // from the PWA share target (phone)
+  window.__localmOpenedWith = "";           // read: index.html may not open it again
   if (sharedTo) {
     // A phone shared image(s) into localm: land on chat and ingest them.
     history.replaceState(null, "", location.pathname);

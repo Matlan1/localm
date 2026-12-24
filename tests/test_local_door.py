@@ -56,8 +56,8 @@ def _page(app, **headers):
 
 
 def _ask(door, body=None, method="POST", **changed):
-    """(status, body) of a request like the page's own, with headers *changed*
-    (None leaves one out)."""
+    """(status, body, the origin allowed to read it) of a request like the page's
+    own, with headers *changed* (None leaves one out)."""
     headers = {"Host": f"127.0.0.1:{door.port}", "Origin": PAGE, **changed}
     conn = http.client.HTTPConnection("127.0.0.1", door.port, timeout=10)
     conn.putrequest(method, "/", skip_host=True)
@@ -67,7 +67,7 @@ def _ask(door, body=None, method="POST", **changed):
             conn.putheader(name.replace("_", "-"), value)
     conn.endheaders(body)
     r = conn.getresponse()
-    return r.status, r.read().decode()
+    return r.status, r.read().decode(), r.getheader("Access-Control-Allow-Origin")
 
 
 def test_the_page_names_the_door_and_never_holds_the_token(app):
@@ -106,12 +106,35 @@ def test_no_door_with_a_key_or_on_the_network(app, door, state):
     else:
         app.state.bind_host = "0.0.0.0"
     assert _page(app)[0] is None
-    assert _ask(door) == (403, "")
+    assert _ask(door) == (403, "", None)
 
 
 def test_the_page_gets_the_token_at_the_door(app, door):
     for origin in (PAGE, f"http://localhost:{MAIN}", f"http://[::1]:{MAIN}"):
-        assert _ask(door, Origin=origin) == (200, app.state.shell_token)
+        assert _ask(door, Origin=origin) == (200, app.state.shell_token, origin)
+
+
+def test_a_localhost_subdomain_opens_like_localhost(app):
+    seen, _ = _page(app, Host=f"localm.localhost:{MAIN}")
+    assert seen["value"] == app.state.local_door.value
+    assert _ask(app.state.local_door, Origin=f"http://localm.localhost:{MAIN}")[0] == 200
+
+
+def test_a_server_with_a_certificate_answers_its_https_page_only():
+    door = LocalDoor(MAIN, lambda: "T", "https")
+    door.open()
+    try:
+        page = f"https://localhost:{MAIN}"
+        assert _ask(door, Origin=page) == (200, "T", page)
+        assert _ask(door) == (403, "", None)
+    finally:
+        door.close()
+
+
+@pytest.mark.parametrize("scheme, port", [("http", 80), ("https", 443)])
+def test_an_origin_without_a_port_means_the_usual_one(scheme, port):
+    ask = local_door._origin_is_the_page
+    assert ask(f"{scheme}://localhost", port, scheme) and not ask(f"{scheme}://localhost", MAIN, scheme)
 
 
 @pytest.mark.parametrize("wrong", [
@@ -122,14 +145,22 @@ def test_the_page_gets_the_token_at_the_door(app, door):
     {"Host": None}, {"Host": "evil.example"}, {"Host": f"127.0.0.1:{MAIN}"},
 ])
 def test_the_door_refuses_anything_else(door, wrong):
-    assert _ask(door, **wrong) == (403, "")
+    assert _ask(door, **wrong) == (403, "", None)
 
 
 def test_the_door_answers_only_a_post(door):
     assert _ask(door, method="GET")[0] == _ask(door, method="OPTIONS")[0] == 501
 
 
-def test_a_silent_visitor_does_not_hold_the_door(door, monkeypatch):
+def test_a_message_over_the_limit_is_not_read(door, monkeypatch):
+    monkeypatch.setattr(local_door, "_MAX_BODY", len(door.value) - 1)
+    assert _ask(door) == (403, "", None)
+
+
+def test_a_silent_visitor_does_not_hold_the_door(app, monkeypatch):
+    monkeypatch.setattr(local_door, "REQUEST_TIMEOUT", 60)
+    door = app.state.local_door
+    door.open()
     with socket.create_connection(("127.0.0.1", door.port), timeout=10):
         assert _ask(door)[0] == 200
 
@@ -176,8 +207,9 @@ def test_a_closed_door_stays_closed(app, door):
         socket.create_connection(("127.0.0.1", port), timeout=2).close()
 
 
-@pytest.mark.parametrize("host, there", [("127.0.0.1", True), ("0.0.0.0", False)])
-def test_only_a_local_server_has_a_door_and_closes_it(monkeypatch, host, there):
+@pytest.mark.parametrize("host, cert, scheme", [
+    ("127.0.0.1", None, "http"), ("127.0.0.1", "cert.pem", "https"), ("0.0.0.0", None, None)])
+def test_only_a_local_server_has_a_door_and_closes_it(monkeypatch, host, cert, scheme):
     from contextlib import nullcontext
 
     from localm import instances, portmux
@@ -185,10 +217,11 @@ def test_only_a_local_server_has_a_door_and_closes_it(monkeypatch, host, there):
     seen = []
     monkeypatch.setattr(instances, "advertise", lambda *a, **k: nullcontext({}))
     monkeypatch.setattr(http_server, "_announce_stopping", lambda: None)
+    monkeypatch.setattr(http_server, "_shutdown_teardown", lambda **kw: None)
     monkeypatch.setattr(portmux, "run_server", lambda app, **k: seen.append(
         getattr(app.state, "local_door", None)))
     a = types.SimpleNamespace(state=types.SimpleNamespace())
-    http_server.run_advertised(a, host, MAIN, mode="full")
-    assert bool(seen[0]) is there
-    if there:
+    http_server.run_advertised(a, host, MAIN, mode="full", ssl_certfile=cert)
+    assert getattr(seen[0], "scheme", None) == scheme
+    if scheme:
         assert seen[0].main_port == MAIN and seen[0].open() is None

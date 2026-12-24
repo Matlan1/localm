@@ -20,7 +20,7 @@ import threading
 from typing import Callable, Optional
 from urllib.parse import urlsplit
 
-from localm.bindhost import is_loopback_host
+from localm.bindhost import is_loopback_host, is_loopback_name
 from localm.netlisten import create_listen_socket
 
 _log = logging.getLogger("localm.door")
@@ -33,30 +33,32 @@ _MAX_BODY = 200
 
 
 def door_port(main_port: int) -> int:
-    """The port tried first for the door of a server on *main_port*: always the
-    same one, so a page that is still open finds it again after a restart."""
+    """The port tried first for the door of a server on *main_port*, the same on
+    every start."""
     return main_port + (PORT_OFFSET if main_port + PORT_OFFSET <= 65535 else -PORT_OFFSET)
 
 
-def _origin_is_the_page(origin: str, main_port: int) -> bool:
-    """True when *origin* is ``http://`` plus a loopback name plus *main_port*."""
+def _origin_is_the_page(origin: str, main_port: int, scheme: str) -> bool:
+    """True when *origin* is *scheme* (http or https) plus a loopback name plus
+    *main_port*."""
     try:
         parts = urlsplit(origin)
-        port = parts.port or 80
+        port = parts.port or (443 if scheme == "https" else 80)
     except ValueError:
         return False
-    name = parts.hostname or ""
-    return (parts.scheme == "http" and port == main_port
-            and (is_loopback_host(name) or name.endswith(".localhost"))
+    return (parts.scheme == scheme and port == main_port
+            and is_loopback_name(parts.hostname or "")
             and not (parts.path or parts.query or parts.fragment or parts.username))
 
 
 class LocalDoor:
     """The second port of a server on *main_port*, the port people see. *token*
-    returns the shell token, or "" while the door has to stay shut."""
+    returns the shell token, or "" while the door has to stay shut. *scheme* is
+    what the main port speaks, http or https; the door itself speaks http."""
 
-    def __init__(self, main_port: int, token: Callable[[], str]) -> None:
-        self.main_port = main_port
+    def __init__(self, main_port: int, token: Callable[[], str],
+                 scheme: str = "http") -> None:
+        self.main_port, self.scheme = main_port, scheme
         self.value = secrets.token_urlsafe(32)
         self.port: Optional[int] = None
         self._token = token
@@ -135,7 +137,8 @@ class LocalDoor:
         if head.get_all("Host") != [f"127.0.0.1:{self.port}"]:
             return ""
         origins = head.get_all("Origin") or []
-        if len(origins) != 1 or not _origin_is_the_page(origins[0], self.main_port):
+        if len(origins) != 1 or not _origin_is_the_page(
+                origins[0], self.main_port, self.scheme):
             return ""
         length = head.get("Content-Length", "")
         if not length.isdecimal() or int(length) > _MAX_BODY:

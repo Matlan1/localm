@@ -30,6 +30,7 @@ from pydantic import BaseModel, Field
 
 from localm import pathsafe
 from localm.bindhost import is_loopback_host as _is_loopback_host  # noqa: F401  (re-export for back-compat)
+from localm.bindhost import is_loopback_name
 from localm.debuglog import logger
 from localm.plugins.coder.sessions import SessionManager
 
@@ -165,7 +166,7 @@ def _host_header_hostname(host: str) -> str:
 
 def _is_same_origin_document_request(request: Request) -> bool:
     """True when *request* names this server by a loopback ``Host`` (127.0.0.1,
-    localhost, ::1) and an ``Origin``, when there is one, is that same address.
+    localhost, *.localhost, ::1) and an ``Origin``, when there is one, is that same address.
 
     An ordinary navigation or reload sends no ``Origin``. A page of another
     origin, also one whose domain was pointed at this computer afterwards (DNS
@@ -174,7 +175,7 @@ def _is_same_origin_document_request(request: Request) -> bool:
     another computer. The CORS settings are not consulted."""
     origin = request.headers.get("origin")
     host = request.headers.get("host", "")
-    if not _is_loopback_host(_host_header_hostname(host)):
+    if not is_loopback_name(_host_header_hostname(host)):
         return False
     return not origin or origin.split("://", 1)[-1] == host
 

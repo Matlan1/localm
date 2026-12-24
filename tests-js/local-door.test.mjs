@@ -81,14 +81,37 @@ test("a visitor through a proxy who sees the door does not ask it either", async
 });
 
 test("a page on this computer without a token reloads once, then says to set a key", async () => {
-  const s = server({ port: 1, served: {} });
-  const first = boot(s, { door: {} });
+  const s = server({ served: { port: 1, value: "x" } });
+  const first = boot(s, { door: { port: 1, value: "x" } });
   assert.ok(await until(() => first.reloads === 1));
   assert.equal(gateText(first.window), "");
   first.window.sessionStorage.setItem("localm.shellReset", "1");
   await first.window.bootAuthProbe();
   assert.match(gateText(first.window), /^This LocaLM has no API key/);
   assert.equal(first.reloads, 1);
+});
+
+test("a page on this computer that is named no door offers Reload after its one reload", async () => {
+  const s = server({ served: {} });
+  const { window } = boot(s, { door: {} });
+  window.sessionStorage.setItem("localm.shellReset", "1");
+  assert.ok(await until(() => window.document.getElementById("shell-stale-overlay")));
+  assert.equal(gateText(window), "");
+});
+
+test("when the last key is gone, a page signed in with it loads anew by itself", async () => {
+  let keyed = true;
+  const s = server();
+  s.fetchImpl = async (url) => {
+    if (String(url).startsWith("/api/session")) return answer(200, "", { csrf: keyed ? "csrf-1" : "" });
+    if (keyed) return answer(200, "", { models: [], active: "" });
+    return { ...answer(String(url) === "/whoami" ? 200 : 403), headers: { get: () => "1" } };
+  };
+  const seen = boot(s);
+  assert.ok(await until(() => seen.window.__localmLocked === false));
+  keyed = false;
+  await seen.window.fetch("/v1/config", { headers: { "X-CSRF-Token": "csrf-1" } });
+  assert.ok(await until(() => seen.reloads === 1));
 });
 
 test("while LocaLM is off the page waits for it and does not ask for a key", async () => {

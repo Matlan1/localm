@@ -10808,7 +10808,8 @@ def run_advertised(app, host: str, port: int, *, mode: str,
     app.state.tls_certfile = ssl_certfile
     if _is_loopback_host(host):
         from localm.local_door import LocalDoor, token_for
-        app.state.local_door = LocalDoor(port, token_for(app))
+        app.state.local_door = LocalDoor(port, token_for(app),
+                                         "https" if ssl_certfile else "http")
     if log_level is None:
         from localm.debuglog import uvicorn_log_level
         log_level = uvicorn_log_level()
