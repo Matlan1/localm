@@ -419,15 +419,22 @@ export function attachSlashMenu(textarea, commands, execute) {
 
 /** Intercept "/cmd arg" on submit. Returns true when handled (not for the model).
  *  The "needs the X plugin" hint is given only to the chat composer
- *  (*execute* is execChatCommand), for the command an alias stands for. */
-export function handleSlashSubmit(text, execute) {
+ *  (*execute* is execChatCommand), for the command an alias stands for. A command
+ *  that is not carried out goes back into *box*, the message box it was typed in. */
+export function handleSlashSubmit(text, execute, box = null) {
   if (!text.startsWith("/")) return false;
-  const space = text.indexOf(" ");
+  const space = text.search(/\s/);
+  const giveBack = () => {
+    if (!box || box.value) return;
+    box.value = text;
+    box.dispatchEvent(new window.Event("input", { bubbles: true }));
+  };
   const cmd = (space === -1 ? text.slice(1) : text.slice(1, space)).toLowerCase();
   const arg = space === -1 ? "" : text.slice(space + 1).trim();
   const hint = execute === execChatCommand ? pluginSuggestion(CHAT_ALIASES[cmd] || cmd) : null;
-  if (hint) { toast(hint, true); return true; }
+  if (hint) { giveBack(); toast(hint, true); return true; }
   if (!execute(cmd, arg)) {
+    giveBack();
     toast(t("slash.unknownCommand", { cmd }), true);
   }
   return true;   // never send slash input to the model

@@ -88,3 +88,28 @@ test("a reply that names an unsaved part keeps the person's words out of the rec
   assert.match(recorded, /Could not save this to memory/);
   assert.doesNotMatch(recorded, /pill|white/);
 });
+
+test("/remember with the text on the next line saves the text", async () => {
+  const sent = [];
+  const { window } = loadAppWithPages({ fetchImpl: async (url, opts = {}) => {
+    if (String(url) === "/api/memory/append") sent.push(JSON.parse(opts.body).text);
+    return { ok: true, status: 200, text: async () => "", json: async () => ({ status: "appended" }) };
+  } });
+  const box = window.document.getElementById("chat-input");
+  for (const gap of [" ", "\n", "\n\n", "\t"]) {
+    box.value = `/remember${gap}My train\n7:12 platform 3`;
+    await window.sendChat();
+    await flush();
+  }
+  assert.deepEqual(sent, Array(4).fill("My train\n7:12 platform 3"));
+  assert.equal(box.value, "");
+});
+
+test("a command that does not exist goes back into the message box", async () => {
+  const window = page(null);
+  const box = window.document.getElementById("chat-input");
+  box.value = "/rember\nMy train: 7:12, platform 3";
+  await window.sendChat();
+  assert.match(window.document.getElementById("toast").textContent, /Unknown command: \/rember$/);
+  assert.equal(box.value, "/rember\nMy train: 7:12, platform 3");
+});

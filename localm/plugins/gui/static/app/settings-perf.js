@@ -4629,7 +4629,7 @@ export async function sendChat() {
       autoGrow(input);
     }
     saveDraftsSoon();
-    handleSlashSubmit(text, execChatCommand);
+    handleSlashSubmit(text, execChatCommand, input);
     return;
   }
 
