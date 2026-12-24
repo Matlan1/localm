@@ -22,6 +22,7 @@ from ..audit import SessionMode
 from ..backends.record import ProviderRecord
 from ..diffutil import unified_diff_lines
 from ..run_end import FINISHED, TESTS_FAIL, end_in, verdict
+from ..tools.base import because
 from .checkpoint import (
     _checkpoint_path_for, _derive_title, _index_deadline,
     _legacy_checkpoint_path_for, _legacy_home_checkpoint_path_for,
@@ -84,6 +85,7 @@ class _PersistenceMixin:
         mode: Any
         _audit: Any
 
+        def _emit(self, event_type: str, **data) -> None: ...
         def _instruction_inputs(self) -> str: ...
         def _provider_record(self) -> Optional[ProviderRecord]: ...
 
@@ -576,13 +578,17 @@ class _PersistenceMixin:
         return _legacy_home_checkpoint_path_for(self.cwd)
 
     def _checkpoint_writable(self) -> bool:
-        """Whether this session may write a checkpoint: not in privacy mode."""
-        return self.mode != SessionMode.PRIVACY
+        """Whether this session may write a checkpoint: not in privacy mode, not
+        with a shared key, not as a sub-agent."""
+        return (self.mode != SessionMode.PRIVACY
+                and not getattr(self, "restricted", False)
+                and getattr(self, "parent", None) is None)
 
     def save_checkpoint(self) -> bool:
         """Persist current conversation state so it can be resumed later.
 
-        No-op (returns True) in privacy mode - the checkpoint contains the
+        No-op (returns True) with a shared key, for a sub-agent and in privacy
+        mode - the checkpoint contains the
         full conversation, which privacy mode promises never to write to
         disk. The task list rides along in the same file and is therefore
         covered by the same promise: in privacy mode it stays in memory
@@ -648,6 +654,14 @@ class _PersistenceMixin:
             "pinned_requests": list(getattr(self, "_pinned_requests", [])),
             "pinned_requests_dropped": int(getattr(self, "_pinned_requests_dropped", 0) or 0),
         }
+        page = self.__dict__.get("page")
+        if page is not None:
+            # What the page showed (kept_page.kept). An older build ignores it.
+            try:
+                data["page"] = page.kept_events()
+            except Exception:
+                logger.warning("the steps the page showed are not saved with "
+                               "this conversation", exc_info=True)
         record = self.__dict__.get("_provider_rec")
         if record is not None and record.items:
             data["provider_record"] = {"inputs": self._instruction_inputs(),
@@ -674,11 +688,7 @@ class _PersistenceMixin:
         state left from earlier in this run is never resumed as if it were
         current."""
         self.__dict__["_run_finished"] = True
-        keeps = (self._checkpoint_writable()
-                 and not getattr(self, "restricted", False)
-                 and getattr(self, "parent", None) is None
-                 and bool(self._messages))
-        if not keeps:
+        if not (self._checkpoint_writable() and self._messages):
             return
         try:
             saved = self.save_checkpoint()
@@ -753,6 +763,8 @@ class _PersistenceMixin:
                             self._legacy_checkpoint_path):
             data = _read_checkpoint(legacy_path)
             if data is not None:
+                # A file in the project folder may come from somebody else.
+                data.pop("page", None)
                 self._checkpoint_id = migrate_legacy_checkpoint(
                     self.cwd, legacy_path, data)
                 return data
@@ -959,6 +971,8 @@ class _PersistenceMixin:
                 summary += ("\nWARNING: the undo did NOT fully succeed: "
                             + "; ".join(failures)
                             + " - these files still hold the change.")
+        self._emit("undone", call_id=entry.get("step"), text=summary,
+                   why=because("undone_partly") if failures else because("undone"))
         self._tell_agent_of_undo(tool, parts, failures)
         return summary
 

@@ -1889,10 +1889,7 @@ class _LoopMixin:
         a sub-agent, only with messages); a failed save is logged and never
         replaces the error being raised."""
         try:
-            if (self._checkpoint_writable()
-                    and not getattr(self, "restricted", False)
-                    and getattr(self, "parent", None) is None
-                    and self._messages):
+            if self._checkpoint_writable() and self._messages:
                 self.save_checkpoint()
         except Exception as e:
             from localm.debuglog import logger

@@ -493,6 +493,15 @@ test("the frequent arguments have names in the language of the page, the others 
   assert.deepEqual(names(), ["Werkzeug", "Befehl", "Pfad", "Muster", "Suchwörter", "Adresse", "glob", "constructor"]);
 });
 
+test("the time limit of a command is told in seconds, another tool's timeout as it is called", async () => {
+  const a = app();
+  await a.w.applyLanguage("de");
+  a.call("run_shell", { command: "x", timeout: 600, cwd: "../other" })({});
+  a.call("mcp_wait", { timeout: 600 })({});
+  const rows = [...a.feedEl.querySelectorAll(".step")].map((n) => [...n.querySelectorAll("dt,dd")].slice(2).map((x) => x.textContent));
+  assert.deepEqual(rows, [["Befehl", "x", "Höchstens", "600 Sekunden", "Ordner", "../other"], ["timeout", "600"]]);
+});
+
 test("a change too large to show says how many files are left out, and the folded line counts all", () => {
   const a = app();
   a.call("search_replace", { pattern: "x", replacement: "y" })(
@@ -551,4 +560,105 @@ test("every verb, reason and part of the folded line has a text in every languag
       for (const [id, catalog] of Object.entries(catalogs)) assert.ok(catalog[key], `${id} ${key}`);
     }
   }
+});
+
+/** The events of *log* as a resumed conversation sends them. */
+const asKept = (log) => [...log.filter((ev) => !["token", "turn"].includes(ev.type)).map((ev) => ({ ...ev, kept: true })), { type: "kept_end" }];
+
+test("a resumed conversation reads word for word as it did live, and its last run is folded", () => {
+  const live = app();
+  const log = [];
+  const tell = live.tell;
+  live.tell = (...events) => { log.push(...events); tell(...events); };
+  longTask(live);
+  live.call("read_file", { path: "a" })({ output: "TEXT" });
+  live.call("run_shell", { command: "ls" });
+  live.s.phaseKey = "";
+  const again = app();
+  again.tell(...asKept(log));
+  tell({ type: "kept_end" });
+  assert.deepEqual(again.lines(), live.lines());
+  assert.deepEqual(again.steps(), live.steps());
+  assert.match(again.steps().at(-1), /no result$/);
+  assert.deepEqual(again.runs().map((run) => run.open), live.runs().map(() => false));
+  assert.equal(again.feedEl.querySelector(".feed-final").textContent, live.feedEl.querySelector(".feed-final").textContent);
+  assert.ok(again.feedEl.textContent.includes("TEXT"));
+});
+
+test("a resumed conversation starts nothing: no picture, no help for a search, no notice, no state", async () => {
+  const calls = [];
+  const a = app();
+  a.w.fetch = async (url) => { calls.push(String(url)); return { ok: true, status: 200, json: async () => ({}) }; };
+  a.s.busy = false;
+  a.s.inlineBrowserAttempted = false;
+  a.s.info.turns = 1;
+  a.tell(...asKept([
+    { type: "tool_call", tool: "browser_navigate", args: { url: "x.org" }, call_id: "kept0" },
+    { type: "tool_result", tool: "browser_navigate", ok: true, outcome: "done", call_id: "kept0" },
+    { type: "tool_call", tool: "web_search", args: { query: "q" }, call_id: "kept1" },
+    { type: "tool_result", tool: "web_search", ok: false, outcome: "failed", call_id: "kept1" },
+    { type: "final", ok: true, text: "Done.", turns: 9, total_tokens: 90 },
+    { type: "error", text: "broke off" },
+  ]));
+  await new Promise((r) => setTimeout(r, 5));
+  assert.deepEqual(calls, []);
+  assert.equal(a.s.inlineBrowserAttempted, false, "the next real browser step still shows its picture");
+  assert.equal(a.feedEl.querySelector(".feed-offer"), null);
+  assert.equal(a.w.document.getElementById("toast").textContent, "");
+  assert.equal(a.w.document.getElementById("coder-announce").textContent, "");
+  assert.deepEqual([a.s.busy, a.s.info.turns], [false, 1]);
+  assert.match(a.feedEl.textContent, /broke off/);
+});
+
+test("an answered question of a resumed conversation is a line, with its step or alone", () => {
+  const a = app();
+  a.tell(
+    { type: "tool_call", tool: "run_shell", args: { command: "npm i" }, call_id: "kept0", kept: true },
+    { type: "asked", tool: "run_shell", args: { command: "npm i" }, call_id: "kept0", exact: true, exact_reason: "WHY", approved: false, kept: true },
+    { type: "tool_result", tool: "run_shell", ok: false, outcome: "declined", why: { code: "declined" }, call_id: "kept0", kept: true },
+    { type: "asked", tool: "run_shell", args: { command: "ls" }, agent: "kid", approved: true, kept: true },
+    { type: "kept_end" });
+  assert.equal(a.feedEl.querySelector(".confirm-card"), null);
+  assert.deepEqual(a.steps(), ["Run npm i  you said no"]);
+  assert.ok(a.feedEl.querySelector(".step-body").textContent.includes("WHY"));
+  assert.equal(a.feedEl.querySelector(".answer > summary").textContent, "kid: Run lsallowed");
+  assert.equal(a.w.document.title.includes("Answer needed"), false);
+});
+
+test("an undone change says so at its step and in the folded line, live and resumed", () => {
+  const log = [
+    { type: "tool_call", tool: "edit_file", args: { path: "a" }, call_id: "c1" }, { type: "tool_result", tool: "edit_file", ok: true, outcome: "done", files: ["a"], call_id: "c1" },
+    { type: "tool_call", tool: "read_file", args: { path: "b" }, call_id: "c2" }, { type: "tool_result", tool: "read_file", ok: true, outcome: "done", call_id: "c2" },
+    { type: "final", ok: true, text: "", turns: 1, total_tokens: 1 },
+    { type: "undone", call_id: "c1", why: { code: "undone" }, text: "Undid edit_file: a" }];
+  for (const events of [log, asKept(log)]) {
+    const a = app();
+    a.tell(...events);
+    assert.deepEqual(a.steps(), ["Changed a  undone", "Read b"]);
+    assert.deepEqual(a.lines(), ["Read 1 file, changed 1 file  a: undone"]);
+    assert.match(a.feedEl.lastElementChild.textContent, /Undid edit_file: a/);
+  }
+});
+
+test("the change of a refused question is in its step or its line", () => {
+  const a = app();
+  const q = { tool: "edit_files", args: { edits: [] }, diff: diff("a.py", 1, 1), approved: false, kept: true };
+  a.tell({ type: "tool_call", tool: "edit_files", args: { edits: [] }, call_id: "kept0", kept: true }, { type: "asked", ...q, call_id: "kept0" },
+    { type: "tool_result", tool: "edit_files", ok: false, outcome: "declined", why: { code: "declined" }, call_id: "kept0", kept: true },
+    { type: "asked", ...q, agent: "kid", note: "WHY" }, { type: "kept_end" });
+  assert.equal(a.feedEl.querySelectorAll(".step-body .diff").length, 1);
+  assert.equal(a.feedEl.querySelectorAll(".answer .diff").length, 1);
+  assert.match(a.feedEl.querySelector(".answer").textContent, /WHY/);
+});
+
+test("two kept texts in a row are both shown", () => {
+  const a = app();
+  a.tell({ type: "assistant_text", text: "I changed it.", kept: true }, { type: "assistant_text", text: "Done.", kept: true }, { type: "kept_end" });
+  assert.match(a.feedEl.textContent, /I changed it\.[^]*Done\./);
+});
+
+test("the page says where the kept steps begin", () => {
+  const a = app();
+  a.tell({ type: "history", role: "user", text: "Old", kept: true }, { type: "earlier", kept: true }, { type: "kept_end" });
+  assert.equal(a.feedEl.lastElementChild.textContent, "The steps are kept from here on.");
 });

@@ -54,7 +54,7 @@ const labels = (card) => [...card.querySelectorAll(".buttons button")].map((b) =
 const diff = (...paths) => paths.map((p) => `--- a/${p}\n+++ b/${p}\n@@ -1,1 +1,1 @@\n--- old\n+++ new\n`).join("");
 
 const QUESTIONS = [
-  ["run_shell", { command: "npm i", timeout: 5 }, {}, "Run this command?", ["Run", "Don't run"], ["npm i", "timeout", "5"]],
+  ["run_shell", { command: "npm i", timeout: 5 }, {}, "Run this command?", ["Run", "Don't run"], ["npm i", "At most", "5 seconds"]],
   ["run_shell_background", { command: "npm start" }, {}, "Run this command in the background?", ["Run", "Don't run"], ["npm start"]],
   ["write_file", { path: "a.py", content: "x", allow_shrink: true }, { diff: diff("a.py") }, "Change a.py?", ["Apply change", "Reject"], ["--- old", "+++ new", "allow_shrink", "true"]],
   ["edit_file", { path: "a.py", old: "OLD", new: "NEW" }, {}, "Change a.py?", ["Apply change", "Reject"], ["OLD", "NEW"]],

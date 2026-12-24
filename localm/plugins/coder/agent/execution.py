@@ -1857,6 +1857,7 @@ class _ExecutionMixin:
                     "old_content": old_bytes,
                     "tool": call.name,
                     "call_id": undo_call_id,
+                    "step": current_call_id(),
                 })
 
         # Change-detection baseline: snapshot the git work-tree state just before
@@ -2970,6 +2971,7 @@ class _ExecutionMixin:
                     "old_content": old_bytes,
                     "tool": call.name,
                     "call_id": undo_call_id,
+                    "step": current_call_id(),
                 })
                 if Path(rel).suffix.lower() in _CODE_EXTS:
                     self._unverified_writes.add(rel)
