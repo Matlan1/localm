@@ -25,7 +25,7 @@ Each license text sits beside the vendored files in
 that is vendored: `LICENSE.marked`, `LICENSE.dompurify` (Apache-2.0) and
 `LICENSE.dompurify-mpl` (MPL-2.0), `LICENSE.highlightjs`, `LICENSE.katex`,
 `LICENSE.jsqr`, `LICENSE.swagger-ui` with `NOTICE.swagger-ui`, and `inter/OFL.txt`.
-`LICENSE.swagger-ui-bundle` is the license list that Swagger UI ships with its
+`swagger-ui-bundle.js.LICENSE.txt` is the license list that Swagger UI ships with its
 bundle.
 
 The TTS plugin vendors a separate browser bundle (`kokoro.min.js`) under

@@ -141,7 +141,7 @@ cp package/swagger-ui-bundle.js              localm/plugins/gui/static/vendor/sw
 cp package/swagger-ui.css                    localm/plugins/gui/static/vendor/swagger-ui.css
 cp package/LICENSE                           localm/plugins/gui/static/vendor/LICENSE.swagger-ui
 cp package/NOTICE                            localm/plugins/gui/static/vendor/NOTICE.swagger-ui
-cp package/swagger-ui-bundle.js.LICENSE.txt  localm/plugins/gui/static/vendor/LICENSE.swagger-ui-bundle
+cp package/swagger-ui-bundle.js.LICENSE.txt  localm/plugins/gui/static/vendor/swagger-ui-bundle.js.LICENSE.txt
 npm test    # then update VENDORED_VERSION + PINNED in tests-js/vendor-swagger-ui.test.mjs
 ```
 
