@@ -385,11 +385,14 @@ def test_a_stop_during_the_repeat_ends_the_run_as_stopped(tmp_path, monkeypatch)
     assert agent._run_end.end == STOPPED and len(ran) == 1
 
 
-def test_a_change_made_after_the_reminder_counts(tmp_path):
-    shown = "```python\ndef sub(a, b):\n    return a - b\n```\n"
-    agent, answer, _ = _go(tmp_path, [shown, shown, _write(_RIGHT + "\n\n" + "def sub(a, b):\n    return a - b\n"),
+def test_a_change_made_after_the_reminder_counts(tmp_path, monkeypatch):
+    from localm.plugins.coder.agent import Agent
+    monkeypatch.setattr(Agent, "_arm_forced_call", lambda self: False)
+    shown = "Here is calc.py:\n```python\ndef sub(a, b):\n    return a - b\n```\n"
+    agent, answer, _ = _go(tmp_path, [shown, shown, _write(_RIGHT + "\n\ndef sub(a, b):\n    return a - b\n"),
                                       "sub is there."],
                            "implement sub in calc.py", files={"calc.py": _RIGHT})
+    assert any(t.startswith("[unverified code]") for t in _texts(agent, "user"))
     assert agent.last_run_ok and "no file changed" not in answer
 
 
