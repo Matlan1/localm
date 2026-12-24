@@ -130,7 +130,8 @@ localm does not download another runtime for a new card by itself when it starts
 `localm update` names it before it asks, when the update exchanges the runtime for your
 card.
 
-localm stays quiet when a card is only unplugged, when the graphics cards could not be
+localm stays quiet when a card is only unplugged (unless models would stop on the AMD
+graphics that are left), when the graphics cards could not be
 read, for a build of your own, in the container image, on macOS, and when GPU layers is
 set to 0. If you chose the `cpu` backend while a card was in the PC, that is kept without
 a word.
