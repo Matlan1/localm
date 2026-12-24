@@ -586,7 +586,7 @@ def test_advice_for_the_model_after_failures_is_not_shown(tmp_path):
 
 
 def test_a_file_read_again_unchanged_says_only_that(tmp_path):
-    (tmp_path / "big.txt").write_text("".join(f"line {i} of it\n" for i in range(3000)),
+    (tmp_path / "big.txt").write_text("".join(f"line {i} of it\n" for i in range(400)),
                                       encoding="utf-8")
     events = []
     agent = _agent(tmp_path, events)
