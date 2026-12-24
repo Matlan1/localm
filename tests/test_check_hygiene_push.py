@@ -596,7 +596,7 @@ def test_a_secret_in_a_merge_of_a_file_git_calls_binary_is_refused(repo, capsys)
     assert code == 1 and len(found) == 1 and f"commit {merge[:9]}: d.txt: disclosure" in found[0]
 
 
-@pytest.mark.parametrize("text", ["x\n" * 5000 + f"\0 {TOKEN}\n", f"\0 {TOKEN}\n"])
+@pytest.mark.parametrize("text", ["x\n" * 5000 + f"\0 {TOKEN}\n", f"\0 {TOKEN}\n"], ids=["far in", "at the start"])
 def test_a_secret_after_a_zero_byte_that_a_merge_adds_is_refused(repo, capsys, text):
     repo.write({".gitattributes": "*.pdf diff\n"})
     repo.commit()
