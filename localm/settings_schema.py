@@ -2409,8 +2409,8 @@ MEDIA_PLUGIN_FIELDS: list = [
                plugins=_NATIVE),
     MediaField("native_flow_shift", ("native", "flow_shift"), "", Widget.TEXT,
                "Native flow shift",
-               "Fine tuning for video models such as Wan or Hunyuan Video. Blank uses the "
-               "recommended value, if LocaLM knows the model.", plugins=_VIDEO_ONLY),
+               "A technical adjustment for video models such as Wan or Hunyuan Video. Blank uses "
+               "the recommended value if LocaLM knows the model, otherwise the runtime's default.", plugins=_VIDEO_ONLY),
     MediaField("native_sample_method", ("native", "sample_method"), "", Widget.TEXT,
                "Native sampler",
                "e.g. euler, euler_a, dpm++2m, lcm. Blank uses the model's default.",
@@ -2441,7 +2441,9 @@ MEDIA_PLUGIN_FIELDS: list = [
                                           "Video).",
                plugins=_NATIVE, admin_only=True),
     MediaField("native_clip_vision", ("native", "clip_vision"), "", Widget.TEXT,
-               "Native CLIP vision encoder", "Optional (Wan 2.1 image-to-video).",
+               "Native CLIP vision encoder", "Reads the start picture for Wan 2.1 image-to-video "
+                                             "models. Registered name or file path. Blank picks a "
+                                             "registered one; if there is none, the job fails.",
                plugins=_VIDEO_ONLY, admin_only=True),
     MediaField("native_high_noise_model", ("native", "high_noise_model"), "", Widget.TEXT,
                "Native high-noise model",
@@ -2460,7 +2462,7 @@ MEDIA_PLUGIN_FIELDS: list = [
     MediaField("native_runtime", ("native", "runtime"), "", Widget.SELECT,
                "Native runtime",
                "What the built-in music generator runs on. Automatic picks the best for this "
-               "machine and falls back to Vulkan, then CPU. Only for ACE-Step 1.5.",
+               "computer and, if that fails, tries Vulkan, then the CPU. Only for ACE-Step 1.5.",
                options=["auto", "cuda", "vulkan", "cpu", "metal"],
                plugins=_MUSIC_ONLY, default="auto"),
     MediaField("native_dit", ("native", "dit"), "", Widget.TEXT,
@@ -2477,17 +2479,16 @@ MEDIA_PLUGIN_FIELDS: list = [
                "ACE-Step VAE (registered name or file path). Blank uses the default.",
                plugins=_MUSIC_ONLY, admin_only=True),
     MediaField("native_lm", ("native", "lm"), "", Widget.TEXT, "Native planner",
-               "ACE-Step planner LM (registered name or file path). Blank uses the default. Not "
-               "used by ACE-Step v1.",
+               "The small language model that plans the song. Registered name or file path. Blank "
+               "uses the default. Not used by ACE-Step v1.",
                plugins=_MUSIC_ONLY, admin_only=True),
     MediaField("native_variant", ("native", "variant"), "", Widget.SELECT, "Native 1.5 variant",
                "For an ACE-Step 1.5 .safetensors diffusion model without its config.json: turbo, "
                "or base (also for SFT models).",
                options=["config", "turbo", "base"], plugins=_MUSIC_ONLY, default="config"),
     MediaField("native_vocoder", ("native", "vocoder"), "", Widget.TEXT, "Native vocoder",
-               "ACE-Step v1 vocoder (registered name or file path). Blank finds it in the "
-               "transformer's folder or among the registered models. Must be blank for ACE-Step "
-               "1.5.",
+               "ACE-Step v1 vocoder (registered name or file path). Blank finds it in the model's "
+               "folder or among the registered models. Must be blank for ACE-Step 1.5.",
                plugins=_MUSIC_ONLY, admin_only=True),
     # The per-plugin workdir WINS over the global comfy_workdir (scan.py returns
     # the per-plugin value first; image/backend.py and its music/video twins
@@ -2511,7 +2512,7 @@ MEDIA_PLUGIN_FIELDS: list = [
     MediaField("launch_cmd", ("comfy", "launch_cmd"), "comfy_launch_cmd", Widget.TEXT,
                "ComfyUI launch command",
                "Command that starts ComfyUI. Blank uses the shared one, or else one found in the "
-               "folder. Not used while localm's own ComfyUI is installed and in use.", admin_only=True),
+               "ComfyUI folder. Not used while LocaLM's own ComfyUI is installed and in use.", admin_only=True),
     MediaField("api_url", ("comfy", "api_url"), "comfy_api_url", Widget.TEXT,
                "ComfyUI API URL",
                "Where this plugin's ComfyUI listens. Blank uses the shared default. "
