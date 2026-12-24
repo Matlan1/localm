@@ -2589,7 +2589,7 @@ class _ExecutionMixin:
                         "approval handler")
             call = ToolCall(name=HOOK_RUN_TOOL,
                             args={"hook": spec.label,
-                                  "command": display_safe(spec.command_text(400)),
+                                  "command": display_safe(spec.command_text(None)),
                                   "note": _HOOK_RUN_NOTE},
                             raw="", start=0, end=0)
             with offering_session_allow(False), requiring_exact_approval(True):
@@ -2634,7 +2634,7 @@ class _ExecutionMixin:
                 self.label = "verify"
                 self._text = text
 
-            def command_text(self, limit: int) -> str:
+            def command_text(self, limit: Optional[int]) -> str:
                 return self._text[:limit]
 
         return permit(_VerifySpec(label))

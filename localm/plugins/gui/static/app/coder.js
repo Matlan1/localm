@@ -10,10 +10,11 @@ import { addMessageRow, isWarnStatus, lsSetScoped, statusLabel } from "./chat.js
 import { initCoderLanguages, languageRequestFields, refreshLanguages } from "./coder-languages.js";
 import { $, authHeaders, autoGrow, chooseAsync, closeModal, confirmDanger, confirmDangerAsync, el, liveThinkText, nearBottom, openModal, readSSE, renderMarkdown, toast } from "./helpers.js";
 import { currentLanguage, hasKey, t, tn } from "./i18n.js";
-import { drawStep, foldSteps, newStep, newSteps, renderDiff, slimArgs } from "./coder-steps.js";
+import { TOOLS, argName, diffFiles, drawStep, foldSteps, newAnswer, newStep, newSteps, renderDiff, restOn, seen, slimArgs, stepWords } from "./coder-steps.js";
 import { emptyState, iconEl } from "./icons.js";
 import { confirmLoadLoop, confirmLoadText, maybeRoutePeer, modelCache, modelOptionText, refreshModels, warnOnModelPick } from "./models-sidebar.js";
 import { pickDirectory } from "./picker.js";
+import { pageText } from "./remedies.js";
 import { appendSearchOffer, openServicesWindow, searchTrouble, searchWordsLines } from "./search-services.js";
 import { composerEnterToSend, saveTextFile, webServicesKnown } from "./settings-perf.js";
 import { execCoderCommand, handleSlashSubmit } from "./slash.js";
@@ -83,9 +84,9 @@ function waitingText(waiting, now) {
   const oldest = Math.min(...waiting.map((e) => e.at || now));
   const time = formatCoderElapsed((now - oldest) / 1000);
   if (waiting.length === 1) {
-    return waiting[0].plan
+    return waiting[0].kind === "plan"
       ? t("coder.state.waitingPlan", { time })
-      : waiting[0].checks ? t("coder.checks.waiting", { time })
+      : waiting[0].kind === "checks" ? t("coder.checks.waiting", { time })
         : t("coder.state.waitingTool", { tool: waiting[0].tool, time });
   }
   return tn("coder.state.waitingMany", waiting.length, { time });
@@ -106,12 +107,20 @@ function setWaitingAffordance(node, on) {
 
 let _baseTitle = "";
 let _shownPrefix = "";
+let _waitingShown = "";
 
-// A background tab shows that an answer is wanted, from any session.
+/** Whether session *s* waits for an answer. The page of a session without an
+ *  events stream is not up to date; what the poll last read is. */
+const asksUser = (s) => !s.closed && (s.streamCtl || s.info.pending_confirm === undefined
+  ? pendingConfirms(s).length > 0 : s.info.pending_confirm);
+
+// A background tab shows that an answer is wanted, from any session, and the
+// lists of sessions show which one asks.
 export function syncCoderTitle() {
-  let pending = 0;
-  for (const s of coder.sessions.values()) {
-    if (!s.closed) pending += pendingConfirms(s).length;
+  const waiting = [...coder.sessions.values()].filter(asksUser).map((s) => s.info.id).join();
+  if (waiting !== _waitingShown) {
+    _waitingShown = waiting;
+    renderSessionSelect();
   }
   const current = document.title;
   if (_shownPrefix && current.startsWith(_shownPrefix)) {
@@ -119,7 +128,7 @@ export function syncCoderTitle() {
   } else {
     _baseTitle = current;
   }
-  _shownPrefix = pending > 0 ? t("coder.title.waiting") + " - " : "";
+  _shownPrefix = waiting ? t("coder.title.waiting") + " - " : "";
   const want = _shownPrefix + _baseTitle;
   if (current !== want) document.title = want;
 }
@@ -178,7 +187,7 @@ for (const type of ["mousedown", "click"]) {
 export function revealConfirmCard(s, card, force = false) {
   if (!card || card.classList.contains("answered")) return;
   const at = document.activeElement;
-  const free = !at || at === document.body || !!at.closest(".confirm-card.answered");
+  const free = !at || at === document.body || !!at.rests;
   if (!force && !free && s.feedEl.contains(at) && /^(TEXTAREA|INPUT)$/.test(at.tagName)) return;
   if (typeof card.scrollIntoView === "function") {
     card.scrollIntoView({ block: "nearest" });
@@ -285,10 +294,16 @@ export function renderSessionSelect() {
   for (const [id, s] of coder.sessions) {
     const opt = document.createElement("option");
     opt.value = id;
-    opt.textContent = sessionLabel(s.info) + (s.busy ? " ⏳" : "");
+    opt.textContent = sessionLabel(s.info) + (asksUser(s) ? ` - ${t("coder.ask.waiting")}` : s.busy ? " ⏳" : "");
     if (id === coder.activeId) opt.selected = true;
     sel.appendChild(opt);
   }
+  // Where the list of sessions has no room, a button leads to the one that asks.
+  const other = [...coder.sessions.values()].find((s) => asksUser(s) && s.info.id !== coder.activeId);
+  const lead = $("coder-elsewhere");
+  lead.hidden = !other;
+  lead.textContent = other ? `${sessionLabel(other.info)}: ${t("coder.ask.waiting")}` : "";
+  lead.onclick = other ? () => activateSession(other.info.id) : null;
   renderCoderSessionList();   // R17: keep the right-side rail in lockstep with the dropdown
 }
 
@@ -438,7 +453,8 @@ export function renderCoderSessionList() {
     for (const [id, s] of coder.sessions) {
       const item = el("div", "coder-session-item" + (id === coder.activeId ? " active" : ""));
       item.appendChild(el("span", "title", sessionLabel(s.info)));
-      if (s.busy) {
+      if (asksUser(s)) item.appendChild(el("span", "job-state on", t("coder.ask.waiting")));
+      else if (s.busy) {
         const badge = el("span", "badge");
         badge.appendChild(iconEl("clock", "ic"));
         badge.title = t("coder.session.busyTitle");
@@ -970,59 +986,72 @@ export function takePendingCard(s, callId) {
   return s.pendingCards.shift();
 }
 
-/** Mark a confirm card as resolved. Idempotent - fed both by the local
- *  button click and by the confirm_resolved event from the server (which is
- *  also what replay sends for already-answered confirmations). */
+/** What came of a question, as {text, tone}. */
+function answerSaid(entry, approved, timedOut, verdict, extendBy) {
+  const { kind } = entry;
+  if (kind === "turnLimit") {
+    if (timedOut) return { text: t("coder.turnLimit.timedOut"), tone: "warn" };
+    if (!approved) return { text: t("coder.turnLimit.stopped"), tone: "" };
+    return { text: extendBy === 0 ? t("coder.turnLimit.unlimited")
+      : t("coder.turnLimit.extended", { turns: extendBy }), tone: "" };
+  }
+  if (kind === "checks") {
+    return { text: t(timedOut ? "coder.checks.noAnswer" : approved ? "coder.checks.willRun"
+      : "coder.checks.willNotRun"), tone: timedOut ? "warn" : "" };
+  }
+  if (kind === "plan") {
+    if (timedOut) return { text: t("coder.plan.timedOut"), tone: "warn" };
+    if (!approved) return { text: t("coder.plan.revised"), tone: "" };
+    return { text: t(verdict === "autorun" ? "coder.plan.approvedAutorun" : "coder.plan.approved"), tone: "" };
+  }
+  if (timedOut) return { text: t("coder.stepWhy.no_answer"), tone: "bad" };
+  return approved ? { text: t("coder.ask.allowed"), tone: "" } : { text: t("coder.stepWhy.declined"), tone: "bad" };
+}
+
+/** Take the box of an answered question away. Its step's line comes back and
+ *  holds, when opened, what the question said; a question without a step
+ *  leaves a line of its own. Idempotent - fed both by the local button click
+ *  and by the confirm_resolved event from the server (which is also what
+ *  replay sends for already-answered confirmations). */
 export function resolveConfirmCard(s, confirmId, approved, timedOut, verdict, extendBy) {
   const entry = s.confirmCards.get(confirmId);
   if (!entry || entry.card.classList.contains("answered")) return;
-  const hadKeyboard = entry.card.contains(document.activeElement);
-  entry.card.classList.add("answered");
+  const { card } = entry;
+  const hadKeyboard = card.contains(document.activeElement);
+  const left = s.feedFollowed && s.feedEl.scrollTop === s.feedShownAt;
+  card.classList.add("answered");
+  askSizes?.unobserve(card);
+  const step = entry.callId
+    && [...s.feedEl.querySelectorAll(".step")].find((n) => n.dataset.callId === entry.callId);
+  const said = answerSaid(entry, approved, timedOut, verdict, extendBy);
+  let line = step;
+  if (step) {
+    step.asked = entry.said;
+    if (approved && verdict === "autorun") step.told = said;
+    step.hidden = false;
+    drawStep(step, step.step.end, step.step.over);
+    card.remove();
+  } else {
+    line = newAnswer(entry.line, said, entry.shown);
+    card.replaceWith(line);
+  }
   tickCoderBusyIndicator();
   const next = pendingConfirms(s)[0];
   if (next) {
     holdCards(s);
     if (s.info.id === coder.activeId) revealConfirmCard(s, next.card, hadKeyboard);
-  } else {
-    announce("");
-    // The feed follows again, unless the user moved it while the question waited.
-    if (s.feedFollowed && s.feedEl.scrollTop === s.feedShownAt) {
-      s.feedEl.scrollTop = s.feedEl.scrollHeight;
-    }
-  }
-  entry.title.replaceChildren();
-  entry.title.appendChild(iconEl(!timedOut && approved ? "check" : "close", "btn-ic"));
-  if (entry.turnLimit) {
-    let text = t("coder.turnLimit.stopped");
-    if (timedOut) text = t("coder.turnLimit.timedOut");
-    else if (approved) {
-      text = extendBy === 0 ? t("coder.turnLimit.unlimited")
-        : t("coder.turnLimit.extended", { turns: extendBy });
-    }
-    entry.title.appendChild(document.createTextNode(text));
     return;
   }
-  if (entry.checks) {
-    entry.title.appendChild(document.createTextNode(t(timedOut ? "coder.checks.noAnswer"
-      : approved ? "coder.checks.willRun" : "coder.checks.willNotRun")));
-    return;
-  }
-  if (entry.plan) {
-    let key = "coder.plan.revised";
-    if (timedOut) key = "coder.plan.timedOut";
-    else if (approved) key = verdict === "autorun" ? "coder.plan.approvedAutorun" : "coder.plan.approved";
-    entry.title.appendChild(document.createTextNode(t(key)));
-    return;
-  }
-  entry.title.appendChild(document.createTextNode(timedOut
-    ? t("coder.confirm.timedOut", { tool: entry.tool })
-    : t(approved ? "coder.confirm.approved" : "coder.confirm.rejected") + entry.tool));
+  announce("");
+  if (hadKeyboard) restOn(line.firstElementChild);
+  // The feed follows again, unless the user moved it while the question waited.
+  if (left) s.feedEl.scrollTop = s.feedEl.scrollHeight;
 }
 
 /** POST the user's answer to a pending confirmation. Resolves true when the
- *  server took it; a confirmation that is no longer pending (answered in
- *  another tab, timed out) toasts and resolves false, and the confirm_resolved
- *  event carries the real outcome. */
+ *  server took it; else the page says why, resolves false and the question
+ *  stays. One that is no longer open (answered in another tab, timed out) gets
+ *  its real outcome from the confirm_resolved event. */
 async function postConfirmAnswer(s, confirmId, payload) {
   const card = s.confirmCards.get(confirmId)?.card;
   const controls = card ? card.querySelectorAll(".buttons button, .buttons input") : [];
@@ -1033,162 +1062,36 @@ async function postConfirmAnswer(s, confirmId, payload) {
   return taken;
 }
 
+// How long an answer waits for its reply. The request is ended before the buttons
+// come back, so that it cannot arrive after a second answer.
+const ANSWER_WAIT_MS = 8000;
+
 async function _sendConfirmAnswer(s, confirmId, payload) {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), ANSWER_WAIT_MS);
   try {
     const r = await fetch(`/api/coder/sessions/${s.info.id}/confirm`, {
       method: "POST",
       headers: authHeaders(),
+      signal: ctl.signal,
       body: JSON.stringify({ confirm_id: confirmId, ...payload }),
     });
-    if (!r.ok) {
-      toast(t("coder.confirm.noLongerPending"), true);
-      return false;
-    }
-    return true;
-  } catch (e) {
-    toast(t("coder.confirm.answerFailed") + e.message, true);
+    if (r.ok) return true;
+    const { detail } = await r.json().catch(() => ({}));
+    if (r.status === 409) toast(t("coder.confirm.noLongerPending"), true);
+    else if (r.status === 403) toast(pageText(detail) || r.statusText, true);
+    else if (r.status === 404) _sessionEndedElsewhere(s);
+    // The page asks for the key itself after a 401.
+    else if (r.status !== 401) toast(t("coder.confirm.answerFailed") + (pageText(detail) || r.statusText), true);
     return false;
+  } catch (e) {
+    // The question was answered elsewhere, or its session ended, meanwhile.
+    if (s.closed || !pendingConfirms(s).some((entry) => entry === s.confirmCards.get(confirmId))) return false;
+    toast(ctl.signal.aborted ? t("coder.confirm.noReply") : t("coder.confirm.answerFailed") + e.message, true);
+    return false;
+  } finally {
+    clearTimeout(timer);
   }
-}
-
-/** Enter a new card in the session's questions: a group named by its title,
- *  which can take the keyboard itself. */
-function registerCard(s, ev, entry) {
-  const { card, title } = entry;
-  title.id = `confirm-title-${ev.confirm_id}`;
-  card.tabIndex = -1;
-  card.setAttribute("role", "group");
-  card.setAttribute("aria-labelledby", title.id);
-  s.confirmCards.set(ev.confirm_id, { ...entry, tool: ev.tool, at: Date.now() });
-}
-
-/** The approval card for a plan (the agent's exit_plan_mode call): the plan as
- *  rendered markdown, approve, approve with auto-run, or send it back with an
- *  optional note. Answers through the same /confirm route as every other card. */
-export function buildPlanCard(s, ev) {
-  const card = el("div", "confirm-card plan-card");
-  const inner = el("div", "inner");
-  const title = el("div", "title", t("coder.plan.cardTitle"));
-  inner.appendChild(title);
-  const body = el("div", "plan-body");
-  const plan = ev.args && typeof ev.args.plan === "string" ? ev.args.plan : "";
-  renderMarkdown(body, plan, { document: true, imageScope: "coder:" + s.info.id });
-  inner.appendChild(body);
-  const buttons = el("div", "buttons plan-actions");
-  const feedback = document.createElement("textarea");
-  feedback.className = "plan-feedback";
-  feedback.placeholder = t("coder.plan.feedbackPlaceholder");
-  feedback.maxLength = 4000;
-  const approve = el("button", "btn-primary", t("coder.plan.approveBtn"));
-  const autorun = el("button", "btn-secondary", t("coder.plan.autorunBtn"));
-  autorun.title = t("coder.plan.autorunTitle");
-  const revise = el("button", "btn-secondary", t("coder.plan.reviseBtn"));
-  const answer = async (approved, verdict) => {
-    const ok = await postConfirmAnswer(s, ev.confirm_id, {
-      approved, verdict,
-      feedback: approved ? "" : feedback.value.trim(),
-    });
-    if (ok) resolveConfirmCard(s, ev.confirm_id, approved, false, verdict);
-  };
-  approve.onclick = () => answer(true, "approve");
-  autorun.onclick = () => answer(true, "autorun");
-  revise.onclick = () => answer(false, "revise");
-  buttons.appendChild(feedback);
-  buttons.appendChild(approve);
-  buttons.appendChild(autorun);
-  buttons.appendChild(revise);
-  inner.appendChild(buttons);
-  card.appendChild(inner);
-  registerCard(s, ev, { card, title, plan: true });
-  return card;
-}
-
-/** The card for a task at its turn limit: give it more turns (a number, 0
- *  for no limit) or stop it. Answers through the same /confirm route as every
- *  other card: approved with extend_by, or rejected to stop. */
-export function buildTurnLimitCard(s, ev) {
-  const args = ev.args || {};
-  const card = el("div", "confirm-card turn-limit-card");
-  const inner = el("div", "inner");
-  const title = el("div", "title", t("coder.turnLimit.cardTitle"));
-  inner.appendChild(title);
-  inner.appendChild(el("div", "turn-limit-body",
-    t("coder.turnLimit.body", { turns: args.turns, max_turns: args.max_turns })));
-  const buttons = el("div", "buttons turn-limit-actions");
-  const label = el("label", "turn-limit-label", t("coder.turnLimit.moreLabel"));
-  const input = document.createElement("input");
-  input.type = "number";
-  input.min = "0";
-  input.max = "100000";
-  input.step = "1";
-  input.className = "turn-limit-input";
-  input.value = String(Number.isInteger(args.extend_by) ? args.extend_by : 40);
-  label.appendChild(input);
-  const extend = el("button", "btn-primary", t("coder.turnLimit.extendBtn"));
-  const unlimited = el("button", "btn-secondary", t("coder.turnLimit.unlimitedBtn"));
-  const stop = el("button", "btn-secondary", t("coder.turnLimit.stopBtn"));
-  const answer = async (approved, extendBy) => {
-    const payload = approved ? { approved, extend_by: extendBy } : { approved };
-    const ok = await postConfirmAnswer(s, ev.confirm_id, payload);
-    if (ok) resolveConfirmCard(s, ev.confirm_id, approved, false, null, extendBy);
-  };
-  extend.onclick = () => {
-    const raw = String(input.value).trim();
-    const n = Number(raw);
-    if (raw === "" || !Number.isInteger(n) || n < 0 || n > 100000) {
-      toast(t("coder.turnLimit.badNumber"), true);
-      return;
-    }
-    answer(true, n);
-  };
-  unlimited.onclick = () => answer(true, 0);
-  stop.onclick = () => answer(false);
-  buttons.appendChild(label);
-  buttons.appendChild(extend);
-  buttons.appendChild(unlimited);
-  buttons.appendChild(stop);
-  inner.appendChild(buttons);
-  card.appendChild(inner);
-  registerCard(s, ev, { card, title, turnLimit: true });
-  return card;
-}
-
-/** The card asking whether the project's own checks (args.checks) may run.
- *  The box that keeps the answer is offered only where it can be kept
- *  (args.can_remember). */
-export function buildChecksCard(s, ev) {
-  const args = ev.args || {};
-  const card = el("div", "confirm-card checks-card");
-  const inner = el("div", "inner");
-  const title = el("div", "title", t("coder.checks.title"));
-  inner.appendChild(title);
-  inner.appendChild(el("pre", "diff", (args.checks || []).join(", ")));
-  inner.appendChild(el("p", "web-ask-say", t("coder.checks.body")));
-  inner.appendChild(el("p", "web-ask-say", t("coder.checks.trust")));
-  const buttons = el("div", "buttons");
-  const run = el("button", "btn-primary", t("coder.checks.run"));
-  const skip = el("button", "btn-secondary", t("coder.checks.dontRun"));
-  const keepBox = document.createElement("input");
-  keepBox.type = "checkbox";
-  keepBox.checked = !!args.can_remember;
-  const answer = async (approved) => {
-    const ok = await postConfirmAnswer(s, ev.confirm_id, { approved, remember: keepBox.checked });
-    if (ok) resolveConfirmCard(s, ev.confirm_id, approved, false);
-  };
-  run.onclick = () => answer(true);
-  skip.onclick = () => answer(false);
-  buttons.appendChild(run);
-  buttons.appendChild(skip);
-  if (args.can_remember) {
-    const label = el("label", "always-allow");
-    label.appendChild(keepBox);
-    label.appendChild(document.createTextNode(" " + t("coder.checks.remember")));
-    buttons.appendChild(label);
-  }
-  inner.appendChild(buttons);
-  card.appendChild(inner);
-  registerCard(s, ev, { card, title, checks: true });
-  return card;
 }
 
 /** Write into *box* who gets the search words, for *offer* (the confirm_request
@@ -1200,97 +1103,255 @@ function sayCoderSearchOffer(box, offer) {
   box.replaceChildren(...lines.filter(Boolean).map((line) => el("p", "web-ask-say", line)));
 }
 
+// How much of a text stands in a question that is not drawn yet.
+const BAND_LINES = 17;
+const BAND_CHARS = 600;
+
+const cutOff = (box) => (box.clientHeight ? box.scrollHeight > box.clientHeight + 1
+  : box.textContent.split("\n").length > BAND_LINES || box.textContent.length > BAND_CHARS);
+
+/** Offer to show the question in *card* whole when a part of it is cut off at
+ *  the size it is drawn in, and let the keyboard scroll that part. */
+function fitAsk(card) {
+  if (card.classList.contains("whole")) return;
+  const cut = [...card.querySelectorAll("pre.diff, .ask-args dd, .plan-body")].filter(cutOff);
+  for (const box of cut) box.tabIndex = 0;
+  const lines = cut.reduce((sum, box) => sum + Math.ceil((box.scrollHeight - box.clientHeight)
+    / (parseFloat(getComputedStyle(box).lineHeight) || 18)), 0);
+  const all = card.querySelector(".ask-all");
+  all.hidden = !cut.length;
+  all.textContent = tn("coder.ask.showAll", Math.max(1, lines));
+}
+
+const askSizes = typeof ResizeObserver === "function"
+  ? new ResizeObserver((changes) => { for (const { target } of changes) fitAsk(target); }) : null;
+
+/** What a question is about, as text or as a unified diff. */
+const askBand = (text, isDiff) => (isDiff ? renderDiff(text) : el("pre", "diff", seen(text)));
+
+/** The arguments *args* as names and values, null without any. */
+function askArgs(args) {
+  const rows = Object.entries(args);
+  if (!rows.length) return null;
+  const list = el("dl", "ask-args");
+  for (const [name, value] of rows) {
+    list.append(el("dt", "", seen(argName(name))),
+      el("dd", "", seen(typeof value === "string" ? value : JSON.stringify(value, null, 1))));
+  }
+  return list;
+}
+
+const RUN = ["coder.ask.run", "coder.ask.dontRun"];
+/** Tool -> [title, the argument that is shown as the band, [yes, no]]. */
+const ASKS = {
+  run_shell: ["coder.ask.command", "command", RUN, "coder.ask.alwaysCommand"],
+  run_shell_background: ["coder.ask.background", "command", RUN, "coder.ask.alwaysBackground"],
+  run_hook: ["coder.ask.hook", "command", RUN],
+  web_search: ["coder.ask.search", "query", ["web.ask.allow", "web.ask.deny"]],
+};
+
+/** What the question *ev* about a tool says: its `title`, the `band` or null, the
+ *  `rest` of the arguments and the labels of its two buttons. */
+function askWords(ev) {
+  const args = ev.args && typeof ev.args === "object" ? ev.args : {};
+  const without = (...names) => Object.fromEntries(Object.entries(args).filter(([k]) => !names.includes(k)));
+  const [title, about, labels] = ASKS[ev.tool] || [];
+  if (title) {
+    const hook = ev.tool === "run_hook";
+    return { title: t(title), band: args[about] ? askBand(args[about]) : null, labels,
+      rest: without(args[about] ? about : "", hook ? "note" : ""), note: hook ? args.note : "" };
+  }
+  if ((TOOLS[ev.tool] || [])[0] === "change") {
+    const files = ev.diff ? diffFiles(ev.diff) : [args.path].filter(Boolean);
+    const rest = ev.diff ? slimArgs(args) : { ...args };
+    if (files.length === 1 && files[0] === args.path) delete rest.path;
+    return { title: files.length > 1 ? t("coder.ask.changeMany", { count: files.length })
+      : files.length ? t("coder.ask.change", { file: seen(files[0]) }) : t("coder.ask.other", { tool: ev.tool }),
+    band: ev.diff ? askBand(ev.diff, true) : null, rest, labels: ["coder.ask.apply", "coder.confirm.rejectBtn"] };
+  }
+  return { title: t("coder.ask.other", { tool: seen(ev.tool) }), band: ev.diff ? askBand(ev.diff, true) : null,
+    rest: ev.diff ? slimArgs(args) : args, labels: ["coder.confirm.approveBtn", "coder.confirm.rejectBtn"] };
+}
+
+/** The box of the question *ev*, the only box of a conversation: *title*, that
+ *  it waits, *shown* (what it is about) and *buttons*. It can take the keyboard
+ *  itself and is a group named by its title. *entry* is kept with it: `kind`,
+ *  `said`, the nodes an opened step does not show by itself, and `line`, the
+ *  words of the line it leaves when it belongs to no step. */
+function askCard(s, ev, cls, title, shown, buttons, entry = {}) {
+  const card = el("div", `confirm-card ask ${cls}`.trim());
+  const inner = el("div", "inner"), head = el("div", "ask-head");
+  const name = el("div", "title", title);
+  name.id = `confirm-title-${ev.confirm_id}`;
+  head.append(name, el("span", "job-state st-running", t("coder.ask.waiting")));
+  const all = askButton("ask-all", "", () => {
+    card.classList.add("whole");
+    if (document.activeElement === all) (card.querySelector("[tabindex='0']") || card).focus({ preventScroll: true });
+    all.remove();
+  });
+  inner.append(head, ...shown, all, buttons);
+  card.append(inner);
+  fitAsk(card);
+  askSizes?.observe(card);
+  card.tabIndex = -1;
+  card.setAttribute("role", "group");
+  card.setAttribute("aria-labelledby", name.id);
+  s.confirmCards.set(ev.confirm_id, { said: [], ...entry, card, title: name, shown, tool: ev.tool,
+    callId: ev.call_id || "", at: Date.now() });
+  return card;
+}
+
+/** Send *payload* as the answer to *ev*; when the server took it, the box goes. */
+async function giveAnswer(s, ev, payload) {
+  const ok = await postConfirmAnswer(s, ev.confirm_id, payload);
+  if (ok) resolveConfirmCard(s, ev.confirm_id, payload.approved, false, payload.verdict, payload.extend_by);
+  return ok;
+}
+
+function askButton(cls, label, onclick, sub) {
+  const button = el("button", cls, label);
+  button.type = "button";
+  button.onclick = onclick;
+  if (sub) button.append(el("span", "bsub", sub));
+  return button;
+}
+
+function askBox(label, checked) {
+  const box = document.createElement("input");
+  box.type = "checkbox";
+  box.checked = checked;
+  const line = el("label", "always-allow");
+  line.append(box, ` ${label}`);
+  return [box, line];
+}
+
+/** The question about a plan (the agent's exit_plan_mode call): the plan as
+ *  rendered markdown, approve, approve with auto-run, or send it back with an
+ *  optional note. */
+export function buildPlanCard(s, ev) {
+  const body = el("div", "plan-body");
+  const plan = ev.args && typeof ev.args.plan === "string" ? ev.args.plan : "";
+  renderMarkdown(body, seen(plan), { document: true, imageScope: "coder:" + s.info.id });
+  const feedback = document.createElement("textarea");
+  feedback.className = "plan-feedback";
+  feedback.placeholder = t("coder.plan.feedbackPlaceholder");
+  feedback.maxLength = 4000;
+  const answer = (approved, verdict) => giveAnswer(s, ev,
+    { approved, verdict, feedback: approved ? "" : feedback.value.trim() });
+  const buttons = el("div", "buttons plan-actions");
+  const autorun = askButton("btn-secondary", t("coder.plan.autorunBtn"), () => answer(true, "autorun"));
+  autorun.title = t("coder.plan.autorunTitle");
+  buttons.append(feedback, askButton("btn-primary", t("coder.plan.approveBtn"), () => answer(true, "approve")),
+    autorun, askButton("btn-secondary", t("coder.plan.reviseBtn"), () => answer(false, "revise")));
+  return askCard(s, ev, "plan-card", t("coder.plan.cardTitle"), [body], buttons,
+    { kind: "plan", said: [body] });
+}
+
+/** The question of a task at its turn limit: give it more turns (a number, 0
+ *  for no limit) or stop it. Approved with extend_by, or rejected to stop. */
+export function buildTurnLimitCard(s, ev) {
+  const args = ev.args || {};
+  const input = document.createElement("input");
+  Object.assign(input, { type: "number", min: "0", max: "100000", step: "1", className: "turn-limit-input",
+    value: String(Number.isInteger(args.extend_by) ? args.extend_by : 40) });
+  const label = el("label", "turn-limit-label", t("coder.turnLimit.moreLabel"));
+  label.append(input);
+  const extend = () => {
+    const raw = String(input.value).trim();
+    const turns = Number(raw);
+    if (raw === "" || !Number.isInteger(turns) || turns < 0 || turns > 100000) {
+      toast(t("coder.turnLimit.badNumber"), true);
+      return;
+    }
+    giveAnswer(s, ev, { approved: true, extend_by: turns });
+  };
+  const buttons = el("div", "buttons turn-limit-actions");
+  buttons.append(label, askButton("btn-primary", t("coder.turnLimit.extendBtn"), extend),
+    askButton("btn-secondary", t("coder.turnLimit.unlimitedBtn"), () => giveAnswer(s, ev, { approved: true, extend_by: 0 })),
+    askButton("btn-secondary", t("coder.turnLimit.stopBtn"), () => giveAnswer(s, ev, { approved: false })));
+  const body = el("p", "ask-say turn-limit-body",
+    t("coder.turnLimit.body", { turns: args.turns, max_turns: args.max_turns }));
+  return askCard(s, ev, "turn-limit-card", t("coder.turnLimit.cardTitle"), [body], buttons, { kind: "turnLimit" });
+}
+
+/** The question whether the project's own checks (args.checks) may run. The box
+ *  that keeps the answer is offered only where it can be kept
+ *  (args.can_remember). */
+export function buildChecksCard(s, ev) {
+  const args = ev.args || {};
+  const [keep, keepLine] = askBox(t("coder.checks.remember"), !!args.can_remember);
+  const answer = (approved) => giveAnswer(s, ev, { approved, remember: keep.checked });
+  const buttons = el("div", "buttons");
+  buttons.append(askButton("btn-primary", t("coder.checks.run"), () => answer(true)),
+    askButton("btn-secondary", t("coder.checks.dontRun"), () => answer(false)));
+  if (args.can_remember) buttons.append(keepLine);
+  return askCard(s, ev, "checks-card", t("coder.checks.title"),
+    [askBand((args.checks || []).join(", ")), el("p", "ask-say", t("coder.checks.body")),
+      el("p", "ask-say", t("coder.checks.trust"))], buttons, { kind: "checks" });
+}
+
+/** The words of the line that the question *ev* leaves when it belongs to no
+ *  step: a project hook, or a call of a sub-agent. */
+function askLine(ev) {
+  if (ev.tool === "run_hook") return t("coder.ask.hookLine", { hook: seen(ev.args?.hook || "") });
+  const { key, what } = stepWords({ call: { tool: ev.tool, args: ev.args, diff: ev.diff }, end: null });
+  const line = key ? t(key, { what }) : `${ev.tool} ${what}`.trim();
+  return ev.agent ? `${seen(ev.agent)}: ${line}` : line;
+}
+
+/** The box of any question *ev*. The answers go through the same /confirm route. */
 export function buildConfirmCard(s, ev) {
   if (ev.tool === "exit_plan_mode") return buildPlanCard(s, ev);
   if (ev.tool === "turn_limit") return buildTurnLimitCard(s, ev);
   if (ev.tool === "project_checks") return buildChecksCard(s, ev);
-  const card = el("div", "confirm-card");
-  const inner = el("div", "inner");
-  const title = el("div", "title");
-  title.appendChild(document.createTextNode(t("coder.confirm.approvePrefix")));
-  title.appendChild(el("span", "name", ev.tool));
-  title.appendChild(document.createTextNode(t("coder.confirm.approveSuffix")));
-  inner.appendChild(title);
-  // Which sub-agent is asking. Parallel dispatch serialises several children onto
-  // this one channel, so without it two identical cards arrive with nothing to
-  // tell them apart. Absent for the session's own agent - its card is unchanged.
+  const { title, band, rest, labels, note } = askWords(ev);
+  // What only the question says: who asks, a warning, who gets the search words.
+  const said = [];
   if (ev.agent) {
-    const who = el("div", "asker");
-    who.appendChild(document.createTextNode(t("coder.confirm.askerPrefix")));
-    who.appendChild(el("span", "name", ev.agent));
-    who.appendChild(document.createTextNode(t("coder.confirm.askerSuffix")));
-    inner.appendChild(who);
+    const who = el("div", "asker", t("coder.confirm.askerPrefix"));
+    who.append(el("span", "name", seen(ev.agent)), t("coder.confirm.askerSuffix"));
+    said.push(who);
   }
-  // What an exact approval does (stopping a kept background job, for one).
   if (ev.exact && ev.exact_reason) {
-    const banner = el("div", "modal-warn exact-banner", ev.exact_reason);
-    banner.appendChild(el("div", "sub", t("coder.confirm.exactBanner")));
-    inner.appendChild(banner);
-  } else if (ev.note) {
-    inner.appendChild(el("div", "modal-warn exact-banner", ev.note));
-  }
-  if (ev.diff) {
-    inner.appendChild(renderDiff(ev.diff));
-  } else {
-    inner.appendChild(el("pre", "diff", JSON.stringify(ev.args, null, 2)));
-  }
+    const banner = el("div", "modal-warn exact-banner", seen(ev.exact_reason));
+    banner.append(el("div", "sub", t("coder.confirm.exactBanner")));
+    said.push(banner);
+  } else if (ev.note || note) said.push(el("div", "modal-warn exact-banner", seen(ev.note || note)));
   const offer = ev.search_offer;
-  const said = el("div");
-  if (offer) {
-    sayCoderSearchOffer(said, offer);
-    inner.appendChild(said);
-  }
-  const buttons = el("div", offer ? "buttons web-ask-actions" : "buttons");
-  const yes = el("button", "btn-primary",
-    t(offer ? "web.ask.allow" : "coder.confirm.approveBtn"));
-  const no = el("button", "btn-secondary",
-    t(offer ? "web.ask.deny" : "coder.confirm.rejectBtn"));
-  // "always allow" lives inside .buttons so the answered-state CSS hides it
-  const allowCb = document.createElement("input");
-  allowCb.type = "checkbox";
-  const allowLabel = el("label", "always-allow");
-  allowLabel.appendChild(allowCb);
-  allowLabel.appendChild(document.createTextNode(
-    t("coder.confirm.alwaysAllow", { tool: ev.tool })));
+  const offered = el("div", "ask-offer");
+  if (offer) sayCoderSearchOffer(offered, offer);
+  const list = askArgs(rest);
+  const [allow, allowLine] = askBox(t((ASKS[ev.tool] || [])[3] || "coder.ask.always", { tool: seen(ev.tool) }), false);
   const answer = async (approved, extra = {}) => {
-    const alwaysAllow = approved && allowCb.checked;
-    const ok = await postConfirmAnswer(s, ev.confirm_id,
-                                       { approved, always_allow: alwaysAllow, ...extra });
-    if (!ok) return;
-    if (alwaysAllow) toast(t("coder.confirm.autoApprovedToast", { tool: ev.tool }));
-    resolveConfirmCard(s, ev.confirm_id, approved, false);
+    const always = approved && allow.checked;
+    if (await giveAnswer(s, ev, { approved, always_allow: always, ...extra }) && always) {
+      toast(t("coder.confirm.autoApprovedToast", { tool: ev.tool }));
+    }
   };
-  yes.onclick = () => answer(true, offer ? { search_choice: "all" } : {});
-  no.onclick = () => answer(false);
-  buttons.appendChild(yes);
-  buttons.appendChild(no);
+  const buttons = el("div", offer ? "buttons web-ask-actions" : "buttons");
+  const yes = askButton("btn-primary", t(labels[0]), () => answer(true, offer ? { search_choice: "all" } : {}),
+    offer && t("web.services.allowSub"));
+  const no = askButton("btn-secondary", t(labels[1]), () => answer(false), offer && t("web.services.denySub"));
+  let card = null;
   if (offer) {
-    const wiki = el("button", "btn-secondary", t("web.services.wikipedia"));
-    wiki.onclick = () => answer(true, { search_choice: "wikipedia" });
-    wiki.appendChild(el("span", "bsub", t("web.services.wikipediaSub")));
-    no.appendChild(el("span", "bsub", t("web.services.denySub")));
-    yes.appendChild(el("span", "bsub", t("web.services.allowSub")));
-    buttons.insertBefore(wiki, yes);
-    buttons.insertBefore(no, wiki);
-    const choose = el("button", "btn-secondary svc-text", t("web.services.choose"));
-    choose.type = "button";
     // Saves the list, then approves; the server keeps a choice that is saved.
-    choose.onclick = () => openServicesWindow({
-      first: [...offer.services.map((s) => s.id), ...(offer.wikipedia ? ["wikipedia"] : [])],
+    const choose = () => openServicesWindow({
+      first: [...offer.services.map((x) => x.id), ...(offer.wikipedia ? ["wikipedia"] : [])],
       wanted: () => !card.classList.contains("answered"),
       saved: async () => {
         const now = await webServicesKnown();
-        if (now) sayCoderSearchOffer(said, now);
+        if (now) sayCoderSearchOffer(offered, now);
         await answer(true, { search_choice: "all" });
       },
     });
-    buttons.insertBefore(choose, no);
-  }
+    buttons.append(askButton("btn-secondary svc-text", t("web.services.choose"), choose), no,
+      askButton("btn-secondary", t("web.services.wikipedia"), () => answer(true, { search_choice: "wikipedia" }),
+        t("web.services.wikipediaSub")), yes);
+  } else buttons.append(yes, no);
   // No "always allow" box on an exact approval, which covers this call only.
-  if (!ev.exact) buttons.appendChild(allowLabel);
-  inner.appendChild(buttons);
-  card.appendChild(inner);
-  registerCard(s, ev, { card, title });
+  if (!ev.exact) buttons.append(allowLine);
+  if (offer) said.push(offered);
+  card = askCard(s, ev, "", title, [...said, band, list].filter(Boolean), buttons, { said, line: askLine(ev) });
   return card;
 }
 
@@ -1403,10 +1464,18 @@ export function handleCoderEvent(s, ev) {
       if (first) s.feedFollowed = s.feedEl.clientHeight > 0 && nearBottom(s.feedEl);
       if (!s.steps) foldRuns(s);
       const card = buildConfirmCard(s, ev);
+      // The question stands in for the line of its step while it waits.
+      const about = ev.call_id && s.pendingCards.find((step) => step.dataset.callId === ev.call_id);
+      if (about) {
+        about.hidden = true;
+        // The preview of a change to several files comes with the question only.
+        if (ev.diff && !about.step.call.diff) about.step.call.diff = ev.diff;
+      }
       // A question stands in the run of steps it interrupts, and does not end it.
       if (s.steps) _appendTo(s, s.steps.lastChild, card);
       else feedAppend(s, card);
-      holdCard(card);
+      // The line that went may have moved the boxes that were there before.
+      holdCards(s);
       tickCoderBusyIndicator();
       setTimeout(() => {
         if (card.classList.contains("answered")) return;

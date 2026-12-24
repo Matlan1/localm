@@ -105,8 +105,12 @@ Mix the background from the theme colour: `color-mix(in srgb, var(--green) 15%, 
 Use red only when something really failed. If the server stopped in the middle, the result is unknown: `st-interrupted`.
 
 A conversation is the exception. There the coder's steps are lines of text, and a state is a few words at the end of the line in
-`--red`, `--yellow` or `--text-dim`, for example "not run: outside the working folder". Only a question that waits for an answer is a
-box. Several steps in a row fold into one line, which still names what failed.
+`--red`, `--yellow` or `--text-dim`, for example "not run: outside the working folder". Several steps in a row fold into one line, which
+still names what failed.
+
+Only a question that waits for an answer is a box: `.confirm-card.ask`, built by `askCard()` in `app/coder.js`. It has a 2px bar in
+`--accent` at the left, its title is a question ("Run this command?") with the pill "waiting for you", what it is about stands flat
+below, and the main button names what will happen ("Run", "Apply change"). Once answered, the box goes and a line of text stays.
 
 ## 7. Empty lists say what to do next
 

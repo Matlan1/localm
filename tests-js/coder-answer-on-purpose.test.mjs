@@ -243,14 +243,14 @@ test("a question that came while another page was open is shown, and held, when 
   assert.ok(card.classList.contains("held"));
 });
 
-test("the next question gets the keyboard from the card answered before it", async () => {
+test("the next question gets the keyboard from the line of the one answered before it", async () => {
   const a = setup();
   const first = a.ask("c1");
   await settle();
   main(first).focus();
   main(first).click();
   await settle();
-  assert.equal(a.w.document.activeElement, first, "control: it stays on the answered card");
+  assert.equal(a.w.document.activeElement, a.s.feedEl.querySelector(".answer > summary"), "control: it stays on the line of the answer");
   const second = a.ask("c2");
   await settle();
   assert.equal(a.w.document.activeElement, second);
@@ -293,7 +293,7 @@ test("the hidden status line says once that a question waits, and is empty after
   await settle();
   const line = a.w.document.getElementById("coder-announce");
   assert.equal(line.getAttribute("role"), "status");
-  assert.equal(line.textContent, "Answer needed: Approve run_shell?");
+  assert.equal(line.textContent, "Answer needed: Run this command?");
   const said = line.firstChild;
   a.w.tickCoderBusyIndicator();
   assert.equal(line.firstChild, said);
@@ -309,7 +309,7 @@ test("Ctrl+K offers the waiting question first and leads to its card", async () 
   a.ask("c2", { tool: "write_file" });
   await settle();
   a.w.document.getElementById("coder-input").focus();
-  assert.equal(labels()[0], "Answer needed: Approve run_shell?");
+  assert.equal(labels()[0], "Answer needed: Run this command?");
   a.w.cmdkCommands()[0].run();
   assert.equal(a.w.document.activeElement, card);
   assert.equal(a.posts.length, 0);
