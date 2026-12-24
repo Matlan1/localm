@@ -96,6 +96,7 @@ def test_a_time_it_cannot_keep_is_refused_in_words(words):
     ("cron", "45 7 * * 1-5", {"kind": "weekly", "time": "07:45", "days": [0, 1, 2, 3, 4]}),
     ("cron", "0 9 * * 7", {"kind": "weekly", "time": "09:00", "days": [6]}),
     ("cron", "0 9 * * 0-6", {"kind": "daily", "time": "09:00"}),
+    ("cron", "* * * * *", {"kind": "minutes", "minutes": 1}), ("cron", "*/1 * * * *", {"kind": "minutes", "minutes": 1}),
     ("cron", "0 9 * * xyz", {"kind": "other", "schedule": "0 9 * * xyz"}),
     ("cron", "*/5 9-17 * * 1-5", {"kind": "other", "schedule": "*/5 9-17 * * 1-5"}),
     ("cron", "0 9 1 * 1", {"kind": "other", "schedule": "0 9 1 * 1"}),
@@ -111,6 +112,12 @@ def test_the_card_reads_any_time_line(kind, schedule, said):
     "Warum läuft das jeden Tag?", "Wie oft läuft das jeden Tag?", "Gibt es einen Job, der jede Nacht läuft?",
     "Kannst du mir erklären, was jede Nacht passiert?", "Est-ce que ça tourne chaque nuit ?",
     "Fix the label le lundi in the calendar.", "¿Por qué se ejecuta esto cada día?", "¿Hay una tarea que corre cada noche?",
+    "Fix the job that runs every night.", "Write a script that runs every minute.",
+    "Make the job that runs every night faster.", "Don't create a job that runs every night.",
+    "The plugin can create jobs that run every night.", "Add a test for the job that runs every night.",
+    "How do I create a job that runs every night?", "Did you set up a job that runs every night?",
+    "Explain how to create a task that runs every day.", "Erstelle keinen Job, der jede Nacht läuft.",
+    "Mach den Job, der jede Nacht läuft, schneller.", "Corrige la tâche qui tourne chaque nuit.",
 ])
 def test_a_question_about_regular_work_is_no_wish_for_it(sentence):
     assert not _asks_again(sentence)
@@ -125,6 +132,15 @@ def test_a_question_about_regular_work_is_no_wish_for_it(sentence):
     "Prüf jeden Tag, warum der Build fehlschlägt.", "Vérifie les liens une fois par semaine.",
     "Lance les tests le lundi matin.", "Quand tu peux, lance les tests chaque nuit.", "Tu lances les tests chaque nuit ?",
     "¿Puedes ejecutar las pruebas los lunes?", "Quita los archivos temporales cada noche.",
+    "Set up a job that runs the tests every night.", "Create a task that checks the links every Monday.",
+    "I need a job that cleans the logs every day.", "Schedule something that pings the site every hour.",
+    "I'd like a reminder that shows the open TODOs every morning.", "Add a check that runs every hour.",
+    "Can you set something up that runs the tests every night?",
+    "Richte einen Job ein, der jede Nacht die Tests startet.", "Ich will einen Job, der täglich aufräumt.",
+    "Ich brauche eine Aufgabe, die jeden Montag die Links prüft.",
+    "Leg bitte einen neuen Job an, der täglich um 8 die Logs prüft.",
+    "Crée une tâche qui lance les tests chaque nuit.", "J'ai besoin d'une tâche qui nettoie les logs chaque jour.",
+    "Crea una tarea que ejecute las pruebas cada noche.", "Necesito algo que revise los enlaces cada lunes.",
 ])
 def test_a_wish_for_regular_work_counts_however_it_is_put(sentence):
     assert _asks_again(sentence)

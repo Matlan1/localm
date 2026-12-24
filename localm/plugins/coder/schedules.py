@@ -99,10 +99,20 @@ _TELLS = re.compile(
     r"|las|una|mis?|nuestr[oa]s?|est[ae]s?|hay|(der|die|das|eine?))\b")
 _SHOULD_BE = re.compile(
     r"(?i)\b(?:should|must|ha(?:s|ve) to|needs? to|want|need|like|please|can you|could you|sollt?en?|soll|muss"
-    r"|müssen|möchten?|ich will|bitte|doit|doivent|devrai\w+|veux|voudrais|aimerais|faut|plaît|deben?|quiero"
+    r"|müssen|möchten?|ich (?:will|brauche|hätte)|bitte|doit|doivent|devrai\w+|veux|voudrais|aimerais|besoin|faut|plaît|deben?|quiero"
     r"|quisiera|necesito|puedes|por favor)\b")
 _THING_THAT = re.compile(
     r"(?i)(?:\b(?<!sure )(?<!want )(?<!need )(?<!so )that|\bwhich|\bqui|, (?:der|die|das|welche\w*)(?!(?-i: [A-ZÄÖÜ])))\b[^,]*$")
+# Somebody who has such a thing made wants what it does: "set up a job that ...", "ich brauche einen Job, der ...".
+_MAKES = re.compile(
+    r"(?i)(?<!n't )(?<!n’t )(?<!not )(?<!never )\b(?:set(?: up)?|create|schedule|add|make|build|give me|need|want|like"
+    r"|richte\w*|erstell\w*|leg\w*|plan\w*|mach\w*|ich (?:will|brauche|möchte|hätte)"
+    r"|cré\w+|ajoute\w*|planifi\w+|veux|voudrais|aimerais|besoin|il me faut"
+    r"|cre[ae]\w*|añad\w+|program[ae]\w*|configur\w+|quiero|quisiera|necesito)"
+    r"(?:[ '’]+(?!(?:the|this|that|these|those|my|our|your|den|dem|die|das|dies\w*|mein\w*|unser\w*|kein\w*|pas|le|la|les|l"
+    r"|cet\w*|mon|ma|el|los|las|est[ae]|mi)\b)\w+){0,4}?"
+    r"[ '’]+(?:job|task|reminder|check|something|aufgabe|erinnerung|prüfung|etwas|tâche|rappel|vérification"
+    r"|quelque chose|tarea|trabajo|recordatorio|comprobación|algo)\b")
 _CLOCK = re.compile(r"(?i)[\s,]*(?:(?:at|um|à|a las?) )?[\d:.]*\s*(?:uhr|h|[ap]\.?m\b\.?)?[\s,]*")
 # An answer that has the user set something up, and one that says it is not needed.
 _SET_UP = re.compile(
@@ -141,7 +151,8 @@ def _asks_again(request: str) -> bool:
             begins = before or _CLOCK.sub("", sentence[again.end():], count=1)
             tells = _TELLS.match(begins)
             # "Jeden Freitag die Liste schreiben": a German article after the time is an order.
-            if not _only_asks(sentence, before) and not _THING_THAT.search(before) and (
+            if not _only_asks(sentence, before) and (
+                    _MAKES.search(before) or not _THING_THAT.search(before)) and (
                     not tells or _SHOULD_BE.search(sentence) or (not before and tells[1])):
                 return True
     return False

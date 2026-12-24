@@ -185,6 +185,8 @@ def time_of(job: Job) -> dict:
         weekdays = parse_cron(line)[4]
     except ValueError:
         return other
+    if line.split() == ["*"] * 5:
+        return {"kind": "minutes", "minutes": 1}
     step = re.fullmatch(r"\*/(\d+) \* \* \* \*|0 \*(?:/(\d+))? \* \* \*", line)
     if step and not (60 % int(step[1]) if step[1] else 24 % int(step[2] or 1)):
         return {"kind": "minutes", "minutes": int(step[1] or 60 * int(step[2] or 1))}
