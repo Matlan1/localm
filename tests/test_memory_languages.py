@@ -49,7 +49,7 @@ def _found(store, question, embed_fn=None, diagnostics=None):
 UNRELATED = [("de", "Schreibe ein Gedicht \u00fcber den Herbst und die Bl\u00e4tter"), ("de", "Erz\u00e4hl mir einen Witz"),
              ("fr", "Explique-moi la photosynth\u00e8se et comment \u00e7a marche dans une plante"),
              ("fr", "Raconte-moi une blague"), ("es", "Escribe un poema sobre el oto\u00f1o y las hojas para la clase"),
-             ("es", "Cu\u00e9ntame un chiste"), ("fr", "Je voudrais un po\u00e8me")]
+             ("es", "Cu\u00e9ntame un chiste"), ("fr", "Je voudrais un po\u00e8me"), ("de", "Wo kaufen die Leute ihren Kaffee?")]
 ASKED = [("de", "Wann ist mein Zahnarzttermin?", 1), ("de", "seit wann hab ich das mit der Schilddr\u00fcse?", 0),
          ("de", "Kaltmiete?", 2), ("de", "Was schenke ich Katrin?", 4), ("fr", "o\u00f9 est ma Ventoline ?", 0),
          ("fr", "Code portail", 4), ("es", "\u00bfqu\u00e9 hago con Canela si hay petardos?", 0), ("es", "\u00bfla llave?", 4),
@@ -79,20 +79,32 @@ def test_the_reply_is_told_why_only_words_were_searched(tmp_path):
     assert told["degrade_reason"] is None
 
 
-def test_one_german_name_leaves_the_search_by_meaning_on(tmp_path):
+@pytest.mark.parametrize("fact, question", [
+    ("Sea swimming Mondays", "sea temperature?"), ("Solo travel planned", "solo trip"), ("DOS game collection", "DOS games"),
+    ("Ma lives in Leeds", "ring Ma"), ("Son born 2019", "son birthday o'clock"), ("Die AI Konferenz ist im Mai", "die AI?"),
+    ("Mein Server hat eine neue Font", "die Font?"), ("Das Lied hei\u00dft Heute", "heute?"),
+    ("Nous partons en \u00e9t\u00e9 \u00e0 Clisson", "Que fais-tu cet \u00e9t\u00e9 ?"), ("Je fais un pas de danse", "le pas de danse"),
+    ("Guardo las cartas en un sobre azul", "\u00bfD\u00f3nde est\u00e1 el sobre?")])
+def test_a_real_word_that_is_small_elsewhere_still_finds_its_fact(tmp_path, fact, question):
+    store = MemoryStore("p", "chat", root=tmp_path)
+    store.replace([MemoryRecord(text=fact, source="user")])
+    assert _found(store, question) == [fact]
+
+
+def test_german_names_leave_the_search_by_meaning_on(tmp_path):
     model, told = _Alike(True), {}
     store = MemoryStore("p", "chat", root=tmp_path)
-    facts = ["Allergic to penicillin", "Uses Neovim daily", "My favourite film is Das Leben der Anderen"]
+    facts = ["Penicillin allergy", "Uses Neovim daily", "Van der Berg, plumber", "Das Boot, favourite", "Der Spiegel subscriber"]
     store.replace([MemoryRecord(text=t, source="user") for t in facts], embed_fn=model.embed)
-    assert _found(store, "Which antibiotic is risky?", model.embed, told)[:2] == facts[:2]
+    assert set(facts) == set(_found(store, "antibiotic?", model.embed, told))
     assert told["degrade_reason"] is None
 
 
 def test_an_english_question_finds_its_facts_among_german_ones(tmp_path):
     model = _Alike(True)
     store = MemoryStore("p", "chat", root=tmp_path)
-    store.replace([MemoryRecord(text=t, source="user") for t in [*FACTS["de"], "Allergic to penicillin"]], embed_fn=model.embed)
-    assert _found(store, "Which antibiotic should I avoid?", model.embed) == ["Allergic to penicillin"]
+    store.replace([MemoryRecord(text=t, source="user") for t in [*FACTS["de"], "Penicillin allergy"]], embed_fn=model.embed)
+    assert "Penicillin allergy" in _found(store, "Which antibiotic is risky for me?", model.embed)
 
 
 def test_a_model_for_many_languages_still_decides(tmp_path):

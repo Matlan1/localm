@@ -54,7 +54,7 @@ from localm.jsonl import (UNDECODED_BYTE, append_lines, dumps_line, read_lines,
 from localm.storekit import NamespaceLockRegistry, atomic_write, store_lock
 
 from localm.textguard import compose, compose_join, untrusted_span
-from localm.textlang import not_english, own_small_words
+from localm.textlang import Signs, is_small, not_english
 
 # Cap on the per-project log. At the cap the LEAST VALUABLE episode is dropped,
 # not the oldest (see _episode_value), and it is archived first (see _archive).
@@ -102,8 +102,9 @@ def _content_tokens(text: str) -> str:
     in removed), space-joined, for the lexical relevance gate; an underscore separates
     words. Empty when *text* is all stopwords/punctuation."""
     from localm.rag.bm25 import tokenize
-    small = _STOPWORDS | own_small_words(text)
-    return " ".join(t for t in tokenize((text or "").replace("_", " ")) if t not in small)
+    signs = Signs(text)
+    return " ".join(t for t in tokenize((text or "").replace("_", " "))
+                    if t not in _STOPWORDS and not is_small(t, signs))
 
 
 def _embed_fn():
@@ -613,17 +614,15 @@ class EpisodeStore:
                 qv = None
             evs = self._vectors(texts, ef) if qv else None
             from localm.memory.store import english_only
-            foreign = (not_english([task, *texts], texts) if english_only(ef)
-                       else [False] * (len(texts) + 1))
-            if foreign[0]:
-                evs = None
+            asked = Signs(task) if english_only(ef) else None
             if evs and all(len(v) == len(qv) for v in evs if v):
                 # Reuse the memory library's cosine. Guarded so a missing or
                 # renamed helper degrades recall to lexical-only instead of raising.
                 try:
                     from localm.memory.store import _cosine
-                    cos = [(_cosine(qv, v) if v and not other else 0.0)
-                           for v, other in zip(evs, foreign[1:], strict=True)]
+                    cos = [(_cosine(qv, v) if v and not (
+                        asked is not None and not_english(asked, Signs(t))) else 0.0)
+                           for v, t in zip(evs, texts, strict=True)]
                 except Exception:
                     cos = []
 

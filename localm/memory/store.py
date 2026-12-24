@@ -40,8 +40,7 @@ from localm.rag.bm25 import tokenize as _tokenize
 from localm.rag.store import _cosine
 from localm.storeformat import StoreFormatTooNew, check_stamp
 from localm.storekit import NamespaceLockRegistry, atomic_write as _storekit_atomic_write
-from localm.textlang import (MIN_COMPOUND_CHARS, guess_language, not_english, one_in_other,
-                             own_small_words)
+from localm.textlang import MIN_COMPOUND_CHARS, Signs, is_small, not_english, one_in_other
 
 from .corrections import PendingCorrection
 from .record import MemoryRecord
@@ -180,16 +179,12 @@ _STOPWORDS = frozenset(
 )
 
 
-def _own_words(text: str) -> set:
-    """``_content_tokens`` without the small words of the language *text* is in."""
-    return _content_tokens(text) - own_small_words(text)
-
-
-def _shares_word(words: set, held: set, compounds: bool) -> bool:
-    """Whether *held* has one of *words*, with *compounds* also one that is
-    part of a longer word."""
-    return bool(words & held) or (compounds and any(
-        one_in_other(w, h) for w in words if len(w) >= MIN_COMPOUND_CHARS for h in held))
+def _shares_word(words: set, held: set, asked: Signs, record: Signs) -> bool:
+    """Whether *held* has one of *words* that is no small word of the language of the two
+    texts; in a language other than English also as part of a longer word."""
+    return (any(not is_small(w, asked, record) for w in words & held)
+            or (not_english(asked, record) and any(
+                one_in_other(w, h) for w in words if len(w) >= MIN_COMPOUND_CHARS for h in held)))
 
 
 def _content_tokens(text: str) -> set:
@@ -923,16 +918,13 @@ class MemoryStore:
         share few tokens ('lives in Berlin' vs 'moved to Munich'), which the
         lexical matcher misses, so they reach the ADD/UPDATE/DELETE decision
         instead of blind-accumulating. Compares against THIS store's cached
-        vectors keyed by record id. With an English-only model a text in another known
-        language is compared with nothing."""
+        vectors keyed by record id. With an English-only model two texts that are
+        not in English are not compared."""
         if embed_fn is None or not self._vectors:
             return -1, 0.0
         if isinstance(embed_fn, DeferredEmbed):
             embed_fn.ensure()
-        skip = (self._not_english([text, *(r.text for r in records)]) if english_only(embed_fn)
-                else [False] * (len(records) + 1))
-        if skip[0]:
-            return -1, 0.0
+        asked = Signs(text) if english_only(embed_fn) else None
         try:
             qvec = embed_fn([text])[0]
         except EmbedderUnavailable:
@@ -947,7 +939,8 @@ class MemoryStore:
         best_i, best_s = -1, 0.0
         for i, r in enumerate(records):
             vec = self._vectors.get(r.id)
-            if not vec or len(vec) != qdim or skip[i + 1]:
+            if (not vec or len(vec) != qdim
+                    or (asked is not None and not_english(asked, Signs(r.text)))):
                 continue
             s = _cosine(qvec, vec)
             if s > best_s:
@@ -1090,22 +1083,19 @@ class MemoryStore:
             return False, "low_coverage"
         if len({len(v) for v in self._vectors.values()}) != 1:
             return False, "dim_mismatch"
-        if query and english_only(embed_fn) and self._not_english([query])[0]:
+        if english_only(embed_fn) and not_english(Signs(query)):
             return False, "model_language"
         return True, None
 
-    def _not_english(self, texts: list[str]) -> list[bool]:
-        """For each of *texts* whether it is not in English, judged beside the records."""
-        return not_english(texts, [r.text for r in self._records])
-
-    def _cosines(self, qvec: list, embed_fn: Optional[EmbedFn]) -> list[float]:
-        """The cosine of *qvec* to each record; 0.0 for a record without a vector and,
-        with an English-only model, for one that is not in English."""
-        skip = (self._not_english([r.text for r in self._records]) if english_only(embed_fn)
-                else [False] * len(self._records))
+    def _cosines(self, query: str, qvec: list, embed_fn: Optional[EmbedFn]) -> list[float]:
+        """The cosine of *qvec*, the vector of *query*, to each record; 0.0 for a record
+        without a vector and, with an English-only model, for one that is not in English
+        together with *query*."""
+        asked = Signs(query) if english_only(embed_fn) else None
         return [_cosine(qvec, self._vectors[r.id])
-                if r.id in self._vectors and not other else 0.0
-                for r, other in zip(self._records, skip, strict=True)]
+                if r.id in self._vectors
+                and not (asked is not None and not_english(asked, Signs(r.text))) else 0.0
+                for r in self._records]
 
     def _relevance(self, query: str, embed_fn: Optional[EmbedFn],
                    diagnostics: Optional[dict] = None) -> list[float]:
@@ -1149,7 +1139,7 @@ class MemoryStore:
             if diagnostics is not None:
                 diagnostics["degrade_reason"] = "dim_mismatch"
             return None
-        out = self._cosines(qvec, embed_fn)
+        out = self._cosines(query, qvec, embed_fn)
         if diagnostics is not None:
             diagnostics["degrade_reason"] = None       # semantic signal active
         return _maxnorm(out)
@@ -1162,7 +1152,7 @@ class MemoryStore:
         dropped, so recall stays SILENT when nothing is relevant. The query is
         embedded once here - a single short-string embed against the cached embedder
         singleton, negligible next to the turn's own inference."""
-        q_tokens = _own_words(query)
+        q_tokens = _content_tokens(query)
         usable, _reason = self._vector_status(embed_fn, query)
         cos = None
         if usable:
@@ -1178,12 +1168,13 @@ class MemoryStore:
                 qv = None
             stored_dim = len(next(iter(self._vectors.values())))
             if qv and len(qv) == stored_dim:
-                cos = self._cosines(qv, embed_fn)
+                cos = self._cosines(query, qv, embed_fn)
         # An EPISODIC synth summary must share distinctive content words with the
         # query (see relevance.lexical_match), so a generic word ("model", "local")
         # does not pull the same summaries into every turn. Trusted facts and
         # semantic records keep the single-word hit.
-        rec_tokens = [_own_words(r.text) for r in self._records]
+        rec_tokens = [_content_tokens(r.text) for r in self._records]
+        asked, signs = Signs(query), [Signs(r.text) for r in self._records]
         is_episode = [r.kind == "episodic" and r.source not in TRUSTED_SOURCES
                       for r in self._records]
         generic = generic_tokens([t for t, e in zip(rec_tokens, is_episode, strict=True) if e])
@@ -1192,11 +1183,11 @@ class MemoryStore:
         # query has no other content word.
         frequent = generic_tokens(rec_tokens)
         fact_tokens = (q_tokens - frequent) or q_tokens
-        own_language = guess_language(query)[0] not in (None, "en")
-        lex_hits = [lexical_match(q_tokens, rec_tokens[i], generic) if is_episode[i]
+        lex_hits = [lexical_match({w for w in q_tokens if not is_small(w, asked, signs[i])},
+                                  rec_tokens[i], generic) if is_episode[i]
                     else _shares_word(fact_tokens, rec_tokens[i] - (frequent - fact_tokens),
-                                      own_language or guess_language(r.text)[0] not in (None, "en"))
-                    for i, r in enumerate(self._records)]
+                                      asked, signs[i])
+                    for i in range(len(self._records))]
         sem_hits = [cos is not None and cos[i] >= REL_COS_MIN
                     for i in range(len(self._records))]
         # A LEXICAL HIT RAISES THE BAR FOR EVERYTHING ELSE. When the query shares a

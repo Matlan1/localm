@@ -56,72 +56,96 @@ SMALL_WORDS: dict[str, frozenset[str]] = {
 
 #: Words of one list that are an ordinary word in another of the languages ("die", "car").
 _ELSEWHERE_A_WORD = frozenset("also am bin car den die est fort hat man or pain plus pour sale war".split())
-#: Small word -> the languages that have it; the first of the pair is the one language it
-#: tells, or None.
+#: Small word -> the one language it tells, or None, and the languages that have it.
 _LANGS: dict[str, tuple[Optional[str], tuple[str, ...]]] = {}
 for _word in frozenset().union(*SMALL_WORDS.values()):
     _has = tuple(lang for lang, small in SMALL_WORDS.items() if _word in small)
     _LANGS[_word] = (_has[0] if len(_has) == 1 and _word not in _ELSEWHERE_A_WORD else None, _has)
-#: A word, with "n't", "'re", "'ve", "'ll", "'m" or "'s" and "'d" apart from it, or the short
-#: form of a French word before an apostrophe ("l'", "qu'").
-_WORD_RE = re.compile(r"([^\W\d_]+?)(?:(n['\u2019]t|['\u2019](?:re|ve|ll|m))|['\u2019][sd])(?![^\W\d_])"
-                      r"|((?:[cdjlmnst]|qu)['\u2019])(?=[^\W\d_])|([^\W\d_]+)")
-#: Small words a text needs before its language is told for sure.
-_MIN_SMALL_WORDS = 3
+_WORD_RE = re.compile(r"[^\W\d_]+(?:['\u2019][^\W\d_]+)*")
+#: What follows an apostrophe in English ("don't", "I'll") and goes before one in French ("l'eau").
+_ENGLISH_ENDS = frozenset("t re ve ll m".split())
+_FRENCH_BEGINS = frozenset("c d j l m n s t qu".split())
+#: Small words that tell a language together.
+_MIN_SMALL_WORDS = 2
 #: Letters both words need for ``one_in_other``.
 MIN_COMPOUND_CHARS = 6
+#: What is no word of its own in front of another one ("verkaufen", "Ausbildung").
+_PREFIXES = frozenset(
+    "ab an auf aus be bei da dar durch ein emp ent er fort ge her hin hinter los miss mit nach nieder "
+    "über um un unter ver vor weg wider wieder zer zu zurück zusammen con des dis en in par pre re sobre "
+    "sou sous sub sur".split())
 
 
-def _counts(text: str) -> dict[str, list[int]]:
-    """For each language how many words of *text* tell it and how many are small in it."""
-    counts = {lang: [0, 0] for lang in SMALL_WORDS}
-    for word, english, french, alone in _WORD_RE.findall((text or "").lower()):
-        if english or french:
-            lang = "en" if english else "fr"
-            counts[lang][0] += 1
-            counts[lang][1] += 1
-        word = word or alone
-        if len(word) == 1 and word not in "aeiouy\u00e0":
-            continue
-        tells, has = _LANGS.get(word, (None, ()))
+class Signs:
+    """The small words of one text, counted per language: ``[telling, all]``."""
+
+    __slots__ = ("words", "counts")
+
+    def __init__(self, text: str) -> None:
+        self.words: dict[str, int] = {}
+        self.counts = {lang: [0, 0] for lang in SMALL_WORDS}
+        for word in _WORD_RE.findall((text or "").lower()):
+            if "'" in word or "\u2019" in word:
+                parts = word.replace("\u2019", "'").split("'")
+                if parts[-1] in _ENGLISH_ENDS:
+                    self._add("en")
+                elif parts[0] in _FRENCH_BEGINS:
+                    self._add("fr")
+                parts = [part for part in parts if len(part) > 1]
+            else:
+                parts = [word]
+            for part in parts:
+                if part in _LANGS:
+                    self.words[part] = self.words.get(part, 0) + 1
+                    tells, has = _LANGS[part]
+                    for lang in has:
+                        self.counts[lang][1] += 1
+                    if tells:
+                        self.counts[tells][0] += 1
+
+    def _add(self, lang: str) -> None:
+        self.counts[lang][0] += 1
+        self.counts[lang][1] += 1
+
+
+def told(*texts: Signs, without: str = "") -> Optional[str]:
+    """The language of *texts* taken together: "en", "de", "fr" or "es" when they have at
+    least _MIN_SMALL_WORDS of its small words and more words that only it has as a small word
+    than any other language, else None. The word *without* does not count."""
+    counts = {lang: [sum(t.counts[lang][n] for t in texts) for n in (0, 1)] for lang in SMALL_WORDS}
+    times = sum(t.words.get(without, 0) for t in texts) if without else 0
+    if times:
+        tells, has = _LANGS[without]
         for lang in has:
-            counts[lang][1] += 1
+            counts[lang][1] -= times
         if tells:
-            counts[tells][0] += 1
-    return counts
-
-
-def guess_language(text: str) -> tuple[Optional[str], bool]:
-    """``(language, sure)``: "en", "de", "fr" or "es" when *text* has more small words that
-    only this language has than of any other, else None. *sure* with at least
-    _MIN_SMALL_WORDS small words of that language."""
-    counts = _counts(text)
+            counts[tells][0] -= times
     first, second = sorted(counts, key=lambda lang: counts[lang], reverse=True)[:2]
-    if counts[first][0] <= counts[second][0]:
-        return None, False
-    return first, counts[first][1] >= _MIN_SMALL_WORDS
+    clear = counts[first][0] > counts[second][0] and counts[first][1] >= _MIN_SMALL_WORDS
+    return first if clear else None
 
 
-def own_small_words(text: str) -> frozenset[str]:
-    """The small words of the language *text* is in; none for English, which the callers
-    leave out in every text, and for a language that is not told."""
-    lang, _sure = guess_language(text)
-    return SMALL_WORDS[lang] if lang not in (None, "en") else frozenset()
+def is_small(word: str, *texts: Signs) -> bool:
+    """Whether *word* is a small word of the language the other words of *texts* tell.
+    False for English, whose small words the callers leave out in every text."""
+    if word not in _LANGS:
+        return False
+    lang = told(*texts, without=word)
+    return lang not in (None, "en") and word in SMALL_WORDS[lang]
 
 
-def not_english(texts: list[str], among: list[str]) -> list[bool]:
-    """For each of *texts* whether it is in another language than English. One without a
-    clear sign counts as the texts of *among* do when most of these are not in English."""
-    langs = [lang for lang, _sure in map(guess_language, among) if lang]
-    others = sum(lang != "en" for lang in langs)
-    mostly = others >= _MIN_SMALL_WORDS and others * 2 > len(langs)
-    guessed = map(guess_language, texts)
-    return [lang != "en" and (sure or mostly) for lang, sure in guessed]
+def not_english(*texts: Signs) -> bool:
+    """Whether *texts* taken together are told to be in another language than English."""
+    return told(*texts) not in (None, "en")
 
 
 def one_in_other(one: str, other: str) -> bool:
     """Whether one of two words begins or ends with the other ("Zahnarzt" and
     "Zahnarzttermin", "Versicherung" and "Autoversicherung"), both with at least
-    MIN_COMPOUND_CHARS letters."""
+    MIN_COMPOUND_CHARS letters. A mere prefix before the other word does not count
+    ("kaufen" and "verkaufen")."""
     short, long = sorted((one, other), key=len)
-    return len(short) >= MIN_COMPOUND_CHARS and (long.startswith(short) or long.endswith(short))
+    if len(short) < MIN_COMPOUND_CHARS:
+        return False
+    return long.startswith(short) or (
+        long.endswith(short) and len(long) - len(short) > 2 and long[:-len(short)] not in _PREFIXES)
