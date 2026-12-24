@@ -797,8 +797,8 @@ class MemoryStore:
         MAX_TEXT_LEN and longer than before; nothing is changed then."""
         if isinstance(fields.get("text"), str) and not fields["text"].strip():
             raise ValueError("a memory cannot be empty")
-        if isinstance(fields.get("text"), str):
-            wanted = fields["text"].strip()
+        wanted = fields["text"].strip() if isinstance(fields.get("text"), str) else None
+        if wanted is not None:
             known = self.get(mem_id)
             if known is None or known.text != wanted:
                 if known is not None:
@@ -812,7 +812,7 @@ class MemoryStore:
             rec = self.get(mem_id)
             if rec is None:
                 return None
-            if isinstance(fields.get("text"), str) and wanted != rec.text:
+            if wanted is not None and wanted != rec.text:
                 check_length(wanted, rec.text)
             text_changed = False
             for key, val in fields.items():

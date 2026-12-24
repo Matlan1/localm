@@ -36,6 +36,7 @@ import contextlib
 import json as _json
 import sys
 import time
+from typing import NoReturn
 
 import click
 
@@ -122,7 +123,7 @@ def _embed_fn():
         return None
 
 
-def _fail(msg: str) -> None:
+def _fail(msg: str) -> NoReturn:
     """Print to stderr and exit non-zero.
 
     These commands are scriptable, and a "no such id" that exited 0 would be
