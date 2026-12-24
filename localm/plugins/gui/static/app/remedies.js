@@ -74,16 +74,18 @@ export const REMEDIES = {
       " - pull it whole with: localm pull {spec}",
       "download it with 'localm pull {spec} --type {any}'",
       "Download it with 'localm pull {spec}{any}'",
-      "Pull a GGUF model whose projector has an audio encoder, for example `localm pull {spec}`",
-      "Pull one, for example 'localm pull {spec}'",
       "Or pull a model that hears audio, for example 'localm pull {spec}', and this route will use it"] },
+    { "to": "remedy.addAbleExample", "may": "models", "says": [
+      "Pull a GGUF model whose projector has an audio encoder, for example `localm pull {spec}`",
+      "Pull one, for example 'localm pull {spec}'"] },
     { "to": "remedy.addImageModel", "may": "models", "says": [
       "Download the recommended one ({any}) with 'localm pull {spec} --type diffusion-unet --sha256 {any}', or set Settings > Media > Image > Native model to a model you have"] },
+    { "to": "remedy.addAbleModel", "may": "models", "says": [
+      " - pull a vision-capable GGUF model with its projector, e.g. `localm pull <repo> --mmproj <repo>:<file>`. Or install the HuggingFace stack (see docs/gpu-setup.md) and load a vision-capable model (Gemma 3 vision / Qwen2.5-VL) instead",
+      " - pull a vision-capable HuggingFace model such as a Gemma 3 vision or Qwen2.5-VL checkpoint (`localm pull <repo>`), then run it with --image"] },
     { "to": "remedy.addAnyModel", "may": "models", "says": [
       "Re-run 'localm pull' to download all parts",
       "Use 'localm pull' to add a new model",
-      " - pull a vision-capable GGUF model with its projector, e.g. `localm pull <repo> --mmproj <repo>:<file>`. Or install the HuggingFace stack (see docs/gpu-setup.md) and load a vision-capable model (Gemma 3 vision / Qwen2.5-VL) instead",
-      " - pull a vision-capable HuggingFace model such as a Gemma 3 vision or Qwen2.5-VL checkpoint (`localm pull <repo>`), then run it with --image",
       "Run 'localm list' to see the registered models, add one with 'localm pull <spec>', or register a local file with 'localm add <path>'. A filesystem path is not accepted here: only a command-line run may name a model by path",
       "Register the file once with 'localm add <path>', then use its name ('localm list' shows the registered names)",
       ", or register it (localm add <path>)"] },
@@ -112,6 +114,10 @@ export const REMEDIES = {
       "Set one with `localm config civitai_api_key <key>`"] },
     { "to": "remedy.searchServices", "key": "web_search_services", "group": "server", "may": "owner", "says": [
       "The owner can switch them on: localm config web_search_services no-account (your search words then go to Parallel, Keenable, Exa and You.com, which keep them and may use them to train AI; Keenable is for personal use only)"] },
+    { "to": "remedy.keepChats", "says": [
+      "Set mode/chat_mode to 'log' or 'full' to enable it",
+      "Set mode/chat_mode to 'log' or 'full' to enable them",
+      "Set mode/coder_mode to 'log' or 'full' to enable them"] },
     { "to": "remedy.setting", "key": "voice_stt_model", "group": "plugins", "may": "settings", "says": [
       ", or set a different model: localm config voice_stt_model tiny",
       ", or use a smaller model (localm config voice_stt_model tiny)"] },
@@ -128,6 +134,7 @@ export const REMEDIES = {
     { "to": "models.bundledCodeAlwaysNote", "says": [
       "This model ships its own code, which localm does not run for this kind of model; it uses localm's or transformers' own support for it instead. That may be why this failed"] },
     { "to": "", "says": [
+      " Set it up for this card: localm setup-card",
       ", or localm config keep_diagnostics true",
       " Or run: localm config hf_token <token>",
       " (or run: localm config comfy_fast_dequant false)",
@@ -307,7 +314,7 @@ function _sentence(remedy, gaps) {
  *  content or what a person typed. */
 export function pageText(text) {
   let out = String(text ?? "");
-  if (!/localm|pip install/.test(out)) return out;
+  if (!/localm|pip install|_mode to /.test(out)) return out;
   for (const { remedy, says, pattern } of _PATTERNS) {
     out = out.replace(pattern, (...found) => {
       const gaps = typeof found.at(-1) === "object" ? found.pop() : {};

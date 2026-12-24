@@ -15,9 +15,12 @@ from localm.pathsafe import is_unc_or_device_path
 from .. import languages
 from ..pyenv import find_any_python, find_project_python
 from .base import (
+    FAILED as CALL_FAILED,
+    NOTHING,
     ToolResult,
     _partial_on_timeout,
     _truncate,
+    because,
     platform_shell,
     run_subprocess,
 )
@@ -483,15 +486,18 @@ def tool_run_shell(
 
     if result.cancelled:
         return ToolResult.error(
-            f"Command killed: the run was stopped or cancelled{_partial_on_timeout(result)}")
+            f"Command killed: the run was stopped or cancelled{_partial_on_timeout(result)}",
+            why=because("stopped"))
     if result.timed_out:
         if result.idle_timed_out:
             return ToolResult.error(
-                f"{_idle_cut_message('Command', idle or TEST_IDLE_TIMEOUT_S, ', or pass timeout=N to set a wall-clock limit')}{_partial_on_timeout(result)}")
+                f"{_idle_cut_message('Command', idle or TEST_IDLE_TIMEOUT_S, ', or pass timeout=N to set a wall-clock limit')}{_partial_on_timeout(result)}",
+                why=because("time_limit"))
         hint = (" (the default limit for a command; pass timeout=N for more)"
                 if defaulted else "")
         return ToolResult.error(
-            f"Command timed out after {timeout}s{hint}{_partial_on_timeout(result)}")
+            f"Command timed out after {timeout}s{hint}{_partial_on_timeout(result)}",
+            why=because("time_limit"))
     if result.error is not None:
         return ToolResult.error(result.error)
 
@@ -511,6 +517,9 @@ def tool_run_shell(
     said = {NONE: f"<note>No test ran: {why}.</note>\n",
             FAILED: f"<note>Tests failed: {why}.</note>\n",
             UNSURE: f"<note>{_UNCLEAR_NOTE}</note>\n"}.get(state, "")
+    facts: dict = {"why": because("exit", n=rc)} if rc else {}
+    if said or (rc and runs_tests(command)):
+        facts = _test_facts({NONE: "no tests found", UNSURE: _UNCLEAR}.get(state, "failed"), combined, rc)
 
     return ToolResult(
         ok=(rc == 0),
@@ -519,6 +528,7 @@ def tool_run_shell(
         truncated=trunc,
         tests_state=state if said else "",
         test_output=combined if runs_tests(command) else "",
+        **facts,
     )
 
 
@@ -1458,6 +1468,7 @@ def _run_plan(cwd: Path, plan, path: str, extra_args: str, cancel) -> ToolResult
     status = "passed"
     ok = True
     last = len(plan.steps) - 1
+    code: Optional[int] = None
     for index, (label, argv) in enumerate(plan.steps):
         cmd = list(argv) + (extra_args.split() if index == last and extra_args else [])
         try:
@@ -1470,16 +1481,18 @@ def _run_plan(cwd: Path, plan, path: str, extra_args: str, cancel) -> ToolResult
                                     "it is installed and on PATH.")
         if result.cancelled:
             return ToolResult.error(f"Test run killed during the {label} step: the run "
-                                    f"was stopped or cancelled{_partial_on_timeout(result)}")
+                                    f"was stopped or cancelled{_partial_on_timeout(result)}",
+                                    why=because("stopped"))
         if result.timed_out:
             return ToolResult.error(
                 f"The {label} step timed out after {plan.timeout:g}s"
                 f"{_partial_on_timeout(result)}. Run the command with run_shell and a "
-                "longer timeout if it needs more time.")
+                "longer timeout if it needs more time.", why=because("time_limit"))
         if result.error is not None:
             return ToolResult.error(result.error)
         text = "\n".join(str(s) for s in (result.stdout, result.stderr) if s).strip()
         outputs.append(f"$ {' '.join(cmd)}\n{text or '(no output)'}")
+        code = result.returncode
         if result.returncode != 0:
             ok = False
             status = (f"{label} failed (exit {result.returncode})" if index != last
@@ -1508,12 +1521,29 @@ def _run_plan(cwd: Path, plan, path: str, extra_args: str, cancel) -> ToolResult
         tests_ran=status == "passed",
         tests_state=state if state in (NONE, FAILED, UNSURE) else "",
         test_output="\n\n".join(outputs),
+        **_test_facts(status, "\n\n".join(outputs), code),
     )
 
 
 _UNCLEAR = "finished, result unclear"
 _UNCLEAR_NOTE = ("The exit code is 0, but the output does not show that the tests passed. "
                  "Read it, and run the tests another way.")
+
+
+def _test_facts(status: str, printed: str, code: Optional[int]) -> dict:
+    """The outcome and the reason of a test run that ended with *status* and
+    the exit *code* and *printed*: how many tests failed, when it names them."""
+    if status == "passed":
+        return {}
+    if status == "no tests found":
+        return {"outcome": NOTHING, "why": because("no_tests")}
+    if status == _UNCLEAR:
+        return {"why": because("tests_unclear")}
+    from ..failure_report import failing_ids
+    red = len(failing_ids(printed))
+    return {"outcome": CALL_FAILED,
+            "why": because("tests_failed", n=red) if red
+            else because("exit", n=code) if code else because("tests_red")}
 
 
 def _no_test_ran_note(why: str, narrowed: str) -> str:
@@ -1757,10 +1787,12 @@ def _run_tests(cwd: Path, runner: str, path: str, extra_args: str, _cancel, _cha
         )
     if result.cancelled:
         return ToolResult.error(
-            f"Test run killed: the run was stopped or cancelled{_partial_on_timeout(result)}")
+            f"Test run killed: the run was stopped or cancelled{_partial_on_timeout(result)}",
+            why=because("stopped"))
     if result.timed_out:
         return ToolResult.error(
-            f"{_idle_cut_message('Test run', TEST_IDLE_TIMEOUT_S)}{_partial_on_timeout(result)}")
+            f"{_idle_cut_message('Test run', TEST_IDLE_TIMEOUT_S)}{_partial_on_timeout(result)}",
+            why=because("time_limit"))
     if result.error is not None:
         return ToolResult.error(result.error)
 
@@ -1811,4 +1843,5 @@ def _run_tests(cwd: Path, runner: str, path: str, extra_args: str, _cancel, _cha
         tests_ran=status == "passed",
         tests_state=state if state in (NONE, FAILED, UNSURE) else "",
         test_output=combined,
+        **_test_facts(status, combined, result.returncode),
     )

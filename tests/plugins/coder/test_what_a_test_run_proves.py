@@ -98,6 +98,7 @@ def test_a_make_run_that_shows_no_passed_test_proves_nothing(c_project, args, ou
 def test_a_doubtful_run_is_called_passed_nowhere(c_project, args):
     result = c_project.run("./t\nmake: [Makefile:2: test] Error 1 (ignored)\n", **args)
     assert result.ok and result.tests_state == "unsure" and not result.tests_ran
+    assert result.why == {"code": "tests_unclear"} and not result.outcome
     assert "does not show that the tests passed" in result.output and "<status>passed" not in result.output
     assert c_project.agent._last_test_run["state"] == c_project.tests.last_run[0] == "unknown"
 

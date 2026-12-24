@@ -17,7 +17,9 @@ import re
 from pathlib import Path
 from typing import Optional
 
-from .base import ToolResult, _confine, _partial_on_timeout, _truncate, run_subprocess
+from .base import (
+    NOTHING, ToolResult, _confine, _partial_on_timeout, _truncate, run_subprocess,
+)
 
 _NULL_DEVICE = "NUL" if os.name == "nt" else "/dev/null"
 
@@ -453,7 +455,7 @@ def tool_git_commit(
         if "nothing to commit" in out.lower() or "nothing added to commit" in out.lower():
             return ToolResult.success(
                 "Nothing to commit, working tree clean.",
-                summary="git commit - nothing to commit",
+                summary="git commit - nothing to commit", outcome=NOTHING,
             )
         return ToolResult.error(f"git commit failed: {out}")
 

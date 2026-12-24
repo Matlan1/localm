@@ -25,13 +25,14 @@ from ..parser import (
     names_a_tool_as_command, split_response, strip_orphan_closers, strip_tool_calls, unfinished_call,
 )
 from ..tools import ToolResult
+from ..tools.base import FAILED, NOT_RUN, because
 from ..backends.http import CoderServerError, CoderServerLostError
 from localm.inference.backends.base import ContextCapacityExceededError
 from ..audit import SessionMode
 from ..providers import in_payers_environment
 from .persistence import drop_created_and_deleted
 from . import cut_writes
-from .execution import _test_key, denied_test
+from .execution import _test_key, denied_test, open_step, step_of
 from .. import project_checks
 from .. import run_baseline as _run_baseline
 from ..hooks import Objections
@@ -65,7 +66,8 @@ _SPLIT_ADVICE = ("To change an existing file, use edit_file on the parts that ch
                  "For a new long file, write the first part with write_file, then add "
                  "each next part with edit_file.")
 
-_RE_CLAUSE_SPLIT = re.compile(r"[,!?:;\n]+|\.+(?=\s|$)")
+# The look-behind keeps a long row of dots linear. See test_reading_a_long_request_stays_fast.
+_RE_CLAUSE_SPLIT = re.compile(r"[,!?:;\n]+|(?<!\.)\.+(?=\s|$)")
 _RE_WORD = re.compile(r"[a-z']+")
 _RE_POLITE_VERB = re.compile(
     r"\b(?:(?:can|could|would|will)\s+you(?:\s+mind)?"
@@ -84,6 +86,25 @@ _RE_ORDER_WORD = re.compile(r"[a-z][a-z_]*")
 _RE_ORDER_SPLIT = re.compile(r"[,!?:;\n]|\.(?=\s|$)|\b(?:and|then)\b")
 _RE_BETWEEN = re.compile(r"\bbetween (?:the )?[`'\"]?([a-z][a-z_]*)[`'\"]? and (?=(?:the )?[`'\"]?([a-z][a-z_]*))")
 _RE_DO_IT = re.compile(r"(?<!to )(?<!you )(?<!i )\b(?:go ahead|do (?:it|so|that|this))\b")
+# An order to run a named thing as the last words of a request, and the two openings
+# it may stand behind although the request does not open with its verb.
+_RUN_ORDER = (r"(?:please\s+)?(?:run|rerun|execute)\s+"
+              r"(?:(?:it|them|this|that)|(?:the|my|our|all|these|this|that)(?:\s+[\w./-]+){1,3}"
+              r"|`?[\w./-]*\w\.\w+`?|`?(?:pytest|tests)`?)"
+              r"(?:\s+(?:now|too|also|afterwards|again|please|yourself|for\s+me))*\s*[.!]*")
+_RE_RUN_AFTER_EXPLAIN = re.compile(
+    r"(?:please\s+)?(?:explain|tell\s+me|clarify)\b(?P<asked>[^\n:?`\"'\u201c\u201d]*?)"
+    r"(?:[,;]|\.\s|\b(?:and|then)\b)\s*(?:(?:and|then|also|after\s+that|afterwards)\b,?\s*)*" + _RUN_ORDER,
+    re.IGNORECASE)
+_RE_DO_RUN = re.compile(
+    r"(?:(?:when|once|after)\s+(?:you(?:'re|\s+are|\s+have)\s+)?(?:done|finished|ready)\s*,?\s*(?:then\s+)?"
+    r"|(?:please\s+)?do\s+)" + _RUN_ORDER, re.IGNORECASE)
+# What makes the part before the order speak about a run, a rule or a condition, or
+# makes the order the last item of a list ("the steps, build and run it").
+_RE_SPOKEN_ABOUT = re.compile(
+    r"[,;]|\b(?:and|then|how|whether|if|when|before|after|without|so|that|which|who|should|would|could|must|can|will|may|might"
+    r"|never|not|says?|means?|meant|wants?|between|to\s+(?!me\b))\b|n't\b", re.IGNORECASE)
+_MAX_RUN_REQUEST = 400
 # A tag this harness puts at the start of its own re-prompts.
 _RE_HARNESS_TAG = re.compile(
     r"\s*\[(?:no tool call|nothing written|code not written|tool-call format"
@@ -150,6 +171,20 @@ def _is_question(text: str) -> bool:
     return bool(words) and words[0] in _QUESTION_OPENERS
 
 
+def _orders_a_run_at_the_end(text: str) -> bool:
+    """True for a request of at most ``_MAX_RUN_REQUEST`` characters that is, as a
+    whole, "do run ...", "when done run ..." or "explain ... and run ...", with what is
+    to be run as its last words. False when a quote, code, a colon or a second line
+    stands before the order, or something of ``_RE_SPOKEN_ABOUT``."""
+    text = text.strip()
+    if len(text) > _MAX_RUN_REQUEST:
+        return False
+    if _RE_DO_RUN.fullmatch(text):
+        return True
+    found = _RE_RUN_AFTER_EXPLAIN.fullmatch(text)
+    return found is not None and not _RE_SPOKEN_ABOUT.search(found["asked"])
+
+
 def _is_action_verb(word: str) -> bool:
     return word in _ACTION_VERBS or word in _IMPERATIVE_ONLY_VERBS
 
@@ -178,7 +213,8 @@ def demands_action(text: str) -> bool:
     fails with a 500") is not an imperative. A text that is a question
     (ends with a question mark or opens with an interrogative) demands an action
     only through such a request prefix, so "search fails with a 500, why?" does
-    not.
+    not, or when it ends in an order to run something ("explain it and run it",
+    :func:`_orders_a_run_at_the_end`).
 
     Pure and module-level, so it can be tested directly on request strings."""
     lowered = (text or "").lower()
@@ -190,6 +226,8 @@ def demands_action(text: str) -> bool:
                 word.endswith("ing") and (_is_action_verb(word[:-3])
                                           or _is_action_verb(word[:-3] + "e"))):
             return True
+    if _orders_a_run_at_the_end(text):
+        return True
     if _is_question(text):
         return False
     for clause in _RE_CLAUSE_SPLIT.split(lowered):
@@ -872,6 +910,7 @@ class _LoopMixin:
         _reads_seen: dict
         _write_window: Any
         _changed_files: dict
+        _step_ended: Any
 
         def _accumulate_usage(self) -> None: ...
 
@@ -3916,11 +3955,11 @@ class _LoopMixin:
         run proves something. The verify state is ``inconclusive``, or
         ``passed`` for a command the person set."""
         from ..project_checks import set_by_person
-        from ..testresults import FAILED
+        from ..testresults import FAILED as TESTS_FAILED
         self._last_verify_state = ("passed" if set_by_person(self, self.verify_cmd)
                                    else "inconclusive")
         said = f"no test ran: {why}"
-        if state == FAILED:
+        if state == TESTS_FAILED:
             said = f"tests failed: {why}"
             self._last_test_run = {"state": "failed", "detail": why}
             self._last_test_run_at = time.time()
@@ -4645,7 +4684,9 @@ class _LoopMixin:
                     result = ToolResult.error(
                         f"{call.name} was not run: it was in the same reply as "
                         "exit_plan_mode. Read the user's verdict on the plan, "
-                        "then call it again if it still applies.")
+                        "then call it again if it still applies.",
+                        why=because("after_plan"))
+                    self._step_refused(call, result)
                     if interactive:
                         print_tool_error(call.name, result.output)
                     result_blocks.append(self._result_block(call, result))
@@ -4670,12 +4711,15 @@ class _LoopMixin:
                             "together would stack more concurrency than this "
                             f"machine can serve. WAIT for {peers} to finish - "
                             "retrying immediately, this turn or the next, is "
-                            "refused again for the same reason."
+                            "refused again for the same reason.",
+                            why=because("peer_running"),
                         )
+                        self._step_refused(call, result)
                         if interactive:
                             print_tool_error(call.name, result.output)
                     elif _str_attr(call, "refused"):
                         result = ToolResult.error(_str_attr(call, "refused"))
+                        self._step_refused(call, result)
                         if interactive:
                             print_tool_error(call.name, result.output)
                     else:
@@ -4691,6 +4735,8 @@ class _LoopMixin:
                 # batch past the deadline; the stuck thread is abandoned and
                 # reported as a timeout.
                 ordered: dict[int, str] = {}
+                for call in group:
+                    call.step = open_step()
                 pool = ThreadPoolExecutor(max_workers=min(len(group), 8))
                 futures = {
                     pool.submit(self._execute_tool, call, False): (i, call)
@@ -4723,7 +4769,7 @@ class _LoopMixin:
                         batch_spinner.stop()
                     for fut, (i, call) in futures.items():
                         if i not in ordered:
-                            fut.cancel()
+                            begun = not fut.cancel()
                             if not fut.done():
                                 # cancel() cannot stop a RUNNING future, so this
                                 # one is still executing. Remember it: a later
@@ -4732,8 +4778,12 @@ class _LoopMixin:
                             result = ToolResult.error(
                                 f"{call.name} did not finish within "
                                 f"{self._PARALLEL_BATCH_TIMEOUT_S}s (parallel "
-                                "batch timeout) - try a narrower target."
+                                "batch timeout) - try a narrower target.",
+                                why=because("time_limit"),
                             )
+                            with step_of(call):
+                                self._step_ended(call, FAILED if begun else NOT_RUN,
+                                                 result.summary, result.why)
                             ordered[i] = self._result_block(call, result)
                             if interactive:
                                 print_tool_error(call.name, result.output)
@@ -4745,6 +4795,12 @@ class _LoopMixin:
                     result_blocks.append(ordered[i])
 
         return result_blocks
+
+    def _step_refused(self, call, result: ToolResult) -> None:
+        """Tell the page of a *call* that is answered with *result* instead of
+        being executed."""
+        with step_of(call):
+            self._step_ended(call, NOT_RUN, result.summary, result.why)
 
     def _await_abandoned_peers(self, abandoned: list) -> list:
         """Wait a bounded grace for abandoned non-destructive peers to end.
