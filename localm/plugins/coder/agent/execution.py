@@ -42,7 +42,7 @@ from .. import data_guard, shell_guard
 from ..providers import in_payers_environment
 from ..parser import ToolCall
 from ..run_end import reason
-from ..testresults import FAILED, NONE
+from ..testresults import FAILED, NONE, UNSURE
 from ..testcalls import (
     PASSED, RunnerCall, cut_off_before, all_skipped, may_run_tests, never_started, not_begun, only_tests,
     runner_call, verdict)
@@ -231,13 +231,15 @@ def _shell_test_run(call: RunnerCall, code: str, text: str, cwd) -> Optional[dic
 
 def read_test_run(tool: str, command: str, result, cwd=None) -> Optional[dict]:
     """What one finished call says about the project's tests, as
-    ``{"state": "passed" | "failed" | "did not finish", "detail": str}``, or
+    ``{"state": "passed" | "failed" | "unknown" | "did not finish", "detail": str}``, or
     None when the call is not a test run, its result cannot be read, or no
     test ran (``ToolResult.tests_state``, ``testcalls.never_started``)."""
     if result.tests_state == NONE:
         return None
     if result.tests_state == FAILED:
         return {"state": "failed", "detail": "the project's build lets failing tests pass"}
+    if result.tests_state == UNSURE:
+        return {"state": "unknown", "detail": "the output does not show whether tests passed"}
     if tool == "run_tests":
         output = result.output or ""
         status = _RE_RUN_STATUS.search(output)

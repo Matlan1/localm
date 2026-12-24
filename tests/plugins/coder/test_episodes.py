@@ -78,10 +78,11 @@ def test_store_add_all_round_trip(home, tmp_path):
     assert list(store.path.parent.glob("*.tmp")) == []
 
 
-def test_from_dict_drops_unknown_fields_and_defaults(home):
+def test_from_dict_takes_defaults_and_keeps_unknown_fields(home):
     ep = Episode.from_dict({"task": "t", "lesson": "L", "bogus": 1})
     assert ep.task == "t" and ep.lesson == "L"
     assert ep.outcome == "ok" and ep.files == []
+    assert ep.to_dict()["bogus"] == 1 and "bogus" not in Episode(task="t").to_dict()
 
 
 def test_store_is_per_project(home, tmp_path):
@@ -125,58 +126,52 @@ def test_store_evicts_by_value_not_arrival_order(home, tmp_path, monkeypatch):
     assert [e.task for e in store.last_evicted] == ["rename the config loader"]
 
 
-def test_dedup_collapses_near_identical_without_losing_a_distinct_one(home, tmp_path):
-    """A restatement of a lesson MERGES into it; a genuinely different lesson is
-    untouched. The negative half is the point: an over-eager dedup that also ate
-    the distinct episode would be memory loss dressed up as tidying."""
+def test_only_a_lesson_with_the_same_words_replaces_an_earlier_one(home, tmp_path):
+    """Spacing aside, every text has to be the same. One word more or less is another
+    lesson, and both stay in use."""
     store = EpisodeStore(tmp_path)
     a = store.add(Episode(task="fix the flaky upload integration test",
                           lesson="raise the upload timeout to 30 seconds",
                           files=["tests/test_upload.py"]))
-    b = store.add(Episode(task="add database migrations with alembic",
-                          lesson="use alembic revision autogenerate",
-                          files=["migrations/env.py"]))
-    a2 = store.add(Episode(task="fix the flaky upload integration tests",
-                           lesson="raise the upload timeout to 30 sec",
+    near = store.add(Episode(task="fix the flaky upload integration tests",
+                             lesson="raise the upload timeout to 30 sec"))
+    assert [e.id for e in store.all()] == [a.id, near.id] and store.forgotten() == []
+
+    a2 = store.add(Episode(task="fix the flaky  upload integration test",
+                           lesson="raise the upload timeout to 30 seconds\n",
                            files=["tests/conftest.py"]))
-
-    eps = store.all()
-    assert len(eps) == 2, [e.task for e in eps]
-    lessons = {e.lesson for e in eps}
-    # The distinct lesson survives untouched...
-    assert "use alembic revision autogenerate" in lessons
-    assert any(e.id == b.id for e in eps)
-    # ...and the two near-identical ones are now ONE record, keeping the newer
-    # wording, both file lists, and a merge count.
-    merged = next(e for e in eps if e.id == a2.id)
-    assert merged.lesson == "raise the upload timeout to 30 sec"
-    assert merged.merged == 1
-    assert set(merged.files) == {"tests/conftest.py", "tests/test_upload.py"}
-    # The collapsed original is archived, not destroyed.
-    arch = store.forgotten()
-    assert [r["id"] for r in arch] == [a.id]
-    assert arch[0]["reason"] == "merged"
+    assert [e.id for e in store.all()] == [near.id, a2.id]
+    kept = store.all()[1]
+    assert kept.merged == 1
+    assert set(kept.files) == {"tests/conftest.py", "tests/test_upload.py"}
+    assert [(r["id"], r["reason"]) for r in store.forgotten()] == [(a.id, "merged")]
 
 
-def test_merge_keeps_a_failed_predecessors_warning(home, tmp_path):
-    """When a task that once FAILED is done again successfully, the restatement
-    absorbs the older record - and must carry its what_failed forward. Dropping
-    it would delete the most valuable half of the lesson at exactly the moment
-    the merge looks harmless. The outcome, though, is the newer run's: it really
-    did finish this time."""
+@pytest.mark.parametrize("task, one, other", [
+    ("Please continue the work on the invoice service. " * 12,
+     "Close the database pool before forking workers", "Round currency half-even"),
+    ("tidy the makefile", "use tabs in the makefile", "do not use tabs in the makefile"),
+    ("tidy the makefile", "call it with -v", "call it with -V"),
+    ("", "Перед запуском app.py очисти кэш, затем pytest",
+     "Не меняй схему базы без копии, app.py и pytest"),
+])
+def test_two_different_lessons_both_stay_in_use(home, tmp_path, task, one, other):
+    store = EpisodeStore(tmp_path)
+    store.add(Episode(task=task, lesson=one))
+    store.add(Episode(task=task, lesson=other))
+    assert [e.lesson for e in store.all()] == [one, other] and store.forgotten() == []
+
+
+def test_a_later_success_does_not_replace_a_failed_runs_warning(home, tmp_path):
     store = EpisodeStore(tmp_path)
     store.add(Episode(task="migrate the users table to uuid keys",
                       outcome="incomplete",
                       what_failed="alembic upgrade deadlocked on the open session",
                       lesson="close psql before running the migration"))
-    newer = store.add(Episode(task="migrate the users table to uuid key",
-                              outcome="ok",
-                              lesson="close psql before running the migration"))
-    eps = store.all()
-    assert len(eps) == 1
-    got = eps[0]
-    assert got.id == newer.id and got.outcome == "ok"
-    assert "deadlocked" in got.what_failed        # the warning survived the merge
+    store.add(Episode(task="migrate the users table to uuid keys", outcome="ok",
+                      lesson="close psql before running the migration"))
+    assert [e.outcome for e in store.all()] == ["incomplete", "ok"]
+    assert "deadlocked" in store.all()[0].what_failed
 
 
 def test_dedup_does_not_collapse_a_shared_generic_lesson(home, tmp_path):
@@ -317,32 +312,6 @@ def test_archive_is_capped(home, tmp_path, monkeypatch):
                    ("shard the analytics table", "backfill in batches")]:
         store.add(ep_mod.Episode(task=t, lesson=lsn))
     assert [r["reason"] for r in store.forgotten()] == ["cap"] * 3   # bounded
-
-
-def test_failed_archive_is_reported_not_swallowed(home, tmp_path, monkeypatch, caplog):
-    """Rule 5: dropping an episode without a recovery copy is a real failure. It
-    stays best-effort (the write still lands - refusing it would break a working
-    setup over a sidecar), but it must leave a WARNING, not vanish."""
-    import logging
-
-    import localm.plugins.coder.episodes as ep_mod
-    monkeypatch.setattr(ep_mod, "_MAX_EPISODES", 1)
-    store = ep_mod.EpisodeStore(tmp_path)
-    store.add(ep_mod.Episode(task="first task about widgets", lesson="one"))
-
-    def boom(self, *a, **kw):
-        raise OSError(28, "No space left on device")
-
-    from pathlib import Path
-    monkeypatch.setattr(Path, "write_text", boom)
-    with caplog.at_level(logging.WARNING, logger="localm"):
-        # write_text is broken for the main log too, so the add itself raises.
-        try:
-            store.add(ep_mod.Episode(task="a second unrelated task", lesson="two"))
-        except OSError:
-            pass
-    assert any("could not archive" in r.getMessage() for r in caplog.records)
-    assert store.last_archive_ok is False
 
 
 def test_clear_removes_the_log(home, tmp_path):
@@ -494,83 +463,67 @@ def test_concurrent_add_and_all_survive_a_racing_replace(home, tmp_path):
     assert errors == []
 
 
-def test_add_retries_through_transient_permission_errors_and_succeeds(home, tmp_path, monkeypatch):
-    """Fault-injects PermissionError on tmp.replace() a few times before letting
-    it through, directly exercising add()'s retry-with-backoff path (the fix for
-    the racing-replace flake above) without depending on real OS scheduling
-    luck to hit the window."""
-    from pathlib import Path
+@pytest.fixture
+def transient(monkeypatch):
+    """Every injected PermissionError counts as the transient Windows kind, and the
+    waits between retries take no time."""
+    from localm import storekit
+    monkeypatch.setattr(storekit, "_is_transient_permission_error", lambda e: True)
+    monkeypatch.setattr(storekit, "_transient_backoff", lambda attempt: None)
+    monkeypatch.setattr(storekit, "_no_wait_until", {})
 
-    store = EpisodeStore(tmp_path)
-    real_replace = Path.replace
-    calls = {"n": 0}
 
-    def flaky_replace(self, target):
-        calls["n"] += 1
-        if calls["n"] <= 3:
+def _refuse_opens(monkeypatch, target, times):
+    """Opening *target* to append raises PermissionError *times* times."""
+    import builtins
+    real, refused = open, []
+
+    def _open(path, mode="r", *a, **kw):
+        if "a" in mode and str(path) == str(target) and len(refused) < times:
+            refused.append(1)
             raise PermissionError(13, "Access is denied")
-        return real_replace(self, target)
+        return real(path, mode, *a, **kw)
 
-    monkeypatch.setattr(Path, "replace", flaky_replace)
-    ep = store.add(Episode(task="t", lesson="L"))
-    assert calls["n"] == 4          # 3 denials, then the real replace succeeds
-    assert ep.lesson == "L"
-    assert [e.lesson for e in store.all()] == ["L"]
+    monkeypatch.setattr(builtins, "open", _open)
+    return refused
 
 
-def test_add_raises_once_the_retry_budget_is_exhausted(home, tmp_path, monkeypatch):
-    """A PermissionError that never clears must still surface as a real
-    failure, not be silently swallowed - the retry is bounded, not infinite."""
-    import localm.plugins.coder.episodes as ep_mod
-    from pathlib import Path
-
-    monkeypatch.setattr(ep_mod, "_PERMISSION_RETRY_DELAYS", (0.001, 0.001))  # keep the test fast
-
-    def always_denied(self, target):
-        raise PermissionError(13, "Access is denied")
-
-    monkeypatch.setattr(Path, "replace", always_denied)
+def test_add_waits_for_a_log_that_is_refused_for_a_moment(home, tmp_path, monkeypatch,
+                                                          transient):
     store = EpisodeStore(tmp_path)
+    refused = _refuse_opens(monkeypatch, store.path, 3)
+    store.add(Episode(task="t", lesson="L"))
+    assert len(refused) == 3 and [e.lesson for e in store.all()] == ["L"]
+
+
+def test_add_raises_when_the_log_stays_refused(home, tmp_path, monkeypatch, transient):
+    store = EpisodeStore(tmp_path)
+    _refuse_opens(monkeypatch, store.path, 10 ** 6)
     with pytest.raises(PermissionError):
         store.add(Episode(task="t", lesson="L"))
 
 
-def test_all_retries_through_transient_permission_errors_and_succeeds(home, tmp_path, monkeypatch):
-    """Same as above for all()'s read side: a concurrent add()'s replace can
-    momentarily deny the open, and all() must retry through it, not raise."""
+@pytest.mark.parametrize("times", [3, 10 ** 6])
+def test_all_waits_for_a_refused_log_and_then_raises(home, tmp_path, monkeypatch,
+                                                     transient, times):
     from pathlib import Path
 
     store = EpisodeStore(tmp_path)
-    store.add(Episode(task="t", lesson="L"))       # seed the file for real first
-    real_read_text = Path.read_text
-    calls = {"n": 0}
+    store.add(Episode(task="t", lesson="L"))
+    real, refused = Path.read_bytes, []
 
-    def flaky_read_text(self, *a, **kw):
-        calls["n"] += 1
-        if calls["n"] <= 3:
+    def flaky(self):
+        if self == store.path and len(refused) < times:
+            refused.append(1)
             raise PermissionError(13, "Access is denied")
-        return real_read_text(self, *a, **kw)
+        return real(self)
 
-    monkeypatch.setattr(Path, "read_text", flaky_read_text)
-    eps = store.all()
-    assert calls["n"] == 4
-    assert [e.lesson for e in eps] == ["L"]
-
-
-def test_all_raises_once_the_retry_budget_is_exhausted(home, tmp_path, monkeypatch):
-    import localm.plugins.coder.episodes as ep_mod
-    from pathlib import Path
-
-    store = EpisodeStore(tmp_path)
-    store.add(Episode(task="t", lesson="L"))       # seed the file for real first
-    monkeypatch.setattr(ep_mod, "_PERMISSION_RETRY_DELAYS", (0.001, 0.001))
-
-    def always_denied(self, *a, **kw):
-        raise PermissionError(13, "Access is denied")
-
-    monkeypatch.setattr(Path, "read_text", always_denied)
-    with pytest.raises(PermissionError):
-        store.all()
+    monkeypatch.setattr(Path, "read_bytes", flaky)
+    if times > 3:
+        with pytest.raises(PermissionError):
+            store.all()
+    else:
+        assert [e.lesson for e in store.all()] == ["L"] and len(refused) == 3
 
 
 # --------------------------------------------------------------------------- #
@@ -579,22 +532,22 @@ def test_all_raises_once_the_retry_budget_is_exhausted(home, tmp_path, monkeypat
 
 
 def _lock_reads_of(monkeypatch, target):
-    """Make Path.read_text raise for *target* only, leaving every other path
+    """Make Path.read_bytes raise for *target* only, leaving every other path
     readable: an existing file that cannot be read (the transient Windows AV /
     indexer lock storekit.py documents). Fault injected at the DISK BOUNDARY, so
     the real store code under test runs unmocked."""
     from pathlib import Path
-    real_read_text = Path.read_text
+    real_read_bytes = Path.read_bytes
 
     def locked(self, *a, **kw):
         if self == target:
             raise PermissionError(13, f"simulated transient lock on {self}")
-        return real_read_text(self, *a, **kw)
+        return real_read_bytes(self, *a, **kw)
 
-    monkeypatch.setattr(Path, "read_text", locked)
+    monkeypatch.setattr(Path, "read_bytes", locked)
 
     def restore():
-        monkeypatch.setattr(Path, "read_text", real_read_text)
+        monkeypatch.setattr(Path, "read_bytes", real_read_bytes)
     return restore
 
 
@@ -678,7 +631,7 @@ def test_restore_does_not_wipe_the_archive_when_the_reread_fails(home, tmp_path,
 
     # Let the FIRST archive read through (that is the one that finds the record to
     # restore), then make every later one fail.
-    real_read_text = Path.read_text
+    real_read_bytes = Path.read_bytes
     seen = {"n": 0}
 
     def flaky(self, *a, **kw):
@@ -686,12 +639,12 @@ def test_restore_does_not_wipe_the_archive_when_the_reread_fails(home, tmp_path,
             seen["n"] += 1
             if seen["n"] >= 2:                          # the post-add re-read onward
                 raise PermissionError(13, "simulated transient lock")
-        return real_read_text(self, *a, **kw)
+        return real_read_bytes(self, *a, **kw)
 
-    monkeypatch.setattr(Path, "read_text", flaky)
+    monkeypatch.setattr(Path, "read_bytes", flaky)
     with caplog.at_level(logging.WARNING, logger="localm"):
         back = store.restore(a.id)
-    monkeypatch.setattr(Path, "read_text", real_read_text)
+    monkeypatch.setattr(Path, "read_bytes", real_read_bytes)
 
     assert back is not None and back.id == a.id         # the restore itself worked
     assert a.id in {e.id for e in store.all()}          # it is live
@@ -748,25 +701,8 @@ def test_cli_still_says_empty_when_the_archive_really_is_empty(home, tmp_path,
 # --------------------------------------------------------------------------- #
 
 
-@pytest.fixture
-def no_dedup(monkeypatch):
-    """Make the near-duplicate MERGE unreachable for the concurrency tests.
-
-    A merge is a LEGITIMATE, archived drop, so a merged-away episode still
-    satisfies "live or archived" and the clobber assertion can never fire.
-    Programmatically generated task text is exactly what trips the merge:
-    "alpha unrelated subject number 0" vs "... number 1" scores 0.957 against
-    the 0.90 _DEDUP_RATIO, which would collapse nearly every episode into one
-    and let these tests pass vacuously. Raising the ratio above 1.0 leaves the
-    real dedup code path running - it is still compared against every episode -
-    while making a match impossible, so every episode that goes missing is a
-    genuine lost update rather than a merge."""
-    import localm.plugins.coder.episodes as ep_mod
-    monkeypatch.setattr(ep_mod, "_DEDUP_RATIO", 1.01)
-
-
 def test_concurrent_writers_never_lose_an_episode_without_an_archive_copy(
-        home, tmp_path, no_dedup):
+        home, tmp_path):
     """Two threads add() distinct episodes to the same project concurrently. Every
     episode either survives in the live log or has a recovery copy in the archive -
     silently vanishing from both is the clobber this lock exists to prevent.
@@ -809,9 +745,9 @@ def test_concurrent_writers_never_lose_an_episode_without_an_archive_copy(
     live_eps = final.all()
     live = {e.id for e in live_eps}
     archived = {r.get("id") for r in final.forgotten()}
-    # Precondition: with dedup unreachable and 50 episodes against the 200 cap,
-    # nothing should have been legitimately dropped.
-    assert not any(e.merged for e in live_eps), "dedup was reachable; test is void"
+    # Precondition: 50 different episodes against the 200 cap, so nothing should have
+    # been legitimately dropped.
+    assert not any(e.merged for e in live_eps)
     assert not archived, "nothing should have been legitimately dropped here"
 
     vanished = written - live - archived
@@ -820,8 +756,7 @@ def test_concurrent_writers_never_lose_an_episode_without_an_archive_copy(
         f"never reached the archive, so they are unrecoverable: {sorted(vanished)}")
 
 
-def test_concurrent_forget_and_add_do_not_resurrect_or_clobber(home, tmp_path,
-                                                               no_dedup):
+def test_concurrent_forget_and_add_do_not_resurrect_or_clobber(home, tmp_path):
     """The other writer-vs-writer shape: a --forget-episode CLI run racing a
     session-close reflection add(). The forgotten episode must stay forgotten
     (not resurrected by a stale snapshot write) and the concurrently added ones
@@ -878,7 +813,7 @@ def test_concurrent_forget_and_add_do_not_resurrect_or_clobber(home, tmp_path,
 
 
 def test_consolidate_does_not_clobber_an_episode_added_while_the_model_ran(
-        home, tmp_path, no_dedup):
+        home, tmp_path):
     """consolidate() makes slow model calls OFF the lock against a SNAPSHOT, then
     commits. If it wrote that stale snapshot back wholesale, an episode recorded by
     a session closing during the model call would be clobbered - and, never having
@@ -920,35 +855,22 @@ def test_consolidate_does_not_clobber_an_episode_added_while_the_model_ran(
     assert landed["id"] not in archived, "it was not dropped, so it is not archived"
 
 
-def test_restore_keeps_a_recovery_copy_when_the_cap_evicts_it_again(
-        home, tmp_path, monkeypatch):
-    """Restoring into a FULL store can push the restored record straight back out
-    at the cap. add() writes it a fresh recovery copy when that happens, and the
-    archive rewrite must not delete that copy along with the entry it supersedes -
-    otherwise the episode is in NEITHER the live log nor the archive, permanently
-    lost, while restore() reports success."""
+def test_a_restored_episode_stays_in_a_full_log(home, tmp_path, monkeypatch):
+    """Also one of the least value: another one goes for it, with a copy."""
     import localm.plugins.coder.episodes as ep_mod
     monkeypatch.setattr(ep_mod, "_MAX_EPISODES", 2)
     store = ep_mod.EpisodeStore(tmp_path)
-
-    # A THIN record (no lesson/what_failed) scores lowest in _episode_value, so it
-    # is the one the cap evicts - both now and again after it is restored.
     thin = store.add(ep_mod.Episode(task="a thin throwaway note", summary="thin"))
     for task, lesson in [("rename the config loader", "config lives in one place"),
                          ("bump the pillow dependency", "pin the minor version")]:
         store.add(ep_mod.Episode(task=task, lesson=lesson, what_worked="w",
                                  what_failed="f", summary="s"))
-    assert thin.id not in {e.id for e in store.all()}          # evicted at the cap
-    assert thin.id in {r["id"] for r in store.forgotten()}     # and recoverable
+    assert thin.id not in {e.id for e in store.all()}
 
-    back = store.restore(thin.id)
-    assert back is not None                                    # reported success
-
-    live = {e.id for e in store.all()}
-    archived = {r.get("id") for r in store.forgotten()}
-    assert thin.id in live or thin.id in archived, (
-        "the restored episode was evicted again at the cap and its fresh recovery "
-        "copy was deleted by the archive rewrite - it is now unrecoverable")
+    assert store.restore(thin.id).id == thin.id
+    live, archived = {e.id for e in store.all()}, {r["id"] for r in store.forgotten()}
+    assert thin.id in live and len(live) == 2
+    assert archived == {e.id for e in store.last_evicted} and len(archived) == 1
 
 
 def test_retrying_a_restore_after_an_unreadable_archive_does_not_duplicate(
@@ -969,7 +891,7 @@ def test_retrying_a_restore_after_an_unreadable_archive_does_not_duplicate(
     assert a.id in {r["id"] for r in store.forgotten()}
 
     # First restore: the post-add re-read fails, so the archive keeps listing it.
-    real_read_text = Path.read_text
+    real_read_bytes = Path.read_bytes
     seen = {"n": 0}
 
     def flaky(self, *args, **kw):
@@ -977,11 +899,11 @@ def test_retrying_a_restore_after_an_unreadable_archive_does_not_duplicate(
             seen["n"] += 1
             if seen["n"] >= 2:
                 raise PermissionError(13, "simulated transient lock")
-        return real_read_text(self, *args, **kw)
+        return real_read_bytes(self, *args, **kw)
 
-    monkeypatch.setattr(Path, "read_text", flaky)
+    monkeypatch.setattr(Path, "read_bytes", flaky)
     assert store.restore(a.id) is not None
-    monkeypatch.setattr(Path, "read_text", real_read_text)
+    monkeypatch.setattr(Path, "read_bytes", real_read_bytes)
     assert store.last_restore_archive_ok is False        # the caveat was recorded
 
     # Retry now that the archive reads fine: exactly ONE live copy of the lesson.

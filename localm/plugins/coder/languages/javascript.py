@@ -27,7 +27,7 @@ JAVASCRIPT = Language(
     grammar="javascript", lexer=_LEXER, lexers={".jsx": _JSX},
     project_files=("package.json",), helping_files=(".nvmrc", ".node-version"),
     version_program=_VERSION, outline=_OUTLINE, definition_line=_DEFINITION,
-    folders=("node_modules", ".next", ".nuxt"), test_family="js",
+    folders=("node_modules", ".next", ".nuxt"), test_family="js", test_tools=("js",),
 )
 
 TYPESCRIPT = Language(
@@ -39,7 +39,7 @@ TYPESCRIPT = Language(
     lexer=_LEXER, lexers={".tsx": _JSX},
     helping_files=("tsconfig.json",),
     version_program=_VERSION, outline=_OUTLINE, definition_line=_DEFINITION,
-    test_family="js",
+    test_family="js", test_tools=("js",),
 )
 
 LANGUAGES = (JAVASCRIPT, TYPESCRIPT)

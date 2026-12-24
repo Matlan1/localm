@@ -91,6 +91,12 @@ def _installed() -> list:
             sl._provisioned_build(lib), sl._provisioned_family(lib), torch]
 
 
+def looked_at() -> list:
+    """What an answer about the setup is for: :func:`_installed` and the chosen build."""
+    from localm import setup_llama as sl
+    return [*_installed(), sl.pinned_tag(), sl.tracks_latest()]
+
+
 def _cards() -> Optional[list]:
     """The graphics cards, None when they cannot be read now."""
     from localm import hwdetect

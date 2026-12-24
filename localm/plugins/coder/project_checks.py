@@ -13,6 +13,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Optional
 
+from . import languages
 from .hook_trust import (
     TrustStoreUnreadable, checks_answer, config_key, forget_checks, remember_checks)
 
@@ -24,8 +25,8 @@ AGAIN = "LocaLM will ask again before it runs this project's checks."
 MODEL_NOTE = ("The user said no to running this project's own tests and linters: "
               "do not run them unless the user asks for it.")
 _TEST_COMMAND = "the project's test command"
-_RUNS_TESTS = frozenset({"npm", "yarn", "pnpm", "bun", "cargo", "go", "dotnet", "mvn",
-                         "gradle", "meson", "make"})
+# Program -> the test tool it starts.
+_PROGRAMS = {program: tool for tool in languages.TEST_TOOLS for program in tool.programs}
 
 
 class Refusal(str):
@@ -45,10 +46,12 @@ def check_name(command) -> str:
     if "-m" in words[:-1]:
         return display_safe(words[words.index("-m") + 1])
     stem = Path(words[0]).stem.lower() if words else ""
-    stem = {"mvnw": "mvn", "gradlew": "gradle"}.get(stem, stem)
-    if stem in _RUNS_TESTS:
-        return f"{stem} test"
-    return "ctest" if stem in ("ctest", "cmake") else _TEST_COMMAND
+    if stem not in _PROGRAMS:
+        return "ctest" if stem == "cmake" else _TEST_COMMAND
+    tool = _PROGRAMS[stem]
+    if tool.asks == "name":
+        return tool.programs[stem]
+    return f"{tool.programs[stem]} {'check' if 'check' in words[1:] else 'test'}"
 
 
 def folder_checks(cwd: Path, command, linters_only: bool = False) -> list[str]:

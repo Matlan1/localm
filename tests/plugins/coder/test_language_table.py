@@ -102,7 +102,8 @@ def test_the_written_answers_hold_every_list():
     assert sorted(answers()) == sorted(WRITTEN)
 
 
-_POINTS = ("grammar", "lexer", "project_files", "version_program", "outline", "definition_line")
+_POINTS = ("grammar", "lexer", "project_files", "version_program", "outline", "definition_line",
+           "test_tools")
 
 
 @pytest.mark.parametrize("lang", languages.ALL, ids=lambda lang: lang.name)
@@ -168,18 +169,14 @@ _OTHER_LISTS = {
     "indexer.py extractors": "language to the function that finds its names",
     "mcp_launch.py _SCRIPTS": "files an interpreter runs, programs and scripts alike",
     "predone_checks.py _SCRATCH_SUFFIXES": "files a task may leave behind by mistake",
-    "predone_checks.py names": "names of eslint's settings files",
     "requirements.py _FILE_SUFFIXES": "how a file name looks in a request",
     "schedules.py _COMMAND": "how a command line looks, scripts by their ending",
     "session_tests.py _COUNTED": "files whose change outdates a test run",
     "session_tests.py _FAILURE_LINE": "how a runner names the place of a failure",
     "session_tests.py _FILE_NAME": "how a file name looks in a runner's output",
-    "session_tests.py _LANGUAGES": "test runner to the endings it covers",
     "shell_guard.py _INTERPRETERS": "programs that run code they are given",
     "syntaxcheck.py other_syntax_note": "languages checked by release or standard",
     "testcalls.py _PLAIN_RUNNER": "test commands, not languages",
-    "testrunners.py LANGUAGE_KINDS": "language to its test tools",
-    "testrunners.py default": "order in which test tools are asked",
     "tools/shell.py _SCRIPT_BIN_SUFFIXES": "what a program installed by npm can be",
     "versioncheck.py version_note": "languages checked by release or standard",
 }
@@ -189,10 +186,15 @@ _WORDS = re.compile(r"\.?[A-Za-z#+]+")
 
 def _lists_of_languages(source: str) -> list[str]:
     """The names given to the literals of *source* that hold three or more
-    languages or endings of languages, with or without the dot: a collection of
-    them, or one text that joins them with ``|`` or blanks."""
-    known = {said for lang in languages.ALL
-             for said in (lang.name, *lang.endings, *(e[1:] for e in lang.endings))}
+    languages or endings of languages, with or without the dot (:func:`lists_of`)."""
+    return lists_of(source, {said for lang in languages.ALL
+                             for said in (lang.name, *lang.endings, *(e[1:] for e in lang.endings))})
+
+
+def lists_of(source: str, known: set[str]) -> list[str]:
+    """The names given to the literals of *source* that hold three or more of
+    *known*: a collection of them, or one text that joins them with ``|`` or
+    blanks."""
     found = []
 
     def words(node) -> set:

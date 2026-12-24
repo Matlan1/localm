@@ -401,7 +401,8 @@ def test_a_narrowed_selection_is_no_release_matrix(tmp_path, monkeypatch, result
     since = tmp_path / "since.json"
     since.write_text(json.dumps(result), encoding="utf-8")
     jobs = [arg for name in policy.JOBS for arg in ("--result", f"{name}=success")]
-    assert policy.main(["--full-ci", "false", *jobs, "--mutation-modules", "[]",
+    scope = json.dumps({job: {"ubuntu-latest": "run"} for job in policy.SCOPED})
+    assert policy.main(["--full-ci", "false", *jobs, "--scope", scope, "--mutation-modules", "[]",
                         "--since", str(since), "--version", "1.2.3", "--files", "VERSION"]) == code
 
 

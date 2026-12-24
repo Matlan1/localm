@@ -2180,6 +2180,20 @@ async def _episode_op(fn):
             500, f"Episode store operation failed: {type(e).__name__}: {e}") from e
 
 
+async def _episode_change(fn):
+    """``_episode_op`` for one that leaves the lessons as they were when their files
+    cannot be read or written: a 503 that says so."""
+    from localm.plugins.coder.episodes import NOT_WRITTEN
+
+    def _run():
+        try:
+            return fn()
+        except OSError as e:
+            raise HTTPException(503, NOT_WRITTEN) from e
+
+    return await _episode_op(_run)
+
+
 @_safe_router.get("/api/coder/episodes")
 async def coder_episodes(request: Request, cwd: str = ""):
     """The episodic-memory lessons stored for *cwd*: the CLI's ``--episodes``.
@@ -2263,9 +2277,8 @@ async def coder_episode_forget(episode_id: str, request: Request,
     """Drop ONE lesson from recall: ``--forget-episode``.
 
     Reversible - the record is archived first - so this is a plain POST rather
-    than something the UI has to frighten anyone about. If the
-    archiving half failed, the lesson is still gone from recall, so that is
-    reported as a caveat on a real outcome rather than swallowed.
+    than something the UI has to frighten anyone about. When that copy cannot be
+    written the lesson stays, and the answer is a 503 that says so.
     """
     root = _episode_root(req.cwd)
 
@@ -2274,19 +2287,9 @@ async def coder_episode_forget(episode_id: str, request: Request,
         store = EpisodeStore(root)
         if not store.forget(episode_id):
             raise HTTPException(404, f"No episode with id {episode_id}")
-        return store.last_archive_ok
 
-    archived = await _episode_op(_forget)
-    return {
-        "forgotten": episode_id,
-        "recoverable": archived,
-        # Said plainly rather than left to be inferred from a boolean: without
-        # the archive copy this particular forget is NOT undoable, and a user who
-        # believed otherwise would find that out at the worst possible moment.
-        "warning": None if archived else
-        "The lesson was dropped from recall, but the archive could not be "
-        "written - so this one cannot be restored.",
-    }
+    await _episode_change(_forget)
+    return {"forgotten": episode_id, "recoverable": True, "warning": None}
 
 
 @_owner_router.post("/api/coder/episodes/{episode_id}/restore", dependencies=[_owner_only(404, "No such episode")])
@@ -2294,10 +2297,8 @@ async def coder_episode_restore(episode_id: str, request: Request,
                                 req: EpisodeTargetRequest):
     """Put an archived lesson back into recall: ``--restore-episode``.
 
-    Carries the CLI's two caveats, because both describe a restore that
-    SUCCEEDED and is still not what the user pictured: the archive may not have
-    been updated (so the lesson is live AND still listed as forgotten), and a
-    store at its cap may have evicted it again immediately.
+    Carries the CLI's caveat: the archive may not have been updated, so the
+    lesson is live AND still listed as forgotten.
     """
     root = _episode_root(req.cwd)
 
@@ -2318,18 +2319,13 @@ async def coder_episode_restore(episode_id: str, request: Request,
             "restored": ep.id,
             "lesson": ep.lesson or ep.summary,
             "archive_updated": store.last_restore_archive_ok,
-            "evicted_again": any(e.id == ep.id for e in store.last_evicted),
         }
 
-    out = await _episode_op(_restore)
+    out = await _episode_change(_restore)
     notes = []
     if not out["archive_updated"]:
         notes.append("The lesson is live again, but the archive could not be "
                      "updated, so it is also still listed as forgotten.")
-    if out["evicted_again"]:
-        notes.append("The store is at its episode cap and this lesson ranked "
-                     "lowest, so it was dropped again immediately. Forget one "
-                     "you no longer need first.")
     out["notes"] = notes
     return out
 
@@ -2417,7 +2413,7 @@ async def coder_episodes_consolidate(request: Request, req: EpisodeTargetRequest
 
         return consolidate(EpisodeStore(root), complete=_complete)
 
-    return await _episode_op(_consolidate)
+    return await _episode_change(_consolidate)
 
 
 class HooksTrustRequest(BaseModel):

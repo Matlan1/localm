@@ -20,6 +20,7 @@ from localm import auth, config, instances, sessions, storekit
 from localm.plugins.builtin.jobs.store import Job, JobStore
 
 _REAL_READ_TEXT = Path.read_text
+_REAL_READ_BYTES = Path.read_bytes
 _ALWAYS = 10 ** 6
 
 
@@ -37,15 +38,18 @@ def _refuse(monkeypatch, target: Path, times: int, *, after: int = 0) -> list:
     *after* reads through. Returns the list of refused reads."""
     refused, seen = [], []
 
-    def read_text(self, *args, **kwargs):
-        if self == target:
-            seen.append(self)
-            if len(seen) > after and len(refused) < times:
-                refused.append(self)
-                raise PermissionError(13, "Permission denied", str(self))
-        return _REAL_READ_TEXT(self, *args, **kwargs)
+    def refusing(real):
+        def read(self, *args, **kwargs):
+            if self == target:
+                seen.append(self)
+                if len(seen) > after and len(refused) < times:
+                    refused.append(self)
+                    raise PermissionError(13, "Permission denied", str(self))
+            return real(self, *args, **kwargs)
+        return read
 
-    monkeypatch.setattr(Path, "read_text", read_text)
+    monkeypatch.setattr(Path, "read_text", refusing(_REAL_READ_TEXT))
+    monkeypatch.setattr(Path, "read_bytes", refusing(_REAL_READ_BYTES))
     return refused
 
 
@@ -231,7 +235,7 @@ def test_archiving_episodes_keeps_earlier_ones_while_the_archive_is_replaced(
     store.archive_path.parent.mkdir(parents=True, exist_ok=True)
     store.archive_path.write_text('{"id": "earlier"}\n', encoding="utf-8")
     _refuse(monkeypatch, store.archive_path, 3)
-    assert store._archive([Episode(task="later")], "test") is True
+    store._archive([Episode(task="later")], "test")
     text = _REAL_READ_TEXT(store.archive_path, encoding="utf-8")
     assert "earlier" in text and "later" in text
 
