@@ -259,7 +259,7 @@ def _key_for(cwd: Path) -> str:
 
     A hash (not the raw path) keeps the filename short, filesystem-safe, and free
     of any local path detail."""
-    return hashlib.sha1(str(Path(cwd).resolve()).encode("utf-8")).hexdigest()[:16]
+    return hashlib.sha1(str(Path(cwd).resolve()).encode("utf-8", "surrogatepass")).hexdigest()[:16]
 
 
 # Per-project-file locks. add()/forget()/restore()/consolidate() each do
