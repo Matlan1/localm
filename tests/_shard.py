@@ -244,7 +244,9 @@ def pytest_collectreport(report):
 
 
 @pytest.hookimpl(specname="pytest_collection_modifyitems", tryfirst=True)
-def _keep_the_listed_tests(config, items):
+def pytest_keep_the_listed_tests(config, items):
+    """Check what was loaded against the list and keep a file's listed tests only.
+    pytest calls no hook function whose own name lacks the prefix."""
     if _listed is None:
         return
     problems = [f"{path} is listed and was not loaded" for path in sorted(set(_listed) - set(_loaded))]
@@ -316,6 +318,10 @@ def pytest_configure(config):
         _listed = read_files(Path(files).read_text(encoding="utf-8").splitlines())
         if not _listed:
             raise pytest.UsageError(f"--shard-files: {files} lists no test file")
+        # pytest drops a file named beside its folder without a word.
+        named = [a for a in config.args if not (config.invocation_params.dir / a.split("::", 1)[0]).is_dir()]
+        if named:
+            raise pytest.UsageError(f"--shard-files: only folders on the command line, got {', '.join(named)}")
         _folders.update(folder.as_posix() for path in _listed for folder in PurePosixPath(path).parents)
     out = config.getoption("--shard-results-out")
     if out and not _is_worker(config):

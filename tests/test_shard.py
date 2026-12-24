@@ -178,7 +178,8 @@ def test_a_listed_test_stands_for_itself_with_all_of_its_cases(suite):
 @pytest.mark.parametrize("lines,extra,why", [
     (["test_beta.py", "test_gone.py"], ["."], "test_gone.py is listed and was not loaded"),
     (["test_beta.py", "sub/test_gone.py"], ["."], "sub/test_gone.py is listed and was not loaded"),
-    (["test_beta.py"], [".", "test_alpha.py"], "test_alpha.py was loaded and is not listed"),
+    (["test_beta.py"], [".", "test_alpha.py"], "only folders on the command line, got test_alpha.py"),
+    (["test_beta.py"], ["test_beta.py::test_b1"], "only folders on the command line, got test_beta.py::test_b1"),
     (["test_beta.py::test_b9"], ["."], "test_beta.py::test_b9 is listed and does not exist"),
     ([""], ["."], "lists no test file"),
 ])
@@ -188,6 +189,25 @@ def test_a_list_that_is_not_what_was_loaded_runs_nothing_and_fails(suite, lines,
     assert run.returncode not in (0, 5), run.stdout + run.stderr
     assert why in run.stdout + run.stderr
     assert not ran.exists() or json.loads(ran.read_text(encoding="utf-8")) == {}
+
+
+@pytest.mark.parametrize("xdist", [(), ("-n", "2")])
+def test_a_file_loaded_beside_the_list_fails_the_run(suite, xdist):
+    """The conftest.py answers before the plugin and has every file loaded."""
+    (suite / "conftest.py").write_text("def pytest_ignore_collect():\n    return False\n", encoding="utf-8")
+    run = _pytest(suite, ".", *_listed(suite, "test_beta.py"), *xdist)
+    assert run.returncode not in (0, 5), run.stdout + run.stderr
+    assert "test_alpha.py was loaded and is not listed" in run.stdout + run.stderr
+
+
+def test_a_file_that_cannot_be_loaded_fails_the_run_and_one_that_skips_itself_does_not(suite):
+    (suite / "test_bad.py").write_text("import no_such_module_here\n", encoding="utf-8")
+    (suite / "test_skips.py").write_text(
+        "import pytest\npytest.skip('no', allow_module_level=True)\ndef test_s():\n    pass\n", encoding="utf-8")
+    ids = _shard_ids(suite, 1, 1, *_listed(suite, "test_beta.py", "test_skips.py::test_s"))
+    assert ids["files"] == ["test_beta.py", "test_skips.py"] and len(ids["executed"]) == 3
+    run = _pytest(suite, ".", *_listed(suite, "test_beta.py", "test_bad.py"))
+    assert run.returncode not in (0, 5) and "no_such_module_here" in run.stdout
 
 
 def test_a_folder_is_read_once_however_many_files_are_listed(suite):
