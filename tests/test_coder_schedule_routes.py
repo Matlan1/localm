@@ -79,7 +79,8 @@ def test_who_may_use_the_card(app, tmp_path, jobs_plugin):  # noqa: F811
     mine = _hash_key(full["Authorization"].split()[1])
     with TestClient(app) as client:
         _s, url = _session(app, tmp_path, principal=mine)
-        other = _session(app, tmp_path / "..", principal=_hash_key(no_jobs["Authorization"].split()[1]))[1]
+        (tmp_path / "other").mkdir()
+        other = _session(app, tmp_path / "other", principal=_hash_key(no_jobs["Authorization"].split()[1]))[1]
         assert client.get(url, headers=full).status_code == 200
         assert client.get(url, headers=no_jobs).status_code == 404, "another key's session"
         assert client.get(url).status_code == 401
