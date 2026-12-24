@@ -431,7 +431,7 @@ def test_a_shard_leaves_out_what_passed_on_its_system(tmp_path, monkeypatch, pla
                                 "done": {"ubuntu-latest": ["tests/test_version.py::a"]}}), encoding="utf-8")
     ran = []
     monkeypatch.setattr(rat.sys, "platform", platform)
-    monkeypatch.setattr(rat, "_run_pytest", lambda args, inline: ran.append(inline) or 0)
+    monkeypatch.setattr(rat, "_run_pytest", lambda given, args: ran.append(args) or 0)
     monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
     assert rat.run_shard(plan, 1, tmp_path / "out", []) == 0
     skip = ran[0][ran[0].index("--shard-skip") + 1] if "--shard-skip" in ran[0] else None
