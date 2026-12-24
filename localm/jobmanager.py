@@ -36,6 +36,10 @@ from localm.model_manager import PROGRESS_SENTINEL
 # Bound on the replay backlog; a subscriber's queue holds it plus the latest frame.
 _HISTORY_MAX = 10_000
 
+# The width (COLUMNS) a job's subprocess lays its output out for: wider than any sentence of
+# localm, so none is wrapped, while a frame or a rule, drawn at this width, stays small.
+UNWRAPPED_COLUMNS = "2000"
+
 #: Event type carrying one live-view frame. Only the most recent is kept.
 FRAME_EVENT = "frame"
 
@@ -1481,6 +1485,7 @@ class JobManager:
         result_path, when given, is stored on the job as the expected output
         artifact (e.g. the image file an imagine job writes). extra_env adds
         environment variables for the subprocess (e.g. progress reporting).
+        The subprocess prints each of its lines unwrapped.
         host_label, when given, mirrors the job's start/progress/end to the host
         console + debug log. owner, when given, is the creating key's principal
         id - only that key (or an admin/owner) may later stream or cancel the job.
@@ -1504,10 +1509,7 @@ class JobManager:
             # exit-code rule then applies.
             reported_outcome = None
             try:
-                env = None
-                if extra_env:
-                    env = os.environ.copy()
-                    env.update(extra_env)
+                env = {**os.environ, "COLUMNS": UNWRAPPED_COLUMNS, **(extra_env or {})}
                 job.raise_if_cancelled()
                 job._proc = subprocess.Popen(
                     job.argv,

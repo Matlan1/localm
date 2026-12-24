@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from localm import settings_schema
-from localm.config import NET_OFF_DOWNLOAD_REMEDY, NET_OFF_REMEDY, NET_OFF_UPDATE_REMEDY
+from localm.config import NET_OFF_DOWNLOAD_REMEDY, NET_OFF_REMEDY, NET_OFF_UPDATE_REMEDY, net_off_lead
 from tests.test_page_texts_name_no_command import CATALOGS, COMMANDS, STATIC, command_in
 from tests.test_settings_section_placement import GROUP_PLACEMENT, MEDIA_GROUP
 
@@ -63,6 +63,7 @@ def pattern(says, to="remedy"):
 
 PATTERNS = sorted(((says, pattern(says, remedy["to"])) for remedy in REMEDIES["list"] for says in remedy["says"]),
                   key=lambda entry: -len(entry[0]))
+STARTS = [(says, pattern(says)) for start in REMEDIES["starts"] for says in start["says"]]
 
 
 def swapped(text):
@@ -79,6 +80,8 @@ def text_of(node, sample):
         for part in node.values:
             if isinstance(part, ast.Constant):
                 said += part.value
+            elif part.conversion == ord("r"):
+                said += repr(sample)
             else:
                 unread = said.endswith("localm ") and not _NO_COMMAND.search(ast.unparse(part.value))
                 said += "{}" if unread else sample
@@ -157,21 +160,26 @@ def test_a_planted_command_is_found(source, count):
     assert len(left_over(source)) == count
 
 
-def test_every_ending_is_one_the_server_writes():
-    written = {v for path in (ROOT / "localm").rglob("*.py")
-               for _, versions in texts(path.read_text(encoding="utf-8")) for v in versions if "localm" in v}
+def test_every_ending_and_every_start_is_one_the_server_writes():
+    said = {v for path in (ROOT / "localm").rglob("*.py")
+            for _, versions in texts(path.read_text(encoding="utf-8")) for v in versions}
+    written = {v for v in said if "localm" in v}
     unused = [says for says, ending in PATTERNS if not any(ending.search(v) for v in written)]
     assert not unused, f"no text of the server ends like this any more: {unused}"
+    said |= {swapped(v) for v in written} | {net_off_lead(v) for v in said if re.search(r"\bnot?\b|nothing", v)}
+    unused = [says for says, start in STARTS if not any(start.search(v) for v in said)]
+    assert not unused, f"no text of the server starts like this any more: {unused}"
 
 
 @pytest.mark.parametrize("lang", sorted(CATALOGS))
 def test_every_remedy_has_its_words(lang):
     keys = {r["to"] for r in REMEDIES["list"] if r["to"]} | {"remedy.packagesElsewhere", "loadNotice.askOwner"}
+    keys |= {start["to"] for start in REMEDIES["starts"]}
     keys |= {"settings.field." + re.sub(r"_(\w)", lambda m: m.group(1).upper(), r["key"]) + ".label"
-             for r in REMEDIES["list"] if "key" in r}
+             for r in REMEDIES["list"] + REMEDIES["starts"] if "key" in r}
     for key in keys:
         assert CATALOGS[lang][key] and not command_in(CATALOGS[lang][key]), key
-    assert {k for k in CATALOGS[lang] if k.startswith("remedy.")} <= keys
+    assert {k for k in CATALOGS[lang] if k.startswith(("remedy.", "said."))} <= keys
 
 
 #: The place a sentence names -> the texts it is written with on the page itself.
@@ -182,6 +190,7 @@ PLACES = {
     "packagesElsewhere": ("plugins.installDependencies", "settings.field.bindHost.label", "settings.group.server"),
     "addModel": ("nav.models", "models.pull.title"),
     "addAnyModel": ("nav.models", "models.pull.title"),
+    "addImageModel": ("nav.models", "models.pull.title", "settings.group.media"),
     "embeddingModel": ("nav.models", "models.col.role"),
     "setType": ("nav.models", "models.col.role"),
     "setRole": ("nav.models", "models.col.role"),
@@ -198,7 +207,7 @@ PLACES |= dict.fromkeys(("runtimeUpdate", "runtimeReinstall", "runtimeRestart", 
 @pytest.mark.parametrize("lang", sorted(CATALOGS))
 def test_every_place_is_called_what_the_page_calls_it(lang):
     said = {k.removeprefix("remedy.") for k in CATALOGS[lang] if k.startswith("remedy.")}
-    assert said == {*PLACES, "setting", "settingTo"}
+    assert said == {*PLACES, "setting", "settingTo", "searchServices"}
     for name, keys in PLACES.items():
         for key in keys:
             assert CATALOGS[lang][key] in CATALOGS[lang]["remedy." + name], (name, key)
@@ -207,10 +216,10 @@ def test_every_place_is_called_what_the_page_calls_it(lang):
 def test_every_setting_of_a_remedy_has_the_right_and_the_place_it_names():
     fields = {f.key: f for f in settings_schema.CORE_FIELDS}
     places = {group: top for group, (top, _) in GROUP_PLACEMENT.items()} | {MEDIA_GROUP: "media"}
-    for remedy in REMEDIES["list"]:
+    for remedy in REMEDIES["list"] + REMEDIES["starts"]:
         if "key" in remedy:
             field = fields[remedy["key"]]
-            assert remedy["may"] == ("owner" if field.admin_only else "settings"), field.key
+            assert remedy["to"].startswith("said.") or remedy["may"] == ("owner" if field.admin_only else "settings"), field.key
             assert remedy["group"] == places[field.group], field.key
 
 

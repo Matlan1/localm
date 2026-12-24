@@ -56,7 +56,7 @@ def test_a_key_that_cannot_be_deleted_leaves_the_setting_on(owner, monkeypatch):
     update_config(lambda cfg: cfg.update(require_auth=True))
     _held_open(monkeypatch, auth.key_file())
     r = owner.post(CLEAR, json={"last_key": "open"})
-    assert r.json() == {"cleared": False, "warnings": ["the API key file"]}
+    assert r.json() == {"cleared": False, "warnings": ["the API key file"], "still_protected": "key"}
     assert load_config()["require_auth"] is True
     assert owner.get("/v1/config").status_code == 200, "the key still works"
 
@@ -78,7 +78,7 @@ def test_a_leftover_that_lets_nobody_in_keeps_the_setting_off(owner, monkeypatch
     update_config(lambda cfg: cfg.update(require_auth=True))
     what = leftover(monkeypatch)
     r = owner.post(CLEAR, json={"last_key": "open"})
-    assert r.json() == {"cleared": False, "warnings": [what]}
+    assert r.json() == {"cleared": False, "warnings": [what], "still_protected": None}
     assert not auth.any_key_configured()
     assert load_config()["require_auth"] is False, "nobody would get in any more"
 

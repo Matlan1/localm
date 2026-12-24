@@ -1548,7 +1548,8 @@ export async function refreshOwnerKeyPanel() {
         toast(t("settings.ownerKey.notFullyRemovedToast"), true);
         box.replaceChildren();
         for (const w of out.warnings || []) box.appendChild(el("div", "key-warn", w));
-        box.appendChild(el("div", "sub", t("settings.ownerKey.notFullyRemovedBody")));
+        box.appendChild(el("div", "sub", t(out.still_protected === null
+          ? "settings.ownerKey.leftoverBody" : "settings.ownerKey.notFullyRemovedBody")));
         box.style.display = "";
     };
     confirmDanger(t("settings.ownerKey.removeConfirmTitle"),
