@@ -1844,10 +1844,6 @@ class _ExecutionMixin:
 
         if call.name in _LANGUAGE_NOTE_TOOLS and result.ok:
             result = self._with_language_note(call, result)
-        if self.schedules and result.ok and call.name in _MUTATING_TOOLS - {"run_shell"}:
-            hint = self.schedules.beside_file(_written_text(call.args), self._created_files())
-            if hint:
-                result = dataclasses.replace(result, output=f"{result.output}\n\n{hint}")
         result = self._run_post_tool_hooks(call, result, interactive)
         result = self._track_tool_failure(call, result)
         if self._denied_unconfirmed:
@@ -1877,6 +1873,11 @@ class _ExecutionMixin:
 
         self._post_tool_success(call, result, snapshots)
 
+        if self.schedules and result.ok and call.name in _MUTATING_TOOLS - {"run_shell"}:
+            hint = self.schedules.beside_file(_written_text(call.args), self._created_files())
+            if hint:
+                self._audit.notice("system_scheduler_in_file", hint)
+                result = dataclasses.replace(result, output=f"{result.output}\n\n{hint}")
         return result
 
     def _file_problem(self, path: Path) -> str:
