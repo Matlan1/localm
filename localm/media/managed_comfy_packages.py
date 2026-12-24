@@ -159,7 +159,8 @@ def torch_args(site: Path, *, keep: bool = False) -> Optional[list]:
         stack = [n for n in hwdetect.TORCH_PIN_PACKAGES if n in installed]
         return [f"{n}!={installed[n]['version']}" for n in stack] + args[args.index("--index-url"):]
     pinned = [r for r in shared.updater_components._requirements_in(args) if "==" in r]
-    if not pinned or not shared.updater_components.unsatisfied(pinned, installed):
+    if not pinned or not (shared.updater_components.unsatisfied(pinned, installed)
+                          or shared.updater_components.other_amd_family(pinned, site)):
         return None
     # AMD's builds for two card families have the same version.
     same = f"torch=={_torch(installed)}" in args

@@ -499,6 +499,18 @@ def unsatisfied(reqs, installed: dict) -> list:
     return out
 
 
+def other_amd_family(reqs, site: Path) -> list:
+    """What :func:`unsatisfied` cannot see of AMD's PyTorch in *site*: one built for another
+    family of cards than the library package among *reqs*, whose versions are the same."""
+    from localm import hwdetect
+    built = hwdetect.AMD_ROCM_FAMILIES.get(hwdetect.amd_torch_built_for(site))
+    own = [r for r in map(str, reqs) if re.match("rocm-sdk-libraries-", r, re.I)]
+    folders = [f.lower() for f in (built.win_torch, built.linux_torch) if f] if built else []
+    if not built or not own or any(f"-{f}" in r.lower() for r in own for f in folders):
+        return []
+    return [f"torch for {built.series} cards"]
+
+
 def _requirements_in(args) -> list:
     """The requirement strings among pip install *args* (not options or their
     values)."""
@@ -680,7 +692,7 @@ def _comfy_extra_changes(tree: Path, root: Path) -> Optional[tuple]:
         if keeps_intel_torch(build, torch, info.get("vendors") or []):
             kept = INTEL_TORCH_KEPT.format(build=build, card=info.get("card") or "AMD Radeon")
         else:
-            out += [f"PyTorch: {u}" for u in unsatisfied(pinned, installed)]
+            out += [f"PyTorch: {u}" for u in unsatisfied(pinned, installed) + other_amd_family(pinned, site)]
     for name, _repo, commit in info.get("nodes") or []:
         node = root / "custom_nodes" / str(name)
         if node.is_dir():
@@ -866,7 +878,7 @@ def _plan_torch(tree: Path, installed_root: Path, deep: bool, new_maker: bool = 
             out["note"] = (f"kept your PyTorch {have}; this release installs the "
                            f"{wanted} build for the {backend} runtime")
         return out
-    problems = unsatisfied(reqs, installed)
+    problems = unsatisfied(reqs, installed) + other_amd_family(reqs, site)
     if line and label != line and not _newer_cuda_line_works(label, line):
         problems.append(f"torch {have} (wants the {line} build)")
     if not problems:

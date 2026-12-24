@@ -48,7 +48,7 @@ class Misfit:
             return f"Your {self.card} is not used: LocaLM was set up for {self.made_for}{effect}."
         who, maker = (("HuggingFace models", self.torch) if self.torch else ("ComfyUI", self.comfy))
         return (f"Your {self.card} is not used by {who}: the installed PyTorch was made for "
-                f"{MADE_FOR[maker]}.")
+                f"{MADE_FOR.get(maker, maker)}.")
 
 
 def not_now(fit: Misfit) -> None:
@@ -123,6 +123,14 @@ def _lacks_code(torch: str) -> bool:
     return bool(line) and hwdetect.cuda_line_unfit(int(line[1]), wanted)
 
 
+def _other_amd_cards(torch: str, site, det) -> str:
+    """The cards ("RX 9000 cards") AMD's PyTorch *torch* ("rocm7.13.0") in *site* was built
+    for when they are of another family than the AMD card of *det*, else ""."""
+    built = hwdetect.amd_torch_built_for(site) if site and torch.startswith("rocm") else ""
+    wanted = hwdetect.amd_torch_family(det) if built else ""
+    return f"{hwdetect.AMD_ROCM_FAMILIES[built].series} cards" if wanted and built != wanted else ""
+
+
 def misfit(*, asked: bool = False) -> Optional[Misfit]:
     """What leaves a separate graphics card of this PC unused, or stops models on AMD
     graphics inside the processor. None when all is well, and when the cards could not be
@@ -152,7 +160,8 @@ def misfit(*, asked: bool = False) -> Optional[Misfit]:
         if not inside:
             version = "" if backend == "own" else hwdetect.installed_torch().get("torch") or ""
             torch = hwdetect.torch_maker("+" + version, cards) or (
-                "other nvidia" if "nvidia" in cards and _lacks_code(version) else "")
+                "other nvidia" if "nvidia" in cards and _lacks_code(version) else "") or _other_amd_cards(
+                version, uc.site_packages(updater.repo_root() / ".venv"), det)
             comfy = managed_comfy_packages.torch_of_another_maker(
                 managed_comfy.managed_comfy_paths().root, det)
         names = [n for n in det.gpu_labels if inside or not hwdetect.in_processor(n)]
