@@ -225,6 +225,31 @@ def test_an_accepted_advisory_whose_newest_release_cannot_be_read_is_not_a_pass(
     assert mod.main(["--only", "advisories"]) == 2
 
 
+def test_another_advisory_still_fails_when_the_newest_release_cannot_be_read(monkeypatch, capsys):
+    def down(name):
+        raise mod.CheckError("network down")
+
+    hits = {"attrs==1.0": ["GHSA-two"], "pillow==13.0.0": ["GHSA-one", "GHSA-three"],
+            "zipp==1.0": ["GHSA-four"]}
+    monkeypatch.setattr(mod, "ACCEPTED_ADVISORIES", _ACCEPTED)
+    monkeypatch.setattr(mod, "advisories", lambda found: hits)
+    monkeypatch.setattr(mod, "newest_release", down)
+    assert mod.main(["--only", "advisories"]) == 1
+    shown = capsys.readouterr()
+    assert [ln for ln in shown.out.splitlines() if ln.startswith("ADVISORY")] == [
+        "ADVISORY attrs==1.0: GHSA-two", "ADVISORY pillow==13.0.0: GHSA-three",
+        "ADVISORY zipp==1.0: GHSA-four"]
+    assert "network down" in shown.err
+
+
+@pytest.mark.parametrize("newest, code", [("2.13.0", 0), ("2.16.0", 1)])
+def test_an_accepted_advisory_compares_a_local_version_without_its_label(monkeypatch, newest, code):
+    monkeypatch.setattr(mod, "ACCEPTED_ADVISORIES", {("torch", "GHSA-one"): "a reason"})
+    monkeypatch.setattr(mod, "advisories", lambda found: {"torch==2.13.0+cpu": ["GHSA-one"]})
+    monkeypatch.setattr(mod, "newest_release", lambda name: newest)
+    assert mod.main(["--only", "advisories"]) == code
+
+
 def test_every_accepted_advisory_names_a_pinned_package_and_its_reason():
     pinned = {name for f in mod.SETS
               for name in mod.pins((mod.REQUIREMENTS / f).read_text(encoding="utf-8"))}

@@ -17,8 +17,8 @@ Two checks, both read only:
               with its reason and is no failure while the pinned version is the
               newest release on PyPI.
 
-Exit codes: 0 clean, 1 a set drifted or a pin has an advisory, 2 a check could not
-run (uv missing, network down). Nothing is written to the repository.
+Exit codes: 0 clean, 1 a set drifted or a pin has an advisory, 2 neither was found but a
+check could not run (uv missing, network down). Nothing is written to the repository.
 """
 
 from __future__ import annotations
@@ -174,6 +174,7 @@ def main(argv: list[str] | None = None) -> int:
     committed = {name: (args.requirements_dir / name).read_text(encoding="utf-8")
                  for name in SETS}
     failed = False
+    unread = None
     try:
         if args.only in (None, "drift"):
             uv = shutil.which("uv")
@@ -195,13 +196,18 @@ def main(argv: list[str] | None = None) -> int:
             for pin, ids in hits.items():
                 name, version = pin.split("==", 1)
                 known = [i for i in ids if (name, i) in ACCEPTED_ADVISORIES]
-                newest = newest_release(name) if known else version
+                newest = None
+                try:
+                    newest = newest_release(name) if known else None
+                except CheckError as exc:
+                    unread = exc
+                    ids = [i for i in ids if i not in known]
                 if newest == version.split("+", 1)[0]:
                     for i in known:
                         print(f"accepted {pin}: {i}, no newer release yet: "
                               f"{ACCEPTED_ADVISORIES[name, i]}")
                     ids = [i for i in ids if i not in known]
-                elif known:
+                elif newest is not None:
                     pin = f"{pin} (PyPI has {newest})"
                 if ids:
                     failed = True
@@ -209,9 +215,12 @@ def main(argv: list[str] | None = None) -> int:
             if not hits:
                 print(f"ok    no advisory against any of the {len(every)} pinned versions")
     except CheckError as exc:
-        print(f"could not check: {exc}", file=sys.stderr)
-        return 2
-    return 1 if failed else 0
+        unread = exc
+    if unread is not None:
+        print(f"could not check: {unread}", file=sys.stderr)
+    if failed:
+        return 1
+    return 0 if unread is None else 2
 
 
 if __name__ == "__main__":
