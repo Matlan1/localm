@@ -267,7 +267,7 @@ def test_a_red_test_whose_file_is_gone_is_no_open_red(tmp_path):
     ("go test ./... | grep FAIL | head -3", True), ("set PYTHONPATH=src&& pytest", True),
     ("CI=1 npx jest -u", True), ("pytest -k 'a > b' 2>/dev/null", True), ("coverage run -m pytest", True),
     ("git stash && pytest", False), ("cd .. && pytest", False), ("pytest a.py && pytest b.py", False),
-    ("pytest; rm x", False), ("pytest & rm x", False), ("pytest | tee out.txt", False),
+    ("pytest; rm x", False), ("pytest & rm x", False), ("pytest; tail x", False), ("pytest && head x", False), ("pytest | tee out.txt", False),
     ("pytest | xargs rm", False), ("pytest > out.txt", False), ("pytest | tail > out.txt", False),
     ("pytest $(rm x)", False), ("pytest `rm x`", False), ("rm -rf x -- pytest", False),
     ('python -c "import x" -- pytest', False), ("pytest --version", False), ("python app.py", False),
@@ -613,7 +613,7 @@ def test_a_run_that_may_have_begun_before_a_change_proves_nothing(tmp_path):
 
 @pytest.mark.parametrize("printed, passes", [
     ("1 passed", False), ("PASS packages/a/calc.test.js", True), ("\u2713 packages/a/calc.test.js (2 tests)", True),
-    ("> node x.js packages/a/calc.test.js\nPASS other.test.js", False),
+    ("> echo PASS packages/a/calc.test.js\nPASS other.test.js", False),
     ("SKIPPED packages/a/calc.test.js PASS", False)])
 def test_a_covering_test_counts_when_the_output_shows_it_ran(tmp_path, printed, passes):
     _put(tmp_path, "packages/a/calc.test.js", "packages/a/package.json", "other.test.js")
