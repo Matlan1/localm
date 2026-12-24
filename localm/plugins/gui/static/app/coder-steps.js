@@ -127,7 +127,7 @@ export function diffCounts(diff) {
 
 /** The server's reason in the language of the page, "" without one. */
 function whyText(why) {
-  const key = `coder.why.${why?.code}`;
+  const key = `coder.stepWhy.${why?.code}`;
   return why?.code && hasKey(key) ? t(key, why) : "";
 }
 

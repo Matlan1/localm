@@ -40,6 +40,6 @@ def test_every_reason_has_a_text():
     codes |= set(re.findall(r'"(agent_(?:finished|tests_fail|stopped|not_finished))"', source))
     codes |= {"own_data", "needs_approval"}
     english = (_APP / "i18n-en.js").read_text(encoding="utf-8")
-    texts = set(re.findall(r'"coder\.why\.(\w+)":', english))
+    texts = set(re.findall(r'"coder\.stepWhy\.(\w+)":', english))
     assert len(codes) > 40
     assert codes <= texts, sorted(codes - texts)
