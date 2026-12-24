@@ -244,6 +244,14 @@ class TestResync:
         assert "new.pem" not in _names(coll)
         assert coll.resync(policy=owner)["new_left_out_keys"] is False
 
+    def test_a_new_one_met_first_by_another_key_is_still_told_the_owner(
+            self, coll, docs, owner, other):
+        coll.add_paths([docs], policy=owner)
+        (docs / "new.pem").write_text(FAKE, encoding="utf-8")
+        assert "new_left_out_keys" not in coll.resync(policy=other)
+        assert coll.resync(policy=owner)["new_left_out_keys"] is True
+        assert coll.resync(policy=owner)["new_left_out_keys"] is False
+
     def test_added_with_key_files_a_later_one_is_still_only_listed(self, coll, docs):
         coll.add_paths([docs], key_files=True)
         (docs / "new.pem").write_text(FAKE, encoding="utf-8")

@@ -25,8 +25,8 @@ from ..extract import (_ARCHIVE_SUFFIXES, _IMAGE_SUFFIXES, AUDIO_DECODER_BROKEN_
                        ExtractError, NoTextToIndex, binary_skip_reason,
                        classify_format, extract_text, is_key_file)
 from .confine import by_owner, in_index_dir, is_credential_path
-from .leftout import (_ARCHIVE_KEYS, _BY_KEY, _CHOSEN_KEYS, UNREADABLE_REASON,
-                      FolderWalk, maybe_archive)
+from .leftout import (_ARCHIVE_KEYS, _BY_KEY, _CHOSEN_KEYS, _NEW_KEYS,
+                      UNREADABLE_REASON, FolderWalk, maybe_archive)
 from .types import (ClassifyFn, DescribeImageFn, EmbedFn, EmbeddingLossRefused,
                     TranscribeAudioFn,
                     EmbedTextRefused, ProgressFn, count_noun)
@@ -637,7 +637,8 @@ class _CollectionIndexing:
         """Record what this run left out, and return the result fields that tell
         the owner about it: ``left_out_keys`` (as ``left_out()``'s ``keys``) and
         ``new_left_out_keys``. *archive_keys*: the key files left out per archive
-        of this run, *archives_before* the ones recorded before it. For the owner the refused entries go into
+        of this run, *archives_before* the ones recorded before it. A new one another
+        caller's run met is kept for the owner's next run. For the owner the refused entries go into
         *not_indexed*. Any other caller gets no field."""
         for entry in walk.refused:
             for root, unread in walk.unread.items():
@@ -645,8 +646,13 @@ class _CollectionIndexing:
                     unread.append(entry)
         new = self._record_left_out(walk, read + [
             {"path": f["path"], "reason": UNREADABLE_REASON} for f in failed])
+        new = new or any(set(left or ()) - set(archives_before.get(k) or ())
+                         for k, left in archive_keys.items())
         if not owner:
+            if new:
+                self._meta[_NEW_KEYS] = True
             return {}
+        new = bool(self._meta.pop(_NEW_KEYS, False)) or new
         not_indexed.extend(walk.refused)
         docs, chosen = self._meta.get("docs") or {}, self._meta.get(_CHOSEN_KEYS) or {}
         keys = sorted({k for found in walk.keys.values() for k in found
@@ -654,9 +660,7 @@ class _CollectionIndexing:
         return {"left_out_keys": [{"path": k} for k in keys] + [
                     {"path": k, "members": left}
                     for k, left in archive_keys.items() if left],
-                "new_left_out_keys": new or any(
-                    set(left or ()) - set(archives_before.get(k) or ())
-                    for k, left in archive_keys.items())}
+                "new_left_out_keys": new}
 
     def _tried_before(self, key: str, size: int, digest: str) -> Optional[dict]:
         """The recorded outcome of an earlier reading of document *key* when it

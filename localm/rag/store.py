@@ -383,8 +383,8 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
         named in *paths* is indexed. A caller other than the owner (see
         ``by_owner``) never adds one, and an archive that key files went into is
         left as it is for it. The owner's result carries ``left_out_keys`` (as
-        ``left_out()``'s ``keys``) and ``new_left_out_keys`` (whether a folder has
-        one it did not have when it was last looked at); every result carries
+        ``left_out()``'s ``keys``) and ``new_left_out_keys`` (whether there is one
+        the owner's runs did not meet before); every result carries
         ``key_files_kept_for_owner``, the number of indexed files left as they are.
 
         *model_name*, like ``reembed()``'s, is the EMBEDDING model's name, only

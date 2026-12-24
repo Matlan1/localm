@@ -24,6 +24,8 @@ from .types import ProgressFn
 _LEFT_OUT = "left_out"
 _ARCHIVE_KEYS = "archive_keys"
 _CHOSEN_KEYS = "chosen_keys"
+# Set while a run that was not the owner's met new key files.
+_NEW_KEYS = "new_keys_for_owner"
 
 # Set in the docs entry of a file a key other than the owner's uploaded.
 _BY_KEY = "uploaded_by_key"
