@@ -1219,6 +1219,7 @@ class _LoopMixin:
                                      for f in self._written_files(keep_gone=True)}
         self._refused_tests = {}
         self._cut_in_run = set()           # see _never_written
+        self._asked_files = self._files_not_needed = ()   # see _note_not_needed
         self._review_partial = ""          # what the newest review did not read
         self._hook_objections = Objections(self.cwd)
         self._session_tests.reset()
@@ -3444,7 +3445,7 @@ class _LoopMixin:
                          self._last_user_request or "", st),
                      passed, "" if passed else self._why_not_tested(changed),
                      tuple(f for f in tests.weakened() if (self.cwd / f).is_file()),
-                     tuple(f for f in self._never_written() if f not in getattr(st, "not_needed", ())))
+                     tuple(f for f in self._never_written() if f not in self._files_not_needed))
 
     def _why_not_tested(self, changed: list[str]) -> str:
         """Why the tests are not known to pass, "" when none of the *changed* files
@@ -4193,6 +4194,11 @@ class _LoopMixin:
                 if key in self.__dict__.get("_cut_in_run", ()) and kept.target is not None
                 and not (self.cwd / key).exists()]
 
+    def _note_not_needed(self, reply) -> None:
+        """Remember that *reply* calls the files the model was asked about not needed."""
+        if self.__dict__.get("_asked_files") and without_not_needed(str(reply))[1]:
+            self._files_not_needed = self._asked_files
+
     def _run_missing_file_gate(self, response, interactive, st):
         """Asks about all files of :meth:`_never_written` in one message, once per task
         however many there are. ``[file not needed]`` in a reply after that settles them
@@ -4203,17 +4209,15 @@ class _LoopMixin:
         without the marker."""
         missing = self._never_written()
         if missing and getattr(st, "missing_asked", False):
-            response, settled = without_not_needed(response)
-            if settled or any(without_not_needed(str(m["content"]))[1]
-                              for m in self._messages[st.missing_asked_at:] if m["role"] == "assistant"):
-                st.not_needed = tuple(missing)
-            return None, response or st.missing_answer
+            self._asked_files = tuple(missing)
+            self._note_not_needed(response)
+            return None, without_not_needed(response)[0] or st.missing_answer
         if not missing or not self._task_turns_left():
             return None, response
         st.missing_asked, st.missing_answer = True, response
         names = ", ".join(missing)
         self._add_assistant(response)
-        st.missing_asked_at = len(self._messages)
+        self._asked_files = tuple(missing)
         self._add_user(f"[unfinished] {names}: your write_file was cut off and the file does not exist. Write the "
                        "rest now. If the task is done without it, begin your reply with [file not needed] and give "
                        "your final answer.")

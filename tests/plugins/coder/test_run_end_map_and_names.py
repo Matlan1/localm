@@ -140,6 +140,20 @@ def test_a_file_begun_and_never_written_is_asked_about_and_decides_the_end(make,
     assert ok is False or "[file not needed]" not in answer
 
 
+def test_the_marker_counts_when_the_conversation_was_shortened_since(make):
+    agent = make()
+    replies = _replier(agent, [_cut("big.txt"), OTHER, "Done.",
+                               "[file not needed]\n" + _call("read_file", path="other.txt")])
+
+    def _shortened_before_the_last(*args, **kwargs):
+        if any("[file not needed]\n" in str(m["content"]) for m in agent._messages if m["role"] == "assistant"):
+            agent._messages[:] = [{"role": "user", "content": "[summary] other.txt was written."}]
+        return replies(*args, **kwargs)
+    with patch.object(agent, "_call_llm", side_effect=_shortened_before_the_last):
+        answer = agent.run_task("Write big.txt")
+    assert len(agent._messages) < 5 and agent.last_run_ok is True, answer
+
+
 def test_a_reply_that_is_only_the_marker_gives_the_answer_from_before_the_question(make):
     answer = _run(make(), "Write big.txt", [_cut("big.txt"), OTHER, "It is all in other.txt."],
                   last="[file not needed]")
