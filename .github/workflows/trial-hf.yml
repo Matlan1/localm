@@ -104,6 +104,14 @@ jobs:
           $B/localm pull ibm-granite/granite-3.1-1b-a400m-instruct --name granite 2>&1 | tail -3
           $B/localm run granite --no-server --device cpu -t 0 -m 30 -p "What is the capital of France?" 2>&1 | tee ../answer-moe.txt | tail -5
           grep -q Paris ../answer-moe.txt
+      - name: A model with its own code
+        if: always() && matrix.os == 'ubuntu-latest'
+        run: |
+          cd ../app
+          $B/localm config hf_trust_remote_code true
+          $B/localm pull ByteDance/Ouro-1.4B --name ouro 2>&1 | tail -3
+          $B/localm run ouro --no-server --device cpu -t 0 -m 30 -p "What is the capital of France?" 2>&1 | tee ../answer-own-code.txt | tail -8
+          grep -q Paris ../answer-own-code.txt
       - name: A download that is killed goes on where it stopped
         if: always() && matrix.os == 'ubuntu-latest'
         run: |
