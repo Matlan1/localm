@@ -778,8 +778,8 @@ def _store_or_warn(names: list, record: dict) -> None:
 
 def _store_instead(names: list, path: Path, old: dict, record: dict) -> dict:
     """Store *record* on the entries *names* of the model at *path* that still hold *old*, the
-    record it was made from. Returns the current result with findings or an unfinished check that
-    another scan stored on one of them in the meantime, else *record*. A failure to store is logged at WARNING."""
+    record it was made from. Returns the worst of *record* and the current results the other
+    entries hold: one with findings, else one with an unfinished check, else *record*. A failure to store is logged at WARNING."""
     from localm.config import update_registry
     others: list = []
 
@@ -794,8 +794,9 @@ def _store_instead(names: list, path: Path, old: dict, record: dict) -> dict:
         update_registry(_apply)
     except Exception:  # noqa: BLE001 - the result is still shown; the store failure is logged.
         logger.warning("could not store the integrity result for %s", names[0], exc_info=True)
-    newer = [r for r in (stored_result(entry, path) for entry in others) if r is not None and not r.get("outdated")]
-    return next((r for v in (VERDICT_FINDINGS, VERDICT_INCOMPLETE) for r in newer if r["verdict"] == v), record)
+    current = [record, *(r for r in (stored_result(entry, path) for entry in others)
+                         if r is not None and not r.get("outdated"))]
+    return next((r for v in (VERDICT_FINDINGS, VERDICT_INCOMPLETE) for r in current if r["verdict"] == v), record)
 
 
 def not_found() -> list[str]:

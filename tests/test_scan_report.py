@@ -364,6 +364,21 @@ def test_a_result_another_scan_stored_meanwhile_is_not_overwritten(tmp_path, mon
     assert load_registry()["ae"][model_scan.INTEGRITY_KEY] == record
 
 
+def test_a_finding_of_the_renewed_result_is_shown_before_an_unfinished_one_under_another_name(tmp_path, monkeypatch):
+    path = write_st(tmp_path / "ae.safetensors", TENSORS)
+    _store_old("a", path, verdict="clean", not_judged=[])
+    _register("b", path)
+    stamp = model_scan.file_stamp(path)
+    unfinished = model_scan.result_record(ScanReport(path="x", incomplete=["stopped"]), stamp)
+    model_scan._store(["b"], unfinished)
+    monkeypatch.setattr(model_scan, "_check_unused",
+                        lambda path, parts, report: report.findings.append(Finding("c", "medium", "unread")))
+    assert model_scan.scan_registered()[0][2]["verdict"] == "findings"
+    stored = load_registry()
+    assert stored["a"][model_scan.INTEGRITY_KEY]["verdict"] == "findings"
+    assert stored["b"][model_scan.INTEGRITY_KEY] == unfinished
+
+
 def test_a_file_replaced_while_its_old_result_is_renewed_is_scanned_in_full(tmp_path, monkeypatch):
     path = write_st(tmp_path / "ae.safetensors", TENSORS)
     _store_old("ae", path, verdict="clean", not_judged=[])

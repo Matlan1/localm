@@ -1157,7 +1157,7 @@ def _runtime_not_asked(partly: list) -> list:
 
 
 def _can_be_helped(partly: list) -> bool:
-    """Whether :func:`_checks_not_made` says of some of *partly* what the person can do about it."""
+    """Whether some of *partly* lack a check that a newer llama.cpp, or a working transformers, would make."""
     from localm.model_manager import template_lint as codes
     return any(codes.SKIP_OLD_LLAMA in skipped or codes.SKIP_NO_TRANSFORMERS in skipped for _name, skipped in partly)
 
