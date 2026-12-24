@@ -383,6 +383,13 @@ _TREE_SCANNERS: dict[str, tuple[tuple[str, ...], str]] = {
     "tests/test_docs_cli_examples_use_real_flags.py": (("docs/*", "README.md"),
                                                        "checks every command line in the docs"),
     "tests/test_export_openapi.py": (("docs/*",), "lists every docs page against the site navigation"),
+    "tests/test_docs_pages.py": (
+        ("docs/*", "README.md", "localm/*.py", "localm/*.js", "localm/*.json", "localm/*.html", "installer/*",
+         "setup.sh", "setup.bat", "install.sh"),
+        "checks the links and paragraphs of every docs page, and every page the program names"),
+    "tests/test_settings_page.py": (
+        ("docs/settings.md", "localm/*.py", "launcher.pyw", "localm.bat", "docker/*.sh"),
+        "searches the program for every environment variable on the settings page"),
     "tests/test_ci_schedule_split.py": (_WORKFLOWS, "reads every workflow"),
     "tests/test_schedule_gate.py": (_WORKFLOWS, "reads every workflow"),
     "tests/test_supply_chain_workflows.py": (_WORKFLOWS, "checks the action pins of every workflow"),

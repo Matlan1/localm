@@ -201,7 +201,7 @@ Each card has its own save button. The search box finds a setting by name.
 | **Privacy & data** | What is saved, memory, delete all chats |
 | **System** | Language, theme, background, updates, diagnostics, logs, report a bug |
 
-The page is available in English, German, Spanish and French. [Settings](cli.md#localm-config) lists every setting.
+The page is available in English, German, Spanish and French. [Settings](settings.md) lists every setting.
 
 Changes to the graphics card, context size and similar values count from the next load of the model. **Save and reload model**
 loads it again at once.

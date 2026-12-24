@@ -70,7 +70,7 @@ While LocaLM is running, OpenAI-compatible programs can use this address:
 http://127.0.0.1:8642/v1
 ```
 
-[Connect other programs](server-api.md) has examples.
+[Connect other programs](connect-apps.md) has examples.
 
 ## Turn on more
 

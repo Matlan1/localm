@@ -1263,12 +1263,14 @@ def test_the_prepared_socket_bind_applies_an_earlier_stop(_stop_state, monkeypat
     monkeypatch.setattr(portmux, "_stop_requested", True)
     fake = _fake_uvicorn("started")
 
+    monkeypatch.setattr(portmux, "_direct", False)
     portmux._run_uvicorn_on_socket(fake, _bare_app, "127.0.0.1", _free_port(),
                                    log_level="warning")
 
     for _kwargs, sockets in fake.runs:
         for sock in sockets or []:
             sock.close()
+    assert portmux._direct is True
     assert fake.exits == [True], "a stop requested earlier in the run did not reach the server"
     assert portmux._stop_hooks == []
 

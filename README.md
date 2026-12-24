@@ -58,7 +58,7 @@ If your terminal does not find `localm`, run `.\localm.bat` (Windows) or `./loca
 - **[Scheduled jobs](docs/jobs.md)** that run a prompt every hour or every morning.
 - **[Voice](docs/gui.md):** speak instead of typing, and have replies read aloud.
 - **[Models](docs/models.md):** GGUF files and Hugging Face models.
-- **[Server](docs/server-api.md)** with an OpenAI, Anthropic and Ollama compatible API.
+- **[Server](docs/connect-apps.md)** with an OpenAI, Anthropic and Ollama compatible API.
 - **[MCP](docs/mcp.md):** use your models from Claude Desktop or Claude Code, and add tools to the coding agent.
 - **[Your phone](docs/phone.md)** as a second screen, over your own network.
 
@@ -86,9 +86,9 @@ saved and sent.
 
 - [Install](docs/install.md), [first steps](docs/quickstart.md), [graphics cards](docs/gpu-setup.md),
   [troubleshooting](docs/troubleshooting.md)
-- [All commands](docs/cli.md), [all settings](docs/cli.md#localm-config), [HTTP API](docs/server-api.md)
+- [All commands](docs/cli.md), [all settings](docs/settings.md), [HTTP API](docs/server-api.md)
 - [Update or uninstall](docs/updating.md), [your data and backups](docs/data.md)
-- [All pages](docs/index.md)
+- [All pages](docs/index.md), also as a [website with search](https://matlan1.github.io/localm/)
 
 ## Getting help
 

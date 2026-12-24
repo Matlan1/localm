@@ -44,7 +44,7 @@ curl -k https://localhost:8642/v1/models -H "Authorization: Bearer KEY"
 ```
 
 Other programs can now use the server, if they accept its [certificate](#certificate). See
-[connect other programs](server-api.md).
+[connect other programs](connect-apps.md).
 
 The commands below use the same port. Before you start another container with one of them, remove the running one. Your data stays
 in the volume:
@@ -236,7 +236,7 @@ separated by commas.
 ### A client in a container: `host.docker.internal`
 
 If LocaLM runs directly on your computer and only the client runs in a container, the client reaches LocaLM as
-`host.docker.internal`. [From a program in Docker](server-api.md) shows how to allow that name, and what to
+`host.docker.internal`. [From a program in Docker](connect-apps.md#from-a-program-in-docker) shows how to allow that name, and what to
 do if the client still cannot connect.
 
 ## Problems
