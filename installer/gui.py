@@ -2380,7 +2380,8 @@ class Wizard:
         row = ttk.Frame(top)
         row.pack(anchor="e", padx=14, pady=12)
         for value, label in zip("yn", buttons, strict=True):
-            button = ttk.Button(row, text=label, command=lambda v=value: answer(v))
+            button = ttk.Button(row, text=label, command=lambda v=value: answer(v),
+                                default="active" if value == default else "normal")
             button.bind("<Return>", lambda _e, v=value: answer(v))
             button.pack(side="left", padx=(8, 0))
             if value == default:

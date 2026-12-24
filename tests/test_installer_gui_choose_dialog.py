@@ -143,14 +143,17 @@ def test_closing_the_question_is_a_no(wizard):
     assert _ask_with_buttons(wizard, lambda top: top.destroy()) == "n"
 
 
-def test_only_save_is_preselected(wizard):
-    focused = []
+def test_only_save_is_preselected(wizard, monkeypatch):
+    """A window that was never shown has no focus to read, so the call for it is recorded."""
+    focused, marked = [], []
+    monkeypatch.setattr(wizard.ttk.Button, "focus_set",
+                        lambda self: focused.append(str(self.cget("text"))))
 
     def look(top):
-        focused.append(str(top.focus_lastfor().cget("text")))
-        top.destroy()
+        marked.extend(label for label in _BUTTONS
+                      if str(_button(top, label).cget("default")) == "active")
     _ask_with_buttons(wizard, look)
-    assert focused == ["Only save"]
+    assert focused == marked == ["Only save"]
 
 
 def test_the_report_question_shows_its_own_buttons(wizard, monkeypatch):

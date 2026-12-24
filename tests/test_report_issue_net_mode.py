@@ -640,7 +640,11 @@ def test_only_a_yes_sends_from_powershell(tmp_path, recorder, answer, sends):
                               answers=[answer])
     assert hits == (["/report"] if sends else []), out
     assert rc == 0, out
-    assert QUESTION in out
+    # PowerShell prints the prompt of Read-Host only at a real terminal.
+    said, typed = QUESTION.split(" Type y ")
+    assert said in out
+    assert f"Read-Host '  Type y {typed}'" in (
+        _REPO / "scripts" / "report_issue.ps1").read_text(encoding="utf-8")
     assert ("Not sent. Saved at" in out) is not sends
 
 
