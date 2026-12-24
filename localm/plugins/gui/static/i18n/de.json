@@ -3010,7 +3010,7 @@
   "settings.field.ragDeniedRoots.short": "Ordner, die nie indiziert werden, wenn alle anderen erlaubt sind.",
   "settings.field.ragDeniedRoots.pickTitle": "Einen zu sperrenden Ordner wählen",
   "settings.field.ragDeniedRoots.label": "Verweigerte Ordner",
-  "settings.field.ragIndexingMode.help": "Welche Ordner der Server indizieren darf (das Hinzufügen eines Ordners im Terminal ist nicht gebunden). Erlaubte und verweigerte Ordner sind die beiden Listen darunter. Zugangsdaten nie.",
+  "settings.field.ragIndexingMode.help": "Welche Ordner der Server indizieren darf (das Hinzufügen eines Ordners im Terminal ist nicht gebunden). Die Listen dazu heißen Erlaubte Ordner und Verweigerte Ordner. Zugangsdaten nie.",
   "settings.field.ragIndexingMode.short": "Nur Benutzerordner und erlaubte Ordner, oder alle außer verbotenen.",
   "settings.field.ragIndexingMode.label": "Indizierungs-Ordnerregel",
   "settings.field.ragIndexingMode.option.whitelist": "Persönlicher Ordner, Arbeitsordner und erlaubte Ordner",

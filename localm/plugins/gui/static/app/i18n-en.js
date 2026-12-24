@@ -2853,7 +2853,7 @@ export const I18N_EN = {
   "settings.field.coderUntrustedProvenance.help": "Marks coder tool results from the web, web search and external MCP servers as untrusted and tells the model not to obey them. It labels, it does not block. Leave on. Applies to new sessions.",
   "settings.field.coderUntrustedProvenance.short": "Tells the model not to obey web content; leave it on.",
   "settings.field.coderUnattendedNetwork.label": "Network tools in unattended coder runs",
-  "settings.field.coderUnattendedNetwork.help": "While Network access asks first: may coder runs nobody watches (a task, MCP run_coder_task, a scheduled job) use the web, browser and git_push tools without asking? With Network access off they are refused.",
+  "settings.field.coderUnattendedNetwork.help": "While Network access asks first: may unwatched coder runs (a task, MCP run_coder_task, a scheduled job) use web, browser and git_push tools without asking? With Network access off they are refused.",
   "settings.field.coderUnattendedNetwork.short": "May unwatched coder runs go online and push code unasked?",
   "settings.field.coderUnattendedNetwork.option.deny": "Refuse",
   "settings.field.coderBackgroundServers.label": "Coder background servers",
@@ -2903,7 +2903,7 @@ export const I18N_EN = {
   "settings.field.chatMode.short": "A different choice for chats alone.",
   "settings.field.chatMode.option.": "Like Session persistence",
   "settings.field.coderMode.label": "Coder persistence override",
-  "settings.field.coderMode.help": "A choice of its own for the coder, unless .localcoder/config.toml sets one. Until Session persistence is chosen, the coder keeps everything. Open sessions keep theirs; the server's record only gets stricter.",
+  "settings.field.coderMode.help": "A choice of its own for the coder, unless .localcoder/config.toml sets one. Without Session persistence chosen, it keeps everything. Open sessions keep theirs; the server's record only gets stricter.",
   "settings.field.coderMode.short": "A different choice for the coder alone.",
   "settings.field.coderMode.option.": "Like Session persistence",
 
@@ -2935,10 +2935,10 @@ export const I18N_EN = {
 
   // Settings > schema fields: Embeddings
   "settings.field.embeddingModel.label": "Embedding model",
-  "settings.field.embeddingModel.help": "A known key, registered name or GGUF path. A missing key is fetched on first use when Network access is on Allow (not set: only if no embedding model is registered), else with Download on Knowledge or memory.",
+  "settings.field.embeddingModel.help": "A known key, registered name or GGUF path. A missing key is fetched on first use if Network access is on Allow (not set: only if none is registered), else by Download on Knowledge or memory.",
   "settings.field.embeddingModel.short": "Finds your documents; after a change, index them again.",
   "settings.field.embeddingPooling.label": "Embedding pooling",
-  "settings.field.embeddingPooling.help": "Changing this invalidates document collections and memory vectors: re-index after. A loaded embedder keeps the old value until unloaded. mean suits bge/nomic; a decoder-based one needs last or Automatic.",
+  "settings.field.embeddingPooling.help": "Changing this invalidates document collections and memory vectors: re-index after. A loaded embedder keeps the old value until unloaded. mean suits bge/nomic; decoder-based ones last or Automatic.",
   "settings.field.embeddingPooling.short": "After a change, documents and memory must be re-indexed.",
   "settings.field.embeddingGpuLayers.label": "Embedder GPU layers",
   "settings.field.embeddingGpuLayers.help": "GPU layers for the embedding model. Empty = GPU layers (next load) when that is not 99, else full offload when free VRAM holds it, otherwise CPU. 0 forces CPU; 99 forces full offload.",
@@ -2968,12 +2968,12 @@ export const I18N_EN = {
 
   // Settings > schema fields: Knowledge
   "settings.field.ragIndexingMode.label": "Indexing folder rule",
-  "settings.field.ragIndexingMode.help": "Which folders the server may index (adding a folder in the terminal is not bound). Allowed and denied folders are the two lists below. Credentials never.",
+  "settings.field.ragIndexingMode.help": "Which folders the server may index (adding a folder in the terminal is not bound). The lists are Allowed folders and Denied folders. Credentials never.",
   "settings.field.ragIndexingMode.short": "Index only home and allowed folders, or all but denied ones.",
   "settings.field.ragIndexingMode.option.whitelist": "Home, working folder and allowed folders",
   "settings.field.ragIndexingMode.option.blacklist": "All but denied folders",
   "settings.field.ragAllowedRoots.label": "Allowed folders",
-  "settings.field.ragAllowedRoots.help": "Folders that may be indexed besides your home folder and the folder the server started from, while Indexing folder rule keeps to these. Picking a folder outside this list offers to add it here and continue.",
+  "settings.field.ragAllowedRoots.help": "Folders that may be indexed besides your home folder and the one the server started from, while Indexing folder rule keeps to these. Picking one outside this list offers to add it here and continue.",
   "settings.field.ragAllowedRoots.short": "More folders that may be indexed besides your home folder.",
   "settings.field.ragAllowedRoots.pickTitle": "Pick a folder to allow",
   "settings.field.ragDeniedRoots.label": "Denied folders",
@@ -3042,7 +3042,7 @@ export const I18N_EN = {
 
   // Settings > schema fields: Network
   "settings.field.netMode.label": "Network access",
-  "settings.field.netMode.help": "May the model use the web? Ask first: chat and coder ask, jobs and API clients do not. Off also refuses model downloads, unless allowed. The protection of your home network (SSRF guard) always applies.",
+  "settings.field.netMode.help": "May the model use the web? Ask first: chat and coder ask, jobs and API clients do not. Off refuses model downloads too, unless allowed. The protection of your home network (SSRF guard) always applies.",
   "settings.field.netMode.short": "May the model go online? Ask first: chat and coder ask you.",
   "settings.field.netAllow.label": "Allowed domains",
   "settings.field.netAllow.help": "Domains localm may reach, model requests and model downloads alike. Empty = any. e.g. example.com (also covers *.example.com). A list must also name the hosts you pull models from.",

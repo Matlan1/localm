@@ -3342,7 +3342,7 @@
   "settings.field.ragDeniedRoots.short": "Dossiers jamais indexés, quand tous les autres le sont.",
   "settings.field.ragDeniedRoots.pickTitle": "Choisir un dossier à refuser",
   "settings.field.ragDeniedRoots.label": "Dossiers refusés",
-  "settings.field.ragIndexingMode.help": "Dossiers que le serveur peut indexer (l'ajout d'un dossier dans le terminal n'est pas concerné). Les dossiers autorisés et refusés sont les deux listes ci-dessous. Identifiants jamais.",
+  "settings.field.ragIndexingMode.help": "Dossiers que le serveur peut indexer (l'ajout d'un dossier dans le terminal n'est pas concerné). Les listes sont Dossiers autorisés et Dossiers refusés. Identifiants jamais.",
   "settings.field.ragIndexingMode.short": "Dossier personnel et dossiers autorisés, ou tous sauf les refusés.",
   "settings.field.ragIndexingMode.label": "Règle des dossiers d'indexation",
   "settings.field.ragIndexingMode.option.whitelist": "Dossier personnel, de travail et dossiers autorisés",

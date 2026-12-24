@@ -3342,7 +3342,7 @@
   "settings.field.ragDeniedRoots.short": "Carpetas que nunca se indexan, si las demás están permitidas.",
   "settings.field.ragDeniedRoots.pickTitle": "Elige una carpeta que denegar",
   "settings.field.ragDeniedRoots.label": "Carpetas denegadas",
-  "settings.field.ragIndexingMode.help": "Qué carpetas puede indexar el servidor (añadir una carpeta en el terminal no está limitado). Las carpetas permitidas y denegadas son las dos listas de abajo. Credenciales nunca.",
+  "settings.field.ragIndexingMode.help": "Qué carpetas puede indexar el servidor (añadir una carpeta en el terminal no está limitado). Las listas son Carpetas permitidas y Carpetas denegadas. Credenciales nunca.",
   "settings.field.ragIndexingMode.short": "Solo tu carpeta personal y las permitidas, o todas menos las denegadas.",
   "settings.field.ragIndexingMode.label": "Regla de carpetas de indexación",
   "settings.field.ragIndexingMode.option.whitelist": "Carpeta personal, de trabajo y permitidas",

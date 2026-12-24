@@ -857,8 +857,8 @@ CORE_FIELDS: list = [
                  tier=Tier.OWNER),
     SettingField("coder_mode", Widget.SELECT, "Coder persistence override",
                  "A choice of its own for the coder, unless .localcoder/config.toml sets one. "
-                 "Until Session persistence is chosen, the coder keeps everything. Open sessions "
-                 "keep theirs; the server's record only gets stricter.",
+                 "Without Session persistence chosen, it keeps everything. Open sessions keep "
+                 "theirs; the server's record only gets stricter.",
                  group="Privacy", owner="coder", options=_PRIVACY_INHERIT,
                  tier=Tier.OWNER),
     SettingField("privacy_keep", Widget.LIST, "Keep in privacy mode",
@@ -912,8 +912,8 @@ CORE_FIELDS: list = [
     # keys are bge-small-en-v1.5 and nomic-embed-text-v1.5.
     SettingField("embedding_model", Widget.TEXT, "Embedding model",
                  "A known key, registered name or GGUF path. A missing key is fetched on first "
-                 "use when Network access is on Allow (not set: only if no embedding model is "
-                 "registered), else with Download on Knowledge or memory.",
+                 "use if Network access is on Allow (not set: only if none is "
+                 "registered), else by Download on Knowledge or memory.",
                  # Owner-only because branch 1 of resolve_embedding_model_path()
                  # returns a CALLER-CHOSEN filesystem path with no confined_*
                  # check, and that path is then handed to llama.cpp's native GGUF
@@ -938,9 +938,9 @@ CORE_FIELDS: list = [
     # last-token pooling and is DEGRADED by mean - last for those, or auto to
     # follow whatever the model declares.
     SettingField("embedding_pooling", Widget.SELECT, "Embedding pooling",
-                 "Changing this invalidates document collections and memory vectors: re-index "
-                 "after. A loaded embedder keeps the old value until unloaded. mean suits "
-                 "bge/nomic; a decoder-based one needs last or Automatic.",
+                 "Changing this invalidates document collections and memory vectors: "
+                 "re-index after. A loaded embedder keeps the old value until unloaded. "
+                 "mean suits bge/nomic; decoder-based ones last or Automatic.",
                  group="Embeddings", applies=Applies.NEXT_LOAD,
                  options=_EMBEDDING_POOLING, tier=Tier.CONFIG_WRITE),
     # Blank is not simply "use the GPU": a large embedder sharing one card with a
@@ -1169,8 +1169,8 @@ CORE_FIELDS: list = [
                  group="Coder", owner="coder", tier=Tier.OWNER),
     SettingField("coder_unattended_network", Widget.SELECT,
                  "Network tools in unattended coder runs",
-                 "While Network access asks first: may coder runs nobody watches (a task, MCP "
-                 "run_coder_task, a scheduled job) use the web, browser and git_push tools "
+                 "While Network access asks first: may unwatched coder runs (a task, MCP "
+                 "run_coder_task, a scheduled job) use web, browser and git_push tools "
                  "without asking? With Network access off they are refused.",
                  group="Coder", owner="coder", options=["deny", "allow"],
                  tier=Tier.OWNER),
@@ -1246,13 +1246,13 @@ CORE_FIELDS: list = [
     # are refused in BOTH modes regardless - a hard floor.
     SettingField("rag_indexing_mode", Widget.SELECT, "Indexing folder rule",
                  "Which folders the server may index (adding a folder in the terminal is not "
-                 "bound). Allowed and denied folders are the two lists below. Credentials never.",
+                 "bound). The lists are Allowed folders and Denied folders. Credentials never.",
                  group="Knowledge", owner="rag", tier=Tier.OWNER,
                  options=["whitelist", "blacklist"]),
     SettingField("rag_allowed_roots", Widget.PATHLIST, "Allowed folders",
-                 "Folders that may be indexed besides your home folder and the folder the server "
-                 "started from, while Indexing folder rule keeps to these. Picking a folder "
-                 "outside this list offers to add it here and continue.",
+                 "Folders that may be indexed besides your home folder and the one the server "
+                 "started from, while Indexing folder rule keeps to these. Picking one outside "
+                 "this list offers to add it here and continue.",
                  group="Knowledge", owner="rag", tier=Tier.OWNER),
     SettingField("rag_denied_roots", Widget.PATHLIST, "Denied folders",
                  "Folders the server and scheduled jobs never index while Indexing folder rule "
@@ -1415,7 +1415,7 @@ CORE_FIELDS: list = [
     # included.
     SettingField("net_mode", Widget.SELECT, "Network access",
                  "May the model use the web? Ask first: chat and coder ask, jobs and API clients "
-                 "do not. Off also refuses model downloads, unless allowed. The protection of "
+                 "do not. Off refuses model downloads too, unless allowed. The protection of "
                  "your home network (SSRF guard) always applies.",
                  group="Network", owner="web", options=["off", "ask", "allow"], tier=Tier.OWNER),
     SettingField("net_allow", Widget.LIST, "Allowed domains",
