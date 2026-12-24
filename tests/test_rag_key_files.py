@@ -251,7 +251,8 @@ class TestFolder:
         (coll.dir / "looked.json").write_text(json.dumps(looked), encoding="utf-8")
         assert coll.left_out()["at"] is None
 
-    @pytest.mark.parametrize("text", ["{", "[1]", "ROOT: null", "ROOT: \"x\"", "ROOT: [1]"])
+    @pytest.mark.parametrize("text", ["{", "[1]", "ROOT: null", "ROOT: \"x\"", "ROOT: [1]",
+                                      "[" * 100_000], ids=range(6))
     def test_an_odd_looked_file_only_costs_the_date(self, coll, docs, text):
         coll.add_paths([docs])
         root = json.dumps(str(docs))

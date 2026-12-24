@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Iterable, Optional
 
+from localm.debuglog import logger as _log
 from localm.models_folder import secret_entries_in
 
 from ..extract import (_ARCHIVE_SUFFIXES, AUDIO_SUFFIXES, EXTRACTABLE_SUFFIXES,
@@ -390,17 +391,22 @@ class _CollectionLeftOut:
             _LEFT_OUT, _ARCHIVES, _CHOSEN_KEYS)]
 
     def _note_looked(self, roots) -> None:
-        """Store that *roots* were looked at now."""
-        if roots:
-            at = {**self._looked(self.dir), **dict.fromkeys(roots, time.time())}
+        """Store that *roots* were looked at now. A write that fails is logged."""
+        if not roots:
+            return
+        at = {**self._looked(self.dir), **dict.fromkeys(roots, time.time())}
+        try:
             self._atomic_write(_LOOKED_FILE, json.dumps(at))
+        except OSError as e:
+            _log.warning("RAG collection %r: could not store when its folders were "
+                         "looked at: %s", self.dir.name, e)
 
     @staticmethod
     def _looked(coll_dir: Path) -> dict:
         """When each folder was last looked at; empty when that is not known."""
         try:
             at = json.loads((coll_dir / _LOOKED_FILE).read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             return {}
         return ({r: t for r, t in at.items() if type(t) in (int, float)}
                 if isinstance(at, dict) else {})
