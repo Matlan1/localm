@@ -125,10 +125,11 @@ def _report_not_indexed(console, result):
     """Say how many files and runtime folders were skipped, by reason."""
     from rich.markup import escape
     from localm.rag.store import not_indexed_summary
-    lines = not_indexed_summary(result.get("not_indexed") or [])
+    left = (result.get("not_indexed") or []) + (result.get("refused") or [])
+    lines = not_indexed_summary(left)
     if not lines:
         return
-    n = len(result["not_indexed"])
+    n = len(left)
     console.print(f"[dim]{n} skipped (nothing to index):[/dim]")
     for line in lines:
         console.print(f"  [dim]{escape(line)}[/dim]")
@@ -777,6 +778,9 @@ def _print_left_out(console, coll, name):
         console, left["keys"],
         f"Add one: localm rag add {name} <file>. From an archive: name the archive "
         "with --key-files.")
+    if any(k["path"].startswith("upload:") for k in left["keys"]):
+        console.print("[dim]An uploaded archive (upload:) is not kept: add its key files "
+                      "from the file itself, with --key-files.[/dim]")
     for group in left["other"]:
         console.print(f"{group['n']} {escape(group['reason'])}")
         for path in group["names"]:

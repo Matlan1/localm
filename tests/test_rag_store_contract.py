@@ -231,7 +231,7 @@ class TestOnDiskFormat:
         peeked = Collection.peek_stats("kb", fixture_base)
         assert peeked == coll.stats()
         detail = Collection.peek_detail("kb", fixture_base)
-        assert detail == {**coll.stats(), "docs": coll.docs()}
+        assert detail == {**coll.stats(), "docs": coll.docs(), "left_out": coll.left_out()}
 
     def test_fixture_meta_layout(self):
         meta = json.loads((FIXTURE_ROOT / "collections" / "kb" / "meta.json")
@@ -282,8 +282,9 @@ class TestLifecycle:
                            {"path": str(folder.resolve() / "node_modules"),
                             "reason": "node_modules folder (not searched)"}],
                        "truncated": [], "not_found": [], "chunks": 2,
-                       "key_files_kept_for_owner": 0, "left_out_keys": [],
-                       "new_left_out_keys": False}
+                       "key_files_kept_for_owner": 0, "refused": [],
+                       "left_out_keys": [{"path": str((folder / "id_rsa").resolve())}],
+                       "new_left_out_keys": True}
         rel = sorted(Path(d["path"]).relative_to(folder.resolve()).as_posix()
                      for d in c.docs())
         assert rel == ["a.txt", "sub/b.md"]
@@ -328,7 +329,7 @@ class TestLifecycle:
                                         "failed": [], "not_indexed": [],
                                         "truncated": [], "not_found": [], "chunks": 0,
                                         "key_files_kept_for_owner": 0,
-                                        "left_out_keys": [],
+                                        "left_out_keys": [], "refused": [],
                                         "new_left_out_keys": False}
         assert Collection("kb", base=base).roots() == [str(empty.resolve())]
 
@@ -385,7 +386,8 @@ class TestResync:
             "not_found", "chunks", "roots",
             "unavailable_roots", "blocked_roots", "missing", "still_missing",
             "restored", "pruned", "missing_total", "vector_degrade_reason",
-            "key_files_kept_for_owner", "left_out_keys", "new_left_out_keys"])
+            "key_files_kept_for_owner", "left_out_keys", "new_left_out_keys",
+            "refused"])
         b_key = str((folder / "sub" / "b.md").resolve())
         assert (res["added"], res["updated"]) == (1, 1)
         assert res["missing"] == [b_key] and res["missing_total"] == 1
@@ -1323,7 +1325,7 @@ COLLECTION_METHODS = {
     '_doc_is_host_path': ('staticmethod', "(doc_key: 'str') -> 'bool'"),
     '_docs_from_meta': ('staticmethod', "(meta: 'dict') -> 'list[dict]'"),
     '_docs_within_roots': ('classmethod', "(doc_keys, key_roots: 'list') -> 'bool'"),
-    '_expand': ('staticmethod', "(paths: 'list', policy: 'Optional[dict]' = None, not_indexed: 'Optional[list]' = None, walk: 'Optional[FolderWalk]' = None) -> 'list[Path]'"),
+    '_expand': ('staticmethod', "(paths: 'list', policy: 'Optional[dict]' = None, not_indexed: 'Optional[list]' = None, keys: 'Optional[KeyRun]' = None) -> 'list[Path]'"),
     '_file_fingerprint': ('function', "(self, save: 'Optional[StagedSave]' = None) -> 'dict'"),
     '_fingerprint_matches': ('staticmethod', "(coll_dir: 'Path', recorded) -> 'bool'"),
     '_free_rejected_name': ('function', '(self)'),

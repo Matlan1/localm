@@ -12,10 +12,11 @@ from localm.rag import store as _st
 
 from .confine import (ConfinementError, _network_drives_allowed_fresh, _path_within,
                       floor_refusal, is_credential_path)
+from .leftout import _CollectionLeftOut
 from .types import ProgressFn
 
 
-class _CollectionResync:
+class _CollectionResync(_CollectionLeftOut):
     """Mixin of ``Collection``: re-walking the indexed folders and reconciling
     vanished documents."""
 
@@ -28,10 +29,6 @@ class _CollectionResync:
 
         def _save_meta(self) -> None:
             """Provided by ``_CollectionFiles`` (files.py)."""
-            ...
-
-        def _forget_left_out_gone(self, is_gone) -> bool:
-            """Provided by ``_CollectionLeftOut`` (leftout.py)."""
             ...
 
         def roots(self) -> list:

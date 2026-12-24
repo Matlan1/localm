@@ -923,6 +923,7 @@ def _format_rag_result(name: str, result: dict, lines: list, *,
     and new documents indexed WITHOUT embeddings into a collection that had
     semantic search, which pushes vector coverage down and can drop the whole
     collection to BM25."""
+    from localm.rag._store.leftout import names_key_file
     from localm.rag._store.types import count_noun, kept_for_owner_sentence
     out = [f"re-synced '{name}': {result['added']} added, "
            f"{result['updated']} updated, {result['skipped']} unchanged - "
@@ -952,22 +953,26 @@ def _format_rag_result(name: str, result: dict, lines: list, *,
     for r in result["unavailable_roots"] + result["blocked_roots"]:
         out.append(f"skipped folder {r['root']}: {r['reason']} "
                    f"(nothing under it was indexed or flagged)")
-    not_indexed = result.get("not_indexed") or []
+    # Every key may be able to read this text: nothing about a single key file.
+    not_indexed = [i for i in result.get("not_indexed") or []
+                   if not names_key_file(i["path"])]
+    failed = [f for f in result["failed"] if not names_key_file(f["path"])]
+    if len(failed) < len(result["failed"]):
+        out.append("Files that look like keys, passwords or certificates could not be read.")
     if not_indexed:
         from localm.rag._store.types import not_indexed_summary
         out.append(f"{len(not_indexed)} skipped (nothing to index):")
         out.extend(f"  {line}" for line in not_indexed_summary(not_indexed))
     if result.get("new_left_out_keys"):
-        # No names and no number: every key may read the result of a job that was
-        # made before the first key.
+        # No names and no number.
         out.append("New files that look like keys, passwords or certificates were "
                    "left out. The Knowledge page lists them under Info.")
     kept = kept_for_owner_sentence(result.get("key_files_kept_for_owner") or 0)
     if kept:
         out.append(kept)
-    if result["failed"]:
-        out.append(f"{len(result['failed'])} file(s) failed:")
-        out.extend(f"  {f['path']}: {f['error']}" for f in result["failed"][:10])
+    if failed:
+        out.append(f"{len(failed)} file(s) failed:")
+        out.extend(f"  {f['path']}: {f['error']}" for f in failed[:10])
     if result.get("vector_degrade_reason"):
         out.append(
             f"NOTE: semantic search is degraded on this collection: "

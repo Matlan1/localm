@@ -34,17 +34,24 @@ def is_credential_path(p) -> bool:
     return any(part.lower() in _SENSITIVE_NAMES for part in Path(p).parts)
 
 
-@functools.lru_cache(maxsize=8)
-def _real_folder(path: str) -> str:
-    return os.path.normcase(os.path.realpath(path))
+@functools.lru_cache(maxsize=4096)
+def _is_folder(path: str, dev: int, ino: int) -> bool:
+    """Whether *path* is the folder with this device and file number."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return False
+    return (st.st_dev, st.st_ino) == (dev, ino)
 
 
 def in_index_dir(p) -> bool:
     """Whether *p* (resolved, or below no link) is the folder that holds the
-    collections, or lies in it."""
-    top = _real_folder(str(_st.rag_dir()))
-    path = os.path.normcase(str(p))
-    return path == top or path.startswith(os.path.join(top, ""))
+    collections, or lies in it, however it is spelled."""
+    try:
+        top = os.stat(_st.rag_dir())
+    except OSError:
+        return False
+    return any(_is_folder(str(d), top.st_dev, top.st_ino) for d in (Path(p), *Path(p).parents))
 
 
 def _path_within(child: Path, parent: Path) -> bool:
@@ -133,7 +140,7 @@ def indexing_policy(cfg: Optional[dict] = None,
             except (OSError, ValueError):
                 continue
         return {"mode": "whitelist", "allowed": resolved, "denied": [],
-                "key_scoped": True, "owner": False,
+                "key_scoped": True,
                 "allow_network_drives": bool(cfg.get("allow_network_drives", True))}
     mode = cfg.get("rag_indexing_mode", "whitelist")
     if mode not in _INDEX_MODES:
@@ -160,7 +167,7 @@ def indexing_policy(cfg: Optional[dict] = None,
                 continue
         return out
 
-    return {"mode": mode, "owner": owner,
+    return {"mode": mode, **({"owner": True} if owner else {}),
             "allowed": _resolve("rag_allowed_roots"),
             "denied": _resolve("rag_denied_roots"),
             # confine_index_path applies this regardless of mode.
@@ -272,12 +279,12 @@ def confine_index_path(p, policy: Optional[dict] = None) -> Path:
     # and BEFORE the mode branches. Guarded on "not a directory" rather than
     # is_file(): a directory merely NAMED like a secret stays walkable, and a
     # path that does not exist is refused here too.
-    if not by_owner(policy) and not rp.is_dir() and is_secret_index_name(rp.name):
+    if not by_owner(policy) and not rp.is_dir() and (
+            is_secret_index_name(rp.name) or is_secret_index_name(Path(p).name)):
         raise ConfinementError(
             f"{rp.name} was not added: only the owner can add files that look "
             f"like keys, passwords or certificates.",
             path=rp, reason="secret_file")
-    # The collections hold the text of the owner's key files.
     if not by_owner(policy) and in_index_dir(rp):
         raise ConfinementError(
             f"Only the owner can index the folder of the collections: {p}",

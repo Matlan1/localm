@@ -31,6 +31,7 @@ absolute relevance floor, so an unrelated query returns nothing.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os  # noqa: F401
 import re
@@ -44,7 +45,7 @@ from localm.storekit import NamespaceLockRegistry, atomic_write as _storekit_ato
 from .bm25 import BM25
 from .collection_lock import (CollectionLockedError, collection_write_lock,
                               lock_path_for, wait_budget)
-from .extract import ExtractError, extract_bytes  # noqa: F401
+from .extract import ExtractError, archive_key_members, extract_bytes  # noqa: F401
 from ._store.cache import (  # noqa: F401
     _COLLECTION_CACHE, _COLLECTION_CACHE_MAX_BYTES, _FLOAT_BYTES, _INT_BYTES,
     _JSON_CONTAINERS, _MAX_CACHED_COLLECTIONS, _POSTING_BYTES, _PROXY_BYTES,
@@ -64,8 +65,7 @@ from ._store.files import (  # noqa: F401
 from ._store.indexing import (  # noqa: F401
     _MAX_WALK_DEPTH, _SKIP_DIRS, _CollectionIndexing, _walk_files)
 from ._store.introspect import _CollectionIntrospection
-from ._store.leftout import (
-    _ARCHIVE_KEYS, _CHOSEN_KEYS, FolderWalk, _CollectionLeftOut)
+from ._store.leftout import KeyRun, _CollectionLeftOut, maybe_archive
 from ._store.provenance import (  # noqa: F401
     _provenance_excludable, collection_provenance_note,
     collection_provenance_report, lexical_only_collection_names)
@@ -382,10 +382,13 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
         ``left_out()["keys"]``, which are indexed along with *paths*. A key file
         named in *paths* is indexed. A caller other than the owner (see
         ``by_owner``) never adds one, and an archive that key files went into is
-        left as it is for it. The owner's result carries ``left_out_keys`` (as
-        ``left_out()``'s ``keys``) and ``new_left_out_keys`` (whether there is one
-        the owner's runs did not meet before); every result carries
-        ``key_files_kept_for_owner``, the number of indexed files left as they are.
+        left as it is for it. From an archive that did not change only the key files
+        now wanted are read, and added to what it has. The owner's result carries
+        ``left_out_keys`` (as ``left_out()``'s ``keys``), ``new_left_out_keys``
+        (whether there is one the owner's runs did not meet before) and ``refused``
+        (``{"path", "reason"}`` of credential folders and refused files); every
+        result carries ``key_files_kept_for_owner``, the number of indexed files
+        left as they are.
 
         *model_name*, like ``reembed()``'s, is the EMBEDDING model's name, only
         recorded (as ``embedding_model()``) the first time this collection is
@@ -396,7 +399,7 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
             key_files = False
         elif isinstance(key_files, list):
             self._load()
-            paths = [*paths, *(p for p in key_files if p not in paths)]
+            paths = [*paths, *key_files]
         wanted = self._listed_members(key_files)
         # Files read with a model are read before the locks are taken; the
         # read-modify-write is serialised per collection, re-reading the latest
@@ -419,19 +422,34 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
     def look(self, *, policy: Optional[dict] = None,
              on_progress: Optional[ProgressFn] = None) -> dict:
         """Look through the indexed folders again and record what they hold that
-        this collection does not, indexing nothing. A folder that is not
-        available, or that *policy* refuses, keeps its record. Returns
-        ``left_out()``."""
+        this collection does not, indexing nothing. *policy* decides per file as in
+        ``add_paths``; a folder it refuses as a whole is looked through without it.
+        A folder that is not available keeps its record. Returns ``left_out()``."""
         say = on_progress or (lambda _t, **_: None)
         self._load()
-        walk = FolderWalk()
-        available = self._partition_roots(policy, say)[0]
-        files = self._expand(available, policy, [], walk)
+        run, archives = KeyRun(self), []
+        for root in self._partition_roots(None, say)[0]:
+            try:
+                confine_index_path(root, policy)
+                files = self._expand([root], policy, None, run)
+            except ConfinementError:
+                files = self._expand([root], None, None, run)
+            for f in files:
+                if maybe_archive(f.name):
+                    try:
+                        data = f.read_bytes()
+                        digest = hashlib.sha256(data).hexdigest()
+                        archives.append((str(f), digest, archive_key_members(data, f.name)))
+                    except (ExtractError, OSError) as e:
+                        say(f"could not look into {f.name}: {e}")
         with _collection_lock(self.name), self._write_lock("a look", on_progress):
             self._load_reporting(on_progress)
-            out = self._look_locked(walk, files, say)
-            self._save_meta()
-            return out
+            before = self._left_out_state()
+            run.look(self, archives)
+            if self._left_out_state() != before:
+                self._save_meta()
+            self._note_looked(run.keys)
+            return self.left_out()
 
     @contextlib.contextmanager
     def _unchanged_on_refusal(self):
@@ -608,7 +626,6 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
             if self._vectors is not None:
                 self._vectors = [self._vectors[i] for i in keep]
             del self._meta["docs"][key]
-            for block in (_ARCHIVE_KEYS, _CHOSEN_KEYS):
-                self._drop_key(block, key)
+            self._drop_left_out(key)
             self._save()
             return True

@@ -17,6 +17,7 @@ from localm.rag import store as _st
 from .cache import (_COLLECTION_CACHE, _Snapshot, _cache_key, _copy_json,
                     _files_changing, _freeze_snapshot)
 from .commit import StagedSave, finish_save, read_current
+from .leftout import tidy_left_out
 from .sidecar import _REJECTED_VECTORS
 from .types import ProgressFn
 from .vecfile import (counted_vectors_json_pieces, load_vectors_json,
@@ -147,7 +148,7 @@ class _CollectionFiles:
                 self.dir, "meta.json", lambda p: p.read_text(encoding="utf-8")))
             if not isinstance(meta, dict):
                 raise ValueError("meta.json is not an object")
-            self._meta = meta
+            self._meta = tidy_left_out(meta)
         except (json.JSONDecodeError, ValueError, OSError, RecursionError):
             self.corrupt = True
             self._meta = {"name": self.name, "docs": {}}

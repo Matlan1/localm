@@ -117,6 +117,46 @@ def tokenize(text: str, stop_words: frozenset[str] | None = None) -> list[str]:
     return tokens
 
 
+def _idf(n: int, count: int) -> float:
+    """The standard BM25 idf of a term in *count* of *n* texts, with the +1 inside
+    the log (never negative)."""
+    return math.log(1 + (n - count + 0.5) / (count + 0.5))
+
+
+class _VisiblePostings:
+    """The postings of a ``BM25.visible`` index, worked out per term asked for."""
+
+    def __init__(self, postings: dict, place: list[int]) -> None:
+        self._postings, self._place = postings, place
+
+    def get(self, term: str):
+        return [(self._place[i], f) for i, f in self._postings.get(term, ())
+                if self._place[i] >= 0] or None
+
+    def __contains__(self, term: str) -> bool:
+        return any(self._place[i] >= 0 for i, _ in self._postings.get(term, ()))
+
+    def __getitem__(self, term: str):
+        found = self.get(term)
+        if found is None:
+            raise KeyError(term)
+        return found
+
+
+class _VisibleIdf:
+    """The idf table of a ``BM25.visible`` index, worked out per term asked for."""
+
+    def __init__(self, postings: _VisiblePostings, n: int) -> None:
+        self._postings, self._n = postings, n
+
+    def get(self, term: str):
+        found = self._postings.get(term)
+        return None if found is None else _idf(self._n, len(found))
+
+    def __getitem__(self, term: str) -> float:
+        return _idf(self._n, len(self._postings[term]))
+
+
 class BM25:
     """Index a list of texts once; score queries against all of them."""
 
@@ -140,11 +180,22 @@ class BM25:
             df.update(tf.keys())
         self._n = len(texts)
         self._avg_len = (sum(self._lengths) / self._n) if self._n else 0.0
-        # Standard BM25 idf with the +1 inside the log (never negative)
-        self._idf = {
-            term: math.log(1 + (self._n - count + 0.5) / (count + 0.5))
-            for term, count in df.items()
-        }
+        self._idf = {term: _idf(self._n, count) for term, count in df.items()}
+
+    def visible(self, keep: list[int]) -> BM25:
+        """This index as built from the texts *keep* (ascending) alone, sharing its
+        postings."""
+        out = object.__new__(BM25)
+        place = [-1] * self._n
+        for new, old in enumerate(keep):
+            place[old] = new
+        out._stop_words = self._stop_words
+        out._lengths = [self._lengths[i] for i in keep]
+        out._n = len(keep)
+        out._avg_len = (sum(out._lengths) / out._n) if out._n else 0.0
+        out._postings = _VisiblePostings(self._postings, place)
+        out._idf = _VisibleIdf(out._postings, out._n)
+        return out
 
     def scores(self, query: str) -> list[float]:
         """BM25 score of *query* against every indexed text, in index order."""

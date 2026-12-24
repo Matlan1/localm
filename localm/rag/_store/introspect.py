@@ -202,7 +202,8 @@ class _CollectionIntrospection:
     @classmethod
     def peek_detail(cls, name: str, base: Optional[Path] = None) -> Optional[dict]:
         """``peek_stats()`` plus the docs list and ``left_out()``, for the
-        collection-detail route - all read meta.json exactly once. Same None contract as peek_stats()."""
+        collection-detail route; meta.json is read once. Same None contract as
+        peek_stats()."""
         found = cls._peek_meta(name, base)
         if found is None:
             return None
@@ -211,7 +212,7 @@ class _CollectionIntrospection:
         if stats is None:
             return None
         return {**stats, "docs": cls._docs_from_meta(meta),
-                "left_out": _CollectionLeftOut._left_out_from_meta(meta)}
+                "left_out": _CollectionLeftOut._left_out_from_meta(meta, coll_dir)}
 
     @staticmethod
     def _doc_is_host_path(doc_key: str) -> bool:

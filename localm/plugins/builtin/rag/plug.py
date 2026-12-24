@@ -897,7 +897,7 @@ def _push_index_summary(job, result: dict) -> None:
     """Push the closing lines of an add or upload job: the counts, then the
     files skipped for holding no text (by reason), the number of key files left
     out, then up to ten failures."""
-    not_indexed = result.get("not_indexed") or []
+    not_indexed = (result.get("not_indexed") or []) + (result.get("refused") or [])
     job.push({"type": "line", "text": (
         f"done: {result['added']} added, "
         f"{result['updated']} updated, "
@@ -1036,14 +1036,18 @@ async def rag_create(req: RagCreateRequest):
     return coll.stats()
 
 
+# What a key other than the owner's gets of a document: no hash, size or time.
+_OPEN_DOC_FIELDS = ("path", "chunks", "missing", "missing_since", "uploaded")
+
+
 @_router.get("/api/rag/collections/{name}")
 async def rag_detail(name: str, request: Request):
-    """Same shape as rag_collections (``stats()`` fields plus ``docs``), with the
-    ``left_out`` for the owner (``Collection.left_out``), same cheap-versus-fallback
-    split and the same
-    ``load_and_maybe_backfill()`` cold path - see its docstring. ``docs()`` is
-    meta.json-only and cheap; it is ``stats()``'s eager ``Collection(name)``
-    construction that would pay a full-corpus read just for this page."""
+    """Same shape as rag_collections (``stats()`` fields) plus ``docs``, and
+    ``left_out`` for the owner (``Collection.left_out``). Same cheap-versus-fallback
+    split and the same ``load_and_maybe_backfill()`` cold path - see its docstring.
+    ``docs()`` is meta.json-only and cheap; it is ``stats()``'s eager
+    ``Collection(name)`` construction that would pay a full-corpus read just for
+    this page. Any other key gets of a document only ``_OPEN_DOC_FIELDS``."""
     from localm.inference.embedder import loaded_dim
     from localm.rag import Collection
     loop = asyncio.get_running_loop()
@@ -1065,6 +1069,8 @@ async def rag_detail(name: str, request: Request):
     import localm.inference.http_server as _hs
     if not _hs.caller_is_operator(request):
         peeked.pop("left_out", None)
+        peeked["docs"] = [{k: d[k] for k in _OPEN_DOC_FIELDS if k in d}
+                          for d in peeked["docs"]]
     return peeked
 
 
@@ -1158,12 +1164,22 @@ async def rag_add(name: str, req: RagAddRequest, request: Request):
     addable: list[str] = []
     blocked: list[str] = []
     confined: list[Path] = []
-    for p in paths:
-        try:
-            confined.append(confine_index_path(p, policy))
-        except ConfinementError as e:
-            (addable if e.reason == "outside_allowed" else blocked).append(
-                str(e.path) if e.reason == "outside_allowed" else str(e))
+    missing: list[str] = []
+
+    def _check() -> None:
+        for p in paths:
+            try:
+                rp = confine_index_path(p, policy)
+            except ConfinementError as e:
+                (addable if e.reason == "outside_allowed" else blocked).append(
+                    str(e.path) if e.reason == "outside_allowed" else str(e))
+                continue
+            # Existence is only probed on paths that passed confinement.
+            confined.append(rp)
+            if not rp.exists():
+                missing.append(str(rp))
+
+    await asyncio.get_running_loop().run_in_executor(get_plugin_executor(), _check)
     if blocked:
         raise HTTPException(400, "; ".join(blocked[:5]))
     if addable:
@@ -1183,8 +1199,6 @@ async def rag_add(name: str, req: RagAddRequest, request: Request):
     # never on the caller's original strings. The store's own confinement re-runs
     # under the collection lock and resolves identically.
     paths = confined
-    # Existence is only probed on paths that passed confinement.
-    missing = [str(p) for p in paths if not p.exists()]
     if missing:
         raise HTTPException(400, f"Not found: {', '.join(missing[:5])}")
     embed = req.embed
@@ -1227,20 +1241,20 @@ async def rag_add(name: str, req: RagAddRequest, request: Request):
 @_router.post("/api/rag/collections/{name}/look")
 async def rag_look(name: str, request: Request):
     """Look through the collection's folders again and record what they hold that
-    it does not (``left_out`` of the detail route). Indexes nothing, so like the
-    owner's repair it applies only the hard floor. Owner only. Runs as a
-    background job."""
+    it does not (``left_out`` of the detail route). Indexes nothing. Owner only.
+    Runs as a background job."""
     from localm.rag import CollectionLockedError
     import localm.inference.http_server as _hs
     if not _hs.caller_is_operator(request):
         raise HTTPException(403, "Only the owner can see what was left out.")
     coll = _get_collection_unloaded(name)
     jobs = _require_jobs(request)
-    from localm.rag.store import left_out_sentence
+    from localm.rag.store import indexing_policy, left_out_sentence
+    policy = indexing_policy(owner=True)
 
     def _look(job):
         try:
-            left = coll.look(on_progress=_job_progress(job))["keys"]
+            left = coll.look(policy=policy, on_progress=_job_progress(job))["keys"]
         except (ValueError, CollectionLockedError) as e:
             job.push({"type": "line", "text": f"error: {e}"})
             return False
@@ -1623,7 +1637,8 @@ async def rag_repair(name: str, req: RagRepairRequest, request: Request):
                 job.push({"type": "line", "text": f"  gone: {g}"})
             if len(gone) > 10:
                 job.push({"type": "line", "text": f"  ... and {len(gone) - 10} more"})
-        _push_not_indexed(job, result.get("not_indexed") or [])
+        _push_not_indexed(job, (result.get("not_indexed") or [])
+                          + (result.get("refused") or []))
         _push_left_out_keys(job, result)
         _push_kept_for_owner(job, result)
         for f in result["failed"][:10]:
