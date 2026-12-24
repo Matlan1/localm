@@ -266,6 +266,14 @@ def test_a_name_that_is_not_unicode_is_written_out_and_untrusted_ranges_stay():
     assert result.summary == "s\\xe9"
 
 
+def test_a_session_whose_request_holds_such_a_name_is_saved_and_read_again(make):
+    agent = make(mode=SessionMode.LOG)
+    _run(agent, "What is in caf\udce9.py?", ["Nothing."])
+    assert agent.save_checkpoint() is True
+    saved = json.loads(agent._checkpoint_path.read_text(encoding="utf-8"))
+    assert any("caf\udce9.py" in str(m["content"]) for m in saved["messages"])
+
+
 def _surrogate(value) -> bool:
     return written_out(value) != value
 
