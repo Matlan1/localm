@@ -6,6 +6,7 @@ texts do not fit only because both hold one."""
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections import Counter
 from typing import Optional
 
@@ -67,6 +68,8 @@ _WORD_RE = re.compile(r"\w+(?:['\u2019]\w+)*")
 _ENGLISH_ENDS = frozenset("t re ve ll m".split())
 _FRENCH_BEGINS = frozenset("c d j l m n s t qu".split())
 _TELLS.update({f"'{_end}": "en" for _end in _ENGLISH_ENDS} | {f"{_begin}'": "fr" for _begin in _FRENCH_BEGINS})
+_FOREIGN_SMALL = SMALL_WORDS["de"] | SMALL_WORDS["fr"] | SMALL_WORDS["es"]
+_FOREIGN_SMALL -= SMALL_WORDS["en"] | _ELSEWHERE_A_WORD
 #: Different words that tell a language together.
 _MIN_TELLING = 2
 #: Letters both words need for ``one_in_other``.
@@ -90,30 +93,55 @@ def telling_words(text: str) -> frozenset[str]:
     return frozenset(found & _TELLS.keys())
 
 
+def _leading(telling: frozenset[str]) -> tuple[Optional[str], int, int]:
+    """The language that most words of *telling* tell, their number and the next one's."""
+    counts = Counter(_TELLS[word] for word in telling).most_common(2)
+    if not counts:
+        return None, 0, 0
+    return counts[0][0], counts[0][1], counts[1][1] if len(counts) > 1 else 0
+
+
 def foreign_language(telling: frozenset[str]) -> Optional[str]:
     """"de", "fr" or "es" when the words of *telling* (``telling_words`` of one or more texts)
     hold at least _MIN_TELLING of it and more than of any other language, English
     included, else None."""
-    counts = Counter(_TELLS[word] for word in telling).most_common(2)
-    if not counts or counts[0][0] == "en" or counts[0][1] < _MIN_TELLING:
-        return None
-    return counts[0][0] if len(counts) == 1 or counts[0][1] > counts[1][1] else None
+    lang, most, second = _leading(telling)
+    return lang if lang != "en" and most >= _MIN_TELLING and most > second else None
 
 
-def is_small(word: str, telling: frozenset[str]) -> bool:
-    """Whether *word* is a small word of the foreign language that the other words of
-    *telling* tell. English small words are left out by the callers in every text."""
-    lang = foreign_language(telling - {word})
-    return lang is not None and word in SMALL_WORDS[lang]
+def small_words(telling: frozenset[str]) -> frozenset[str]:
+    """The small words of the foreign language that *telling* tells, one word being enough; a
+    word that tells it only by itself is not among them. English small words are left out by
+    the callers in every text."""
+    lang, most, second = _leading(telling)
+    if lang in (None, "en") or most <= second:
+        return frozenset()
+    if most - 1 > second:
+        return SMALL_WORDS[lang]
+    return SMALL_WORDS[lang] - {word for word in telling if _TELLS[word] == lang}
+
+
+def has_foreign_word(text: str) -> bool:
+    """Whether *text* has a small word of German, French or Spanish that is no English word."""
+    return any(word in _FOREIGN_SMALL for word in re.findall(r"\w+", (text or "").lower()))
+
+
+def without_accents(word: str) -> str:
+    """*word* without accents and umlauts; the marks of other scripts stay."""
+    if word.isascii():
+        return word
+    return "".join(c for c in unicodedata.normalize("NFD", word) if not "\u0300" <= c <= "\u036f")
 
 
 def one_in_other(one: str, other: str) -> bool:
     """Whether one of two words begins or ends with the other ("Zahnarzt" and
     "Zahnarzttermin", "Versicherung" and "Autoversicherung"), both with at least
     MIN_COMPOUND_CHARS letters. A mere prefix before the other word does not count
-    ("kaufen" and "verkaufen")."""
+    ("kaufen" and "verkaufen"), nor does "without" after it ("kinder" and "kinderlos")."""
     short, long = sorted((one, other), key=len)
     if len(short) < MIN_COMPOUND_CHARS:
         return False
-    return long.startswith(short) or (
+    if long.startswith(short):
+        return not long[len(short):].startswith(("los", "slos"))
+    return (
         long.endswith(short) and len(long) - len(short) > 2 and long[:-len(short)] not in _PREFIXES)

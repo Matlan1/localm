@@ -40,7 +40,8 @@ from localm.rag.bm25 import tokenize as _tokenize
 from localm.rag.store import _cosine
 from localm.storeformat import StoreFormatTooNew, check_stamp
 from localm.storekit import NamespaceLockRegistry, atomic_write as _storekit_atomic_write
-from localm.textlang import MIN_COMPOUND_CHARS, foreign_language, is_small, one_in_other, telling_words
+from localm.textlang import (MIN_COMPOUND_CHARS, foreign_language, has_foreign_word, one_in_other,
+                             small_words, telling_words, without_accents)
 
 from .corrections import PendingCorrection
 from .record import MemoryRecord
@@ -181,11 +182,13 @@ _STOPWORDS = frozenset(
 
 def _shares_word(words: set, held: set, telling: frozenset) -> bool:
     """Whether *held* has one of *words* that is no small word of the language of the two
-    texts, given by their *telling* words; in a language other than English also as part
-    of a longer word."""
-    return (any(not is_small(w, telling) for w in words & held)
-            or (foreign_language(telling) is not None and any(
-                one_in_other(w, h) for w in words if len(w) >= MIN_COMPOUND_CHARS for h in held)))
+    texts, given by their *telling* words, with or without its accents; in a language other
+    than English also as part of a longer word. The only word of a message is never small."""
+    small = small_words(telling) if len(words) > 1 else frozenset()
+    asked = {without_accents(w) for w in words - small}
+    kept = {without_accents(h) for h in held - small}
+    return bool(asked & kept) or (foreign_language(telling) is not None and any(
+        one_in_other(w, h) for w in asked if len(w) >= MIN_COMPOUND_CHARS for h in kept))
 
 
 def _content_tokens(text: str) -> set:
@@ -1099,6 +1102,21 @@ class MemoryStore:
                 and not (asked is not None and foreign_language(asked | self._telling(r))) else 0.0
                 for r in self._records]
 
+    def _english_nearest(self, query: str, embed_fn: Optional[EmbedFn]) -> list[int]:
+        """The positions of the at most TRUST_FALLBACK_K records nearest in meaning to a
+        *query* in another language, among those whose own text shows no foreign word and
+        that clear REL_COS_MIN. What the assistant learned is often written in English."""
+        try:
+            qvec = embed_fn([query])[0] if embed_fn is not None else None
+        except Exception as e:
+            from localm.debuglog import logger as _dbg
+            _dbg.debug("memory query embed failed: %s", e)
+            return []
+        near = [(_cosine(qvec, self._vectors[r.id]), i) for i, r in enumerate(self._records)
+                if qvec and len(self._vectors.get(r.id, ())) == len(qvec)
+                and not has_foreign_word(r.text)]
+        return [i for cos, i in sorted(near, reverse=True)[:TRUST_FALLBACK_K] if cos >= REL_COS_MIN]
+
     def _telling(self, record: MemoryRecord) -> frozenset:
         """``telling_words`` of *record*, kept per text until the next load."""
         words = self._telling_of.get(record.text)
@@ -1193,7 +1211,7 @@ class MemoryStore:
         # query has no other content word.
         frequent = generic_tokens(rec_tokens)
         fact_tokens = (q_tokens - frequent) or q_tokens
-        lex_hits = [lexical_match({w for w in q_tokens if not is_small(w, telling[i])},
+        lex_hits = [lexical_match(q_tokens - small_words(telling[i]),
                                   rec_tokens[i], generic) if is_episode[i]
                     else _shares_word(fact_tokens, rec_tokens[i] - (frequent - fact_tokens),
                                       telling[i])
@@ -1275,15 +1293,23 @@ class MemoryStore:
         # installed: low_coverage alone degrades any store whose backfill has not
         # caught up yet.
         hits = [(s, r) for s, i, r in scored if s > FLOOR and eligible[i]][:k]
-        usable, _reason = self._vector_status(embed_fn, query)
+        usable, reason = self._vector_status(embed_fn, query)
         promoted = 0
+        if reason == "model_language" and not hits:
+            for i in self._english_nearest(query, embed_fn):
+                eligible[i] = True
+            hits = [(s, r) for s, i, r in scored if eligible[i]][:k]
         # ONLY when the recall would otherwise be SILENT: an on-topic query that
         # already found a lexical hit must not have unrelated trusted facts dragged
         # in behind it. And only for a SELF-REFERENTIAL query - without that the
         # fallback cannot tell "what is my name" from "recommend a pasta recipe"
         # (identical zero-overlap inputs) and would re-inject unrelated profile
         # facts on every off-topic turn.
-        if not usable and not hits and _is_self_referential(query):
+        # In a language the embedding model does not know, only a query of one content
+        # word at most ("wie ist mein name") opens it.
+        few = (reason != "model_language"
+               or len(_content_tokens(query) - small_words(telling_words(query))) <= 1)
+        if not usable and not hits and few and _is_self_referential(query):
             for _s, i, r in scored:                    # score order: best trusted first
                 if promoted >= TRUST_FALLBACK_K:
                     break

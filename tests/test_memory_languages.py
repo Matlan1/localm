@@ -91,6 +91,42 @@ def test_a_real_word_that_is_small_elsewhere_still_finds_its_fact(tmp_path, fact
     assert _found(store, question) == [fact]
 
 
+@pytest.mark.parametrize("fact, question", [
+    ("Je vois mon m\u00e9decin le mardi", "prendre rendez-vous chez le medecin"), ("Ma fille s'appelle Chlo\u00e9", "quel \u00e2ge a chloe"),
+    ("Mi port\u00e1til tiene ocho gigas", "mi portatil va muy lento"), ("Mi impresora es una Brother", "la impresora no imprime")])
+def test_a_question_typed_without_accents_finds_its_fact(tmp_path, fact, question):
+    store = MemoryStore("p", "chat", root=tmp_path)
+    store.replace([MemoryRecord(text=t, source="user") for t in ("Una tarde en la playa", "Un chat dans le jardin", fact)])
+    assert _found(store, question) == [fact]
+
+
+def test_a_foreign_question_reaches_english_facts_by_meaning(tmp_path):
+    model = _Alike(True)
+    store = MemoryStore("p", "chat", root=tmp_path)
+    store.replace([MemoryRecord(text=t, source="synth") for t in (
+        "User's birthday is March 14", "Meine Tochter ist acht Jahre alt", "User is a nurse", "User likes tea")], embed_fn=model.embed)
+    found = _found(store, "Quand est-ce que je f\u00eate mon anniversaire ?", model.embed)
+    assert len(found) == 2 and all(t.startswith("User") for t in found)
+    far = MemoryStore("q", "chat", root=tmp_path)
+    vectors = {"User is a nurse": [1.0, 0.0]}
+
+    def apart(texts):
+        return [vectors.get(t, [0.0, 1.0]) for t in texts]
+    apart.english_only = True
+    far.replace([MemoryRecord(text="User is a nurse", source="synth")], embed_fn=apart)
+    assert _found(far, "Quand est-ce que je f\u00eate mon anniversaire ?", apart) == []
+
+
+@pytest.mark.parametrize("message, facts", [
+    ("mein internet geht nicht", 0), ("ich hab hunger was koche ich", 0), ("wie ist mein name", 2)])
+def test_ich_and_mein_bring_facts_only_with_one_word_beside_them(tmp_path, message, facts):
+    model = _Alike(True)
+    store = MemoryStore("p", "chat", root=tmp_path)
+    store.replace([MemoryRecord(text=t, source="user") for t in ("Ich hei\u00dfe Paula", "Ich habe zwei Katzen und einen Hund",
+                                                                "Meine Tochter ist acht")], embed_fn=model.embed)
+    assert len(_found(store, message, model.embed)) == facts
+
+
 def test_german_names_leave_the_search_by_meaning_on(tmp_path):
     model, told = _Alike(True), {}
     store = MemoryStore("p", "chat", root=tmp_path)
@@ -142,3 +178,13 @@ def test_lessons_are_found_in_german_and_russian_and_not_by_small_words(tmp_path
     assert len(store.search("\u043e\u0442\u0447\u0435\u0442 \u0437\u0430 \u043c\u0430\u0439")) == 1
     assert store.search("Kannst du mir bitte erkl\u00e4ren, was das hier ist und wie es geht?") == []
     assert len(store.search("load config is broken")) == 1
+
+
+def test_a_japanese_task_gets_the_lesson_that_shares_a_word(tmp_path, monkeypatch):
+    monkeypatch.setattr("localm.plugins.coder.episodes._embed_fn", lambda: None)
+    store = EpisodeStore(tmp_path, root=tmp_path / "lessons")
+    for task, lesson in (("\u8a2d\u5b9a\u30d5\u30a1\u30a4\u30eb\u306e\u8aad\u307f\u8fbc\u307f\u3092\u4fee\u6b63\u3059\u308b", "\u7a7a\u306e\u30d5\u30a1\u30a4\u30eb\u3082\u78ba\u8a8d\u3059\u308b"),
+                         ("\u753b\u50cf\u306e\u30b5\u30a4\u30ba\u3092\u5909\u66f4\u3059\u308b\u6a5f\u80fd\u3092\u4f5c\u308b", "\u7e26\u6a2a\u6bd4\u3092\u4fdd\u3064")):
+        store.add(Episode(task=task, lesson=lesson))
+    assert [e.task[:2] for e in store.search("\u753b\u50cf\u306e\u30b5\u30a4\u30ba\u304c\u304a\u304b\u3057\u3044")] == ["\u753b\u50cf"]
+    assert store.search("\u30c7\u30fc\u30bf\u30d9\u30fc\u30b9\u306e\u63a5\u7d9a\u3092\u76f4\u3059") == []

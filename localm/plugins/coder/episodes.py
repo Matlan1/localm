@@ -43,6 +43,7 @@ import contextlib
 import hashlib
 import json
 import math
+import re
 import time
 from dataclasses import asdict, dataclass, field
 from difflib import SequenceMatcher
@@ -54,7 +55,7 @@ from localm.jsonl import (UNDECODED_BYTE, append_lines, dumps_line, read_lines,
 from localm.storekit import NamespaceLockRegistry, atomic_write, store_lock
 
 from localm.textguard import compose, compose_join, untrusted_span
-from localm.textlang import foreign_language, is_small, telling_words
+from localm.textlang import foreign_language, small_words, telling_words
 
 # Cap on the per-project log. At the cap the LEAST VALUABLE episode is dropped,
 # not the oldest (see _episode_value), and it is archived first (see _archive).
@@ -97,14 +98,26 @@ _STOPWORDS = frozenset(
 )
 
 
+_HIRAGANA_RE = re.compile("[\u3040-\u309f]+")
+#: A run of kanji, katakana or hangul, which are written without spaces between words.
+_NO_SPACES_RE = re.compile("([\u30a0-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]+)")
+
+
 def _content_tokens(text: str) -> str:
     """Lowercased content words (stopwords and the small words of the language *text* is
     in removed), space-joined, for the lexical relevance gate; an underscore separates
-    words. Empty when *text* is all stopwords/punctuation."""
-    from localm.rag.bm25 import tokenize
-    telling = telling_words(text)
-    return " ".join(t for t in tokenize((text or "").replace("_", " "))
-                    if t not in _STOPWORDS and not is_small(t, telling))
+    words. In scripts without spaces two neighbouring characters are a word; hiragana and
+    other words of one or two letters that are not ASCII are left out. Empty when *text* is
+    all stopwords/punctuation."""
+    small = _STOPWORDS | small_words(telling_words(text))
+    words: list[str] = []
+    for word in re.findall(r"\w+", (text or "").lower().replace("_", " ")):
+        for part in _NO_SPACES_RE.split(_HIRAGANA_RE.sub(" ", word)):
+            if _NO_SPACES_RE.fullmatch(part):
+                words.extend(part[i:i + 2] for i in range(len(part) - 1))
+            else:
+                words.extend(w for w in part.split() if w not in small and (w.isascii() or len(w) > 2))
+    return " ".join(words)
 
 
 def _embed_fn():
