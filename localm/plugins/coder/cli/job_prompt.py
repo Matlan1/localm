@@ -97,6 +97,7 @@ def ask_schedules(agent) -> None:
                 _print_schedule(job)
                 print_info(f"  Turned on without asking. First run: {_first_run(job)}. Turn it off with: "
                            f"localm job disable {job['id']}")
+                _say_if_closed()
             if job and job["on"] and job["answer"] and not job["answer"]["chosen"]:
                 _ask_next_time(job["folder"])
         except (OSError, RuntimeError, ValueError, LookupError) as e:
@@ -116,6 +117,11 @@ def _first_run(job: dict) -> str:
     from datetime import datetime
     first = job["next_run"]
     return f"{datetime.fromtimestamp(first):%a %Y-%m-%d %H:%M}" if first else "-"
+
+
+def _say_if_closed() -> None:
+    if not _localm_open():
+        print_info("  LocaLM is not open now: this window alone does not start it.")
 
 
 def _ask_next_time(folder: str) -> None:
@@ -183,8 +189,7 @@ def _ask_schedule(schedules, job: dict) -> Optional[dict]:
             print_info("  This job was removed.")
             return None
         print_info(f"  On. First run: {_first_run(job)}, while LocaLM is open (localm gui or localm serve).")
-        if not _localm_open():
-            print_info("  LocaLM is not open now: this window alone does not start it.")
+        _say_if_closed()
         return job
     return None
 

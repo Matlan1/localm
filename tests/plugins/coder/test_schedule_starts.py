@@ -115,7 +115,7 @@ def test_other_rights_than_a_job_that_is_on_always_wait(proj):  # noqa: F811
 def _terminal(monkeypatch, capsys, agent, *answers):
     asked, left = [], iter(answers)
     monkeypatch.setattr(job_prompt, "_read", lambda prompt: (asked.append(prompt), next(left))[1])
-    monkeypatch.setattr(job_prompt, "_localm_open", lambda: True)
+    monkeypatch.setattr(job_prompt, "_localm_open", lambda: False)
     job_prompt.ask_schedules(agent)
     assert next(left, "all read") == "all read"
     return asked, " ".join(capsys.readouterr().out.split())
@@ -141,6 +141,7 @@ def test_the_terminal_tells_what_started_and_why_one_waits(proj, monkeypatch, ca
     _ask(agent, name="First")
     asked, said = _terminal(monkeypatch, capsys, agent)
     assert not asked and "New scheduled job: First" in said and "Turned on without asking. First run: " in said
+    assert "this window alone does not start it" in said
     _read_a_page(agent)
     _ask(agent, name="Second", task="Another one")
     asked, said = _terminal(monkeypatch, capsys, agent, "")
