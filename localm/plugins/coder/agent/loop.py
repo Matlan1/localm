@@ -245,17 +245,16 @@ def _only_speaks_of(part: str, words: list[str], at: int) -> bool:
     every other mention."""
     if words[0] in ("translate", "define"):
         return any(q + words[at] + q in part for q in "\"'`")
-    after, before = words[at + 1:], words[:at]
+    after, before = words[at + 1:at + 3], words[max(0, at - 3):at]
     if before[-1:] == ["what"]:
         return after in (["does"], ["is"], ["means"])
     if before[-1:] == ["how"]:
         return after[:1] in (["works"], ["handles"])
-    if "how" in before[-3:] and before[-1] in ("to", "i", "we", "you"):
+    if "how" in before and before[-1] in ("to", "i", "we", "you"):
         return True
-    while before[-1:] in (["a"], ["an"], ["the"]):
-        before.pop()
-    return (len(before) > 1 and before[-1] in _SUBJECT_LINKS
-            and before[-2] in _SUBJECT_WORDS)
+    while at > 0 and words[at - 1] in ("a", "an", "the"):
+        at -= 1
+    return at > 1 and words[at - 1] in _SUBJECT_LINKS and words[at - 2] in _SUBJECT_WORDS
 
 
 def _is_change_verb(word: str) -> bool:

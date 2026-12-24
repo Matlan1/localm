@@ -171,11 +171,11 @@ def test_an_order_answered_in_words_is_not_finished(make, request_text):
 
 
 @pytest.mark.parametrize("text", ["." * 200_000, "and " * 50_000, "how to run " * 20_000,
-                                  "re-" * 70_000 + "run", '"' * 200_000])
+                                  "how to run the " * 20_000, "re-" * 70_000 + "run", '"' * 200_000])
 def test_reading_a_long_request_stays_fast(text):
     start = time.perf_counter()
     orders_a_tool(text, {"grep"})
-    assert time.perf_counter() - start < 5
+    assert time.perf_counter() - start < 1
 
 
 # ---------------------------------------------------------------------------
