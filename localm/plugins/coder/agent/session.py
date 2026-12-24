@@ -595,6 +595,8 @@ class _SessionMixin:
             if isinstance(content, str):
                 message["content"] = without(content)
         self._session_title = without(self._session_title)
+        # The text of _last_user_request; assigning that counts a new request.
+        self.__dict__["_last_user_request_text"] = without(self.__dict__.get("_last_user_request_text", ""))
         for name in ("_pinned_requests", "_durable_notes", "_pending_undo_notes"):
             self.__dict__[name] = [without(text) for text in self.__dict__.get(name, ())]
         self.set_todos([{**t, "text": without(t["text"])} for t in self.get_todos()])

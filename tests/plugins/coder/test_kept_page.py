@@ -11,6 +11,7 @@ from localm.plugins.coder import kept_page
 from localm.plugins.coder.backends import anthropic_api
 from localm.plugins.coder.backends.record import ProviderRecord
 from localm.plugins.coder.parser import ToolCall
+from localm.plugins.coder.session_tests import keep_fixing_request
 from localm.plugins.coder.sessions import CoderSession
 
 
@@ -160,6 +161,7 @@ def test_what_the_user_has_forgotten_is_in_no_kept_step(open_session, monkeypatc
                    "call_id": "c9"})
     session._push({"type": "history", "role": "user", "text": "user"})
     session.agent._session_title = "my dog is Rex"
+    session.agent._last_user_request = "my dog is Rex"
     session.agent._pinned_requests = ["my dog is Rex"]
     session.agent._durable_notes = ["my dog is Rex"]
     session.agent.set_todos([{"text": "my dog is Rex", "status": "pending"}])
@@ -169,10 +171,13 @@ def test_what_the_user_has_forgotten_is_in_no_kept_step(open_session, monkeypatc
     assert "Rex" in json.dumps(_saved(session)["provider_record"])
     monkeypatch.setattr(session.agent, "_provider_record", lambda: object())
     monkeypatch.setattr(session.agent, "_memory", "")
+    requests = session.agent._user_request_seq
     session.agent._forget_in_history("- my dog is Rex\n- user\n")
+    assert session.agent._user_request_seq == requests, "a skill's limits last until the user's next request"
     whole = session.agent._checkpoint_path.read_text(encoding="utf-8")
     saved = json.loads(whole)["page"]
     assert "Rex" not in whole and "Rex" not in json.dumps(session.history)
+    assert "Rex" not in keep_fixing_request(session.agent._last_user_request)
     assert saved[-2]["args"] == {"note": "[forgotten]", "all": ["[forgotten]"]}
     assert [e["type"] for e in [saved[0], *saved[-2:]]] == ["user", "tool_call", "history"]
     assert saved[-1]["role"] == "user"
@@ -352,6 +357,10 @@ def test_the_limit_keeps_whole_tasks_the_newest_first():
     note = {"type": "user", "text": "note", "queued": True}
     noted = kept_page.kept([*task("e", 50), note, *task("f", 1)[1:]], 5 * size)
     assert noted[1]["text"] == "e" and noted[2]["type"] == "tool_call" and note in noted[3:]
+    click = {"type": "keep_fixing", "id": None, "started": True}
+    fixed = kept_page.kept([*task("e", 5), click, *task("f", 3)[1:]], int(1.9 * size))
+    shown = [e["text"] for e in fixed if e["type"] == "user"]
+    assert fixed[0] == {"type": "earlier"} and shown == ["e", "Keep fixing"]
     huge = [{"type": "user", "text": "big"}, {"type": "tool_call", "tool": "write_file", "args": {"content": "x" * 999}, "call_id": "h"},
             {"type": "tool_result", "tool": "write_file", "call_id": "h", "ok": True}, {"type": "final", "ok": False}]
     assert kept_page.kept(huge, 500) == [{"type": "earlier"}, huge[0], {"type": "final", "ok": False}]

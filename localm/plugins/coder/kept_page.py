@@ -112,7 +112,8 @@ def kept(events: list[dict], limit: int = KEPT_MAX, cut: bool = False) -> list[d
         start -= 1
     if start == 0 and not cut:
         return drawn
-    tasks = [i for i, e in enumerate(drawn) if e["type"] == "user" and not e.get("queued")]
+    tasks = [i for i, e in enumerate(drawn)
+             if e["type"] == "user" and not (e.get("queued") or e.get("keep_fixing"))]
     whole = [i for i in tasks if i >= start]
     rest = drawn[whole[0]:] if whole else [*(drawn[i] for i in tasks[-1:]), *drawn[start:]]
     # Without the results whose call is not kept.
