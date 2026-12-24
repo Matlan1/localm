@@ -266,7 +266,7 @@ def test_a_redirect_is_followed_as_a_browser_follows_it(monkeypatch, status, met
         return None
     monkeypatch.setattr(netgate, "decide_async", allowed)
     sess = bsession.BrowserSession("t-redirect")
-    route = _Route((status, "/home"), (302, "/end"), (200, None))
+    route = _Route((status, "/home"), (307, "/end"), (200, None))
     plain: list = []
 
     async def without_the_form(url, **kw):
