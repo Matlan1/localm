@@ -18,9 +18,9 @@ test("the note is shown in the GUI's language and the failure text stays", async
   window.fetch = (url) => Promise.resolve({
     ok: true, status: 200, json: async () => (String(url).includes("/i18n/de.json") ? de : {}), text: async () => "",
   });
-  await runScript(window, "window.__apply = applyLanguage; window.__en = I18N_EN; window.__toast = toast;");
+  await runScript(window, "window.__apply = applyLanguage; window.__list = REMEDIES.list; window.__toast = toast;");
   await window.__apply("de");
-  const note = window.__en["models.bundledCodeNote"];
+  const note = `${window.__list.find((r) => r.to === "models.bundledCodeNote").says[0]}.`;
   window.__toast(`It broke. ${note}`, true);
   const text = window.document.getElementById("toast").textContent;
   assert.equal(text, `It broke. ${de["models.bundledCodeNote"]}`);

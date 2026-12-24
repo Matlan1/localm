@@ -12,6 +12,7 @@
 // --- ES module imports ---
 import { $, authHeaders, toast } from "./helpers.js";
 import { I18N_EN } from "./i18n-en.js";
+import { pageText } from "./remedies.js";
 
 /* ================================================================ */
 /*  Language registry                                                */
@@ -44,11 +45,16 @@ let _catalog = {};
 
 export function currentLanguage() { return _language; }
 
-/** Substitute {name} placeholders from `params`. An unknown placeholder is
- *  left as written. */
+// The placeholders that carry a message of the server.
+const SERVER_TEXT = new Set(["message", "error", "reason", "detail", "note", "status"]);
+
+/** Substitute {name} placeholders from `params`, a message of the server as
+ *  pageText() says it. An unknown placeholder is left as written. */
 function interpolate(text, params) {
-  return text.replace(/\{(\w+)\}/g, (whole, name) =>
-    (Object.prototype.hasOwnProperty.call(params, name) ? String(params[name]) : whole));
+  return text.replace(/\{(\w+)\}/g, (whole, name) => {
+    if (!Object.prototype.hasOwnProperty.call(params, name)) return whole;
+    return SERVER_TEXT.has(name) ? pageText(params[name]) : String(params[name]);
+  });
 }
 
 /**
