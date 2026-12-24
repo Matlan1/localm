@@ -580,7 +580,7 @@ export function isActivityBusy() {
   return _activityOps.some((op) => op.status === "running");
 }
 
-// What the page calls each kind of work. A kind without an entry shows the server's own words.
+// The page's name for each kind of work the server lists without a label.
 const _WORK = {
   "pull": "activity.work.pull", "model-convert": "activity.work.convert", "remove": "activity.work.remove",
   "model-scan": "activity.work.scan", "embedding-warmup": "activity.work.embedStart",
@@ -589,23 +589,34 @@ const _WORK = {
   "rag-reembed": "activity.work.ragRenew", "rag-repair": "activity.work.ragRepair",
   "imagine": "activity.work.image", "music": "activity.work.music", "video": "activity.work.video",
   "speak": "activity.work.speak", "voice-model-download": "activity.work.voiceDownload",
-  "browser": "activity.work.browser", "browser-download": "activity.work.browserDownload",
-  "comfy-setup": "activity.work.comfySetup", "comfy-update": "activity.work.comfyUpdate",
-  "runtime-update": "activity.work.runtime", "setup-card": "activity.work.setupCard",
 };
-// The server's labels that name a thing: what stands before its name.
+// The page's name for each label the server gives.
+const _WORK_LABELS = {
+  "Model scan": "activity.work.scanModels", "System diagnostics": "activity.work.diagnostics",
+  "Browser session": "activity.work.browser", "Browser session view": "activity.work.browserView",
+  "Agent browser view": "activity.work.browserAgentView", "Download the browser": "activity.work.browserDownload",
+  "ComfyUI setup": "activity.work.comfySetup", "ComfyUI update": "activity.work.comfyUpdate",
+  "llama.cpp runtime setup": "activity.work.runtime", "llama.cpp runtime update": "activity.work.runtimeUpdate",
+  "setup for the graphics card": "activity.work.setupCard",
+};
+// Labels that end in the name of a thing: what stands before the name.
 const _WORK_NAMED = {
   "Model pull": "activity.work.pullNamed", "Register": "activity.work.registerNamed",
   "Convert": "activity.work.convertNamed", "Speak with": "activity.work.speakNamed",
 };
 
+// A label the page does not know, such as the name of a scheduled job or a
+// note, is shown as it is.
 function activityLabel(op) {
-  if (!op) return t("activity.work.other");
-  if (op.label && (op.note || op.kind === "scheduled-job")) return op.label;
-  const [, what, name] = /^(Model pull|Register|Convert|Speak with) (.+)$/s.exec(op.label || "") || [];
+  const label = (op && op.label) || "";
+  if (!label) {
+    const kind = op && op.kind;
+    return _WORK[kind] ? t(_WORK[kind]) : kind || t("activity.work.other");
+  }
+  if (op.note || op.kind === "scheduled-job") return label;
+  const [, what, name] = /^(Model pull|Register|Convert|Speak with) (.+)$/s.exec(label) || [];
   if (name) return t(_WORK_NAMED[what], { name });
-  if (_WORK[op.kind]) return t(_WORK[op.kind]);
-  return op.label || op.kind || t("activity.work.other");
+  return _WORK_LABELS[label] ? t(_WORK_LABELS[label]) : label;
 }
 
 function activityStateText(op) {

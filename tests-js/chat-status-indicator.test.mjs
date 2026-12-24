@@ -259,7 +259,7 @@ test("updateStatusIndicator localizes the load-beside status from its args, with
     window.updateStatusIndicator(body, BESIDE_EN, "loading_beside", { model: "b", resident: "'a'" });
     const ind = body.querySelector(".msg-status-indicator");
     const label = ind.querySelector(".status-text").textContent;
-    assert.equal(label, "„b“ wird neben 'a' geladen, das nicht entladen werden konnte: Es ist nicht genug " +
+    assert.equal(label, "„b“ wird zusätzlich zu 'a' geladen. Entladen ließ sich nichts davon: Es ist nicht genug " +
       "Grafikspeicher frei, daher läuft ein Teil auf dem Prozessor (langsamer)…");
     assert.ok(ind.classList.contains("st-warn"), "loading_beside uses the warning style");
 
@@ -290,7 +290,7 @@ test("a status delta's args reach the localized label during a reply", async () 
 
   await window.runCompletion({ id: "c_test", title: "t", messages: [{ role: "user", content: "hello" }] });
 
-  assert.match(label, /^„b“ wird neben 'a' geladen/);
+  assert.match(label, /^„b“ wird zusätzlich zu 'a' geladen/);
 });
 
 test("statusLabel keeps the server text when a status code's args are missing", async () => {

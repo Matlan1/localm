@@ -473,37 +473,49 @@ test("showActivityDetails: the modal notes staleness once reads have failed 3 ti
   assert.match(modalBody.textContent, /Download a model/, "the last known op list is still shown below the notice");
 });
 
-test("every kind of work the server starts has a name on the page, in the language of the page", async () => {
-  const kinds = [...new Set(serverSources().flatMap((py) =>
-    [...py.matchAll(/\b(?:start_fn|start_cli)\(\s*"([a-z][a-z-]+)"/g)].map(([, kind]) => kind)))];
-  assert.ok(kinds.length > 15, `found ${kinds.length} kinds`);
-  const ops = kinds.map((kind, i) => ({ id: `j${i}`, kind, status: "done" }));
-  const { fetchImpl } = makeActivityFetch([ops]);
+const shownNames = async (ops) => {
+  const { fetchImpl } = makeActivityFetch([ops.map((op, i) => ({ id: `j${i}`, status: "done", ...op }))]);
   const { window: win } = loadAppWithPages({ fetchImpl });
   await tick(); await tick(); await tick();
   win.showActivityDetails();
-  const names = [...win.document.querySelectorAll("#modal-body .job-name")].map((n) => n.textContent);
-  assert.equal(names.length, kinds.length);
-  assert.deepEqual(kinds.filter((kind, i) => names[i] === kind), [], "add them to _WORK in models-sidebar.js");
+  return [...win.document.querySelectorAll("#modal-body .job-name")].map((n) => n.textContent);
+};
+
+test("every kind and label of work the server starts has a name on the page", async () => {
+  const starts = serverSources().flatMap((py) => [...py.matchAll(
+    /\b(?:start_fn|start_cli|_start_view_job)\(((?:[^()]|\((?:[^()]|\([^()]*\))*\))*)\)/g)].map(([, args]) => args));
+  const kinds = [...new Set(starts.filter((args) => !/label/.test(args))
+    .flatMap((args) => /^\s*"([a-z][a-z-]+)"/.exec(args)?.[1] ?? []))];
+  const labels = [...new Set(starts.flatMap((args) =>
+    [...args.replace(/^\s*"[^"]*"/, "").replace(/f"[^"]*"/g, "").replace(/\[[^\]]*\]|result_path=[^,]*/g, "")
+      .matchAll(/"([A-Za-z][\w.]* [^"]+)"/g)].map(([, label]) => label)))]
+    .filter((label) => !/^(?:watching |browser ready)/.test(label));
+  assert.ok(kinds.length > 10 && labels.length > 8, JSON.stringify([kinds, labels]));
+  const names = await shownNames([...kinds.map((kind) => ({ kind })), ...labels.map((label) => ({ kind: "x", label }))]);
+  assert.deepEqual([...kinds, ...labels].filter((server, i) => names[i] === server && server !== "Browser session"), [],
+    "add them to _WORK or _WORK_LABELS in models-sidebar.js");
 });
 
-for (const [op, name] of [
-  [{ kind: "pull", label: "Model pull org/some model" }, "Download org/some model"],
-  [{ kind: "pull", label: "Register D:/models/a.gguf" }, "Add D:/models/a.gguf"],
-  [{ kind: "model-convert", label: "Convert a" }, "Convert a"],
-  [{ kind: "speak", label: "Speak with Kokoro" }, "Read aloud with Kokoro"],
-  [{ kind: "comfy-update", label: "ComfyUI update" }, "Update ComfyUI"],
-  [{ kind: "scheduled-job", label: "Register the letters" }, "Register the letters"],
-  [{ kind: "something-new", label: "Something new" }, "Something new"],
-  [{}, "Task"],
-]) {
-  test(`activity: ${JSON.stringify(op)} reads "${name}"`, async () => {
-    const { fetchImpl } = makeActivityFetch([[{ id: "j1", status: "running", ...op }]]);
-    const { window: win } = loadApp({ fetchImpl });
-    await win.pollActivity();
-    assert.equal(win.document.getElementById("activity-pill").textContent, name);
-  });
-}
+test("each thing the activity window lists has the name of what it is", async () => {
+  const cases = [
+    [{ kind: "pull", label: "Model pull org/some model" }, "Download org/some model"],
+    [{ kind: "pull", label: "Register D:/models/a.gguf" }, "Add D:/models/a.gguf"],
+    [{ kind: "model-convert", label: "Convert a" }, "Convert a"],
+    [{ kind: "speak", label: "Speak with Kokoro" }, "Read aloud with Kokoro"],
+    [{ kind: "comfy-update", label: "ComfyUI update" }, "Update ComfyUI"],
+    [{ kind: "runtime-update", label: "llama.cpp runtime update" }, "Update llama.cpp"],
+    [{ kind: "runtime-update", label: "llama.cpp runtime setup" }, "Install llama.cpp"],
+    [{ kind: "model-scan" }, "Look for ComfyUI models"],
+    [{ kind: "model-scan", label: "Model scan" }, "Check the models"],
+    [{ kind: "browser", label: "Agent browser view" }, "View of the coder's browser"],
+    [{ kind: "scheduled-job", label: "Register the letters" }, "Register the letters"],
+    [{ kind: "scheduled-job", label: "Model scan" }, "Model scan"],
+    [{ kind: "something-new", label: "Something new" }, "Something new"],
+    [{ kind: "imagine", label: "A private ComfyUI job was cut off (id 7)" }, "A private ComfyUI job was cut off (id 7)"],
+    [{}, "Task"],
+  ];
+  assert.deepEqual(await shownNames(cases.map(([op]) => op)), cases.map(([, name]) => name));
+});
 
 test("a running operation in the phase 'queued' is shown as queued, in the pill and the list", async () => {
   const { fetchImpl } = makeActivityFetch([
