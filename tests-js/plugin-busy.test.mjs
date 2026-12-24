@@ -76,9 +76,9 @@ test("a failed catalog load replaces the loading line with the error", async () 
   assert.doesNotMatch(text, /Loading plugins/);
 });
 
-for (const [label, workingLabel] of [
-  ["Disable", "Disabling…"],
-  ["Refresh", "Refreshing…"],
+for (const [label, workingLabel, done] of [
+  ["Disable", "Disabling…", "is off"],
+  ["Refresh", "Refreshing…", "is refreshed"],
 ]) {
   test(`${label} on an installed plugin disables the button and shows "${workingLabel}" while the request runs`, async () => {
     const { win, g } = await renderedCatalog([plugin()]);
@@ -93,7 +93,7 @@ for (const [label, workingLabel] of [
     await tick();
     g.gates.list.splice(0).forEach((r) => r());
     await tick(20);
-    assert.equal(win.document.getElementById("toast").textContent, "Images (image): done");
+    assert.equal(win.document.getElementById("toast").textContent, `Images (image) ${done}.`);
   });
 }
 

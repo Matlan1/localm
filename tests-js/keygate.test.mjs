@@ -205,7 +205,7 @@ test("NET-1 onboarding: the guided cert-install step + per-platform help render 
   assert.match(help.textContent, /iOS|iPadOS/, "includes the iOS trust steps");
   const titles = [...window.document.querySelectorAll(".onboard-step-title")]
     .map((e) => e.textContent);
-  assert.ok(titles.some((t) => /Trust this device/.test(t)), "cert step titled");
+  assert.ok(titles.some((t) => /Trust LocaLM's certificate on this device/.test(t)), "cert step titled");
   assert.ok(titles.some((t) => /Enter your API key/.test(t)), "key-entry step titled");
 });
 

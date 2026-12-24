@@ -40,7 +40,7 @@ const videoGallery = createGallery({
   },
 
   buildPreview: videoPreview,
-  buildDetailPreview: playerDetail("video", "video.mediaWhat"),
+  buildDetailPreview: playerDetail("video", "video.playFailed", "video.loadFailed"),
   caption: (item) => (item.meta?.prompt
     ? item.meta.prompt.slice(0, 60)
     : `${item.name} · ${(item.size_bytes / MIB).toFixed(1)} MB`),
@@ -364,7 +364,7 @@ async function runVideoJob(start) {
       const player = document.createElement("video");
       player.controls = true;
       player.style.width = "100%";
-      reportMediaLoadFailure(player, t("video.mediaWhat"));
+      reportMediaLoadFailure(player, "video.playFailed");
       player.dataset.downloadName = end.result;
       player.src = await fetchImageURL(
         "/api/video/file/" + encodeURIComponent(end.result));

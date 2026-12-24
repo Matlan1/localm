@@ -238,6 +238,7 @@ The header `X-Localm-Model-Routing` is there when a request moved or the model l
 | `gaps` | What the requested model lacks: `absent`, or `unknown` when it was never inspected |
 | `unmet` | What the answering model still lacks |
 | `suggested`, `ask_reason` | A better model that was not used, and why |
+| `evicts`, `configured_layers`, `disk_read_gb` | The figures behind `ask_reason`: the loaded models it would unload, the GPU layers its setting allows, and the GB it would read from disk while answering |
 | `accepted` | `true` when `route_without_asking` used it |
 | `fit` | How the model fits: `resident`, `gpu`, `experts_in_ram`, `partial`, `cpu_only`, `unsized` or `disk` |
 | `load_errors`, `skipped`, `note` | Models that failed to load, or were left out because they failed before |
@@ -364,7 +365,7 @@ While a reply is prepared, a stream sends chunks whose `delta` has `status` (a t
 |---|---|---|
 | `waiting` | Other requests are running on this model | |
 | `loading_model` | The model is loading | |
-| `loading_routed` | Another model loads for this request, because the current one lacks something | `model`, `current`, `needs` |
+| `loading_routed` | Another model loads for this request, because the current one lacks something | `model`, `current`, `needs` (words), `caps` (names, comma-separated) |
 | `loading_beside` | It loads beside models that could not be unloaded, so part of it runs on the processor | `model`, `resident` |
 | `load_degraded` | It runs partly on the processor or from disk, so it is slow | `model`, `offloaded`, `total` |
 | `compacting` | Older messages are being summarised | |

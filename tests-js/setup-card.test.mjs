@@ -47,7 +47,7 @@ test("a card that is not used: why, what the setup costs, and one button", async
     assert.match(text, /Your RX 9070 XT is not used/);
     assert.match(text, /LocaLM was set up for an NVIDIA card\. Models run on the processor, which is much slower\./);
     assert.match(text, /the runtime for models \(about 0\.6 GB\) and PyTorch for HuggingFace models \(2 GB or more\)\./);
-    assert.match(text, /Main GPU goes back to automatic\. Models, chats and all other settings stay\./);
+    assert.match(text, /Main GPU goes back to "Automatic"\. Models, chats and all other settings stay\./);
     assert.deepEqual(buttons(p.box(id)), ["Set up for this card", "Not now"]);
   }
   await p.press("Set up for this card");

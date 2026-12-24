@@ -225,6 +225,15 @@ class TestUrlPullRecord:
         monkeypatch.setattr("localm.netpolicy.pinned_request", _Server(BODY, etag='"v2"'))
         assert pending_pulls.check_upstream(rec)["changed"] is True
 
+    def test_a_source_that_cannot_be_compared_is_not_reported_as_different(self, home, monkeypatch):
+        monkeypatch.setattr("localm.netpolicy.pinned_request", _Server(BODY, etag='"v2"'))
+        rec = {"source": "url", "url": URL, "parts": [{}]}
+        check = pending_pulls.check_upstream(rec)
+        assert (check["changed"], check["compared"]) == (True, False)
+        check = pending_pulls.check_upstream({**rec, "parts": [{"etag": '"v1"'}]})
+        assert (check["changed"], check["compared"]) == (True, True)
+        assert pending_pulls.check_upstream({**rec, "sha256": "0" * 64})["changed"] is None
+
     def test_dismiss_hides_it_and_keeps_its_data(self, home, monkeypatch):
         monkeypatch.setattr("localm.netpolicy.pinned_request",
                             _Server(BODY, stop_after=1500))

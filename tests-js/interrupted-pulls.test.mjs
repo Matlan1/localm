@@ -89,12 +89,26 @@ test("Resume of a changed source asks, and Download again sends fresh", async ()
   const started = win.startResume(DL);
   for (let i = 0; i < 5; i++) await tick();
   const modal = win.document.getElementById("modal-body");
-  assert.match(modal.textContent, /changed at the source/);
+  assert.match(modal.textContent, /has changed since this download began/);
   const again = [...modal.querySelectorAll("button")].find((b) => b.textContent === "Download again");
   again.click();
   const data = await started;
   assert.equal(data.job_id, "j1");
   assert.deepEqual(posts.map((p) => p.body.fresh), [false, true]);
+});
+
+test("a source that cannot be compared is not called changed", async () => {
+  const { fetchImpl } = makeFetch(
+    () => ({ downloads: [DL], orphans: [] }),
+    () => ({ ok: true, body: { status: "changed", compared: false, detail: "", spec: DL.spec } }));
+  const { window: win } = loadApp({ fetchImpl });
+  const started = win.startResume(DL);
+  for (let i = 0; i < 5; i++) await tick();
+  const modal = win.document.getElementById("modal");
+  assert.match(modal.textContent, /cannot tell whether the model is still the same/);
+  assert.match(modal.textContent, /does not say whether .* has changed/);
+  [...modal.querySelectorAll("button")].find((b) => b.textContent === "Cancel").click();
+  assert.equal(await started, null);
 });
 
 test("Resume of a changed source that is declined starts nothing", async () => {
