@@ -19,7 +19,7 @@ from localm.textnorm import split_think
 from tests.test_compaction_summariser import _llama_with_template
 from tests.test_exllama_plugin import EXL3_QUANT, _model_dir, _worker, fakes  # noqa: F401
 from tests.test_openai_chat_conformance import home  # noqa: F401
-from tests.test_saved_samplers import ASK, HI, TOOL, _engine, _posted
+from tests.test_saved_samplers import ASK, HI, _engine, _posted
 from tests.test_samplers import _served
 
 CHATML = "<|im_start|>user\nhi<|im_end|>\n<|im_start|>assistant\n"

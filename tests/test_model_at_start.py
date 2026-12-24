@@ -226,5 +226,5 @@ def test_the_double_click_chat_takes_it_too(models, setting, picked):
     code = re.search(r'-c "(from localm\.config import.*?)"`', (REPO / "localm.bat").read_text()).group(1)
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
-        exec(code, {})
+        exec(code, {})  # noqa: S102
     assert out.getvalue().strip() == picked
