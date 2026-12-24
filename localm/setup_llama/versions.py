@@ -416,9 +416,9 @@ def _latest_tag_for(backend: str) -> str:
     if tags:
         return tags[0]
     own = machine_release_tag(backend)
-    console.print(f"[yellow]None of llama.cpp's most recent releases has a build for "
-                  f"{backend} on Linux. Installing {own}, the build localm ships for it, "
-                  "instead - rerun later for upstream's newest.[/yellow]")
+    console.print(f"[yellow]No recent llama.cpp release with a {backend} build for Linux "
+                  f"was found. Installing {own}, the build localm ships for it, instead - "
+                  "rerun later for upstream's newest.[/yellow]")
     return own
 
 

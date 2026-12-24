@@ -630,11 +630,14 @@ def _check_llama_asset_checksums(now):
 
 
 _HIP_LINUX_NAME = "Linux ROCm llama.cpp build"
+# Days, as scripts/check_llama_pin.py's DEFAULT_MAX_AGE_DAYS.
+_HIP_LINUX_TOLERANCE_DAYS = 7
 
 
 def _check_hip_linux_source(now):
     """The llama.cpp release the Linux hip backend installs against the newest release
-    that has a Linux ROCm archive. A newer release without one does not count."""
+    that has a Linux ROCm archive, aged by the days between the two like the llama.cpp
+    pin. A newer release without such an archive does not count."""
     name, group, advancer = _HIP_LINUX_NAME, "llama", "by hand: read hip_sdk.HIP_LINUX_CHIPS again"
     pins, pinned = "localm/setup_llama/pins.py", ""
     try:
@@ -654,12 +657,19 @@ def _check_hip_linux_source(now):
                 and any("bin-ubuntu-rocm" in str(a.get("name")) for a in rel.get("assets") or [])):
             newer.append((int(tag[1:]), tag, date))
     row = Row(name=name, status=CURRENT, pinned=pinned, latest=pinned, days=0,
-              tolerance=DEFAULT_TOLERANCE_DAYS, advancer=advancer, group=group,
+              tolerance=_HIP_LINUX_TOLERANCE_DAYS, advancer=advancer, group=group,
               detail=f"no newer one among the {len(releases)} newest releases has a Linux ROCm archive")
     if newer:
-        row.latest = max(newer)[1]
-        row.days = max((now - min(date for _n, _t, date in newer)).days, 0)
-        row.status = STALE if row.days > DEFAULT_TOLERANCE_DAYS else BEHIND
+        _n, row.latest, date = max(newer)
+        try:
+            own = _parse_date(_get_json(
+                f"https://api.github.com/repos/{repo}/releases/tags/{pinned}").get("published_at"))
+        except FetchError as e:
+            return _unknown(name, group, advancer, e, pinned)
+        if own is None:
+            return _unknown(name, group, advancer, FetchError("release date unreadable"), pinned)
+        row.days = max((date - own).days, 0)
+        row.status = STALE if row.days > _HIP_LINUX_TOLERANCE_DAYS else BEHIND
         row.detail = f"{len(newer)} newer release(s) have a Linux ROCm archive"
     return row
 

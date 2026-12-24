@@ -985,3 +985,31 @@ def test_the_tag_answers_name_the_build_hip_on_linux_goes_back_to(linux_hip, cap
     linux_hip._apply_version_request(tag, False, "hip", None, None)
     out = capsys.readouterr().out
     assert "b500" in out and "b900" not in out
+
+
+def test_the_fallback_after_a_refused_build_is_the_one_of_hip_on_linux(monkeypatch, linux_hip):
+    sl.set_pinned_tag(sl._TRACK_LATEST)
+    for probe in ("_native_loads_ok", "_native_gpu_loads_ok"):
+        monkeypatch.setattr(sl, probe, lambda: (True, ""))
+    tried = []
+    got = sl._floor_at_pinned_tag("hip", False, "b999", lambda b, c, tag=None: tried.append(tag),
+                                  "layout drift")
+    assert (got, tried) == ((True, "b500"), ["b500"])
+
+
+def test_a_load_error_names_the_release_shipped_for_hip_on_linux(monkeypatch, linux_hip):
+    from localm.inference.backends import gguf
+    from localm.setup_llama import runtime_dir
+    monkeypatch.setattr(runtime_dir, "runtime_in_use",
+                        lambda: {"source": "provisioned", "backend": "hip"})
+    monkeypatch.setattr(runtime_dir, "installed_build", lambda: "b400")
+    assert gguf._runtime_in_use().endswith("this localm ships llama.cpp b500")
+
+
+def test_a_missing_archive_of_the_linux_hip_release_is_reported_as_ours(monkeypatch):
+    import urllib.error
+    from localm.setup_llama import download
+    monkeypatch.setattr(download, "_HIP_LINUX_TAG", "b500")
+    url = "https://github.com/ggml-org/llama.cpp/releases/download/b500/x.tar.gz"
+    said = download._http_error_message(url, urllib.error.HTTPError(url, 404, "Not Found", None, None))
+    assert "b500 is a release localm pins" in said
