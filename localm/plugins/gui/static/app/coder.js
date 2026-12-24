@@ -109,7 +109,10 @@ let _baseTitle = "";
 let _shownPrefix = "";
 let _waitingShown = "";
 
-const asksUser = (s) => !s.closed && pendingConfirms(s).length > 0;
+/** Whether session *s* waits for an answer. The page of a session without an
+ *  events stream is not up to date; what the poll last read is. */
+const asksUser = (s) => !s.closed && (s.streamCtl || s.info.pending_confirm === undefined
+  ? pendingConfirms(s).length > 0 : s.info.pending_confirm);
 
 // A background tab shows that an answer is wanted, from any session, and the
 // lists of sessions show which one asks.
@@ -1082,6 +1085,8 @@ async function _sendConfirmAnswer(s, confirmId, payload) {
     else if (r.status !== 401) toast(t("coder.confirm.answerFailed") + (pageText(detail) || r.statusText), true);
     return false;
   } catch (e) {
+    // The question was answered elsewhere, or its session ended, meanwhile.
+    if (s.closed || !pendingConfirms(s).some((entry) => entry === s.confirmCards.get(confirmId))) return false;
     toast(ctl.signal.aborted ? t("coder.confirm.noReply") : t("coder.confirm.answerFailed") + e.message, true);
     return false;
   } finally {

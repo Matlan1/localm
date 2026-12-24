@@ -257,6 +257,35 @@ test("an answer that gets no reply is ended before the buttons come back, and th
   assert.deepEqual(a.posts[0], a.posts[1], "the same question");
 });
 
+test("an answer without a reply says nothing about a question that is gone meanwhile", async () => {
+  for (const gone of [(a) => a.answer(true), (a) => { a.s.closed = true; }]) {
+    const a = app({ hangs: true });
+    runScript(a.w, `const real = window.setTimeout; window.__late = [];
+      window.setTimeout = (fn, ms, ...x) => (ms === 8000 ? (window.__late.push(fn), 0) : real(fn, ms, ...x));`);
+    a.ask("run_shell", { command: "ls" }).querySelector(".btn-primary").click();
+    gone(a);
+    a.w.__late[0]();
+    await settle();
+    assert.equal(a.toast(), "");
+  }
+});
+
+test("a session without a stream is marked by what the server says, not by its old page", () => {
+  const a = app();
+  const other = { ...a.s, info: { id: "s2", cwd: "/other", pending_confirm: true }, feedEl: a.w.document.createElement("div"), confirmCards: new Map(), pendingCards: [] };
+  a.w.coder.sessions.set("s2", other);
+  const marked = () => /waiting for you/.test(a.w.document.querySelectorAll("#coder-session-list .coder-session-item")[1].textContent);
+  a.w.syncCoderTitle();
+  assert.ok(marked(), "it has no box in the page yet");
+  a.w.handleCoderEvent(other, { type: "confirm_request", confirm_id: "o", tool: "run_shell", args: { command: "ls" } });
+  other.info.pending_confirm = false;
+  a.w.syncCoderTitle();
+  assert.ok(!marked(), "answered elsewhere while it was parked");
+  other.streamCtl = {};
+  a.w.syncCoderTitle();
+  assert.ok(marked(), "with a stream its page is up to date");
+});
+
 test("the lists of sessions show which one asks, whatever it asks, until it is answered", () => {
   for (const [tool, args] of [["run_shell", { command: "ls" }], ["exit_plan_mode", { plan: "x" }], ["turn_limit", { turns: 4, max_turns: 4, extend_by: 4 }]]) {
     const a = app();
