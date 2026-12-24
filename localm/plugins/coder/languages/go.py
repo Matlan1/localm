@@ -12,6 +12,7 @@ GO = Language(
     outline=(("type", rf"^(\s*)type\s+({IDENT})\s+(?:struct|interface)\b"),
              ("function", rf"^(\s*)func\s+(?:\([^)]*\)\s*)?({IDENT})")),
     definition_line=r"^\s*func\s",
+    test_tools=("go",),
 )
 
 LANGUAGES = (GO,)

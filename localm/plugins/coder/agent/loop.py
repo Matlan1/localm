@@ -3978,12 +3978,11 @@ class _LoopMixin:
         run proves something. The verify state is ``inconclusive``, or
         ``passed`` for a command the person set."""
         from ..project_checks import set_by_person
-        from ..testresults import FAILED as TESTS_FAILED
+        from ..testresults import FAILED as TESTS_FAILED, SAID
         self._last_verify_state = ("passed" if set_by_person(self, self.verify_cmd)
                                    else "inconclusive")
-        said = f"no test ran: {why}"
+        said = f"{SAID[state]}: {why}"
         if state == TESTS_FAILED:
-            said = f"tests failed: {why}"
             self._last_test_run = {"state": "failed", "detail": why}
             self._last_test_run_at = time.time()
             self._session_tests.record("run_shell", {"command": label}, self._last_test_run, "")

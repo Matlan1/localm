@@ -2,17 +2,22 @@
 """The programming languages the coder knows, one entry each.
 
 The coder reads a language's endings, project files, version program, grammar,
-declaration patterns and folders from its entry. The package imports nothing
-else from localm.
+declaration patterns and folders from its entry, and what it knows about the
+programs that test and check code from ``testtools.py`` and ``linters.py``. The
+package imports nothing else from localm.
 """
 
 from __future__ import annotations
 
 from . import c_family, dotnet, go, javascript, jvm, partly, python, rust
-from .spec import USES, Language, Lexer
+from .linters import LINTERS
+from .spec import USES, Language, Lexer, Linter, TestTool
+from .testtools import STARTED, TYPED
 
-__all__ = ["ALL", "KNOWN", "USES", "Language", "Lexer", "aliases", "build_files", "by_ending",
-           "endings", "folders", "grammar_names", "grammars", "helping_files", "lexers", "module_roots"]
+__all__ = ["ALL", "KNOWN", "LINTERS", "STARTED", "TEST_TOOLS", "USES", "Language", "Lexer",
+           "Linter", "TestTool", "aliases", "build_files", "by_ending",
+           "endings", "folders", "grammar_names", "grammars", "helping_files", "lexers", "module_roots",
+           "tools_of"]
 
 # Every entry.
 ALL: tuple[Language, ...] = (
@@ -20,6 +25,8 @@ ALL: tuple[Language, ...] = (
     *javascript.LANGUAGES, *go.LANGUAGES, *rust.LANGUAGES, *partly.LANGUAGES)
 # The languages a project can have.
 KNOWN: tuple[Language, ...] = tuple(lang for lang in ALL if not lang.partly)
+# Every program that runs tests.
+TEST_TOOLS: tuple[TestTool, ...] = (*STARTED, *TYPED)
 
 # Folders of version control, editors and build output, on top of each language's own.
 _COMMON_FOLDERS = (".git", ".hg", ".svn", "dist", "build", ".dist", ".idea", ".vscode")
@@ -94,3 +101,9 @@ def folders(use: str = "map", *more: str) -> frozenset[str]:
     left_out = _FOLDERS_LEFT_OUT[use]
     return frozenset(f for f in (*_COMMON_FOLDERS, *(f for lang in ALL for f in lang.folders))
                      if f not in left_out) | frozenset(more)
+
+
+def tools_of(language: str) -> tuple[str, ...]:
+    """The names of the test tools of a language a project can have, the one
+    asked first in front; empty for any other."""
+    return next((lang.test_tools for lang in KNOWN if lang.name == language), ())

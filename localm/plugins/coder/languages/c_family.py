@@ -12,6 +12,7 @@ _OUTLINE = (
     ("function", rf"^()(?!{STATEMENT_START})(?:[A-Za-z_][\w\s\*&:<>,~]*?[\s\*&])?"
                  rf"({IDENT}(?:::~?{IDENT})*)\s*\([^;]*$"),
 )
+_TOOLS = ("cmake", "meson", "make")
 _WITHOUT = {"definition_line": "the general one is used"}
 
 C = Language(
@@ -22,7 +23,7 @@ C = Language(
     helping_files=("Makefile", "makefile", "GNUmakefile", "compile_commands.json"),
     module_of={"CMakeLists.txt": ("CMakeLists.txt",)},
     version_program=(("--version",), r"(?:gcc|clang|cc|GCC)[^\n]*?(\d+\.\d+(?:\.\d+)?)"),
-    outline=_OUTLINE, folders=("build",), without=_WITHOUT,
+    outline=_OUTLINE, folders=("build",), test_tools=_TOOLS, without=_WITHOUT,
 )
 
 _CPP_FILES = (".cpp", ".cc", ".cxx", ".hpp", ".hh", ".hxx")
@@ -32,7 +33,7 @@ CPP = Language(
             "reminded": (".cc", ".cxx", ".hh", ".hxx"), **left_out(_CPP_FILES, *NO_TESTS)},
     grammar="cpp", lexer=_LEXER,
     version_program=(("--version",), r"(?:g\+\+|clang|c\+\+|GCC)[^\n]*?(\d+\.\d+(?:\.\d+)?)"),
-    outline=_OUTLINE,
+    outline=_OUTLINE, test_tools=_TOOLS,
     without={**_WITHOUT, "project_files": "shares C's build files"},
 )
 

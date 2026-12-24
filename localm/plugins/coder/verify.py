@@ -163,16 +163,16 @@ def run_verify(command: VerifyCommand, work_dir: Path,
 def unproven(command: VerifyCommand, code: int, output: str) -> tuple[str, str]:
     """``(state, reason)`` for a check that ended with exit code 0 and proves
     nothing: ``testresults.NONE`` when no test ran, ``testresults.FAILED`` when
-    tests failed and the project's build lets that pass. ``("", "")`` for any
-    other result."""
+    tests failed and the project's build lets that pass, ``testresults.UNSURE``
+    when the output casts doubt on it. ``("", "")`` for any other result."""
     from .testcalls import all_skipped, runner_call
-    from .testresults import FAILED, NONE, read_tests, test_program
+    from .testresults import FAILED, NONE, UNSURE, read_run
     if code != 0:
         return "", ""
-    state, why = read_tests(test_program(command), output)
+    state, why = read_run(command, output)
     if all_skipped(output) and runner_call(command if isinstance(command, str) else shlex.join(command)):
         return NONE, reason("skipped")
-    return (state, why) if state in (NONE, FAILED) else ("", "")
+    return (state, why) if state in (NONE, FAILED, UNSURE) else ("", "")
 
 
 def command_text(command: VerifyCommand) -> str:
@@ -297,14 +297,14 @@ def _has_project_check(cwd: Path) -> bool:
     answer is no oracle rather than one that returns 125 on every gated turn. A
     build-tool project whose run would first have to configure a new build
     folder is not a check either (the oracle runs every gated turn)."""
-    from .tools.shell import _detect_test
+    from .tools.shell import _detect_test, _has_js_test_script
     kind, value = _detect_test(cwd)
     if kind in ("cargo", "go"):
         # `cargo test` and `go test ./...` also compile, so they are never vacuous.
         return _runner_available(kind, cwd)
     if kind == "js":
         lock = "yarn" if (cwd / "yarn.lock").exists() else "npm"
-        return _npm_has_test_script(cwd) and _runner_available(lock, cwd)
+        return _has_js_test_script(cwd) and _runner_available(lock, cwd)
     if kind == "python":
         return _has_python_tests(cwd) and _project_pytest_available(cwd)
     if kind == "plan":
@@ -377,20 +377,6 @@ def _log_no_oracle(why: str) -> None:
     import logging
     logging.getLogger(__name__).debug(
         "no verification oracle: %s", why)
-
-
-def _npm_has_test_script(cwd: Path) -> bool:
-    """True when package.json actually defines a ``test`` script.
-
-    File existence is not enough: `npm test` on a package.json without one fails
-    with "missing script: test" on every run, which the model cannot fix."""
-    import json
-    try:
-        data = json.loads((cwd / "package.json").read_text(encoding="utf-8"))
-    except Exception:
-        return False         # unreadable/malformed -> no evidence, not a check
-    scripts = data.get("scripts")
-    return isinstance(scripts, dict) and bool(scripts.get("test"))
 
 
 def _has_python_tests(cwd: Path) -> bool:
