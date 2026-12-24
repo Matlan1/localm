@@ -549,7 +549,7 @@ SHIPPED_SCRIPTS = frozenset(f"scripts/{name}" for name in (
     "setup_failure.py", "update_gate.bat", "update_gate.pyw", "update_gate.sh", "update_watchdog.py",
     "verify_release.py"))
 #: The files of tests/ that belong to the internal tools.
-_TOOL_HELPERS = ("tests/_shard.py", "tests/_text_answers.py", "tests/_tree_walks.py")
+_TOOL_HELPERS = ("tests/_shard.py", "tests/_tree_walks.py")
 #: The scan that checks the scripts and the tests themselves.
 _TOOL_SCANS = frozenset({"tests/test_tree_scanners_registered.py"})
 #: Opens the reason of a test file selected by a change that tool_change() accepts:
