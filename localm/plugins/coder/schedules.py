@@ -14,6 +14,8 @@ import threading
 from pathlib import Path
 from typing import Callable, Optional
 
+from localm.audit import mode_writes
+
 MIN_MINUTES = 15
 PER_SESSION = 5
 IN_ALL = 20
@@ -152,13 +154,12 @@ def when(job) -> dict:
 
 def _paid_by(job) -> Optional[str]:
     """The company whose model reviews *job*'s changes for money, or None."""
-    from localm.audit import SessionMode
     from localm.config import load_config
 
     from .providers import PROVIDERS
     runner = _jobs("runner")
     if (runner.reviewer_key_source(job) is None
-            or runner.coder_mode(job, Path(job.cwd)) == SessionMode.PRIVACY):
+            or not mode_writes(runner.coder_mode(job, Path(job.cwd)))):
         return None
     return PROVIDERS[str(load_config().get("coder_reviewer")).strip().lower()].label
 
@@ -173,7 +174,7 @@ def facts(job, stored: bool) -> dict:
     return {
         "id": job.id, "name": job.name, "task": job.prompt, "folder": job.cwd,
         "scope": job.scope, "programs": job.allow_shell, "when": when(job),
-        "paid": _paid_by(job), "private": job.session_mode == "privacy",
+        "paid": _paid_by(job), "private": not mode_writes(job.session_mode),
         "stored": stored, "on": job.enabled, "ran_at": store.ran_at(job),
         "next_run": _jobs("scheduler").next_run(job) if job.enabled else None,
         "running": max(0, int(time.time() - ((job.claim or {}).get("at") or time.time())))
@@ -213,7 +214,6 @@ class Schedules:
     def propose(self, agent, name, task, times, programs=False) -> tuple:
         """Set up a job for *agent*'s folder at *times* (:func:`time_line`) that is off. Returns ``(job, new)``; *new*
         is False when the same job was there already. Raises :class:`Refused`."""
-        from localm.audit import SessionMode
         if agent.dry_run or agent.patch_mode:
             raise Refused("This session changes nothing itself, so nothing is scheduled.")
         if not jobs_active():
@@ -241,7 +241,7 @@ class Schedules:
                   by_coder=True, waiting="new", session_mode=agent.mode.value)
         with self._lock:
             try:
-                if agent.mode == SessionMode.PRIVACY:
+                if not mode_writes(agent.mode):
                     saved = self._check(job, _store().list()) or job
                     if saved is job:
                         self._unsaved[job.id] = job

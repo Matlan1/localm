@@ -398,3 +398,12 @@ def test_a_terminal_session_offers_it_when_somebody_answers(proj, monkeypatch, e
     result = CliRunner().invoke(_main.main, ["-m", "stub-model", "--cwd", str(proj), *extra])
     assert isinstance(result.exception, Built), (result.output, result.exception)
     assert ("schedule_job" not in built[0].disabled_tools) is offered
+
+
+@pytest.mark.parametrize("mode, writes", [
+    (SessionMode.LOG, True), ("full", True), (SessionMode.PRIVACY, False), ("privacy", False),
+    ("nonsense", False), (None, False),
+])
+def test_only_a_known_mode_that_records_writes(mode, writes):
+    from localm.audit import mode_writes
+    assert mode_writes(mode) is writes

@@ -1074,7 +1074,7 @@ The agent auto-starts `localm serve` when needed and plans with tool calls: read
 
 ### Built-in tools
 
-The agent ships 49 built-in tools. "Confirms" means the agent stops and asks
+The agent ships 50 built-in tools. "Confirms" means the agent stops and asks
 before running it by default; "Restricted" means a shared, non-owner session may
 use it at all. The GUI coder has the same set except `ask_user`, which only the
 terminal offers; its plan-mode tools work through the plan card (see [gui.md](gui.md)).

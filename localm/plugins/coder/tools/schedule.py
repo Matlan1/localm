@@ -33,7 +33,8 @@ def tool_schedule_job(cwd: Path, name=None, task=None, when=None, programs=False
         return ToolResult.success(
             "This job is set up already and it is on. Nothing more to do for it."
             if job.enabled else "This job is set up already. " + _DONE)
-    if job.session_mode == "privacy":
+    from localm.audit import mode_writes
+    if not mode_writes(job.session_mode):
         said = ("Set up. The user sees a card; the job is saved only when they turn it on. "
                 + _DONE)
     else:
