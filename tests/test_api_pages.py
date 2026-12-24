@@ -59,11 +59,12 @@ def test_every_inline_script_of_docs_carries_the_nonce_of_its_policy(app):
 
 def test_the_files_of_docs_are_served(app):
     client = TestClient(app)
-    for address, (file, media_type) in DOCS_FILES.items():
+    for address, media_type in (("/docs/swagger-ui.js", "text/javascript"),
+                                ("/docs/swagger-ui.css", "text/css")):
         answer = client.get(address)
         assert answer.status_code == 200, address
         assert answer.headers["content-type"].startswith(media_type)
-        assert answer.content == file.read_bytes()
+        assert answer.content == DOCS_FILES[address][0].read_bytes()
 
 
 def test_redoc_leads_to_docs(app):
