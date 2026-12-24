@@ -20,6 +20,7 @@ from localm.model_manager.registry import rename_model
 from localm.plugins.gui.cli import _select_startup_model
 from localm.plugins.gui.web import attach_gui
 from localm.settings_schema import validate_update
+from tests._tk_root import collect_tk_garbage  # noqa: F401
 from tests.test_model_capabilities import _model_gguf
 from tests.test_openai_chat_conformance import home  # noqa: F401
 

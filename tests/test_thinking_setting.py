@@ -7,7 +7,6 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
-from jinja2.sandbox import ImmutableSandboxedEnvironment
 
 import localm.config as cfg
 from localm.inference.backends.base import reply_opener_of, thinking_prompt
@@ -33,6 +32,10 @@ UNLESS = ("{% if enable_thinking is defined and enable_thinking is false %}"
 SELF = ("{% if enable_thinking is defined and enable_thinking is false %}"
         "{{ '<think>\\n\\n</think>\\n\\n' }}{% endif %}")
 STRIPS = "{{ content.split('</think>')[-1] if '<think>' in content }}"
+
+
+def _jinja(**options):
+    return pytest.importorskip("jinja2.sandbox").ImmutableSandboxedEnvironment(**options)
 
 
 def _set(value):
@@ -164,7 +167,7 @@ def test_a_think_block_is_opened_only_where_the_template_can_switch_it(template,
 def test_gemma4_prompts_equal_the_official_templates_with_thinking_on_and_off():
     folder = Path(__file__).parent / "fixtures" / "gemma4_chat_templates"
     golden = json.loads((folder / "expected.json").read_text(encoding="utf-8"))
-    env = ImmutableSandboxedEnvironment(trim_blocks=True, lstrip_blocks=True)
+    env = _jinja(trim_blocks=True, lstrip_blocks=True)
     for name in golden["expected"]:
         source = (folder / name).read_text(encoding="utf-8")
         for case, messages in golden["cases"].items():
@@ -228,7 +231,7 @@ def _hf(monkeypatch, template, pieces, thinking, **more):
     from tests.test_hf_worker_generate_thread_exception import (
         _drain_with_timeout, _fake_model_and_tokenizer, _make_worker)
     model, tokenizer = _fake_model_and_tokenizer()
-    env = ImmutableSandboxedEnvironment()
+    env = _jinja()
     seen = {}
 
     def render(messages, tokenize=False, add_generation_prompt=True, processor_kwargs=None, **kw):
@@ -281,7 +284,7 @@ def test_hugging_face_with_a_picture():
 
         def apply_chat_template(self, messages, **kw):
             self.seen = kw
-            return CHATML + ImmutableSandboxedEnvironment().from_string(self.chat_template).render(**kw)
+            return CHATML + _jinja().from_string(self.chat_template).render(**kw)
 
     for thinking, end in ((True, OPEN), (False, CLOSED), (None, CLOSED)):
         processor = Processor(ASKED)
@@ -303,7 +306,7 @@ def test_think_tags_that_are_special_tokens_stay_in_a_hugging_face_reply():
 @pytest.mark.parametrize("thinking, end", [(True, OPEN), (False, CLOSED), (None, "")])
 def test_exllama_takes_it_too(tmp_path, fakes, thinking, end):  # noqa: F811
     worker = _worker(_model_dir(tmp_path / "m", EXL3_QUANT), "exl3")
-    env, seen = ImmutableSandboxedEnvironment(), {}
+    env, seen = _jinja(), {}
 
     def render(messages, tokenize=False, add_generation_prompt=True, **kw):
         seen.update(kw)
