@@ -1294,6 +1294,8 @@
   "knowledge.reason.runtimeFolder": "dossier de composants de programmes, non parcouru : {path}",
   "knowledge.reason.scannedPdf": "PDF numérisé, sans couche de texte (nécessite un modèle de vision)",
   "knowledge.reason.skippedFolder": "dossier {name} (non parcouru)",
+  "knowledge.reason.archiveUnderTextName": "archive sous un nom de fichier texte ({suffix})",
+  "knowledge.reason.dataUnderTextName": "données binaires sous un nom de fichier texte ({suffix})",
   "knowledge.reason.underTextName": "{what} sous un nom de fichier texte ({suffix})",
   "knowledge.reason.unreadable": "n'a pas pu être lu",
   "knowledge.intro": "Indexez des dossiers ou des fichiers dans des collections, puis choisissez une collection dans le panneau des paramètres du chat - les réponses s'appuient sur les extraits les plus pertinents ; les extraits utilisés sont listés comme sources sous la réponse. La recherche utilise BM25 (fonctionne toujours hors ligne) ; lorsqu'un modèle d'embeddings est configuré, la recherche sémantique (vectorielle) s'y ajoute. Les collections se trouvent dans le dossier de données de localm, sous <code>rag/</code>.",

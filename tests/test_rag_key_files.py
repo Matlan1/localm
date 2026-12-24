@@ -303,6 +303,35 @@ class TestLook:
         coll.look()
         assert coll.resync()["new_left_out_keys"] is False
 
+    @pytest.mark.parametrize("then", ["changed", "gone"])
+    def test_an_archive_indexed_with_key_files_stays_the_owners(self, coll, docs, then):
+        z = _zip(docs / "b.zip", "a.md", "id_rsa")
+        coll.add_paths([docs])
+        coll.add_paths([z], key_files=True)
+        z.unlink()
+        if then == "changed":
+            _zip(z, "a.md")
+        coll.look()
+        doc = next(d for d in coll.detail()["docs"] if d["path"].endswith("b.zip"))
+        assert doc["only_for_owner"] == "inside" and str(z) in coll._closed_sources()
+        coll.resync(prune_missing=True)
+        assert str(z) not in coll._closed_sources() and "b.zip" not in _left(coll)
+        assert "b.zip" in _names(coll) if then == "changed" else "b.zip" not in _names(coll)
+
+    def test_a_collection_deleted_meanwhile_stays_deleted(self, coll, docs, monkeypatch):
+        import shutil
+        coll.add_paths([docs])
+        real = coll._expand
+
+        def expand(*a):
+            files = real(*a)
+            shutil.rmtree(coll.dir)
+            return files
+        monkeypatch.setattr(coll, "_expand", expand)
+        with pytest.raises(ValueError, match="No such collection"):
+            coll.look()
+        assert not coll.dir.exists()
+
     def test_a_document_a_link_calls_a_key_file_is_closed(self, coll, docs):
         coll.add_paths([docs])
         try:
@@ -1042,8 +1071,9 @@ class TestRoutes:
         log = _post(app, "other", path, **body)
         events = [e["type"] for j in app.state.jobs._jobs.values() for e in j._history]
         assert "left_out" not in events
-        for name in ("b.zip", "new.pem", "x.pem"):
+        for name in ("b.zip", "new.pem", "x.pem", ".env", "passwords.txt", "id_rsa"):
             assert name not in log
+        assert ("not read again" in log) == (path == "repair")
         assert not re.search(r"\d+ files? (with|that look)", log)
 
     def test_another_key_gets_the_same_sentence_with_and_without_key_files(self, app, docs):

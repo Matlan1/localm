@@ -419,7 +419,8 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
         """Look through the indexed folders again and record what they hold that
         this collection does not, indexing nothing. *policy* decides per file as in
         ``add_paths``; a folder it refuses as a whole is looked through without it.
-        A folder that is not available keeps its record. Returns ``left_out()``."""
+        A folder that is not available keeps its record. Returns ``left_out()``. Raises
+        ``ValueError`` when the collection was deleted meanwhile."""
         say = on_progress or (lambda _t, **_: None)
         self._load()
         run, archives = KeyRun(self), []
@@ -439,6 +440,8 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
                     except (ExtractError, OSError) as e:
                         say(f"could not look into {f.name}: {e}")
         with _collection_lock(self.name), self._write_lock("a look", on_progress):
+            if not self.exists():
+                raise ValueError(f"No such collection: {self.name}")
             self._load_reporting(on_progress)
             before = self._left_out_state()
             run.look(self, archives)

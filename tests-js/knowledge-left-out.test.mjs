@@ -18,23 +18,24 @@ const DETAIL = { n_docs: 0, n_chunks: 0, n_roots: 1, docs: [],
 function setup({ detail = DETAIL, jobKeys = [], add = () => ok({ job_id: "j" }), end = "done" } = {}) {
   const calls = [];
   const { window: win } = loadAppWithPages({ fetchImpl: async (url, opts = {}) => {
+    if (opts.method === "DELETE") return ok({ status: "deleted" });
     const route = (String(url).match(/\/api\/rag\/collections\/kb\/([\w-]+)$/) || [])[1];
     if (route && opts.method === "POST") {
       calls.push([route, opts.body ? JSON.parse(opts.body) : null]);
       return add(calls.length);
     }
     if (/\/api\/rag\/collections\/kb$/.test(String(url))) return ok(detail);
-    if (/\/api\/rag\/collections$/.test(String(url))) return ok({ collections: [] });
+    if (/\/api\/rag\/collections$/.test(String(url))) return ok({ collections: [{ name: "kb", n_docs: 1, n_chunks: 1 }] });
     if (String(url).includes("/i18n/de.json")) {
       const text = readFileSync(new URL("../localm/plugins/gui/static/i18n/de.json", import.meta.url), "utf-8");
       return { ok: true, status: 200, json: async () => JSON.parse(text), text: async () => text };
     }
     return ok({});
   } });
-  win.__job = { keys: jobKeys, end };
+  win.__job = { keys: jobKeys, end, lines: ["a line"] };
   runScript(win, `
     streamJob = async (id, onLine, onProgress, onFrame, onEvent) => {
-      if (onLine) onLine("a line");
+      if (onLine) __job.lines.forEach((line) => onLine(line));
       if (onEvent && __job.keys.length) onEvent({ type: "left_out", keys: __job.keys });
       return { status: __job.end };
     };
@@ -94,13 +95,17 @@ test("a refused add keeps the line and its buttons", async () => {
 
 test("many files go in 50 at a time, and a failed part ends it", async () => {
   const left = { ...DETAIL.left_out, keys: Array.from({ length: 120 }, (_, i) => key(`${i}.pem`)) };
-  for (const [end, parts] of [["done", [50, 50, 20]], ["failed", [50]]]) {
+  const start = "Indexing 0.pem, 1.pem, 2.pem, 3.pem, 4.pem, and 115 more into 'kb'…\n";
+  for (const [end, parts, said] of [["done", [50, 50, 20], [start, "Indexing finished"]],
+                                    ["failed", [50], [start, "Indexing failed"]]]) {
     const { win, calls, body, button } = setup({ detail: { ...DETAIL, left_out: left }, end });
     await info(win);
+    runScript(win, "window.__said = []; toast = (text) => { __said.push(text); };");
     button(body, "Add all 120").click();
     await settle();
     await settle();
     assert.deepEqual(calls.map((c) => c[1].paths.length), parts);
+    assert.deepEqual([...win.__said], said);
   }
 });
 
@@ -181,6 +186,31 @@ test("look again is a link beside the date, look now a button without a record",
   await settle();
   assert.match(win.document.getElementById("toast-errors").textContent, /Could not look through the folders: a line/);
   assert.equal(button(body, "Look now").disabled, false);
+  win.__job.end = "done";
+  win.__job.lines = ["loading...", "skipping D:\\gone: the indexed folder is not available", "done: 0"];
+  button(body, "Look now").click();
+  await settle();
+  assert.match(win.document.getElementById("toast-errors").textContent, /skipping D:\\gone: the indexed folder is not available$/);
+});
+
+test("the line follows the language, a repair, and goes with other work or its collection", async () => {
+  const { win, line, button } = setup({ jobKeys: [key(".env")] });
+  runScript(win, 'kbRepairCollection("kb");');
+  await settle();
+  assert.match(line.textContent, /^1 file that looks like a key/);
+  runScript(win, 'window.__p = setLanguage("de");');
+  await win.__p;
+  await settle();
+  assert.match(line.textContent, /^1 Datei, die nach Schlüssel, Passwort oder Zertifikat aussieht/);
+  runScript(win, 'window.__p = setLanguage("en"); paintLeftOutLine("kb", [{ path: "D:\\\\docs\\\\.env" }]); refreshKnowledgePage();');
+  await win.__p;
+  await settle();
+  button(win.document.getElementById("kb-table"), "delete").click();
+  [...win.document.querySelectorAll("#modal-body .btn-danger")][0].click();
+  await settle();
+  assert.equal(line.style.display, "none");
+  runScript(win, 'paintLeftOutLine("kb", [{ path: "D:\\\\docs\\\\.env" }]); downloadReranker(null);');
+  assert.equal(line.style.display, "none");
 });
 
 test("a key the server sends no list to sees no word about it", async () => {
@@ -206,8 +236,8 @@ test("an uploaded archive goes up again with its key files", async () => {
 
 test("an uploaded archive the page no longer has is asked for", async () => {
   const keys = [{ path: "upload:b.zip", members: ["a.pem"] }];
-  const { win, calls, body, button } = setup({
-    detail: { ...DETAIL, n_roots: 0, left_out: { ...DETAIL.left_out, keys, at: null } } });
+  const detail = { ...DETAIL, n_roots: 0, left_out: { ...DETAIL.left_out, keys, at: null } };
+  const { win, calls, body, button } = setup({ detail });
   const picks = async (name) => {
     runScript(win, `pickDeviceFiles = async () => ${JSON.stringify(name ? [{ name, size: 1 }] : [])};`);
     await info(win);
@@ -224,6 +254,14 @@ test("an uploaded archive the page no longer has is asked for", async () => {
   assert.ok(button(body, "Add"), "the Info window is back");
   await picks("");
   assert.deepEqual(calls, []);
+  detail.left_out.keys.push({ path: "upload:c.zip", members: ["c.pem"] });
+  await info(win);
+  button(body, "Add all 2").click();
+  await settle();
+  [...body.querySelectorAll("button")].find((b) => b.textContent === "Cancel").click();
+  await settle();
+  assert.ok(button(body, "Add all 2"), "Cancel ends it, c.zip is not asked for");
+  detail.left_out.keys.pop();
   await picks("b.zip");
   assert.equal(calls[0][0], "upload");
   assert.equal(calls[0][1].key_files, true);

@@ -166,7 +166,11 @@ export async function refreshKnowledgePage() {
             toast(t("knowledge.deleteFailedMsg", { message: e.message }), true);
             return;
           }
-          if (r.ok) { toast(t("knowledge.deleted", { name: c.name })); refreshKnowledgePage(); }
+          if (r.ok) {
+            if (leftOutShown[0] === c.name) paintLeftOutLine("", []);
+            toast(t("knowledge.deleted", { name: c.name }));
+            refreshKnowledgePage();
+          }
           // Show the server's reason.
           else toast((await r.json().catch(() => ({}))).detail
                      || t("knowledge.deleteFailedMsg", { message: r.statusText || r.status }), true);
@@ -278,6 +282,7 @@ const RERANKER_PULL_HINT = `localm pull ${RERANKER_SPEC}`;
  *  streaming its progress into #kb-log, then repaint the Reranking card. */
 export async function downloadReranker(btn) {
   const log = $("kb-log");
+  paintLeftOutLine("", []);
   if (log) { log.style.display = "block"; log.textContent = ""; }
   if (btn) btn.disabled = true;
   try {
@@ -416,6 +421,7 @@ async function applyEmbeddingModel(model) {
   const log = $("kb-embed-log");
   const btn = $("kb-embed-apply");
   log.style.display = "block";
+  paintLeftOutLine("", []);
   log.textContent = t("knowledge.embed.checking", { model }) + "\n";
   if (btn) btn.disabled = true;
   try {
@@ -533,6 +539,7 @@ async function downloadEmbeddingModel() {
   const log = $("kb-embed-log");
   const btn = $("kb-embed-download");
   log.style.display = "block";
+  paintLeftOutLine("", []);
   log.textContent = t("knowledge.embed.download.requesting");
   if (btn) btn.disabled = true;
   try {
@@ -616,6 +623,7 @@ export async function kbAddDocs(name) {
   const log = $("kb-log");
   log.style.display = "block";
   const label = paths.length === 1 ? paths[0] : t("knowledge.itemsCount", { count: paths.length });
+  paintLeftOutLine("", []);
   log.textContent = t("knowledge.indexing.into", { label, name })
     + (embed ? "" : t("knowledge.bm25OnlySuffix")) + "…\n";
   await kbRunAdd(name, paths, embed, log);
@@ -624,8 +632,9 @@ export async function kbAddDocs(name) {
 /** POST the add job. On a 409 needs_consent reply, offer to add the folders to
  *  the allowed list and retry ONCE. reindex=true forces re-embedding of files
  *  that already look unchanged (mtime/size/hash match), which a plain add
- *  skips. keyFiles=true takes the key files too. Returns whether the job ended well. */
-export async function kbRunAdd(name, paths, embed, log, retried = false, reindex = false, keyFiles = false) {
+ *  skips. keyFiles=true takes the key files too. more=true: another part follows, so a
+ *  good end is not announced. Returns whether the job ended well. */
+export async function kbRunAdd(name, paths, embed, log, retried = false, reindex = false, keyFiles = false, more = false) {
   try {
     const r = await fetch(
       `/api/rag/collections/${encodeURIComponent(name)}/add`, {
@@ -643,10 +652,11 @@ export async function kbRunAdd(name, paths, embed, log, retried = false, reindex
       }
       if (!(await kbAppendAllowedRoots(folders))) return false;   // PATCH failed (toasted)
       log.textContent += t("knowledge.addRoots.addedIndexing");
-      return kbRunAdd(name, paths, embed, log, true, reindex, keyFiles);   // retry once
+      return kbRunAdd(name, paths, embed, log, true, reindex, keyFiles, more);   // retry once
     }
     if (!r.ok) throw new Error(data.detail || r.statusText);
     const end = await streamIndexJob(data.job_id, log, name);
+    if (more && end.status === "done") return true;
     toast(end.status === "done" ? t("knowledge.indexing.finished")
                                 : t("knowledge.indexing.status", { status: jobStatusWord(end.status) }),
           end.status !== "done");
@@ -670,6 +680,7 @@ export async function kbReembedCollection(name) {
   if (!(await kbConfirmReembed(name))) return;
   const log = $("kb-log");
   log.style.display = "block";
+  paintLeftOutLine("", []);
   log.textContent = t("knowledge.reembed.log.start", { name });
   try {
     const r = await fetch(
@@ -769,6 +780,7 @@ async function repairWillEmbed() {
 export async function kbRepairCollection(name) {
   const log = $("kb-log");
   log.style.display = "block";
+  paintLeftOutLine("", []);
   log.textContent = t("knowledge.repair.log.start", { name });
   try {
     const post = (body) => fetch(
@@ -787,7 +799,7 @@ export async function kbRepairCollection(name) {
       data = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(data.detail || r.statusText);
     }
-    const end = await streamJobToLog(data.job_id, log);
+    const end = await streamIndexJob(data.job_id, log, name);
     toast(end.status === "done" ? t("knowledge.repair.finished")
                                 : t("knowledge.repair.status", { status: jobStatusWord(end.status) }),
           end.status !== "done");
@@ -876,6 +888,7 @@ export async function uploadAndIndexFiles(name, files, keyFiles = false) {
   const log = $("kb-log");
   log.style.display = "block";
   const label = files.length === 1 ? files[0].name : t("knowledge.filesCount", { count: files.length });
+  if (!keyFiles) paintLeftOutLine("", []);
   log.textContent = t("knowledge.uploading.to", { label, name })
     + (embed ? "" : t("knowledge.bm25OnlySuffix")) + "…\n";
   let payload;
@@ -967,6 +980,7 @@ const uploadedFiles = new Map();
 const fileName = (path) => path.replace(/^upload:/, "").split(/[\\/]/).pop();
 const folderName = (path) => (path.startsWith("upload:")
   ? t("knowledge.leftOut.uploaded") : path.replace(/[\\/][^\\/]*$/, ""));
+const uploadKey = (name, key) => `${name}/${fileName(key.path)}`;
 const countKeys = (keys) => keys.reduce((n, k) => n + (k.members ? k.members.length : 1), 0);
 
 /** The names of left-out key files *keys*: at most five, then how many more. */
@@ -978,9 +992,13 @@ function leftOutNames(keys) {
   return names.join(", ");
 }
 
+/** What the line under the log shows: the collection and its key files. */
+let leftOutShown = ["", []];
+
 /** The line under the log: which key files the last add into *name* left out, with
  *  the way to add them. Hidden when there are none. */
 function paintLeftOutLine(name, keys) {
+  leftOutShown = [name, keys];
   const box = $("kb-left-out");
   box.replaceChildren();
   box.style.display = keys.length ? "" : "none";
@@ -1007,39 +1025,44 @@ async function streamIndexJob(jobId, log, name) {
 async function kbAddLeftOut(name, keys, box) {
   const buttons = [...box.querySelectorAll("button")];
   buttons.forEach((b) => { b.disabled = true; });
+  box.inert = true;   // also the buttons of a folder opened meanwhile
   const uploads = keys.filter((k) => k.path.startsWith("upload:"));
+  const asks = uploads.some((k) => !uploadedFiles.has(uploadKey(name, k)));
   const paths = keys.filter((k) => !k.path.startsWith("upload:")).map((k) => k.path);
   const embed = $("kb-embed") ? $("kb-embed").checked : true;
   const log = $("kb-log");
   log.style.display = "block";
-  log.textContent = "";
+  log.textContent = t("knowledge.indexing.into", { label: leftOutNames(keys), name }) + "…\n";
+  toast(log.textContent);
   for (let i = 0; i < paths.length; i += 50) {
-    if (!(await kbRunAdd(name, paths.slice(i, i + 50), embed, log, false, false, true))) break;
+    if (!(await kbRunAdd(name, paths.slice(i, i + 50), embed, log, false, false, true, i + 50 < paths.length))) break;
   }
-  for (const k of uploads) await kbAddFromUpload(name, k);
+  for (const k of uploads) if (!(await kbAddFromUpload(name, k))) break;
   buttons.forEach((b) => { b.disabled = false; });
+  box.inert = false;
   // The question of kbAddFromUpload takes the place of the Info window.
   const open = $("modal").style.display !== "none";
-  if (box !== $("kb-left-out") && (open ? box.isConnected : uploads.length)) kbInfoModal(name);
+  if (box !== $("kb-left-out") && (open ? box.isConnected : asks)) kbInfoModal(name);
 }
 
 /** Upload the archive of *key* again with its key files: the one this page still
- *  has, else the one the person picks. */
+ *  has, else the one the person picks. Returns false when none was picked. */
 async function kbAddFromUpload(name, key) {
   const wanted = fileName(key.path);
-  let file = uploadedFiles.get(`${name}/${wanted}`);
+  let file = uploadedFiles.get(uploadKey(name, key));
   if (!file) {
     if (!(await confirmDangerAsync(t("knowledge.leftOut.chooseAgain.title", { name: wanted }),
       t("knowledge.leftOut.chooseAgain.body", { name: wanted }),
-      t("knowledge.leftOut.chooseAgain.button"), "btn-primary"))) return;
+      t("knowledge.leftOut.chooseAgain.button"), "btn-primary"))) return false;
     file = (await pickDeviceFiles())[0];
-    if (!file) return;
+    if (!file) return false;
     if (file.name !== wanted) {
       toast(t("knowledge.leftOut.chooseAgain.other", { name: wanted }), true);
-      return;
+      return false;
     }
   }
   await uploadAndIndexFiles(name, [file], true);
+  return true;
 }
 
 /** One row of the Info window: a file, its folder, *notes* and a button. */
@@ -1047,7 +1070,7 @@ function kbFileRow(path, inside, notes, button, onclick) {
   const row = el("div", "log-entry kb-file");
   const label = el("span", "kb-file-name");
   label.append(el("b", "", fileName(path) + (inside ? `: ${inside.join(", ")}` : "")),
-    ` ${folderName(path)}`);
+    el("span", "", ` ${folderName(path)}`));
   const b = el("button", "btn-secondary btn-small", button);
   b.setAttribute("aria-label", `${button}: ${fileName(path)}`);
   b.onclick = onclick;
@@ -1146,9 +1169,11 @@ function lookedRow(box, name, left) {
         { method: "POST", headers: authHeaders() });
       const data = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(data.detail || r.statusText);
-      let last = "";
-      const end = await streamJob(data.job_id, (line) => { last = line; });
-      if (end.status !== "done") throw new Error(last || jobStatusWord(end.status));
+      const lines = [];
+      const end = await streamJob(data.job_id, (line) => lines.push(line));
+      if (end.status !== "done") throw new Error(lines.pop() || jobStatusWord(end.status));
+      const missed = lines.filter((line) => /^(skipping|could not look into) /.test(line));
+      if (missed.length) toast(missed.slice(0, 5).join("\n"), true);
       if (box.isConnected && $("modal").style.display !== "none") kbInfoModal(name);
     } catch (e) {
       look.disabled = false;
@@ -1325,4 +1350,5 @@ $("gui-clear-convs").onclick = () => {
 // both are re-fetched and redrawn when the interface language changes.
 onLanguageReload(() => {
   if (pluginReadable("rag")) refreshKnowledgePage();
+  paintLeftOutLine(...leftOutShown);
 });

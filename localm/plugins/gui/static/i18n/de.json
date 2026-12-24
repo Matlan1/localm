@@ -1276,6 +1276,8 @@
   "knowledge.reason.runtimeFolder": "Ordner mit Programmteilen, nicht durchsucht: {path}",
   "knowledge.reason.scannedPdf": "gescanntes PDF ohne Textebene (braucht ein Vision-Modell)",
   "knowledge.reason.skippedFolder": "Ordner {name} (nicht durchsucht)",
+  "knowledge.reason.archiveUnderTextName": "Archiv unter dem Namen einer Textdatei ({suffix})",
+  "knowledge.reason.dataUnderTextName": "Binärdaten unter dem Namen einer Textdatei ({suffix})",
   "knowledge.reason.underTextName": "{what} unter dem Namen einer Textdatei ({suffix})",
   "knowledge.reason.unreadable": "konnte nicht gelesen werden",
   "knowledge.intro": "Indizieren Sie Ordner oder Dateien in Sammlungen, dann wählen Sie eine Sammlung im Chat-Parameter-Fach - Antworten werden anhand der relevantesten Auszüge untermauert; die verwendeten Auszüge stehen als Quellen unter der Antwort. Abfrage ist BM25 (funktioniert immer offline); wenn ein Embedding-Modell eingerichtet wird, wird semantische (vektor-)Suche integriert. Sammlungen befinden sich im localm-Datenverzeichnis unter <code>rag/</code>.",

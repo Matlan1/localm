@@ -340,5 +340,6 @@ class _CollectionResync(_CollectionLeftOut):
                 self._vectors = [self._vectors[i] for i in keep]
             for key in pruned:
                 docs.pop(key, None)
+                self._drop_left_out(key)
                 say(f"pruned: {key}")
         return newly_missing, restored, pruned

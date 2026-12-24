@@ -311,10 +311,14 @@ class KeyRun:
 
     def look(self, coll: _CollectionLeftOut, archives: list) -> None:
         """Record in *coll*, loaded under its write lock, what this run's walks met.
-        *archives*: ``(source, content hash, key files in it or None)`` each."""
+        *archives*: ``(source, content hash, key files in it or None)`` each. The record
+        of an indexed archive whose file changed stays: it is that of the indexed text."""
         self._meta, self._from_text, self._in_text = coll._meta, coll._keys_in_text, None
         for source, digest, members in archives:
             rec = self._block(_ARCHIVES).get(source)
+            known = self._block("docs").get(source)
+            if known and known.get("hash") != digest:
+                continue
             if members is None:
                 self._block(_ARCHIVES).pop(source, None)
             elif not rec or rec["hash"] != digest:
@@ -451,6 +455,10 @@ class _CollectionLeftOut:
                     for name in (_ARCHIVES, _CHOSEN_KEYS)])
 
     def _forget_left_out_gone(self, is_gone) -> bool:
-        """``_drop_left_out`` for the files *is_gone* says no longer exist."""
-        known = {*(self._meta.get(_ARCHIVES) or ()), *(self._meta.get(_CHOSEN_KEYS) or ())}
+        """``_drop_left_out`` for the files *is_gone* says no longer exist, except an
+        archive that is still indexed with key files of it."""
+        docs = self._meta.get("docs") or {}
+        known = {*(self._meta.get(_CHOSEN_KEYS) or ()),
+                 *(s for s, rec in (self._meta.get(_ARCHIVES) or {}).items()
+                   if s not in docs or not (rec["in"] or rec["no_text"]))}
         return any([self._drop_left_out(k) for k in known if is_gone(k)])

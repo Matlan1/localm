@@ -1590,12 +1590,16 @@ async def rag_repair(name: str, req: RagRepairRequest, request: Request):
                                       confine_index_path, floor_refusal)
         allow_net = _network_drives_allowed_fresh()
         sources = []
+        kept_for_owner = 0
         for src in repairable:
             reason = floor_refusal(src, allow_net)
             if not reason and policy is not None:
                 try:
                     confine_index_path(src, policy)
                 except ConfinementError as e:
+                    if e.reason == "secret_file":
+                        kept_for_owner += 1
+                        continue
                     reason = str(e)
             if reason:
                 job.push({"type": "line", "text": f"skipping {src}: {reason}"})
@@ -1637,6 +1641,7 @@ async def rag_repair(name: str, req: RagRepairRequest, request: Request):
         _push_not_indexed(job, (result.get("not_indexed") or [])
                           + (result.get("refused") or []))
         _push_left_out_keys(job, result)
+        result["key_files_kept_for_owner"] += kept_for_owner
         _push_kept_for_owner(job, result)
         for f in result["failed"][:10]:
             job.push({"type": "line",

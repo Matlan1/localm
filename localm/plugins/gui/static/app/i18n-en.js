@@ -1378,6 +1378,8 @@ export const I18N_EN = {
   "knowledge.reason.runtimeFolder": "runtime folder not searched: {path}",
   "knowledge.reason.scannedPdf": "scanned PDF, no text layer (needs a vision model)",
   "knowledge.reason.skippedFolder": "{name} folder (not searched)",
+  "knowledge.reason.archiveUnderTextName": "an archive under a text name ({suffix})",
+  "knowledge.reason.dataUnderTextName": "binary data under a text name ({suffix})",
   "knowledge.reason.underTextName": "{what} under a text name ({suffix})",
   "knowledge.reason.unreadable": "could not be read",
   "knowledge.intro":
