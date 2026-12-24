@@ -797,9 +797,9 @@ def consolidate(store: EpisodeStore, *, complete: Callable[[str], str],
         inputs = [e for _line_, e in rows if e is not None and e.id in consumed]
         if not store._archive(inputs, "consolidated"):
             out["warning"] = (
-                "Nothing was merged: the recovery copies of the original lessons could "
-                "not be written. Another program may keep the file open, or the disk "
-                "may be full. Try again.")
+                "Nothing was merged, because LocaLM could not save copies of the "
+                "original lessons first. Another program may keep the file open, or "
+                "the disk may be full. Try again.")
             return out
         rows = [(ln, e) for ln, e in rows if e is None or e.id not in consumed]
         taken = live - consumed

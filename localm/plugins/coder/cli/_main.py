@@ -820,10 +820,10 @@ def _handle_episode_flags(work_dir: Path, show_episodes: bool,
                        f"with --restore-episode {forget_episode_id}).")
         elif not store.last_archive_ok:
             click.echo(
-                f"Nothing was changed: episode {forget_episode_id} stays, because its "
-                f"recovery copy could not be written to {store.archive_path}. Another "
-                f"program may keep that file open, or the disk may be full. Try "
-                f"again.", err=True)
+                f"Nothing was changed: episode {forget_episode_id} stays, because "
+                f"LocaLM could not save a copy of it first, in {store.archive_path}. "
+                f"Another program may keep that file open, or the disk may be full. "
+                f"Try again.", err=True)
             sys.exit(3)
         else:
             click.echo(f"No episode with id {forget_episode_id} for {work_dir}.",

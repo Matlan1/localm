@@ -2223,8 +2223,8 @@ async def coder_episode_forget(episode_id: str, request: Request,
             return
         if not store.last_archive_ok:
             raise HTTPException(
-                503, "Nothing was changed: the lesson stays, because its recovery "
-                     "copy could not be written. Another program may keep the file "
+                503, "Nothing was changed: the lesson stays, because LocaLM could "
+                     "not save a copy of it first. Another program may keep the file "
                      "open, or the disk may be full. Try again.")
         raise HTTPException(404, f"No episode with id {episode_id}")
 
