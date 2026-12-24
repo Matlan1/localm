@@ -960,6 +960,7 @@ class _LoopMixin:
         _refused_quotations: list
         _answered_with_example: set
         _typed_now: str
+        _read_outside: bool
         _force_not: frozenset
 
         def _ask_if_request_open(self, refused: str = "") -> bool | None: ...
@@ -4797,7 +4798,7 @@ class _LoopMixin:
         if taints_session(call.name, TOOL_REGISTRY.get(call.name), result):
             agent = self
             while agent is not None:
-                agent._untrusted_in_context = True
+                agent._untrusted_in_context = agent._read_outside = True
                 agent = getattr(agent, "parent", None)
         if not getattr(self, "_untrusted_provenance", True):
             block = result.to_xml(call.name)

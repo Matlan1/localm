@@ -99,6 +99,12 @@ def folders() -> Optional[list]:
     return said
 
 
+def chosen(folder) -> bool:
+    """Whether the user has answered yet, for *folder* or for everything."""
+    from localm.config import config_key_stored
+    return config_key_stored(SETTING) or project_key(folder) in (_entries() or {})
+
+
 def choose(folder, choice: Optional[str]) -> None:
     """Keep *choice* for *folder*; None drops its answer. Raises ValueError for a choice
     or a folder that is none, and OSError when the answers cannot be read or written."""

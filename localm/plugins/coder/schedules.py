@@ -16,6 +16,7 @@ from typing import Callable, Optional
 
 from localm.audit import mode_writes
 
+from . import schedule_choices
 from .mcp_launch import _BATCH, _SCRIPTS
 from .shell_guard import _INTERPRETERS
 
@@ -324,10 +325,12 @@ class Schedules:
         self._may_start = False         # a job set up here may run programs
         self.new_task("")
         self._unsaved: dict = {}
+        self._decided: dict = {}       # what was decided for each job, for its card
         self._lock = threading.RLock()
 
     def propose(self, agent, name, task, times, programs=False) -> tuple:
-        """Set up a job for *agent*'s folder at *times* (:func:`time_line`) that is off. Returns ``(job, new)``; *new*
+        """Set up a job for *agent*'s folder at *times* (:func:`time_line`), off or as the user chose
+        (:meth:`_decide`). Returns ``(job, new)``; *new*
         is False when the same job was there already. Raises :class:`Refused`."""
         if agent.dry_run or agent.patch_mode:
             raise Refused("This session changes nothing itself, so nothing is scheduled.")
@@ -356,6 +359,8 @@ class Schedules:
                   by_coder=True, waiting="new", session_mode=agent.mode.value)
         with self._lock:
             try:
+                decided = self._decide(agent, job)
+                job.enabled = decided["started"]
                 if not mode_writes(agent.mode):
                     saved = self._check(job, _store().list()) or job
                     if saved is job:
@@ -367,12 +372,27 @@ class Schedules:
             if saved.by_coder and saved.id not in self._made:
                 self._made.append(saved.id)
             if saved is job:
+                self._decided[job.id] = decided
                 self._remove_replaced(job)
             self.set_up.append(task)
             self._may_start |= programs
         if saved.id in self._made:
             self.show(saved)
         return saved, saved is job
+
+    def _decide(self, agent, job) -> dict:
+        """Whether *job* is turned on without asking (``started``), ``why`` it waits although
+        the user chose otherwise, and the name of the job that is on whose place it takes."""
+        same = self._on_with_other_rights(job)
+        decided = schedule_choices.Decision(False)
+        if self.owner is None and mode_writes(agent.mode) and not same:
+            decided = schedule_choices.decide(
+                job.cwd, risky=job.allow_shell or _paid_by(job) is not None,
+                outside=getattr(agent, "_read_outside", True))
+        return {"started": decided.starts, "why": decided.why, "replaces": same[0].name if same else None}
+
+    def _on_with_other_rights(self, job) -> list:
+        return [j for j in _store().list() if j.enabled and j.id != job.id and _same(job, j, rights=False)]
 
     def _check(self, job, jobs: list):
         """The job that is *job* already, or None. Raises :class:`Refused` at a limit."""
@@ -498,7 +518,11 @@ class Schedules:
         with self._lock:
             unsaved = self._unsaved.get(job_id)
             job = unsaved or (_store().get(job_id) if job_id in self._made else None)
-        return None if job is None else facts(job, stored=unsaved is None)
+        if job is None:
+            return None
+        said = self._decided.get(job_id) or {"started": False, "why": None, "replaces": None}
+        return {**facts(job, stored=unsaved is None), **said, "ask_next": self.owner is None
+                and mode_writes(job.session_mode) and not schedule_choices.chosen(job.cwd)}
 
     def turn(self, job_id: str, on: bool) -> Optional[dict]:
         """Turn a job of this session on or off, saving it first when it is only in
@@ -510,10 +534,10 @@ class Schedules:
                 if job_id not in self._made:
                     return None
                 try:
-                    return facts(_store().update(job_id, enabled=on), stored=True)
+                    job = _store().update(job_id, enabled=on)
                 except KeyError:
                     return None
-            if on:
+            elif on:
                 from dataclasses import replace
 
                 def check(jobs):
@@ -522,6 +546,9 @@ class Schedules:
 
                 _store().add(replace(job, enabled=True), check)
                 del self._unsaved[job_id]
+            if on:
+                for other in self._on_with_other_rights(job):
+                    _store().update(other.id, enabled=False)
         return self.get(job_id)
 
     def remove(self, job_id: str) -> None:

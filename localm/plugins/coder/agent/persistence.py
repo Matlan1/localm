@@ -622,6 +622,8 @@ class _PersistenceMixin:
             # Plan mode, so a resumed session is still read-only until its plan
             # is approved. An older checkpoint restores as plan mode off.
             "plan_mode": bool(self._plan_mode),
+            # Outside content was read. An older checkpoint restores as "yes".
+            "read_outside": self._read_outside,
             # The tools search_tools activated, so a resumed native-tools session
             # declares the schemas its restored conversation already relies on.
             "activated_tools": sorted(getattr(self, "_activated_tools", ())),
@@ -804,6 +806,7 @@ class _PersistenceMixin:
         self.set_todos(normalize_todos(data.get("todos")))
         if data.get("plan_mode") is True and "exit_plan_mode" not in self.disabled_tools:
             self._plan_mode = True
+        self._read_outside = data.get("read_outside") is not False
         self._restore_activated_tools(data.get("activated_tools"))
         self._restore_record(data.get("provider_record"))
         self._restore_delegated(data.get("delegated"))

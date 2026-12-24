@@ -89,15 +89,58 @@ def ask_schedules(agent) -> None:
         job_id = schedules.to_ask.pop(0).id
         try:
             job = schedules.get(job_id)
-            if job is not None and not job["on"]:
-                _ask_schedule(schedules, job)
+            if job is None:
+                continue
+            if not job["on"]:
+                job = _ask_schedule(schedules, job)
+            elif job["started"]:
+                _print_schedule(job)
+                print_info(f"  Turned on without asking. First run: {_first_run(job)}. Turn it off with: "
+                           f"localm job disable {job['id']}")
+            if job and job["on"] and job["ask_next"]:
+                _ask_next_time(job["folder"])
         except (OSError, RuntimeError, ValueError, LookupError) as e:
             print_warning(f"Could not change the job: {e}")
 
 
-def _ask_schedule(schedules, job: dict) -> None:
-    from datetime import datetime
+_WHY = {
+    "outside": "The coder may have read a web page or other outside content in this conversation, so it asks.",
+    "broad": "The job would work in your home folder, on a whole drive or in the folder with LocaLM's data, "
+             "so the coder asks.",
+    "replaced": "This folder was replaced since you chose, so the coder asks.",
+    "unreadable": "Your saved choice could not be read, so the coder asks.",
+}
 
+
+def _first_run(job: dict) -> str:
+    from datetime import datetime
+    first = job["next_run"]
+    return f"{datetime.fromtimestamp(first):%a %Y-%m-%d %H:%M}" if first else "-"
+
+
+def _ask_next_time(folder: str) -> None:
+    """Whether the coder asks before its next jobs, for *folder* or for all folders."""
+    from localm.config import update_config
+
+    from .. import schedule_choices
+    answers = {"y": "ask", "r": "risky", "s": "start"}
+    print_info("  Risky jobs can run programs or cost money. With s, a project you downloaded could get "
+               "the coder to set up a job.")
+    raw = _read("  Next time, should the coder ask you first?  [y] yes   [r] only for risky ones   "
+                "[s] start without asking   [Enter] decide later: ")
+    if raw not in answers:
+        return
+    where = _read("  For  [f] this folder   [a] all folders: ")
+    if where == "f":
+        schedule_choices.choose(folder, answers[raw])
+    elif where == "a":
+        update_config(lambda c: c.update({schedule_choices.SETTING: answers[raw]}))
+    else:
+        return
+    print_info("  Saved. It counts from the next job on.")
+
+
+def _print_schedule(job: dict) -> None:
     from ..schedules import when_text
     folder = " ".join((job["folder"] + (f" ({job['scope']})" if job["scope"] else "")).splitlines())
     console.print(f"\n[bold]New scheduled job: {safe_markup(job['name'])}[/bold]\n"
@@ -111,7 +154,16 @@ def _ask_schedule(schedules, job: dict) -> None:
     lines.append(("Can run programs." if job["programs"]
                   else "Only reads and changes files in its folder.")
                  + (f" Can cost money: {job['paid']} checks its changes." if job["paid"] else ""))
+    if job["why"]:
+        lines.append(_WHY[job["why"]])
+    if job["replaces"]:
+        lines.append(f'Takes the place of the job "{safe_markup(job["replaces"])}", which is on with other rights.')
     console.print("  " + "\n  ".join(lines))
+
+
+def _ask_schedule(schedules, job: dict) -> Optional[dict]:
+    """Show *job* and ask whether to turn it on. Returns it as it is then, or None when it is gone."""
+    _print_schedule(job)
     leave = "leave it off" if job["stored"] else "do not save it"
     while True:
         raw = _read(f"  Turn it on?  [y] yes   [Enter] {leave}   [r] remove it: ")
@@ -129,12 +181,12 @@ def _ask_schedule(schedules, job: dict) -> None:
         job = schedules.turn(job["id"], True)
         if job is None:
             print_info("  This job was removed.")
-            return
-        first = job["next_run"]
-        at = f"{datetime.fromtimestamp(first):%a %Y-%m-%d %H:%M}" if first else "-"
-        print_info(f"  On. First run: {at}, while LocaLM is open (localm gui or localm serve).")
+            return None
+        print_info(f"  On. First run: {_first_run(job)}, while LocaLM is open (localm gui or localm serve).")
         if not _localm_open():
             print_info("  LocaLM is not open now: this window alone does not start it.")
+        return job
+    return None
 
 
 def stop_on_interrupt(agent) -> None:

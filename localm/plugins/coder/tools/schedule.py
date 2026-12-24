@@ -9,6 +9,8 @@ from .base import ToolResult
 
 _DONE = ("Nothing more to do for it, no script and no trial run. Tell the user that it waits; "
          "do not say that it is running or active.")
+_STARTED = ("Nothing more to do for it, no script and no trial run. Tell the user that it is on and when "
+            "it runs.")
 _FILES_ONLY = (" Its runs can read and change files but start nothing: no tests, no script, no "
                "command. If the task needs one, call this again now with 'programs' true; that "
                "takes the place of this job.")
@@ -40,6 +42,9 @@ def tool_schedule_job(cwd: Path, name=None, task=None, when=None, programs=False
     if not mode_writes(job.session_mode):
         said = (f"Set up: {runs} The user sees a card; the job is saved only when they turn "
                 "it on. " + _DONE)
+    elif job.enabled:
+        said = (f"Set up and turned on, as the user chose for such jobs: {runs} It runs at the next of these "
+                "times, not now. " + _STARTED)
     else:
         said = (f"Set up and saved, switched off: {runs} The user sees a card and turns it on. "
                 + _DONE)

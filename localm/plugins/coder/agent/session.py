@@ -214,6 +214,7 @@ class _SessionMixin:
     def reset(self) -> None:
         """Clear conversation history. Allows answered with "a" end with it."""
         self._messages = []
+        self._read_outside = False
         self._session_allowed = set()
         store = getattr(self, "_spill_store", None)
         if store is not None:

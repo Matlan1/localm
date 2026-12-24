@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 import pytest
 
+import localm.config
 from localm.audit import SessionMode
 from localm.plugins.builtin.jobs.store import Job, JobStore
 from localm.plugins.coder.agent import Agent
@@ -284,6 +285,7 @@ def test_a_session_reaches_only_its_own_jobs(proj):
 def test_the_terminal_asks(proj, monkeypatch, capsys, mode, answer, left):
     agent = _agent(proj, Schedules(), mode=mode)
     _ask(agent, name="Morning [red]tests", programs=True)
+    localm.config.update_config(lambda c: c.update(coder_schedules="ask"))      # so that nothing is asked about the next time
     asked = []
     answers = iter(["what?", answer])
     monkeypatch.setattr(job_prompt, "_read", lambda prompt: (asked.append(prompt), next(answers))[1])
