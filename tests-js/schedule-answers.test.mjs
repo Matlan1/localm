@@ -96,7 +96,7 @@ test("Settings lists the folders with their own answer; each can be changed or d
   const { box, sent, press } = await settings(DATA);
   assert.equal(box.querySelector("summary").textContent, "Folders with their own answer (3)");
   assert.deepEqual([...box.querySelectorAll(".sched-path")].map((n) => n.textContent), ["D:\\shop", "D:\\old", "D:\\new"]);
-  assert.match(box.textContent, /Folder not found.*This folder was replaced since you chose/);
+  assert.match(box.textContent, /Folder not found.*This folder was replaced since you chose, so the coder asks again/);
   const select = box.querySelector("select");
   assert.equal(select.value, "start");
   select.value = "ask";
@@ -122,7 +122,7 @@ test("after 'Ask me first' the jobs that are on can be turned off or left", asyn
 });
 
 test("answers that cannot be read are said, and nothing shows to who may not see them", async () => {
-  assert.match((await settings({ ...DATA, folders: null })).box.textContent, /could not be read, so every job waits/);
+  assert.match((await settings({ ...DATA, folders: null })).box.textContent, /could not be read, so every new job waits/);
   assert.equal((await settings({ detail: "Owner only" })).box.textContent, "");
 });
 
