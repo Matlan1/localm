@@ -588,7 +588,7 @@ def test_doctor_shows_a_kept_model_as_kept_not_failed(tmp_path, capsys, monkeypa
     doc._check_model_integrity()
     out = capsys.readouterr().out
     assert doc._failures == []
-    assert "1 integrity finding kept as it is" in out and "no hidden data" not in out
+    assert "kept as they are" in out and "no hidden data" not in out
 
 
 def test_the_gui_keep_anyway_route_acknowledges_and_the_list_shows_it(tmp_path):
