@@ -676,14 +676,18 @@ def _report_stub(folder: Path) -> None:
 
 
 @needs_bash
-def test_sh_yes_mode_says_how_to_report_instead_of_nothing(tmp_path):
-    _report_stub(tmp_path)
+@pytest.mark.parametrize("folder, quote", [("plain", ""), ("with space", '"')])
+def test_sh_yes_mode_says_how_to_report_instead_of_nothing(tmp_path, folder, quote):
+    clone = tmp_path / folder
+    clone.mkdir()
+    _report_stub(clone)
     script = "set -euo pipefail\nYES=1\n" + _sh_offer() + 'offer_report "s" "d"\n'
-    result = subprocess.run([find_bash(), "-c", script], cwd=str(tmp_path), env=bash_env(dict(os.environ)),
+    result = subprocess.run([find_bash(), "-c", script], cwd=str(clone), env=bash_env(dict(os.environ)),
                             capture_output=True, text=True, timeout=60)
-    said = result.stdout
-    assert said.count("If running setup again does not help, please send a report:") == 1, (said, result.stderr)
-    assert 'report-issue.sh"' in said and "REPORTER" not in said
+    said = result.stdout.rstrip("\n")
+    assert said.startswith("  If running setup again does not help, please send a report:  bash " + quote + "/"), (
+        said, result.stderr)
+    assert said.endswith(f"/{folder}/report-issue.sh{quote}") and "\n" not in said and "REPORTER" not in said
 
 
 @needs_bash

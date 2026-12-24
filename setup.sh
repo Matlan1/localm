@@ -197,10 +197,13 @@ offer_report() {  # offer_report "summary" "detail"
   # (report-issue.sh), which works even though setup did not finish (it needs no
   # working install). The caller still exits non-zero afterwards - reporting never
   # masks the failure ("we do not hide problems"). Skipped in --yes mode (no prompt).
-  local here="$PWD" ans
+  local here="$PWD" ans shown
   [ -f "$here/report-issue.sh" ] || return 0
   if [ "$YES" = 1 ]; then
-    say "  If running setup again does not help, please send a report:  bash \"$here/report-issue.sh\""
+    shown="$here/report-issue.sh"
+    # Quoted only where the shell would otherwise split or read the path.
+    case "$shown" in *[!A-Za-z0-9_./+-]*) shown="\"$shown\"" ;; esac
+    say "  If running setup again does not help, please send a report:  bash $shown"
     return 0
   fi
   # SETUP-Q: report-problem
