@@ -112,7 +112,7 @@ def test_make_without_a_test_target_is_no_test_run(command):
     ("pip install -e . & pytest -q", True, True), ("git pull & npm test", True, True),
     ("npx jest & echo done", True, False), ("pytest -q 2>&1", True, True),
     ("uv run pytest > o.txt 2>&1", True, True), ("npx jest &> o.txt", True, True),
-    ("mvn test & echo done", True, True), ("pytest -q <&-", True, True),
+    ("mvn test & echo done", True, False), ("pytest -q <&-", True, True),
     ("echo it's && pytest -k 'a'", True, True),
     ("nohup pytest -q > log 2>&1 &", True, False), ("git pull & git status", False, False)])
 def test_commands_joined_by_one_ampersand(command, seen, own_exit):
@@ -310,7 +310,7 @@ def test_of_several_runs_only_a_failure_is_known(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("command, text, state", [
-    ("pytest -q 2>&1", "", "passed"), ("mvn test & echo done", "[INFO] BUILD SUCCESS", "passed"),
+    ("pytest -q 2>&1", "", "passed"), ("mvn test & echo done", "[INFO] BUILD SUCCESS", None),
     ("pytest -q & echo done", "1 failed in 0.10s", "failed"), ("nohup pytest -q > log 2>&1 &", "", None)])
 def test_a_green_exit_with_an_ampersand_in_the_command(tmp_path, monkeypatch, command, text, state):
     monkeypatch.setattr("localm.plugins.coder.testcalls.sys.platform", "linux")

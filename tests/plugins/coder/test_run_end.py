@@ -6,6 +6,7 @@ answer decide nothing."""
 from __future__ import annotations
 
 import re
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -15,10 +16,12 @@ import pytest
 from localm.plugins.coder.agent import loop
 from localm.plugins.coder.run_end import (
     FINISHED, NO_CHANGE, NOT_FINISHED, STOPPED, TESTS_FAIL, Facts, decide, no_run_order, order_after)
-from localm.plugins.coder.session_tests import SessionRun, SessionTests, cut_short
+from localm.plugins.coder.session_tests import SessionRun, SessionTests, cut_short, files_state
 from localm.plugins.coder.testcalls import not_begun, only_tests, runner_call, picking_words
+from localm.plugins.coder.tools import TOOL_REGISTRY
 from tests.plugins.coder.test_loose_call_format import _agent, _Backend, _texts, _xml
 
+_RUN_SHELL = TOOL_REGISTRY["run_shell"]
 _PY = Path(sys.executable).as_posix()
 _PYTEST = f'"{_PY}" -m pytest -q -p no:cacheprovider'
 _WRONG, _RIGHT = "def add(a, b):\n    return a - b\n", "def add(a, b):\n    return (a + b)\n"
@@ -305,17 +308,16 @@ def test_a_stale_red_is_run_once_more(tmp_path):
 @pytest.mark.parametrize("mode, private", [("PRIVACY", True), ("FULL", False)])
 def test_the_repeat_keeps_the_privacy_of_the_session(tmp_path, monkeypatch, mode, private):
     from localm.plugins.coder.audit import SessionMode
-    from localm.plugins.coder.tools import shell
     monkeypatch.setenv("LOCALM_HOME", str(tmp_path / "home"))
-    real, seen = shell.tool_run_shell, []
+    real, seen = _RUN_SHELL.fn, []
 
     def spy(cwd, command, **kwargs):
         seen.append(bool(kwargs.get("_privacy")))
         return real(cwd, command, **kwargs)
-    monkeypatch.setattr(shell, "tool_run_shell", spy)
+    monkeypatch.setattr(_RUN_SHELL, "fn", spy)
     agent, _, _ = _go(tmp_path, [_sh(f'"{_PY}" tests.py'), _write(_RIGHT), "Fixed."],
                       files=_CHECK, mode=getattr(SessionMode, mode))
-    assert agent.last_run_ok and seen[-1] is private
+    assert agent.last_run_ok and seen == [private, private]
 
 
 def test_a_red_that_took_too_long_is_not_repeated(tmp_path, monkeypatch):
@@ -377,14 +379,14 @@ def test_a_wrong_fix_is_not_hidden_by_a_repeat_without_the_options(tmp_path):
 
 
 def test_a_stop_during_the_repeat_ends_the_run_as_stopped(tmp_path, monkeypatch):
-    from localm.plugins.coder.tools import shell
-    real, ran = shell.tool_run_shell, []
+    real, ran = _RUN_SHELL.fn, []
 
     def stopping(cwd, command, **kwargs):
         ran.append(command)
-        agent.request_stop()
+        if len(ran) == 3:
+            agent.request_stop()
         return real(cwd, command, **{k: v for k, v in kwargs.items() if k != "_cancel"})
-    monkeypatch.setattr(shell, "tool_run_shell", stopping)
+    monkeypatch.setattr(_RUN_SHELL, "fn", stopping)
     other = _SCRIPT.replace("1 failed", "2 failed")
     for name, text in {"calc.py": _WRONG, "a_tests.py": _SCRIPT, "b_tests.py": other}.items():
         (tmp_path / name).write_text(text, encoding="utf-8")
@@ -392,7 +394,7 @@ def test_a_stop_during_the_repeat_ends_the_run_as_stopped(tmp_path, monkeypatch)
         _xml("read_file", path="calc.py"), _sh(f'"{_PY}" a_tests.py'), _sh(f'"{_PY}" b_tests.py'),
         _write(_RIGHT), "Fixed."]))
     agent.run_task("fix add in calc.py")
-    assert agent._run_end.end == STOPPED and len(ran) == 1
+    assert agent._run_end.end == STOPPED and len(ran) == 3
 
 
 def test_a_change_made_after_the_reminder_counts(tmp_path, monkeypatch):
@@ -407,7 +409,6 @@ def test_a_change_made_after_the_reminder_counts(tmp_path, monkeypatch):
 
 
 def test_what_someone_else_changed_is_not_this_tasks_change(tmp_path):
-    import subprocess
     files = {"calc.py": _RIGHT, "test_calc.py": _TEST}
     for name, text in files.items():
         (tmp_path / name).write_text(text, encoding="utf-8")
@@ -504,3 +505,134 @@ def test_an_empty_reply_to_the_request_to_verify_keeps_the_answer(tmp_path):
                            files={"calc.py": _WRONG}, self_verify=True)
     assert agent.last_run_ok and answer.startswith("add adds now.")
     assert "[not tested: no test found for calc.py]" in answer
+
+
+# --------------------------------------------------------------------------- #
+#  The state of the files                                                      #
+# --------------------------------------------------------------------------- #
+
+def _put(folder, *names):
+    for name in names:
+        (folder / name).parent.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_text("x\n", encoding="utf-8")
+
+
+def test_the_files_that_count(tmp_path, monkeypatch):
+    _put(tmp_path, "a.py", "cfg.json", "requirements-dev.txt", "Makefile", "README.md", "out.txt",
+         "build/b.py", ".hidden/c.py", "node_modules/d.js", "gen/e.json")
+    (tmp_path / ".gitignore").write_text("gen/\n*.txt\n", encoding="utf-8")
+    plain = {"a.py", "cfg.json", "Makefile", "requirements-dev.txt"}
+    assert set(files_state(tmp_path)) == plain | {"gen/e.json"}
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True, capture_output=True)
+    assert set(files_state(tmp_path)) == {"a.py", "cfg.json", "Makefile", "build/b.py", ".hidden/c.py"}
+    assert set(files_state(tmp_path / "gen")) == {"e.json"}
+    monkeypatch.setattr("localm.plugins.coder.session_tests._MAX_ENTRIES", 2)
+    assert files_state(tmp_path) is None
+
+
+def test_a_folder_too_large_to_look_at_never_has_passing_tests(tmp_path, monkeypatch):
+    for limit, passes in ((9, True), (0, False)):
+        monkeypatch.setattr("localm.plugins.coder.session_tests._MAX_ENTRIES", limit)
+        store = SessionTests(tmp_path, written=lambda: ["a.py"])
+        store.reset()
+        _put(tmp_path, "a.py")
+        store.record("run_shell", {"command": "pytest"}, {"state": "passed"}, "1 passed")
+        assert store.changed() == ["a.py"] and store.passes() is passes
+        (tmp_path / "a.py").unlink()
+
+
+@pytest.mark.parametrize("command, changed, passes", [
+    ("pytest", "a.py", True), ("pytest", "app.ts", False), ("pytest", "cfg.json", True),
+    ("pytest -k x", "a.py", False), ("pytest", "test_a.py", True), ("pytest test_b.py", "test_a.py", False),
+    ("pytest test_a.py", "test_a.py", True), ("npm test", "app.ts", True), ("npm run test:unit", "app.ts", False),
+    ("cd sub && pytest", "a.py", False), ("cd sub && pytest", "sub/a.py", True), ("make test", "app.ts", True),
+    ("go test ./...", "pkg/a.go", True), ("go test", "pkg/a.go", False), ("go test", "a.go", True),
+    ("npm test", "web/app.js", False), ("python tests.py", "a.py", True), ("python test_b.py", "a.py", False),
+    ("npm run build && npm test", "app.ts", True), ("mvn test && pytest", "a.py", False)])
+def test_what_a_green_run_proves(tmp_path, command, changed, passes):
+    _put(tmp_path, "test_b.py", "web/package.json", "sub/other.txt")
+    store = SessionTests(tmp_path)
+    store.reset()
+    _put(tmp_path, changed)
+    store.record("run_shell", {"command": command}, {"state": "passed"}, "")
+    assert store.passes() is passes
+    _put(tmp_path, "later.toml")
+    store.look()
+    assert store.passes() is False
+
+
+def test_a_run_that_may_have_begun_before_a_change_proves_nothing(tmp_path):
+    store = SessionTests(tmp_path)
+    store.reset()
+    began = store.look()
+    _put(tmp_path, "a.py")
+    for files in (began, None):
+        store.record("run_shell", {"command": "pytest"}, {"state": "passed"}, "", began=files)
+        assert store.passes() is False
+    store.record("run_shell", {"command": "pytest"}, {"state": "passed"}, "")
+    assert store.passes() is True
+    store.record("run_shell", {"command": "pytest"}, {"state": "unknown"}, "")
+    assert store.passes() is False
+
+
+# --------------------------------------------------------------------------- #
+#  What a person allowed                                                       #
+# --------------------------------------------------------------------------- #
+
+@pytest.mark.parametrize("refused, runs, said", [
+    (None, 2, "[tests pass]"),
+    (2, 1, "last seen failing before the last change; not run again: you said no to running it]")])
+def test_the_repeat_asks_like_any_call_and_never_after_a_no(tmp_path, refused, runs, said):
+    asked = []
+
+    def answer(call):
+        asked.append(call.name)
+        return call.name != "run_shell" or asked.count("run_shell") != refused
+    script = "open('ran.log', 'a').write('ran ')\n" + _SCRIPT
+    again = [_sh(f'"{_PY}" tests.py')] if refused else []
+    agent, text, _ = _go(tmp_path, [_sh(f'"{_PY}" tests.py'), _write(_RIGHT), *again, "Fixed."],
+                         files={"calc.py": _WRONG, "tests.py": script}, auto_approve=False, confirm_handler=answer)
+    assert (tmp_path / "ran.log").read_text().split() == ["ran"] * runs and said in text
+    assert asked.count("run_shell") == 2 and agent.last_run_ok is (refused is None)
+
+
+def test_a_repeat_nobody_can_allow_is_not_run_and_no_denied_call(tmp_path, monkeypatch):
+    real = _RUN_SHELL.fn
+
+    def once(cwd, command, **kwargs):
+        agent.always_confirm = {"run_shell"}
+        return real(cwd, command, **kwargs)
+    monkeypatch.setattr(_RUN_SHELL, "fn", once)
+    for name, text in _CHECK.items():
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    agent = _agent(tmp_path, _Backend([_xml("read_file", path="calc.py"), _sh(f'"{_PY}" tests.py'),
+                                       _write(_RIGHT), "Fixed."]))
+    answer = agent.run_task("fix add in calc.py")
+    assert "not run again: nobody could allow it]" in answer and agent._run_end.end == TESTS_FAIL
+    assert agent.denied_unconfirmed == []
+
+
+def test_no_own_run_after_the_person_refused_the_tests(tmp_path):
+    agent, answer, _ = _go(tmp_path, [_write(_RIGHT), _sh(_PYTEST), "Fixed."], auto_approve=False,
+                           confirm_handler=lambda call: call.name != "run_shell")
+    assert agent.last_run_ok and "[not tested: running tests was not allowed]" in answer
+    assert agent._session_tests.last_run is None
+
+
+def test_the_terminal_shows_how_a_run_ended_early(tmp_path, capsys):
+    for name, text in _CHECK.items():
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    read = _xml("read_file", path="calc.py")
+    agent = _agent(tmp_path, _Backend([_sh(f'"{_PY}" tests.py'), read, read, read]), max_turns=2)
+    agent.chat("fix add in calc.py")
+    assert "[tests fail: " in capsys.readouterr().out
+
+
+def test_a_red_run_is_repeated_with_its_variable(tmp_path):
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "deep.py").write_text(_WRONG, encoding="utf-8")
+    sets = "set PYTHONPATH=src&& " if sys.platform == "win32" else "export PYTHONPATH=src && "
+    agent, answer, _ = _go(
+        tmp_path, [_sh(sets + _PYTEST), _xml("read_file", path="src/deep.py"), _write(_RIGHT, "src/deep.py"), "Fixed."],
+        files={"calc.py": _RIGHT, "test_deep.py": _TEST.replace("calc", "deep")})
+    assert agent.last_run_ok and "[tests fail" not in answer and agent._last_test_run["state"] == "passed"

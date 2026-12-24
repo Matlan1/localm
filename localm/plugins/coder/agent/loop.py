@@ -3331,13 +3331,15 @@ class _LoopMixin:
 
     def _why_not_tested(self, changed: list[str]) -> str:
         """Why the tests are not known to pass, "" when none of the *changed* files
-        is code."""
+        is code or the session's check passed and is no test run."""
         tests = self._session_tests
         if not any(map(is_code, changed)):
             return ""
         if self._no_run_order:
             return f'your task says "{self._no_run_order}"'
         last = tests.last_run[0] if tests.last_run else ""
+        if not last and self._last_verify_state == "passed" and not self._verify_unproven:
+            return ""
         if not last and (self._refused_tests or any(
                 denied_test(name, key, self.cwd) for name, key, _r in self._denied_unconfirmed)):
             return "running tests was not allowed"
@@ -3747,11 +3749,13 @@ class _LoopMixin:
         it, into the run's own tests when it runs tests. Returns whether it does."""
         import shlex
         from ..testcalls import runner_call
+        from ..verify import unproven
         command = cmd if isinstance(cmd, str) else shlex.join(cmd)
         call = runner_call(command)
         if call is None or code == 125:
             return call is not None
-        state = "passed" if code == 0 else "did not finish" if code == 124 else "failed"
+        state = "did not finish" if code == 124 else "failed" if code else (
+            "unknown" if unproven(cmd, code, output)[0] else "passed")
         self._session_tests.record(
             "run_shell", {"command": command}, {"state": state, "detail": f"exit {code}"},
             output, runner=call.runner, began=began)

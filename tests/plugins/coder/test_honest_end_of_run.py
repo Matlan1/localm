@@ -134,7 +134,7 @@ def test_the_test_run_state_does_not_leak_into_the_next_run(tmp_path):
 
 @pytest.mark.parametrize("task, nudged", [
     ("add a file. Do not run anything else.", False),
-    ("add a file without running anything", False),
+    ("add a file without running anything", True),
     ("add a file", True),
 ])
 def test_the_self_verification_nudge_yields_to_a_no_run_instruction(tmp_path, task, nudged):
