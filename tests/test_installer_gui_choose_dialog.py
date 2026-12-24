@@ -63,7 +63,7 @@ def _descendants(widget):
 
 
 def _button(top, text):
-    found = [w for w in _descendants(top) if "text" in w.keys() and str(w.cget("text")) == text]
+    found = [w for w in _descendants(top) if "text" in (w.configure() or {}) and str(w.cget("text")) == text]
     assert len(found) == 1, text
     return found[0]
 
