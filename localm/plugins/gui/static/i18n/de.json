@@ -2095,6 +2095,7 @@
   "settings.diagnostics.startingChecks": "Prüfungen werden gestartet...",
   "settings.diagnostics.title": "Diagnose",
   "settings.diagnostics.wordError": "Fehler",
+  "settings.diagnostics.scanWhichModels": "Welche: auf der Seite Modelle, wenn „{setting}“ eingeschaltet ist (Einstellungen > Modell). Mehr zu einem: dort die Schaltfläche „{info}“.",
   "settings.diagnostics.wordFail": "fehlgeschlagen",
   "settings.diagnostics.wordOk": "ok",
   "settings.diagnostics.wordSkipped": "nicht ausgeführt",

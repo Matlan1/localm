@@ -471,13 +471,17 @@ RULES: dict[int, TypeRules] = {
 }
 
 
+# What a scan says about the blocks of a type without rules.
+NO_RULE = "no check for hidden data in this type's blocks"
+
+
 def rules_for(type_id: int, name: str, block_bytes: int) -> TypeRules:
     """The rules of *type_id*, or a NOT JUDGED entry for a type with none."""
     found = RULES.get(type_id)
     if found is not None:
         return found
     return TypeRules(name, block_bytes,
-                     not_judged="no check for hidden data in this type's blocks")
+                     not_judged=NO_RULE)
 
 
 def chunk_size(block_bytes: int) -> int:

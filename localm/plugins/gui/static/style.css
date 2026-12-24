@@ -1982,6 +1982,17 @@ input.auto-detected, select.auto-detected { color: var(--text-dim); font-style: 
 .doctor-check { border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; }
 .doctor-check .sub { margin-top: 4px; }
 .doctor-check-hint { margin-top: 2px; font-size: 12px; color: var(--text-dim); }
+/* Each line of a check with several starts with the sign `localm doctor` prints; a
+   warning or failure reads stronger than the rest, and a hint stands under its line's text. */
+[class*="doctor-line-"] { padding-left: 18px; text-indent: -18px; }
+[class*="doctor-line-"]::before { display: inline-block; width: 18px; text-indent: 0; font-weight: 600; }
+.doctor-check .sub[class*="doctor-line-"] { margin-bottom: 2px; }
+[class*="doctor-line-"] ~ .doctor-check-hint:not([class*="doctor-line-"]) { padding-left: 18px; }
+.doctor-check .doctor-line-fail, .doctor-check .doctor-line-warn { color: var(--text); font-size: inherit; margin-top: 6px; }
+.doctor-line-fail::before { content: "\2717"; color: var(--red); }
+.doctor-line-warn::before { content: "!"; color: var(--yellow); }
+.doctor-line-ok::before { content: "\2713"; color: var(--green); }
+.doctor-line-info::before { content: "i"; content: "i" / ""; }
 /* Settings page per-media-subsection badge (.job-state pill, docs/gui-design.md
    rule 6) - spacing only, sits inline after the subsection's <h4>. */
 .comfy-status-badge { margin-left: 12px; }

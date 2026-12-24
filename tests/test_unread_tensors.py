@@ -111,7 +111,7 @@ def test_a_projector_and_an_adapter_are_named_as_not_judged(tmp_path, monkeypatc
                         lambda path: pytest.fail("the runtime must not be asked about this file"))
     report = model_scan.scan_model_path(write_gguf(tmp_path / "p.gguf", [], extra_kvs=kvs))
     assert report.findings == [] and len(report.not_judged) == 1
-    assert "not compared" in report.not_judged[0]
+    assert unread_tensors.CANNOT_TELL in report.not_judged[0] and report.skipped == ["unused-weights"]
 
 
 # ------------------------------------------------------------------ #
@@ -338,7 +338,7 @@ def test_a_model_for_another_runtime_is_named_and_never_given_to_llama_cpp(tmp_p
                                                           + _s(arch),))
     report = model_scan.scan_model_path(path)
     assert report.findings == [] and report.incomplete == []
-    assert "llama.cpp is not its loader" in report.not_judged[0]
+    assert " is " in report.not_judged[0] and unread_tensors.CANNOT_TELL in report.not_judged[0]
 
 
 def test_a_prismml_file_is_named_as_read_after_conversion_and_never_given_to_llama_cpp(tmp_path, monkeypatch):

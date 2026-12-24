@@ -30,6 +30,17 @@ _TEXT_ENCODER_ARCHITECTURES = frozenset({
 _ACE_STEP_AUDIO_CHANNELS = 2
 
 
+_PART_WORDS = {"diffusion-unet": "diffusion model", "vae": "VAE", "vocoder": "vocoder",
+               "text-encoder": "text encoder", "planner": "planner"}
+
+
+def part_words(model_type: str, part_of: Optional[str]) -> str:
+    """What a part with the registry *model_type* is, in words: "the VAE of the ACE-Step music
+    generation model", or "the VAE of an image, video or music model" when *part_of* is None."""
+    whole = f"the {part_of} music generation model" if part_of else "an image, video or music model"
+    return f"the {_PART_WORDS[model_type]} of {whole}"
+
+
 class MediaPart(NamedTuple):
     """One pipeline part: its registry ``model_type``, the config class that
     names it, and the model it belongs to (None when the config does not say)."""

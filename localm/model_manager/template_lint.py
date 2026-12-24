@@ -30,6 +30,20 @@ SCANNER_VERSION = 5
 
 _EVIDENCE_CHARS = 120
 
+# Codes of ``ScanReport.skipped``: which check a ``not_judged`` line says was not made.
+# Whether the model holds weights nothing uses, which its loader cannot be asked:
+SKIP_UNUSED = "unused-weights"
+# The same, because this install has no llama.cpp runtime, or one that cannot be used:
+SKIP_NO_LLAMA = "unused-weights:no-llama.cpp"
+SKIP_BAD_LLAMA = "unused-weights:llama.cpp-unusable"
+# The same, because the installed llama.cpp, or transformers, does not know its type yet:
+SKIP_OLD_LLAMA = "unused-weights:unknown-to-llama.cpp"
+SKIP_OLD_TRANSFORMERS = "unused-weights:unknown-to-transformers"
+# The same, because torch or transformers cannot be used:
+SKIP_NO_TRANSFORMERS = "unused-weights:no-transformers"
+# Hidden data in the weights of one format; the format's name follows.
+SKIP_FORMAT = "weight-format:"
+
 
 @dataclass
 class Finding:
@@ -55,18 +69,21 @@ class ScanReport:
                    means the scan does not vouch for the file.
     ``checked``    one short line per check that ran.
     ``not_judged`` checks that were not made and why (tensor types whose data no rule
-                   checks, a file or folder no loader was asked about); they do not change
-                   the verdict.
+                   checks, a file or folder no loader was asked about); added with
+                   ``skip``.
+    ``skipped``    for each line of ``not_judged``, the code (``SKIP_...``) of the check.
     ``loader``     what an answer from a loader in the report depends on (the llama.cpp
                    runtime or the transformers version), or None when none was asked.
 
     ``verdict`` is ``findings`` when anything was found, else ``incomplete``
-    when a check could not run, else ``clean``."""
+    when a check could not run, else ``partial`` when one was not made, else
+    ``clean``."""
     path: str
     findings: list = field(default_factory=list)
     incomplete: list = field(default_factory=list)
     checked: list = field(default_factory=list)
     not_judged: list = field(default_factory=list)
+    skipped: list = field(default_factory=list)
     loader: Optional[str] = None
 
     @property
@@ -89,12 +106,18 @@ class ScanReport:
             return VERDICT_PARTIAL
         return VERDICT_CLEAN
 
+    def skip(self, code: str, line: str) -> None:
+        """Record that the check *code* (``SKIP_...``) was not made; *line* says why."""
+        self.not_judged.append(line)
+        self.skipped.append(code)
+
     def merge(self, other: ScanReport) -> None:
         """Add *other*'s findings and notes to this report."""
         self.findings.extend(other.findings)
         self.incomplete.extend(other.incomplete)
         self.checked.extend(other.checked)
         self.not_judged.extend(other.not_judged)
+        self.skipped.extend(other.skipped)
         if other.loader:
             self.loader = other.loader
 

@@ -373,3 +373,45 @@ test("a finding's note is shown with its text, so a model name or a reason is no
   const hints = [...rows(win)[0].querySelectorAll(".doctor-check-hint")].map((n) => n.textContent);
   assert.deepEqual(hints, ["model b: the integrity scan could not check everything (unreadable header)"]);
 });
+
+test("each line under the first carries the sign of its own result, a second failure included", () => {
+  const win = load();
+  const findings = [
+    { status: "fail", text: "model a: hidden data" }, { status: "fail", text: "model b: hidden data" },
+    { status: "warn", text: "model c: not everything" }, { status: "ok", text: "nothing found in 3 other models." },
+    { status: "ok", info: true, text: "checked in part" },
+  ];
+  win.renderDoctorReport(body({ report: { verdict: "fail", checks: [check("llama_lib", "fail", findings[0].text, findings)] } }));
+  const lines = [...rows(win)[0].querySelectorAll(".doctor-check-hint")].map((n) => [n.className, n.textContent]);
+  assert.equal(rows(win)[0].querySelector(".sub").className, "sub doctor-line-fail");
+  assert.deepEqual(lines, [
+    ["doctor-check-hint doctor-line-fail", "model b: hidden data"],
+    ["doctor-check-hint doctor-line-warn", "model c: not everything"],
+    ["doctor-check-hint doctor-line-ok", "nothing found in 3 other models."],
+    ["doctor-check-hint doctor-line-info", "checked in part"],
+  ]);
+});
+
+test("a check with one line keeps its result in the pill alone", () => {
+  const win = load();
+  win.renderDoctorReport(body({ report: { verdict: "ok", checks: [check("venv", "ok", "works")] } }));
+  assert.equal(rows(win)[0].querySelector(".sub").className, "sub");
+});
+
+test("the line on models checked in part names the way on the page, not terminal commands", () => {
+  const win = load();
+  const findings = [{ status: "ok", text: "nothing found" },
+    { status: "ok", info: true, text: "checked in part", hints: ["which ones: localm list"], page_hint: "which-models" }];
+  win.renderDoctorReport(body({ report: { verdict: "ok", checks: [check("llama_lib", "ok", "nothing found", findings)] } }));
+  const hints = [...rows(win)[0].querySelectorAll(".doctor-check-hint")].map((n) => n.textContent);
+  assert.deepEqual(hints, ["checked in part",
+    "Which ones: the Models page, with Show model scan marks switched on (Settings > Model). More about one: its info button there."]);
+});
+
+test("the hints of the line on top stand under it when another line came first", () => {
+  const win = load();
+  const findings = [{ status: "ok", text: "spawn works" }, { status: "warn", text: "a switch is set", hints: ["remove it"] }];
+  win.renderDoctorReport(body({ report: { verdict: "warn", checks: [check("worker_spawn", "warn", "a switch is set", findings)] } }));
+  const lines = [...rows(win)[0].children].slice(1).map((n) => n.textContent);
+  assert.deepEqual(lines, ["a switch is set", "remove it", "spawn works"]);
+});

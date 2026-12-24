@@ -100,6 +100,9 @@ class Finding:
     # checked model): its status is OK, and the terminal prints the information
     # symbol rather than the green tick.
     info: bool = False
+    # Names a text of the page (``_DOCTOR_PAGE_HINTS`` in settings.js) that it shows
+    # in place of ``hints``, whose commands belong to a terminal.
+    page_hint: str = ""
 
     def as_dict(self) -> dict:
         out: dict = {"status": self.status, "text": self.text}
@@ -109,6 +112,8 @@ class Finding:
             out["info"] = True
         if self.hints:
             out["hints"] = list(self.hints)
+        if self.page_hint:
+            out["page_hint"] = self.page_hint
         return out
 
     @classmethod
@@ -117,7 +122,8 @@ class Finding:
                    text=str(d.get("text") or ""),
                    note=str(d.get("note") or ""),
                    hints=tuple(str(h) for h in (d.get("hints") or ())),
-                   info=d.get("info") is True)
+                   info=d.get("info") is True,
+                   page_hint=str(d.get("page_hint") or ""))
 
 
 @dataclass(frozen=True)
@@ -998,18 +1004,22 @@ def check_hf_backend(torch_mod: Any = None, transformers_mod: Any = None, *,
 
 MODEL_SCAN_KEY = "model_integrity"
 MODEL_SCAN_LABEL = "Model integrity scan"
+# ``Finding.page_hint``: how to see on the page which models were checked only in part.
+WHICH_MODELS = "which-models"
 
 
 def check_model_integrity(on_progress: Optional[Callable] = None) -> CheckResult:
     """Scan every registered model file and folder for hidden
     data and a poisoned chat template (``model_scan.scan_registered``; a stored
-    result whose files are unchanged is reused). A model with a high-severity
-    finding is a failure; one with only medium findings is a warning; a model
-    whose findings the user acknowledged is an information line; a scan that
-    could not check everything is a warning; registered models of a kind the
-    scan does not cover are named in an information line; models with nothing
-    found are counted in the OK line. *on_progress* is
-    ``scan_registered``'s.
+    result whose files are unchanged is reused). The lines come worst first: a
+    failure per model with a high-severity finding; a warning per model with only
+    medium findings, per model whose scan could not check everything, for
+    registered models whose files are not there and for a llama.cpp runtime the scan
+    could not ask; an information line per model whose findings the user
+    acknowledged; one OK line for all models with nothing found, which counts
+    those checked only in part; information lines saying which checks those did not
+    get, and which registered models are of a kind the scan does not cover.
+    *on_progress* is ``scan_registered``'s.
 
     NOT part of ``CHECK_KEYS``: it reads every registered model, so it runs only
     when a caller asks for it (``localm doctor --scan-models``, the GUI's
@@ -1018,57 +1028,178 @@ def check_model_integrity(on_progress: Optional[Callable] = None) -> CheckResult
         from localm.model_manager import model_scan
         rows = model_scan.scan_registered(use_stored=True, on_progress=on_progress)
         uncovered = model_scan.not_covered()
+        missing = model_scan.not_found()
     except Exception as e:  # noqa: BLE001 - a check must not fail the run; surface why.
         return _result(MODEL_SCAN_KEY, MODEL_SCAN_LABEL, [Finding(
             WARN, "could not scan the registered models for hidden data",
             note=f"{type(e).__name__}: {e}")])
-    findings: list = []
+    failed: list = []
+    warned: list = []
+    kept: list = []
+    partly: list = []
     ok = 0
     for names, _path, rec in rows:
         label = ", ".join(names)
         verdict = rec.get("verdict")
         count = rec.get("finding_count", 1)
         if verdict == "findings" and rec.get("acknowledged"):
-            findings.append(Finding(
-                OK, f"model {label}: {count} integrity finding(s) kept as they are "
-                    f"(acknowledged {rec['acknowledged']})",
+            kept.append(Finding(
+                OK, f"model {label}: {_count(count, 'integrity finding')} kept as "
+                    f"{'it is' if count == 1 else 'they are'} (acknowledged {rec['acknowledged']})",
                 note=f"localm scan {names[0]} shows them", info=True))
         elif verdict == "findings":
             first = (rec.get("findings") or [{}])[0].get("message", "")
             hints = (f"details and what to do: localm scan {names[0]}; keep it as it "
                      f"is: localm scan {names[0]} --keep-anyway",)
             if rec.get("severity") == "medium":
-                findings.append(Finding(
-                    WARN, f"model {label}: the integrity scan found {count} thing(s) "
+                warned.append(Finding(
+                    WARN, f"model {label}: the integrity scan found {_count(count, 'thing')} "
                           f"to check: {first}", hints=hints))
             else:
-                findings.append(Finding(
-                    FAIL, f"model {label}: the integrity scan found {count} "
-                          f"problem(s): {first}", hints=hints))
+                failed.append(Finding(
+                    FAIL, f"model {label}: the integrity scan found "
+                          f"{_count(count, 'problem')}: {first}", hints=hints))
         elif verdict == "incomplete":
-            why = "; ".join(rec.get("incomplete") or [])
-            findings.append(Finding(
-                WARN, f"model {label}: the integrity scan could not check everything",
-                note=why))
-        elif verdict == "partial":
-            findings.append(Finding(
-                OK, f"model {label}: partly checked, nothing found",
-                note="; ".join(rec.get("not_judged") or []), info=True))
+            warned.append(Finding(
+                WARN, f"model {label}: the integrity scan could not check everything: "
+                      + _why_incomplete(names, _path, rec.get("incomplete") or []),
+                hints=(f"details: localm scan {names[0]}",)))
         else:
             ok += 1
+            if verdict == "partial":
+                partly.append((names[0], rec.get("skipped") or []))
+    if missing:
+        warned.append(Finding(
+            WARN, f"{_models(len(missing))} not checked, because the files were not found: "
+                  + ", ".join(missing)))
+    others = bool(failed or warned or kept)
+    warned += _runtime_not_asked(partly)
+    findings = failed + warned + kept
     if ok:
-        findings.append(Finding(
-            OK, f"model integrity: nothing found in what the scan checks (hidden data it can judge, "
-                f"chat templates) in {ok} model(s)"))
+        findings.append(Finding(OK, _nothing_found(ok, len(partly), others)
+                                + ("" if failed or warned or _can_be_helped(partly) else " Nothing to do.")))
+    findings += _checks_not_made(partly)
     if uncovered:
         findings.append(Finding(
-            OK, f"model integrity: {len(uncovered)} model(s) are of a kind the scan does "
-                "not check",
+            OK, f"{_count(len(uncovered), 'model')} {'is' if len(uncovered) == 1 else 'are'} of a kind the "
+                "scan does not check",
             note=", ".join(uncovered), info=True))
-    if not rows and not uncovered:
+    if not findings:
         findings.append(Finding(
             OK, "model integrity: no registered model has files to scan", info=True))
     return _result(MODEL_SCAN_KEY, MODEL_SCAN_LABEL, findings)
+
+
+def _count(count: int, word: str) -> str:
+    return f"{count} {word}{'' if count == 1 else 's'}"
+
+
+def _models(count: int) -> str:
+    return _count(count, "model") + (" was" if count == 1 else " were")
+
+
+def _nothing_found(count: int, partly: int, others: bool) -> str:
+    """The line on the *count* models with nothing found, *partly* of them checked only in
+    part. *others* says that lines on other models stand above it."""
+    models = _count(count, "other model" if others else "model")
+    if not partly:
+        return f"nothing found in {models}."
+    return f"nothing found in {models}, {'' if count == 1 else f'{partly} of them '}checked only in part."
+
+
+# The longest reason of an unfinished scan the overview shows whole, and how many reasons it names.
+_WHY_CHARS = 120
+_WHY_SHOWN = 3
+# The most models a line on a check that was not made names; more are counted.
+_NAMED = 3
+
+
+def _why_incomplete(names: list, path, notes: list) -> str:
+    """The first ``_WHY_SHOWN`` of *notes*, each as one short sentence: without the model's own
+    name in front and, when it is longer than ``_WHY_CHARS``, without the parentheses at its end,
+    then cut there. ``localm scan`` shows them whole."""
+    own = [f"{n}: " for n in (*names, getattr(path, "name", "")) if n]
+    short = []
+    for note in notes[:_WHY_SHOWN]:
+        note = next((note[len(o):] for o in own if note.startswith(o)), note)
+        if len(note) > _WHY_CHARS:
+            note = _without_last_parentheses(note)
+        short.append(note if len(note) <= _WHY_CHARS else note[:_WHY_CHARS].rstrip() + "...")
+    more = len(notes) - _WHY_SHOWN
+    return "; ".join(short) + (f"; and {more} more" if more > 0 else "")
+
+
+def _without_last_parentheses(text: str) -> str:
+    """*text* without the parentheses, and all in them, that end it; *text* when none do."""
+    depth = 0
+    for i in range(len(text) - 1, -1, -1):
+        depth += (text[i] == ")") - (text[i] == "(")
+        if depth <= 0:
+            return text[:i].rstrip() if i < len(text) - 1 else text
+    return text
+
+
+def _runtime_not_asked(partly: list) -> list:
+    """A warning when some models did not get a check because this install's llama.cpp runtime is
+    missing or could not be used. *partly* has the name and the ``skipped`` codes of each
+    partly checked model."""
+    from localm.model_manager import template_lint as codes
+    out = []
+    for code, why, hint in (
+            (codes.SKIP_NO_LLAMA, "is not installed", "install it: localm setup-llama; then run the scan again"),
+            (codes.SKIP_BAD_LLAMA, "could not be used", "what is wrong with it: localm doctor")):
+        count = sum(code in skipped for _name, skipped in partly)
+        if count:
+            out.append(Finding(
+                WARN, f"{_models(count)} not checked for weights that nothing uses, because the "
+                      f"llama.cpp runtime {why}", hints=(hint,)))
+    return out
+
+
+def _can_be_helped(partly: list) -> bool:
+    """Whether some of *partly* lack a check that a newer llama.cpp, or a working transformers, would make."""
+    from localm.model_manager import template_lint as codes
+    return any(codes.SKIP_OLD_LLAMA in skipped or codes.SKIP_NO_TRANSFORMERS in skipped for _name, skipped in partly)
+
+
+def _checks_not_made(partly: list) -> list:
+    """The information lines on checks the partly checked models did not get because localm
+    cannot make them; the last one says how to see which models are meant, unless all are
+    named. *partly* has the name and the ``skipped`` codes of each."""
+    from localm.model_manager import template_lint as codes
+    out = []
+    all_named = True
+    if any(codes.SKIP_UNUSED in skipped or not skipped for _name, skipped in partly):
+        all_named = False
+        out.append("checked in part: for image, video and music models, projectors and a few other kinds "
+                   "localm cannot tell whether a file holds weights that nothing uses.")
+    for code, loader, helps in (
+            (codes.SKIP_OLD_LLAMA, "llama.cpp", " An update of localm can bring a newer llama.cpp."),
+            (codes.SKIP_OLD_TRANSFORMERS, "transformers", "")):
+        names = [name for name, skipped in partly if code in skipped]
+        if names:
+            one = len(names) == 1
+            all_named = all_named and len(names) <= _NAMED
+            who = f"{', '.join(names)} {'was' if one else 'were'}" if len(names) <= _NAMED else _models(len(names))
+            out.append(f"{who} not checked for weights that nothing uses, because the installed {loader} does not "
+                       f"support {'it' if one else 'them'} yet.{helps}")
+    count = sum(codes.SKIP_NO_TRANSFORMERS in skipped for _name, skipped in partly)
+    if count:
+        all_named = False
+        out.append(f"{_models(count)} not checked for weights that nothing uses, because transformers "
+                   "is not installed or could not be used.")
+    formats = [{c[len(codes.SKIP_FORMAT):] for c in skipped if c.startswith(codes.SKIP_FORMAT)}
+               for _name, skipped in partly]
+    count = sum(1 for f in formats if f)
+    if count:
+        all_named = False
+        out.append(f"some weights of {_count(count, 'model')} were not searched for hidden data: localm has no check for "
+                   f"their format ({', '.join(sorted(set().union(*formats)))}).")
+    lines = [Finding(OK, text, info=True) for text in out]
+    if not all_named:
+        lines[-1] = Finding(OK, out[-1], info=True, page_hint=WHICH_MODELS,
+                            hints=("which ones: localm list, column Scan; more about one: localm scan NAME",))
+    return lines
 
 
 # ------------------------------------------------------------------ #

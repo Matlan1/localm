@@ -1746,8 +1746,15 @@ def scan_cmd(target, sanitize, chat_template_file, drop_chat_template, keep_anyw
         click.echo(_json.dumps([{"name": n, "path": str(p), **rec}
                                 for n, p, _r, rec in results], indent=2))
     elif not target:
-        bad = sum(1 for *_x, rec in results if _needs_attention(rec))
-        console.print(f"[dim]{len(results)} model(s) scanned; {bad} need attention.[/dim]")
+        bad = [name for name, _p, _r, rec in results if _needs_attention(rec)]
+        says = "none needs attention" if not bad else (
+            f"{len(bad)} need{'s' if len(bad) == 1 else ''} attention: {', '.join(bad)}")
+        console.print(f"[dim]{len(results)} model{'' if len(results) == 1 else 's'} scanned; [/dim]"
+                      + (f"[yellow]{escape(says)}[/yellow]" if bad else f"[dim]{says}[/dim]"))
+        missing = model_scan.not_found()
+        if missing:
+            console.print(f"[yellow]![/yellow] not checked, because the files were not found: "
+                          f"{escape(', '.join(missing))}")
     failed = any(_needs_attention(rec) for *_x, rec in results)
     if sanitize:
         if len(results) != 1:

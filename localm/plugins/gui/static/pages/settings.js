@@ -4331,6 +4331,12 @@ function _doctorWord(status) {
 // second poll loop against the same job.
 let _doctorPolling = false;
 
+// Finding.page_hint (localm/diagnostics.py) -> the text shown instead of its hints.
+const _DOCTOR_PAGE_HINTS = {
+  "which-models": () => t("settings.diagnostics.scanWhichModels", {
+    setting: t("settings.field.modelsShowScanMarks.label"), info: t("models.action.info") }),
+};
+
 /** One check as a row: name + status pill, its sentence, and any extra lines
  *  the check produced (an ABI mismatch lists the fields that differ). */
 function renderDoctorCheck(check) {
@@ -4341,7 +4347,6 @@ function renderDoctorCheck(check) {
                   _doctorWord(check.status));
   head.appendChild(pill);
   box.appendChild(head);
-  if (check.summary) box.appendChild(el("div", "sub", check.summary));
   // `summary` is already the finding that carries the check's verdict (the
   // server picks it, so both surfaces agree on which line leads). Show the
   // OTHERS underneath - for a library that was found and then failed its BLAS
@@ -4350,9 +4355,19 @@ function renderDoctorCheck(check) {
   // the fields that actually differ.
   const findings = check.findings || [];
   const lead = findings.find((f) => f.status === check.status);
-  for (const f of findings) {
-    if (f !== lead) box.appendChild(el("div", "doctor-check-hint", f.note ? `${f.text} (${f.note})` : f.text));
-    for (const h of (f.hints || [])) box.appendChild(el("div", "doctor-check-hint", h));
+  // Its class gives a line the sign `localm doctor` prints for it (style.css). A check
+  // with one line has its result in the pill alone.
+  const sign = (f) => " doctor-line-" + (f.info ? "info" : f.status);
+  if (check.summary) {
+    box.appendChild(el("div", "sub" + (lead && findings.length > 1 ? sign(lead) : ""), check.summary));
+  }
+  // The line in `summary` keeps its hints under it, wherever it stands in the list.
+  for (const f of lead ? [lead, ...findings.filter((x) => x !== lead)] : findings) {
+    if (f !== lead) {
+      box.appendChild(el("div", "doctor-check-hint" + sign(f), f.note ? `${f.text} (${f.note})` : f.text));
+    }
+    const pageHint = _DOCTOR_PAGE_HINTS[f.page_hint];
+    for (const h of (pageHint ? [pageHint()] : (f.hints || []))) box.appendChild(el("div", "doctor-check-hint", h));
   }
   return box;
 }

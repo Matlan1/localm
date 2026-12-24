@@ -25,7 +25,8 @@ def _record(report):
 REPORTS = {
     "clean": ScanReport(path="x"),
     "incomplete": ScanReport(path="x", incomplete=["a check could not run"]),
-    "clean with checks not made": ScanReport(path="x", not_judged=["the tensors it uses were not compared"]),
+    "clean with checks not made": ScanReport(path="x", not_judged=["the tensors it uses were not compared"],
+                                             skipped=["unused-weights"]),
     "one finding": ScanReport(path="x", findings=[_finding()]),
     "medium finding": ScanReport(path="x", findings=[_finding(0, SEVERITY_MEDIUM)]),
     "finding and notes": ScanReport(path="x", findings=[_finding()], incomplete=["i"]),
@@ -72,6 +73,8 @@ INCONSISTENT = {
     "incomplete with a finding": _with("incomplete", findings=F, finding_count=1, severity=SEVERITY_HIGH),
     "incomplete with a count": _with("incomplete", finding_count=2),
     "clean with a check not made": _with("clean", not_judged=["x"]),
+    "a check not made without its code": _with("clean with checks not made", skipped=[]),
+    "codes that are not text": _with("clean with checks not made", skipped=[3]),
     "partly checked with no check named": _with("clean with checks not made", not_judged=[]),
     "partly checked with a finding": _with("clean with checks not made", findings=F, finding_count=1),
     "pending with a count": _with("clean", verdict=model_scan.VERDICT_PENDING, finding_count=1),
@@ -130,7 +133,7 @@ def test_a_record_an_older_scanner_stored_with_the_sampled_verdict_reads_as_not_
 
 def test_a_check_that_was_not_made_reads_as_partly_checked_on_every_surface(tmp_path):
     path = write_gguf(tmp_path / "m.gguf", basic_tensors(), template="{{ messages }}")
-    report = ScanReport(path=str(path), not_judged=["the tensors it uses were not compared"])
+    report = ScanReport(path=str(path), not_judged=["the tensors it uses were not compared"], skipped=["unused-weights"])
     rec = model_scan.result_record(report, model_scan.file_stamp(path))
     entry = {"path": str(path), model_scan.INTEGRITY_KEY: rec}
     summary = model_scan.integrity_summary(entry, path)
