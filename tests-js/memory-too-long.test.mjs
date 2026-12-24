@@ -46,6 +46,8 @@ test("the memory window stays open, keeps the text and says which fact is too lo
   await flush();
   assert.notEqual(window.document.getElementById("modal").style.display, "none");
   assert.equal(box.value, "- old fact\n- typed");
+  assert.match(window.document.getElementById("toast").textContent, /How we write reports/);
+  assert.doesNotMatch(JSON.stringify(window.recentGuiErrors()), /How we write/);
   assert.match(window.document.getElementById("modal-body").textContent,
     /Not saved\. The fact that begins "How we write reports: first the" has 612 characters.*Nothing was changed\./);
 });

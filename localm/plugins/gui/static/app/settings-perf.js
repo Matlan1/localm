@@ -2849,7 +2849,8 @@ function memoryRefusal(data, r, key = "memory.tooLong") {
   const long = data.too_long;
   const e = new Error(long ? t(key, { count: long.chars, limit: long.limit, begins: long.begins })
     : data.detail || r.statusText);
-  e.tooLong = !!long;
+  e.recorded = long ? t("memory.couldNotSave",
+    { message: t("memory.tooLong", { count: long.chars, limit: long.limit }) }) : "";
   return e;
 }
 
@@ -3007,9 +3008,9 @@ export async function openMemoryModal() {
             : t("memory.saved"));
           $("modal").style.display = "none";
         } catch (e) {
-          const why = e.tooLong ? e.message : t("memory.saveFailed", { message: e.message });
+          const why = e.recorded ? e.message : t("memory.saveFailed", { message: e.message });
           status.textContent = why;
-          toast(why, true);
+          toast(why, true, false, e.recorded);
         }
       };
       // btn-secondary: `.btn` has no rule in style.css and rendered native.
@@ -3963,7 +3964,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
   if (memUsed && memUsed.saved) {
     const unsaved = !!memUsed.saved.rest || (memUsed.saved.facts || [memUsed.saved])
       .some((f) => f.status !== "saved" && f.status !== "exists");
-    toast(memorySavedText(memUsed.saved), unsaved, true);
+    toast(memorySavedText(memUsed.saved), unsaved, true, t("chat.memory.saveFailed"));
     if (memUsed.saved.status === "saved") refreshMemory();
   }
   // Save usage on the reply itself, not just the DOM, so tok/s and the context
