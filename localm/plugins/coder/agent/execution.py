@@ -1167,9 +1167,6 @@ class _ExecutionMixin:
             else:
                 print_progress_tool_call(call.name, call.args)
         self._emit("tool_call", tool=call.name, args=call.args)
-        from ..tools.base import name_on_disk
-        if isinstance(call.args.get("path"), str):
-            call.args = {**call.args, "path": name_on_disk(self.cwd, call.args["path"])}
 
         # Refuse a call whose arguments cannot bind to the tool's function.
         bad_args = bad_args_message(call.name, tool_def, call.args,

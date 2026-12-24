@@ -9,6 +9,7 @@ import codecs
 import logging
 import os
 import re
+import shlex
 import stat
 import subprocess
 import sys
@@ -107,18 +108,31 @@ class ToolResult:
 _WRITTEN_BYTE = re.compile(r"\\x([89a-f][0-9a-f])")
 
 
-def name_on_disk(cwd: Path, path: str) -> str:
-    """*path* with the bytes ``written_out`` wrote out turned back, when only that names
-    something in *cwd*; else *path*. Not on Windows, where a backslash separates folders."""
-    if os.name == "nt" or not _WRITTEN_BYTE.search(path):
-        return path
-    raw = _WRITTEN_BYTE.sub(lambda m: chr(0xDC00 + int(m[1], 16)), path)
-    try:
-        if not _confine(cwd, path).exists() and _confine(cwd, raw).exists():
-            return raw
-    except (OSError, ValueError):
-        pass
-    return path
+def _refuse_name_in_old_encoding(root: Path, found: Path) -> None:
+    """Raise ``PermissionError`` when a part of *found*, a path inside *root*, is a name
+    as ``written_out`` shows it (``caf\\xe9.py``), nothing has that name, and the name
+    with those bytes in it exists. The message holds a command that renames it to a name
+    that is free. Never raises on Windows, where a backslash separates folders."""
+    if os.name == "nt" or not _WRITTEN_BYTE.search(str(found)):
+        return
+    folder = root
+    for part in found.relative_to(root).parts:
+        raw = _WRITTEN_BYTE.sub(lambda m: chr(0xDC00 + int(m[1], 16)), part)
+        if raw != part and not os.path.lexists(folder / part) and os.path.lexists(folder / raw):
+            stem, dot, ending = _WRITTEN_BYTE.sub("_", part).rpartition(".")
+            stem, ending = (stem, dot + ending) if stem else (ending, "")
+            new, n = stem + ending, 2
+            while os.path.lexists(folder / new):
+                new, n = f"{stem}{n}{ending}", n + 1
+            inside = folder.relative_to(root)
+            octal = "".join(chr(b) if chr(b).isalnum() and b < 128 or b in b"/._ " else f"\\{b:03o}"
+                            for b in os.fsencode(inside / raw))
+            raise PermissionError(
+                f"The name '{inside / part}' is not valid Unicode (it is in an old encoding), so no tool "
+                "can open it by that name. Rename it first, for example with run_shell:\n"
+                f"old=$(printf '{octal}'); mv -n -- \"$old\" {shlex.quote(str(inside / new))}\n"
+                "Then use the new name.")
+        folder = folder / part
 
 
 _MAX_OUTPUT = 8_000   # chars - truncate large outputs to spare context
@@ -202,12 +216,14 @@ def _confine(cwd: Path, path: str) -> Path:
     if path in (".", ""):
         return cwd.resolve()
     try:
-        return pathsafe.confined_absolute_or_under(cwd, path)
+        found = pathsafe.confined_absolute_or_under(cwd, path)
     except ValueError as e:
         raise PermissionError(
             f"'{path}' resolves outside the working directory '{cwd.resolve()}'. "
             f"All file operations must stay within the project root. ({e})"
         ) from e
+    _refuse_name_in_old_encoding(cwd.resolve(), found)
+    return found
 
 
 # Directory names a restricted (scoped-key) coder session may not create, or

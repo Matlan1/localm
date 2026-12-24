@@ -17,7 +17,9 @@ import pytest
 from localm.audit import SessionMode
 from localm.plugins.coder import indexer, session_tests
 from localm.plugins.coder.indexer import ProjectMap
-from localm.plugins.coder.tools.base import ToolResult, name_on_disk
+from localm.plugins.coder.tools.base import ToolResult
+from localm.plugins.coder.tools.files import tool_read_file, tool_write_file
+from localm.plugins.coder.tools.shell import tool_run_shell
 from localm.textguard import compose, untrusted_span, untrusted_spans_of, written_out
 
 
@@ -262,36 +264,74 @@ def test_a_name_that_is_not_unicode_is_written_out_and_untrusted_ranges_stay():
     assert result.summary == "s\\xe9"
 
 
-def test_a_path_outside_the_project_is_not_looked_up(tmp_path):
-    seen = []
-    with patch.object(os, "stat", side_effect=lambda p, *a, **k: seen.append(str(p)) or (_ for _ in ()).throw(OSError())):
-        for path in ("\\\\host.invalid\\xe9\\a.txt", "//host.invalid/\\xe9/a.txt", "/\\xe9/a.txt"):
-            assert name_on_disk(tmp_path, path) == path
-    assert not [p for p in seen if "host.invalid" in p]
-
-
 def _surrogate(value) -> bool:
     return written_out(value) != value
 
 
-@pytest.mark.skipif(sys.platform in ("win32", "darwin"), reason="needs a file system that takes any bytes as a name")
-def test_a_file_with_a_name_in_an_old_encoding_is_read_changed_and_saved(make):
+any_bytes = pytest.mark.skipif(sys.platform in ("win32", "darwin"),
+                               reason="needs a file system that takes any bytes as a name")
+
+
+def _write(folder, name: bytes, text: str = "y = 1\n") -> None:
+    with open(os.path.join(os.fsencode(folder), name), "w", encoding="utf-8") as handle:
+        handle.write(text)
+
+
+@any_bytes
+def test_a_name_in_an_old_encoding_is_listed_and_the_session_is_saved(make):
     agent = make(mode=SessionMode.LOG)
-    odd = os.fsencode(agent.cwd) + b"/caf\xe9.py"
-    with open(odd, "w", encoding="utf-8") as handle:
-        handle.write("y = 1\n")
-    name = "caf\\xe9.py"
-    answer = _run(agent, "Set y to 2", [
+    _write(agent.cwd, b"caf\xe9.py")
+    answer = _run(agent, "Look around", [
         _call("list_dir", path="."), _call("tree", path="."), _call("grep", pattern="y ="),
-        _call("search_files", pattern="*.py"), _call("read_file", path=name),
-        _call("edit_file", path=name, old="y = 1", new="y = 2"), "Done."])
-    with open(odd, encoding="utf-8") as handle:
-        assert handle.read() == "y = 2\n"
-    assert f"1 file(s) changed: {name}" in answer
-    assert not _surrogate(answer) and not _surrogate(agent.events)
-    assert not _surrogate([str(m["content"]) for m in agent._messages])
+        _call("search_files", pattern="*.py"), _call("read_file", path="caf\\xe9.py"), "Done."])
+    told = [str(m["content"]) for m in agent._messages]
+    assert sum("caf\\xe9.py" in text for text in told) >= 5
+    assert not _surrogate([answer, told, agent.events])
     assert agent.save_checkpoint() is True
-    saved = json.loads(agent._checkpoint_path.read_text(encoding="utf-8"))
-    assert list(saved["changed_files"]) == ["caf\udce9.py"]
-    log = [json.loads(line) for line in agent._audit.path.read_text(encoding="utf-8").splitlines()]
-    assert [r["type"] for r in log].count("tool_call") == [r["type"] for r in log].count("tool_result") == 6
+    assert not _surrogate(agent._checkpoint_path.read_text(encoding="utf-8"))
+    log = [json.loads(line)["type"] for line in agent._audit.path.read_text(encoding="utf-8").splitlines()]
+    assert log.count("tool_call") == log.count("tool_result") == 5
+
+
+@any_bytes
+@pytest.mark.parametrize("name, shown, new", [
+    (b"caf\xe9.py", "caf\\xe9.py", "caf_.py"),
+    (b"my caf\xe9 50%'$HOME.py", "my caf\\xe9 50%'$HOME.py", "my caf_ 50%'$HOME.py"),
+    (b"-\xe9\xff", "-\\xe9\\xff", "-__"),
+], ids=["plain", "space, quote, percent, dollar", "dash, no ending"])
+def test_the_command_in_the_refusal_renames_the_file(tmp_path, name, shown, new):
+    _write(tmp_path, name)
+    with pytest.raises(PermissionError, match="not valid Unicode") as refused:
+        tool_read_file(path=shown, cwd=tmp_path)
+    command = next(line for line in str(refused.value).splitlines() if line.startswith("old="))
+    result = tool_run_shell(command=command, cwd=tmp_path)
+    assert result.ok, result.output
+    assert os.listdir(tmp_path) == [new] and "y = 1" in tool_read_file(path=new, cwd=tmp_path).output
+
+
+@any_bytes
+def test_the_command_in_the_refusal_overwrites_nothing(tmp_path):
+    _write(tmp_path, b"caf\xe9.py")
+    _write(tmp_path, b"caf_.py", "keep\n")
+    with pytest.raises(PermissionError) as refused:
+        tool_read_file(path="caf\\xe9.py", cwd=tmp_path)
+    command = next(line for line in str(refused.value).splitlines() if line.startswith("old="))
+    assert command.endswith(" caf_2.py")
+    _write(tmp_path, b"caf_2.py", "came later\n")
+    tool_run_shell(command=command, cwd=tmp_path)
+    kept = {os.fsencode(p.name): p.read_text(encoding="utf-8") for p in tmp_path.iterdir()}
+    assert kept == {b"caf\xe9.py": "y = 1\n", b"caf_.py": "keep\n", b"caf_2.py": "came later\n"}
+
+
+@any_bytes
+def test_a_new_file_in_a_folder_with_such_a_name_makes_no_second_folder(tmp_path):
+    os.mkdir(os.path.join(os.fsencode(tmp_path), b"d\xe9"))
+    with pytest.raises(PermissionError, match="not valid Unicode"):
+        tool_write_file(path="d\\xe9/new.py", content="x\n", cwd=tmp_path)
+    assert os.listdir(os.fsencode(tmp_path)) == [b"d\xe9"]
+
+
+@any_bytes
+def test_a_name_that_really_holds_a_backslash_is_opened(tmp_path):
+    (tmp_path / "caf\\xe9.py").write_text("y = 1\n", encoding="utf-8")
+    assert "y = 1" in tool_read_file(path="caf\\xe9.py", cwd=tmp_path).output
