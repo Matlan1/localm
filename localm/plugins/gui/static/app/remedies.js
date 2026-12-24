@@ -112,6 +112,10 @@ export const REMEDIES = {
       "Set one with `localm config civitai_api_key <key>`"] },
     { "to": "remedy.searchServices", "key": "web_search_services", "group": "server", "may": "owner", "says": [
       "The owner can switch them on: localm config web_search_services no-account (your search words then go to Parallel, Keenable, Exa and You.com, which keep them and may use them to train AI; Keenable is for personal use only)"] },
+    { "to": "remedy.keepChats", "says": [
+      "Set mode/chat_mode to 'log' or 'full' to enable it",
+      "Set mode/chat_mode to 'log' or 'full' to enable them",
+      "Set mode/coder_mode to 'log' or 'full' to enable them"] },
     { "to": "remedy.setting", "key": "voice_stt_model", "group": "plugins", "may": "settings", "says": [
       ", or set a different model: localm config voice_stt_model tiny",
       ", or use a smaller model (localm config voice_stt_model tiny)"] },
@@ -307,7 +311,7 @@ function _sentence(remedy, gaps) {
  *  content or what a person typed. */
 export function pageText(text) {
   let out = String(text ?? "");
-  if (!/localm|pip install/.test(out)) return out;
+  if (!/localm|pip install|_mode to /.test(out)) return out;
   for (const { remedy, says, pattern } of _PATTERNS) {
     out = out.replace(pattern, (...found) => {
       const gaps = typeof found.at(-1) === "object" ? found.pop() : {};

@@ -260,7 +260,7 @@ environment variable does not count.
 
 A picture or link in an answer can carry data to a website in its address. Both ways to load them are off by default:
 
-- **Show remote images in replies**: `ask` asks once per site and conversation, `on` always loads. The picture is fetched by this
+- **Show remote images in replies**: **Ask first** asks once per site and conversation, **On** always loads. The picture is fetched by this
   computer, so the site does not see your browser.
 - **Let canvas artifacts open other pages**: lets a page the model wrote load other websites.
 
