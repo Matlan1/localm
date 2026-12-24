@@ -54,7 +54,7 @@ test("a usable reranker: the box is checked and the line names the model and cou
   assert.match(status.textContent, /Reranking the best 20 matches with qwen/);
 });
 
-test("enabled with no reranker installed: the line says so and gives the pull command", async () => {
+test("enabled with no reranker installed: the line says so and names no command", async () => {
   const state = { current: { enabled: true, installed: [], model: null,
                              candidates: 20, note: null } };
   const { window } = setup(state);
@@ -63,7 +63,7 @@ test("enabled with no reranker installed: the line says so and gives the pull co
   const { box, status } = panel(window);
   assert.equal(box.checked, true);
   assert.match(status.textContent, /No reranker model is installed/);
-  assert.match(status.textContent, /localm pull ggml-org\/Qwen3-Reranker/);
+  assert.doesNotMatch(status.textContent, /localm pull/);
 });
 
 test("enabled with no reranker installed: a Download button pulls the suggested reranker", async () => {

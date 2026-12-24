@@ -1,7 +1,7 @@
 [plugin]
 name = "mcp"
 version = "1.0.0"
-description = "MCP server: expose your local models to MCP clients (Claude Desktop, etc.) via 'localm mcp'."
+description = "MCP server: expose your local models to MCP clients (Claude Desktop, etc.)."
 scope = "mcp"
 register = "plug"
 cli = "localm.plugins.mcpserver.cli:main"

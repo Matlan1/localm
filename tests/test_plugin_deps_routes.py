@@ -65,7 +65,7 @@ def test_install_deps_remote_is_forbidden(app_mgr, monkeypatch):
     with TestClient(app) as c:
         r = c.post("/api/plugins/voice/install-deps")
     assert r.status_code == 403
-    assert "host only" in r.json()["detail"].lower()
+    assert "Bind address" in r.json()["detail"]
 
 
 def test_events_remote_is_forbidden(app_mgr, monkeypatch):
