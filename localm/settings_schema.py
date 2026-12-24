@@ -2409,18 +2409,21 @@ MEDIA_PLUGIN_FIELDS: list = [
                plugins=_NATIVE),
     MediaField("native_flow_shift", ("native", "flow_shift"), "", Widget.TEXT,
                "Native flow shift",
-               "Blank uses the model's recommended value.", plugins=_VIDEO_ONLY),
+               "Fine tuning for video models such as Wan or Hunyuan Video. Blank uses the "
+               "recommended value, if LocaLM knows the model.", plugins=_VIDEO_ONLY),
     MediaField("native_sample_method", ("native", "sample_method"), "", Widget.TEXT,
                "Native sampler",
                "e.g. euler, euler_a, dpm++2m, lcm. Blank uses the model's default.",
                plugins=_NATIVE),
     MediaField("native_embed_params", ("native", "embed_params"), "", Widget.TOGGLE,
                "Embed generation parameters in the PNG",
-               "Off (default): the image carries no metadata. On: the prompt, seed and settings "
-               "travel inside each native image and can be imported again. Never in privacy mode.",
+               "On: the prompt, seed and settings are saved in each image the built-in generator "
+               "makes and can be imported again. Anyone who gets the image can read them. Never "
+               "in privacy mode, which is the default.",
                plugins=_IMAGE_ONLY),
     MediaField("native_vae", ("native", "vae"), "", Widget.TEXT, "Native VAE",
-               "Optional VAE (registered name or file path).", plugins=_NATIVE,
+               "Turns what the model computes into visible pixels. Registered name or file path. "
+               "Blank uses the one that fits.", plugins=_NATIVE,
                admin_only=True),
     MediaField("native_clip_l", ("native", "clip_l"), "", Widget.TEXT,
                "Native CLIP-L text encoder", "Optional (SD1, SDXL, FLUX, SD3; for SD2, its OpenCLIP-H encoder).", plugins=_IMAGE_ONLY,
@@ -2438,12 +2441,12 @@ MEDIA_PLUGIN_FIELDS: list = [
                                           "Video).",
                plugins=_NATIVE, admin_only=True),
     MediaField("native_clip_vision", ("native", "clip_vision"), "", Widget.TEXT,
-               "Native CLIP vision encoder", "Optional (Wan image-to-video).",
+               "Native CLIP vision encoder", "Optional (Wan 2.1 image-to-video).",
                plugins=_VIDEO_ONLY, admin_only=True),
     MediaField("native_high_noise_model", ("native", "high_noise_model"), "", Widget.TEXT,
                "Native high-noise model",
-               "Optional (Wan 2.2 A14B): the high-noise half of the model pair, run for the "
-               "first steps; Native model is the low-noise half.",
+               "Optional (Wan 2.2 A14B): the high-noise half of the model pair, run for the first "
+               "steps. Native model must then name the low-noise half.",
                plugins=_VIDEO_ONLY, admin_only=True),
     MediaField("native_moe_boundary", ("native", "moe_boundary"), "", Widget.TEXT,
                "Native high-noise boundary",
@@ -2451,13 +2454,13 @@ MEDIA_PLUGIN_FIELDS: list = [
                "drops under this value (0 to 1). Blank uses stable-diffusion.cpp's 0.875.",
                plugins=_VIDEO_ONLY),
     MediaField("backend", ("backend",), "", Widget.SELECT, "Music backend",
-               "Built in is ACE-Step 1.5 (KoboldCpp). Automatic uses ComfyUI when it is set up, "
+               "The built-in generator is ACE-Step. Automatic uses ComfyUI when it is set up, "
                "else the built-in one.",
                options=["auto", "native", "comfy"], plugins=_MUSIC_ONLY, default="auto"),
     MediaField("native_runtime", ("native", "runtime"), "", Widget.SELECT,
                "Native runtime",
-               "Compute backend for native music. Automatic picks the best one for this machine "
-               "and falls back to Vulkan, then CPU.",
+               "What the built-in music generator runs on. Automatic picks the best for this "
+               "machine and falls back to Vulkan, then CPU. Only for ACE-Step 1.5.",
                options=["auto", "cuda", "vulkan", "cpu", "metal"],
                plugins=_MUSIC_ONLY, default="auto"),
     MediaField("native_dit", ("native", "dit"), "", Widget.TEXT,
@@ -2467,21 +2470,24 @@ MEDIA_PLUGIN_FIELDS: list = [
                plugins=_MUSIC_ONLY, admin_only=True),
     MediaField("native_text_encoder", ("native", "text_encoder"), "", Widget.TEXT,
                "Native text encoder",
-               "ACE-Step text encoder (registered name or file path). Blank uses the default.",
+               "ACE-Step text encoder (registered name or file path). Blank uses the default, or "
+               "for ACE-Step v1 the one found for the model.",
                plugins=_MUSIC_ONLY, admin_only=True),
     MediaField("native_vae", ("native", "vae"), "", Widget.TEXT, "Native VAE",
                "ACE-Step VAE (registered name or file path). Blank uses the default.",
                plugins=_MUSIC_ONLY, admin_only=True),
     MediaField("native_lm", ("native", "lm"), "", Widget.TEXT, "Native planner",
-               "ACE-Step planner LM (registered name or file path). Blank uses the default.",
+               "ACE-Step planner LM (registered name or file path). Blank uses the default. Not "
+               "used by ACE-Step v1.",
                plugins=_MUSIC_ONLY, admin_only=True),
     MediaField("native_variant", ("native", "variant"), "", Widget.SELECT, "Native 1.5 variant",
                "For an ACE-Step 1.5 .safetensors diffusion model without its config.json: turbo, "
                "or base (also for SFT models).",
                options=["config", "turbo", "base"], plugins=_MUSIC_ONLY, default="config"),
     MediaField("native_vocoder", ("native", "vocoder"), "", Widget.TEXT, "Native vocoder",
-               "ACE-Step v1 vocoder for an ACE-Step v1 transformer (registered name or file "
-               "path). Blank finds it in the transformer's folder or among the registered models.",
+               "ACE-Step v1 vocoder (registered name or file path). Blank finds it in the "
+               "transformer's folder or among the registered models. Must be blank for ACE-Step "
+               "1.5.",
                plugins=_MUSIC_ONLY, admin_only=True),
     # The per-plugin workdir WINS over the global comfy_workdir (scan.py returns
     # the per-plugin value first; image/backend.py and its music/video twins
@@ -2504,9 +2510,8 @@ MEDIA_PLUGIN_FIELDS: list = [
     # gate in set_media_config.
     MediaField("launch_cmd", ("comfy", "launch_cmd"), "comfy_launch_cmd", Widget.TEXT,
                "ComfyUI launch command",
-               "Launcher that starts ComfyUI for this plugin. Blank auto-detects one "
-               "in the folder. Not used while localm's own "
-               "ComfyUI is installed and in use.", admin_only=True),
+               "Command that starts ComfyUI. Blank uses the shared one, or else one found in the "
+               "folder. Not used while localm's own ComfyUI is installed and in use.", admin_only=True),
     MediaField("api_url", ("comfy", "api_url"), "comfy_api_url", Widget.TEXT,
                "ComfyUI API URL",
                "Where this plugin's ComfyUI listens. Blank uses the shared default. "
