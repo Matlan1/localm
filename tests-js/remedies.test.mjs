@@ -23,7 +23,7 @@ async function page(lang = "en", may = ALL, network_bind = false) {
   const { window } = loadApp();
   window.fetch = (url) => Promise.resolve({ ok: true, status: 200, text: async () => "",
     json: async () => LANGS[(/i18n\/(\w+)\.json/.exec(String(url)) || [])[1]] || {} });
-  await runScript(window, `window.__p = { applyLanguage, checkText, pageText, reasonText, REMEDIES, setRights, toast, showInlineError,
+  await runScript(window, `window.__p = { applyLanguage, checkText, jobStatusWord, pageText, reasonText, REMEDIES, setRights, toast, showInlineError,
     streamJob, pageInferenceError, t };`);
   if (lang !== "en") await window.__p.applyLanguage(lang);
   window.__p.setRights({ may, network_bind });
@@ -94,6 +94,7 @@ for (const lang of Object.keys(LANGS)) {
     }
     assert.equal(p.reasonText(["pip exited 1"]), p.t("why.other", { any: "pip exited 1." }));
     assert.equal(p.reasonText([]), "");
+    for (const word of ["failed", "cancelled"]) assert.equal(p.jobStatusWord(word), p.t(`jobLog.status.${word}`));
   });
 }
 
