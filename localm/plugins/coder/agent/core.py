@@ -23,7 +23,7 @@ from typing import Any, Callable, Optional
 
 import localm.plugins.coder.agent as _agent
 from localm.config import withheld_owner_keys
-from localm.textguard import GuardedText, compose, compose_join, untrusted_span
+from localm.textguard import GuardedText, compose, compose_join, untrusted_span, written_out
 from ..backends.base import BaseLLMBackend
 from ..display import print_info
 from ..indexer import ProjectMap
@@ -1418,7 +1418,7 @@ class Agent(
             if call_id is not None:
                 data["call_id"] = call_id
         try:
-            self.on_event({"type": event_type, **data})
+            self.on_event({"type": event_type, **written_out(data)})
         except Exception as e:
             # A broken sink must not kill the agent loop, but dropping the event
             # in total silence hides the breakage: a consumer wired before it is

@@ -8,6 +8,7 @@ from __future__ import annotations
 import codecs
 import logging
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -18,6 +19,7 @@ from pathlib import Path
 from typing import Callable, Iterable, Optional, Union
 
 from localm import pathsafe
+from localm.textguard import written_out
 from ..spill import MAX_TOTAL_CHARS
 
 log = logging.getLogger(__name__)
@@ -60,6 +62,9 @@ class ToolResult:
     # (SearchNotice.to_dict), for the session's window.
     notice: dict | None = None
 
+    def __post_init__(self):
+        self.output, self.summary = written_out(self.output), written_out(self.summary)
+
     @classmethod
     def success(cls, output: str, summary: str = "",
                 changes: list[tuple[str, bytes, str]] | None = None) -> ToolResult:
@@ -97,6 +102,23 @@ class ToolResult:
         if untrusted_spans_of(self.output):
             return compose(head, self.output, tail)
         return f"{head}{self.output}{tail}"
+
+
+_WRITTEN_BYTE = re.compile(r"\\x([89a-f][0-9a-f])")
+
+
+def name_on_disk(cwd: Path, path: str) -> str:
+    """*path* with the bytes ``written_out`` wrote out turned back, when only that names
+    something in *cwd*; else *path*. Not on Windows, where a backslash separates folders."""
+    if os.name == "nt" or not _WRITTEN_BYTE.search(path):
+        return path
+    raw = _WRITTEN_BYTE.sub(lambda m: chr(0xDC00 + int(m[1], 16)), path)
+    try:
+        if not _confine(cwd, path).exists() and _confine(cwd, raw).exists():
+            return raw
+    except (OSError, ValueError):
+        pass
+    return path
 
 
 _MAX_OUTPUT = 8_000   # chars - truncate large outputs to spare context

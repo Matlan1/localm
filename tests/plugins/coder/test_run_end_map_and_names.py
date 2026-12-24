@@ -1,0 +1,271 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""How a run ends after Stop during its own tests and with a file it began and never
+wrote, new files in the map of a large project, and file names that are not valid
+Unicode. The real Agent runs; only the model's replies are written here."""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import threading
+import time
+from unittest.mock import patch
+
+import pytest
+
+from localm.audit import SessionMode
+from localm.plugins.coder import indexer, session_tests
+from localm.plugins.coder.indexer import ProjectMap
+from localm.plugins.coder.tools.base import ToolResult, name_on_disk
+from localm.textguard import compose, untrusted_span, untrusted_spans_of, written_out
+
+
+class _StubBackend:
+    model_id = "stub-model"
+    native_tools = False
+
+    def set_tools(self, defs):
+        pass
+
+
+@pytest.fixture
+def make(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("LOCALM_HOME", str(home))
+    monkeypatch.delenv("LOCALM_MODE", raising=False)
+    import localm.config as cfg
+    monkeypatch.setattr(cfg, "HOME_DIR", home)
+    monkeypatch.setattr(cfg, "CONFIG_FILE", home / "config.json")
+
+    def _make(mode=SessionMode.PRIVACY, **kwargs):
+        from localm.plugins.coder.agent import Agent
+        project = tmp_path / "project"
+        project.mkdir()
+        (project / "calc.py").write_text("x = 1\n", encoding="utf-8")
+        agent = Agent(_StubBackend(), cwd=project, mode=mode, auto_approve=True,
+                      self_verify=False, **kwargs)
+        agent.can_force_tool_calls = lambda: False
+        agent.events = []
+        agent.on_event = agent.events.append
+        return agent
+    return _make
+
+
+def _call(name: str, **args) -> str:
+    return "<tool_call>\n" + json.dumps({"name": name, "args": args}) + "\n</tool_call>\n"
+
+
+def _cut(path: str) -> tuple[str, str]:
+    """A write_file of *path* that ends in the middle of its third line."""
+    return ('<tool_call>\n{"name": "write_file", "args": {"path": "' + path
+            + '", "content": "x = 1\\ny = 2\\nz = ', "length")
+
+
+def _run(agent, task: str, replies, last="Done.") -> str:
+    left = iter(replies)
+
+    def _reply(*_args, **_kwargs):
+        reply = next(left, last)
+        text, agent._reply_finish = reply if isinstance(reply, tuple) else (reply, "stop")
+        return text
+    with patch.object(agent, "_call_llm", side_effect=_reply):
+        return agent.run_task(task)
+
+
+def _asked(agent) -> list[str]:
+    return [m["content"] for m in agent._messages if m["role"] == "user"
+            and "your write_file was cut off and the file does not exist" in str(m["content"])]
+
+
+# ---------------------------------------------------------------------------
+#  Stop during the tests of the run
+# ---------------------------------------------------------------------------
+
+def test_stop_during_the_own_tests_ends_the_run_as_stopped(make, monkeypatch):
+    agent = make()
+    (agent.cwd / "test_calc.py").write_text(
+        "import time\nimport calc\n\n\ndef test_x():\n    time.sleep(60)\n    assert calc.x == 2\n",
+        encoding="utf-8")
+    real, stopped_at = session_tests.run_session_tests, []
+
+    def _stop():
+        stopped_at.append(time.monotonic())
+        agent.request_stop()
+
+    def _then_stop(*args, **kwargs):
+        threading.Timer(1.0, _stop).start()
+        return real(*args, **kwargs)
+    monkeypatch.setattr(session_tests, "run_session_tests", _then_stop)
+    answer = _run(agent, "Set x to 2 in calc.py", [
+        _call("read_file", path="calc.py"),
+        _call("edit_file", path="calc.py", old="x = 1", new="x = 2"), "Done."])
+    assert stopped_at and time.monotonic() - stopped_at[0] < 20
+    assert agent._run_end.end == "stopped" and agent.last_run_ok is False
+    assert "no runner for" not in answer
+
+
+# ---------------------------------------------------------------------------
+#  A file that was cut off and never written
+# ---------------------------------------------------------------------------
+
+OTHER = _call("write_file", path="other.txt", content="a\n")
+REST = _call("write_file", path="big.txt", start_line=3, content="z = 3\n")
+
+
+@pytest.mark.parametrize("replies, last, ok", [
+    ([_cut("big.txt"), OTHER, "Done."], "Done.", False),
+    ([_cut("big.txt"), OTHER, "Done.", REST], "Done.", True),
+    ([_cut("big.txt"), OTHER, "Done."], "[file not needed] It is all in other.txt.", True),
+    ([_cut("big.txt"), OTHER, "Done."], "It is needed, I cannot say [file not needed].", False),
+], ids=["ignored", "written", "not needed", "marker inside the reply"])
+def test_a_file_begun_and_never_written_is_asked_about_and_decides_the_end(make, replies, last, ok):
+    agent = make()
+    answer = _run(agent, "Write big.txt", replies, last=last)
+    assert len(_asked(agent)) == 1
+    assert agent.last_run_ok is ok, answer
+    assert ("[not finished: big.txt was cut off while it was written and does not exist]" in answer) is not ok
+    assert not answer.startswith("[file not needed]")
+
+
+def test_a_task_with_five_dropped_files_is_asked_once_for_all_of_them(make):
+    agent = make()
+    names = [f"part{i}.txt" for i in range(5)]
+    replies = [step for name in names for step in (_cut(name), OTHER)]
+    answer = _run(agent, "Write five files", replies)
+    assert len(_asked(agent)) == 1 and all(name in _asked(agent)[0] for name in names)
+    assert agent.last_run_ok is False and all(name in answer for name in names)
+
+
+def test_a_file_dropped_after_the_question_is_not_asked_about_again(make):
+    agent = make()
+    _run(agent, "Write them", [_cut("one.txt"), OTHER, "Done.", _cut("two.txt"), OTHER, "Done."])
+    assert len(_asked(agent)) == 1 and agent.last_run_ok is False
+
+
+def test_a_file_written_at_once_after_the_cut_is_not_asked_about(make):
+    agent = make()
+    _run(agent, "Write big.txt", [_cut("big.txt"), REST])
+    assert not _asked(agent) and agent.last_run_ok is True
+
+
+def test_plan_mode_is_not_asked_to_write(make):
+    agent = make(plan_mode=True)
+    _run(agent, "Say how you would write big.txt", [_cut("big.txt"), "Done."])
+    assert not _asked(agent)
+
+
+# ---------------------------------------------------------------------------
+#  New files in the map of a large project
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def large(tmp_path):
+    root = tmp_path / "large"
+    for i in range(6):
+        folder = root / f"d{i % 3}"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f"m{i}.py").write_text("x = 1\n", encoding="utf-8")
+    return root
+
+
+def _start(root, cache, **kwargs):
+    pm = ProjectMap.build(root, max_files=2, cache_path=cache, **kwargs)
+    pm.file_count()
+    return pm
+
+
+def test_a_new_file_beside_recorded_ones_is_seen_at_the_next_start(large, tmp_path):
+    cache = tmp_path / "map.json"
+    assert _start(large, cache).files_capped
+    (large / "d2" / "new.py").write_text("y = 1\n", encoding="utf-8")
+    pm = _start(large, cache)
+    assert pm.from_cache and "d2/new.py" in pm.unindexed_paths and pm.file_count() == 2
+
+
+def test_a_walk_that_was_cut_short_calls_no_file_new(large, tmp_path):
+    pm = ProjectMap.build(large, max_files=2)
+    pm.walk_capped = True
+    (large / "d2" / "new.py").write_text("y = 1\n", encoding="utf-8")
+    pm.mark_dirty()
+    pm.file_count()
+    assert "d2/new.py" not in pm.unindexed_paths
+
+
+def test_a_map_that_is_loaded_every_day_is_built_again_after_a_week(large, tmp_path, monkeypatch):
+    cache, now, day = tmp_path / "map.json", [time.time()], 24 * 3600
+    monkeypatch.setattr(indexer.time, "time", lambda: now[0])
+    _start(large, cache)
+    (large / "fresh").mkdir()
+    (large / "fresh" / "n.py").write_text("y = 1\n", encoding="utf-8")
+    loaded = []
+    for _ in range(10):
+        now[0] += day
+        pm = _start(large, cache)
+        loaded.append(pm.from_cache)
+    assert loaded == [True] * 7 + [False] + [True] * 2
+    assert "fresh/n.py" in pm.unindexed_paths | {f.path.as_posix() for f in pm.files}
+
+
+@pytest.mark.parametrize("saved", ["later", "NaN", "Infinity", "1" + "0" * 400])
+def test_a_saved_map_with_an_impossible_time_is_built_again(large, tmp_path, saved):
+    cache = tmp_path / "map.json"
+    _start(large, cache)
+    data = json.loads(cache.read_text(encoding="utf-8"))
+    data["cached_at"] = "TIME"
+    text = json.dumps(data).replace('"TIME"', str(time.time() + 9e6) if saved == "later" else saved)
+    cache.write_text(text, encoding="utf-8")
+    assert not _start(large, cache).from_cache
+
+
+# ---------------------------------------------------------------------------
+#  File names that are not valid Unicode
+# ---------------------------------------------------------------------------
+
+def test_a_name_that_is_not_unicode_is_written_out_and_untrusted_ranges_stay():
+    assert written_out("caf\udce9.py") == "caf\\xe9.py"
+    assert written_out("a\ud800b") == "a\\ud800b"
+    plain = "caf\u00e9.py"
+    assert written_out(plain) is plain
+    assert written_out({"p": ["\udce9", 1], "t": ("\udce9",)}) == {"p": ["\\xe9", 1], "t": ("\\xe9",)}
+    text = compose("from: ", untrusted_span("x\udce9y"), " end")
+    result = ToolResult.success(text, "s\udce9")
+    start, end = untrusted_spans_of(result.output)[0]
+    assert result.output[start:end] == "x\\xe9y" and result.output.endswith(" end")
+    assert result.summary == "s\\xe9"
+
+
+def test_a_path_outside_the_project_is_not_looked_up(tmp_path):
+    seen = []
+    with patch.object(os, "stat", side_effect=lambda p, *a, **k: seen.append(str(p)) or (_ for _ in ()).throw(OSError())):
+        for path in ("\\\\host.invalid\\xe9\\a.txt", "//host.invalid/\\xe9/a.txt", "/\\xe9/a.txt"):
+            assert name_on_disk(tmp_path, path) == path
+    assert not [p for p in seen if "host.invalid" in p]
+
+
+def _surrogate(value) -> bool:
+    return written_out(value) != value
+
+
+@pytest.mark.skipif(sys.platform in ("win32", "darwin"), reason="needs a file system that takes any bytes as a name")
+def test_a_file_with_a_name_in_an_old_encoding_is_read_changed_and_saved(make):
+    agent = make(mode=SessionMode.LOG)
+    odd = os.fsencode(agent.cwd) + b"/caf\xe9.py"
+    with open(odd, "w", encoding="utf-8") as handle:
+        handle.write("y = 1\n")
+    name = "caf\\xe9.py"
+    answer = _run(agent, "Set y to 2", [
+        _call("list_dir", path="."), _call("tree", path="."), _call("grep", pattern="y ="),
+        _call("search_files", pattern="*.py"), _call("read_file", path=name),
+        _call("edit_file", path=name, old="y = 1", new="y = 2"), "Done."])
+    with open(odd, encoding="utf-8") as handle:
+        assert handle.read() == "y = 2\n"
+    assert f"1 file(s) changed: {name}" in answer
+    assert not _surrogate(answer) and not _surrogate(agent.events)
+    assert not _surrogate([str(m["content"]) for m in agent._messages])
+    assert agent.save_checkpoint() is True
+    saved = json.loads(agent._checkpoint_path.read_text(encoding="utf-8"))
+    assert list(saved["changed_files"]) == ["caf\udce9.py"]
+    log = [json.loads(line) for line in agent._audit.path.read_text(encoding="utf-8").splitlines()]
+    assert [r["type"] for r in log].count("tool_call") == [r["type"] for r in log].count("tool_result") == 6

@@ -35,6 +35,7 @@ class Facts:
     change_owed: bool = False
     tests_pass: bool = False
     not_tested: str = ""
+    never_written: str = ""
 
 
 @dataclass(frozen=True)
@@ -54,6 +55,8 @@ class RunEnd:
         facts, said = self.facts, []
         if facts.denied and self.end == NOT_FINISHED:
             said.append(f"not finished: {facts.denied} needed a yes and nobody could give it")
+        if facts.never_written and self.end == NOT_FINISHED:
+            said.append(f"not finished: {facts.never_written} was cut off while it was written and does not exist")
         if facts.red:
             said.append(f"tests fail: {'; '.join(facts.red)}")
         if facts.cut:
@@ -105,7 +108,7 @@ def decide(facts: Facts) -> RunEnd:
     other run is finished."""
     if facts.stopped:
         end = STOPPED
-    elif facts.broke_off or facts.denied:
+    elif facts.broke_off or facts.denied or facts.never_written:
         end = NOT_FINISHED
     elif facts.red or facts.cut:
         end = TESTS_FAIL
