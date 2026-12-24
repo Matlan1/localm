@@ -86,6 +86,7 @@ nav:
       - HTTPS and reverse proxies: tls.md
       - Security: security.md
   - Connect other programs:
+      - Connect other programs: connect-apps.md
       - HTTP API: server-api.md
       - Ollama API: ollama-api.md
       - Every route: api-reference.md

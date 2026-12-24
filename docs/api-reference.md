@@ -1,19 +1,30 @@
 # API reference
 
-Generated from the server's OpenAPI schema on every documentation build.
-For behaviour, authentication, scopes and worked examples, read
-[HTTP Server API](server-api.md); this page lists every route, parameter and
-schema the schema declares. The published site also serves the raw schema as
-`openapi.json`; `python scripts/export_openapi.py --out openapi.json` writes it.
+The routes of a plain `localm serve` with their parameters and schemas, generated from the server's OpenAPI description. For what
+an endpoint does, its limits and examples, read the [HTTP API guide](server-api.md).
 
-The schema comes from the server assembled with no model loaded and only the
-always-enabled chat plugin, so the routes of plugins that ship disabled (the
-`rag` and `memory` endpoints, for example) and of the GUI are documented in
-[HTTP Server API](server-api.md) and not listed here.
+If you read this file on GitHub, the list below is empty: it is filled in when the documentation website is built. The website has
+the same description as JSON, in `openapi.json` next to this page. You can also get it yourself.
 
-A running server serves its own schema (which also lists the routes of the
-plugins enabled there) at `/openapi.json`, with interactive
-pages at `/docs` and `/redoc`, on a loopback bind only. A server bound to a
-network address answers `404` for all of them.
+From a running LocaLM, including the routes of the plugins you enabled:
+
+```bash
+curl http://127.0.0.1:8642/openapi.json -o openapi.json
+```
+
+This works on the computer LocaLM runs on. A server opened to the network answers `404`.
+
+From a clone with the [development setup](https://github.com/Matlan1/localm/blob/master/docs/development.md), without starting a
+server:
+
+```bash
+python scripts/export_openapi.py --out openapi.json
+```
+
+This one, like the list below, has only the chat plugin. It lacks the routes of the web page and of plugins you have to enable,
+such as Knowledge and memory. A few others, such as sign-in and metrics, are in no description. The [guide](server-api.md) covers
+those.
+
+You can open the file in any OpenAPI viewer, or generate a client from it.
 
 <!-- openapi-reference -->
