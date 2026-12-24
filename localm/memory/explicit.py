@@ -310,14 +310,15 @@ def explicit_request(message: str) -> tuple[list[str], str]:
     facts: list[str] = []
     rest = later = ""
     while text and len(facts) < _MAX_FACTS:
-        got = _one_request(text)
+        got = _one_request(text, beyond if ended else "")
         if got is None:
             break
         fact, after, untaken, last = got
         if not last:
             beyond = ""
         if beyond and not ended and not untaken and not later:
-            sentences = _sentences(" ".join((fact + beyond).split()))
+            read = " ".join(text.split())
+            sentences = _sentences(" ".join((read[read.rindex(fact):] + beyond).split()))
             fact, beyond = next(sentences).rstrip(_FACT_END), " ".join(sentences)
         if fact not in facts:
             facts.append(fact)
@@ -326,14 +327,15 @@ def explicit_request(message: str) -> tuple[list[str], str]:
         text = _without_courtesies(after)
         if _LETTER_OPENING_RE.match(text):
             break
-    return facts, _unsaved(rest + " " + beyond) if facts else ""
+    return facts, _unsaved(rest + (" " if ended else "") + beyond) if facts else ""
 
 
-def _one_request(text: str) -> Optional[tuple]:
+def _one_request(text: str, beyond: str = "") -> Optional[tuple]:
     """``(fact, the text a further request may be taken from, the rest of the request's
     paragraph, whether that paragraph is the last of *text*)`` for the request that opens
     *text*, or None when *text* does not open with a request for a fact. The second is ""
-    when the chain of requests ends with this fact."""
+    when the chain of requests ends with this fact. *beyond* is what the paragraph goes
+    on with behind *text*."""
     for rx, english in ((_EN_RE, True), (_DE_RE, False)):
         m = rx.match(text)
         if m is None:
@@ -365,7 +367,7 @@ def _one_request(text: str) -> Optional[tuple]:
             return None
         if (english and keyword and connect.group("kw").lower() == "that"
                 and ":" not in connect.group(0) and not _FIRST_PERSON_RE.match(fact)):
-            following = " ".join(rest.split())[len(sentence):]
+            following = " ".join(rest.split())[len(sentence):] or beyond
             if (_REQUEST_RE.search(fact) or _BACK_REFERENCE_RE.search(fact)
                     or _IMPERATIVE_NEXT_RE.match(following)):
                 return None

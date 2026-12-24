@@ -257,6 +257,21 @@ def test_somebody_elses_words_at_the_end_of_the_read_part_stay_theirs():
     assert explicit_request(message) == (["I agree"], "")
 
 
+@pytest.mark.parametrize("shift", range(-6, 7))
+@pytest.mark.parametrize("words", ["I like fruit, e.g. Apples and", "it costs 3.5 euros and"])
+def test_a_point_at_the_end_of_the_read_part_ends_no_sentence(shift, words):
+    first = "Remember that I "
+    first += "x" * (_MAX_SCAN_CHARS - len(first) - 45 + shift) + " now. "
+    fact = f"{words} " + "y" * 5000
+    assert explicit_request(f"{first}Remember that {fact}")[0][1:] == [fact]
+
+
+def test_a_task_behind_the_read_part_is_seen():
+    message = "Remember that I own " + "y" * (_MAX_SCAN_CHARS - 40) + " items. Remember that the build is broken. Fix it."
+    facts, rest = explicit_request(message)
+    assert len(facts) == 1 and rest == "Remember that the build is broken."
+
+
 def test_a_padded_table_is_one_fact():
     rows = "".join(f"\nrow{n}{' ' * 200}x" for n in range(25))
     facts, rest = explicit_request("Remember that my timetable is" + rows)

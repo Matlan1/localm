@@ -113,3 +113,18 @@ test("a command that does not exist goes back into the message box", async () =>
   assert.match(window.document.getElementById("toast").textContent, /Unknown command: \/rember$/);
   assert.equal(box.value, "/rember\nMy train: 7:12, platform 3");
 });
+
+test("a command that cannot be carried out now goes back into the message box", async () => {
+  const { window } = loadAppWithPages({ fetchImpl: async () => ({ ok: true, status: 200, text: async () => "", json: async () => ({}) }) });
+  const box = window.document.getElementById("chat-input");
+  for (const text of ["/web when does the train leave", "/folder Travel"]) {
+    box.value = text;
+    await window.sendChat();
+    assert.equal(box.value, text);
+  }
+  runScript(window, `pluginCommands.map = { "generate-image": { plugin: "image", active: false } };
+    pluginCommands.suggest = true;`);
+  box.value = "/imagine a red house";
+  await window.sendChat();
+  assert.equal(box.value, "/imagine a red house");
+});
