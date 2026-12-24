@@ -58,9 +58,8 @@ the updated `.github/basedpyright-baseline.json` with your change.
 `python scripts/check_hygiene.py --install-hook` installs it as a pre-push hook, and you no longer
 need to run it by hand. The hook checks what your branch changes compared with `origin/master`, and
 looks for secrets and internal files in the files and messages of every commit you push. Without
-options the script checks
-everything, as the pull request does. A warning that the release manifest checker is missing is
-expected in a public clone.
+options the script checks every file as it is now, as the pull request does. A warning that the
+release manifest checker is missing is expected in a public clone.
 
 Tests should exercise real behavior, including edge and error cases, rather than mocking the
 code under test. A bug fix needs a test that fails without the fix.

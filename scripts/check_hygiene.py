@@ -9,8 +9,9 @@ Scans tracked files and fails on:
      external path. NOTE: the maintainer's contact email is intentionally
      published for bug reports (see localm/bugreport/_common.py) and is NOT flagged.
      Searched in every tracked file, vendored and binary ones too; what a file
-     holds in compressed form is not seen. Checks 1 and 3 leave vendored folders
-     and files that are no UTF-8 text out.
+     holds in compressed form or as UTF-16 text is not seen. Checks 1 and 3 leave
+     out vendored folders, files with a binary suffix and files that are no UTF-8
+     text.
   3. An absolute or machine-specific path used in code/config (not docs), which
      a default must never assume.
   4. A CHANGELOG.md that is not append-only: a shipped entry line removed or
@@ -88,6 +89,8 @@ Not seen by --push, but by a run without it: two changes that are clean alone
 and not together on origin/master, and what was wrong there before. An import
 circle shows as an import that goes up. The release manifest and .gitignore
 are those of the working folder. git push --no-verify checks nothing.
+Seen by --push only: secrets and internal files in earlier commits, and secrets in
+the messages of commits and tags.
 
 A line that genuinely needs an absolute-looking example (help text, a doc
 sample) can carry a trailing  hygiene-ok  marker to be skipped by check 3.
@@ -140,7 +143,7 @@ _ABS_PATH = re.compile(
     re.X,
 )
 
-# directories never scanned
+# directories only check 2 reads
 _SKIP_DIRS = {".git", ".venv", "node_modules", "__pycache__", "vendor",
               "lib"}  # runtime binaries live in lib/ and are gitignored anyway
 
@@ -288,23 +291,24 @@ def _left_out_files() -> list[Path]:
 
 
 def _disclosed(line: str) -> list[str]:
-    """The patterns of check 2 that *line* matches."""
+    """The patterns of check 2 that *line*, or a line of a longer text, matches."""
     return [rx.pattern for rx in _DISCLOSURE if rx.search(line)]
 
 
 def _scan(path: Path) -> list[str]:
+    """Check 2 over *path* and, in a text file of our own, checks 1 and 3. Of a symbolic
+    link the target is read, as git stores it."""
     rel = path.relative_to(REPO).as_posix()
+    own_text = _scannable(rel)
     try:
-        return _scan_lines(rel, enumerate(_read(path).splitlines(), 1), _scannable(rel))
+        link = _COMMIT is None and path.is_symlink()
+        text = os.readlink(path).replace("\\", "/") if link else _read(path)
     except UnicodeDecodeError:
-        return _scan_lines(rel, enumerate(_read(path, errors="replace").splitlines(), 1), False)
+        text, own_text = _read(path, errors="replace"), False
     except OSError:
         return []   # unreadable: not our concern here
-
-
-def _scan_lines(rel: str, numbered, own_text: bool) -> list[str]:
-    """Check 2 and, with *own_text*, checks 1 and 3 over (line number, line) pairs of
-    the file *rel*."""
+    if not own_text and not _disclosed(text):
+        return []
     # Test files skip the absolute-path heuristic only; the dash and disclosure
     # checks still apply. Covers Python tests/test_*.py plus the frontend
     # tests-js/ and tests-e2e/ *.test.mjs / *.spec.mjs naming.
@@ -315,7 +319,7 @@ def _scan_lines(rel: str, numbered, own_text: bool) -> list[str]:
                or fname.endswith((".test.js", ".test.mjs", ".spec.js", ".spec.mjs")))
     is_code = Path(rel).suffix.lower() in _CODE_EXTS and not is_test
     problems = []
-    for i, line in numbered:
+    for i, line in enumerate(text.splitlines(), 1):
         for d in _DASHES if own_text else ():
             if d in line:
                 name = "em-dash" if d == _EM_DASH else "en-dash"
@@ -2955,37 +2959,38 @@ _SCRIPT = "scripts/check_hygiene.py"
 _DIFF = ("diff-tree", "-r", "-c", "--root", "--no-renames", "--diff-filter=d")
 
 
-def _added_lines(*args: str, given: str = "") -> list[tuple[str, str, str]]:
-    """(commit, path, line) for each line the commits in *args*, or in *given* with
-    --stdin, add. The commit is empty without --stdin. A merge adds what none of its
-    parents has, of a file git calls binary every line."""
+def _added(*args: str, given: str = "") -> list[tuple[str, str, str]]:
+    """(commit, path, added lines) for each file the commits in *args*, or in *given*
+    with --stdin, add lines to. The commit is empty without --stdin. A merge adds what
+    none of its parents has; of a file with a NUL byte, or one git calls binary, all."""
     def path(name: str) -> str:
         if name.startswith('"'):
             return ast.literal_eval("b" + name).decode("utf-8", "surrogateescape")
         return name.rstrip("\t")
 
     out = _git_text(*_DIFF, "-p", "-U0", "--text", *args, given=given)
-    added: list[tuple[str, str, str]] = []
-    commit, rel, parents, in_hunk = "", "", 1, False
+    added: dict[tuple[str, str], list[str]] = {}
+    commit, rel, body, parents, in_hunk = "", "", "", 1, False
     for line in out.split("\n"):
-        new: list[str] = []
         if line.startswith("@@"):
             parents, in_hunk = len(line) - len(line.lstrip("@")) - 1, True
         elif in_hunk and line[:1] in ("+", "-", " ", "\\"):
             if line[:parents] == "+" * parents:
-                new = line[parents:].splitlines()
+                added.setdefault((commit, rel), []).append(line[parents:])
         elif line.startswith("diff --"):
             in_hunk = False
             if line.startswith("diff --combined "):
                 rel = path(line.removeprefix("diff --combined "))
+                body = _git_text("cat-file", "blob", f"{commit}:{rel}")
+                if "\0" in body:
+                    added[commit, rel] = [body]
         elif line.startswith("+++ "):
             rel = path(line[4:])[2:]
         elif line == "Binary files differ":
-            new = _git_text("cat-file", "blob", f"{commit}:{rel}").splitlines()
+            added[commit, rel] = [body]
         elif "--stdin" in args and re.fullmatch("[0-9a-f]{40,64}", line):
             commit, in_hunk = line, False
-        added.extend((commit, rel, part) for part in new)
-    return added
+    return [(commit, rel, "\n".join(lines)) for (commit, rel), lines in added.items()]
 
 
 def _in_commit(source: _CommitFiles, fn, *args):
@@ -3055,8 +3060,9 @@ def _check_changes(base: _CommitFiles) -> dict:
     return {
         "_never_tracked_violations": _never_tracked_violations(),
         "_scan_all": _scan_all(sorted({
-            REPO / rel for _, rel, line in _added_lines(base.commit, _COMMIT.commit)
-            if _scan_lines(rel, [(1, line)], _scannable(rel))})),
+            REPO / rel for _, rel, text in _added(base.commit, _COMMIT.commit)
+            if _disclosed(text) or _scannable(rel) and (
+                _EM_DASH in text or _EN_DASH in text or _ABS_PATH.search(text))})),
         "_changelog_append_only":
             _changelog_append_only() if names & {_CHANGELOG, "VERSION"} else [],
         "_raw_accessor_violations": _raw_accessor_violations(files),
@@ -3083,7 +3089,7 @@ def _check_changes(base: _CommitFiles) -> dict:
 def _disclosed_in_message(obj: str) -> list[str]:
     """The patterns of check 2 in the message (or the names) of a commit or tag."""
     text = _COMMIT.read_blob(obj).decode("utf-8", "replace")
-    return [f"its message: disclosure: {hit}" for line in text.splitlines() for hit in _disclosed(line)]
+    return [f"its message: disclosure: {hit}" for hit in _disclosed(text)]
 
 
 def _published_by_tag(obj: str) -> list[str]:
@@ -3091,9 +3097,13 @@ def _published_by_tag(obj: str) -> list[str]:
     _COMMIT. Empty when *obj* is the commit. Raises _GitFailed."""
     problems = []
     while obj != _COMMIT.commit:
-        problems += [f"tag {obj[:9]}: {hit}\n      Make the tag anew without it: git tag -d, git tag "
-                     "-a. Replace a real key." for hit in _disclosed_in_message(obj)]
-        obj = _COMMIT.read_blob(obj).split()[1].decode()
+        # object <id>, type <type>, tag <name>, tagger, an empty line, the message
+        fields = _COMMIT.read_blob(obj).decode("utf-8", "replace").split("\n", 3)
+        target, name = fields[0].split()[1], fields[2].removeprefix("tag ")
+        problems += [f"tag {name}: {hit}\n      Make it anew without it: git tag -d {name}, "
+                     f"git tag -a {name} {target[:9]}. Replace a real key."
+                     for hit in _disclosed_in_message(obj)]
+        obj = target
     return problems
 
 
@@ -3102,8 +3112,8 @@ def _published_by_commits(commits: str) -> list[str]:
     the added names, of each of *commits*, one id a line. Raises _GitFailed."""
     found = [(where, hit) for where in commits.split() for hit in _disclosed_in_message(where)]
     found += [(where, f"{rel}: disclosure: {hit}")
-              for where, rel, line in _added_lines("--stdin", given=commits)
-              for hit in _disclosed(line)]
+              for where, rel, text in _added("--stdin", given=commits)
+              for hit in _disclosed(text)]
     where = ""
     for entry in _git_text(*_DIFF, "--name-only", "-z", "--stdin", given=commits).split("\0"):
         if re.fullmatch("[0-9a-f]{40,64}", entry):
