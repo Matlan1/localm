@@ -116,12 +116,14 @@ Facts you stored earlier are prepared for the new model in the background.
 ## Limits
 
 - Memory holds at most 256 records, each capped at 500 characters. Once it holds 256 records, `add` and `/remember` refuse new facts.
+  If it already holds more, you can still edit it, but not add to it.
 - When automatic learning goes over the limit, the weakest facts are dropped. This can include facts you typed and have not used for a
   long time.
 - Facts it learned by itself are also dropped when they were not used for a long time, even if memory is not full.
 - Dropped facts go to an archive that keeps the newest 1,000 entries. So does the old text of a correction you accept.
-  `localm memory forgotten` lists them, and `localm memory restore ID` brings one back. If the archive cannot be written when
-  facts are dropped, they are lost, and the log says so.
+  `localm memory forgotten` lists them, and `localm memory restore ID` brings one back.
+- If the archive cannot be written, nothing is dropped. Memory then learns nothing new until it can be written again, and LocaLM
+  says so.
 - A fact you delete yourself is not in the archive.
 - You, the owner, have one memory. Each other API key has its own, but [learning](#how-it-learns-by-itself) reads the same logs for all.
 
