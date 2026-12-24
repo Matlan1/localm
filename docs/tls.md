@@ -170,6 +170,14 @@ certificate (no per-device trust step), for example to reach localm from the
 public internet. Keep localm on 127.0.0.1 so the only way in is through the
 proxy.
 
+Set an API key first (`localm key generate`). Without one, localm's page opens
+only on the computer it runs on: whoever comes through the proxy sees a message
+that a key is needed. The model itself (chat and the other inference routes)
+answers without a key, also through the proxy. The same holds for a tunnel, such
+as `ssh -L 8642:127.0.0.1:8642`: opening the page through it needs a key. Without
+one, a forwarder that carries every port of this computer (a SOCKS proxy) opens
+everything.
+
 localm answers only to its own names (see the Host check in
 [security.md](security.md#host-header-check-dns-rebinding)).
 A proxy that forwards the browser's host name, as Caddy does by default and nginx

@@ -15,7 +15,7 @@ localm is a local-first, single-owner application. API access is gated by a
   (named keys, server config, host stats, the filesystem browser), still
   require the loopback shell token (see *State-changing endpoints* below) -
   that stops a malicious **web page**, not another **local program**, which
-  can obtain the token the same way the GUI shell does (see below).
+  can obtain the token the same way the GUI page does (see below).
 - When a key **is** configured (`LOCALM_API_KEY`), every `/v1` and `/api` route
   requires `Authorization: Bearer <key>`, gated by capability scopes: model-read
   routes (`GET /v1/models`, `GET /v1/models/{id}`) need `models:read`, plugin
@@ -156,12 +156,19 @@ exempting a new route needs its own deliberate addition. A configured
 everything else.
 
 When **no key is configured** (open mode), those same state-changing routes also
-require a per-process **shell token**, served by `GET /` to whatever passes the
-same-origin-or-loopback-`Host` check above. The loopback GUI shell is the intended
-recipient, but that check cannot tell it apart from any other local program making
-the identical request - so a local non-browser client (curl, a script) needs one
-extra, unauthenticated `GET /` to obtain the token, and from there has the same
-reach as the shell: mint a key, change config, install a plugin, load a model,
+require a per-process **shell token**. The page does not contain it. On a loopback
+bind without a key, localm listens on a second port on 127.0.0.1 (the main port
+plus 20000, or a free one when that is taken), and the page's script asks there
+for the token with a `POST`. A browser on another computer that reached the page
+through a reverse proxy asks its own 127.0.0.1 and gets nothing. The second port
+answers only a request whose `Origin` is localm's own page on a loopback address
+and that carries a random value from that page, which `GET /` gives only to a
+request with a loopback `Host` and no foreign `Origin`. No route on the main port
+gives the token out, and once a key exists the second port refuses everyone.
+
+None of this keeps out another program on the same computer: it can read the page
+and then ask the second port the same way, and from there has the same reach as
+the page: mint a key, change config, install a plugin, load a model,
 drive the coder agent, index files. This matches open mode's own
 frictionless-local-use design (see above); it is not a credential boundary between
 the owner and other software already running on the machine. Set a key (`localm
@@ -169,11 +176,9 @@ key generate`) if that reach should not be available to other local programs. Re
 and the inference API stay open. A configured `cors_origins` (including `"*"`) is
 trusted for cross-origin *reads* of ordinary API responses, but state changes still
 need a key or the shell token, so a forged `Origin` header cannot be used as a
-management credential. **The one exception is `GET /` itself**: the page that
-carries the shell token is served to same-origin requests only, regardless of
-`cors_origins` - CORS governs whether another origin may read a response, not
-whether the token was safe to put in one, so the token's own delivery is never
-covered by that trust.
+management credential. `cors_origins` does not reach the token either: `GET /`
+gives the value for the second port to no other origin, and the second port
+answers no other origin, whatever `cors_origins` says.
 
 ### Management/metadata reads (open mode)
 
@@ -183,10 +188,8 @@ plugins listings, and the filesystem browser used by the file picker) when no ke
 is configured: the open-mode shell token those routes accept is bound to the SAME
 same-origin-or-allowlist check as a state change, not just to token possession. This
 closes a specific gap CORS's own permissive `localhost`/`127.0.0.1` origin policy
-would otherwise create: without it, any other program on the machine that can read
-the loopback GUI shell's HTML (CORS trusts every `localhost:PORT` origin to read a
-matching response) could lift the embedded token and replay it cross-origin against
-these routes. The exempt read paths (unauthenticated by design, matching
+would otherwise create: without it, a page of another program on `localhost:PORT`
+that got hold of the token could replay it cross-origin against these routes. The exempt read paths (unauthenticated by design, matching
 the inference API's own cross-origin posture) are every `GET` under `/v1/models`
 (matched as a prefix, so `GET /v1/models`, `GET /v1/models/{id}`,
 `GET /v1/models/{id}/hold` and `GET /v1/models/{id}/peer-offer`), the Ollama-compatible `GET /api/tags`, `GET /api/ps` and
@@ -205,9 +208,10 @@ cannot execute even though chat content is otherwise sanitised with DOMPurify
 before it is inserted into the page - the CSP is the backstop, not the
 primary defence. `form-action 'none'` additionally blocks a
 sanitiser-surviving `<form>` from submitting anywhere, same-origin included.
-`connect-src` allows `'self'`, `blob:`, and the two hosts a first-party
-plugin fetches model weights from in-browser (`huggingface.co`, `*.hf.co`) -
-no CDN origin is allowed or needed.
+`connect-src` allows `'self'`, `blob:`, the two hosts a first-party
+plugin fetches model weights from in-browser (`huggingface.co`, `*.hf.co`) and,
+on a loopback bind once the page was opened without a key, the second port on
+127.0.0.1 described above - no CDN origin is allowed or needed.
 
 ## Capability scopes grant host access - only issue keys to trusted clients
 
