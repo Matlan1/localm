@@ -534,7 +534,8 @@ def provider_env_withheld() -> bool:
 
 
 # Set on every command the coder starts, unless the user approved that exact
-# call: a fingerprint of the running localm's data folder.
+# call as one that reaches localm's own data: a fingerprint of the running
+# localm's data folder.
 CODER_COMMAND_ENV = "LOCALM_STARTED_BY_CODER"
 _coder_command_approved: ContextVar[bool] = ContextVar("coder_command_approved",
                                                        default=False)
@@ -542,8 +543,9 @@ _coder_command_approved: ContextVar[bool] = ContextVar("coder_command_approved",
 
 @contextmanager
 def approved_coder_command(approved: bool):
-    """While entered on this thread or task, *approved* True says that the user
-    approved the call that runs here, so its command is not marked."""
+    """While entered on this thread or task, *approved* True says that the
+    user was asked about localm's own data for the call that runs here and
+    approved it, so its command is not marked. A new thread starts with False."""
     token = _coder_command_approved.set(bool(approved))
     try:
         yield
@@ -565,7 +567,7 @@ def coder_command_mark() -> dict:
 
 def coder_command_refusal() -> Optional[str]:
     """Why this process may not change localm's keys or settings: the coder
-    started it without the user's approval, and it uses the data folder of the
+    started it and the user was not asked about localm's own data, and it uses the data folder of the
     localm the coder runs in, or was given none. Else None."""
     mark = os.environ.get(CODER_COMMAND_ENV)
     if not mark or (os.environ.get("LOCALM_HOME") and mark != _home_fingerprint()):

@@ -113,6 +113,34 @@ def test_a_background_command_is_marked_too(home, tmp_path):
     assert out.read_text() == cfg.coder_command_mark()[cfg.CODER_COMMAND_ENV]
 
 
+def _says_its_mark(folder, name):
+    """A Python file in *folder* that writes the mark it was started with to a file."""
+    out = folder / f"{name}.txt"
+    (folder / f"{name}.py").write_text(
+        f"import os\nopen({str(out)!r}, 'w').write(str(os.environ.get({cfg.CODER_COMMAND_ENV!r})))\n",
+        encoding="utf-8")
+    return out
+
+
+def test_a_tool_hook_is_marked_too(home, tmp_path):
+    from localm.plugins.coder.hooks import PRE, HookSpec, run_hook
+    out = _says_its_mark(tmp_path, "check")
+    run_hook(HookSpec(event=PRE, index=1, command=(sys.executable, "check.py")),
+             {"tool": "write_file"}, tmp_path)
+    assert out.read_text() == cfg.coder_command_mark()[cfg.CODER_COMMAND_ENV]
+
+
+def test_a_look_for_a_linter_is_marked_too(home, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from localm.plugins.coder import predone_checks, pyenv
+    monkeypatch.setattr(pyenv, "find_any_python",
+                        lambda cwd: SimpleNamespace(python=sys.executable))
+    out = _says_its_mark(tmp_path, "flake8")
+    predone_checks._tool_command(tmp_path, "flake8", ["a.py"])
+    assert out.read_text() == cfg.coder_command_mark()[cfg.CODER_COMMAND_ENV]
+
+
 def _in_this_process(monkeypatch, *words, mark=None):
     from localm.cli import main
     monkeypatch.setenv(cfg.CODER_COMMAND_ENV,

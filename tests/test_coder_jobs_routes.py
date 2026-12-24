@@ -153,6 +153,21 @@ def test_a_coder_full_key_sees_only_its_own_jobs(app, tmp_path):
         assert {j["id"] for j in everyone} == {mine["id"], owners["id"]}
 
 
+def test_only_the_owner_can_say_that_a_command_was_approved(app, tmp_path, monkeypatch):
+    from localm.config import coder_command_mark
+    marked = []
+    launch = jobctl.launch
+    monkeypatch.setattr(jobctl, "launch", lambda *a, **kw: (
+        marked.append(bool(coder_command_mark())), launch(*a, **kw))[1])
+    full = _key(["coder:full"], privileged=True)
+    with TestClient(app) as client:
+        for headers, approved in ((OWNER, True), (OWNER, False), (full, True)):
+            r = client.post("/api/coder/jobs", headers=headers,
+                            json={**_start_body(tmp_path), "approved": approved})
+            assert r.status_code == 200, r.text
+    assert marked == [False, True, True]
+
+
 def test_the_environment_reaches_the_job_and_no_log(app, tmp_path, caplog):
     env = {**os.environ, "D5A_SECRET": _SECRET}
     code = "import os; print('got', os.environ.get('D5A_SECRET'))"

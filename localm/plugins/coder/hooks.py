@@ -287,11 +287,11 @@ def run_hook(spec: HookSpec, payload: dict, project_dir: Path,
     kill and still holds a pipe cannot hold the call. Each stream keeps at most
     _OUTPUT_CAP bytes. Never raises for a failure of the command."""
     from .tools.base import _kill_tree
-    from localm.config import user_command_env
+    from localm.config import coder_command_mark, user_command_env
 
     argv = (_shell_argv(spec.command) if isinstance(spec.command, str)
             else list(spec.command))
-    env = user_command_env()
+    env = {**user_command_env(), **coder_command_mark()}
     env["LOCALM_CODER_HOOK_EVENT"] = spec.event
     env["LOCALM_CODER_TOOL"] = str(payload.get("tool", ""))
     env["LOCALM_CODER_PROJECT_DIR"] = str(project_dir)
