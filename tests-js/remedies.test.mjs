@@ -178,6 +178,18 @@ const NOTES = [
     "Eigene Dateien von Ihnen liegen jetzt in D:\\LocaLM\\kept (3). Die Dateien, die die Aktualisierung ersetzt hat, liegen noch in D:\\LocaLM\\old: [Errno 13] x"],
 ];
 
+test("a very long line without blanks does not hold the page up", async () => {
+  const { __p: p } = await page("de");
+  const long = [`The package ${"a.".repeat(4000)}: files of it`, `${"a, ".repeat(2700)}is missing (needed by`,
+    `${"a".repeat(8000)} could not be installed again`, `torch ${"1".repeat(8000)} could not be installed again`];
+  for (const line of long) {
+    const start = performance.now();
+    p.failureText([line]);
+    p.partsText(line);
+    assert.ok(performance.now() - start < 1000, line.slice(0, 40));
+  }
+});
+
 test("a Windows path or an address at the end of a sentence stays in one piece", async () => {
   const { __p: p } = await page("de");
   const say = { list: p.pageText, starts: p.pageText, reasons: (s) => p.failureText([s]), updates: p.updateText, parts: p.partsText };
