@@ -341,10 +341,11 @@ def with_also(selection: Selection, also: list[str],
 
 
 def pytest_args(selection: Selection, extra: list[str]) -> list[str] | None:
-    """The pytest argument list for *selection*, or None when pytest is not
-    run. Never an argument list without test paths: that is a whole-suite run."""
+    """The pytest argument list for *selection* on this computer, or None when
+    pytest is not run. A selection that needs Linux only runs whole on any other
+    system too. Never an argument list without test paths: that is a whole-suite run."""
     if selection.mode == "selected":
-        paths = paths_on(sys.platform, selection.paths, selection.scans)
+        paths = paths_on(sys.platform, selection.paths, selection.scans) or selection.paths
         if paths:
             return [*targets(paths, selection.scans), *_PYTEST_ARGS, *extra]
     return None

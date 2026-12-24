@@ -288,8 +288,7 @@ def test_a_selection_that_is_every_test_file_or_fails_when_lifted_stays_wide(
 
 def test_the_lifted_limit_is_passed_to_the_selector_as_max_share(rat, monkeypatch):
     seen = []
-    monkeypatch.setattr(rat.subprocess, "run", lambda cmd, **kw: seen.append(cmd)
-                        or CompletedProcess(cmd, 0, "", ""))
+    monkeypatch.setattr(rat.affected_tests, "main", lambda argv, graph: seen.append(argv) or 0)
     rat._run_selector(0, "origin/master", None)
     rat._run_selector(0, "origin/master", ["a.py"], rat.WHOLE_SUITE_SHARE)
     assert "--max-share" not in seen[0]
@@ -951,7 +950,25 @@ def test_a_file_owed_from_before_runs_all_that_is_owed_whatever_a_later_tool_cha
     assert (_OWED in windows) is (runs is None or not runs["linux_only"])
 
 
-def test_every_selection_of_one_plan_uses_one_graph(rat, monkeypatch):
+@pytest.fixture
+def no_graph(rat):
+    """No graph read yet, neither before nor after the test."""
+    rat._graph.cache_clear()
+    yield
+    rat._graph.cache_clear()
+
+
+@pytest.mark.parametrize("platform", ["win32", "linux"])
+def test_a_local_run_of_a_tool_change_runs_its_tests_on_every_system(rat, monkeypatch, platform):
+    monkeypatch.setattr(rat.sys, "platform", platform)
+    linux = {"tests/test_a.py": {"tests": [], "linux_only": True}, "tests/test_s.py": {"tests": ["r"], "linux_only": True}}
+    given = ["tests/test_a.py", "tests/test_s.py::r"]
+    assert rat.pytest_args(rat.Selection("selected", paths=list(linux), scans=linux), [])[:2] == given
+    mixed = rat.Selection("selected", paths=["tests/test_b.py", *linux], scans=linux)
+    assert rat.pytest_args(mixed, [])[:-4] == ["tests/test_b.py"] + (given if platform == "linux" else [])
+
+
+def test_every_selection_of_one_plan_uses_one_graph(rat, monkeypatch, no_graph):
     built, asked = [], []
     monkeypatch.setattr(rat.affected_tests, "Graph", lambda: built.append(1) or "the graph")
 
@@ -967,7 +984,7 @@ def test_every_selection_of_one_plan_uses_one_graph(rat, monkeypatch):
     assert asked == [("the graph", "1"), ("the graph", "0")] and built == [1]
 
 
-def test_a_selection_that_cannot_read_the_tree_is_failed(rat, monkeypatch):
+def test_a_selection_that_cannot_read_the_tree_is_failed(rat, monkeypatch, no_graph):
     def broken():
         raise OSError("no tree")
     monkeypatch.setattr(rat.affected_tests, "Graph", broken)
@@ -1206,7 +1223,7 @@ def test_a_change_to_the_wrapper_selects_this_file_in_the_real_tree():
         cwd=str(REPO_ROOT), capture_output=True, text=True, encoding="utf-8",
         env={**os.environ, "GITHUB_STEP_SUMMARY": ""})
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert "tests/test_run_affected_tests.py  # names run_affected_tests.py" in proc.stdout
+    assert "tests/test_run_affected_tests.py  # [linux] names run_affected_tests.py" in proc.stdout
     cmd = [ln for ln in proc.stdout.splitlines() if ln.startswith("`pytest ")][-1]
     assert " tests/test_run_affected_tests.py " in cmd
     assert cmd.endswith("-m 'not integration' -n auto`")
@@ -1267,7 +1284,7 @@ def test_the_plan_job_runs_the_checks_once_and_the_selection_on_every_unlabelled
             assert step.get("if") is None, f"{step.get('name')} must run unconditionally"
     plan_step = job["steps"][positions[-1]]
     assert plan_step["id"] == "plan"
-    assert job["outputs"] == {k: "${{ steps.plan.outputs.%s }}" % k for k in ("run", "count", "shards")}
+    assert job["outputs"] == {k: "${{ steps.plan.outputs.%s }}" % k for k in ("run", "count", "shards", "systems")}
     assert "--wide" not in plan_step["run"] and "pytest tests" not in plan_step["run"], (
         "the gate runs the selection only, never the whole suite")
     assert '"$RUNNER_TEMP/pr-gate-plan/plan.json"' in plan_step["run"]
