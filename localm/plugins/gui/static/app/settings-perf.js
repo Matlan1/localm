@@ -2886,8 +2886,11 @@ export async function synthesizeMemoryNow(statusEl) {
     const msg = data.status === "skipped"
       ? t(data.reason === "privacy" ? "memory.synth.privacy" : "memory.synth.nothingNew")
       : (n ? tn("memory.synth.added", n) : t("memory.synth.noFacts"));
-    if (statusEl) statusEl.textContent = msg;
-    toast(msg);
+    const note = data.archive_failed ? t("memory.synth.archiveFailed")
+      : data.evicted_user ? tn("memory.synth.evicted", data.evicted_user) : "";
+    const shown = data.reason === "archive" ? note : [msg, note].filter(Boolean).join(" ");
+    if (statusEl) statusEl.textContent = shown;
+    toast(shown, !!data.archive_failed);
     return data;
   } catch (e) {
     const msg = t("memory.synth.failed", { message: e.message });

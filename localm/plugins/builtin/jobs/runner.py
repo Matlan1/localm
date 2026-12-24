@@ -792,7 +792,8 @@ def _run_memory(job: Job, *, engine=None) -> str:
         return ("memory synthesis stopped: a chat request was waiting for the model. "
                 "It will run again at the next scheduled time.")
     if result.get("status") == "skipped":
-        raise _Skipped(f"memory synthesis skipped ({result.get('reason')})")
+        raise _Skipped(result.get("warning")
+                       or f"memory synthesis skipped ({result.get('reason')})")
     if result.get("status") == "error":
         raise JobError("Memory synthesis failed: "
                        + memory._model_failed_detail(result))
@@ -802,6 +803,8 @@ def _run_memory(job: Job, *, engine=None) -> str:
     pending = result.get("pending", result.get("proposed", 0))
     suffix = ("\n%d suggested correction(s) to your saved facts await review in the "
               "memory panel" % pending) if pending else ""
+    if result.get("warning"):
+        suffix += "\n" + result["warning"]
     facts = result.get("facts") or []
     if not facts:
         return "memory synthesis: no new durable facts found" + suffix
