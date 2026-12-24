@@ -12,7 +12,7 @@ import pytest
 from click.testing import CliRunner
 from fastapi import HTTPException
 
-from localm.memory import MemoryRecord, MemoryStore
+from localm.memory import MAX_TEXT_LEN, MemoryRecord, MemoryStore
 from localm.plugins.builtin.memory import plug
 from tests._shared_model_guard import (  # noqa: F401
     no_embedder_download,
@@ -101,11 +101,12 @@ def test_remember_twice_stores_one_fact(memhome):
     assert [r.text for r in _store(memhome).all()] == ["User likes tea"]
 
 
-def test_a_fact_longer_than_the_cap_is_still_found_the_second_time(memhome):
-    long_fact = "User likes " + "tea " * 200
+def test_a_fact_as_long_as_the_cap_is_found_the_second_time(memhome):
+    long_fact = "User likes " + "tea " * 122 + "."
+    assert len(long_fact) == MAX_TEXT_LEN
     for _ in range(2):
         asyncio.run(plug.memory_append(plug.MemoryAppend(text=long_fact), None))
-    assert len(_store(memhome).all()) == 1
+    assert [r.text for r in _store(memhome).all()] == [long_fact]
 
 
 def test_adding_a_synthesised_fact_yourself_makes_it_yours(memhome):
