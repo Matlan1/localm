@@ -2939,19 +2939,20 @@ def _run_checks(tracked: list[Path], workers: int) -> dict:
 #                                         or a module the root imports differs
 #   keys of a route                       the tests that differ; all when the routes do
 #   release manifest                      when a file is new or gone, or a .md or
-#                                         .gitignore differs
+#                                         .gitignore differs; what M has as well is
+#                                         left out
 # When there is no M, or the running script is not the one in both T and M, every
 # check runs over the whole of T.
 _SCRIPT = "scripts/check_hygiene.py"
-_DIFF = ("diff-tree", "-r", "--root", "--no-renames", "--no-ext-diff")
+_DIFF = ("diff-tree", "-r", "--root", "--no-renames")
 
 
 def _added_lines(*args: str, given: str = "") -> list[tuple[str, str, int, str]]:
     """(commit, path, line number, line) for each line the commits in *args*, or in
     *given* with --stdin, add. The commit is empty without --stdin. A merge adds what
     none of its parents has. Paths _scannable refuses are left out."""
-    out = _git_text(*_DIFF, "-c", "-p", "-U0", "--text", *args, "--", ".", *(f":(exclude,icase)*{ext}" for ext in sorted(_BINARY_EXTS)),
-                    given=given)
+    out = _git_text(*_DIFF, "-c", "-p", "-U0", "--text", *args, "--", ".",
+                    *(f":(exclude,icase)*{ext}" for ext in sorted(_BINARY_EXTS)), given=given)
     added: list[tuple[str, str, int, str]] = []
     commit, rel, number, parents, in_hunk = "", "", 0, 1, False
     for line in out.split("\n"):
@@ -3028,6 +3029,14 @@ def _changed_import_counts(base: _CommitFiles, changed: set[Path]) -> list[str]:
     return _import_baseline_violations()
 
 
+def _changed_manifest(base: _CommitFiles) -> tuple[list[str], list[str]]:
+    """The release-manifest gate without the failures *base* has as well: the manifest is
+    no file of the commit and can be ahead of it."""
+    failures, warnings = _release_manifest_gate()
+    before = _in_commit(base, _release_manifest_gate)[0] if failures else []
+    return [f for f in failures if f not in before], warnings
+
+
 def _check_changes(base: _CommitFiles) -> dict:
     """{check name: result} as _run_checks gives it, for what _COMMIT changes in *base*
     (see the block comment above)."""
@@ -3065,7 +3074,7 @@ def _check_changes(base: _CommitFiles) -> dict:
         "_response_key_violations": _changed_route_reads(base, modules, changed),
         "_codeql_barrier_import_violations": _codeql_barrier_import_violations(files),
         "_child_python_start_violations": _child_python_start_violations(files),
-        "_release_manifest_gate": _release_manifest_gate() if manifest else ([], []),
+        "_release_manifest_gate": _changed_manifest(base) if manifest else ([], []),
     }
 
 

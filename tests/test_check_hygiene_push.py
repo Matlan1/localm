@@ -434,6 +434,8 @@ def test_the_release_manifest_is_judged_by_the_commit(repo, capsys):
                 "def check_manifest():\n"
                 "    read = _read_member(None)\n"
                 "    return [f'{n}: {read(n).strip()}' for n in tracked_files(None) if n.endswith('loose.md')]\n"})
+    repo.write({"old-loose.md": "x\n"})
+    repo.publish(repo.commit("on master already"))
     repo.write({"loose.md": "committed\n"})
     repo.commit()
     repo.write({"loose.md": "folder\n"})
