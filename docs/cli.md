@@ -1176,7 +1176,8 @@ Things the table cannot express, and each of them matters:
   another way, such as from a script file, changes nothing: LocaLM refuses it and
   tells the coder to run the plain command, for which you are asked. In a terminal
   window the coder opened, LocaLM asks you there. `localm job add`, `enable` and `run`
-  are refused with a hint to the `schedule_job` tool. A program that works around this on
+  are refused with a hint to the `schedule_job` tool, unless they stand in a command line
+  you approved this way. A program that works around this on
   purpose is not stopped. A restricted session is refused and not asked.
 - **A restricted session stays in its project folder.** Its file and git tools
   see that folder only, also when it lies inside a larger repository.

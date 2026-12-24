@@ -381,8 +381,10 @@ class CoderSession:
         self._job_cards_lock = threading.Lock()
         self.schedules = schedules
         if schedules is not None:
+            from .schedules import when
             schedules.show = lambda job: self._push(
-                {"type": "coder_schedule", "job_id": job.id, "name": job.name})
+                {"type": "coder_schedule", "job_id": job.id, "name": job.name,
+                 "when": when(job)})
         self._lock = threading.Lock()
         self._thread: Optional[threading.Thread] = None
 

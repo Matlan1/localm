@@ -129,16 +129,21 @@ def _ask_schedule(schedules, job: dict) -> None:
         if raw in (None, "", "n", "r", "y"):
             break
         print_info("  Answer y, r or Enter.")
-    if raw == "r" or (raw != "y" and not job["stored"]):
+    if schedules.get(job["id"]) is None:
+        print_info("  This job was removed.")
+    elif raw == "r" or (raw != "y" and not job["stored"]):
         schedules.remove(job["id"])
         print_info("  Removed." if job["stored"] else "  Not saved.")
     elif raw != "y":
         print_info(f"  Off. Turn it on with: localm job enable {job['id']}")
     else:
-        job = schedules.turn(job["id"], True) or {}
-        first = job.get("next_run")
-        at = f" First run: {datetime.fromtimestamp(first):%a %Y-%m-%d %H:%M}," if first else ""
-        print_info(f"  On.{at} while LocaLM is open (localm gui or localm serve).")
+        job = schedules.turn(job["id"], True)
+        if job is None:
+            print_info("  This job was removed.")
+            return
+        first = job["next_run"]
+        at = f"{datetime.fromtimestamp(first):%a %Y-%m-%d %H:%M}" if first else "-"
+        print_info(f"  On. First run: {at}, while LocaLM is open (localm gui or localm serve).")
         if not _localm_open():
             print_info("  LocaLM is not open now: this window alone does not start it.")
 

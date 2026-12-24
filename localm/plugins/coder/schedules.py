@@ -155,9 +155,13 @@ def _store():
     return _jobs("store").JobStore()
 
 
-def _same(a, b) -> bool:
-    return ((a.cwd, a.prompt, a.schedule_kind, a.schedule, a.owner)
-            == (b.cwd, b.prompt, b.schedule_kind, b.schedule, b.owner))
+def _same(a, b, rights: bool = True) -> bool:
+    """Whether two jobs do the same at the same times, with *rights* also with the
+    same rights."""
+    def key(j):
+        return (j.cwd, j.prompt, j.schedule_kind, j.schedule, j.owner,
+                *((j.allow_shell, j.scope) if rights else ()))
+    return key(a) == key(b)
 
 
 class Schedules:
@@ -213,28 +217,43 @@ class Schedules:
                 raise Refused(f"The job was not saved: {e}") from e
             if saved.by_coder and saved.id not in self._made:
                 self._made.append(saved.id)
+            if saved is job:
+                self._remove_replaced(job)
         if saved.id in self._made:
             self.show(saved)
         return saved, saved is job
 
     def _check(self, job, jobs: list):
         """The job that is *job* already, or None. Raises :class:`Refused` at a limit."""
-        waiting = list(self._unsaved.values())
-        for other in [*jobs, *waiting]:
+        everything = [*jobs, *self._unsaved.values()]
+        for other in everything:
             if _same(job, other):
                 return other
-        if sum(1 for j in [*jobs, *waiting] if j.id in self._made) >= PER_SESSION:
+        gone = {j.id for j in self._replaced(job, jobs)}
+        if sum(1 for j in everything if j.id in self._made and j.id not in gone) >= PER_SESSION:
             raise Refused(f"This session has set up {PER_SESSION} jobs already. "
                           "Ask the user before you plan more.")
-        self._check_room(jobs)
-        return None
-
-    @staticmethod
-    def _check_room(jobs: list) -> None:
-        """Raise :class:`Refused` when no more jobs of the coder fit."""
-        if sum(1 for j in jobs if j.by_coder and (j.enabled or j.waiting)) >= IN_ALL:
+        if sum(1 for j in jobs if j.by_coder and (j.enabled or j.waiting)
+               and j.id not in gone) >= IN_ALL:
             raise Refused(f"{IN_ALL} jobs set up by the coder are on or waiting. "
                           "The user removes some on the Jobs page first.")
+        return None
+
+    def _replaced(self, job, jobs: list) -> list:
+        """The jobs of this session that *job* takes the place of: the same with other
+        rights, never turned on."""
+        return [j for j in [*jobs, *self._unsaved.values()]
+                if j.id in self._made and j.id != job.id and j.waiting
+                and _same(job, j, rights=False)]
+
+    def _remove_replaced(self, job) -> None:
+        try:
+            for old in self._replaced(job, _store().list()):
+                self.remove(old.id)
+        except (OSError, RuntimeError) as e:
+            from localm.debuglog import logger
+            logger.warning("coder: a scheduled job that was replaced could not be "
+                           "removed: %s", e)
 
     def get(self, job_id: str) -> Optional[dict]:
         """:func:`facts` of a job of this session, or None when it is gone."""
@@ -245,8 +264,8 @@ class Schedules:
 
     def turn(self, job_id: str, on: bool) -> Optional[dict]:
         """Turn a job of this session on or off, saving it first when it is only in
-        memory. Returns :meth:`get`'s answer. Raises :class:`Refused` at a limit, and
-        what the store raises when it cannot be written."""
+        memory. Returns :meth:`get`'s answer. Raises :class:`Refused` when the same job
+        was saved meanwhile, and what the store raises when it cannot be written."""
         with self._lock:
             job = self._unsaved.get(job_id)
             if job is None:
@@ -258,12 +277,13 @@ class Schedules:
                     return None
             if on:
                 from dataclasses import replace
-                mine = self._unsaved.pop(job_id)
-                try:
-                    _store().add(replace(mine, enabled=True), self._check_room)
-                except BaseException:
-                    self._unsaved[job_id] = mine
-                    raise
+
+                def check(jobs):
+                    if any(_same(job, j) for j in jobs):
+                        raise Refused("The same job is on the Jobs page already.")
+
+                _store().add(replace(job, enabled=True), check)
+                del self._unsaved[job_id]
         return self.get(job_id)
 
     def remove(self, job_id: str) -> None:

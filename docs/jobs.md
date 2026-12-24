@@ -125,8 +125,8 @@ the session's folder with its `schedule_job` tool. The job is off and waits for 
 - It never runs at the moment you turn it on. A job for 09:00 first runs at the next 09:00,
   one for every 60 minutes an hour later.
 - It can run every day, on chosen weekdays or on one day of the month at a time, or every
-  15 minutes and longer. A session sets up at most 5, and at most 20 jobs of the coder are
-  on or waiting. Anything else is made on the Jobs page.
+  15 minutes and longer. A session sets up at most 5, and the coder sets up no more while
+  20 of its jobs are on or waiting. Anything else is made on the Jobs page.
 - It keeps the session's file scope, and records no more of its conversations than the
   session did. In a private session nothing is saved before you turn the job on.
 - It belongs to the key of the session (the owner's to the owner) and works with the local
@@ -135,7 +135,8 @@ the session's folder with its `schedule_job` tool. The job is off and waits for 
 The tool is not offered in a dry run or patch-mode session, to a restricted key or one
 without the `jobs` scope, or where nobody can answer (a one-shot run, a scheduled run, a
 sub-agent, MCP). `localm job add`, `enable` and `run` started by the coder are refused, and
-`disable` and `remove` need your approval of that exact command.
+`disable` and `remove` need your approval of that exact command line, which then runs as a
+whole.
 
 ## HTTP API
 

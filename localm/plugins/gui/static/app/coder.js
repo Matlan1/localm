@@ -1304,11 +1304,14 @@ export function handleCoderEvent(s, ev) {
     case "coder_schedule": {
       // The coder set up a scheduled job, which waits on its card.
       if (!ev.job_id) break;
-      s.scheduleCards = s.scheduleCards || new Set();
+      // It may have taken the place of an earlier one, whose card then says so.
+      s.scheduleCards = s.scheduleCards || new Map();
+      for (const card of s.scheduleCards.values()) card.read();
       if (s.scheduleCards.has(ev.job_id)) break;
-      s.scheduleCards.add(ev.job_id);
+      const card = buildScheduleCard(s, ev);
+      s.scheduleCards.set(ev.job_id, card);
       flushAssistantBlock(s);
-      feedAppend(s, buildScheduleCard(s, ev));
+      feedAppend(s, card);
       break;
     }
     case "plan_mode": {
@@ -1496,6 +1499,8 @@ function _resetSessionView(s) {
   s.liveReasoning = "";
   s.pendingCards = [];
   s.confirmCards.clear();
+  s.jobPortCards?.clear();
+  s.scheduleCards?.clear();
   s.phaseKey = "";
   s.inlineBrowser = null;
   s.inlineBrowserAttempted = false;
@@ -3792,7 +3797,7 @@ export function buildScheduleCard(s, ev) {
     return data;
   };
 
-  const draw = (trouble = "") => {
+  const draw = (trouble = "", known = true) => {
     problem.textContent = trouble;
     problem.hidden = !trouble;
     const hadFocus = buttons.contains(document.activeElement);
@@ -3800,7 +3805,10 @@ export function buildScheduleCard(s, ev) {
     lines.textContent = "";
     details.hidden = !job || !!job.gone;
     card.classList.toggle("answered", !!(job && job.gone));
-    if (!job) return;
+    if (!job) {
+      what.textContent = ev.when ? scheduleText(ev.when) : "";
+      return;
+    }
     if (job.gone) {
       what.textContent = "";
       state.textContent = t("coder.schedule.removed");
@@ -3828,6 +3836,7 @@ export function buildScheduleCard(s, ev) {
       job.private ? t("coder.schedule.private") : ""]) {
       if (text) lines.appendChild(el("div", "", text));
     }
+    if (!known) return;
     const add = (label, cls, action, run) => {
       const b = el("button", cls, label);
       b.dataset.action = action;
@@ -3865,7 +3874,7 @@ export function buildScheduleCard(s, ev) {
       job = now;
       draw();
     } catch (e) {
-      if (!busy) draw(t("coder.schedule.unreadable", { error: e.message }));
+      if (!busy) draw(t("coder.schedule.unreadable", { error: e.message }), false);
     }
   };
   const onFocus = () => {
@@ -3873,6 +3882,7 @@ export function buildScheduleCard(s, ev) {
     else window.removeEventListener("focus", onFocus);
   };
   window.addEventListener("focus", onFocus);
+  card.read = read;
   draw();
   read();
   return card;
