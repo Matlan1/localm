@@ -163,7 +163,7 @@ def _shell_test_run(call: RunnerCall, code: str, text: str, cwd) -> Optional[dic
     failure. A run with an option that runs no test says nothing."""
     if call.asks_only or (cut_off_before(call) and not verdict(text)):
         return None
-    said = verdict(text)
+    said = verdict(text, "" if call.several else call.runner)
     if call.own_exit and (call.last or not said):
         if code == "0":
             return {"state": "passed", "detail": ""}
@@ -171,7 +171,9 @@ def _shell_test_run(call: RunnerCall, code: str, text: str, cwd) -> Optional[dic
                 else {"state": "failed", "detail": f"exit {code}"})
     if not said or (said == PASSED and call.several):
         return None
-    return {"state": said, "detail": ""}
+    if said == RED and code != "0":
+        return {"state": said, "detail": f"exit {code}"}
+    return {"state": said, "detail": "", **({"counts": False} if said == RED else {})}
 
 
 def read_test_run(tool: str, command: str, result, cwd=None) -> Optional[dict]:
@@ -182,8 +184,8 @@ def read_test_run(tool: str, command: str, result, cwd=None) -> Optional[dict]:
 
     A failed run also has ``"counts": False`` when it is not run_tests and its
     command is more than a known runner called directly
-    (``RunnerCall.plain``), or a background job: it is recorded and not held
-    against the answer."""
+    (``RunnerCall.plain``), it ended with exit code 0 and only its result lines say
+    so, or it is a background job: it is recorded and not held against the answer."""
     if result.tests_state == NONE:
         return None
     if result.tests_state == FAILED:
@@ -2693,10 +2695,8 @@ class _ExecutionMixin:
         label = _RE_RUNNER.search(result.output or "")
         runner = typed.runner if typed else label.group(1) if label else ""
         text = result.test_output or result.output or ""
-        if label and label.group(0) not in text:
-            text = f"{label.group(0)}\n{text}"
-        counts = call.name == "run_tests" or (
-            call.name == "run_shell" and typed is not None and typed.plain)
+        counts = run.get("counts", True) and (call.name == "run_tests" or (
+            call.name == "run_shell" and typed is not None and typed.plain))
         proven = run["state"] == "passed" and (counts or verdict(text) == PASSED)
         last = self._last_test_run
         holds = last and last["state"] == "failed" and last.get("counts", True)
@@ -2709,7 +2709,7 @@ class _ExecutionMixin:
             self._last_test_run, self._last_test_runner = run, runner
             self._last_test_run_at = time.time()
         if call.name != "check_shell_job" and (proven or run["state"] != "passed"):
-            self._session_tests.record(call.name, call.args, run, text)
+            self._session_tests.record(call.name, call.args, run, result.output or "", text)
 
     def _post_tool_success(self, call: ToolCall, result: ToolResult,
                            snapshots: dict[str, bytes | None]) -> None:

@@ -217,15 +217,17 @@ class SessionTests:
         return any(folder == target.parent or folder in target.parents
                    for folder in folders)
 
-    def record(self, tool: str, args: dict, run: dict, output: str) -> None:
+    def record(self, tool: str, args: dict, run: dict, output: str,
+               complete: str = "") -> None:
         """Take in one finished test run (*run* is ``agent.execution.read_test_run``'s answer).
 
         A passing run clears the earlier failure of a test file only when it ran
         the whole file: a run narrowed to some tests clears nothing, and a run
         that names no file clears the files of its own language. A failed run
-        that does not count marks no file. The run's state and *output* become
-        ``last_run``."""
-        self.last_run = (run["state"], output or "", tool)
+        that does not count marks no file. *output* is what the model was shown;
+        the run's state and *complete*, all it printed, become ``last_run``
+        (*output* when *complete* is empty)."""
+        self.last_run = (run["state"], complete or output or "", tool)
         files, folders, mentioned = self._named(tool, args, output)
         if run["state"] == "passed":
             if self._filtered(tool, args):

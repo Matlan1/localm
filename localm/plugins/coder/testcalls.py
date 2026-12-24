@@ -11,6 +11,7 @@ prints, and :func:`never_started` tells a run that began no test.
 from __future__ import annotations
 
 import re
+import shutil
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -35,9 +36,10 @@ _PLAIN_SCRIPT = re.compile(
     r"(?:[^\s\"']*[/\\])?(?:tests?|test_[^\s\"'/\\]*|[^\s\"'/\\]*_tests?)\.py"
     r"(?=$|[\s\"'])", re.IGNORECASE)
 
+_QUOTED = r"\"[^\"]*\"|(?<!\w)'[^']*'"
 _PIECE = re.compile(
-    r"\"[^\"]*\"|'[^']*'|&&|\|\||[|;\r\n]|(?:[^\"'|;&\r\n]|(?<=>)&|&(?=>))+|[\"'&]")
-_WORD = re.compile(r"(?:[^\s\"']|\"[^\"]*\"|'[^']*'|[\"'])+")
+    _QUOTED + r"|&&|\|\||[|;\r\n]|(?:[^\"'|;&\r\n]|(?<=[<>])&|&(?=>))+|[\"'&]")
+_WORD = re.compile(r"(?:[^\s\"']|" + _QUOTED + r"|[\"'])+")
 _ASSIGNMENT = re.compile(r"^[A-Za-z_]\w*=")
 _TEST_SCRIPT = re.compile(r"^(?:tests?|test_.*|.*_tests?)\.py$", re.IGNORECASE)
 _TEST_TASK = re.compile(r"^test(?:$|[:._-])", re.IGNORECASE)
@@ -280,7 +282,7 @@ def _part_call(part: str) -> Optional[_Found]:
     """The test run in one part of a command line, also one inside the command a
     shell is given there."""
     bare = re.sub(r"^(?:&\s*|[({]\s*)+|\s*[)}]\s*$", "", part)
-    bare = re.sub(r"(\"[^\"]*\"|'[^']*')|\s*(?:\d|&)?>.*$", lambda m: m.group(1) or "", bare)
+    bare = re.sub(rf"({_QUOTED})|\s*(?:\d|&)?>.*$", lambda m: m.group(1) or "", bare)
     words: Optional[list[str]] = _WORD.findall(bare)
     while words:
         if _ASSIGNMENT.match(words[0]):
@@ -378,10 +380,18 @@ _UNITTEST_OK = re.compile(r"^OK(?: \([^)]*\))?\s*$")
 _LINE_MAX = 500
 
 
-def verdict(text: str) -> str:
+_PYTEST_TOTAL = re.compile(r"^=*\s*\d+ [a-z]+\b.* in [\d.]+s\b.*$")
+
+
+def verdict(text: str, runner: str = "") -> str:
     """``failed`` when a result line of a test runner in *text* reports a
     failure, ``passed`` when one reports passed tests and none a failure, ""
-    when *text* has no such line."""
+    when *text* has no such line. For one run of the *runner* ``pytest`` the
+    last line with its totals decides, when there is one."""
+    if runner == "pytest":
+        totals = [line for line in _ANSI.sub("", text or "").splitlines()
+                  if len(line) <= _LINE_MAX and _PYTEST_TOTAL.match(line)]
+        text = totals[-1] if totals else text
     green = ran = False
     for line in _ANSI.sub("", text or "").splitlines():
         if len(line) > _LINE_MAX:
@@ -446,14 +456,16 @@ def _folder_missing(call: RunnerCall, cwd: Path) -> bool:
 def _cmd_named_a_word(call: RunnerCall, code: str, line: str) -> bool:
     """True when the command ended with cmd.exe's code for a program it does not
     find and *line* quotes the word the command or the test run in it starts
-    with, as cmd.exe does for a program it does not find (``CI`` for
+    with, which is no program on the PATH and no cmd.exe command, as cmd.exe does for a program it does not find (``CI`` for
     ``CI=true npm test``)."""
     if code not in ("1", "9009") or line.startswith("ERROR:"):
         return False
     words = [(_WORD.findall(part) or [""])[0].strip("\"'").lower()
              for part in (call.lead, call.part)]
+    from .verify import _SHELL_BUILTINS
     quoted = [q.lower() for q in re.findall(r"[\"']([^\"']+)[\"']", line)]
     return any(word.startswith(q) and word[len(q):len(q) + 1] in ("", "=", "/", "\\", ";")
+               and q not in _SHELL_BUILTINS - {"export", "source", "."} and shutil.which(q) is None
                for word in words if word for q in quoted)
 
 

@@ -112,7 +112,8 @@ def test_make_without_a_test_target_is_no_test_run(command):
     ("pip install -e . & pytest -q", True, True), ("git pull & npm test", True, True),
     ("npx jest & echo done", True, False), ("pytest -q 2>&1", True, True),
     ("uv run pytest > o.txt 2>&1", True, True), ("npx jest &> o.txt", True, True),
-    ("mvn test & echo done", True, True),
+    ("mvn test & echo done", True, True), ("pytest -q <&-", True, True),
+    ("echo it's && pytest -k 'a'", True, True),
     ("nohup pytest -q > log 2>&1 &", True, False), ("git pull & git status", False, False)])
 def test_commands_joined_by_one_ampersand(command, seen, own_exit):
     call = runner_call(command)
@@ -200,6 +201,7 @@ def test_a_run_that_started_no_test_is_no_red_run(tmp_path, monkeypatch, command
     ("cd web && nosetests -q", "'nosetests' n'est pas reconnu en tant que commande interne", False),
     ("cd.. && python tests.py", "AssertionError: sum is wrong", True),
     ("@echo off && python tests.py", "AssertionError: 'p' is wrong", True),
+    ("cd web && python tests.py", "'cd' and 'python' differ", True),
     ("pytest -q", "ERROR: a.toml: Cannot declare ('tool', 'pytest', 'ini_options') twice", True),
 ])
 def test_cmd_names_the_program_it_did_not_find(tmp_path, monkeypatch, command, output, started):
@@ -438,6 +440,26 @@ def test_what_clears_a_red_run_that_counts(tmp_path, monkeypatch, command, text,
         return agent._last_test_run["state"], agent._session_tests.state.get("test_a.py")
     assert ran("pytest -q", 1, "FAILED test_a.py::test_a - x\n1 failed in 0.1s") == ("failed", "failed")
     assert ran(command, 0, text) == (("passed", "passed") if replaces else ("failed", "failed"))
+
+
+@pytest.mark.parametrize("command, text, record", [
+    ("pytest -q & echo done", "1 failed in 0.10s", "last test run: FAILED"),
+    ("mvn test && pytest -q & echo %ERRORLEVEL%", "1 failed in 0.10s\n1", "last test run: FAILED"),
+    ("pytest -rA & echo done", "1 failed in 0.02s\n5 passed in 0.10s\ndone", "last test run: passed")])
+def test_a_result_read_from_the_output_fails_no_task(tmp_path, monkeypatch, command, text, record):
+    agent, answer, _ = _run(tmp_path, monkeypatch, {command: (0, text)}, "Fehlt noch.")
+    assert agent.last_run_ok and "[not finished" not in answer and record in answer
+
+
+def test_a_failure_the_model_was_not_shown_marks_no_test_file(tmp_path, monkeypatch):
+    (tmp_path / "test_old.py").write_text("def test_old(): assert 0\n", encoding="utf-8")
+    lines = [f"line {i} of a long run" for i in range(3000)]
+    lines[1500] = "FAILED test_old.py::test_old - assert 0"
+    agent, answer, backend = _run(
+        tmp_path, monkeypatch, {"pytest -q": (1, "\n".join([*lines, "1 failed, 9 passed in 9.0s"]))},
+        "One test still fails, it failed before my change too.")
+    assert agent._session_tests.state == {} and agent.last_run_ok and len(backend.calls) == 3
+    assert "test_old.py::test_old" in failing_ids(agent._session_tests.last_run[1])
 
 
 def test_a_green_run_tests_clears_the_red_one_before(tmp_path, monkeypatch):
