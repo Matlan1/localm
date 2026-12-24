@@ -319,14 +319,14 @@ test("a refused switch shows the reason and leaves the notice in place", async (
   assert.equal(tab.buttons()[0].textContent, "Use the bundled browser instead");
 });
 
-test("without the browser extra the tab says how to install it", async () => {
+test("without the browser extra the tab says how to install it and leads there", async () => {
   const tab = await loadTab({ engine: { ...MISSING, problem: "playwright_missing",
                                         can_download: false } });
   await tab.show();
   await until(() => !tab.setup.hidden, "the notice");
 
   assert.match(textOf(tab), /Install dependencies on the browser plugin's row/);
-  assert.equal(tab.buttons().length, 0);
+  assert.deepEqual(tab.buttons().map((b) => b.textContent), ["Open the Plugins page"]);
 });
 
 test("an open that fails brings the download offer up", async () => {
@@ -350,7 +350,8 @@ test("an open that fails brings the download offer up", async () => {
   open.onclick();
   await until(() => tab.buttons().length === 1, "the download offer after the failure");
 
-  assert.match(tab.status.textContent, /has not been downloaded yet/);
+  assert.match(textOf(tab), /has not been downloaded yet/);
+  assert.equal(tab.status.textContent, "", "the setup area says it");
   assert.equal(tab.buttons()[0].textContent, "Download browser");
 });
 

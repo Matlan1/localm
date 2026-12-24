@@ -459,7 +459,7 @@ test("owner key: after a leftover that is no key the page asks for none", async 
   const card = win.document.getElementById("owner-key-card").textContent;
   assert.match(card, /the owner key derivation records/);
   assert.match(card, /No key works any more, and LocaLM asks for none\./);
-  assert.ok(!/sign in again/.test(card), "there is no key to sign in with");
+  assert.ok(!/previous owner key/.test(card), "there is no key to sign in with");
 });
 
 test("owner key: an unparseable clear response is NOT reported as success", async () => {
