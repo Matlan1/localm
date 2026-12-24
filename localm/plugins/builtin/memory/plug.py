@@ -909,9 +909,11 @@ async def _reload_if_unloaded() -> None:
 def _model_failed_detail(res: dict) -> str:
     """The user-facing message for a synthesize_memory result whose model call
     failed or whose reply could not be read, naming the new facts saved before the
-    failure."""
+    failure, followed by its ``warning``."""
     added = res.get("added", 0)
     saved = f" {added} new fact(s) were saved before it failed." if added else ""
+    if res.get("warning"):
+        saved += f" {res['warning']}"
     if res.get("reason") == "unreadable_reply":
         return (f"The model answered, but its reply could not be read as a list of "
                 f"facts ({res.get('error')}), so nothing was saved.{saved}")

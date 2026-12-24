@@ -169,8 +169,8 @@ Writes are refused with `403` in privacy mode, and with `409` when another
 localm process is mid-write on the same store (nothing is changed - let it
 finish and retry; the terminal commands report the same thing in words). They
 are refused with `413` when an append would pass the 256-record cap, or a bulk
-edit carries more than 256 lines (and more than the list it started from) or over
-64,000 characters. There is no memory
+edit carries over 64,000 characters or more than 256 lines (a store that is already
+over 256 can be edited, but not made larger). There is no memory
 search or import (`localm memory list --json` dumps the records), and the
 per-item `PATCH` route has no GUI or CLI surface; the `DELETE`, forgotten and
 restore routes have no GUI surface either (the terminal has `forget`,

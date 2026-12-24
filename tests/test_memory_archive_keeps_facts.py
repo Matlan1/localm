@@ -24,9 +24,9 @@ def _writes(monkeypatch):
     monkeypatch.setenv("LOCALM_MODE", "log")
 
 
-def _fill(store, n):
+def _fill(store, n, importance=0.8):
     for i in range(n):
-        store.add(MemoryRecord(text=f"user fact {i}", source="user", importance=0.8,
+        store.add(MemoryRecord(text=f"user fact {i}", source="user", importance=importance,
                                last_used=NOW - i * 60), save=False)
     store._save()
     return store
@@ -101,6 +101,29 @@ def test_a_damaged_archive_line_stops_nothing_and_stays(store):
     assert store._forgotten_file().read_bytes().startswith(damaged + b"\n")
 
 
+def test_restoring_a_fact_leaves_a_damaged_line_alone(store):
+    _fill(store, 3)
+    damaged = b'{"id": "x", "text": "caf\xe9"}\n'
+    store._forgotten_file().write_bytes(damaged)
+    mem_id = store.all()[0].id
+    store.forget(mem_id)
+    assert store.restore_forgotten(mem_id).id == mem_id
+    assert store._forgotten_file().read_bytes() == damaged
+    assert len(_texts(store)[0]) == 3
+
+
+def test_a_retry_after_a_failed_save_archives_nothing_twice(store, monkeypatch):
+    _fill(store, 20)
+    with monkeypatch.context() as m:
+        def refuse(*_a, **_k):
+            raise PermissionError("held open")
+        m.setattr(store, "_save", refuse)
+        with pytest.raises(PermissionError):
+            store.prune(now=NOW, n_max=10)
+    assert store.prune(now=NOW, n_max=10) == 10
+    assert len(store.forgotten()) == 10 and len(store.all()) == 10
+
+
 def test_a_full_store_that_cannot_shrink_learns_nothing(store):
     _fill(store, N_MAX + 4)
     _block(store)
@@ -114,10 +137,7 @@ def test_a_pass_that_ends_over_the_limit_says_so(store):
     _fill(store, N_MAX)
     _block(store)
 
-    def reply(_prompt):
-        return json.dumps({"facts": [{"text": "User's name is Ada", "confidence": 0.95}]})
-
-    res = run_consolidation(store, "User: my name is Ada", reply, now=NOW)
+    res = run_consolidation(store, "User: my name is Ada", _ada, now=NOW)
     assert res["status"] == "ok" and res["added"] == 1
     assert res["archive_failed"] is True and "evicted_user" not in res
 
@@ -127,6 +147,26 @@ def test_facts_dropped_before_the_pass_are_counted(store):
     res = run_consolidation(store, "User: hello", _no_facts, now=NOW)
     assert res["status"] == "ok" and res["evicted_user"] == 4
     assert "4 of the facts you entered" in res["warning"]
+
+
+def _ada(_prompt):
+    return json.dumps({"facts": [{"text": "User's name is Ada", "confidence": 0.95}]})
+
+
+def test_facts_dropped_before_and_after_the_pass_are_added_up(store):
+    _fill(store, N_MAX + 4, importance=0.2)
+    res = run_consolidation(store, "User: my name is Ada", _ada, now=NOW)
+    assert res["added"] == 1 and res["evicted_user"] == 5
+    assert len([t for t in _texts(store)[1] if t.startswith("user fact")]) == 5
+
+
+def test_a_faded_fact_that_cannot_be_archived_is_not_called_over_the_limit(store):
+    _fill(store, 3)
+    store.add(MemoryRecord(text="old", source="synth", importance=0.1, last_used=0.0))
+    _block(store)
+    res = run_consolidation(store, "User: hello", _no_facts, now=NOW)
+    assert store.last_prune_kept == 1
+    assert "archive_failed" not in res and "warning" not in res
 
 
 class _Engine:
@@ -171,6 +211,19 @@ def test_the_job_reports_the_archive_and_dropped_facts(chat_store):
     assert record["status"] == "skipped" and ARCHIVE_FAILED_WARNING in json.dumps(record)
     chat_store._forgotten_file().rmdir()
     assert "4 of the facts you entered" in runner._run_memory(_job(), engine=_Engine())
+
+
+def test_a_failed_model_call_still_reports_the_dropped_facts(chat_store, monkeypatch):
+    from fastapi import HTTPException
+
+    class _Broken(_Engine):
+        def chat_stream(self, messages, **kw):
+            raise RuntimeError("engine evicted mid-run")
+
+    monkeypatch.setattr(plug, "_live_engine", lambda: _Broken())
+    with pytest.raises(HTTPException) as err:
+        asyncio.run(plug.memory_consolidate(request=None))
+    assert "4 of the facts you entered" in err.value.detail
 
 
 def test_the_background_pass_logs_the_archive(chat_store, monkeypatch, caplog):

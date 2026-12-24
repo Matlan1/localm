@@ -1320,22 +1320,41 @@ class MemoryStore:
                 return False
             return self.delete(mem_id)
 
+    def _forgotten_lines(self) -> list[str]:
+        """The archive's non-empty lines, oldest first, [] without a file. Bytes that
+        are not valid UTF-8 are kept as surrogates ("surrogateescape"). Raises
+        OSError when the file cannot be read."""
+        ff = self._forgotten_file()
+        if not ff.is_file():
+            return []
+        text = ff.read_text(encoding="utf-8", errors="surrogateescape")
+        return [ln for ln in split_jsonl(text) if ln.strip()]
+
+    @staticmethod
+    def _forgotten_key(line: str) -> Optional[tuple]:
+        """``(id, text, forgotten_at)`` of an archive line, None for one that cannot
+        be read."""
+        try:
+            entry = json.loads(line)
+            return entry.get("id"), entry.get("text"), entry.get("forgotten_at")
+        except (ValueError, AttributeError, RecursionError):
+            return None
+
     def _archive_forgotten(self, records: list[MemoryRecord]) -> bool:
         """Append evicted records to a ``.forgotten.jsonl`` sidecar so forgetting
         is RECOVERABLE, not a silent hard delete. Returns True when the archive is
         persisted (or there was nothing to archive), False when it failed: the
         caller must then keep the records. Past ``_FORGOTTEN_MAX`` lines the oldest
         earlier entries go; every one of *records* is always written. An earlier
-        line that is not valid UTF-8 is written back byte for byte."""
+        entry with the same id and text is replaced, and an earlier line that cannot
+        be read is written back byte for byte."""
         if not records:
             return True
         try:
             ff = self._forgotten_file()
-            prior = []
-            if ff.is_file():
-                prior = [ln for ln in split_jsonl(
-                             ff.read_text(encoding="utf-8", errors="surrogateescape"))
-                         if ln.strip()]
+            again = {(r.id, r.text) for r in records}
+            prior = [ln for ln in self._forgotten_lines()
+                     if (self._forgotten_key(ln) or ())[:2] not in again]
             # "v": FORMAT_VERSION mirrors the main record store's stamp - same
             # forward-tolerant from_dict pattern, so a future schema change has a
             # migration hook here too, not just on the primary store.
@@ -1397,13 +1416,16 @@ class MemoryStore:
                 ff, skipped)
         return out
 
-    def _save_forgotten(self, entries: list[dict]) -> None:
+    def _drop_forgotten(self, entry: dict) -> None:
+        """Take *entry* out of the archive. Every other line stays byte for byte, also
+        one that cannot be read; the file goes with its last line."""
         ff = self._forgotten_file()
-        if not entries:
+        key = (entry.get("id"), entry.get("text"), entry.get("forgotten_at"))
+        lines = [ln for ln in self._forgotten_lines() if self._forgotten_key(ln) != key]
+        if not lines:
             ff.unlink(missing_ok=True)
             return
-        body = "\n".join(json.dumps(e, ensure_ascii=False) for e in entries)
-        self._atomic_write(ff, body + "\n")
+        self._atomic_write(ff, "\n".join(lines) + "\n", errors="surrogateescape")
 
     def forgotten(self) -> list[dict]:
         """Archived (forgotten) records for THIS namespace, newest-forgotten-first,
@@ -1466,9 +1488,8 @@ class MemoryStore:
             self._drop_vector(record.id)
             self._put_vector(record, embed_fn)
             self._save()
-            remaining = [e for e in entries if e is not entry]
             try:
-                self._save_forgotten(remaining)
+                self._drop_forgotten(entry)
             except OSError as e:
                 # The restore/revert above already succeeded and is persisted; only
                 # the archive-trim cleanup failed, so it must NOT surface as a

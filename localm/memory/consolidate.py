@@ -548,6 +548,8 @@ def _consolidate(store: MemoryStore, session_text: str, complete: Complete,
     if len(store) > N_MAX:
         store.prune(now=now)
         counts = _with_eviction_note(counts, store)
+        if counts.get("warning"):
+            logger.warning("memory consolidation: %s", counts["warning"])
         if counts.get("archive_failed"):
             return {**counts, "status": "skipped", "reason": "archive"}
     logger.info("memory consolidation: extracting candidate facts from session history (%d chars)...", len(session_text))
@@ -629,10 +631,10 @@ def _consolidate(store: MemoryStore, session_text: str, complete: Complete,
 
 def _model_failed(counts: dict, err: ConsolidationModelError) -> dict:
     """The run_consolidation result for a model call that raised: nothing was
-    written."""
+    learned."""
     from localm.debuglog import logger
     logger.warning("memory consolidation: the model call failed (%s); nothing was "
-                   "changed", err)
+                   "learned", err)
     reason = "unreadable_reply" if isinstance(err, ConsolidationReplyError) else "model_failed"
     return {**counts, "status": "error", "reason": reason, "error": str(err)}
 
