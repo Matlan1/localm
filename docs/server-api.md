@@ -76,14 +76,17 @@ curl http://127.0.0.1:8642/v1/models -H "Authorization: Bearer KEY"
 
 Once a key exists, every route needs it (as a header or the session cookie) except these:
 
-- `GET /` and `HEAD /` (the page with its files, or a redirect with `localm serve`)
+- `GET /` and `HEAD /` (the page with its files; with `localm serve` a redirect to `/docs`, or a short page if the server is open
+  to the network)
 - `GET /health`, `GET /whoami` and `GET /localm-ca.crt` (the certificate to trust for `https`)
 - `GET /api/session`, `POST /api/session` and `POST /api/session/logout`
 - `POST /v1/surfaces/gui`, `GET /v1/instances/status`, `POST /v1/instances/status`, `POST /v1/instances/vouch` and
   `POST /v1/instances/cooperate-unload`. LocaLM servers on one computer use these between themselves, with credentials of
   their own.
 
-The API description (`/openapi.json`, `/docs`, `/redoc`) is open too while LocaLM listens only on this computer.
+The API description (`/openapi.json`, `/docs`) is open too while LocaLM listens only on this computer. `/docs` lists the
+calls except a few that LocaLM uses itself, such as sign-in, and works without the internet. You can try a call there: press
+**Authorize** first if LocaLM has a key. Without one, calls that manage LocaLM are refused.
 
 Most authenticated routes also need a scope: `chat` for chat, `models:write` to load models, and so on. It is named with each
 route here. The scope `admin` includes all others. In this page, **owner** means the owner key, a key with `admin`, or the
@@ -1192,7 +1195,7 @@ key, for example the one in `LOCALM_API_KEY`. Browsers stay signed in. If somebo
 in a terminal, which signs them out. A key that is too short or has unusual characters is a `400`.
 
 **clear** returns `cleared`, `warnings` and `still_protected`. `cleared` is `true` only if all keys and sessions are gone.
-`still_protected` is `null` when the server is now open, `"key"` when the key in `LOCALM_API_KEY` still protects it, or
+`still_protected` is `null` when the server is now open, `"key"` when a key is left, for example the one in `LOCALM_API_KEY`, or
 `"require_auth"`. On a server open to the network the answer is a `409`, unless `LOCALM_API_KEY` is set.
 
 If `require_auth` is on, removing the last key locks everybody out. An optional body of **clear** prevents that:

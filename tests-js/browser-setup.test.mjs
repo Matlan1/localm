@@ -58,6 +58,7 @@ function makeEnv(server) {
     if (u === "/api/browser/download" && method === "POST") {
       return server.download ? server.download() : json(200, { job_id: "dl1", status: "started" });
     }
+    if (u === "/api/browser/session" && method === "POST" && server.session) return json(200, server.session);
     if (u === "/v1/config" && method === "PATCH") {
       return server.patch ? server.patch() : json(200, { ok: true });
     }
@@ -119,6 +120,24 @@ test("a server answer the tab does not recognise shows no empty box", async () =
   await new Promise((r) => NODE_SET_TIMEOUT(r, 20));
 
   assert.equal(tab.setup.hidden, true);
+});
+
+test("a start that fails for what the setup area shows says it there only", async () => {
+  const tab = await loadTab({ engine: { ready: false, problem: "playwright_missing" },
+    session: { job_id: "s1" },
+    jobs: { s1: [{ type: "line", line: "job error: The browser automation extra is not installed." },
+                 { type: "end", status: "error" }] } });
+  let shown = "";
+  tab.win.showView = (name) => { shown = name; };
+  await tab.show();
+  await until(() => tab.buttons().length === 1, "the setup area");
+  tab.view.querySelector("input").value = "https://example.com/";
+  tab.view.querySelector(".btn-primary").onclick();
+  await until(() => tab.win.document.activeElement === tab.buttons()[0], "the button in focus");
+  assert.equal(tab.status.textContent, "");
+  assert.deepEqual(tab.toasts, []);
+  tab.buttons()[0].onclick();
+  assert.equal(shown, "plugins");
 });
 
 test("a missing bundled browser offers the download, in words and a button", async () => {
@@ -300,14 +319,14 @@ test("a refused switch shows the reason and leaves the notice in place", async (
   assert.equal(tab.buttons()[0].textContent, "Use the bundled browser instead");
 });
 
-test("without the browser extra the tab says how to install it", async () => {
+test("without the browser extra the tab says how to install it and leads there", async () => {
   const tab = await loadTab({ engine: { ...MISSING, problem: "playwright_missing",
                                         can_download: false } });
   await tab.show();
   await until(() => !tab.setup.hidden, "the notice");
 
   assert.match(textOf(tab), /Install dependencies on the browser plugin's row/);
-  assert.equal(tab.buttons().length, 0);
+  assert.deepEqual(tab.buttons().map((b) => b.textContent), ["Open the Plugins page"]);
 });
 
 test("an open that fails brings the download offer up", async () => {
@@ -331,7 +350,8 @@ test("an open that fails brings the download offer up", async () => {
   open.onclick();
   await until(() => tab.buttons().length === 1, "the download offer after the failure");
 
-  assert.match(tab.status.textContent, /has not been downloaded yet/);
+  assert.match(textOf(tab), /has not been downloaded yet/);
+  assert.equal(tab.status.textContent, "", "the setup area says it");
   assert.equal(tab.buttons()[0].textContent, "Download browser");
 });
 

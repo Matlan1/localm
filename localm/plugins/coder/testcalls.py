@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple, Optional
 
+from .run_end import reason
 from .testresults import _ANSI, test_program
 
 PASSED = "passed"
@@ -605,15 +606,15 @@ def not_begun(call: RunnerCall, text: str) -> str:
     printed *text*, began none, in a few words."""
     text = _ANSI.sub("", text or "")
     if all_skipped(text):
-        return "every test was skipped"
+        return reason("skipped")
     if re.search(r"^(?:=*\s*no tests ran in |NO TESTS RAN)", text, re.MULTILINE):
-        return "no test was found"
+        return reason("none")
     if re.search(r"No module named |not found|not recognized|Failed to spawn|"
                  r"could not determine executable|npx canceled|CommandNotFoundException", text):
-        return f"{call.runner} is not installed"
+        return reason("missing", call.runner)
     if re.search(r"Missing script|No rule to make target", text):
-        return f"the project has no {call.runner}"
-    return "the test command could not run as written"
+        return reason("script", call.runner)
+    return reason("command")
 
 
 def never_started(call: RunnerCall, code: str, text: str, cwd: Optional[Path] = None) -> bool:

@@ -114,7 +114,7 @@ function installStubs(win, { fetchImpl } = {}) {
 // The app/<name>.js sections, in load order. They share one global lexical
 // environment, so this order must be preserved.
 const APP_SCRIPTS = [
-  "client-log", "helpers", "i18n-en", "i18n", "icons", "picker", "theme", "logo", "tabs", "interrupted-pulls",
+  "client-log", "helpers", "i18n-en", "i18n", "remedies", "icons", "picker", "theme", "logo", "tabs", "interrupted-pulls",
   "models-sidebar",
   "samplers", "chat", "media-gallery", "native-models", "native-workflows", "image-inputs", "workflow-fields", "bugreport-attachments", "cmdk", "table-fit", "settings-perf", "settings-views", "settings-simple", "search-services",
   "coder-languages", "coder", "slash", "init",

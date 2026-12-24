@@ -957,7 +957,7 @@ def reporter_script() -> Path:
     return ROOT / "scripts" / "report_issue.py"
 
 
-def report_problem(summary: str, detail: str, confirm: Callable[[str, bool], bool],
+def report_problem(summary: str, detail: str, confirm: Callable[..., bool],
                    emit: Callable[[str], None]) -> Optional[int]:
     """Offer to file a bug report for a setup that could not finish, as the
     console installers do: on yes, scripts/report_issue.py (stdlib only) builds
@@ -965,8 +965,9 @@ def report_problem(summary: str, detail: str, confirm: Callable[[str, bool], boo
     to *emit*, and a second question sends that saved file as it is
     (``--send-saved``), so one report is saved. When Network access is off that
     send is refused, and a third question (default no) sends it anyway
-    (``--send-anyway``). *confirm(text, default)* asks a
-    yes/no question. Runs the reporter in a subprocess and waits for it, so
+    (``--send-anyway``). *confirm(text, default, buttons)* asks a
+    yes/no question; *buttons* are the words for yes and no, "Yes" and "No"
+    when it is not given. Runs the reporter in a subprocess and waits for it, so
     call it off the window thread. Returns the reporter's last exit code, or
     None when nothing ran (no reporter, or the person declined)."""
     script = reporter_script()
@@ -1005,8 +1006,8 @@ def report_problem(summary: str, detail: str, confirm: Callable[[str, bool], boo
         emit("[!] the problem reporter did not say where it saved the report, so it "
              "cannot be sent from here.")
         return 1
-    if not confirm("The report above was saved on this computer. Send it to the "
-                   "maintainer now?", True):
+    if not confirm("Send this report so the problem can be fixed? It will be public: "
+                   "anyone can read it on GitHub.", False, ("Send", "Only save")):
         return code
     code = reporter("--send-saved", saved[-1], "--confirmed")
     if code != _NET_OFF_EXIT:
@@ -2334,6 +2335,8 @@ class Wizard:
             return default
         if question.get("kind") == "choose":
             return self._choose_dialog(text, question.get("choices") or [], default)
+        if question.get("buttons"):
+            return self._button_dialog(text, question["buttons"], default)
         yes = self.messagebox.askyesno(f"{APP_NAME} Setup", text,
                                        default="yes" if default == "y" else "no")
         return "y" if yes else "n"
@@ -2357,6 +2360,33 @@ class Wizard:
             top.destroy()
         ttk.Button(top, text="OK", command=ok).pack(anchor="e", padx=14, pady=12)
         top.protocol("WM_DELETE_WINDOW", top.destroy)
+        top.grab_set()
+        self.root.wait_window(top)
+        return result[0]
+
+    def _button_dialog(self, text: str, buttons: tuple, default: str) -> str:
+        """A modal question with *buttons*, the words for "y" and for "n". The one
+        for *default* has the focus; closing the dialog or Esc is "n"."""
+        tk, ttk = self.tk, self.ttk
+        top = tk.Toplevel(self.root)
+        top.title(f"{APP_NAME} Setup")
+        top.transient(self.root)
+        ttk.Label(top, text=text, wraplength=420).pack(anchor="w", padx=14, pady=(12, 6))
+        result = ["n"]
+
+        def answer(value: str) -> None:
+            result[0] = value
+            top.destroy()
+        row = ttk.Frame(top)
+        row.pack(anchor="e", padx=14, pady=12)
+        for value, label in zip("yn", buttons, strict=True):
+            button = ttk.Button(row, text=label, command=lambda v=value: answer(v),
+                                default="active" if value == default else "normal")
+            button.bind("<Return>", lambda _e, v=value: answer(v))
+            button.pack(side="left", padx=(8, 0))
+            if value == default:
+                button.focus_set()
+        top.bind("<Escape>", lambda _e: answer("n"))
         top.grab_set()
         self.root.wait_window(top)
         return result[0]
@@ -2530,11 +2560,11 @@ class Wizard:
         threading.Thread(target=self._report_worker, args=(error,), daemon=True).start()
         self.root.after(80, self._pump)
 
-    def _confirm_from_worker(self, text: str, default: bool) -> bool:
+    def _confirm_from_worker(self, text: str, default: bool, buttons: tuple = ()) -> bool:
         """A yes/no question for a worker thread, asked on the window thread. A
         question that could not be shown counts as no."""
         return self._ask_from_worker(
-            {"kind": "yesno", "text": text, "default": "y" if default else "n",
+            {"kind": "yesno", "text": text, "default": "y" if default else "n", "buttons": buttons,
              "unanswered": "n"}) == "y"
 
     def _report_worker(self, error: str) -> None:

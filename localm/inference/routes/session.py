@@ -218,9 +218,6 @@ def register(app: FastAPI, ctx) -> None:
         warnings = [f["what"] for f in failed]
         if revoked is None:
             warnings.append(sessions.REVOKE_FAILURE_LABEL)
-        if warnings:
-            return {"cleared": False, "warnings": warnings}
-        _dbg.info("owner API key cleared via /api/auth/key/clear; session invalidated")
         from localm.auth import require_auth_enabled
         from localm.config import ConfigReadSlow
         try:
@@ -229,6 +226,9 @@ def register(app: FastAPI, ctx) -> None:
             auth_required = True
         still_protected = ("key" if any_key_configured()
                            else "require_auth" if auth_required else None)
+        if warnings:
+            return {"cleared": False, "warnings": warnings, "still_protected": still_protected}
+        _dbg.info("owner API key cleared via /api/auth/key/clear; session invalidated")
         return {"cleared": True, "warnings": [], "still_protected": still_protected}
 
     @app.post("/api/auth/key/rotate",

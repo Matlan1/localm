@@ -259,6 +259,8 @@ def test_the_raise_note_fits_who_reads_it():
     assert "spawn_agent" in parent and "--max-turns" not in parent
     assert "0 for no turn limit" not in parent
     assert "run_coder_task" in mcp and "--max-turns" not in mcp
+    page = turn_limit.raise_hint(5, turn_limit.FOR_PAGE)
+    assert "raise Max turns in the coder setup" in page and "--max-turns" not in page and "config.toml" not in page
 
 
 def test_a_sub_agent_turn_limit_must_be_1_or_more():

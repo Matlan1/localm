@@ -11,7 +11,7 @@ const SHELL = [
   "/", "/index.html", "/style.css",
   // GUI ES-module entry plus every app/* and pages/* module.
   "/app/main.js",
-  "/app/client-log.js", "/app/helpers.js", "/app/i18n-en.js", "/app/i18n.js",
+  "/app/client-log.js", "/app/helpers.js", "/app/i18n-en.js", "/app/i18n.js", "/app/remedies.js",
   "/app/icons.js", "/app/picker.js", "/app/theme.js",
   "/app/logo.js", "/app/tabs.js", "/app/models-sidebar.js", "/app/interrupted-pulls.js", "/app/chat.js",
   "/app/cmdk.js", "/app/settings-perf.js", "/app/settings-views.js", "/app/settings-simple.js", "/app/search-services.js", "/app/coder.js", "/app/coder-languages.js",
@@ -63,10 +63,10 @@ self.addEventListener("fetch", (e) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;        // only our own origin
   // API, model and plugin traffic, the CA cert, and the server-state
-  // endpoints (/whoami, /health, /debug/*) are always live, never cached, and
+  // endpoints (/whoami, /health, /debug/*, the list of API calls) are always live, never cached, and
   // must reach the network. Only the static shell below is cached.
   // See "the service worker never intercepts the server-state endpoints".
-  if (/^\/(api|v1|plugins|localm-ca\.crt|whoami|health|debug)(\/|$)/
+  if (/^\/(api|v1|plugins|localm-ca\.crt|whoami|health|debug|docs|openapi\.json)(\/|$)/
       .test(url.pathname)) return;
   // A request made with cache "no-store" goes to the network and is not cached.
   if (req.cache === "no-store") return;

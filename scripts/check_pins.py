@@ -750,6 +750,8 @@ _VENDORED = (
      r"Highlight\.js v(\d+\.\d+\.\d+)", ("gh", "highlightjs/highlight.js"), SECURITY_TOLERANCE_DAYS),
     ("KaTeX", "localm/plugins/gui/static/vendor/katex.min.js", r'version:"(\d+\.\d+\.\d+)"',
      ("gh", "KaTeX/KaTeX"), SECURITY_TOLERANCE_DAYS),
+    ("Swagger UI", "localm/plugins/gui/static/vendor/swagger-ui-bundle.js",
+     r'PACKAGE_VERSION:"(\d+\.\d+\.\d+)"', ("gh", "swagger-api/swagger-ui"), SECURITY_TOLERANCE_DAYS),
     ("kokoro-js", "localm/plugins/builtin/tts/static/vendor/NOTICE.md",
      r"\| `kokoro-js` \| ([0-9.]+) \|", ("npm", "kokoro-js"), SLOW_TOLERANCE_DAYS),
     ("transformers.js", "localm/plugins/builtin/tts/static/vendor/NOTICE.md",

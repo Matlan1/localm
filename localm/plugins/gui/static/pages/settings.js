@@ -18,6 +18,7 @@ import { openRemoveWindow } from "./models-remove.js";
 import { nativeModelSelect } from "../app/native-models.js";
 import { applyServerTtsConfig, browserVoiceOverride, caps, capsReady, clearBrowserVoiceOverride, refreshBackendInfo, refreshPerfEstimate, reloadActiveModelAfterSave, syncIndexSpaceHint, syncPerfCtxHelp, ttsProvider } from "../app/settings-perf.js";
 import { adoptSettingsView, applySettingsView, paintSettingsViewFoot, paintSettingsViewNote, revealSettings, settingItemName, settingsViewChanges, shortHelpFor, settingsViewStacked, setupSettingsViews, stackSettings, unstackSettings } from "../app/settings-views.js";
+import { pageText } from "../app/remedies.js";
 
 /* ================================================================ */
 /*  Settings page                                                    */
@@ -1433,7 +1434,7 @@ export async function refreshOwnerKeyPanel() {
     // Independent of is_owner: the downgrade this reports can put the server
     // in OPEN mode, where this caller is no longer recognised as owner - the
     // warning must still reach them, unlike the rotate controls below.
-    setWarnHidden(!data.owner_key_warning, data.owner_key_warning);
+    setWarnHidden(!data.owner_key_warning, pageText(data.owner_key_warning));
     if (!data.is_owner) { setHidden(true); return; }
   } catch { setHidden(true); setWarnHidden(true); return; }
   setHidden(false);
@@ -1547,7 +1548,8 @@ export async function refreshOwnerKeyPanel() {
         toast(t("settings.ownerKey.notFullyRemovedToast"), true);
         box.replaceChildren();
         for (const w of out.warnings || []) box.appendChild(el("div", "key-warn", w));
-        box.appendChild(el("div", "sub", t("settings.ownerKey.notFullyRemovedBody")));
+        box.appendChild(el("div", "sub", t(out.still_protected === null
+          ? "settings.ownerKey.leftoverBody" : "settings.ownerKey.notFullyRemovedBody")));
         box.style.display = "";
     };
     confirmDanger(t("settings.ownerKey.removeConfirmTitle"),
@@ -1971,7 +1973,7 @@ function confirmEmbeddingModelSwitch(model, report) {
       resolve(value);
     };
     openModal(t("settings.embeddingSwitch.title", { model }), (body) => {
-      body.appendChild(el("p", "", report.note));
+      body.appendChild(el("p", "", pageText(report.note)));
       const list = el("ul", "");
       for (const c of report.collections || []) {
         list.appendChild(el("li", "",
@@ -2548,7 +2550,7 @@ export async function refreshSettingsPage() {
             sttStatus.textContent = t("settings.voice.ready", { model: data.model || "Whisper" });
             sttBtn.style.display = "none";
           } else {
-            const why = data.download_blocked || data.reason;
+            const why = pageText(data.download_blocked || data.reason);
             sttStatus.textContent = t("settings.voice.notDownloaded", { model: data.model || "Whisper" }) +
               (why ? " " + why : "");
             sttBtn.textContent = t("settings.voice.downloadNow");
@@ -3776,7 +3778,7 @@ export async function renderManagedComfyPanel(host, toggleFields) {
     update.type = "button";
     if (st.updatable === false) {
       update.disabled = true;
-      update.title = st.update_blocked_reason || t("settings.comfy.cannotUpdate");
+      update.title = pageText(st.update_blocked_reason) || t("settings.comfy.cannotUpdate");
     }
     actions.appendChild(update);
 
@@ -3820,7 +3822,7 @@ export async function renderManagedComfyPanel(host, toggleFields) {
     if (st.updatable === false) {
       // The blocking reason as TEXT, not only a hover title - a disabled button with
       // no visible explanation is exactly the opaque dead end this route exists to fix.
-      host.appendChild(el("div", "sub", st.update_blocked_reason));
+      host.appendChild(el("div", "sub", pageText(st.update_blocked_reason)));
     }
 
     if (st.torch_unfit) {
@@ -4558,10 +4560,10 @@ function renderDoctorCheck(check, may) {
   // Its class gives a line the sign `localm doctor` prints for it (style.css). A check
   // with one line has its result in the pill alone.
   const sign = (f) => " doctor-line-" + (f.info ? "info" : f.status);
-  const words = (f) => (f.page ? f.page.text : f.note ? `${f.text} (${f.note})` : f.text);
+  const words = (f) => (f.page ? f.page.text : pageText(f.note ? `${f.text} (${f.note})` : f.text));
   if (check.summary) {
     box.appendChild(el("div", "sub" + (lead && findings.length > 1 ? sign(lead) : ""),
-      lead && lead.page ? words(lead) : check.summary));
+      lead && lead.page ? words(lead) : pageText(check.summary)));
   }
   // The line in `summary` keeps its hints under it, wherever it stands in the list.
   for (const f of lead ? [lead, ...findings.filter((x) => x !== lead)] : findings) {
@@ -4573,7 +4575,7 @@ function renderDoctorCheck(check, may) {
       // Tells the fold-out of this line apart from the others, in every language.
       if (box.lastChild.tagName === "DETAILS") box.lastChild.dataset.line = f.text;
     }
-    else for (const h of f.hints || []) box.appendChild(el("div", "doctor-check-hint", h));
+    else for (const h of f.hints || []) box.appendChild(el("div", "doctor-check-hint", pageText(h)));
   }
   return box;
 }

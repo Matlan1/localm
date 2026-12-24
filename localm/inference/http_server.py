@@ -5088,6 +5088,8 @@ def _hang_restart_action(app) -> None:
                          daemon=True)
     t.start()
     t.join(45.0)
+    if card_restart.is_set():
+        return
     # _do_restart ends in os.execv, which never returns - so reaching this
     # line at all means the graceful path raised or wedged. Force it.
     from localm.debuglog import logger as _dbg
@@ -6236,6 +6238,8 @@ def mount_gui_surface(app) -> bool:
                     del app.state[key]
             for key, value in state_before.items():
                 app.state[key] = value
+    from localm.inference.app_assembly.mounting import drop_api_landing
+    drop_api_landing(app)
     # attach_gui re-affirms app.state.gui_mounted; reflect the surface change in
     # discovery so /whoami and the registry report this is now a full instance.
     app.state.coder_sessions = manager
@@ -6702,7 +6706,7 @@ def _mark_fds_noninheritable() -> None:
 
 @_media_runs_again()
 def _do_restart(*, port: Optional[int] = None,
-                instance_id: Optional[str] = None, update=None) -> None:
+                instance_id: Optional[str] = None, update=None, card: bool = False) -> None:
     """Restart this server IN PLACE. Unload the model FIRST (clean native
     teardown, like _do_shutdown - a hard re-exec while it is loaded can segfault),
     clear the crash marker so this intentional restart is not reported as a crash,
@@ -6724,11 +6728,18 @@ def _do_restart(*, port: Optional[int] = None,
     ships as the last act before the re-exec (:func:`_hand_off_update`); the re-exec'd
     process waits for it at the gate of ``localm/__init__.py``.
 
+    *card* exchanges what ``card_setup`` prepared, which can take minutes; no other restart
+    begins meanwhile.
+
     Free VRAM is captured BEFORE the teardown below so the wait after it (once
     every native free has been issued) can confirm the releases actually landed
     before re-exec spawns a fresh worker into them. Best-effort: an
     unmeasurable or wedged probe must not block a restart the user asked for,
     and vram_capacity() is itself deadline-bounded."""
+    if card_restart.is_set() and not card:
+        from localm.debuglog import logger as _dbg
+        _dbg.info("already restarting, with the setup for another graphics card")
+        return
     _end_private_media_runs()
     # Stop the child processes of any in-flight background job FIRST. A start_cli
     # job runs `python -m localm <cmd>` as a real child (a model pull, a runtime
@@ -6906,7 +6917,7 @@ def _do_restart(*, port: Optional[int] = None,
     from localm import updater as _updater
     deferred = _updater.newer_version_installed()
     if not deferred:
-        _finish_pending_runtime_update()
+        _finish_pending_runtime_update(**({"card": True} if card else {}))
 
     try:
         from localm import bugreport
@@ -6977,7 +6988,7 @@ def _hand_off_update(prepared, port: Optional[int]) -> None:
     os.environ["LOCALM_UPDATE_PRIMARY"] = prepared.id
 
 
-def _finish_pending_runtime_update() -> bool:
+def _finish_pending_runtime_update(card: bool = False) -> bool:
     """Carry out the native runtime re-provision an applied update left pending
     (``updater_runtime.finish_pending``), once this server's models, workers and
     jobs are stopped: stops the runtime probe daemon, then this install's other
@@ -6996,11 +7007,14 @@ def _finish_pending_runtime_update() -> bool:
     (``discover.torch_probes_held``, which also waits for running ones) and no
     runtime probe daemon (``_loader.probe_daemon_held``, which also stops a
     running one), so no process of this install holds PyTorch's libraries or the
-    native runtime for it."""
+    native runtime for it. With *card* the prepared setup for another graphics card
+    (``card_setup.finish``) comes first."""
     try:
-        from localm import discover
+        from localm import card_setup, discover
         from localm.inference.backends.llamacpp._loader import probe_daemon_held
         with discover.torch_probes_held(), probe_daemon_held():
+            if card:
+                card_setup.finish()
             return _finish_pending_update_steps()
     except Exception:
         _dbg_swallow("the pending runtime update or its rollback could not be carried out "
@@ -7161,18 +7175,29 @@ def _execv_restart(port: Optional[int], instance_id: Optional[str], *,
         raise
 
 
+#: Set while a restart exchanges the parts for another graphics card.
+card_restart = threading.Event()
+
+
 def _request_restart(delay: float = 0.25, *, port: Optional[int] = None,
-                     instance_id: Optional[str] = None, update=None) -> None:
+                     instance_id: Optional[str] = None, update=None, card: bool = False) -> None:
     """Run _do_restart shortly after returning, so the 200 response flushes to the
     client before the process re-execs (mirrors _request_shutdown). *port*,
-    *instance_id* and *update* are forwarded to _do_restart unchanged - see its
+    *instance_id*, *update* and *card* are forwarded to _do_restart unchanged - see its
     docstring."""
     import threading
     import time as _t
+    if card:
+        card_restart.set()
 
     def _run():
         _t.sleep(delay)
-        _do_restart(port=port, instance_id=instance_id, update=update)
+        try:
+            _do_restart(port=port, instance_id=instance_id, update=update,
+                        **({"card": True} if card else {}))
+        finally:
+            if card:
+                card_restart.clear()
 
     threading.Thread(target=_run, daemon=True).start()
 
@@ -7617,7 +7642,7 @@ def create_app(engine: Optional[Engine], *, api_landing: bool = False) -> FastAP
     tests/test_create_app_characterization.py and tests/test_app_assembly.py
     pin the resulting stack."""
     from localm.inference.app_assembly import (
-        context, diagnostics, errors, mounting, security, transport)
+        api_pages, context, diagnostics, errors, mounting, security, transport)
     from localm.inference.app_assembly import metrics as metrics_assembly
 
     # 1. Process state: the engine registry and the server's session audit.
@@ -7629,6 +7654,8 @@ def create_app(engine: Optional[Engine], *, api_landing: bool = False) -> FastAP
         title="localm inference server",
         version=_LOCALM_VERSION,
         lifespan=_make_lifespan(),
+        docs_url=None,
+        redoc_url=None,
         **diagnostics.fastapi_telemetry_off(),
     )
 
@@ -7638,6 +7665,7 @@ def create_app(engine: Optional[Engine], *, api_landing: bool = False) -> FastAP
     metrics_assembly.configure_metrics()
 
     # 4. Kernel routes and middleware, innermost middleware first.
+    api_pages.add_api_docs(app)
     if api_landing:
         mounting.add_api_landing(app)
     transport.add_coder_requests(app)       # innermost

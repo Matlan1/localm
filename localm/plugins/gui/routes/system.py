@@ -16,7 +16,7 @@ from fastapi import Depends, FastAPI, Request
 import localm.plugins.gui.web as _web
 from localm import scopes
 from localm.inference.http_server import (_require_auth, caller_grants,
-                                          caller_scopes,
+                                          caller_is_operator, caller_scopes,
                                           effective_fs_access, preview_allowed,
                                           require_scope)
 from localm.executor import get_plugin_executor
@@ -172,6 +172,11 @@ def register(app: FastAPI, ctx) -> None:
                 "fs_save": fs_access == "host" and granted(scopes.CONFIG_WRITE),
                 # Whether POST /api/doctor/run accepts this caller.
                 "model_scan": granted(scopes.CONFIG_WRITE),
+                # What this caller may change, for the sentences that name a button.
+                "may": {"owner": caller_is_operator(request),
+                        "settings": granted(scopes.CONFIG_WRITE),
+                        "models": granted(scopes.MODELS_WRITE),
+                        "plugins": granted(scopes.PLUGINS_ADMIN)},
                 "network_bind": not _web._is_loopback_host(bind_host),
                 # Whether to offer the sandboxed artifact preview canvas to this
                 # caller (gui_preview_enabled, then gui_preview_owner_only).
