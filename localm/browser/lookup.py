@@ -68,6 +68,7 @@ class Lookups:
         self._token = secrets.token_hex(24)
         self._server: Optional[asyncio.Server] = None
         self._port = 0
+        self._asking: set = set()
         self._probe_host = secrets.token_hex(12) + ".localm.invalid"
         self.probe_text = secrets.token_hex(16)
         self.probe_url = ""
@@ -78,8 +79,12 @@ class Lookups:
         self.probe_url = f"http://{self._probe_host}:{self._port}/"
 
     async def close(self) -> None:
+        """Stop listening and end every question that is still open."""
         if self._server is not None:
             self._server.close()
+        for task in self._asking:
+            task.cancel()
+        await asyncio.gather(*self._asking, return_exceptions=True)
 
     @contextlib.contextmanager
     def driver(self) -> Iterator[None]:
@@ -92,6 +97,8 @@ class Lookups:
             _ASK_AT.reset(before)
 
     async def _serve(self, reader, writer) -> None:
+        task = asyncio.current_task()
+        self._asking.add(task)
         try:
             async with asyncio.timeout(_ASK_SECONDS):
                 line = (await reader.readline()).decode("utf-8", "replace").strip()
@@ -104,6 +111,7 @@ class Lookups:
         except (OSError, ValueError, EOFError, asyncio.LimitOverrunError) as exc:
             logger.debug("browser look-up ended: %s", type(exc).__name__)
         finally:
+            self._asking.discard(task)
             writer.close()
 
     async def _addresses(self, host: str) -> list:

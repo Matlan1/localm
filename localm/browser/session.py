@@ -39,6 +39,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 from urllib.parse import urljoin, urlsplit
 
+from localm import netpolicy
 from localm.browser import discovery, launch_errors, lookup, netgate, provision
 
 logger = logging.getLogger(__name__)
@@ -361,13 +362,15 @@ class BrowserSession:
         try:
             await page.goto(self._probe_url, timeout=_PROBE_MS)
             asked = await page.inner_text("body", timeout=_PROBE_MS) == self._lookups.probe_text
+            cause = "the page shows something else"
         except Exception as exc:                     # noqa: BLE001
-            logger.debug("browser %s look-up check failed: %s", self.session_id, exc)
-            asked = False
+            asked, cause = False, str(exc).partition("\n")[0]
         finally:
             self._probe_url = None
             await self._close_quietly(page)
         if not asked:
+            logger.warning("the browser's driver did not ask LocaLM for the address of "
+                           "the start check: %s", cause)
             raise BrowserUnavailableError(launch_errors.UNCHECKED_ADDRESSES)
 
     async def _launch_bundled(self):
@@ -827,10 +830,10 @@ class BrowserSession:
         changed: dict = {}
         for _ in range(_MAX_REDIRECTS):
             try:
-                if changed and self._ctx is not None:
+                if "method" in changed and self._ctx is not None:
                     response = await self._ctx.request.fetch(current, max_redirects=0, **changed)
                 else:
-                    response = await route.fetch(url=current, max_redirects=0)
+                    response = await route.fetch(url=current, max_redirects=0, **changed)
             except Exception as exc:                 # noqa: BLE001
                 _log(logging.DEBUG, "browser %s fetch failed for %s: %s",
                      self.session_id, current, exc, urls=(current, url))
@@ -851,9 +854,13 @@ class BrowserSession:
                 return
             if len(self.state.requests) < _LOG_CAP:
                 self.state.requests.append(target)
-            if self._becomes_get(response.status, changed.get("method", request.method)):
-                changed = {"method": "GET", "headers": {
-                    k: v for k, v in request.headers.items() if not k.startswith("content-")}}
+            get = self._becomes_get(response.status, changed.get("method", request.method))
+            elsewhere = netpolicy._origin(current) != netpolicy._origin(target)
+            if get or elsewhere:
+                changed["headers"] = self._headers_after(
+                    changed.get("headers", request.headers), get, elsewhere)
+            if get:
+                changed["method"] = "GET"
             current = target
         self._refuse(current, "too many redirects")
         await route.abort()
@@ -864,6 +871,23 @@ class BrowserSession:
         without a body. 307 and 308 keep both."""
         return (status == 303 and method not in ("GET", "HEAD")
                 or status in (301, 302) and method == "POST")
+
+    @staticmethod
+    def _headers_after(headers: dict, get: bool, elsewhere: bool) -> dict:
+        """*headers* as a browser sends them after a redirect: without those of the body
+        when the request became a GET, and to another origin without the sign-in, with
+        ``null`` for the old origin and only the site of the referring page."""
+        kept = {k.lower(): v for k, v in headers.items()}
+        if get:
+            kept = {k: v for k, v in kept.items()
+                    if k != "origin" and not k.startswith("content-")}
+        if elsewhere:
+            kept.pop("authorization", None)
+            if "origin" in kept:
+                kept["origin"] = "null"
+            if kept.get("referer"):
+                kept["referer"] = urljoin(kept["referer"], "/")
+        return kept
 
     @staticmethod
     def _redirect_target(url: str, response) -> Optional[str]:

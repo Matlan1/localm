@@ -100,6 +100,19 @@ def test_ordinary_addresses_and_names_stay_allowed(cfg_home, names, host):
     assert netgate.decide(f"http://{host}/") is None
 
 
+@pytest.mark.parametrize("entry", ["192.168.1.1", "[::ffff:192.168.1.1]", "3232235777"])
+@pytest.mark.parametrize("host", ["192.168.1.1", "3232235777", "0xc0a80101", "192.168.257",
+                                  "[::ffff:192.168.1.1]", "[::ffff:c0a8:101]"])
+def test_a_denied_address_is_denied_in_every_spelling(cfg_home, host, entry):
+    import localm.config as cfg
+    cfg.save_config({**cfg.load_config(), "net_allow_private": True, "net_deny": [entry]})
+    assert "deny list" in netgate.decide(f"http://{host}/")
+    assert netgate.decide("http://192.168.1.2/") is None
+    cfg.save_config({**cfg.load_config(), "net_deny": []})
+    assert netgate.decide(f"http://{host}/") is None
+    assert "browser deny list" in netgate.decide(f"http://{host}/", extra_deny=[entry])
+
+
 def test_the_browsers_own_lists_count(cfg_home, names):
     names["site.test"] = [[_PUBLIC]]
     assert "deny list" in netgate.addresses("site.test", extra_deny=["site.test"])[2]
@@ -157,6 +170,30 @@ def test_the_probe_is_answered_only_under_its_own_name(cfg_home):
             await server.close()
     text, right, wrong = asyncio.run(run())
     assert right.endswith("\r\n\r\n" + text) and wrong == ""
+
+
+def test_closing_ends_a_question_that_is_still_open(cfg_home, monkeypatch):
+    import threading
+    asked, go_on = threading.Event(), threading.Event()
+
+    def slow(host, **kw):
+        asked.set()
+        go_on.wait(10)
+        return "http://slow.test/", [_PUBLIC], None
+    monkeypatch.setattr(netgate, "addresses", slow)
+
+    async def run():
+        server = lookup.Lookups(lambda *a: None)
+        await server.start()
+        question = asyncio.ensure_future(_ask(server._port, f"{server._token} slow.test\n"))
+        assert await asyncio.to_thread(asked.wait, 10)
+        try:
+            await server.close()
+            still_open = [t for t in asyncio.all_tasks() if "_serve" in repr(t.get_coro())]
+            return still_open, await question
+        finally:
+            go_on.set()
+    assert asyncio.run(run()) == ([], "")
 
 
 # ------------------------------ the driver --------------------------------- #
@@ -233,7 +270,7 @@ class _Page:
 
 @pytest.mark.parametrize("shown, starts", [("right", True), ("something else", False),
                                            (None, False)])
-def test_a_session_whose_driver_does_not_ask_does_not_start(shown, starts):
+def test_a_session_whose_driver_does_not_ask_does_not_start(shown, starts, caplog):
     sess = bsession.BrowserSession("t-probe")
     page = _Page(sess._lookups.probe_text if shown == "right" else shown)
 
@@ -246,7 +283,72 @@ def test_a_session_whose_driver_does_not_ask_does_not_start(shown, starts):
         with pytest.raises(bsession.BrowserUnavailableError) as ei:
             asyncio.run(sess._check_lookups())
         assert str(ei.value) == launch_errors.UNCHECKED_ADDRESSES
+        (said,) = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+        assert said.endswith("net::ERR_FAILED" if shown is None else "shows something else")
     assert page.closed and sess._probe_url is None
+
+
+@pytest.mark.parametrize("status, same_site, arrives", [
+    (307, False, {"origin": "null", "referer": "http://{first}/", "body": "a=b"}),
+    (302, False, {"referer": "http://{first}/"}),
+    (307, True, {"origin": "http://{first}", "referer": "http://{first}/page?q=1",
+                 "authorization": "Bearer t", "body": "a=b"}),
+    (302, True, {"referer": "http://{first}/page?q=1", "authorization": "Bearer t"}),
+])
+def test_what_a_redirected_form_brings_to_the_next_server(cfg_home, status, same_site, arrives):
+    """Two real servers and the real playwright driver."""
+    import http.server
+    import threading
+    import localm.config as cfg
+    async_api = pytest.importorskip("playwright.async_api")
+    cfg.save_config({**cfg.load_config(), "net_allow_private": True})
+    got: list = []
+
+    class Site(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):                           # noqa: N802
+            body = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
+            if self.path != "/form":
+                got.append({**self.headers, "body": body})
+            self.send_response(status if self.path == "/form" else 200)
+            self.send_header("Location", f"http://{first if same_site else second}/next")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+        do_GET = do_POST                             # noqa: N815
+
+        def log_message(self, *a):
+            pass
+    servers = [http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site) for _ in range(2)]
+    for server in servers:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+    first, second = (f"127.0.0.1:{s.server_address[1]}" for s in servers)
+    request = SimpleNamespace(url=f"http://{first}/form", method="POST", headers={
+        "origin": f"http://{first}", "referer": f"http://{first}/page?q=1",
+        "authorization": "Bearer t", "content-type": "application/x-www-form-urlencoded"})
+
+    async def run():
+        async with async_api.async_playwright() as driver:
+            requests = await driver.request.new_context()
+
+            async def fetch(url, max_redirects, headers=request.headers):
+                return await requests.fetch(url, method="POST", data=b"a=b", headers=headers,
+                                            max_redirects=max_redirects)
+
+            async def fulfill(response):
+                assert response.status == 200
+            sess = bsession.BrowserSession("t-two-servers")
+            sess._ctx = SimpleNamespace(request=requests)
+            await sess._route(SimpleNamespace(fetch=fetch, fulfill=fulfill), request)
+    try:
+        asyncio.run(run())
+    finally:
+        for server in servers:
+            server.shutdown()
+            server.server_close()
+    (seen,) = [{k.lower(): v for k, v in one.items()} for one in got]
+    names = ("origin", "referer", "authorization", "body")
+    assert {k: seen[k] for k in names if seen.get(k)} == {
+        k: v.format(first=first) for k, v in arrives.items()}
+    assert ("content-type" in seen) == (status == 307)
 
 
 class _Route:

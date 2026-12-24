@@ -194,9 +194,12 @@ def _domain_list(value) -> list[str]:
 
 
 def _host_matches(host: str, pattern: str) -> bool:
-    """Suffix match: "example.com" covers example.com and api.example.com."""
+    """Suffix match: "example.com" covers example.com and api.example.com. An address
+    matches in every spelling, an IPv4 address also inside an IPv6 one."""
     host = host.lower().rstrip(".")
-    return host == pattern or host.endswith("." + pattern)
+    number = _literal_ip(host)
+    return (host == pattern or host.endswith("." + pattern)
+            or number is not None and number == _literal_ip(pattern))
 
 
 def _config() -> dict:
@@ -622,6 +625,16 @@ def _literal_ipv4(host: str) -> Optional[ipaddress.IPv4Address]:
         return ipaddress.IPv4Address(packed)
     except ValueError:
         return None
+
+
+def _literal_ip(host: str):
+    """The address *host* writes as a number, for an IPv6 address that carries an IPv4
+    one that one. None for a name."""
+    try:
+        ip = _literal_ipv4(host) or ipaddress.ip_address(host.strip("[]"))
+    except ValueError:
+        return None
+    return _embedded_ipv4(ip) or ip
 
 
 def _check_public_address(host: str) -> None:
