@@ -57,7 +57,7 @@ def c_project(tmp_path, monkeypatch):
 
 
 _WAYS = [{}, {"command": "make test"}, {"command": "mingw32-make -s test"}, {"command": "make -j 4 test"},
-         {"extra_args": "-s"}, {"command": "(make  test)"}]
+         {"extra_args": "-s"}]
 
 
 @pytest.mark.parametrize("args", _WAYS)
@@ -69,7 +69,8 @@ def test_a_green_make_run_proves_the_change(c_project, args):
     assert not c_project.proven()
 
 
-@pytest.mark.parametrize("red, green", itertools.product(_WAYS, repeat=2))
+@pytest.mark.parametrize("red, green", [
+    *itertools.product(_WAYS, repeat=2), *(({"command": c}, {}) for c in ("(make  test)", "make clean test 2>&1"))])
 def test_a_green_make_run_takes_back_the_red_one(c_project, red, green):
     c_project.run("t: failed\nmake: *** [test] Error 1\n", code=2, **red)
     assert c_project.tests.open_reds()
@@ -83,7 +84,9 @@ def test_a_green_make_run_takes_back_the_red_one(c_project, red, green):
     ({"extra_args": "-Bn"}, "./t\n"), ({"command": "make -n test"}, "./t\n"),
     ({"command": "make -Bn test"}, "./t\n"), ({"command": "make -s test"}, ""),
     ({"command": "make test"}, "./t\nmake: [Makefile:2: test] Error 1 (ignored)\n"),
-    ({}, "./t\nmake: [Makefile:2: test] Error 1 (ignored)\n")])
+    ({}, "./t\nmake: [Makefile:2: test] Error 1 (ignored)\n"),
+    ({"command": "make test"}, "==== 1 failed, 2 passed in 0.10s ====\n"),
+    ({}, "==== 1 failed, 2 passed in 0.10s ====\n"), ({}, "No tests yet\n")])
 def test_a_make_run_that_shows_no_passed_test_proves_nothing(c_project, args, output):
     c_project.run(output, **args)
     assert not c_project.proven()
@@ -92,7 +95,8 @@ def test_a_make_run_that_shows_no_passed_test_proves_nothing(c_project, args, ou
 
 @pytest.mark.parametrize("red, green", [
     ("make test", "make check"), ("make -C a test", "make -C b test"), ("make -f a.mk test", "make test"),
-    ('make -C "my app" test', 'make -C "my lib" test')])
+    ('make -C "my app" test', 'make -C "my lib" test'), ("make test e2e", "make test"),
+    ("docker exec app make test", "make test"), ("make test V=1", "make test")])
 def test_another_target_or_folder_takes_no_red_run_back(c_project, red, green):
     c_project.run("t: failed\nmake: *** [test] Error 1\n", code=2, command=red)
     c_project.run(_DONE, command=green)
@@ -107,6 +111,22 @@ def test_a_folder_of_make_is_the_same_however_it_is_written(c_project):
         assert c_project.tests.open_reds()
         c_project.run(_DONE, command=green)
         assert not c_project.tests.open_reds(), (red, green)
+
+
+def test_a_red_run_of_a_part_stays_until_that_part_is_green(c_project):
+    for part in ("a", "b"):
+        (c_project.folder / part).mkdir()
+        (c_project.folder / part / "Makefile").write_text("check:\n\t./t\n")
+    c_project.run("t: failed\n", code=2, path="a")
+    for args, left in (({}, 1), ({"path": "b"}, 1), ({"path": "./a"}, 0)):
+        c_project.run(_DONE, **args)
+        assert len(c_project.tests.open_reds()) == left, args
+
+
+def test_a_build_before_the_tests_changes_nothing(tmp_path, monkeypatch):
+    project = _Project(tmp_path, monkeypatch, "a.py")
+    project.run("==== 3 passed in 0.10s ====\n", command="make build && pytest")
+    assert project.tests.last_run[0] == "passed" and project.proven()
 
 
 @pytest.mark.parametrize("file, command, empty, green", [

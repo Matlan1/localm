@@ -127,11 +127,14 @@ class TestRun:
 
 def _make_key(command: str) -> str:
     """What the *command* of make asks for, equal for commands that do the same: its
-    test targets, the folder and the Makefile it names, its variables and other
-    options."""
-    from .testcalls import _ASSIGNMENT, _WORD
-    found, option = [], ""
-    for word in _WORD.findall(_MAKE_SAME.sub("", command).strip("() ")):
+    targets but ``clean``, the folder and the Makefile it names, its variables and
+    other options, and the container it runs in."""
+    from .testcalls import _MAKES, _WORD, _name
+    words = _WORD.findall(_MAKE_SAME.sub("", command).strip("() "))
+    at = next((i for i, word in enumerate(words) if _name(word) in _MAKES), 0)
+    inside = any(_name(word) in ("docker", "podman", "wsl") for word in words[:at])
+    found, option = [w for w in words[:at] if inside or "=" in w], ""
+    for word in words[at + 1:]:
         named = re.fullmatch(r"-([Cf])(.*)|--(directory|file)(?:=(.*))?", word)
         if named:
             option = "f" if "f" in (named.group(1) or named.group(3))[:1] else "C"
@@ -139,7 +142,7 @@ def _make_key(command: str) -> str:
         if option and word:
             found.append(f"-{option} {os.path.normpath(word.strip(chr(34) + chr(39)))}")
             option = ""
-        elif word in ("test", "tests", "check") or word.startswith("-") or _ASSIGNMENT.match(word):
+        elif word and word != "clean" and not re.match(r"\d?&?>", word):
             found.append(word)
     return " ".join(sorted(found))
 
@@ -390,8 +393,9 @@ class SessionTests:
         text, printed = complete or output or "", f"{output or ''}\n{complete}"
         ended = self.look()
         began = ended if began is _NOW else began
-        asked = str(args.get("command") or f"{'make test' if runner == 'make' else runner} "
-                                           f"{args.get('extra_args') or ''}").strip()
+        typed = runner_call(str(args.get("command") or ""))
+        asked = typed.part if typed else (
+            f"{'make test' if runner == 'make' else runner} {args.get('extra_args') or ''}")
         if run["state"] == "passed" and proves_nothing(asked, text):
             run = {"state": "unknown"}
         self.last_run, self.last_began = (run["state"], text, tool), began
@@ -411,8 +415,10 @@ class SessionTests:
         words = run_words(command)
         what = " ".join(words[0]) if words else str(args)
         if by_make and words:
-            what = _make_key(call.part if call and tool != "run_tests" else
-                             f"make {_makefile_target(self.cwd) or 'test'} {args.get('extra_args') or ''}")
+            folder = args.get("path") or "."
+            what = _make_key(typed.part if typed else f"make {_makefile_target(self.cwd / folder) or 'test'} "
+                             + (f'-C "{folder}" ' if os.path.normpath(folder) != "." else "")
+                             + str(args.get("extra_args") or ""))
         new = TestRun(tool, dict(args), runner, run["state"], f"{runner} {base} {what}", base,
                       shown=self._shown(printed, base),
                       detail=run.get("detail", ""), text=text, began=began,

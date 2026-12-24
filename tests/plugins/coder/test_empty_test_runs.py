@@ -169,6 +169,14 @@ CASES = [
     ("make", NONE, "make -C sub test\nmake[1]: Entering directory '/x/sub'\n"
      "make[1]: 'test' is up to date.\nmake[1]: Leaving directory '/x/sub'\n"),
     ("make", RAN, "go test ./...\nok  \tx/pkg\t0.01s\n?   \tx/cmd\t[no test files]\n"),
+    ("js", UNSURE, "> a@1.0.0 test\n> jest --passWithNoTests\n\nNo tests found, exiting with code 0\n"
+     "> b@1.0.0 test\n> node test.js\n\nall good\n"),
+    ("js", UNSURE, "> a@1.0.0 test\n> jest --passWithNoTests && node t.js\n\nNo tests found, exiting with code 0\n"),
+    ("js", FAILED, "Tests:       1 failed, 2 passed, 3 total\n"),
+    ("make", FAILED, "==== 1 failed, 2 passed in 0.10s ====\n"),
+    ("make", FAILED, "67% tests passed, 1 tests failed out of 3\n"),
+    ("make", UNSURE, "npx jest --passWithNoTests\nNo tests found, exiting with code 0\n./t\n"),
+    ("make", UNSURE, "No tests yet\n"),
     ("make", NONE, "make: 'test' is up to date.\n"),
     ("make", NONE, "make[1]: Entering directory '/x'\nmake[1]: Nothing to be done for 'test'.\n"
      "make[1]: Leaving directory '/x'\n"),

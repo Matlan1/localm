@@ -261,22 +261,29 @@ _JS_SKIPPED = re.compile(r"^[ \t]*[1-9]\d* pending\b|^\S{1,4} (?:skipped|todo) [
 
 def _by_any_tool(text: str) -> tuple[str, str]:
     """What the output of a program that starts other test tools says, by the
-    readers of all of them. ``unsure`` when a tool shows no test that ran and
-    another may have run some."""
+    readers of all of them. ``unsure`` when a tool says that it ran nothing and
+    no other shows a test that ran."""
+    from .testcalls import RED, verdict
     others = _TAP_LINE.sub("", text)
     found = [reader(others) for name, reader in _READERS.items() if name not in ("js", "make")]
-    failed = [said for said in found if said[0] == FAILED]
-    if failed:
-        return failed[0]
+    if any(state == FAILED for state, _ in found) or verdict(text) == RED or re.search(
+            r"tests passed, [1-9]\d* tests failed out of", text):
+        return FAILED, _ALLOWED
     if any(state == RAN for state, _ in found) or _RAN_SIGN.search(text):
         return RAN, ""
-    doubt = _CHECK_MARK.search(text) or _TAP_RAN.search(text)
-    if _JS_NONE.search(text):
-        return (UNSURE, "") if doubt else (NONE, "every test was skipped" if _JS_SKIPPED.search(text)
-                                           else "the test script found no tests")
-    if _TAP_RAN.search(text):
-        return RAN, ""
-    return (UNSURE, "") if any(state == NONE for state, _ in found) else (UNREAD, "")
+    if _JS_NONE.search(text) or any(state == NONE for state, _ in found):
+        return UNSURE, ""
+    return (RAN if _TAP_RAN.search(text) else UNREAD), ""
+
+
+def _js(text: str) -> tuple[str, str]:
+    said = _by_any_tool(text)
+    # The lines with which npm, pnpm and yarn show the script they start.
+    scripts = re.findall(r"^[>$] .*$", text, re.M)
+    if said[0] != UNSURE or not _JS_NONE.search(text) or _CHECK_MARK.search(text) or _TAP_RAN.search(
+            text) or len(scripts) > 2 or any(re.search(r"&&|[;|]", script) for script in scripts):
+        return said
+    return NONE, ("every test was skipped" if _JS_SKIPPED.search(text) else "the test script found no tests")
 
 
 # make's line for a command that failed and is allowed to, and words of a failure without a 0 beside them.
@@ -291,21 +298,18 @@ _MAKE_ITSELF = re.compile(
 
 
 def _make(text: str) -> tuple[str, str]:
-    from .testcalls import RED, verdict
-    other = _MAKE_IGNORED.sub("", text)
+    said, other = _by_any_tool(text), _MAKE_IGNORED.sub("", text)
     ignored = other != text
-    if ignored and verdict(text) == RED:
-        return FAILED, _ALLOWED
-    if ignored and _TELLS_OF_FAILURE.search(other):
+    if said[0] == RAN and ignored and _TELLS_OF_FAILURE.search(other):
         return UNSURE, ""
-    said = _by_any_tool(text)
     if said[0] != UNREAD:
         return said
     lines = [ln for ln in text.split("\n") if ln.strip() and not _MAKE_ITSELF.match(ln)]
     idle = [ln for ln in lines if _MAKE_IDLE.match(ln)]
     if idle and idle == lines:
         return NONE, "make had nothing to do"
-    zero = re.search(r"^# PASS:[ \t]+0[ \t]*$|^Ran 0 tests in ", text, re.M)
+    zero = re.search(r"^# PASS:[ \t]+0[ \t]*$|^Ran 0 tests in |\bno tests?\b|\bnot (?:yet )?implemented\b",
+                     text, re.M | re.IGNORECASE)
     return (UNSURE if ignored or zero or any(re.search(r"[`'](?:tests?|check)'", ln) for ln in idle)
             else UNREAD), ""
 
@@ -350,7 +354,7 @@ def _phpunit(text: str) -> tuple[str, str]:
 
 
 _READERS = {"go": _go, "cargo": _cargo, "maven": _maven, "gradle": _gradle,
-            "dotnet": _dotnet, "meson": _meson, "ctest": _ctest, "js": _by_any_tool, "make": _make,
+            "dotnet": _dotnet, "meson": _meson, "ctest": _ctest, "js": _js, "make": _make,
             "rspec": _rspec, "phpunit": _phpunit}
 
 
