@@ -225,7 +225,8 @@ def test_install_deps_name_satisfied(env, monkeypatch):
     assert r.exit_code == 0 and "has its dependencies" in r.output
 
 
-def test_install_deps_failure_is_nonzero(env, monkeypatch):
+def test_install_deps_failure_is_nonzero(env, monkeypatch, tmp_path):
+    monkeypatch.setattr(sys, "prefix", str(tmp_path / "not-the-folders-venv"))
     mgr = env.mk()
     mgr.set_installed_state("withdeps", True)
     _all_missing(monkeypatch)
@@ -395,4 +396,9 @@ def test_the_retry_command_names_the_folders_own_environment(env, monkeypatch, t
     monkeypatch.setattr(uv_tool, "install_root", lambda: tmp_path)
     monkeypatch.setattr(sys, "prefix", str(tmp_path / ".venv"))
     program = r".venv\Scripts\localm" if sys.platform == "win32" else ".venv/bin/localm"
+    monkeypatch.chdir(tmp_path)
     assert cli_plugins._retry_command("voice") == f"{program} plugin install-deps voice"
+    (tmp_path / "elsewhere").mkdir()
+    monkeypatch.chdir(tmp_path / "elsewhere")
+    full = str(tmp_path / ".venv" / ("Scripts" if sys.platform == "win32" else "bin") / "localm")
+    assert cli_plugins._retry_command("voice") == f"{full} plugin install-deps voice"

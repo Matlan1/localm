@@ -1171,6 +1171,8 @@ def build_steps(plan: Plan, resume: Optional[dict] = None) -> list[Step]:
         if any(codes):
             raise StepFailed("the PyTorch stack did not install; GGUF chat still "
                              "works, models that need PyTorch will not")
+        if spec != "-e .[gpu]" and any(coupled):
+            raise StepFailed("timm / open_clip install failed. Image and CLIP models need them.")
     # Not fatal: a failed torch stack still leaves a working GGUF chat install,
     # which is what setup.bat also says at this point.
     steps.append(Step("Installing PyTorch and transformers", install_torch, fatal=False,

@@ -137,6 +137,7 @@ def capture(monkeypatch):
 
 def test_plugin_install_takes_the_locked_hashed_versions(monkeypatch, capture):
     _uv()
+    monkeypatch.setattr(deps, "_has_pip", lambda: True)
     monkeypatch.setattr(deps, "_unmet_dependencies", lambda names: [])
     real_version = md.version
 

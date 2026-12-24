@@ -734,6 +734,29 @@ def test_window_names_nothing_for_a_retry_that_worked_and_adds_the_hint_for_a_gi
     assert gui.missing_hint() == ""
 
 
+@pytest.mark.parametrize("failing, summary", [
+    ("torch-coupled.txt", "timm / open_clip install failed. Image and CLIP models need them."),
+    (".[hf,audio]", "the PyTorch stack did not install; GGUF chat still works, models that need "
+                    "PyTorch will not")])
+def test_window_a_given_up_part_of_the_torch_step_reaches_the_summary(tmp_path, monkeypatch, failing,
+                                                                      summary):
+    gui, _calls_, _asked, shown = _gui(tmp_path, monkeypatch, [], [])
+
+    def run(cmd, emit, plan, *, allow_fail=False, collect=None, answers=False):
+        if "install" in cmd and failing in " ".join(cmd):
+            collect.extend(["error: something new"])
+            return 2
+        return 0
+
+    monkeypatch.setattr(gui, "_run", run)
+    monkeypatch.setattr(gui, "torch_spec_for", lambda backend: ("torch torchvision", None))
+    step = next(s for s in gui.build_steps(gui.Plan(backend="cpu"), None) if s.key == "torch")
+    with pytest.raises(gui.StepFailed) as failed:
+        step.run(shown.append)
+    assert str(failed.value) == summary
+    assert gui.missing_hint() != ""
+
+
 @pytest.mark.parametrize("gave_up", [True, False])
 def test_window_the_summary_of_skipped_steps_carries_the_hint(tmp_path, monkeypatch, gave_up):
     gui, _calls_, _asked, _shown = _gui(tmp_path, monkeypatch, [], [])

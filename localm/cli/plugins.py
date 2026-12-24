@@ -88,12 +88,19 @@ def _console_progress(line: str) -> None:
 
 
 def _retry_command(name: str) -> str:
-    """The command that installs plugin *name*'s packages again, written for the
-    install folder's own ``.venv`` when localm runs from it, else ``localm``."""
+    """The command that installs plugin *name*'s packages again. When localm runs
+    from the install folder's own ``.venv`` it names that program: relative in the
+    folder, else by its full path. Otherwise ``localm``."""
     from ..uv_tool import install_root
     program = "localm"
-    if Path(sys.prefix).resolve() == (install_root() / ".venv").resolve():
-        program = r".venv\Scripts\localm" if sys.platform == "win32" else ".venv/bin/localm"
+    root = install_root()
+    if Path(sys.prefix).resolve() == (root / ".venv").resolve():
+        relative = r".venv\Scripts\localm" if sys.platform == "win32" else ".venv/bin/localm"
+        program = relative
+        if Path.cwd().resolve() != root.resolve():
+            program = str(root / Path(relative.replace("\\", "/")))
+            if " " in program:
+                program = f'"{program}"'
     return f"{program} plugin install-deps {name}"
 
 
