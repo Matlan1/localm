@@ -29,11 +29,13 @@ _trying = threading.Event()
 @dataclass
 class Misfit:
     """The parts that cannot use the card. *made_for* names what the runtime was made
-    for ("" when the runtime fits), *effect* what that does ("" when not known), *torch* and
-    *comfy* the maker a PyTorch was made for that setup would replace ("" for none)."""
+    for ("" when the runtime fits), *effect* what that does ("" when not known), *backend*
+    the one for the card, *torch* and *comfy* the maker a PyTorch was made for that setup
+    would replace ("" for none)."""
     card: str
     made_for: str = ""
     effect: str = ""
+    backend: str = ""
     torch: str = ""
     comfy: str = ""
     key: list = field(default_factory=list)
@@ -69,42 +71,48 @@ def _name(det, maker: str, family: str = "") -> str:
 
 
 def _runtime(lib: Path, backend: str, det, cards: list, record: dict, key: list) -> tuple:
-    """``(card, made for, effect)`` of the runtime in *lib*, the last two "" when it fits.
-    That a runtime made for another maker finds no device is recorded with *key* and not
-    tried again."""
+    """``(card, made for, effect, backend)`` of the runtime in *lib* as in :class:`Misfit`,
+    made for "" when it fits. That a runtime made for another maker finds no device is
+    recorded with *key* and not tried again."""
     from localm import setup_llama as sl
     maker = card_family._BACKEND_MAKER.get(backend, "")
     main = runtime_choice.main_vendor(det)
     card = _name(det, main if main in cards else cards[0])
+    best = hwdetect.recommended_install_backend(det)
+    fits = card, "", "", backend
     moved = sl.moved_card(lib, backend) if maker in cards else None
     if moved:
         fam = hwdetect.AMD_ROCM_FAMILIES.get(moved[0])
-        return ((_name(det, maker, moved[1]), f"{fam.series} cards", _STOPS) if fam else
-                (_name(det, maker), "another NVIDIA card", ""))
-    foreign = sl.foreign_build(backend, det)
-    if maker in cards and (sl.replacement_backend(backend) or foreign not in ("", sl.CARD_AWAY)):
-        return _name(det, maker), "another card", _STOPS
-    if foreign and foreign != sl.CARD_AWAY:
+        return ((_name(det, maker, moved[1]), f"{fam.series} cards", _STOPS, backend) if fam
+                else (_name(det, maker), "another NVIDIA card", "", backend))
+    foreign = sl.foreign_build(backend, det).replace(sl.CARD_AWAY, "")
+    other = sl.replacement_backend(backend) or foreign
+    if maker in cards and other:
+        same = card_family._BACKEND_MAKER.get(other) == maker
+        return _name(det, maker) if same else card, "another card", _STOPS, other
+    if foreign:
         if card_family.lacks_kernels(backend, det):
-            return card, MADE_FOR[maker], _STOPS
+            return card, MADE_FOR[maker], _STOPS, foreign
         if record["idle"] != key:
             _trying.set()
             if sl._native_gpu_loads_ok()[0]:
-                return card, "", ""
+                return fits
             card_family.write_cards(lib, {**record, "idle": key})
-        return card, MADE_FOR[maker], _SLOW
-    if record["card"] is False and card_family.idle(backend, cards) and (
-            hwdetect.recommended_install_backend(det) != backend):
-        return (card, "the processor" if backend == "cpu" else
-                "the graphics inside the processor", "")
-    return card, "", ""
+        return card, MADE_FOR[maker], _SLOW, foreign
+    had = record["cards"]
+    if had is None or best == backend or not card_family.idle(backend, cards):
+        return fits
+    if maker and maker in had:
+        return card, MADE_FOR[maker], "", best
+    return fits if had else (card, "the processor" if backend == "cpu" else
+                             "the graphics inside the processor", "", best)
 
 
 def misfit(*, asked: bool = False) -> Optional[Misfit]:
     """What leaves a separate graphics card of this PC unused, or stops models on AMD
     graphics inside the processor. None when all is well, and when the cards could not be
-    read, the runtime is the user's own, models are set to stay off the GPU, or, unless
-    *asked*, the same was answered with "Not now". Starts programs; never raises."""
+    read, models are set to stay off the GPU, or, unless *asked*, the same was answered with
+    "Not now". A runtime of the user's own is not judged. Starts programs; never raises."""
     try:
         from localm import setup_llama as sl, updater
         from localm import updater_components as uc
@@ -113,9 +121,11 @@ def misfit(*, asked: bool = False) -> Optional[Misfit]:
         if (sys.platform == "darwin" or updater.in_container_image()
                 or load_config().get("n_gpu_layers") == 0):
             return None
-        use, lib = sl.runtime_in_use(), sl._repo_runtime_lib()
+        source, lib = sl.runtime_in_use()["source"], sl._repo_runtime_lib()
         backend = sl._provisioned_backend(lib)
-        if use["source"] != "provisioned" or not backend or backend == "custom":
+        if source is not None and (source != "provisioned" or backend == "custom"):
+            backend = "own"
+        if source is None or not backend:
             return None
         det = hwdetect.detect()
         cards = hwdetect.separate_card_vendors(det) if det.probe_ok else []
@@ -125,7 +135,7 @@ def misfit(*, asked: bool = False) -> Optional[Misfit]:
             return None
         torch = comfy = ""
         if not inside:
-            torch = hwdetect.torch_maker(
+            torch = "" if backend == "own" else hwdetect.torch_maker(
                 "+" + (hwdetect.installed_torch().get("torch") or ""), cards)
             comfy = managed_comfy_packages.torch_of_another_maker(
                 managed_comfy.managed_comfy_paths().root, det)
@@ -134,14 +144,13 @@ def misfit(*, asked: bool = False) -> Optional[Misfit]:
         record = card_family.read_cards(lib)
         if not asked and key in record["later"]:
             return None
-        card, made_for, effect = _runtime(lib, backend, det, ["amd"] if inside else cards,
-                                          record, key)
+        card, made_for, effect, coming = _runtime(
+            lib, backend, det, ["amd"] if inside else cards, record, key)
         if torch:
-            coming = hwdetect.recommended_install_backend(det) if made_for else backend
             plan = uc.plan_torch_for_card(updater.repo_root(), coming)
             if not plan["update"] or hwdetect.torch_maker(f"+{plan['wanted']}", []) not in cards:
                 torch = ""
-        fit = Misfit(card, made_for, effect, torch, comfy, key)
+        fit = Misfit(card, made_for, effect, coming, torch, comfy, key)
         return fit if made_for or torch or comfy else None
     except Exception as e:  # noqa: BLE001 - a notice never stops what it stands beside
         logger.warning("could not tell whether the graphics card is used: %s: %s",
@@ -156,7 +165,7 @@ def notice() -> list:
     fit = misfit()
     lines = [fit.sentence(), f"Set it up for this card: {COMMAND}"] if fit else []
     for line in lines:
-        logger.warning("%s", line)
+        logger.info("%s", line)
     return lines
 
 

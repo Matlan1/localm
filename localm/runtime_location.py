@@ -26,7 +26,7 @@ BACKEND_MARKER = ".localm-backend"
 #: is installed (written and documented there too).
 CHOICE_MARKER = ".localm-backend-choice"
 
-# Whether a graphics card was there when the runtime was chosen (``card_family.read_cards``).
+# Which graphics cards were there when the runtime was chosen (``card_family.read_cards``).
 CARDS_RECORD = ".localm-backend-cards"
 
 

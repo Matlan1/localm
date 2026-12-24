@@ -407,7 +407,7 @@ def test_a_stale_snapshot_is_replaced_by_the_component_step(install, home, monke
     (inst / "VERSION").write_text("0.3.1", encoding="utf-8")
     uc.write_pending([{"name": "sdcpp", "update": True}], root=inst, version="0.3.1")
     uc._write_status({"state": "x"})
-    monkeypatch.setattr(uc, "plan", lambda root, inst_, home=None, deep=True: [
+    monkeypatch.setattr(uc, "plan", lambda root, inst_, **kw: [
         {"name": "sdcpp", "label": "sd", "update": True, "current": "a", "target": "b",
          "items": [], "note": None, "kept": False, "installed": True}])
     monkeypatch.setattr(uc, "_commands", lambda p, root: [])

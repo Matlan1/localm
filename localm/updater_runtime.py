@@ -242,7 +242,10 @@ def plan(staged_root, installed_root, *, updating: bool = False,
             own, source = runtime_target(backend, pin=sl.pinned_tag(), tracking=sl.tracks_latest(),
                                          release_tag=release_tag_here(pins, sl),
                                          rocm_build_id=pins["rocm_build"])
-            if source != "release" or not own or _is_current(lib, backend, current, own, pins):
+            kept = kept_runtime(lib) or {}
+            if (source != "release" or not own or current is None
+                    or (kept.get("target"), kept.get("kept")) == (own, current)
+                    or _is_current(lib, backend, current, own, pins)):
                 out.update(backend=backend, current=current, target=own, source=source, pins=pins)
                 return out
         if replaced:

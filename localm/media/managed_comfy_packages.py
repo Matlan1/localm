@@ -146,7 +146,7 @@ def leaving(installed: Mapping, coming: Mapping) -> list:
 def torch_args(site: Path, *, keep: bool = False) -> Optional[list]:
     """The pip arguments that install the PyTorch this machine's managed ComfyUI uses,
     None when the packages in *site* are the exact versions it pins, or it pins none and
-    they are not made for another maker's cards, or with *keep* when they are or
+    they are not made for other cards (:func:`_unfit`), or with *keep* when they are or
     ``updater_components.keeps_intel_torch`` holds for the installed one."""
     from localm import hwdetect
     from localm.media import managed_comfy_fresh as fresh
@@ -155,7 +155,7 @@ def torch_args(site: Path, *, keep: bool = False) -> Optional[list]:
     installed = shared.updater_components.dists(site)
     if keep and shared.updater_components.keeps_intel_torch(_torch(installed), args, det.vendors):
         return None
-    if not keep and not any("==" in a for a in args) and _of_another_maker(installed, det):
+    if not keep and not any("==" in a for a in args) and _unfit(installed, det, args):
         stack = [n for n in hwdetect.TORCH_PIN_PACKAGES if n in installed]
         return [f"{n}!={installed[n]['version']}" for n in stack] + args[args.index("--index-url"):]
     pinned = [r for r in shared.updater_components._requirements_in(args) if "==" in r]
@@ -170,6 +170,18 @@ def _of_another_maker(installed: Mapping, det) -> str:
     cards = hwdetect.separate_card_vendors(det)
     maker = {"cuda": "nvidia", "rocm": "amd", "xpu": "intel"}.get(fresh.comfy_torch_spec(det).variant)
     return hwdetect.torch_maker(_torch(installed), cards) if maker in cards else ""
+
+
+def _unfit(installed: Mapping, det, args: list) -> bool:
+    """Whether the PyTorch among *installed* is for another maker's cards than the one of
+    *args*, or a CUDA line without code for a card that needs the newer one."""
+    from localm import hwdetect
+
+    def line(text: str) -> int:
+        return int(text[2:]) if text[2:].isdigit() and text.startswith("cu") else 0
+    have, wanted = line(_torch(installed).partition("+")[2]), line(args[-1].rpartition("/")[2])
+    return bool(_of_another_maker(installed, det)) or (
+        0 < have < hwdetect._CUDA_BLACKWELL_FIRST_LINE <= wanted)
 
 
 def torch_of_another_maker(root: Path, det) -> str:

@@ -148,8 +148,10 @@ def lacks_kernels(backend: str, det=None) -> bool:
     which it finds all the same."""
     from localm import hwdetect
     covers = {"amd-rocm": hwdetect.amd_rocm_covers, "hip": hwdetect.hip_covers}.get(backend)
-    det = det or (hwdetect.detect() if covers else None)
-    return covers is not None and "amd" in hwdetect.named_vendors(det) and covers(det) is False
+    if covers is None:
+        return False
+    det = det or hwdetect.detect()
+    return "amd" in hwdetect.named_vendors(det) and covers(det) is False
 
 
 def _family_from_files(target: Path, backend: str, now: str) -> str:
@@ -216,8 +218,8 @@ def _runs_cuda_13() -> bool:
 # ------------------------------------------------------------------ the record of the cards
 
 def read_cards(lib: Path) -> dict:
-    """``{"card", "later", "idle"}`` of the runtime in *lib*. *card*: whether a separate
-    graphics card was there when its build was chosen (None: not known); *later*: the
+    """``{"cards", "later", "idle"}`` of the runtime in *lib*. *cards*: the makers of the
+    separate graphics cards there when its build was chosen (None: not known); *later*: the
     notices answered with "Not now"; *idle*: the parts and cards with which it was tried
     and found no device."""
     data = None
@@ -226,8 +228,8 @@ def read_cards(lib: Path) -> dict:
     except (OSError, ValueError, RecursionError):
         pass
     data = data if isinstance(data, dict) else {}
-    card, later = data.get("card"), data.get("later")
-    return {"card": card if isinstance(card, bool) else None,
+    cards, later = data.get("cards"), data.get("later")
+    return {"cards": cards if isinstance(cards, list) else None,
             "later": later if isinstance(later, list) else [], "idle": data.get("idle")}
 
 
@@ -246,18 +248,18 @@ def idle(backend: str, cards: list) -> bool:
 
 
 def note_cards(lib: Path, backend: str, *, chosen: bool) -> None:
-    """Record for the *backend* runtime in *lib* whether a separate graphics card is there
+    """Record for the *backend* runtime in *lib* which separate graphics cards are there
     now. *chosen*: somebody installs or picks the build; else what is recorded stays, and
     nothing is recorded while a separate card is idle. A failure is logged."""
     from localm import hwdetect
     try:
         was = {"later": [], "idle": None} if chosen else read_cards(lib)
-        if was.get("card") is not None:
+        if was.get("cards") is not None:
             return
         det = hwdetect.detect()
         cards = hwdetect.separate_card_vendors(det)
         if chosen or (det.probe_ok and not (cards and idle(backend, cards))):
-            write_cards(lib, {**was, "card": bool(cards) if det.probe_ok else None})
+            write_cards(lib, {**was, "cards": cards if det.probe_ok else None})
     except Exception as e:  # noqa: BLE001 - an install never fails over this record
         logger.warning("could not record the graphics cards of this install: %s", e)
 

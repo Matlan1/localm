@@ -31,6 +31,11 @@ def setup_card(yes: bool, later: bool) -> None:
     from localm.config import DEFAULT_CONFIG, load_config, update_config
     from localm.setup_llama.cli import _refuse_when_net_off
     from localm.setup_spec import VC_RUNTIME_ABSENT_EXIT
+    cfg = load_config()
+    if cfg.get("n_gpu_layers") == 0:
+        console.print("GPU layers is set to 0, so models stay on the processor and nothing was "
+                      "looked at.")
+        return
     fit, pictures = card_fit.misfit(asked=True), _picture_engine_is_foreign()
     if fit is None and not pictures:
         if not hwdetect.detect().probe_ok:
@@ -52,18 +57,17 @@ def setup_card(yes: bool, later: bool) -> None:
         return
 
     fit = fit or card_fit.Misfit("graphics card")
-    cfg = load_config()
     saved = {k: name for k, name in _GPU_KEYS.items() if cfg.get(k) is not None}
-    backend = hwdetect.recommended_install_backend()
+    torch, comfy = _pytorch_to_replace(fit)
     console.print(f"This sets LocaLM up for your {escape(fit.card)}:")
     if fit.made_for:
-        console.print(f"  - the runtime for models: {backend}, "
-                      f"about {_RUNTIME_GB.get(backend, 0.1)} GB to download")
+        console.print(f"  - the runtime for models: {fit.backend}, "
+                      f"about {_RUNTIME_GB.get(fit.backend, 0.1)} GB to download")
         if saved:
             console.print(f"  - back to automatic: {', '.join(saved.values())}")
-    if fit.torch:
+    if torch:
         console.print("  - PyTorch for HuggingFace models, 2 GB or more to download")
-    if fit.comfy:
+    if comfy:
         console.print("  - PyTorch of ComfyUI, 2 GB or more to download")
     if pictures:
         console.print("  - the engine for pictures and videos")
@@ -75,10 +79,10 @@ def setup_card(yes: bool, later: bool) -> None:
                       "--later[/dim]")
         return
 
-    restart = False
     if fit.made_for:
-        code = _run("The runtime for models", "setup-llama", "--backend", "auto", "--force",
-                    "--yes", also=VC_RUNTIME_ABSENT_EXIT)
+        auto = fit.backend == hwdetect.recommended_install_backend()
+        code = _run("The runtime for models", "setup-llama", "--backend",
+                    "auto" if auto else fit.backend, "--force", "--yes", also=VC_RUNTIME_ABSENT_EXIT)
         if saved:
             update_config(lambda c: c.update(dict.fromkeys(saved)))
         if code:
@@ -86,10 +90,8 @@ def setup_card(yes: bool, later: bool) -> None:
                           "Microsoft Visual C++ Redistributable (see above). Then again: "
                           f"{card_fit.COMMAND}")
             sys.exit(code)
-        fit = card_fit.misfit(asked=True) or card_fit.Misfit(fit.card)
-    if fit.torch:
-        restart = _pytorch()
-    if fit.comfy:
+    restart = torch and _pytorch()
+    if comfy:
         _run("PyTorch of ComfyUI", "comfy", "update", "--reinstall-requirements",
              *_comfyui_version())
     if pictures:
@@ -119,6 +121,19 @@ def _run(what: str, *args: str, also: int = 0) -> int:
     sys.exit(code)
 
 
+def _pytorch_to_replace(fit) -> tuple:
+    """Whether the PyTorch of LocaLM and the one of ComfyUI are replaced for *fit*: when
+    made for another maker, and beside a new runtime also when for other cards of the same."""
+    from localm import updater, updater_components as uc
+    from localm.media import managed_comfy, managed_comfy_packages
+    if not fit.made_for:
+        return bool(fit.torch), bool(fit.comfy)
+    site = uc.site_packages(managed_comfy.managed_comfy_paths().root / "venv")
+    return (bool(uc.plan_torch_for_card(updater.repo_root(), fit.backend)["update"]),
+            site is not None and "torch" in uc.dists(site)
+            and managed_comfy_packages.torch_args(site) is not None)
+
+
 def _say_pytorch_that_stays() -> None:
     """Name the PyTorch for a maker that has no graphics here, which LocaLM does not replace."""
     from localm import card_fit, hwdetect
@@ -146,10 +161,10 @@ def _picture_engine_is_foreign() -> bool:
     from localm import hwdetect
     from localm.media.sdcpp import runtime
     det = hwdetect.detect()
+    cards = hwdetect.separate_card_vendors(det) if det.probe_ok else []
     makers = {"cuda": "nvidia", "rocm": "amd"}
     have = [b for b in runtime.BACKENDS if runtime.installed(b)]
-    return bool(have) and det.probe_ok and bool(hwdetect.separate_card_vendors(det)) and all(
-        b in makers and makers[b] not in hwdetect.named_vendors(det) for b in have)
+    return bool(have and cards) and all(b in makers and makers[b] not in cards for b in have)
 
 
 def _pytorch() -> bool:
@@ -160,7 +175,10 @@ def _pytorch() -> bool:
     from localm import _version, updater, updater_components as uc
     console.print("[bold]PyTorch for HuggingFace models[/bold]")
     root = updater.repo_root()
-    uc.write_pending([uc.plan_torch_for_card(root)], root=root, version=_version.read_version(),
+    plan = uc.plan_torch_for_card(root)
+    if not plan["update"]:
+        return False
+    uc.write_pending([plan], root=root, version=_version.read_version(),
                      repair=True, new_maker=True)
     if uc.torch_holders(root):
         return True
