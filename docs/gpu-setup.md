@@ -191,7 +191,7 @@ localm setup-card --later   # not now, and do not remind me
 ```
 
 It replaces what was made for the old card: the llama.cpp build, PyTorch, the PyTorch of LocaLM's own ComfyUI, and the engine
-for images and video. If the llama.cpp build is replaced, a saved **Main GPU** or GPU split goes back to automatic.
+for images and video. If the llama.cpp build is replaced, a saved **Main GPU** (Advanced view) or GPU split goes back to automatic.
 
 If LocaLM is running, PyTorch is replaced at the next start.
 
@@ -367,5 +367,5 @@ itself when such a model does not fit. The settings are in
 
 ## Unpinned host weights: when loading a large model freezes the desktop
 
-If Windows freezes for seconds while a large model loads, turn on **Keep host weights unpinned**. It makes reading long prompts
+If Windows freezes for seconds while a large model loads, turn on **Keep host weights unpinned** (Advanced view). It makes reading long prompts
 slower. See [model tuning](model-tuning.md#the-desktop-freezes-while-a-model-loads).

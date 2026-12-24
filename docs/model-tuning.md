@@ -16,6 +16,8 @@ page when a model does not fit, is slow, or forgets too much.
 | Faster answers | [Drafting](#faster-answers-by-drafting) |
 | To apply a LoRA | [LoRA adapters](#lora-adapters) |
 
+If you do not see a setting named here, choose **Advanced** at the top of the Settings page.
+
 ## How to change a setting
 
 In the page, open **Settings > Model**. New installs show the Basic view, which has only the most important settings. Choose
