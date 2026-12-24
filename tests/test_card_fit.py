@@ -557,7 +557,7 @@ def setup(monkeypatch, unused, pc):  # noqa: F811
     pc(RX)
     out = SimpleNamespace(steps=[], fail="", code=5, settings={"n_gpu_layers": 99},
                           pictures=False, held=[], state="updated", fit=unused, marker={},
-                          replaces=True, older=(False, False))
+                          replaces=True, older=(False, False), no_torch=False)
 
     def run(argv):
         name = next(a for a in argv if a in ("setup-llama", "comfy", "setup-sdcpp"))
@@ -575,6 +575,7 @@ def setup(monkeypatch, unused, pc):  # noqa: F811
     monkeypatch.setattr(setup_card.subprocess, "run", run)
     monkeypatch.setattr(setup_card, "_picture_engine_is_foreign", lambda: out.pictures)
     monkeypatch.setattr(setup_card, "_say_pytorch_that_stays", lambda: None)
+    monkeypatch.setattr(setup_card, "_no_pytorch", lambda: out.no_torch)
     monkeypatch.setattr(setup_card, "_pytorch_to_replace",
                         lambda fit, det, models: (bool(models and fit and fit.torch) or out.older[0],
                                                   bool(fit and fit.comfy) or out.older[1]))
@@ -748,6 +749,37 @@ def test_both_pytorches_are_asked_for_beside_a_runtime_that_fits(stacks, names, 
     stacks.set(names, backend, torch, **kw)
     assert ASKS_FOR_BOTH(None, hwdetect.detect(), True) == answer
     assert ASKS_FOR_BOTH(None, hwdetect.detect(), False) == (False, answer[1])
+
+
+@pytest.mark.parametrize("names, backend, kw, source, asked", [
+    ((RX,), "amd-rocm", NEW, "provisioned", True), ((RTX,), "cuda", {}, "provisioned", True),
+    ((RX,), "amd-rocm", NEW, "binary_dir", False), ((UHD,), "sycl", {}, "provisioned", False)])
+def test_a_missing_pytorch_is_asked_for_again_beside_a_runtime_that_fits(stacks, monkeypatch, names,
+                                                                         backend, kw, source, asked):
+    """After a setup that changed the runtime and then failed at PyTorch."""
+    parts = stacks.set(names, backend, "2.9.1+cu126", **kw)
+    parts.there, parts.source, stacks.no_torch = {}, source, True
+    monkeypatch.setattr(updater_components, "torch_args",
+                        lambda tree, backend, venv: hwdetect.torch_pip_args(backend, hwdetect.detect()))
+    assert ASKS_FOR_BOTH(None, hwdetect.detect(), True) == (asked, False)
+    assert ASKS_FOR_BOTH(None, hwdetect.detect(), False) == (False, False)
+
+
+def test_the_setup_says_that_pytorch_is_missing(setup):
+    setup.fit, setup.older, setup.no_torch = None, (True, False), True
+    done = CliRunner().invoke(main, ["setup-card", "--yes"])
+    assert "PyTorch is not installed, so HuggingFace models do not run." in done.output
+    assert "made for" not in done.output and "pytorch" in setup.steps
+
+
+def test_whether_an_install_has_no_pytorch(monkeypatch, tmp_path):
+    monkeypatch.setattr(updater, "repo_root", lambda: tmp_path)
+    assert setup_card._no_pytorch() is False   # no environment to look into
+    _amd_torch(tmp_path / ".venv" / "Lib" / "site-packages", "gfx120X")
+    assert setup_card._no_pytorch() is False
+    import shutil
+    shutil.rmtree(tmp_path / ".venv" / "Lib" / "site-packages" / f"torch-{ROCM}.dist-info")
+    assert setup_card._no_pytorch() is True
 
 
 def test_beside_a_new_runtime_the_pytorch_goes_with_it(stacks):
@@ -1064,10 +1096,9 @@ def test_the_setup_for_a_new_card_brings_a_missing_pytorch(without_torch):
     assert len(plan["items"]) == 2
 
 
-@pytest.mark.parametrize("backend", ["cpu", "vulkan"])
-def test_a_runtime_without_a_card_of_its_own_brings_none(without_torch, monkeypatch, backend):
-    monkeypatch.setattr(updater_components, "torch_args", lambda *a: hwdetect.torch_pip_args(backend, _pc(RTX)))
-    assert updater_components.plan_torch_for_card(without_torch, backend)["update"] is False
+def test_the_runtime_for_the_processor_brings_none(without_torch, monkeypatch):
+    monkeypatch.setattr(updater_components, "torch_args", lambda *a: hwdetect.torch_pip_args("cpu", _pc(RTX)))
+    assert updater_components.plan_torch_for_card(without_torch, "cpu")["update"] is False
 
 
 def test_no_update_installs_a_missing_pytorch(without_torch):

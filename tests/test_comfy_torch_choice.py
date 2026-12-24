@@ -491,3 +491,22 @@ def test_a_pytorch_that_is_not_amds_own_keeps_its_way(tmp_path, version):
     from localm.update_mechanism import steps_packages
     (tmp_path / "Lib" / "site-packages").mkdir(parents=True)
     assert steps_packages._amd_builds(REPO, tmp_path, [("torch", version)]) == ("", [])
+
+
+def test_amds_packages_per_chip_keep_their_way(tmp_path):
+    """AMD's other index: one device package per chip beside the same rocm and torch."""
+    from localm.update_mechanism import steps_packages
+    (tmp_path / "Lib" / "site-packages").mkdir(parents=True)
+    wanted = [("torch", "2.12.0+rocm7.14.0"), ("rocm", "7.14.0"), ("rocm-sdk-device-gfx1030", "7.14.0")]
+    assert steps_packages._amd_builds(REPO, tmp_path, wanted) == ("", [])
+
+
+@pytest.mark.parametrize("platform,taken", [("linux", ["torch", "rocm"]), ("win32", [])])
+def test_only_windows_takes_the_locks_files_of_the_rx_6000(tmp_path, monkeypatch, platform, taken):
+    from localm.update_mechanism import steps_packages
+    monkeypatch.setattr(hwdetect.sys, "platform", platform)
+    monkeypatch.setattr(hwdetect, "amd_torch_built_for", lambda site: "gfx103x")
+    (tmp_path / "Lib" / "site-packages").mkdir(parents=True)
+    wanted = [("torch", "2.11.0+rocm7.13.0"), ("rocm", "7.13.0")]
+    index, found = steps_packages._amd_builds(REPO, tmp_path, wanted)
+    assert index == AMD_INDEX.format("gfx103X") and [n for n, _v in found] == taken

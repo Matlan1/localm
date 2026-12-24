@@ -12,6 +12,7 @@ import contextlib
 import os
 import re
 import stat
+import sys
 import tomllib
 from collections.abc import Callable, Iterable, Mapping
 from functools import partial
@@ -270,15 +271,17 @@ def _requirements(root, wanted: Iterable) -> tuple:
 
 def _amd_builds(root, venv: Path, wanted: list) -> tuple:
     """``(index, packages)``: those of *wanted* that AMD builds for each family of cards
-    under one version, and the index of the family that PyTorch in *venv* is for, which its
+    under one version (none beside AMD's packages per chip), and the index of the family that PyTorch in *venv* is for, which its
     package ``rocm`` or else its only library package names. One the lock of the install at
-    *root* has from that index is left to the lock. Raises :class:`.mover.Refused` when
+    *root* has from that index is left to the lock on Windows, whose files it names. Raises :class:`.mover.Refused` when
     there are such packages and neither names a family."""
     from localm import hwdetect
     uc = shared.updater_components
     site = uc.site_packages(venv) or venv
     names = [uc._canon(n) for n, _v in wanted]
     there = {*names, *uc.dists(site)}
+    if any(n.startswith("rocm-sdk-device-") for n in there):
+        return "", []
     locked = {k: str((e.get("source") or {}).get("url") or "") for k, e in _locked(root).items()}
     amd = [(w, url) for n, w in zip(names, wanted, strict=True) for url in [locked.get((n, w[1]), "")]
            if n.startswith("rocm") or (n in hwdetect.TORCH_PIN_PACKAGES and "+rocm" in w[1]
@@ -291,7 +294,7 @@ def _amd_builds(root, venv: Path, wanted: list) -> tuple:
         raise Refused("AMD's PyTorch cannot be fetched again: what is left of it does not "
                       "say which AMD cards it was made for")
     index = next(iter(found), "")
-    return index, [w for w, url in amd if not url.startswith(index)]
+    return index, [w for w, url in amd if sys.platform != "win32" or not url.startswith(index)]
 
 
 def index_args(argvs: Iterable) -> list:
