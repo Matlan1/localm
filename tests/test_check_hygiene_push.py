@@ -403,6 +403,12 @@ def test_what_a_later_commit_takes_out_again_is_refused(repo, capsys, rel, text,
     assert repo.upload(capsys)[0] == 0
 
 
+def test_vendored_files_are_searched_for_secrets_only(repo, capsys):
+    repo.write({"docs/vendor/a.js": f"// {DASH}\nconst home = '/home/someone/x';\n"})  # hygiene-ok
+    repo.commit()
+    assert repo.upload(capsys)[:2] == (0, []) == repo.everything(capsys)[:2]
+
+
 def test_a_secret_in_the_message_of_a_commit_is_refused(repo, capsys):
     bad = repo.commit(f"first\n\nkey {TOKEN}")
     repo.write({"README.md": "Other.\n"})
