@@ -247,7 +247,7 @@ LocaLM can send a report without a GitHub account. It becomes a public issue on 
   whole text and can change it. It is sent when you press **Send this report**.
 - **In a terminal:** `localm bug-report` asks what happened, saves the report and asks whether to send it.
 - **When LocaLM does not start:** run `.\report-issue.bat` or `./report-issue.sh` in the LocaLM folder, or press
-  **Report a problem** in the launcher. It shows the report and asks "Send this to the maintainer now?". Enter means yes.
+  **Report a problem** in the launcher. It shows the report and asks. Only `y` sends it; Enter saves it on your computer.
 - **With pip, when LocaLM does not start:** try `localm bug-report` first. If that does not run either,
   [open an issue](https://github.com/Matlan1/localm/issues/new/choose). This needs a GitHub account.
 

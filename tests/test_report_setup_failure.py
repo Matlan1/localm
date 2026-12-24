@@ -265,7 +265,7 @@ def _window_report(tmp_path, monkeypatch, url, *, net_mode=None):
     monkeypatch.setattr(gui, "ROOT", clone)
     shown: list = []
     code = gui.report_problem("localm setup could not finish", "Installing LocaLM: failed",
-                              lambda text, default: not text.startswith("Network access is off"),
+                              lambda text, default, buttons=(): not text.startswith("Network access is off"),
                               shown.append)
     return code, "\n".join(shown)
 

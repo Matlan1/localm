@@ -112,7 +112,7 @@ def unsupported_gpu_detail(binary_dir: Optional[Path] = None) -> str:
     from localm import card_fit
     fit = card_fit.misfit(asked=True)
     if fit is not None and fit.made_for:
-        return f" {fit.sentence()} Set it up for this card: {card_fit.COMMAND}"
+        return f" {fit.sentence()} Set it up for this card: localm setup-card"
     return (f" Your GPU ({', '.join(missing)}) is not supported by the installed "
             f"runtime, which only has kernels for {', '.join(sorted(have))}. "
             f"Install the runtime for your card with: {setup_command(missing)}.")

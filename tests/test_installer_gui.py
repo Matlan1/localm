@@ -2448,14 +2448,15 @@ class TestReportProblem:
         saved = self._reporter(gui)
         asked, logged = [], []
 
-        def confirm(text, default):
+        def confirm(text, default, buttons=()):
             asked.append((text, default))
             return True
         code = gui.report_problem("setup broke", "uv exited 2", confirm, logged.append)
         assert code == 0
         assert asked[0] == ("Report this problem to the maintainer (no GitHub account "
                             "needed)?", gui.spec.default_yes("report-problem"))
-        assert "Send it to the maintainer now?" in asked[1][0]
+        assert asked[1] == ("Send this report so the problem can be fixed? It will be public: "
+                            "anyone can read it on GitHub.", False)
         runs = [line for line in logged if line.startswith("REPORTER")]
         assert runs == ["REPORTER --summary setup broke --detail uv exited 2 --save-only",
                         "REPORTER --summary setup broke --detail uv exited 2 "
@@ -2477,7 +2478,7 @@ class TestReportProblem:
         saved = self._net_off_reporter(gui)
         asked, logged = [], []
 
-        def confirm(text, default):
+        def confirm(text, default, buttons=()):
             asked.append((text, default))
             return anyway if len(asked) == 3 else True
         code = gui.report_problem("s", "d", confirm, logged.append)
@@ -2504,14 +2505,14 @@ class TestReportProblem:
         self._reporter(gui)
         answers = iter([True, False])
         logged = []
-        gui.report_problem("s", "d", lambda t, d: next(answers), logged.append)
+        gui.report_problem("s", "d", lambda t, d, b=(): next(answers), logged.append)
         assert [line for line in logged if "--send-saved" in line] == []
         assert len([line for line in logged if line.startswith("REPORTER")]) == 1
 
     def test_a_reporter_that_does_not_say_where_it_saved_is_not_asked_to_send(self, gui):
         self._reporter(gui, says_where=False)
         asked, logged = [], []
-        code = gui.report_problem("s", "d", lambda t, d: asked.append(t) or True,
+        code = gui.report_problem("s", "d", lambda t, d, b=(): asked.append(t) or True,
                                   logged.append)
         assert code == 1
         assert len(asked) == 1
@@ -2520,12 +2521,12 @@ class TestReportProblem:
     def test_no_runs_nothing(self, gui):
         self._reporter(gui)
         logged = []
-        assert gui.report_problem("s", "d", lambda t, d: False, logged.append) is None
+        assert gui.report_problem("s", "d", lambda t, d, b=(): False, logged.append) is None
         assert logged == []
 
     def test_without_the_reporter_nothing_is_asked(self, gui):
         asked = []
-        assert gui.report_problem("s", "d", lambda t, d: asked.append(t) or True,
+        assert gui.report_problem("s", "d", lambda t, d, b=(): asked.append(t) or True,
                                   lambda s: None) is None
         assert asked == []
 

@@ -1,27 +1,36 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""What ``create_app()`` mounts: the api-mode landing redirect, the kernel route
+"""What ``create_app()`` mounts: the api-mode landing, the kernel route
 groups (localm/inference/routes/*.py) and, last, the plugin engine."""
 
 from __future__ import annotations
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.responses import RedirectResponse, Response
 
+import localm.inference.http_server as _hs
+from localm.inference.app_assembly.api_pages import network_page
 from localm.inference.app_assembly.context import AppContext
 
 
 def add_api_landing(app: FastAPI) -> None:
-    """Register the api-mode GET / redirect to /docs."""
-    # api-mode landing: a bare `localm serve` has no GUI shell, so GET / would
-    # 404. Redirect it to the auto-generated API docs. Only on the api path so
-    # it never collides with the GUI's own "/" handler + StaticFiles catch-all.
-    @app.get("/", include_in_schema=False)
-    async def _api_root() -> RedirectResponse:
+    """Register the api-mode GET /: a redirect to /docs, or a short page on a server
+    other computers can reach, where /docs is not served."""
+    @app.get("/", include_in_schema=False, response_model=None)
+    async def _api_root(request: Request) -> Response:
+        if not _hs._is_loopback_host(getattr(request.app.state, "bind_host", "127.0.0.1")):
+            return network_page(request)
         return RedirectResponse(url="/docs", status_code=307)
 
     @app.head("/", include_in_schema=False)
     async def _api_root_head() -> Response:
         return Response(status_code=200)
+
+
+def drop_api_landing(app: FastAPI) -> None:
+    """Take the GET / of :func:`add_api_landing` away, so that a GUI added to the
+    running app answers there."""
+    app.router.routes[:] = [route for route in app.router.routes
+                            if getattr(route, "name", "") != "_api_root"]
 
 
 def mount_route_groups(app: FastAPI, ctx: AppContext) -> None:

@@ -199,7 +199,8 @@ def test_a_write_of_another_path_leaves_the_kept_part_and_the_run_names_it(
                                           _whole(fmt, "print(1)\n", path="other.py"), "Done."])
     assert (tmp_path / "other.py").read_text(encoding="utf-8") == "print(1)\n"
     assert not (tmp_path / "big.py").exists()
-    assert "big.py is NOT written" in answer and "memory only" in answer
+    assert "big.py does not exist: its write_file was cut off" in answer
+    assert "memory only" in answer
 
 
 def test_a_new_task_does_not_join_what_an_earlier_task_kept(tmp_path):

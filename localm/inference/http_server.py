@@ -6238,6 +6238,8 @@ def mount_gui_surface(app) -> bool:
                     del app.state[key]
             for key, value in state_before.items():
                 app.state[key] = value
+    from localm.inference.app_assembly.mounting import drop_api_landing
+    drop_api_landing(app)
     # attach_gui re-affirms app.state.gui_mounted; reflect the surface change in
     # discovery so /whoami and the registry report this is now a full instance.
     app.state.coder_sessions = manager
@@ -7640,7 +7642,7 @@ def create_app(engine: Optional[Engine], *, api_landing: bool = False) -> FastAP
     tests/test_create_app_characterization.py and tests/test_app_assembly.py
     pin the resulting stack."""
     from localm.inference.app_assembly import (
-        context, diagnostics, errors, mounting, security, transport)
+        api_pages, context, diagnostics, errors, mounting, security, transport)
     from localm.inference.app_assembly import metrics as metrics_assembly
 
     # 1. Process state: the engine registry and the server's session audit.
@@ -7652,6 +7654,8 @@ def create_app(engine: Optional[Engine], *, api_landing: bool = False) -> FastAP
         title="localm inference server",
         version=_LOCALM_VERSION,
         lifespan=_make_lifespan(),
+        docs_url=None,
+        redoc_url=None,
         **diagnostics.fastapi_telemetry_off(),
     )
 
@@ -7661,6 +7665,7 @@ def create_app(engine: Optional[Engine], *, api_landing: bool = False) -> FastAP
     metrics_assembly.configure_metrics()
 
     # 4. Kernel routes and middleware, innermost middleware first.
+    api_pages.add_api_docs(app)
     if api_landing:
         mounting.add_api_landing(app)
     transport.add_coder_requests(app)       # innermost

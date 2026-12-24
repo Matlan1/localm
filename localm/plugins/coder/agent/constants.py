@@ -395,6 +395,27 @@ _IMPERATIVE_ONLY_VERBS: frozenset[str] = frozenset({
     "locate", "review", "scan", "summarise", "summarize", "take", "try", "use",
 })
 
+# Verbs that can ask for words about something instead of the thing itself.
+_EXPLAINING_VERBS: frozenset[str] = frozenset({
+    "compare", "define", "describe", "explain", "give", "how", "list", "print", "show",
+    "summarise", "summarize", "tell", "translate", "what",
+})
+
+# Words that make what follows them a subject, with one of _SUBJECT_LINKS between
+# ("an example of a run configuration", "the command to run one test").
+_SUBJECT_WORDS: frozenset[str] = frozenset({
+    "command", "commands", "difference", "differences", "example", "examples",
+    "meaning", "syntax", "way", "ways",
+})
+_SUBJECT_LINKS: frozenset[str] = frozenset({"between", "for", "of", "to"})
+
+# Words that ask for what comes out of it all the same.
+_OUTCOME_WORDS: frozenset[str] = frozenset({
+    "after", "from", "happens", "if", "once", "output", "outputs", "prints", "reports",
+    "result", "results", "says", "when", "while",
+})
+_AMOUNT_WORDS: frozenset[str] = frozenset({"long", "many", "much", "often"})
+
 # Words that may precede an imperative verb without changing what it is
 # ("please run the tests", "then fix it").
 _IMPERATIVE_LEADS: frozenset[str] = frozenset({

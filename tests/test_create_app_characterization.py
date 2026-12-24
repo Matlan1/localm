@@ -138,10 +138,10 @@ def _describe(keys) -> str:
 # Expected route tables
 # --------------------------------------------------------------------------- #
 
-# FastAPI's own docs routes.
+# The API docs.
 _DOCS_ROUTES = {
     ("route", method, path): ()
-    for path in ("/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc")
+    for path in ("/openapi.json", "/docs", "/docs/swagger-ui.js", "/docs/swagger-ui.css", "/redoc")
     for method in ("GET", "HEAD")
 }
 
@@ -714,7 +714,7 @@ def test_docs_and_debug_stacks_follow_app_state_bind_host(bind_host, served):
         app.state.bind_host = bind_host
         app.state.insecure_bind = True
     client = TestClient(app)
-    for path in ("/openapi.json", "/docs", "/redoc", "/docs/oauth2-redirect"):
+    for path in ("/openapi.json", "/docs", "/redoc", "/docs/swagger-ui.js", "/docs/swagger-ui.css"):
         response = client.get(path)
         if served:
             assert response.status_code == 200, path

@@ -4380,6 +4380,7 @@
   "remedy.gatedRepo": "Für ein privates oder zugangsbeschränktes Repository tragen Sie „Hugging-Face-API-Token“ unter Einstellungen > Modell ein und akzeptieren Sie die Bedingungen des Repositorys auf huggingface.co.",
   "remedy.setting": "Stellen Sie „{label}“ unter {place} ein.",
   "remedy.settingTo": "Stellen Sie „{label}“ unter {place} auf {count}.",
+<<<<<<< HEAD
   "setupCard.title.offer": "Ihre {card} wird nicht genutzt",
   "setupCard.title.part": "Ihre {card} wird von {who} nicht genutzt",
   "setupCard.title.running": "LocaLM wird für Ihre {card} eingerichtet",
@@ -4432,6 +4433,8 @@
   "setupCard.done": "LocaLM ist für Ihre {card} eingerichtet.",
   "setupCard.notStarted": "Das Einrichten hat nicht begonnen: {message}",
   "setupCard.noAnswer": "Keine Antwort: Ihre {card} wird nicht genutzt. LocaLM wurde für {made} eingerichtet, und Modelle brechen bei der ersten Antwort ab.",
+=======
+>>>>>>> origin/master
   "loadNotice.title": "{model} wurde nicht geladen",
   "loadNotice.dismiss": "Schließen",
   "loadNotice.loadAgain": "{model} erneut laden",

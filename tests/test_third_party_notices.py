@@ -34,6 +34,7 @@ COMPONENT_KEY = {
     "LICENSE.onnxruntime-web": "onnxruntime-web",
     "LICENSE.espeak-ng": "espeak ng",
     "LICENSE.jsqr": "jsqr",
+    "LICENSE.swagger-ui": "swagger ui",
     "LICENSE.katex": "katex",
     "LICENSE.marked": "marked",
     "LICENSE.highlightjs": "highlight.js",
@@ -44,7 +45,7 @@ COMPONENT_KEY = {
 
 # Licence files that live in the GUI vendor directory (the rest are the TTS bundle's).
 GUI_FILES = frozenset({
-    "LICENSE.jsqr", "LICENSE.katex", "LICENSE.marked", "LICENSE.highlightjs",
+    "LICENSE.jsqr", "LICENSE.swagger-ui", "LICENSE.katex", "LICENSE.marked", "LICENSE.highlightjs",
     "LICENSE.dompurify", "LICENSE.dompurify-mpl", "inter/OFL.txt",
 })
 

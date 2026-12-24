@@ -10,7 +10,10 @@ import { applyI18n, onLanguageReload, t, tn } from "./i18n.js";
 import { interruptedCount, loadInterrupted, onInterruptedChange, renderInterrupted } from "./interrupted-pulls.js";
 import { refreshPerfEstimate } from "./settings-perf.js";
 import { pageText } from "./remedies.js";
+<<<<<<< HEAD
 import { onSetupCard, pollSetupCard, setupCardKey, setupCardNode } from "./setup-card.js";
+=======
+>>>>>>> origin/master
 
 export const modelSelect = $("model-select");
 export const sidebarUnloadBtn = $("sidebar-unload-btn");

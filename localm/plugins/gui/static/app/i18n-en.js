@@ -4783,6 +4783,7 @@ export const I18N_EN = {
   "remedy.gatedRepo": "For a private or gated repository, set \"Hugging Face API token\" in Settings > Model and accept the terms of the repository on huggingface.co.",
   "remedy.setting": "Set \"{label}\" in {place}.",
   "remedy.settingTo": "Set \"{label}\" to {count} in {place}.",
+<<<<<<< HEAD
   "setupCard.title.offer": "Your {card} is not used",
   "setupCard.title.part": "Your {card} is not used by {who}",
   "setupCard.title.running": "Setting LocaLM up for your {card}",
@@ -4835,6 +4836,8 @@ export const I18N_EN = {
   "setupCard.done": "LocaLM is set up for your {card}.",
   "setupCard.notStarted": "The setup did not start: {message}",
   "setupCard.noAnswer": "No answer: your {card} is not used. LocaLM was set up for {made}, and models stop at the first answer.",
+=======
+>>>>>>> origin/master
   "loadNotice.title": "{model} was not loaded",
   "loadNotice.dismiss": "Dismiss",
   "loadNotice.loadAgain": "Load {model} again",
