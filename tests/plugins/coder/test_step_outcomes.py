@@ -3,6 +3,7 @@
 what became of it: whether it ran, why not, which files it changed. Nothing about
 that has to be read out of an English sentence."""
 
+import json
 import re
 import threading
 import time
@@ -84,6 +85,8 @@ _REFUSAL = SimpleNamespace(rule="stand-in", message=lambda: "refused by a stand-
     (_call("read_file", path="none.txt"), {}, "failed", "not_found"),
     (_call("grep", pattern="nowhere"), {}, "nothing", None),
     (_call("search_replace", pattern="nowhere", replacement="x"), {}, "nothing", None),
+    (_call("search_replace", pattern="one", replacement="1", glob="*.txt", dry_run=True), {},
+     "done", "would_change"),
     (_call("run_shell", command="exit 3"), {}, "failed", "exit"),
     (_call("run_tests"), {}, "nothing", "no_tests"),
     (_call("edit_file", **_EDIT), {"patch_mode": True}, "captured", None),
@@ -229,7 +232,7 @@ def test_the_files_are_the_ones_that_really_changed(tmp_path):
     assert sorted(end["files"]) == ["a.txt", "b.txt"]
     end = _end(tmp_path, _call("search_replace", pattern="one", replacement="1", glob="*.txt",
                                dry_run=True))
-    assert (end["outcome"], end["files"]) == ("nothing", [])
+    assert (end["files"], end["why"]) == ([], {"code": "would_change", "n": 2, "files": 2})
     end = _end(tmp_path, _call("edit_file", path="a.txt", old="nowhere", new="x"))
     assert (end["outcome"], end["files"]) == ("failed", [])
 
@@ -246,6 +249,55 @@ def test_the_diff_of_several_files_stands_on_the_result(tmp_path, call, patch_mo
     assert end["diff"].count("-one\n") == 2 and end["diff"].count("+1\n") == 2
     assert "a/a.txt" in end["diff"] and "b/b.txt" in end["diff"]
     assert "-two" not in end["diff"]
+
+
+def _many(folder, count, lines=1):
+    for i in range(count):
+        (folder / f"n{i:03}.md").write_text(
+            "".join(f"line {j} old value\n" for j in range(lines)), encoding="utf-8")
+
+
+@pytest.mark.parametrize("patch_mode", [False, True])
+def test_a_large_diff_is_told_as_whole_files_up_to_a_limit(tmp_path, monkeypatch, patch_mode):
+    _many(tmp_path, 12, lines=1500)
+    from localm.plugins.coder.agent import execution
+    diffed = []
+    real = execution.unified_diff_lines
+    monkeypatch.setattr(execution, "unified_diff_lines",
+                        lambda *a: diffed.append(a[2]) or real(*a))
+    end = _end(tmp_path, _call("search_replace", pattern="old", replacement="new", glob="*.md"),
+               patch_mode=patch_mode)
+    shown = end["diff"].count("\n+++ b/")
+    assert 0 < shown < 12 and end["diff_left_out"] == 12 - shown
+    assert end["diff"].count("\n+line") == shown * 1500
+    assert len(json.dumps(end)) < 150_000
+    assert len(diffed) == (12 if patch_mode else shown + 1)
+
+
+def test_one_file_that_is_too_large_leaves_no_diff_and_says_so(tmp_path):
+    _many(tmp_path, 1, lines=6000)
+    end = _end(tmp_path, _call("search_replace", pattern="old", replacement="new", glob="*.md"))
+    assert "diff" not in end and end["diff_left_out"] == 1 and end["files"] == ["n000.md"]
+
+
+def test_the_list_of_files_stops_at_a_limit_and_says_how_many_changed(tmp_path):
+    _many(tmp_path, 203)
+    end = _end(tmp_path, _call("search_replace", pattern="old", replacement="new", glob="*.md"))
+    assert len(end["files"]) == 200 and end["files_total"] == 203
+    small = _end(tmp_path, _call("search_replace", pattern="one", replacement="1", glob="*.txt"))
+    assert "files_total" not in small and "diff_left_out" not in small
+
+
+@pytest.mark.parametrize("ending", [b"\r\n", b"\r"])
+def test_line_endings_do_not_show_as_changes(tmp_path, ending):
+    events = []
+    agent = _agent(tmp_path, events)
+    (tmp_path / "a.txt").write_bytes(b"one" + ending + b"two" + ending + b"three" + ending)
+    agent._execute_tools([_call("search_replace", pattern="two", replacement="2", glob="a.txt")],
+                         interactive=False)
+    [end] = [e for e in events if e["type"] == "tool_result"]
+    changed = [x for x in end["diff"].split("\n")[3:] if x[:1] in ("+", "-")]
+    assert changed == ["-two", "+2"]
 
 
 @pytest.fixture

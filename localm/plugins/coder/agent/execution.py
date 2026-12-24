@@ -15,7 +15,7 @@ import shlex
 import threading
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Iterable, Optional, Sequence
 
 from localm.storekit import ConfigUnreadable, replace_file
 from localm.web_retrieval.consent import choice_needed, keep_choice
@@ -33,7 +33,7 @@ from ..display import (
     search_question,
 )
 from ..diffutil import (
-    compute_multifile_diff, compute_tool_diff, unified_diff_lines,
+    compute_multifile_diff, compute_tool_diff, leading_diffs, line_feeds, unified_diff_lines,
     read_old_content_checked, resolve_new_content,
 )
 from ..confirm import consume_unanswered, current_asker, invoke_confirm
@@ -106,8 +106,10 @@ def _refusal_signature(output: str) -> str | None:
 # The tools that change several files in one call. Their diff stands on the
 # result, not on the call.
 _MULTI_FILE_TOOLS = frozenset({"edit_files", "search_replace"})
-# The most files whose diff a tool_result event carries.
-_DIFF_FILES_MAX = 50
+# The most characters of diff and the most file names a tool_result event
+# carries. It says how many files its diff leaves out, and how many changed.
+_EVENT_DIFF_MAX = 100_000
+_EVENT_FILES_MAX = 200
 
 # The most characters of a tool's output a tool_result event carries.
 _EVENT_OUTPUT_MAX = 4000
@@ -490,6 +492,8 @@ class _ExecutionMixin:
         def _written_files(self, captured: bool = False,
                            keep_gone: bool = False) -> list[dict]: ...
         _undo_stack: list
+        _captured: list[str]
+        scope: Any
         @property
         def stop_pending(self) -> bool: ...
         def _writes_were_tested(self) -> None: ...
@@ -1134,16 +1138,15 @@ class _ExecutionMixin:
                 now = self._bytes_now(path)
                 if now != old:
                     changes.append((path, old or b"", (now or b"").decode("utf-8", "replace")))
-        if outcome == DONE and not changes:
+        if not result.outcome and result.ok and not changes:
             outcome = NOTHING
-        diff = ""
-        if call.name in _MULTI_FILE_TOOLS:
-            diff = "".join("".join(unified_diff_lines(
-                old.decode("utf-8", "replace").replace("\r\n", "\n"),
-                new.replace("\r\n", "\n"), f"a/{path}", f"b/{path}"))
-                for path, old, new in changes[:_DIFF_FILES_MAX])
-        return outcome, {"files": [path for path, _, _ in changes],
-                         **self._shown_diff(call, diff)}
+        facts: dict[str, Any] = {"files": [path for path, _, _ in changes[:_EVENT_FILES_MAX]]}
+        if len(changes) > _EVENT_FILES_MAX:
+            facts["files_total"] = len(changes)
+        diffs = ("".join(unified_diff_lines(
+            line_feeds(old.decode("utf-8", "replace")), line_feeds(new),
+            f"a/{path}", f"b/{path}")) for path, old, new in changes)
+        return outcome, {**facts, **self._shown_diff(call, diffs, len(changes))}
 
     def _bytes_now(self, path: str) -> bytes | None:
         """What *path* holds, or None when it is no file or cannot be read."""
@@ -1154,10 +1157,15 @@ class _ExecutionMixin:
             return None
 
     @staticmethod
-    def _shown_diff(call: ToolCall, diff: str) -> dict:
-        """*diff* for the result of a tool of several files, whose call carries
-        none."""
-        return {"diff": diff} if diff and call.name in _MULTI_FILE_TOOLS else {}
+    def _shown_diff(call: ToolCall, diffs: Iterable[str], total: int) -> dict:
+        """The diff for the result of a tool of several files, whose call
+        carries none: the first of *diffs*, one for each of *total* files, that
+        fit the event, and the number of files it leaves out."""
+        if call.name not in _MULTI_FILE_TOOLS or not total:
+            return {}
+        diff, shown = leading_diffs(diffs, _EVENT_DIFF_MAX)
+        return {**({"diff": diff} if diff else {}),
+                **({"diff_left_out": total - shown} if shown < total else {})}
 
     def _audit_unanswered_call(self, call: ToolCall, state: dict, ok: bool,
                                summary: str) -> None:
@@ -1464,7 +1472,8 @@ class _ExecutionMixin:
                              None if result.ok else because("patch_mode"),
                              ok=result.ok, output=_event_output(result.output),
                              duration_s=duration_s,
-                             **self._shown_diff(call, chunk if result.ok else ""))
+                             **(self._shown_diff(call, self._captured, len(self._captured))
+                                if result.ok else {}))
             return result
 
         if getattr(self, "patch_mode", False) is True and call.name in _PATCH_MODE_REFUSED_TOOLS:
@@ -3009,7 +3018,8 @@ class _ExecutionMixin:
 
     def _capture_changes(self, changes: list) -> Optional[str]:
         """Record ``(path, new_text)`` pairs in the overlay. Returns the diff
-        this call added, or None when no file differs from what a tool sees now."""
+        this call added, or None when no file differs from what a tool sees now.
+        ``_captured`` holds the same diff file by file."""
         overlay = self._patch_overlay
         chunks = []
         for path_arg, new_text in changes:
@@ -3020,6 +3030,7 @@ class _ExecutionMixin:
             chunks.append("".join(unified_diff_lines(
                 current, new_text, f"a/{path_arg}", f"b/{path_arg}")))
             overlay.record(path_arg, new_text)
+        self._captured = chunks
         return "".join(chunks) or None
 
     def current_patch(self) -> str:

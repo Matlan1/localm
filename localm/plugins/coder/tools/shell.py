@@ -1467,6 +1467,7 @@ def _run_plan(cwd: Path, plan, path: str, extra_args: str, cancel) -> ToolResult
     status = "passed"
     ok = True
     last = len(plan.steps) - 1
+    code: Optional[int] = None
     for index, (label, argv) in enumerate(plan.steps):
         cmd = list(argv) + (extra_args.split() if index == last and extra_args else [])
         try:
@@ -1490,6 +1491,7 @@ def _run_plan(cwd: Path, plan, path: str, extra_args: str, cancel) -> ToolResult
             return ToolResult.error(result.error)
         text = "\n".join(str(s) for s in (result.stdout, result.stderr) if s).strip()
         outputs.append(f"$ {' '.join(cmd)}\n{text or '(no output)'}")
+        code = result.returncode
         if result.returncode != 0:
             ok = False
             status = (f"{label} failed (exit {result.returncode})" if index != last
@@ -1514,11 +1516,11 @@ def _run_plan(cwd: Path, plan, path: str, extra_args: str, cancel) -> ToolResult
         tests_ran=status == "passed",
         tests_state=state if state in (NONE, FAILED) else "",
         test_output="\n\n".join(outputs),
-        **_test_facts(status, "\n\n".join(outputs), result.returncode),
+        **_test_facts(status, "\n\n".join(outputs), code),
     )
 
 
-def _test_facts(status: str, printed: str, code: int) -> dict:
+def _test_facts(status: str, printed: str, code: Optional[int]) -> dict:
     """The outcome and the reason of a test run that ended with *status* and
     the exit *code* and *printed*: how many tests failed, when it names them."""
     if status == "passed":

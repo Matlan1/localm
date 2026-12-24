@@ -27,7 +27,7 @@ from localm.storekit import IncompleteWrite
 from localm.textguard import neutralise
 
 from .base import (
-    NOTHING, RESTRICTED_UNWRITABLE_MESSAGE, ToolResult, _confine, _read_budget, _truncate,
+    DONE, NOTHING, RESTRICTED_UNWRITABLE_MESSAGE, ToolResult, _confine, _read_budget, _truncate,
     because,
     has_other_hard_link, inside_unwritable_dir, unwritable_component,
     unwritable_file_name, unwritable_redirects,
@@ -2899,6 +2899,7 @@ def tool_search_replace(
         return ToolResult.success(
             f"[dry-run] Would replace {total} match(es) in {len(changes)} file(s):\n{report}{joins_note}{locked_note}{oversized_note}{unreadable_note}",
             summary=f"[dry-run] {total} replacement(s) in {len(changes)} file(s)",
+            outcome=DONE, why=because("would_change", n=total, files=len(changes)),
             changes=[(str(rel), old_bytes, new_text)
                     for _, rel, new_text, _, old_bytes in changes],
         )

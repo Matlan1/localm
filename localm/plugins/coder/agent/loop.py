@@ -873,6 +873,7 @@ class _LoopMixin:
         _reads_seen: dict
         _write_window: Any
         _changed_files: dict
+        _step_ended: Any
 
         def _accumulate_usage(self) -> None: ...
 
