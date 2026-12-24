@@ -390,7 +390,7 @@ def test_what_clears_a_red_run_that_counts(tmp_path, monkeypatch, command, text,
 
 
 def test_a_green_run_tests_clears_the_red_one_before(tmp_path, monkeypatch):
-    (tmp_path / "test_a.py").write_text("def test_a(): pass\n", encoding="utf-8")
+    (tmp_path / "test_a.py").write_text("def test_a(): assert 0\n", encoding="utf-8")
     outcomes = [RED_RUN, GREEN_RUN]
 
     def run(argv, cwd, **_):
