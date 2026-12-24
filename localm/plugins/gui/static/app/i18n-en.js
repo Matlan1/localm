@@ -1125,7 +1125,7 @@ export const I18N_EN = {
   "coder.step.agent.do": "Give a sub-agent {what}",
   "coder.step.agent.done": "Gave a sub-agent {what}",
   "coder.step.job.do": "Set up the job {what}",
-  "coder.step.job.done": "Set up the job {what}, off until you turn it on",
+  "coder.step.job.done": "Set up the job {what}",
   "coder.step.lookup.do": "Look up {what}",
   "coder.step.lookup.done": "Looked up {what}",
   "coder.step.ask.do": "Ask you: {what}",

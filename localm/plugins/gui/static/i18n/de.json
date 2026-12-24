@@ -957,7 +957,7 @@
   "coder.step.agent.do": "{what} an einen Unteragenten geben",
   "coder.step.agent.done": "{what} an einen Unteragenten gegeben",
   "coder.step.job.do": "Job {what} einrichten",
-  "coder.step.job.done": "Job {what} eingerichtet, aus, bis Sie ihn einschalten",
+  "coder.step.job.done": "Job {what} eingerichtet",
   "coder.step.lookup.do": "{what} nachsehen",
   "coder.step.lookup.done": "{what} nachgesehen",
   "coder.step.ask.do": "Sie fragen: {what}",

@@ -970,7 +970,7 @@
   "coder.step.agent.do": "Confier à un sous-agent {what}",
   "coder.step.agent.done": "A confié à un sous-agent {what}",
   "coder.step.job.do": "Créer la tâche planifiée {what}",
-  "coder.step.job.done": "A créé la tâche planifiée {what}, désactivée tant que vous ne l'activez pas",
+  "coder.step.job.done": "A créé la tâche planifiée {what}",
   "coder.step.lookup.do": "Consulter {what}",
   "coder.step.lookup.done": "A consulté {what}",
   "coder.step.ask.do": "Vous demander : {what}",

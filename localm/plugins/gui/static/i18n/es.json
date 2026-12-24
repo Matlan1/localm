@@ -970,7 +970,7 @@
   "coder.step.agent.do": "Encargar a un subagente {what}",
   "coder.step.agent.done": "Encargó a un subagente {what}",
   "coder.step.job.do": "Configurar el trabajo {what}",
-  "coder.step.job.done": "Configuró el trabajo {what}, apagado hasta que lo actives",
+  "coder.step.job.done": "Configuró el trabajo {what}",
   "coder.step.lookup.do": "Consultar {what}",
   "coder.step.lookup.done": "Consultó {what}",
   "coder.step.ask.do": "Preguntarte: {what}",
