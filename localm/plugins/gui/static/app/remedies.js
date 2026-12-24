@@ -553,6 +553,7 @@ export const REMEDIES = {
       "The package {package}: files of it are lost or changed ({any}). Install {name} {version} again"] },
     { "to": "load.notComplete", "says": [".; These Python packages are not complete", "; These Python packages are not complete", "These Python packages are not complete"] },
     { "to": "load.notAgain", "says": ["{package} {version} could not be installed again"] },
+    { "to": "load.amdUnknown", "says": ["AMD's PyTorch cannot be fetched again: what is left of it does not say which AMD cards it was made for"] },
     { "to": "load.noNetwork", "says": ["They could not be fetched, because localm may not use the network"] },
     { "to": "load.needsNetwork", "says": ["It needs the network"] },
     { "to": "load.notFinished", "says": ["these are no packages", "{program} is not a Python environment any more"] },

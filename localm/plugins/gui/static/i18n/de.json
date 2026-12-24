@@ -4636,6 +4636,7 @@
   "load.brokenMore": "Dateien des Pakets {package} fehlen oder sind verändert ({any} und {count} weitere). Das Setup von LocaLM installiert {package} {version} noch einmal.",
   "load.brokenPackage": "Dateien des Pakets {package} fehlen oder sind verändert ({any}). Das Setup von LocaLM installiert {package} {version} noch einmal.",
   "load.notComplete": "Diese Pakete sind unvollständig",
+  "load.amdUnknown": "AMDs PyTorch kann nicht noch einmal heruntergeladen werden: Was davon übrig ist, sagt nicht, für welche AMD-Karten es gemacht ist",
   "load.notAgain": "{package} {version}: Die erneute Installation ist fehlgeschlagen",
   "load.noNetwork": "Sie konnten nicht heruntergeladen werden, weil LocaLM das Netzwerk nicht benutzen darf.",
   "load.needsNetwork": "Dafür ist das Netzwerk nötig.",

@@ -5035,6 +5035,7 @@ export const I18N_EN = {
   "load.brokenMore": "Files of the package {package} are missing or changed ({any} and {count} more). The LocaLM setup installs {package} {version} again.",
   "load.brokenPackage": "Files of the package {package} are missing or changed ({any}). The LocaLM setup installs {package} {version} again.",
   "load.notComplete": "These packages are not complete",
+  "load.amdUnknown": "AMD's PyTorch cannot be downloaded again: what is left of it does not say which AMD cards it was made for",
   "load.notAgain": "{package} {version}: installing it again failed",
   "load.noNetwork": "They could not be downloaded, because LocaLM is not allowed to use the network.",
   "load.needsNetwork": "That needs the network.",
