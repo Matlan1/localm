@@ -1375,9 +1375,21 @@ pre:hover .canvas-btn { opacity: 1; }
   max-width: var(--thread-max);
   margin: 4px auto 14px;
   padding: 0 24px;
-  font-size: 13px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+  min-height: 28px;
+  font-size: 12px;
   color: var(--text-dim);
 }
+.feed-final b { max-width: calc(100% - 23px); overflow-wrap: anywhere; font-size: 13px; font-weight: 600; color: var(--text); }
+.feed-final .ic svg { display: block; width: 15px; height: 15px; }
+.feed-final [data-icon-name="check"] { color: var(--green); }
+.feed-final [data-icon-name="close"] { color: var(--red); }
+.feed-final [data-icon-name="warning"] { color: var(--yellow); }
+.feed-final button { height: 26px; padding: 0 10px; font-size: 12px; }
+@media (pointer: coarse) { .feed-final button { height: 40px; } }
 
 /* ---------------- toast + misc ---------------- */
 

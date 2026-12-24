@@ -297,9 +297,25 @@ def _warn_goal_run_sensitive_changes(agent: Agent, before: dict) -> None:
         logger.debug("sensitive-changes warning skipped: %r", e)   # See test_classify_sensitive_changes_tolerates_malformed_entries.
 
 
+def _asks_keep_fixing(agent: Agent) -> bool:
+    """Ask, above the next input line, whether to go on until the tests of the last run
+    pass. Returns whether it was asked: not with a goal of its own, not without a
+    terminal, and not when the person has typed something already."""
+    if (agent.goal_cmd is not None or not agent.may_keep_fixing()
+            or not sys.stdin.isatty() or _stdin_has_buffered_data()):
+        return False
+    names = [name for red in agent._run_end.tests()["red"] for name in red["tests"]]
+    more = f" and {len(names) - 3} more" if len(names) > 3 else ""
+    said = f"Tests fail: {', '.join(names[:3])}{more}" if names else "The last test run did not finish"
+    print_info(f"{said}. Keep fixing? [y/N]")
+    return True
+
+
 def _repl(agent: Agent) -> None:
     _setup_readline(agent)
+    seen = agent._run_end
     while True:
+        asked, seen = agent._run_end is not seen and _asks_keep_fixing(agent), agent._run_end
         try:
             typed, pasted = _read_input()
         except (KeyboardInterrupt, EOFError):
@@ -308,6 +324,10 @@ def _repl(agent: Agent) -> None:
 
         user_input = typed.strip()
         if not user_input and not any(p.strip() for p in pasted):
+            continue
+
+        fixing = asked and not pasted and user_input.lower() in ("y", "yes")
+        if asked and not pasted and user_input.lower() in ("n", "no"):
             continue
 
         if user_input.lower() in ("exit", "quit", "q", "bye"):
@@ -342,7 +362,9 @@ def _repl(agent: Agent) -> None:
             # The saved checkpoint is not cleared before the turn; the turn
             # itself clears or rewrites it. See
             # test_a_failed_turn_after_an_interrupted_one_keeps_the_saved_progress.
-            if agent.goal_cmd is not None and not agent.plan_mode:
+            if fixing:
+                agent.keep_fixing(interactive=True)
+            elif agent.goal_cmd is not None and not agent.plan_mode:
                 before = {f["path"]: f["writes"] for f in agent.changed_files()}
                 try:
                     if attachments:

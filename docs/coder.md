@@ -247,7 +247,12 @@ On the page, the last line of a task says what the tests say:
 - `Tests fail: test_add, test_sub · changed: calc.py`
 - `Task finished · not tested: pytest is not installed · changed: calc.py`
 
-It goes by the test runs of the task, not by the words of the answer.
+It goes by the test runs of the task, not by the words of the answer. When tests fail, the line has a **Keep fixing** button. In a
+terminal session LocaLM asks `Keep fixing? [y/N]` instead.
+
+Keep fixing goes on with the same task: LocaLM runs the failing tests again, and the agent works on them until they pass, with a new
+turn limit. It lifts an order to wait or only to report, such as "do not fix it yet". What your task forbids by name, for example
+"do not change test_calc.py", and what you refused, still counts.
 
 The first time, LocaLM asks whether it may run the project's own checks, because they are programs that can do anything you can.
 Your answer covers checks added to the project later. `/verify ask` on the terminal, or **controls** on the page, lets you change it.

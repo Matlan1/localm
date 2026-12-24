@@ -179,6 +179,7 @@ _CODER_PLUGIN_ROUTES = {
     ('api', 'POST', '/api/coder/sessions/{session_id}/confirm'): ('scope:coder', '_bind_session'),
     ('api', 'POST', '/api/coder/sessions/{session_id}/cwd'): ('scope:coder', '_bind_session'),
     ('api', 'POST', '/api/coder/sessions/{session_id}/estimate'): ('scope:coder', '_bind_session'),
+    ('api', 'POST', '/api/coder/sessions/{session_id}/keep-fixing'): ('scope:coder', '_bind_session'),
     ('api', 'GET', '/api/coder/sessions/{session_id}/events'): ('scope:coder', '_bind_session'),
     ('api', 'GET', '/api/coder/sessions/{session_id}/files'): ('scope:coder', '_bind_session'),
     ('api', 'GET', '/api/coder/sessions/{session_id}/files/diff'): ('scope:coder', '_bind_session'),

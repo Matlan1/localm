@@ -811,8 +811,9 @@ function fewNames(names, marks = []) {
   return names.length > 3 ? t("coder.final.more", { names: shown, count: names.length - 3 }) : shown;
 }
 
-/** The last line of a task, from its *final* event. */
-export function finalLineText(ev) {
+/** The last line of a task from its *final* event: the name of its icon (or ""), how it
+ *  ended and what about the tests, and the details. */
+export function finalLine(ev) {
   const { red = [], cut, gone = [], weaker = [], passed, why } = ev.tests || {};
   const parts = [];
   if (red.length) {
@@ -833,9 +834,41 @@ export function finalLineText(ev) {
     parts.push(`${parts.pop()}, ${tn("coder.final.weaker", weaker.length, { files: weaker.length > 3 ? fewNames(weaker) : new Intl.ListFormat(currentLanguage()).format(weaker) })}`);
   }
   if (ev.end !== "tests fail" || !parts.length) parts.unshift(t(ev.ok ? "coder.final.taskFinished" : "coder.final.taskEnded"));
-  if (ev.changed_files?.length) parts.push(t("coder.final.changed", { files: fewNames(ev.changed_files) }));
-  const line = parts.join(" · ");
-  return line[0].toUpperCase() + line.slice(1) + tn("coder.final.turnsTokens", ev.turns, { turns: ev.turns, tokens: ev.total_tokens });
+  const title = parts.join(", ");
+  const details = [tn("coder.final.turnsTokens", ev.turns, { turns: ev.turns, tokens: ev.total_tokens })];
+  if (ev.changed_files?.length) details.unshift(t("coder.final.changed", { files: fewNames(ev.changed_files) }));
+  const unsure = !ev.ok || cut || gone.length || weaker.length || (why && !passed);
+  return { icon: red.length ? "close" : unsure ? "warning" : passed ? "check" : "",
+           title: title[0].toUpperCase() + title.slice(1), details: details.join(" · ") };
+}
+
+/** The element of that line: its icon, how the task ended, the details. */
+function finalLineEl(ev) {
+  const { icon, title, details } = finalLine(ev);
+  const line = el("div", "feed-final");
+  if (icon) line.appendChild(iconEl(icon)).setAttribute("aria-hidden", "true");
+  line.append(el("b", "", title), " ", el("span", "", details), " ");
+  return line;
+}
+
+/** Show or take away the button that goes on with the last task until its tests
+ *  pass, as the server's event *ev* says: its id starts one run. */
+function showKeepFixing(s, ev) {
+  s.feedEl.querySelector(".feed-final button")?.remove();
+  const line = [...s.feedEl.querySelectorAll(".feed-final")].pop();
+  if (!ev.id || !line) return;
+  const btn = line.appendChild(el("button", "btn-secondary", t("coder.final.keepFixing")));
+  btn.onclick = async () => {
+    btn.disabled = true;
+    try {
+      const r = await fetch(`/api/coder/sessions/${s.info.id}/keep-fixing`, {
+        method: "POST", headers: authHeaders(), body: JSON.stringify({ id: ev.id }) });
+      if (!r.ok) throw new Error((await r.json()).detail || r.statusText);
+    } catch (e) {
+      btn.disabled = false;
+      toast(t("coder.task.sendFailed") + e.message, true);
+    }
+  };
 }
 
 /** Whether the info text *text* was already shown to the user since the last
@@ -1534,7 +1567,20 @@ export function handleCoderEvent(s, ev) {
           for (const n of fresh) s.shownInfo.add(n);
         }
       }
-      feedAppend(s, el("div", "feed-final", finalLineText(ev)));
+      feedAppend(s, finalLineEl(ev));
+      break;
+    }
+    case "keep_fixing": {
+      showKeepFixing(s, ev);
+      if (!ev.started) break;
+      flushAssistantBlock(s);
+      s.shownInfo = new Set();
+      addMessageRow(s.feedEl, "user", t("coder.final.keepFixing"));
+      s.busy = true;
+      s.phaseStartedAt = s.lastEventAt = Date.now();
+      s.phaseKey = "";
+      if (s.info.id === coder.activeId) setCoderState("working");
+      renderSessionSelect();
       break;
     }
     case "error": {
