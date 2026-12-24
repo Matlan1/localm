@@ -43,7 +43,7 @@ export const I18N_EN = {
   "sidebar.peerRoute.messageFolder": "The LocaLM for the folder {folder} (port {port}) already has \"{model}\" loaded. Send your requests there instead of loading it here as well? Enter its API key for this, or load it here. Your session keeps working in its own project folder.",
   "sidebar.peerRoute.messageOpenFolder": "The LocaLM for the folder {folder} (port {port}) already has \"{model}\" loaded. Use the model loaded there instead of loading it here as well? Your session keeps working in its own project folder.",
   "sidebar.peerRoute.messageOpen": "Another LocaLM at {host}:{port} already has \"{model}\" loaded. Use the model loaded there instead of loading it here as well?",
-  "sidebar.peerRoute.routeButton": "Route",
+  "sidebar.peerRoute.routeButton": "Send them there",
   "sidebar.peerRoute.routeFailed": "Could not send the requests to the other LocaLM: {detail}",
   "sidebar.peerRoute.routedStatus": "{model} runs in the other LocaLM ({host}:{port})",
   "sidebar.peerRoute.routedToast": "Requests for \"{model}\" now go to the other LocaLM; the model is not loaded here",

@@ -244,7 +244,7 @@ test("Route with an empty key keeps the dialog open and loads nothing", async ()
   const doc = window.document;
   window.switchModel("shared");
   await tick();
-  modalButton(doc, "Route").click();
+  modalButton(doc, "Send them there").click();
   await tick(3);
   assert.equal(doc.getElementById("modal").style.display, "flex", "the dialog stays open");
   assert.match(doc.querySelector("#modal .peer-route-error").textContent, /API key/);
@@ -269,7 +269,7 @@ test("a refused key asks again with the reason and never loads locally on its ow
   const pending = window.switchModel("shared");
   await tick();
   doc.querySelector("#modal input[type=password]").value = "wrong";
-  modalButton(doc, "Route").click();
+  modalButton(doc, "Send them there").click();
   await tick();
   assert.equal(doc.getElementById("modal").style.display, "flex", "the dialog is shown again");
   assert.match(doc.querySelector("#modal .peer-route-error").textContent, /the key was refused/);
@@ -292,7 +292,7 @@ test("an accepted route is kept for a reload of the tab and restored while the s
   const pending = window.switchModel("shared");
   await tick();
   doc.querySelector("#modal input[type=password]").value = "peer-key";
-  modalButton(doc, "Route").click();
+  modalButton(doc, "Send them there").click();
   await pending;
   assert.equal(window.sessionStorage.getItem("localm.peerSelected"), "shared");
 
