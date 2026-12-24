@@ -163,6 +163,7 @@ def _browser_session():
     session.state = SimpleNamespace(blocked=[], console=[], requests=[])
     session.extra_deny = session.extra_allow = ()
     session._probe_url = None
+    session._lookups = SimpleNamespace(learn=None)
     return session
 
 
