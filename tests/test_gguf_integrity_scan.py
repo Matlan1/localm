@@ -588,7 +588,7 @@ def test_doctor_shows_a_kept_model_as_kept_not_failed(tmp_path, capsys, monkeypa
     doc._check_model_integrity()
     out = capsys.readouterr().out
     assert doc._failures == []
-    assert "kept as they are" in out and "no hidden data" not in out
+    assert "1 integrity finding kept as it is" in out and "no hidden data" not in out
 
 
 def test_the_gui_keep_anyway_route_acknowledges_and_the_list_shows_it(tmp_path):
@@ -816,7 +816,7 @@ def test_a_medium_finding_is_a_doctor_warning_not_a_failure(tmp_path, capsys, mo
     doc._check_model_integrity()
     out = capsys.readouterr().out
     assert doc._failures == []
-    assert "thing(s) to check" in out and "model md" in out
+    assert "found 1 thing to check" in out and "model md" in out
     (_n, _p, rec), = model_scan.scan_registered(["md"])
     assert rec["verdict"] == "findings" and rec["severity"] == "medium"
     from localm.config import load_registry
@@ -837,8 +837,8 @@ def test_doctor_names_a_registered_model_the_scan_does_not_cover(tmp_path, capsy
     doc._check_model_integrity()
     out = capsys.readouterr().out
     assert doc._failures == []
-    assert "in 1 model(s)" in out
-    assert "1 model(s) are of a kind the scan does not check" in out and "onnx-voice" in out
+    assert "nothing found in 1 model." in out
+    assert "1 model is of a kind the scan does not check" in out and "onnx-voice" in out
 
 
 def test_a_numeric_array_that_starts_like_a_program_is_not_a_metadata_finding(tmp_path):

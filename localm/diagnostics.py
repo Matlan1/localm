@@ -1044,8 +1044,8 @@ def check_model_integrity(on_progress: Optional[Callable] = None) -> CheckResult
         count = rec.get("finding_count", 1)
         if verdict == "findings" and rec.get("acknowledged"):
             kept.append(Finding(
-                OK, f"model {label}: {count} integrity finding(s) kept as they are "
-                    f"(acknowledged {rec['acknowledged']})",
+                OK, f"model {label}: {_count(count, 'integrity finding')} kept as "
+                    f"{'it is' if count == 1 else 'they are'} (acknowledged {rec['acknowledged']})",
                 note=f"localm scan {names[0]} shows them", info=True))
         elif verdict == "findings":
             first = (rec.get("findings") or [{}])[0].get("message", "")
@@ -1053,12 +1053,12 @@ def check_model_integrity(on_progress: Optional[Callable] = None) -> CheckResult
                      f"is: localm scan {names[0]} --keep-anyway",)
             if rec.get("severity") == "medium":
                 warned.append(Finding(
-                    WARN, f"model {label}: the integrity scan found {count} thing(s) "
+                    WARN, f"model {label}: the integrity scan found {_count(count, 'thing')} "
                           f"to check: {first}", hints=hints))
             else:
                 failed.append(Finding(
-                    FAIL, f"model {label}: the integrity scan found {count} "
-                          f"problem(s): {first}", hints=hints))
+                    FAIL, f"model {label}: the integrity scan found "
+                          f"{_count(count, 'problem')}: {first}", hints=hints))
         elif verdict == "incomplete":
             warned.append(Finding(
                 WARN, f"model {label}: the integrity scan could not check everything: "
@@ -1081,8 +1081,8 @@ def check_model_integrity(on_progress: Optional[Callable] = None) -> CheckResult
     findings += _checks_not_made(partly)
     if uncovered:
         findings.append(Finding(
-            OK, f"model integrity: {len(uncovered)} model(s) are of a kind the scan does "
-                "not check",
+            OK, f"{_count(len(uncovered), 'model')} {'is' if len(uncovered) == 1 else 'are'} of a kind the "
+                "scan does not check",
             note=", ".join(uncovered), info=True))
     if not findings:
         findings.append(Finding(
@@ -1090,14 +1090,18 @@ def check_model_integrity(on_progress: Optional[Callable] = None) -> CheckResult
     return _result(MODEL_SCAN_KEY, MODEL_SCAN_LABEL, findings)
 
 
+def _count(count: int, word: str) -> str:
+    return f"{count} {word}{'' if count == 1 else 's'}"
+
+
 def _models(count: int) -> str:
-    return "1 model was" if count == 1 else f"{count} models were"
+    return _count(count, "model") + (" was" if count == 1 else " were")
 
 
 def _nothing_found(count: int, partly: int, others: bool) -> str:
     """The line on the *count* models with nothing found, *partly* of them checked only in
     part. *others* says that lines on other models stand above it."""
-    models = f"{count} {'other ' if others else ''}model{'' if count == 1 else 's'}"
+    models = _count(count, "other model" if others else "model")
     if not partly:
         return f"nothing found in {models}."
     return f"nothing found in {models}, {'' if count == 1 else f'{partly} of them '}checked only in part."
@@ -1175,7 +1179,7 @@ def _checks_not_made(partly: list) -> list:
                for _name, skipped in partly]
     count = sum(1 for f in formats if f)
     if count:
-        out.append(f"some weights of {count} model{'' if count == 1 else 's'} were not searched for hidden data: localm has no check for "
+        out.append(f"some weights of {_count(count, 'model')} were not searched for hidden data: localm has no check for "
                    f"their format ({', '.join(sorted(set().union(*formats)))}).")
     if not out:
         return []

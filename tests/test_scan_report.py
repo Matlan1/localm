@@ -67,7 +67,9 @@ def test_what_needs_attention_stands_first_whatever_the_models_are_called(monkey
                        e=_found("medium"), z=_found())
     assert [(f.status, f.info) for f in result.findings] == [
         ("fail", False), ("warn", False), ("warn", False), ("ok", True), ("ok", False), ("ok", True)]
-    assert result.findings[0].text == "model z: the integrity scan found 1 problem(s): hidden data"
+    assert result.findings[0].text == "model z: the integrity scan found 1 problem: hidden data"
+    assert "found 1 thing to check: hidden data" in result.findings[2].text
+    assert result.findings[3].text == "model b: 1 integrity finding kept as it is (acknowledged 2026-12-01)"
     assert "localm scan z --keep-anyway" in result.findings[0].hints[0]
     assert result.findings[4].text == "nothing found in 2 other models, 1 of them checked only in part."
     assert result.status == "fail" and result.summary == result.findings[0].text
@@ -293,6 +295,19 @@ def test_an_old_clean_result_of_a_folder_with_a_gguf_inside_no_longer_claims_eve
         _store_old(name, tmp_path / name, verdict="clean", not_judged=[])
     _no_reading(monkeypatch)
     assert {n[0]: rec["verdict"] for n, _p, rec in model_scan.scan_registered()} == {"both": "partial", "plain": "clean"}
+
+
+def test_an_old_result_its_loader_cannot_finish_now_is_asked_about_once(tmp_path, monkeypatch):
+    answers = [unread_tensors.FolderAnswer("answered"),
+               unread_tensors.FolderAnswer("stopped", reason="it took longer than 300 seconds")]
+    monkeypatch.setattr(unread_tensors, "ask_transformers", lambda folder: answers.pop(0))
+    write_st(tmp_path / "big" / "model.safetensors", TENSORS)
+    (tmp_path / "big" / "config.json").write_text("{}")
+    _store_old("big", tmp_path / "big", verdict="partial", not_judged=["big: not compared"])
+    _no_reading(monkeypatch)
+    (_n, _p, rec), = model_scan.scan_registered()
+    assert rec["verdict"] == "incomplete" and rec["skipped"] == [] and answers == []
+    assert model_scan.scan_registered()[0][2] == rec
 
 
 def test_a_file_replaced_while_its_old_result_is_renewed_is_scanned_in_full(tmp_path, monkeypatch):
