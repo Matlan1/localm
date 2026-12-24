@@ -135,9 +135,9 @@ Neither `amd-rocm` nor `hip` needs a ROCm installation or the HIP SDK on Windows
 
 ### Linux
 
-`hip` needs ROCm 7 or newer from your distribution or from [AMD](https://rocm.docs.amd.com/). It can use an older llama.cpp version than the
-other builds. Without it, setup installs
-`vulkan`, which works with the normal driver. After you installed ROCm:
+`hip` needs ROCm 7 or newer from your distribution or from [AMD](https://rocm.docs.amd.com/). It can use an older llama.cpp
+version than the other builds. Without it, setup installs `vulkan`, which works with the normal driver. After you installed
+ROCm:
 
 ```bash
 localm setup-llama --backend hip
