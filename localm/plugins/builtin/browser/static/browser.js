@@ -423,7 +423,7 @@ export function register(ctx) {
       }
       say(() => tr("browser.setup.switchedToBundled"));
     } catch (e) {
-      status.textContent = (e && e.message) || String(e);
+      status.textContent = window.pageText((e && e.message) || String(e));
       toast(status.textContent, true);
     }
     await refreshEngine();

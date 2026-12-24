@@ -9,6 +9,7 @@
 import { recordGuiError, setGuiErrorAuth } from "./client-log.js";
 import { t, tOr } from "./i18n.js";
 import { I18N_EN } from "./i18n-en.js";
+import { pageText } from "./remedies.js";
 
 export const $ = (id) => document.getElementById(id);
 
@@ -279,7 +280,7 @@ export async function whileBusy(btn, label, work) {
  *  error toast is recorded: the Recent errors list and the server log. Nothing is
  *  recorded when *target* already shows exactly this text. */
 export function showInlineError(target, text, source = "inline") {
-  const msg = String(text ?? "");
+  const msg = pageText(text);
   if (target) {
     if (target.textContent === msg) return;
     target.textContent = msg;
@@ -307,13 +308,6 @@ let _toastErrorAnnounce = null;
 // Whether the pointer is over, or focus is inside, the error stack.
 const _toastErrorHold = { hover: false, focus: false };
 
-/** *text* from the server with its English bundled-code notes in the GUI's language. */
-export function localizeServerNotes(text) {
-  return String(text ?? "")
-    .replace(I18N_EN["models.bundledCodeNote"], t("models.bundledCodeNote"))
-    .replace(I18N_EN["models.bundledCodeAlwaysNote"], t("models.bundledCodeAlwaysNote"));
-}
-
 /** How long, in ms, the error toast *text* stays on screen while nobody points
  *  at or focuses the error stack. Grows with the length of the text. */
 export function errorToastLifetimeMs(text) {
@@ -340,7 +334,7 @@ export function errorToastLifetimeMs(text) {
  *  one. */
 export function toast(msg, isError = false) {
   const el = $("toast");
-  const text = localizeServerNotes(msg);
+  const text = pageText(msg);
   el.textContent = text;
   clearTimeout(el._t);
   if (isError) {
@@ -2224,7 +2218,7 @@ export async function streamJob(jobId, onLine, onProgress, onFrame, onEvent) {
           if (missed > 0 && onLine) onLine(t("jobLog.missed", { count: missed }));
           lastSeq = Math.max(lastSeq, ev.seq);
         }
-        if (ev.type === "line" && onLine) onLine(ev.text);
+        if (ev.type === "line" && onLine) onLine(pageText(ev.text));
         if (ev.type === "progress" && onProgress) onProgress(ev);
         if (ev.type !== "line" && ev.type !== "progress" && ev.type !== "end" && onEvent) onEvent(ev);
         if (ev.type === "end") endEvent = ev;

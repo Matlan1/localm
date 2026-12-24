@@ -22,7 +22,6 @@ STATIC = ROOT / "localm" / "plugins" / "gui" / "static"
 ALLOWED = {
     "settings.field.comfyDisableAutoLaunch.help": "names the switch ComfyUI's own start file has to pass on",
     "coder.memory.addPlaceholder": "an example of a note about a project's own tests",
-    "models.bundledCodeNote": "TODO: the server writes the same sentence for the terminal",
     "settings.ownerKey.intro": "TODO: needs a button that signs out every browser",
 }
 

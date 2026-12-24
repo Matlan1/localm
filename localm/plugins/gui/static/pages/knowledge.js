@@ -12,6 +12,7 @@ import { emptyState, iconEl } from "../app/icons.js";
 import { fitTable } from "../app/table-fit.js";
 import { pickPath } from "../app/picker.js";
 import { caps, pluginReadable, refreshKbSelect } from "../app/settings-perf.js";
+import { pageText } from "../app/remedies.js";
 
 // Selectable file types: rag/extract.py EXTRACTABLE_SUFFIXES plus
 // AUDIO_SUFFIXES. Files outside this set are shown greyed in the picker.
@@ -107,7 +108,7 @@ export async function refreshKnowledgePage() {
       badge.title = staleVectors
         ? t("knowledge.badge.reembed.titleStale")
         : t("knowledge.badge.reembed.titleReady")
-          + (c.vector_degrade_reason ? " (" + c.vector_degrade_reason + ")" : "");
+          + (c.vector_degrade_reason ? " (" + pageText(c.vector_degrade_reason) + ")" : "");
       retrievalTd.appendChild(badge);
     }
     // c.corrupt covers a corrupt meta.json, a malformed line in chunks.jsonl,
@@ -231,7 +232,7 @@ export async function refreshEmbeddingPanel() {
     statusEl.style.color = "var(--yellow)";
   }
   if (st.gpu_fallback_reason) {
-    statusEl.textContent += "  " + st.gpu_fallback_reason;
+    statusEl.textContent += "  " + pageText(st.gpu_fallback_reason);
     statusEl.style.color = "var(--yellow)";
   }
   // One-time download of the configured model (not the dropdown selection),
@@ -477,7 +478,7 @@ export function kbConfirmEmbeddingSwitch(model, report) {
       resolve(value);
     };
     openModal(t("knowledge.embedSwitch.title", { model }), (body) => {
-      body.appendChild(el("p", "", report.note));
+      body.appendChild(el("p", "", pageText(report.note)));
       const list = el("ul", "kb-addroots");
       for (const c of report.collections) {
         list.appendChild(el("li", "",
@@ -743,7 +744,7 @@ function kbConfirmRepair(name, detail) {
       resolve(value);
     };
     openModal(t("knowledge.repairConfirm.title", { name }), (body) => {
-      body.appendChild(el("p", "", detail));
+      body.appendChild(el("p", "", pageText(detail)));
       const row = el("div", "actions");
       const cancel = el("button", "btn-secondary", t("knowledge.cancel"));
       cancel.onclick = () => finish(false);

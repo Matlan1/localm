@@ -1,0 +1,212 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""A message of the server that names a command reaches the page with the page's words.
+
+Every string of the server's code goes through the list the page swaps with
+(static/app/remedies.js). What still names a command afterwards has to stand in OPEN.
+"""
+
+import ast
+import json
+import re
+from pathlib import Path
+
+import pytest
+
+from localm import settings_schema
+from localm.config import NET_OFF_DOWNLOAD_REMEDY, NET_OFF_REMEDY, NET_OFF_UPDATE_REMEDY
+from tests.test_page_texts_name_no_command import CATALOGS, COMMANDS, ROOT, STATIC, command_in
+
+SOURCE = (STATIC / "app" / "remedies.js").read_text(encoding="utf-8")
+REMEDIES = json.loads(re.search(r"export const REMEDIES = (\{.*?\n\});", SOURCE, re.S).group(1))
+
+#: Code whose texts only a terminal, another program or an agent over MCP reads.
+TERMINAL = ("localm/cli/", "localm/plugins/mcpserver/", "localm/plugins/coder/cli/",
+            "localm/plugins/builtin/jobs/cli.py", "localm/plugins/builtin/memory/cli.py",
+            "localm/plugins/gui/cli.py", "localm/media/koboldcpp/cli.py", "localm/media/sdcpp/cli.py",
+            "localm/setup_llama/cli.py", "localm/globalcmd.py", "localm/portmux.py",
+            "localm/inference/routes/ollama.py")
+
+#: file: how many of its texts still name a command. A number only gets smaller.
+OPEN = json.loads((Path(__file__).parent / "data" / "server_texts_open.json").read_text(encoding="utf-8"))
+
+#: What a gap of an f-string may hold; one of them has to make the ending fit.
+SAMPLES = ("vulkan", "", "owner/repo", "b10355", "latest", "owner/repo --type vae --sha256 ab",
+           "localm setup-llama --backend cuda --force", "localm config n_cpu_moe 12",
+           "no runtime (none found - run 'localm setup-llama')")
+
+_NAMED = re.compile(rf"\blocalm (?:{'|'.join(map(re.escape, COMMANDS))})\b|\bpip install\b", re.I)
+
+
+def pattern(says):
+    """remedyPattern() of remedies.js."""
+    seen = set()
+
+    def gap(found):
+        name = found.group(1)
+        group = "(?:" if name in seen else f"(?P<{name}>"
+        seen.add(name)
+        return group + REMEDIES["gaps"][name] + ")"
+
+    src = re.sub(r"([.*+?^${}()|\[\]\\])", r"\\\1", says)
+    src = re.sub(r"\\\{(\w+)\\\}", gap, src)
+    return re.compile(re.sub(r"\s+", lambda _: r"\s+", src) + r"\.?(?![\w-]|\s+--\w)")
+
+
+PATTERNS = [(says, pattern(says)) for remedy in REMEDIES["list"] for says in remedy["says"]]
+
+
+def swapped(text):
+    for _, ending in PATTERNS:
+        text = ending.sub("", text)
+    return text
+
+
+def text_of(node, sample):
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.JoinedStr):
+        return "".join(part.value if isinstance(part, ast.Constant) else sample for part in node.values)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        sides = [text_of(node.left, sample), text_of(node.right, sample)]
+        return None if sides == [None, None] else "".join(sample if s is None else s for s in sides)
+    return None
+
+
+def texts(source):
+    """The strings of *source* that are no docstring, one version per sample."""
+    tree, skip = ast.parse(source), set()
+    for node in ast.walk(tree):
+        body = getattr(node, "body", None)
+        if isinstance(body, list) and body and isinstance(body[0], ast.Expr):
+            skip.add(id(body[0].value))
+        if isinstance(node, ast.JoinedStr):
+            skip.update(id(part) for part in node.values)
+        if isinstance(node, ast.BinOp) and text_of(node, "") is not None:
+            skip.update((id(node.left), id(node.right)))
+    for node in ast.walk(tree):
+        if id(node) not in skip and text_of(node, "") is not None:
+            yield node.lineno, [text_of(node, sample) for sample in SAMPLES]
+
+
+def left_over(source):
+    """The strings of *source* that name a command after the page's swap."""
+    return [f"{line}: {' '.join(versions[0].split())}" for line, versions in texts(source)
+            if _NAMED.search(versions[0]) and all(_NAMED.search(swapped(v)) for v in versions)]
+
+
+def test_no_new_server_text_names_a_command():
+    found = {}
+    for path in sorted((ROOT / "localm").rglob("*.py")):
+        name = path.relative_to(ROOT).as_posix()
+        if not name.startswith(TERMINAL):
+            left = left_over(path.read_text(encoding="utf-8"))
+            if left:
+                found[name] = left
+    counts = {name: len(left) for name, left in found.items()}
+    new = {name: found[name] for name, n in counts.items() if n > OPEN.get(name, 0)}
+    assert not new, f"give the ending a remedy in static/app/remedies.js: {new}"
+    assert counts == OPEN, "fewer are open now: lower the numbers in tests/data/server_texts_open.json"
+
+
+@pytest.mark.parametrize("source, count", [
+    ('x = "It broke. Repair it with:  localm setup-llama --force"', 0),
+    ('x = f"{why}. Repair it with:  localm setup-llama --force"', 0),
+    ('x = "It broke. Mend it with localm setup-llama"', 1),
+    ('x = "Repair it with: localm setup-llama --force --yes"', 1),
+    ('def f():\n    "Runs localm setup-llama."', 0)])
+def test_a_planted_command_is_found(source, count):
+    assert len(left_over(source)) == count
+
+
+def test_every_ending_is_one_the_server_writes():
+    code = "\n".join(" ".join(v.split()) for path in (ROOT / "localm").rglob("*.py")
+                     for _, versions in texts(path.read_text(encoding="utf-8")) for v in versions)
+    unused = [says for says, ending in PATTERNS if not ending.search(code)]
+    assert not unused, f"no text of the server ends like this any more: {unused}"
+
+
+@pytest.mark.parametrize("lang", sorted(CATALOGS))
+def test_every_remedy_has_its_words(lang):
+    keys = {r["to"] for r in REMEDIES["list"] if r["to"]} | {"remedy.packagesElsewhere", "loadNotice.askOwner"}
+    keys |= {"settings.field." + re.sub(r"_(\w)", lambda m: m.group(1).upper(), r["key"]) + ".label"
+             for r in REMEDIES["list"] if "key" in r}
+    for key in keys:
+        assert CATALOGS[lang][key] and not command_in(CATALOGS[lang][key]), key
+    assert {k for k in CATALOGS[lang] if k.startswith("remedy.")} <= keys
+
+
+#: The place a sentence names -> the texts it is written with on the page itself.
+PLACES = {
+    "runtimeInstall": ("settings.title", "settings.group.system", "settings.sectionHeading.updates", "settings.runtime.subHead"),
+    "newestBuild": ("settings.runtime.buildLabel", "settings.runtime.subHead"),
+    "packages": ("plugins.installDependencies", "nav.plugins"),
+    "packagesElsewhere": ("plugins.installDependencies", "settings.field.bindHost.label", "settings.group.server"),
+    "addModel": ("nav.models", "models.pull.title"),
+    "addAnyModel": ("nav.models", "models.pull.title"),
+    "embeddingModel": ("nav.models", "models.col.role"),
+    "setType": ("nav.models", "models.col.role"),
+    "setRole": ("nav.models", "models.col.role"),
+    "downloadEmbedding": ("knowledge.title",),
+    "netOn": ("settings.group.server", "settings.field.netMode.label"),
+    "netOnDownloads": ("settings.group.server", "settings.field.netAllowModelDownloads.label"),
+    "netOnUpdates": ("settings.field.netMode.label", "settings.field.updateIgnoreNetPolicy.label"),
+    "gatedRepo": ("settings.field.hfToken.label", "settings.group.model"),
+}
+PLACES |= dict.fromkeys(("runtimeUpdate", "runtimeReinstall", "runtimeRestart", "runtimeBackend", "runtimeChoose"),
+                        PLACES["runtimeInstall"])
+
+
+@pytest.mark.parametrize("lang", sorted(CATALOGS))
+def test_every_place_is_called_what_the_page_calls_it(lang):
+    said = {k.removeprefix("remedy.") for k in CATALOGS[lang] if k.startswith("remedy.")}
+    assert said == {*PLACES, "setting", "settingTo"}
+    for name, keys in PLACES.items():
+        for key in keys:
+            assert CATALOGS[lang][key] in CATALOGS[lang]["remedy." + name], (name, key)
+
+
+def test_every_setting_of_a_remedy_needs_the_right_it_names():
+    fields = {f.key: f for f in settings_schema.CORE_FIELDS}
+    for remedy in REMEDIES["list"]:
+        if "key" in remedy:
+            assert remedy["may"] == ("owner" if fields[remedy["key"]].admin_only else "settings"), remedy["key"]
+
+
+#: file: how many places in it draw a server's text without the swap. A number only gets smaller.
+RAW_PLACES = {"app/coder.js": 11}
+
+_DRAWS = re.compile(r"^[^\n]*?(?:textContent \+?=|\.title =|createTextNode\(|\bel\()(.*?);(?=\s|$)", re.M | re.S)
+_SERVER_TEXT = re.compile(r"\b(?!voice\.)\w+\.(?:\w+_)?(?:detail|reason|error|warning|note|message|summary|blocked)\b")
+
+
+def raw_places(script):
+    """The statements of *script* that draw a message of the server without pageText()."""
+    found = []
+    for drawn in _DRAWS.finditer(re.sub(r"^\s*(?://|\*|/\*).*$", "", script, flags=re.M)):
+        # Without the gaps of a translated sentence, what goes through the swap and what is only asked for.
+        rest = re.sub(r"(?<!\$)\{ [^{}]*\}|pageText\((?:[^()]|\([^()]*\))*\)|\w[\w.]* \? |\"[^\"]*\"", "", drawn.group(1))
+        if _SERVER_TEXT.search(rest):
+            found.append(" ".join(drawn.group(0).split()))
+    return found
+
+
+def test_every_place_that_draws_a_server_text_swaps_it():
+    scripts = [*STATIC.glob("app/*.js"), *STATIC.glob("pages/*.js"),
+               *(ROOT / "localm" / "plugins" / "builtin").glob("*/static/*.js")]
+    found = {f"{p.parent.name}/{p.name}": raw_places(p.read_text(encoding="utf-8")) for p in scripts}
+    found = {name: lines for name, lines in found.items() if lines}
+    assert {name: len(lines) for name, lines in found.items()} == RAW_PLACES, found
+
+
+@pytest.mark.parametrize("line, raw", [
+    ('box.textContent = data.detail || "";', True), ('row.appendChild(el("p", "", report.note));', True),
+    ('mic.title = `${x}: ${d.reason}`;', True),
+    ('mic.title = ok\n  ? t("a.b")\n  : data.reason;', True), ('box.textContent = pageText(data.detail) || t("a.b");', False),
+    ('box.textContent = t("a.b", { message: e.message });', False), ('box.textContent = t("a.note");', False)])
+def test_a_raw_place_is_recognised(line, raw):
+    assert bool(raw_places(line)) == raw
+
+
+def test_the_network_sentences_are_swapped_whole():
+    for sentence in (NET_OFF_REMEDY, NET_OFF_DOWNLOAD_REMEDY, NET_OFF_UPDATE_REMEDY):
+        assert swapped(sentence) == ""

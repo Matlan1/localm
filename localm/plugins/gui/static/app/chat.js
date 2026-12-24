@@ -11,7 +11,7 @@ import { restoreRecentGuiErrors, setRecentGuiErrorStore } from "./client-log.js"
 import { t, tn, tOr } from "./i18n.js";
 import { emptyState, iconEl } from "./icons.js";
 import { modelCache, modelSelect, warnOnModelPick } from "./models-sidebar.js";
-import { openMemoryModal, pluginState, processChatQueue, renderQueuedIndicator, runCompletion, speak, setWebAskSession, toolEventPrompt, webNameList } from "./settings-perf.js";
+import { openMemoryModal, pageInferenceError, pluginState, processChatQueue, renderQueuedIndicator, runCompletion, speak, setWebAskSession, toolEventPrompt, webNameList } from "./settings-perf.js";
 import { appendSearchOffer } from "./search-services.js";
 import { chatSamplers, mountChatSamplers, showSamplerReport } from "./samplers.js";
 import { showView } from "./tabs.js";
@@ -4575,7 +4575,7 @@ export function renderChat() {
     const evidenceSuffix = m.noWebEvidence
       ? "\n\n*[" + t("chat.web.noEvidence") + "]*"
       : "";
-    addMessageRow(box, m.role, msgText(m) + noteSuffix + evidenceSuffix, {
+    addMessageRow(box, m.role, (m.failed ? pageInferenceError(msgText(m)) : msgText(m)) + noteSuffix + evidenceSuffix, {
       images: msgImages(m),
       clips: msgAudioClips(m),
       audio: m.audio ? [m.audio] : [],

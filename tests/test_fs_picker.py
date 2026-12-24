@@ -263,6 +263,16 @@ class TestFsAccessAttribute:
             assert c.get("/api/capabilities",
                          headers=_hdr(host_key)).json()["fs_access"] == "host"
 
+    def test_capabilities_says_what_the_caller_may_change(self, fs_app):
+        from localm import auth
+        nothing = dict.fromkeys(("owner", "settings", "models", "plugins"), False)
+        for scopes, may in (([S.CONFIG_READ], {}), ([S.CONFIG_WRITE], {"settings": True}),
+                            ([S.MODELS_WRITE], {"models": True}), ([S.PLUGINS_ADMIN], {"plugins": True}),
+                            ([S.ADMIN], dict.fromkeys(nothing, True))):
+            key = auth.create_key("-".join(scopes), scopes)["key"]
+            with TestClient(fs_app) as c:
+                assert c.get("/api/capabilities", headers=_hdr(key)).json()["may"] == {**nothing, **may}, scopes
+
     def test_capabilities_open_mode_is_host(self, fs_app):
         with TestClient(fs_app) as c:      # no key configured -> open/loopback owner
             assert c.get("/api/capabilities").json()["fs_access"] == "host"
