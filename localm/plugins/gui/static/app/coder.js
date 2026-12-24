@@ -9,7 +9,7 @@
 import { addMessageRow, isWarnStatus, lsSetScoped, statusLabel } from "./chat.js";
 import { initCoderLanguages, languageRequestFields, refreshLanguages } from "./coder-languages.js";
 import { $, authHeaders, autoGrow, chooseAsync, closeModal, confirmDanger, confirmDangerAsync, el, liveThinkText, nearBottom, openModal, readSSE, renderMarkdown, toast } from "./helpers.js";
-import { hasKey, t, tn } from "./i18n.js";
+import { currentLanguage, hasKey, t, tn } from "./i18n.js";
 import { emptyState, iconEl } from "./icons.js";
 import { confirmLoadLoop, confirmLoadText, maybeRoutePeer, modelCache, modelOptionText, refreshModels, warnOnModelPick } from "./models-sidebar.js";
 import { pickDirectory } from "./picker.js";
@@ -747,11 +747,9 @@ export function finalLineText(ev) {
       why: hasKey(key) ? t(key, { names: fewNames(why.names || []) }) : why.text }));
   }
   if (ev.ok && parts.length && weaker.length) {
-    parts.push(`${parts.pop()}, ${t("coder.final.weaker", { files: fewNames(weaker) })}`);
+    parts.push(`${parts.pop()}, ${tn("coder.final.weaker", weaker.length, { files: weaker.length > 3 ? fewNames(weaker) : new Intl.ListFormat(currentLanguage()).format(weaker) })}`);
   }
-  if (ev.end !== "tests fail" || !parts.length) {
-    parts.unshift(t(ev.ok ? "coder.final.taskFinished" : "coder.final.taskEnded"));
-  }
+  if (ev.end !== "tests fail" || !parts.length) parts.unshift(t(ev.ok ? "coder.final.taskFinished" : "coder.final.taskEnded"));
   if (ev.changed_files?.length) parts.push(t("coder.final.changed", { files: fewNames(ev.changed_files) }));
   const line = parts.join(" · ");
   return line[0].toUpperCase() + line.slice(1)

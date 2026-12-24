@@ -48,6 +48,12 @@ REASONS = {
 }
 
 
+def changed_after_failing(files) -> str:
+    """The sentence about the test *files* that failed and lost or changed an assertion since."""
+    shown = ", ".join([*files[:3], *([f"{len(files) - 3} more"] if len(files) > 3 else [])]).rsplit(", ", 1)
+    return f"{' and '.join(shown)} {'was changed after it' if len(files) == 1 else 'were changed after they'} failed"
+
+
 def reason(kind: str, *names: str) -> Said:
     """The reason *kind* of :data:`REASONS` about *names*, with its parts *group* and *names*."""
     group, sentence = REASONS[kind]
@@ -59,7 +65,7 @@ class Facts:
     """What a run recorded. *broke_off* says why it stopped before its end, ""
     when it did not, and *denied* names the calls nobody could allow. *red* holds a phrase for every test run that failed and was
     not green since (parts: the *tests* by name, *old* when they failed before the task, *stale* when a file changed
-    since), *deleted* the test files that failed and are gone, *weaker* those that failed and check less now.
+    since), *deleted* the test files that failed and are gone, *weaker* those that lost or changed an assertion since.
     *cut* says how the last test run was stopped before its end.
     *change_owed* is True when the task asks for a change and nothing that can
     make one ran. *tests_pass* and *not_tested* (a reason) describe the state of
@@ -107,14 +113,17 @@ class RunEnd:
             elif facts.not_tested:
                 said.append(f"not tested: {facts.not_tested}")
         if self.end == FINISHED and said and facts.weaker:
-            said[-1] += f", but {', '.join(facts.weaker)} check{'s' * (len(facts.weaker) == 1)} less than before"
+            said[-1] += ", but " + changed_after_failing(facts.weaker)
         return "".join(f"\n\n[{line}]" for line in said)
 
     def tests(self) -> dict:
         """What the run knows about its tests, for a page: *red* (the parts of each), *cut*, *gone*
         and *weaker* (files), *passed*, and *why* it is not tested (its parts and its *text*)."""
         facts, why = self.facts, self.facts.not_tested
-        return {"red": [vars(red) for red in facts.red], "cut": bool(facts.cut),
+        short = [name.split("::", 1)[-1] for red in facts.red for name in vars(red)["tests"]]
+        red = [{**vars(red), "tests": [tail if short.count(tail := name.split("::", 1)[-1]) == 1 else name
+                                       for name in vars(red)["tests"]]} for red in facts.red]
+        return {"red": red, "cut": bool(facts.cut),
                 "gone": list(facts.deleted), "weaker": list(facts.weaker), "passed": facts.tests_pass,
                 "why": {"text": str(why), **getattr(why, "__dict__", {})} if why else None}
 

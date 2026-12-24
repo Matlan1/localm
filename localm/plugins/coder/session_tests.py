@@ -114,13 +114,6 @@ class TestRun:
         return " ".join(suffixes for runner, suffixes in _LANGUAGES.items()
                         if re.match(runner, self.runner)).split()
 
-    def tests(self) -> list[str]:
-        """The failing tests by name, with the file where a name is there twice, else
-        the files or the command (:meth:`label`)."""
-        full = [n.split(" (")[0] for n in sorted(self.names)]
-        short = [n.split("::", 1)[-1] for n in full]
-        return [s if short.count(s) == 1 else f for s, f in zip(short, full, strict=True)] or [self.label()]
-
     def label(self) -> str:
         """The failing tests by name, at most three, else the files or the
         command."""
@@ -271,6 +264,7 @@ class SessionTests:
         self.last_began: Optional[dict] = None
         # The tests (or test files) that failed before the run changed any code.
         self.failed_before: set[str] = set()
+        self.lost: set[str] = set()        # files of failed tests that were gone at a later run
 
     def reset(self) -> None:
         """Start the record of a new task."""
@@ -320,7 +314,8 @@ class SessionTests:
     def deleted(self) -> set[str]:
         """The test files of the runs that failed and were not green since that are
         gone."""
-        return {f for red in self.runs.values() for f in red.failing if not (self.cwd / f).is_file()}
+        failing = self.lost.union(*(red.failing for red in self.runs.values()))
+        return {f for f in failing if not (self.cwd / f).is_file()}
 
     def open_reds(self) -> list[TestRun]:
         """The runs that failed and were not green since, without those whose test
@@ -434,6 +429,7 @@ class SessionTests:
         """Keep *new* as the newest run and forget the failures it ran again: those of
         the same command, and, unless it stopped *early*, of the test files it is known
         to have run whole when their failure is not bound to another command."""
+        self.lost = self.deleted()
         self.runs.pop(new.key, None)
         for key, red in list(self.runs.items()) if not (new.part or early) else ():
             gone = {f for f in red.failing if not red.exact and self._covers(new, f)}

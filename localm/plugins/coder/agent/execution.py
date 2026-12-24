@@ -428,6 +428,7 @@ class _ExecutionMixin:
         _session_tests: Any
         _last_test_run: Optional[dict]
         _tests_not_begun: str
+        _hook_objections: Any
         _no_run_order: str
         _refused_tests: dict
         _last_test_run_at: float
@@ -2563,14 +2564,11 @@ class _ExecutionMixin:
             _agent.print_warning(w, to_stderr=not interactive)
             self._emit("info", text=w)
             self._audit.notice("tool_hook_failed", w)
-        for hook, said in report.verdicts.items():
-            where = str(call.args.get("path") or call.name)
-            self._hook_objections.pop((hook, where), None)
-            if said.strip():
-                said = f"your check {hook} reports a problem in {where}: {said.strip().splitlines()[0][:200]}"
-                self._hook_objections[hook, where] = said
-                self._emit("info", text=said)
-                _agent.print_warning(said, to_stderr=not interactive)
+        named = [e for e in (call.args, *(call.args.get("edits") or ())) if isinstance(e, dict) and e.get("path")]
+        files = [change[0] for change in result.changes or ()] or [str(e["path"]) for e in named]
+        for said in self._hook_objections.take(report, call.name, files):
+            self._emit("info", text=said)
+            _agent.print_warning(said, to_stderr=not interactive)
         if not report.feedback:
             return result
         from dataclasses import replace

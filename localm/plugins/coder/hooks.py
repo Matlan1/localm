@@ -48,6 +48,7 @@ restricted session, and project hooks run only once trusted (hook_trust.py).
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import threading
@@ -55,6 +56,8 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional, Union
+
+from localm.textguard import neutralise
 
 EVENTS = ("pre_tool_use", "post_tool_use")
 PRE, POST = EVENTS
@@ -364,12 +367,35 @@ def run_hook(spec: HookSpec, payload: dict, project_dir: Path,
 
 @dataclass
 class PostHookReport:
-    """Text a post hook gave the model (*feedback*), the problems to show the
-    user (*warnings*), and for each hook that ran to its end, by its command, its
-    objection or "" (*verdicts*)."""
+    """Text a post hook gave the model (*feedback*) and the problems to show the
+    user (*warnings*)."""
     feedback: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
-    verdicts: dict[str, str] = field(default_factory=dict)
+    verdicts: dict[str, tuple[str, str]] = field(default_factory=dict)  # by label: command, objection or ""
+
+
+class Objections:
+    """What the post_tool_use hooks of the project *cwd* object to, by hook and file."""
+
+    def __init__(self, cwd: Path) -> None:
+        self.cwd, self._open = Path(cwd), {}
+
+    def take(self, report: PostHookReport, tool: str, files: list) -> list[str]:
+        """Take the verdicts on a call of *tool* that wrote *files*: each ends what the
+        same hook said about the same file. Returns the sentences of the new objections."""
+        said = []
+        for label, (command, objection) in report.verdicts.items():
+            for file in [os.path.relpath(self.cwd / f, self.cwd).replace("\\", "/") for f in files] or [""]:
+                self._open.pop((label, file), None)
+                if objection.strip():
+                    where, line = f"in {file}" if file else f"after {tool}", objection.strip().splitlines()[0][:200]
+                    said.append(neutralise(f"your check {command} reports a problem {where}: {line}"))
+                    self._open[label, file] = said[-1]
+        return said
+
+    def still_open(self) -> list[str]:
+        """The objections nothing has settled, without those about a file that is gone."""
+        return [said for (_label, file), said in self._open.items() if (self.cwd / file).exists()]
 
 
 class ToolHooks:
@@ -669,12 +695,12 @@ class ToolHooks:
                 on_start(spec)
             outcome = run_hook(spec, payload, run_dir, cancel)
             if outcome.returncode == 0:
-                report.verdicts[spec.command_text(60)] = ""
+                report.verdicts[spec.label] = (spec.command_text(None)[-60:], "")
                 continue
             if outcome.returncode == BLOCK_EXIT:
                 report.feedback.append(
                     _tail(outcome.stderr) or "(the hook exited 2 with no message on stderr)")
-                report.verdicts[spec.command_text(60)] = report.feedback[-1]
+                report.verdicts[spec.label] = (spec.command_text(None)[-60:], report.feedback[-1])
                 continue
             report.warnings.append(
                 f"The project's {spec.label} ({spec.command_text()}) after {tool} "
