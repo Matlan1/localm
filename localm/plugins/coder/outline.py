@@ -25,6 +25,7 @@ from bisect import bisect_right
 from dataclasses import dataclass
 from typing import Any
 
+from . import languages
 from .indexer import _SYMBOL_LANGS, _lang_for_ext
 
 
@@ -57,10 +58,8 @@ _MAX_DECL_CHARS = 110   # a declaration longer than this is shown cut short
 
 # Extensions the indexer has no symbol language for but that share a grammar
 # with one it does.
-_EXT_LANG: dict[str, str] = {
-    ".h": "c", ".hpp": "cpp", ".hh": "cpp", ".cc": "cpp", ".cxx": "cpp",
-    ".mjs": "javascript", ".cjs": "javascript", ".pyi": "python",
-}
+_EXT_LANG: dict[str, str] = {ending: name for ending, name in languages.by_ending("outline").items()
+                             if ending not in _SYMBOL_LANGS}
 
 
 def _clip(text: str) -> str:
@@ -188,95 +187,11 @@ _NOT_A_DECLARATION: frozenset[str] = frozenset({
     "new", "throw", "using", "lock", "fixed", "unless", "until", "when",
 })
 
-_IDENT = r"[A-Za-z_$][\w$]*"
-
-# Keywords that open a statement; a line starting with one is never a declaration.
-_STATEMENT_START = (r"\s*(?:return|throw|new|else|if|for|foreach|while|switch|case|catch|"
-                    r"do|try|yield|await|assert|break|continue|goto|delete|using)\b")
-
 # One (kind, pattern) list per language. Each pattern's group 1 is the leading
 # indentation and group 2 the declared name; matching is per physical line.
-_PATTERNS: dict[str, list[tuple[str, re.Pattern[str]]]] = {}
-
-
-def _p(lang_names: tuple[str, ...], *specs: tuple[str, str]) -> None:
-    compiled = [(kind, re.compile(rx)) for kind, rx in specs]
-    for name in lang_names:
-        _PATTERNS[name] = compiled
-
-
-_JS_MODS = r"(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?"
-_p(("javascript", "typescript"),
-   ("class",    rf"^(\s*){_JS_MODS}class\s+({_IDENT})"),
-   ("interface", rf"^(\s*){_JS_MODS}interface\s+({_IDENT})"),
-   ("type",     rf"^(\s*){_JS_MODS}type\s+({_IDENT})\s*(?:<[^=]*>)?\s*="),
-   ("enum",     rf"^(\s*){_JS_MODS}(?:const\s+)?enum\s+({_IDENT})"),
-   ("function", rf"^(\s*){_JS_MODS}(?:async\s+)?function\s*\*?\s*({_IDENT})"),
-   ("function", rf"^(\s*)(?:export\s+)?(?:const|let|var)\s+({_IDENT})\s*(?::[^=]+)?=\s*"
-                rf"(?:async\s*)?(?:function\b|\([^)]*\)\s*(?::[^=]+)?=>|{_IDENT}\s*=>)"),
-   ("method",   rf"^(\s+)(?:(?:public|private|protected|static|readonly|override|async|get|set)\s+)*"
-                rf"({_IDENT})\s*(?:<[^>()]*>)?\([^()]*\)\s*(?::\s*[^{{;=()]+)?\{{\s*$"),
-   )
-
-_p(("python",),
-   ("class",    rf"^(\s*)class\s+({_IDENT})"),
-   ("function", rf"^(\s*)(?:async\s+)?def\s+({_IDENT})"),
-   )
-
-_p(("go",),
-   ("type",     rf"^(\s*)type\s+({_IDENT})\s+(?:struct|interface)\b"),
-   ("function", rf"^(\s*)func\s+(?:\([^)]*\)\s*)?({_IDENT})"),
-   )
-
-_p(("rust",),
-   ("struct",   rf"^(\s*)(?:pub(?:\([^)]*\))?\s+)?struct\s+({_IDENT})"),
-   ("enum",     rf"^(\s*)(?:pub(?:\([^)]*\))?\s+)?enum\s+({_IDENT})"),
-   ("trait",    rf"^(\s*)(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?trait\s+({_IDENT})"),
-   ("impl",     r"^(\s*)(?:unsafe\s+)?impl(?:<[^>]*>)?\s+([^{]+?)\s*\{?\s*$"),
-   ("mod",      rf"^(\s*)(?:pub(?:\([^)]*\))?\s+)?mod\s+({_IDENT})"),
-   ("function", rf"^(\s*)(?:pub(?:\([^)]*\))?\s+)?(?:const\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+({_IDENT})"),
-   )
-
-_JVM_MODS = (r"(?:(?:public|private|protected|internal|static|final|abstract|sealed|"
-             r"partial|open|data|override|virtual|synchronized|native|suspend|async|"
-             r"extern|readonly|unsafe)\s+)*")
-_CLASS_LIKE = rf"^(\s*){_JVM_MODS}(?:class|interface|enum|record|struct|object|protocol|extension)\s+({_IDENT})"
-# A return type, optionally generic (bounded) and/or an array or nullable.
-_JVM_TYPE = r"[\w.]+(?:<[^()]{0,80}>)?(?:\[\])*\??"
-_p(("java", "csharp"),
-   ("class",    _CLASS_LIKE),
-   ("method",   rf"^(\s*)(?!{_STATEMENT_START}){_JVM_MODS}{_JVM_TYPE}\s+({_IDENT})\s*\([^;]*$"),
-   )
-_p(("kotlin", "swift"),
-   ("class",    _CLASS_LIKE),
-   ("function", rf"^(\s*){_JVM_MODS}(?:fun|func)\s+(?:<[^>]*>\s*)?({_IDENT})"),
-   )
-
-_p(("ruby",),
-   ("class",    rf"^(\s*)(?:class|module)\s+({_IDENT}(?:::{_IDENT})*)"),
-   ("function", rf"^(\s*)def\s+(?:self\.)?({_IDENT}[?!=]?)"),
-   )
-
-_p(("php",),
-   ("class",    rf"^(\s*)(?:(?:abstract|final)\s+)?(?:class|interface|trait|enum)\s+({_IDENT})"),
-   ("function", rf"^(\s*)(?:(?:public|private|protected|static|final|abstract)\s+)*function\s+&?({_IDENT})"),
-   )
-
-_p(("lua",),
-   ("function", rf"^(\s*)(?:local\s+)?function\s+({_IDENT}(?:[.:]{_IDENT})*)"),
-   )
-
-_p(("shell",),
-   ("function", rf"^(\s*)function\s+({_IDENT})"),
-   ("function", rf"^(\s*)({_IDENT})\s*\(\)\s*\{{?"),
-   )
-
-_C_FUNC = (rf"^()(?!{_STATEMENT_START})(?:[A-Za-z_][\w\s\*&:<>,~]*?[\s\*&])?"
-           rf"({_IDENT}(?:::~?{_IDENT})*)\s*\([^;]*$")
-_p(("c", "cpp"),
-   ("class",    rf"^(\s*)(?:typedef\s+)?(?:class|struct|union|enum(?:\s+class)?|namespace)\s+({_IDENT})\b[^;]*$"),
-   ("function", _C_FUNC),
-   )
+_PATTERNS: dict[str, list[tuple[str, re.Pattern[str]]]] = {
+    lang.name: [(kind, re.compile(rx)) for kind, rx in lang.outline]
+    for lang in languages.ALL if lang.outline}
 
 _MAX_REGEX_LINE = 400   # a longer line (minified code) is not scanned
 

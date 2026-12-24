@@ -194,7 +194,7 @@ _FIXTURE_ROOTS = ("localm", "tests")
 # Packages whose callers import and patch the package itself, which re-exports
 # its submodules' names. Each counts as importing every module its own modules
 # import.
-_REEXPORT_FACADES = ("localm.setup_llama", "localm.bugreport")
+_REEXPORT_FACADES = ("localm.setup_llama", "localm.bugreport", "localm.plugins.coder.languages")
 _DEPENDENCY_FILES = ("pyproject.toml", "uv.lock")
 _UNREAD_TOOL_TABLES = ("ruff", "basedpyright")
 _RESOLVER_TOOL_TABLES = ("uv",)
@@ -262,6 +262,9 @@ _TREE_SCANNERS: dict[str, tuple[tuple[str, ...], str]] = {
     "tests/plugins/coder/test_child_environment.py": (
         ("localm/plugins/coder/*.py",),
         "parses every coder module for program starts that pass no environment"),
+    "tests/plugins/coder/test_language_table.py": (
+        ("localm/plugins/coder/*.py",),
+        "searches every module of the coder for a second list of languages"),
     "tests/plugins/coder/test_write_tool_callers.py": (
         _LOCALM_PY, "reads every localm/*.py for callers of the coder's write tools"),
     "tests/test_check_pins.py": (_LOCALM_PY, "greps every tracked localm/*.py for pin-shaped constants"),

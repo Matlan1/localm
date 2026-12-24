@@ -57,43 +57,19 @@ from typing import Optional
 
 from localm.debuglog import logger
 
+from . import languages
+from .languages.rust import FUNCTION as _RUST_FN
+
 
 # ---------------------------------------------------------------------------
 #  Constants
 # ---------------------------------------------------------------------------
 
 # Directories that are never interesting
-_SKIP_DIRS: frozenset[str] = frozenset({
-    ".git", ".hg", ".svn",
-    "__pycache__", ".mypy_cache", ".ruff_cache", ".pytest_cache",
-    "node_modules", ".next", ".nuxt", "dist", "build", ".dist",
-    "venv", ".venv", "env", ".env",
-    ".tox", ".eggs", "*.egg-info",
-    "target",          # Rust / Maven
-    ".idea", ".vscode",
-})
+_SKIP_DIRS: frozenset[str] = languages.folders()
 
 # File extensions we can extract symbols from
-_SYMBOL_LANGS: dict[str, str] = {
-    ".py":   "python",
-    ".js":   "javascript",
-    ".ts":   "typescript",
-    ".jsx":  "javascript",
-    ".tsx":  "typescript",
-    ".go":   "go",
-    ".rs":   "rust",
-    ".java": "java",
-    ".cs":   "csharp",
-    ".cpp":  "cpp",
-    ".c":    "c",
-    ".rb":   "ruby",
-    ".php":  "php",
-    ".swift":"swift",
-    ".kt":   "kotlin",
-    ".lua":  "lua",
-    ".sh":   "shell",
-    ".bash": "shell",
-}
+_SYMBOL_LANGS: dict[str, str] = languages.by_ending("map")
 
 # Extensions that are source/text but we don't extract symbols from
 _TEXT_EXTS: frozenset[str] = frozenset({
@@ -198,11 +174,6 @@ def _extract_symbols_go(text: str) -> list[str]:
     return re.findall(r"^func\s+(?:\(\w+\s+\*?\w+\)\s+)?(\w+)", text, re.MULTILINE)
 
 
-# A Rust function up to its name, within one line (blanks and tabs, never \s).
-_RUST_FN = (r"(?:pub(?:\([^)\n]*\))?[ \t]+)?"
-            r"(?:(?:const|async|unsafe|extern(?:[ \t]+\"[^\"\n]*\")?)[ \t]+)*fn[ \t]+")
-
-
 def _extract_symbols_rust(text: str) -> list[str]:
     return re.findall(rf"^{_RUST_FN}(\w+)", text, re.MULTILINE)
 
@@ -250,14 +221,7 @@ def _extract_symbols(text: str, lang: str) -> list[str]:
 # a language without its own entry falls back to _GENERIC_DEF_LINE_RE, the
 # same grouping _extract_symbols_generic covers.
 _DEF_LINE_PATTERNS: dict[str, re.Pattern[str]] = {
-    "python":     re.compile(r"^\s*(?:async\s+)?(?:def|class)\s+\w"),
-    "javascript": re.compile(r"^\s*(?:export\s+)?(?:async\s+)?(?:function|class)\s+\w"),
-    "typescript": re.compile(r"^\s*(?:export\s+)?(?:async\s+)?(?:function|class)\s+\w"),
-    "go":         re.compile(r"^\s*func\s"),
-    "rust":       re.compile(rf"^\s*{_RUST_FN}\w"),
-    "java":       re.compile(r"^\s*(?:public|private|protected|static|final|abstract|synchronized)\s"),
-    "csharp":     re.compile(r"^\s*(?:public|private|protected|internal|static|virtual|override|sealed)\s"),
-}
+    lang.name: re.compile(lang.definition_line) for lang in languages.ALL if lang.definition_line}
 _GENERIC_DEF_LINE_RE = re.compile(r"^\s*(?:def|fn|func|function|class|sub|proc)\s+\w")
 
 # `identifier(` anywhere on a line. \w* and \s* range over disjoint character

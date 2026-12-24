@@ -6,6 +6,8 @@ former single-file agent.py."""
 
 from __future__ import annotations
 
+from .. import languages
+
 # Tools that mutate files - trigger a project map refresh after they run
 # (execution.py's _refresh_map_for_tool, the only consumer of this set).
 # search_replace is included, but its paths come from ToolResult.changes
@@ -463,8 +465,4 @@ _UNCHANGED_READ_RESEND_TOKENS = 512
 _MAX_ERROR_TRACE = 20
 
 # Code file extensions that should be verified (tests / syntax) after writes
-_CODE_EXTS: frozenset[str] = frozenset({
-    ".py", ".js", ".ts", ".jsx", ".tsx", ".rs", ".go", ".java",
-    ".c", ".h", ".cpp", ".hpp", ".cs", ".rb", ".php",
-})
-
+_CODE_EXTS: frozenset[str] = frozenset(languages.endings("reminded"))
