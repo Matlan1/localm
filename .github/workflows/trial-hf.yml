@@ -94,7 +94,7 @@ jobs:
           $B/python -c "from PIL import Image, ImageDraw; i=Image.new('RGB',(384,384),'white'); ImageDraw.Draw(i).ellipse((80,80,300,300),fill='red'); i.save('../red.png')"
           $B/localm pull HuggingFaceTB/SmolVLM-256M-Instruct --name smolvlm 2>&1 | tail -3
           $B/localm run smolvlm --no-server --device cpu -t 0 -m 40 --image ../red.png -p "What color is the circle?" 2>&1 | tee ../answer-vlm.txt | tail -5
-          grep -qi red ../answer-vlm.txt
+          tail -5 ../answer-vlm.txt | grep -qiw red
       - name: A model with experts
         if: always() && matrix.os == 'ubuntu-latest'
         run: |
@@ -120,7 +120,8 @@ jobs:
           FULL=$(find "$LOCALM_HOME" -path "*360M*" -name "model.safetensors" -printf "%s\n" | head -1)
           echo "whole file $FULL, on disk after the kill $HAVE, fetched afterwards $((Z-A))"
           [ $((Z-A)) -lt $((FULL - HAVE / 2)) ]
-          $B/localm run smol2 --no-server --device cpu -t 0 -m 30 -p "What is the capital of France?" 2>&1 | tail -3
+          $B/localm run smol2 --no-server --device cpu -t 0 -m 30 -p "What is the capital of France?" 2>&1 | tee ../answer-resumed.txt | tail -3
+          grep -q Paris ../answer-resumed.txt
       - name: Logs
         if: always()
         run: |

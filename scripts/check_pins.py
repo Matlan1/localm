@@ -652,17 +652,16 @@ def _check_llama_asset_checksums(now):
                advancer=advancer, group=group, detail=f"{checked} pinned checksum(s) match the published digests")
 
 
-# Packages kept below their newest release because of other packages: name -> the packages
-# whose own requirement is the reason. "python" stands for the package's own newest release
-# needing a newer Python than localm runs on.
-_HELD_BY = {"tokenizers": ("transformers", "faster-whisper"),
-            "huggingface-hub": ("transformers", "tokenizers"),
-            "librosa": ("python",)}
+# Packages kept below a version because of other packages: name -> that version and the
+# packages whose own requirement is the reason. "python" stands for a release that needs a
+# newer Python than localm runs on.
+_HELD_BY = {"tokenizers": ("0.24", ("transformers", "faster-whisper")),
+            "huggingface-hub": ("3.0", ("transformers", "tokenizers")),
+            "librosa": ("1.1", ("python",))}
 
 
 def _python_limit(package: str) -> str:
-    """The Python version the newest release of *package* needs when it is above the one
-    pyproject.toml allows, else ""."""
+    """The Python version the newest release of *package* needs above ours, else ""."""
     ours = re.search(r'^requires-python = "[^"]*<\s*([\d.]+)"', _read_text("pyproject.toml"), re.MULTILINE)
     if not ours:
         raise LocalReadError("pyproject.toml: no upper bound in requires-python")
@@ -671,9 +670,10 @@ def _python_limit(package: str) -> str:
     return needs.group(1) if needs and _bound_key(needs.group(1)) >= _bound_key(ours.group(1)) else ""
 
 
-def _check_held(package: str, holders: tuple[str, ...]):
-    """A check that reads BLOCKED while one of *holders* still keeps *package* below its
-    newest release, and STALE once none does."""
+def _check_held(package: str, below: str, holders: tuple[str, ...]):
+    """A check of *package*, kept below version *below*. Once its newest release has reached
+    that, the row reads BLOCKED while one of *holders* still rules it out and STALE when none
+    does; until then CURRENT, or BEHIND when there is a newer release to take."""
     def check(now):
         name, group, advancer = f"{package} (held back)", "tooling", "by hand, once nothing holds it"
         try:
@@ -682,15 +682,15 @@ def _check_held(package: str, holders: tuple[str, ...]):
             if not m:
                 raise LocalReadError(f"uv.lock: no {package} entry found")
             pinned, (latest, stamp) = m.group(1), _pypi_latest(package)
-            if _bound_key(latest) <= _bound_key(pinned):
-                return Row(name=name, status=CURRENT, pinned=pinned, latest=latest, days=0,
-                           advancer=advancer, group=group)
+            if _bound_key(latest) < _bound_key(below):
+                return Row(name=name, status=BEHIND if _bound_key(latest) > _bound_key(pinned) else CURRENT,
+                           pinned=pinned, latest=latest, advancer=advancer, group=group)
             limits = [(h, *_pypi_limit(h, package)) for h in holders if h != "python"]
             python = _python_limit(package) if "python" in holders else ""
         except FetchError as e:
             return _unknown(name, group, advancer, e)
-        why = [f"{h} {v} requires {package}<{below}" for h, v, below in limits
-               if below and _bound_key(latest) >= _bound_key(below)]
+        why = [f"{h} {v} requires {package}<{limit}" for h, v, limit in limits
+               if limit and _bound_key(latest) >= _bound_key(limit)]
         why += [f"{package} {latest} needs Python {python}"] if python else []
         return Row(name=name, status=BLOCKED if why else STALE, pinned=pinned, latest=latest,
                    days=(now - stamp).days if stamp else None, advancer=advancer, group=group,
@@ -1303,8 +1303,8 @@ def build_registry() -> list[PinSpec]:
         PinSpec("ROCm CPU archive", "rocm", "rides the ROCm pin", _check_rocm_cpu_asset),
         PinSpec("Linux CUDA runtime wheels", "cuda", "its bump script (review PR)", _check_cuda_runtime_wheels),
         PinSpec("torch (uv.lock)", "tooling", "by hand (dependabot ignores torch)", _check_torch_lock),
-        *(PinSpec(f"{p} (held back)", "tooling", "by hand, once nothing holds it", _check_held(p, by))
-          for p, by in _HELD_BY.items()),
+        *(PinSpec(f"{p} (held back)", "tooling", "by hand, once nothing holds it", _check_held(p, *held))
+          for p, held in _HELD_BY.items()),
         PinSpec(_HF_PINS_NAME, "models", "by hand: re-read the digest on the hub and update the table",
                 _check_hf_file_digests),
         PinSpec(_KOKORO_NAME, "models",

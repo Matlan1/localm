@@ -1424,18 +1424,19 @@ def test_a_held_package_is_blocked_while_one_of_its_holders_still_limits_it(monk
 
 
 def test_a_held_package_is_stale_once_no_holder_limits_it(monkeypatch, tmp_path):
-    row = _held_row(monkeypatch, tmp_path, "huggingface-hub", "1.33.0", {
-        "huggingface-hub": ("2.8.0", {}),
-        "transformers": ("5.27.1", {"requires_dist": ["huggingface-hub<3.0,>=2.4.0"]}),
-        "tokenizers": ("1.0.1", {"requires_dist": ["huggingface_hub<3.0,>=0.16.4",
-                                                   'huggingface-hub<2; extra == "dev"']})})
+    row = _held_row(monkeypatch, tmp_path, "huggingface-hub", "2.8.0", {
+        "huggingface-hub": ("3.0.0", {}),
+        "transformers": ("5.30.0", {"requires_dist": ["huggingface-hub<4.0,>=2.4.0"]}),
+        "tokenizers": ("1.1.0", {"requires_dist": ["huggingface_hub<4.0,>=0.16.4",
+                                                   'huggingface-hub<3; extra == "dev"']})})
     assert row.status == cp.STALE and "transformers, tokenizers" in row.detail
     assert cp.exit_code([row]) == cp.EXIT_STALE
 
 
-def test_a_held_package_at_its_newest_release_is_current(monkeypatch, tmp_path):
-    row = _held_row(monkeypatch, tmp_path, "huggingface-hub", "2.8.0", {"huggingface-hub": ("2.8.0", {})})
-    assert row.status == cp.CURRENT
+@pytest.mark.parametrize("newest, status", [("2.8.0", cp.CURRENT), ("2.8.1", cp.BEHIND), ("2.9.0", cp.BEHIND)])
+def test_an_ordinary_new_release_of_a_held_package_is_not_red(monkeypatch, tmp_path, newest, status):
+    row = _held_row(monkeypatch, tmp_path, "huggingface-hub", "2.8.0", {"huggingface-hub": (newest, {})})
+    assert row.status == status and cp.exit_code([row]) == cp.EXIT_OK
 
 
 @pytest.mark.parametrize("needs, status", [(">=3.13", cp.BLOCKED), (">=3.12", cp.STALE)])
