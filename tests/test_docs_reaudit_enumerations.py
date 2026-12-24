@@ -166,8 +166,8 @@ def test_gpu_setup_backend_commands_cover_every_selectable_backend():
     from localm.setup_llama.cli import BACKENDS
 
     doc = _text("docs/gpu-setup.md")
-    block = _between(doc, "## Choosing a backend", "\n| ")
-    documented = set(re.findall(r"setup-llama --backend (\S+)", block))
+    block = _between(doc, "## The builds", "## Choose another build")
+    documented = set(re.findall(r"^\| `([a-z-]+)` \|", block, re.M))
     assert documented == set(BACKENDS) - {"auto"}
 
 
