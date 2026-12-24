@@ -18,7 +18,7 @@ function router(routes) {
         && (path === p || (p.endsWith("*") && path.startsWith(p.slice(0, -1))));
       if (hit) {
         const res = fn(path, opts);
-        return { ok: res.status < 400, status: res.status,
+        return { ok: res.status < 400, status: res.status, headers: res.headers,
                  json: typeof res.json === "function" ? res.json : async () => res.body || {},
                  text: async () => res.text || "" };
       }
@@ -275,6 +275,46 @@ test("owner key: removing it POSTs the clear route and reports it", async () => 
     "removing the owner key did not reach the clear route");
   assert.ok(t.all().some((x) => /removed/i.test(x.msg) && !x.isErr),
     `no confirmation that the key was removed: ${JSON.stringify(t.all())}`);
+});
+
+const refusal = (demands) => ({
+  status: 409, body: { detail: "the last key" }, headers: { get: (n) => (n === "X-Localm-Last-Key" ? demands : null) } });
+
+test("owner key: the last key while a key is required asks before both go", async () => {
+  const sent = [];
+  const win = await ownerPanel({
+    "POST /api/auth/key/clear": (path, opts) => {
+      sent.push(JSON.parse(opts.body).last_key);
+      return sent.length === 1 ? refusal("setting") : { status: 200, body: { cleared: true, warnings: [] } };
+    },
+  });
+  await win.refreshOwnerKeyPanel();
+  runScript(win, "window.__asked = []; confirmDanger = (t, m, l, yes) => { window.__asked.push({ m, yes }); };");
+  const t = toasts(win);
+  win.document.getElementById("owner-key-clear").onclick();
+  win.__asked[0].yes();
+  await tick();
+  assert.deepEqual(sent, ["ask"]);
+  assert.equal(win.__asked.length, 2);
+  assert.match(win.__asked[1].m, /nobody could use this LocaLM any more, not even you/);
+  assert.ok(!t.all().some((x) => x.isErr), "a question is no error");
+
+  win.__asked[1].yes();
+  await tick();
+  assert.deepEqual(sent, ["ask", "open"]);
+});
+
+test("owner key: a key the environment demands stays, and the page says why", async () => {
+  let calls = 0;
+  const win = await ownerPanel({
+    "POST /api/auth/key/clear": () => { calls += 1; return refusal("environment"); },
+  });
+  await win.refreshOwnerKeyPanel();
+  autoConfirm(win);
+  win.document.getElementById("owner-key-clear").onclick();
+  await tick();
+  assert.equal(calls, 1);
+  assert.match(win.document.getElementById("owner-key-secret").textContent, /was not removed.*LOCALM_REQUIRE_AUTH/);
 });
 
 for (const [reason, pattern] of [

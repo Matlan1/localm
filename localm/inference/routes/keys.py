@@ -184,7 +184,7 @@ def register(app: FastAPI, ctx) -> None:
         return created
 
     @app.delete("/v1/keys/{key_id}", dependencies=[Depends(require_scope(scopes.KEYS_ADMIN))])
-    async def revoke_key_ep(key_id: str, request: Request):
+    async def revoke_key_ep(key_id: str, request: Request, last_key: str = ""):
         """Revoke a named key and end what runs under it: its browser sessions,
         the coder sessions it created, its running jobs and its open streams.
         ``jobs`` in the reply lists those jobs (``{"id", "kind", "label",
@@ -192,7 +192,9 @@ def register(app: FastAPI, ctx) -> None:
         end, ``ended`` is False for one whose work has not stopped yet, and
         ``label`` is null for a caller other than the operator.
         Answers 409 when the server is reachable from the network, must hold a
-        key, and this is its last one."""
+        key, and this is its last one. With ``?last_key=ask`` it also answers 409,
+        with ``LAST_KEY_HEADER``, when this is the last key and ``require_auth``
+        would then refuse everyone."""
         from fastapi.concurrency import run_in_threadpool
 
         from localm import auth
@@ -203,8 +205,11 @@ def register(app: FastAPI, ctx) -> None:
 
         def _revoke():
             with _REVOKE_LOCK:
-                if needs_key and auth.removal_leaves_no_key(revoke_id=key_id):
-                    return None, []
+                if ((needs_key or last_key == "ask")
+                        and auth.removal_leaves_no_key(revoke_id=key_id)):
+                    demands = auth.require_auth_source() if not needs_key else None
+                    if needs_key or demands:
+                        return None, demands
                 key_hash = auth.key_hash_of(key_id)
                 done = auth.revoke_key(key_id, problems=problems)
             jobs = getattr(request.app.state, "jobs", None)
@@ -217,7 +222,8 @@ def register(app: FastAPI, ctx) -> None:
         except ConfigUnreadable as e:
             raise HTTPException(409, str(e)) from e
         if revoked is None:
-            raise HTTPException(409, _hs.LAST_KEY_NETWORK_DETAIL)
+            raise (_hs.last_key_refusal(ran) if ran
+                   else HTTPException(409, _hs.LAST_KEY_NETWORK_DETAIL))
         if not revoked:
             raise HTTPException(404, f"No such key: {key_id}")
         if not _hs.caller_is_operator(request):

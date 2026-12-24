@@ -24,7 +24,6 @@ ALLOWED = {
     "coder.memory.addPlaceholder": "an example of a note about a project's own tests",
     "models.bundledCodeNote": "TODO: the server writes the same sentence for the terminal",
     "settings.ownerKey.intro": "TODO: needs a button that signs out every browser",
-    "settings.ownerKey.removedRequireAuth": "TODO: needs a question before the key is removed",
 }
 
 #: Running text in which a command's name follows the word localm.
