@@ -235,7 +235,7 @@ def test_archiving_episodes_keeps_earlier_ones_while_the_archive_is_replaced(
     store.archive_path.parent.mkdir(parents=True, exist_ok=True)
     store.archive_path.write_text('{"id": "earlier"}\n', encoding="utf-8")
     _refuse(monkeypatch, store.archive_path, 3)
-    assert store._archive([Episode(task="later")], "test") is True
+    store._archive([Episode(task="later")], "test")
     text = _REAL_READ_TEXT(store.archive_path, encoding="utf-8")
     assert "earlier" in text and "later" in text
 

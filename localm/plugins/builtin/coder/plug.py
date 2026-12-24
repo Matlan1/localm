@@ -2128,6 +2128,20 @@ async def _episode_op(fn):
             500, f"Episode store operation failed: {type(e).__name__}: {e}") from e
 
 
+async def _episode_change(fn):
+    """``_episode_op`` for one that leaves the lessons as they were when their files
+    cannot be read or written: a 503 that says so."""
+    from localm.plugins.coder.episodes import NOT_WRITTEN
+
+    def _run():
+        try:
+            return fn()
+        except OSError as e:
+            raise HTTPException(503, NOT_WRITTEN) from e
+
+    return await _episode_op(_run)
+
+
 @_safe_router.get("/api/coder/episodes")
 async def coder_episodes(request: Request, cwd: str = ""):
     """The episodic-memory lessons stored for *cwd*: the CLI's ``--episodes``.
@@ -2219,16 +2233,10 @@ async def coder_episode_forget(episode_id: str, request: Request,
     def _forget():
         from localm.plugins.coder.episodes import EpisodeStore
         store = EpisodeStore(root)
-        if store.forget(episode_id):
-            return
-        if not store.last_archive_ok:
-            raise HTTPException(
-                503, "Nothing was changed: the lesson stays, because LocaLM could "
-                     "not save a copy of it first. Another program may keep the file "
-                     "open, or the disk may be full. Try again.")
-        raise HTTPException(404, f"No episode with id {episode_id}")
+        if not store.forget(episode_id):
+            raise HTTPException(404, f"No episode with id {episode_id}")
 
-    await _episode_op(_forget)
+    await _episode_change(_forget)
     return {"forgotten": episode_id, "recoverable": True, "warning": None}
 
 
@@ -2261,7 +2269,7 @@ async def coder_episode_restore(episode_id: str, request: Request,
             "archive_updated": store.last_restore_archive_ok,
         }
 
-    out = await _episode_op(_restore)
+    out = await _episode_change(_restore)
     notes = []
     if not out["archive_updated"]:
         notes.append("The lesson is live again, but the archive could not be "
@@ -2351,12 +2359,9 @@ async def coder_episodes_consolidate(request: Request, req: EpisodeTargetRequest
                 backend.chat([{"role": "user", "content": prompt}],
                              max_tokens=1024) or "")
 
-        rep = consolidate(EpisodeStore(root), complete=_complete)
-        if rep.get("warning"):
-            raise HTTPException(503, rep["warning"])
-        return rep
+        return consolidate(EpisodeStore(root), complete=_complete)
 
-    return await _episode_op(_consolidate)
+    return await _episode_change(_consolidate)
 
 
 class HooksTrustRequest(BaseModel):

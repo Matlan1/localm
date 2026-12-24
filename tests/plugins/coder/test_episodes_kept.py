@@ -15,7 +15,8 @@ import pytest
 
 from localm import jsonl
 from localm.plugins.coder import episodes as ep_mod
-from localm.plugins.coder.episodes import Episode, EpisodeStore, consolidate
+from localm.plugins.coder.episodes import (NOT_WRITTEN, Episode, EpisodeStore,
+                                           consolidate)
 
 MERGED = '{"summary": "m", "what_worked": "", "what_failed": "", "lesson": "both"}'
 
@@ -36,6 +37,19 @@ def _lessons(store):
 def _block(store):
     """Every write of the file of dropped lessons fails: a folder is in its place."""
     store.archive_path.mkdir(parents=True)
+
+
+@pytest.fixture
+def no_rewrite(monkeypatch, store):
+    """The log can be added to but not replaced, as while another program has it open."""
+    real = ep_mod.write_lines
+
+    def refused(path, lines):
+        if path == store.path:
+            raise PermissionError(13, "Access is denied")
+        real(path, lines)
+
+    return lambda: monkeypatch.setattr(ep_mod, "write_lines", refused)
 
 
 def test_a_full_log_keeps_every_lesson_until_a_copy_can_be_written(store, monkeypatch):
@@ -65,9 +79,32 @@ def test_the_same_lesson_again_keeps_the_first_without_a_copy(store):
 def test_forget_keeps_the_lesson_without_a_copy(store):
     ep = store.add(_ep("one"))
     _block(store)
-    assert store.forget(ep.id) is False and store.last_archive_ok is False
-    assert _lessons(store) == ["one"]
-    assert store.forget("unknown") is False and store.last_archive_ok is True
+    with pytest.raises(OSError):
+        store.forget(ep.id)
+    assert _lessons(store) == ["one"] and store.forget("unknown") is False
+
+
+def test_a_lesson_is_not_listed_as_dropped_while_it_is_still_in_the_log(
+        store, no_rewrite, monkeypatch):
+    ep = store.add(_ep("one"))
+    with monkeypatch.context():
+        no_rewrite()
+        with pytest.raises(OSError):
+            store.forget(ep.id)
+    assert _lessons(store) == ["one"] and store.forgotten() == []
+    monkeypatch.undo()
+    assert store.forget(ep.id) is True
+    assert _lessons(store) == [] and [r["lesson"] for r in store.forgotten()] == ["one"]
+
+
+def test_a_new_lesson_is_saved_while_the_log_cannot_be_replaced(store, no_rewrite,
+                                                                monkeypatch):
+    monkeypatch.setattr(ep_mod, "_MAX_EPISODES", 1)
+    store.add(_ep("one"))
+    no_rewrite()
+    store.add(_ep("two"))
+    assert _lessons(store) == ["one", "two"] and store.forgotten() == []
+    assert store.last_archive_ok is False and store.last_evicted == []
 
 
 def test_a_merge_changes_nothing_without_a_copy(store):
@@ -75,10 +112,21 @@ def test_a_merge_changes_nothing_without_a_copy(store):
     store.add(_ep("retry using exponential backoff"))
     before = store.path.read_bytes()
     _block(store)
-    rep = consolidate(store, complete=lambda p: MERGED)
-    assert rep["groups"] == 1 and rep["merged"] == rep["replaced"] == rep["archived"] == 0
-    assert "Nothing was merged" in rep["warning"]
+    with pytest.raises(OSError):
+        consolidate(store, complete=lambda p: MERGED)
     assert store.path.read_bytes() == before
+
+
+def test_a_merged_lesson_never_takes_the_id_of_an_original(store):
+    """Also when the model gives the newest one back word for word."""
+    a = store.add(_ep("retry with exponential backoff", ts=1000.0))
+    b = store.add(_ep("retry using exponential backoff", ts=2000.0))
+    consolidate(store, complete=lambda p: json.dumps({"lesson": b.lesson}))
+    merged = store.all()[0]
+    assert merged.id not in (a.id, b.id)
+    assert {r["id"] for r in store.forgotten()} == {a.id, b.id}
+    store.restore(b.id)
+    assert {e.id for e in store.all()} == {merged.id, b.id}
 
 
 def test_a_merge_leaves_a_group_alone_that_lost_a_lesson_meanwhile(store):
@@ -102,8 +150,8 @@ def test_the_terminal_says_that_nothing_was_changed(store, tmp_path, monkeypatch
     with pytest.raises(SystemExit) as end:
         _main._handle_episode_flags(tmp_path, False, False, forget_episode_id=ep.id)
     err = capsys.readouterr().err
-    assert end.value.code == 3 and "Nothing was changed" in err
-    assert str(store.archive_path) in err
+    assert end.value.code == 3 and NOT_WRITTEN in err
+    assert str(store.path.parent) in err
 
 
 @pytest.mark.parametrize("damaged", [b'{"task": "bad \xff byte", "lesson": "x"}',
@@ -139,10 +187,15 @@ def test_fields_of_a_newer_version_survive_every_step(store):
     assert json.loads(jsonl.read_lines(store.path)[-1])["rating"] == 4
 
 
-def test_a_lesson_with_half_an_emoji_is_saved(store):
-    store.add(_ep("half \ud83d here"))
-    store.add(_ep("whole"))
-    assert _lessons(store) == ["half \ud83d here", "whole"]
+def test_a_lesson_with_half_an_emoji_can_be_saved_and_shown(store):
+    ep = store.add(_ep("half \ud83d here, whole \ud83d\ude00"))
+    assert ep.lesson == "half \ufffd here, whole \U0001f600"
+    assert _lessons(store) == [ep.lesson]
+    store.path.write_text(json.dumps({"task": "older", "lesson": "x \ud83d"}) + "\n",
+                          encoding="utf-8")
+    assert _lessons(store) == ["x \ufffd"]
+    store.forget(store.all()[0].id)
+    json.dumps(store.forgotten(), ensure_ascii=False).encode("utf-8")
 
 
 # ------------------------------------------------- the end of the file

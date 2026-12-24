@@ -21,6 +21,7 @@ helpers below.
 
 from __future__ import annotations
 
+import contextlib
 import sys
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -796,40 +797,31 @@ def _run_doctor(work_dir: Path, model, url, api_key, native_tools, port,
         sys.exit(1)
 
 
-def _handle_episode_flags(work_dir: Path, show_episodes: bool,
-                          forget_episodes: bool, forget_episode_id=None,
-                          show_archive: bool = False,
-                          restore_episode_id=None) -> bool:
-    """Inspect or edit the episodic memory for *work_dir*, returning True if a flag
-    was handled (so main can exit). No model/server needed - the user can always
-    see, prune, and recover what the coder remembers. Split out of main."""
-    if not (show_episodes or forget_episodes or forget_episode_id
-            or show_archive or restore_episode_id):
-        return False
-    from localm.plugins.coder.episodes import EpisodeStore
-    store = EpisodeStore(work_dir)
+@contextlib.contextmanager
+def _lessons_written(work_dir: Path):
+    """A change of the lessons of *work_dir* that could not be written ends with one
+    plain message and exit code 3."""
+    from localm.plugins.coder.episodes import NOT_WRITTEN, EpisodeStore
+    try:
+        yield
+    except OSError as e:
+        click.echo(f"{NOT_WRITTEN}\nFolder: {EpisodeStore(work_dir).path.parent}\n"
+                   f"Reason: {e}", err=True)
+        sys.exit(3)
 
-    if forget_episodes:
-        store.clear()
-        click.echo(f"Cleared episodic memory for {work_dir} (archive included).")
-        return True
 
+def _change_one_episode(work_dir: Path, store, forget_episode_id,
+                        restore_episode_id) -> None:
+    """``--forget-episode`` or ``--restore-episode``."""
     if forget_episode_id:
         if store.forget(forget_episode_id):
             click.echo(f"Forgot episode {forget_episode_id} (archived; restore it "
                        f"with --restore-episode {forget_episode_id}).")
-        elif not store.last_archive_ok:
-            click.echo(
-                f"Nothing was changed: episode {forget_episode_id} stays, because "
-                f"LocaLM could not save a copy of it first, in {store.archive_path}. "
-                f"Another program may keep that file open, or the disk may be full. "
-                f"Try again.", err=True)
-            sys.exit(3)
         else:
             click.echo(f"No episode with id {forget_episode_id} for {work_dir}.",
                        err=True)
             sys.exit(1)
-        return True
+        return
 
     if restore_episode_id:
         ep = store.restore(restore_episode_id)
@@ -855,6 +847,29 @@ def _handle_episode_flags(work_dir: Path, show_episodes: bool,
         else:
             click.echo(f"No archived episode with id {restore_episode_id}.", err=True)
             sys.exit(1)
+
+
+def _handle_episode_flags(work_dir: Path, show_episodes: bool,
+                          forget_episodes: bool, forget_episode_id=None,
+                          show_archive: bool = False,
+                          restore_episode_id=None) -> bool:
+    """Inspect or edit the episodic memory for *work_dir*, returning True if a flag
+    was handled (so main can exit). No model/server needed - the user can always
+    see, prune, and recover what the coder remembers. Split out of main."""
+    if not (show_episodes or forget_episodes or forget_episode_id
+            or show_archive or restore_episode_id):
+        return False
+    from localm.plugins.coder.episodes import EpisodeStore
+    store = EpisodeStore(work_dir)
+
+    if forget_episodes:
+        store.clear()
+        click.echo(f"Cleared episodic memory for {work_dir} (archive included).")
+        return True
+
+    if forget_episode_id or restore_episode_id:
+        with _lessons_written(work_dir):
+            _change_one_episode(work_dir, store, forget_episode_id, restore_episode_id)
         return True
 
     if show_archive:
@@ -901,13 +916,11 @@ def _run_episode_consolidation(work_dir: Path, backend) -> None:
                                         max_tokens=1024) or "")
 
     store = EpisodeStore(work_dir)
-    rep = consolidate(store, complete=_complete)
+    with _lessons_written(work_dir):
+        rep = consolidate(store, complete=_complete)
     if not rep.get("groups"):
         click.echo("Nothing to consolidate: no related lessons found.")
         return
-    if rep.get("warning"):
-        print_warning(rep["warning"])
-        sys.exit(3)
     click.echo("Consolidated %d group(s): %d lesson(s) merged into %d, %d archived "
                "(restore any with --restore-episode)."
                % (rep["groups"], rep["replaced"], rep["merged"], rep["archived"]))

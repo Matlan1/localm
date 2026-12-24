@@ -236,14 +236,14 @@ def test_forget_then_restore_round_trips(tmp_path, monkeypatch):
 
 def test_forget_changes_nothing_when_the_copy_cannot_be_written(tmp_path, monkeypatch):
     app, proj, owner = _owner(tmp_path, monkeypatch)
-    from localm.plugins.coder.episodes import EpisodeStore
+    from localm.plugins.coder.episodes import NOT_WRITTEN, EpisodeStore
     with TestClient(app) as client:
         ep = _seed(proj, "unarchivable")
         store = EpisodeStore(Path(proj))
         store.archive_path.mkdir()
         r = client.post("/api/coder/episodes/%s/forget" % ep.id, headers=owner,
                         json={"cwd": str(proj)})
-        assert r.status_code == 503 and "Nothing was changed" in r.json()["detail"]
+        assert r.status_code == 503 and r.json()["detail"] == NOT_WRITTEN
         assert [e.id for e in store.all()] == [ep.id]
 
 
