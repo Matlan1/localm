@@ -8,12 +8,14 @@ Every string of the server's code goes through the list the page swaps with
 import ast
 import json
 import re
+import urllib.error
 from pathlib import Path
 
 import pytest
 
 from localm import settings_schema
 from localm.config import NET_OFF_DOWNLOAD_REMEDY, NET_OFF_REMEDY, NET_OFF_UPDATE_REMEDY, net_off_lead
+from localm.setup_llama import download
 from tests.test_page_texts_name_no_command import CATALOGS, COMMANDS, STATIC, command_in
 from tests.test_settings_section_placement import GROUP_PLACEMENT, MEDIA_GROUP
 
@@ -217,6 +219,26 @@ def test_every_reason_of_a_failed_installation_has_the_words_of_the_page():
                     raw.append(f"{name}: {versions[0]}")
     assert seen > 25
     assert not raw, f"write these in static/app/remedies.js under reasons: {raw}"
+
+
+@pytest.mark.parametrize("code", [403, 404, 410, 418, 503])
+def test_every_answer_of_the_download_server_has_the_words_of_the_page(code):
+    for url in ("https://github.com/o/r/releases/download/b1/a.zip",
+                f"https://github.com/o/r/releases/download/{download._PINNED_TAG}/a.zip", "https://a.b/c.zip"):
+        said = download._http_error_message(url, urllib.error.HTTPError(url, code, "Reason", {}, None))
+        rest = swapped(said)
+        for _, pattern in REASONS:
+            rest = pattern.sub("", rest)
+        assert not re.search(r"[a-z]{3}", rest), rest
+
+
+def test_every_line_of_progress_is_one_the_installer_prints():
+    printed = [_COLOURS.sub("", line) for path in (ROOT / "localm" / "setup_llama").glob("*.py")
+               for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+               if isinstance(node, ast.Call) and ast.unparse(node.func).endswith(("print", "echo")) and node.args
+               for line in (text_of(node.args[0], SAMPLES[0]) or "").split("\n")]
+    unused = [start for start in REMEDIES["progress"] if not any(line.strip().startswith(start.strip()) for line in printed)]
+    assert not unused, f"no line begins with: {unused}"
 
 
 @pytest.mark.parametrize("lang", sorted(CATALOGS))

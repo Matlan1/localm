@@ -9,7 +9,7 @@
 import { recordGuiError, setGuiErrorAuth } from "./client-log.js";
 import { t, tOr } from "./i18n.js";
 import { I18N_EN } from "./i18n-en.js";
-import { pageText } from "./remedies.js";
+import { isProgress, pageText } from "./remedies.js";
 
 export const $ = (id) => document.getElementById(id);
 
@@ -2275,9 +2275,9 @@ export function createJobPreview(mountId) {
 }
 
 /** Add *line* of a job's output to *tail*, its last six lines, which stand as the reason when
- *  the job fails. Left out: blank lines and the records of localm's own log. */
+ *  the job fails. Left out: blank lines, the records of localm's own log and lines that only tell how far it is. */
 export function keepReason(tail, line) {
-  if (!line || !line.trim() || /^(?:DEBUG|INFO|WARNING|ERROR|CRITICAL)\s+localm\b/.test(line)) return;
+  if (!line || !line.trim() || /^(?:DEBUG|INFO|WARNING|ERROR|CRITICAL)\s+localm\b/.test(line) || isProgress(line)) return;
   tail.push(line.trim());
   if (tail.length > 6) tail.shift();
 }

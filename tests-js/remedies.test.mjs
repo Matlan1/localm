@@ -23,7 +23,7 @@ async function page(lang = "en", may = ALL, network_bind = false) {
   const { window } = loadApp();
   window.fetch = (url) => Promise.resolve({ ok: true, status: 200, text: async () => "",
     json: async () => LANGS[(/i18n\/(\w+)\.json/.exec(String(url)) || [])[1]] || {} });
-  await runScript(window, `window.__p = { applyLanguage, checkText, jobStatusWord, pageText, reasonText, REMEDIES, setRights, toast, showInlineError,
+  await runScript(window, `window.__p = { applyLanguage, checkText, jobStatusWord, keepReason, pageText, reasonText, REMEDIES, setRights, toast, showInlineError,
     streamJob, pageInferenceError, t };`);
   if (lang !== "en") await window.__p.applyLanguage(lang);
   window.__p.setRights({ may, network_bind });
@@ -97,6 +97,28 @@ for (const lang of Object.keys(LANGS)) {
     for (const word of ["failed", "cancelled"]) assert.equal(p.jobStatusWord(word), p.t(`jobLog.status.${word}`));
   });
 }
+
+const BUILD_MISSING = [
+  "Pinned llama.cpp b1 - setup-llama and localm update will keep this build until you run localm setup-llama --tag default",
+  "Backend: vulkan  (universal GPU build (AMD/NVIDIA/Intel via the display driver))",
+  "Could not verify release asset list; using unverified URL: https://a.b/x.zip",
+  "If download fails, pass --from <build dir> or --url <archive>.",
+  "Warning: this release asset publishes no checksum, so the download's integrity is not cryptographically verified. Pass --sha256 <hex> to pin one.",
+  "Downloading https://a.b/x.zip",
+  "  12%  (3 MB)",
+  "Provisioning vulkan failed: the server has no file at https://a.b/x.zip (HTTP 404: Not Found): the release tag or the archive named in it does not exist. Retrying will not help: check the tag you asked for against the project's published releases, or run 'localm setup-llama --tag default' for localm's confirmed build. To install without this download, provision from a local build with 'localm setup-llama --from <build-dir>' or '--url <archive-url>'.",
+  "The llama.cpp pin is back to what it was before.",
+];
+
+test("the reason of a failed runtime begins at the failure, not at the lines before it", async () => {
+  const { __p: p } = await page("de");
+  const tail = [];
+  for (const line of BUILD_MISSING) p.keepReason(tail, line);
+  assert.deepEqual(tail, BUILD_MISSING.slice(-2));
+  const said = p.reasonText(tail), [first, gone] = [p.t("why.notInstalled"), p.t("why.noFile", { any: "https://a.b/x.zip" })].map((s) => s.replace(/\.$/, ""));
+  assert.ok(said.startsWith(`${first}: ${gone}: ${p.t("why.noSuchBuild")}`), said);
+  assert.ok(said.endsWith(p.t("why.pinBack")) && !/--|localm |HTTP/.test(said), said);
+});
 
 const SAID = [
   ["CUDA did not load here. Fix the cause and retry with: localm setup-llama --backend cuda --force - or provide your own build with --from <build dir>. See docs/gpu-setup.md.",

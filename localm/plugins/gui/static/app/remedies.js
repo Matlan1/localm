@@ -366,6 +366,29 @@ export const REMEDIES = {
     { "to": "said.onlyTrusted", "says": [
       "Only do that for a model you obtained from a source you trust"] }
   ],
+  "progress": [
+    "Could not verify release asset list",
+    "If download fails, pass --from",
+    "Warning: this ",
+    "Warning: Custom URL download is unverified",
+    "Downloading ",
+    "Fetching",
+    "Backend: ",
+    "CUDA build: ",
+    "CUDA runtime: ",
+    "CPU backend: ",
+    "ROCm libraries: ",
+    "Adding AMD's ROCm ",
+    "Bundling ",
+    "Note: ",
+    "Pinned llama.cpp ",
+    "Now tracking upstream's newest",
+    "Back to localm's confirmed build",
+    "Rolling back the ",
+    "Trying ",
+    "Replacing ",
+    "Re-downloading the ",
+    "Upgrading the "],
   "reasons": [
     { "to": "why.notInstalled", "says": [
       "Provisioning {backend} failed",
@@ -432,6 +455,20 @@ export const REMEDIES = {
       "download stalled (no data for {any}s, after {any} of {any} bytes) - the connection was interrupted or throttled. Retry on a stable network"] },
     { "to": "why.brokeOff", "says": [
       "the connection was interrupted after {any} of {any} bytes ({why}) - this looks like a dropped or flaky connection, not a blocked download. Retry"] },
+    { "to": "why.noFile", "says": [
+      "the server has no file at {any} (HTTP {any})"] },
+    { "to": "why.fileMoved", "says": [
+      "the file does not exist there (it may have been moved or removed), so retrying will not help"] },
+    { "to": "why.notAllowed", "says": [
+      "the server, or a proxy on the way, refused the download of {any} (HTTP {any}): access is denied, which a corporate network filter often causes, so retrying will not help until that changes"] },
+    { "to": "why.serverBusy", "says": [
+      "the server could not serve {any} right now (HTTP {any}): this is on the server's side, not your connection. Retry in a while"] },
+    { "to": "why.noArchive", "says": [
+      "the server answered HTTP {any} for {any} instead of the archive. Check the address"] },
+    { "to": "why.pinBack", "says": [
+      "The llama.cpp pin is back to what it was before"] },
+    { "to": "why.pinNotBack", "says": [
+      "Could not put the llama.cpp pin back"] },
     { "to": "why.noSuchBuild", "says": [
       "the release tag or the archive named in it does not exist. Retrying will not help: check the tag you asked for against the project's published releases"] },
     { "to": "why.buildGone", "says": [
@@ -702,6 +739,11 @@ function _swap(text, patterns) {
     });
   }
   return out;
+}
+
+/** Whether *line* of a job's output only tells how far it is, so it is no reason when the job fails. */
+export function isProgress(line) {
+  return /^\s*\d+%/.test(line) || REMEDIES.progress.some((start) => line.trim().startsWith(start));
 }
 
 /** The last *lines* of a failed installation of the runtime or of ComfyUI, as the server wrote
