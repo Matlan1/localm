@@ -323,12 +323,12 @@ def _report_globals(report: ScanReport, path: Path, names: set) -> None:
     if runs:
         report.findings.append(Finding(
             "pickle-runs-code", SEVERITY_HIGH,
-            f"{path.name}: unpickling it would call {', '.join(map(from_file, runs[:5]))}"))
+            f"{path.name}: unpickling it would call {', '.join(from_file(run, True) for run in runs[:5])}"))
     elif unsafe:
         report.findings.append(Finding(
             "pickle-unknown-global", SEVERITY_MEDIUM,
             f"{path.name}: it refers to more than tensors and plain values "
-            f"({', '.join(from_file(f'{m}.{n}') for m, n in unsafe[:5])})"))
+            f"({', '.join(from_file(f'{m}.{n}', True) for m, n in unsafe[:5])})"))
 
 
 def _scan_legacy(report: ScanReport, path: Path) -> None:

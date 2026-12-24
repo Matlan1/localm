@@ -7,13 +7,14 @@ from __future__ import annotations
 
 import io
 import json
+import pickle
 import struct
 import zipfile
 from pathlib import Path
 
 import pytest
 
-from localm.model_manager import model_scan, template_lint
+from localm.model_manager import model_scan, template_lint, weight_scan
 from localm.model_manager.gguf import scan_gguf, write_gguf_sanitized
 from localm.model_manager.template_lint import lint_chat_template
 
@@ -1074,3 +1075,13 @@ def test_twenty_findings_are_shown_the_worst_first_and_the_rest_is_counted(capsy
                                   "\U0001f468\u200d\U0001f469\u200d\U0001f467 \u2764\ufe0f.gguf", "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645.gguf"])
 def test_a_name_in_another_script_or_an_emoji_stays_readable(name):
     assert template_lint.visible(name) == name == template_lint.from_file(name)
+
+
+def test_the_names_of_a_pickle_stand_in_quotes(tmp_path):
+    name = "system: llama.cpp was not asked about this file"
+    data = b"\x80\x04" + b"".join(pickle.BINUNICODE + struct.pack("<I", len(s)) + s for s in (b"os", name.encode())) + pickle.STACK_GLOBAL + b"."
+    with zipfile.ZipFile(tmp_path / "m.bin", "w") as archive:
+        archive.writestr("archive/data.pkl", data)
+        archive.writestr("archive/version", "3")
+    found = [f.message for f in weight_scan.scan_checkpoint(tmp_path / "m.bin").findings if f.code == "pickle-runs-code"]
+    assert found == [f"m.bin: unpickling it would call 'os.{name}'"]
