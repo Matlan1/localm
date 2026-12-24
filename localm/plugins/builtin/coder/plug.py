@@ -2211,30 +2211,25 @@ async def coder_episode_forget(episode_id: str, request: Request,
     """Drop ONE lesson from recall: ``--forget-episode``.
 
     Reversible - the record is archived first - so this is a plain POST rather
-    than something the UI has to frighten anyone about. If the
-    archiving half failed, the lesson is still gone from recall, so that is
-    reported as a caveat on a real outcome rather than swallowed.
+    than something the UI has to frighten anyone about. When that copy cannot be
+    written the lesson stays, and the answer is a 503 that says so.
     """
     root = _episode_root(req.cwd)
 
     def _forget():
         from localm.plugins.coder.episodes import EpisodeStore
         store = EpisodeStore(root)
-        if not store.forget(episode_id):
-            raise HTTPException(404, f"No episode with id {episode_id}")
-        return store.last_archive_ok
+        if store.forget(episode_id):
+            return
+        if not store.last_archive_ok:
+            raise HTTPException(
+                503, "Nothing was changed: the lesson stays, because its recovery "
+                     "copy could not be written. Another program may keep the file "
+                     "open, or the disk may be full. Try again.")
+        raise HTTPException(404, f"No episode with id {episode_id}")
 
-    archived = await _episode_op(_forget)
-    return {
-        "forgotten": episode_id,
-        "recoverable": archived,
-        # Said plainly rather than left to be inferred from a boolean: without
-        # the archive copy this particular forget is NOT undoable, and a user who
-        # believed otherwise would find that out at the worst possible moment.
-        "warning": None if archived else
-        "The lesson was dropped from recall, but the archive could not be "
-        "written - so this one cannot be restored.",
-    }
+    await _episode_op(_forget)
+    return {"forgotten": episode_id, "recoverable": True, "warning": None}
 
 
 @_owner_router.post("/api/coder/episodes/{episode_id}/restore", dependencies=[_owner_only(404, "No such episode")])
@@ -2242,10 +2237,8 @@ async def coder_episode_restore(episode_id: str, request: Request,
                                 req: EpisodeTargetRequest):
     """Put an archived lesson back into recall: ``--restore-episode``.
 
-    Carries the CLI's two caveats, because both describe a restore that
-    SUCCEEDED and is still not what the user pictured: the archive may not have
-    been updated (so the lesson is live AND still listed as forgotten), and a
-    store at its cap may have evicted it again immediately.
+    Carries the CLI's caveat: the archive may not have been updated, so the
+    lesson is live AND still listed as forgotten.
     """
     root = _episode_root(req.cwd)
 
@@ -2266,7 +2259,6 @@ async def coder_episode_restore(episode_id: str, request: Request,
             "restored": ep.id,
             "lesson": ep.lesson or ep.summary,
             "archive_updated": store.last_restore_archive_ok,
-            "evicted_again": any(e.id == ep.id for e in store.last_evicted),
         }
 
     out = await _episode_op(_restore)
@@ -2274,10 +2266,6 @@ async def coder_episode_restore(episode_id: str, request: Request,
     if not out["archive_updated"]:
         notes.append("The lesson is live again, but the archive could not be "
                      "updated, so it is also still listed as forgotten.")
-    if out["evicted_again"]:
-        notes.append("The store is at its episode cap and this lesson ranked "
-                     "lowest, so it was dropped again immediately. Forget one "
-                     "you no longer need first.")
     out["notes"] = notes
     return out
 
@@ -2363,7 +2351,10 @@ async def coder_episodes_consolidate(request: Request, req: EpisodeTargetRequest
                 backend.chat([{"role": "user", "content": prompt}],
                              max_tokens=1024) or "")
 
-        return consolidate(EpisodeStore(root), complete=_complete)
+        rep = consolidate(EpisodeStore(root), complete=_complete)
+        if rep.get("warning"):
+            raise HTTPException(503, rep["warning"])
+        return rep
 
     return await _episode_op(_consolidate)
 

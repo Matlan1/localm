@@ -818,6 +818,13 @@ def _handle_episode_flags(work_dir: Path, show_episodes: bool,
         if store.forget(forget_episode_id):
             click.echo(f"Forgot episode {forget_episode_id} (archived; restore it "
                        f"with --restore-episode {forget_episode_id}).")
+        elif not store.last_archive_ok:
+            click.echo(
+                f"Nothing was changed: episode {forget_episode_id} stays, because its "
+                f"recovery copy could not be written to {store.archive_path}. Another "
+                f"program may keep that file open, or the disk may be full. Try "
+                f"again.", err=True)
+            sys.exit(3)
         else:
             click.echo(f"No episode with id {forget_episode_id} for {work_dir}.",
                        err=True)
@@ -834,13 +841,6 @@ def _handle_episode_flags(work_dir: Path, show_episodes: bool,
                     "Note: the archive could not be updated, so this lesson is "
                     "also still listed by --episodes-archive. Re-run this command "
                     "once the archive is writable to tidy that up.", err=True)
-            if any(e.id == ep.id for e in store.last_evicted):
-                # It came back and went straight out again at the cap.
-                click.echo(
-                    "Note: the store is at its episode cap and this lesson ranked "
-                    "lowest, so it was dropped again immediately (a recovery copy "
-                    "was kept). Forget a lesson you no longer need first, with "
-                    "--forget-episode.", err=True)
         elif not store.last_forgotten_ok:
             # The archive EXISTS but could not be read, so no-such-id cannot be
             # claimed: the episode may still be in there, recoverable.
@@ -905,14 +905,15 @@ def _run_episode_consolidation(work_dir: Path, backend) -> None:
     if not rep.get("groups"):
         click.echo("Nothing to consolidate: no related lessons found.")
         return
+    if rep.get("warning"):
+        print_warning(rep["warning"])
+        sys.exit(3)
     click.echo("Consolidated %d group(s): %d lesson(s) merged into %d, %d archived "
                "(restore any with --restore-episode)."
                % (rep["groups"], rep["replaced"], rep["merged"], rep["archived"]))
     if rep.get("skipped"):
         click.echo("%d group(s) left untouched (the model returned no usable merge)."
                    % rep["skipped"])
-    if rep.get("warning"):
-        print_warning(rep["warning"])
 
 
 def _detect_verify(work_dir: Path, language_context=None):
