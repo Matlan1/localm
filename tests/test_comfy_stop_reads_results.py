@@ -16,7 +16,7 @@ from localm.media import comfy_client
 
 @pytest.fixture
 def comfy():
-    statuses = {"/interrupt": 200, "/queue": 200, "/free": 200}
+    statuses = {"/api/interrupt": 200, "/api/queue": 200, "/api/free": 200}
     posted: list[str] = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -32,7 +32,7 @@ def comfy():
             self.wfile.write(raw)
 
         def do_GET(self):
-            self._send(200 if self.path == "/system_stats" else 404)
+            self._send(200 if self.path == "/api/system_stats" else 404)
 
         def do_POST(self):
             length = int(self.headers.get("Content-Length") or 0)
@@ -52,10 +52,10 @@ def comfy():
 
 def test_stop_reports_failure_when_the_interrupt_is_refused(comfy):
     url, statuses, posted = comfy
-    statuses["/interrupt"] = 500
+    statuses["/api/interrupt"] = 500
     ok, message = comfy_client.stop_comfy(url)
     assert ok is False, message
-    assert "/interrupt" in posted
+    assert "/api/interrupt" in posted
     assert "did not accept" in message
     assert "Aborted" not in message
     assert "left running" in message
@@ -65,7 +65,7 @@ def test_stop_reports_the_abort_and_the_freed_vram_when_both_succeed(comfy):
     url, _statuses, posted = comfy
     ok, message = comfy_client.stop_comfy(url)
     assert ok is True, message
-    assert "/interrupt" in posted and "/free" in posted
+    assert "/api/interrupt" in posted and "/api/free" in posted
     assert "Aborted the in-flight render" in message
     assert "Freed its VRAM" in message
     assert "left running" in message
@@ -73,7 +73,7 @@ def test_stop_reports_the_abort_and_the_freed_vram_when_both_succeed(comfy):
 
 def test_stop_says_vram_was_not_freed_when_free_fails(comfy):
     url, statuses, _posted = comfy
-    statuses["/free"] = 404
+    statuses["/api/free"] = 404
     ok, message = comfy_client.stop_comfy(url)
     assert ok is True, message
     assert "did not free its VRAM" in message

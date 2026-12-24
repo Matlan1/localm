@@ -1,0 +1,102 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Every request localm sends to ComfyUI goes to its ``/api`` routes: with the address
+as users enter it, with ``/api`` already at its end, behind a proxy path, and to a
+ComfyUI that has only the routes without the prefix."""
+
+from __future__ import annotations
+
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+
+from localm.media import comfy_client as c
+
+_ROUTES = ("/system_stats", "/object_info", "/queue", "/history", "/free", "/interrupt",
+           "/jobs/p1/cancel")
+
+
+@pytest.fixture
+def comfy(monkeypatch):
+    """A loopback ComfyUI that answers its routes under ``srv.prefix`` only and records
+    every path it is asked for in ``srv.asked``."""
+    monkeypatch.setattr(c, "_unprefixed_urls", set())
+
+    class Handler(BaseHTTPRequestHandler):
+        def _answer(self):
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            srv.asked.append(self.path)
+            known = self.path in {srv.prefix + r for r in _ROUTES}
+            body = json.dumps({"cancelled": True, "queue_running": [], "queue_pending": []}
+                              if known else {}).encode()
+            self.send_response(200 if known else 404)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        do_GET = do_POST = _answer
+
+        def log_message(self, *a):
+            pass
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    srv.prefix, srv.asked = "/api", []
+    srv.url = f"http://127.0.0.1:{srv.server_address[1]}"
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield srv
+    srv.shutdown()
+    srv.server_close()
+
+
+def _use(url) -> list:
+    """What each kind of call answers, in the order of ``_ROUTES``."""
+    return [c._comfy_alive(url), c.comfy_object_info(url) is not None,
+            c._comfy_queue_lists(url, "p1") == (False, False), c.clear_comfy_history(url, "p1"),
+            c.free_comfy_vram(url), c._comfy_post(url, "/interrupt", {}),
+            c.cancel_comfy_prompt(url, "p1")]
+
+
+@pytest.mark.parametrize("entered, prefix", [
+    ("", "/api"), ("/api", "/api"), ("/comfy", "/comfy/api")])
+def test_every_call_goes_to_the_api_routes(comfy, entered, prefix):
+    comfy.prefix = prefix
+    assert _use(comfy.url + entered) == [True] * len(_ROUTES)
+    assert comfy.asked == [prefix + r for r in _ROUTES]
+
+
+def test_a_comfyui_without_api_routes_is_used_without_the_prefix(comfy):
+    comfy.prefix = ""
+    assert _use(comfy.url) == [True] * len(_ROUTES)
+    assert comfy.asked == ["/api/system_stats", *_ROUTES]
+
+
+def test_a_comfyui_that_loses_its_old_routes_is_asked_under_api_again(comfy):
+    comfy.prefix = ""
+    assert c._comfy_alive(comfy.url)
+    comfy.prefix = "/api"
+    assert c._comfy_alive(comfy.url)
+    comfy.asked.clear()
+    assert c.comfy_object_info(comfy.url) is not None
+    assert comfy.asked == ["/api/object_info"]
+
+
+def test_a_server_that_is_no_comfyui_is_not_reachable(comfy):
+    comfy.prefix = "/elsewhere"
+    assert c._comfy_alive(comfy.url) is False
+    assert c.comfy_failure_detail(comfy.url) == "it answers HTTP 404"
+    assert c._unprefixed_urls == set()
+
+
+def test_no_request_is_built_past_the_route_function():
+    """The generation calls (``/prompt``, ``/view``, ``/upload/image``) are not driven
+    above; this reads that they build no address by hand."""
+    import ast
+    import inspect
+    names = {"api_url", "url", "base"}
+    by_hand = [ast.unparse(n) for n in ast.walk(ast.parse(inspect.getsource(c)))
+               if isinstance(n, ast.JoinedStr) and len(n.values) > 1
+               and isinstance(n.values[0], ast.FormattedValue)
+               and getattr(n.values[0].value, "id", "") in names
+               and isinstance(n.values[1], ast.Constant) and str(n.values[1].value).startswith("/")]
+    assert by_hand == ["f'{url}/models/unload'"], by_hand

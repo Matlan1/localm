@@ -348,7 +348,7 @@ def comfy_object_info(api_url: str, timeout: float = 10.0) -> Optional[dict]:
     """ComfyUI's full ``/object_info`` map ``{class_type: spec}``, or None when it
     cannot be fetched or parsed (so the caller treats preflight as best-effort)."""
     try:
-        with _comfy_urlopen(f"{api_url}/object_info", timeout=timeout) as resp:
+        with _comfy_urlopen(_comfy_route(api_url, "/object_info"), timeout=timeout) as resp:
             data = json.loads(resp.read().decode("utf-8", "replace"))
         return data if isinstance(data, dict) else None
     except Exception:
@@ -794,6 +794,43 @@ def _comfy_urlopen(req_or_url, *, timeout=None):
 
 _COMFY_LOOPBACK_DEFAULT = "http://127.0.0.1:8188"
 
+# Addresses whose ComfyUI serves its routes only without the /api prefix, as
+# _open_system_stats found out.
+_unprefixed_urls: set[str] = set()
+
+
+def _comfy_route(api_url: str, path: str) -> str:
+    """The URL of ComfyUI's route *path* (``/prompt``) at *api_url*: under ``/api``,
+    but not when *api_url* already ends with it or is in ``_unprefixed_urls``."""
+    base = api_url.rstrip("/")
+    prefix = "" if base.endswith("/api") or base in _unprefixed_urls else "/api"
+    return f"{base}{prefix}{path}"
+
+
+def _open_system_stats(api_url: str, timeout: float):
+    """The open response of ``GET /system_stats`` at *api_url*. A 404 is asked again
+    with the ``/api`` prefix left out, or put back, and the form that answers is used
+    for every later request to *api_url*. Raises what ``_comfy_urlopen`` raises."""
+    base = api_url.rstrip("/")
+    try:
+        return _comfy_urlopen(_comfy_route(base, "/system_stats"), timeout=timeout)
+    except urllib.error.HTTPError as e:
+        if e.code != 404 or base.endswith("/api"):
+            raise
+        prefixed = base not in _unprefixed_urls
+        try:
+            response = _comfy_urlopen(
+                f"{base}{'' if prefixed else '/api'}/system_stats", timeout=timeout)
+        except Exception:
+            raise e from None
+    from localm.debuglog import logger
+    if prefixed:
+        _unprefixed_urls.add(base)
+        logger.info("the ComfyUI at %s has no /api routes; using the ones without it", base)
+    else:
+        _unprefixed_urls.discard(base)
+    return response
+
 
 def sanitize_comfy_url(url: str) -> str:
     """Return *url* unless its host is link-local / cloud-metadata (or the guard
@@ -883,7 +920,7 @@ def free_comfy_vram(api_url: Optional[str] = None) -> bool:
     try:
         body = json.dumps({"unload_models": True, "free_memory": True}).encode()
         req = urllib.request.Request(
-            f"{url}/free", data=body,
+            _comfy_route(url, "/free"), data=body,
             headers={"Content-Type": "application/json"}, method="POST",
         )
         with _comfy_urlopen(req, timeout=_FREE_TIMEOUT_S):
@@ -915,7 +952,7 @@ def _comfy_alive(api_url: str, timeout: float = 3.0) -> bool:
     """Quick reachability probe so callers can fail fast with a clear error.
     A refused redirect is remembered for ``_redirect_detail``."""
     try:
-        with _comfy_urlopen(f"{api_url}/system_stats", timeout=timeout):
+        with _open_system_stats(api_url, timeout):
             _last_redirect.pop(api_url, None)
             return True
     except ComfyRedirectRefused as e:
@@ -942,7 +979,7 @@ def comfy_failure_detail(api_url: str, timeout: float = 10.0) -> Optional[str]:
     or ``"it does not answer"`` when nothing usable comes back within *timeout*.
     Never raises."""
     try:
-        with _comfy_urlopen(f"{api_url}/system_stats", timeout=timeout):
+        with _open_system_stats(api_url, timeout):
             return None
     except urllib.error.HTTPError as e:
         return f"it answers HTTP {e.code}"
@@ -1295,7 +1332,7 @@ def comfy_runs_on_amd(api_url: str, timeout: float = 5.0) -> Optional[bool]:
     the reported torch is a ROCm build; False when it reports devices and none is
     AMD; None when the stats cannot be fetched or carry no device list."""
     try:
-        with _comfy_urlopen(f"{api_url}/system_stats", timeout=timeout) as resp:
+        with _open_system_stats(api_url, timeout) as resp:
             stats = json.loads(resp.read().decode("utf-8", "replace"))
     except Exception as e:
         from localm.debuglog import logger
@@ -2784,7 +2821,7 @@ def upload_input(image_path: Path, api_url: str, kind: str = "image") -> str:
     ).encode() + img_bytes + f"\r\n--{boundary}--\r\n".encode()
 
     req = urllib.request.Request(
-        f"{api_url}/upload/image",
+        _comfy_route(api_url, "/upload/image"),
         data=body,
         headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
         method="POST",
@@ -2909,7 +2946,7 @@ def clear_comfy_history(api_url: str, prompt_id: str) -> bool:
     try:
         body = json.dumps({"delete": [prompt_id]}).encode()
         req = urllib.request.Request(
-            f"{api_url}/history", data=body,
+            _comfy_route(api_url, "/history"), data=body,
             headers={"Content-Type": "application/json"}, method="POST")
         with _comfy_urlopen(req, timeout=10):
             return True
@@ -3227,7 +3264,7 @@ def _find_unanswered(jobs: _TrackedJobs, sent_id: str) -> str:
         items: list = []
         try:
             for path in ("/queue", "/history?max_items=64"):
-                with _comfy_urlopen(f"{api_url}{path}", timeout=10) as response:
+                with _comfy_urlopen(_comfy_route(api_url, path), timeout=10) as response:
                     data = json.loads(response.read().decode("utf-8"))
                 for key, value in data.items():
                     items += value if key.startswith("queue_") else [value.get("prompt")]
@@ -3264,7 +3301,7 @@ def _unfinished_job_outputs(api_url: str, prompt_id: str) -> tuple[dict, str]:
     deadline = time.monotonic() + _PRIVATE_ENTRY_WAIT_S
     try:
         while True:
-            with _comfy_urlopen(f"{api_url}/history/{prompt_id}", timeout=10) as response:
+            with _comfy_urlopen(_comfy_route(api_url, f"/history/{prompt_id}"), timeout=10) as response:
                 entry = json.loads(response.read().decode("utf-8")).get(prompt_id)
             if entry is not None or time.monotonic() >= deadline:
                 return (entry or {}).get("outputs") or {}, ""
@@ -3314,7 +3351,7 @@ def _comfy_file_sha256(api_url: str, info: dict, kind: str) -> str:
                                      "subfolder": info.get("subfolder") or "",
                                      "type": kind})
     digest = hashlib.sha256()
-    with _comfy_urlopen(f"{api_url}/view?{params}", timeout=60) as response:
+    with _comfy_urlopen(_comfy_route(api_url, f"/view?{params}"), timeout=60) as response:
         for chunk in iter(lambda: response.read(1 << 20), b""):
             digest.update(chunk)
     return digest.hexdigest()
@@ -3481,7 +3518,7 @@ def interrupt_comfy(api_url: str) -> bool:
     True when the interrupt was accepted."""
     ok = False
     try:
-        req = urllib.request.Request(f"{api_url}/interrupt", data=b"", method="POST")
+        req = urllib.request.Request(_comfy_route(api_url, "/interrupt"), data=b"", method="POST")
         with _comfy_urlopen(req, timeout=_INTERRUPT_TIMEOUT_S):
             ok = True
     except Exception:
@@ -3489,7 +3526,7 @@ def interrupt_comfy(api_url: str) -> bool:
     try:
         body = json.dumps({"clear": True}).encode()
         req = urllib.request.Request(
-            f"{api_url}/queue", data=body,
+            _comfy_route(api_url, "/queue"), data=body,
             headers={"Content-Type": "application/json"}, method="POST")
         with _comfy_urlopen(req, timeout=_INTERRUPT_TIMEOUT_S):
             pass
@@ -3502,7 +3539,7 @@ def _comfy_queue_lists(api_url: str, prompt_id: str) -> Optional[tuple[bool, boo
     """``(running, pending)``: whether ``GET /queue`` lists *prompt_id* as
     running and as pending, or None when the queue cannot be read."""
     try:
-        req = urllib.request.Request(f"{api_url}/queue")
+        req = urllib.request.Request(_comfy_route(api_url, "/queue"))
         with _comfy_urlopen(req, timeout=10) as response:
             queue = json.loads(response.read().decode("utf-8"))
     except Exception as e:
@@ -3520,7 +3557,7 @@ def _comfy_queue_lists(api_url: str, prompt_id: str) -> Optional[tuple[bool, boo
 def _comfy_post(api_url: str, path: str, body: dict) -> bool:
     try:
         req = urllib.request.Request(
-            f"{api_url}{path}", data=json.dumps(body).encode(),
+            _comfy_route(api_url, path), data=json.dumps(body).encode(),
             headers={"Content-Type": "application/json"}, method="POST")
         with _comfy_urlopen(req, timeout=10):
             return True
@@ -3554,7 +3591,7 @@ def cancel_comfy_prompt(api_url: str, prompt_id: str) -> bool:
     interrupted."""
     try:
         req = urllib.request.Request(
-            f"{api_url}/api/jobs/{urllib.parse.quote(prompt_id, safe='')}/cancel",
+            _comfy_route(api_url, f"/jobs/{urllib.parse.quote(prompt_id, safe='')}/cancel"),
             data=b"{}", headers={"Content-Type": "application/json"}, method="POST")
         with _comfy_urlopen(req, timeout=10) as response:
             reply = json.loads(response.read().decode("utf-8") or "{}")
@@ -3649,7 +3686,7 @@ def comfy_submit_prompt(api_url: str, workflow: dict, *, timeout: float = 10.0):
         if sent_id:
             body.update(prompt_id=sent_id, extra_data={_JOB_MARKER: sent_id})
         req = urllib.request.Request(
-            f"{api_url}/prompt",
+            _comfy_route(api_url, "/prompt"),
             data=json.dumps(body).encode("utf-8"),
             headers={"Content-Type": "application/json"},
         )
@@ -3690,7 +3727,7 @@ def comfy_jobs_ahead(api_url: str, prompt_id: str, *,
     ``GET /queue``: 0 while it runs, N while N jobs are running or queued ahead
     of it, None when the queue cannot be read or does not list it."""
     try:
-        req = urllib.request.Request(f"{api_url}/queue")
+        req = urllib.request.Request(_comfy_route(api_url, "/queue"))
         with _comfy_urlopen(req, timeout=timeout) as response:
             queue = json.loads(response.read().decode("utf-8"))
         running = queue.get("queue_running") or []
@@ -3790,7 +3827,7 @@ def comfy_poll_until_done(
         if on_tick is not None:
             on_tick(time.time() - start_time)
         try:
-            hist_req = urllib.request.Request(f"{api_url}/history/{prompt_id}")
+            hist_req = urllib.request.Request(_comfy_route(api_url, f"/history/{prompt_id}"))
             with _comfy_urlopen(hist_req, timeout=history_timeout) as response:
                 history = json.loads(response.read().decode("utf-8"))
             if prompt_id in history:
@@ -3907,7 +3944,7 @@ def comfy_fetch_output(api_url: str, info: dict, output_path: Path, *,
         "type": info.get("type", "output"),
     })
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    with _comfy_urlopen(f"{api_url}/view?{params}", timeout=timeout) as response:
+    with _comfy_urlopen(_comfy_route(api_url, f"/view?{params}"), timeout=timeout) as response:
         data = response.read()
     output_path.write_bytes(data)
     return hashlib.sha256(data).hexdigest()
