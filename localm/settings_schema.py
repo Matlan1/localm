@@ -316,7 +316,7 @@ CORE_FIELDS: list = [
                  "Speculative drafting on MTP/next-n-head models. Applies only "
                  "while Speculative drafting is Inherit. Off by default: speeds "
                  "some models up, slows others; LocaLM pauses it where it "
-                 "measures it as slower.",
+                 "measures it slower.",
                  group="Engine", applies=Applies.NEXT_LOAD, tier=Tier.CONFIG_WRITE),
     SettingField("mtp_draft_tokens", Widget.NUMBER, "MTP draft tokens",
                  "Tokens MTP proposes per step when it is on. More pays off "

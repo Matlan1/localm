@@ -2563,7 +2563,7 @@ export const I18N_EN = {
   "settings.field.ggufUnpinHostWeights.help": "Stops the GPU driver pinning host-held weights. Turn on if loading a large model freezes the desktop. Costs several times slower prompt processing, not generation speed (see the GPU setup guide).",
   "settings.field.ggufUnpinHostWeights.short": "Try it if loading a large model freezes the PC; slower.",
   "settings.field.mtpEnabled.label": "Multi-Token Prediction (MTP)",
-  "settings.field.mtpEnabled.help": "Speculative drafting on MTP/next-n-head models. Applies only while Speculative drafting is Inherit. Off by default: speeds some models up, slows others; LocaLM pauses it where it measures it as slower.",
+  "settings.field.mtpEnabled.help": "Speculative drafting on MTP/next-n-head models. Applies only while Speculative drafting is Inherit. Off by default: speeds some models up, slows others; LocaLM pauses it where it measures it slower.",
   "settings.field.mtpEnabled.short": "Faster replies with some models, slower with others.",
   "settings.field.mtpDraftTokens.label": "MTP draft tokens",
   "settings.field.mtpDraftTokens.help": "Tokens MTP proposes per step when it is on. More pays off when most drafts are accepted; `localm bench-mtp <model> --draft-tokens N` measures it.",
