@@ -95,6 +95,13 @@ _PINNED_TAG = "b13361"
 _MACOS_X64_TAG = "b13170"
 
 
+# The upstream release the Linux ``hip`` backend installs in place of _PINNED_TAG:
+# a release that publishes a Linux ROCm archive (upstream publishes none after
+# b13468). versions.machine_release_tag() is where it replaces _PINNED_TAG, and
+# hip_sdk.HIP_LINUX_CHIPS lists the GPU chips its library has code for.
+_HIP_LINUX_TAG = "b13361"
+
+
 # WHAT THE PIN RESTS ON, PER BACKEND. Not a boolean and not a single "confirmed"
 # flag: a confirmation job that is green because it SILENTLY SKIPPED the backends
 # it could not test would carry the word "confirmed" without the evidence.
@@ -123,7 +130,7 @@ _PIN_CONFIRMATION = {
     "sycl": "ABI only (shared llama library); generation NOT measured - no Intel GPU",
     "hip": "load + generate, measured (Windows x64, AMD RX 9070 XT / gfx1201; the "
            "runtime registered a ROCm0 GPU device, with AMD's ROCm libraries added by "
-           "setup)",
+           "setup); Linux installs _HIP_LINUX_TAG instead, generation NOT measured there",
     "metal": "ABI only (shared llama library); generation NOT measured - no Apple Silicon",
     # Not an upstream tag at all: the lemonade-sdk build, pinned separately by
     # _ROCM_TAG, so this table's subject (_PINNED_TAG) does not describe it.
@@ -200,7 +207,6 @@ _PINNED_FALLBACK_SHA256 = {
     "llama-b13361-bin-ubuntu-cuda-13.5-arm64.tar.gz": "f72c5973e43027fbb745aab500a0fc655a7f6bad3eec88d4d0d323395e18e7f5",
     "llama-b13361-bin-ubuntu-cuda-13.5-x64.tar.gz": "b30da7a6e668ab8fcf8058d45086cb9b8b61ffe3c5d5ff026d588738fcab19ab",
     "llama-b13361-bin-ubuntu-openvino-2026.5.1-x64.tar.gz": "db8adc47dc19b43f3991467456608a4eeae299c396ad91dcdba1cc408641a45c",
-    "llama-b13361-bin-ubuntu-rocm-10.0-x64.tar.gz": "3f162ab20a9771b0dbb544dc4b4f6214d9bbdc287c674c29f96cb4638b4f1b57",
     "llama-b13361-bin-ubuntu-s390x.tar.gz": "bfd906779a16c86a6345a23b141c444942fbe2c76449079683ca88dfe684bd68",
     "llama-b13361-bin-ubuntu-sycl-fp16-x64.tar.gz": "a698ae61985326096382ffdb0c856295245adf141e76853dc00d172b0538391c",
     "llama-b13361-bin-ubuntu-sycl-fp32-x64.tar.gz": "8b516504d446755c17cb6ae8663664cb6e9f874c036b46adf0d3b18315afac88",
@@ -247,6 +253,8 @@ _PINNED_FALLBACK_SHA256 = {
     # tag b13614 upstream Windows CPU archive (_ROCM_CPU_ASSET), the amd-rocm
     # build's SIMD CPU backend
     "llama-b13614-bin-win-cpu-x64.zip": "0ea7d7e3b26fe07c9c70a79937792c4a5c7c815061e6898fb8882103aa450d56",
+    # tag b13361 upstream Linux x64 ROCm archive (_HIP_LINUX_TAG), the Linux hip build
+    "llama-b13361-bin-ubuntu-rocm-10.0-x64.tar.gz": "3f162ab20a9771b0dbb544dc4b4f6214d9bbdc287c674c29f96cb4638b4f1b57",
     # tag b13170 upstream macOS x64 archive (_MACOS_X64_TAG), the Intel Mac build
     "llama-b13170-bin-macos-x64.tar.gz": "4cf88a6ee9c217901d6e7c574f6299acb85839a81bb8ea35678387f8bae35ddb",
 }

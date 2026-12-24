@@ -17,8 +17,9 @@ import click
 from localm import config
 from localm.debuglog import logger
 from localm.setup_llama._common import console
-from localm.setup_llama.pins import (_MACOS_X64_TAG, _PINNED_TAG, _ROCM_BUILD, _ROCM_TAG,
-                                     _TRACK_DEFAULT, _TRACK_LATEST, _UPSTREAM_REPO)
+from localm.setup_llama.pins import (_ASSET_MATCH, _HIP_LINUX_TAG, _MACOS_X64_TAG, _PINNED_TAG,
+                                     _ROCM_BUILD, _ROCM_TAG, _TRACK_DEFAULT, _TRACK_LATEST,
+                                     _UPSTREAM_REPO)
 import localm.setup_llama as _sl
 from localm.http_ssl import read_bounded
 
@@ -213,14 +214,25 @@ def is_macos_x64() -> bool:
     return _sl._platform_key() == "darwin" and _sl._machine_arch() == "x64"
 
 
-def machine_release_tag(pinned: Optional[str] = None, macos_x64: Optional[str] = None) -> str:
-    """The upstream release a release of localm installs on this machine: on an
-    Intel Mac *macos_x64* (default ``_MACOS_X64_TAG``), elsewhere *pinned*
-    (default ``_PINNED_TAG``). A caller describing another release passes both
-    of that release's values; one from before ``_MACOS_X64_TAG`` passes its
-    ``_PINNED_TAG`` as *macos_x64* too."""
+def is_linux_hip(backend: Optional[str]) -> bool:
+    """True for the ``hip`` backend on Linux, which installs ``_HIP_LINUX_TAG``."""
+    return backend == "hip" and _sl._platform_key() == "linux"
+
+
+def machine_release_tag(backend: Optional[str] = None, *, pinned: Optional[str] = None,
+                        macos_x64: Optional[str] = None,
+                        hip_linux: Optional[str] = None) -> str:
+    """The upstream release a release of localm installs for *backend* on this
+    machine: on an Intel Mac *macos_x64* (default ``_MACOS_X64_TAG``), for
+    ``hip`` on Linux *hip_linux* (default ``_HIP_LINUX_TAG``), else *pinned*
+    (default ``_PINNED_TAG``). Without *backend*, the release of every backend
+    that has none of its own. A caller describing another release passes all of
+    that release's values; for one from before ``_MACOS_X64_TAG`` or
+    ``_HIP_LINUX_TAG`` it passes the ``_PINNED_TAG`` in their place."""
     if is_macos_x64():
         return macos_x64 or _MACOS_X64_TAG
+    if is_linux_hip(backend):
+        return hip_linux or _HIP_LINUX_TAG
     return pinned or _PINNED_TAG
 
 
@@ -238,7 +250,7 @@ def runtime_target(backend: str, *, pin: Optional[str] = None, tracking: bool = 
     network call.
 
     *release_tag* and *rocm_build_id* default to this release's
-    ``machine_release_tag()`` and ``_ROCM_BUILD``; the updater passes the values
+    ``machine_release_tag(backend)`` and ``_ROCM_BUILD``; the updater passes the values
     a staged release pins for this machine.
     The one place that maps the user's choice to a target, shared by
     :func:`check_runtime_update` and the updater."""
@@ -248,7 +260,7 @@ def runtime_target(backend: str, *, pin: Optional[str] = None, tracking: bool = 
         return pin, "pin"
     if tracking:
         return (latest() if latest is not None else None), "latest"
-    return (release_tag or machine_release_tag()), "release"
+    return (release_tag or machine_release_tag(backend)), "release"
 
 
 def check_runtime_update() -> dict:
@@ -263,7 +275,7 @@ def check_runtime_update() -> dict:
     set (an install that pinned away from a broken release must not be told a
     newer build is "available" - that newer build is exactly what it pinned away
     from), else upstream's newest when the user opted into tracking, else the
-    shipped ``machine_release_tag()``. ``amd-rocm`` compares against its fixed
+    shipped ``machine_release_tag(backend)``. ``amd-rocm`` compares against its fixed
     ``_ROCM_BUILD`` (the lemonade-sdk build plus its SIMD CPU backend), since
     that build is never resolved from an upstream tag at all.
 
@@ -296,7 +308,7 @@ def check_runtime_update() -> dict:
     current = _sl.installed_build()
     pin = _sl.pinned_tag()
     target, _source = runtime_target(backend, pin=pin, tracking=tracks_latest(),
-                                     latest=_sl._latest_tag)
+                                     latest=lambda: _latest_tag_for(backend))
     newer = bool(target) and target != current
     if backend == "amd-rocm" and _sl.rocm_build_is_current(_sl._repo_runtime_lib(), current):
         newer = False
@@ -310,7 +322,7 @@ def _tag_for(backend: str) -> str:
     """The upstream llama.cpp release tag to provision for *backend*: the user's
     exact pin when one is set, else upstream's newest if they opted into tracking
     it, else the confirmed build localm ships for this machine
-    (machine_release_tag(): _PINNED_TAG, or _MACOS_X64_TAG on an Intel Mac).
+    (machine_release_tag(backend)).
 
     THE ONLY PLACE THAT DECIDES A TAG for the upstream-resolved backends, so a
     choice cannot be honoured on one code path and ignored on another. Note it is
@@ -329,8 +341,8 @@ def _tag_for(backend: str) -> str:
     if pin:
         return pin
     if tracks_latest():
-        return _sl._latest_tag()
-    return machine_release_tag()
+        return _latest_tag_for(backend)
+    return machine_release_tag(backend)
 
 
 def _pin_note_for_backend(backend: str) -> None:
@@ -394,14 +406,31 @@ def _latest_tag() -> str:
     return floor
 
 
+def _latest_tag_for(backend: str) -> str:
+    """The build ``--tag latest`` installs for *backend*: ``_latest_tag()``, except
+    for ``hip`` on Linux, where it is the newest recent release that has a Linux
+    ROCm archive, else ``_HIP_LINUX_TAG`` with a message saying so."""
+    if not is_linux_hip(backend):
+        return _sl._latest_tag()
+    tags = _sl._recent_tags(asset=_ASSET_MATCH["linux"]["hip"][-1])
+    if tags:
+        return tags[0]
+    own = machine_release_tag(backend)
+    console.print(f"[yellow]None of llama.cpp's most recent releases has a build for "
+                  f"{backend} on Linux. Installing {own}, the build localm ships for it, "
+                  "instead - rerun later for upstream's newest.[/yellow]")
+    return own
+
+
 # Upstream build tags are "b" plus a monotonically increasing build number.
 # Matches scripts/check_llama_pin.py's _TAG_RE.
 _RELEASE_TAG_RE = re.compile(r"^b(\d+)$")
 
 
-def _recent_tags(limit: int = 10) -> list:
+def _recent_tags(limit: int = 10, asset: str = "") -> list:
     """Upstream release tags that already have their build assets uploaded,
-    NEWEST FIRST. Empty when the lookup is unavailable.
+    NEWEST FIRST; with *asset*, only the ones that have an asset whose name
+    contains it. Empty when the lookup is unavailable.
 
     Split out of _latest_tag rather than added beside it: that function ALREADY
     fetched ten releases and returned only the first, discarding the rest. The
@@ -427,7 +456,9 @@ def _recent_tags(limit: int = 10) -> list:
             # The asset check is the whole point of scanning rather than taking
             # /releases/latest: a release is published before its CI uploads the
             # ~25 archives, so a tag with an empty assets array 404s on download.
-            if isinstance(tag, str) and _RELEASE_TAG_RE.match(tag) and rel.get("assets"):
+            if not (isinstance(tag, str) and _RELEASE_TAG_RE.match(tag) and rel.get("assets")):
+                continue
+            if not asset or any(asset in str(a.get("name", "")).lower() for a in rel["assets"]):
                 out.append(tag)
     except Exception as e:
         # Best-effort like its two siblings (assets._release_assets,
@@ -450,6 +481,12 @@ def _validated_tag(raw: str) -> str:
         raise click.ClickException(
             f"{raw!r} is not a usable release tag. {TAG_HELP}")
     return tag
+
+
+def _requested_backend(backend: Optional[str]) -> Optional[str]:
+    """The backend *backend* names, or the installed one for "auto" and none."""
+    named = (backend or "").lower()
+    return named if named and named != "auto" else _sl.installed_backend()
 
 
 def _apply_version_request(tag: Optional[str], rollback: bool, backend: str,
@@ -498,10 +535,11 @@ def _apply_version_request(tag: Optional[str], rollback: bool, backend: str,
         # Both are spelled as words rather than an empty --tag so the intent is
         # visible in shell history and in a script, and so a shell variable that
         # expanded to nothing cannot silently change what an install tracks.
+        shipped = machine_release_tag(_requested_backend(backend))
         if tag.strip().lower() == _TRACK_DEFAULT:
             set_pinned_tag(None)
             console.print(f"[green]Back to localm's confirmed build[/green] "
-                          f"({machine_release_tag()}) - the one this release was tested "
+                          f"({shipped}) - the one this release was tested "
                           "with. Installing it now.")
             return
         if tag.strip().lower() == _TRACK_LATEST:
@@ -511,20 +549,20 @@ def _apply_version_request(tag: Optional[str], rollback: bool, backend: str,
                           "published most recently and localm has NOT tested it; "
                           "upstream has shipped releases this code cannot load. "
                           f"Go back with: [bold]localm setup-llama --tag "
-                          f"{_TRACK_DEFAULT}[/bold] ({machine_release_tag()}).")
+                          f"{_TRACK_DEFAULT}[/bold] ({shipped}).")
             return
         wanted = _validated_tag(tag)
         set_pinned_tag(wanted)
         console.print(f"[green]Pinned[/green] llama.cpp {wanted} - setup-llama "
                       "and localm update will keep this build until you run "
                       f"[bold]localm setup-llama --tag {_TRACK_DEFAULT}[/bold] "
-                      f"(back to localm's confirmed {machine_release_tag()}).")
+                      f"(back to localm's confirmed {shipped}).")
         return
 
     # --rollback. The backend is the one the user named, else whatever is
     # installed: history is per-backend, because a cuda tag and a vulkan tag are
     # different builds even when the tag string matches.
-    which = backend.lower() if backend and backend.lower() != "auto" else _sl.installed_backend()
+    which = _requested_backend(backend)
     if not which:
         raise click.ClickException(
             "--rollback needs to know which backend to roll back, and nothing is "

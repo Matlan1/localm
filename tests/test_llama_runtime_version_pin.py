@@ -918,3 +918,70 @@ def test_check_runtime_update_never_raises_on_an_unreadable_config(monkeypatch, 
 
     assert result["pinned"] is None
     assert result["target"] == sl.machine_release_tag()
+
+
+# --------------------------------------------------------------------------- #
+#  Linux hip: its own release, on every way a build is chosen                  #
+# --------------------------------------------------------------------------- #
+
+@pytest.fixture
+def linux_hip(monkeypatch, home):
+    """A Linux machine and a localm whose two llama.cpp pins differ."""
+    from localm.setup_llama import versions
+    monkeypatch.setattr(sl, "_platform_key", lambda: "linux")
+    monkeypatch.setattr(versions, "_PINNED_TAG", "b900")
+    monkeypatch.setattr(versions, "_HIP_LINUX_TAG", "b500")
+    return versions
+
+
+@pytest.mark.parametrize("plat, backend, want", [
+    ("linux", "hip", "b500"), ("linux", "vulkan", "b900"), ("linux", "cuda", "b900"),
+    ("win32", "hip", "b900"), ("linux", None, "b900")])
+def test_only_hip_on_linux_installs_its_own_release(monkeypatch, linux_hip, plat, backend, want):
+    monkeypatch.setattr(sl, "_platform_key", lambda: plat)
+    assert sl.machine_release_tag(backend) == want
+    if backend:
+        assert sl._tag_for(backend) == want
+        assert linux_hip.runtime_target(backend) == (want, "release")
+
+
+def test_a_users_exact_tag_wins_for_hip_on_linux(linux_hip):
+    sl.set_pinned_tag("b777")
+    assert sl._tag_for("hip") == "b777"
+
+
+def _listing(monkeypatch, *releases):
+    import io
+    import json
+    body = json.dumps([{"tag_name": t, "assets": [{"name": f"llama-{t}-{n}"} for n in names]}
+                       for t, *names in releases]).encode()
+    monkeypatch.setattr(sl, "verified_urlopen", lambda req, timeout=None: io.BytesIO(body))
+
+
+def test_latest_for_hip_on_linux_is_the_newest_release_with_a_linux_rocm_archive(
+        monkeypatch, linux_hip):
+    _listing(monkeypatch, ("b999", "bin-win-rocm-10.0-x64.zip"),
+             ("b998", "bin-ubuntu-rocm-10.4-x64.tar.gz"))
+    sl.set_pinned_tag(sl._TRACK_LATEST)
+    assert sl._tag_for("hip") == "b998"
+    assert sl._tag_for("vulkan") == "b999"
+
+
+def test_latest_for_hip_on_linux_without_such_an_archive_is_the_build_localm_ships(
+        monkeypatch, linux_hip, tmp_path, capsys):
+    """The page's check and the installer give the same answer, and it is said why."""
+    _listing(monkeypatch, ("b999", "bin-win-rocm-10.0-x64.zip"))
+    sl.set_pinned_tag(sl._TRACK_LATEST)
+    assert sl._tag_for("hip") == "b500"
+    assert "Installing b500" in " ".join(capsys.readouterr().out.split())
+    monkeypatch.setattr(sl, "_repo_runtime_lib", lambda: tmp_path)
+    sl._record_provisioned_backend(tmp_path, "hip", build="b500")
+    result = sl.check_runtime_update()
+    assert (result["target"], result["newer"]) == ("b500", False)
+
+
+@pytest.mark.parametrize("tag", ["default", "latest", "b777"])
+def test_the_tag_answers_name_the_build_hip_on_linux_goes_back_to(linux_hip, capsys, tag):
+    linux_hip._apply_version_request(tag, False, "hip", None, None)
+    out = capsys.readouterr().out
+    assert "b500" in out and "b900" not in out
