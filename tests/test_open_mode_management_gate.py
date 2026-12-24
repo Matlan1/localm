@@ -238,7 +238,7 @@ def gui_app(monkeypatch):
 
 
 class TestShellTokenInjection:
-    def test_loopback_open_mode_injects_token(self, gui_app):
+    def test_loopback_open_mode_injects_the_door_not_the_token(self, gui_app):
         gui_app.state.bind_host = "127.0.0.1"
         with TestClient(gui_app) as c:
             # Host set to a real loopback literal: TestClient's own default
@@ -246,13 +246,15 @@ class TestShellTokenInjection:
             # navigating to 127.0.0.1 never sends, and is not
             # trusted by the no-Origin branch's DNS-rebinding guard.
             html = c.get("/", headers={"Host": "127.0.0.1"}).text
-        # The SPA receives the shell token as its apiKey, so app.js sends it as
-        # the bearer and the loopback GUI can do management in open mode.
-        assert gui_app.state.shell_token in html
+        # The page is told that this server is for its own computer; the token
+        # comes from the second local port.
+        assert "window.__LOCALM_DOOR__=" in html
+        assert gui_app.state.shell_token not in html
 
     def test_non_loopback_injects_nothing(self, gui_app):
         gui_app.state.bind_host = "0.0.0.0"
         with TestClient(gui_app) as c:
             html = c.get("/").text
         assert gui_app.state.shell_token not in html   # never leak it to a LAN client
+        assert "__LOCALM_DOOR__=" not in html
         assert "localm.apiKey" not in html             # nothing seeded at all

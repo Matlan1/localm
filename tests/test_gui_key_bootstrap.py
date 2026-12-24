@@ -2,19 +2,21 @@
 """A loopback `localm gui` must not be locked out when require_auth
 is on, WITHOUT putting the API key in JS-readable localStorage. On a loopback bind
 the shell route sets the key as an HttpOnly session cookie (protected mode) or
-seeds the per-process shell token as a JS global (open mode); a non-loopback LAN
+names the second local port that gives the shell token (open mode); a non-loopback LAN
 client gets neither (it enters the key in the page -> POST /api/session)."""
+
+import types
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from localm.plugins.gui.web import (
     attach_gui,
-    _index_html_with_shell_token,
+    _index_html,
     _is_loopback_host,
 )
 
-SHELL_GLOBAL = "window.__LOCALM_SHELL_TOKEN__="
+DOOR = "window.__LOCALM_DOOR__="
 
 
 def _app(bind_host):
@@ -27,6 +29,7 @@ def _app(bind_host):
                switch_model=switch_model, active_model=lambda: "m")
     app.state.bind_host = bind_host
     app.state.shell_token = "SHELLTOK123"
+    app.state.local_door = types.SimpleNamespace(port=28642, value="DOORVALUE", open=lambda: 28642)
     return app
 
 
@@ -48,19 +51,17 @@ class TestIsLoopbackHost:
         assert not _is_loopback_host("testclient")
 
 
-class TestShellTokenInjection:
-    def test_injects_shell_token_global(self):
-        html = _index_html_with_shell_token("TOK-abc_123")
-        assert SHELL_GLOBAL in html
-        assert '"TOK-abc_123"' in html
+class TestDoorInjection:
+    def test_injects_the_door(self):
+        assert DOOR + '{"port": 1, "value": "V"};' in _index_html({"port": 1, "value": "V"})
 
-    def test_no_token_no_injection(self):
-        assert SHELL_GLOBAL not in _index_html_with_shell_token("")
+    def test_no_door_no_injection(self):
+        assert DOOR not in _index_html()
 
     def test_script_breakout_escaped(self):
-        # a "<" in the token is unicode-escaped so it can never close the
+        # a "<" in a value is unicode-escaped so it can never close the
         # <script> element.
-        html = _index_html_with_shell_token("a</script>b")
+        html = _index_html({"value": "a</script>b"})
         assert "a</script>b" not in html
         assert "a\\u003c/script>b" in html
 
@@ -81,17 +82,17 @@ class TestShellRoute:
         assert "localm_session" not in cookies, (
             "a credential-free GET / on a keyed install still minted a session")
 
-    def test_loopback_open_mode_seeds_shell_token_global(self, monkeypatch):
-        # Open mode + loopback: the per-process shell token is injected as a JS
-        # global (header-based management), not localStorage, and no auth cookie.
+    def test_loopback_open_mode_names_the_door(self, monkeypatch):
+        # Open mode + loopback: the second local port is injected as a JS global,
+        # not the token, and no auth cookie.
         # Host is set to a real loopback literal, which is what a browser
         # navigating to 127.0.0.1 sends; TestClient's default "testserver" Host
         # is a harness artifact this route does not serve the token to.
         monkeypatch.delenv("LOCALM_API_KEY", raising=False)
         r = TestClient(_app("127.0.0.1")).get("/", headers={"Host": "127.0.0.1"})
         assert r.status_code == 200
-        assert SHELL_GLOBAL in r.text
-        assert "SHELLTOK123" in r.text
+        assert "DOORVALUE" in r.text
+        assert "SHELLTOK123" not in r.text
         assert "localm_session" not in _set_cookies(r)
 
     def test_corrupt_session_store_serves_the_shell_not_a_500(self, monkeypatch):
@@ -118,7 +119,7 @@ class TestShellRoute:
         assert r.status_code == 200
         assert "REALKEY123" not in r.text
         assert "localm_session" not in _set_cookies(r)
-        assert SHELL_GLOBAL not in r.text
+        assert "DOORVALUE" not in r.text
 
     def test_cross_origin_open_mode_does_not_leak_shell_token(self, monkeypatch):
         # "loopback" describes what the SERVER BOUND TO, not who is asking. A
@@ -129,7 +130,7 @@ class TestShellRoute:
         r = TestClient(_app("127.0.0.1")).get(
             "/", headers={"Origin": "https://evil.example"})
         assert r.status_code == 200
-        assert SHELL_GLOBAL not in r.text
+        assert "DOORVALUE" not in r.text
         assert "SHELLTOK123" not in r.text
 
     def test_same_origin_explicit_origin_open_mode_still_seeds_shell_token(
@@ -139,10 +140,10 @@ class TestShellRoute:
         # the token. Only a MISMATCHED Origin is refused.
         monkeypatch.delenv("LOCALM_API_KEY", raising=False)
         r = TestClient(_app("127.0.0.1")).get(
-            "/", headers={"Origin": "http://testserver", "Host": "testserver"})
+            "/", headers={"Origin": "http://127.0.0.1:8642", "Host": "127.0.0.1:8642"})
         assert r.status_code == 200
-        assert SHELL_GLOBAL in r.text
-        assert "SHELLTOK123" in r.text
+        assert "DOORVALUE" in r.text
+        assert "SHELLTOK123" not in r.text
 
     def test_dns_rebind_no_origin_attacker_host_does_not_leak_shell_token(
             self, monkeypatch):
@@ -155,7 +156,7 @@ class TestShellRoute:
         r = TestClient(_app("127.0.0.1")).get(
             "/", headers={"Host": "evil.example:8642"})
         assert r.status_code == 200
-        assert SHELL_GLOBAL not in r.text
+        assert "DOORVALUE" not in r.text
         assert "SHELLTOK123" not in r.text
 
     def test_no_origin_loopback_literal_host_still_seeds_shell_token(
@@ -168,8 +169,8 @@ class TestShellRoute:
                      "localhost:8642", "[::1]:8642"):
             r = TestClient(_app("127.0.0.1")).get("/", headers={"Host": host})
             assert r.status_code == 200
-            assert SHELL_GLOBAL in r.text, host
-            assert "SHELLTOK123" in r.text, host
+            assert "DOORVALUE" in r.text, host
+            assert "SHELLTOK123" not in r.text, host
 
 
 class TestKeyedShellNeverMintsForAnAnonymousCaller:

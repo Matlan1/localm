@@ -505,6 +505,15 @@ def require_auth_state() -> tuple:
         return True, True
 
 
+def require_auth_source() -> Optional[str]:
+    """What makes this server refuse everyone while no API key exists:
+    "environment" (LOCALM_REQUIRE_AUTH), "setting" (``require_auth`` in config.json,
+    also when config.json cannot be read), or None when nothing does."""
+    if os.environ.get(REQUIRE_ENV_VAR, "").strip().lower() in _TRUTHY:
+        return "environment"
+    return "setting" if require_auth_state()[0] else None
+
+
 def locked_by_unreadable_config() -> bool:
     """True when no API key is configured and the server refuses requests only
     because config.json could not be read."""

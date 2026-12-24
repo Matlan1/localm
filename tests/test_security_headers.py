@@ -329,16 +329,14 @@ def test_substitution_does_not_eat_the_nonce_global():
         "populate; the shell bootstrap will not parse")
 
 
-def test_shell_token_snippet_is_nonced_too():
-    """The open-mode shell-token snippet is injected server-side, so it is not
-    covered by the placeholder in index.html and has to be nonced at the
-    injection site. It is also the one inline script that carries a secret, so a
-    silent failure here is the most expensive one."""
+def test_door_snippet_is_nonced_too():
+    """The open-mode door snippet is injected server-side, so it is not covered by
+    the placeholder in index.html and has to be nonced at the injection site."""
     from localm.plugins.gui import web as gui_web
 
-    html = gui_web._index_html_with_shell_token("tok-abc", "N0NCE")
-    assert "__LOCALM_SHELL_TOKEN__" in html
-    snippet = html[html.index("<script"):html.index("__LOCALM_SHELL_TOKEN__")]
+    html = gui_web._index_html({"port": 1, "value": "v"}, "N0NCE")
+    assert "__LOCALM_DOOR__" in html
+    snippet = html[html.index("<script"):html.index("__LOCALM_DOOR__")]
     assert 'nonce="N0NCE"' in snippet, snippet
     # And every inline script in that same document agrees on the value.
     for tag in _INLINE_SCRIPT_OPEN.findall(html):

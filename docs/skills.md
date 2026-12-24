@@ -1,133 +1,84 @@
-# Agent skills (the `SKILL.md` importer)
+# Agent skills
 
-The coder agent can discover and use **Agent Skills** - folders containing a
-`SKILL.md` file (the same format used by Claude/Agent skills). A skill is a piece
-of reusable, on-demand know-how: a markdown instruction body plus optional bundled
-scripts and reference files. It is localm's first third-party plugin-ecosystem
-importer (see [docs/plugin-interop.md](plugin-interop.md)).
+A skill is a folder with instructions for one kind of task, such as "fill in our PDF forms". The [coding agent](coder.md) can
+look up your skills and loads the instructions only when a task needs them. LocaLM reads the `SKILL.md` format that Claude and other
+agents use.
 
-## Where skills live
+LocaLM comes without skills. Write your own, or copy one from somebody else.
 
-The agent looks in two places, project overriding global on a name clash:
+## Add a skill
 
-- **Global** (reusable across projects): `<data dir>/skills/`
-- **Project** (this repo only): `<project>/.localcoder/skills/`, where
-  `<project>` is the coder's working directory
+Put the skill's folder in one of these places:
 
-Each skill is a sub-folder containing a `SKILL.md`:
+| Place | Used in |
+|---|---|
+| `skills/` in LocaLM's [data folder](data.md) | Every project |
+| `.localcoder/skills/` in a project | That project only, after you [trust the project](coder.md) |
 
-```
-<data dir>/skills/
+If both have a skill of the same name, the one in the project is used. If you add or change a skill in a project, you are asked to
+trust the project again. `localm info` shows where the data folder is.
+
+Start a new session. To check that the agent found the skill, ask "Which skills do you have?". If the agent does not use a skill by
+itself, name it in your message. To remove a skill, delete its folder.
+
+Warning: a skill can tell the agent to run commands. Read one from somebody else before you use it, scripts included.
+
+## Write a skill
+
+A skill needs a file `SKILL.md`. Other files are optional:
+
+```text
+skills/
   pdf-fill/
     SKILL.md
     fill.py
     template.json
 ```
 
-Skills are something you provide; localm ships no built-in catalog. Write your
-own (just a `SKILL.md` plus any helper files), or get one from a colleague or a
-public repo. To install a skill, drop its folder into the global skills dir
-(reusable everywhere) or a project's `.localcoder/skills/`; to share one, copy
-the folder out. To remove a skill, delete its folder - there is no separate
-uninstall step and no CLI or GUI skill manager, since skills are file-based
-only. Review any skill from an unknown source first (see [Security](#security)).
-
-## The `SKILL.md` format
-
-YAML-style frontmatter (a flat `key: value` block, one line per key; blank lines
-and `#` comment lines are skipped) followed by the instruction body. `name` and
-`description` are used; `allowed-tools` is parsed and **enforced** (see
-[Enforcement](#enforcement-of-allowed-tools) below). The key `allowed_tools` is
-accepted as well:
+`SKILL.md` starts with a short header, then come the instructions:
 
 ```markdown
 ---
 name: pdf-fill
-description: Fill a PDF form from a JSON of field values.
+description: Fill a PDF form from a JSON file of field values.
 allowed-tools: read_file, run_shell
 ---
 
 To fill a PDF form:
-1. Read `template.json` for the field names (use_skill with file="template.json").
-2. Run `python <folder>/fill.py --in form.pdf --data values.json`.
-3. ...
+
+1. Read `template.json` in this skill for the field names.
+2. Run `python fill.py --in form.pdf --data values.json` with the full path of this skill's folder.
+3. Tell the user where the finished file is.
 ```
 
-`allowed-tools` is a comma-separated list (`a, b, c`, with or without a
-surrounding `[...]`). It is optional; most skills omit it, and an absent or
-empty list restricts nothing.
+| Field | What it does |
+|---|---|
+| `name` | 1 to 64 letters, digits, `_`, `.` or `-`, starting with a letter or digit. Without it, the folder name is used. |
+| `description` | Tells the agent when to use the skill. Optional, but the agent chooses by it. |
+| `allowed-tools` | The only tools the agent may use with this skill, separated by commas. Without it, all tools stay available. |
 
-`name` is optional: without one the folder name is used. A name must be 1 to 64
-characters, start with a letter or digit, and contain only letters, digits, `_`,
-`.` and `-`; a skill whose name does not fit is skipped. `description` is
-optional too (`list_skills` shows "(no description)"). A folder without a
-`SKILL.md`, or one that cannot be read, is skipped.
+Write each field on one line. The [list of tools](coder.md#built-in-tools) has the names for `allowed-tools`.
 
-## How the agent uses skills
+## How the agent uses it
 
-When at least one skill is present, the coder agent gains two tools and follows
-**progressive disclosure** - it only pulls in what a task needs:
+With at least one skill, the agent has two more tools: `list_skills` shows names and descriptions, and `use_skill` loads the
+instructions or a file from the skill's folder. Scripts run with the normal `run_shell` tool.
 
-- `list_skills()` - names + descriptions of the available skills. Read-only,
-  never gated.
-- `use_skill(name)` - the skill's instruction body plus its folder path. If the
-  skill declares `allowed-tools`, this call also **arms** the restriction (see
-  below) before the body is returned.
-- `use_skill(name, file="relpath")` - the contents of a bundled file inside the
-  skill folder (confined to that folder). Reading a file does **not** arm the
-  restriction; only loading the body does.
+The usual [questions before an action](coder.md) apply. Once a skill is loaded, your earlier approvals stop counting until your
+next message. In a single task (`localm coder "TASK"`) nobody can answer, so file changes and commands are then denied. `--yes`,
+`--ci` and a trusted `auto_approve` turn this off.
 
-The agent runs bundled scripts with its normal `run_shell` using the folder path
-the skill reports. With no skills present, the feature is inactive until you add
-one: the two tools are registered only when at least one skill is found when the
-agent starts, and a restricted (shared, non-owner) coder session never gets them.
-The instruction body is cut at 64,000 characters and a bundled file at 200,000.
+### What allowed-tools limits
 
-## Enforcement of `allowed-tools`
+From the moment the instructions are loaded until your next message, every other tool is refused.
 
-A skill's `allowed-tools` is **hard-enforced**, not merely shown to the model.
-The moment `use_skill(name)` returns the skill's body, every tool call for the
-rest of the current turn is checked against that list; anything not on it is
-refused with an explanation naming the active skill and what it does allow.
+- A second skill can narrow the list further, never widen it.
+- Sub-agents get the same limit.
+- `--yes` does not lift it.
+- Loading skills, looking up tools, asking you a question and plan mode always work.
 
-What this means in practice:
+## Limits
 
-- **Only narrowing, never widening.** The restriction is intersected with
-  whatever tools the session already disallows for other reasons, and with any
-  skill already active. Loading a second skill that declares its own
-  `allowed-tools` shrinks the effective set further; loading one with no
-  `allowed-tools` at all leaves the existing restriction untouched.
-- **No release the model can call.** There is no tool or argument that lifts an
-  active restriction early - not asking again, not loading an unrestricted
-  skill, not any other trick reachable from inside a turn.
-- **Expires on your next message.** The restriction is scoped to the current
-  user request; sending a new message to the agent clears it (a fresh
-  `use_skill` call re-arms it if the new turn loads a skill again).
-- **`list_skills`, `use_skill`, `search_tools`, `ask_user` and the plan-mode
-  switches (`enter_plan_mode`, `exit_plan_mode`) are always exempt**, restriction
-  or not - the model must still be able to discover and read a skill's files,
-  look up tool docs and ask you a question even while confined to it.
-- **A spawned sub-agent inherits the restriction.** If the coder can delegate to
-  a child agent (`spawn_agent`), the child starts with the same narrowed tool
-  set the parent had when it was spawned, so a skill cannot escape its own
-  declared limit by delegating the disallowed action to a fresh agent.
-- **Arming is ordered against the same model reply.** If a reply calls
-  `use_skill` alongside other tool calls, `use_skill` runs by itself: anything
-  requested before it in that reply finishes first, and nothing requested after
-  it starts until the restriction is in force. A skill's declared limit cannot
-  be outrun by a tool call batched alongside the load itself.
-
-If the restriction cannot be applied for some reason, the skill is not loaded at
-all and `use_skill` reports the failure - a skill whose declared limit cannot be
-enforced must not run unrestricted.
-
-## Security
-
-A `SKILL.md` body is **untrusted content**. `list_skills` and `use_skill` only
-*read* files, so they never need confirmation - but anything a skill's instructions
-prescribe (writing files, running shell commands) still goes through the agent's
-normal capability scope, `allowed-tools` enforcement, and destructive-action
-confirmation. A skill can therefore *instruct* the agent, but cannot *act* without
-your consent, and a skill that declares `allowed-tools` cannot reach outside that
-list even with auto-approve on. Treat skills from unknown sources like any other
-code you would run, and review them first.
+- The instruction body is cut at 64,000 characters, a bundled file at 200,000.
+- A skill is skipped if it has no `SKILL.md`, an invalid name, or is a link to another place.
+- Someone who uses your server with a key that has the `coder` scope but not `coder:full` gets no skills.
