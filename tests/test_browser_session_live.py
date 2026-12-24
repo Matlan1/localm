@@ -84,6 +84,9 @@ _PAGES = {
         b"width:300px;height:120px' onclick=\"const w=window.open('');"
         b"setTimeout(()=>{w.location='/popup-page';},500);\">go</button>"
         b"</body></html>"),
+    "/login-form": (
+        b"<html><body><form method=post action=/login><input name=u value=me>"
+        b"<button id=b>in</button></form></body></html>"),
     "/late-link": (
         b"<html><body>waiting<script>setTimeout(()=>{document.body.innerHTML="
         b"\"<a id=late href='/popup-page' target='_blank'>late</a>\";},6000);"
@@ -102,6 +105,19 @@ _SLOW_SECONDS = 8
 
 class _Recorder(http.server.BaseHTTPRequestHandler):
     seen: list = []
+
+    def do_POST(self):                               # noqa: N802
+        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        if self.path == "/login":
+            type(self).seen.append("POST /login")
+            self.send_response(302)
+            self.send_header("Location", "/home-after-login")
+            self.send_header("Set-Cookie", "sid=abc; Path=/")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        type(self).seen.append("POST " + self.path)
+        self.send_error(405)
 
     def do_GET(self):                                # noqa: N802
         type(self).seen.append(self.path)
@@ -892,3 +908,33 @@ def test_a_navigation_timeout_is_not_reported_as_a_refused_window(
     assert res["ok"] is False, res
     assert res["refused"] is None, (
         "a navigation timeout was reported as a refusal: %r" % (res,))
+
+
+def test_an_address_that_changes_after_the_check_is_refused_with_its_reason(
+        browser, origin, monkeypatch):
+    """The name is public while the gate decides the URL and this computer when the driver
+    asks for the connection."""
+    import socket
+    real, answers = socket.getaddrinfo, ["93.184.215.14"] * 2
+
+    def answer(host, *args, **kw):
+        if host in ("changes.test", b"changes.test"):
+            return real(answers.pop() if answers else "127.0.0.1", *args, **kw)
+        return real(host, *args, **kw)
+    _set(net_mode="allow")
+    b = browser()
+    monkeypatch.setattr(socket, "getaddrinfo", answer)
+    res = b.navigate("http://changes.test:%d/index.html" % origin.server_address[1])
+    assert res["ok"] is False
+    assert "non-public address 127.0.0.1" in (res["refused"] or ""), res
+    assert _Recorder.seen == []
+
+
+def test_a_form_is_sent_once_and_the_next_page_is_fetched(browser, origin):
+    port = origin.server_address[1]
+    _set(net_mode="allow", net_allow_private=True)
+    b = browser()
+    assert b.navigate("http://localhost:%d/login-form" % port)["ok"] is True
+    b.click("#b")
+    assert _wait_for("/home-after-login"), _Recorder.seen
+    assert [p for p in _Recorder.seen if p.startswith("POST")] == ["POST /login"]
