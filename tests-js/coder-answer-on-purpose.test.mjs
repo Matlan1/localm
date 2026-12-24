@@ -21,7 +21,7 @@ function setup({ confirmStatus = 200 } = {}) {
   runScript(w, `
     const feedEl = document.createElement("div");
     document.body.appendChild(feedEl);
-    window.__s = { info: { id: "sid1" }, feedEl, busy: true, liveBody: null, liveText: "",
+    window.__s = { info: { id: "sid1", cwd: "/proj" }, feedEl, busy: true, liveBody: null, liveText: "",
       liveReasoning: "", pendingCards: [], confirmCards: new Map(), closed: false };
     coder.sessions.set("sid1", window.__s);
     coder.activeId = "sid1";
