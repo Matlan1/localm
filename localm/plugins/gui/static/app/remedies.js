@@ -136,6 +136,7 @@ export const REMEDIES = {
     { "to": "models.bundledCodeAlwaysNote", "says": [
       "This model ships its own code, which localm does not run for this kind of model; it uses localm's or transformers' own support for it instead. That may be why this failed"] },
     { "to": "", "says": [
+      " Set it up for this card: localm setup-card",
       ", or localm config keep_diagnostics true",
       " Or run: localm config hf_token <token>",
       " (or run: localm config comfy_fast_dequant false)",
