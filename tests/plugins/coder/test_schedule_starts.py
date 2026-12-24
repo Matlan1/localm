@@ -111,11 +111,13 @@ def test_a_command_that_reads_from_the_network_counts_as_outside_content(proj, c
     assert agent._untrusted_in_context is False, "what asks again before a tool is not changed by it"
 
 
-def test_what_a_sub_agent_read_counts_for_the_session(proj):  # noqa: F811
+@pytest.mark.parametrize("call, untrusted", [
+    (("fetch_url", {}), True), (("run_shell", {"command": "curl example.org"}), False)])
+def test_what_a_sub_agent_read_counts_for_the_session(proj, call, untrusted):  # noqa: F811
     agent, child = _agent(proj, Schedules()), _agent(proj)
     child.parent = agent
-    _read_a_page(child)
-    assert agent._read_outside
+    child._result_block(SimpleNamespace(name=call[0], args=call[1]), ToolResult.success("a page"))
+    assert (agent._read_outside, agent._untrusted_in_context) == (True, untrusted)
 
 
 @pytest.mark.parametrize("left", ["todos", "job", None])

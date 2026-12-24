@@ -4794,14 +4794,11 @@ class _LoopMixin:
         from ..provenance import build_result_block, is_untrusted_tool, reads_network, taints_session
         if id(call) not in self._answered_with_example:
             self._note_foreign_text(result.output)
-        if taints_session(call.name, TOOL_REGISTRY.get(call.name), result):
+        taints = taints_session(call.name, TOOL_REGISTRY.get(call.name), result)
+        if taints or reads_network(call.name, call.args):
             agent = self
             while agent is not None:
-                agent._untrusted_in_context = agent._read_outside = True
-                agent = getattr(agent, "parent", None)
-        elif reads_network(call.name, call.args):
-            agent = self
-            while agent is not None:
+                agent._untrusted_in_context = taints or agent._untrusted_in_context
                 agent._read_outside = True
                 agent = getattr(agent, "parent", None)
         if not getattr(self, "_untrusted_provenance", True):
