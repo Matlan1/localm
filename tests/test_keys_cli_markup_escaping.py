@@ -298,7 +298,7 @@ class TestKeyRmMarkupEscaping:
         the success message is proven for whatever text a caller passes."""
         from localm import auth
         bracketed_id = f"totally-made-up-id{BRACKET_DROP}"
-        monkeypatch.setattr(auth, "revoke_key", lambda key_id: True)
+        monkeypatch.setattr(auth, "revoke_key", lambda key_id, problems=None: True)
         r = runner.invoke(main, ["key", "rm", bracketed_id, "--yes"], input="y\n")
         assert r.exit_code == 0, r.output
         assert bracketed_id in r.output, (

@@ -306,11 +306,15 @@ localm process's own permissions rather than a sandbox:
   created with that permission ("May use my Claude and OpenAI keys", or `localm key create --allow-owner-provider-keys`).
   For any other key, the commands, checks, hooks and MCP servers its coder session starts do not get those variables, and
   it cannot work in a Claude or OpenAI session someone else opened or run your jobs that one of them reviews, `admin`
-  keys included. Only a `coder:full` or `admin` key can use Claude or OpenAI at all, so without the permission it types
-  its own provider key.
+  keys included. Without the permission it types its own provider key or saves one.
   The permission cannot be changed later. It is no wall against a key with shell access (`coder:full`, `admin`):
   its commands run as your account and can read your saved keys.
-  It does not change what a plain `coder` key can do: that key always uses this localm.
+  A plain `coder` key may use this localm, Claude or OpenAI, never another address. It cannot ask for a less private
+  mode than yours, so in privacy mode (the default) it stays on this localm.
+- **Keys your key holders save.** A LocaLM key can save its own Claude and OpenAI key from the Coder tab. It is used
+  before yours, for that key's sessions, jobs and reviews only, and no page or route shows it again. It is kept
+  unencrypted in `model_source_credentials.json` on your computer, so you and any key with shell access can read it.
+  It is deleted when the LocaLM key is revoked or expires, when all keys are cleared, or from Keys & devices.
 - **`config:write` / `plugins:admin` / `keys:admin` / `coder:full` / `admin`**
   are privileged and are never granted implicitly: a `POST /v1/keys` call made
   with the owner key (or a key holding `admin`), or `localm key create --allow-privileged` from this

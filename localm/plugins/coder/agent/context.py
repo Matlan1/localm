@@ -3489,6 +3489,9 @@ ws     ::= [ \t\n\r]*
                 import getpass
 
                 if self.server_side:
+                    # A saved key's message is passed on as it is.
+                    if callable(getattr(self.backend, "_api_key", None)):
+                        raise
                     raise CoderAuthError(
                         f"The coder backend at {getattr(self.backend, '_base_url', 'its server')} "
                         f"(model {getattr(self.backend, 'model_id', '?')}) rejected the API key. "

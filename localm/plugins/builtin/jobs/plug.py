@@ -313,17 +313,19 @@ def _needs_owner_key_restamp(job: Job, request: Request) -> bool:
 
 def _check_owner_spending(job: Job, request: Request,
                           changes: Optional[dict] = None) -> None:
-    """403 when running *job* (with *changes* applied) spends the owner's Claude
-    or OpenAI key, the caller did not create the job, and the caller may not use
-    the owner's keys."""
+    """403 when *job*'s cloud review would spend a key the caller may not:
+    only its creator, the owner, or for the owner's key a permitted key."""
     from localm.inference.http_server import (caller_may_use_owner_keys,
                                               principal_id)
-    if (_runner.spends_owner_key(job, changes)
-            and principal_id(request) != job.owner
-            and not caller_may_use_owner_keys(request)):
+    from localm.plugins.coder.providers import Payer
+    source = _runner.reviewer_key_source(job, changes)
+    caller = principal_id(request)
+    if source is None or caller == job.owner or Payer(caller).is_owner():
+        return
+    if source == "own" or not caller_may_use_owner_keys(request):
         raise HTTPException(
-            403, "This job is reviewed with the owner's Claude or OpenAI key, "
-                 "which this key may not use.")
+            403, "This job is reviewed with a Claude or OpenAI key that this key "
+                 "may not use.")
 
 
 def _check_rag_job_confinement(task_kind, collection, request: Request) -> None:

@@ -1233,6 +1233,34 @@ export async function refreshKeysPanel() {
     if (k.owner_provider_keys) {
       row.appendChild(el("span", "sub key-expiry-tag", t("settings.keys.ownerKeysTag")));
     }
+    if (k.own_provider_keys === null) {
+      row.appendChild(el("span", "sub key-expiry-tag", t("settings.keys.ownUnread")));
+    }
+    if (k.own_provider_keys && k.own_provider_keys.length) {
+      const names = k.own_provider_keys
+        .map((n) => (n === "openai" ? "OpenAI" : "Anthropic")).join(", ");
+      row.appendChild(el("span", "sub key-expiry-tag",
+        t("settings.keys.ownTag", { names })));
+      const drop = el("button", "btn-secondary", t("settings.keys.ownRemove"));
+      drop.onclick = () => {
+        confirmDanger(t("settings.keys.ownRemove"),
+          t("settings.keys.ownRemoveBody", { name: k.name || k.id }),
+          t("settings.keys.ownRemove"), async () => {
+            try {
+              const d = await fetch(`/v1/keys/${encodeURIComponent(k.id)}/provider-keys`,
+                                    { method: "DELETE", headers: authHeaders() });
+              if (!d.ok) {
+                const e = await d.json().catch(() => ({}));
+                toast((typeof e.detail === "string" && e.detail) || d.statusText, true);
+              }
+            } catch (e) {
+              toast(e.message, true);
+            }
+            refreshKeysPanel();
+          });
+      };
+      row.appendChild(drop);
+    }
     row.appendChild(el("span", "sub key-expiry-tag", keyExpiryLabel(k.expires)));
     row.appendChild(el("span", "sub key-lastused-tag", keyLastUsedLabel(k.last_used)));
     const rm = el("button", "btn-secondary", t("settings.keys.revokeButton"));
@@ -1246,6 +1274,8 @@ export async function refreshKeysPanel() {
           } catch { toast(t("settings.keys.revokeFailedToast"), true); return; }
           if (d.ok) {
             toast(t("settings.keys.revokedToast"));
+            const done = await d.json().catch(() => ({}));
+            for (const warning of done.warnings || []) toast(warning, true);
             const shown = $("key-secret");
             if (shown && shown.dataset.keyId === k.id) clearKeySecretBox(shown);
             refreshKeysPanel();

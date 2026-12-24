@@ -936,7 +936,7 @@ Removing the last key (`key clear`, or `key rm` of the only key with no owner ke
 
 A scope is one of localm's own or the scope of an installed plugin; any other is refused and nothing is minted, so install a third-party plugin before making a key for it.
 
-`--allow-owner-provider-keys` lets the key's coder sessions and jobs use your Claude and OpenAI keys, billed to you. It is off unless given and cannot be changed later.
+`--allow-owner-provider-keys` lets the key's coder sessions and jobs use your Claude and OpenAI keys, billed to you, when its holder has not saved one. It is off unless given and cannot be changed later.
 
 Privileged scopes (`config:write`, `plugins:admin`, `keys:admin`, `admin`, `coder:full`) are refused by `key create` unless you pass `--allow-privileged`; an owner-authenticated `POST /v1/keys` API call can mint them too. See [security.md](security.md) for the auth and scope model, and [docs/tls.md](tls.md) for serving over a LAN.
 

@@ -267,8 +267,8 @@ def key_clear(yes):
         for item in failed:
             console.print(f"  [yellow]-[/yellow] {escape(item['what'])}: "
                           f"{escape(item['path'])} ({escape(item['error'])})")
-        console.print("[dim]Delete the listed file(s) by hand, then run "
-                      "'localm key clear' again to confirm.[/dim]")
+        console.print("[dim]Delete the listed file(s) by hand (not the saved keys file, "
+                      "which holds yours too), then run 'localm key clear' again.[/dim]")
     elif revoked is not None:
         locked = _keyless_locked_text()
         console.print(f"[green]✓[/green] API key cleared - {locked or 'open mode.'}")
@@ -421,8 +421,8 @@ def key_list():
 @click.option("--allow-owner-provider-keys", "owner_provider_keys", is_flag=True,
               default=False,
               help="Let this key's coder sessions and jobs use your Claude and "
-                   "OpenAI keys, billed to you. Off by default; cannot be changed "
-                   "later.")
+                   "OpenAI keys, billed to you, when its holder has not saved one. "
+                   "Off by default; cannot be changed later.")
 def key_create(name, scopes, fs_access, rag_roots, expires_in, allow_privileged,
                owner_provider_keys):
     """Mint a named key limited to SCOPES; print the secret once.
@@ -552,12 +552,17 @@ def key_rm(key_id, yes):
     # key_id is an unvalidated CLI argument, only ever compared by equality
     # against stored records - escape it for both console.print() sites below.
     try:
-        revoked = auth.revoke_key(key_id)
+        problems: list = []
+        revoked = auth.revoke_key(key_id, problems=problems)
     except ConfigUnreadable as e:
         console.print(f"[red]{escape(str(e))}[/red]")
         sys.exit(1)
     if revoked:
         console.print(f"[green]✓[/green] Revoked {escape(key_id)}.")
+        for problem in problems:
+            console.print(f"[red]{escape(problem)}[/red]")
+        if problems:
+            sys.exit(1)
     else:
         console.print(f"[red]No such key:[/red] {escape(key_id)}")
         sys.exit(1)

@@ -4753,7 +4753,13 @@ async def _idle_unload_loop() -> None:
     Opt-in (default 0 = disabled). Runs as a lifespan background task; the actual
     decision lives in `_idle_unload_once`. A transient error is logged (RULE 5:
     surface, do not swallow) instead of killing the loop."""
+    from localm import auth
     while True:
+        try:
+            await asyncio.get_running_loop().run_in_executor(None, auth.drop_dead_own_keys)
+        except Exception as e:
+            from localm.debuglog import logger as _dbg
+            _dbg.warning("saved keys of ended LocaLM keys not removed (%s)", type(e).__name__)
         ttl = _idle_unload_ttl()
         if ttl <= 0:
             # Disabled: poll occasionally so enabling it at runtime takes effect.
