@@ -1791,12 +1791,15 @@ class _ExecutionMixin:
         began = self._files_before_tests(call)
         t_start = time.monotonic()
         try:
+            from localm.config import approved_coder_command
             from ..provenance import is_untrusted_tool
             from ..spill import SpillStore, spilling_to
             store = getattr(self, "_spill_store", None)
             if store is None:
                 store = self._spill_store = SpillStore()
-            with spilling_to(store, call.name, is_untrusted_tool(call.name, tool_def)):
+            # A call reaching localm's own data runs here only when the user approved it.
+            with spilling_to(store, call.name, is_untrusted_tool(call.name, tool_def)), \
+                    approved_coder_command(data_hit is not None):
                 if interactive and self._spins_while_running(call.name):
                     with ActivitySpinner(f"Running {call.name}..."):
                         result = tool_def.fn(self.cwd, **args)

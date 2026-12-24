@@ -2654,6 +2654,9 @@ class StartJobRequest(BaseModel):
     run_label: str | None = Field(None, max_length=200)
     label: str | None = Field(None, max_length=8000)
     disposition: Literal["with_run", "keep"] = "with_run"
+    # The user approved this exact command (config.approved_coder_command).
+    # Counts only from the owner.
+    approved: bool = False
 
 
 class JobDispositionRequest(BaseModel):
@@ -2714,18 +2717,24 @@ async def coder_job_start(req: StartJobRequest, request: Request):
     returned with ``duplicate: true`` and nothing starts."""
     from fastapi.concurrency import run_in_threadpool
 
+    from localm.config import approved_coder_command
     from localm.plugins.coder import jobctl
     from localm.plugins.coder.background import JobCapacityError
-    _is_owner, principal, key_hash = await run_in_threadpool(_caller_identity, request)
+    is_owner, principal, key_hash = await run_in_threadpool(_caller_identity, request)
     if not req.argv or (isinstance(req.argv, list) and not all(req.argv)):
         raise HTTPException(400, "argv must name a command")
     cwd = Path(req.cwd)
     if not cwd.is_absolute() or _is_unc_or_device_path(req.cwd):
         raise HTTPException(400, "cwd must be an absolute local folder")
+
+    def _launch(*args, **kwargs):
+        with approved_coder_command(is_owner and req.approved):
+            return jobctl.launch(*args, **kwargs)
+
     try:
         job, how = await run_in_threadpool(
             _in_callers_environment, request,
-            jobctl.launch, req.argv, cwd, owner=req.owner, run_label=req.run_label,
+            _launch, req.argv, cwd, owner=req.owner, run_label=req.run_label,
             env=req.env, principal=principal, key_hash=key_hash, label=req.label,
             disposition=req.disposition)
     except JobCapacityError as e:

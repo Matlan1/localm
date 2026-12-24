@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
 
-from localm.config import user_command_env
+from localm.config import coder_command_mark, user_command_env
 
 from .session_tests import test_file_kind
 
@@ -216,7 +216,8 @@ def _tool_command(cwd: Path, name: str, files: list[str]) -> Optional[list[str]]
         return None
     probe = subprocess.run(
         [python, "-m", name, "--version"], cwd=cwd, capture_output=True, text=True,
-        timeout=60, creationflags=_NO_WINDOW, env=user_command_env())
+        timeout=60, creationflags=_NO_WINDOW,
+        env={**user_command_env(), **coder_command_mark()})
     if probe.returncode != 0:
         return None
     base = [python, "-m", name]

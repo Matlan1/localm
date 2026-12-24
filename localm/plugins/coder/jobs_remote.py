@@ -263,9 +263,11 @@ class RemoteJobs:
         """``(job, how)`` like :func:`~.jobctl.launch`. Raises
         :class:`~.background.JobCapacityError` at a cap, OSError when the server
         could not start the command, and :class:`JobsUnavailable`."""
+        from localm.config import coder_command_mark
         from .background import JobCapacityError
         body = {"argv": argv, "cwd": str(cwd), "env": env, "owner": owner,
-                "label": label, "disposition": disposition}
+                "label": label, "disposition": disposition,
+                "approved": not coder_command_mark()}
         # The lease opens before the request, so a job the server started is
         # covered even when its answer is lost. A start that surely started
         # nothing closes a lease it opened.

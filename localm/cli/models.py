@@ -2577,7 +2577,10 @@ def config_cmd(key, value):
     from localm.sampler_values import SAVED_DEFAULTS
     from localm.settings_schema import validate_update
 
+    from .keys import stop_unasked_coder_change
     from .samplers import saved_note
+    if value is not None or key in CREDENTIAL_KEYS:
+        stop_unasked_coder_change()
     # Tokens and API keys are not config.json keys (see settings_schema.py's
     # comment above their SettingField entries): route them to their own
     # owner-only file instead of validate_update/update_config, and never echo

@@ -48,7 +48,7 @@ def test_a_project_command_does_not_inherit_the_coders_mode(tmp_path, monkeypatc
     code = ("import os; print(sorted(k for k in os.environ if k.startswith('LOCALM_')), "
             "os.environ.get('KEEP_ME'))")
     result = run_subprocess([sys.executable, "-c", code], tmp_path, timeout=60)
-    assert result.stdout.strip() == "[] yes", result
+    assert result.stdout.strip() == "['LOCALM_STARTED_BY_CODER'] yes", result
 
 
 def _mcp_env(tmp_path, monkeypatch, config_env):

@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 import copy
+import hashlib
 import json
 import os
 import shutil
@@ -530,6 +531,50 @@ def provider_env_withheld() -> bool:
     holds a variable it would leave out."""
     return (_provider_env_withheld.get()
             and any(os.environ.get(name) for name in PROVIDER_ENV_VARS))
+
+
+# Set on every command the coder starts, unless the user approved that exact
+# call as one that reaches localm's own data: a fingerprint of the running
+# localm's data folder.
+CODER_COMMAND_ENV = "LOCALM_STARTED_BY_CODER"
+_coder_command_approved: ContextVar[bool] = ContextVar("coder_command_approved",
+                                                       default=False)
+
+
+@contextmanager
+def approved_coder_command(approved: bool):
+    """While entered on this thread or task, *approved* True says that the
+    user was asked about localm's own data for the call that runs here and
+    approved it, so its command is not marked. A new thread starts with False."""
+    token = _coder_command_approved.set(bool(approved))
+    try:
+        yield
+    finally:
+        _coder_command_approved.reset(token)
+
+
+def _home_fingerprint() -> str:
+    folder = os.path.normcase(os.path.realpath(home_dir()))
+    return hashlib.sha256(folder.encode("utf-8", "surrogatepass")).hexdigest()[:16]
+
+
+def coder_command_mark() -> dict:
+    """The variable that marks a command the coder starts, or ``{}`` inside
+    ``approved_coder_command(True)``."""
+    return ({} if _coder_command_approved.get()
+            else {CODER_COMMAND_ENV: _home_fingerprint()})
+
+
+def coder_command_refusal() -> Optional[str]:
+    """Why this process may not change localm's keys or settings: the coder
+    started it and the user was not asked about localm's own data, and it uses the data folder of the
+    localm the coder runs in, or was given none. Else None."""
+    mark = os.environ.get(CODER_COMMAND_ENV)
+    if not mark or (os.environ.get("LOCALM_HOME") and mark != _home_fingerprint()):
+        return None
+    return ("Not done: this would change LocaLM's keys or settings, and the coder "
+            "started it. Run it as a plain localm command of its own, then the "
+            "user is asked.")
 
 
 def user_command_env(base: Optional[dict] = None, keep_localm: bool = False) -> dict:
