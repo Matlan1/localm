@@ -119,10 +119,10 @@ def cuda_build_on(line: str, caps: list) -> Optional[CudaPick]:
     return CudaPick(line, toolkit if rest else (toolkit[0], 0), tuple(sorted(rest, reverse=True)))
 
 
-def pypi_libraries(line: Optional[str]) -> bool:
-    """Whether the CUDA libraries of the Linux build *line* come from PyPI and not from
-    upstream's own bundle."""
-    return line != _CUDA_UPSTREAM
+def pypi_libraries(target: Path) -> bool:
+    """Whether the CUDA libraries of the Linux build in *target* come from PyPI and not
+    from upstream's own bundle."""
+    return _sl._provisioned_family(target) != _CUDA_UPSTREAM
 
 
 def served_caps(caps: list) -> list:
