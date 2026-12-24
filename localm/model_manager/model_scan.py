@@ -26,7 +26,9 @@ from ..debuglog import logger
 from . import folder_code
 from .gguf import (PRISMML_TYPES, _fmt_bytes, _starts_with_gguf_magic, scan_gguf,
                    split_gguf_parts)
+from .gguf_dead_bytes import NO_RULE
 from .template_lint import (LINT_MAX_TEMPLATES, SCANNER_VERSION, SEVERITY_HIGH, SEVERITY_MEDIUM,
+                            SKIP_FORMAT, SKIP_UNUSED,
                             VERDICT_CLEAN, VERDICT_FINDINGS, VERDICT_INCOMPLETE,
                             VERDICT_PARTIAL, Finding, ScanReport, exception_reason, lint_all_into)
 from .weight_scan import (PICKLE_SUFFIXES, SAFETENSORS_SUFFIXES, scan_checkpoint,
@@ -308,15 +310,15 @@ def _check_unread_tensors(first_part: Path, report: ScanReport) -> None:
     from .gguf import _gguf_capability_probe, _gguf_scan_layout
     from . import unread_tensors
     if report.findings or report.incomplete:
-        report.not_judged.append(f"{first_part.name}: llama.cpp was not asked about this file, because it "
-                                 "already failed the checks above")
+        report.skip(SKIP_UNUSED, f"{first_part.name}: llama.cpp was not asked about this file, because it "
+                    "already failed the checks above")
         return
     meta = _gguf_capability_probe(first_part)
     arch, kind = meta.get("architecture"), meta.get("general_type")
     if arch == "clip" or kind in ("mmproj", "adapter"):
-        what = "a projector" if arch == "clip" or kind == "mmproj" else "an adapter"
-        report.not_judged.append(f"{first_part.name}: this file is {what}; the tensors its loader "
-                                 "reads are not compared with the file's")
+        what = ("a projector (it lets a language model see or hear)" if arch == "clip" or kind == "mmproj"
+                else "an adapter (it changes how another model answers)")
+        report.skip(SKIP_UNUSED, f"{first_part.name} is {what}; {unread_tensors.CANNOT_TELL}")
         return
     try:
         with open(first_part, "rb") as f:
@@ -327,15 +329,14 @@ def _check_unread_tensors(first_part: Path, report: ScanReport) -> None:
     from . import gguf_repack
     prismml = {t.ggml_type for t in tensors if t.ggml_type in PRISMML_TYPES}
     if any(not gguf_repack.runtime_reads_type(t) for t in prismml):
-        report.not_judged.append(f"{first_part.name}: this file holds PrismML tensor types, which llama.cpp reads "
-                                 "only after localm converts them, so the tensors it uses are not compared "
-                                 "with the file's")
+        report.skip(SKIP_UNUSED, f"{first_part.name}: this file holds PrismML tensor types, which llama.cpp reads "
+                    "only after localm converts them, so the tensors it uses are not compared "
+                    "with the file's")
         return
     from .gguf import gguf_other_loader
     other = gguf_other_loader(arch) if meta.get("complete") else None
     if other is not None:
-        report.not_judged.append(f"{first_part.name}: this file is {other}; llama.cpp is not its loader, so "
-                                 "the tensors it uses are not compared with the file's")
+        report.skip(SKIP_UNUSED, f"{first_part.name} {other}; {unread_tensors.CANNOT_TELL}")
         return
     from . import gguf_scale_repair
     repaired = gguf_scale_repair.existing_repaired_copy(first_part)
@@ -343,6 +344,25 @@ def _check_unread_tensors(first_part: Path, report: ScanReport) -> None:
     if repaired is not None:
         names = _tensor_names(ask)
     unread_tensors.check_gguf(ask, names, arch, report, Finding, SEVERITY_MEDIUM, label=first_part.name)
+
+
+def _check_unused(path: Path, parts: list, report: ScanReport) -> None:
+    """Add to *report* what can be said about weights nothing uses in the model at *path*, whose
+    weight files are *parts*: the answer of its loader, or that none can be asked. Reads headers
+    only. Does nothing for a folder or single weight file with findings or an unfinished check."""
+    from . import unread_tensors
+    if path.is_file() and _weight_kind(path) == "gguf":
+        if parts and parts[0].is_file():
+            _check_unread_tensors(parts[0], report)
+        return
+    if report.findings or report.incomplete or not any(p.is_file() for p in parts):
+        return
+    if not path.is_dir():
+        report.skip(SKIP_UNUSED, f"{path.name} is a single weight file; {unread_tensors.CANNOT_TELL}")
+        return
+    _check_unread_weights(path, report)
+    if ggufs := [p.relative_to(path).as_posix() for p in parts if _weight_kind(p) == "gguf"]:
+        report.skip(SKIP_UNUSED, f"{folder_code.listed(ggufs)}: GGUF in a model folder; {unread_tensors.CANNOT_TELL}")
 
 
 def _tensor_names(path: Path) -> list:
@@ -420,10 +440,7 @@ def scan_model_path(path: Path, progress=None) -> ScanReport:
             before += size
             if progress is not None:
                 progress(before, total)
-        if path.is_file() and _weight_kind(path) == "gguf" and parts and parts[0].is_file():
-            _check_unread_tensors(parts[0], report)
-        elif path.is_dir() and any(p.is_file() for p in parts) and not (report.findings or report.incomplete):
-            _check_unread_weights(path, report)
+        _check_unused(path, parts, report)
     except OSError as exc:
         report.incomplete.append(f"the model could not be read ({exception_reason(exc)})")
     return report
@@ -491,6 +508,7 @@ def result_record(report: ScanReport, stamp: Optional[list]) -> dict:
         "codes": sorted({f.code for f in report.findings}),
         "incomplete": list(report.incomplete),
         "not_judged": list(report.not_judged),
+        "skipped": list(report.skipped),
         "loader": report.loader,
     }
 
@@ -500,7 +518,8 @@ def pending_record(stamp: Optional[list]) -> dict:
     return {"scanner": SCANNER_VERSION, "verdict": VERDICT_PENDING, "severity": None,
             "stamp": stamp,
             "scanned_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "findings": [], "finding_count": 0, "codes": [], "incomplete": [], "not_judged": []}
+            "findings": [], "finding_count": 0, "codes": [], "incomplete": [], "not_judged": [],
+            "skipped": []}
 
 
 def _str_list(value) -> bool:
@@ -514,7 +533,8 @@ def _record_valid(rec) -> bool:
     finding, a severity, and a count that equals the stored findings or, when
     the stored list was cut at its maximum, exceeds them; ``incomplete`` carries
     a note, with no findings; ``partial`` carries a ``not_judged`` note, with no
-    findings and no ``incomplete`` note."""
+    findings and no ``incomplete`` note. ``skipped``, absent in a record of an older
+    localm, has one code for each ``not_judged`` note."""
     verdict = rec.get("verdict") if isinstance(rec, dict) else None
     if not isinstance(verdict, str) or verdict not in _VERDICTS:
         return False
@@ -528,6 +548,8 @@ def _record_valid(rec) -> bool:
     severity = rec.get("severity")
     if not (_str_list(rec.get("incomplete")) and _str_list(rec.get("codes"))
             and _str_list(rec.get("not_judged", []))
+            and ("skipped" not in rec or _str_list(rec["skipped"])
+                 and len(rec["skipped"]) == len(rec.get("not_judged", [])))
             and isinstance(rec.get("loader"), (str, type(None)))
             and isinstance(count, int) and not isinstance(count, bool)
             and severity in (None, SEVERITY_HIGH, SEVERITY_MEDIUM)
@@ -744,6 +766,26 @@ def _store(names: Iterable[str], record: dict) -> None:
     update_registry(_apply)
 
 
+def _store_or_warn(names: list, record: dict) -> None:
+    """:func:`_store`; a failure is logged at WARNING."""
+    try:
+        _store(names, record)
+    except Exception:  # noqa: BLE001 - the result is still shown; the store failure is logged.
+        logger.warning("could not store the integrity result for %s", names[0], exc_info=True)
+
+
+def not_found() -> list[str]:
+    """The registered models with no usable path, or whose file or folder is not there."""
+    from . import _entry_path
+    from localm.config import load_registry
+    out = []
+    for name, entry in sorted(load_registry().items()):
+        ep = _entry_path(entry)
+        if ep is None or not Path(ep).exists():
+            out.append(name)
+    return out
+
+
 def not_covered() -> list[str]:
     """The registered models whose files exist and hold nothing the scan
     checks."""
@@ -757,6 +799,29 @@ def not_covered() -> list[str]:
     return out
 
 
+def _lacks_skip_codes(rec: dict, path: Path) -> bool:
+    """Whether *rec*, a fresh record with nothing found, was stored by a localm that did not
+    record which check a note is about, or that a single weight file did not get every check."""
+    if "skipped" in rec:
+        return False
+    return rec["verdict"] == VERDICT_PARTIAL or (
+        rec["verdict"] == VERDICT_CLEAN and path.is_file() and _weight_kind(path) != "gguf")
+
+
+def _with_skip_codes(rec: dict, path: Path) -> dict:
+    """*rec* (``_lacks_skip_codes``) with the question about weights nothing uses asked again and
+    what the scan of the file's bytes said kept, with its time and its stamp. Reads headers only."""
+    report = ScanReport(path=str(path))
+    for line in rec.get("not_judged") or []:
+        if line.endswith(NO_RULE):
+            report.skip(SKIP_FORMAT + line.split(" (")[0], line)
+    try:
+        _check_unused(path, _folder_weights(path) if path.is_dir() else _gguf_parts(path), report)
+    except OSError as exc:
+        report.incomplete.append(f"the model could not be read ({exception_reason(exc)})")
+    return {**result_record(report, rec["stamp"]), "scanned_at": rec.get("scanned_at")}
+
+
 def scan_registered(names: Optional[Iterable[str]] = None, *,
                     use_stored: bool = True,
                     on_result: Optional[Callable[[str, Path, ScanReport | None, dict], None]] = None,
@@ -766,7 +831,8 @@ def scan_registered(names: Optional[Iterable[str]] = None, *,
     once, and store each result on every entry of that path.
 
     With *use_stored*, a path whose stored result is still fresh (same scanner,
-    same file stamps) and not ``outdated`` is not read again. *on_progress* is called while a path is
+    same file stamps) and not ``outdated`` is not read again; one an older localm
+    stored without ``skipped`` codes gets them (``_with_skip_codes``). *on_progress* is called while a path is
     read, as ``(first_name, index, count, bytes_done, bytes_total)`` with
     *index* counting from 1 over the *count* paths.
     *on_result* is called per path with ``(first_name, path, report_or_None,
@@ -805,6 +871,9 @@ def scan_registered(names: Optional[Iterable[str]] = None, *,
                 if rec is not None and not rec.get("outdated"):
                     break
                 rec = None
+        if rec is not None and _lacks_skip_codes(rec, p):
+            rec = _with_skip_codes(rec, p)
+            _store_or_warn(entry_names, rec)
         if rec is None:
             before = file_stamp(p)
             try:
@@ -820,11 +889,7 @@ def scan_registered(names: Optional[Iterable[str]] = None, *,
             if not stamp_current(p, before):
                 report.incomplete.append("the file changed while it was scanned; scan it again")
             rec = result_record(report, before)
-            try:
-                _store(entry_names, rec)
-            except Exception:  # noqa: BLE001 - the result is still shown; the store failure is logged.
-                logger.warning("could not store the integrity result for %s", entry_names[0],
-                               exc_info=True)
+            _store_or_warn(entry_names, rec)
         for n in entry_names:
             ack = acknowledgement(reg.get(n), p, rec)
             if ack is not None:

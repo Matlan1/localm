@@ -4331,6 +4331,13 @@ function _doctorWord(status) {
 // second poll loop against the same job.
 let _doctorPolling = false;
 
+// Finding.page_hint (localm/diagnostics.py) -> the text shown instead of its hints.
+const _DOCTOR_PAGE_HINTS = {
+  "which-models": () => t("settings.diagnostics.scanWhichModels", {
+    setting: t("settings.field.modelsShowScanMarks.label"), group: t("settings.group.model"),
+    info: t("models.action.info") }),
+};
+
 /** One check as a row: name + status pill, its sentence, and any extra lines
  *  the check produced (an ABI mismatch lists the fields that differ). */
 function renderDoctorCheck(check) {
@@ -4351,8 +4358,13 @@ function renderDoctorCheck(check) {
   const findings = check.findings || [];
   const lead = findings.find((f) => f.status === check.status);
   for (const f of findings) {
-    if (f !== lead) box.appendChild(el("div", "doctor-check-hint", f.note ? `${f.text} (${f.note})` : f.text));
-    for (const h of (f.hints || [])) box.appendChild(el("div", "doctor-check-hint", h));
+    if (f !== lead) {
+      // Its class gives the line the sign `localm doctor` prints for it (style.css).
+      box.appendChild(el("div", "doctor-check-hint doctor-line-" + (f.info ? "info" : f.status),
+                         f.note ? `${f.text} (${f.note})` : f.text));
+    }
+    const pageHint = _DOCTOR_PAGE_HINTS[f.page_hint];
+    for (const h of (pageHint ? [pageHint()] : (f.hints || []))) box.appendChild(el("div", "doctor-check-hint", h));
   }
   return box;
 }

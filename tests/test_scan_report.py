@@ -1,0 +1,282 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""The overview of a scan of all models (diagnostics.check_model_integrity): what needs
+attention first, one line for everything with nothing found, and what was not checked. And
+the sentence under one model that says what it is and which check it did not get."""
+from __future__ import annotations
+
+import json
+import struct
+
+import pytest
+
+from localm import diagnostics
+from localm.config import load_registry, update_registry
+from localm.model_manager import gguf_dead_bytes, model_scan, unread_tensors
+from localm.model_manager.template_lint import (
+    SKIP_BAD_LLAMA, SKIP_FORMAT, SKIP_NO_LLAMA, SKIP_NO_TRANSFORMERS, SKIP_UNUSED)
+from tests.conftest import make_console_wide_and_plain
+from tests.test_gguf_integrity_scan import _STR, _register, _s, basic_tensors, write_gguf
+from tests.test_weight_integrity_scan import TENSORS, write_ckpt, write_st
+
+HOW = "which ones: localm list, column Scan; more about one: localm scan NAME"
+UNTOLD = ("checked in part: for image, video and music models, projectors and a few other kinds localm "
+          "cannot tell whether a file holds weights that nothing uses.")
+
+
+def _clean():
+    return {"verdict": "clean", "skipped": []}
+
+
+def _partly(*skipped):
+    return {"verdict": "partial", "skipped": list(skipped), "not_judged": ["n"] * len(skipped)}
+
+
+def _found(severity="high"):
+    return {"verdict": "findings", "severity": severity, "finding_count": 1, "findings": [{"message": "hidden data"}]}
+
+
+def _overview(monkeypatch, **records):
+    monkeypatch.setattr(model_scan, "scan_registered",
+                        lambda **k: [([name], None, rec) for name, rec in records.items()])
+    monkeypatch.setattr(model_scan, "not_covered", lambda: [])
+    monkeypatch.setattr(model_scan, "not_found", lambda: [])
+    return diagnostics.check_model_integrity()
+
+
+def test_with_nothing_found_the_first_line_says_so_and_that_nothing_is_to_be_done(monkeypatch):
+    result = _overview(monkeypatch, a=_partly(SKIP_UNUSED), b=_clean(), c=_partly(SKIP_UNUSED))
+    assert [f.text for f in result.findings] == [
+        "nothing found in 3 models, 2 of them checked only in part. Nothing to do.", UNTOLD]
+    assert result.findings[-1].hints == (HOW,) and result.findings[-1].info
+    assert result.status == "ok" and result.summary == result.findings[0].text
+
+
+def test_models_that_got_every_check_need_no_second_line(monkeypatch):
+    assert [f.text for f in _overview(monkeypatch, a=_clean(), b=_clean()).findings] == [
+        "nothing found in 2 models. Nothing to do."]
+    assert [f.text for f in _overview(monkeypatch, a=_clean()).findings] == [
+        "nothing found in 1 model. Nothing to do."]
+    assert _overview(monkeypatch, a=_partly(SKIP_UNUSED)).findings[0].text == (
+        "nothing found in 1 model, checked only in part. Nothing to do.")
+
+
+def test_what_needs_attention_stands_first_whatever_the_models_are_called(monkeypatch):
+    result = _overview(monkeypatch, a=_partly(SKIP_UNUSED), b={**_found(), "acknowledged": "2026-12-01"},
+                       c=_clean(), d={"verdict": "incomplete", "incomplete": ["the file ended early"]},
+                       e=_found("medium"), z=_found())
+    assert [(f.status, f.info) for f in result.findings] == [
+        ("fail", False), ("warn", False), ("warn", False), ("ok", True), ("ok", False), ("ok", True)]
+    assert result.findings[0].text == "model z: the integrity scan found 1 problem(s): hidden data"
+    assert "localm scan z --keep-anyway" in result.findings[0].hints[0]
+    assert result.findings[4].text == "nothing found in 2 other models, 1 of them checked only in part."
+    assert result.status == "fail" and result.summary == result.findings[0].text
+
+
+@pytest.mark.parametrize("record", [_found(), _found("medium"), {"verdict": "incomplete", "incomplete": ["x"]}])
+def test_nothing_to_do_is_never_said_beside_a_problem(monkeypatch, record):
+    result = _overview(monkeypatch, a=_clean(), b=record)
+    assert not any("Nothing to do" in f.text for f in result.findings)
+
+
+@pytest.mark.parametrize("code, why, command", [
+    (SKIP_NO_LLAMA, "is not installed", "localm setup-llama"),
+    (SKIP_BAD_LLAMA, "could not be used", "localm doctor"),
+])
+def test_a_runtime_that_could_not_be_asked_is_one_warning_with_a_command(monkeypatch, code, why, command):
+    result = _overview(monkeypatch, a=_partly(code), b=_partly(code), c=_clean())
+    assert result.findings[0].status == "warn" and command in result.findings[0].hints[0]
+    assert result.findings[0].text == ("2 models were not checked for weights that nothing uses, because the "
+                                       f"llama.cpp runtime {why}")
+    assert result.findings[1].text == "nothing found in 3 models, 2 of them checked only in part."
+    assert len(result.findings) == 2
+
+
+def test_a_model_that_lacks_two_checks_is_counted_once_and_named_for_both(monkeypatch):
+    result = _overview(monkeypatch, a=_partly(SKIP_FORMAT + "PQ2_0", SKIP_UNUSED),
+                       b=_partly(SKIP_FORMAT + "Q8_K", SKIP_FORMAT + "PQ2_0"), c=_partly(SKIP_NO_TRANSFORMERS))
+    assert [f.text for f in result.findings] == [
+        "nothing found in 3 models, 3 of them checked only in part. Nothing to do.", UNTOLD,
+        "1 model was not checked for weights that nothing uses, because transformers is not installed or "
+        "could not be used.",
+        "the weights of 2 models were not searched for hidden data: localm has no check for their format "
+        "(PQ2_0, Q8_K)."]
+    assert [bool(f.hints) for f in result.findings] == [False, False, False, True]
+
+
+def test_a_long_reason_becomes_one_sentence_and_a_short_one_stays_whole(monkeypatch):
+    long = "m: transformers could not build this model (ValidationError: " + "x" * 300 + ")"
+    result = _overview(monkeypatch, m={"verdict": "incomplete", "incomplete": [long]})
+    assert result.findings[0].text == ("model m: the integrity scan could not check everything: transformers "
+                                       "could not build this model")
+    assert result.findings[0].hints == ("details: localm scan m",)
+    short = "the loader could not read this file (key not found in model: llama.vocab_size)"
+    result = _overview(monkeypatch, m={"verdict": "incomplete", "incomplete": [short, "b", "c" * 200, "d", "e"]})
+    assert result.findings[0].text.endswith(f"everything: {short}; b; {'c' * 120}...; and 2 more")
+
+
+def test_a_registered_model_whose_file_is_not_there_is_named_as_not_checked(tmp_path, loader_accepts):
+    _register("here", write_gguf(tmp_path / "here.gguf", basic_tensors()))
+    _register("lost", tmp_path / "lost.gguf")
+    result = diagnostics.check_model_integrity()
+    assert [f.text for f in result.findings] == [
+        "1 model was not checked, because the files were not found: lost", "nothing found in 1 other model."]
+    assert result.status == "warn"
+
+
+def test_the_line_with_a_text_of_the_page_keeps_it_between_processes():
+    line = diagnostics.Finding("ok", "t", hints=("h",), info=True, page_hint=diagnostics.WHICH_MODELS)
+    assert diagnostics.Finding.from_dict(json.loads(json.dumps(line.as_dict()))) == line
+
+
+# ------------------------------------------------------------------ #
+#  Under one model                                                    #
+# ------------------------------------------------------------------ #
+
+def _arch(value):
+    return (_s("general.architecture") + struct.pack("<I", _STR) + _s(value),)
+
+
+ACE = "of the ACE-Step music generation model"
+
+
+@pytest.mark.parametrize("kvs, says", [
+    (_arch("clip"), "is a projector (it lets a language model see or hear)"),
+    ((_s("general.type") + struct.pack("<I", _STR) + _s("adapter"),), "is an adapter (it changes how another model answers)"),
+    (_arch("flux"), "is an image or video generation model"),
+    (_arch("acestep-text-enc"), f"is the text encoder {ACE}"),
+    (_arch("acestep-lm"), f"is the planner {ACE}"),
+    (_arch("acestep-vae"), f"is the VAE {ACE}"),
+    (_arch("acestep-dit"), f"is the diffusion model {ACE}"),
+])
+def test_a_gguf_file_llama_cpp_does_not_load_is_called_what_it_is(tmp_path, kvs, says):
+    report = model_scan.scan_model_path(write_gguf(tmp_path / "m.gguf", [], extra_kvs=kvs))
+    assert report.not_judged == [f"m.gguf {says}; {unread_tensors.CANNOT_TELL}"]
+    assert report.skipped == [SKIP_UNUSED] and report.verdict == "partial"
+
+
+def test_a_gguf_file_that_names_no_architecture_gets_no_reassuring_guess(tmp_path):
+    path = tmp_path / "m.gguf"
+    path.write_bytes(b"GGUF" + struct.pack("<IQQ", 3, 0, 0) + bytes(8))
+    report = model_scan.scan_model_path(path)
+    assert report.not_judged == [
+        f"m.gguf does not say what kind of model it is (no general.architecture); {unread_tensors.CANNOT_TELL}"]
+
+
+UNRECOGNIZED = unread_tensors.FolderAnswer("failed", reason="ValueError: Unrecognized model in D:/x. Should have a `model_type`")
+
+
+@pytest.mark.parametrize("config, says", [
+    ({"_class_name": "ACEStepTransformer2DModel"}, f"is the diffusion model {ACE}"),
+    ({"_class_name": "AutoencoderDC", "in_channels": 2}, f"is the VAE {ACE}"),
+    ({"_class_name": "ADaMoSHiFiGANV1"}, f"is the vocoder {ACE}"),
+    ({"_class_name": "AutoencoderKL"}, "is the VAE of an image, video or music model"),
+])
+def test_a_part_of_a_media_model_is_not_called_a_type_transformers_does_not_know_yet(tmp_path, monkeypatch, config, says):
+    monkeypatch.setattr(unread_tensors, "ask_transformers", lambda folder: UNRECOGNIZED)
+    write_st(tmp_path / "part" / "diffusion_pytorch_model.safetensors", TENSORS)
+    (tmp_path / "part" / "config.json").write_text(json.dumps(config))
+    report = model_scan.scan_model_path(tmp_path / "part")
+    assert report.not_judged == [f"part {says}; {unread_tensors.CANNOT_TELL}"] and report.skipped == [SKIP_UNUSED]
+
+
+def test_a_class_name_localm_does_not_know_earns_no_explanation(tmp_path, monkeypatch):
+    monkeypatch.setattr(unread_tensors, "ask_transformers", lambda folder: UNRECOGNIZED)
+    write_st(tmp_path / "x" / "model.safetensors", TENSORS)
+    (tmp_path / "x" / "config.json").write_text('{"_class_name": "Whatever"}')
+    assert "does not know this model type yet" in model_scan.scan_model_path(tmp_path / "x").not_judged[0]
+
+
+def test_a_folder_that_calls_itself_a_media_part_does_not_hide_a_finding(tmp_path):
+    write_st(tmp_path / "x" / "model.safetensors", TENSORS, trailing=b"PK\x03\x04" + bytes(32))
+    (tmp_path / "x" / "config.json").write_text('{"_class_name": "ADaMoSHiFiGANV1"}')
+    report = model_scan.scan_model_path(tmp_path / "x")
+    assert report.verdict == "findings" and report.not_judged == []
+
+
+def test_a_single_weight_file_is_checked_in_part(tmp_path):
+    for path in (write_st(tmp_path / "ae.safetensors", TENSORS), write_ckpt(tmp_path / "up.pth")):
+        report = model_scan.scan_model_path(path)
+        assert report.verdict == "partial" and report.skipped == [SKIP_UNUSED]
+        assert report.not_judged == [f"{path.name} is a single weight file; {unread_tensors.CANNOT_TELL}"]
+
+
+def test_a_gguf_inside_a_model_folder_is_named(tmp_path, monkeypatch):
+    monkeypatch.setattr(unread_tensors, "ask_transformers", lambda folder: unread_tensors.FolderAnswer("answered"))
+    write_st(tmp_path / "x" / "model.safetensors", TENSORS)
+    (tmp_path / "x" / "config.json").write_text("{}")
+    write_gguf(tmp_path / "x" / "extra.gguf", basic_tensors())
+    report = model_scan.scan_model_path(tmp_path / "x")
+    assert len(report.not_judged) == 1 and report.not_judged[0].startswith("extra.gguf: GGUF in a model folder")
+
+
+@pytest.mark.parametrize("identity, code", [(unread_tensors.NO_LLAMA, SKIP_NO_LLAMA), ("llama.cpp cpu/b1/2/3", SKIP_BAD_LLAMA)])
+def test_not_installed_is_said_only_when_there_is_no_runtime(tmp_path, monkeypatch, identity, code):
+    monkeypatch.setattr(unread_tensors, "loader_identity", lambda: identity)
+    monkeypatch.setattr(unread_tensors, "ask_loader", lambda path: unread_tensors.LoaderAnswer("unavailable", reason="r"))
+    report = model_scan.scan_model_path(write_gguf(tmp_path / "m.gguf", basic_tensors(), extra_kvs=_arch("llama")))
+    assert report.skipped == [code]
+
+
+# ------------------------------------------------------------------ #
+#  Results an older localm stored                                     #
+# ------------------------------------------------------------------ #
+
+def _store_old(name, path, **changes):
+    """Register *path* with the result a localm before the ``skipped`` codes stored for it."""
+    _register(name, path)
+    (_names, _path, rec), = model_scan.scan_registered([name])
+    old = {**rec, "scanned_at": "2026-12-10T10:20:30Z", **changes}
+    del old["skipped"]
+    update_registry(lambda reg: reg[name].__setitem__(model_scan.INTEGRITY_KEY, old))
+    return old
+
+
+def _no_reading(monkeypatch):
+    monkeypatch.setattr(model_scan, "_scan_file", lambda *a: pytest.fail("the bytes were read again"))
+    monkeypatch.setattr(model_scan, "scan_model_path", lambda *a, **k: pytest.fail("the model was scanned again"))
+
+
+def test_an_old_result_gets_the_new_sentence_once_without_reading_the_weights_again(tmp_path, monkeypatch):
+    path = write_gguf(tmp_path / "p.gguf", [("w", (128,), 142, bytes(34))], extra_kvs=_arch("clip"))
+    kept = f"PQ2_0 (34 B): {gguf_dead_bytes.NO_RULE}"
+    old = _store_old("p", path, not_judged=[kept, "p.gguf: this file is a projector; the tensors its loader ..."])
+    _no_reading(monkeypatch)
+    (_n, _p, rec), = model_scan.scan_registered()
+    assert rec["not_judged"][0] == kept and "is a projector (it lets" in rec["not_judged"][1]
+    assert rec["skipped"] == [SKIP_FORMAT + "PQ2_0", SKIP_UNUSED] and len(rec["not_judged"]) == 2
+    assert (rec["stamp"], rec["scanned_at"]) == (old["stamp"], old["scanned_at"])
+    assert load_registry()["p"][model_scan.INTEGRITY_KEY] == rec
+    monkeypatch.setattr(model_scan, "_check_unused", lambda *a: pytest.fail("asked a second time"))
+    assert model_scan.scan_registered()[0][2] == rec
+
+
+def test_an_old_clean_result_of_a_single_weight_file_no_longer_claims_every_check(tmp_path, monkeypatch):
+    _store_old("ae", write_st(tmp_path / "ae.safetensors", TENSORS), verdict="clean", not_judged=[])
+    _no_reading(monkeypatch)
+    assert model_scan.scan_registered()[0][2]["verdict"] == "partial"
+
+
+def test_an_old_result_with_a_finding_or_a_full_check_is_left_as_it_is(tmp_path, monkeypatch, loader_accepts):
+    red = _store_old("red", write_gguf(tmp_path / "r.gguf", basic_tensors(), trailing=b"MZ" + bytes(64)))
+    clean = _store_old("clean", write_gguf(tmp_path / "c.gguf", basic_tensors()))
+    assert (red["verdict"], clean["verdict"]) == ("findings", "clean")
+    _no_reading(monkeypatch)
+    monkeypatch.setattr(model_scan, "_check_unused", lambda *a: pytest.fail("the loader was asked again"))
+    assert {n[0]: rec for n, _p, rec in model_scan.scan_registered()} == {"red": red, "clean": clean}
+
+
+# ------------------------------------------------------------------ #
+#  localm scan                                                        #
+# ------------------------------------------------------------------ #
+
+def test_the_scan_of_all_models_ends_with_the_names_that_need_attention(tmp_path, cli_runner, monkeypatch, loader_accepts):
+    from localm import cli
+    make_console_wide_and_plain(monkeypatch)
+    _register("good", write_gguf(tmp_path / "g.gguf", basic_tensors()))
+    assert cli_runner.invoke(cli.main, ["scan"]).output.rstrip().endswith("1 model scanned; none needs attention")
+    _register("evil", write_gguf(tmp_path / "e.gguf", basic_tensors(), trailing=b"MZ" + bytes(64)))
+    _register("lost", tmp_path / "lost.gguf")
+    result = cli_runner.invoke(cli.main, ["scan"])
+    assert result.exit_code == 1
+    assert result.output.rstrip().endswith("2 models scanned; 1 needs attention: evil")
+    assert "not checked, because the files were not found: lost" in result.output

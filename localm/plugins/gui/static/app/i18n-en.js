@@ -3523,6 +3523,8 @@ export const I18N_EN = {
   "settings.diagnostics.wordWarn": "warning",
   "settings.diagnostics.wordFail": "failed",
   "settings.diagnostics.wordError": "error",
+  "settings.diagnostics.scanWhichModels":
+    "Which ones: the Models page, with {setting} switched on (Settings > {group}). More about one: its {info} button there.",
   "settings.diagnostics.wordSkipped": "not run",
   "settings.diagnostics.runningPhase": "Running: {phase} ({done} of {total} done)",
   "settings.diagnostics.runningGeneric": "Running the checks...",
