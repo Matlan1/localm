@@ -4725,7 +4725,7 @@
   "scan.noConfig": "{name} : il n'y a pas de config.json, on ne peut donc pas dire quels poids sont utilisés",
   "scan.ownCode": "{name} : le code propre au dossier charge ce modèle, et l'analyse ne l'exécute pas ; on ne peut donc pas dire quels poids sont utilisés",
   "scan.quantized": "{name} : ce modèle est enregistré sous la forme {any}, que transformers n'a pas pu ouvrir ici sans les paquets ou le matériel adaptés ({why}) ; une vérification a donc été laissée de côté. Cela ne dit rien des fichiers",
-  "scan.nextToken": "{name} : les poids servant à prédire plusieurs jetons à la fois n'ont pas été comparés, car transformers ne les lit pas ({count}) : {any}",
+  "scan.nextToken": "{name} : les poids servant à prédire plusieurs tokens à la fois n'ont pas été comparés, car transformers ne les lit pas ({count}) : {any}",
   "scanPart.windows": "un programme Windows",
   "scanPart.linux": "un programme Linux",
   "scanPart.archive": "une archive {any}",
