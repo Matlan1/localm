@@ -238,32 +238,32 @@ def _ctest(text: str) -> tuple[str, str]:
     return (RAN, "") if int(total.group(1)) > skipped else (NONE, "ctest skipped every test")
 
 
-# A sign that a test ran and passed, whichever tool ran it.
-_RAN_SIGN = re.compile(
-    r"\b[1-9]\d* (?:pass(?:ed|ing|es)?|succeeded|specs?(?!.*pending)|assertions?"
-    r"|tests? (?:passed|ran|run|completed?))\b|^[ \t]*PASS\b|^[ \t]*Ran [1-9]|\bExecuted [1-9]"
-    r"|\b(?:pass|passed|succeeded|success|successful)(?:[ \t]*\]|:)?[ \t]+[1-9]"
-    r"|^All tests (?:passed|successful)\b", re.M | re.IGNORECASE)
+# Signs that a test ran and passed, whichever tool ran it: a count before the word, and a word before the count.
+# Each alternative begins with fixed characters, so that a long output is searched quickly.
+_RAN_COUNT = re.compile(
+    r"[1-9](?<!\w.)\d* (?i:pass(?:ed|ing|es)?|succeeded|specs?(?!.*pending)|assertions?"
+    r"|tests? (?:passed|ran|run|completed?))\b")
+_RAN_WORD = re.compile(
+    r"[pPsSeE](?<!\w.)(?i:(?<=p)ass(?:ed)?(?:[ \t]*\]|:)?[ \t]+[1-9]|(?<=e)xecuted [1-9]"
+    r"|(?<=s)ucc(?:eeded|ess|essful)(?:[ \t]*\]|:)?[ \t]+[1-9])")
+_RAN_LINE = re.compile(r"^(?:[ \t]*(?:PASS\b|Ran [1-9])|All tests (?:passed|successful)\b)", re.M | re.IGNORECASE)
 # A result line of the Test Anything Protocol, and one of a test that ran.
 _TAP_LINE = re.compile(r"^[ \t]*(?:not )?ok \d+\b.*$", re.M)
 _TAP_RAN = re.compile(r"^[ \t]*(?:not )?ok [1-9]\d*\b(?!.*#[ \t]*(?:SKIP|TODO))", re.M | re.IGNORECASE)
 _PASS_0 = re.compile(r"^\S{1,4} pass[ \t]+0[ \t]*$", re.M)
-# Result lines that count failed tests and name their tool, or stand in its summary: of meson, dotnet,
-# automake, node, mocha and Playwright.
+# Result lines that count failed tests and name their tool, or stand in its own summary.
 _FAILED_LINE = re.compile(
     r"^[ \t]*(?:not ok \d+\b(?!.*#[ \t]*(?:SKIP|TODO))|\[  FAILED  \] [1-9]\d* tests?, listed below"
-    r"|\d+ specs?, [1-9]\d* failure|\d+ Tests [1-9]\d* Failures"
-    r"|(?:Test Suites:|Test Files|Tests:?)[ \t]+[1-9]\d* failed)"
+    r"|\d+ specs?, [1-9]\d* failure|\d+ Tests [1-9]\d* Failures|(?:Test Suites:|Test Files|Tests:?)[ \t]+[1-9]\d* failed)"
     r"|^Ok: +\d+ *\n(?:[A-Z][a-zA-Z ]*: +\d+ *\n){0,5}(?:Fail|Unexpected Pass|Timeout): +[1-9]"
     r"|^Total tests: \d+\s*\n(?: *(?:Passed|Skipped): +\d+ *\n){0,2} *Failed: +[1-9]"
     r"|^# PASS: +\d+ *\n(?:# [A-Z]+: +\d+ *\n){0,4}# (?:FAIL|XPASS|ERROR): +[1-9]"
     r"|^(\S{1,4}) pass[ \t]+\d+[ \t]*\n\1 fail[ \t]+[1-9]"
     r"|^[ \t]*\d+ passing\b.*\n(?:[ \t]*\d+ pending[ \t]*\n)?[ \t]*[1-9]\d* failing\b"
     r"|^[ \t]*[1-9]\d* failed[ \t]*\n(?: {4}\S.*\u203a |(?:(?: {4}|[ \t]*\d+ (?:flaky|skipped|interrupted|did not run)).*\n)"
-    r"{0,50}[ \t]*\d+ passed \([\d.]+(?:ms|[smh])\))"
-    r"|\btest cases: +\d+ \| +(?:\d+ passed \| +)?[1-9]\d* failed|%: Checks: \d+, (?:Failures: [1-9]|Failures: 0, Errors: [1-9])"
-    r"|\bFailed: +[1-9]\d*, Passed:|\bExecuted \d+ of \d+ \([1-9]\d* FAILED\)"
-    r"|tests passed, [1-9]\d* tests failed out of", re.M)
+    r"{0,50}[ \t]*\d+ passed \([\d.]+(?:ms|[smh])\))", re.M)
+_FAILED_COUNT = re.compile(r"test cases: +\d+ \| +(?:\d+ passed \| +)?[1-9]\d* failed"
+                           r"|%: Checks: \d+, (?:Failures: [1-9]|Failures: 0, Errors: [1-9])|Failed: +[1-9]\d*, Passed:|Executed \d+ of \d+ \([1-9]\d* FAILED\)|tests passed, [1-9]\d* tests failed out of")
 # Lines about a failure that any program may print: they count only without a total line of passed tests.
 _LOOSE_LINE = re.compile(r"^[ \t]*(?:[1-9]\d* (?:tests? failed|failing)|\S{1,4} fail[ \t]+[1-9]\d*|FAIL)[ \t]*$", re.M)
 # Total lines that count no test at all.
@@ -290,10 +290,10 @@ def _by_any_tool(text: str) -> tuple[str, str]:
              if name not in ("js", "make") and (name != "dotnet" or "dotnet test" in text)]
     said = verdict(_LOOSE_LINE.sub("", _LOG_LINE.sub("", text)))
     ran = any(state == RAN for state, _ in found)
-    if any(state == FAILED for state, _ in found) or _FAILED_LINE.search(text) or said == RED or (
+    if any(state == FAILED for state, _ in found) or _FAILED_LINE.search(text) or _FAILED_COUNT.search(text) or said == RED or (
             _LOOSE_LINE.search(text) and said != PASSED and not ran):
         return FAILED, _ALLOWED
-    if ran or _RAN_SIGN.search(text) or (
+    if ran or any(sign.search(text) for sign in (_RAN_COUNT, _RAN_WORD, _RAN_LINE)) or (
             _TAP_RAN.search(text) and not _PASS_0.search(text)):
         return RAN, ""
     if _JS_NONE.search(text) or _ZERO_LINE.search(text) or any(state == NONE for state, _ in found):
@@ -328,8 +328,7 @@ _MAKE_ITSELF = re.compile(
     r"\S*make(?:\.exe)?(?:\[\d+\])?: (?:Entering|Leaving) directory |Making \S+ in \S+$"
     r"|(?:(?:for|cd) .*[\s;&(])?(?:\S*[/\\])?(?:g|mingw32-)?make(?:\.exe)?(?: |$)", re.IGNORECASE)
 # Options of make, alone or joined (-Bn): it runs nothing, ends with 0 whatever happens, or says nothing.
-_MAKE_RUNS_NOTHING = re.compile(
-    r"-[bBdekpirRsSwL]*[nqtvh]\w*|--(?:dry-run|just-print|recon|question|touch|version|help)")
+_MAKE_RUNS_NOTHING = re.compile(r"-[bBdekpirRsSwL]*[nqtvh]\w*|--(?:dry-run|just-print|recon|question|touch|version|help)")
 _MAKE_IGNORES = re.compile(r"-[bBdekprRsSwL]*i\w*|--ignore-errors")
 _MAKE_SILENT = re.compile(r"-[bBdekpirRSwL]*s\w*|--silent|--quiet")
 
@@ -405,7 +404,7 @@ def read_tests(program: Optional[str], output: str) -> tuple[str, str]:
     reader = _READERS.get(program or "")
     if reader is None:
         return UNREAD, ""
-    text = _ANSI.sub("", (output or "").replace("\r\n", "\n"))
+    text = re.sub(r"\n{3,}", "\n\n", _ANSI.sub("", (output or "").replace("\r\n", "\n")))
     state, why = reader(text)
     if state == NONE and "bytes not kept" in text:
         return UNREAD, ""
