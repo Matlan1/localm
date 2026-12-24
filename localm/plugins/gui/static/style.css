@@ -1375,7 +1375,7 @@ pre:hover .canvas-btn { opacity: 1; }
   max-width: var(--thread-max);
   margin: 4px auto 14px;
   padding: 0 24px;
-  font-size: 12px;
+  font-size: 13px;
   color: var(--text-dim);
 }
 

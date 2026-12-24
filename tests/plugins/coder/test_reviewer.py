@@ -604,9 +604,10 @@ def _run_with_truncated_diff_reviewer(tmp_path, *, approved: bool = True):
 def test_pre_done_review_surfaces_a_partial_warning_for_an_approved_huge_diff(tmp_path):
     """The exact reported bug: 'Approved' for a diff the reviewer only partly
     saw, with nothing telling the user that happened."""
-    _, warnings, _, _, _ = _run_with_truncated_diff_reviewer(tmp_path, approved=True)
+    result, warnings, _, _, _ = _run_with_truncated_diff_reviewer(tmp_path, approved=True)
     hits = [w for w in warnings if "only saw" in w.lower()]
     assert hits, f"a truncated-but-approved review produced no warning; got {warnings}"
+    assert "[the reviewer only saw " in result
 
 
 def test_pre_done_review_partial_warning_is_recorded_in_the_audit_trail(tmp_path):
