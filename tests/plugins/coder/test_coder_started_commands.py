@@ -160,6 +160,16 @@ def test_without_a_data_folder_of_its_own_it_is_refused(home, monkeypatch, words
     assert _mode(home) == "log"
 
 
+@pytest.mark.parametrize("answer, after", [("y\n", "full"), ("n\n", "log"), ("", "log")])
+def test_in_a_window_the_coder_opened_the_user_is_asked(home, monkeypatch, answer, after):
+    from localm.cli import keys, main
+    monkeypatch.setattr(keys, "_person_at_terminal", lambda: True)
+    monkeypatch.setenv(cfg.CODER_COMMAND_ENV, cfg.coder_command_mark()[cfg.CODER_COMMAND_ENV])
+    result = CliRunner().invoke(main, ["config", "mode", "full"], input=answer)
+    assert "The coder opened this window" in result.output
+    assert (_mode(home), result.exit_code) == (after, 0 if after == "full" else 1), result.output
+
+
 def test_the_mark_a_localm_inherited_is_replaced_or_taken_away(home, monkeypatch):
     """A server the coder started carries a mark; its own sessions do not pass it on."""
     monkeypatch.setenv(cfg.CODER_COMMAND_ENV, "inherited")
