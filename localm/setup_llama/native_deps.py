@@ -198,9 +198,11 @@ def _bundle_newer_libstdcxx(target: Path, so_files: list) -> None:
         return
     console.print("[dim]Bundling a newer C++ library (libstdc++): this Linux has an older one "
                   "than the engine needs[/dim]")
+    old = "This Linux has an older C++ library (libstdc++) than the engine needs"
+    if not _net_allowed():
+        from localm.config import net_off_download_refusal
+        raise ArtifactError(f"{old}. {net_off_download_refusal('a newer one was not downloaded')}")
     try:
-        if not _net_allowed():
-            raise ArtifactError("Network access is off")
         with tempfile.TemporaryDirectory() as tmp:
             deb = Path(tmp) / "libstdcxx6.deb"
             _sl._download(_LIBSTDCXX_DEB_URL, deb)
@@ -210,10 +212,8 @@ def _bundle_newer_libstdcxx(target: Path, so_files: list) -> None:
                          target / elf_deps.LIBSTDCXX)
         notice.write_text(_LIBSTDCXX_LICENSE_NOTICE, encoding="utf-8")
     except Exception as e:
-        raise ArtifactError(
-            "This Linux has an older C++ library (libstdc++) than the engine needs, and LocaLM "
-            f"could not add a newer one: {e}. Check the connection or Network access, then run "
-            "setup again.") from e
+        raise ArtifactError(f"{old}, and LocaLM could not add a newer one: {e}. Check the "
+                            "connection, then run setup again.") from e
 
 
 def _bundle_missing_native_deps(target: Path) -> None:
