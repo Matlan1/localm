@@ -743,9 +743,9 @@ def _incomplete_summary(response, denied, end="", changed=True) -> str:
     """The one line a one-shot prints when it did not finish or its tests fail
     (*end*): what ended it (the note of its last message) and how to go on. The
     files stand in it only when the run *changed* some."""
-    lines = [ln.strip() for ln in str(response or "").splitlines() if ln.strip()]
-    notes = [ln for ln in lines if ln.startswith("[")
-             and not ln.startswith("[session record")]
+    lines = [ln.strip() for ln in str(response or "").splitlines()
+             if ln.strip() and not ln.strip().startswith("[session record")]
+    notes = [ln for ln in lines if ln.startswith("[")]
     red = [ln for ln in notes if ln.startswith(("[tests fail: ", "[the tests did not finish: "))]
     first = (end == TESTS_FAIL and red[:1] or notes[-1:] or lines[-1:] or [""])[0]
     if first.startswith("[") and first.endswith("]"):

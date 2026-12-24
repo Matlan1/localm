@@ -39,8 +39,9 @@ class _FakeAgent:
     def goal_met(self) -> None:
         self.met += 1
 
-    def goal_missed(self, tests: bool) -> None:
-        self.missed = tests
+    def goal_missed(self, response: str, said: str, tests: bool) -> str:
+        self.missed = (said, tests)
+        return response
 
     def _note_typed_request(self, text):
         self.typed.append(text)
@@ -84,7 +85,7 @@ def test_goal_loop_gives_up_honestly_at_the_cap(tmp_path, monkeypatch):
     # 3rd (the cap) -> 2 fix turns.
     assert len(agent.run_task_calls) == 1
     assert len(agent.continue_calls) == 2
-    assert agent.missed is True                 # pytest ran and is red
+    assert agent.missed == ("pytest -x (exit 1)", True)
 
 
 def test_goal_loop_stops_at_once_when_the_check_could_not_run(tmp_path,
@@ -110,7 +111,7 @@ def test_goal_loop_stops_at_once_when_the_check_could_not_run(tmp_path,
     assert success is False              # nothing was verified
     assert len(calls) == 1               # and never retried
     assert agent.continue_calls == []    # no fix turn
-    assert agent.missed is False         # no test ran
+    assert agent.missed[1] is False      # no test ran
 
 
 def test_goal_loop_still_retries_a_command_not_found_that_ran(tmp_path,

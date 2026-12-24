@@ -82,7 +82,10 @@ def end_of(agent) -> str:
 
 def end_in(result: dict, child=None) -> str:
     """:func:`end_of` for a background sub-agent's recorded *result*; one that names
-    no end goes by its ``ok``, then by the *child* itself."""
+    no end goes by its ``ok``, then by the *child* itself. A child that raised did
+    not finish."""
+    if result.get("error"):
+        return NOT_FINISHED
     return result.get("end") or (
         end_of(child) if result.get("ok") is None
         else FINISHED if result["ok"] else NOT_FINISHED)

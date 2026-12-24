@@ -76,7 +76,7 @@ def test_the_word_for_the_end_of_a_run(agent, end):
 
 @pytest.mark.parametrize("result, end", [
     ({"end": TESTS_FAIL, "ok": False}, TESTS_FAIL), ({"ok": False}, NOT_FINISHED), ({"ok": True}, FINISHED),
-    ({}, STOPPED)])
+    ({}, STOPPED), ({"error": "RuntimeError: boom"}, NOT_FINISHED)])
 def test_a_recorded_result_names_its_end(result, end):
     child = SimpleNamespace(_run_end=SimpleNamespace(end=STOPPED), last_run_ok=False)
     assert end_in(result, child) == end
@@ -108,13 +108,25 @@ def test_a_one_shot_exits_by_its_end(home, tmp_path, monkeypatch, end, code, lin
     assert "files the run changed" not in shown
 
 
-@pytest.mark.parametrize("command, code", [
-    (f'"{_PY}" -m pytest -q -p no:cacheprovider', 3), (f'"{_PY}" -c "raise SystemExit(1)"', 1)])
-def test_a_missed_goal_exits_by_what_its_command_is(home, tmp_path, monkeypatch, command, code):
-    done = _one_shot(tmp_path, monkeypatch, TESTS_FAIL, "--until", command, "--goal-max-iters", "1",
+@pytest.mark.parametrize("end, command, code, note", [
+    (TESTS_FAIL, f'"{_PY}" -m pytest -q -p no:cacheprovider', 3, "tests fail: test_add in test_calc.py"),
+    (FINISHED, f'"{_PY}" -m pytest -q -p no:cacheprovider test_more.py', 3, "tests fail: {} (exit 1)"),
+    (FINISHED, f'"{_PY}" -c "raise SystemExit(1)"', 1, "not finished: {} fails (exit 1)"),
+    (FINISHED, "no-such-program-here", 1, "not finished: {} could not run")])
+def test_a_missed_goal_exits_and_speaks_by_its_command(home, tmp_path, monkeypatch, end, command, code, note):
+    _files(tmp_path / "proj", end)
+    (tmp_path / "proj" / "test_more.py").write_text("def test_more():\n    assert False\n", encoding="utf-8")
+    if end == FINISHED:
+        monkeypatch.setattr(sys.modules[__name__], "_replies", lambda end: [
+            _xml("run_tests", runner="pytest", path="test_calc.py"), "Seen."])
+    done = _one_shot(tmp_path, monkeypatch, end, "--until", command, "--goal-max-iters", "1",
                      "--output-format", "json")
     assert done.exit_code == code, done.output
-    assert json.loads(done.stdout)["end"] == {3: TESTS_FAIL, 1: NOT_FINISHED}[code]
+    said, note = json.loads(done.stdout), note.format(command)
+    assert said["end"] == {3: TESTS_FAIL, 1: NOT_FINISHED}[code]
+    assert f"[{note}" in said["response"] and "[tests pass]" not in said["response"], said["response"]
+    line = " ".join(done.stderr.split())
+    assert " ".join(note.split(": ", 1)[1].split()) in line[line.index(f"(exit {code}): "):], line
 
 
 # --------------------------------------------------------------------------- #

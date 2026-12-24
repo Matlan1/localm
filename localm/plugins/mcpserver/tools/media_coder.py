@@ -725,7 +725,7 @@ def build(engines: EngineCache, coder_shell: bool = False,
         """Run *run* to its end, its timeout or *cancel*; the result text, whether
         it is an error (one whose tests fail is none) and how the run ended."""
         from localm.plugins.coder import runner as coder_runner
-        from localm.plugins.coder.run_end import TESTS_FAIL
+        from localm.plugins.coder.run_end import NOT_FINISHED, TESTS_FAIL
         try:
             with _quiet_stdout():
                 result = coder_runner.run_task_with_timeout(
@@ -733,14 +733,14 @@ def build(engines: EngineCache, coder_shell: bool = False,
                     requested_timeout=run.timeout, cancel=cancel, tick=tick,
                     tick_s=_HEARTBEAT_S)
         except Exception as e:
-            return f"coder task failed to run: {e}", True, ""
+            return f"coder task failed to run: {e}\n\n[end={NOT_FINISHED}]", True, NOT_FINISHED
         denied = coder_runner.describe_denied(result.denied)
         meta = (f"\n\n[turns={result.turns} tokens={result.total_tokens} "
                 f"success={result.success} denied={len(result.denied)} end={result.end}]")
         from .chat import routing_note
         note = routing_note(run.decision)
         if note:
-            meta += "\n" + note
+            meta = "\n\n" + note + meta[1:]
         text = result.response + ("\n\n[denied] " + denied if denied else "") + meta
         return text, not (result.success or result.end == TESTS_FAIL), result.end
 
@@ -952,7 +952,7 @@ def build(engines: EngineCache, coder_shell: bool = False,
                 "requests while the task runs. Cancelling the call stops the task. "
                 "Nobody can confirm a tool call during the run: a call "
                 "the agent makes that needs a confirmation is denied, the result "
-                "names it. The last line of the result says how the task ended: "
+                "names it. The last line of the result says how a task that ran has ended: "
                 "end=finished; end=tests fail (the work is there, the failing tests "
                 "are named: ask for them to be fixed, do not start the same task "
                 "again); end=not finished or end=stopped, both reported as an error."
@@ -975,7 +975,7 @@ def build(engines: EngineCache, coder_shell: bool = False,
         "coder_task_status": {
             "description": (
                 "The state of a task started with start_coder_task (running, "
-                "cancelling, done, failed or cancelled), its latest progress, and "
+                "cancelling, done, tests fail, failed or cancelled), its latest progress, and "
                 "once it has ended its result, in the same form run_coder_task "
                 "returns. Without task_id: one line per task started on this server."
             ),
