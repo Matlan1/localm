@@ -3846,8 +3846,9 @@ class LlamaCpp:
                     self._model_ptr, text_messages, thinking)
                 if fallback_reason:
                     self.chat_template_fallback_reason = fallback_reason
-                prompt = thinking_prompt(
-                    prompt, api.llama_model_chat_template(self._model_ptr), thinking)
+                if thinking is not None:
+                    prompt = thinking_prompt(
+                        prompt, api.llama_model_chat_template(self._model_ptr), thinking)
                 if opener_box is not None:
                     opener_box.append(reply_opener_of(prompt))
                 bos_markers = ("<bos>", "<s>", "﻿")
@@ -6885,9 +6886,10 @@ class LlamaCpp:
             else:
                 untrusted_ranges = _untrusted_prompt_ranges(
                     self._model_ptr, messages, prompt, fallback_reason, thinking)
-            if not going_to_vision:
+            if thinking is not None and not going_to_vision:
                 prompt = thinking_prompt(
                     prompt, api.llama_model_chat_template(self._model_ptr), thinking)
+            if not going_to_vision:
                 reply_opener = reply_opener_of(prompt)
             tokens = self._tokenizer.encode(
                 prompt, add_bos=add_bos, untrusted_ranges=untrusted_ranges)
