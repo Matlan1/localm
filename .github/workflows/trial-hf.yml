@@ -108,7 +108,7 @@ jobs:
         if: always() && matrix.os == 'ubuntu-latest'
         run: |
           cd ../app
-          received() { awk '/eth0|ens|enp/ {s+=$2} END {print s}' /proc/net/dev; }
+          received() { awk '$1=="eth0:" {print $2}' /proc/net/dev; }
           partial() { find "$LOCALM_HOME" -name "*.incomplete" -printf "%s\n" 2>/dev/null | sort -n | tail -1; }
           setsid $B/localm pull Qwen/Qwen2.5-0.5B-Instruct --name qwen > ../kill.log 2>&1 &
           P=$!
@@ -119,6 +119,7 @@ jobs:
           HAVE=$(partial); A=$(received)
           $B/localm pull Qwen/Qwen2.5-0.5B-Instruct --name qwen 2>&1 | tail -4
           Z=$(received)
+          awk 'NR>2 {print $1, $2}' /proc/net/dev
           FULL=$(stat -c %s "$LOCALM_HOME/models/qwen/model.safetensors")
           echo "whole file $FULL, on disk after the kill $HAVE, fetched afterwards $((Z-A))"
           [ $((Z-A)) -lt $((FULL - HAVE / 2)) ]
