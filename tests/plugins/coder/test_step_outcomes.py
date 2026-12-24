@@ -3,9 +3,11 @@
 what became of it: whether it ran, why not, which files it changed. Nothing about
 that has to be read out of an English sentence."""
 
+import re
 import threading
 import time
 from concurrent.futures import Future
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -157,17 +159,43 @@ def test_a_failure_that_repeats_keeps_its_facts(tmp_path, tool, times):
         (ends[0]["outcome"], str(ends[0]["why"]), ends[0]["summary"])}
 
 
-def test_a_change_that_stopped_half_way_names_its_files_and_can_be_undone(tmp_path, monkeypatch):
-    kept = [("b.txt", b"one\n", "1\n")]
-    monkeypatch.setattr(agent_pkg.TOOL_REGISTRY["search_replace"], "fn",
-                        lambda cwd, **kw: ToolResult.error("half way", changes=list(kept)))
+def test_a_change_that_stopped_half_way_can_be_undone_after_an_earlier_failure(
+        tmp_path, monkeypatch):
+    from localm.plugins.coder.tools import files
     events = []
     agent = _agent(tmp_path, events)
-    for _ in range(2):
-        agent._execute_tools([_call("search_replace", pattern="one", replacement="1")],
+    before = (tmp_path / "a.txt").read_bytes()
+    real_write, real_replace = files._write_keeping_eol, files.replace_file
+
+    def write(path, old, new):
+        if path.name == "b.txt":
+            raise OSError("disk full")
+        real_write(path, old, new)
+
+    def put_back(path, content):
+        if content == before:
+            raise OSError("disk full")
+        real_replace(path, content)
+
+    agent._execute_tools([_call("search_replace", pattern="(", replacement="x")], interactive=False)
+    with monkeypatch.context() as broken:
+        broken.setattr(files, "_write_keeping_eol", write)
+        broken.setattr(files, "replace_file", put_back)
+        agent._execute_tools([_call("search_replace", pattern="one", replacement="1", glob="*.txt")],
                              interactive=False)
-    assert [e["files"] for e in events if e["type"] == "tool_result"] == [["b.txt"]] * 2
-    assert [entry["path"].name for entry in agent._undo_stack] == ["b.txt"] * 2
+    assert (tmp_path / "a.txt").read_text(encoding="utf-8") == "1\ntwo\n"
+    ends = [e for e in events if e["type"] == "tool_result"]
+    assert [(e["outcome"], e["files"]) for e in ends] == [("failed", []), ("failed", ["a.txt"])]
+    assert agent.undo() is not None
+    assert (tmp_path / "a.txt").read_bytes() == before
+
+
+def test_one_place_tells_the_page_how_a_call_ended():
+    folder = Path(agent_pkg.__file__).parent
+    senders = [f"{f.name}: {line.strip()}" for f in folder.glob("*.py")
+               for line in f.read_text(encoding="utf-8").splitlines()
+               if re.search(r"_emit\(\s*[\"']tool_(call|result)", line)]
+    assert len(senders) == 2, senders
 
 
 @pytest.mark.parametrize("answer, outcome, code", [
