@@ -82,6 +82,15 @@ for (const lang of Object.keys(LANGS)) {
 }
 
 const SAID = [
+  ["CUDA did not load here. Fix the cause and retry with: localm setup-llama --backend cuda --force - or provide your own build with --from <build dir>. See docs/gpu-setup.md.",
+    "CUDA did not load here. Once the cause is gone, choose cuda in Settings > System > Updates, under \"Inference runtime\", and install it again."],
+  ["No backend loaded. You can provide a local build with: localm setup-llama --from <build dir>, or see docs/gpu-setup.md.",
+    "No backend loaded."],
+  ["Run localm models for GGUF shortcuts.", ""],
+  ["the native runtime is in use (x). To repair it: close the program that uses it, then run: localm integrity --repair",
+    "the native runtime is in use (x). To repair it: close the program that uses it. Then press \"Repair\" in Settings > System > Updates, under \"Integrity\"."],
+  ["No managed ComfyUI is installed. Run 'localm comfy setup' first.",
+    "No managed ComfyUI is installed. Press \"Set up localm's own ComfyUI\" in Settings > Media."],
   ["Chat persistence is off (privacy mode). Set mode/chat_mode to 'log' or 'full' to enable it.",
     "Chat persistence is off (privacy mode). The person who runs LocaLM can choose \"Keep a log\" or \"Keep everything\" for Session persistence in Settings > Privacy & data."],
   ["No installed model can. Pull one, for example 'localm pull owner/repo'.",

@@ -5,7 +5,7 @@
 // --- ES module imports ---
 import { clearRecentGuiErrors, dismissRecentGuiError, onRecentGuiErrorsChange, recentGuiErrors } from "../app/client-log.js";
 import { pickDirectory } from "../app/picker.js";
-import { $, GIB, askAndConvert, authHeaders, cancelJob, confirmDanger, confirmDangerAsync, copyTextWithFeedback, downloadRate, el, fmtBytes, fmtDuration, okToQuit, openModal, promptText, readSSE, renderMarkdown, showInlineError, streamJob, toast, setBusy, whileBusy } from "../app/helpers.js";
+import { $, GIB, askAndConvert, authHeaders, cancelJob, confirmDanger, confirmDangerAsync, copyTextWithFeedback, downloadRate, el, fmtBytes, fmtDuration, keepReason, okToQuit, openModal, promptText, readSSE, renderMarkdown, showInlineError, streamJob, toast, setBusy, whileBusy } from "../app/helpers.js";
 import { initModelRemoval, keepTicks, openRemoveWindow, refreshOffList, removalTick } from "./models-remove.js";
 import { onLanguageReload, t, tn } from "../app/i18n.js";
 import { onServerUnreachable } from "../app/init.js";
@@ -3267,9 +3267,9 @@ export async function integrityRepair() {
         { backend: rt.backend || "", build: rt.build || "", count: (rt.files || []).length }));
       if (rt.note) lines.push(rt.note);
     } else if (rt && rt.needed) {
-      lines.push(t("settings.integrity.runtimeNotRepaired", { error: rt.error || "", fix: rt.fix || "" }));
+      lines.push(t("settings.integrity.runtimeNotRepaired", { error: rt.error || "", fix: pageText(rt.fix) }));
     }
-    if (out) out.textContent = lines.join(" ");
+    if (out) out.textContent = pageText(lines.join(" "));
     if (d.result) renderIntegrity({ result: d.result });
   } catch (e) {
     showInlineError(out, t("settings.integrity.failed", { message: e.message }));
@@ -3638,7 +3638,7 @@ export async function runtimeProvision(backend, tag, rollback) {
     if (log) { log.textContent += line + "\n"; log.scrollTop = log.scrollHeight; }
     // A short tail, not just the last line: setup-llama's failure messages wrap
     // across several printed lines.
-    if (line && line.trim()) { tail.push(line.trim()); if (tail.length > 6) tail.shift(); }
+    keepReason(tail, line);
   });
   const ok = !!(end && end.status === "done");
   if (out) {
@@ -4329,14 +4329,13 @@ async function runPull(payload, start = () => postPull(payload)) {
       pct.textContent = t("models.pull.disconnectedStatus");
       toast(t("models.pull.disconnectedToast"), true);
     } else {
-      // Surface the failure: red bar, exit code, and the inputs kept for a
+      // Surface the failure: red bar, and the inputs kept for a
       // retry.
       bar.classList.remove("indeterminate");
       bar.classList.add("failed");
       setPullButtons("idle");
-      const code = end.returncode != null ? `, exit ${end.returncode}` : "";
-      pct.textContent = t("models.pull.failedStatus", { code });
-      toast(t("models.pull.failedToast", { status: end.status, code }), true);
+      pct.textContent = t("models.pull.failedStatus");
+      toast(t("models.pull.failedToast"), true);
     }
   } catch (e) {
     activePull = null;
