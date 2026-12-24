@@ -269,7 +269,7 @@ class TestFsAccessAttribute:
         for scopes, may in (([S.CONFIG_READ], {}), ([S.CONFIG_WRITE], {"settings": True}),
                             ([S.MODELS_WRITE], {"models": True}), ([S.PLUGINS_ADMIN], {"plugins": True}),
                             ([S.ADMIN], dict.fromkeys(nothing, True))):
-            key = auth.create_key("-".join(scopes), scopes)["key"]
+            key = auth.create_key("-".join(scopes), scopes, allow_privileged=True)["key"]
             with TestClient(fs_app) as c:
                 assert c.get("/api/capabilities", headers=_hdr(key)).json()["may"] == {**nothing, **may}, scopes
 

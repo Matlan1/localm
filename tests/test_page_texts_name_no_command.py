@@ -107,6 +107,10 @@ def test_no_string_in_the_scripts_of_the_page_names_a_command():
         if path.name == "i18n-en.js":
             continue
         code = re.sub(r"/\*.*?\*/", "", path.read_text(encoding="utf-8"), flags=re.S)
+        if path.name == "remedies.js":
+            # The server's endings, which the page replaces and never shows.
+            code, lists = re.subn(r"export const REMEDIES = \{.*?\n\};", "", code, flags=re.S)
+            assert lists == 1
         for line in code.splitlines():
             line = re.sub(r"(^|\s)//.*$", "", line)
             for literal in re.findall(r"\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`", line):

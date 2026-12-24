@@ -521,7 +521,6 @@ _TEXT_SCANS: dict[str, str] = {
     "tests/test_outbound_call_sites_contract.py": "parses the text of localm/*.py",
     "tests/test_owner_predicate_single_owner.py": "parses the text of localm/*.py",
     "tests/test_page_texts_name_no_command.py": "searches the text of the GUI/* and localm/plugins/builtin/*/static/*",
-    "tests/test_server_texts_have_a_remedy.py": "parses the text of localm/*.py and searches the GUI/*",
     "tests/test_private_write_survives_a_reader.py": "parses the text of localm/*.py",
     "tests/test_process_start_sites.py": "parses the text of localm/*.py, installer/*.py and others",
     "tests/test_protocol.py": "searches the text of the GUI/i18n/*",

@@ -14,9 +14,10 @@ import pytest
 
 from localm import settings_schema
 from localm.config import NET_OFF_DOWNLOAD_REMEDY, NET_OFF_REMEDY, NET_OFF_UPDATE_REMEDY
-from tests.test_page_texts_name_no_command import CATALOGS, COMMANDS, ROOT, STATIC, command_in
+from tests.test_page_texts_name_no_command import CATALOGS, COMMANDS, STATIC, command_in
 from tests.test_settings_section_placement import GROUP_PLACEMENT, MEDIA_GROUP
 
+ROOT = Path(__file__).resolve().parent.parent
 SOURCE = (STATIC / "app" / "remedies.js").read_text(encoding="utf-8")
 REMEDIES = json.loads(re.search(r"export const REMEDIES = (\{.*?\n\});", SOURCE, re.S).group(1))
 
