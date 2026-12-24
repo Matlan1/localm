@@ -521,6 +521,29 @@ def amd_libraries_left(installed, built: str) -> list:
     return [n for n in installed if own and n.startswith(_AMD_LIBRARIES) and n not in own]
 
 
+def amd_builds(venv: Path, wanted: list, locked: dict) -> tuple:
+    """``(index, packages)``: those of *wanted*, ``(name, version)``, that AMD builds for each
+    family of cards under one version (none beside AMD's packages per chip), and the index of
+    the family that PyTorch in *venv* is for, which its package ``rocm`` or else its only
+    library package names; "" when neither does. One that *locked* (``{(name, version): url}``)
+    has from that index is left out on Windows, whose files a lock names."""
+    from localm import hwdetect
+    site = site_packages(venv) or venv
+    names = [_canon(n) for n, _v in wanted]
+    there = {*names, *dists(site)}
+    if any(n.startswith("rocm-sdk-device-") for n in there):
+        return "", []
+    amd = [(w, url) for n, w in zip(names, wanted, strict=True) for url in [locked.get((n, w[1]), "")]
+           if n.startswith("rocm") or (n in hwdetect.TORCH_PIN_PACKAGES and "+rocm" in w[1]
+                                       and ("rocm" in there or url.startswith(hwdetect._AMD_WHEELS)))]
+    built = hwdetect.amd_torch_built_for(site)
+    found = {hwdetect.amd_rocm_index(f) for f in ([built] if built else hwdetect.AMD_ROCM_FAMILIES)
+             if built or any(n.startswith(_AMD_LIBRARIES) and not amd_libraries_left([n], f)
+                             for n in there)} - {""}
+    index = found.pop() if len(found) == 1 else ""
+    return index, [w for w, url in amd if not index or sys.platform != "win32" or not url.startswith(index)]
+
+
 def _requirements_in(args) -> list:
     """The requirement strings among pip install *args* (not options or their
     values)."""
