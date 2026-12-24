@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
@@ -310,6 +311,21 @@ def _needs_owner_key_restamp(job: Job, request: Request) -> bool:
     return principal_id(request) == job.owner
 
 
+def _check_owner_spending(job: Job, request: Request,
+                          changes: Optional[dict] = None) -> None:
+    """403 when running *job* (with *changes* applied) spends the owner's Claude
+    or OpenAI key, the caller did not create the job, and the caller may not use
+    the owner's keys."""
+    from localm.inference.http_server import (caller_may_use_owner_keys,
+                                              principal_id)
+    if (_runner.spends_owner_key(job, changes)
+            and principal_id(request) != job.owner
+            and not caller_may_use_owner_keys(request)):
+        raise HTTPException(
+            403, "This job is reviewed with the owner's Claude or OpenAI key, "
+                 "which this key may not use.")
+
+
 def _check_rag_job_confinement(task_kind, collection, request: Request) -> None:
     """403 when *request*'s key has its own ``rag_roots`` and the existing
     collection a ``rag`` job names holds documents from outside them. A no-op
@@ -483,6 +499,7 @@ async def update_job(job_id: str, req: JobUpdate, request: Request,
     if getattr(job, "allow_shell", False) and not can_shell:
         raise HTTPException(
             403, "editing a shell-enabled job needs the owner key or a coder:full key.")
+    await run_in_threadpool(_check_owner_spending, job, request, changes)
     # PUT is the second write path into `model` (and `cwd`) and needs the same
     # gates as POST, or the create-time checks are simply routed around with an
     # update.
@@ -534,6 +551,7 @@ async def run_now(job_id: str, request: Request, job: Job = Depends(owned_job)):
         raise HTTPException(
             403, "running a shell-enabled job on demand needs the owner key or a "
             "coder:full key.")
+    await run_in_threadpool(_check_owner_spending, job, request)
     # A live, provable owner acting on their OWN job is a second proof the runner
     # cannot make on its own after a key roll (see _needs_owner_key_restamp). Done
     # BEFORE the run so _shell_still_authorized sees the repaired stamp on this

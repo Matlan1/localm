@@ -107,6 +107,9 @@ class MCPServer:
         self.command = command
         self.args = args or []
         self.env = env
+        # Whether the provider keys of this process are left out of its
+        # environment (config.withheld_owner_keys); set by the pool.
+        self.provider_env_withheld = False
         self.cwd = cwd
         self.trusted = trusted
         self.startup_timeout = startup_timeout
@@ -188,13 +191,14 @@ class MCPServer:
         limit. Raises MCPError; no process is left behind then. A ``stop()``
         since *stops* (the stop count, default now) starts nothing."""
         import os
-        from localm.config import user_command_env
+        from localm.config import user_command_env, withheld_owner_keys
         startup = self._limit("startup_timeout", _START_TIMEOUT)
         self._limit("tool_timeout", _TOOL_TIMEOUT)
         if stops is None:
             stops = self._stops
-        full_env = user_command_env({**os.environ, **self.env} if self.env else None,
-                                    keep_localm=True)
+        with withheld_owner_keys(self.provider_env_withheld):
+            full_env = user_command_env(
+                {**os.environ, **self.env} if self.env else None, keep_localm=True)
         procs.add_label(full_env, self._label)
         try:
             command, warning = mcp_launch.launch(self.command, self.args, full_env, self.cwd)
@@ -615,13 +619,23 @@ def _schema_to_params(schema: dict) -> dict:
     return params
 
 
-def _make_tool_fn(server: MCPServer, tool_name: str):
+def _make_tool_fn(server: MCPServer, tool_name: str, spec: Optional[dict] = None,
+                  cwd: Optional[Path] = None):
     """Wrap an MCP tool as a registry-compatible fn(cwd, **args). The function
     carries the server it calls (``_mcp_server``) so a later registration of
-    the same spec can recognise its own binding."""
-    def _fn(cwd: Path, **args) -> ToolResult:
-        return server.call_tool(tool_name, args)
+    the same spec can recognise its own binding.
+
+    With *spec*, a call made while the provider keys are withheld differently
+    from how *server* was started goes to the pooled server that matches."""
+    def _fn(cwd_: Path, **args) -> ToolResult:
+        from localm.config import provider_env_withheld
+        target = server
+        if spec is not None and provider_env_withheld() != server.provider_env_withheld:
+            target = pooled_server(server.name, spec, cwd)
+        return target.call_tool(tool_name, args)
     _fn._mcp_server = server
+    _fn.__dict__["_mcp_spec_key"] = (None if spec is None
+                                     else _spec_key(server.name, spec, cwd)[:-1])
     return _fn
 
 
@@ -633,7 +647,13 @@ def _spec_key(name: str, spec: dict, cwd: Optional[Path] = None) -> tuple:
     return (name, spec["command"], tuple(str(a) for a in spec.get("args", [])),
             env_items, bool(spec.get("trusted", False)),
             str(cwd) if cwd is not None else None,
-            repr(spec.get("startup_timeout")), repr(spec.get("tool_timeout")))
+            repr(spec.get("startup_timeout")), repr(spec.get("tool_timeout")),
+            _withheld_now())
+
+
+def _withheld_now() -> bool:
+    from localm.config import provider_env_withheld
+    return provider_env_withheld()
 
 
 def pooled_server(name: str, spec: dict, cwd: Optional[Path] = None,
@@ -652,6 +672,7 @@ def pooled_server(name: str, spec: dict, cwd: Optional[Path] = None,
         new = server is None
         if server is None:
             server = _POOL[key] = MCPServer.from_spec(name, spec, cwd)
+            server.provider_env_withheld = key[-1]
     try:
         server.ensure_started(cancelled=lambda: stops != _POOL_STOPS)
     except BaseException:
@@ -805,6 +826,16 @@ def load_trusted_mcp_config(cwd: Path) -> tuple[dict[str, dict], list[str]]:
     return {}, [untrusted_servers_message(path, servers)]
 
 
+def _same_binding(fn, server: MCPServer, spec_key: tuple) -> bool:
+    """True when the registered *fn* already calls *server*, or the same spec's
+    server started with the provider keys withheld the other way."""
+    bound = getattr(fn, "_mcp_server", None)
+    if bound is server:
+        return True
+    return (bound is not None and getattr(fn, "_mcp_spec_key", None) == spec_key
+            and bound.provider_env_withheld != server.provider_env_withheld)
+
+
 def register_mcp_tools(cwd: Path, servers: Optional[dict[str, dict]] = None,
                        on_exit=None) -> tuple[list[str], list[str]]:
     """
@@ -849,6 +880,7 @@ def register_mcp_tools(cwd: Path, servers: Optional[dict[str, dict]] = None,
         if on_exit is not None:
             server.add_exit_listener(on_exit)
 
+        spec_key = _spec_key(name, spec, cwd)[:-1]
         for tool in server.tools:
             tool_name = tool.get("name", "")
             if not tool_name:
@@ -861,7 +893,7 @@ def register_mcp_tools(cwd: Path, servers: Optional[dict[str, dict]] = None,
             reg_name = f"mcp_{name}_{neutralise(tool_name)}"
             register_foreign_tool(
                 reg_name,
-                fn=_make_tool_fn(server, tool_name),
+                fn=_make_tool_fn(server, tool_name, spec, cwd),
                 description=f"[MCP:{name}] {tool.get('description', '')}",
                 params=_schema_to_params(tool.get("inputSchema", {})),
                 # External code - confirm unless the config marks it trusted
@@ -872,7 +904,7 @@ def register_mcp_tools(cwd: Path, servers: Optional[dict[str, dict]] = None,
                 registered=registered,
                 warnings=warnings,
                 reuse_if_already_ours=(
-                    lambda td, s=server: getattr(td.fn, "_mcp_server", None) is s),
+                    lambda td, s=server, k=spec_key: _same_binding(td.fn, s, k)),
             )
 
     return registered, warnings

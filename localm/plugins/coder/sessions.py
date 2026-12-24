@@ -289,6 +289,8 @@ class CoderSession:
         # The session's toolchains.LanguageContext (toolchains.session_context);
         # None resolves it from the project on first use.
         language_context=None,
+        # providers.Payer: whose Claude and OpenAI keys this session may spend.
+        payer=None,
         **gen_kwargs,
     ) -> None:
         from localm.plugins.coder.agent import Agent
@@ -426,6 +428,7 @@ class CoderSession:
             restricted=restricted,
             browser_enabled=browser_enabled,
             language_context=language_context,
+            payer=payer,
             # None -> Agent reads .localcoder/system.md; a GUI-supplied string
             # (setup form) overrides it, mirroring the CLI --system flag.
             custom_instructions=custom_instructions,

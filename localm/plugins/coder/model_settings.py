@@ -21,13 +21,17 @@ def _provider_backend(name: str,
                       updates: Optional[dict] = None) -> Optional[HTTPBackend]:
     """A backend for provider *name*, or None without a key. The key is the one
     *updates* is about to save, else the saved or environment one; a key
-    *updates* removes leaves the environment one. Raises as the off-machine gate
-    does."""
+    *updates* removes leaves the environment one. None too where the owner's
+    keys are withheld (``config.withheld_owner_keys``) and *updates* holds none.
+    Raises as the off-machine gate does."""
     from .backends.http import make_anthropic_backend, make_openai_backend
     from .providers import PROVIDERS, saved_key
     factory = (make_openai_backend if name == "openai"
                else make_anthropic_backend)
     new = (updates or {}).get(PROVIDERS[name].credential_key)
+    from localm.config import owner_keys_withheld
+    if new is None and owner_keys_withheld():
+        return None
     backend = factory(api_key=saved_key(name) if new is None
                       else str(new).strip() or None, gate_mode=None)
     key = backend.provider_key_source()

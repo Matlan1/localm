@@ -2583,12 +2583,12 @@ export const I18N_EN = {
   "settings.field.civitaiApiKey.short": "Needed for CivitAI models that ask for a login.",
   "settings.field.civitaiApiKey.link.label": "Get a key (Account, then API Keys)",
   "settings.field.anthropicApiKey.label": "Anthropic API key",
-  "settings.field.anthropicApiKey.help": "For Claude in the terminal coder (localm coder --anthropic). Blank uses the ANTHROPIC_API_KEY environment variable.",
-  "settings.field.anthropicApiKey.short": "Your key for Claude in the terminal coder.",
+  "settings.field.anthropicApiKey.help": "Your key for Claude in the coder and its reviewer. Blank uses the ANTHROPIC_API_KEY environment variable. Other keys use it only when you allowed that.",
+  "settings.field.anthropicApiKey.short": "Your key for Claude in the coder.",
   "settings.field.anthropicApiKey.link.label": "Get a key",
   "settings.field.openaiApiKey.label": "OpenAI API key",
-  "settings.field.openaiApiKey.help": "For OpenAI models in the terminal coder (localm coder --online). Blank uses the OPENAI_API_KEY environment variable.",
-  "settings.field.openaiApiKey.short": "Your key for OpenAI models in the terminal coder.",
+  "settings.field.openaiApiKey.help": "Your key for OpenAI models in the coder and its reviewer. Blank uses the OPENAI_API_KEY environment variable. Other keys use it only when you allowed that.",
+  "settings.field.openaiApiKey.short": "Your key for OpenAI models in the coder.",
   "settings.field.openaiApiKey.link.label": "Get a key",
 
   // Settings > schema fields: Chat
@@ -3319,6 +3319,10 @@ export const I18N_EN = {
   "settings.keys.scopeNote":
     "Chatting needs no scope - any key can chat. These add capabilities; leave all unchecked for a chat-only key.",
   "settings.keys.scopeNote.short": "Every key can chat; tick what else it may do.",
+  "settings.keys.ownerKeysLabel": "May use my Claude and OpenAI keys",
+  "settings.keys.ownerKeysHelp": "Off: the holder types their own Claude or OpenAI key. On: it may also spend yours. A key with shell access can read your saved keys either way.",
+  "settings.keys.ownerKeysHelp.short": "Off: the holder types their own key. On: may spend yours.",
+  "settings.keys.ownerKeysTag": "may use your Claude and OpenAI keys",
   "settings.keys.ownerOnlyOpenNote": "This server has no key yet, so anyone who can reach it has full access, and the scopes marked owner-only cannot be granted. The first key you create here also sets an owner key and signs this browser in with it; owner-only scopes can then be granted.",
   "settings.keys.ownerOnlyNote": "The scopes marked owner-only can be granted only by a browser or device signed in with the owner key.",
   "settings.keys.ownerOnlyTitle": "Owner-only: needs the owner key",

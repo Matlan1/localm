@@ -27,6 +27,7 @@ from ..tools import ToolResult
 from ..backends.http import CoderServerError, CoderServerLostError
 from localm.inference.backends.base import ContextCapacityExceededError
 from ..audit import SessionMode
+from ..providers import in_payers_environment
 from .persistence import drop_created_and_deleted
 from . import cut_writes
 from .. import project_checks
@@ -1227,6 +1228,7 @@ class _LoopMixin:
             from localm.debuglog import logger
             logger.debug("episodic recall surfacing skipped: %s", e)
 
+    @in_payers_environment
     def _loop(self, interactive: bool) -> str:
         """
         Agentic loop: call LLM → parse tool calls → execute → repeat.

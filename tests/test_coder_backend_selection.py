@@ -33,7 +33,7 @@ from localm.plugins.builtin.coder.plug import (
     _resolve_backend,
     _url_leaves_machine,
 )
-
+from localm.plugins.coder.providers import OWNER
 
 pytestmark = pytest.mark.usefixtures("close_coder_sessions")
 
@@ -110,7 +110,7 @@ def _req(**kw):
 def _resolve(req, *, restricted=False, session_mode="privacy"):
     return _resolve_backend(req, self_url="http://127.0.0.1:9/v1",
                             model_name="local-model", restricted=restricted,
-                            session_mode=session_mode)
+                            session_mode=session_mode, payer=OWNER)
 
 
 def _no_netpolicy(monkeypatch):
@@ -238,7 +238,8 @@ def test_missing_provider_key_is_refused_now_not_at_first_message(monkeypatch):
     with pytest.raises(HTTPException) as e:
         _resolve(_req(backend="openai"), session_mode="log")
     assert e.value.status_code == 400
-    assert "OPENAI_API_KEY" in e.value.detail
+    assert "No OpenAI API key" in e.value.detail
+    assert "Settings > Plugins > Coder" in e.value.detail
 
 
 def test_a_cloud_backend_reports_what_it_costs_the_user(monkeypatch):

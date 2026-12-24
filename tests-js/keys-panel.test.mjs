@@ -318,3 +318,50 @@ test("keys panel: create threads expires and requests a pairing QR for the new k
   assert.equal(posted.expires_in, 86400);          // relative TTL threaded (server-clock)
   assert.equal(qrKey, "K9");                        // QR requested for the minted key
 });
+
+test("keys panel: a new key may use the owner's Claude and OpenAI keys only when ticked", async () => {
+  let posted = null;
+  const { window } = loadAppWithPages({
+    fetchImpl: router({
+      "GET /v1/keys": () => ({ status: 200, body: {
+        is_owner: true, may_grant_owner_keys: true,
+        keys: [{ id: "a", name: "dev", scopes: ["coder"], owner_provider_keys: true },
+               { id: "b", name: "phone", scopes: [] }] } }),
+      "POST /v1/keys": (_p, opts) => {
+        posted = JSON.parse(opts.body);
+        return { status: 200, body: { id: "new1", name: posted.name,
+                 scopes: posted.scopes, key: "secret-xyz" } };
+      },
+    }),
+  });
+  await bootSettled(window);
+  await window.refreshKeysPanel();
+  const rows = [...window.document.querySelectorAll("#keys-list .key-row")];
+  assert.match(rows[0].textContent, /may use your Claude and OpenAI keys/);
+  assert.doesNotMatch(rows[1].textContent, /may use your Claude/);
+  const box = window.document.getElementById("key-owner-keys");
+  assert.equal(box.disabled, false);
+  assert.equal(box.checked, false);
+  window.document.getElementById("key-name").value = "laptop";
+  [...window.document.querySelectorAll(".key-scope-cb")]
+    .find((c) => c.value === "coder").checked = true;
+  box.checked = true;
+  await window.document.getElementById("key-create").onclick();
+  assert.deepEqual(posted, { name: "laptop", scopes: ["coder"], owner_provider_keys: true });
+  assert.equal(box.checked, false);
+});
+
+test("keys panel: a caller who may not grant the owner's keys cannot tick the box", async () => {
+  const { window } = loadAppWithPages({
+    fetchImpl: router({
+      "GET /v1/keys": () => ({ status: 200,
+        body: { keys: [], is_owner: true, may_grant_owner_keys: false } }),
+    }),
+  });
+  await bootSettled(window);
+  window.document.getElementById("key-owner-keys").checked = true;
+  await window.refreshKeysPanel();
+  const box = window.document.getElementById("key-owner-keys");
+  assert.equal(box.disabled, true);
+  assert.equal(box.checked, false);
+});

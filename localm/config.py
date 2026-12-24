@@ -9,6 +9,8 @@ import tempfile
 import threading
 import time
 import uuid
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Callable, Optional, TypeVar, cast
 
@@ -498,6 +500,37 @@ def contain_gpu_caches() -> None:
 # the user's project never gets one (``user_command_env``).
 LOCALM_ENV_PREFIX = "LOCALM_"
 
+# The variables holding the owner's Claude and OpenAI keys.
+PROVIDER_ENV_VARS = ("ANTHROPIC_API_KEY", "OPENAI_API_KEY")
+_provider_env_withheld: ContextVar[bool] = ContextVar("provider_env_withheld",
+                                                      default=False)
+
+
+@contextmanager
+def withheld_owner_keys(withheld: bool):
+    """While entered on this thread or task, *withheld* True says that what
+    runs here may not use the owner's Claude and OpenAI keys:
+    ``user_command_env`` leaves out the server's own ``PROVIDER_ENV_VARS``, and
+    a settings check asks no provider with the owner's key. A new thread starts
+    with False, so the thread that starts a program enters this itself."""
+    token = _provider_env_withheld.set(bool(withheld))
+    try:
+        yield
+    finally:
+        _provider_env_withheld.reset(token)
+
+
+def owner_keys_withheld() -> bool:
+    """True inside ``withheld_owner_keys(True)``."""
+    return _provider_env_withheld.get()
+
+
+def provider_env_withheld() -> bool:
+    """True when ``withheld_owner_keys`` is in effect here and the environment
+    holds a variable it would leave out."""
+    return (_provider_env_withheld.get()
+            and any(os.environ.get(name) for name in PROVIDER_ENV_VARS))
+
 
 def user_command_env(base: Optional[dict] = None, keep_localm: bool = False) -> dict:
     """*base* (default: a copy of the process environment) without the cache
@@ -514,8 +547,15 @@ def user_command_env(base: Optional[dict] = None, keep_localm: bool = False) -> 
 
     *keep_localm* True leaves the other ``LOCALM_*`` variables in place, for a
     process localm itself launches (an MCP server such as ``localm mcp``) that
-    needs the install's ``LOCALM_HOME``, ``LOCALM_API_KEY`` and ``LOCALM_URL``."""
+    needs the install's ``LOCALM_HOME``, ``LOCALM_API_KEY`` and ``LOCALM_URL``.
+
+    Inside ``withheld_owner_keys(True)`` each of ``PROVIDER_ENV_VARS`` holding
+    this process's own value is left out; a value *base* sets itself is kept."""
     env = dict(os.environ if base is None else base)
+    if _provider_env_withheld.get():
+        for name in [n for n in env if n.upper() in PROVIDER_ENV_VARS]:
+            if env[name] == os.environ.get(name.upper()):
+                del env[name]
     hf_pin = env.pop(_HF_PIN_MARKER, None)
     if hf_pin is not None and env.get("HF_HOME") == hf_pin:
         del env["HF_HOME"]

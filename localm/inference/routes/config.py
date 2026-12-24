@@ -330,10 +330,14 @@ def register(app: FastAPI, ctx) -> None:
             raise HTTPException(400, str(e)) from e
         from localm.config import load_config as _stored_cfg
         stored_now = await run_in_threadpool(_stored_cfg)
-        refused, unchecked = await run_in_threadpool(
-            run_save_checks,
-            {**{k: v for k, v in validated.items() if v != stored_now.get(k)},
-             **cred_updates})
+        def _checked():
+            from localm.config import withheld_owner_keys
+            with withheld_owner_keys(not _hs.caller_may_use_owner_keys(request)):
+                return run_save_checks(
+                    {**{k: v for k, v in validated.items() if v != stored_now.get(k)},
+                     **cred_updates})
+
+        refused, unchecked = await run_in_threadpool(_checked)
         if refused:
             raise HTTPException(400, refused)
         save_warnings.extend(unchecked)

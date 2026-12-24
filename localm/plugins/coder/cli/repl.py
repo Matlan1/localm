@@ -1035,7 +1035,8 @@ def _handle_command_extended(cmd: str, arg: str, agent: Agent) -> bool:
                 # No reviewer configured (coder_review is off) - build one now.
                 from ..reviewer import reviewer_for_agent
                 reviewer = reviewer_for_agent(
-                    agent.backend, agent.mode, agent.restricted, force=True)
+                    agent.backend, agent.mode, agent.restricted, force=True,
+                    payer=agent.payer)
             if reviewer is None:
                 print_warning(
                     "No reviewer available for this session "

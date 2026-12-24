@@ -1210,7 +1210,8 @@ def list_keys() -> list:
          "scopes": r.get("scopes", []), "created": r.get("created"),
          "expires": r.get("expires"), "last_used": r.get("last_used"),
          "fs_access": norm_fs_access(r.get("fs_access", "none")),
-         "rag_roots": norm_rag_roots(r.get("rag_roots", []))}
+         "rag_roots": norm_rag_roots(r.get("rag_roots", [])),
+         "owner_provider_keys": r.get("owner_provider_keys") is True}
         for r in _load_keystore()
     ]
 
@@ -1218,7 +1219,7 @@ def list_keys() -> list:
 def create_key(name: str, scope_list, *, allow_privileged: bool = False,
                expires: Optional[float] = None, fs_access: str = "none",
                rag_roots: Optional[list] = None,
-               plugin_scopes=()) -> dict:
+               plugin_scopes=(), owner_provider_keys: bool = False) -> dict:
     """Mint a named key with *scope_list*, persist its hash, and return a record
     INCLUDING the plaintext key once - the caller must surface it now, it cannot
     be recovered. Raises ValueError on a scope that is neither localm's own nor in
@@ -1247,7 +1248,12 @@ def create_key(name: str, scope_list, *, allow_privileged: bool = False,
     self-escalation).
 
     *expires* is an optional epoch-seconds deadline after which verify() rejects
-    the key; None (default) never expires."""
+    the key; None (default) never expires.
+
+    *owner_provider_keys* True lets this key's coder sessions and jobs use the
+    owner's Claude and OpenAI keys (``may_use_owner_provider_keys``). It is set
+    here and nowhere else. Callers must only pass True for the owner, or for an
+    admin key that has the permission itself."""
     from localm import scopes as S
     clean = S.normalize(scope_list)
     refusal = S.unknown_scope_refusal(clean, plugin_scopes)
@@ -1278,6 +1284,7 @@ def create_key(name: str, scope_list, *, allow_privileged: bool = False,
         "expires": float(expires) if expires is not None else None,
         "fs_access": norm_fs_access(fs_access),
         "rag_roots": norm_rag_roots(rag_roots),
+        "owner_provider_keys": owner_provider_keys is True,
     }
     from localm.config import ensure_dirs
     from localm.storekit import store_lock
@@ -1290,7 +1297,7 @@ def create_key(name: str, scope_list, *, allow_privileged: bool = False,
     return {"id": record["id"], "name": record["name"],
             "scopes": record["scopes"], "expires": record["expires"],
             "fs_access": record["fs_access"], "rag_roots": record["rag_roots"],
-            "key": key}
+            "owner_provider_keys": record["owner_provider_keys"], "key": key}
 
 
 def is_owner_identity(key_hash: Optional[str]) -> bool:
@@ -1444,6 +1451,23 @@ def scopes_for_key_hash(key_hash: Optional[str]) -> Optional[set]:
                 return None
             return set(r.get("scopes", []))
     return None
+
+
+def may_use_owner_provider_keys(key_hash: Optional[str]) -> bool:
+    """True when a LIVE keystore key with this sha256 *key_hash* was created with
+    the permission to use the owner's Claude and OpenAI keys. False for a key
+    without it, a missing or expired key, an unreadable keystore, and None. Does
+    not resolve the owner key: a caller asks ``is_owner_identity`` for that."""
+    if not key_hash:
+        return False
+    now = time.time()
+    for r in _load_keystore():
+        if r.get("hash") == key_hash:
+            exp = r.get("expires")
+            if exp is not None and now > float(exp):
+                return False
+            return r.get("owner_provider_keys") is True
+    return False
 
 
 def rag_roots_for_key_hash(key_hash: Optional[str]) -> Optional[list]:
