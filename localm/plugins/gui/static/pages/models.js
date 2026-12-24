@@ -3267,9 +3267,9 @@ export async function integrityRepair() {
         { backend: rt.backend || "", build: rt.build || "", count: (rt.files || []).length }));
       if (rt.note) lines.push(rt.note);
     } else if (rt && rt.needed) {
-      lines.push(t("settings.integrity.runtimeNotRepaired", { error: rt.error || "", fix: rt.fix || "" }));
+      lines.push(t("settings.integrity.runtimeNotRepaired", { error: rt.error || "", fix: pageText(rt.fix) }));
     }
-    if (out) out.textContent = lines.join(" ");
+    if (out) out.textContent = pageText(lines.join(" "));
     if (d.result) renderIntegrity({ result: d.result });
   } catch (e) {
     showInlineError(out, t("settings.integrity.failed", { message: e.message }));

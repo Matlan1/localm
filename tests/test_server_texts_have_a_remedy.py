@@ -37,10 +37,12 @@ OPEN = json.loads((Path(__file__).parent / "data" / "server_texts_open.json").re
 #: What a gap of an f-string may hold; one of them has to make the ending fit.
 SAMPLES = ("vulkan", "", "owner/repo", "b10355", "latest", "owner/repo --type vae --sha256 ab",
            "localm setup-llama --backend cuda --force", "localm config n_cpu_moe 12",
-           "no runtime (none found - run 'localm setup-llama')")
+           "no runtime (none found - run 'localm setup-llama')", "localm integrity --repair")
 
 # A gap or a %s behind the name of the program counts as a command that cannot be read.
 _NAMED = re.compile(rf"\blocalm (?:(?:{'|'.join(map(re.escape, COMMANDS))})\b|%s|\{{\w*\}})|\bpip install\b", re.I)
+#: The colours of a line, which the page gets without them.
+_COLOURS = re.compile(r"\[/?(?:bold|dim|red|yellow|green|cyan)\b[^\]\n]*\]")
 #: What a gap behind the word localm holds when it is no command.
 _NO_COMMAND = re.compile(r"version|AT_START|install_record|_label|\bkind\b|\bold\b|\bnew\b|\bapp\b|stated|'app'")
 
@@ -58,7 +60,8 @@ def pattern(says, to="remedy"):
     src = re.sub(r"([.*+?^${}()|\[\]\\])", r"\\\1", says)
     src = re.sub(r"\\\{(\w+)\\\}", gap, src)
     end = r"(?:\.(?!\w)|(?=[,;:)\]]|\s*(?:\n|\Z)))" if to else r"\.?(?!\w)"
-    return re.compile(re.sub(r"\s+", lambda _: r"\s+", src) + end)
+    src = re.sub(r"\s+", lambda _: r"\s+", src)
+    return re.compile((src if to else re.sub(r"^\\s\+", lambda _: r"\s*", src)) + end)
 
 
 PATTERNS = sorted(((says, pattern(says, remedy["to"])) for remedy in REMEDIES["list"] for says in remedy["says"]),
@@ -111,7 +114,7 @@ def texts(source):
             skip.update((id(node.left), id(node.right)))
     for node in ast.walk(tree):
         if id(node) not in skip and text_of(node, "") is not None:
-            yield node.lineno, [text_of(node, sample) for sample in SAMPLES]
+            yield node.lineno, [_COLOURS.sub("", text_of(node, sample)) for sample in SAMPLES]
 
 
 def left_over(source):
@@ -222,6 +225,40 @@ PLACES = {
     "netOnDownloads": ("settings.group.server", "settings.field.netAllowModelDownloads.label"),
     "netOnUpdates": ("settings.field.netMode.label", "settings.field.updateIgnoreNetPolicy.label"),
     "gatedRepo": ("settings.field.hfToken.label", "settings.group.model"),
+    "runtimeAgain": ("settings.title", "settings.group.system", "settings.sectionHeading.updates", "settings.runtime.subHead"),
+    "runtimeLater": ("settings.title", "settings.group.system", "settings.sectionHeading.updates", "settings.runtime.subHead"),
+    "runtimeOrVulkan": ("settings.title", "settings.group.system", "settings.sectionHeading.updates", "settings.runtime.subHead"),
+    "runtimeTested": ("settings.runtime.buildLabel", "settings.title", "settings.group.system", "settings.sectionHeading.updates", "settings.runtime.subHead"),
+    "runtimeOther": ("settings.runtime.buildLabel", "settings.title", "settings.group.system", "settings.sectionHeading.updates", "settings.runtime.subHead"),
+    "runtimeMove": ("settings.runtime.rollbackButton", "settings.runtime.buildLabel", "settings.title", "settings.group.system", "settings.sectionHeading.updates", "settings.runtime.subHead"),
+    "runtimeSetBuild": ("settings.runtime.buildLabel", "settings.title", "settings.group.system", "settings.sectionHeading.updates", "settings.runtime.subHead"),
+    "runtimeKeepOrRetry": ("settings.title", "settings.group.system", "settings.sectionHeading.updates", "settings.runtime.subHead"),
+    "runtimeClose": (),
+    "runtimeNetwork": ("settings.title", "settings.group.system", "settings.sectionHeading.updates", "settings.runtime.subHead"),
+    "diagnostics": ("settings.title", "settings.group.system", "settings.diagnostics.runButton"),
+    "report": (),
+    "redistributable": (),
+    "repairFiles": ("settings.title", "settings.group.system", "settings.sectionHeading.updates", "settings.integrity.subHead", "settings.integrity.repairButton"),
+    "repairAfter": ("settings.title", "settings.group.system", "settings.sectionHeading.updates", "settings.integrity.subHead", "settings.integrity.repairButton"),
+    "launcher": ("settings.title", "settings.group.system", "settings.sectionHeading.updates", "settings.launcher.subHead", "settings.launcher.rebuildButton"),
+    "versions": ("settings.title", "settings.group.system", "settings.sectionHeading.updates", "settings.update.versionsButton"),
+    "comfySetup": ("settings.title", "settings.group.media", "settings.comfy.setup"),
+    "comfyAgain": ("settings.title", "settings.group.media", "settings.comfy.remove", "settings.comfy.setup"),
+    "comfyFresh": ("settings.field.comfyWorkdir.label", "settings.title", "settings.group.media", "settings.comfy.setup"),
+    "comfyRestart": ("settings.title", "settings.group.media", "settings.comfy.restart"),
+    "comfyStop": ("settings.title", "settings.group.media", "settings.comfy.stop"),
+    "adapterAttach": ("nav.models", "models.adapter.attach"),
+    "adapterDetach": ("nav.models", "models.adapter.detach"),
+    "roleLater": ("models.col.role", "nav.models"),
+    "otherName": ("nav.models",),
+    "interrupted": ("nav.models", "models.interrupted.title"),
+    "tryChat": (),
+    "noRollback": ("settings.runtime.rollbackButton",),
+    "runtimePinned": ("settings.runtime.buildLabel", "settings.title", "settings.group.system", "settings.sectionHeading.updates", "settings.runtime.subHead"),
+    "updateThenRuntime": ("settings.title", "settings.group.system", "settings.sectionHeading.updates", "settings.runtime.subHead"),
+    "repairLater": ("settings.title", "settings.group.system", "settings.sectionHeading.updates", "settings.integrity.subHead", "settings.integrity.repairButton"),
+    "integrityShows": ("settings.integrity.checkButton", "settings.title", "settings.group.system", "settings.sectionHeading.updates", "settings.integrity.subHead"),
+    "comfyPackages": ("settings.title", "settings.group.media", "settings.comfy.update"),
 }
 PLACES |= dict.fromkeys(("runtimeUpdate", "runtimeReinstall", "runtimeRestart", "runtimeBackend", "runtimeChoose"),
                         PLACES["runtimeInstall"])
