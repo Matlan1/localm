@@ -65,9 +65,8 @@ _MAX_ENTRIES = 200_000
 _STOPS_EARLY = re.compile(r"(?:^|\s)(?:-x|--exitfirst|--maxfail|--bail|-f|--failfast|--fail-fast)(?:[\s=]|$)")
 _NAMES_SHOWN = 3
 # Options of make that change neither what it runs nor whether it fails.
-_MAKE_SAME = re.compile(
-    r"(?<=\s)(?:-[jl](?:\s*\d+)?|--jobs(?:[= ]\d+)?|-[bBdkrRsSw]+|-O\w*"
-    r"|--(?:keep-going|silent|quiet|always-make|no-print-directory|output-sync(?:=\w+)?))(?=\s|$)")
+_MAKE_SAME = re.compile(r"-[jl]\d*|--jobs(?:=\d+)?|-[bBdkrRsSw]+|-O\w*"
+                        r"|--(?:keep-going|silent|quiet|always-make|no-print-directory|output-sync(?:=\w+)?)")
 
 
 @dataclass
@@ -125,12 +124,23 @@ class TestRun:
         return " ".join(str(self.args.get("command") or self.runner or self.tool).split())
 
 
+def _without_neutral(command: str) -> list[str]:
+    """The words of the *command* of make without the options in ``_MAKE_SAME``."""
+    from .testcalls import _WORD
+    kept, before = [], ""
+    for word in _WORD.findall(command.strip("() ")):
+        if not _MAKE_SAME.fullmatch(word) and not (word.isdigit() and before in ("-j", "-l", "--jobs")):
+            kept.append(word)
+        before = word
+    return kept
+
+
 def _make_key(command: str) -> str:
     """What the *command* of make asks for, equal for commands that do the same: its
     targets but ``clean``, the folder and the Makefile it names, its variables and
     other options, and the container it runs in."""
-    from .testcalls import _MAKES, _WORD, _name
-    words = _WORD.findall(_MAKE_SAME.sub("", command).strip("() "))
+    from .testcalls import _MAKES, _name
+    words = _without_neutral(command)
     at = next((i for i, word in enumerate(words) if _name(word) in _MAKES), 0)
     inside = any(_name(word) in ("docker", "podman", "wsl") for word in words[:at])
     found, option = [w for w in words[:at] if inside or "=" in w], ""
@@ -390,16 +400,10 @@ class SessionTests:
         *began* the files (``look``) before it, None when not known."""
         from .failure_report import failing_ids
         from .testcalls import _ASSIGNMENT, entered_folder, run_words, runner_call
-        from .testresults import proves_nothing
         from .testrunners import _makefile_target
         text, printed = complete or output or "", f"{output or ''}\n{complete}"
         ended = self.look()
         began = ended if began is _NOW else began
-        typed = runner_call(str(args.get("command") or ""))
-        asked = typed.part if typed else (
-            f"{'make test' if runner == 'make' else runner} {args.get('extra_args') or ''}")
-        if run["state"] == "passed" and proves_nothing(asked, text):
-            run = {"state": "unknown"}
         self.last_run, self.last_began = (run["state"], text, tool), began
         if run["state"] not in ("passed", "failed"):
             return
@@ -413,12 +417,12 @@ class SessionTests:
         runner, base = runner or (call.runner if call else ""), base or self.cwd
         by_make = re.fullmatch(r"make|(?:g?make|mingw32-make) test", runner)
         if by_make:
-            runner, command = "make test", _MAKE_SAME.sub("", command)
+            runner, command = "make test", " ".join(_without_neutral(command))
         words = run_words(command)
         what = " ".join(words[0]) if words else str(args)
         if by_make and words:
             folder = args.get("path") or "."
-            what = _make_key(typed.part if typed else f"make {_makefile_target(self.cwd / folder) or 'test'} "
+            what = _make_key(call.part if call and tool != "run_tests" else f"make {_makefile_target(self.cwd / folder) or 'test'} "
                              + (f'-C "{folder}" ' if os.path.normpath(folder) != "." else "")
                              + str(args.get("extra_args") or ""))
         new = TestRun(tool, dict(args), runner, run["state"], f"{runner} {base} {what}", base,

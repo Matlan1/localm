@@ -86,17 +86,41 @@ def test_a_green_make_run_takes_back_the_red_one(c_project, red, green):
     ({"command": "make test"}, "./t\nmake: [Makefile:2: test] Error 1 (ignored)\n"),
     ({}, "./t\nmake: [Makefile:2: test] Error 1 (ignored)\n"),
     ({"command": "make test"}, "==== 1 failed, 2 passed in 0.10s ====\n"),
-    ({}, "==== 1 failed, 2 passed in 0.10s ====\n"), ({}, "No tests yet\n")])
+    ({}, "==== 1 failed, 2 passed in 0.10s ====\n"), ({"command": "make -i test"}, "./t\n"),
+    ({"command": "make -v test"}, "GNU Make 4.4.1\n")])
 def test_a_make_run_that_shows_no_passed_test_proves_nothing(c_project, args, output):
     c_project.run(output, **args)
     assert not c_project.proven()
     assert not c_project.tests.last_run or c_project.tests.last_run[0] != "passed"
 
 
+@pytest.mark.parametrize("args", [{}, {"command": "make test"}, {"extra_args": "-n"}])
+def test_a_doubtful_run_is_called_passed_nowhere(c_project, args):
+    result = c_project.run("./t\nmake: [Makefile:2: test] Error 1 (ignored)\n", **args)
+    assert result.ok and result.tests_state == "unsure" and not result.tests_ran
+    assert "does not show that the tests passed" in result.output and "<status>passed" not in result.output
+    assert c_project.agent._last_test_run["state"] == c_project.tests.last_run[0] == "unknown"
+
+
+@pytest.mark.parametrize("command", [
+    'make test ARGS="-q -v -s"', 'make test CFLAGS="-O2 -pipe -g"', "make test TESTS='-n -i'"])
+def test_words_inside_a_quoted_value_are_no_options_of_make(c_project, command):
+    c_project.run(_DONE, command=command)
+    assert c_project.tests.last_run[0] == "passed"
+
+
+def test_a_failure_behind_the_test_script_fails_run_tests(tmp_path, monkeypatch):
+    project = _Project(tmp_path, monkeypatch, "a.js", **{"package.json": '{"scripts": {"test": "jest || true"}}'})
+    result = project.run("Tests:       1 failed, 2 passed, 3 total\n")
+    assert not result.ok and result.summary.startswith("tests failed") and project.tests.open_reds()
+
+
 @pytest.mark.parametrize("red, green", [
     ("make test", "make check"), ("make -C a test", "make -C b test"), ("make -f a.mk test", "make test"),
     ('make -C "my app" test', 'make -C "my lib" test'), ("make test e2e", "make test"),
-    ("docker exec app make test", "make test"), ("make test V=1", "make test")])
+    ("docker exec app make test", "make test"), ("make test V=1", "make test"),
+    ("export SUITE=integration && make test", "make test"), ("set X=1&& make test", "make test"),
+    ("export S=a && make test", "export S=b && make test"), ('make test ARGS="-s a"', 'make test ARGS="a"')])
 def test_another_target_or_folder_takes_no_red_run_back(c_project, red, green):
     c_project.run("t: failed\nmake: *** [test] Error 1\n", code=2, command=red)
     c_project.run(_DONE, command=green)

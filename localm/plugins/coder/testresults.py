@@ -94,15 +94,9 @@ def _asks_js(name: str, words: list[str]) -> bool:
                               or name == "npm" and words[:1] in (["t"], ["tst"]))
 
 
-# Options of make, alone or joined (-Bn), with which it runs nothing or ends with 0 whatever happens.
-_MAKE_TELLS_NOTHING = re.compile(
-    r"-[bBdekprRsSwL]*[inqtvh]\w*|--(?:dry-run|just-print|recon|question|touch|version|help|ignore-errors)")
-_MAKE_SILENT = re.compile(r"\s(?:-[bBdekprRSwL]*s\w*|--silent|--quiet)(?=\s|$)")
-
-
 def _asks_make(name: str, words: list[str]) -> bool:
     from .testcalls import _make_runner
-    return _make_runner(name, words) is not None and not any(map(_MAKE_TELLS_NOTHING.fullmatch, words))
+    return _make_runner(name, words) is not None
 
 
 _OWN = {"maven": _asks_maven, "gradle": _asks_gradle, "js": _asks_js, "make": _asks_make}
@@ -267,7 +261,7 @@ def _by_any_tool(text: str) -> tuple[str, str]:
     others = _TAP_LINE.sub("", text)
     found = [reader(others) for name, reader in _READERS.items() if name not in ("js", "make")]
     if any(state == FAILED for state, _ in found) or verdict(text) == RED or re.search(
-            r"tests passed, [1-9]\d* tests failed out of", text):
+            r"tests passed, [1-9]\d* tests failed out of|^[ \t]*not ok\b(?!.*# (?:SKIP|TODO))", text, re.M):
         return FAILED, _ALLOWED
     if any(state == RAN for state, _ in found) or _RAN_SIGN.search(text):
         return RAN, ""
@@ -286,45 +280,53 @@ def _js(text: str) -> tuple[str, str]:
     return NONE, ("every test was skipped" if _JS_SKIPPED.search(text) else "the test script found no tests")
 
 
-# make's line for a command that failed and is allowed to, and words of a failure without a 0 beside them.
+# make's line for a command that failed and is allowed to, and the ending of one that crashed.
 _MAKE_IGNORED = re.compile(r"^\S*make(?:\.exe)?(?:\[\d+\])?: .*\(ignored\)[ \t]*$", re.M | re.IGNORECASE)
-_TELLS_OF_FAILURE = re.compile(
-    r"(?<!\b0 )(?<!\b0 tests )\b(?:fail(?:ed|ures?|s)?|assertion)\b(?!:?[ \t]*0\b)", re.IGNORECASE)
+_MAKE_CRASHED = re.compile(
+    r"Error 13[2-9]|core dumped|Segmentation fault|Aborted|Bus error|Illegal instruction|Floating point")
+_FAILED_COUNT = re.compile(r"\b[1-9]\d* fail(?:ed|ing|ures?)\b|\bfail(?:ed|ures?):?[ \t]+[1-9]", re.IGNORECASE)
 _MAKE_IDLE = re.compile(
     r"\S*make(?:\.exe)?(?:\[\d+\])?: (?:Nothing to be done for [`']|[`'][^'\n]*' is up to date\.)", re.IGNORECASE)
-# Lines of make about itself: the folder it is in, and another make it starts.
+# Lines of make about itself: the folder it is in, and the command that starts another make.
 _MAKE_ITSELF = re.compile(
-    r"\S*make(?:\.exe)?(?:\[\d+\])?: (?:Entering|Leaving) directory |(?:cd \S+ && )?\S*make(?:\.exe)?(?: |$)", re.IGNORECASE)
+    r"\S*make(?:\.exe)?(?:\[\d+\])?: (?:Entering|Leaving) directory |Making \S+ in \S+$"
+    r"|(?:.*[\s;&(])?(?:\S*[/\\])?(?:g|mingw32-)?make(?:\.exe)?(?: |$)", re.IGNORECASE)
+# Options of make, alone or joined (-Bn): it runs nothing, ends with 0 whatever happens, or says nothing.
+_MAKE_RUNS_NOTHING = re.compile(
+    r"-[bBdekpirRsSwL]*[nqtvh]\w*|--(?:dry-run|just-print|recon|question|touch|version|help)")
+_MAKE_IGNORES = re.compile(r"-[bBdekprRsSwL]*i\w*|--ignore-errors")
+_MAKE_SILENT = re.compile(r"-[bBdekpirRSwL]*s\w*|--silent|--quiet")
 
 
 def _make(text: str) -> tuple[str, str]:
-    said, other = _by_any_tool(text), _MAKE_IGNORED.sub("", text)
-    ignored = other != text
-    if said[0] == RAN and ignored and _TELLS_OF_FAILURE.search(other):
+    said, ignored = _by_any_tool(text), _MAKE_IGNORED.findall(text)
+    if said[0] == RAN and ignored and (_FAILED_COUNT.search(_MAKE_IGNORED.sub("", text))
+                                       or any(map(_MAKE_CRASHED.search, ignored))):
         return UNSURE, ""
     if said[0] != UNREAD:
         return said
-    lines = [ln for ln in text.split("\n") if ln.strip() and not _MAKE_ITSELF.match(ln)]
+    lines = [ln for ln in text.split("\n") if ln.strip()]
     idle = [ln for ln in lines if _MAKE_IDLE.match(ln)]
-    if idle and idle == lines:
+    if idle and all(_MAKE_IDLE.match(ln) or _MAKE_ITSELF.match(ln) for ln in lines):
         return NONE, "make had nothing to do"
-    zero = re.search(r"^# PASS:[ \t]+0[ \t]*$|^Ran 0 tests in |\bno tests?\b|\bnot (?:yet )?implemented\b",
-                     text, re.M | re.IGNORECASE)
-    return (UNSURE if ignored or zero or any(re.search(r"[`'](?:tests?|check)'", ln) for ln in idle)
+    return (UNSURE if ignored or re.search(r"^# PASS:[ \t]+0[ \t]*$|^Ran 0 tests in ", text, re.M)
             else UNREAD), ""
 
 
-def proves_nothing(command: str, output: str) -> bool:
-    """True when *command*, a run of make or of a package's ``test`` script that
-    ended with exit code 0 and printed *output*, does not tell whether tests
-    passed."""
-    program = test_program(command)
-    if program is None:
-        return command.startswith("make ")
-    if program not in ("make", "js"):
-        return False
-    silent = program == "make" and _MAKE_SILENT.search(command) and output.strip() in ("", "(no output)")
-    return bool(silent) or read_tests(program, output)[0] == UNSURE
+def read_run(command: Union[list, tuple, str], output: str) -> tuple[str, str]:
+    """:func:`read_tests` for *command*, an argument list or a typed command line
+    that ended with exit code 0; ``unsure`` too when an option of make takes the
+    meaning from its exit code."""
+    from .testcalls import _MAKES, _WORD, _name, _split
+    state, why = read_tests(test_program(command), output)
+    words = ([str(a) for a in command] if isinstance(command, (list, tuple))
+             else _WORD.findall(_split(command)[0][-1]))
+    if state not in (RAN, UNREAD) or not words or _name(words[0]) not in _MAKES:
+        return state, why
+    silent = any(map(_MAKE_SILENT.fullmatch, words)) and output.strip() in ("", "(no output)")
+    doubt = any(map(_MAKE_RUNS_NOTHING.fullmatch, words)) or state == UNREAD and (
+        silent or any(map(_MAKE_IGNORES.fullmatch, words)))
+    return (UNSURE, "") if doubt else (state, why)
 
 
 def _rspec(text: str) -> tuple[str, str]:

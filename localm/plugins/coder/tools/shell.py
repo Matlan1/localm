@@ -467,7 +467,7 @@ def tool_run_shell(
         return ToolResult.error(str(e))
     env = _privacy_env(_privacy)
 
-    from ..testresults import FAILED, NONE, english_env, read_tests, test_program
+    from ..testresults import FAILED, NONE, UNSURE, english_env, read_run
     env = english_env(command, env)
     from ..testcalls import is_test_command, runs_tests
     from ..testrunners import TEST_IDLE_TIMEOUT_S
@@ -507,9 +507,10 @@ def tool_run_shell(
     status = "ok" if rc == 0 else f"exit {rc}"
     state = why = ""
     if rc == 0 and is_test_command(command):
-        state, why = read_tests(test_program(command), combined)
+        state, why = read_run(command, combined)
     said = {NONE: f"<note>No test ran: {why}.</note>\n",
-            FAILED: f"<note>Tests failed: {why}.</note>\n"}.get(state, "")
+            FAILED: f"<note>Tests failed: {why}.</note>\n",
+            UNSURE: f"<note>{_UNCLEAR_NOTE}</note>\n"}.get(state, "")
 
     return ToolResult(
         ok=(rc == 0),
@@ -1448,7 +1449,7 @@ def _run_plan(cwd: Path, plan, path: str, extra_args: str, cancel) -> ToolResult
         return ToolResult.error(
             f"{plan.runner} does not take a path. To run part of the tests, use "
             f"{FILTER_HINTS.get(plan.runner, 'the runner options')} with the default path.")
-    from ..testresults import FAILED, NONE, english_env, narrows, read_tests, test_program
+    from ..testresults import FAILED, NONE, UNSURE, english_env, narrows, read_run, test_program
     program = test_program(plan.steps[-1][1])
     env = english_env(plan.steps[-1][1], run_env(plan))
     narrowed = extra_args if narrows(program, extra_args) else ""
@@ -1485,15 +1486,19 @@ def _run_plan(cwd: Path, plan, path: str, extra_args: str, cancel) -> ToolResult
                       else f"failed (exit {result.returncode})")
             break
         if index == last:
-            state, why = read_tests(program, text)
+            state, why = read_run(cmd, text)
             if state == NONE:
                 status, ok = "no tests found", not narrowed
             elif state == FAILED:
                 status, ok = f"failed ({why})", False
+            elif state == UNSURE:
+                status = _UNCLEAR
     output, trunc = _truncate("\n\n".join(outputs))
     note = f"\n<note>{plan.note}</note>" if plan.note else ""
     if state == NONE:
         note += _no_test_ran_note(why, narrowed)
+    elif state == UNSURE:
+        note += f"\n<note>{_UNCLEAR_NOTE}</note>"
     return ToolResult(
         ok=ok,
         output=f"<runner>{plan.runner}</runner>\n<status>{status}</status>{note}\n"
@@ -1501,9 +1506,14 @@ def _run_plan(cwd: Path, plan, path: str, extra_args: str, cancel) -> ToolResult
         summary=f"tests {status}",
         truncated=trunc,
         tests_ran=status == "passed",
-        tests_state=state if state in (NONE, FAILED) else "",
+        tests_state=state if state in (NONE, FAILED, UNSURE) else "",
         test_output="\n\n".join(outputs),
     )
+
+
+_UNCLEAR = "finished, result unclear"
+_UNCLEAR_NOTE = ("The exit code is 0, but the output does not show that the tests passed. "
+                 "Read it, and run the tests another way.")
 
 
 def _no_test_ran_note(why: str, narrowed: str) -> str:
@@ -1707,7 +1717,7 @@ def _run_tests(cwd: Path, runner: str, path: str, extra_args: str, _cancel, _cha
             f"Unknown runner '{runner}'. Use: auto, pytest, unittest, cargo, go, npm, "
             "yarn, maven, gradle, dotnet, ctest, meson, make")
 
-    from ..testresults import NONE, narrows, read_tests, test_program
+    from ..testresults import FAILED, NONE, UNSURE, narrows, read_run, test_program
     program = test_program(cmd)
     caller_args: list[str] = []
     if _is_python_unittest(cmd):
@@ -1779,12 +1789,16 @@ def _run_tests(cwd: Path, runner: str, path: str, extra_args: str, _cancel, _cha
                     "program, or a short check of it, with run_shell.</note>")
     elif ok:
         status = "passed"
-        state, why = read_tests(program, combined)
+        state, why = read_run(cmd, combined)
         if state == NONE:
             narrowed = " ".join([path if path not in (".", "./") else "",
                                  extra_args if narrows(program, extra_args) else ""]).strip()
             status, ok = "no tests found", not narrowed
             note = _no_test_ran_note(why, narrowed)
+        elif state == FAILED:
+            status, ok = f"failed ({why})", False
+        elif state == UNSURE:
+            status, note = _UNCLEAR, f"\n<note>{_UNCLEAR_NOTE}</note>"
     else:
         status = f"failed (exit {result.returncode})"
     return ToolResult(
@@ -1795,6 +1809,6 @@ def _run_tests(cwd: Path, runner: str, path: str, extra_args: str, _cancel, _cha
         summary=f"tests {status}",
         truncated=trunc,
         tests_ran=status == "passed",
-        tests_state=state if state == NONE else "",
+        tests_state=state if state in (NONE, FAILED, UNSURE) else "",
         test_output=combined,
     )
