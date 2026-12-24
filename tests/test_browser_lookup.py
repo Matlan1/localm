@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""The look-ups of the automated browser's driver are answered by LocaLM: one
-decision and one look-up per connection, and only validated addresses."""
+"""The look-ups of the automated browser's driver are answered by LocaLM, only with
+validated addresses."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from localm import netpolicy
 from localm.browser import launch_errors, lookup, netgate
 from localm.browser import session as bsession
 
@@ -170,6 +171,121 @@ def test_the_probe_is_answered_only_under_its_own_name(cfg_home):
             await server.close()
     text, right, wrong = asyncio.run(run())
     assert right.endswith("\r\n\r\n" + text) and wrong == ""
+
+
+def test_a_question_does_not_wait_behind_the_checks_of_other_requests(cfg_home, names):
+    """Every worker thread is busy when the driver asks for the host of a checked request."""
+    import concurrent.futures
+    import threading
+    names["site.test"] = [[_PUBLIC]]
+    go_on = threading.Event()
+
+    async def run():
+        loop = asyncio.get_running_loop()
+        loop.set_default_executor(concurrent.futures.ThreadPoolExecutor(1))
+        server = lookup.Lookups(lambda *a: None)
+        await server.start()
+        try:
+            assert await netgate.decide_async("http://site.test/a.png", learn=server.learn) is None
+            busy = loop.run_in_executor(None, go_on.wait, 20)
+            answer = await asyncio.wait_for(
+                _ask(server._port, f"{server._token} site.test\n"), 10)
+            assert not busy.done()
+            return answer
+        finally:
+            go_on.set()
+            await server.close()
+    assert asyncio.run(run()) == _PUBLIC
+
+
+@pytest.fixture
+def counted(cfg_home, names, monkeypatch):
+    """``(clock, looked_up)``: a clock the test moves and the hosts netgate was asked for."""
+    names["site.test"] = [[_PUBLIC]]
+    clock, looked_up, real = SimpleNamespace(now=1000.0), [], netgate.addresses
+    monkeypatch.setattr(lookup, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    monkeypatch.setattr(netgate, "addresses", lambda host, **kw: (
+        looked_up.append(host), real(host, **kw))[1])
+    return clock, looked_up
+
+
+def test_a_new_request_renews_an_address_before_the_driver_is_refused_it(counted):
+    clock, looked_up = counted
+    server = lookup.Lookups(lambda *a: None)
+    assert server.learn("http://site.test:81/x") is None
+    clock.now += lookup._RENEW_SECONDS - 1
+    assert server.learn("http://site.test/y") is None and looked_up == ["site.test"]
+    clock.now += 2
+    assert server._remembered("site.test") == [_PUBLIC], "a question just after is answered"
+    assert server.learn("http://site.test/z") is None and looked_up == ["site.test"] * 2
+
+
+def test_an_address_is_forgotten_after_a_short_time(counted, names):
+    clock, looked_up = counted
+    names["other.test"] = [[_PUBLIC]]
+    server = lookup.Lookups(lambda *a: None)
+    server.learn("http://site.test/")
+    clock.now += lookup._KEEP_SECONDS
+    assert server._remembered("site.test") == []
+    server.learn("http://other.test/")
+    assert list(server._known) == ["other.test"]
+    assert asyncio.run(server._addresses("site.test")) == [_PUBLIC]
+    assert looked_up == ["site.test", "other.test", "site.test"]
+
+
+def test_an_address_from_before_a_change_of_the_setting_is_not_used(cfg_home, names):
+    import localm.config as cfg
+    names["turns.test"] = [["192.168.1.1"]]
+    cfg.save_config({**cfg.load_config(), "net_allow_private": True})
+    server = lookup.Lookups(lambda *a: None)
+    assert server.learn("http://turns.test/") is None
+    assert server._remembered("turns.test") == ["192.168.1.1"]
+    cfg.save_config({**cfg.load_config(), "net_allow_private": False})
+    names["turns.test"] = [[_PUBLIC]]
+    assert server.learn("http://turns.test/") is None
+    assert server._remembered("turns.test") == [_PUBLIC]
+
+
+def test_the_settings_are_read_again_only_for_an_address_inside_the_network(
+        cfg_home, names, monkeypatch):
+    import localm.config as cfg
+    names["inner.test"], names["site.test"] = [["192.168.1.1"]], [[_PUBLIC]]
+    cfg.save_config({**cfg.load_config(), "net_allow_private": True})
+    server = lookup.Lookups(lambda *a: None)
+    server.learn("http://inner.test/")
+    server.learn("http://site.test/")
+    read, real = [], netpolicy._config
+    monkeypatch.setattr(netpolicy, "_config", lambda: (read.append(1), real())[1])
+    server.learn("http://site.test/a")
+    assert read == []
+    server.learn("http://inner.test/a")
+    assert read == [1]
+
+
+def test_a_refused_host_is_no_longer_known(cfg_home, names):
+    import localm.config as cfg
+    names["inner.test"] = [["192.168.1.1"]]
+    cfg.save_config({**cfg.load_config(), "net_allow_private": True})
+    server = lookup.Lookups(lambda *a: None)
+    server.learn("http://inner.test/")
+    cfg.save_config({**cfg.load_config(), "net_allow_private": False})
+    assert "non-public" in (server.learn("http://inner.test/") or "")
+    assert server._known == {}
+
+
+def test_a_checked_request_is_refused_when_its_address_turned_private(cfg_home, names):
+    names["turns.test"] = [[_PUBLIC], ["127.0.0.1"]]
+    server = lookup.Lookups(lambda *a: None)
+    reason = asyncio.run(netgate.decide_async("http://turns.test/", learn=server.learn))
+    assert "non-public address 127.0.0.1" in reason
+    assert server._known == {}
+
+
+@pytest.mark.parametrize("url", ["data:text/plain,x", "ws://site.test/", "http://93.184.215.14/",
+                                 "http://[2606:2800:21f:cb07::1]/", "http://nowhere.test/"])
+def test_nothing_is_remembered_where_no_name_is_looked_up(cfg_home, names, url):
+    server = lookup.Lookups(lambda *a: None)
+    assert server.learn(url) is None and server._known == {}
 
 
 def test_closing_ends_a_question_that_is_still_open(cfg_home, monkeypatch):

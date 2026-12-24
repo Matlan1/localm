@@ -526,7 +526,7 @@ Web tools and `git push` are denied in such a run while network access is on `as
 | Code | Meaning |
 |---|---|
 | 0 | Finished. Also a run you stopped yourself, unless you used `--ci` or `--until`. |
-| 1 | Not finished: turn limit, a denied tool, stuck, or a failed `--until` command that is not a test run. Without `--ci`, also when it could not start. |
+| 1 | Not finished: turn limit, a denied tool, stuck, a file it began and never wrote, or a failed `--until` command that is not a test run. Without `--ci`, also when it could not start. |
 | 2 | Could not start, with `--ci`. Also wrong options. |
 | 3 | The work is done but tests fail |
 

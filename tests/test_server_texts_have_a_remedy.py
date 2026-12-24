@@ -37,10 +37,12 @@ OPEN = json.loads((Path(__file__).parent / "data" / "server_texts_open.json").re
 #: What a gap of an f-string may hold; one of them has to make the ending fit.
 SAMPLES = ("vulkan", "", "owner/repo", "b10355", "latest", "owner/repo --type vae --sha256 ab",
            "localm setup-llama --backend cuda --force", "localm config n_cpu_moe 12",
-           "no runtime (none found - run 'localm setup-llama')")
+           "no runtime (none found - run 'localm setup-llama')", "localm integrity --repair")
 
 # A gap or a %s behind the name of the program counts as a command that cannot be read.
 _NAMED = re.compile(rf"\blocalm (?:(?:{'|'.join(map(re.escape, COMMANDS))})\b|%s|\{{\w*\}})|\bpip install\b", re.I)
+#: The colours of a line, which the page gets without them.
+_COLOURS = re.compile(r"\[/?(?:bold|dim|red|yellow|green|cyan)\b[^\]\n]*\]")
 #: What a gap behind the word localm holds when it is no command.
 _NO_COMMAND = re.compile(r"version|AT_START|install_record|_label|\bkind\b|\bold\b|\bnew\b|\bapp\b|stated|'app'")
 
@@ -58,12 +60,14 @@ def pattern(says, to="remedy"):
     src = re.sub(r"([.*+?^${}()|\[\]\\])", r"\\\1", says)
     src = re.sub(r"\\\{(\w+)\\\}", gap, src)
     end = r"(?:\.(?!\w)|(?=[,;:)\]]|\s*(?:\n|\Z)))" if to else r"\.?(?!\w)"
-    return re.compile(re.sub(r"\s+", lambda _: r"\s+", src) + end)
+    src = re.sub(r"\s+", lambda _: r"\s+", src)
+    return re.compile((src if to else re.sub(r"^\\s\+", lambda _: r"\s*", src)) + end)
 
 
 PATTERNS = sorted(((says, pattern(says, remedy["to"])) for remedy in REMEDIES["list"] for says in remedy["says"]),
                   key=lambda entry: -len(entry[0]))
 STARTS = [(says, pattern(says)) for start in REMEDIES["starts"] for says in start["says"]]
+CHECKS = [(says, pattern(says)) for check in REMEDIES["checks"] for says in check["says"]]
 
 
 def swapped(text):
@@ -110,7 +114,7 @@ def texts(source):
             skip.update((id(node.left), id(node.right)))
     for node in ast.walk(tree):
         if id(node) not in skip and text_of(node, "") is not None:
-            yield node.lineno, [text_of(node, sample) for sample in SAMPLES]
+            yield node.lineno, [_COLOURS.sub("", text_of(node, sample)) for sample in SAMPLES]
 
 
 def left_over(source):
@@ -171,15 +175,34 @@ def test_every_ending_and_every_start_is_one_the_server_writes():
     assert not unused, f"no text of the server starts like this any more: {unused}"
 
 
+#: Lines of the self-checks the page shows as they are: a switch for LocaLM's own tests, and the
+#: lines on one model, whose finding is the scan's own text.
+RAW_CHECKS = re.compile(r"is set: worker processes started from this environment|^model |LLAMA_CPP_LIB=.* could not be checked")
+#: What the names in an f-string of the self-checks stand for.
+CHECK_SAMPLES = (*SAMPLES, "12", "['a.txt']", "is not installed", "2 models were",
+                 "HF backend (transformers) is installed but UNUSABLE - every HF model load will fail: ")
+
+
+def test_every_line_of_the_self_checks_has_the_words_of_the_page():
+    tree = ast.parse((ROOT / "localm" / "diagnostics.py").read_text(encoding="utf-8"))
+    lines = [node.args[1] for node in ast.walk(tree)
+             if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "Finding" and len(node.args) > 1]
+    said = [[text_of(line, sample) for sample in CHECK_SAMPLES] for line in lines if text_of(line, "")]
+    assert len(said) > 20
+    raw = [versions[0] for versions in said
+           if not RAW_CHECKS.search(versions[0]) and not any(p.search(swapped(v)) for v in versions for _, p in CHECKS)]
+    assert not raw, f"write these lines in static/app/remedies.js under checks: {raw}"
+
+
 @pytest.mark.parametrize("lang", sorted(CATALOGS))
 def test_every_remedy_has_its_words(lang):
     keys = {r["to"] for r in REMEDIES["list"] if r["to"]} | {"remedy.packagesElsewhere", "loadNotice.askOwner"}
-    keys |= {start["to"] for start in REMEDIES["starts"]}
+    keys |= {start["to"] for start in REMEDIES["starts"] + REMEDIES["checks"]}
     keys |= {"settings.field." + re.sub(r"_(\w)", lambda m: m.group(1).upper(), r["key"]) + ".label"
              for r in REMEDIES["list"] + REMEDIES["starts"] if "key" in r}
     for key in keys:
         assert CATALOGS[lang][key] and not command_in(CATALOGS[lang][key]), key
-    assert {k for k in CATALOGS[lang] if k.startswith(("remedy.", "said."))} <= keys
+    assert {k for k in CATALOGS[lang] if k.startswith(("remedy.", "said.", "check."))} <= keys
 
 
 #: The place a sentence names -> the texts it is written with on the page itself.
@@ -202,6 +225,40 @@ PLACES = {
     "netOnDownloads": ("settings.group.server", "settings.field.netAllowModelDownloads.label"),
     "netOnUpdates": ("settings.field.netMode.label", "settings.field.updateIgnoreNetPolicy.label"),
     "gatedRepo": ("settings.field.hfToken.label", "settings.group.model"),
+    "runtimeAgain": ("settings.title", "settings.group.system", "settings.sectionHeading.updates", "settings.runtime.subHead"),
+    "runtimeLater": ("settings.title", "settings.group.system", "settings.sectionHeading.updates", "settings.runtime.subHead"),
+    "runtimeOrVulkan": ("settings.title", "settings.group.system", "settings.sectionHeading.updates", "settings.runtime.subHead"),
+    "runtimeTested": ("settings.runtime.buildLabel", "settings.title", "settings.group.system", "settings.sectionHeading.updates", "settings.runtime.subHead"),
+    "runtimeOther": ("settings.runtime.buildLabel", "settings.title", "settings.group.system", "settings.sectionHeading.updates", "settings.runtime.subHead"),
+    "runtimeMove": ("settings.runtime.rollbackButton", "settings.runtime.buildLabel", "settings.title", "settings.group.system", "settings.sectionHeading.updates", "settings.runtime.subHead"),
+    "runtimeSetBuild": ("settings.runtime.buildLabel", "settings.title", "settings.group.system", "settings.sectionHeading.updates", "settings.runtime.subHead"),
+    "runtimeKeepOrRetry": ("settings.title", "settings.group.system", "settings.sectionHeading.updates", "settings.runtime.subHead"),
+    "runtimeClose": (),
+    "runtimeNetwork": ("settings.title", "settings.group.system", "settings.sectionHeading.updates", "settings.runtime.subHead"),
+    "diagnostics": ("settings.title", "settings.group.system", "settings.diagnostics.runButton"),
+    "report": (),
+    "redistributable": (),
+    "repairFiles": ("settings.title", "settings.group.system", "settings.sectionHeading.updates", "settings.integrity.subHead", "settings.integrity.repairButton"),
+    "repairAfter": ("settings.title", "settings.group.system", "settings.sectionHeading.updates", "settings.integrity.subHead", "settings.integrity.repairButton"),
+    "launcher": ("settings.title", "settings.group.system", "settings.sectionHeading.updates", "settings.launcher.subHead", "settings.launcher.rebuildButton"),
+    "versions": ("settings.title", "settings.group.system", "settings.sectionHeading.updates", "settings.update.versionsButton"),
+    "comfySetup": ("settings.title", "settings.group.media", "settings.comfy.setup"),
+    "comfyAgain": ("settings.title", "settings.group.media", "settings.comfy.remove", "settings.comfy.setup"),
+    "comfyFresh": ("settings.field.comfyWorkdir.label", "settings.title", "settings.group.media", "settings.comfy.setup"),
+    "comfyRestart": ("settings.title", "settings.group.media", "settings.comfy.restart"),
+    "comfyStop": ("settings.title", "settings.group.media", "settings.comfy.stop"),
+    "adapterAttach": ("nav.models", "models.adapter.attach"),
+    "adapterDetach": ("nav.models", "models.adapter.detach"),
+    "roleLater": ("models.col.role", "nav.models"),
+    "otherName": ("nav.models",),
+    "interrupted": ("nav.models", "models.interrupted.title"),
+    "tryChat": (),
+    "noRollback": ("settings.runtime.rollbackButton",),
+    "runtimePinned": ("settings.runtime.buildLabel", "settings.title", "settings.group.system", "settings.sectionHeading.updates", "settings.runtime.subHead"),
+    "updateThenRuntime": ("settings.title", "settings.group.system", "settings.sectionHeading.updates", "settings.runtime.subHead"),
+    "repairLater": ("settings.title", "settings.group.system", "settings.sectionHeading.updates", "settings.integrity.subHead", "settings.integrity.repairButton"),
+    "integrityShows": ("settings.integrity.checkButton", "settings.title", "settings.group.system", "settings.sectionHeading.updates", "settings.integrity.subHead"),
+    "comfyPackages": ("settings.title", "settings.group.media", "settings.comfy.update"),
 }
 PLACES |= dict.fromkeys(("runtimeUpdate", "runtimeReinstall", "runtimeRestart", "runtimeBackend", "runtimeChoose"),
                         PLACES["runtimeInstall"])
@@ -228,7 +285,7 @@ def test_every_setting_of_a_remedy_has_the_right_and_the_place_it_names():
 
 #: file: how many places in it draw a server's text without the swap. A number only gets smaller.
 #: The one in samplers.js is an element, no text.
-RAW_PLACES = {"app/coder.js": 12, "app/samplers.js": 1}
+RAW_PLACES = {"app/coder.js": 11, "app/samplers.js": 1}
 
 _DRAWS = re.compile(r"^[^\n]*?(?:textContent \+?=|\.title =|createTextNode\(|\bel\(|\.append\(|\bonLine\()(.*?);(?=\s|$)", re.M | re.S)
 _SERVER_TEXT = re.compile(r"\b(?!voice\.)\w+\.(?:\w+_)?(?:detail|reason|error|warning|note|message|summary|blocked|line)\b")
@@ -239,7 +296,7 @@ def raw_places(script):
     found = []
     for drawn in _DRAWS.finditer(re.sub(r"^\s*(?://|\*|/\*).*$", "", script, flags=re.M)):
         # Without the gaps of a translated sentence, what goes through the swap and what is only asked for.
-        rest = re.sub(r"(?<!\$)\{ [^{}]*\}|pageText\((?:[^()]|\([^()]*\))*\)|\w[\w.]* \? |\"[^\"]*\"", "", drawn.group(1))
+        rest = re.sub(r"(?<!\$)\{ [^{}]*\}|(?:page|check)Text\((?:[^()]|\([^()]*\))*\)|\w[\w.]* \? |\"[^\"]*\"", "", drawn.group(1))
         if _SERVER_TEXT.search(rest):
             found.append(" ".join(drawn.group(0).split()))
     return found

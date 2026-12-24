@@ -28,6 +28,7 @@ from ..tools import ToolResult
 from ..tools.base import FAILED, NOT_RUN, because
 from ..backends.http import CoderServerError, CoderServerLostError
 from localm.inference.backends.base import ContextCapacityExceededError
+from localm.textguard import written_out
 from ..audit import SessionMode
 from ..providers import in_payers_environment
 from .persistence import drop_created_and_deleted
@@ -79,6 +80,10 @@ _RE_POLITE_VERB = re.compile(
     r"\s+(?=([a-z]+)\b)", re.IGNORECASE)
 _RE_NO_TOOL_NEEDED = re.compile(r"\s*\[no tool needed\][ \t]*", re.IGNORECASE)
 _RUN_WORDS = frozenset({"run", "rerun", "execute"})
+# "[file not needed]" at the start of a line or a sentence, outside a code block.
+_RE_NOT_NEEDED = re.compile(r"(?:^[ \t>]*|(?<=[.!?]) )[*_]*\[file not needed\][*_]*[ \t]*",
+                            re.IGNORECASE | re.MULTILINE)
+_RE_REASONING = re.compile(r"\A\s*<think>.*?</think>\s*", re.DOTALL)
 _RUNNING_WORDS = frozenset({"running", "rerunning", "executing"})
 _RUNNING_LEADS = frozenset({"by", "from", "start", "try"})
 _RE_RERUN = re.compile(r"\bre-(?=run)")
@@ -110,6 +115,18 @@ _RE_HARNESS_TAG = re.compile(
     r"\s*\[(?:no tool call|nothing written|code not written|tool-call format"
     r"|unfinished|self-verification|unverified code|plan not submitted"
     r"|not verified|code review)\]", re.IGNORECASE)
+
+
+def without_not_needed(text: str) -> tuple[str, bool]:
+    """*text* without its ``[file not needed]`` marker, and whether it had one. A
+    marker in the model's reasoning, after the first code fence or in the middle of
+    a sentence is none."""
+    start = found.end() if (found := _RE_REASONING.match(text)) else 0
+    fence = text.find("```", start)
+    marker = _RE_NOT_NEEDED.search(text, start, fence if fence >= 0 else len(text))
+    if marker is None:
+        return text, False
+    return (text[:marker.start()] + text[marker.end():]).strip(), True
 
 
 def _echoes_harness_prompt(text: str) -> bool:
@@ -1240,6 +1257,8 @@ class _LoopMixin:
         self._files_at_task_start = {f["path"]: f["writes"]
                                      for f in self._written_files(keep_gone=True)}
         self._refused_tests = {}
+        self._cut_in_run = set()           # see _never_written
+        self._asked_files = self._files_not_needed = ()   # see _note_not_needed
         self._review_partial = ""          # what the newest review did not read
         self._hook_objections = Objections(self.cwd)
         self._session_tests.reset()
@@ -2405,6 +2424,7 @@ class _LoopMixin:
                 logger.warning("coder: the kept lines of %s could not be written to %s; "
                                "they are kept in memory only", path, folder)
         kept_writes[key] = kept
+        self.__dict__.setdefault("_cut_in_run", set()).add(key)
         count = kept.lines
         tail = cut_writes.tail_lines(kept.text)
         self._shorten_cut_call(path, count, tail)
@@ -2540,7 +2560,7 @@ class _LoopMixin:
         whole another way has no line, and its kept part is dropped."""
         kept_writes = self.__dict__.get("_kept_writes") or {}
         if not kept_writes:
-            return answer
+            return written_out(answer)
         notes = []
         for key, kept in list(kept_writes.items()):
             said = cut_writes.standing(
@@ -2552,10 +2572,10 @@ class _LoopMixin:
                      else "kept in this session's memory only")
             notes.append(f"{said}; the first {kept.lines} line(s) are {where}.")
         if not notes:
-            return answer
+            return written_out(answer)
         text = " ".join(notes)
         self._emit("info", text=text)
-        return f"{answer}\n\n{text}" if answer else text
+        return written_out(f"{answer}\n\n{text}" if answer else text)
 
     def _task_turns_left(self) -> bool:
         """True while the running task has used fewer turns than its turn
@@ -2685,6 +2705,8 @@ class _LoopMixin:
         attempt = not examples and looks_like_tool_attempt(response, tool_names)
         if not attempt:
             gated = self._refuse_weakened_tests(response, interactive, st)
+            if gated is None:
+                gated, response = self._run_missing_file_gate(response, interactive, st)
             if gated is None:
                 gated = self._run_scratch_gate(response, interactive, st)
             tests_asked = False
@@ -3461,7 +3483,8 @@ class _LoopMixin:
                      getattr(st, "change_owed", False) and self._change_still_owed(
                          self._last_user_request or "", st),
                      passed, "" if passed else self._why_not_tested(changed),
-                     tuple(f for f in tests.weakened() if (self.cwd / f).is_file()))
+                     tuple(f for f in tests.weakened() if (self.cwd / f).is_file()),
+                     tuple(f for f in self._never_written() if f not in self._files_not_needed))
 
     def _why_not_tested(self, changed: list[str]) -> str:
         """Why the tests are not known to pass, "" when none of the *changed* files
@@ -4074,6 +4097,11 @@ class _LoopMixin:
                     outcome = run_session_tests(self.cwd, files, cancel=self._cancel_check)
             else:
                 outcome = run_session_tests(self.cwd, files, cancel=self._cancel_check)
+            if self.stop_pending:
+                self._stop_requested = False
+                self._break_off("stopped by the user")
+                self._user_stopped = True
+                return self._finish_answer(response, interactive, st)
             tests.settle(outcome, began)
             if tests.last_run and tests.last_run[2] is None:
                 self._tests_not_begun = ""
@@ -4193,6 +4221,49 @@ class _LoopMixin:
         finally:
             self._feedback_joined = False
         return gated
+
+    def _never_written(self) -> list[str]:
+        """The files whose ``write_file`` was cut off in this run, was never completed,
+        and that are not there. None where the agent could not write them: plan mode, or
+        no write tool."""
+        if self.plan_mode or self.dry_run or self.patch_mode or "write_file" in self.disabled_tools:
+            return []
+        return [key for key, kept in (self.__dict__.get("_kept_writes") or {}).items()
+                if key in self.__dict__.get("_cut_in_run", ()) and kept.target is not None
+                and not (self.cwd / key).exists()]
+
+    def _note_not_needed(self, reply) -> None:
+        """Remember that *reply* calls the files the model was asked about not needed."""
+        if self.__dict__.get("_asked_files") and without_not_needed(str(reply))[1]:
+            self._files_not_needed = self._asked_files
+
+    def _run_missing_file_gate(self, response, interactive, st):
+        """Asks about all files of :meth:`_never_written` in one message, once per task
+        however many there are. ``[file not needed]`` in a reply after that settles them
+        (:func:`without_not_needed`); the marker is taken off, and a final answer that
+        was nothing else becomes the answer the question was sent for.
+
+        Returns ``(gated, response)``: *gated* as from the other gates, and the reply
+        without the marker."""
+        missing = self._never_written()
+        if missing and getattr(st, "missing_asked", False):
+            self._asked_files = tuple(missing)
+            self._note_not_needed(response)
+            return None, without_not_needed(response)[0] or st.missing_answer
+        if not missing or not self._task_turns_left():
+            return None, response
+        st.missing_asked, st.missing_answer = True, response
+        names = ", ".join(missing)
+        self._add_assistant(response)
+        self._asked_files = tuple(missing)
+        self._add_user(f"[unfinished] {names}: your write_file was cut off and the file does not exist. Write the "
+                       "rest now. If the task is done without it, begin your reply with [file not needed] and give "
+                       "your final answer.")
+        msg = f"cut off and not there: {names}; asking the agent for the rest"
+        self._emit("info", text=msg)
+        if interactive:
+            _agent.print_warning(f"({msg})")
+        return (False, ""), response
 
     def _run_scratch_gate(self, response, interactive, st):
         """Once per task, before the tests run: asks about the new untracked files

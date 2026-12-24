@@ -66,8 +66,11 @@ tests/_shard.py and so needs pytest installed).
 from __future__ import annotations
 
 import argparse
+import contextlib
+import functools
 import heapq
 import importlib.util
+import io
 import json
 import math
 import os
@@ -86,7 +89,6 @@ import affected_tests  # noqa: E402
 import ci_runner_files  # noqa: E402
 import tests_since  # noqa: E402
 
-SELECTOR = REPO / "scripts" / "affected_tests.py"
 NOTHING_AFFECTED = "tests/NO_TEST_FILE_IS_AFFECTED"
 WIDE_EXIT = 3
 # Passed to the selector as --max-share to lift its limit: only a selection of
@@ -162,17 +164,21 @@ def _reading_tests(source: str) -> tuple[set[str], set[str]]:
 
 def scans_of(reasons: dict[str, str], repo: Path) -> dict[str, dict]:
     """``{path: {"tests": names, "linux_only": bool}}`` of the test files only a
-    scan of the checkout selects: *tests* are the ones that can read it (empty
-    when every test of the file can, or none is found: the whole file runs), and
-    a file of affected_tests._TEXT_SCANS needs Linux only. A file that would run
-    whole on every platform is left out."""
+    scan of the checkout selects, or that a change of internal tools selects:
+    *tests* are the ones that can read it (empty when every test of the file can,
+    or none is found, or more than a scan selects it: the whole file runs), and a
+    file of affected_tests._TEXT_SCANS or of such a change needs Linux only. A
+    file that would run whole on every platform is left out."""
     scans = {}
     for path, why in reasons.items():
-        if not why.startswith(affected_tests.SCAN_ONLY):
+        tool = why.startswith(affected_tests.LINUX_ONLY)
+        if not why.removeprefix(affected_tests.LINUX_ONLY).startswith(affected_tests.SCAN_ONLY):
+            if tool:
+                scans[path] = {"tests": [], "linux_only": True}
             continue
         reading, every = _reading_tests((repo / path).read_text(encoding="utf-8", errors="replace"))
         tests = sorted(reading) if reading != every else []
-        linux_only = path in affected_tests._TEXT_SCANS
+        linux_only = tool or path in affected_tests._TEXT_SCANS
         if tests or linux_only:
             scans[path] = {"tests": tests, "linux_only": linux_only}
     return scans
@@ -198,7 +204,7 @@ def _tests_module(name: str):
 
 def write_every_file(shard: str, out: Path) -> int:
     """Write shard ``I/N``'s part of every test file of the suite to *out*, one per
-    line: the ``@file`` of a pytest run that loads nothing else."""
+    line: the ``--shard-files`` of a pytest run that loads nothing else."""
     helper = _tests_module("_shard")
     index, count = helper.parse_shard(shard)
     platform = "win32" if sys.platform == "win32" else "linux"
@@ -209,39 +215,39 @@ def write_every_file(shard: str, out: Path) -> int:
     return 0
 
 
+@functools.cache
+def _graph() -> affected_tests.Graph:
+    """The source tree as every selection of this process reads it."""
+    return affected_tests.Graph()
+
+
 def _run_selector(depth: int, base: str, files: list[str] | None,
                   max_share: float | None = None,
                   only: list[str] | None = None) -> subprocess.CompletedProcess:
-    cmd = [sys.executable, str(SELECTOR), "--why", "--depth", str(depth), "--base", base]
+    cmd = ["--why", "--depth", str(depth), "--base", base]
     if max_share is not None:
         cmd += ["--max-share", str(max_share)]
     if files is not None:
         cmd += ["--files", *files]
     if only is not None:
         cmd += ["--only", *only]
-    return subprocess.run(cmd, cwd=str(REPO), capture_output=True, text=True,
-                          encoding="utf-8", errors="replace")
+    printed, noted = io.TextIOWrapper(io.BytesIO(), encoding="utf-8", newline="\n"), io.StringIO()
+    with contextlib.redirect_stdout(printed), contextlib.redirect_stderr(noted):
+        status = affected_tests.main(cmd, _graph)
+        printed.flush()
+    return subprocess.CompletedProcess(cmd, status, printed.buffer.getvalue().decode("utf-8"), noted.getvalue())
 
 
-#: Longest pytest argument list passed on the command line; a longer one goes
-#: through an ``@file`` (Windows refuses a command line over 32767 characters).
-ARGS_INLINE_MAX = 20000
-
-
-def _run_pytest(args: list[str], inline: list[str] | tuple[str, ...] = ()) -> int:
-    """Run pytest with *inline* then *args*, reading *args* from a temporary
-    ``@file`` when together they are longer than ``ARGS_INLINE_MAX``
-    characters. *inline* always stays on the command line: pytest loads
-    ``-p`` plugins from the command line before it expands an ``@file``.
-    See test_the_shard_plugin_stays_on_the_command_line_when_the_paths_go_to_an_argfile."""
-    base = [sys.executable, "-m", "pytest", *inline]
-    if sum(len(a) + 1 for a in args) <= ARGS_INLINE_MAX:
-        return subprocess.run([*base, *args], cwd=str(REPO)).returncode
+def _run_pytest(given: list[str], args: list[str]) -> int:
+    """Run pytest with *args* on the test files and single tests *given* and on
+    nothing else. pytest gets the folder and tests/_shard.py the list: for each
+    file named on its command line pytest reads the whole folder again."""
     import tempfile
     with tempfile.TemporaryDirectory() as tmp:
-        argfile = Path(tmp) / "pytest-args.txt"
-        argfile.write_text("\n".join(args) + "\n", encoding="utf-8")
-        return subprocess.run([*base, f"@{argfile}"], cwd=str(REPO)).returncode
+        listed = Path(tmp) / "files.txt"
+        listed.write_text("\n".join(given) + "\n", encoding="utf-8")
+        return subprocess.run([sys.executable, "-m", "pytest", "tests", "-p", "tests._shard",
+                               "--shard-files", str(listed), *args], cwd=str(REPO)).returncode
 
 
 def _base_resolves(base: str) -> bool:
@@ -300,7 +306,7 @@ def with_also(selection: Selection, also: list[str],
     neither selected nor nothing, or a path that is no test file, is returned
     as failed or unchanged and runs nothing. A file of *also* runs whole, unless
     *scans* has it: then it runs what *scans* says, and what *selection* says
-    when that already holds it."""
+    too when that already holds it."""
     if not also or selection.mode not in ("selected", "nothing"):
         return selection
     bad = [p for p in also if not _TEST_PATH.match(p) or not (REPO / p).is_file()]
@@ -309,22 +315,35 @@ def with_also(selection: Selection, also: list[str],
     selection.mode = "selected"
     scans = scans or {}
     selection.scans = {p: scan for p, scan in selection.scans.items() if p not in also or p in scans}
-    selection.scans |= {p: scans[p] for p in also if p in scans and p not in selection.paths}
+    for p in scans.keys() & set(also):
+        if p not in selection.paths:
+            selection.scans[p] = scans[p]
+        elif p in selection.scans:
+            here = selection.scans.pop(p)
+            both = {"tests": sorted({*here["tests"], *scans[p]["tests"]}) if here["tests"] and scans[p]["tests"] else [],
+                    "linux_only": here["linux_only"] and scans[p]["linux_only"]}
+            if both["tests"] or both["linux_only"]:
+                selection.scans[p] = both
     for path in also:
         if path not in selection.paths:
             selection.paths.append(path)
-            selection.reasons[path] = "failed in the run the selection starts from"
+            selection.reasons[path] = "failed or did not finish in the run the selection starts from"
     return selection
 
 
+def given(selection: Selection) -> list[str]:
+    """The test files and single tests of *selection* that run here. A selection
+    that needs Linux only runs whole on any other system too."""
+    if selection.mode != "selected":
+        return []
+    return targets(paths_on(sys.platform, selection.paths, selection.scans) or selection.paths, selection.scans)
+
+
 def pytest_args(selection: Selection, extra: list[str]) -> list[str] | None:
-    """The pytest argument list for *selection*, or None when pytest is not
-    run. Never an argument list without test paths: that is a whole-suite run."""
-    if selection.mode == "selected":
-        paths = paths_on(sys.platform, selection.paths, selection.scans)
-        if paths:
-            return [*targets(paths, selection.scans), *_PYTEST_ARGS, *extra]
-    return None
+    """The pytest argument list that runs *selection*, or None when pytest is
+    not run. Never one without test paths: that is a whole-suite run."""
+    tests = given(selection)
+    return [*tests, *_PYTEST_ARGS, *extra] if tests else None
 
 
 def render_summary(selection: Selection, args: list[str] | None,
@@ -341,9 +360,14 @@ def render_summary(selection: Selection, args: list[str] | None,
                          "touches a module most tests import. pytest runs all of it. Test files "
                          "that reach the change only through other modules are not in it; the "
                          "`full-ci` label adds the whole suite.")
-        if selection.scans:
-            linux = sum(scan["linux_only"] for scan in selection.scans.values())
-            lines.append(f"{len(selection.scans)} of them run only their tests that read the source, "
+        some = [scan for path, scan in selection.scans.items()
+                if affected_tests.SCAN_ONLY in selection.reasons.get(path, "")]
+        if systems(selection) == ["ubuntu-latest"]:
+            lines.append("The change is made of internal tools, docs pages and their tests, or only scans "
+                         "of the source text are left: it runs on Linux only.")
+        if some:
+            linux = sum(scan["linux_only"] for scan in some)
+            lines.append(f"{len(some)} of them run only their tests that read the source, "
                          f"{linux} of these on Linux only: nothing else in them imports or names a changed file.")
         if not selection.over_limit and selection.wider is not None:
             lines.append(f"The selection at `--depth {selection.wider.depth}` was wider than the "
@@ -385,6 +409,12 @@ def render_summary(selection: Selection, args: list[str] | None,
 def _publish(text: str) -> None:
     print(text)
     ci_runner_files.append(ci_runner_files.STEP_SUMMARY, text)
+
+
+def systems(selection: Selection) -> list[str]:
+    """The runners a ``selected`` *selection* has a test file for."""
+    return [runner for platform, (runner, _) in PLATFORMS.items()
+            if paths_on(platform, selection.paths, selection.scans)]
 
 
 def shard_count(selection: Selection) -> int:
@@ -442,11 +472,9 @@ def _parts_problem(plan: dict) -> str:
 
 
 def _shard_args(index: int, count: int, ids_out: Path, skip: Path | None = None) -> list[str]:
-    """The pytest arguments that load tests/_shard.py and run every test of the
-    files given to shard *index* of *count*, writing the node ids to *ids_out*
-    and leaving out the ids listed in *skip*."""
-    args = ["-p", "tests._shard", "--shard", f"{index}/{count}", "--shard-whole-files",
-            "--shard-ids-out", str(ids_out),
+    """The arguments for tests/_shard.py of shard *index* of *count*: write the
+    node ids to *ids_out* and leave out the ids listed in *skip*."""
+    args = ["--shard", f"{index}/{count}", "--shard-ids-out", str(ids_out),
             "--shard-results-out", str(ids_out.with_name(f"results-{index}.jsonl"))]
     return args + (["--shard-skip", str(skip)] if skip else [])
 
@@ -525,6 +553,7 @@ def write_plan(selection: Selection, path: Path, extra: list[str], done: dict | 
     shards = list(range(1, plan["count"] + 1))
     ci_runner_files.append(ci_runner_files.OUTPUT, f"run={'true' if run else 'false'}\n"
                                                    f"count={plan['count']}\n"
+                                                   f"systems={json.dumps(systems(selection) if run else [])}\n"
                                                    f"shards={json.dumps(shards)}\n")
     return 0 if selection.mode in ("selected", "nothing") else 1
 
@@ -550,7 +579,7 @@ def run_shard(plan_path: Path, index: int, out_dir: Path, extra: list[str]) -> i
     if passed:
         skip = (out_dir / f"skip-{index}.json").resolve()
         skip.write_text(json.dumps(passed), encoding="utf-8")
-    inline = _shard_args(index, count, (out_dir / f"ids-{index}.json").resolve(), skip)
+    options = _shard_args(index, count, (out_dir / f"ids-{index}.json").resolve(), skip)
     paths = plan["parts"][platform][index - 1]
     if not paths:
         (out_dir / f"ids-{index}.json").write_text(json.dumps(
@@ -559,14 +588,15 @@ def run_shard(plan_path: Path, index: int, out_dir: Path, extra: list[str]) -> i
         _publish(f"### Affected tests, shard {index}/{count}\n\nNo test file of the plan is left for "
                  "this shard on this platform.\n")
         return 0
-    args = [*targets(paths, plan.get("scans", {})), *_PYTEST_ARGS, *extra]
-    status = _run_pytest(args, inline)
+    tests = targets(paths, plan.get("scans", {}))
+    args = [*_PYTEST_ARGS, *extra]
+    status = _run_pytest(tests, [*options, *args])
     lines = [f"### Affected tests, shard {index}/{count}", "",
              f"Shard {index} of {count}: {len(paths)} of the {len(plan['paths'])} selected test file(s), "
              f"selected at `--depth {plan['depth']}`; pytest exited {status}."]
     if status == PYTEST_NO_TESTS_COLLECTED:
         lines.append("No test is left in this shard after `-m \"not integration\"` and the split.")
-    lines += ["", f"`pytest {shlex.join([*inline, *args])}`"]
+    lines += ["", f"`pytest {shlex.join([*tests, *args])}`"]
     _publish("\n".join(lines) + "\n")
     return 0 if status == PYTEST_NO_TESTS_COLLECTED else status
 
@@ -579,10 +609,11 @@ def _verify_shards(directory: Path, count: int) -> tuple[int, str]:
     return proc.returncode, (proc.stdout + proc.stderr).strip()
 
 
-def collect(directory: Path, plan_path: Path, plan_result: str) -> int:
+def collect(directory: Path, plan_path: Path, plan_result: str, system: str | None = None) -> int:
     """The gate's verdict over the plan and the shard results in *directory*
-    (see the module docstring). 0 passes, 1 fails; every reason it fails is
-    printed as a ``::error::`` line and published with the plan's summary."""
+    (see the module docstring), for the shards of the runner *system* when that is
+    given. 0 passes, 1 fails; every reason it fails is printed as a ``::error::``
+    line and published with the plan's summary."""
     problems: list[str] = []
     plan, problem = load_plan(plan_path) if plan_path.is_file() else (None, f"no plan at {plan_path}")
     results = sorted(directory.glob("ids-*.json")) + sorted(directory.glob("status-*.txt"))
@@ -592,7 +623,10 @@ def collect(directory: Path, plan_path: Path, plan_result: str) -> int:
                         "or selection failed or did not run, so no shard ran")
     elif plan is None:
         problems.append(problem)
-    elif plan["mode"] == "nothing":
+    elif plan["mode"] == "nothing" or (plan["mode"] == "selected" and system and not any(
+            paths_on(platform, plan["paths"], plan.get("scans", {}))
+            for platform, (runner, _) in PLATFORMS.items() if runner == system)):
+        verified = "no test file is selected" + (f" for {system}" if plan["mode"] == "selected" else "")
         if results:
             problems.append(f"the plan selected no test file, yet {len(results)} shard result "
                             "file(s) were found")
@@ -661,11 +695,13 @@ def main(argv: list[str]) -> int:
     mode.add_argument("--collect", type=Path, metavar="DIR",
                       help="verify the shard results in DIR against the --plan file")
     mode.add_argument("--every-file", nargs=2, metavar=("I/N", "FILE"),
-                      help="write shard I of N of every test file of the suite to FILE, a pytest "
-                           "@file, and run nothing")
+                      help="write shard I of N of every test file of the suite to FILE, the "
+                           "--shard-files of tests/_shard.py, and run nothing")
     ap.add_argument("--plan", type=Path, metavar="FILE", help="the plan file --plan-out wrote")
     ap.add_argument("--shard-out", type=Path, metavar="DIR",
                     help="with --shard: the directory the shard's ids-I.json goes to")
+    ap.add_argument("--system", choices=[runner for runner, _ in PLATFORMS.values()],
+                    help="with --collect: the runner whose shards DIR holds")
     ap.add_argument("--plan-result", metavar="RESULT",
                     help="with --collect: how the job that wrote the plan ended")
     ap.add_argument("pytest_args", nargs="*", help="arguments after -- are passed to pytest")
@@ -685,7 +721,7 @@ def main(argv: list[str]) -> int:
     if args.collect is not None:
         if args.plan is None or args.plan_result is None:
             ap.error("--collect needs --plan and --plan-result")
-        return collect(args.collect, args.plan, args.plan_result)
+        return collect(args.collect, args.plan, args.plan_result, args.system)
     if args.plan is not None or args.shard_out is not None or args.plan_result is not None:
         ap.error("--plan, --shard-out and --plan-result go with --shard or --collect")
 
@@ -726,7 +762,7 @@ def main(argv: list[str]) -> int:
     if args.dry_run:
         _publish(render_summary(selection, cmd))
         return 0
-    status = _run_pytest(cmd)
+    status = _run_pytest(given(selection), [*_PYTEST_ARGS, *args.pytest_args])
     _publish(render_summary(selection, cmd, pytest_status=status))
     if status == PYTEST_NO_TESTS_COLLECTED:
         return 0

@@ -288,8 +288,7 @@ def test_a_selection_that_is_every_test_file_or_fails_when_lifted_stays_wide(
 
 def test_the_lifted_limit_is_passed_to_the_selector_as_max_share(rat, monkeypatch):
     seen = []
-    monkeypatch.setattr(rat.subprocess, "run", lambda cmd, **kw: seen.append(cmd)
-                        or CompletedProcess(cmd, 0, "", ""))
+    monkeypatch.setattr(rat.affected_tests, "main", lambda argv, graph: seen.append(argv) or 0)
     rat._run_selector(0, "origin/master", None)
     rat._run_selector(0, "origin/master", ["a.py"], rat.WHOLE_SUITE_SHARE)
     assert "--max-share" not in seen[0]
@@ -389,7 +388,7 @@ def test_a_failing_affected_test_fails_the_job(rat, repo, monkeypatch):
         rat, monkeypatch, repo, _cp(0, "tests/test_a.py  # changed\n", "1 of 3 ..."),
         pytest_status=1)
     assert status == 1
-    run_pytest.assert_called_once_with(["tests/test_a.py", "-m", "not integration", "-n", "auto"])
+    run_pytest.assert_called_once_with(["tests/test_a.py"], ["-m", "not integration", "-n", "auto"])
     assert "tests/test_a.py  # changed" in text
 
 
@@ -400,7 +399,7 @@ def test_a_passing_selection_passes_and_publishes_the_selection(rat, repo, monke
             "2 of 3 test files affected by 2 changed file(s)"))
     assert status == 0
     run_pytest.assert_called_once_with(
-        ["tests/test_a.py", "tests/sub/test_b.py", "-m", "not integration", "-n", "auto"])
+        ["tests/test_a.py", "tests/sub/test_b.py"], ["-m", "not integration", "-n", "auto"])
     assert "**2 test file(s)** selected at `--depth 1`" in text
     assert "tests/test_a.py  # imports localm.a" in text
     assert "tests/sub/test_b.py  # changed" in text
@@ -454,7 +453,7 @@ def test_a_wide_change_runs_in_full_and_its_pytest_status_is_the_job_status(
         monkeypatch.setattr(rat, "_run_pytest", run_pytest)
         assert rat.main([]) == pytest_status
         run_pytest.assert_called_once_with(
-            ["tests/test_a.py", "tests/sub/test_b.py", "-m", "not integration", "-n", "auto"])
+            ["tests/test_a.py", "tests/sub/test_b.py"], ["-m", "not integration", "-n", "auto"])
         text = summary.read_text(encoding="utf-8")
         assert "This change is wide" in text and "**2 test file(s)**" in text
 
@@ -526,7 +525,7 @@ def test_arguments_after_the_separator_reach_pytest(rat, repo, monkeypatch):
     _, run_pytest, _ = _drive(rat, monkeypatch, repo, _cp(0, "tests/test_a.py  # changed\n"),
                               argv=["--", "-x", "-k", "smoke"])
     run_pytest.assert_called_once_with(
-        ["tests/test_a.py", "-m", "not integration", "-n", "auto", "-x", "-k", "smoke"])
+        ["tests/test_a.py"], ["-m", "not integration", "-n", "auto", "-x", "-k", "smoke"])
 
 
 def test_selector_flags_are_passed_through(rat, repo, monkeypatch):
@@ -600,7 +599,8 @@ def test_a_narrow_plan_runs_one_shard_and_no_pytest(rat, repo, monkeypatch):
             "2 of 3 test files affected by 2 changed file(s)"))
     assert status == 0
     run_pytest.assert_not_called()
-    assert outputs == {"run": "true", "count": "1", "shards": "[1]"}
+    assert outputs == {"run": "true", "count": "1", "shards": "[1]",
+                       "systems": '["ubuntu-latest", "windows-latest"]'}
     assert (plan["mode"], plan["depth"], plan["count"]) == ("selected", 1, 1)
     assert plan["paths"] == ["tests/test_a.py", "tests/sub/test_b.py"]
     assert "**2 test file(s)** selected at `--depth 1`" in text
@@ -623,7 +623,8 @@ def test_a_wide_plan_runs_five_shards(rat, repo, monkeypatch):
     status, run_pytest, text, plan, outputs = _plan(rat, monkeypatch, repo, selector)
     assert status == 0
     run_pytest.assert_not_called()
-    assert outputs == {"run": "true", "count": "5", "shards": "[1, 2, 3, 4, 5]"}
+    assert outputs == {"run": "true", "count": "5", "shards": "[1, 2, 3, 4, 5]",
+                       "systems": '["ubuntu-latest", "windows-latest"]'}
     assert (plan["mode"], plan["depth"], plan["count"], len(plan["paths"])) == ("selected", 0, 5, 400)
     assert set(plan["parts"]) == {"linux", "win32"}
     for parts in plan["parts"].values():
@@ -638,7 +639,7 @@ def test_a_selection_of_every_test_file_fails_the_plan_with_no_shard_to_run(rat,
         _cp(3, "tests/SELECTION_TOO_WIDE_FOR_A_TARGETED_RUN_SEE_STDERR\n", "WIDE: 100% ..."))
     assert status == 1
     run_pytest.assert_not_called()
-    assert outputs == {"run": "false", "count": "1", "shards": "[1]"}
+    assert outputs == {"run": "false", "count": "1", "shards": "[1]", "systems": "[]"}
     assert (plan["mode"], plan["paths"]) == ("wide", [])
     assert "needs the full suite" in text and "Split into" not in text
 
@@ -657,7 +658,7 @@ def test_nothing_affected_passes_the_plan_with_no_shard_to_run(rat, repo, monkey
         rat, monkeypatch, repo, _cp(0, "tests/NO_TEST_FILE_IS_AFFECTED\n", "0 of 3 ..."))
     assert status == 0
     run_pytest.assert_not_called()
-    assert outputs == {"run": "false", "count": "1", "shards": "[1]"}
+    assert outputs == {"run": "false", "count": "1", "shards": "[1]", "systems": "[]"}
     assert (plan["mode"], plan["paths"], plan["count"]) == ("nothing", [], 1)
     assert "No test file is affected" in text
 
@@ -734,9 +735,8 @@ def test_a_shard_gives_pytest_the_files_of_its_part_and_no_other(rat, repo, monk
     monkeypatch.setattr(rat.sys, "platform", platform)
     status, run_pytest, text = _shard(rat, monkeypatch, repo, plan, ["--shard", "1"])
     assert status == 0
-    args, inline = run_pytest.call_args.args
-    assert args == [*halves[own], "-m", "not integration", "-n", "auto"]
-    assert "--shard-whole-files" in inline
+    given, args = run_pytest.call_args.args
+    assert given == halves[own] and args[-4:] == ["-m", "not integration", "-n", "auto"]
     assert f"Shard 1 of 2: {len(halves[own])} of the 76 selected test file(s)" in text
 
 
@@ -745,11 +745,12 @@ def test_a_shard_runs_the_plan_selection_with_the_shard_plugin(rat, repo, monkey
     status, run_pytest, text = _shard(rat, monkeypatch, repo, plan, ["--shard", "1", "--", "-x"])
     assert status == 0
     run_pytest.assert_called_once_with(
-        ["tests/test_a.py", "tests/sub/test_b.py", "-m", "not integration", "-n", "auto", "-x"],
-        ["-p", "tests._shard", "--shard", "1/1", "--shard-whole-files", "--shard-ids-out",
-         str((repo / "shard-out" / "ids-1.json").resolve()), "--shard-results-out",
-         str((repo / "shard-out" / "results-1.jsonl").resolve())])
-    assert "shard 1/1" in text and "-p tests._shard --shard 1/1" in text
+        ["tests/test_a.py", "tests/sub/test_b.py"],
+        ["--shard", "1/1", "--shard-ids-out", str((repo / "shard-out" / "ids-1.json").resolve()),
+         "--shard-results-out", str((repo / "shard-out" / "results-1.jsonl").resolve()),
+         "-m", "not integration", "-n", "auto", "-x"])
+    assert "shard 1/1" in text
+    assert "`pytest tests/test_a.py tests/sub/test_b.py -m 'not integration' -n auto -x`" in text
 
 
 def test_the_shard_number_can_come_from_the_environment(rat, repo, monkeypatch):
@@ -757,7 +758,7 @@ def test_the_shard_number_can_come_from_the_environment(rat, repo, monkeypatch):
     monkeypatch.setenv("PR_GATE_SHARD", "1")
     status, run_pytest, _ = _shard(rat, monkeypatch, repo, plan, ["--shard-env", "PR_GATE_SHARD"])
     assert status == 0
-    assert run_pytest.call_args.args[1][:4] == ["-p", "tests._shard", "--shard", "1/1"]
+    assert run_pytest.call_args.args[1][:2] == ["--shard", "1/1"]
     for bad in ("", "x", "-1"):
         monkeypatch.setenv("PR_GATE_SHARD", bad)
         with pytest.raises(SystemExit) as exc:
@@ -815,29 +816,18 @@ def test_a_plan_whose_parts_are_not_its_selection_runs_nothing(rat, repo, monkey
     assert "No test ran" in text and why in text
 
 
-def test_the_shard_plugin_stays_on_the_command_line_when_the_paths_go_to_an_argfile(
-        rat, monkeypatch):
-    """pytest loads -p plugins from the command line before it expands an
-    @file, so the shard options never go into the file."""
+def test_pytest_gets_the_folder_and_a_list_never_a_file_by_name(rat, monkeypatch):
     seen = []
 
     def fake_run(cmd, cwd=None):
-        seen.append(list(cmd))
-        if cmd[-1].startswith("@"):
-            seen.append(Path(cmd[-1][1:]).read_text(encoding="utf-8").splitlines())
-        return CompletedProcess(cmd, 0)
+        listed = cmd.index("--shard-files") + 1
+        seen.append((cmd[1:listed], Path(cmd[listed]).read_text(encoding="utf-8").splitlines(), cmd[listed + 1:]))
+        return CompletedProcess(cmd, 7)
 
     monkeypatch.setattr(rat.subprocess, "run", fake_run)
-    inline = ["-p", "tests._shard", "--shard", "2/5", "--shard-ids-out", "ids-2.json"]
-    paths = [f"tests/test_{i:05d}.py" for i in range(rat.ARGS_INLINE_MAX // 10)]
-    assert rat._run_pytest(paths, inline) == 0
-    cmd, filed = seen
-    assert cmd[1:3] == ["-m", "pytest"] and cmd[3:9] == inline
-    assert len(cmd) == 10 and cmd[9].startswith("@")
-    assert filed == paths
-    seen.clear()
-    assert rat._run_pytest(["tests/test_a.py"], inline) == 0
-    assert seen == [[sys.executable, "-m", "pytest", *inline, "tests/test_a.py"]]
+    given = ["tests/test_a.py", "tests/test_scan.py::TestT::test_reads"]
+    assert rat._run_pytest(given, ["--shard", "2/5", "-x"]) == 7
+    assert seen == [(["-m", "pytest", "tests", "-p", "tests._shard", "--shard-files"], given, ["--shard", "2/5", "-x"])]
 
 
 # --- test files only a scan of the checkout selects ----------------------------
@@ -883,7 +873,7 @@ def test_a_shard_gives_pytest_the_reading_tests(rat, repo, monkeypatch, scans, p
     monkeypatch.setattr(rat.sys, "platform", platform)
     status, run_pytest, _ = _shard(rat, monkeypatch, repo, repo / "plan" / "plan.json", ["--shard", "1"])
     assert status == 0
-    assert run_pytest.call_args.args[0][:-4] == given
+    assert run_pytest.call_args.args[0] == given
 
 
 def test_the_gate_accepts_what_pytest_really_ran_for_a_plan_with_scans(rat, repo, monkeypatch, scans, capsys):
@@ -907,6 +897,88 @@ def test_the_gate_accepts_what_pytest_really_ran_for_a_plan_with_scans(rat, repo
     (out / "status-1.txt").write_text("success\n", encoding="utf-8")
     verdict = rat.main(["--collect", str(out), "--plan", str(plan), "--plan-result", "success"])
     assert verdict == 0, capsys.readouterr().out
+
+
+def test_a_tool_change_runs_on_linux_only_and_starts_no_windows_shard(rat, repo, monkeypatch, scans, capsys):
+    lines = _why("tests/test_a.py  # [linux] names tool.py", "tests/test_scan.py  # [linux] [scan] walks scripts/*.py")
+    status, _, text, plan, outputs = _plan(rat, monkeypatch, repo, _cp(0, lines, "2 of 9"))
+    assert status == 0 and outputs["systems"] == '["ubuntu-latest"]' and outputs["shards"] == "[1]"
+    assert plan["scans"] == {"tests/test_a.py": {"tests": [], "linux_only": True},
+                             "tests/test_scan.py": {"tests": ["test_reads"], "linux_only": True}}
+    assert plan["parts"] == {"linux": [["tests/test_a.py", "tests/test_scan.py"]], "win32": [[]]}
+    assert "it runs on Linux only" in text and "1 of them run only their tests that read the source" in text
+    path, none = repo / "plan" / "plan.json", repo / "none"
+    none.mkdir()
+
+    def verdict(system):
+        return rat.main(["--collect", str(none), "--plan", str(path), "--plan-result", "success", "--system", system])
+    assert verdict("windows-latest") == 0
+    assert verdict("ubuntu-latest") == 1, capsys.readouterr().out
+    (none / "status-1.txt").write_text("success\n", encoding="utf-8")
+    assert verdict("windows-latest") == 1
+
+
+_OWED = "tests/test_scan.py"
+
+
+@pytest.mark.parametrize("here,carried,runs", [
+    ({"tests": ["a"], "linux_only": True}, {"tests": ["a"], "linux_only": False}, {"tests": ["a"], "linux_only": False}),
+    ({"tests": [], "linux_only": True}, {"tests": ["a"], "linux_only": False}, None),
+    ({"tests": ["a"], "linux_only": True}, {"tests": ["b"], "linux_only": True}, {"tests": ["a", "b"], "linux_only": True}),
+    ({"tests": ["a"], "linux_only": True}, None, None),
+    (None, {"tests": ["a"], "linux_only": True}, None),
+    ("not selected", {"tests": ["a"], "linux_only": True}, {"tests": ["a"], "linux_only": True}),
+])
+def test_a_file_owed_from_before_runs_all_that_is_owed_whatever_a_later_tool_change_says(rat, repo, scans, here, carried, runs):
+    """None: the whole file on both systems."""
+    paths = ["tests/test_a.py"] + ([] if here == "not selected" else [_OWED])
+    selection = rat.Selection("selected", paths=paths, scans={_OWED: here} if isinstance(here, dict) else {})
+    after = rat.with_also(selection, [_OWED], {_OWED: carried} if carried else {})
+    assert after.scans == ({_OWED: runs} if runs else {}) and _OWED in after.paths
+    windows = rat.paths_on("win32", after.paths, after.scans)
+    assert (_OWED in windows) is (runs is None or not runs["linux_only"])
+
+
+@pytest.fixture
+def no_graph(rat):
+    """No graph read yet, neither before nor after the test."""
+    rat._graph.cache_clear()
+    yield
+    rat._graph.cache_clear()
+
+
+@pytest.mark.parametrize("platform", ["win32", "linux"])
+def test_a_local_run_of_a_tool_change_runs_its_tests_on_every_system(rat, monkeypatch, platform):
+    monkeypatch.setattr(rat.sys, "platform", platform)
+    linux = {"tests/test_a.py": {"tests": [], "linux_only": True}, "tests/test_s.py": {"tests": ["r"], "linux_only": True}}
+    given = ["tests/test_a.py", "tests/test_s.py::r"]
+    assert rat.pytest_args(rat.Selection("selected", paths=list(linux), scans=linux), [])[:2] == given
+    mixed = rat.Selection("selected", paths=["tests/test_b.py", *linux], scans=linux)
+    assert rat.pytest_args(mixed, [])[:-4] == ["tests/test_b.py"] + (given if platform == "linux" else [])
+
+
+def test_every_selection_of_one_plan_uses_one_graph(rat, monkeypatch, no_graph):
+    built, asked = [], []
+    monkeypatch.setattr(rat.affected_tests, "Graph", lambda: built.append(1) or "the graph")
+
+    def main(argv, graph):
+        asked.append((graph(), argv[argv.index("--depth") + 1]))
+        print("tests/x.py  # ä")
+        print("a note", file=sys.stderr)
+        return rat.WIDE_EXIT
+    monkeypatch.setattr(rat.affected_tests, "main", main)
+    first = rat._run_selector(1, "HEAD", ["a.py"])
+    assert (first.returncode, first.stdout, first.stderr) == (rat.WIDE_EXIT, "tests/x.py  # ä\n", "a note\n")
+    rat._run_selector(0, "HEAD", ["a.py"])
+    assert asked == [("the graph", "1"), ("the graph", "0")] and built == [1]
+
+
+def test_a_selection_that_cannot_read_the_tree_is_failed(rat, monkeypatch, no_graph):
+    def broken():
+        raise OSError("no tree")
+    monkeypatch.setattr(rat.affected_tests, "Graph", broken)
+    selection = rat.select(1, "HEAD", ["localm/a.py"])
+    assert selection.mode == "failed" and "no tree" in selection.detail
 
 
 def test_a_file_selected_otherwise_or_failed_before_runs_whole(rat, repo, scans):
@@ -974,8 +1046,8 @@ def test_the_whole_suite_is_dealt_run_and_verified_by_file(rat, repo, monkeypatc
     for i in (1, 2):
         assert rat.main(["--every-file", f"{i}/2", str(repo / "out" / f"files-{i}.txt")]) == 0
         dealt += (repo / "out" / f"files-{i}.txt").read_text(encoding="utf-8").split()
-        run = python("-m", "pytest", f"@out/files-{i}.txt", "-p", "tests._shard", "--shard", f"{i}/2",
-                     "--shard-whole-files", "--shard-ids-out", f"out/ids-{i}.json", "-m", "not integration",
+        run = python("-m", "pytest", "tests", "-p", "tests._shard", "--shard", f"{i}/2",
+                     "--shard-files", f"out/files-{i}.txt", "--shard-ids-out", f"out/ids-{i}.json", "-m", "not integration",
                      "-p", "no:cacheprovider", "-q")
         assert run.returncode in (0, 5), run.stdout + run.stderr
         (repo / "out" / f"status-{i}.txt").write_text("success\n", encoding="utf-8")
@@ -1140,7 +1212,7 @@ def test_a_change_to_the_wrapper_selects_this_file_in_the_real_tree():
         cwd=str(REPO_ROOT), capture_output=True, text=True, encoding="utf-8",
         env={**os.environ, "GITHUB_STEP_SUMMARY": ""})
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert "tests/test_run_affected_tests.py  # names run_affected_tests.py" in proc.stdout
+    assert "tests/test_run_affected_tests.py  # [linux] names run_affected_tests.py" in proc.stdout
     cmd = [ln for ln in proc.stdout.splitlines() if ln.startswith("`pytest ")][-1]
     assert " tests/test_run_affected_tests.py " in cmd
     assert cmd.endswith("-m 'not integration' -n auto`")
@@ -1201,7 +1273,7 @@ def test_the_plan_job_runs_the_checks_once_and_the_selection_on_every_unlabelled
             assert step.get("if") is None, f"{step.get('name')} must run unconditionally"
     plan_step = job["steps"][positions[-1]]
     assert plan_step["id"] == "plan"
-    assert job["outputs"] == {k: "${{ steps.plan.outputs.%s }}" % k for k in ("run", "count", "shards")}
+    assert job["outputs"] == {k: "${{ steps.plan.outputs.%s }}" % k for k in ("run", "count", "shards", "systems")}
     assert "--wide" not in plan_step["run"] and "pytest tests" not in plan_step["run"], (
         "the gate runs the selection only, never the whole suite")
     assert '"$RUNNER_TEMP/pr-gate-plan/plan.json"' in plan_step["run"]
@@ -1252,7 +1324,7 @@ def test_every_shard_runs_its_slice_of_the_one_plan():
 def test_the_gate_verdict_cannot_pass_over_a_missing_or_failed_shard():
     ci = _load_workflow(_CI)
     upload = _by_name(ci["jobs"]["python-pr-gate-shard"], "Upload this shard's results")
-    oses = ci["jobs"]["python-pr-gate-shard"]["strategy"]["matrix"]["os"]
+    oses = [runner for runner, _ in _load().PLATFORMS.values()]
     assert sorted(oses) == sorted(os_ for _, os_ in _VERDICTS), "one verdict per shard OS"
     steps_without_pattern = []
     for name, os_ in _VERDICTS:
@@ -1279,9 +1351,10 @@ def test_the_gate_verdict_cannot_pass_over_a_missing_or_failed_shard():
         assert verify["env"] == {"PLAN_RESULT": "${{ needs.python-pr-gate-plan.result }}"}
         assert _norm(verify["run"]) == (
             'python scripts/run_affected_tests.py --collect shard-out '
-            '--plan "$RUNNER_TEMP/pr-gate-plan/plan.json" --plan-result "$PLAN_RESULT"')
+            f'--plan "$RUNNER_TEMP/pr-gate-plan/plan.json" --plan-result "$PLAN_RESULT" --system {os_}')
         steps_without_pattern.append([{**s, "with": {**s.get("with", {}), "pattern": None}}
-                                      if s is download else s for s in job["steps"]])
+                                      if s is download else {**s, "run": s["run"].replace(os_, "OS")}
+                                      if s is verify else s for s in job["steps"]])
     assert steps_without_pattern[0] == steps_without_pattern[1], (
         "the two verdicts differ only in the platform whose shards they read")
 
@@ -1292,7 +1365,8 @@ def test_the_windows_gate_runs_the_linux_gate_selection_on_windows():
     shard = ci["jobs"]["python-pr-gate-shard"]
     test_shard = ci["jobs"]["test-shard"]
     assert plan["runs-on"] == "ubuntu-latest", "the selection is computed once, on Linux"
-    assert shard["strategy"]["matrix"]["os"] == ["ubuntu-latest", "windows-latest"]
+    assert shard["strategy"]["matrix"]["os"] == "${{ fromJSON(needs.python-pr-gate-plan.outputs.systems) }}"
+    assert plan["outputs"]["systems"] == "${{ steps.plan.outputs.systems }}"
     assert shard["runs-on"] == "${{ matrix.os }}"
     assert ci["jobs"]["python-pr-gate-windows"]["name"] == "Python PR gate, Windows (affected tests)"
     for name in ("Create the project venv", "Install", "Download the plan", "Affected tests (this shard)"):
