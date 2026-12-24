@@ -166,23 +166,23 @@ def test_a_start_says_why_the_runtime_was_kept(pc, tmp_path, cfg):  # noqa: F811
 
 
 @pytest.mark.parametrize("backend, cards, kw, installed, why, offered", [
-    ("cuda", (RTX,), {}, "b1", updater_runtime.NO_CARD, True),
-    ("cuda", (UHD,), {}, "b1", updater_runtime.NO_CARD, False),
-    ("cuda", (RX,), {}, "b1", updater_runtime.NO_CARD, False),
-    ("cuda", (), {}, "b1", updater_runtime.NO_CARD, False),
-    ("cuda", (RTX,), {"probe_ok": False}, "b1", updater_runtime.NO_CARD, False),
-    ("sycl", (UHD, RTX), {}, "b1", updater_runtime.NO_CARD, False),
-    ("cuda", (RTX,), {}, "b2", updater_runtime.NO_CARD, False),
-    ("cuda", (RTX,), {}, "b1", "no device", False)])
+    ("cuda", (RTX,), {}, "b11757", updater_runtime.NO_CARD, True),
+    ("cuda", (UHD,), {}, "b11757", updater_runtime.NO_CARD, False),
+    ("cuda", (RX,), {}, "b11757", updater_runtime.NO_CARD, False),
+    ("cuda", (), {}, "b11757", updater_runtime.NO_CARD, False),
+    ("cuda", (RTX,), {"probe_ok": False}, "b11757", updater_runtime.NO_CARD, False),
+    ("sycl", (UHD, RTX), {}, "b11757", updater_runtime.NO_CARD, False),
+    ("cuda", (RTX,), {}, "b11928", updater_runtime.NO_CARD, False),
+    ("cuda", (RTX,), {}, "b11757", "no device", False)])
 def test_a_kept_runtime_can_be_updated_once_its_card_is_back(pc, tmp_path, cfg, backend, cards,  # noqa: F811
                                                              kw, installed, why, offered):
     from localm import updater_parts
     pc(*cards, **kw)
     inst = _tree(tmp_path / "inst")
     _provision(inst, backend, installed)
-    updater_runtime._record_kept(_lib(inst), backend, "b1", "b2", why)
+    updater_runtime._record_kept(_lib(inst), backend, "b11757", "b11928", why)
     assert updater_parts.installed_parts(inst)["runtime_to_update"] == (
-        {"backend": backend, "build": "b1"} if offered else None)
+        {"backend": backend, "build": "b11757"} if offered else None)
 
 
 def test_the_note_about_a_kept_runtime_goes_with_that_runtime(tmp_path, monkeypatch):

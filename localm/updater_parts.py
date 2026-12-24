@@ -223,8 +223,8 @@ def installed_parts(root=None) -> dict:
     to_update = None
     try:
         from localm import updater_runtime
-        to_update = _runtime_to_update(root)
         p = updater_runtime.plan(root, root)
+        to_update = {"backend": p["backend"], "build": p["current"]} if p.get("card_back") else None
         runtime.update(backend=p.get("backend"), current=p.get("current"),
                        target=p.get("target"))
         if p.get("current") is not None and p.get("target"):
@@ -252,20 +252,6 @@ def installed_parts(root=None) -> dict:
             "deps_problems": deps_problems, "last_steps": _last_steps(app, root),
             "runtime": runtime, "components": components, "problems": problems,
             "runtime_to_update": to_update, "consistent": not problems}
-
-
-def _runtime_to_update(root: Path) -> Optional[dict]:
-    from localm import hwdetect, setup_llama, updater_runtime
-    from localm.setup_llama.card_family import _BACKEND_MAKER
-    lib = updater_runtime.runtime_lib(root)
-    kept = updater_runtime.kept_runtime(lib)
-    if not kept or (kept["why"], kept["backend"], kept["kept"]) != (
-            updater_runtime.NO_CARD, setup_llama._provisioned_backend(lib), setup_llama._provisioned_build(lib)):
-        return None
-    det = hwdetect.detect()
-    back = (det.probe_ok and _BACKEND_MAKER.get(kept["backend"]) in hwdetect.separate_card_vendors(det)
-            and not setup_llama.foreign_build(kept["backend"], det))
-    return {"backend": kept["backend"], "build": kept["kept"]} if back else None
 
 
 # Seconds a runtime or component update result stays in :func:`installed_parts`.
