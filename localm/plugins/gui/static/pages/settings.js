@@ -4379,7 +4379,10 @@ function scanLineParts(page, may) {
     parts.push(said(_scanDone.get(names[0])));
   } else {
     const advice = look.advice && said(look.advice);
-    if (advice) parts.push(advice);
+    if (advice) {
+      advice.classList.add("doctor-scan-advice");
+      parts.push(advice);
+    }
     const row = el("div", "doctor-scan-actions");
     for (const b of buttons) {
       const button = label(el("button", "btn-secondary", t(b.label)), t(b.label));
