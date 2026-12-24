@@ -232,7 +232,7 @@ test("what the test of a runtime found is said on both cards", async () => {
   const broken = "The package torch: files of it are lost or changed (a/x.py, b/y.py, c/z.py and 7 more). Install torch 2.11.0+cu130 again.; "
     + "These Python packages are not complete: torch 2.11.0+cu130.";
   const said = "Dateien des Pakets torch fehlen oder sind verändert (a/x.py, b/y.py, c/z.py und 7 weitere). "
-    + "torch 2.11.0+cu130 muss noch einmal installiert werden. Diese Pakete sind unvollständig: torch 2.11.0+cu130.";
+    + "Das Setup von LocaLM installiert torch 2.11.0+cu130 noch einmal. Diese Pakete sind unvollständig: torch 2.11.0+cu130.";
   assert.equal(p.partsText(broken), said);
   assert.equal(p.failureText([broken]), said);
 });

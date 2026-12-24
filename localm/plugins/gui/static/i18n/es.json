@@ -4610,7 +4610,7 @@
   "load.notStarted": "no se pudo iniciar la instalación",
   "load.notInstalled": "{files} no tiene la versión {path}",
   "load.heldBy": "el runtime está en uso por {any}",
-  "load.brokenPackage": "Faltan archivos del paquete {package} o han cambiado ({any}). Hay que instalar {package} {version} de nuevo.",
+  "load.brokenPackage": "Faltan archivos del paquete {package} o han cambiado ({any}). La instalación de LocaLM vuelve a instalar {package} {version}.",
   "load.notComplete": "Estos paquetes están incompletos",
   "load.notAgain": "{package} {version}: no se pudo instalar de nuevo",
   "load.noNetwork": "No se pudieron descargar porque LocaLM no tiene permiso para usar la red.",

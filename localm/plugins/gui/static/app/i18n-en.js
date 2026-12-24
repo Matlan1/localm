@@ -5011,7 +5011,7 @@ export const I18N_EN = {
   "load.notStarted": "the installation could not be started",
   "load.notInstalled": "{files} does not have version {path}",
   "load.heldBy": "the runtime is in use by {any}",
-  "load.brokenPackage": "Files of the package {package} are missing or changed ({any}). {package} {version} has to be installed again.",
+  "load.brokenPackage": "Files of the package {package} are missing or changed ({any}). The LocaLM setup installs {package} {version} again.",
   "load.notComplete": "These packages are not complete",
   "load.notAgain": "{package} {version}: installing it again failed",
   "load.noNetwork": "They could not be downloaded, because LocaLM is not allowed to use the network.",
