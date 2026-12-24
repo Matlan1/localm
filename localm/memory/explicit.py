@@ -80,15 +80,35 @@ _LATER_TASK_RE = re.compile(
     r"(?:can|could|would|will)\s+you|let'?s|let\s+us|i\s+(?:want|need)\s+you\s+to|"
     r"i(?:'d|\s+would)\s+like\s+you\s+to|"
     r"(?:explain|summari[sz]e|translate|rewrite|proofread|debug|refactor|fix|calculate|generate)\s+" + _THING
-    + r"|(?:write|draw|create)\s+(?:me|us|an?)|(?:give|tell|show|make|help)\s+me|find\s+me\s+(?:an?|some|the)|"
+    + r"|(?:explain|translate)\s+(?:how|what|why|to|into)|(?:suggest|recommend|list)\s+(?:an?|some|\d+|two|three|five|ten)|"
+    r"plan\s+(?:my|our|an?)|(?:answer|reply)\s+(?:in|briefly|with)|(?:send|check)\s+(?:it|the|this)|tell\s+us\s+an?|"
+    r"(?:write|draw|create)\s+(?:me|us|an?)|(?:give|tell|show|make|help)\s+me|find\s+me\s+(?:an?|some|the)|"
     r"(?:kannst|k\u00f6nntest|w\u00fcrdest)\s+du|"
     r"fasse?\b.*\bzusammen|(?:erkl\u00e4re?|\u00fcbersetze?|berechne|vergleiche?|korrigiere?)\s+(?:mir|uns|" + _DING + r")|"
+    r"erkl\u00e4re?,?\s+(?:wie|was|warum)|\u00fcbersetze?\s+ins|(?:empfiehl|erz\u00e4hle?)\s+(?:mir|uns)|"
+    r"antworte\s+(?:auf|in|kurz)|plane\s+(?:mein\w*|unser\w*|eine?n?)|"
     r"(?:schreibe?|erstelle?)\s+(?:mir|uns|eine?n?)|(?:mache?|gib|zeige?|nenne?|sage?|suche?|hilf)\s+(?:mir|uns)"
     r")\b", re.IGNORECASE)
 # A question that only asks whether the request was understood; what follows still counts.
 _CHECKING_RE = re.compile(
     r"^(?:ok|okay|right|clear|got\s+it|got\s+that|understood|is\s+that\s+(?:clear|ok|okay)|"
     r"verstanden|klar|alles\s+klar|ist\s+das\s+(?:klar|okay|ok))\s*\?$", re.IGNORECASE)
+# Thanks, a greeting at the end, or "don't forget it": says nothing more to remember.
+_CLOSING_RE = re.compile(
+    r"^(?:(?:ok|okay|and|und|please|bitte)[,!]?\s+)*(?:"
+    r"(?:many\s+)?thanks\b(?!\s+to\b).*|thank\s+you\b.*|(?:vielen\s+|besten\s+)?dank(?:e)?\b.*|"
+    r"(?:(?:best|kind|warm)\s+)?(?:regards|wishes)(?:,?\s+\w+){0,3}|"
+    r"(?:(?:viele|liebe|beste|sch\u00f6ne|mit\s+freundlichen)\s+)?gr(?:\u00fc|ue)(?:\u00df|ss)en?(?:,?\s+\w+){0,3}|mfg|lg|"
+    r"have\s+a\s+(?:nice|good|great|lovely)\s+(?:day|evening|weekend|time|one)|(?:good)?bye|good\s+night|"
+    r"see\s+you(?:\s+(?:later|soon|tomorrow|then))?|bis\s+(?:bald|dann|morgen|sp\u00e4ter)|tsch\u00fcss|gute\s+nacht|"
+    r"(?:einen\s+)?sch\u00f6nen?\s+(?:tag|abend|wochenende)(?:\s+noch)?|"
+    r"(?:don['\u2019]?t|do\s+not|never)\s+forget(?:\s+(?:it|this|that))?|keep\s+(?:it|this|that)\s+in\s+mind|"
+    r"merke?\s+(?:dir\s+(?:das|es)|es\s+dir)(?:\s+(?:gut|bitte))?|vergiss\s+(?:das|es)\s+(?:bitte\s+)?nicht"
+    r")[\s.!,)(:;-]*$", re.IGNORECASE)
+_MONTH_RE = re.compile(
+    r"(?:januar|j\u00e4nner|februar|m\u00e4rz|april|mai|juni|juli|august|september|oktober|november|dezember)\b",
+    re.IGNORECASE)
+_DAY_RE = re.compile(r"(?:^|\s)\d{1,2}$")
 _FACT_END = ".!?,;: "
 _MIN_FACT_CHARS = 6
 _MAX_SCAN_CHARS = 4000
@@ -212,7 +232,11 @@ def _ends_there(text: str, m: re.Match) -> bool:
     if not m.group().startswith("."):
         return True
     before = text[max(m.start() - 20, 0):m.start()].removesuffix(" ")
-    after = text[m.end():m.end() + 2].lstrip()
+    after = text[m.end():m.end() + 14].lstrip()
+    if _DAY_RE.search(before) and _MONTH_RE.match(after):
+        return False
+    if before.lower().endswith("str") and after[:1].isdigit():
+        return False
     return not _is_abbreviation(before) and not after[:1].islower()
 
 
@@ -261,11 +285,11 @@ def _read_part(whole: str) -> tuple[str, str, bool]:
 
 def _unsaved(text: str) -> str:
     """The sentences of *text* up to the first question or task for the assistant,
-    without a "Thanks!" and the like. A further request to remember is no task, and a
+    without a "Thanks!", "Best regards" or "Don't forget it." A further request to remember is no task, and a
     question like "Is that clear?" is only left out."""
     kept = []
     for sentence in _sentences(" ".join(text.split())):
-        if _CHECKING_RE.match(sentence):
+        if _CHECKING_RE.match(sentence) or _CLOSING_RE.match(sentence) or not any(map(str.isalnum, sentence)):
             continue
         if not _opens_request(sentence) and (sentence.endswith("?") or _LATER_TASK_RE.match(sentence)):
             break

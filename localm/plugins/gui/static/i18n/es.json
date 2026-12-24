@@ -162,6 +162,7 @@
   "chat.memory.off": "No se ha guardado: la memoria está desactivada (modo privado, o Recuerdo de memoria desactivado en Ajustes).",
   "chat.memory.rest": "No se ha guardado: {text}",
   "chat.memory.saveFailed": "No se pudo guardar esto en la memoria.",
+  "chat.memory.partFailed": "Una parte no se guardó en la memoria.",
   "chat.memory.saved": "Guardado en la memoria: {text}",
   "chat.memory.tooLong": "No se ha guardado en la memoria: ese dato tiene {count} caracteres y un dato puede tener como máximo {limit}. Acórtalo o guárdalo como varios datos.",
   "chat.memory.tooLongFact": "No se ha guardado, tiene {count} caracteres y un dato puede tener como máximo {limit}: {text}",

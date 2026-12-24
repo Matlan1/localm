@@ -205,6 +205,12 @@ def test_the_reply_names_the_part_that_was_not_saved(store):
     (" Tell me a joke.", ""), (" Give us a call before noon.", "Give us a call before noon."),
     (" Is that clear? The green one only with milk.", "The green one only with milk."),
     (" The green one. Fix the bug. It is urgent.", "The green one."),
+    (" Thanks in advance.", ""), (" Best regards, Anna", ""), (" Don't forget it.", ""), (" Have a nice day!", ""),
+    (" :)", ""), (" \U0001f600", ""), (" \u200b \ufeff", ""), (" Merk dir das.", ""), (" Viele Gr\u00fc\u00dfe Anna", ""),
+    (" Suggest a recipe.", ""), (" Explain how tea is made.", ""), (" Answer in German.", ""), (" Then send it to Bob.", ""),
+    (" Empfiehl mir ein Buch.", ""), (" Erkl\u00e4re, wie Tee gemacht wird.", ""), (" Antworte auf Deutsch.", ""),
+    (" Thanks to Anna I drink it green.", "Thanks to Anna I drink it green."), (" I need a kettle.", "I need a kettle."),
+    (" Don't forget it. The green one.", "The green one."),
     (" Thanks! The green one.", "The green one."), (" Remember to buy milk.", "Remember to buy milk."),
 ])
 def test_thanks_questions_and_tasks_are_not_called_unsaved(after, rest):
@@ -220,6 +226,17 @@ def test_a_list_a_quotation_or_a_note_after_several_requests_is_named(line):
 @pytest.mark.parametrize("sentence", ["Pr\u00fcfung ist am 5. Mai.", "Schreibtisch steht am Fenster."])
 def test_german_words_that_only_begin_like_a_task_are_named(sentence):
     assert explicit_request("Merk dir, dass ich Physik studiere. " + sentence)[1] == sentence
+
+
+@pytest.mark.parametrize("message, facts, rest", [
+    ("Merk dir, dass ich am 24. Dezember Geburtstag habe.", ["ich am 24. Dezember Geburtstag habe"], ""),
+    ("Merk dir, dass meine Tochter am 3. Mai 2015 geboren ist.", ["meine Tochter am 3. Mai 2015 geboren ist"], ""),
+    ("Merk dir, dass ich in der Hauptstr. 5 wohne.", ["ich in der Hauptstr. 5 wohne"], ""),
+    ("Remember that my bus leaves at 7. May is off.", ["my bus leaves at 7"], "May is off."),
+    ("Merk dir, dass der Kurs am 24. endet. Mai ist frei.", ["der Kurs am 24. endet"], "Mai ist frei."),
+])
+def test_a_german_date_and_street_end_no_sentence(message, facts, rest):
+    assert explicit_request(message) == (facts, rest)
 
 
 def test_german_goes_the_same_way():

@@ -3962,9 +3962,10 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
   // show a "used N memories" chip (survives reload; opens the memory modal).
   if (memUsed && (memUsed.n > 0 || memUsed.saved)) reply.memory = memUsed;
   if (memUsed && memUsed.saved) {
-    const unsaved = !!memUsed.saved.rest || (memUsed.saved.facts || [memUsed.saved])
-      .some((f) => f.status !== "saved" && f.status !== "exists");
-    toast(memorySavedText(memUsed.saved), unsaved, true, t("chat.memory.saveFailed"));
+    const facts = memUsed.saved.facts || [memUsed.saved];
+    const kept = facts.filter((f) => f.status === "saved" || f.status === "exists").length;
+    toast(memorySavedText(memUsed.saved), kept < facts.length, true,
+      t(kept ? "chat.memory.partFailed" : "chat.memory.saveFailed"));
     if (memUsed.saved.status === "saved") refreshMemory();
   }
   // Save usage on the reply itself, not just the DOM, so tok/s and the context

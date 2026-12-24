@@ -162,6 +162,7 @@
   "chat.memory.off": "Non enregistré : la mémoire est désactivée (mode privé, ou Rappel de mémoire désactivé dans les Paramètres).",
   "chat.memory.rest": "Non enregistré : {text}",
   "chat.memory.saveFailed": "Impossible d'enregistrer ceci en mémoire.",
+  "chat.memory.partFailed": "Une partie n'a pas été enregistrée en mémoire.",
   "chat.memory.saved": "Enregistré en mémoire : {text}",
   "chat.memory.tooLong": "Non enregistré en mémoire : ce fait contient {count} caractères, et un fait peut en avoir {limit} au maximum. Raccourcissez-le ou enregistrez-le en plusieurs faits.",
   "chat.memory.tooLongFact": "Non enregistré, il contient {count} caractères et un fait peut en avoir {limit} au maximum : {text}",

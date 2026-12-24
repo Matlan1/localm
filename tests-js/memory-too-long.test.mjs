@@ -69,8 +69,7 @@ test("the reply names what was too long and what was not saved", () => {
     "Saved to memory: a\nNot saved, it has 612 characters and one fact can have at most 500: b...");
 });
 
-test("a reply that names an unsaved part keeps the person's words out of the recent errors", async () => {
-  const saved = { text: "I take the blue pill", status: "saved", rest: { text: "The white one only with food." } };
+async function answered(saved) {
   const { window } = loadApp({ fetchImpl: async (url) => ({ ok: true, status: 200, text: async () => "",
     json: async () => ({}), headers: { get: (name) => name === "X-Localm-Memory" && String(url).includes("/v1/chat/completions")
       ? JSON.stringify({ n: 0, items: [], saved }) : null } }) });
@@ -83,10 +82,27 @@ test("a reply that names an unsaved part keeps the person's words out of the rec
   window.__testConv = { id: "c1", title: "t", messages: [{ role: "user", content: "Remember ..." }] };
   runScript(window, "chat.conversations = [window.__testConv]; chat.activeId = window.__testConv.id;");
   await window.runCompletion(window.__testConv);
-  assert.match(window.document.getElementById("toast").textContent, /Not saved: The white one only with food\./);
-  const recorded = JSON.stringify(window.recentGuiErrors());
-  assert.match(recorded, /Could not save this to memory/);
-  assert.doesNotMatch(recorded, /pill|white/);
+  const toast = window.document.getElementById("toast");
+  return { said: toast.textContent, alarm: toast.classList.contains("error"), recorded: JSON.stringify(window.recentGuiErrors()) };
+}
+
+test("a saved fact is no error when a part of the message was not saved", async () => {
+  const { said, alarm, recorded } = await answered(
+    { text: "I take the blue pill", status: "saved", rest: { text: "The white one only with food." } });
+  assert.match(said, /blue pill[^]*Not saved: The white one only with food\./);
+  assert.equal(alarm, false);
+  assert.doesNotMatch(recorded, /memory|remember|pill|white/i);
+});
+
+test("a fact that was not saved is an error, without the person's words in the recent errors", async () => {
+  const long = { text: "The white one only", status: "too_long", chars: 612, limit: 500 };
+  const some = await answered({ status: "saved", facts: [{ text: "I take the blue pill", status: "saved" }, long] });
+  assert.equal(some.alarm, true);
+  assert.match(some.recorded, /Part of a remember request was not saved/);
+  const none = await answered(long);
+  assert.equal(none.alarm, true);
+  assert.match(none.recorded, /Could not save this to memory/);
+  assert.doesNotMatch(some.recorded + none.recorded, /pill|white/);
 });
 
 test("/remember with the text on the next line saves the text", async () => {
