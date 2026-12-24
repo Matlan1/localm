@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""The gui-tests job's pull-request scope in .github/workflows/ci.yml covers
+"""The gui-tests job's pull-request scope in scripts/ci_scope.py covers
 every repository file a tests-js test reads.
 
 On an unlabelled pull request the jsdom suite runs only when a changed path
-matches the scope step's `grep -qE` pattern. A test under tests-js/ that reads
+matches the job's files in scripts/ci_scope.py. A test under tests-js/ that reads
 a file outside that pattern (a built-in plugin's static/ folder, a plugin
 manifest, the changelog) goes unrun on the pull request that breaks it. A file
-is also covered when another job's scope pattern matches it and that job runs
+is also covered when another job's files there match it and that job runs
 the test that reads it.
 
 The references are read from the test sources: `join`/`resolve` calls and
@@ -19,9 +19,11 @@ concatenation, or ending in a non-literal segment is not read.
 
 from __future__ import annotations
 
+import importlib.util
 import posixpath
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -48,29 +50,25 @@ def _workflow() -> dict:
     return yaml.safe_load(_CI.read_text(encoding="utf-8"))
 
 
-def _job_scope(job: dict) -> re.Pattern[str] | None:
-    """The one `grep -qE` pattern of *job*'s scope step, or None when it has
-    no scope step or the step does not test one such pattern."""
-    scope = next((s for s in job.get("steps", []) if s.get("id") == "scope"), None)
-    found = re.findall(r"grep -qE '([^']+)'", scope["run"]) if scope else []
-    return re.compile(found[0]) if len(found) == 1 else None
+def _jobs() -> dict:
+    spec = importlib.util.spec_from_file_location("ci_scope_of_the_gui_tests", REPO_ROOT / "scripts" / "ci_scope.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module.JOBS
 
 
 def _scope_pattern() -> re.Pattern[str]:
-    pattern = _job_scope(_workflow()["jobs"]["gui-tests"])
-    assert pattern is not None, "the gui-tests scope step no longer tests one grep -qE pattern"
-    return pattern
+    job = _jobs()["gui-tests"]
+    return re.compile(f"{job.files.pattern}|{job.linux_files.pattern}")
 
 
 def _other_scopes() -> list[tuple[re.Pattern[str], str]]:
-    """(scope pattern, text of every step's run) for each job but gui-tests
-    that has a scope step."""
-    out = []
-    for name, job in _workflow()["jobs"].items():
-        pattern = _job_scope(job)
-        if name != "gui-tests" and pattern is not None:
-            out.append((pattern, "\n".join(str(s.get("run", "")) for s in job["steps"])))
-    return out
+    """(files, text of every step's run) for each other job of scripts/ci_scope.py
+    that runs only for its files."""
+    jobs = _workflow()["jobs"]
+    return [(job.files, "\n".join(str(s.get("run", "")) for s in jobs[name]["steps"]))
+            for name, job in _jobs().items() if name != "gui-tests" and not job.always]
 
 
 def _tracked() -> list[str]:
@@ -179,7 +177,7 @@ def test_every_file_a_gui_test_reads_is_inside_the_gui_tests_scope(read_files):
                and not all(any(p.match(f) and src in run for p, run in others) for src in srcs)}
     assert not outside, (
         "tests-js reads these files, but a pull request changing one does not run the GUI "
-        f"tests; widen the gui-tests scope pattern in ci.yml: {outside}")
+        f"tests; widen the files of gui-tests in scripts/ci_scope.py: {outside}")
 
 
 def test_the_scope_leaves_a_python_module_out_and_takes_a_plugin_static_file_in():

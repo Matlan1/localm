@@ -491,7 +491,8 @@ def test_run_abi_input_gates_only_the_abi_check_job():
          contains(github.event.pull_request.labels.*.name, 'full-ci'))
         """)
     gated = "!cancelled() && needs.changes.outputs.run != 'false' && "
-    assert _norm(ci["jobs"]["gui-tests"]["if"]) == gated + "github.event_name != 'push'"
+    assert _norm(ci["jobs"]["gui-tests"]["if"]).startswith(
+        gated + "github.event_name != 'push' && (github.event_name != 'pull_request' ||")
     assert _norm(ci["jobs"]["test-shard"]["if"]) == gated + full_ci_gated
     assert _norm(ci["jobs"]["test"]["if"]) == gated + full_ci_gated
     # mutation-scope runs on a pull request, a dispatch (but a daily night run)

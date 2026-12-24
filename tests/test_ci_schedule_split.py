@@ -11,15 +11,12 @@ GitHub Actions expression subset the file uses.
 
 from __future__ import annotations
 
-import os
 import re
-import subprocess
 from pathlib import Path
 
 import pytest
 import yaml
 
-from tests._bash import bash_env, find_bash
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 _CI = REPO_ROOT / ".github" / "workflows" / "ci.yml"
@@ -27,6 +24,8 @@ _CI = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 NIGHTLY = "7 0 * * 0,2-6"
 WEEKLY = "7 0 * * 1"
 
+#: The jobs a pull request starts only when scripts/ci_scope.py says so.
+SCOPED_JOBS = {"gui-tests", "optional-stacks", "lint", "voice-stack", "proxy-tests", "native-decode"}
 NIGHTLY_JOBS = {"test-shard", "test", "gui-tests", "optional-stacks", "lint", "voice-stack",
                 "proxy-tests", "native-decode"}
 GATE = "changes"
@@ -142,8 +141,11 @@ class _Eval:
 
 
 def _scenario(event: str, schedule: str = "", labels: tuple = (), run_abi: bool = False,
-              nightly: str = "") -> dict:
+              nightly: str = "", needed: str = '["ubuntu-latest"]') -> dict:
+    """*needed*: what scripts/ci_scope.py wrote for each job on a pull request."""
     return {
+        "needs.mutation-scope.result": "success",
+        **{f"needs.mutation-scope.outputs.{job.replace('-', '_')}": needed for job in SCOPED_JOBS},
         "github.event_name": event,
         "github.event.schedule": schedule,
         "github.event.pull_request.labels.*.name": list(labels),
@@ -282,6 +284,20 @@ def test_pull_request_behaviour_is_unchanged_by_the_schedule_split(labels, expec
     assert not (expected_absent & ran)
 
 
+def test_a_pull_request_starts_no_job_it_does_not_need():
+    everything = _jobs_that_run(_scenario("pull_request"))
+    assert SCOPED_JOBS <= everything
+    assert _jobs_that_run(_scenario("pull_request", needed="[]")) == everything - SCOPED_JOBS
+    failed = {**_scenario("pull_request", needed=""), "needs.mutation-scope.result": "failure"}
+    assert not SCOPED_JOBS & _jobs_that_run(failed)
+
+
+@pytest.mark.parametrize("start", sorted(_DAILY_STARTS))
+def test_the_nightly_run_asks_no_pull_request_scope(start):
+    scenario = {k: v for k, v in _DAILY_STARTS[start].items() if "mutation-scope" not in k}
+    assert _jobs_that_run(scenario) == NIGHTLY_JOBS | {GATE}
+
+
 def test_the_concurrency_group_separates_the_two_crons():
     group = _load()["concurrency"]["group"]
     assert "github.event.schedule" in group
@@ -295,125 +311,14 @@ def test_the_evaluator_fires_a_job_that_runs_on_every_schedule():
         "github.event_name == 'schedule' && github.event.schedule == '7 0 * * 1'", ctx).run()
 
 
-def test_the_voice_stack_runs_its_steps_on_a_pull_request_only_for_voice_changes():
-    steps = _load()["jobs"]["voice-stack"]["steps"]
-    scope = next(s for s in steps if s.get("id") == "scope")
-    assert steps[0]["with"]["fetch-depth"] == 2
-    assert "git diff --name-only HEAD^1 HEAD" in scope["run"]
-    for path in (r"localm/voice\.py", "localm/plugins/builtin/voice/", r"pyproject\.toml", r"uv\.lock"):
-        assert path in scope["run"], path
-    after = steps[steps.index(scope) + 1:]
-    gated = [s for s in after if s.get("if") == "steps.scope.outputs.run == 'true'"]
-    assert len(gated) == len(after) - 1, "every step after the scope check is gated, except the whisper smoke"
-
-
-def test_the_optional_stacks_run_their_steps_on_a_pull_request_for_dependency_changes():
-    steps = _load()["jobs"]["optional-stacks"]["steps"]
-    scope = next(s for s in steps if s.get("id") == "scope")
-    assert steps[0]["with"]["fetch-depth"] == 2
-    assert "git diff --name-only HEAD^1 HEAD" in scope["run"]
-    assert scope["env"]["FULL_CI"] == "${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}"
-    assert '[ "$FULL_CI" = "true" ]' in scope["run"]
-    for path in (r"pyproject\.toml", r"uv\.lock", ".github/requirements/", r"\.github/workflows/ci\.yml"):
-        assert path in scope["run"], path
-    after = steps[steps.index(scope) + 1:]
-    assert after and all(s.get("if") == "steps.scope.outputs.run == 'true'" for s in after)
-
-
-def test_the_proxy_tests_run_on_a_pull_request_only_for_proxy_changes():
-    steps = _load()["jobs"]["proxy-tests"]["steps"]
-    scope = next(s for s in steps if s.get("id") == "scope")
-    assert steps[0]["with"]["fetch-depth"] == 2
-    assert "tools/bugreport-proxy/" in scope["run"]
-    for path in (r"localm/bugreport/assembly\.py", r"scripts/report_issue\.(py|ps1)", r"report-issue\.sh",
-                 "tests/fixtures/bugreport_contract/"):
-        assert path in scope["run"], path
-    run = next(s for s in steps if s.get("name") == "Proxy tests")
-    assert run["if"] == "steps.scope.outputs.run == 'true'"
+def test_the_proxy_tests_run_the_worker_and_the_contract():
+    run = next(s for s in _load()["jobs"]["proxy-tests"]["steps"] if s.get("name") == "Proxy tests")
     assert "tools/bugreport-proxy/worker.test.mjs" in run["run"]
     assert "tests-js/bugreport-proxy-worker.test.mjs" in run["run"]
 
 
-def _gui_scope(tmp_path, host, changed, *, event="pull_request", full_ci="false", git_exit=0):
-    """(exit code, `run` output) of the gui-tests scope step, run by bash as the
-    runner does, on *host* with a `git` that prints *changed* and exits *git_exit*."""
-    bash = find_bash()
-    if bash is None:
-        pytest.skip("needs bash (on Windows, Git for Windows' bash)")
-    scope = next(s for s in _load()["jobs"]["gui-tests"]["steps"] if s.get("id") == "scope")
-    shims = tmp_path / "bin"
-    shims.mkdir()
-    (tmp_path / "changed").write_text("".join(f"{p}\n" for p in changed), encoding="utf-8", newline="\n")
-    git = shims / "git"
-    git.write_text("#!/bin/sh\n"
-                   '[ "$*" = "diff --name-only HEAD^1 HEAD" ] || exit 97\n'
-                   f'cat "{(tmp_path / "changed").as_posix()}"\nexit {git_exit}\n', encoding="utf-8", newline="\n")
-    git.chmod(0o755)
-    out = tmp_path / "out"
-    env = bash_env(dict(os.environ, EVENT=event, FULL_CI=full_ci, HOST_OS=host, GITHUB_OUTPUT=out.as_posix(),
-                        PATH=shims.as_posix() + os.pathsep + os.environ["PATH"]))
-    proc = subprocess.run([bash, "--noprofile", "--norc", "-eo", "pipefail", "-c", scope["run"]],
-                          capture_output=True, text=True, env=env, timeout=60)
-    return proc.returncode, out.read_text(encoding="utf-8").strip() if out.exists() else None
-
-
-_GUI_FILE = "localm/plugins/gui/static/app/chat.js"
-_MANY = [_GUI_FILE] + [f"docs/page-{i}.md" for i in range(20000)]
-
-
-@pytest.mark.parametrize("changed,windows,linux", [
-    ([_GUI_FILE], "true", "true"),
-    (["tests-js/chat.test.mjs"], "true", "true"),
-    (["package.json"], "true", "true"),
-    (["CHANGELOG.md", _GUI_FILE], "true", "true"),
-    (["CHANGELOG.md"], "false", "true"),
-    (["CHANGELOG.md", "localm/config.py"], "false", "true"),
-    (["localm/config.py"], "false", "false"),
-    ([], "false", "false"),
-    (_MANY, "true", "true"),
-], ids=["gui", "gui-test", "package", "changelog-and-gui", "changelog", "changelog-and-python", "python", "nothing",
-        "many-files"])
-def test_the_gui_tests_run_on_both_hosts_for_a_gui_change(tmp_path, changed, windows, linux):
-    for host, expected in (("Windows", windows), ("Linux", linux)):
-        folder = tmp_path / host
-        folder.mkdir()
-        assert _gui_scope(folder, host, changed) == (0, f"run={expected}"), host
-
-
-@pytest.mark.parametrize("event,full_ci", [("pull_request", "true"), ("schedule", "false"),
-                                           ("workflow_dispatch", "false")])
-@pytest.mark.parametrize("host", ["Windows", "Linux"])
-def test_the_gui_tests_run_whatever_changed_with_the_label_and_on_every_other_trigger(tmp_path, host, event, full_ci):
-    assert _gui_scope(tmp_path, host, ["localm/config.py"], event=event, full_ci=full_ci) == (0, "run=true")
-
-
-@pytest.mark.parametrize("host", ["Windows", "Linux"])
-def test_a_failed_diff_fails_the_gui_tests_job(tmp_path, host):
-    code, run = _gui_scope(tmp_path, host, [], git_exit=128)
-    assert code != 0
-    assert run is None
-
-
-def test_every_gui_tests_step_after_the_scope_check_is_gated_by_it():
-    steps = _load()["jobs"]["gui-tests"]["steps"]
-    scope = next(s for s in steps if s.get("id") == "scope")
-    assert steps[0]["with"]["fetch-depth"] == 2
-    after = steps[steps.index(scope) + 1:]
-    assert after and all("steps.scope.outputs.run == 'true'" in s.get("if", "") for s in after)
-
-
-def test_the_native_decode_runs_its_steps_on_a_pull_request_only_for_gguf_backend_changes():
-    job = _load()["jobs"]["native-decode"]
-    assert job["strategy"]["matrix"]["os"] == ["windows-latest", "ubuntu-latest"]
-    steps = job["steps"]
-    scope = next(s for s in steps if s.get("id") == "scope")
-    assert steps[0]["with"]["fetch-depth"] == 2
-    assert "git diff --name-only HEAD^1 HEAD" in scope["run"]
-    for path in ("localm/inference/backends/llamacpp/", r"tests/test_abort_callback_real_gguf\.py",
-                 r"\.github/workflows/ci\.yml"):
-        assert path in scope["run"], path
-    after = steps[steps.index(scope) + 1:]
-    assert after and all(s.get("if") == "steps.scope.outputs.run == 'true'" for s in after)
-    run = next(s for s in after if s.get("name") == "A real prompt decode survives the abort callback")
+def test_the_native_decode_fails_on_a_skipped_test():
+    steps = _load()["jobs"]["native-decode"]["steps"]
+    run = next(s for s in steps if s.get("name") == "A real prompt decode survives the abort callback")
     assert "tests/test_abort_callback_real_gguf.py -m integration" in run["run"]
     assert "sys.exit(1 if tests == 0 or skipped else 0)" in run["run"]
