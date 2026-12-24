@@ -48,7 +48,6 @@ from typing import Any, Optional
 from fastapi import Depends, FastAPI, HTTPException, Request
 
 from localm import config, diagnostics, scopes
-from localm.config import load_registry
 from localm.debuglog import logger
 from localm.model_manager import _entry_path, model_scan
 from localm.pathscrub import map_strings
@@ -163,7 +162,7 @@ def _page_of(line: dict, registry: Optional[dict], lists: bool) -> dict:
 
 def _for_page(report: dict, lists: bool) -> dict:
     """*report* with the lines of the model scan as the page shows them (``_page_of``)."""
-    registry: Optional[dict] = load_registry()
+    registry: Optional[dict] = config.load_registry()
     if not registry and config.registry_unreadable():
         registry = None
     checks = []

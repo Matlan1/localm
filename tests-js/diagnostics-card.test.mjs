@@ -532,7 +532,8 @@ function withServer({ integrity, keep = { ok: true, status: 200 }, end = "done",
       return reply(true, 200, { always: false, models: data.models.map((name) => (
         { name, path: "/m/bad.gguf", size_bytes: 1, exists: true, deletes: true, choice: false })) });
     }
-    if (opts.method === "POST") sent.push([u, data]);
+    // Every error message of the page is reported to the server as well.
+    if (opts.method === "POST" && u !== "/api/gui-error") sent.push([u, data]);
     if (u === "/api/models/integrity/keep") return reply(keep.ok, keep.status, keep.data || {});
     return reply(true, 200, { job_id: "j", models: [] });
   } });
