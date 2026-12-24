@@ -110,7 +110,7 @@ test("several at once: one window, deleted files first, one line per file", asyn
   assert.equal(s.modal.querySelector("#modal-title").textContent, "Remove 4 models?");
   assert.deepEqual(s.said(), ["Will be deleted from your disk: /m/localm/own.gguf (10 B)",
     "Will only be taken off the list, the file stays: /m/theirs.gguf (20 B)",
-    "Will only be taken off the list, the file no longer exists: /m/x"]);
+    "Will only be taken off the list, as the file is missing: /m/x"]);
   await s.answer(".btn-danger");
   assert.deepEqual(s.sent[0].body, { models: ["b", "a", "a2", "gone"] });
   assert.match(s.toast(), /Removed 4 models/);
