@@ -93,6 +93,29 @@ def test_an_imported_long_fact_stays_whole(client, store, tmp_path):
     assert LONG in _facts() and "shorter" in _facts()
 
 
+def test_a_long_fact_from_before_can_get_shorter_but_not_longer(client, store):
+    old, other = "old " + "z" * 900, "other " + "q" * 900
+    for text in (old, other):
+        store.add(MemoryRecord(text=text, source="import"), any_length=True)
+    ids = {r.text: r.id for r in store.all()}
+
+    def put(before, after):
+        base = client.get("/api/memory").json()["text"]
+        return client.put("/api/memory", json={"text": base.replace(before, after), "base": base}).status_code
+
+    assert put(old, old + "!") == 413
+    assert _facts() == [old, other]
+    shorter = "old " + "z" * 700
+    assert put(old, shorter) == 200
+    assert _facts() == [shorter, other]
+    assert {r.text: r.id for r in plug._request_store(None).all()} == {shorter: ids[old], other: ids[other]}
+    assert client.patch(f"/api/memory/{ids[other]}", json={"text": other + "!"}).status_code == 413
+    assert client.patch(f"/api/memory/{ids[other]}", json={"text": other[:-1]}).status_code == 200
+    assert put(shorter, "I like tea") == 200
+    assert put("I like tea", LONG) == 413
+    assert _facts() == ["I like tea", other[:-1]]
+
+
 def test_the_store_refuses_before_it_changes_anything(store):
     kept = store.add(MemoryRecord(text="I like tea", source="user"))
     before = store.path.read_bytes()

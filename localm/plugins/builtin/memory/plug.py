@@ -565,7 +565,7 @@ async def memory_put(req: MemoryUpdate, request: Request = None):
     that is in neither (added after *base* was read, by another tab, the background
     pass, the CLI or an MCP client) is kept, so a dialog opened earlier never deletes
     it. A new or changed fact over MAX_TEXT_LEN refuses the whole list and changes
-    nothing.
+    nothing, unless it takes the place of a longer one that is no longer in *text*.
 
     The existing/records diff below is a snapshot-then-decide-then-write sequence,
     so this route holds the namespace lock across the whole thing: a concurrent
@@ -573,7 +573,9 @@ async def memory_put(req: MemoryUpdate, request: Request = None):
     snapshot and store.replace() would otherwise be discarded by replace()'s
     whole-namespace overwrite."""
     _require_writable()
-    from localm.memory import N_MAX, MemoryRecord, check_length
+    from difflib import SequenceMatcher
+
+    from localm.memory import MAX_TEXT_LEN, N_MAX, MemoryRecord, check_length
     facts, base = _parse_list(req.text), _parse_list(req.base)
     # Over the cap, a list is accepted only when it is no longer than the one that was
     # opened; _do_put checks the same against the store.
@@ -602,7 +604,6 @@ async def memory_put(req: MemoryUpdate, request: Request = None):
                     free.remove(same)
                     slots.append(same)
                 elif not opened[f]:
-                    check_length(f.strip())
                     slots.append(f.strip())
                 opened[f] -= opened[f] > 0
             gone = {_fact_key(f) for f, left in opened.items() if left}
@@ -618,6 +619,10 @@ async def memory_put(req: MemoryUpdate, request: Request = None):
                     continue                  # collapse duplicate lines
                 seen.add(key)
                 keep = next((r for r in free if _fact_key(r.text) == key), None)
+                if keep is None and len(s) > MAX_TEXT_LEN:
+                    keep = max((r for r in free if _fact_key(r.text) in gone and len(r.text) >= len(s)),
+                               key=lambda r: SequenceMatcher(None, s, r.text).ratio(), default=None)
+                check_length(s, keep.text if keep else "")
                 if keep is None:
                     records.append(MemoryRecord(
                         text=s, kind="semantic", source="user", importance=0.8))

@@ -58,9 +58,10 @@ class FactTooLong(ValueError):
                          f"most {self.limit}. Shorten it or save it as several facts.")
 
 
-def check_length(text: str) -> None:
-    """Raise FactTooLong when *text* is over MAX_TEXT_LEN."""
-    if len(text) > MAX_TEXT_LEN:
+def check_length(text: str, before: str = "") -> None:
+    """Raise FactTooLong when *text* is over MAX_TEXT_LEN and longer than *before*, the
+    text it takes the place of."""
+    if len(text) > max(MAX_TEXT_LEN, len(before)):
         raise FactTooLong(text)
 
 
@@ -790,15 +791,15 @@ class MemoryStore:
         """Apply *fields* to the record *mem_id* and return it, or None when
         there is no such record. A changed ``text`` drops the record's vector; it
         gets one of the new text when *embed_fn* has one. Raises ValueError when ``text`` is given and is
-        empty after stripping, and FactTooLong when it is another text than before and over
-        MAX_TEXT_LEN; nothing is changed then."""
+        empty after stripping, and FactTooLong when it is another text than before, over
+        MAX_TEXT_LEN and longer than before; nothing is changed then."""
         if isinstance(fields.get("text"), str) and not fields["text"].strip():
             raise ValueError("a memory cannot be empty")
         if isinstance(fields.get("text"), str):
             wanted = fields["text"].strip()
             known = self.get(mem_id)
             if known is None or known.text != wanted:
-                check_length(wanted)
+                check_length(wanted, known.text if known else "")
                 embed_fn = self.embed_ahead(embed_fn, [wanted])
             else:
                 embed_fn = None
@@ -1030,7 +1031,7 @@ class MemoryStore:
         result made before it took the lock.
 
         Raises FactTooLong, and changes nothing, when a record that is new or has
-        another text than the stored one is over MAX_TEXT_LEN."""
+        another text than the stored one is over MAX_TEXT_LEN and longer than that one."""
         for r in records:
             r.text = (r.text or "").strip()
         embed_fn = self.embed_ahead(embed_fn, self.texts_to_embed(records, invalidate_ids))
@@ -1039,7 +1040,7 @@ class MemoryStore:
             known = {r.id: r.text.strip() for r in self._records}
             for r in records:
                 if known.get(r.id) != r.text:
-                    check_length(r.text)
+                    check_length(r.text, known.get(r.id, ""))
             if invalidate_ids:
                 self.invalidate_vectors(invalidate_ids)
             self._records = list(records)
@@ -1816,7 +1817,7 @@ class MemoryStore:
             outcome = "target_gone"
             if target is not None and accept:
                 if corr.action != "delete":
-                    check_length((corr.proposed_text or "").strip())
+                    check_length((corr.proposed_text or "").strip(), target.text)
                 # Archive the pre-change record so an accepted supersession is
                 # recoverable, never a silent hard delete. If the archive FAILS,
                 # abort: do NOT destroy the trusted record and do NOT report
