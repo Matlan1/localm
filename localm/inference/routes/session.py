@@ -8,6 +8,8 @@ find them there.
 
 from __future__ import annotations
 
+import json
+
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.concurrency import run_in_threadpool
 
@@ -141,6 +143,14 @@ def register(app: FastAPI, ctx) -> None:
 
         Refused with 409 on a server that must hold a key
         (``network_bind_needs_key``) when the clear would leave none.
+
+        The optional JSON body ``{"last_key": ...}`` says what happens when no key
+        is left while ``require_auth`` is on, so that everyone would be refused:
+        "ask" removes nothing and answers 409 with ``LAST_KEY_HEADER``; "open"
+        switches the ``require_auth`` setting off first (on again when a key could
+        not be removed), and answers that same 409 when the environment variable
+        sets it. Without the body the key is removed
+        and ``still_protected`` is "require_auth".
         """
         _, source = _request_token(request)
         if source == "cookie" and not _csrf_ok(request):
@@ -148,12 +158,34 @@ def register(app: FastAPI, ctx) -> None:
                 403,
                 "Missing or invalid CSRF token. Send the session's csrf token "
                 "(from GET /api/session) in the X-CSRF-Token header.")
-        from localm.auth import clear_api_key, removal_leaves_no_key
+        from localm.auth import clear_api_key, removal_leaves_no_key, require_auth_source
+        from localm.config import ConfigUnreadable, update_config
         if (_hs.network_bind_needs_key(request.app)
                 and removal_leaves_no_key(clear_all=True)):
             raise HTTPException(409, _hs.LAST_KEY_NETWORK_DETAIL)
         from fastapi.concurrency import run_in_threadpool
+        raw = await request.body()
+        try:
+            last_key = json.loads(raw).get("last_key") if raw.strip() else None
+        except (ValueError, RecursionError, AttributeError):
+            raise HTTPException(400, "The body must be a JSON object.") from None
+        if last_key not in (None, "ask", "open"):
+            raise HTTPException(400, "'last_key' must be \"ask\" or \"open\".")
+        demands = None
+        if last_key and removal_leaves_no_key(clear_all=True):
+            demands = await run_in_threadpool(require_auth_source)
+            if demands and (last_key == "ask" or demands == "environment"):
+                raise _hs.last_key_refusal(demands)
+            if demands:
+                try:
+                    await run_in_threadpool(
+                        update_config, lambda cfg: cfg.update(require_auth=False))
+                except ConfigUnreadable as e:
+                    raise HTTPException(409, str(e)) from e
         failed = await run_in_threadpool(clear_api_key)
+        if failed and demands:
+            await run_in_threadpool(
+                update_config, lambda cfg: cfg.update(require_auth=True))
         # The key that minted every current session is gone; those sessions carry
         # their own ADMIN scope snapshot, so they MUST be revoked or a leftover
         # cookie would keep full access after the key was cleared. Sign out

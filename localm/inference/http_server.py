@@ -5825,6 +5825,22 @@ LAST_KEY_NETWORK_DETAIL = (
     "restart the server bound to 127.0.0.1 first.")
 
 
+#: On the 409 for a removal that would lock everybody out: what demands a key,
+#: ``auth.require_auth_source``.
+LAST_KEY_HEADER = "X-Localm-Last-Key"
+
+
+def last_key_refusal(source: str) -> HTTPException:
+    """The 409 for removing the last API key while *source*
+    (``auth.require_auth_source``) refuses everyone without one."""
+    what = ("the environment variable LOCALM_REQUIRE_AUTH" if source == "environment"
+            else "the setting Require an API key")
+    return HTTPException(
+        409, f"This is the last API key, and {what} refuses everyone while there is "
+             "none. Set a new key instead, or switch that off first.",
+        headers={LAST_KEY_HEADER: source})
+
+
 CONFIG_UNREADABLE_HEADER = "X-Localm-Config-Unreadable"
 
 

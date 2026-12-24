@@ -1515,7 +1515,14 @@ holding the file open, for example), or `"browser sessions (some devices may
 still be signed in)"` when the session store could not be written. The labels
 are deliberately path-free. On a server bound past loopback (without
 `--insecure`) it answers 409 and removes nothing when no key would remain;
-set a new key instead (`/api/auth/key/rotate`).
+set a new key instead (`/api/auth/key/rotate`). An optional body
+`{"last_key": "ask"}` also answers 409 and removes nothing when `require_auth`
+would then refuse everyone; the header `X-Localm-Last-Key` says whether the
+`setting` or the `environment` (`LOCALM_REQUIRE_AUTH`) demands a key.
+`{"last_key": "open"}` switches the setting off as well, and is refused the same
+way when the environment demands the key; if a key could not be removed, the
+setting is switched on again. A body that is not a JSON object is a 400. `DELETE /v1/keys/{key_id}?last_key=ask`
+asks the same way before the last named key goes.
 
 A server bound past loopback (without `--insecure`) that has no key at all
 answers every request except `GET /health` and `GET /whoami` with 401 until a

@@ -241,6 +241,19 @@ export function setBusy(btn, busy) {
   else btn.removeAttribute("aria-busy");
 }
 
+/** The entry of the plugin *name* in /api/capabilities ({installed, enabled, active,
+ *  ...}), or null when the list does not name it or could not be read. Never throws. */
+export async function pluginEntry(name) {
+  try {
+    const r = await fetch("/api/capabilities", { headers: authHeaders() });
+    if (!r.ok) return null;
+    const data = await r.json();
+    return (data.plugins || []).find((p) => p && p.name === name) || null;
+  } catch {
+    return null;
+  }
+}
+
 /** Run the async *work* with *btn* disabled and showing *label*; the button's
  *  text and enabled state are restored afterwards, also when *work* throws, and
  *  left alone when the button has left the page. With no button, runs *work*

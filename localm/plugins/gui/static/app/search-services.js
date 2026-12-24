@@ -6,7 +6,7 @@
 
 // --- ES module imports (auto-generated boundary; bodies unchanged) ---
 import { webSearchLines } from "./chat.js";
-import { $, authHeaders, closeModal, el, openModal, toast } from "./helpers.js";
+import { $, authHeaders, closeModal, el, openModal, pluginEntry, toast } from "./helpers.js";
 import { t, tn } from "./i18n.js";
 import { saveWebServices, webNameList, webServices, webServicesKnown } from "./settings-perf.js";
 
@@ -100,6 +100,15 @@ function messageLine(message) {
   return line;
 }
 
+/** Why the services could not be read: {text, plugins}. *plugins* is true when the web
+ *  plugin is off or not installed, so the Plugins page helps and trying again does not. */
+async function whyNoServices() {
+  const plugin = await pluginEntry("web");
+  if (!plugin || plugin.active) return { text: t("web.services.listFailed"), plugins: false };
+  return { text: t(plugin.installed ? "web.services.pluginDisabled" : "web.services.pluginMissing"),
+           plugins: true };
+}
+
 // The list built last: takes the result of a key test whose own list is gone
 // from the page (Settings drawn again meanwhile).
 let newestList = null;
@@ -117,7 +126,8 @@ export function buildServicesList(ids, value, { onChange = () => {}, ownServer =
   const node = el("div", "svc-list");
   let order = [];
   let on = new Set();
-  let failed = false;
+  // whyNoServices, once a read failed.
+  let failed = null;
   let openAdvanced = false;
   let address = (ownServer && info && info.own_address) || "";
   const openKeys = new Set(focus ? [focus] : []);
@@ -137,7 +147,7 @@ export function buildServicesList(ids, value, { onChange = () => {}, ownServer =
 
   const load = async () => {
     const got = await webServices();
-    failed = !(got && Array.isArray(got.all));
+    failed = got && Array.isArray(got.all) ? null : await whyNoServices();
     if (!failed) info = got;
     draw();
   };
@@ -325,7 +335,13 @@ export function buildServicesList(ids, value, { onChange = () => {}, ownServer =
 
   const draw = () => {
     if (!info) {
-      node.replaceChildren(failed ? el("p", "sub", t("web.services.listFailed")) : "");
+      node.replaceChildren(failed ? el("p", "sub", failed.text) : "");
+      if (failed && failed.plugins) {
+        const open = el("button", "btn-secondary", t("browser.setup.openPlugins"));
+        open.type = "button";
+        open.onclick = () => window.showView("plugins");
+        node.appendChild(open);
+      }
       return;
     }
     const rows = el("div", "svc-rows");
@@ -381,7 +397,7 @@ export async function openServicesWindow({ first = null, search = !!first, focus
   const info = await webServices();
   if (!wanted()) return;
   if (!info || !Array.isArray(info.all)) {
-    toast(t("web.services.listFailed"), true);
+    toast((await whyNoServices()).text, true);
     return;
   }
   let saving = false;
@@ -431,7 +447,7 @@ export async function openFreeKeySteps(again = null) {
   const service = info && (info.all || []).find((s) => s.id === FREE_KEY_ID);
   if (!service) {
     $("modal").style.display = "none";
-    toast(t("web.services.listFailed"), true);
+    toast((await whyNoServices()).text, true);
     return;
   }
   openModal(t("web.freeKey.title"), (body) => {
