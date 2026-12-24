@@ -110,7 +110,7 @@ without touching a terminal.
 ## After a change of the graphics card
 
 When localm was set up for other hardware and your card is not used because of it, it
-says so: `localm run` and the coder beside the first load, `localm serve` and
+says so: `localm run` and the coder before your next question or at the end, `localm serve` and
 `localm gui` at every start (on the console and in the log), and `localm doctor`. For
 example: "Your RX 9070 XT is not used: LocaLM was set up for an NVIDIA card and runs on
 the processor." Then:
@@ -126,8 +126,9 @@ and the engine for pictures and videos, each only where it was made for other ha
 and puts a saved Main GPU or GPU split back to automatic. PyTorch that is in use is
 replaced when localm is started the next time. A PyTorch you installed yourself stays.
 
-Nothing is downloaded for another card without your yes. An update that brings another
-runtime for your card says so before it asks whether to install.
+localm does not download another runtime for a new card by itself when it starts.
+`localm update` names it before it asks, when the update exchanges the runtime for your
+card.
 
 localm stays quiet when a card is only unplugged, when the graphics cards could not be
 read, for a build of your own, in the container image, on macOS, and when GPU layers is

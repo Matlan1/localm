@@ -5,10 +5,10 @@ one yes (``localm setup-card``)."""
 
 from __future__ import annotations
 
+import inspect
 import json
 import socket
 import threading
-import time
 from types import SimpleNamespace
 
 import pytest
@@ -16,8 +16,10 @@ from click.testing import CliRunner
 
 from localm import card_fit, hwdetect, updater, updater_components, updater_runtime
 from localm import setup_llama as sl
-from localm.cli import _core, main, maintenance, setup_card, update_prepare
+from localm.cli import chat, doctor, main, maintenance, setup_card, update_prepare
+from localm.media import managed_comfy_packages
 from localm.media.managed_comfy_fresh import comfy_torch_spec
+from localm.plugins.gui import cli as gui
 from localm.setup_llama import card_family, runtime_dir
 from tests.test_update_after_card_change import RTX, RX, RYZEN, UHD, _pc, pc  # noqa: F401
 from tests.test_update_runtime_reprovision import _PINS_032, _provision, _tree, cfg  # noqa: F401
@@ -32,7 +34,8 @@ def install(pc, tmp_path, monkeypatch):  # noqa: F811
     lib = tmp_path / "lib"
     lib.mkdir()
     out = SimpleNamespace(lib=lib, finds=False, torch="", comfy="", settings={}, tests=0,
-                          source="provisioned")
+                          source="provisioned", coming={"update": True, "wanted": "cu126"},
+                          beside=[])
 
     def loads():
         out.tests += 1
@@ -44,9 +47,11 @@ def install(pc, tmp_path, monkeypatch):  # noqa: F811
     monkeypatch.setattr("localm.config.load_config", lambda: {"n_gpu_layers": 99, **out.settings})
     monkeypatch.setattr(hwdetect, "installed_torch",
                         lambda *a: {"torch": out.torch} if out.torch else {})
-    monkeypatch.setattr(updater_components, "plan_torch_for_card", lambda root: {"update": True})
-    monkeypatch.setattr("localm.media.managed_comfy_packages.torch_version",
-                        lambda root: out.comfy)
+    monkeypatch.setattr(updater_components, "plan_torch_for_card",
+                        lambda root, backend: out.beside.append(backend) or out.coming)
+    monkeypatch.setattr(managed_comfy_packages, "torch_of_another_maker", lambda root, det:
+                        managed_comfy_packages._of_another_maker(
+                            {"torch": {"version": out.comfy}}, det))
 
     def set_(marker, *names, cap="8.9", line="cuda-12", **kw):
         (lib / ".localm-backend").write_text(marker, encoding="utf-8")
@@ -89,7 +94,19 @@ CHIP = {"archs": ["gfx1201"]}
     ("cpu b1", (RTX,), {}, False, "Your RTX 4070 is not used: LocaLM was set up for the processor."),
     ("sycl b1", (RTX, UHD), {}, False,
      "Your RTX 4070 is not used: LocaLM was set up for the graphics inside the processor."),
+    ("amd-rocm b1 for=gfx103x", (RX, "AMD Radeon RX 6800"), {"archs": ["gfx1201", "gfx1030"]}, None,
+     f"Your RX 9070 XT {RX6000}"),
+    ("cuda b1 for=cuda-12", (RTX, "NVIDIA GeForce RTX 5090"), {"cap": "12.0", "line": "cuda-13"},
+     None, "Your graphics card is not used: LocaLM was set up for another NVIDIA card."),
+    ("amd-rocm b1 for=gfx120x", (RTX, RYZEN), {"archs": ["gfx1036"]}, None,
+     "Your RTX 4070 is not used: LocaLM was set up for an AMD card and models stop at the first "
+     "answer."),
+    ("amd-rocm b1 for=gfx103x", ("AMD Radeon 680M",), {"archs": ["gfx1035"]}, None,
+     "Your Radeon 680M is not used: LocaLM was set up for another card and models stop at the "
+     "first answer."),
     # Quiet.
+    ("cuda b1 for=cuda-13", ("NVIDIA GeForce RTX 5090",), {"cap": ""}, None, ""),
+    ("cuda b1 for=cuda-12", ("AMD Radeon 820M Graphics",), {"archs": ["gfx1153"]}, None, ""),
     ("cpu b1", (RTX,), {}, True, ""),
     ("cpu b1", (RTX,), {}, None, ""),
     ("cuda b1 for=cuda-13", (RTX,), {}, False, ""),
@@ -138,29 +155,39 @@ def test_quiet_in_the_container_image_and_on_macos(install, monkeypatch):
     assert card_fit.misfit() is None
 
 
-@pytest.mark.parametrize("torch, comfy, words", [
-    ("rocm7.13.0", "", "Your RTX 4070 is not used by HuggingFace models: the installed PyTorch "
-                       "was made for an AMD card."),
-    ("", "2.16.0+xpu", "Your RTX 4070 is not used by ComfyUI: the installed PyTorch was made for "
-                       "Intel graphics."),
-    ("cu126", "2.9.1+cu126", ""), ("cpu", "2.9.1+cpu", ""), ("", "2.9.1", "")])
-def test_a_pytorch_for_a_maker_that_is_gone(install, torch, comfy, words):
-    vars(install.set("vulkan b1", RTX, UHD)).update(torch=torch, comfy=comfy)
+@pytest.mark.parametrize("names, torch, comfy, words", [
+    ((RTX, UHD), "rocm7.13.0", "", "Your RTX 4070 is not used by HuggingFace models: the installed "
+                                   "PyTorch was made for an AMD card."),
+    ((RTX, UHD), "", "2.16.0+xpu", "Your RTX 4070 is not used by ComfyUI: the installed PyTorch was "
+                                   "made for Intel graphics."),
+    ((RTX, UHD), "cu126", "2.9.1+cu126", ""), ((RTX,), "cpu", "2.9.1+cpu", ""),
+    ((RTX,), "", "2.9.1", ""),
+    (("AMD Radeon RX 580", UHD), "", "2.9.1+xpu", ""), (("AMD Radeon 680M",), "cu126", "", "")])
+def test_a_pytorch_for_a_maker_that_is_gone(install, names, torch, comfy, words):
+    vars(install.set("vulkan b1", *names)).update(torch=torch, comfy=comfy)
     fit = card_fit.misfit()
     assert (fit.sentence() if fit else "") == words
 
 
-def test_a_pytorch_setup_card_would_not_replace_is_no_reason_to_speak(install, monkeypatch):
-    install.set("vulkan b1", RTX).torch = "rocm7.13.0"
-    monkeypatch.setattr(updater_components, "plan_torch_for_card", lambda root: {"update": False})
+@pytest.mark.parametrize("coming", [{"update": False, "wanted": "cu126"},
+                                    {"update": True, "wanted": "xpu"},
+                                    {"update": True, "wanted": None}])
+def test_a_pytorch_setup_card_would_not_replace_is_no_reason_to_speak(install, coming):
+    vars(install.set("vulkan b1", RTX)).update(torch="rocm7.13.0", coming=coming)
     assert card_fit.misfit() is None
+
+
+def test_the_pytorch_is_judged_beside_the_runtime_that_comes(install):
+    vars(install.set("cuda b1 for=cuda-12", RX, **CHIP)).update(
+        torch="cu126", coming={"update": True, "wanted": "rocm7.13.0"})
+    assert card_fit.misfit().torch == "nvidia" and install.beside == ["amd-rocm"]
 
 
 def test_not_now_lasts_until_the_cards_or_the_parts_change(install):
     install.set("cuda b1 for=cuda-12", RX, **CHIP)
     card_fit.not_now(card_fit.misfit())
-    assert card_fit.misfit() is None and install.tests == 1
-    assert card_fit.misfit(asked=True)
+    assert card_fit.misfit() is None
+    assert card_fit.misfit(asked=True) and install.tests == 1
     install.set("cuda b2 for=cuda-12", RX, **CHIP)
     assert card_fit.misfit() is None
     install.torch = "cu126"
@@ -189,23 +216,36 @@ def test_a_failure_is_logged_and_says_nothing(install, monkeypatch, caplog):
 @pytest.mark.parametrize("backend, names, kw, chosen, card", [
     ("cpu", (RTX,), {}, True, True), ("cpu", (UHD,), {}, True, False), ("cpu", (), {}, True, False),
     ("cpu", (), {"probe_ok": False}, True, None),
+    ("cpu", (), {"probe_ok": False}, False, "no record"),
     ("cuda", (RTX,), {}, False, True), ("vulkan", (RTX,), {}, False, True),
     ("cpu", (UHD,), {}, False, False),
     ("cpu", (RTX,), {}, False, "no record"), ("sycl", (RTX, UHD), {}, False, "no record")])
 def test_what_an_install_and_an_update_record(install, backend, names, kw, chosen, card):
     install.set(f"{backend} b1", *names, **kw)
     card_family.note_cards(install.lib, backend, chosen=chosen)
-    record = card_family.read_cards(install.lib)
-    assert (record["card"] if record else "no record") == card
+    there = (install.lib / ".localm-backend-cards").is_file()
+    assert (card_family.read_cards(install.lib)["card"] if there else "no record") == card
+
+
+def test_the_end_of_an_update_makes_the_record(install, monkeypatch, tmp_path):
+    from localm import install_manifest, updater_parts
+    install.set("cpu b1", UHD)
+    monkeypatch.setattr(updater, "repo_root", lambda: tmp_path)
+    monkeypatch.setattr(updater_runtime, "runtime_lib", lambda root: install.lib)
+    monkeypatch.setattr(updater_parts, "note_kept_record", lambda *a: None)
+    monkeypatch.setattr(install_manifest, "refresh_lib", lambda lib: None)
+    monkeypatch.setattr(sl, "_record_runtime_history", lambda *a: None)
+    assert update_prepare.record("0.3.6", "0.3.7", []) == []
+    assert card_family.read_cards(install.lib)["card"] is False
 
 
 def test_an_update_keeps_the_record_and_a_choice_renews_it(install):
     install.set("cpu b1", RTX)
     _record(install.lib, False, [["x"]])
     card_family.note_cards(install.lib, "cpu", chosen=False)
-    assert card_family.read_cards(install.lib) == {"card": False, "later": [["x"]]}
+    assert card_family.read_cards(install.lib) == {"card": False, "later": [["x"]], "idle": None}
     card_family.note_cards(install.lib, "cpu", chosen=True)
-    assert card_family.read_cards(install.lib) == {"card": True, "later": []}
+    assert card_family.read_cards(install.lib) == {"card": True, "later": [], "idle": None}
 
 
 def test_a_new_runtime_takes_the_record_along(tmp_path):
@@ -213,9 +253,9 @@ def test_a_new_runtime_takes_the_record_along(tmp_path):
     live.mkdir()
     _record(live, False)
     with runtime_dir.staged_runtime(live, tmp_path / "new") as staged:
-        assert card_family.read_cards(staged) == {"card": False, "later": []}
+        assert card_family.read_cards(staged) == {"card": False, "later": [], "idle": None}
     runtime_dir._clear_target(live)
-    assert card_family.read_cards(live) == {"card": False, "later": []}
+    assert card_family.read_cards(live) == {"card": False, "later": [], "idle": None}
     assert runtime_dir._files_to_replace(live) == [live / ".localm-backend-cards"]
 
 
@@ -230,30 +270,36 @@ def test_a_start_no_longer_exchanges_the_runtime_for_a_card(pc, tmp_path, cfg,  
     inst = _tree(tmp_path / "inst", _PINS_032)
     lib = _provision(inst, backend, build.split()[0])
     (lib / ".localm-backend").write_text(f"{backend} {build}", encoding="utf-8")
-    update = updater_runtime.plan(inst, inst)
+    update = updater_runtime.plan(inst, inst, updating=True)
     assert (update["reprovision"], update["card"]) == (True, True)
-    assert not updater_runtime.plan(inst, inst, at_start=True)["reprovision"]
+    assert not updater_runtime.plan(inst, inst)["reprovision"]
+    assert updater_runtime.catch_up(inst) is None
 
 
 def test_a_start_still_installs_the_build_of_the_version(pc, tmp_path, cfg):  # noqa: F811
     pc(RTX)
     inst = _tree(tmp_path / "inst", _PINS_032)
     _provision(inst, "cuda", "b11757")
-    plan = updater_runtime.plan(inst, inst, at_start=True)
+    plan = updater_runtime.plan(inst, inst)
     assert (plan["reprovision"], plan["target"], plan.get("card")) == (True, "b11928", None)
 
 
-def test_the_starts_ask_without_the_card(monkeypatch, tmp_path):
-    asked = []
-    monkeypatch.setattr(updater_runtime, "read_pending", lambda: None)
-    monkeypatch.setattr(updater_components, "read_pending", lambda: None)
-    monkeypatch.setattr(updater_runtime, "_settle", lambda root: None)
-    monkeypatch.setattr(updater_components, "plan", lambda *a, **k: [])
-    monkeypatch.setattr(updater_runtime, "plan",
-                        lambda *a, **k: asked.append(k) or {"reprovision": False})
-    updater_runtime.catch_up(tmp_path)
-    _core._defer_update_steps_to_a_restart()
-    assert asked == [{"at_start": True}] * 2
+def test_a_build_the_version_replaces_anyway_is_the_one_for_the_card(pc, tmp_path, cfg):  # noqa: F811
+    pc(RX, archs=["gfx1201"])
+    inst = _tree(tmp_path / "inst", _PINS_032)
+    lib = _provision(inst, "amd-rocm", "b1")
+    (lib / ".localm-backend").write_text("amd-rocm b1 for=gfx103x", encoding="utf-8")
+    plan = updater_runtime.plan(inst, inst)
+    assert (plan["reprovision"], plan["card"]) == (True, True)
+
+
+def test_an_update_leaves_the_graphics_a_build_has_no_code_for(pc, tmp_path, cfg,  # noqa: F811
+                                                                monkeypatch):
+    pc(RTX, RYZEN, archs=["gfx1036"])
+    inst = _tree(tmp_path / "inst", _PINS_032)
+    _provision(inst, "amd-rocm", "b1355-cpu-b11908")
+    monkeypatch.setattr(updater_runtime, "_runtime_loads", lambda *a: (True, ""))
+    assert update_prepare._runtime_plan(inst, inst)["backend"] == "cuda"
 
 
 @pytest.mark.parametrize("plan, words", [
@@ -303,51 +349,66 @@ def test_a_chosen_version_names_it_unless_it_is_older(updates, monkeypatch, caps
 def unused(monkeypatch):
     fit = card_fit.Misfit("RX 9070 XT", "an NVIDIA card", "runs on the processor")
     monkeypatch.setattr(card_fit, "misfit", lambda **kw: fit)
-    monkeypatch.setattr(card_fit, "_told", threading.Event())
+    monkeypatch.setattr(card_fit, "_look", None)
+    monkeypatch.setattr(card_fit, "_trying", threading.Event())
     return fit
 
 
 LINES = [f"Your RX 9070 XT {NVIDIA_RUNTIME}", "Set it up for this card: localm setup-card"]
 
 
-def test_a_load_says_it_once_after_the_model_is_there(unused, caplog):
+def test_a_command_says_it_once_when_asked_for_what_was_found(unused, caplog):
     said = []
-    for _ in range(2):
-        with card_fit.beside_load(said.append):
-            time.sleep(0.05)
-            said.append("loaded")
-    assert said == ["loaded", *LINES, "loaded"]
-    assert LINES[0] in caplog.text
-
-
-def test_a_slow_answer_comes_at_the_end_of_the_program(unused, monkeypatch):
-    monkeypatch.setattr(card_fit, "_WAIT_S", 0.05)
-    go, said, at_end = threading.Event(), [], []
-    monkeypatch.setattr(card_fit, "misfit", lambda **kw: go.wait(20) and unused)
-    monkeypatch.setattr(card_fit.atexit, "register", at_end.append)
-    with card_fit.beside_load(said.append):
-        pass
-    assert not said and len(at_end) == 1
-    monkeypatch.setattr(card_fit, "_WAIT_S", 20)
-    go.set()
-    at_end[0]()
+    card_fit.say_found()
+    end = card_fit.look(said.append)
+    card_fit._look._thread.join(20)
+    assert not said
+    card_fit.say_found()
+    assert said == LINES and LINES[0] in caplog.text
+    card_fit.say_found()
+    end()
     assert said == LINES
 
 
-def test_run_and_coder_say_it_beside_the_load(unused, capsys):
-    from localm.cli import chat
-    from localm.plugins.coder.backends.local_engine import LocalEngineBackend
-    engine = SimpleNamespace(loaded=False, load=lambda: None)
-    router = SimpleNamespace(_engines={"m": engine}, model_name="m")
-    chat._TurnRouter._use(router, "m", keep_model=False)
-    assert LINES[0] in " ".join(capsys.readouterr().err.split())
-    card_fit._told.clear()
-    LocalEngineBackend._ensure_loaded(SimpleNamespace(_loaded=False, _engine=engine))
-    assert capsys.readouterr().err.splitlines() == LINES
+@pytest.mark.parametrize("trying", [False, True])
+def test_only_the_trial_of_the_runtime_holds_a_command(unused, monkeypatch, trying):
+    go, said, waits = threading.Event(), [], []
+
+    def answer(**kw):
+        go.wait(20)
+        return unused
+    monkeypatch.setattr(card_fit, "misfit", answer)
+    end = card_fit.look(said.append)
+    thread, join = card_fit._look._thread, card_fit._look._thread.join
+    monkeypatch.setattr(thread, "join", lambda limit: (waits.append(limit), go.set(), join(20)))
+    if trying:
+        card_fit._trying.set()
+    end()
+    assert (said, waits) == ((LINES, [card_fit._WAIT_S]) if trying else ([], []))
+    go.set()
+    join(20)
+
+
+def test_run_and_the_coder_look_and_say_it_before_a_question(unused, monkeypatch):
+    from localm.plugins.coder.cli import _main as coder, repl
+
+    class Reached(BaseException):
+        pass
+
+    def reached(*a):
+        raise Reached
+    monkeypatch.setattr(card_fit, "look", reached)
+    monkeypatch.setattr(card_fit, "say_found", reached)
+    for command, args in ((main, ["run", "m", "-p", "x"]), (coder.main, ["a task"])):
+        with pytest.raises(Reached):
+            command.main(args, standalone_mode=False)
+    with pytest.raises(Reached):
+        chat._interactive(SimpleNamespace(display_name="m"), None, {}, router=object())
+    with pytest.raises(Reached):
+        repl._read_input()
 
 
 def test_a_server_says_it_at_every_start_once_it_answers(unused, caplog):
-    from localm.plugins.gui import cli as gui
     said, done = [], threading.Event()
     console = SimpleNamespace(print=lambda text, **kw: (said.append(text),
                                                         len(said) == 2 and done.set()))
@@ -361,10 +422,11 @@ def test_a_server_says_it_at_every_start_once_it_answers(unused, caplog):
 
 
 def test_doctor_names_the_reason_and_the_command(unused, capsys):
-    from localm.cli import doctor
     doctor._check_card_fit()
     out = " ".join(capsys.readouterr().out.split())
     assert LINES[0] in out and "localm setup-card" in out
+    assert "_check_card_fit()" in inspect.getsource(doctor.doctor.callback)
+    assert "_say_unused_card(" in inspect.getsource(gui.main.callback)
 
 
 def test_the_failed_first_answer_names_the_card(unused, tmp_path, monkeypatch):
@@ -383,24 +445,31 @@ def test_the_failed_first_answer_names_the_card(unused, tmp_path, monkeypatch):
 @pytest.fixture
 def setup(monkeypatch, unused):
     """``localm setup-card`` with every step recorded; ``.fail`` names one that fails."""
-    out = SimpleNamespace(steps=[], fail="", settings={"n_gpu_layers": 99}, pictures=False,
-                          held=[], state="updated", fit=unused)
+    out = SimpleNamespace(steps=[], fail="", code=3, settings={"n_gpu_layers": 99},
+                          pictures=False, held=[], state="updated", fit=unused, marker={})
 
     def run(argv):
         name = next(a for a in argv if a in ("setup-llama", "comfy", "setup-sdcpp"))
         out.steps.append(argv[argv.index(name):])
-        return SimpleNamespace(returncode=3 if name == out.fail else 0)
+        return SimpleNamespace(returncode=out.code if name == out.fail else 0)
 
     def misfit(**kw):
-        return None if out.steps and not out.fail else out.fit
+        done = [s if isinstance(s, str) else s[0] for s in out.steps]
+        if out.fit is None or not done:
+            return out.fit
+        left = card_fit.Misfit(out.fit.card, torch="" if "pytorch" in done else out.fit.torch,
+                               comfy="" if "comfy" in done else out.fit.comfy)
+        return left if left.torch or left.comfy else None
     monkeypatch.setattr(card_fit, "misfit", misfit)
     monkeypatch.setattr(setup_card.subprocess, "run", run)
     monkeypatch.setattr(setup_card, "_picture_engine_is_foreign", lambda: out.pictures)
+    monkeypatch.setattr(setup_card, "_say_pytorch_that_stays", lambda: None)
     monkeypatch.setattr("localm.setup_llama.cli._refuse_when_net_off", lambda: None)
     monkeypatch.setattr("localm.config.load_config", lambda: out.settings)
     monkeypatch.setattr("localm.config.update_config", lambda change: change(out.settings))
     monkeypatch.setattr(hwdetect, "recommended_install_backend", lambda *a: "amd-rocm")
     monkeypatch.setattr("localm.media.source_archive.tree_commit", lambda root: "abc")
+    monkeypatch.setattr(updater_components, "_read_json", lambda path: out.marker)
     monkeypatch.setattr(updater_components, "plan_torch_for_card", lambda root: {"name": "pytorch"})
     monkeypatch.setattr(updater_components, "torch_holders", lambda root: out.held)
     monkeypatch.setattr(updater_components, "write_pending",
@@ -442,6 +511,38 @@ def test_a_step_that_fails_ends_it(setup):
     assert "Not finished: The runtime for models failed" in " ".join(done.output.split())
 
 
+def test_a_runtime_that_only_lacks_the_visual_c_runtime_is_in_place(setup):
+    from localm.setup_spec import VC_RUNTIME_ABSENT_EXIT
+    setup.fail, setup.code, setup.settings["main_gpu_index"] = "setup-llama", VC_RUNTIME_ABSENT_EXIT, 1
+    done = setup.call("--yes")
+    assert (done.exit_code, setup.settings["main_gpu_index"]) == (VC_RUNTIME_ABSENT_EXIT, None)
+    assert "the runtime is in place" in " ".join(done.output.split())
+
+
+def test_the_picture_engine_alone_is_set_up(setup):
+    setup.fit, setup.pictures = None, True
+    done = setup.call("--yes")
+    assert setup.steps == [["setup-sdcpp", "--yes"]] and done.exit_code == 0
+    assert "The engine for pictures and videos was made for another graphics card." in done.output
+
+
+def test_a_comfyui_at_a_version_of_localm_goes_to_the_current_one(setup):
+    setup.fit.comfy, setup.marker = "nvidia", {"comfyui_version": "0.9"}
+    setup.call("--yes")
+    assert setup.steps[-1] == ["comfy", "update", "--reinstall-requirements"]
+
+
+@pytest.mark.parametrize("names, label, words", [
+    ((RX,), "cu126", "The installed PyTorch was made for an NVIDIA card and stays"),
+    ((RTX, RX), "cu126", ""), ((RX, UHD), "xpu", ""), ((RX,), "cpu", "")])
+def test_a_pytorch_that_stays_is_named(pc, monkeypatch, capsys, names, label, words):  # noqa: F811
+    pc(*names)
+    monkeypatch.setattr(hwdetect, "installed_torch", lambda *a: {"torch": label})
+    setup_card._say_pytorch_that_stays()
+    out = " ".join(capsys.readouterr().out.split())
+    assert words in out and bool(words) == bool(out)
+
+
 @pytest.mark.parametrize("state, code", [("failed", 1), ("waiting", 1), ("current", 0)])
 def test_a_pytorch_that_is_not_replaced(setup, state, code):
     setup.fit.torch, setup.state = "nvidia", state
@@ -474,7 +575,7 @@ def test_later_is_recorded_and_downloads_nothing(setup, monkeypatch):
 
 @pytest.mark.parametrize("have, names, foreign", [
     (["cuda"], (RX,), True), (["cuda", "vulkan"], (RX,), False), (["cuda"], (RTX,), False),
-    (["rocm"], (RTX,), True), ([], (RX,), False)])
+    (["rocm"], (RTX,), True), ([], (RX,), False), (["cuda"], (UHD,), False)])
 def test_the_picture_engine(pc, monkeypatch, have, names, foreign):  # noqa: F811
     from localm.media.sdcpp import runtime
     pc(*names)
@@ -500,22 +601,34 @@ def test_the_permission_to_change_the_maker_reaches_the_plan(monkeypatch, tmp_pa
 
 
 def test_comfyuis_pytorch_of_another_maker_is_exchanged_on_request_only(monkeypatch, tmp_path):
-    from localm.media import managed_comfy_packages as mcp
+    mcp = managed_comfy_packages
     monkeypatch.setattr(hwdetect, "detect", lambda *a: _pc(RTX))
-    have = {"torch": {"version": "2.16.0+xpu"}, "torchvision": {"version": "0.29.2+xpu"}}
+    have = {"torch": {"version": "2.16.0+xpu"}, "torchvision": {"version": "0.29.2+xpu"},
+            "torchaudio": {"version": "2.16.0+xpu"}, "numpy": {"version": "2.5.5"}}
     monkeypatch.setattr(updater_components, "dists", lambda site: have)
     index = comfy_torch_spec(_pc(RTX)).index_url
     assert mcp.torch_args(tmp_path) == ["torch!=2.16.0+xpu", "torchvision!=0.29.2+xpu",
-                                        "--index-url", index]
+                                        "torchaudio!=2.16.0+xpu", "--index-url", index]
     assert mcp.torch_args(tmp_path, keep=True) is None
     have["torch"]["version"] = "2.14.1+cu126"
+    assert mcp.torch_args(tmp_path) is None
+    have["torch"]["version"] = "2.16.0+xpu"
+    monkeypatch.setattr(hwdetect, "detect", lambda *a: _pc("AMD Radeon RX 580", UHD))
     assert mcp.torch_args(tmp_path) is None
 
 
 def test_which_cuda_13_builds_run_on(monkeypatch, tmp_path):
     (tmp_path / ".localm-backend").write_text("cuda b1 for=cuda-13", encoding="utf-8")
-    for cap, moved in (("7.5", None), ("8.9", None), ("6.1", ("cuda-13", "cuda-12")),
-                       ("", ("cuda-13", "cuda-12"))):
+    for cap, moved in (("7.5", None), ("8.9", None), ("6.1", ("cuda-13", "cuda-12")), ("", None)):
         monkeypatch.setattr(sl, "nvidia_preflight", lambda c=cap: SimpleNamespace(
             present=True, cuda_line="cuda-12", compute_capability=c))
         assert card_family.moved_card(tmp_path, "cuda") == moved
+
+
+@pytest.mark.parametrize("platform, moved", [("linux", None), ("win32", ("gfx103x", "gfx120x"))])
+def test_the_linux_hip_build_has_code_for_every_family(pc, monkeypatch, tmp_path, platform, moved):  # noqa: F811
+    pc(RX, archs=["gfx1201"])
+    monkeypatch.setattr(card_family.sys, "platform", platform)
+    monkeypatch.setattr(card_family, "runtime_kernel_targets", lambda d: {"gfx1030", "gfx1201"})
+    (tmp_path / ".localm-backend").write_text("hip b1 for=gfx103x", encoding="utf-8")
+    assert card_family.moved_card(tmp_path, "hip") == moved

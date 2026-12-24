@@ -155,11 +155,27 @@ def torch_args(site: Path, *, keep: bool = False) -> Optional[list]:
     installed = shared.updater_components.dists(site)
     if keep and shared.updater_components.keeps_intel_torch(_torch(installed), args, det.vendors):
         return None
-    if not keep and not any("==" in a for a in args) and hwdetect.torch_maker(
-            _torch(installed), hwdetect.separate_card_vendors(det)):
-        return [f"{a}!={installed[a]['version']}" if a in installed else a for a in args]
+    if not keep and not any("==" in a for a in args) and _of_another_maker(installed, det):
+        stack = [n for n in hwdetect.TORCH_PIN_PACKAGES if n in installed]
+        return [f"{n}!={installed[n]['version']}" for n in stack] + args[args.index("--index-url"):]
     pinned = [r for r in shared.updater_components._requirements_in(args) if "==" in r]
     return args if pinned and shared.updater_components.unsatisfied(pinned, installed) else None
+
+
+def _of_another_maker(installed: Mapping, det) -> str:
+    """The maker the PyTorch among *installed* was made for when it has no card here and
+    the one for this machine is for the maker of a card that is, else ""."""
+    from localm import hwdetect
+    from localm.media import managed_comfy_fresh as fresh
+    cards = hwdetect.separate_card_vendors(det)
+    maker = {"cuda": "nvidia", "rocm": "amd", "xpu": "intel"}.get(fresh.comfy_torch_spec(det).variant)
+    return hwdetect.torch_maker(_torch(installed), cards) if maker in cards else ""
+
+
+def torch_of_another_maker(root: Path, det) -> str:
+    """:func:`_of_another_maker` of the managed ComfyUI at *root*, "" without one."""
+    site = shared.updater_components.site_packages(root / "venv")
+    return _of_another_maker(shared.updater_components.dists(site), det) if site else ""
 
 
 def _torch(installed: Mapping) -> str:

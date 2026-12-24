@@ -7,30 +7,30 @@ Every surface asks :func:`misfit`; ``localm setup-card`` sets the parts up again
 
 from __future__ import annotations
 
-import contextlib
-import atexit
 import sys
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Iterator, Optional
+from typing import Callable, Optional
 
-from localm import hwdetect
+from localm import hwdetect, runtime_choice
 from localm.debuglog import logger
 from localm.setup_llama import card_family
 
 COMMAND = "localm setup-card"
 _STOPS, _SLOW = "models stop at the first answer", "runs on the processor"
-_MADE_FOR = {"nvidia": "an NVIDIA card", "amd": "an AMD card", "intel": "Intel graphics"}
-#: Seconds a load, and the end of the program, wait for the answer.
-_WAIT_S = 4.0
+MADE_FOR = {"nvidia": "an NVIDIA card", "amd": "an AMD card", "intel": "Intel graphics"}
+#: Seconds the end of a command waits for :data:`_trying`.
+_WAIT_S = 10.0
+#: Set once the installed runtime is tried, which takes seconds.
+_trying = threading.Event()
 
 
 @dataclass
 class Misfit:
     """The parts that cannot use the card. *made_for* names what the runtime was made
     for ("" when the runtime fits), *effect* what that does ("" when not known), *torch* and
-    *comfy* the maker a PyTorch was made for ("" when it fits)."""
+    *comfy* the maker a PyTorch was made for that setup would replace ("" for none)."""
     card: str
     made_for: str = ""
     effect: str = ""
@@ -44,49 +44,72 @@ class Misfit:
             return f"Your {self.card} is not used: LocaLM was set up for {self.made_for}{effect}."
         who, maker = (("HuggingFace models", self.torch) if self.torch else ("ComfyUI", self.comfy))
         return (f"Your {self.card} is not used by {who}: the installed PyTorch was made for "
-                f"{_MADE_FOR[maker]}.")
+                f"{MADE_FOR[maker]}.")
 
 
 def not_now(fit: Misfit) -> None:
     """Record that *fit* is not to be shown again for the same parts and cards."""
     from localm import setup_llama as sl
     lib = sl._repo_runtime_lib()
-    record = card_family.read_cards(lib) or {"card": None, "later": []}
+    record = card_family.read_cards(lib)
     card_family.write_cards(lib, {**record, "later": [*record["later"], fit.key]})
 
 
 # ------------------------------------------------------------------ the answer
 
-def _runtime(lib: Path, backend: str, det, cards: list, record: Optional[dict]) -> tuple:
-    """``(made for, effect)`` of the runtime in *lib*, ``("", "")`` when it fits."""
+def _name(det, maker: str, family: str = "") -> str:
+    """The short name of *maker*'s card, of the AMD *family* when given; "graphics card"
+    when it has no name or several could be meant."""
+    labels = [n for n in det.gpu_labels if hwdetect.label_vendor(n) == maker]
+    if maker in hwdetect.separate_card_vendors(det):
+        labels = [n for n in labels if not hwdetect.in_processor(n)]
+    if family:
+        labels = [n for n in labels if hwdetect.amd_gfx_family(n.lower()) == family] or labels
+    return runtime_choice.short_card(labels[0]) if len(set(labels)) == 1 else "graphics card"
+
+
+def _runtime(lib: Path, backend: str, det, cards: list, record: dict, key: list) -> tuple:
+    """``(card, made for, effect)`` of the runtime in *lib*, the last two "" when it fits.
+    That a runtime made for another maker finds no device is recorded with *key* and not
+    tried again."""
     from localm import setup_llama as sl
-    from localm.setup_llama.card_family import _BACKEND_MAKER, idle
-    moved = sl.moved_card(lib, backend)
+    maker = card_family._BACKEND_MAKER.get(backend, "")
+    main = runtime_choice.main_vendor(det)
+    card = _name(det, main if main in cards else cards[0])
+    moved = sl.moved_card(lib, backend) if maker in cards else None
     if moved:
         fam = hwdetect.AMD_ROCM_FAMILIES.get(moved[0])
-        return (f"{fam.series} cards", _STOPS) if fam else ("another NVIDIA card", "")
+        return ((_name(det, maker, moved[1]), f"{fam.series} cards", _STOPS) if fam else
+                (_name(det, maker), "another NVIDIA card", ""))
     foreign = sl.foreign_build(backend, det)
+    if maker in cards and (sl.replacement_backend(backend) or foreign not in ("", sl.CARD_AWAY)):
+        return _name(det, maker), "another card", _STOPS
     if foreign and foreign != sl.CARD_AWAY:
-        if _BACKEND_MAKER[backend] in cards:
-            return "another card", _STOPS
-        return ("", "") if sl._native_gpu_loads_ok()[0] else (
-            _MADE_FOR[_BACKEND_MAKER[backend]], _SLOW)
-    if record and record["card"] is False and idle(backend, cards) and (
+        if card_family.lacks_kernels(backend, det):
+            return card, MADE_FOR[maker], _STOPS
+        if record["idle"] != key:
+            _trying.set()
+            if sl._native_gpu_loads_ok()[0]:
+                return card, "", ""
+            card_family.write_cards(lib, {**record, "idle": key})
+        return card, MADE_FOR[maker], _SLOW
+    if record["card"] is False and card_family.idle(backend, cards) and (
             hwdetect.recommended_install_backend(det) != backend):
-        return ("the processor" if backend == "cpu" else "the graphics inside the processor"), ""
-    return "", ""
+        return (card, "the processor" if backend == "cpu" else
+                "the graphics inside the processor", "")
+    return card, "", ""
 
 
 def misfit(*, asked: bool = False) -> Optional[Misfit]:
-    """What leaves a separate graphics card of this PC unused, or None: also when the cards
-    could not be read, the runtime is the user's own, models are set to stay off the GPU,
-    or, unless *asked*, the same was answered with "Not now". Starts programs; never raises."""
+    """What leaves a separate graphics card of this PC unused, or stops models on AMD
+    graphics inside the processor. None when all is well, and when the cards could not be
+    read, the runtime is the user's own, models are set to stay off the GPU, or, unless
+    *asked*, the same was answered with "Not now". Starts programs; never raises."""
     try:
-        from localm import runtime_choice, setup_llama as sl, updater
+        from localm import setup_llama as sl, updater
         from localm import updater_components as uc
         from localm.config import load_config
-        from localm.media import managed_comfy, managed_comfy_fresh
-        from localm.media.managed_comfy_packages import torch_version
+        from localm.media import managed_comfy, managed_comfy_packages
         if (sys.platform == "darwin" or updater.in_container_image()
                 or load_config().get("n_gpu_layers") == 0):
             return None
@@ -96,25 +119,30 @@ def misfit(*, asked: bool = False) -> Optional[Misfit]:
             return None
         det = hwdetect.detect()
         cards = hwdetect.separate_card_vendors(det) if det.probe_ok else []
-        if not cards:
+        inside = not cards and backend in ("amd-rocm", "hip") and det.probe_ok and (
+            "amd" in hwdetect.named_vendors(det))
+        if not cards and not inside:
             return None
-        name = runtime_choice.card_label(det, next(
-            (v for v in [runtime_choice.main_vendor(det)] if v in cards), cards[0]))
-        fit = Misfit(runtime_choice.short_card(name) or "graphics card")
-        have = hwdetect.installed_torch().get("torch") or ""
-        fit.torch = hwdetect.torch_maker("+" + have, cards)
-        if fit.torch and not uc.plan_torch_for_card(updater.repo_root())["update"]:
-            fit.torch = ""
-        comfy = torch_version(managed_comfy.managed_comfy_paths().root)
-        if managed_comfy_fresh.comfy_torch_spec(det).variant != "cpu":
-            fit.comfy = hwdetect.torch_maker(comfy, cards)
-        fit.key = [backend, sl._provisioned_family(lib) or "", fit.torch, fit.comfy,
-                   sorted(n for n in det.gpu_labels if not hwdetect.in_processor(n))]
+        torch = comfy = ""
+        if not inside:
+            torch = hwdetect.torch_maker(
+                "+" + (hwdetect.installed_torch().get("torch") or ""), cards)
+            comfy = managed_comfy_packages.torch_of_another_maker(
+                managed_comfy.managed_comfy_paths().root, det)
+        names = [n for n in det.gpu_labels if inside or not hwdetect.in_processor(n)]
+        key = [backend, sl._provisioned_family(lib) or "", torch, comfy, sorted(names)]
         record = card_family.read_cards(lib)
-        if record and not asked and fit.key in record["later"]:
+        if not asked and key in record["later"]:
             return None
-        fit.made_for, fit.effect = _runtime(lib, backend, det, cards, record)
-        return fit if fit.made_for or fit.torch or fit.comfy else None
+        card, made_for, effect = _runtime(lib, backend, det, ["amd"] if inside else cards,
+                                          record, key)
+        if torch:
+            coming = hwdetect.recommended_install_backend(det) if made_for else backend
+            plan = uc.plan_torch_for_card(updater.repo_root(), coming)
+            if not plan["update"] or hwdetect.torch_maker(f"+{plan['wanted']}", []) not in cards:
+                torch = ""
+        fit = Misfit(card, made_for, effect, torch, comfy, key)
+        return fit if made_for or torch or comfy else None
     except Exception as e:  # noqa: BLE001 - a notice never stops what it stands beside
         logger.warning("could not tell whether the graphics card is used: %s: %s",
                        type(e).__name__, e)
@@ -123,36 +151,49 @@ def misfit(*, asked: bool = False) -> Optional[Misfit]:
 
 # ------------------------------------------------------------------ saying it
 
-def tell(say: Callable[[str], None]) -> None:
-    """Pass the notice, when there is one, to *say* and the log."""
+def notice() -> list:
+    """The lines about an unused card, also written to the log; [] when all is well."""
     fit = misfit()
-    if fit is not None:
-        for line in (fit.sentence(), f"Set it up for this card: {COMMAND}"):
-            logger.warning("%s", line)
-            say(line)
+    lines = [fit.sentence(), f"Set it up for this card: {COMMAND}"] if fit else []
+    for line in lines:
+        logger.warning("%s", line)
+    return lines
 
 
-_told = threading.Event()
+class Look:
+    """A look for a misfit while a terminal command runs. Its lines go to *say* when
+    :meth:`say_found` or :meth:`end` is called."""
+
+    def __init__(self, say: Callable[[str], None]) -> None:
+        self._say, self._lines = say, []
+        self._thread = threading.Thread(target=lambda: self._lines.extend(notice()),
+                                        daemon=True, name="card-fit")
+        self._thread.start()
+
+    def say_found(self) -> None:
+        """Say what was found up to now. Never waits."""
+        while self._lines:
+            self._say(self._lines.pop(0))
+
+    def end(self) -> None:
+        """Say what was found; waits, up to :data:`_WAIT_S`, only while a runtime made for
+        another maker's card is being tried."""
+        if _trying.is_set():
+            self._thread.join(_WAIT_S)
+        self.say_found()
 
 
-@contextlib.contextmanager
-def beside_load(say: Callable[[str], None]) -> Iterator[None]:
-    """Look for a misfit while the block loads a model, and pass its lines to *say* after
-    it, or at the end of the program when the answer takes longer than :data:`_WAIT_S`;
-    once per process."""
-    lines: list = []
+_look: Optional[Look] = None
 
-    def out() -> None:
-        looking.join(_WAIT_S)
-        while lines:
-            say(lines.pop(0))
-    looking = threading.Thread(target=tell, args=(lines.append,), daemon=True, name="card-fit")
-    first = not _told.is_set()
-    if first:
-        _told.set()
-        looking.start()
-    yield
-    if first:
-        out()
-        if looking.is_alive():
-            atexit.register(out)
+
+def look(say: Callable[[str], None]) -> Callable[[], None]:
+    """Start the :class:`Look` of this command; returns its :meth:`Look.end`."""
+    global _look
+    _look = Look(say)
+    return _look.end
+
+
+def say_found() -> None:
+    """:meth:`Look.say_found` of this command, when it has a look."""
+    if _look is not None:
+        _look.say_found()

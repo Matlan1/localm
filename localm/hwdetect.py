@@ -346,8 +346,8 @@ def separate_card_vendors(det: Detection) -> list:
     not only graphics inside the processor. An adapter without a name counts for NVIDIA,
     and for AMD when the driver reports its chip."""
     cards = {label_vendor(n) for n in det.gpu_labels if not in_processor(n)}
-    if amd_card_is_discrete(det):
-        cards.add("amd")
+    if det.gpu_archs or amd_card_is_discrete(det):
+        (cards.add if amd_card_is_discrete(det) else cards.discard)("amd")
     return [v for v in named_vendors(det) if v in cards or v == "nvidia"]
 
 
@@ -356,7 +356,7 @@ def separate_card_vendors(det: Detection) -> list:
 # graphics inside a processor whose name carries no marker of AMD_ROCM_FAMILIES.
 _INTEL_CARD = re.compile(r"\barc\b.*\b(?!b3[79]0\b)[ab]\d{2,3}m?\b|\bxe max\b")
 _AMD_IN_PROCESSOR = re.compile(r"\bvega (?:\d|1[01])\b|\bvega (?:mobile )?series\b"
-                               r"|\bradeon(?: r[2-7])? graphics\b")
+                               r"|\bradeon(?: r[2-7](?:/r\d)*)? graphics\b")
 
 
 def in_processor(label: str) -> bool:

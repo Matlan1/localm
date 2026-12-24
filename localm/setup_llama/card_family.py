@@ -75,7 +75,7 @@ def current_family(backend: str) -> str:
         if backend == "cuda":
             from localm import setup_llama as sl
             info = sl.nvidia_preflight()
-            return info.cuda_line if info.present else ""
+            return info.cuda_line if info.present and info.compute_capability else ""
     except Exception as e:  # noqa: BLE001 - a failed card read keeps the install
         logger.warning("could not read the %s card family: %s: %s", backend,
                        type(e).__name__, e)
@@ -143,6 +143,15 @@ def foreign_build(backend: Optional[str], det=None) -> str:
         return ""
 
 
+def lacks_kernels(backend: str, det=None) -> bool:
+    """Whether the *backend* build surely has no code for the AMD graphics of this machine,
+    which it finds all the same."""
+    from localm import hwdetect
+    covers = {"amd-rocm": hwdetect.amd_rocm_covers, "hip": hwdetect.hip_covers}.get(backend)
+    det = det or (hwdetect.detect() if covers else None)
+    return covers is not None and "amd" in hwdetect.named_vendors(det) and covers(det) is False
+
+
 def _family_from_files(target: Path, backend: str, now: str) -> str:
     """The family the runtime files in *target* serve, for a marker that records
     none: the families of the gfx targets in the ggml-hip library (*now* when it
@@ -176,9 +185,19 @@ def moved_card(target: Path, backend: Optional[str]) -> Optional[tuple]:
         return None
     import localm.setup_llama as _sl
     built = _sl._provisioned_family(target) or _family_from_files(target, backend, now)
-    if not built or built == now or (built == "cuda-13" and _runs_cuda_13()):
+    if not built or built == now or (built == "cuda-13" and _runs_cuda_13()) or (
+            backend == "hip" and _has_kernels(target)):
         return None
     return built, now
+
+
+def _has_kernels(target: Path) -> bool:
+    """Whether the hip build in *target* has code for the card of this machine. The Linux
+    build has code for every family; the Windows one needs the ROCm libraries of the family."""
+    from localm import hwdetect
+    archs = hwdetect.amd_gpu_archs()
+    return sys.platform != "win32" and bool(archs) and (
+        hwdetect._discrete_first(archs)[0] in (runtime_kernel_targets(target) or ()))
 
 
 # The oldest compute capability (Turing) the CUDA 13 build has code for.
@@ -196,23 +215,29 @@ def _runs_cuda_13() -> bool:
 
 # ------------------------------------------------------------------ the record of the cards
 
-def read_cards(lib: Path) -> Optional[dict]:
-    """``{"card", "later"}`` of the runtime in *lib*, None without a readable record.
-    *card*: whether a separate graphics card was there when its build was chosen (None:
-    the cards could not be read); *later*: the notices answered with "Not now"."""
+def read_cards(lib: Path) -> dict:
+    """``{"card", "later", "idle"}`` of the runtime in *lib*. *card*: whether a separate
+    graphics card was there when its build was chosen (None: not known); *later*: the
+    notices answered with "Not now"; *idle*: the parts and cards with which it was tried
+    and found no device."""
+    data = None
     try:
         data = json.loads((lib / _CARDS_RECORD).read_text(encoding="utf-8"))
     except (OSError, ValueError, RecursionError):
-        return None
-    if not isinstance(data, dict) or data.get("card", "") not in (True, False, None):
-        return None
-    later = data.get("later")
-    return {"card": data["card"], "later": later if isinstance(later, list) else []}
+        pass
+    data = data if isinstance(data, dict) else {}
+    card, later = data.get("card"), data.get("later")
+    return {"card": card if isinstance(card, bool) else None,
+            "later": later if isinstance(later, list) else [], "idle": data.get("idle")}
 
 
 def write_cards(lib: Path, record: dict) -> None:
+    """Write what :func:`read_cards` reads. A failure is logged."""
     from localm.update_mechanism import disk
-    disk.write_json(lib / _CARDS_RECORD, record)
+    try:
+        disk.write_json(lib / _CARDS_RECORD, record)
+    except (OSError, disk.Held) as e:
+        logger.warning("could not record the graphics cards of this install: %s", e)
 
 
 def idle(backend: str, cards: list) -> bool:
@@ -222,16 +247,17 @@ def idle(backend: str, cards: list) -> bool:
 
 def note_cards(lib: Path, backend: str, *, chosen: bool) -> None:
     """Record for the *backend* runtime in *lib* whether a separate graphics card is there
-    now. *chosen*: somebody installs or picks the build; else a record that is there stays,
-    and none is made while a separate card is idle. A failure is logged."""
+    now. *chosen*: somebody installs or picks the build; else what is recorded stays, and
+    nothing is recorded while a separate card is idle. A failure is logged."""
     from localm import hwdetect
     try:
-        if not chosen and read_cards(lib) is not None:
+        was = {"later": [], "idle": None} if chosen else read_cards(lib)
+        if was.get("card") is not None:
             return
         det = hwdetect.detect()
         cards = hwdetect.separate_card_vendors(det)
-        if chosen or not (cards and idle(backend, cards)):
-            write_cards(lib, {"card": bool(cards) if det.probe_ok else None, "later": []})
+        if chosen or (det.probe_ok and not (cards and idle(backend, cards))):
+            write_cards(lib, {**was, "card": bool(cards) if det.probe_ok else None})
     except Exception as e:  # noqa: BLE001 - an install never fails over this record
         logger.warning("could not record the graphics cards of this install: %s", e)
 

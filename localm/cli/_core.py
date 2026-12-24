@@ -775,7 +775,7 @@ def _defer_update_steps_to_a_restart() -> bool:
         root = updater.repo_root()
         needed = (updater_runtime.read_pending() is not None
                   or updater_components.read_pending() is not None
-                  or updater_runtime.plan(root, root, at_start=True).get("reprovision")
+                  or updater_runtime.plan(root, root).get("reprovision")
                   or any(p["update"] for p in updater_components.plan(root, root, deep=False)))
     except Exception as e:
         console.print(f"[yellow]Could not check whether this localm version's runtime and "

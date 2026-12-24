@@ -78,26 +78,29 @@ def _runtime_plan(tree: Path, root: Path) -> dict:
     """``updater_runtime.plan`` of this update. The answer about the graphics cards
     counts only while the installed runtime finds no device itself."""
     from localm import setup_llama as sl, updater_runtime as ur
+    from localm.setup_llama import card_family
     plan = ur.plan(tree, root, updating=True)
     if not (plan["reprovision"] and (plan.get("away") or plan.get("foreign"))):
         return plan
     installed = plan.get("replaces") or plan["backend"]
-    works, _why = ur._runtime_loads(ur.runtime_lib(root), installed, sl)
-    return ur.plan(tree, root) if works else plan
+    if plan.get("away") or not card_family.lacks_kernels(installed):
+        works, _why = ur._runtime_loads(ur.runtime_lib(root), installed, sl)
+        if works:
+            return ur.plan(tree, root, updating=True, finds_device=True)
+    return plan
 
 
 def other_runtime_note() -> str:
     """What the question of an update says when the update exchanges the runtime for the
     graphics card of this machine, else "". Can take seconds: the installed runtime is
     loaded once. Never raises."""
-    from localm import hwdetect, runtime_choice, updater
+    from localm import card_fit, hwdetect, runtime_choice, updater
     try:
         root = updater.repo_root()
         if not _runtime_plan(root, root).get("card"):
             return ""
         det = hwdetect.detect()
-        card = runtime_choice.card_label(det, runtime_choice.main_vendor(det))
-        return (f"Your {runtime_choice.short_card(card) or 'graphics card'} needs another runtime "
+        return (f"Your {card_fit._name(det, runtime_choice.main_vendor(det))} needs another runtime "
                 "than the one installed. The update brings it along.")
     except Exception as e:  # noqa: BLE001 - the question is asked without it
         logger.warning("could not tell whether the update exchanges the runtime: %s", e)

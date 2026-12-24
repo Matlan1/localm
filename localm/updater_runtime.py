@@ -194,7 +194,7 @@ def _manual_command(backend: str) -> str:
 
 
 def plan(staged_root, installed_root, *, updating: bool = False,
-         at_start: bool = False) -> dict:
+         finds_device: bool = False) -> dict:
     """Whether applying the tree at *staged_root* over the install at
     *installed_root* must re-provision the native runtime.
 
@@ -210,8 +210,9 @@ def plan(staged_root, installed_root, *, updating: bool = False,
     then the fitting one, ``replaces`` the installed one and ``foreign`` its target.
     ``away`` names the backend to install by hand when there is no other card to change
     to, or the build to change to is not known (``setup_llama.foreign_build``).
-    ``card`` is True when the change is made for the graphics card; with *at_start* none
-    is. ``note`` is a one-line, user-facing
+    ``card`` is True when the change is made for the graphics card, which only happens
+    with *updating*, or when the build is not the release's anyway; *finds_device*: the
+    installed runtime finds a device, so that maker's cards are not in question. ``note`` is a one-line, user-facing
     sentence for the update summary, or None. Never raises: a failure to read the marker or the
     configuration answers ``reprovision`` False with a note saying so."""
     out = {"reprovision": False, "backend": None, "current": None, "target": None,
@@ -232,11 +233,18 @@ def plan(staged_root, installed_root, *, updating: bool = False,
                 out["note"] = ("kept the llama.cpp build you installed yourself (--from or "
                                f"--url); this release ships {release_build}")
             return out
-        foreign = (sl.foreign_build(backend) if updating and runtime_target(
+        foreign = (sl.foreign_build(backend) if updating and not finds_device and runtime_target(
             backend, pin=sl.pinned_tag(), tracking=sl.tracks_latest())[1] == "release" else "")
         separate = foreign and foreign != sl.CARD_AWAY
-        replaced, installed = ("" if separate or at_start
-                               else sl.replacement_backend(backend)), backend
+        replaced, installed = "" if separate else sl.replacement_backend(backend), backend
+        moved = None if replaced else sl.moved_card(lib, backend)
+        if (replaced or moved) and not updating:
+            own, source = runtime_target(backend, pin=sl.pinned_tag(), tracking=sl.tracks_latest(),
+                                         release_tag=release_tag_here(pins, sl),
+                                         rocm_build_id=pins["rocm_build"])
+            if source != "release" or not own or _is_current(lib, backend, current, own, pins):
+                out.update(backend=backend, current=current, target=own, source=source, pins=pins)
+                return out
         if replaced:
             backend, release_build = replaced, release_tag_here(pins, sl)
         pin = sl.pinned_tag()
@@ -261,7 +269,6 @@ def plan(staged_root, installed_root, *, updating: bool = False,
             return out
         if foreign:
             out["away"] = foreign if separate else backend
-        moved = None if at_start else sl.moved_card(lib, backend)
         if moved and source == "release" and target:
             out["reprovision"] = out["card"] = True
             out["note"] = (f"re-provisions the {backend} runtime: "
@@ -897,7 +904,7 @@ def catch_up(root=None, *, repair: bool = False) -> Optional[dict]:
     """Record a pending re-provision when none is pending and the runtime
     installed at *root* (default the running install) is not the build that
     install's own release pins for its backend, the user having chosen neither
-    a pin nor "latest" (:func:`plan` of the install against itself, *at_start*); *repair*
+    a pin nor "latest" (:func:`plan` of the install against itself); *repair*
     marks it as in :func:`write_pending`. Covers an
     install updated by an updater from before this check, setup re-run over an
     older runtime, and a copied install. Returns the plan when it recorded one,
@@ -907,7 +914,7 @@ def catch_up(root=None, *, repair: bool = False) -> Optional[dict]:
     if read_pending() is not None:
         return None
     _settle(root)
-    p = plan(root, root, at_start=True)
+    p = plan(root, root)
     if not p["reprovision"]:
         return None
     write_pending(p, root=root, version=_version.read_version(), repair=repair)

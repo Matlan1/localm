@@ -807,13 +807,15 @@ def _describe_torch(installed: dict) -> str:
     return ", ".join(parts)
 
 
-def plan_torch_for_card(root: Path) -> dict:
+def plan_torch_for_card(root: Path, backend: Optional[str] = None) -> dict:
     """The plan (:func:`plan`) that brings the PyTorch stack of the install at *root* to
-    the one for the card of this machine, another maker's included."""
-    return _plan_torch(Path(root), Path(root), True, new_maker=True)
+    the one for the card of this machine, another maker's included, beside the *backend*
+    runtime (default the installed one). ``wanted`` is the label of the new build."""
+    return _plan_torch(Path(root), Path(root), True, new_maker=True, backend=backend)
 
 
-def _plan_torch(tree: Path, installed_root: Path, deep: bool, new_maker: bool = False) -> dict:
+def _plan_torch(tree: Path, installed_root: Path, deep: bool, new_maker: bool = False,
+                backend: Optional[str] = None) -> dict:
     """The PyTorch stack's plan. The installed torch counts as the one setup
     installed when its build label is one either tree's setup installs from
     its wheel sources (:func:`torch_labels`), or, against an exact pin, a build
@@ -830,7 +832,7 @@ def _plan_torch(tree: Path, installed_root: Path, deep: bool, new_maker: bool = 
     if not deep:
         out["check"] = True
         return out
-    backend = _llama_backend(installed_root)
+    backend = backend or _llama_backend(installed_root)
     if not backend:
         return out
     spec = torch_args(tree, backend, Path(installed_root) / ".venv")
@@ -843,7 +845,7 @@ def _plan_torch(tree: Path, installed_root: Path, deep: bool, new_maker: bool = 
     reqs, commands, line = torch_step(tree, spec)
     have = installed["torch"]["version"]
     label = _local_label(have)
-    wanted = line or _torch_req_label(reqs)
+    wanted = out["wanted"] = line or _torch_req_label(reqs)
     known = torch_labels(tree) | torch_labels(Path(installed_root))
     ours = label is not None and (label in known or (
         line is None and wanted is not None and _family(label) == _family(wanted)))

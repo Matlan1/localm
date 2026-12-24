@@ -16,10 +16,8 @@ caller, which for the reviewer is fail-open (a broken reviewer never blocks).
 
 from __future__ import annotations
 
-import sys
 from typing import Callable, Iterator, Optional
 
-from localm import card_fit
 from localm.textnorm import ThinkSplitter, split_think
 
 from .base import BaseLLMBackend
@@ -137,8 +135,7 @@ class LocalEngineBackend(BaseLLMBackend):
 
     def _ensure_loaded(self) -> None:
         if not self._loaded:
-            with card_fit.beside_load(lambda text: print(text, file=sys.stderr)):
-                self._engine.load()
+            self._engine.load()
             self._loaded = True
 
     @staticmethod

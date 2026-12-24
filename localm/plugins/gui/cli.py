@@ -1242,13 +1242,14 @@ def _start_preload(console, engine) -> None:
 
 def _say_unused_card(console, self_host: str, port: int) -> None:
     """Once ``(self_host, port)`` accepts a connection, say on *console* and in the log
-    that a graphics card of this PC is not used (``card_fit.tell``), from a daemon thread."""
+    that a graphics card of this PC is not used (``card_fit.notice``), from a daemon thread."""
     import socket
 
     def look() -> None:
         for _ in range(480):
             with contextlib.suppress(OSError), socket.create_connection((self_host, port), 0.5):
-                card_fit.tell(lambda text: console.print(text, style="yellow", markup=False))
+                for line in card_fit.notice():
+                    console.print(line, style="yellow", markup=False)
                 return
             time.sleep(0.25)
     threading.Thread(target=look, daemon=True, name="card-fit").start()

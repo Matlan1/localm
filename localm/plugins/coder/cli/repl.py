@@ -13,6 +13,7 @@ from typing import Optional, cast
 
 import click
 
+from localm import card_fit
 from localm.audit import mode_at_least_as_private
 
 from .. import model_catalog
@@ -74,6 +75,7 @@ def _read_input() -> tuple[str, list[str]]:
     lines: list[str] = []
     extra_lines: list[str] = []
     first = True
+    card_fit.say_found()
     while True:
         prompt = "\n[bold green]You[/bold green]: " if first else "[dim]...[/dim] "
         try:

@@ -27,28 +27,33 @@ def setup_card(yes: bool, later: bool) -> None:
     """
     from rich.markup import escape
 
-    from localm import card_fit, hwdetect, selfcmd
+    from localm import card_fit, hwdetect
     from localm.config import DEFAULT_CONFIG, load_config, update_config
     from localm.setup_llama.cli import _refuse_when_net_off
-    fit = card_fit.misfit(asked=True)
-    if fit is None:
+    from localm.setup_spec import VC_RUNTIME_ABSENT_EXIT
+    fit, pictures = card_fit.misfit(asked=True), _picture_engine_is_foreign()
+    if fit is None and not pictures:
         if not hwdetect.detect().probe_ok:
             console.print("[red]The graphics cards of this PC could not be read.[/red] "
                           "'localm doctor' says why.")
             sys.exit(1)
-        console.print("[green]Nothing to set up:[/green] no part of LocaLM leaves a graphics "
-                      "card of this PC unused because of other hardware.")
+        console.print("[green]Nothing to set up:[/green] no part of LocaLM that it can "
+                      "replace was made for other hardware.")
+        _say_pytorch_that_stays()
         return
-    console.print(f"[yellow]{escape(fit.sentence())}[/yellow]")
+    why = (fit.sentence() if fit else
+           "The engine for pictures and videos was made for another graphics card.")
+    console.print(f"[yellow]{escape(why)}[/yellow]")
     if later:
-        card_fit.not_now(fit)
+        if fit:
+            card_fit.not_now(fit)
         console.print("LocaLM says nothing more about it until the cards or its parts change. "
                       f"To set it up then: {card_fit.COMMAND}")
         return
 
+    fit = fit or card_fit.Misfit("graphics card")
     cfg = load_config()
     saved = {k: name for k, name in _GPU_KEYS.items() if cfg.get(k) is not None}
-    pictures = _picture_engine_is_foreign()
     backend = hwdetect.recommended_install_backend()
     console.print(f"This sets LocaLM up for your {escape(fit.card)}:")
     if fit.made_for:
@@ -70,28 +75,25 @@ def setup_card(yes: bool, later: bool) -> None:
                       "--later[/dim]")
         return
 
-    def run(what: str, *args: str) -> None:
-        console.print(f"[bold]{what}[/bold]")
-        code = subprocess.run(selfcmd.argv(*args)).returncode
-        if code:
-            console.print(f"[red]Not finished:[/red] {what} failed (see above). The parts "
-                          f"before it are done, the others are as they were. Try again: "
-                          f"{card_fit.COMMAND}")
-            sys.exit(code)
-
+    restart = False
     if fit.made_for:
-        run("The runtime for models", "setup-llama", "--backend", "auto", "--force", "--yes")
+        code = _run("The runtime for models", "setup-llama", "--backend", "auto", "--force",
+                    "--yes", also=VC_RUNTIME_ABSENT_EXIT)
         if saved:
             update_config(lambda c: c.update(dict.fromkeys(saved)))
-    restart = bool(fit.torch) and _pytorch()
+        if code:
+            console.print("[yellow]Not finished:[/yellow] the runtime is in place and needs the "
+                          "Microsoft Visual C++ Redistributable (see above). Then again: "
+                          f"{card_fit.COMMAND}")
+            sys.exit(code)
+        fit = card_fit.misfit(asked=True) or card_fit.Misfit(fit.card)
+    if fit.torch:
+        restart = _pytorch()
     if fit.comfy:
-        from localm.media import managed_comfy, source_archive
-        root = managed_comfy.managed_comfy_paths().root
-        commit = source_archive.tree_commit(root)
-        run("PyTorch of ComfyUI", "comfy", "update", "--reinstall-requirements",
-            *(["--commit", commit] if commit else []))
+        _run("PyTorch of ComfyUI", "comfy", "update", "--reinstall-requirements",
+             *_comfyui_version())
     if pictures:
-        run("The engine for pictures and videos", "setup-sdcpp", "--yes")
+        _run("The engine for pictures and videos", "setup-sdcpp", "--yes")
     if restart:
         console.print("[yellow]Restart LocaLM to finish:[/yellow] PyTorch is in use and is "
                       "replaced at the next start.")
@@ -101,18 +103,53 @@ def setup_card(yes: bool, later: bool) -> None:
         console.print(f"[red]Not finished:[/red] {escape(left.sentence())}")
         sys.exit(1)
     console.print(f"[green]Done.[/green] LocaLM is set up for your {escape(fit.card)}.")
+    _say_pytorch_that_stays()
+
+
+def _run(what: str, *args: str, also: int = 0) -> int:
+    """Run the localm command *args*, the step *what*. Returns 0 or the exit code *also*;
+    ends the program at any other."""
+    from localm import card_fit, selfcmd
+    console.print(f"[bold]{what}[/bold]")
+    code = subprocess.run(selfcmd.argv(*args)).returncode
+    if code in (0, also):
+        return code
+    console.print(f"[red]Not finished:[/red] {what} failed (see above). The parts before it "
+                  f"are done, the others are as they were. Try again: {card_fit.COMMAND}")
+    sys.exit(code)
+
+
+def _say_pytorch_that_stays() -> None:
+    """Name the PyTorch for a maker that has no graphics here, which LocaLM does not replace."""
+    from localm import card_fit, hwdetect
+    det = hwdetect.detect()
+    maker = hwdetect.torch_maker("+" + (hwdetect.installed_torch().get("torch") or ""),
+                                 hwdetect.named_vendors(det))
+    if maker and det.probe_ok:
+        console.print(f"[yellow]The installed PyTorch was made for {card_fit.MADE_FOR[maker]} "
+                      "and stays: HuggingFace models run on the processor.[/yellow]")
+
+
+def _comfyui_version() -> list:
+    """The options that keep a managed ComfyUI at the version the user chose for it."""
+    from localm import updater_components as uc
+    from localm.media import managed_comfy, managed_comfy_fresh, source_archive
+    root = managed_comfy.managed_comfy_paths().root
+    commit = source_archive.tree_commit(root)
+    ours = (uc._read_json(root / managed_comfy_fresh.MARKER_FILENAME) or {}).get("comfyui_version")
+    return ["--commit", commit] if commit and not ours else []
 
 
 def _picture_engine_is_foreign() -> bool:
-    """Whether the installed stable-diffusion.cpp builds are for makers without a card
-    here only, and another build is recommended."""
+    """Whether the installed stable-diffusion.cpp builds are only for makers without a card
+    here."""
     from localm import hwdetect
     from localm.media.sdcpp import runtime
-    have = {b for b in runtime.BACKENDS if runtime.installed(b)}
-    vendors = hwdetect.named_vendors(hwdetect.detect())
-    foreign = {b for b, maker in (("cuda", "nvidia"), ("rocm", "amd"))
-               if b in have and maker not in vendors}
-    return bool(foreign) and have == foreign
+    det = hwdetect.detect()
+    makers = {"cuda": "nvidia", "rocm": "amd"}
+    have = [b for b in runtime.BACKENDS if runtime.installed(b)]
+    return bool(have) and det.probe_ok and bool(hwdetect.separate_card_vendors(det)) and all(
+        b in makers and makers[b] not in hwdetect.named_vendors(det) for b in have)
 
 
 def _pytorch() -> bool:
