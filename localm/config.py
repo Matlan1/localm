@@ -446,7 +446,7 @@ def switch_hf_reports_off() -> None:
     that huggingface_hub and hf-xet report nothing to Hugging Face. Changes
     nothing when the user set any of the switches they read, to any value.
 
-    Both read it once, when they are first imported, so this runs when
+    huggingface_hub reads it once, when it is first imported, so this runs when
     ``localm.config`` is imported."""
     if not any(name in os.environ for name in _HF_REPORT_SWITCHES):
         os.environ[_HF_REPORT_SWITCHES[0]] = "1"
@@ -605,8 +605,9 @@ def user_command_env(base: Optional[dict] = None, keep_localm: bool = False) -> 
     Drops ``HF_HOME`` and ``HF_TOKEN_PATH`` when localm set them (``HF_HOME``
     equal to the pin marker, ``HF_TOKEN_PATH`` equal to the default login
     location localm pinned it to), ``HF_HUB_DISABLE_TELEMETRY`` when localm set
-    it, each GPU cache variable equal to its pin marker, and the markers. A value the user set is left exactly as set, so a
-    command sees the caches and login it would see outside localm.
+    it, each GPU cache variable equal to its pin marker, and the markers. A
+    value the user set is left exactly as set, so a command sees the caches and
+    login it would see outside localm.
 
     *keep_localm* True leaves the other ``LOCALM_*`` variables in place, for a
     process localm itself launches (an MCP server such as ``localm mcp``) that
