@@ -98,7 +98,7 @@ def cfg(tmp_path, monkeypatch):
 
 def test_staged_pins_reads_the_pins_file_as_text(tmp_path):
     pins = updater_runtime.staged_pins(_tree(tmp_path / "s"))
-    assert pins == {"pinned_tag": "b11928", "macos_x64_tag": None, "rocm_tag": "b1355",
+    assert pins == {"pinned_tag": "b11928", "macos_x64_tag": None, "hip_linux_tag": None, "rocm_tag": "b1355",
                     "rocm_cpu_tag": "b11908", "rocm_build": "b1355-cpu-b11908"}
 
 
@@ -970,3 +970,61 @@ def test_doctor_and_the_update_check_take_the_intel_mac_tag_as_current(tmp_path,
     assert versions.check_runtime_update()["target"] == sl._MACOS_X64_TAG
     doctor._check_runtime_matches_release("b13029")
     assert f"ships llama.cpp build {sl._MACOS_X64_TAG} for cpu, but b13029" in out.getvalue()
+
+
+# ------------------------------- hip on Linux ---------------------------------
+# Every decision about "this release's build" gives hip on Linux _HIP_LINUX_TAG.
+
+_PINS_OLD_HIP = '_ROCM_TAG = "b1404"\n_ROCM_CPU_TAG = "b13170"\n_PINNED_TAG = "b13029"\n'
+_PINS_NEW_HIP = ('_ROCM_TAG = "b1415"\n_ROCM_CPU_TAG = "b13614"\n_PINNED_TAG = "b13683"\n'
+                 '_HIP_LINUX_TAG = "b13361"\n')
+
+
+@pytest.fixture
+def linux(monkeypatch):
+    """This process runs as x64 Linux; no graphics card is looked at."""
+    from localm import hwdetect, setup_llama as sl
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(hwdetect, "machine_arch", lambda: "x64")
+    for name in ("replacement_backend", "foreign_build"):
+        monkeypatch.setattr(sl, name, lambda *a, **k: "")
+    monkeypatch.setattr(sl, "moved_card", lambda *a, **k: None)
+    monkeypatch.setattr(sl, "_latest_tag", lambda: pytest.fail("no network for the update"))
+    return sl
+
+
+@pytest.mark.parametrize("backend, have, want", [
+    ("hip", "b13029", "b13361"), ("hip", "b13361", None), ("vulkan", "b13361", "b13683")])
+@pytest.mark.parametrize("updating", [False, True])
+def test_an_update_on_linux_targets_the_release_of_the_installed_backend(
+        tmp_path, cfg, linux, backend, have, want, updating):
+    inst = _tree(tmp_path / "inst", _PINS_OLD_HIP)
+    _provision(inst, backend, have)
+    p = updater_runtime.plan(_tree(tmp_path / "s", _PINS_NEW_HIP), inst, updating=updating)
+    assert (p["reprovision"], p["target"]) == (want is not None, want or have)
+
+
+def test_a_staged_release_without_a_linux_hip_tag_targets_its_pinned_tag(tmp_path, cfg, linux):
+    inst = _tree(tmp_path / "inst", _PINS_OLD_HIP)
+    _provision(inst, "hip", "b12939")
+    p = updater_runtime.plan(_tree(tmp_path / "s", _PINS_OLD_HIP), inst)
+    assert p["target"] == "b13029"
+
+
+def test_an_exchange_of_the_backend_takes_the_new_backends_release(tmp_path, cfg, linux, monkeypatch):
+    monkeypatch.setattr(linux, "foreign_build", lambda backend: "hip")
+    inst = _tree(tmp_path / "inst", _PINS_OLD_HIP)
+    _provision(inst, "vulkan", "b13029")
+    p = updater_runtime.plan(_tree(tmp_path / "s", _PINS_NEW_HIP), inst, updating=True)
+    assert (p["backend"], p["target"]) == ("hip", "b13361")
+
+
+def test_a_reprovision_an_older_localm_planned_installs_the_linux_hip_tag(tmp_path, cfg, linux):
+    inst = _tree(tmp_path / "inst", _PINS_NEW_HIP, "0.3.7")
+    _provision(inst, "hip", "b13029")
+    updater_runtime.write_pending({"backend": "hip", "current": "b13029", "target": "b13683",
+                                   "pins": {"pinned_tag": "b13683"}}, root=inst, version="0.3.7")
+    status = updater_runtime.finish_pending(
+        root=inst, runner=_fake_setup_llama(inst, "b13361"), env={}, wait=5)
+    assert (status["state"], status["to"]) == ("updated", "b13361"), status
+    assert _marker(inst) == "hip b13361"
