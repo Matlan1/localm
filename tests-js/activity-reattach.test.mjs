@@ -662,7 +662,7 @@ for (const [kind, cause, text] of [
   ["gil", "unproven-thread", "Server frozen for 12 s: most likely BRIEF held up everything else"],
   ["gil", "unseen", "Server frozen for 12 s: what held it up could not be seen"],
   ["system", "not-scheduled", "Server frozen for 12 s: the computer did not let LocaLM run (WHERE)"],
-  ["system", "python-idle", "Server frozen for 12 s: none of its own code was running (WHERE)"],
+  ["system", "python-idle", "Server frozen for 12 s: none of LocaLM's own code ran during that time (WHERE)"],
 ]) {
   test(`stalls: the notice of a ${cause} stall says what was read and no more`, async () => {
     const { fetchImpl, state } = makeStallFetch({ operations: [], now: 1000, stalls: [] });

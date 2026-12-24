@@ -1847,7 +1847,7 @@
   "activity.stall.native": "Server {seconds} s blockiert: {where} hat in einer Programmbibliothek alles andere aufgehalten",
   "activity.stall.unproven": "Server {seconds} s blockiert: wahrscheinlich hat {where} alles andere aufgehalten",
   "activity.stall.system": "Server {seconds} s blockiert: Der Computer hat LocaLM in dieser Zeit nicht laufen lassen ({where})",
-  "activity.stall.idle": "Server {seconds} s blockiert: Nichts von seinem eigenen Code lief ({where})",
+  "activity.stall.idle": "Server {seconds} s blockiert: In dieser Zeit lief kein Code von LocaLM selbst ({where})",
   "activity.stall.unseen": "Server {seconds} s blockiert: was ihn aufhielt, war nicht zu sehen",
   "models.pull.disconnectedStatus": "Verbindung verloren - läuft möglicherweise noch",
   "models.pull.disconnectedToast": "Verbindung zum Download verloren - er läuft möglicherweise weiterhin im Hintergrund. Prüfen Sie die Modellliste in einem Moment.",

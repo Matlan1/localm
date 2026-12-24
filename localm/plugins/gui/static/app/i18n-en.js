@@ -1962,7 +1962,7 @@ export const I18N_EN = {
   "activity.stall.native": "Server frozen for {seconds} s: {where} held up everything else, inside a code library",
   "activity.stall.unproven": "Server frozen for {seconds} s: most likely {where} held up everything else",
   "activity.stall.system": "Server frozen for {seconds} s: the computer did not let LocaLM run ({where})",
-  "activity.stall.idle": "Server frozen for {seconds} s: none of its own code was running ({where})",
+  "activity.stall.idle": "Server frozen for {seconds} s: none of LocaLM's own code ran during that time ({where})",
   "activity.stall.unseen": "Server frozen for {seconds} s: what held it up could not be seen",
   "models.pull.disconnectedStatus": "connection lost - it may still be running",
   "models.pull.disconnectedToast":

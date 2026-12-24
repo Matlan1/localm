@@ -8,7 +8,7 @@
   "activity.stall.native": "Serveur bloqué {seconds} s : {where}, dans une bibliothèque de code, a bloqué tout le reste",
   "activity.stall.unproven": "Serveur bloqué {seconds} s : {where} a probablement bloqué tout le reste",
   "activity.stall.system": "Serveur bloqué {seconds} s : l'ordinateur n'a pas laissé LocaLM s'exécuter pendant ce temps ({where})",
-  "activity.stall.idle": "Serveur bloqué {seconds} s : rien de son propre code ne tournait ({where})",
+  "activity.stall.idle": "Serveur bloqué {seconds} s : pendant ce temps, aucun code de LocaLM lui-même n'a tourné ({where})",
   "activity.stall.unseen": "Serveur bloqué {seconds} s : impossible de voir ce qui l'a bloqué",
   "activity.stallPill": "Serveur bloqué",
   "activity.stallsHead": "Blocages récents du serveur",
