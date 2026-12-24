@@ -162,7 +162,8 @@ def test_facts_dropped_before_and_after_the_pass_are_added_up(store):
 
 def test_a_faded_fact_that_cannot_be_archived_is_not_called_over_the_limit(store):
     _fill(store, 3)
-    store.add(MemoryRecord(text="old", source="synth", importance=0.1, last_used=0.0))
+    store.add(MemoryRecord(text="old", source="synth", importance=0.1,
+                           last_used=NOW - 1000 * 86400))
     _block(store)
     res = run_consolidation(store, "User: hello", _no_facts, now=NOW)
     assert store.last_prune_kept == 1
