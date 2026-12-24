@@ -480,7 +480,8 @@ def test_no_update_begins_during_the_exchange(page, monkeypatch):
     monkeypatch.setattr(updater, "available", lambda: True)
     monkeypatch.setattr(updater, "check", lambda: {"newer": True, "asset": {"id": 5}})
     monkeypatch.setattr(updater_handoff, "prepare", prepare)
-    whole = TestClient(hs.create_app(None))
+    whole = hs.create_app(None)
+    whole = TestClient(whole, headers={"Authorization": f"Bearer {whole.state.shell_token}"})
     hs.card_restart.set()
     assert whole.post("/api/update/apply").status_code == 409 and begun == []
     hs.card_restart.clear()
