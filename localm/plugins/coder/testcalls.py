@@ -1,0 +1,494 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Shell commands that run a project's tests, and what such a run printed.
+
+:func:`runner_call` finds the test run in a typed command line: a runner called
+directly (``pytest``), through another program (``uv run pytest``, ``npx jest``),
+by a script of the project (``npm run test:unit``, ``make test``) or in a pipe.
+:func:`verdict` reads "passed" or "failed" from the result lines a runner
+prints, and :func:`never_started` tells a run that began no test.
+"""
+
+from __future__ import annotations
+
+import re
+import shutil
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from typing import NamedTuple, Optional
+
+from .testresults import _ANSI, test_program
+
+PASSED = "passed"
+RED = "failed"
+
+# A known runner called directly, or a python call of a script named like a test file.
+_PREFIX = r"[\"']?(?:[^\s\"']*[/\\])?"
+_PLAIN_RUNNER = re.compile(
+    r"^" + _PREFIX + r"(?:"
+    r"pytest|py\.test|tox|nosetests|ctest|rspec|phpunit"
+    r"|python[\d.]*(?:\.exe)?[\"']?\s+-m\s+(?:pytest|unittest|tox)"
+    r"|(?:npm|yarn|pnpm)(?:\.cmd)?\s+(?:run\s+)?test|npm\s+t"
+    r"|cargo\s+test|go\s+test|dotnet\s+test|mvn\s+test|gradle\s+test"
+    r")(?:\.exe)?(?=$|[\s\"'])", re.IGNORECASE)
+_PLAIN_SCRIPT = re.compile(
+    r"^" + _PREFIX + r"python[\d.]*(?:\.exe)?[\"']?\s+(?:-\w+\s+)*"
+    r"(?:[^\s\"']*[/\\])?(?:tests?|test_[^\s\"'/\\]*|[^\s\"'/\\]*_tests?)\.py"
+    r"(?=$|[\s\"'])", re.IGNORECASE)
+
+_QUOTED = r"\"[^\"]*\"|(?<!\w)'[^']*'"
+_PIECE = re.compile(
+    _QUOTED + r"|&&|\|\||[|;\r\n]|(?:[^\"'|;&\r\n]|(?<=[<>])&|&(?=>))+|[\"'&]")
+_WORD = re.compile(r"(?:[^\s\"']|" + _QUOTED + r"|[\"'])+")
+_ASSIGNMENT = re.compile(r"^[A-Za-z_]\w*=")
+_TEST_SCRIPT = re.compile(r"^(?:tests?|test_.*|.*_tests?)\.py$", re.IGNORECASE)
+_TEST_TASK = re.compile(r"^test(?:$|[:._-])", re.IGNORECASE)
+_STAYS_OPEN = re.compile(r"watch|(?:^|[:._-])(?:ui|servers?|serve|dev|start|debug|open)$",
+                         re.IGNORECASE)
+_WATCHES = re.compile(r"^--(?:watch|watchall|ui)(?:=(?!false).*)?$", re.IGNORECASE)
+
+# Programs that start the program named after them, with the word that must come
+# first (none when they start it straight away).
+_STARTERS: dict[str, frozenset] = {
+    **{n: frozenset({"run"}) for n in ("conda", "coverage", "hatch", "mamba", "micromamba",
+                                       "pdm", "pipenv", "pipx", "poetry", "rye", "uv")},
+    **{n: frozenset() for n in ("npx", "bunx", "pnpx", "uvx", "env", "cross-env", "time", "nice",
+                                "sudo", "winpty", "xvfb-run", "timeout", "nohup", "stdbuf",
+                                "ionice", "wsl")},
+    "npm": frozenset({"exec", "x"}), "pnpm": frozenset({"exec", "dlx"}),
+    "yarn": frozenset({"exec", "dlx"}), "bun": frozenset({"x"}),
+}
+_JS_MANAGERS = frozenset({"npm", "yarn", "pnpm", "bun", "deno"})
+_JS_RUNNERS = frozenset({"jest", "vitest", "mocha", "ava", "jasmine"})
+_RUNNERS = _JS_RUNNERS | {"pytest", "py.test", "tox", "nox", "nosetests", "nose2",
+                          "ctest", "rspec", "phpunit"}
+_MODULES = frozenset({"pytest", "unittest", "tox", "nox", "nose2"})
+_MAKES = frozenset({"make", "gmake", "mingw32-make", "just"})
+# Options whose next word is their value.
+_VALUE_OPTIONS = frozenset({
+    "--python", "--with", "--with-requirements", "--with-editable", "--group", "--extra",
+    "--only-group", "--no-group", "--package", "--project", "--directory", "--env-file",
+    "--index-url", "-p", "-n", "--name", "--prefix", "--filter", "--cwd", "--dir",
+    "--workspace", "-F", "-C", "-f", "-W", "-X", "--rcfile", "--source", "--omit",
+    "--include", "-u", "--import", "--require", "--loader", "--signal", "--kill-after",
+    "--spec", "--user", "--workdir", "--env"})
+# The same for one program, where the option takes no value elsewhere.
+_OWN_VALUE_OPTIONS = {"timeout": frozenset({"-s", "-k"}), "npm": frozenset({"-w"}),
+                      "wsl": frozenset({"-d", "--distribution", "--cd"}),
+                      "docker": frozenset({"-e", "-w", "-u"})}
+_SHELLS = {"bash": "-c", "sh": "-c", "zsh": "-c", "cmd": "/c", "powershell": "-command",
+           "pwsh": "-command"}
+# Programs that only name, print, fetch or install the words after them.
+_NAMES_ONLY = re.compile(
+    r"^\W*(?:echo|printf|cat|type|head|tail|less|grep|rg|findstr|find|ls|dir|which|where|git|sed|awk"
+    r"|pip3?|pipx\s+install|uv\s+(?:pip|add|remove|sync|lock)|(?:poetry|pdm|rye|hatch)\s+(?:add|remove|install)"
+    r"|conda\s+install|python[\d.]*\s+-m\s+pip|py\s+-m\s+pip|(?:npm|pnpm|yarn|bun)\s+(?:i|install|add|ci))"
+    r"(?:\.exe)?(?=\s|$)", re.IGNORECASE)
+_RUNS_ITS_ARGUMENTS = re.compile(
+    r"\s(?:-exec|-execdir|--exec|-x)[\s=]|\bbisect\s+run\s|\bforeach\s", re.IGNORECASE)
+_RUNNER_WORD = re.compile(r"pytest|unittest|npm test|cargo test|go test", re.IGNORECASE)
+_MAKE_VALUE_OPTIONS = frozenset({"-C", "--directory", "-f", "--file", "-I", "-o", "-W"})
+_MAKE_RUNS_NOTHING = frozenset({"-n", "--dry-run", "--just-print", "--recon", "-q", "--question",
+                                "-t", "--touch"})
+# Options with which a runner prints something and runs no test.
+_ASKS_ONLY = re.compile(
+    r"--(?:version|help|collect-only|co|fixtures|markers|setup-plan|listTests|list"
+    r"|showConfig|show-config|no-run)(?:=.*)?")
+
+
+_COMMAND_MAX = 32_768
+_PYTHON = re.compile(r"(?:python|pypy)[\d.]*|py")
+_ANY_SEPARATOR = re.compile(r"&&|\|\||[|;\r\n]")
+
+
+@dataclass(frozen=True)
+class RunnerCall:
+    """The test run in a command line. *runner* names what runs the tests
+    (``pytest``, ``jest``, ``npm test``, ``script tests.py``), *part* is the
+    piece of the command that starts it. *own_exit* is True when the exit code
+    of the command is the runner's, *plain* when the command is nothing but a
+    known runner called directly, after ``&&`` parts at most. *several* is True
+    when another part of the command runs tests too, *last* when no part follows
+    the run, *asks_only* when an option makes the runner print
+    something and run no test (``--version``, ``--collect-only``). *lead* is the first part of the command and *before* the
+    separators between it and the run."""
+    runner: str
+    part: str
+    own_exit: bool
+    plain: bool
+    several: bool = False
+    last: bool = True
+    asks_only: bool = False
+    lead: str = ""
+    before: tuple[str, ...] = ()
+
+
+def _split(command: str) -> tuple[list[str], list[str]]:
+    """``(parts, separators)`` of *command*, split at ``&&``, ``||``, ``|``,
+    ``;``, line breaks and a single ``&`` outside quotes. An ``&`` of a
+    redirect (``2>&1``) or at the start of a part stays in it."""
+    parts, separators = [""], []
+    for piece in _PIECE.findall(command):
+        if piece in ("&&", "||", "|", ";", "\r", "\n") or (piece == "&" and parts[-1].strip()):
+            separators.append(piece)
+            parts.append("")
+        else:
+            parts[-1] += piece
+    return [p.strip() for p in parts], separators
+
+
+def _name(word: str) -> str:
+    """The program *word* names: its file name in lower case, without quotes
+    and without the suffix of a Windows program."""
+    bare = word.strip("\"'").replace("\\", "/").rsplit("/", 1)[-1].lower()
+    return re.sub(r"\.(?:exe|cmd|bat|ps1)$", "", bare)
+
+
+def _skip_options(words: list[str], program: str = "") -> list[str]:
+    """*words*, the arguments of *program*, from the first one that is no option
+    and no option's value."""
+    own = _OWN_VALUE_OPTIONS.get(program, frozenset())
+    i = 0
+    while i < len(words) and words[i].startswith("-"):
+        if words[i] == "--":
+            return words[i + 1:]
+        takes = words[i] in own or (words[i] in _VALUE_OPTIONS and program != "time")
+        i += 2 if takes else 1
+    return words[i:]
+
+
+def _python_runner(words: list[str]) -> Optional[str]:
+    """The runner of a python call with the arguments *words*."""
+    i = 0
+    while i < len(words) and words[i].startswith("-"):
+        if words[i] == "-m":
+            module = words[i + 1] if i + 1 < len(words) else ""
+            return module if module in _MODULES else None
+        if words[i] == "-c":
+            return None
+        i += 2 if words[i] in _VALUE_OPTIONS else 1
+    if i >= len(words):
+        return None
+    script = _name(words[i])
+    if script == "manage.py":
+        return "manage.py test" if words[i + 1:i + 2] == ["test"] else None
+    return f"script {script}" if _TEST_SCRIPT.match(script) else None
+
+
+def _task_runner(manager: str, words: list[str]) -> Optional[str]:
+    """The test script a JavaScript package *manager* runs with *words*."""
+    words = _skip_options(words, manager)
+    if words[:1] in (["run"], ["run-script"]):
+        words = _skip_options(words[1:])
+    task = words[0].strip("\"'") if words else ""
+    if manager == "npm" and task in ("t", "tst"):
+        task = "test"
+    return f"{manager} {task}" if _TEST_TASK.match(task) and not _STAYS_OPEN.search(task) else None
+
+
+def _make_runner(name: str, words: list[str]) -> Optional[str]:
+    """The test target the make program *name* builds with *words*."""
+    if _MAKE_RUNS_NOTHING & set(words):
+        return None
+    targets, skip = [], False
+    for word in words:
+        if not skip and not word.startswith("-"):
+            targets.append(word)
+        skip = not skip and word in _MAKE_VALUE_OPTIONS
+    return f"{name} test" if {"test", "tests", "check"} & set(targets) else None
+
+
+def _direct_runner(words: list[str]) -> Optional[str]:
+    """What runs the tests when the program *words* starts with is the runner
+    itself, None when it is no test run or one that stays open and watches."""
+    if not words:
+        return None
+    name, rest = _name(words[0]), words[1:]
+    if any(_WATCHES.match(w) for w in rest):
+        return None
+    if _PYTHON.fullmatch(name):
+        return _python_runner(rest)
+    if name in _JS_MANAGERS:
+        after = _skip_options(rest)
+        if name in ("yarn", "pnpm") and after and _name(after[0]) in _JS_RUNNERS:
+            return _direct_runner(after)
+        return _task_runner(name, rest)
+    if name in _RUNNERS:
+        stays = rest[:1] in (["watch"], ["dev"]) or (name in _JS_RUNNERS and "-w" in rest)
+        return None if stays else name
+    if name == "node":
+        options = rest[:len(rest) - len(_skip_options(rest))]
+        return "node --test" if "--test" in options else None
+    if name == "playwright" and rest[:1] == ["test"] or name == "cypress" and rest[:1] == ["run"]:
+        return name
+    if name in _MAKES:
+        return _make_runner(name, rest)
+    return test_program(" ".join(words))
+
+
+def _shell_text(name: str, words: list[str]) -> str:
+    """The command line the shell *name* is given in *words*, "" for none."""
+    for i, word in enumerate(words[:-1]):
+        flag = word.lower()
+        if _SHELLS[name] == "-c":
+            gives = re.fullmatch(r"-\w*c", flag)
+        elif _SHELLS[name] == "-command":
+            gives = re.fullmatch(r"-c[a-z]*", flag) and "-command".startswith(flag)
+        else:
+            gives = flag == _SHELLS[name]
+        if gives:
+            text = words[i + 1] if words[i + 1][:1] in "\"'" else " ".join(words[i + 1:])
+            return text.strip("\"'")
+    return ""
+
+
+def _started_program(words: list[str]) -> Optional[list[str]]:
+    """The command that the program *words* starts with runs in its turn, None
+    when it runs none (``uv run pytest`` runs ``pytest``)."""
+    name, rest = _name(words[0]), words[1:]
+    after = _skip_options(rest, name)
+    if name == "docker":
+        after = _skip_options(after[1:], name) if after[:1] == ["compose"] else after
+        return _skip_options(after[1:], name)[1:] if after[:1] in (["exec"], ["run"]) else None
+    if name == "uv" and after[:2] == ["tool", "run"]:
+        return _skip_options(after[2:])
+    if _PYTHON.fullmatch(name) and "-m" in rest[:-1] and rest[rest.index("-m") + 1] == "coverage":
+        return ["coverage", *rest[rest.index("-m") + 2:]]
+    if name in _STARTERS:
+        if not _STARTERS[name]:
+            return after[1:] if name == "timeout" else after
+        if after and after[0] in _STARTERS[name]:
+            return ["python", *after[1:]] if name == "coverage" else _skip_options(after[1:])
+    if "--" in rest and _direct_runner(words) is None and not _NAMES_ONLY.match(name) \
+            and name not in _JS_MANAGERS and name not in _MAKES:
+        return rest[rest.index("--") + 1:]
+    return None
+
+
+def _known_runner(part: str) -> bool:
+    """True when *part* starts with a known runner or a test script."""
+    return bool(_PLAIN_RUNNER.match(part) or _PLAIN_SCRIPT.match(part) or test_program(part))
+
+
+class _Found(NamedTuple):
+    """A test run in one part of a command line (the fields of RunnerCall)."""
+    runner: str
+    own_exit: bool = False
+    several: bool = False
+    asks_only: bool = False
+
+
+def _part_call(part: str) -> Optional[_Found]:
+    """The test run in one part of a command line, also one inside the command a
+    shell is given there."""
+    bare = re.sub(r"^(?:&\s*|[({]\s*)+|\s*[)}]\s*$", "", part)
+    bare = re.sub(rf"({_QUOTED})|\s*(?:\d|&)?>.*$", lambda m: m.group(1) or "", bare)
+    words: Optional[list[str]] = _WORD.findall(bare)
+    while words:
+        if _ASSIGNMENT.match(words[0]):
+            words = words[1:]
+            continue
+        if _name(words[0]) in _SHELLS:
+            inner = runner_call(_shell_text(_name(words[0]), words[1:]))
+            if inner is not None:
+                return _Found(inner.runner, inner.own_exit, inner.several, inner.asks_only)
+            break
+        runner = _direct_runner(words)
+        if runner is not None:
+            asks = not runner.startswith("script ") and any(map(_ASKS_ONLY.fullmatch, words))
+            return _Found(runner, own_exit=True, asks_only=asks)
+        words = _started_program(words)
+    if _NAMES_ONLY.match(part) and not _RUNS_ITS_ARGUMENTS.search(part):
+        return None
+    for piece in _ANY_SEPARATOR.split(part):
+        if _known_runner(piece.strip()):
+            return _Found(_name(_WORD.findall(piece)[0]))
+    return None
+
+
+def _is_plain(command: str) -> bool:
+    """True when *command* has no pipe, ``;`` or line break, in quotes or not,
+    what follows its last ``&&`` starts with a known runner, and no ``&`` at its
+    end sends it to the background."""
+    return not any(c in command for c in "|;\r\n") and not (
+        command.endswith("&") and sys.platform != "win32") and _known_runner(
+        command.split("&&")[-1].strip())
+
+
+def runner_call(command: str) -> Optional[RunnerCall]:
+    """The last test run in the shell *command*, None when it has none or is
+    longer than a shell takes."""
+    command = str(command or "").strip()
+    if len(command) > _COMMAND_MAX:
+        return None
+    parts, separators = _split(command)
+    found = [(i, call) for i, part in enumerate(parts) if (call := _part_call(part))]
+    if not found:
+        return None
+    at, (runner, own_exit, several, _asks) = found[-1]
+    last = at == len(parts) - 1
+    several = several or len(found) > 1
+    plain = _is_plain(command)
+    own_exit = plain or (own_exit and last and "||" not in separators
+                         and (not several or set(separators) <= {"&&"}))
+    return RunnerCall({"py.test": "pytest"}.get(runner, runner), parts[at], own_exit=own_exit,
+                      plain=plain, several=several, last=last,
+                      asks_only=all(call.asks_only for _i, call in found),
+                      lead=parts[0], before=tuple(separators[:at]))
+
+
+def is_test_command(command: str) -> bool:
+    """True when *command* runs tests and its exit code is the runner's: the
+    test run is its last part and no ``||`` stands in it."""
+    call = runner_call(command)
+    return call is not None and call.own_exit
+
+
+def runs_tests(command: str) -> bool:
+    """True when any part of the shell *command* runs tests, also when its exit
+    code need not be the runner's (``pytest | tail``)."""
+    return runner_call(command) is not None
+
+
+def may_run_tests(command: str) -> bool:
+    """True when *command* runs tests, or a part of it holds the name of a runner
+    and does more than print, fetch or install it or ask for its version."""
+    call = runner_call(command)
+    if call is not None and not call.asks_only:
+        return True
+    return any(
+        _RUNNER_WORD.search(part)
+        and (not _NAMES_ONLY.match(part) or _RUNS_ITS_ARGUMENTS.search(part))
+        and not ((found := _part_call(part)) and found.asks_only)
+        for part in _split(str(command or "")[:_COMMAND_MAX])[0])
+
+
+# Result lines of pytest, unittest, jest, vitest, node:test, mocha, go and cargo.
+_RED_LINE = re.compile(
+    r"^(?:=*\s*(?:\d+ [a-z]+, ){0,8}[1-9]\d* (?:failed|errors?)\b.* in [\d.]+s\b.*"
+    r"|(?:FAILED|ERROR) \S+::\S.*|FAILED \((?:failures|errors)=.*\)"
+    r"|\s*Tests:?\s+(?:\d+ [a-z]+(?:, | \| )){0,8}[1-9]\d* failed\b.*"
+    r"|\S{1,4} fail [1-9]\d*|\s*[1-9]\d* failing|--- FAIL: .*|FAIL(?:\t.*)?"
+    r"|test result: FAILED\..*)\s*$")
+_GREEN_LINE = re.compile(
+    r"^(?:=*\s*(?:\d+ [a-z]+, ){0,8}[1-9]\d* passed\b.* in [\d.]+s\b.*"
+    r"|\s*Tests:?\s+(?:\d+ [a-z]+(?:, | \| )){0,8}[1-9]\d* passed\b.*"
+    r"|\S{1,4} pass [1-9]\d*|\s*[1-9]\d* passing\b.*|ok[ \t]+\S+[ \t]+(?:[\d.]+s|\(cached\)).*"
+    r"|test result: ok\. [1-9]\d* passed.*)\s*$")
+_UNITTEST_RAN = re.compile(r"^Ran [1-9]\d* tests? in ")
+_UNITTEST_OK = re.compile(r"^OK(?: \([^)]*\))?\s*$")
+_LINE_MAX = 500
+
+
+_PYTEST_TOTAL = re.compile(r"^=*\s*\d+ [a-z]+\b.* in [\d.]+s\b.*$")
+
+
+def verdict(text: str, runner: str = "") -> str:
+    """``failed`` when a result line of a test runner in *text* reports a
+    failure, ``passed`` when one reports passed tests and none a failure, ""
+    when *text* has no such line. For one run of the *runner* ``pytest`` the
+    last line with its totals decides, when there is one."""
+    if runner == "pytest":
+        totals = [line for line in _ANSI.sub("", text or "").splitlines()
+                  if len(line) <= _LINE_MAX and _PYTEST_TOTAL.match(line)]
+        text = totals[-1] if totals else text
+    green = ran = False
+    for line in _ANSI.sub("", text or "").splitlines():
+        if len(line) > _LINE_MAX:
+            continue
+        if _RED_LINE.match(line):
+            return RED
+        ran = ran or bool(_UNITTEST_RAN.match(line))
+        green = green or bool(_GREEN_LINE.match(line)) or (ran and bool(_UNITTEST_OK.match(line)))
+    return PASSED if green else ""
+
+
+# A message that a program does not exist is all that was printed when the output
+# has at most this many lines.
+_ONLY_A_MESSAGE = 5
+
+
+def _printed_lines(text: str) -> list[str]:
+    return [line.strip() for line in text.splitlines()
+            if line.strip() and line.strip() != "STDERR:"]
+
+
+def _said_not_started(call: RunnerCall, code: str, text: str) -> bool:
+    """True when *text* holds the message with which *call*'s own runner, the
+    program that starts it in ``call.part`` or the shell reports that no test was
+    started."""
+    if call.runner == "pytest" and (code == "5" or code == "4" and re.search(
+            r"^ERROR: (?:usage: |file or directory not found: )", text, re.MULTILINE)):
+        return "INTERNALERROR" not in text
+    program = re.escape(call.runner.split()[0])
+    names = {_name(w) for w in re.split(r"[\s\"']+", call.part) if w}
+    starters = names & set(_STARTERS)
+    named = "(?:" + "|".join(
+        [program, *(re.escape(n) for n in sorted(starters | {_name(call.part.split()[0])}))]) + ")"
+    patterns = [
+        rf"^{named} ?: [\s\S]{{0,2000}}?(?:PSSecurityException|CommandNotFoundException)",
+        rf"^{named}: (?:The term '{named}' is not recognized|File .* cannot be loaded)"]
+    if call.runner.startswith("npm ") and not re.search(r"^> ", text, re.MULTILINE):
+        patterns.append(
+            rf"^npm (?:error|ERR!) Missing script: \"?{re.escape(call.runner[4:])}\"?\s*$")
+    if "npx" in names or re.search(r"\bnpm\s+(?:exec|x)\b", call.part):
+        patterns.append(r"^npm (?:error|ERR!) could not determine executable to run")
+    if len(_printed_lines(text)) <= _ONLY_A_MESSAGE:
+        patterns += [
+            rf"^(?!\w*Error\b).*: No module named {program}\s*$",
+            rf"^(?:error: )?Failed to spawn: `{program}`", rf"^Command not found: {named}\s*$",
+            rf"^(?:\S+: )?(?:(?:line )?\d+: )?{named}: (?:command )?not found\s*$",
+            rf"^'\"?{named}\"?' is not recognized as an internal or external command",
+            rf"^{program}: .*No rule to make target ['`]?(?:tests?|check)\b"]
+    return any(re.search(pattern, text, re.MULTILINE) for pattern in patterns)
+
+
+def _folder_missing(call: RunnerCall, cwd: Path) -> bool:
+    """True when the command starts with ``cd`` into a folder that does not
+    exist and only ``&&`` joins it to the test run."""
+    words = [w for w in _WORD.findall(call.lead) if w.lower() != "/d"]
+    if not call.before or len(words) != 2 or words[0].lower() not in ("cd", "chdir", "pushd"):
+        return False
+    folder = words[1].strip("\"'")
+    return not re.search(r"[~$%*?`\[{]|^-$", folder) and not (cwd / folder).is_dir()
+
+
+def _cmd_named_a_word(call: RunnerCall, code: str, line: str) -> bool:
+    """True when the command ended with cmd.exe's code for a program it does not
+    find and *line* quotes the word the command or the test run in it starts
+    with, which is no program on the PATH and no cmd.exe command, as cmd.exe does for a program it does not find (``CI`` for
+    ``CI=true npm test``)."""
+    if code not in ("1", "9009") or line.startswith("ERROR:"):
+        return False
+    words = [(_WORD.findall(part) or [""])[0].strip("\"'").lower()
+             for part in (call.lead, call.part)]
+    from .verify import _SHELL_BUILTINS
+    quoted = [q.lower() for q in re.findall(r"[\"']([^\"']+)[\"']", line)]
+    return any(word.startswith(q) and word[len(q):len(q) + 1] in ("", "=", "/", "\\", ";")
+               and q not in _SHELL_BUILTINS - {"export", "source", "."} and shutil.which(q) is None
+               for word in words if word for q in quoted)
+
+
+def cut_off_before(call: RunnerCall) -> bool:
+    """True when a ``;`` stands before the test run *call* and the shell is
+    cmd.exe, which takes it and all after it for arguments of the first part."""
+    return sys.platform == "win32" and ";" in call.before
+
+
+def never_started(call: RunnerCall, code: str, text: str, cwd: Optional[Path] = None) -> bool:
+    """True when the test run *call*, which ended with exit *code* and printed
+    *text*, began no test: its runner or script does not exist, an option or a
+    path is wrong, nothing was collected, or the shell ended the command before
+    it. False when *text* has a result line (:func:`verdict`). *cwd* is the
+    folder a ``cd`` at the start of the command is looked up in."""
+    text = _ANSI.sub("", text or "")
+    if verdict(text):
+        return False
+    if cut_off_before(call) or _said_not_started(call, code, text):
+        return True
+    lines = _printed_lines(text)
+    if not set(call.before) <= {"&&"} or not 0 < len(lines) <= _ONLY_A_MESSAGE:
+        return False
+    if sys.platform == "win32" and _cmd_named_a_word(call, code, lines[0]):
+        return True
+    return cwd is not None and _folder_missing(call, Path(cwd))

@@ -287,6 +287,8 @@ def _started(tmp_path, monkeypatch, **kwargs):
 
 
 def test_a_go_path_runs_what_it_names(tmp_path, monkeypatch):
+    tmp_path = tmp_path / "project"
+    tmp_path.mkdir()
     (tmp_path / "go.mod").write_text("module x\n")
     pkg = tmp_path / "pkg"
     pkg.mkdir()

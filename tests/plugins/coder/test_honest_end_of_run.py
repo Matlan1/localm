@@ -8,8 +8,9 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from localm.plugins.coder.agent.execution import is_test_command, read_test_run
+from localm.plugins.coder.agent.execution import read_test_run
 from localm.plugins.coder.agent.loop import acknowledges_failure, forbids_running_code
+from localm.plugins.coder.testcalls import is_test_command
 from localm.plugins.coder.tools import ToolResult
 from localm.plugins.coder.tools.shell import tool_run_tests
 

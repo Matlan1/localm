@@ -466,7 +466,8 @@ def tool_run_shell(
 
     from ..testresults import FAILED, NONE, english_env, read_tests, test_program
     env = english_env(command, env)
-    from ..testrunners import TEST_IDLE_TIMEOUT_S, is_test_command, runs_tests
+    from ..testcalls import is_test_command, runs_tests
+    from ..testrunners import TEST_IDLE_TIMEOUT_S
     idle = None
     defaulted = timeout is None
     if defaulted:
@@ -513,6 +514,7 @@ def tool_run_shell(
         summary=f"$ {command[:60]}  [{status}]",
         truncated=trunc,
         tests_state=state if said else "",
+        test_output=combined if runs_tests(command) else "",
     )
 
 
@@ -579,6 +581,14 @@ def _find_job(job_id: str, owner, host, *,
     return None, _job_not_found(registry, job_id, owner, host)
 
 
+def _job_text(out: str, err: str) -> str:
+    """What a job printed, its error output last under a line of its own."""
+    body = out.strip()
+    if err.strip():
+        body += ("\n" if body else "") + "STDERR:\n" + err.strip()
+    return body
+
+
 def _render_job(job) -> tuple[str, str, bool, dict]:
     """Render a job as ``(output, summary, truncated, status)`` for a ToolResult.
 
@@ -590,9 +600,7 @@ def _render_job(job) -> tuple[str, str, bool, dict]:
     st = job.status()
     out, err, dropped = job.output()
 
-    body = out.strip()
-    if err.strip():
-        body += ("\n" if body else "") + "STDERR:\n" + err.strip()
+    body = _job_text(out, err)
     if not body:
         body = "(no output yet)" if st["state"] == "running" else "(no output)"
     body, trunc = _truncate(body)
@@ -811,7 +819,15 @@ def tool_check_shell_job(cwd: Path, job_id: str, _owner: str | None = None,
         hint = sysprog.folder_hint(sysprog.quoted_names(output), getattr(job, "cwd", cwd))
         if hint:
             output += f"\n<note>{hint}</note>"
-    return ToolResult(ok=ok, output=output, summary=summary, truncated=trunc)
+    result = ToolResult(ok=ok, output=output, summary=summary, truncated=trunc)
+    from ..testcalls import runs_tests
+    command = str(st.get("label") or "")
+    if (st["state"] not in ("running", "killed") and runs_tests(command)
+            and (st["result"] or {}).get("exit_code") is not None):
+        out, err, _dropped = job.output()
+        result.test_command, result.test_output = command, _job_text(out, err)
+        result.test_started = float(st.get("started_at") or 0)
+    return result
 
 
 def tool_kill_shell_job(cwd: Path, job_id: str, _owner: str | None = None,
@@ -1488,6 +1504,7 @@ def _run_plan(cwd: Path, plan, path: str, extra_args: str, cancel) -> ToolResult
         truncated=trunc,
         tests_ran=status == "passed",
         tests_state=state if state in (NONE, FAILED) else "",
+        test_output="\n\n".join(outputs),
     )
 
 
@@ -1747,4 +1764,5 @@ def tool_run_tests(
         truncated=trunc,
         tests_ran=status == "passed",
         tests_state=state if state == NONE else "",
+        test_output=combined,
     )

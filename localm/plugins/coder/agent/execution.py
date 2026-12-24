@@ -40,7 +40,8 @@ from ..confirm import consume_unanswered, invoke_confirm
 from .. import data_guard, shell_guard
 from ..parser import ToolCall
 from ..testresults import FAILED, NONE
-from ..testrunners import is_test_command
+from ..testcalls import (
+    PASSED, RED, RunnerCall, cut_off_before, may_run_tests, never_started, runner_call, verdict)
 from ..tools import ToolResult
 from ..tools.base import restricted_write_refusal
 from ..tools.diagnostics import DIAGNOSED_TOOLS
@@ -55,7 +56,7 @@ from .constants import (
     _SHELL_EXEC_TOOLS, _SHELL_GUARDED_TOOLS, _SKILL_STATE_TOOLS,
     _CANCELLABLE_SUBPROCESS_TOOLS,
     _SHELL_UNSCOPED_TOOLS,
-    _TEST_COMMAND_MARKERS, _TODO_TOOLS, _UNCHANGED_READ_RESEND_TOKENS,
+    _TODO_TOOLS, _UNCHANGED_READ_RESEND_TOKENS,
     _UNDOABLE_TOOLS, _call_target_paths,
     _WRITE_LOOP_FIRE, _WRITE_LOOP_HARD, _WRITE_LOOP_NEW_METHOD_FIRE, _WRITE_LOOP_TOOLS,
     _WRITE_LOOP_WINDOW,
@@ -151,14 +152,40 @@ if TYPE_CHECKING:
 
 
 _RE_EXIT_CODE = re.compile(r"<exit_code>\s*(-?\d+)\s*</exit_code>")
+_RE_RUNNER = re.compile(r"<runner>([^<]*)</runner>")
 _RE_RUN_STATUS = re.compile(r"<status>([^<]*)</status>")
 
 
-def read_test_run(tool: str, command: str, result) -> Optional[dict]:
+def _shell_test_run(call: RunnerCall, code: str, text: str, cwd) -> Optional[dict]:
+    """:func:`read_test_run` for the test run *call* of a shell command that
+    ended with exit *code* and printed *text*. The exit code counts when it is
+    the runner's, else the result lines in *text*; of several test runs only a
+    failure. A run with an option that runs no test says nothing."""
+    if call.asks_only or (cut_off_before(call) and not verdict(text)):
+        return None
+    said = verdict(text, "" if call.several else call.runner)
+    if call.own_exit and (call.last or not said):
+        if code == "0":
+            return {"state": "passed", "detail": ""}
+        return (None if never_started(call, code, text, cwd)
+                else {"state": "failed", "detail": f"exit {code}"})
+    if not said or (said == PASSED and call.several):
+        return None
+    if said == RED and code != "0":
+        return {"state": said, "detail": f"exit {code}"}
+    return {"state": said, "detail": "", **({"counts": False} if said == RED else {})}
+
+
+def read_test_run(tool: str, command: str, result, cwd=None) -> Optional[dict]:
     """What one finished call says about the project's tests, as
     ``{"state": "passed" | "failed" | "did not finish", "detail": str}``, or
     None when the call is not a test run, its result cannot be read, or no
-    test ran (``ToolResult.tests_state``)."""
+    test ran (``ToolResult.tests_state``, ``testcalls.never_started``).
+
+    A failed run also has ``"counts": False`` when it is not run_tests and its
+    command is more than a known runner called directly
+    (``RunnerCall.plain``), it ended with exit code 0 and only its result lines say
+    so, or it is a background job: it is recorded and not held against the answer."""
     if result.tests_state == NONE:
         return None
     if result.tests_state == FAILED:
@@ -171,16 +198,24 @@ def read_test_run(tool: str, command: str, result) -> Optional[dict]:
             if text.startswith("passed"):
                 return {"state": "passed", "detail": ""}
             if text.startswith("failed"):
+                label, code = _RE_RUNNER.search(output), re.search(r"\(exit (-?\d+)\)", text)
+                call = runner_call(label.group(1)) if label else None
+                if call and code and result.test_output and never_started(
+                        call, code.group(1), result.test_output):
+                    return None
                 return {"state": "failed",
                         "detail": text[len("failed"):].strip(" ()")}
             return ({"state": "failed", "detail": text} if not result.ok
                     else None)
-    elif tool == "run_shell" and is_test_command(command):
+    elif tool in ("run_shell", "check_shell_job") and (call := runner_call(command)):
         code = _RE_EXIT_CODE.search(result.output or "")
         if code is not None:
-            if code.group(1) == "0":
-                return {"state": "passed", "detail": ""}
-            return {"state": "failed", "detail": f"exit {code.group(1)}"}
+            run = _shell_test_run(call, code.group(1), result.test_output or result.output, cwd)
+            if run and run["state"] == RED and (tool != "run_shell" or not call.plain):
+                run["counts"] = False
+            return run
+        if not call.own_exit:
+            return None
     else:
         return None
     head = (result.output or "").lstrip()
@@ -380,6 +415,10 @@ class _ExecutionMixin:
         cwd: Path
         restricted: bool
         _session_tests: Any
+        _last_test_run: Optional[dict]
+        _last_test_runner: str
+        _last_test_run_at: float
+        _test_jobs_read: set[str]
         language_context: Any
         def _build_messages(self) -> list[dict]: ...
         @staticmethod
@@ -1759,11 +1798,7 @@ class _ExecutionMixin:
         elif call.name == "read_file" and result.ok:
             self._files_read.add(str(call.args.get("path", "")).replace("\\", "/"))
             result = self._unchanged_read(call, result)
-        if call.name in ("run_tests", "run_shell"):
-            run = read_test_run(call.name, str(call.args.get("command", "")), result)
-            if run is not None:
-                self._last_test_run = run
-                self._session_tests.record(call.name, call.args, run, result.output or "")
+        self._note_test_run(call, result)
 
         if call.name in _LANGUAGE_NOTE_TOOLS and result.ok:
             result = self._with_language_note(call, result)
@@ -2637,6 +2672,45 @@ class _ExecutionMixin:
         if fire or total >= _WRITE_LOOP_HARD:
             self._abort_write_loop = (path, anchor, len(same), len(window))
 
+    def _note_test_run(self, call: ToolCall, result: ToolResult) -> None:
+        """Record the test run *call* was, if any (``read_test_run``): as the
+        last test run and in the run's own tests. A run that does not count
+        leaves a last run that failed and counts in place, unless it passed with
+        the same runner and its result line says so; without that line a passed
+        one is not taken into the run's own tests. A finished background job is
+        taken in once and not in the run's own tests. It becomes the last run
+        when there is none, or when it failed and started after that one."""
+        if call.name not in ("run_tests", "run_shell", "check_shell_job"):
+            return
+        command = str(call.args.get("command", ""))
+        if call.name == "check_shell_job":
+            command, job = result.test_command, str(call.args.get("job_id", ""))
+            if not command or job in self._test_jobs_read:
+                return
+            self._test_jobs_read.add(job)
+        run = read_test_run(call.name, command, result, self.cwd)
+        if run is None:
+            return
+        typed = runner_call(command)
+        label = _RE_RUNNER.search(result.output or "")
+        runner = typed.runner if typed else label.group(1) if label else ""
+        text = result.test_output or result.output or ""
+        counts = run.get("counts", True) and (call.name == "run_tests" or (
+            call.name == "run_shell" and typed is not None and typed.plain))
+        proven = run["state"] == "passed" and (counts or verdict(text) == PASSED)
+        last = self._last_test_run
+        holds = last and last["state"] == "failed" and last.get("counts", True)
+        if call.name == "check_shell_job":
+            taken = not last or (run["state"] == "failed" and not holds
+                                 and result.test_started > self._last_test_run_at)
+        else:
+            taken = counts or not holds or (proven and runner == self._last_test_runner)
+        if taken:
+            self._last_test_run, self._last_test_runner = run, runner
+            self._last_test_run_at = time.time()
+        if call.name != "check_shell_job" and (proven or run["state"] != "passed"):
+            self._session_tests.record(call.name, call.args, run, result.output or "", text)
+
     def _post_tool_success(self, call: ToolCall, result: ToolResult,
                            snapshots: dict[str, bytes | None]) -> None:
         """Post-success bookkeeping split out of _execute_tool: record changed
@@ -2661,9 +2735,8 @@ class _ExecutionMixin:
                         self._unverified_writes.add(path_arg)
             elif call.name == "run_tests" and result.tests_ran:
                 self._writes_were_tested()
-            elif call.name == "run_shell":
-                cmd = str(call.args.get("command", "")).lower()
-                if not result.tests_state and any(m in cmd for m in _TEST_COMMAND_MARKERS):
+            elif call.name == "run_shell" and not result.tests_state:
+                if may_run_tests(str(call.args.get("command", ""))):
                     self._writes_were_tested()
 
         # search_replace: tracked from its OWN result.changes (populated by the
