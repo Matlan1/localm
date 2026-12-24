@@ -33,7 +33,7 @@ from localm.plugins.builtin.coder.plug import (
     _resolve_backend,
     _url_leaves_machine,
 )
-from localm.plugins.coder.providers import OWNER
+from localm.plugins.coder.providers import Payer
 
 pytestmark = pytest.mark.usefixtures("close_coder_sessions")
 
@@ -110,7 +110,7 @@ def _req(**kw):
 def _resolve(req, *, restricted=False, session_mode="privacy"):
     return _resolve_backend(req, self_url="http://127.0.0.1:9/v1",
                             model_name="local-model", restricted=restricted,
-                            session_mode=session_mode, payer=OWNER)
+                            session_mode=session_mode, payer=Payer(page=True))
 
 
 def _no_netpolicy(monkeypatch):
