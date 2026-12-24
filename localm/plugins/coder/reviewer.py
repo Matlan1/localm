@@ -24,8 +24,12 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Optional
 
 from localm.textguard import compose, untrusted_span
+
+if TYPE_CHECKING:
+    from .providers import Payer
 
 # Cap on the diff handed to the reviewer.
 _MAX_DIFF_CHARS = 12_000
@@ -261,7 +265,7 @@ def _is_privacy(mode) -> bool:
 
 
 def reviewer_for_agent(agent_backend, mode, restricted: bool, force: bool = False,
-                       warn=None):
+                       warn=None, *, payer: Optional[Payer] = None):
     """Build the Reviewer for an Agent, or None when review is off / not allowed.
 
     Config (global config.py):
@@ -286,6 +290,10 @@ def reviewer_for_agent(agent_backend, mode, restricted: bool, force: bool = Fals
     on-demand review request (e.g. the REPL's ``/review`` command). Every other
     gate below - restricted session, privacy-mode network fallback - still
     applies regardless of *force*.
+
+    A cloud reviewer spends *payer*'s money with *payer*'s key. Without a
+    payer, or without a key that payer may use, it falls back to the local
+    same-model reviewer with a warning.
 
     *warn* receives every fallback warning (default: ``display.print_warning``).
     """
@@ -344,6 +352,7 @@ def reviewer_for_agent(agent_backend, mode, restricted: bool, force: bool = Fals
                     "privacy mode: skipping the cloud reviewer "
                     f"('{low}') and reviewing with the local model instead.")
                 return _local_same_model()
+            from .providers import PROVIDERS, saved_key
             from .backends.http import (
                 ANTHROPIC_BASE_URL,
                 OPENAI_BASE_URL,
@@ -359,8 +368,18 @@ def reviewer_for_agent(agent_backend, mode, restricted: bool, force: bool = Fals
                 return _local_same_model()
             factory = (make_openai_backend if low == "openai"
                        else make_anthropic_backend)
+            key = None if payer is None else saved_key(low, payer)
+            if key is None or not key():
+                label = PROVIDERS[low].label
+                why = ("this run has no payer" if payer is None
+                       else f"no {label} API key is saved for this key, and it may "
+                            "not use the owner's" if not payer.may_use_owner_keys()
+                       else f"no {label} API key is saved or set")
+                print_warning(f"The {label} reviewer was skipped: {why}. "
+                              "Reviewing with the local model instead.")
+                return _local_same_model()
             b = factory(model=rmodel or None, pinned=True,
-                        gate_mode=_gate_mode(mode))
+                        gate_mode=_gate_mode(mode), api_key=key)
             return Reviewer(b, heterogeneous=True)
 
         if low.startswith("http://") or low.startswith("https://"):

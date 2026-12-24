@@ -253,7 +253,7 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
             raise HTTPException(409, f"The model file cannot be read: {e}") from e
         if ack is None:
             raise HTTPException(409, "This model has no current integrity finding to keep; "
-                                     "scan it again (localm scan).")
+                                     "run the model scan again.")
         return {"status": "kept", "model": req.model, "acknowledged_at": ack["at"]}
 
     @app.post("/api/models/adapters/attach", dependencies=[Depends(require_scope(scopes.MODELS_WRITE))])

@@ -38,6 +38,7 @@ from ..diffutil import (
 )
 from ..confirm import consume_unanswered, invoke_confirm
 from .. import data_guard, shell_guard
+from ..providers import in_payers_environment
 from ..parser import ToolCall
 from ..testresults import FAILED, NONE
 from ..testcalls import (
@@ -1013,6 +1014,7 @@ class _ExecutionMixin:
         from localm.textguard import compose
         return _replace(result, output=compose(result.output, "\n", "\n".join(notes)))
 
+    @in_payers_environment
     def _execute_tool(self, call: ToolCall, interactive: bool) -> ToolResult:
         previous = getattr(_CALL_CONTEXT, "call_id", None)
         previous_audit = getattr(_CALL_CONTEXT, "audit", None)

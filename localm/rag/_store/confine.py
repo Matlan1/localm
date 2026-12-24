@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import functools
 import os
 from pathlib import Path
 from typing import Optional
@@ -10,7 +11,9 @@ from typing import Optional
 from localm.pathsafe import (is_mapped_network_drive, is_unc_or_device_path,
                              resolve_keeping_mapped_drive)
 
-from ..extract import SECRET_SUFFIXES, is_secret_index_name
+from localm.rag import store as _st
+
+from ..extract import is_secret_index_name
 
 
 # Third-party credential/secret folders that are never indexed, even when they
@@ -29,6 +32,45 @@ def is_credential_path(p) -> bool:
     """True when any component of *p* names a third-party credential folder
     (``.ssh``, ``.aws``, ...), compared case-insensitively."""
     return any(part.lower() in _SENSITIVE_NAMES for part in Path(p).parts)
+
+
+@functools.lru_cache(maxsize=4096)
+def _is_folder(path: str, dev: int, ino: int) -> bool:
+    """Whether *path* is the folder with this device and file number."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return False
+    return (st.st_dev, st.st_ino) == (dev, ino)
+
+
+def below(path, folder) -> Optional[str]:
+    """*path* (resolved, or below no link) relative to *folder*, "" for the folder
+    itself, however the folder is spelled; None when it does not lie in it."""
+    try:
+        top = os.stat(folder)
+    except OSError:
+        return None
+    for d in (Path(path), *Path(path).parents):
+        if _is_folder(str(d), top.st_dev, top.st_ino):
+            rel = os.path.relpath(path, d)
+            return "" if rel == "." else rel
+    return None
+
+
+def is_own_secret(path) -> bool:
+    """Whether *path* is one of localm's own files with keys, settings or jobs in its
+    data folder (``models_folder.is_secret_entry``)."""
+    from localm.config import home_dir
+    from localm.models_folder import is_secret_entry
+    rel = below(path, home_dir())
+    return bool(rel) and is_secret_entry(rel)
+
+
+def in_index_dir(p) -> bool:
+    """Whether *p* (resolved, or below no link) is the folder that holds the
+    collections, or lies in it, however it is spelled."""
+    return below(p, _st.rag_dir()) is not None
 
 
 def _path_within(child: Path, parent: Path) -> bool:
@@ -63,8 +105,15 @@ class ConfinementError(ValueError):
 _INDEX_MODES = ("whitelist", "blacklist")
 
 
+def by_owner(policy: Optional[dict]) -> bool:
+    """Whether an index run under *policy* is the owner's own: the local command
+    line (no policy) or a policy made with ``indexing_policy(owner=True)``."""
+    return policy is None or bool(policy.get("owner"))
+
+
 def indexing_policy(cfg: Optional[dict] = None,
-                    key_roots: Optional[list] = None) -> dict:
+                    key_roots: Optional[list] = None, *,
+                    owner: bool = False) -> dict:
     """The current RAG indexing confinement policy, read from config.
 
     ``mode`` is ``whitelist`` (index only your home folder, the working directory,
@@ -84,6 +133,9 @@ def indexing_policy(cfg: Optional[dict] = None,
     directory, or the global ``rag_allowed_roots`` on top of it. The hard floor
     (credential folders, secret files, UNC/device paths) still applies underneath
     this exactly as it does for the global policy; only the whitelist SET changes.
+
+    *owner* marks the caller as the owner (``caller_is_operator``), who may name
+    a key or password file; for any other caller such a file is refused.
     """
     # Loaded once, before the key_roots branch, so a key-scoped caller also
     # reads the owner's allow_network_drives setting.
@@ -134,7 +186,7 @@ def indexing_policy(cfg: Optional[dict] = None,
                 continue
         return out
 
-    return {"mode": mode,
+    return {"mode": mode, **({"owner": True} if owner else {}),
             "allowed": _resolve("rag_allowed_roots"),
             "denied": _resolve("rag_denied_roots"),
             # confine_index_path applies this regardless of mode.
@@ -242,19 +294,21 @@ def confine_index_path(p, policy: Optional[dict] = None) -> Path:
     if policy is None:
         return rp
 
-    # --- API floor: refuse model-weight / binary / credential FILES (policy set) ---
-    # The same suffix + secret-name filter _expand applies to a folder walk,
-    # applied to explicit picks whenever a policy is present, and BEFORE the mode
-    # branches. Guarded on "not a directory" rather than is_file(): a directory
-    # merely NAMED like a secret stays walkable, and a path that does not exist
-    # is refused here too. The CLI (policy=None, returned above) does not apply it.
-    if not rp.is_dir() and (rp.suffix.lower() in SECRET_SUFFIXES
-                            or is_secret_index_name(rp.name)):
+    # A key or password FILE is refused for every caller but the owner, by name
+    # and BEFORE the mode branches. Guarded on "not a directory" rather than
+    # is_file(): a directory merely NAMED like a secret stays walkable, and a
+    # path that does not exist is refused here too.
+    if not by_owner(policy) and not rp.is_dir() and (
+            is_secret_index_name(rp.name) or is_secret_index_name(Path(p).name)
+            or is_own_secret(rp)):
         raise ConfinementError(
-            f"Refusing to index {rp.name}: key/credential material is not "
-            f"indexed through the API. Use the local CLI (`localm rag add`) if "
-            f"you really intend to.",
+            f"{rp.name} was not added: only the owner can add files that look "
+            f"like keys, passwords or certificates.",
             path=rp, reason="secret_file")
+    if not by_owner(policy) and in_index_dir(rp):
+        raise ConfinementError(
+            f"Only the owner can index the folder of the collections: {p}",
+            path=rp, reason="index_dir")
     # A non-secret binary/media file (UNINDEXABLE_SUFFIXES: .mp4, .db, .7z, model
     # weights, ...) does NOT raise here. _add_paths_locked reports it as an
     # individual per-file failure instead, still BEFORE reading the bytes.

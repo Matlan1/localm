@@ -160,6 +160,7 @@ def inherited_child_kwargs(
         parent=parent,
         mode=getattr(parent, "mode", _SessionMode.PRIVACY),
         restricted=getattr(parent, "restricted", False),
+        payer=getattr(parent, "payer", None),
         disabled_tools=getattr(parent, "disabled_tools", frozenset()),
         # A live SKILL.md allowed-tools restriction on the parent narrows the
         # child too, or a skill declaring spawn_agent would delegate its way out

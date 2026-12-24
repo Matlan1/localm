@@ -57,6 +57,23 @@ DATA_DIRS = frozenset({
 DATA_ENTRIES = frozenset({DATA_MARKER}) | DATA_FILES | DATA_DIRS
 _DATA_PATTERNS = ("comfy-launch-*.log", "comfy-launched-*.json")
 
+# The entries of the data folder that hold a key, the settings or the scheduled
+# jobs, and what each is.
+SECRET_ENTRIES: tuple[tuple[str, str], ...] = (
+    ("auth.key", "localm's owner API key"),
+    ("auth.json", "localm's API key store"),
+    ("auth.kdf.json", "localm's owner key records"),
+    ("sessions.json", "localm's browser session store"),
+    ("config.json", "localm's settings"),
+    ("config.json.bak", "localm's settings backup"),
+    ("model_source_credentials.json", "localm's model-source credentials"),
+    ("run", "localm's running-instance registry"),
+    ("tls/ca.key", "localm's local CA private key"),
+    ("tls/server.key", "localm's TLS server private key"),
+    ("coder-hook-trust.json", "localm's coder hook and MCP server trust store"),
+    ("jobs", "localm's scheduled jobs"),
+)
+
 # Files only a data folder localm has used holds.
 _USED = ("registry.json", "registry.json.bak", DATA_MARKER)
 # Names the system puts into a folder by itself, in lower case.
@@ -78,6 +95,29 @@ def is_data_entry(name: str) -> bool:
                 name.startswith(f + ".") and name.endswith(".tmp")):
             return True
     return False
+
+
+def is_secret_entry(rel: str) -> bool:
+    """Whether *rel*, a path below a data folder with either slash, is an entry of
+    SECRET_ENTRIES, lies in one, or is a copy localm writes beside such a file
+    (.bak, .tmp)."""
+    low = rel.replace("\\", "/").lower()
+    return any(low == name or low.startswith(name + "/")
+               or "." in name and low.startswith(name + ".") for name, _ in SECRET_ENTRIES)
+
+
+def secret_entries_in(names) -> set:
+    """Those of *names*, the file names of an archive, that ``is_secret_entry`` says
+    of a data folder in it: a folder with the marker, or with the settings and the
+    model list."""
+    folders: dict = {}
+    for name in names:
+        folder, slash, last = name.replace("\\", "/").rpartition("/")
+        folders.setdefault(folder + slash, set()).add(last)
+    homes = [f for f, held in folders.items()
+             if DATA_MARKER in held or {"config.json", "registry.json"} <= held]
+    return {n for n in names for h in homes
+            if n.replace("\\", "/").startswith(h) and is_secret_entry(n[len(h):])}
 
 
 # ---------------------------------------------------------------- whose folder

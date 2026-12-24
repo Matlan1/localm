@@ -62,7 +62,8 @@ def _assert_peek_matches_eager(base, name):
     byte."""
     eager = Collection(name, base=base)
     eager_stats = eager.stats()
-    eager_detail = {**eager_stats, "docs": eager.docs()}
+    eager_detail = eager.detail()
+    assert eager_detail == {**eager_stats, "docs": eager.docs(), "left_out": eager.left_out()}
 
     peeked_stats = Collection.peek_stats(name, base=base)
     peeked_detail = Collection.peek_detail(name, base=base)

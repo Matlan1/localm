@@ -20,6 +20,10 @@ permanent public record of what shipped and are never rewritten; the in-progress
 - A problem report after a failed setup now holds what the failed step printed,
   with your folder names, package-index addresses and account name removed, and
   `report-issue.bat` / `report-issue.sh` run by hand attaches it too.
+- Setup now says at the end which parts it finished without, and how to add them. With `setup.sh --yes`, a failed
+  step also says how to report it.
+- **The LocaLM keys you hand out no longer spend your Claude or OpenAI key on their own.** A new key may use them only when you tick "May use my Claude and OpenAI keys" (or pass `--allow-owner-provider-keys`) while creating it. Keys made before this update do not have that permission: whoever holds a full coder or admin key types their own provider key, and your `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` no longer reach the commands run for that key. This also covers admin keys, which can no longer work in your open Claude or OpenAI sessions, run your jobs that one of them reviews, or switch such a reviewer on.
+- The Coder tab and the cloud reviewer now use the Claude or OpenAI key you saved, then the environment variable. With no model named, the Coder tab asks for the provider's model, not your local one.
 
 ### Fixed
 
@@ -29,6 +33,10 @@ permanent public record of what shipped and are never rewritten; the in-progress
   package.
 - **The coder no longer says "tests passed" when no test ran.** Go, Cargo, Maven, Gradle, .NET, meson and CTest end without an error when a project has no tests or when the given name matches none, and the coder took that for a pass. It now says that no test ran and why, for `run_tests`, for a test command it types itself and for the check before it says done; the changed files stay listed as not tested. A result such a program repeats because nothing changed still counts as passed, and your own `--until` or `verify` command is judged by its exit code as before.
 - **`run_tests` with the path of a Rust or Go test runs that test.** A Rust file such as `tests/a.rs` was taken for a test name, so nothing ran, and a Go file or folder was refused by Go.
+- A problem report can be offered when `setup.sh` is started from outside its folder.
+- A plugin whose packages fail to install now shows the installer's own error instead of "No module named pip",
+  and names a command that retries it. On Linux, installing the ExLlama plugin's packages is no longer refused before
+  it starts.
 
 ## [0.3.7b1] - 2026-12-23
 

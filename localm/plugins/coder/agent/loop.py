@@ -28,6 +28,7 @@ from ..tools import ToolResult
 from ..backends.http import CoderServerError, CoderServerLostError
 from localm.inference.backends.base import ContextCapacityExceededError
 from ..audit import SessionMode
+from ..providers import in_payers_environment
 from .persistence import drop_created_and_deleted
 from . import cut_writes
 from .execution import _test_key, denied_test
@@ -1139,6 +1140,7 @@ class _LoopMixin:
         self._refused_tests = {}
         self._session_tests.reset()
 
+    @in_payers_environment
     def _loop(self, interactive: bool) -> str:
         """
         Agentic loop: call LLM → parse tool calls → execute → repeat.

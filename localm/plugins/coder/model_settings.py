@@ -17,18 +17,32 @@ KEYS = {"coder_anthropic_model": "anthropic", "coder_openai_model": "openai"}
 REVIEWER_KEY = "coder_reviewer_model"
 
 
+def _withheld(name: str) -> str:
+    """Why provider *name* is not asked with the owner's key here, or "" when it
+    may be."""
+    from localm.config import owner_keys_withheld
+    from .providers import PROVIDERS
+    if not owner_keys_withheld():
+        return ""
+    return f"this key may not use the owner's {PROVIDERS[name].label} API key"
+
+
 def _provider_backend(name: str,
-                      updates: Optional[dict] = None) -> Optional[HTTPBackend]:
+                      updates: Optional[dict] = None,
+                      page: bool = False) -> Optional[HTTPBackend]:
     """A backend for provider *name*, or None without a key. The key is the one
     *updates* is about to save, else the saved or environment one; a key
-    *updates* removes leaves the environment one. Raises as the off-machine gate
-    does."""
+    *updates* removes leaves the environment one. None too where the owner's
+    keys are withheld (``config.withheld_owner_keys``) and *updates* holds none.
+    Raises as the off-machine gate does."""
     from .backends.http import make_anthropic_backend, make_openai_backend
-    from .providers import PROVIDERS, saved_key
+    from .providers import PROVIDERS, Payer, saved_key
     factory = (make_openai_backend if name == "openai"
                else make_anthropic_backend)
     new = (updates or {}).get(PROVIDERS[name].credential_key)
-    backend = factory(api_key=saved_key(name) if new is None
+    if not str(new or "").strip() and _withheld(name):
+        return None
+    backend = factory(api_key=saved_key(name, Payer(page=page)) if new is None
                       else str(new).strip() or None, gate_mode=None)
     key = backend.provider_key_source()
     if key is None or key[1] is None:
@@ -65,11 +79,13 @@ def check_saved(updates: dict) -> tuple:
         if not model:
             continue
         try:
-            backend = _provider_backend(name, updates)
+            backend = _provider_backend(name, updates, page=True)
         except (OffMachineModelRefused, NetworkPolicyError) as e:
             warnings.append(f"{model} was not checked: {e}")
             continue
         if backend is None:
+            if _withheld(name):
+                warnings.append(f"{model} was not checked: {_withheld(name)}.")
             continue
         result = backend.provider_model_check(model)
         if result.found is False:
@@ -114,8 +130,9 @@ def _reviewer_offer() -> dict:
         from localm.config import load_registry
         return _offer(sorted(load_registry()))
     if low in ("openai", "anthropic"):
-        backend = _provider_backend(low)
-        return _listed(backend) if backend is not None else _offer([])
+        backend = _provider_backend(low, page=True)
+        return (_listed(backend) if backend is not None
+                else _offer([], _withheld(low)))
     if low.startswith(("http://", "https://")):
         return _served(target)
     return _offer([])
@@ -130,8 +147,9 @@ def suggestions(setting: str) -> dict:
         name = KEYS.get(setting)
         if name is None:
             return _offer([])
-        backend = _provider_backend(name)
-        return _listed(backend) if backend is not None else _offer([])
+        backend = _provider_backend(name, page=True)
+        return (_listed(backend) if backend is not None
+                else _offer([], _withheld(name)))
     except (OffMachineModelRefused, NetworkPolicyError) as e:
         return _offer([], str(e))
     except Exception as e:

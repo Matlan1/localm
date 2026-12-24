@@ -127,6 +127,7 @@ def test_review_builds_a_forced_reviewer_when_none_configured(
                return_value=scripted) as rfa:
         repl_mod._handle_command("/review", agent)
     rfa.assert_called_once_with(agent.backend, agent.mode, agent.restricted,
+                                payer=agent.payer,
                                 force=True)
     scripted.backend.chat.assert_called_once()
 

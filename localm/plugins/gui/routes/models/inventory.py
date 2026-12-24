@@ -203,7 +203,7 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
                     problem = _model_scan.problem_state(summary)
                     if problem is not None:
                         scan_problem[_n] = problem[0]
-                        warning = _model_scan.pick_warning(_e, p, _n)
+                        warning = _model_scan.pick_warning(_e, p, _n, page=True)
                         if warning:
                             load_warnings[_n] = warning
                 if p.suffix.lower() == ".gguf" and _repack.needs_conversion(p):

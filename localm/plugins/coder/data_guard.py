@@ -36,22 +36,10 @@ import os
 from pathlib import Path
 from typing import Iterable, Optional
 
+from localm.models_folder import SECRET_ENTRIES
+
 from . import shell_guard as _sg
 
-_FILE_LABELS: tuple[tuple[str, str], ...] = (
-    ("auth.key", "localm's owner API key"),
-    ("auth.json", "localm's API key store"),
-    ("auth.kdf.json", "localm's owner key records"),
-    ("sessions.json", "localm's browser session store"),
-    ("config.json", "localm's settings"),
-    ("config.json.bak", "localm's settings backup"),
-    ("model_source_credentials.json", "localm's model-source credentials"),
-    ("run", "localm's running-instance registry"),
-    ("tls/ca.key", "localm's local CA private key"),
-    ("tls/server.key", "localm's TLS server private key"),
-    ("coder-hook-trust.json", "localm's coder hook and MCP server trust store"),
-    ("jobs", "localm's scheduled jobs"),
-)
 _FOLDER_LABEL = "localm's data folder"
 
 _TREE_VERBS = _sg._SECRET_DELETERS | _sg._SECRET_DEST_WRITERS | _sg._SECRET_PERM_WRITERS
@@ -106,7 +94,7 @@ def protected_targets(home: Optional[Path] = None) -> Targets:
     out = Targets()
     out.folders = [_norm(b) for b in bases]
     for base in bases:
-        for name, label in _FILE_LABELS:
+        for name, label in SECRET_ENTRIES:
             out.append((_norm(base.rstrip("/") + "/" + name), label))
     return out
 

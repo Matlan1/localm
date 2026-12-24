@@ -978,10 +978,12 @@ export async function installModelPackages(name, btn) {
   else toast(t("models.packages.incomplete"), true);
 }
 
-export async function showModelDetail(name) {
+/** Opens the details of the model *name*, unless *wanted* says no once they are read. */
+export async function showModelDetail(name, wanted = () => true) {
   const r = await fetch(`/v1/models/${encodeURIComponent(name)}`, {
     headers: authHeaders() });
   const data = await r.json().catch(() => ({}));
+  if (!wanted()) return;
   if (!r.ok) { toast(data.detail || t("models.detail.lookupFailed"), true); return; }
   openModal(t("models.detail.title", { name }), (body) => {
     // Same three-state read as the list: `model_type` alone would render the
@@ -1160,21 +1162,39 @@ function integrityBadgeFor(m, always) {
   const badge = el("button", "job-state " + (d.state === "unsafe" ? "st-error" : "st-warn"), t(d.labelKey));
   badge.type = "button";
   badge.title = d.lines.join("\n") + "\n\n" + t(d.hintKey, d.vars);
-  badge.onclick = async () => {
-    const ok = await confirmDangerAsync(t("models.integrity.keepTitle", { name: m.name }),
-      d.lines.join("\n") + "\n\n" + t("models.integrity.keepMessage"),
-      t("models.integrity.keepConfirm"));
-    if (!ok) return;
+  badge.onclick = () => keepModelAsItIs(m.name);
+  return badge;
+}
+
+/** Show what the last scan of the model *name* found, ask whether to keep it as it is, and
+ *  keep it on a yes. */
+export async function keepModelAsItIs(name) {
+  try {
+    const now = await fetch(`/v1/models/${encodeURIComponent(name)}`, { headers: authHeaders() });
+    const model = await now.json().catch(() => ({}));
+    if (!now.ok) { toast(model.detail || t("models.detail.lookupFailed"), true); return; }
+    const d = integrityDescribe({ name, integrity: model.integrity });
+    if (!d || (d.state !== "unsafe" && d.state !== "check")) {
+      toast(t("models.integrity.nothingToKeep", { name }), true);
+      return;
+    }
+    if (!await confirmDangerAsync(t("models.integrity.keepTitle", { name }),
+      [d.lines.join("\n"), t("models.integrity.keepMessage"), t(d.state === "unsafe"
+        ? "settings.diagnostics.scanAdviceProblem" : "settings.diagnostics.scanAdviceCheck")].join("\n\n"),
+      t("models.integrity.keepConfirm"))) return;
     const r = await fetch("/api/models/integrity/keep", {
-      method: "POST", headers: authHeaders(), body: JSON.stringify({ model: m.name }),
+      method: "POST", headers: authHeaders(), body: JSON.stringify({ model: name }),
     });
     const data = await r.json().catch(() => ({}));
     if (!r.ok) { toast(data.detail || t("models.integrity.keepFailed"), true); return; }
-    toast(t("models.integrity.keptToast", { name: m.name }));
-    refreshModelsPage();
-  };
-  return badge;
+  } catch (e) {
+    toast(e.message, true);
+    return;
+  }
+  toast(t("models.integrity.keptToast", { name }));
+  refreshModelsPage();
 }
+window.keepModelAsItIs = keepModelAsItIs;
 
 /** A Convert button for a model llama.cpp cannot read until it is converted,
  *  or null for every other model. */
@@ -1207,6 +1227,25 @@ function scanDetailRow(name, integrity) {
   if (badge.tagName !== "BUTTON") row.appendChild(document.createTextNode(" " + t(d.labelKey)));
   for (const line of d.lines) row.appendChild(el("div", "sub", line));
   row.appendChild(el("div", "sub", t(d.hintKey, d.vars)));
+  if (!caps.modelScan) return row;
+  const again = el("button", "btn-secondary scan-again", t("settings.diagnostics.scanAgain"));
+  again.type = "button";
+  const open = () => row.isConnected && $("modal").style.display !== "none";
+  // Says that the *scan* runs, and shows the model anew after it.
+  const wait = async (scan) => {
+    const focused = document.activeElement === again;
+    await whileBusy(again, t("settings.diagnostics.scanRunning"), () => scan);
+    if (!open()) return;
+    await showModelDetail(name, open);
+    const next = $("modal-body").querySelector(".scan-again");
+    if (focused && next && document.activeElement === document.body) next.focus();
+  };
+  again.onclick = () => wait(window.scanModelAgain(name).then((error) => {
+    toast(error || t("settings.diagnostics.scanAgainDone", { name }), !!error);
+    refreshModelsPage();
+  }));
+  row.appendChild(again);
+  window.modelScanUnderWay().then((scan) => { if (scan && open() && !again.disabled) wait(scan.ended); });
   return row;
 }
 

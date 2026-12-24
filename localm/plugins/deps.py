@@ -14,6 +14,7 @@ real pip/uv output instead of being swallowed.
 
 from __future__ import annotations
 
+import importlib.util
 import re
 import subprocess
 import sys
@@ -216,13 +217,24 @@ def _unmet_dependencies(names: Iterable[str]) -> list:
     return unmet
 
 
+#: Said when there is neither uv nor pip to install with.
+NO_INSTALLER = ("Nothing was installed: uv, the installer localm uses, was not found. "
+                "Run setup again and pick install again / repair.")
+
+
+def _has_pip() -> bool:
+    """Whether pip can be imported by this interpreter."""
+    return importlib.util.find_spec("pip") is not None
+
+
 def _run_pip(reqs: list, *, on_progress: ProgressCb = None,
              extras: Optional[list] = None):
     """Install *reqs* into the CURRENT interpreter's environment. Tries ``uv pip
-    install`` (the uv :func:`localm.uv_tool.find_uv` finds, run by full path) first,
-    then ``pip``, streaming output to *on_progress*. Returns ``(ok,
-    combined_output)``. ``--python sys.executable`` pins uv to this venv
-    regardless of the ambient VIRTUAL_ENV.
+    install`` (the uv :func:`localm.uv_tool.own_uv` finds, run by full path) first,
+    then ``pip`` where this interpreter has it, streaming output to
+    *on_progress*. Returns ``(ok, combined_output)``; with neither, nothing runs
+    and the output is :data:`NO_INSTALLER`. ``--python sys.executable`` pins uv
+    to this venv regardless of the ambient VIRTUAL_ENV.
 
     Refuses, before anything runs, when the network policy refuses the package
     index (:func:`localm.pyinstall.check_network`). When *extras* are given, uv
@@ -244,7 +256,11 @@ def _run_pip(reqs: list, *, on_progress: ProgressCb = None,
         return False, str(e)
     env = config.contained_pip_env()
     root = uv_tool.install_root()
-    uv = uv_tool.find_uv(root)
+    uv = uv_tool.own_uv(root)
+    has_pip = _has_pip()
+    if not uv and not has_pip:
+        _emit(on_progress, NO_INSTALLER)
+        return False, NO_INSTALLER
     if extras and uv and pyinstall.lock_file(root) is not None:
         try:
             chosen = _locked_selection(uv, root, list(extras))
@@ -259,9 +275,10 @@ def _run_pip(reqs: list, *, on_progress: ProgressCb = None,
             req_file = Path(tmp) / "requirements.txt"
             req_file.write_text("".join(e.line() + "\n" for e in chosen), encoding="utf-8")
             hashed = ["--require-hashes", "--no-deps", "-r", str(req_file)]
-            ok, out = _run_attempts(
-                [[uv, "pip", "install", "--python", sys.executable, *hashed],
-                 selfcmd.module_argv("pip", "install", *hashed)], env, on_progress)
+            attempts = [[uv, "pip", "install", "--python", sys.executable, *hashed]]
+            if has_pip:
+                attempts.append(selfcmd.module_argv("pip", "install", *hashed))
+            ok, out = _run_attempts(attempts, env, on_progress)
         if ok:
             unmet = _unmet_dependencies(e.name for e in chosen)
             if unmet:
@@ -271,7 +288,7 @@ def _run_pip(reqs: list, *, on_progress: ProgressCb = None,
         return ok, out
     _emit(on_progress, f"No {pyinstall.LOCK_NAME} covers this install, so the package "
                        "files are not checked against known hashes.")
-    attempts = [selfcmd.module_argv("pip", "install", *reqs)]
+    attempts = [selfcmd.module_argv("pip", "install", *reqs)] if has_pip else []
     if uv:
         attempts.insert(0, [uv, "pip", "install", "--python", sys.executable, *reqs])
     else:
@@ -281,9 +298,11 @@ def _run_pip(reqs: list, *, on_progress: ProgressCb = None,
 
 def _run_attempts(attempts: list, env: dict, on_progress: ProgressCb):
     """Run each argv of *attempts* in turn until one exits 0, streaming its
-    output to *on_progress*. Returns ``(ok, output of the last attempt run)``;
-    a program that is not found moves on to the next."""
-    last = ""
+    output to *on_progress*. Returns ``(ok, output)``: of the attempt that
+    worked, or of the one that failed; when two failed, the last lines of both,
+    each named ``uv:`` or ``pip:``. A program that is not found moves on to the
+    next."""
+    failed: list = []
     for cmd in attempts:
         _emit(on_progress, "$ " + " ".join(cmd))
         try:
@@ -302,11 +321,13 @@ def _run_attempts(attempts: list, env: dict, on_progress: ProgressCb):
         out = "".join(lines)
         if proc.returncode == 0:
             return True, out
-        last = out
+        failed.append(("pip" if "-m" in cmd else "uv", out))
         # Keep the real failure for the caller instead of discarding it.
         logger.debug("%s install failed (rc=%s): %s", cmd[0], proc.returncode,
                      out[-2000:])
-    return False, last
+    if len(failed) > 1:
+        return False, "\n".join(f"{name}: {_tail(out)}" for name, out in failed)
+    return False, failed[0][1] if failed else ""
 
 
 def install_requirements(reqs: Iterable[str], *,
@@ -330,7 +351,8 @@ def install_requirements(reqs: Iterable[str], *,
     if not ok:
         res.ok = False
         res.failed = todo
-        res.error = _tail(out) or "installer not available (need uv or pip)"
+        # Room for the last lines of both installers.
+        res.error = _tail(out, 1300) or "installer not available (need uv or pip)"
         _emit(on_progress, "Install failed: " + res.error)
         return res
     still = missing_requirements(todo)

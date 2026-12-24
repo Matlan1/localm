@@ -155,6 +155,9 @@ _CODER_PLUGIN_ROUTES = {
     ('api', 'GET', '/api/coder/jobs'): ('scope:coder', '_require_coder_full'),
     ('api', 'GET', '/api/coder/languages'): ('scope:coder',),
     ('api', 'GET', '/api/coder/model-suggestions/{setting}'): ('scope:coder', '_require_owner'),
+    ('api', 'GET', '/api/coder/provider-keys'): ('scope:coder',),
+    ('api', 'PUT', '/api/coder/provider-keys/{provider}'): ('scope:coder',),
+    ('api', 'POST', '/api/coder/providers/{server}/models'): ('scope:coder',),
     ('api', 'POST', '/api/coder/languages/install-python'): ('scope:coder', '_require_owner'),
     ('api', 'POST', '/api/coder/languages/probe'): ('scope:coder',),
     ('api', 'POST', '/api/coder/jobs'): ('scope:coder', '_require_coder_full'),
@@ -286,6 +289,7 @@ _RAG_PLUGIN_ROUTES = {
     ('api', 'DELETE', '/api/rag/collections/{name}'): ('scope:rag',),
     ('api', 'GET', '/api/rag/collections/{name}'): ('scope:rag',),
     ('api', 'POST', '/api/rag/collections/{name}/add'): ('scope:rag',),
+    ('api', 'POST', '/api/rag/collections/{name}/look'): ('scope:rag',),
     ('api', 'POST', '/api/rag/collections/{name}/query'): ('scope:rag',),
     ('api', 'POST', '/api/rag/collections/{name}/reembed'): ('scope:rag',),
     ('api', 'POST', '/api/rag/collections/{name}/remove-doc'): ('scope:rag',),
@@ -359,6 +363,9 @@ _PLUGIN_TABLES = (
 _CODER_SAFE = {
     ("GET", "/api/coder/sessions"),
     ("POST", "/api/coder/sessions"),
+    ("GET", "/api/coder/provider-keys"),
+    ("PUT", "/api/coder/provider-keys/{provider}"),
+    ("POST", "/api/coder/providers/{server}/models"),
 }
 
 _CODER_ANSWERS_NON_OWNER_ITSELF = {

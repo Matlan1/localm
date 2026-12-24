@@ -1301,42 +1301,17 @@ class TestCliCredentialFloor:
 
 
 class TestRagAddRouteSecretFile:
-    def test_owner_explicit_secret_file_hard_blocked(self, rag_route_app):
+    def test_the_owner_adds_a_key_file_by_name(self, rag_route_app):
         app, home = rag_route_app
         docs = home / "kdocs"
         docs.mkdir()
-        pem = docs / "deploy.pem"               # inside the whitelist location...
-        pem.write_text(_PEM, encoding="utf-8")  # ...but a credential file
+        pem = docs / "deploy.pem"
+        pem.write_text(_PEM, encoding="utf-8")
         with TestClient(app) as client:
             client.post("/api/rag/collections", json={"name": "kb"})
             r = client.post("/api/rag/collections/kb/add",
                             json={"paths": [str(pem)], "embed": False})
-            assert r.status_code == 400, r.text   # hard block, never offered (409)
-            assert "deploy.pem" in r.text
-
-    def test_secret_content_not_retrievable_after_block(self, rag_route_app):
-        # End to end: a loopback/API caller cannot read a credential back out.
-        app, home = rag_route_app
-        docs = home / "kdocs"
-        docs.mkdir()
-        (docs / "notes.md").write_text("rocm gfx1030 dll", encoding="utf-8")
-        (docs / "secret.pem").write_text(_PEM, encoding="utf-8")
-        with TestClient(app) as client:
-            client.post("/api/rag/collections", json={"name": "kb"})
-            # The good doc indexes fine.
-            assert client.post("/api/rag/collections/kb/add",
-                               json={"paths": [str(docs / "notes.md")],
-                                     "embed": False}).status_code == 200
-            # The credential is refused up front.
-            assert client.post("/api/rag/collections/kb/add",
-                               json={"paths": [str(docs / "secret.pem")],
-                                     "embed": False}).status_code == 400
-            # ...and its contents are not retrievable.
-            q = client.post("/api/rag/collections/kb/query",
-                            json={"query": "SUPERSECRETKEYMATERIAL", "k": 5})
-            assert q.status_code == 200, q.text
-            blob = " ".join(h.get("text", "") for h in q.json()["hits"])
-            assert "SUPERSECRETKEYMATERIAL" not in blob
+            assert r.status_code == 200, r.text
 
     def test_scoped_key_also_blocked_from_secret_file(
             self, tmp_path, monkeypatch, tmp_path_factory):

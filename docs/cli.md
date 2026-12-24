@@ -580,14 +580,17 @@ actually uploaded.
 ## Knowledge (RAG)
 
 ```bash
-localm rag add NAME PATH... [--embed] [--force] [-y]   # index files/folders into a collection
+localm rag add NAME PATH... [--embed] [--force] [-y] [--key-files]   # index files/folders into a collection
                                  # (--force without --embed asks before dropping a collection's embeddings;
                                  # with no embedder reachable it stops, exit 1, and drops nothing)
                                  # (prints a count of skipped files and runtime folders, by reason;
                                  # exits 1 when a file failed or a file named on the command line
                                  # was not added, 0 when files found in a folder were only skipped)
+                                 # (files in a folder or an archive that look like keys, passwords or
+                                 # certificates are left out and listed; --key-files adds them)
 localm rag list                  # collections with doc/chunk counts
-localm rag docs NAME             # list a collection's documents: path, chunks, status
+localm rag docs NAME [--left-out]  # list a collection's documents: path, chunks, status
+                                 # (--left-out: what its folders hold that it does not, and why)
 localm rag query NAME "text" [--embed] [-k N] [--relevant-only] [--context "previous message"] [--rerank|--no-rerank]   # show the top matching excerpts (-k: how many, default 4)
                                  # (--relevant-only: only those over the chat's relevance floor;
                                  # --context: the previous chat message, searched together with a
@@ -915,6 +918,7 @@ localm key set KEY              # persist a specific owner key you provide (8+ c
 localm key clear [-y]           # remove every key, return to open mode (-y skips the confirmation, except for the last key, which needs a terminal and always asks)
 localm key create NAME --scope chat --scope rag   # mint a named key limited to those scopes (--scope/-s is required)
 localm key create NAME -s rag --fs-access host --rag-root D:\docs --expires-in 86400
+localm key create NAME -s coder:full --allow-privileged --allow-owner-provider-keys   # may use your Claude and OpenAI keys
 localm key list                 # list named keys (metadata only, never the secret)
 localm key rm KEY_ID [-y]       # revoke a named key by ID (-y skips the confirmation; the last key needs a terminal and always asks)
 localm key recover              # recover owner access after a lockout (run locally on the server machine): mints a new owner key, signs out browser sessions, leaves named keys working
@@ -931,6 +935,8 @@ Removing the last key (`key clear`, or `key rm` of the only key with no owner ke
 - `--expires-in SECONDS` - the key stops working this many seconds after creation. Omitted means it never expires.
 
 A scope is one of localm's own or the scope of an installed plugin; any other is refused and nothing is minted, so install a third-party plugin before making a key for it.
+
+`--allow-owner-provider-keys` lets the key's coder sessions and jobs use your Claude and OpenAI keys, billed to you, when its holder has not saved one. It is off unless given and cannot be changed later.
 
 Privileged scopes (`config:write`, `plugins:admin`, `keys:admin`, `admin`, `coder:full`) are refused by `key create` unless you pass `--allow-privileged`; an owner-authenticated `POST /v1/keys` API call can mint them too. See [security.md](security.md) for the auth and scope model, and [docs/tls.md](tls.md) for serving over a LAN.
 

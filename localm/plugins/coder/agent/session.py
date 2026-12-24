@@ -22,6 +22,7 @@ from ..memory import (
 )
 from ..parser import results_follow, strip_calls_made
 from ..prompts import build_subagent_system_prompt, build_system_prompt
+from ..providers import in_payers_environment
 from ..audit import SessionMode, unregister_coder_session_mode
 from ..tools.git import ensure_private_state_ignored
 
@@ -444,6 +445,7 @@ class _SessionMixin:
         self._audit.notice(
             "model_switch", f"switched model {old_model} -> {model} at turn {self.turns}")
 
+    @in_payers_environment
     def set_cwd(self, cwd: Path) -> None:
         """Point this session at another project directory (the REPL's /cd, and
         the GUI's cwd route). The new folder's tool hooks replace the old ones,
@@ -695,7 +697,7 @@ class _SessionMixin:
 
             from .. import pending_lessons
             pending = pending_lessons.write(
-                cwd=self.cwd, ts=_time.time(),
+                cwd=self.cwd, ts=_time.time(), payer=self._payer_key_hash(),
                 **self._reflection_input(changed, diff_override))
             abandoned = threading.Event()
             thread = threading.Thread(
@@ -714,6 +716,10 @@ class _SessionMixin:
                 changed, diff_override=diff_override,
                 deadline=_CLI_REFLECTION_DEADLINE_S)
 
+    def _payer_key_hash(self) -> str:
+        """The LocaLM key this agent's provider spending is for, "" for the owner."""
+        return getattr(getattr(self, "payer", None), "key_hash", None) or ""
+
     def _start_pending_lessons(self) -> None:
         """The first episodic agent of the process distils, on a background
         thread with this agent's backend, the lessons an earlier process left
@@ -723,7 +729,10 @@ class _SessionMixin:
             from .. import pending_lessons
             abandoned = threading.Event()
             complete = _reflection_complete(self.backend, abandoned, None, [])
-            thread = pending_lessons.start_recovery(complete, abandoned)
+            from ..providers import by_base_url
+            thread = pending_lessons.start_recovery(
+                complete, abandoned, payer=self._payer_key_hash(),
+                paid=by_base_url(getattr(self.backend, "_base_url", "")) is not None)
             if thread is None:
                 return
             with _reflections_lock:

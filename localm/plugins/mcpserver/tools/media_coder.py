@@ -627,6 +627,7 @@ def build(engines: EngineCache, coder_shell: bool = False,
         nothing stays pinned."""
         from localm.plugins.coder import runner as coder_runner
         from localm.plugins.coder.backends.shared_engine import SharedEngineBackend
+        from localm.plugins.coder.providers import OWNER
         task, work_dir, cfg = checked.task, checked.work_dir, checked.cfg
         timeout, started = checked.timeout, checked.started
         language_context = checked.language_context
@@ -689,7 +690,8 @@ def build(engines: EngineCache, coder_shell: bool = False,
                     always_confirm=cfg.always_confirm,
                     session_mode=cfg.session_mode, gen_kw=cfg.gen_kw,
                     browser_enabled=coder_runner.browser_enabled(),
-                    server_side=True, language_context=language_context)
+                    server_side=True, language_context=language_context,
+                    payer=OWNER)
             from localm.plugins.coder.turn_limit import FOR_MCP
             agent.turn_limit_reader = FOR_MCP
         except Exception as e:

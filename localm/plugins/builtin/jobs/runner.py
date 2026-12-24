@@ -849,7 +849,7 @@ def _run_rag(job: Job) -> str:
     (``indexing_policy(key_roots=...)``: the global policy for the owner and for a
     key without ``rag_roots``), so it never indexes a path an interactive add by
     that key would refuse, including a root that has since fallen outside the
-    allowed folders. A job whose creating key has ``rag_roots`` that do not cover
+    allowed folders. Only the owner's job reads key and password files again. A job whose creating key has ``rag_roots`` that do not cover
     the collection raises PermissionError and is not run. Deletion is non-destructive by design (see
     ``Collection.resync``).
 
@@ -894,7 +894,8 @@ def _run_rag(job: Job) -> str:
 
     try:
         result = coll.resync(embed_fn=embed_fn,
-                             policy=indexing_policy(key_roots=key_roots),
+                             policy=indexing_policy(key_roots=key_roots,
+                                                    owner=_created_by_owner(job)),
                              on_progress=_progress)
     except CollectionLockedError as e:
         # Another localm process (or a hand-run `localm rag add|resync`) holds this
@@ -922,7 +923,8 @@ def _format_rag_result(name: str, result: dict, lines: list, *,
     and new documents indexed WITHOUT embeddings into a collection that had
     semantic search, which pushes vector coverage down and can drop the whole
     collection to BM25."""
-    from localm.rag._store.types import count_noun
+    from localm.rag._store.leftout import names_key_file
+    from localm.rag._store.types import count_noun, kept_for_owner_sentence
     out = [f"re-synced '{name}': {result['added']} added, "
            f"{result['updated']} updated, {result['skipped']} unchanged - "
            f"{count_noun(result['chunks'], 'chunk')} over "
@@ -951,14 +953,26 @@ def _format_rag_result(name: str, result: dict, lines: list, *,
     for r in result["unavailable_roots"] + result["blocked_roots"]:
         out.append(f"skipped folder {r['root']}: {r['reason']} "
                    f"(nothing under it was indexed or flagged)")
-    not_indexed = result.get("not_indexed") or []
+    # Every key may be able to read this text: nothing about a single key file.
+    not_indexed = [i for i in result.get("not_indexed") or []
+                   if not names_key_file(i["path"])]
+    failed = [f for f in result["failed"] if not names_key_file(f["path"])]
+    if len(failed) < len(result["failed"]):
+        out.append("Files that look like keys, passwords or certificates could not be read.")
     if not_indexed:
         from localm.rag._store.types import not_indexed_summary
         out.append(f"{len(not_indexed)} skipped (nothing to index):")
         out.extend(f"  {line}" for line in not_indexed_summary(not_indexed))
-    if result["failed"]:
-        out.append(f"{len(result['failed'])} file(s) failed:")
-        out.extend(f"  {f['path']}: {f['error']}" for f in result["failed"][:10])
+    if result.get("new_left_out_keys"):
+        # No names and no number.
+        out.append("New files that look like keys, passwords or certificates were "
+                   "left out. The Knowledge page lists them under Info.")
+    kept = kept_for_owner_sentence(result.get("key_files_kept_for_owner") or 0)
+    if kept:
+        out.append(kept)
+    if failed:
+        out.append(f"{len(failed)} file(s) failed:")
+        out.extend(f"  {f['path']}: {f['error']}" for f in failed[:10])
     if result.get("vector_degrade_reason"):
         out.append(
             f"NOTE: semantic search is degraded on this collection: "
@@ -1039,6 +1053,32 @@ def _created_by_owner(job: Job) -> bool:
         _remember_owner_key_job(job)
         return True
     return False
+
+
+def _payer(job: Job):
+    """Whose Claude and OpenAI keys *job*'s run may spend
+    (``providers.Payer``): the owner's for an ownerless or owner-key job, else
+    the creating key's."""
+    from localm.plugins.coder.providers import OWNER, Payer
+    return OWNER if _created_by_owner(job) else Payer(job.owner)
+
+
+def reviewer_key_source(job: Job, changes: Optional[dict] = None) -> Optional[str]:
+    """Whose key *job*'s review spends: "own", "saved", "env" (owner's) or None."""
+    changes = changes or {}
+    shapes = ((job.task_kind, job.allow_shell),
+              (changes.get("task_kind", job.task_kind),
+               changes.get("allow_shell", job.allow_shell)))
+    if not any(kind == "coder" and shell for kind, shell in shapes):
+        return None
+    from localm.config import load_config
+    cfg = load_config()
+    reviewer = str(cfg.get("coder_reviewer") or "").strip().lower()
+    if not cfg.get("coder_review") or reviewer not in ("openai", "anthropic"):
+        return None
+    from localm.plugins.coder.providers import saved_key
+    key = saved_key(reviewer, _payer(job))
+    return key.source() if key() else None
 
 
 def _creator_rag_roots(job: Job) -> Optional[list]:
@@ -1241,6 +1281,7 @@ def _run_coder(job: Job, *, engine=None) -> str:
         scope=job.scope,
         restricted=restricted,
         server_side=True,
+        payer=_payer(job),
     )
     from localm.plugins.coder.runner import unattended_network_setting
     agent.unattended_network = unattended_network_setting()

@@ -873,6 +873,29 @@ def failure_tools():
 _RECORDED: list = []
 # Whether this run resumes an unfinished setup or repairs an install.
 _REPAIR = {"on": False}
+# The uv steps of this run that were given up.
+_GAVE_UP: list = []
+
+# Shown under the summary when a uv step was given up; {script} is report-issue's file.
+MISSING_HINT = ("To add what is missing, run setup again and pick install again / repair. "
+                "If that fails too, please send a report with {script}, it helps us fix this.")
+
+
+# A timm / open_clip install that is given up leaves its step successful; this names it.
+COUPLED_FAILED = "timm / open_clip install failed. Image and CLIP models need them."
+
+
+def missing_hint() -> str:
+    """:data:`MISSING_HINT` for this platform when a uv step was given up, else ""."""
+    if not _GAVE_UP:
+        return ""
+    return MISSING_HINT.format(script="report-issue.bat" if IS_WINDOWS else "report-issue.sh")
+
+
+def unfinished_lines() -> list:
+    """What the window adds under its summary for the uv steps that were given up."""
+    note = COUPLED_FAILED if "Installing timm and open_clip" in _GAVE_UP else ""
+    return [line for line in (note, missing_hint()) if line]
 
 
 def failure_log() -> Path:
@@ -922,6 +945,7 @@ def run_uv(args: list[str], emit: Callable[[str], None], plan: Plan, *, step: st
                 retry = ask_yes("step-retry-unsure", f"{words}\n\nTry again?")
             if retry:
                 continue
+        _GAVE_UP.append(step)
         if allow_fail:
             return code
         said = tools.describe(cause, text, again=True, yes=True)
@@ -1036,6 +1060,7 @@ def build_steps(plan: Plan, resume: Optional[dict] = None) -> list[Step]:
     journal state of an interrupted earlier run (see begin_journal)."""
     steps: list[Step] = []
     cut_short = set((resume or {}).get("started") or [])
+    _GAVE_UP.clear()
     _REPAIR["on"] = bool((resume or {}).get("exists")
                          or (ROOT / ".localm-install.json").is_file()
                          or (ROOT / ".venv" / ".localm-venv").is_file()
@@ -1151,8 +1176,7 @@ def build_steps(plan: Plan, resume: Optional[dict] = None) -> list[Step]:
                                      TORCH_COUPLED_FILE, "-c", TORCH_PINS_FILE],
                                     "Installing timm and open_clip"))
             if any(coupled):
-                emit("[!] timm / open_clip install failed. Image and CLIP models need them. "
-                     "(see docs/gpu-setup.md)")
+                emit(f"[!] {COUPLED_FAILED} (see docs/gpu-setup.md)")
         if any(codes):
             raise StepFailed("the PyTorch stack did not install; GGUF chat still "
                              "works, models that need PyTorch will not")
@@ -2480,7 +2504,7 @@ class Wizard:
                     text="\n".join(install_manifest().data_dir_lines(own)))
         if error is None:
             self.step_label.configure(text=f"{APP_NAME} is installed.")
-            self.status.configure(text="Done.")
+            self.status.configure(text="\n".join(["Done.", *unfinished_lines()]))
             self.action.configure(text=f"Start {APP_NAME}", state="normal",
                                   command=self._launch)
         elif str(error).startswith("PARTIAL:"):
@@ -2488,7 +2512,7 @@ class Wizard:
             self.step_label.configure(
                 text=f"{APP_NAME} is installed, but some optional steps did "
                      "not finish.")
-            self.status.configure(text=detail)
+            self.status.configure(text="\n".join([detail, *unfinished_lines()]))
             self.action.configure(text=f"Start {APP_NAME}", state="normal",
                                   command=self._launch)
         else:

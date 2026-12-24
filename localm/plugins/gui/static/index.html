@@ -314,7 +314,9 @@
           </div>
           <div id="setup-backend-model-wrap" style="display:none">
             <label for="setup-backend-model" data-i18n="coder.setup.backendModelLabel">Model name at that server</label>
-            <input type="text" id="setup-backend-model" placeholder="provider default" spellcheck="false" data-i18n-placeholder="coder.setup.backendModelPlaceholder">
+            <input type="text" id="setup-backend-model" placeholder="default or last pick" spellcheck="false" list="setup-backend-models" data-i18n-placeholder="coder.setup.backendModelPlaceholder">
+            <datalist id="setup-backend-models"></datalist>
+            <div id="setup-backend-models-note" class="sub" style="display:none"></div>
           </div>
         </div>
         <div id="setup-backend-url-wrap" style="display:none">
@@ -322,8 +324,13 @@
           <input type="text" id="setup-backend-url" placeholder="http://127.0.0.1:11434/v1" spellcheck="false">
         </div>
         <div id="setup-backend-key-wrap" style="display:none">
-          <label for="setup-backend-key" title="Held for this session only and never written to disk. Leave blank to use OPENAI_API_KEY / ANTHROPIC_API_KEY from the environment." data-i18n-title="coder.setup.backendKeyTitle" data-i18n="coder.setup.backendKeyLabel">API key (this session only, never saved)</label>
-          <input type="password" id="setup-backend-key" placeholder="from the environment if blank" spellcheck="false" autocomplete="off" data-i18n-placeholder="coder.setup.backendKeyPlaceholder">
+          <label for="setup-backend-key" title="Held for this session only and never written to disk. Blank uses the saved key, then the environment variable, if this LocaLM key may use them." data-i18n-title="coder.setup.backendKeyTitle" data-i18n="coder.setup.backendKeyLabel">API key (this session only, never saved)</label>
+          <input type="password" id="setup-backend-key" placeholder="saved key if blank" spellcheck="false" autocomplete="off" data-i18n-placeholder="coder.setup.backendKeyPlaceholder">
+          <div id="setup-own-key" class="row" style="display:none">
+            <span id="setup-own-key-line" class="sub" style="margin:0"></span>
+            <button type="button" class="btn-secondary" id="setup-own-key-save" data-i18n="coder.setup.ownKey.save">Save key</button>
+            <button type="button" class="btn-secondary" id="setup-own-key-remove" data-i18n="coder.setup.ownKey.remove">Remove saved key</button>
+          </div>
         </div>
         <!-- The consequence of the choice, shown ON SELECT and kept visible.
              Not a tooltip: hover does not exist on touch, and Companion means
@@ -856,6 +863,7 @@
               data-i18n-title="knowledge.embedCheckbox.title" data-i18n="knowledge.embedCheckbox.label"><input type="checkbox" id="kb-embed" checked> Compute embeddings when indexing (semantic search)</label></div>
           <div id="kb-table"></div>
           <pre id="kb-log" class="job-log" style="display:none"></pre>
+          <div id="kb-left-out" class="kb-left-out" role="status"></div>
         </div>
       </div>
     </section>
@@ -1124,6 +1132,9 @@
                   <option value="2592000" data-i18n="settings.keys.expire30d">in 30 days</option>
                 </select>
               </label>
+              <label class="key-owner-keys"><input type="checkbox" id="key-owner-keys">
+                <span data-i18n="settings.keys.ownerKeysLabel">May use my Claude and OpenAI keys</span></label>
+              <div class="sub" data-i18n="settings.keys.ownerKeysHelp">For keys that use the coder. Off: the holder types or saves their own Claude or OpenAI key. On: it may also spend yours, when it has none saved. A key with coder (full) or admin can read your saved keys either way.</div>
               <div class="actions">
                 <button class="btn-secondary" id="key-create" data-i18n="settings.keys.createButton">Create &amp; show QR</button>
               </div>
@@ -1628,8 +1639,8 @@
               <div id="doctor-status" class="sub" role="status" aria-live="polite" hidden></div>
               <div id="doctor-checks" class="doctor-checks"></div>
               <div class="sub doctor-scan-help" data-i18n-rich="settings.diagnostics.scanHelp">Run model scan checks every
-              registered model for hidden data and a suspicious chat template, the same scan as
-              <code>localm scan</code>. It runs no self-checks and takes longer with many models.</div>
+              registered model for hidden data and a suspicious chat template. It runs no
+              self-checks and takes longer with many models.</div>
               <div class="actions">
                 <button class="btn-secondary" id="doctor-run-scan" data-i18n="settings.diagnostics.runScanButton">Run model scan</button>
               </div>

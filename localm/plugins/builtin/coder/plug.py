@@ -77,11 +77,11 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 
-from localm.model_source_credentials import env_name
 from localm.pathsafe import confined_file as _confined_file
 from localm.pathsafe import is_unc_or_device_path as _is_unc_or_device_path
 from localm.plugins.coder.backends.base import ModelSwitchUnsupported
-from localm.plugins.coder.providers import PROVIDERS
+from localm.plugins.coder.providers import (PROVIDERS, Payer, SavedKey,
+                                            by_base_url, saved_key)
 from localm.plugins.coder.sessions import CoderSession, SessionUnavailable
 from localm.plugins.coder.turn_limit import MAX_EXTEND
 from localm.executor import get_plugin_executor
@@ -393,7 +393,12 @@ def _bind_session(request: Request, session_id: str) -> None:
     """Router dependency of the session-scoped tier: resolves the session the
     caller may touch (404 for an unknown id or another principal's session) and
     hands it to the handler as ``request.state.coder_session``."""
-    request.state.coder_session = _get_session(request, session_id)
+    session = _get_session(request, session_id)
+    # A GET or a stop spends nothing; ending the session writes the session's
+    # own closing notes, as the idle reaper does.
+    if request.method == "POST" and not request.url.path.endswith("/stop"):
+        _refuse_owner_spending(request, session)
+    request.state.coder_session = session
 
 
 _session_router.dependencies.append(Depends(_bind_session))
@@ -423,7 +428,43 @@ _BACKEND_MODES = ("local", "url", "openai", "anthropic")
 # net_mode=off means the user disabled network access, and that must hold for a
 # provider we picked just as much as for one they typed.
 _PROVIDER_BASE = {name: p.base_url for name, p in PROVIDERS.items()}
-_PROVIDER_ENV = {name: env_name(p.credential_key) for name, p in PROVIDERS.items()}
+
+
+def _provider_url(backend) -> bool:
+    """True when *backend* talks to Anthropic or OpenAI."""
+    return by_base_url(getattr(backend, "_base_url", "")) is not None
+
+
+def _in_callers_environment(request: Request, fn, *args, **kwargs):
+    """``fn(*args, **kwargs)``; for a caller who may not use the owner's Claude
+    and OpenAI keys, every program it starts gets none of them. Blocking: call
+    it on a worker thread."""
+    from localm.config import withheld_owner_keys
+    from localm.inference.http_server import caller_may_use_owner_keys
+    with withheld_owner_keys(not caller_may_use_owner_keys(request)):
+        return fn(*args, **kwargs)
+
+
+def _refuse_owner_spending(request: Request, session) -> None:
+    """403 when *session* spends Claude or OpenAI money (its model server or its
+    reviewer is a provider) and the caller neither started it nor is the owner,
+    unless the money is the owner's and the caller may use the owner's keys."""
+    reviewer = getattr(session.agent, "_reviewer", None)
+    spent = [backend for backend in (session.agent.backend,
+                                     getattr(reviewer, "backend", None))
+             if _provider_url(backend)]
+    caller = _caller_identity(request)[2]
+    if not spent or caller == session.key_hash or Payer(caller).is_owner():
+        return
+    from localm.inference.http_server import caller_may_use_owner_keys
+    # A saved key says whose it is; a typed one is its session's payer's.
+    owners = all(key.source() in ("saved", "env") if isinstance(key, SavedKey)
+                 else session.agent.payer.is_owner()
+                 for key in (getattr(backend, "_api_key", None) for backend in spent))
+    if not (owners and caller_may_use_owner_keys(request)):
+        raise HTTPException(
+            403, "This session spends Claude or OpenAI money for another key, so "
+                 "this key may not work in it.")
 
 
 def _url_leaves_machine(url: str) -> bool:
@@ -501,9 +542,33 @@ def _tool_capability_note(model_name: str, pinned: bool = True) -> str:
         return ""
 
 
+def _checked_destination(base: str, session_mode: str) -> bool:
+    """Whether *base* leaves this machine; 400 for a bad URL, 403 when the network
+    policy or privacy mode refuses it. Blocking: the policy resolves DNS."""
+    from localm.netpolicy import NetworkPolicyError, check_url, check_url_shape
+    from localm import remotegate
+
+    # Shape first: only then do the parser and the HTTP client agree on the host.
+    try:
+        check_url_shape(base)
+    except NetworkPolicyError as e:
+        raise HTTPException(400, str(e)) from e
+    leaves = _url_leaves_machine(base)
+    # The network policy applies only to an address off this machine.
+    if leaves:
+        try:
+            check_url(base)
+        except NetworkPolicyError as e:
+            raise HTTPException(403, f"Network policy refused {base}: {e}") from e
+    if leaves and not remotegate.remote_allowed_for_mode(session_mode):
+        raise HTTPException(403, remotegate.refusal_message("Off-machine models"))
+    return leaves
+
+
 def _resolve_backend(req: CreateSessionRequest, *, self_url: str,
                      model_name: str, restricted: bool, session_mode: str,
-                     model_pinned: bool = True, instance_token=None):
+                     payer: Payer, model_pinned: bool = True,
+                     instance_token=None):
     """Build this session's LLM backend and describe it honestly.
 
     Returns ``(backend, descriptor, notes)``. The descriptor is what
@@ -545,10 +610,10 @@ def _resolve_backend(req: CreateSessionRequest, *, self_url: str,
     # Owner-only, matching coder_reviewer's admin_only=True. A minted, non-owner
     # key must not be able to point the coder anywhere: that is an exfil channel
     # for the project's source and a billing channel for someone else's account.
-    if restricted:
+    if restricted and mode == "url":
         raise HTTPException(
-            403, "Choosing a model server needs the owner key; a scoped key "
-                 "uses this localm.")
+            403, "Another address needs the owner key or a key with coder:full. "
+                 "This key can use this localm, Claude or OpenAI.")
 
     if mode == "url":
         base = (req.backend_url or "").strip()
@@ -560,98 +625,65 @@ def _resolve_backend(req: CreateSessionRequest, *, self_url: str,
     else:
         base = _PROVIDER_BASE[mode]
 
-    from localm.netpolicy import NetworkPolicyError, check_url, check_url_shape
-
-    # SHAPE FIRST, ALWAYS, AND BEFORE THE CLASSIFICATION BELOW DEPENDS ON IT.
-    # urlparse and the HTTP client disagree about backslashes and control
-    # characters in the authority, so until that guard has run, "is this host on
-    # this machine" is a question about a destination the client may not
-    # actually dial. Running it first is what makes _url_leaves_machine's answer
-    # safe to branch on.
-    try:
-        check_url_shape(base)
-    except NetworkPolicyError as e:
-        raise HTTPException(400, str(e)) from e
-
-    leaves = _url_leaves_machine(base)
-
-    # DESTINATION policy applies only to a destination that actually leaves the
-    # machine. This is NOT the whole of check_url for every URL: check_url's
-    # public-address arm refuses loopback by default, so guarding every base URL
-    # with it makes "point the coder at my own Ollama" - the single most likely
-    # use of this field - fail out of the box, with a message telling the user to
-    # set net_allow_private, a GLOBAL setting that
-    # would weaken the SSRF guard for genuine web fetches too.
-    #
-    # The calibration matches what the rest of localm already does. netpolicy
-    # guards URLs that arrive from UNTRUSTED CONTENT (a model-supplied media
-    # URL, a redirect chain during a model pull). An OWNER-CONFIGURED service
-    # endpoint on this machine does not go through it: comfy_api_url and a
-    # loopback coder_reviewer URL point wherever the owner says. This field is
-    # the same kind of thing, and it is already owner-gated above.
-    #
-    # An off-machine destination is different, and there check_url is exactly
-    # right: net_mode=off then means what it says, the deny list applies, and a
-    # LAN address is refused unless net_allow_private is set - whose name
-    # describes precisely that choice, so the refusal is actionable rather than
-    # a setting about something else.
-    if leaves:
-        try:
-            check_url(base)
-        except NetworkPolicyError as e:
-            raise HTTPException(403, f"Network policy refused {base}: {e}") from e
-
-    # Privacy mode REFUSES an off-machine model. Not a checkbox, not a fallback:
-    # localm already answers this question this way for memory (fully off in
-    # privacy mode) and for the coder reviewer (skipped in privacy mode), and a
-    # third behaviour for the same question would be drift. The gate lives in a
-    # leaf module so this call site does not re-derive it - see remotegate.
-    #
-    # Refusing rather than quietly using the local model is the load-bearing
-    # half: substituting a different model than the one the user picked is the
-    # silent-override failure, and a session that came back "created" while
-    # ignoring the choice is indistinguishable from one that honoured it.
-    from localm import remotegate
-    if leaves and not remotegate.remote_allowed_for_mode(session_mode):
-        raise HTTPException(403, remotegate.refusal_message("Off-machine models"))
+    leaves = _checked_destination(base, session_mode)
 
     api_key = (req.backend_api_key or "").strip()
-    env_var = _PROVIDER_ENV.get(mode)
-    if not api_key and env_var:
-        api_key = os.environ.get(env_var, "").strip()
-    if not api_key and mode in ("openai", "anthropic"):
-        # Refuse now, naming the cause, rather than building a session that 401s
-        # on its first message - by which point the failure reads as the provider
-        # being down rather than a key never having been supplied.
-        raise HTTPException(
-            400, f"{mode} needs an API key. Enter one for this session, or set "
-                 f"{env_var} before starting localm.")
-
     from localm.plugins.coder.backends.http import HTTPBackend
-    target_model = (req.backend_model or "").strip() or model_name
-    backend = HTTPBackend(
-        base,
-        model=target_model,
-        # A local OpenAI-compatible server (Ollama, LM Studio, llama.cpp)
-        # usually ignores the bearer entirely; "localm" is the placeholder the
-        # backend's own docstring names for that case.
-        api_key=api_key or "localm",
-        gate_mode=session_mode,
-        anthropic=(mode == "anthropic"),
-        # localm_server stays FALSE for every mode here, including a URL that
-        # happens to point at another localm. That costs grammar-constrained
-        # tool calls in that one case, and it is the conservative choice the
-        # backend already documents: an unknown third-party server can 400 on
-        # grammar kwargs it does not understand.
-        native_tools=req.native_tools,
-        # Pinned exactly when check_url validated this address above -
-        # pinned_request requires that to have already passed.
-        pinned=leaves,
-    )
+    whose = ""
+    if mode in ("openai", "anthropic"):
+        from localm.model_source_credentials import provider_key_problem
+        provider = PROVIDERS[mode]
+        if api_key:
+            problem = provider_key_problem(api_key)
+            if problem:
+                raise HTTPException(
+                    400, f"The {provider.label} API key cannot be used: {problem}.")
+            key, whose = api_key, "the key you typed"
+        else:
+            key = saved_key(mode, payer)
+            source = key.source()
+            if not key():
+                # Refused now, naming the cause, rather than building a session
+                # that fails on its first message.
+                raise HTTPException(
+                    400, f"No {provider.label} API key. {key.advice()}")
+            whose = ("your saved key" if source == "own"
+                     else "the owner's key" if not payer.is_owner()
+                     else "your saved key" if source == "saved"
+                     else "the key from this computer's environment")
+        from localm.config import load_config
+        target_model = ((req.backend_model or "").strip()
+                        or str(load_config().get(f"coder_{mode}_model") or "")
+                        or provider.default_model)
+        from localm.plugins.coder.backends.http import (make_anthropic_backend,
+                                                        make_openai_backend)
+        factory = (make_openai_backend if mode == "openai"
+                   else make_anthropic_backend)
+        backend = factory(model=target_model, api_key=key, gate_mode=session_mode,
+                          native_tools=req.native_tools, pinned=leaves)
+    else:
+        target_model = (req.backend_model or "").strip() or model_name
+        backend = HTTPBackend(
+            base,
+            model=target_model,
+            # A local OpenAI-compatible server (Ollama, LM Studio, llama.cpp)
+            # usually ignores the bearer entirely; "localm" is the placeholder
+            # the backend's own docstring names for that case.
+            api_key=api_key or "localm",
+            gate_mode=session_mode,
+            # localm_server stays FALSE even for a URL that happens to point at
+            # another localm: an unknown third-party server can 400 on grammar
+            # kwargs it does not understand.
+            native_tools=req.native_tools,
+            # Pinned exactly when check_url validated this address above -
+            # pinned_request requires that to have already passed.
+            pinned=leaves,
+        )
     if leaves:
+        using = f", with {whose}" if whose else ""
         notes.append(
             "This session sends your prompts and the file contents it reads to "
-            f"{base}. They leave this machine.")
+            f"{base}{using}. They leave this machine.")
     # Said out loud rather than left for the user to infer from a capability
     # they cannot see, the same way native_tools is.
     if not backend.supports_grammar:
@@ -740,6 +772,179 @@ def _set_session_model(session: CoderSession, model: str,
 #  Session lifecycle                                                  #
 # ------------------------------------------------------------------ #
 
+def _review_note(session) -> str:
+    """Says the review is billed to the caller's saved key, or "" when it is not."""
+    reviewer = getattr(session.agent, "_reviewer", None)
+    key = getattr(getattr(reviewer, "backend", None), "_api_key", None)
+    if not (isinstance(key, SavedKey) and key.source() == "own"):
+        return ""
+    return f"The review of its changes is billed to your saved {key.provider.label} key."
+
+
+def _configured_mode(cwd=None):
+    from localm.audit import effective_mode
+    return effective_mode("coder", cwd=cwd)
+
+
+def _remember_model(name: str, backend, model: str) -> None:
+    """Save *model* as the owner's model for provider *name* unless the provider
+    lacks it. Blocking; a failed save is logged."""
+    from localm.config import ConfigUnreadable, load_config
+    from localm.config_write import set_global_config_key
+    setting = f"coder_{name}_model"
+    try:
+        if (str(load_config().get(setting) or "") != model
+                and backend.provider_model_check(model).found is not False):
+            set_global_config_key(setting, model, is_owner=True)
+    except (OSError, ValueError, ConfigUnreadable) as e:
+        from localm.debuglog import logger
+        logger.warning("the model picked for %s was not saved (%s)",
+                       name, type(e).__name__)
+
+
+def _holder_key_id(request: Request) -> Optional[str]:
+    from localm import auth
+    key_hash = _caller_identity(request)[2]
+    if key_hash is None or auth.is_owner_identity(key_hash):
+        return None
+    return auth.live_key_id(key_hash)
+
+
+async def _json_object(request: Request) -> dict:
+    try:
+        body = await request.json()
+    except (ValueError, RecursionError):
+        return {}
+    return body if isinstance(body, dict) else {}
+
+
+@_safe_router.get("/api/coder/provider-keys")
+async def provider_keys(request: Request):
+    """Which provider keys the caller saved, never a value; ``holder``: not the owner."""
+    from fastapi.concurrency import run_in_threadpool
+
+    def _read():
+        from localm.model_source_credentials import own_credential
+        key_id = _holder_key_id(request)
+        out = {}
+        for name, provider in PROVIDERS.items():
+            value, read_ok = (own_credential(key_id, provider.credential_key)
+                              if key_id else (None, True))
+            out[name] = {"own": bool(value) if read_ok else None}
+        return {"holder": key_id is not None, "providers": out}
+
+    return await run_in_threadpool(_read)
+
+
+@_safe_router.put("/api/coder/provider-keys/{provider}")
+async def save_provider_key(provider: str, request: Request):
+    """Save the caller's own key (``{"api_key"}``, blank removes). 409 for the owner."""
+    from fastapi.concurrency import run_in_threadpool
+    if provider not in PROVIDERS:
+        raise HTTPException(404, "No such provider.")
+    value = (await _json_object(request)).get("api_key")
+    if not isinstance(value, str):
+        raise HTTPException(400, 'Send the key as "api_key"; a blank one removes it.')
+
+    def _save():
+        from localm.model_source_credentials import remember_secret, set_credentials
+        from localm.storekit import ConfigUnreadable
+        remember_secret(value)
+        key_id = _holder_key_id(request)
+        if key_id is None:
+            raise HTTPException(409, "Your own keys are saved in Settings > "
+                                     "Plugins > Coder.")
+        try:
+            warnings = set_credentials(
+                {PROVIDERS[provider].credential_key: value}, key_id=key_id)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        except ConfigUnreadable as e:
+            raise HTTPException(
+                409, "The file with the saved keys cannot be read, so nothing was "
+                     "changed. The owner has to repair or remove it.") from e
+        return {"own": bool(value.strip()), "warnings": warnings}
+
+    return await run_in_threadpool(_save)
+
+
+def _listing_backend(server: str, body: dict, payer: Payer, restricted: bool):
+    """The backend to list *server*'s models with, after the checks a session
+    makes; None when the caller has no key."""
+    from localm.audit import mode_at_least_as_private, parse_mode
+    from localm.model_source_credentials import provider_key_problem, remember_secret
+    from localm.plugins.coder.backends.http import (HTTPBackend, make_anthropic_backend,
+                                                    make_openai_backend)
+    floor = _configured_mode()
+    mode = floor.value
+    if body.get("mode"):
+        try:
+            wanted = parse_mode(str(body["mode"]))
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        # A plain coder key never asks in a less private mode than the owner set.
+        if not restricted or mode_at_least_as_private(wanted, floor):
+            mode = wanted.value
+    typed = str(body.get("backend_api_key") or "").strip()
+    remember_secret(typed)
+    if typed and provider_key_problem(typed):
+        return None
+    if server == "url":
+        if restricted:
+            raise HTTPException(
+                403, "Another address needs the owner key or a key with coder:full.")
+        base = str(body.get("backend_url") or "").strip()
+        if not base.startswith(("http://", "https://")):
+            raise HTTPException(400, "backend_url must start with http:// or https://.")
+        leaves = _checked_destination(base, mode)
+        return HTTPBackend(base.rstrip("/"), "-", api_key=typed or "localm",
+                           gate_mode=mode, pinned=leaves)
+    key = typed or saved_key(server, payer)
+    if callable(key) and not key():
+        return None
+    leaves = _checked_destination(PROVIDERS[server].base_url, mode)
+    factory = make_openai_backend if server == "openai" else make_anthropic_backend
+    return factory(api_key=key, gate_mode=mode, pinned=leaves)
+
+
+@_safe_router.post("/api/coder/providers/{server}/models")
+async def provider_model_list(server: str, request: Request):
+    """``{"models", "problem"}`` for *server* ("openai", "anthropic", "url"); body:
+    ``backend_api_key``, ``backend_url``, ``mode`` or a running ``session_id``."""
+    from fastapi.concurrency import run_in_threadpool
+
+    from localm import scopes as _S
+    from localm.inference.http_server import caller_grants as _caller_grants
+    if server not in PROVIDERS and server != "url":
+        raise HTTPException(404, "No such model server.")
+    body = await _json_object(request)
+    restricted = not _caller_grants(request, _S.CODER_FULL)
+
+    def _list():
+        session_id = body.get("session_id")
+        if session_id:
+            session = _get_session(request, str(session_id))
+            _refuse_owner_spending(request, session)
+            backend = session.agent.backend
+            if (session.backend_info or {}).get("backend", "local") == "local":
+                backend = None
+        else:
+            payer = Payer(_caller_identity(request)[2], page=True)
+            backend = _listing_backend(server, body, payer, restricted)
+        if backend is None:
+            return {"models": [], "problem": ""}
+        if _provider_url(backend):
+            listed = backend.provider_models()
+            return {"models": [entry.id for entry in listed.entries],
+                    "problem": listed.problem}
+        found = backend.probe()["models"]
+        return {"models": found or [],
+                "problem": "" if found is not None else
+                "The server's model list could not be read."}
+
+    return await run_in_threadpool(_list)
+
+
 @_safe_router.get("/api/coder/sessions")
 async def list_sessions(request: Request):
     mgr = _sessions(request)
@@ -825,6 +1030,7 @@ async def create_session(req: CreateSessionRequest, request: Request):
     if req.resume and not restricted:
         existing = mgr.find_by_cwd(cwd, principal=principal)
         if existing is not None and existing.opened_via_resume:
+            await run_in_threadpool(_refuse_owner_spending, request, existing)
             wanted = req.resume_checkpoint_id
             if wanted is None or wanted == existing.checkpoint_id:
                 if req.model and req.model != existing.model:
@@ -865,13 +1071,12 @@ async def create_session(req: CreateSessionRequest, request: Request):
                                           keep_others=req.keep_others,
                                           ram_ok=req.ram_ok)
 
-    from localm.audit import (effective_mode, mode_at_least_as_private, parse_mode,
-                              project_mode)
+    from localm.audit import mode_at_least_as_private, parse_mode, project_mode
     # Pass the session's project dir so a per-project .localcoder/config.toml mode
     # is honored by the GUI coder, not just the global coder_mode.
     # Resolved BEFORE the backend, not after: the privacy gate needs it to decide
     # whether this session may talk to an off-machine model at all.
-    floor_mode = effective_mode("coder", cwd=cwd)
+    floor_mode = _configured_mode(cwd)
     if req.mode:
         try:
             requested_mode = parse_mode(req.mode)
@@ -900,9 +1105,11 @@ async def create_session(req: CreateSessionRequest, request: Request):
     # netpolicy resolves DNS for a non-local backend, and a blocking resolve in
     # an async handler stalls every request this server is serving, not just
     # this one.
+    payer = Payer(creating_key, page=True)
+    withheld = not await run_in_threadpool(payer.may_use_owner_keys)
     backend, backend_info, notes = await loop.run_in_executor(
         get_plugin_executor(),
-        lambda: _resolve_backend(req, self_url=self_url,
+        lambda: _resolve_backend(req, self_url=self_url, payer=payer,
                                  model_name=req.model or active_model(),
                                  restricted=restricted,
                                  session_mode=session_mode,
@@ -965,36 +1172,46 @@ async def create_session(req: CreateSessionRequest, request: Request):
                                      "or device path.")
     from localm.plugins.coder.project_config import ProjectConfigUnreadable
     from localm.plugins.coder.toolchains import ToolchainError, session_context
+    from localm.config import withheld_owner_keys
+
+    def _language_context():
+        with withheld_owner_keys(withheld):
+            return session_context(cwd, req.language or (), req.toolchains,
+                                   restricted=restricted)
+
     try:
-        language_context = await loop.run_in_executor(
-            get_plugin_executor(),
-            lambda: session_context(cwd, req.language or (), req.toolchains,
-                                    restricted=restricted))
+        language_context = await loop.run_in_executor(get_plugin_executor(),
+                                                      _language_context)
     except (ValueError, ToolchainError, ProjectConfigUnreadable) as e:
         raise HTTPException(400, f"Language settings: {e}") from e
     notes.extend(language_context.notes)
 
     # Agent construction scans the project (map build) - keep it off the loop
-    session = await loop.run_in_executor(get_plugin_executor(), lambda: CoderSession(
-        cwd,
-        backend,
-        auto_approve=req.auto_approve,
-        max_turns=req.max_turns,
-        mode=session_mode,
-        scope=req.scope,
-        dry_run=req.dry_run,
-        interactive_confirm=req.interactive_confirm,
-        patch_mode=req.patch_mode,
-        restricted=restricted,
-        browser_enabled=browser_enabled,
-        custom_instructions=req.custom_instructions,
-        verify=req.verify,
-        auto_verify=req.auto_verify,
-        backend_info=backend_info,
-        language_context=language_context,
-        **verify_kwargs,
-        **gen_kwargs,
-    ))
+    def _new_session():
+        with withheld_owner_keys(withheld):
+            return CoderSession(
+                cwd,
+                backend,
+                auto_approve=req.auto_approve,
+                max_turns=req.max_turns,
+                mode=session_mode,
+                scope=req.scope,
+                dry_run=req.dry_run,
+                interactive_confirm=req.interactive_confirm,
+                patch_mode=req.patch_mode,
+                restricted=restricted,
+                browser_enabled=browser_enabled,
+                custom_instructions=req.custom_instructions,
+                verify=req.verify,
+                auto_verify=req.auto_verify,
+                backend_info=backend_info,
+                language_context=language_context,
+                payer=payer,
+                **verify_kwargs,
+                **gen_kwargs,
+            )
+
+    session = await loop.run_in_executor(get_plugin_executor(), _new_session)
     session.principal = principal      # who owns this session (None = the owner)
     session.key_hash = creating_key
     from localm.plugins.coder import jobctl as _jobctl
@@ -1010,6 +1227,13 @@ async def create_session(req: CreateSessionRequest, request: Request):
     # instead, unaffected by the plain session already running).
     session.opened_via_resume = bool(req.resume and not restricted)
     mgr.create(session)
+    picked = (req.backend_model or "").strip()
+    if picked and payer.is_owner() and backend_info.get("backend") in PROVIDERS:
+        loop.run_in_executor(get_plugin_executor(), _remember_model,
+                             backend_info["backend"], backend, picked)
+    review_note = await run_in_threadpool(_review_note, session)
+    if review_note:
+        notes.append(review_note)
     if creating_key:
         from localm import auth
         if await run_in_threadpool(auth.key_hash_live_checked, creating_key) is False:
@@ -1328,10 +1552,6 @@ async def session_set_model(session_id: str, req: SetModelRequest, request: Requ
             await _ensure_model_loaded(request, req.model, force=req.force,
                                           keep_others=req.keep_others,
                                           ram_ok=req.ram_ok)
-    elif restricted:
-        raise HTTPException(
-            403, "Switching models needs the owner key; a scoped key uses the "
-            "active model.")
 
     _set_session_model(session, req.model, pinned=req.pin)
     return session.info()
@@ -2247,7 +2467,8 @@ async def coder_languages(request: Request, cwd: str = ""):
                 "install_allowed": bool(missing) and python_install_refusal() is None,
                 "notes": notes}
 
-    return await _hooks_op(_read)
+    return await _hooks_op(
+        lambda: _in_callers_environment(request, _read))
 
 
 class ToolchainProbeRequest(BaseModel):
@@ -2276,7 +2497,8 @@ async def coder_toolchain_probe(req: ToolchainProbeRequest, request: Request):
             raise HTTPException(400, str(e)) from e
         return {"language": language, "path": path, "version": version}
 
-    return await _hooks_op(_probe)
+    return await _hooks_op(
+        lambda: _in_callers_environment(request, _probe))
 
 
 class PythonInstallRequest(BaseModel):
@@ -2298,7 +2520,8 @@ async def coder_install_python(req: PythonInstallRequest, request: Request):
             raise HTTPException(400, str(e)) from e
         return {"version": tool.version, "path": tool.path}
 
-    return await _hooks_op(_install)
+    return await _hooks_op(
+        lambda: _in_callers_environment(request, _install))
 
 
 @_safe_router.get("/api/coder/hooks")
@@ -2501,6 +2724,7 @@ async def coder_job_start(req: StartJobRequest, request: Request):
         raise HTTPException(400, "cwd must be an absolute local folder")
     try:
         job, how = await run_in_threadpool(
+            _in_callers_environment, request,
             jobctl.launch, req.argv, cwd, owner=req.owner, run_label=req.run_label,
             env=req.env, principal=principal, key_hash=key_hash, label=req.label,
             disposition=req.disposition)
@@ -2767,12 +2991,13 @@ def _follow_model_rename(old_name: str, new_name: str) -> None:
 
 @_owner_router.get("/api/coder/model-suggestions/{setting}",
                    dependencies=[_owner_only(403, "Owner only")])
-async def model_suggestions(setting: str):
+async def model_suggestions(setting: str, request: Request):
     """The model ids the Settings box of *setting* offers."""
     from fastapi.concurrency import run_in_threadpool
 
     from localm.plugins.coder import model_settings
-    return await run_in_threadpool(model_settings.suggestions, setting)
+    return await run_in_threadpool(_in_callers_environment, request,
+                                   model_settings.suggestions, setting)
 
 
 _router = APIRouter()

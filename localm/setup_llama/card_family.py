@@ -96,6 +96,50 @@ def replacement_backend(backend: Optional[str]) -> str:
         return ""
 
 
+#: The maker whose cards the build of a backend runs on.
+_BACKEND_MAKER = {"cuda": "nvidia", "amd-rocm": "amd", "hip": "amd", "sycl": "intel"}
+
+#: Answers of :func:`foreign_build`: no card of the build's maker is here, and no other
+#: graphics card either.
+CARD_AWAY = "away"
+
+
+# The words an ``lspci`` line has for a device its list of names does not know.
+_UNNAMED_CARD = re.compile(r"\bdevice [0-9a-f]{4}\b")
+
+
+def foreign_build(backend: Optional[str]) -> str:
+    """Whether the *backend* build has code for no graphics chip of this machine: the
+    backend to install instead when a separate card is there, :data:`CARD_AWAY` when there
+    is none (only graphics inside a processor, or nothing), else "". "" also when the
+    adapters could not be listed or one has no name to judge it by. Detects the hardware."""
+    maker = _BACKEND_MAKER.get(backend or "")
+    if not maker:
+        return ""
+    try:
+        import dataclasses
+
+        from localm import hwdetect
+        det = hwdetect.detect()
+        if not det.probe_ok:
+            return ""
+        det = dataclasses.replace(det, vendors=hwdetect.named_vendors(det))
+        covers = {"amd-rocm": hwdetect.amd_rocm_covers, "hip": hwdetect.hip_covers,
+                  "sycl": hwdetect.intel_sycl_covers}.get(backend or "")
+        cards = hwdetect.separate_card_vendors(det)
+        fits = covers(det) if covers else True
+        if maker in det.vendors and (fits or (fits is None and (maker in cards or not cards))):
+            return ""
+        if not cards:
+            return "" if _UNNAMED_CARD.search(det.gpu_names) else CARD_AWAY
+        best = hwdetect.recommended_install_backend(det)
+        return best if best != backend else ""
+    except Exception as e:  # noqa: BLE001 - a failed card read keeps the install
+        logger.warning("could not compare the %s build with the graphics cards: %s: %s",
+                       backend, type(e).__name__, e)
+        return ""
+
+
 def _family_from_files(target: Path, backend: str, now: str) -> str:
     """The family the runtime files in *target* serve, for a marker that records
     none: the families of the gfx targets in the ggml-hip library (*now* when it

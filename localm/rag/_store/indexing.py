@@ -10,7 +10,7 @@ from collections import namedtuple
 import stat as _stat
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable, Optional
+from typing import TYPE_CHECKING, Callable, Iterable, Optional
 
 from localm.debuglog import logger as _log
 from localm.pathsafe import resolve_keeping_mapped_drive
@@ -20,11 +20,14 @@ from .. import audio_split
 from ..chunk import chunk_text
 from ..extract import (_ARCHIVE_SUFFIXES, _IMAGE_SUFFIXES, AUDIO_DECODER_BROKEN_REASON,
                        AUDIO_NO_TRANSCRIBER_REASON,
-                       AUDIO_SUFFIXES, AUDIO_TOO_LARGE_REASON, BLACKLISTED_SUFFIXES,
-                       MAX_TRANSCRIBE_BYTES, UNINDEXABLE_SUFFIXES,
+                       AUDIO_SUFFIXES, AUDIO_TOO_LARGE_REASON,
+                       MAX_TRANSCRIBE_BYTES, UNINDEXABLE_SUFFIXES, ArchiveKeys,
                        ExtractError, NoTextToIndex, binary_skip_reason,
-                       classify_format, extract_text, is_secret_index_name)
-from .confine import is_credential_path
+                       classify_format, extract_text, is_key_file,
+                       is_secret_index_name)
+from .confine import by_owner, in_index_dir, is_credential_path
+from .leftout import (_BY_KEY, _CHOSEN_KEYS, _KEY_FILE, UNREADABLE_REASON, KeyRun,
+                      _CollectionLeftOut)
 from .types import (ClassifyFn, DescribeImageFn, EmbedFn, EmbeddingLossRefused,
                     TranscribeAudioFn,
                     EmbedTextRefused, ProgressFn, count_noun)
@@ -49,8 +52,9 @@ _HASH_BLOCK = 1 << 20
 
 # A file read with a model, before the collection locks are taken: its size,
 # mtime_ns and content hash when read, and its text or the ExtractError reading
-# it raised (None when it needed no reading: unchanged, or tried before).
-_Ready = namedtuple("_Ready", "size mtime_ns digest outcome")
+# it raised (None when it needed no reading: unchanged, or tried before), and
+# the ``ArchiveKeys`` an archive was read with.
+_Ready = namedtuple("_Ready", "size mtime_ns digest outcome keys", defaults=(None,))
 
 
 def _sha256_file(path: Path) -> str:
@@ -101,6 +105,17 @@ def _audio_not_read(path: Path, size: int, transcribe_audio_fn) -> Optional[str]
     return None
 
 
+def _extract(path: Path, data: Optional[bytes], choice: Optional[ArchiveKeys],
+             describe, transcribe, say) -> str:
+    """``extract_text`` of *path*, or of an archive's *data* with *choice*."""
+    if data is None:
+        return extract_text(path, describe_image_fn=describe,
+                            transcribe_audio_fn=transcribe, on_progress=say)
+    return _st.extract_bytes(data, path.name, describe_image_fn=describe,
+                             transcribe_audio_fn=transcribe, on_progress=say,
+                             archive_keys=choice)
+
+
 def _is_runtime_dir(path: str, name: str) -> bool:
     """True for a folder of program runtimes a folder walk does not enter: a name
     in ``_RUNTIME_DIRS``, or a ``runtimes`` folder holding a localm runtime
@@ -131,6 +146,36 @@ def skip_dir_reason(name: str) -> str:
     return f"{name} folder (not searched)"
 
 
+def credential_dir_reason(name: str) -> str:
+    """The reason recorded for a credential folder a walk did not enter."""
+    return f"{name} folder (never searched)"
+
+
+# The reason recorded for the folder with localm's own collections.
+INDEX_DIR_REASON = "folder of the Knowledge collections (never searched)"
+
+
+# The reason recorded for a file of a walked folder that confine_index_path
+# refuses, by ``ConfinementError.reason``.
+_REFUSED_REASONS = {
+    "outside_allowed": "link to a file outside the allowed folders",
+    "denied": "in a folder on the denied list",
+    "credential": "link into a credential folder",
+}
+
+
+def _refused_reason(path: Path, policy: Optional[dict]) -> Optional[str]:
+    """None when the file *path* may be indexed under *policy*, else why not, "" for
+    a reason no list names."""
+    if policy is None:
+        return _REFUSED_REASONS["credential"] if is_credential_path(path) else None
+    try:
+        _st.confine_index_path(path, policy)
+    except ValueError as e:
+        return _REFUSED_REASONS.get(getattr(e, "reason", ""), "")
+    return None
+
+
 # Cap the folder-walk recursion depth, bounding a pathological directory cycle.
 _MAX_WALK_DEPTH = 50
 
@@ -154,8 +199,9 @@ def _walk_files(root: Path, *, max_depth: int = _MAX_WALK_DEPTH,
 
     Never descends into a linked directory (junction OR bind-mount OR symlink)
     and refuses to revisit a resolved directory, so no directory cycle can hang
-    indexing. ``_SKIP_DIRS`` and runtime folders (``_is_runtime_dir``) below
-    *root* are pruned during descent; *root* itself and its parents are never
+    indexing. ``_SKIP_DIRS``, credential folders (``is_credential_path``),
+    the folder of the collections themselves (``in_index_dir``, unless
+    *root* lies in it) and runtime folders (``_is_runtime_dir``) below *root* are pruned during descent; *root* itself and its parents are never
     matched against them. *on_pruned_dir*, when given, is called with each
     pruned folder and its ``not_indexed`` reason.
 
@@ -163,6 +209,7 @@ def _walk_files(root: Path, *, max_depth: int = _MAX_WALK_DEPTH,
     is enforced by ``_expand``'s confine loop, not here."""
     reparse_flag = getattr(_stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
     seen: set = set()
+    in_index = in_index_dir(root)
     stack: list = [(root, 0)]
     while stack:
         d, depth = stack.pop()
@@ -205,6 +252,14 @@ def _walk_files(root: Path, *, max_depth: int = _MAX_WALK_DEPTH,
                         if on_pruned_dir is not None:
                             on_pruned_dir(Path(e.path), skip_dir_reason(e.name))
                         continue
+                    if is_credential_path(e.name):
+                        if on_pruned_dir is not None:
+                            on_pruned_dir(Path(e.path), credential_dir_reason(e.name))
+                        continue
+                    if not in_index and in_index_dir(e.path):
+                        if on_pruned_dir is not None:
+                            on_pruned_dir(Path(e.path), INDEX_DIR_REASON)
+                        continue
                     if _is_runtime_dir(e.path, e.name):
                         if on_pruned_dir is not None:
                             on_pruned_dir(Path(e.path), runtime_dir_reason(e.path))
@@ -216,7 +271,7 @@ def _walk_files(root: Path, *, max_depth: int = _MAX_WALK_DEPTH,
                 continue
 
 
-class _CollectionIndexing:
+class _CollectionIndexing(_CollectionLeftOut):
     """Mixin of ``Collection``: indexing files, folders and uploads, chunking and
     embedding each document."""
 
@@ -231,56 +286,74 @@ class _CollectionIndexing:
     @staticmethod
     def _expand(paths: list,
                 policy: Optional[dict] = None,
-                not_indexed: Optional[list] = None) -> list[Path]:
+                not_indexed: Optional[list] = None,
+                keys: Optional[KeyRun] = None) -> list[Path]:
         """Resolve files + recursive folder contents to indexable files.
 
         When *policy* is given, files that fail confinement (system paths,
         credential dirs, denied roots, symlinks escaping an allowed folder, or a
-        model-weight / binary / credential FILE) are dropped by the confine loop
-        below. With no policy (the CLI) only files under a credential folder
-        are dropped; other explicit picks are unfiltered.
+        key file for any caller but the owner) are dropped by ``_refused_reason``.
+        With no policy (the CLI) only files under a credential folder are dropped;
+        other explicit picks are unfiltered.
 
         A file a folder walk leaves out for its binary, media or model-weight
         extension, and a skipped or runtime folder it does not enter, is appended to
-        *not_indexed*, when given, as ``{"path", "reason"}``. A secret file is
-        left out without a record."""
+        *not_indexed*, when given, as ``{"path", "reason"}``.
+
+        A file a folder walk meets that looks like a key, a password file or a
+        certificate (``is_key_file``) is left out unless ``keys.takes`` says it goes
+        in. *keys* collects those per folder, and in ``refused`` what only the owner
+        is told of: credential folders and refused files."""
+        keys = keys or KeyRun(None, by_owner(policy))
         out: list[Path] = []
+        walked: list[Path] = []
+        not_taken: set = set()
         for p in paths:
             p = Path(p).expanduser()
             if p.is_file():
-                out.append(resolve_keeping_mapped_drive(p))
-            elif p.is_dir():
-                # _walk_files (NOT rglob): it bounds directory-link loops, branches
-                # on the resolved type of a link, and prunes _SKIP_DIRS during
-                # descent.
-                pruned: list[tuple[Path, str]] = []
-                for f in sorted(_walk_files(
-                        p, on_pruned_dir=lambda d, why, _p=pruned: _p.append((d, why)))):
-                    if (f.suffix.lower() not in BLACKLISTED_SUFFIXES
-                            and not is_secret_index_name(f.name)):
-                        out.append(resolve_keeping_mapped_drive(f))
-                    elif (not_indexed is not None
-                            and f.suffix.lower() in UNINDEXABLE_SUFFIXES
-                            and not is_secret_index_name(f.name)):
-                        not_indexed.append({
-                            "path": str(f),
-                            "reason": binary_skip_reason(f.suffix.lower())})
-                if not_indexed is not None:
-                    for d, why in sorted(pruned):
-                        not_indexed.append({"path": str(d), "reason": why})
-        # de-dup, keep order
-        seen: set = set()
-        deduped = [p for p in out if not (p in seen or seen.add(p))]
-        if policy is None:
-            return [p for p in deduped if not is_credential_path(p)]
-        kept: list[Path] = []
-        for p in deduped:
-            try:
-                _st.confine_index_path(p, policy)
-            except ValueError:
-                continue   # nested escape (symlink / credential / denied) -> skip
-            kept.append(p)
-        return kept
+                p = resolve_keeping_mapped_drive(p)
+                if _refused_reason(p, policy) is None:
+                    out.append(p)
+                continue
+            if not p.is_dir():
+                continue
+            met, unread = keys.folder(str(p))
+
+            def leave(path, reason: str, hidden: bool, unread=unread) -> None:
+                entry = {"path": str(path), "reason": reason}
+                unread.append(entry)
+                if hidden:
+                    keys.refused.append(entry)
+                elif not_indexed is not None:
+                    not_indexed.append(entry)
+
+            # _walk_files (NOT rglob): it bounds directory-link loops, branches
+            # on the resolved type of a link, and prunes _SKIP_DIRS during
+            # descent.
+            pruned: list[tuple[Path, str]] = []
+            for f in sorted(_walk_files(
+                    p, on_pruned_dir=lambda d, why, _p=pruned: _p.append((d, why)))):
+                if f.suffix.lower() in UNINDEXABLE_SUFFIXES:
+                    leave(f, binary_skip_reason(f.suffix.lower()), is_secret_index_name(f.name))
+                    continue
+                target = resolve_keeping_mapped_drive(f)
+                is_key = is_key_file(f) or is_key_file(target)
+                why = _refused_reason(
+                    target, {**policy, "owner": True} if is_key and policy else policy)
+                if why is not None:
+                    if why:
+                        leave(f, why, True)
+                    continue
+                if is_key:
+                    met.append(str(target))
+                    if not keys.takes(target):
+                        not_taken.add(target)
+                walked.append(target)
+            for d, why in sorted(pruned):
+                leave(d, why, is_credential_path(d.name) or why == INDEX_DIR_REASON)
+        # A file a link says is a key file does not go in under its own name either.
+        out.extend(f for f in walked if f not in not_taken)
+        return list(dict.fromkeys(out))
 
     def _record_roots(self, paths: list) -> bool:
         """Persist the FOLDER roots among *paths*. Returns True if anything new
@@ -326,9 +399,11 @@ class _CollectionIndexing:
                           force: bool = False,
                           allow_vector_loss: bool = False,
                           model_name: Optional[str] = None,
-                          prepared: Optional[dict] = None) -> dict:
+                          prepared: Optional[dict] = None,
+                          key_files: bool = False, named_keys: Iterable[str] = ()) -> dict:
         """The add_paths read-modify-write body. MUST run under
         _collection_lock(self.name) after a fresh _load() (see add_paths).
+        *key_files*, *named_keys*: see ``add_paths``.
 
         *prepared* is ``_prepare_model_reads``' answer: a file in it whose size
         and mtime are unchanged takes its hash and reading from there instead
@@ -339,23 +414,32 @@ class _CollectionIndexing:
         # confine_index_path returns the RESOLVED path it validated, and that is
         # what the walk below starts from, rather than the caller's original
         # string. With no policy it enforces only the hard floor.
-        paths = [_st.confine_index_path(p, policy) for p in paths]  # raises ValueError
+        typed, paths = paths, [_st.confine_index_path(p, policy) for p in paths]  # raises ValueError
+        named = {*named_keys, *(str(p) for t, p in zip(typed, paths, strict=True)
+                                if Path(t).name != p.name and is_key_file(Path(t)))}
         # Persist the FOLDER roots now that confinement has accepted them, and
         # before the expand, so an add that finds no indexable file still records
         # the folder.
         roots_changed = self._record_roots(paths)
         not_found = [str(p) for p in paths if not _is_file_or_dir(p)]
         not_indexed: list = []
-        files = self._expand(paths, policy, not_indexed)
+        owner = by_owner(policy)
+        keys = KeyRun(self, owner, key_files, named)
+        files = self._expand(paths, policy, not_indexed, keys)
+        n_unread = len(not_indexed)
+        before = self._left_out_state()
+        meta_dirty = keys.mark_documents()
         if not files:
-            if roots_changed:
+            told = keys.tell([])
+            if roots_changed or meta_dirty or self._left_out_state() != before:
                 self._save_meta()   # metadata only: this add indexed nothing
+            self._note_looked(keys.keys)
             return {"added": 0, "updated": 0, "skipped": 0, "failed": [],
                     "not_indexed": not_indexed, "truncated": [],
-                    "not_found": not_found, "chunks": len(self._chunks)}
+                    "not_found": not_found, "chunks": len(self._chunks),
+                    "key_files_kept_for_owner": 0, **told}
 
         added = updated = skipped = 0
-        meta_dirty = False
         failed: list = []
         truncated: list = []
         prepared = prepared or {}
@@ -364,6 +448,7 @@ class _CollectionIndexing:
         embed_broken = embed_fn is None
         n_total = len(files)
         last_report = [float("-inf")]
+        kept_for_owner = 0
 
         def _finished(n: int, text: str = "") -> None:
             """Report file *n* of *n_total* done, whatever its outcome, with
@@ -388,6 +473,10 @@ class _CollectionIndexing:
                 reason = binary_skip_reason(f.suffix.lower())
                 not_indexed.append({"path": key, "reason": reason})
                 _finished(index, f"skip {f.name}: {reason}")
+                continue
+            if keys.is_kept_for_owner(key, f.name):
+                kept_for_owner += 1
+                _finished(index)
                 continue
             try:
                 stat = f.stat()
@@ -415,9 +504,11 @@ class _CollectionIndexing:
                 failed.append({"path": key, "error": str(e)})
                 _finished(index, f"failed {f.name}: {e}")
                 continue
-            if not force and known \
-                    and known.get("size") == stat.st_size \
-                    and known.get("hash") == digest:
+            same = (not force and known and known.get("size") == stat.st_size
+                    and known.get("hash") == digest)
+            only = (keys.wanted_from_unchanged(key, f.name, digest, f.read_bytes)
+                    if same else None)
+            if same and only is None:
                 if known.pop("missing", None) is not None:
                     known.pop("missing_since", None)
                     meta_dirty = True
@@ -433,23 +524,25 @@ class _CollectionIndexing:
                 self._report_tried(tried, key, f.name, not_indexed, failed,
                                    lambda line, i=index: _finished(i, line))
                 continue
-            if ready is not None and ready.outcome is not None:
-                outcome = ready.outcome
-            else:
+            def extract(choice, data, f=f, index=index):
                 say(f"[{index}/{len(files)}] reading {f.name}...")
-                try:
-                    outcome = extract_text(f, describe_image_fn=describe,
-                                           transcribe_audio_fn=transcribe,
-                                           on_progress=say)
-                except ExtractError as e:
-                    outcome = e
+                return _extract(f, data, choice, describe, transcribe, say)
+
+            outcome, choice = keys.read(key, f.name, digest, ready, only, f.read_bytes, extract)
             if isinstance(outcome, ExtractError):
+                keys.note(key, digest, outcome, choice)
+                if only is not None and isinstance(outcome, NoTextToIndex):
+                    skipped += 1
+                    _finished(index)
+                    continue
                 if outcome.remember:
                     self._remember_tried(key, stat.st_size, digest, outcome)
                     meta_dirty = True
                 if isinstance(outcome, NoTextToIndex):
                     not_indexed.append({"path": key, "reason": outcome.reason})
                     _finished(index, f"skip {f.name}: {outcome.reason}")
+                    if owner and known is None and (keys.is_key_document(key) or is_key_file(f)):
+                        self._meta.setdefault(_CHOSEN_KEYS, {})[key] = outcome.reason
                 else:
                     failed.append({"path": key, "error": str(outcome)})
                     _finished(index, f"failed {f.name}: {outcome}")
@@ -470,23 +563,32 @@ class _CollectionIndexing:
                 new_chunks, f"[{index}/{len(files)}]", f.name, embed_fn=embed_fn,
                 embed_broken=embed_broken, model_name=model_name, say=say,
                 keep_vectors=key in guarded)
+            # After _embed_doc, which saves and raises when the vectors do not fit.
+            keys.note(key, digest, outcome, choice)
 
             # Replace any previous chunks (and vectors) for this document
             if known:
                 updated += 1
             else:
                 added += 1
-            self._put_doc_chunks(key, bool(known), new_chunks, vectors)
+            self._put_doc_chunks(key, bool(known) and only is None, new_chunks, vectors)
             self._meta["docs"][key] = {
                 "mtime": stat.st_mtime, "size": stat.st_size,
                 "hash": digest,
-                "chunks": len(new_chunks),
+                "chunks": len(new_chunks) + (known["chunks"] if only is not None else 0),
+                **({_KEY_FILE: True} if keys.is_key_document(key)
+                   or known and known.get(_KEY_FILE) else {}),
             }
+            (self._meta.get(_CHOSEN_KEYS) or {}).pop(key, None)
             _finished(index, f"indexed {f.name} ({count_noun(len(new_chunks), 'chunk')})")
 
+        not_indexed.extend(keys.no_text() if owner else ())
+        told = keys.tell(not_indexed[n_unread:] + [
+            {"path": f["path"], "reason": UNREADABLE_REASON} for f in failed])
         if added or updated:
             self._save(on_progress)
-        elif roots_changed or meta_dirty or self.corrupt:
+        elif (roots_changed or meta_dirty or self.corrupt
+              or self._left_out_state() != before):
             # Nothing was indexed (every file skipped as unchanged, or every one
             # failed), so chunks and vectors are exactly as _load() read them.
             # Persist metadata only, and only when there is something to persist:
@@ -494,9 +596,11 @@ class _CollectionIndexing:
             # and rebuilt a docs map for. Mirrors the no-indexable-files early
             # return above.
             self._save_meta()
+        self._note_looked(keys.keys)
         return {"added": added, "updated": updated, "skipped": skipped,
                 "failed": failed, "not_indexed": not_indexed, "truncated": truncated,
-                "not_found": not_found, "chunks": len(self._chunks)}
+                "not_found": not_found, "chunks": len(self._chunks),
+                "key_files_kept_for_owner": kept_for_owner, **told}
 
     def _tried_before(self, key: str, size: int, digest: str) -> Optional[dict]:
         """The recorded outcome of an earlier reading of document *key* when it
@@ -553,7 +657,8 @@ class _CollectionIndexing:
                              transcribe_audio_fn=None,
                              on_progress: Optional[ProgressFn] = None,
                              policy: Optional[dict] = None,
-                             force: bool = False) -> dict:
+                             force: bool = False,
+                             key_files: bool = False) -> dict:
         """Read, WITHOUT the collection locks, the files under *paths* whose
         reading asks a model (images, PDFs and archives with
         *describe_image_fn*, audio with *transcribe_audio_fn*), so a long
@@ -570,7 +675,9 @@ class _CollectionIndexing:
             return {}
         self._load()
         confined = [_st.confine_index_path(p, policy) for p in paths]
-        todo = [f for f in self._expand(confined, policy, [])
+        owner = by_owner(policy)
+        keys = KeyRun(self, owner, key_files)
+        todo = [f for f in self._expand(confined, policy, [], keys)
                 if f.suffix.lower() in slow]
         if not todo:
             return {}
@@ -581,6 +688,8 @@ class _CollectionIndexing:
         ready: dict = {}
         for n, f in enumerate(todo, 1):
             key = str(f)
+            if keys.is_kept_for_owner(key, f.name):
+                continue
             try:
                 stat = f.stat()
                 if _audio_not_read(f, stat.st_size, transcribe_audio_fn) is not None:
@@ -591,28 +700,29 @@ class _CollectionIndexing:
             known = docs.get(key) if isinstance(docs, dict) else None
             unchanged = (isinstance(known, dict) and known.get("size") == stat.st_size
                          and known.get("hash") == digest)
-            outcome = None
-            if force or not (unchanged
-                             or self._tried_before(key, stat.st_size, digest)):
+            outcome = choice = only = None
+            if unchanged and not force:
+                only = keys.wanted_from_unchanged(key, f.name, digest, f.read_bytes)
+            if force or only is not None or not (
+                    unchanged or self._tried_before(key, stat.st_size, digest)):
                 say(f"reading {f.name} ({n} of {len(todo)} read with a model)...",
                     phase="reading with a model", done=n - 1, total=len(todo),
                     unit="files")
-                try:
-                    outcome = extract_text(f, describe_image_fn=describe,
-                                           transcribe_audio_fn=transcribe,
-                                           on_progress=say)
-                except ExtractError as e:
-                    outcome = e
-            ready[key] = _Ready(stat.st_size, stat.st_mtime_ns, digest, outcome)
+                outcome, choice = keys.read(
+                    key, f.name, digest, None, only, f.read_bytes,
+                    lambda choice, data, f=f: _extract(f, data, choice, describe,
+                                                       transcribe, say))
+            ready[key] = _Ready(stat.st_size, stat.st_mtime_ns, digest, outcome, choice)
         return ready
 
     def _prepare_model_uploads(self, uploads: list, *, describe_image_fn=None,
                                transcribe_audio_fn=None,
                                on_progress: Optional[ProgressFn] = None,
-                               force: bool = False) -> dict:
-        """``_prepare_model_reads`` for *uploads*: ``{content hash: text or
-        ExtractError}`` for each upload whose reading asks a model, read
-        without the collection locks. Unchanged uploads are left out."""
+                               force: bool = False, owner: bool = True,
+                               key_files: bool = False) -> dict:
+        """``_prepare_model_reads`` for *uploads*: ``{content hash: _Ready}``
+        for each upload whose reading asks a model, read without the collection
+        locks. Unchanged uploads are left out."""
         slow = _model_suffixes(describe_image_fn, transcribe_audio_fn)
         todo = [u for u in uploads
                 if Path(str(u.get("filename") or "")).suffix.lower() in slow]
@@ -624,21 +734,26 @@ class _CollectionIndexing:
         transcribe = _checked(transcribe_audio_fn, say)
         docs = self._meta.get("docs") or {}
         ready: dict = {}
+        keys = KeyRun(self, owner, key_files)
         for n, up in enumerate(todo, 1):
             filename = (str(up.get("filename") or "").strip() or "upload")
             data = up.get("data") or b""
             digest = hashlib.sha256(data).hexdigest()
-            known = docs.get(f"upload:{filename}") if isinstance(docs, dict) else None
-            if not force and isinstance(known, dict) and known.get("hash") == digest:
+            key = f"upload:{filename}"
+            known = docs.get(key) if isinstance(docs, dict) else None
+            same = not force and isinstance(known, dict) and known.get("hash") == digest
+            only = (keys.wanted_from_unchanged(key, filename, digest, lambda d=data: d)
+                    if same else None)
+            if same and only is None:
                 continue
             say(f"reading {filename} ({n} of {len(todo)} read with a model)...",
                 phase="reading with a model", done=n - 1, total=len(todo), unit="files")
-            try:
-                ready[digest] = _st.extract_bytes(data, filename, describe_image_fn=describe,
-                                                  transcribe_audio_fn=transcribe,
-                                                  on_progress=say)
-            except ExtractError as e:
-                ready[digest] = e
+            outcome, choice = keys.read(
+                key, filename, digest, None, only, lambda d=data: d,
+                lambda choice, _data, d=data, name=filename: _st.extract_bytes(
+                    d, name, describe_image_fn=describe, transcribe_audio_fn=transcribe,
+                    on_progress=say, archive_keys=choice), whole=not owner)
+            ready[digest] = _Ready(len(data), None, digest, outcome, choice)
         return ready
 
     def _add_uploads_locked(self, uploads: list, *,
@@ -650,9 +765,11 @@ class _CollectionIndexing:
                             force: bool = False,
                             allow_vector_loss: bool = False,
                             model_name: Optional[str] = None,
-                            prepared: Optional[dict] = None) -> dict:
+                            prepared: Optional[dict] = None,
+                            owner: bool = True, key_files: bool = False) -> dict:
         """The add_uploads body. MUST run under _collection_lock after _load().
-        *prepared* is ``_prepare_model_uploads``' answer.
+        *prepared* is ``_prepare_model_uploads``' answer. *owner*, *key_files*:
+        see ``add_uploads``.
 
         Mirrors the per-document body of _add_paths_locked (chunk -> embed ->
         replace-prior-chunks -> record meta), but sourced from in-memory bytes with
@@ -668,6 +785,7 @@ class _CollectionIndexing:
         describe = _checked(describe_image_fn, say)
         transcribe = _checked(transcribe_audio_fn, say)
         embed_broken = embed_fn is None
+        keys = KeyRun(self, owner, key_files)
         n_total = len(uploads)
         guarded = (self._sources_with_vectors()
                    if force and not allow_vector_loss else frozenset())
@@ -688,7 +806,10 @@ class _CollectionIndexing:
             key = f"upload:{filename}"
             digest = hashlib.sha256(data).hexdigest()
             known = self._meta["docs"].get(key)
-            if not force and known and known.get("hash") == digest:
+            same = not force and known and known.get("hash") == digest
+            only = (keys.wanted_from_unchanged(key, filename, digest, lambda d=data: d)
+                    if same else None)
+            if same and only is None:
                 skipped += 1
                 _finished(n_done, f"skip {filename} (unchanged)")
                 continue
@@ -697,17 +818,20 @@ class _CollectionIndexing:
                 self._report_tried(tried, key, filename, not_indexed, failed,
                                    lambda line, n=n_done: _finished(n, line))
                 continue
-            if digest in prepared:
-                outcome = prepared[digest]
-            else:
+            def extract(choice, _data, data=data, filename=filename, n_done=n_done):
                 say(f"[{n_done}/{n_total}] reading {filename}...")
-                try:
-                    outcome = _st.extract_bytes(data, filename, describe_image_fn=describe,
-                                                transcribe_audio_fn=transcribe,
-                                                on_progress=say)
-                except ExtractError as e:
-                    outcome = e
+                return _st.extract_bytes(data, filename, describe_image_fn=describe,
+                                         transcribe_audio_fn=transcribe, on_progress=say,
+                                         archive_keys=choice)
+
+            outcome, choice = keys.read(key, filename, digest, prepared.get(digest), only,
+                                        lambda d=data: d, extract, whole=not owner)
             if isinstance(outcome, ExtractError):
+                keys.note(key, digest, outcome, choice)
+                if only is not None and isinstance(outcome, NoTextToIndex):
+                    skipped += 1
+                    _finished(n_done, f"skip {filename} (unchanged)")
+                    continue
                 if outcome.remember:
                     self._remember_tried(key, len(data), digest, outcome)
                 if isinstance(outcome, NoTextToIndex):
@@ -731,23 +855,30 @@ class _CollectionIndexing:
                 new_chunks, f"[{n_done}/{n_total}]", filename, embed_fn=embed_fn,
                 embed_broken=embed_broken, model_name=model_name, say=say,
                 keep_vectors=key in guarded)
+            # After _embed_doc, which saves and raises when the vectors do not fit.
+            keys.note(key, digest, outcome, choice)
 
             if known:
                 updated += 1
             else:
                 added += 1
-            self._put_doc_chunks(key, bool(known), new_chunks, vectors)
+            self._put_doc_chunks(key, bool(known) and only is None, new_chunks, vectors)
             self._meta["docs"][key] = {
-                "size": len(data), "hash": digest,
-                "chunks": len(new_chunks), "uploaded": True,
+                "size": len(data), "hash": digest, "uploaded": True,
+                "chunks": len(new_chunks) + (known["chunks"] if only is not None else 0),
+                **({} if owner else {_BY_KEY: True}),
             }
             _finished(n_done, f"indexed {filename} "
                               f"({count_noun(len(new_chunks), 'chunk')})")
 
+        not_indexed.extend(keys.no_text())
         self._save(on_progress)
         return {"added": added, "updated": updated, "skipped": skipped,
                 "failed": failed, "not_indexed": not_indexed, "truncated": truncated,
-                "chunks": len(self._chunks)}
+                "chunks": len(self._chunks),
+                **({"left_out_keys": [{"path": k, "members": left}
+                                      for k, left in keys.archives.items() if left]}
+                   if owner else {})}
 
     def _embed_doc(self, new_chunks: list, position: str, label: str, *,
                    embed_fn: Optional[EmbedFn], embed_broken: bool,

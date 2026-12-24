@@ -332,9 +332,29 @@ def _rocm_left_over(names: str, probe_ok: bool) -> bool:
             and not Path("/dev/dxg").exists())    # hygiene-ok: WSL's GPU device
 
 
-# Intel cards by adapter name ("Arc A770", "Arc Pro B60", "Iris Xe MAX"), and AMD
+def named_vendors(det: Detection) -> list:
+    """The makers of ``det.vendors`` a graphics chip of this machine is known from: by an
+    adapter's name or line, or for AMD by the chip the driver reports. One that only an
+    installed tool (``rocm-smi``) or an unanswered ``nvidia-smi`` stands for is left out."""
+    text = "\n".join([det.gpu_names or "", *det.gpu_labels]).lower()
+    return [v for v in det.vendors if any(m in text for m in _VENDOR_MARKS.get(v, ()))
+            or (v == "amd" and det.gpu_archs)]
+
+
+def separate_card_vendors(det: Detection) -> list:
+    """The makers of :func:`named_vendors` that have a graphics card of their own here,
+    not only graphics inside the processor. An adapter without a name counts for NVIDIA,
+    and for AMD when the driver reports its chip."""
+    cards = {label_vendor(n) for n in det.gpu_labels if not in_processor(n)}
+    if amd_card_is_discrete(det):
+        cards.add("amd")
+    return [v for v in named_vendors(det) if v in cards or v == "nvidia"]
+
+
+# Intel cards by adapter name ("Arc A770", "Arc Pro B60", "Iris Xe MAX"; "Arc B370" and
+# "Arc B390" are graphics inside a processor), and AMD
 # graphics inside a processor whose name carries no marker of AMD_ROCM_FAMILIES.
-_INTEL_CARD = re.compile(r"\barc\b.*\b[ab]\d{2,3}m?\b|\bxe max\b")
+_INTEL_CARD = re.compile(r"\barc\b.*\b(?!b3[79]0\b)[ab]\d{2,3}m?\b|\bxe max\b")
 _AMD_IN_PROCESSOR = re.compile(r"\bvega (?:\d|1[01])\b|\bvega (?:mobile )?series\b"
                                r"|\bradeon(?: r[2-7])? graphics\b")
 
@@ -1082,7 +1102,58 @@ def amd_rocm_torch_args(family: str, plat: str | None = None) -> str:
     return f"{torch} {torchvision} {sdk} --index-url {index} --no-config {again}"
 
 
-def torch_pip_args(backend: str, det: Detection | None = None) -> str:
+def installed_torch(venv: Optional[Path] = None) -> dict:
+    """``{"torch": "cu126", "torchaudio": ...}``: the build label ("" without one) of each
+    of :data:`TORCH_PIN_PACKAGES` installed in the environment *venv* (default: the
+    ``.venv`` beside this package, else this interpreter's own)."""
+    if venv is None:
+        own = Path(__file__).resolve().parents[1] / ".venv"
+        venv = own if own.is_dir() else Path(sys.prefix)
+    out: dict = {}
+    for site in (Path(venv) / "Lib" / "site-packages",
+                 *sorted(Path(venv).glob("lib/python3*/site-packages"))):
+        for name in TORCH_PIN_PACKAGES:
+            for info in site.glob(f"{name}-*.dist-info"):
+                out[name] = info.name[:-len(".dist-info")].partition("+")[2]
+    return out
+
+
+# The maker of the cards the PyTorch builds with a label of these letters run on.
+_TORCH_MAKERS = {"cu": "nvidia", "rocm": "amd", "xpu": "intel"}
+_CUDA_BLACKWELL_FIRST_LINE = 128
+
+
+def _torch_line_args(line: str, installed: Optional[dict], backend: str,
+                     det: Detection | None, extra: str = "") -> str:
+    """The arguments that install the PyTorch build *line* (a ``_TORCH_BACKEND`` value),
+    with *extra* requirements, where *installed* (:func:`installed_torch`) is there.
+
+    uv takes any installed torch for the one asked for, so one that does not run on the
+    cards of this machine is named for replacement:
+      * a build for a maker without a card here; graphics inside the processor count as
+        one only when there is no separate card
+      * a CUDA line older than cu128 where the Blackwell line is wanted
+      * the processor build when *backend* names a maker."""
+    have = (installed or {}).get("torch") or ""
+    letters = re.sub(r"[^a-z].*", "", have)
+    if letters == "cpu":
+        other = backend in ("cuda", "sycl", "amd-rocm", "rocm", "hip")
+    elif letters == "cu" and line.startswith("cu"):
+        digits = re.sub(r"\D", "", have)
+        other = (line == _TORCH_BACKEND["cuda-blackwell"] and digits != ""
+                 and int(digits) < _CUDA_BLACKWELL_FIRST_LINE)
+    else:
+        d = det or detect()
+        other = (letters in _TORCH_MAKERS and not line.startswith(letters)
+                 and _TORCH_MAKERS[letters] not in (separate_card_vendors(d) or named_vendors(d)))
+    audio = " torchaudio" if other and "torchaudio" in (installed or {}) else ""
+    again = "".join(f" --reinstall-package={p}" for p in TORCH_PIN_PACKAGES
+                    if p != "torchaudio" or audio) if other else ""
+    return f"torch torchvision{audio}{extra} --torch-backend={line}{again}"
+
+
+def torch_pip_args(backend: str, det: Detection | None = None,
+                   installed: Optional[dict] = None) -> str:
     """The exact ``uv pip install -p .venv <ARGS>`` arguments to provision the HF
     PyTorch stack for *backend* on THIS machine - or "" when no verified prebuilt
     exists and the installer should skip and guide the user. SINGLE source of truth
@@ -1107,14 +1178,17 @@ def torch_pip_args(backend: str, det: Detection | None = None) -> str:
       * mps             -> PyPI's torch, whose macOS arm64 build runs on the Apple
                            GPU (MPS)
       * none            -> ""
+
+    *installed* is the PyTorch they meet (:func:`installed_torch`).
     """
     variant = recommended_torch_variant(backend, det)
+    named = (backend or "").strip().lower()
     if variant == "cuda":
         key = "cuda-blackwell" if _cuda_is_blackwell() else "cuda"
         kernels = f" {_FLA_CORE_LINUX_CUDA}" if sys.platform.startswith("linux") else ""
-        return f"torch torchvision{kernels} --torch-backend={_TORCH_BACKEND[key]}"
+        return _torch_line_args(_TORCH_BACKEND[key], installed, named, det, kernels)
     if variant == "xpu":
-        return f"torch torchvision --torch-backend={_TORCH_BACKEND['xpu']}"
+        return _torch_line_args(_TORCH_BACKEND["xpu"], installed, named, det)
     if variant == "rocm":
         fam = amd_torch_family(det)
         if sys.platform == "win32" and fam == "gfx103x":
@@ -1122,7 +1196,7 @@ def torch_pip_args(backend: str, det: Detection | None = None) -> str:
         if amd_rocm_index(fam):
             return amd_rocm_torch_args(fam)
         if sys.platform != "win32":
-            return f"torch torchvision --torch-backend={_TORCH_BACKEND['rocm-linux']}"
+            return _torch_line_args(_TORCH_BACKEND["rocm-linux"], installed, named, det)
         return ""
     if variant == "mps":
         return "torch torchvision"
@@ -1173,9 +1247,10 @@ def main(argv=None) -> int:
     ``python -m localm.hwdetect torch <backend>`` -> prints the HF torch variant
     ("cuda" | "rocm" | "xpu" | "mps" | "none") for that backend on this machine.
 
-    ``python -m localm.hwdetect torch-args <backend>`` -> prints the exact
+    ``python -m localm.hwdetect torch-args <backend> [<venv>]`` -> prints the exact
     ``uv pip install`` arguments for the torch wheel SOURCE on this machine
-    (resolving AMD-on-Windows per gfx family), or "" to skip.
+    (resolving AMD-on-Windows per gfx family), or "" to skip, for the environment
+    <venv> (default as in :func:`installed_torch`).
 
     ``python -m localm.hwdetect backends`` -> prints the backends with a
     prebuilt build for this machine (``prebuilt_backends``), space-separated,
@@ -1225,7 +1300,8 @@ def main(argv=None) -> int:
         return 0
     if args and args[0] == "torch-args":
         backend = args[1] if len(args) > 1 else ""
-        print(torch_pip_args(backend))
+        have = installed_torch(Path(args[2]) if len(args) > 2 else None)
+        print(torch_pip_args(backend, installed=have))
         return 0
     if args and args[0] == "torch":
         backend = args[1] if len(args) > 1 else ""

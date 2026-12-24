@@ -239,18 +239,29 @@ localm process's own permissions rather than a sandbox:
   indexing mode switched to `blacklist` it is allowed everywhere except the
   folders you deny), and in both modes always refuses
   credential folders (`~/.ssh`, ...) wherever they appear, so an API client
-  cannot index-and-read arbitrary system files. The localm data directory is
+  cannot index-and-read arbitrary system files. A file that looks like a key, a
+  password file or a certificate (`.env`, `id_rsa`, `*.pem`, `passwords.txt`; the
+  full list is in [rag.md](rag.md#files-that-look-like-keys-passwords-or-certificates))
+  is indexed from a path, a folder or an archive on this computer only for the owner:
+  any other key is refused one it names, gets folders and archives (`.zip`, `.tar`)
+  indexed without them, and cannot index the folder of the collections (`<data dir>/rag`). The rest of the localm data directory is
   NOT specially excluded from that confinement - if it falls within an allowed
   folder, its contents are indexable like any other file, on the reasoning that
   the owner already has direct filesystem access to their own data; this is a
-  deliberate choice for a local, single-user tool, not an oversight.
+  deliberate choice for a local, single-user tool, not an oversight. Its files that
+  hold keys, settings or jobs (`config.json`, `sessions.json`, `jobs` and others)
+  count as key files.
   The `localm rag` CLI is not bound by that folder policy (a local user can already read
   their own files) but it refuses the same credential folders, UNC and device paths,
   and mapped network drives when that setting is off.
   A `rag`-scoped key can read back, through a query, every document in every
   collection on this server (ones indexed from the terminal and ones other
   clients uploaded included) unless the key is confined with `rag_roots`, so
-  issue one only to clients you trust. A key can also be confined to a
+  issue one only to clients you trust. The exception: files that look like keys,
+  passwords or certificates and archives holding some are found only by the owner's
+  own searches, except the ones that key or another one uploaded; copies of their
+  text outside the collections, such as saved chats, are not covered, and neither is
+  a key with `coder:full`, which can read the files on this computer. A key can also be confined to a
   specific folder allowlist at mint time (`rag_roots`) instead of that default
   reach - which REPLACES it rather than narrowing it, so it can point at a folder
   outside the default reach too, and over the API only the owner key (or a key
@@ -291,6 +302,19 @@ localm process's own permissions rather than a sandbox:
   run unsandboxed in-process, so install only code you trust. The install
   route refuses a UNC or device path, and needs host filesystem access or a
   server bound to loopback; a plugin's routes must sit under `/api/` or `/v1/`.
+- **Your Claude and OpenAI keys** (saved, or `ANTHROPIC_API_KEY` / `OPENAI_API_KEY`) are used only by the owner and by a key
+  created with that permission ("May use my Claude and OpenAI keys", or `localm key create --allow-owner-provider-keys`).
+  For any other key, the commands, checks, hooks and MCP servers its coder session starts do not get those variables, and
+  it cannot work in a Claude or OpenAI session someone else opened or run your jobs that one of them reviews, `admin`
+  keys included. Without the permission it types its own provider key or saves one.
+  The permission cannot be changed later. It is no wall against a key with shell access (`coder:full`, `admin`):
+  its commands run as your account and can read your saved keys.
+  A plain `coder` key may use this localm, Claude or OpenAI, never another address. It cannot ask for a less private
+  mode than yours, so in privacy mode (the default) it stays on this localm.
+- **Keys your key holders save.** A LocaLM key can save its own Claude and OpenAI key from the Coder tab. It is used
+  before yours, for that key's sessions, jobs and reviews only, and no page or route shows it again. It is kept
+  unencrypted in `model_source_credentials.json` on your computer, so you and any key with shell access can read it.
+  It is deleted when the LocaLM key is revoked or expires, when all keys are cleared, or from Keys & devices.
 - **`config:write` / `plugins:admin` / `keys:admin` / `coder:full` / `admin`**
   are privileged and are never granted implicitly: a `POST /v1/keys` call made
   with the owner key (or a key holding `admin`), or `localm key create --allow-privileged` from this

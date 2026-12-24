@@ -809,6 +809,13 @@ class AgentJob(BackgroundJob):
         """Body of the worker thread. Never touches parent state - the parent
         absorbs at ITS turn boundary, so there is no cross-thread mutation of
         the parent's _changed_files / _error_trace from here."""
+        from localm.config import withheld_owner_keys
+        with withheld_owner_keys(
+                getattr(self._child, "_provider_env_withheld", False)):
+            self._run_child()
+
+    def _run_child(self) -> None:
+        """Run the child to its end, record the outcome and tear it down."""
         try:
             try:
                 text = self._child.run_task(self._task)

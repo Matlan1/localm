@@ -4753,7 +4753,13 @@ async def _idle_unload_loop() -> None:
     Opt-in (default 0 = disabled). Runs as a lifespan background task; the actual
     decision lives in `_idle_unload_once`. A transient error is logged (RULE 5:
     surface, do not swallow) instead of killing the loop."""
+    from localm import auth
     while True:
+        try:
+            await asyncio.get_running_loop().run_in_executor(None, auth.drop_dead_own_keys)
+        except Exception as e:
+            from localm.debuglog import logger as _dbg
+            _dbg.warning("saved keys of ended LocaLM keys not removed (%s)", type(e).__name__)
         ttl = _idle_unload_ttl()
         if ttl <= 0:
             # Disabled: poll occasionally so enabling it at runtime takes effect.
@@ -5924,6 +5930,18 @@ def caller_is_admin_key(request: Request) -> bool:
     mode, for a scoped key, and for a request presenting no valid key."""
     held = caller_scopes(request)
     return held is not None and scopes.ADMIN in held
+
+
+def caller_may_use_owner_keys(request: Request) -> bool:
+    """True when this caller may spend the owner's Claude and OpenAI keys: open
+    mode, the owner key or a session it minted, or a key created with that
+    permission."""
+    if request_is_open(request) or caller_minted_by_owner_key(request):
+        return True
+    from localm import auth
+    principal = principal_id(request)
+    return (auth.is_owner_identity(principal)
+            or auth.may_use_owner_provider_keys(principal))
 
 
 def path_formatter(request: Request) -> Callable[[object], str]:

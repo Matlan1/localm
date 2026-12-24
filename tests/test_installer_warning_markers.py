@@ -64,6 +64,7 @@ def test_every_known_site_uses_the_double_caret_escape(bat):
         'if "%RUNTIME_OK%"=="0" if not defined VCMISSING echo  [^^!] No model can load yet - the native llama.cpp runtime did not finish',
         'if "%RUNTIME_OK%"=="0" if defined VCMISSING echo  [^^!] No model can load yet - Windows lacks the Microsoft Visual C++ Redistributable.',
         'if "%BKSWAP%"=="1" echo  [^^!] The %BACKEND% runtime did not load here;',
+        'if defined GAVEUP echo  [^^!] Setup finished without:',
         'echo  [^^!] Could not list the llama.cpp backends for this machine; using !REC!.',
         'echo  [^^!] Could not read the list of features to install ^(python -m localm.setup_spec extras^).',
         'if not "!errorlevel!"=="0" echo  [^^!] Could not build LocaLM.exe',

@@ -10,12 +10,13 @@ from typing import TYPE_CHECKING, Optional
 
 from localm.rag import store as _st
 
-from .confine import (_network_drives_allowed_fresh, _path_within,
+from .confine import (ConfinementError, _network_drives_allowed_fresh, _path_within,
                       floor_refusal, is_credential_path)
+from .leftout import _CollectionLeftOut
 from .types import ProgressFn
 
 
-class _CollectionResync:
+class _CollectionResync(_CollectionLeftOut):
     """Mixin of ``Collection``: re-walking the indexed folders and reconciling
     vanished documents."""
 
@@ -42,19 +43,20 @@ class _CollectionResync:
             """Provided by ``_CollectionIndexing`` (indexing.py)."""
             ...
 
-    def _resync_targets(self, policy, say, partition=None):
+    def _resync_targets(self, policy, say, partition=None, kept=None):
         """``(targets, unavailable, blocked, skipped_roots)`` of a re-sync: the
         available roots and the re-indexable document files, the roots that are
         unavailable or refused, and the roots nothing under which is touched.
         *partition*: a ``_partition_roots`` answer to use instead of probing
-        the roots again. Reads the loaded collection only."""
+        the roots again. *kept*: see ``_resyncable_files``. Reads the loaded
+        collection only."""
         available, unavailable, blocked = (partition if partition is not None
                                            else self._partition_roots(policy, say))
         # Roots we could not judge: nothing under them is indexed or flagged
         # this run, and only credential-folder documents are pruned.
         skipped_roots = [Path(r["root"]) for r in (unavailable + blocked)]
         targets: list = list(available)
-        targets.extend(self._resyncable_files(skipped_roots, policy, say))
+        targets.extend(self._resyncable_files(skipped_roots, policy, say, kept))
         return targets, unavailable, blocked, skipped_roots
 
     def _prepare_resync_reads(self, *, describe_image_fn=None, transcribe_audio_fn=None,
@@ -92,8 +94,9 @@ class _CollectionResync:
             partition = scan[1]
             for args, kwargs in scan[2]:
                 say(*args, **kwargs)
+        kept_for_owner: list = []
         targets, unavailable, blocked, skipped_roots = self._resync_targets(
-            policy, say, partition)
+            policy, say, partition, kept_for_owner)
 
         # Snapshot the flagged-missing set BEFORE indexing: re-indexing a document
         # REPLACES its docs entry wholesale (_add_paths_locked), dropping the
@@ -112,7 +115,8 @@ class _CollectionResync:
         else:
             result = {"added": 0, "updated": 0, "skipped": 0, "failed": [],
                       "not_indexed": [], "truncated": [], "not_found": [],
-                      "chunks": len(self._chunks)}
+                      "chunks": len(self._chunks), "key_files_kept_for_owner": 0}
+        result["key_files_kept_for_owner"] += len(kept_for_owner)
         if self._forget_tried_gone(skipped_roots):
             self._save_meta()
 
@@ -219,34 +223,37 @@ class _CollectionResync:
         )
 
     def _forget_tried_gone(self, skipped_roots: list) -> bool:
-        """Drop the recorded reading outcomes of files that no longer exist,
-        leaving those under *skipped_roots* alone; whether any was dropped."""
-        tried = self._meta.get("tried")
-        if not isinstance(tried, dict):
-            return False
-        gone = []
-        for key in tried:
+        """Drop the recorded reading outcomes, archive key files and chosen key
+        files of files that no longer exist, leaving those under *skipped_roots*
+        alone; whether any was dropped."""
+        def is_gone(key) -> bool:
             p = Path(key)
             if str(key).startswith("upload:") or any(_path_within(p, r) for r in skipped_roots):
-                continue
+                return False
             try:
-                if not p.is_file():
-                    gone.append(key)
+                return not p.is_file()
             except OSError:
-                continue
+                return False
+
+        dropped = self._forget_left_out_gone(is_gone)
+        tried = self._meta.get("tried")
+        if not isinstance(tried, dict):
+            return dropped
+        gone = [key for key in tried if is_gone(key)]
         for key in gone:
             del tried[key]
-        return bool(gone)
+        return dropped or bool(gone)
 
     def _resyncable_files(self, skipped_roots: list, policy: Optional[dict],
-                          say: ProgressFn) -> list:
+                          say: ProgressFn, kept: Optional[list] = None) -> list:
         """Existing document source files that are safe to re-index this run.
 
         Uploads have no source file (``upload:`` keys) and are skipped. So is
         anything under a skipped root, and anything the current policy refuses;
         the last of those is filtered HERE rather than handed to
         ``_add_paths_locked``, whose top-level confinement check raises. With no
-        policy the hard floor alone applies."""
+        policy the hard floor alone applies. *kept* collects the key files left
+        out because the run is not the owner's."""
         out: list = []
         allow_net = _network_drives_allowed_fresh() if policy is None else None
         for key in sorted(self._meta.get("docs", {})):
@@ -265,6 +272,9 @@ class _CollectionResync:
                     _st.confine_index_path(p, policy)
                 except ValueError as e:
                     say(f"skipping {key}: {e}")
+                    if (kept is not None and isinstance(e, ConfinementError)
+                            and e.reason == "secret_file"):
+                        kept.append(key)
                     continue
             else:
                 reason = floor_refusal(p, allow_net)
@@ -330,5 +340,6 @@ class _CollectionResync:
                 self._vectors = [self._vectors[i] for i in keep]
             for key in pruned:
                 docs.pop(key, None)
+                self._drop_left_out(key)
                 say(f"pruned: {key}")
         return newly_missing, restored, pruned

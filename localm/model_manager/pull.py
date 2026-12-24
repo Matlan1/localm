@@ -1104,8 +1104,7 @@ def pull_model(
     elif snapshot_error is not None:
         from rich.markup import escape
         console.print(f"[yellow]The integrity scan did not run:[/yellow] "
-                      f"{escape(str(snapshot_error))}. Run [bold]localm scan[/bold] to check "
-                      "the new model.")
+                      f"{escape(str(snapshot_error))}. {model_scan.how_to_scan()}")
     return ok
 
 

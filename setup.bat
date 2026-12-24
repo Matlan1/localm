@@ -153,6 +153,7 @@ rem  The output of a failed step, kept for report-issue.bat; setup-llama adds to
 set "FAILLOG=.localm-setup-failure.log"
 set "LOCALM_SETUP_FAILURE_LOG=!CD!\.localm-setup-failure.log"
 set "STEPFAILED="
+set "GAVEUP="
 set "TAB="
 for /f "delims=" %%T in ('powershell -NoProfile -Command "[char]9"') do set "TAB=%%T"
 set "JRON=1"
@@ -1085,6 +1086,8 @@ if "%RUNTIME_OK%"=="1" if /i not "%BACKEND%"=="own" if /i not "%BACKEND%"=="own-
 if "%BKSWAP%"=="1" echo.
 if "%BKSWAP%"=="1" echo  [^^!] The %BACKEND% runtime did not load here; !INSTALLEDBK! is installed and in use.
 if "%BKSWAP%"=="1" echo      Retry %BACKEND% any time with:  .venv\Scripts\localm setup-llama --backend %BACKEND% --force
+if defined GAVEUP echo  [^^!] Setup finished without: !GAVEUP!. To add them, run setup.bat again and pick install again / repair.
+if defined GAVEUP echo      If that fails too, please send a report with report-issue.bat, it helps us fix this.
 rem  Tell them how to start the way THEY chose - SCPICK 1/2 created a desktop
 rem  shortcut, so name that; only the "no shortcut" case falls back to the bat.
 if defined SCMADE if "%SCPICK%"=="1" echo  Start it from the LocaLM shortcut on your desktop.
@@ -1548,12 +1551,12 @@ set "UVRC=12"
 :uv_step_after
 if "!UVRC!"=="0" exit /b 0
 set "STEPFAILED=1"
-if "!UVRC!"=="13" exit /b 1
+if "!UVRC!"=="13" goto uv_step_gave_up
 if "!UVRC!"=="10" set "UVAGAIN=--again" & goto uv_step_try
 if "!UVRC!"=="14" set "UV_SYSTEM_CERTS=" & set "UVAGAIN=--again" & goto uv_step_try
 rem  Input that has ended reads as Enter: stop asking after 10 answers.
 set /a UVASKED+=1
-if !UVASKED! GTR 10 exit /b 1
+if !UVASKED! GTR 10 goto uv_step_gave_up
 set "RETRYPICK="
 if "!UVRC!"=="11" goto uv_step_ask_yes
 rem SETUP-Q: step-retry-unsure
@@ -1566,6 +1569,10 @@ set "ASKQ=  Try again? [Y/n]: " & call :ask RETRYPICK
 if not defined RETRYPICK set "RETRYPICK=Y"
 :uv_step_answer
 if /i "!RETRYPICK:~0,1!"=="Y" goto uv_step_try
+:uv_step_gave_up
+rem  The names of the given-up steps, for the closing lines.
+set "UVSHORT=!UVNAME:Installing =!"
+if defined GAVEUP (set "GAVEUP=!GAVEUP!, !UVSHORT!") else set "GAVEUP=!UVSHORT!"
 exit /b 1
 
 rem  :record_file "step" "file" - keeps text this script captured, for the report.
