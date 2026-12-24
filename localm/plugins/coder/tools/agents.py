@@ -840,7 +840,7 @@ def tool_check_agent_job(cwd: Path, job_id: str) -> ToolResult:
         return ToolResult.success(
             f"sub-agent '{st['label']}' ({job_id}) is still running "
             f"({job.elapsed():.0f}s so far).",
-            summary=f"{job_id}: running")
+            summary=f"{job_id}: running", why=because("job_running"))
 
     result = st.get("result") or {}
     if st.get("error"):

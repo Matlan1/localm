@@ -90,6 +90,9 @@ class ToolResult:
     warnings: tuple[dict, ...] = ()
     # The files this call made, for a tool that is not tracked for undo.
     files: tuple[str, ...] = ()
+    # What a person sees of ``output``: without the tags and the notes written
+    # for the model, and not cut. None when both see the same.
+    shown: str | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self):
         self.output, self.summary = written_out(self.output), written_out(self.summary)
@@ -123,8 +126,10 @@ class ToolResult:
 
     def noted(self, text: str, mark: str = "", warning: dict | None = None) -> ToolResult:
         """This result with *text* appended to its output, *mark* to its summary
-        and *warning* to its warnings."""
+        and *warning* to its warnings. A person sees *text* too."""
         return replace(self, output=self.output + text,
+                       shown=(None if self.shown is None
+                              else f"{self.shown}\n\n{text.strip()}".strip()),
                        summary=self.summary + (f" \u26a0 {mark}" if mark else ""),
                        warnings=self.warnings + ((warning,) if warning else ()))
 

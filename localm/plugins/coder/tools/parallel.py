@@ -935,12 +935,14 @@ def tool_dispatch_parallel(
 
     from localm.textguard import compose
     ended = sum(o.status in ("ok", TESTS_FAIL) for o in outcomes)
+    red = sum(o.status == TESTS_FAIL for o in outcomes)
     return ToolResult(
         ok=ended > 0,
         output=compose(degraded, residency_note, _render_report(outcomes, repo)),
         summary=_render_summary(outcomes),
         outcome=INCOMPLETE if 0 < ended < len(outcomes) else "",
-        why=because("agents_finished", n=ended, of=len(outcomes)),
+        why=because("agents_tests_fail", n=ended, of=len(outcomes), red=red) if red
+        else because("agents_finished", n=ended, of=len(outcomes)),
     )
 
 

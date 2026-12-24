@@ -67,8 +67,7 @@ def test_the_bulk_edit_matches_facts_ignoring_case_and_spacing(home, monkeypatch
     before = {i["text"]: i["id"] for i in client.get("/api/memory").json()["items"]}
 
     r = client.put("/api/memory", json={
-        "text": "- Prefers GREEN  tea\n- prefers green tea\n- the garage code is 4711\n",
-        "base": base})
+        "text": "- Prefers GREEN  tea\n- the garage code is 4711\n", "base": base})
 
     assert r.status_code == 200, r.text
     items = client.get("/api/memory").json()["items"]
@@ -78,3 +77,16 @@ def test_the_bulk_edit_matches_facts_ignoring_case_and_spacing(home, monkeypatch
     assert kept["source"] == "user"
     untouched = next(i for i in items if i["text"] == "the garage code is 4711")
     assert untouched["source"] == "import"
+
+
+def test_a_typed_line_that_repeats_a_kept_fact_leaves_that_fact_as_it_is(home, monkeypatch):
+    client = _client(monkeypatch, None)
+    data = client.get("/api/memory").json()
+
+    r = client.put("/api/memory", json={
+        "text": "- Prefers GREEN  tea\n" + data["text"], "base": data["text"]})
+
+    assert r.status_code == 200, r.text
+    after = client.get("/api/memory").json()["items"]
+    assert ([(i["id"], i["text"], i["source"]) for i in after]
+            == [(i["id"], i["text"], i["source"]) for i in data["items"]])
