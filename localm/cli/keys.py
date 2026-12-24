@@ -372,7 +372,7 @@ def key_list():
     table.add_column("Scopes")
     table.add_column("FS access")
     table.add_column("RAG roots")
-    table.add_column("Claude/OpenAI keys")
+    table.add_column("Your keys")
     table.add_column("Age")
     table.add_column("Expires")
     table.add_column("Used")
@@ -383,7 +383,7 @@ def key_list():
                       escape(str(k.get("fs_access", "none"))),
                       (", ".join(escape(r) for r in rag_roots)
                        if rag_roots else "(unrestricted)"),
-                      "yours" if k.get("owner_provider_keys") else "no",
+                      "yes" if k.get("owner_provider_keys") else "no",
                       _fmt_since(k.get("created")),
                       _fmt_expires(k.get("expires")),
                       _fmt_since(k.get("last_used")))

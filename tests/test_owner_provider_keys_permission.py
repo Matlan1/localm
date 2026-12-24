@@ -155,5 +155,10 @@ def test_the_terminal_creates_and_lists_the_permission(cli_runner, monkeypatch):
     plain = cli_runner.invoke(main, ["key", "create", "other", "--scope", "coder"])
     assert "may use your Claude" not in " ".join(plain.output.split())
     assert [k["owner_provider_keys"] for k in auth.list_keys()] == [True, False]
-    listed = cli_runner.invoke(main, ["key", "list"], env={"COLUMNS": "400"})
-    assert "Claude/OpenAI" in " ".join(listed.output.split())
+    listed = cli_runner.invoke(main, ["key", "list"]).output
+    assert "Your" in listed and "keys" in listed
+    rows = {name: [cell.strip() for cell in line.split("\u2502")]
+            for line in listed.splitlines() for name in ("dev", "other")
+            if f" {name} " in line}
+    assert "yes" in rows["dev"] and "no" not in rows["dev"], listed
+    assert "no" in rows["other"] and "yes" not in rows["other"], listed
