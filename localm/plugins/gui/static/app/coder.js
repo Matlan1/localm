@@ -3846,7 +3846,6 @@ export function buildScheduleCard(s, ev) {
   };
 
   const act = async (method, body) => {
-    if (busy) return;
     busy = true;
     for (const b of buttons.querySelectorAll("button")) b.disabled = true;
     try {
