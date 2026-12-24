@@ -189,12 +189,12 @@ test("a runtime kept without its card is updated here once the card is back", as
     assert.equal(steps.textContent, `${KEPT} Once the card is back, update it here.Update the runtime`);
   }
   let end;
-  also["/api/runtime/update"] = (init) => { sent.push(JSON.parse(init.body)); return new Promise((r) => { end = r; }); };
+  also["/api/runtime/update"] = (init) => { sent.push(JSON.parse(init.body)); return new Promise((_ok, no) => { end = no; }); };
   await p.press("Update the runtime", steps);
   await p.w.updatePartsCheck();
   await p.press("Update the runtime", steps);
   assert.deepEqual(sent, [{}]);
-  end({ job_id: "j" });
+  end(new Error("not started"));
   for (let i = 0; i < 50 && steps.querySelector("button").disabled; i++) await new Promise((r) => setTimeout(r, 5));
   assert.equal(steps.querySelector("button").disabled, false);
   p.w.setRights({ may: { settings: false } });
