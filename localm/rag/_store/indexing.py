@@ -433,6 +433,7 @@ class _CollectionIndexing(_CollectionLeftOut):
             told = keys.tell([])
             if roots_changed or meta_dirty or self._left_out_state() != before:
                 self._save_meta()   # metadata only: this add indexed nothing
+            self._note_looked(keys.keys)
             return {"added": 0, "updated": 0, "skipped": 0, "failed": [],
                     "not_indexed": not_indexed, "truncated": [],
                     "not_found": not_found, "chunks": len(self._chunks),
@@ -475,7 +476,7 @@ class _CollectionIndexing(_CollectionLeftOut):
                 continue
             if keys.is_kept_for_owner(key, f.name):
                 kept_for_owner += 1
-                _finished(index, f"skip {f.name}: only the owner can index it again")
+                _finished(index)
                 continue
             try:
                 stat = f.stat()
@@ -595,6 +596,7 @@ class _CollectionIndexing(_CollectionLeftOut):
             # and rebuilt a docs map for. Mirrors the no-indexable-files early
             # return above.
             self._save_meta()
+        self._note_looked(keys.keys)
         return {"added": added, "updated": updated, "skipped": skipped,
                 "failed": failed, "not_indexed": not_indexed, "truncated": truncated,
                 "not_found": not_found, "chunks": len(self._chunks),

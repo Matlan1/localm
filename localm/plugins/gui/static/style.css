@@ -3007,6 +3007,28 @@ input.auto-detected, select.auto-detected { color: var(--text-dim); font-style: 
 .modal-body .log-entry.clickable { cursor: pointer; }
 .modal-body .log-entry.clickable:hover { background: rgba(128, 128, 128, 0.12); }
 
+/* The files a Knowledge collection holds and leaves out */
+.kb-left-out, .kb-left-head, .kb-file { display: flex; align-items: center; gap: 8px; }
+.kb-left-out { flex-wrap: wrap; margin-top: 10px; }
+.kb-left-out:empty { display: none; }
+.kb-left-out > span { flex: 1 1 320px; min-width: 0; overflow-wrap: anywhere; }
+.kb-left { margin: 12px 0; }
+.kb-left > b { display: block; margin: 14px 0 6px; }
+.kb-left-head > b, .kb-file-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.kb-left .think-block { margin: 6px 0; overflow-wrap: anywhere; }
+.kb-folder { display: flex; align-items: flex-start; gap: 8px; }
+.kb-folder > details { flex: 1; min-width: 0; }
+.kb-folder > button { margin: 8px 0; }
+.kb-folder .kb-file-name > span { display: none; }
+.kb-looked { margin-top: 10px; }
+.kb-link { background: none; border: 0; padding: 0; font: inherit; color: var(--link); cursor: pointer; text-decoration: underline; }
+.btn-small { padding: 4px 12px; font-size: 12px; flex-shrink: 0; }
+@media (max-width: 560px) {
+  .kb-file, .kb-folder { flex-wrap: wrap; }
+  .kb-folder > details { flex-basis: 100%; }
+  .kb-file-name { flex-basis: 70%; }
+}
+
 /* mic recording state */
 #chat-mic.recording { color: var(--red); animation: mic-pulse 1.2s infinite; }
 @keyframes mic-pulse { 50% { opacity: 0.45; } }

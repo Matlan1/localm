@@ -51,11 +51,10 @@ def left_out_sentence(n: int) -> str:
 
 
 def kept_for_owner_sentence(n: int) -> str:
-    """The line that says *n* indexed files were not read again because the run
-    was not the owner's, empty for none."""
-    return (f"{count_noun(n, 'file')} with keys, passwords or certificates "
-            f"{'was' if n == 1 else 'were'} not read again: only the owner's own "
-            "re-sync does that" if n else "")
+    """The line that says indexed files were not read again because the run was not
+    the owner's, without their number *n*; empty for none."""
+    return ("Files with keys, passwords or certificates were not read again: only "
+            "the owner's own re-sync does that" if n else "")
 
 
 def not_indexed_summary(items: list, limit: int = 8) -> list[str]:

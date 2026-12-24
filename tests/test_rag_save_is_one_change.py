@@ -24,6 +24,10 @@ from localm.rag._store import commit
 
 FILES = {"meta.json", "chunks.jsonl", "vectors.json"}
 
+#: What the folder of a collection holds: the files of a save, and when its folders were
+#: last looked at.
+IN_FOLDER = FILES | {"looked.json"}
+
 
 class _Killed(BaseException):
     """Stands in for the end of the process."""
@@ -187,7 +191,7 @@ class TestAProcessThatEndsDuringASave:
                 OPS[name](Collection("kb", base=base), docs)
             assert _state(base) == after, (nth, steps)
             names = {p.name for p in (base / "kb").iterdir()}
-            assert names <= FILES, (nth, steps, names)
+            assert names <= IN_FOLDER, (nth, steps, names)
         assert finished
 
 
@@ -253,9 +257,30 @@ def test_a_full_disk_leaves_the_collection_as_it_was(base, docs, monkeypatch, st
         with pytest.raises(OSError):
             _edit(Collection("kb", base=base), docs)
     assert _state(base) == before
-    assert {p.name for p in (base / "kb").iterdir()} == FILES
+    assert {p.name for p in (base / "kb").iterdir()} == IN_FOLDER
     _edit(Collection("kb", base=base), docs)
     assert ("a.txt", "alpha NEW text", "own") in _state(base)[2]
+
+
+def test_a_date_that_cannot_be_stored_costs_only_the_date(base, docs, monkeypatch, caplog):
+    _build(base, docs)
+    at = Collection("kb", base=base).left_out()["at"]
+    real = store._storekit_atomic_write
+
+    def full(path, data):
+        if Path(path).name == "looked.json":
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real(path, data)
+
+    (docs / "a.txt").write_text("alpha NEW text", encoding="utf-8")
+    with monkeypatch.context() as m:
+        m.setattr(store, "_storekit_atomic_write", full)
+        for run in (lambda c: c.add_paths([docs], embed_fn=_embed, model_name="A"),
+                    lambda c: c.look()):
+            run(Collection("kb", base=base))
+    assert ("a.txt", "alpha NEW text", "own") in _state(base)[2]
+    assert Collection("kb", base=base).left_out()["at"] == at
+    assert caplog.text.count("could not store when its folders were looked at") == 2
 
 
 def _refuse_move(monkeypatch, refused):
@@ -283,7 +308,7 @@ def test_a_file_another_program_holds_does_not_mix_the_save(
         assert _state(base) == after
     Collection("kb", base=base).remove_doc("not there")
     assert _state(base) == after
-    assert {p.name for p in (base / "kb").iterdir()} == FILES
+    assert {p.name for p in (base / "kb").iterdir()} == IN_FOLDER
 
 
 _windows_share_modes = pytest.mark.skipif(
@@ -498,13 +523,13 @@ def test_what_an_interrupted_write_left_is_removed_and_nothing_else(base, docs):
     _build(base, docs)
     d = base / "kb"
     gone = [f"chunks.jsonl.{'a' * 32}.next", f"vectors.json.{'a' * 32}.next.12.34.tmp",
-            "meta.json.12.34.tmp", "save.pending.12.34.tmp"]
+            "meta.json.12.34.tmp", "save.pending.12.34.tmp", "looked.json.12.34.tmp"]
     kept = ["vectors.json.rejected", "vectors.json.rejected.2", "notes.tmp",
             "chunks.jsonl.bak"]
     for n in gone + kept:
         (d / n).write_text("x", encoding="utf-8")
     Collection("kb", base=base).remove_doc("not there")
-    assert {p.name for p in d.iterdir()} == FILES | set(kept)
+    assert {p.name for p in d.iterdir()} == IN_FOLDER | set(kept)
 
 
 def test_no_module_writes_the_files_past_a_save():

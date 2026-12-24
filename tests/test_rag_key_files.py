@@ -229,6 +229,170 @@ class TestFolder:
             coll.resync(policy=policy)
         assert _get_cached_collection_data(coll.dir) is before
 
+    def test_every_run_and_look_notes_when_it_looked(self, coll, docs, other):
+        assert coll.left_out()["at"] is None
+        at = 0.0
+        for run in (lambda: coll.add_paths([docs]), coll.resync, coll.look,
+                    lambda: coll.resync(policy=other)):
+            run()
+            assert coll.left_out()["at"] > at
+            at = coll.left_out()["at"]
+        assert Collection.peek_detail("kb", coll.dir.parent)["left_out"]["at"] == at
+
+    def test_the_date_is_that_of_the_folder_looked_at_longest_ago(self, coll, docs):
+        more = docs.parent / "more"
+        more.mkdir()
+        coll.add_paths([docs])
+        at = coll.left_out()["at"]
+        coll.add_paths([more])
+        assert coll.left_out()["at"] == at
+        looked = json.loads((coll.dir / "looked.json").read_text("utf-8"))
+        del looked[str(docs)]
+        (coll.dir / "looked.json").write_text(json.dumps(looked), encoding="utf-8")
+        assert coll.left_out()["at"] is None
+
+    @pytest.mark.parametrize("text", ["{", "[1]", "ROOT: null", "ROOT: \"x\"", "ROOT: [1]",
+                                      "[" * 100_000], ids=range(6))
+    def test_an_odd_looked_file_only_costs_the_date(self, coll, docs, text):
+        coll.add_paths([docs])
+        root = json.dumps(str(docs))
+        (coll.dir / "looked.json").write_text(
+            "{" + text.replace("ROOT", root) + "}" if "ROOT" in text else text, encoding="utf-8")
+        assert coll.left_out()["at"] is None and len(_left(coll)) == 3
+        coll.look()
+        assert coll.left_out()["at"] > 0
+
+
+class TestLook:
+    def test_it_lists_what_is_new_and_indexes_nothing(self, coll, docs):
+        coll.add_paths([docs])
+        (docs / "later.pem").write_text(FAKE, encoding="utf-8")
+        (docs / "later.md").write_text("later", encoding="utf-8")
+        _zip(docs / "late.zip", "a.md", "id_dsa")
+        before = _text(coll)
+        assert {k for k in _left(coll)} == {".env", "id_rsa", "passwords.txt"}
+        coll.look()
+        assert _left(coll) == {".env": None, "id_rsa": None, "passwords.txt": None,
+                               "later.pem": None, "late.zip": ["id_dsa"]}
+        assert _text(coll) == before and _names(coll) == {"notes.md"}
+
+    def test_a_removed_file_does_not_come_back(self, coll, docs):
+        coll.add_paths([docs])
+        coll.add_paths([docs / ".env"])
+        assert coll.remove_doc(str(docs / "notes.md")) and coll.remove_doc(str(docs / ".env"))
+        coll.look()
+        assert coll.documents() == [] and ".env" in _left(coll)
+
+    def test_a_chosen_file_without_text_stays_chosen(self, coll, docs):
+        vault = docs / "vault.kdbx"
+        vault.write_bytes(b"\x03\xd9\xa2\x9a\x00\xff" * 40)
+        coll.add_paths([docs, vault])
+        assert "vault.kdbx" not in _left(coll)
+        coll.look()
+        assert "vault.kdbx" not in _left(coll)
+        assert [str(vault)] in [g["names"] for g in coll.left_out()["other"]]
+
+    def test_other_reasons_stay_and_gone_files_go(self, coll, docs):
+        (docs / "empty.md").write_text("", encoding="utf-8")
+        (docs / "v.mp4").write_bytes(b"x")
+        _zip(docs / "b.zip", "a.md", "id_rsa")
+        coll.add_paths([docs])
+        (docs / "v.mp4").unlink()
+        (docs / "b.zip").unlink()
+        (docs / ".env").unlink()
+        coll.look()
+        assert [g["reason"] for g in coll.left_out()["other"]] == ["empty file"]
+        assert set(_left(coll)) == {"id_rsa", "passwords.txt"}
+
+    def test_a_folder_that_is_away_keeps_its_list(self, coll, docs):
+        coll.add_paths([docs])
+        listed, at = _left(coll), coll.left_out()["at"]
+        docs.rename(docs.parent / "away")
+        coll.look()
+        assert _left(coll) == listed and coll.left_out()["at"] == at
+
+    @pytest.mark.parametrize("met_by_another_key", [False, True])
+    def test_what_a_look_showed_is_not_new_any_more(self, coll, docs, other, met_by_another_key):
+        coll.add_paths([docs])
+        (docs / "later.pem").write_text(FAKE, encoding="utf-8")
+        _zip(docs / "b.zip", "a.md", "id_rsa")
+        if met_by_another_key:
+            coll.resync(policy=other)
+        coll.look()
+        assert coll.resync()["new_left_out_keys"] is False
+
+    def test_key_files_of_an_archive_that_is_gone_are_not_offered(self, coll, docs):
+        z = _zip(docs / "b.zip", "a.md", "id_rsa")
+        coll.add_paths([docs])
+        coll.add_paths([z], key_files=True)
+        _zip(z, "a.md", "id_rsa", "late.pem")
+        coll.resync()
+        assert _left(coll)["b.zip"] == ["late.pem"]
+        kept = z.read_bytes()
+        z.unlink()
+        for run in (coll.look, coll.resync):
+            run()
+            assert "b.zip" not in _left(coll) and str(z) in coll._closed_sources()
+        z.write_bytes(kept)
+        coll.look()
+        assert _left(coll)["b.zip"] == ["late.pem"] and f"{FAKE}id_rsa" in _text(coll)
+
+    @pytest.mark.parametrize("then", ["changed", "gone"])
+    def test_an_archive_indexed_with_key_files_stays_the_owners(self, coll, docs, then):
+        z = _zip(docs / "b.zip", "a.md", "id_rsa")
+        coll.add_paths([docs])
+        coll.add_paths([z], key_files=True)
+        z.unlink()
+        if then == "changed":
+            _zip(z, "a.md")
+        coll.look()
+        doc = next(d for d in coll.detail()["docs"] if d["path"].endswith("b.zip"))
+        assert doc["only_for_owner"] == "inside" and str(z) in coll._closed_sources()
+        coll.resync(prune_missing=True)
+        assert str(z) not in coll._closed_sources() and "b.zip" not in _left(coll)
+        assert "b.zip" in _names(coll) if then == "changed" else "b.zip" not in _names(coll)
+        _zip(z, "a.md", "id_rsa")
+        coll.resync()
+        assert _left(coll)["b.zip"] == ["id_rsa"] and f"{FAKE}id_rsa" not in _text(coll)
+
+    def test_a_collection_deleted_meanwhile_stays_deleted(self, coll, docs, monkeypatch):
+        import shutil
+        coll.add_paths([docs])
+        real = coll._expand
+
+        def expand(*a):
+            files = real(*a)
+            shutil.rmtree(coll.dir)
+            return files
+        monkeypatch.setattr(coll, "_expand", expand)
+        with pytest.raises(ValueError, match="No such collection"):
+            coll.look()
+        assert not coll.dir.exists()
+
+    def test_a_document_a_link_calls_a_key_file_is_closed(self, coll, docs):
+        coll.add_paths([docs])
+        try:
+            (docs / "server.key").symlink_to(docs / "notes.md")
+        except OSError:
+            pytest.skip("no links here")
+        assert coll.detail()["docs"][0].get("only_for_owner") is None
+        coll.look()
+        assert coll.detail()["docs"][0]["only_for_owner"] == "key"
+
+    def test_which_documents_only_the_owner_can_search(self, coll, docs):
+        (docs / "guide.asc").write_text("= A guide", encoding="utf-8")
+        _zip(docs / "b.zip", "a.md", "id_rsa")
+        _zip(docs / "c.zip", "a.md", "id_rsa")
+        coll.add_paths([docs / n for n in ("notes.md", ".env", "guide.asc", "c.zip")])
+        coll.add_paths([docs / "b.zip"], key_files=True)
+        coll.add_uploads([{"filename": "own.pem", "data": FAKE.encode()}], owner=False)
+        coll.add_uploads([{"filename": "mine.pem", "data": FAKE.encode()}])
+        said = {Path(d["path"]).name: d.get("only_for_owner") for d in coll.detail()["docs"]}
+        assert said == {"notes.md": None, ".env": "key", "guide.asc": None, "c.zip": None,
+                        "b.zip": "inside", "upload:own.pem": None, "upload:mine.pem": "key"}
+        closed = {Path(s).name for s in coll._closed_sources()}
+        assert closed == {n for n, why in said.items() if why}
+
 
 @pytest.fixture
 def linked(docs):
@@ -594,10 +758,11 @@ class TestCollectionsFromBefore:
         meta.write_text(json.dumps(data), encoding="utf-8")
         return Collection("kb", base=coll.dir.parent, cache=False)
 
-    def test_says_that_nothing_is_recorded_until_a_resync(self, old):
+    @pytest.mark.parametrize("how", ["resync", "look"])
+    def test_says_that_nothing_is_recorded_until_a_run(self, old, how):
         assert old.left_out()["recorded"] is False
         before = sorted(old.documents())
-        old.resync()
+        getattr(old, how)()
         assert old.left_out()["recorded"] is True and set(_left(old)) == {".env", "id_rsa"}
         assert sorted(old.documents()) == before
 
@@ -912,6 +1077,42 @@ class TestRoutes:
         d = _detail(app, "owner")
         assert d["left_out"]["keys"] == [] and d["n_docs"] == 5
 
+    def test_the_owners_job_gives_the_page_the_names(self, app, docs):
+        _post(app, "owner", "add", paths=[str(docs)], embed=False)
+        events = [e for j in app.state.jobs._jobs.values() for e in j._history
+                  if e["type"] == "left_out"]
+        assert events[0]["keys"] == _detail(app, "owner")["left_out"]["keys"] != []
+
+    def test_look_is_the_owners(self, app, docs):
+        _post(app, "owner", "add", paths=[str(docs)], embed=False)
+        (docs / "later.pem").write_text(FAKE, encoding="utf-8")
+        assert "4 files that look like keys" in _post(app, "owner", "look")
+        d = _detail(app, "owner")
+        assert len(d["left_out"]["keys"]) == 4 and d["n_docs"] == 1
+        _post(app, "other", "look", 403)
+        assert app.state.client.post("/api/rag/collections/nope/look",
+                                     headers=app.state.owner).status_code == 404
+
+    @pytest.mark.parametrize("path", ["add", "repair", "upload"])
+    def test_another_keys_job_has_no_name_and_no_number(self, app, docs, path):
+        import base64
+        import re
+        z = _zip(docs / "b.zip", "a.md", "id_rsa", "x.pem")
+        _post(app, "owner", "add", paths=[str(docs)], key_files=True, embed=False)
+        (docs / "new.pem").write_text(FAKE, encoding="utf-8")
+        body = {"add": {"paths": [str(docs)], "embed": False, "reindex": True, "confirm": True},
+                "repair": {"embed": False, "confirm": True},
+                "upload": {"files": [{"filename": "u.zip", "content_b64":
+                                      base64.b64encode(z.read_bytes()).decode()}],
+                           "embed": False}}[path]
+        log = _post(app, "other", path, **body)
+        events = [e["type"] for j in app.state.jobs._jobs.values() for e in j._history]
+        assert "left_out" not in events
+        for name in ("b.zip", "new.pem", "x.pem", ".env", "passwords.txt", "id_rsa"):
+            assert name not in log
+        assert ("not read again" in log) == (path == "repair")
+        assert not re.search(r"\d+ files? (with|that look)", log)
+
     def test_another_key_gets_the_same_sentence_with_and_without_key_files(self, app, docs):
         clean = docs.parent / "clean"
         clean.mkdir()
@@ -954,6 +1155,11 @@ class TestRoutes:
             assert "Only the owner" in _post(app, "other", "add", 400, paths=[str(p)])["detail"]
         _post(app, "other", "add", paths=[str(tmp_path / ".localm")], embed=False)
         assert not [d for d in _detail(app, "owner")["docs"] if "chunks" in Path(d["path"]).name]
+
+    def test_another_keys_repair_of_key_files_only_says_why_nothing_happens(self, app, docs):
+        _post(app, "owner", "add", paths=[str(docs / ".env")], embed=False)
+        log = _post(app, "other", "repair", embed=False, confirm=True)
+        assert "not read again: only the owner" in log and ".env" not in log
 
     def test_uploads(self, app, tmp_path):
         import base64
@@ -999,8 +1205,40 @@ class TestScheduledResync:
         monkeypatch.setattr(runner, "_creator_rag_roots", lambda job: [])
         out = self._run(monkeypatch, owner="other")
         assert "CHANGED" not in _text(Collection("kb"))
-        assert "1 file with keys, passwords or certificates was not read again" in out
+        assert "Files with keys, passwords or certificates were not read again" in out
         assert "New files" not in out and "new.pem" not in out
+
+
+class TestReasons:
+    """The page knows every reason by its English text and names no command."""
+
+    def _page(self):
+        import re
+        import localm
+        src = (Path(localm.__file__).parent / "plugins/gui/static/app/i18n-en.js").read_text("utf-8")
+        found = re.findall(r'^  "knowledge\.reason\.\w+": (".*"),$', src, re.MULTILINE)
+        return [json.loads(text) for text in found]
+
+    def test_every_reason_is_on_the_page(self):
+        import re
+        from localm.rag._store import indexing, leftout
+        reasons = [v for m in (extract, indexing, leftout) for n, v in vars(m).items()
+                   if n.endswith("_REASON") and isinstance(v, str)]
+        reasons += [*indexing._REFUSED_REASONS.values(), extract.binary_skip_reason(".mp4"),
+                    extract.binary_skip_reason(""), indexing.runtime_dir_reason("/x/runtimes"),
+                    indexing.skip_dir_reason(".git"), indexing.credential_dir_reason(".ssh")]
+        for name, data in (("a.txt", b"\x89PNG\r\n\x1a\n" + bytes(40)), ("b.md", b""),
+                           ("c.html", b"<p></p>")):
+            with pytest.raises(extract.NoTextToIndex) as e:
+                extract.extract_bytes(data, name)
+            reasons.append(e.value.reason)
+        assert len(reasons) > 18
+        known = [re.sub(r"\\{\w+\\}", ".+", re.escape(text)) for text in self._page()]
+        assert [r for r in reasons if not any(re.fullmatch(k, r) for k in known)] == []
+
+    def test_no_reason_names_a_command(self):
+        for text in self._page():
+            assert "pip " not in text and "localm " not in text and "=" not in text
 
 
 class TestCommandLine:
