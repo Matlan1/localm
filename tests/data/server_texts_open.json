@@ -39,7 +39,7 @@
  "localm/model_manager/missing_packages.py": {"page": 1, "terminal": 1},
  "localm/model_manager/model_scan.py": {"terminal": 9},
  "localm/model_manager/pull.py": {"page": 14, "terminal": 2},
- "localm/model_manager/registry.py": {"page": 6, "terminal": 7},
+ "localm/model_manager/registry.py": {"page": 4, "terminal": 7},
  "localm/plugins/builtin/coder/plug.py": {"terminal": 3},
  "localm/plugins/builtin/image/plug.py": {"terminal": 1},
  "localm/plugins/builtin/jobs/runner.py": {"page": 5},

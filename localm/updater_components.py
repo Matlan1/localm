@@ -2426,22 +2426,44 @@ def _update_pytorch(p: dict, root: Path, env: dict, say: Callable) -> Optional[s
     fetched first, then the packages it replaces are moved aside and the new ones
     installed and tested (``update_mechanism.steps``). None on success, else what
     failed, with the old packages in place."""
-    from localm import updater
-    from localm.update_mechanism import steps, steps_packages, steps_update
-    uv = updater._uv_for_deps(root)
+    from localm.update_mechanism import steps
     try:
         with steps.Work(root) as work:
-            future = steps_packages.Future(root, work.id, uv, env=env, say=say, tree=root)
-            ready = fetch_pytorch(future, p["items"], say)
-            if not future.staged:
-                return None
-            say("Replacing the PyTorch packages...")
-            steps.change(work, [lambda: steps_packages.run_packages(
-                root, work.id, None, ready, uv, env=env)],
-                prove=lambda: steps_update.why_torch_fails(root / ".venv", env=env),
-                reinstall=steps_packages.reinstaller(
-                    root, uv, env=env, say=say,
-                    options=lambda _id, _part: {"indexes": steps_packages.index_args(p["items"])}))
+            ready = stage_pytorch(work, p["items"], env, say)
+            return exchange_pytorch(work, ready, p["items"], env, say) if ready else None
+    except steps.STEP_ERRORS as e:
+        return str(e)
+
+
+def stage_pytorch(work, items: list, env: dict, say: Callable) -> list:
+    """Fetch what the PyTorch commands *items* install beside the install of *work*
+    (``steps.Work``), which stays as it is. Returns the commands for
+    :func:`exchange_pytorch`, empty when nothing changes. Raises ``steps.STEP_ERRORS``."""
+    from localm import updater
+    from localm.update_mechanism import steps_packages
+    future = steps_packages.Future(work.root, work.id, updater._uv_for_deps(work.root), env=env,
+                                   say=say, tree=work.root)
+    ready = fetch_pytorch(future, items, say)
+    return ready if future.staged else []
+
+
+def exchange_pytorch(work, ready: list, items: list, env: dict, say: Callable, *,
+                     network: bool = True) -> Optional[str]:
+    """Move the packages staged in *work* in, without a network, and test them. None on
+    success, else what failed, with the old packages in place. An old package that is not
+    complete any more is fetched again, without *network* only from uv's cache."""
+    from localm import updater
+    from localm.update_mechanism import steps, steps_packages, steps_update
+    root, uv = work.root, updater._uv_for_deps(work.root)
+    say("Replacing the PyTorch packages...")
+    try:
+        steps.change(work, [lambda: steps_packages.run_packages(
+            root, work.id, None, ready, uv, env=env)],
+            prove=lambda: steps_update.why_torch_fails(root / ".venv", env=env),
+            reinstall=steps_packages.reinstaller(
+                root, uv, env=env, say=say,
+                options=lambda _id, _part: {"indexes": steps_packages.index_args(items)},
+                network=network))
     except (steps.Failed, *steps.STEP_ERRORS) as e:
         return str(e)
     return None

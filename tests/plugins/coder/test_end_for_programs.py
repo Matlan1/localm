@@ -278,5 +278,9 @@ def test_a_session_reports_the_end_next_to_ok(home, tmp_path, monkeypatch, end):
         while session.last_result is None and time.monotonic() < deadline:
             time.sleep(0.05)
         assert (session.last_result["end"], session.last_result["ok"]) == (end, end == FINISHED)
+        said = session.last_result["tests"]
+        assert (said["passed"], [red["tests"] for red in said["red"]]) == (
+            (True, []) if end == FINISHED else (False, [["test_add"]]))
+        json.dumps(session.last_result)
     finally:
         session.close()

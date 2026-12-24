@@ -5,7 +5,7 @@
 "use strict";
 
 // --- ES module imports ---
-import { populateSetupModels, refreshDormant } from "../app/coder.js";
+import { populateSetupModels, refreshDormant, revealOldestPending } from "../app/coder.js";
 import { $, authHeaders } from "../app/helpers.js";
 import { refreshPerfEstimate, refreshPluginCommands } from "../app/settings-perf.js";
 import { refreshImageHistory } from "./images.js";
@@ -28,7 +28,7 @@ window.onViewShown = (name) => {
   // hints pick up a plugin toggled from the CLI or another tab.
   if (name === "chat" || name === "coder") refreshPluginCommands();
   // refreshDormant runs on ARRIVAL, not only when the directory field changes.
-  if (name === "coder") { populateSetupModels(); presetCoderMode(); refreshDormant(); }
+  if (name === "coder") { populateSetupModels(); presetCoderMode(); refreshDormant(); revealOldestPending(false); }
   if (name === "models") refreshModelsPage();
   if (name === "images") { refreshImageHistory(); refreshWorkflowPanel("image"); warmComfyStatus(); }
   if (name === "music") { refreshMusicHistory(); refreshWorkflowPanel("music"); warmComfyStatus(); }

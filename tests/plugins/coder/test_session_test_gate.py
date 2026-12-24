@@ -159,7 +159,7 @@ def test_a_test_weakened_after_it_failed_is_refused_once(tmp_path):
     result, used = _run(agent, "add value()", _weakening_script(),
                         then="The assertion was wrong.")
     assert used == 7
-    assert "test_mod.py was weakened after it failed" in result
+    assert "test_mod.py was changed after it failed" in result
     assert "assert mod.value() == 1" in result
 
 
@@ -298,7 +298,7 @@ def test_a_test_switched_off_after_it_failed_is_refused_once(tmp_path, switched_
     result, used = _run(_make_agent(tmp_path), "add value()", _skipped_script(switched_off),
                         then="The test was wrong.")
     assert used == 7
-    assert "test_mod.py was weakened after it failed" in result
+    assert "test_mod.py was changed after it failed" in result
     assert "switched off by" in result
 
 
@@ -376,4 +376,4 @@ def test_a_weakened_test_is_refused_even_when_the_project_check_passes(tmp_path)
     result, used = _run(agent, "add value()", _weakening_script(),
                         then="The assertion was wrong.")
     assert used == 7
-    assert "test_mod.py was weakened after it failed" in result
+    assert "test_mod.py was changed after it failed" in result

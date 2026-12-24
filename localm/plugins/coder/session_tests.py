@@ -264,6 +264,7 @@ class SessionTests:
         self.last_began: Optional[dict] = None
         # The tests (or test files) that failed before the run changed any code.
         self.failed_before: set[str] = set()
+        self.lost: set[str] = set()        # files of failed tests that were gone at a later run
 
     def reset(self) -> None:
         """Start the record of a new task."""
@@ -313,7 +314,8 @@ class SessionTests:
     def deleted(self) -> set[str]:
         """The test files of the runs that failed and were not green since that are
         gone."""
-        return {f for red in self.runs.values() for f in red.failing if not (self.cwd / f).is_file()}
+        failing = self.lost.union(*(red.failing for red in self.runs.values()))
+        return {f for f in failing if not (self.cwd / f).is_file()}
 
     def open_reds(self) -> list[TestRun]:
         """The runs that failed and were not green since, without those whose test
@@ -427,6 +429,7 @@ class SessionTests:
         """Keep *new* as the newest run and forget the failures it ran again: those of
         the same command, and, unless it stopped *early*, of the test files it is known
         to have run whole when their failure is not bound to another command."""
+        self.lost = self.deleted()
         self.runs.pop(new.key, None)
         for key, red in list(self.runs.items()) if not (new.part or early) else ():
             gone = {f for f in red.failing if not red.exact and self._covers(new, f)}
@@ -811,8 +814,8 @@ def unfinished_feedback(outcome: SessionRun) -> str:
         f"[tests] Before finishing, the tests of this task ({', '.join(outcome.files)}) "
         f"were started and the tool stopped them before they finished:\n{tail}\n\n"
         "This is a limit of the tool and not a test failure: the run did not finish and "
-        "says nothing about your change. Run the tests yourself with a smaller selection, "
-        "or with timeout=N, and answer from their result.")
+        "says nothing about your change. Run the tests yourself with a smaller selection "
+        "and answer from their result.")
 
 
 def tests_feedback(outcome: SessionRun) -> str:

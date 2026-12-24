@@ -705,7 +705,8 @@ def register(app: FastAPI, ctx) -> None:
         """:func:`_hand_over` for one press at a time: 409 while another press is
         preparing an update or one was handed over, with the reply's notes, files and
         error shown to this caller as :func:`path_formatter` does."""
-        if _handing.locked() or getattr(app.state, "update_handed_off", False):
+        if (_handing.locked() or getattr(app.state, "update_handed_off", False)
+                or _hs.card_restart.is_set()):
             raise HTTPException(409, "An update of localm is already being started.")
         async with _handing:
             res = await _hand_over(request, asset_id, **kwargs)

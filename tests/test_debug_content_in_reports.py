@@ -162,6 +162,7 @@ def _browser_session():
     session.session_id = "b1"
     session.state = SimpleNamespace(blocked=[], console=[], requests=[])
     session.extra_deny = session.extra_allow = ()
+    session._probe_url = None
     return session
 
 

@@ -1737,6 +1737,8 @@ def main(model, host, port, ctx, gpu_layers, no_browser, no_model, pull_spec, de
     # Server start; everything above is released once serving ends.
     server_stopped = threading.Event()
     _say_unused_card(console, plan.self_host, plan.port, server_stopped)
+    from localm.plugins.gui.routes import setup_card
+    setup_card.after_start(app)
     release = functools.partial(_release_after_serving, app_face, mdns_advertiser,
                                 server_stopped)
     serve = functools.partial(_serve_then_release, app, plan, api_mode=api_mode,

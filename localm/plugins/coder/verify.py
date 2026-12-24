@@ -22,6 +22,7 @@ from contextlib import nullcontext as _nullcontext
 from pathlib import Path
 from typing import Callable, Optional, Union
 
+from .run_end import reason
 from .tools.base import _partial_on_timeout, run_subprocess
 
 # A command is either a shell string (user-supplied: pipes, &&, redirects all
@@ -164,10 +165,13 @@ def unproven(command: VerifyCommand, code: int, output: str) -> tuple[str, str]:
     nothing: ``testresults.NONE`` when no test ran, ``testresults.FAILED`` when
     tests failed and the project's build lets that pass. ``("", "")`` for any
     other result."""
+    from .testcalls import all_skipped, runner_call
     from .testresults import FAILED, NONE, read_tests, test_program
     if code != 0:
         return "", ""
     state, why = read_tests(test_program(command), output)
+    if all_skipped(output) and runner_call(command if isinstance(command, str) else shlex.join(command)):
+        return NONE, reason("skipped")
     return (state, why) if state in (NONE, FAILED) else ("", "")
 
 
@@ -210,7 +214,7 @@ def is_inconclusive(command: VerifyCommand, code: int,
     Two cases. The command never STARTED - which the caller must pass in as
     *did_not_start*, from :func:`launch_failed` on the outcome, because it is
     knowledge only :func:`run_verify` has and no exit code reliably carries. And
-    pytest's exit 5 (no tests collected).
+    the exit 5 of pytest and unittest (no tests collected).
 
     Neither is a failure the model can fix by editing code, and neither is a
     pass. The caller settles the gate, says plainly that nothing was verified,
@@ -222,7 +226,7 @@ def is_inconclusive(command: VerifyCommand, code: int,
     well can return them - npm exits 127 when a test script's binary is missing,
     and `npm test` is exactly what auto-detection produces - so such a check is
     reported as the failure it looks like and the model gets its retries."""
-    return did_not_start or (code == 5 and "pytest" in command_text(command))
+    return did_not_start or (code == 5 and bool(re.search(r"\b(?:pytest|unittest)\b", command_text(command))))
 
 
 def inconclusive_reason(command: VerifyCommand, code: int,
