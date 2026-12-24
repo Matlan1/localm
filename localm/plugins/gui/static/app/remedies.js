@@ -545,10 +545,18 @@ export const REMEDIES = {
     { "to": "load.notStarted", "says": ["could not run setup-llama", "could not run its update"] },
     { "to": "load.notInstalled", "says": ["{files} not installed at {path}"] },
     { "to": "load.heldBy", "says": ["the runtime is in use by {any}"] },
+    { "to": "load.brokenPackage", "says": ["; The package {package}: files of it are lost or changed ({any}). Install {name} {version} again",
+      "The package {package}: files of it are lost or changed ({any}). Install {name} {version} again"] },
+    { "to": "load.notComplete", "says": [".; These Python packages are not complete", "; These Python packages are not complete", "These Python packages are not complete"] },
+    { "to": "load.notAgain", "says": ["{package} {version} could not be installed again"] },
+    { "to": "load.noNetwork", "says": ["They could not be fetched, because localm may not use the network"] },
+    { "to": "load.needsNetwork", "says": ["It needs the network"] },
+    { "to": "parts.more", "says": ["and {count} more"] },
     { "to": "load.differs", "says": ["it still differs: updates the {any}", "it still differs"] },
     { "to": "load.notFinished", "says": [
       "setup-llama installed the {any} runtime instead of {path}", "setup-llama installed {any}, not {path}", "the replacement was interrupted",
-      "it reports {any}", "the installed uv reports {any}, not {path}", "could not swap in the new uv", "{program} exited {count}"] },
+      "it reports {any}", "the installed uv reports {any}, not {path}", "could not swap in the new uv", "these are no packages", "{program} is not a Python environment any more",
+      "{program} exited {count}"] },
     { "to": "load.notTested", "says": ["the load test of the runtime could not be run"] },
     { "to": "load.notForThis", "says": ["runtime loaded but registered no compute backends (\"no backends are loaded\") - this build does not fit this machine"] },
     { "to": "load.noModel", "says": ["the runtime loaded but could not run a model"] },
@@ -574,7 +582,6 @@ export const REMEDIES = {
     { "to": "parts.packages", "says": ["the venv does not have the dependencies localm {any} needs"] },
     { "to": "parts.missing", "says": ["{package} missing (wants {any})"] },
     { "to": "parts.wrong", "says": ["{package} {version} (wants the {any} build)", "{package} {version} (wants {any})"] },
-    { "to": "parts.more", "says": ["and {count} more"] },
     { "to": "parts.runtimeIs", "says": ["the {backend} runtime is {any}, but localm {name} uses {path}"] },
     { "to": "parts.partIs", "says": ["the {any} is {why}, but localm {name} pins {path}"] },
     { "to": "parts.notCompared", "says": ["could not compare the native runtime with this version", "could not compare the components with this version"] },
@@ -1090,7 +1097,7 @@ export function failureText(output) {
  *  update did. The line about a runtime whose graphics card was away goes to pageText() whole. */
 export function partsText(text) {
   return String(text ?? "").split("\n").map((line) => (/no graphics card it can use/.test(line) ? pageText(line)
-    : _swap(updateText(_swap(line.replace(/ \(and (\d+ more)\)$/, ", and $1")
+    : _swap(updateText(_swap(line.replace(/ \(and (\d+ more)\)$/, " and $1")
       .replace(/(?:managed )?(PyTorch|stable-diffusion\.cpp|KoboldCpp|ComfyUI|llama\.cpp)(?: stack|(?: image| music)? runtime)?/g, "$1"), _PARTS)), _LOAD)
       .replace(/\.(?=[;:]|\.(?:\s|$))/g, ""))).join("\n");
 }

@@ -382,7 +382,13 @@ def test_every_line_of_the_installed_parts_has_the_words_of_the_page():
 LOAD_FUNCTIONS = {"setup_llama/load_probe.py": ("_informative_error_line", "_name_missing_dll", "_name_missing_shared_lib", "_made",
                                                 "_native_loads_ok", "_native_gpu_loads_ok"),
                   "updater_components.py": ("_verify", "stage_uv", "_update_uv", "finish_pending"),
-                  "updater_runtime.py": ("finish_pending",)}
+                  "updater_runtime.py": ("finish_pending",),
+                  "update_mechanism/packages.py": ("_look",),
+                  "update_mechanism/steps.py": ("put_back",),
+                  "update_mechanism/steps_packages.py": ("reinstall",),
+                  "update_mechanism/steps_update.py": ("put_back",)}
+#: The repair sentence behind them.
+SETUP_REPAIRS = "Run localm's setup again, which repairs that."
 
 
 def test_every_sentence_of_the_load_test_has_the_words_of_the_page():
@@ -396,8 +402,10 @@ def test_every_sentence_of_the_load_test_has_the_words_of_the_page():
                 continue
             for node in ast.walk(fn):
                 value = node.value if isinstance(node, ast.Return) else None
-                if isinstance(node, ast.Assign) and ast.unparse(node.targets[0]) == "problem":
+                if isinstance(node, ast.Assign) and ast.unparse(node.targets[0]) in ("problem", "repair"):
                     value = node.value
+                if isinstance(node, ast.Call) and ast.unparse(node.func).endswith(".errors.append"):
+                    value = node.args[0]
                 if isinstance(node, ast.Raise) and isinstance(node.exc, ast.Call) and node.exc.args:
                     value = node.exc.args[0]
                 options = [value]
@@ -405,13 +413,15 @@ def test_every_sentence_of_the_load_test_has_the_words_of_the_page():
                     options = [part for one in options for part in ((one.body, one.orelse) if isinstance(one, ast.IfExp) else (one,))]
                 for one in value.elts if isinstance(value, ast.Tuple) else options:
                     text = text_of(one, "vulkan") if one is not None else None
-                    if text and " exited " in text:
+                    if text and re.search(r" exited |files of it are lost", text):
                         text = text_of(one, "7")
+                    if text and "installed again: " in text:
+                        text = text_of(one, "7 7")
                     if text and " " in text.strip() and "C++ runtime) - vulkan" not in text:
                         said.append(text)
     for text in said:
         seen += 1
-        left = text
+        left = text.replace(SETUP_REPAIRS, "")
         for _, words in (*LOAD, *PARTS):
             left = words.sub("", left)
         if re.search(r"[a-z]{3}", re.sub(r"vulkan|https?://\S+", "", left)):
