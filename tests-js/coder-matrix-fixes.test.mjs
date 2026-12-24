@@ -64,7 +64,7 @@ test("a run stopped by max turns says so, and one turn reads as one turn", () =>
   const lines = feedText(s);
   assert.ok(lines.includes("[max_turns=1 reached]"), JSON.stringify(lines));
   const final = lines[lines.length - 1];
-  assert.match(final, / - 1 turn, 10 tokens/);
+  assert.equal(final, "Task ended 1 turn, 10 tokens");
   assert.doesNotMatch(final, /1 turns/);
 });
 
@@ -171,7 +171,7 @@ test("a finished run names the code files it did not test", () => {
     turns: 4, total_tokens: 10, changed_files: ["src/game.py"],
     tests: { why: { group: "uncovered", names: ["src/game.py"], text: "no test found for src/game.py" } } });
   assert.equal(feedText(s).at(-1),
-    "Task finished · not tested: no test found for src/game.py · changed: src/game.py - 4 turns, 10 tokens");
+    "Task finished, not tested: no test found for src/game.py changed: src/game.py · 4 turns, 10 tokens");
 });
 
 test("a finished run whose code was tested has no untested note", () => {
