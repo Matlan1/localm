@@ -346,7 +346,7 @@ def test_a_late_page_gets_the_streamed_text_whole_and_an_open_one_piece_by_piece
 def test_a_change_tool_that_reports_success_without_a_change_changed_nothing(tmp_path, monkeypatch):
     monkeypatch.setattr(agent_pkg.TOOL_REGISTRY["write_file"], "fn",
                         lambda cwd, path, content, **kw: ToolResult.success("Wrote a.txt"))
-    end = _end(tmp_path, _call("write_file", path="a.txt", content="x\n"))
+    end = _end(tmp_path, _call("write_file", path="a.txt", content="one\ntwo\nthree\n"))
     assert (end["ok"], end["outcome"], end["files"]) == (True, "nothing", [])
 
 
