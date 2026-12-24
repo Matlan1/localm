@@ -23,7 +23,7 @@ async function page(lang = "en", may = ALL, network_bind = false) {
   const { window } = loadApp();
   window.fetch = (url) => Promise.resolve({ ok: true, status: 200, text: async () => "",
     json: async () => LANGS[(/i18n\/(\w+)\.json/.exec(String(url)) || [])[1]] || {} });
-  await runScript(window, `window.__p = { applyLanguage, checkText, jobStatusWord, keepReason, pageText, failureText, partsText, scanText, integrityDescribe, updateText, REMEDIES, setRights, toast, showInlineError,
+  await runScript(window, `window.__p = { applyLanguage, checkText, jobStatusWord, keepReason, pageText, failureText, partsText, scanText, updateText, REMEDIES, setRights, toast, showInlineError,
     streamJob, pageInferenceError, t };`);
   if (lang !== "en") await window.__p.applyLanguage(lang);
   window.__p.setRights({ may, network_bind });
@@ -182,7 +182,8 @@ const NOTES = [
 ];
 
 test("what the scan says of one model is in the page's language, and a quote from the model stays", async () => {
-  const { __p: p } = await page("de");
+  const window = await page("de");
+  const p = window.__p;
   const quote = "'nothing found; two tensors overlap in the data section $& {name}'";
   const lines = [
     [`the metadata value ${quote} starts like a ZIP archive; no loader needs it`,
@@ -202,8 +203,11 @@ test("what the scan says of one model is in the page's language, and a quote fro
       "Die Datei ist um 16 Bytes zu kurz für ihre Tensoren (ein unvollständiger Download oder eine beschädigte Datei)"],
   ];
   for (const [written, said] of lines) assert.equal(p.scanText(written), said);
-  const shown = p.integrityDescribe({ name: "m", integrity: { state: "fresh", verdict: "findings", severity: "high", findings: [lines[0][0]] } });
-  assert.deepEqual(shown.lines, [lines[0][1]]);
+  const integrity = { state: "fresh", verdict: "findings", severity: "high", findings: [lines[0][0]] };
+  window.fetch = async () => ({ ok: true, status: 200, json: async () => ({ name: "m", integrity }) });
+  await window.showModelDetail("m");
+  const shown = [...window.document.querySelectorAll("#modal .sub")].map((line) => line.textContent);
+  assert.equal(shown[0], lines[0][1]);
 });
 
 test("a very long line without blanks does not hold the page up", async () => {
