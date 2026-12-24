@@ -4344,11 +4344,11 @@ const _SCAN_LINES = {
 };
 
 // The buttons. `right` is the one of the caller's rights (`may`) it needs. A `run` that
-// resolves to true was carried out, and the text of `done` takes the place of the buttons.
+// resolves to true was carried out.
 const _SCAN_BUTTONS = {
-  remove: { label: "models.remove.confirmLabel", right: "models", done: "settings.diagnostics.scanRemoved",
+  remove: { label: "models.remove.confirmLabel", right: "remove",
     run: (names, button) => openRemoveWindow(names, button) },
-  keep: { label: "settings.diagnostics.scanKeep", right: "models", done: "settings.diagnostics.scanKept",
+  keep: { label: "settings.diagnostics.scanKeep", right: "keep",
     run: (names) => window.keepModelAsItIs(names[0]) },
   models: { label: "settings.diagnostics.scanOpenModels", run: () => showView("models") },
   install: { label: "loadNotice.action.installRuntime", right: "runtime",
@@ -4357,10 +4357,8 @@ const _SCAN_BUTTONS = {
     run: () => window.installRuntimeFromElsewhere() },
 };
 
-// What was done to the models of the report shown, as `done` texts by first model name, and
-// the job of that report.
-const _scanDone = new Map();
-let _scanJob = null;
+// What the server says was done to a model since the scan (`page.done`).
+const _SCAN_DONE = { removed: "settings.diagnostics.scanRemoved", kept: "settings.diagnostics.scanKept" };
 
 /** The elements under a line of the model scan: its advice, buttons and box. *page* is the
  *  line's Finding.page, *may* says what the caller has the right to. */
@@ -4375,26 +4373,29 @@ function scanLineParts(page, may) {
   const said = (key) => el("div", "doctor-check-hint", t(key));
   const parts = [];
   const buttons = (look.buttons || []).map((b) => _SCAN_BUTTONS[b]).filter((b) => !b.right || (may || {})[b.right]);
-  if (_scanDone.has(names[0])) {
-    parts.push(said(_scanDone.get(names[0])));
+  if (_SCAN_DONE[page.done]) {
+    const done = said(_SCAN_DONE[page.done]);
+    done.dataset.done = names[0];
+    done.tabIndex = -1;
+    parts.push(done);
   } else {
-    const advice = look.advice && said(look.advice);
-    if (advice) {
-      advice.classList.add("doctor-scan-advice");
-      parts.push(advice);
+    if (look.advice) {
+      parts.push(said(look.advice));
+      parts[0].classList.add("doctor-scan-advice");
     }
     const row = el("div", "doctor-scan-actions");
     for (const b of buttons) {
       const button = label(el("button", "btn-secondary", t(b.label)), t(b.label));
       button.type = "button";
       button.onclick = async () => {
-        if (await b.run(names, button) !== true) return;
-        _scanDone.set(names[0], b.done);
-        const result = said(b.done);
-        result.tabIndex = -1;
-        if (advice) advice.remove();
-        row.replaceWith(result);
-        result.focus();
+        if (button.dataset.busy) return;
+        button.dataset.busy = "1";
+        const carriedOut = await b.run(names, button) === true;
+        delete button.dataset.busy;
+        if (!carriedOut) return;
+        await refreshDiagnosticsCard();
+        const done = [...document.querySelectorAll("[data-done]")].find((n) => n.dataset.done === names[0]);
+        if (done && document.activeElement === document.body) done.focus();
       };
       row.appendChild(button);
     }
@@ -4560,8 +4561,11 @@ function renderDoctorPart(part, body) {
   const shown = JSON.stringify([document.documentElement.lang, body.may, rows]);
   if (list.dataset.shown !== shown) {
     list.dataset.shown = shown;
+    const title = (box) => box.firstChild.getAttribute("aria-label") || box.firstChild.textContent;
+    const open = [...list.querySelectorAll("details[open]")].map(title);
     list.replaceChildren(el("div", "sub doctor-earlier", t("settings.diagnostics.scanEarlier")),
       ...rows.map((c) => renderDoctorCheck(c, body.may)));
+    for (const box of list.querySelectorAll("details")) box.open = open.includes(title(box));
   }
   // A scan that runs or could not be made leaves the result of the one before it.
   list.firstChild.hidden = !(part === _DOCTOR_PARTS.scan && report && (report.checks || []).length
@@ -4584,10 +4588,6 @@ export function renderDoctorReport(body) {
   else if (body.running) _doctorRunningPart = _DOCTOR_PARTS.checks;
   // A run of either kind disables both buttons.
   for (const b of _doctorButtons()) b.disabled = _doctorIsRunning(body);
-  if (!scan.running && scan.report && scan.report.verdict !== "error" && scan.job_id !== _scanJob) {
-    _scanJob = scan.job_id;
-    _scanDone.clear();
-  }
   renderDoctorPart(_DOCTOR_PARTS.checks, body);
   renderDoctorPart(_DOCTOR_PARTS.scan, scan);
 }
@@ -4623,7 +4623,7 @@ export async function pollDiagnostics() {
     // still-running check look identical from the outside.
     const status = $(_doctorRunningPart.status);
     if (status) { status.hidden = false; status.textContent = t(_doctorRunningPart.keys.lostContact); }
-    for (const b of _doctorButtons()) b.disabled = false;
+    for (const b of [..._doctorButtons(), ...document.querySelectorAll(".doctor-scan-actions button")]) b.disabled = false;
   } finally { _doctorPolling = false; }
 }
 

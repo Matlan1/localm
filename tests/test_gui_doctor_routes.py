@@ -461,3 +461,63 @@ def test_a_first_scan_that_fails_has_no_checks_to_show(app, stub_run):
         client.post("/api/doctor/run", json=_SCAN_ONLY)
         assert _wait_for_scan(client)["model_scan"]["report"] == {
             "verdict": d.ERROR, "checks": [], "error": "could not scan (why)"}
+
+
+def _scan_line(**page):
+    text = f"model {page['names'][0]}: x"
+    return d.build_report([d.CheckResult(key=d.MODEL_SCAN_KEY, label=d.MODEL_SCAN_LABEL, status=d.FAIL, summary=text,
+                                         findings=(d.Finding(d.FAIL, text, page=page),))]).as_dict()
+
+
+def test_the_report_says_what_was_done_to_a_model_since_the_scan(app, tmp_path):
+    from localm.model_manager import model_scan
+    from tests.test_gguf_integrity_scan import _register, basic_tensors, write_gguf
+    path = write_gguf(tmp_path / "m.gguf", basic_tensors(), trailing=b"MZ" + bytes(20))
+    _register("m", path)
+    model_scan.scan_registered()
+
+    def _done(kind="problem", *names):
+        app.state.model_scan_run["report"] = _scan_line(kind=kind, names=list(names or ("m",)), box=[])
+        report = client.get("/api/doctor").json()["model_scan"]["report"]
+        return report["checks"][0]["findings"][0]["page"]["done"]
+    with TestClient(app) as client:
+        assert [_done(), _done("incomplete"), _done("problem", "gone", "m")] == ["", "", ""]
+        assert client.post("/api/models/integrity/keep", json={"model": "m"}).status_code == 200
+        assert [_done(), _done("check"), _done("kept"), _done("problem", "gone")] == ["kept", "kept", "", "removed"]
+
+
+def test_a_scan_that_was_stopped_shows_the_scan_before_and_says_so(app):
+    before = _scan_line(kind="problem", names=["m"], box=[])
+    app.state.model_scan_run.update(job_id="j2", report=before)
+    with TestClient(app) as client:
+        shown = client.get("/api/doctor").json()["model_scan"]["report"]
+        app.state.model_scan_run.update(report=None)
+        first = client.get("/api/doctor").json()["model_scan"]["report"]
+    assert shown["verdict"] == d.ERROR and shown["error"] == "it was stopped before it was finished"
+    assert shown["checks"][0]["summary"] == "model m: x" and first["checks"] == []
+
+
+def test_neither_half_of_the_card_shows_a_command_an_error_quotes(app):
+    note = "needs timm: `pip install timm`"
+    report = _scan_line(kind="incomplete", names=["m"], box=[{"text": note}])
+    report["checks"][0]["findings"][0]["text"] = note
+    app.state.model_scan_run["report"] = report
+    app.state.diagnostics_run["report"] = report
+    with TestClient(app) as client:
+        body = client.get("/api/doctor").json()
+    for view in (body, body["model_scan"]):
+        page = view["report"]["checks"][0]["findings"][0]["page"]
+        assert page["text"] == "needs timm" and page["box"] == [{"text": "needs timm"}]
+
+
+def test_who_may_not_list_models_gets_no_list_of_them_from_either_half(app, home):
+    from localm import auth
+    key = auth.create_key("k", ["config:read"], allow_privileged=True)["key"]
+    page = {"kind": "missing", "text": "9 models were not found.", "names": ["m"], "box": [{"names": ["hidden-one"]}]}
+    report = _scan_line(**page)
+    report["checks"][0]["findings"][0].update(text="9 models were not found: hidden-one", note="hidden-one")
+    app.state.model_scan_run["report"] = report
+    app.state.diagnostics_run["report"] = report
+    with TestClient(app) as client:
+        got = client.get("/api/doctor", headers={"Authorization": f"Bearer {key}"})
+    assert got.status_code == 200 and "9 models were not found." in got.text and "hidden-one" not in got.text

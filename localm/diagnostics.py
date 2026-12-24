@@ -1034,7 +1034,9 @@ def check_model_integrity(on_progress: Optional[Callable] = None) -> CheckResult
     except Exception as e:  # noqa: BLE001 - a check must not fail the run; surface why.
         return _result(MODEL_SCAN_KEY, MODEL_SCAN_LABEL, [Finding(
             WARN, "could not scan the registered models for hidden data",
-            note=f"{type(e).__name__}: {e}", page={"kind": SCAN_FAILED})])
+            note=f"{type(e).__name__}: {e}", page={
+                "kind": SCAN_FAILED,
+                "text": f"could not scan the registered models for hidden data ({type(e).__name__}: {e})"})])
     failed: list = []
     warned: list = []
     kept: list = []
@@ -1053,19 +1055,20 @@ def check_model_integrity(on_progress: Optional[Callable] = None) -> CheckResult
                     f"{'it is' if count == 1 else 'they are'} (acknowledged {rec['acknowledged']})",
                 note=f"localm scan {names[0]} shows them", info=True, page=_page("kept", names, whole)))
         elif verdict == "findings":
-            first = found[0] if found else ""
-            shown_whole = whole if len(whole) > 1 else []
+            first = (rec.get("findings") or [{}])[0].get("message", "")
+            page = {**_page("problem", names, whole if len(whole) > 1 else []),
+                    "text": f"model {label}: the integrity scan found {_count(count, 'problem')}: {(found or [''])[0]}"}
             hints = (f"details and what to do: localm scan {names[0]}; keep it as it "
                      f"is: localm scan {names[0]} --keep-anyway",)
             if rec.get("severity") == "medium":
                 warned.append(Finding(
                     WARN, f"model {label}: the integrity scan found {_count(count, 'thing')} "
-                          f"to check: {first}", hints=hints, page=_page("check", names, shown_whole)))
+                          f"to check: {first}", hints=hints,
+                    page={**page, "kind": "check", "text": ""}))
             else:
                 failed.append(Finding(
                     FAIL, f"model {label}: the integrity scan found "
-                          f"{_count(count, 'problem')}: {first}", hints=hints,
-                    page=_page("problem", names, shown_whole)))
+                          f"{_count(count, 'problem')}: {first}", hints=hints, page=page))
         elif verdict == "incomplete":
             whole = [_without_name(names, path, note) for note in rec.get("incomplete") or []]
             why = _why_incomplete(whole)

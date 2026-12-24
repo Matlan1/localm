@@ -437,7 +437,8 @@ def test_every_finding_of_a_model_folds_out_with_the_serious_ones_first(monkeypa
     monkeypatch.setattr(model_scan, "not_found", lambda: [])
     result = diagnostics.check_model_integrity()
     lines = ["a program", "hidden text", "a web address"]
-    assert result.findings[0].text.endswith("found 5 problems: a program")
+    assert result.findings[0].page["text"] == "model m, m2: the integrity scan found 5 problems: a program"
+    assert result.findings[0].text.endswith("found 5 problems: a web address")
     assert _pages(result) == [("problem", [{"text": x} for x in [*lines, "and 2 more"]]),
                               ("kept", [{"text": x} for x in lines])]
     assert result.findings[0].page["names"] == ["m", "m2"]
@@ -491,6 +492,31 @@ def test_the_models_a_missing_runtime_left_unchecked_fold_out_without_its_error(
 #  No command on the page                                             #
 # ------------------------------------------------------------------ #
 
+LIBRARY = "ImportError: needs timm. You can install it with `pip install timm`. Then load it"
+RUNTIME = "m: not checked (falling back to no runtime (none found - run 'localm setup-llama'))"
+
+
+def test_a_command_an_error_quotes_is_left_out_and_the_rest_stays():
+    assert model_scan.without_commands(LIBRARY) == "ImportError: needs timm. You can install it. Then load it"
+    assert model_scan.without_commands(RUNTIME) == "m: not checked (falling back to no runtime (none found))"
+    assert model_scan.without_commands("a: `pip install -U b>=0.46.1`") == "a"
+    plain = "localm has no way to tell; run by the model with localm itself"
+    assert model_scan.without_commands(plain) == plain
+    shown = model_scan.scrub_summary({"incomplete": [LIBRARY], "not_judged": [RUNTIME]}, str)
+    assert "pip" not in str(shown) and "setup-llama" not in str(shown)
+
+
+def test_a_result_one_name_of_a_file_has_is_stored_for_its_other_names(tmp_path):
+    path = write_gguf(tmp_path / "two.gguf", basic_tensors(), trailing=b"MZ" + bytes(20))
+    _register("late", path)
+    model_scan.scan_registered()
+    _register("early", path)
+    model_scan.scan_registered(use_stored=True)
+    stored = load_registry()
+    assert stored["early"]["integrity"]["verdict"] == "findings"
+    assert stored["early"]["integrity"] == stored["late"]["integrity"]
+
+
 def _commands(text):
     from localm.cli import main
     return [c for c in main.commands if re.search(rf"\blocalm {re.escape(c)}\b", text)] + re.findall(r"--[a-z][a-z-]+", text)
@@ -502,8 +528,9 @@ def test_no_text_of_the_scan_in_any_language_of_the_page_names_a_command():
     texts.update({lang: json.loads((static / f"i18n/{lang}.json").read_text("utf-8")) for lang in ("de", "es", "fr")})
     for lang, catalog in texts.items():
         mine = {k: v for k, v in catalog.items()
-                if k.startswith(("models.integrity.", "models.scanPick.", "settings.diagnostics.scan"))}
-        assert len(mine) > 45, lang
+                if k.startswith(("models.integrity.", "models.scanPick.", "settings.diagnostics.scan",
+                                  "settings.field.modelsShowScanMarks.", "settings.field.modelsShowUnsafeFlag."))}
+        assert len(mine) > 50, lang
         assert {k: found for k, v in mine.items() if (found := _commands(v))} == {}, lang
     assert _commands("run localm scan x --sanitize") == ["scan", "--sanitize"]
 
@@ -524,10 +551,12 @@ def test_the_log_of_a_download_on_the_page_names_no_command(tmp_path, monkeypatc
     monkeypatch.setenv("LOCALM_PROGRESS_JSON", "1")
     model_scan.print_report("m", {"verdict": "findings", "severity": "high", "finding_count": 2, "findings": [
         {"code": "gguf-padding", "severity": "high", "message": "hidden data"},
-        {"code": "template-url", "severity": "high", "message": "a web address"}]})
+        {"code": "template-url", "severity": "high", "message": "a web address"}],
+        "incomplete": [LIBRARY], "not_judged": [RUNTIME]})
     monkeypatch.setattr(model_scan, "scan_registered", lambda *a, **k: 1 / 0)
     monkeypatch.setattr(model_scan, "changed_since", lambda snapshot: ["m"])
     model_scan.scan_after_change({})
     out = capsys.readouterr().out
     assert "remove the model" in out and "click Run model scan in Settings > System" in out
-    assert _commands(out) == []
+    assert "none found" in out and "needs timm" in out
+    assert _commands(out) == [] and "pip install" not in out

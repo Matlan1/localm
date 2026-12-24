@@ -410,7 +410,7 @@ test("the hints of the line on top stand under it when another line came first",
 //  Under a line of the model scan: advice, buttons, box                        //
 // --------------------------------------------------------------------------- //
 
-const MAY = { models: true, runtime: true };
+const MAY = { remove: true, keep: true, runtime: true };
 const line = (status, text, page, extra = {}) => ({ status, text, hints: ["details: localm scan bad"], page, ...extra });
 const PROBLEM = line("fail", "model bad: found 2 problems: a program", { kind: "problem", names: ["bad", "alias"],
   box: [{ text: "a program" }, { text: "hidden text" }] });
@@ -452,8 +452,9 @@ test("a line without anything for the page keeps its hints", () => {
 
 test("who may not change models or the runtime gets the sentences without the buttons", () => {
   const runtime = line("warn", "not checked", { kind: "runtime-missing" });
-  for (const [may, offers] of [[{ models: false, runtime: false }, []], [undefined, []],
-    [{ models: true, runtime: false }, ["Remove", "Keep it as it is"]], [{ models: false, runtime: true }, ["Install the runtime"]]]) {
+  for (const [may, offers] of [[{ remove: false, keep: false, runtime: false }, []], [undefined, []],
+    [{ remove: true, keep: false }, ["Remove"]], [{ remove: true, keep: true }, ["Remove", "Keep it as it is"]],
+    [{ runtime: true }, ["Install the runtime"]]]) {
     const win = load();
     win.renderDoctorReport(scanned([PROBLEM, runtime], { may }));
     assert.deepEqual(labels(win), offers);
@@ -520,11 +521,12 @@ test("the result of the scan before stays, and is called that, while the next ru
 });
 
 // The page with a server that answers for the model `bad`.
-function withServer({ integrity, keep = { ok: true, status: 200 }, end = "done" }) {
+function withServer({ integrity, keep = { ok: true, status: 200 }, end = "done", done = "" }) {
   const sent = [];
   const reply = (ok, status, data) => ({ ok, status, json: async () => data, text: async () => "" });
   const { window: win } = loadAppWithPages({ fetchImpl: async (url, opts = {}) => {
     const u = String(url), data = opts.body ? JSON.parse(opts.body) : null;
+    if (u === "/api/doctor") return reply(true, 200, scanned([{ ...PROBLEM, page: { ...PROBLEM.page, done } }]));
     if (u === "/v1/models/bad") return reply(true, 200, { aliases: [], integrity });
     if (u === "/api/models/remove" && data.preview) {
       return reply(true, 200, { always: false, models: data.models.map((name) => (
@@ -543,9 +545,11 @@ function withServer({ integrity, keep = { ok: true, status: 200 }, end = "done" 
 const FOUND = { state: "fresh", verdict: "findings", severity: "high", findings: ["found just now"], incomplete: [], acknowledged: null };
 
 test("Keep asks with what the last scan found, not with the report, and then says it is kept", async () => {
-  const s = withServer({ integrity: FOUND });
+  const s = withServer({ integrity: FOUND, done: "kept" });
+  boxes(s.win)[0].open = true;
   await s.click("Keep it as it is");
   assert.match(s.modal.textContent, /found just now/);
+  assert.match(s.modal.textContent, /Do not use it: remove it and get it again/);
   assert.doesNotMatch(s.modal.textContent, /localm|--sanitize/);
   assert.deepEqual(s.sent, []);
   await s.confirm();
@@ -554,8 +558,9 @@ test("Keep asks with what the last scan found, not with the report, and then say
   assert.match(scanRows(s.win)[0].textContent, /Kept as it is\./);
   assert.doesNotMatch(scanRows(s.win)[0].textContent, /Do not use it/);
   assert.equal(s.win.document.activeElement.textContent, "Kept as it is.");
-  // The next scan's report starts afresh.
-  s.win.renderDoctorReport(scanned([{ ...PROBLEM, text: "again" }], { job_id: "j2" }));
+  assert.equal(boxes(s.win)[0].open, true);
+  // A new scan that finds the same again in the file, by now another one, offers the buttons again.
+  s.win.renderDoctorReport(scanned([PROBLEM], { job_id: "j2" }));
   assert.deepEqual(labels(s.win), ["Remove", "Keep it as it is"]);
 });
 
@@ -579,7 +584,7 @@ test("a Keep the server refuses says why and leaves the buttons", async () => {
 
 test("Remove takes every name of the file and says it is removed only when it is", async () => {
   for (const [end, offers] of [["done", []], ["failed", ["Remove", "Keep it as it is"]]]) {
-    const s = withServer({ integrity: FOUND, end });
+    const s = withServer({ integrity: FOUND, end, done: end === "done" ? "removed" : "" });
     await s.click("Remove");
     await s.confirm();
     assert.deepEqual(s.sent, [["/api/models/remove", { models: ["bad", "alias"] }]]);
@@ -598,4 +603,38 @@ test("the buttons for the Models page and for the runtime go there", async () =>
   assert.deepEqual(went, ["runtime"]);
   assert.ok(win.document.getElementById("view-models").classList.contains("active"));
   assert.deepEqual(labels(win), ["Open Models", "Install the runtime"]);
+});
+
+test("a thing to check is kept with the words for it, not with those for a problem", async () => {
+  const s = withServer({ integrity: { ...FOUND, severity: "medium" } });
+  await s.click("Keep it as it is");
+  assert.match(s.modal.textContent, /Remove it and download it again, or keep it as it is\./);
+  assert.doesNotMatch(s.modal.textContent, /publisher you trust/);
+});
+
+test("a second click while the first is being answered does nothing", async () => {
+  const s = withServer({ integrity: FOUND });
+  const keep = buttons(s.win)[1];
+  let asked = 0;
+  s.win.keepModelAsItIs = async () => { asked += 1; await later(30); return false; };
+  keep.onclick();
+  s.win.renderDoctorReport(scanned([PROBLEM]));
+  keep.onclick();
+  await later(60);
+  keep.onclick();
+  assert.equal(asked, 2);
+});
+
+test("the buttons can be used again when the server cannot be reached during a scan", async () => {
+  let asked = 0;
+  const { window: win } = loadAppWithPages({ fetchImpl: async (url) => {
+    if (String(url) !== "/api/doctor") return { ok: true, status: 200, json: async () => ({}) };
+    if (++asked > 1) throw new Error("gone");
+    return { ok: true, status: 200, json: async () => scanned([PROBLEM], { running: true }) };
+  } });
+  await win.refreshDiagnosticsCard();
+  assert.ok(buttons(win).length === 2 && buttons(win).every((b) => b.disabled));
+  await later(1200);
+  assert.match(scanStatusText(win), /Lost contact/);
+  assert.ok(buttons(win).every((b) => !b.disabled));
 });

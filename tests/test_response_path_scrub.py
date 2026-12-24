@@ -382,8 +382,9 @@ def test_doctor_model_scan_report_strings(home, tmp_path):
     lister = _key(["config:read", "models:read", "models:write"])
     with TestClient(app) as c:
         mine, full, listed = (c.get("/api/doctor", headers=_h(k)).json()["model_scan"] for k in (reader, admin, lister))
-    assert mine["may"] == {"models": False, "runtime": False} and full["may"] == {"models": True, "runtime": True}
-    assert listed["may"] == {"models": True, "runtime": False}
+    assert [v["may"] for v in (mine, full, listed)] == [
+        {"remove": False, "keep": False, "runtime": False}, {"remove": True, "keep": True, "runtime": True},
+        {"remove": True, "keep": True, "runtime": False}]
     mine, full, listed = mine["report"], full["report"], listed["report"]
     boxes = [r["checks"][0]["findings"][0]["page"]["box"] for r in (mine, full, listed)]
     assert str(tmp_path) not in str(boxes[0][0]["text"] + boxes[2][0]["text"])

@@ -16,6 +16,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import struct
 import time
 from datetime import datetime, UTC
@@ -653,8 +654,8 @@ def integrity_summary(entry: Optional[dict], path: Path) -> Optional[dict]:
 
 
 def scrub_summary(summary: Optional[dict], show: Callable[[object], str]) -> Optional[dict]:
-    """A copy of an ``integrity_summary`` result with every finding, incomplete
-    and not-judged note passed through *show* (the caller's path formatter), so a
+    """A copy of an ``integrity_summary`` result for the page: every finding, incomplete
+    and not-judged note ``without_commands`` and passed through *show* (the caller's path formatter), so a
     note stored with a host path in it reaches a caller without that path. None
     for None."""
     if not isinstance(summary, dict):
@@ -662,8 +663,20 @@ def scrub_summary(summary: Optional[dict], show: Callable[[object], str]) -> Opt
     out = dict(summary)
     for key in ("findings", "incomplete", "not_judged"):
         if isinstance(out.get(key), list):
-            out[key] = [show(note) for note in out[key]]
+            out[key] = [show(without_commands(note)) for note in out[key]]
     return out
+
+
+# A command for a terminal in the text of an error, with the words that introduce it.
+_COMMAND = re.compile(
+    r"""[\s:;,-]{0,4}(?:\b(?:run|with|using|use|via)\b:?\s{1,3})?[`'"]?\b(?:pip3?\s{1,3}install|localm\s{1,3}"""
+    r"""(?:setup-llama|scan|doctor|update|pull|config|plugin))\b(?:[^`'"\n);.]|\.(?=\S)){0,200}[`'"]?""", re.I)
+
+
+def without_commands(text: str) -> str:
+    """*text* without the terminal commands in it, for the page: a reason of a scan can quote
+    the error of a library or of the llama.cpp runtime, which names one."""
+    return _COMMAND.sub("", text)
 
 
 def state_words(summary: Optional[dict]) -> Optional[tuple[str, str]]:
@@ -862,7 +875,8 @@ def scan_registered(names: Optional[Iterable[str]] = None, *,
     once, and store each result on every entry of that path.
 
     With *use_stored*, a path whose stored result is still fresh (same scanner,
-    same file stamps) and not ``outdated`` is not read again; where ``_ask_loader_again``
+    same file stamps) and not ``outdated`` is not read again, and an entry of that path
+    without a fresh result gets it; where ``_ask_loader_again``
     says so, only its loader is asked again. *on_progress* is called while a path is
     read, as ``(first_name, index, count, bytes_done, bytes_total)`` with
     *index* counting from 1 over the *count* paths.
@@ -902,6 +916,8 @@ def scan_registered(names: Optional[Iterable[str]] = None, *,
                 if rec is not None and not rec.get("outdated"):
                     break
                 rec = None
+            if rec is not None and (bare := [n for n in entry_names if stored_result(reg.get(n), p) is None]):
+                _store_or_warn(bare, rec)
         if rec is not None and _ask_loader_again(rec, p):
             old, rec = rec, _with_loader_asked(rec, p)
             rec = _store_instead(entry_names, p, old, rec) if stamp_current(p, rec["stamp"]) else None
@@ -1067,7 +1083,7 @@ def pick_warning(entry: dict, path: Path, name: str, page: bool = False) -> Opti
     details = "the info button on the Models page" if page else f"localm scan {name}"
     text = load_warning_for(entry, path, name, details)
     if text:
-        return text
+        return without_commands(text) if page else text
     problem = problem_state(integrity_summary(entry, path))
     if problem is not None and problem[0] in ("unreadable", "kept"):
         return f"{name}: {problem[1]}; details: {details}"
@@ -1339,10 +1355,11 @@ def print_report(name: str, record: dict, *, report: Optional[ScanReport] = None
         console.print(f"    {mark} {escape(f.message)}")
         if f.evidence:
             console.print(f"       [dim]{escape(f.evidence)}[/dim]")
+    said = without_commands if gui else str
     for line in record.get("incomplete") or []:
-        console.print(f"    [yellow]![/yellow] not checked: {escape(line)}")
+        console.print(f"    [yellow]![/yellow] not checked: {escape(said(line))}")
     for line in record.get("not_judged") or []:
-        console.print(f"    [dim]not checked: {escape(line)}[/dim]")
+        console.print(f"    [dim]not checked: {escape(said(line))}[/dim]")
     if verbose and report is not None:
         for line in report.checked:
             console.print(f"    [dim]checked: {escape(line)}[/dim]")

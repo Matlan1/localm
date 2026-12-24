@@ -1177,7 +1177,8 @@ export async function keepModelAsItIs(name) {
       return false;
     }
     if (!await confirmDangerAsync(t("models.integrity.keepTitle", { name }),
-      d.lines.join("\n") + "\n\n" + t("models.integrity.keepMessage"),
+      [d.lines.join("\n"), t("models.integrity.keepMessage"), t(d.state === "unsafe"
+        ? "settings.diagnostics.scanAdviceProblem" : "settings.diagnostics.scanAdviceCheck")].join("\n\n"),
       t("models.integrity.keepConfirm"))) return false;
     const r = await fetch("/api/models/integrity/keep", {
       method: "POST", headers: authHeaders(), body: JSON.stringify({ model: name }),

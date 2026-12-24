@@ -42,10 +42,14 @@ from __future__ import annotations
 import json
 import time
 from dataclasses import replace
+from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 
 from localm import diagnostics, scopes
+from localm.config import load_registry
+from localm.debuglog import logger
+from localm.model_manager import _entry_path, model_scan
 from localm.pathscrub import map_strings
 from localm.inference.http_server import (
     caller_grants, caller_is_operator, path_formatter, principal_id, require_scope,
@@ -116,11 +120,42 @@ def _after_scan(report: diagnostics.DiagnosticsReport, before) -> diagnostics.Di
     return report
 
 
-def _without_names(report: dict) -> dict:
-    """*report* without the model names that fold out under its lines."""
-    checks = [{**c, "findings": [
-        {**f, "page": {**f["page"], "box": [{"text": b["text"]} for b in f["page"].get("box") or [] if b.get("text")]}}
-        if f.get("page") else f for f in c["findings"]]} for c in report["checks"]]
+def _outcome(page: dict, registry: dict) -> str:
+    """What was done since the scan with the model a line is about (``Finding.page``):
+    ``removed``, ``kept`` (its findings were acknowledged) or ""."""
+    entries = [registry[n] for n in page["names"] if n in registry]
+    if not entries:
+        return "removed"
+    try:
+        for entry in entries if page.get("kind") in ("problem", "check") else ():
+            path = _entry_path(entry)
+            if path and (model_scan.integrity_summary(entry, Path(path)) or {}).get("acknowledged"):
+                return "kept"
+    except Exception:  # noqa: BLE001 - the line then keeps its buttons, and Keep names the reason.
+        logger.debug("could not read the integrity record of %s", page["names"], exc_info=True)
+    return ""
+
+
+def _for_page(report: dict, names: bool) -> dict:
+    """*report* with the lines of the model scan as the page shows them: no command, what was
+    done to a model since, and with *names* False no list of model names."""
+    registry = load_registry()
+    checks = []
+    for check in report["checks"]:
+        if check["key"] == diagnostics.MODEL_SCAN_KEY:
+            lines = []
+            for line in check["findings"]:
+                if page := line.get("page"):
+                    page = map_strings(page, model_scan.without_commands)
+                    if page.get("names"):
+                        page["done"] = _outcome(line["page"], registry)
+                    page["text"] = page.get("text") or model_scan.without_commands(line["text"])
+                    if not names:
+                        page["box"] = [{"text": b["text"]} for b in page.get("box") or [] if b.get("text")]
+                        line = {**line, "text": page["text"], "note": ""}
+                lines.append({**line, "page": page} if page else line)
+            check = {**check, "findings": lines}
+        checks.append(check)
     return {**report, "checks": checks}
 
 
@@ -131,7 +166,7 @@ def register(app: FastAPI, ctx) -> None:
 
     @app.get("/api/doctor",
              dependencies=[Depends(require_scope(scopes.CONFIG_READ))])
-    async def doctor_report_ep(request: Request):
+    def doctor_report_ep(request: Request):
         """The last self-check report and the last model scan report, or nulls
         where nothing has been run.
 
@@ -139,19 +174,21 @@ def register(app: FastAPI, ctx) -> None:
         may poll it while a run is in flight. Every string in a ``report`` is
         path-scrubbed (``http_server.path_formatter``) for a caller other than
         the local operator. ``model_scan`` says in ``may`` whether the caller may
-        change models and install the runtime; its lists of model names are left
-        out for a caller who may not list models."""
+        remove models, keep them as they are and install the runtime; the lists of
+        model names are left out for a caller who may not list models."""
         snap = _snapshot(request.app, jobs)
         scan = snap["model_scan"]
-        scan["may"] = {"models": caller_grants(request, scopes.MODELS_WRITE),
+        lists, changes = (caller_grants(request, s) for s in (scopes.MODELS_READ, scopes.MODELS_WRITE))
+        scan["may"] = {"remove": changes, "keep": changes and lists,
                        "runtime": caller_grants(request, scopes.CONFIG_WRITE)}
-        if scan["report"] is not None and not caller_grants(request, scopes.MODELS_READ):
-            scan["report"] = _without_names(scan["report"])
-        if not caller_is_operator(request):
-            for view in (snap, snap["model_scan"]):
-                if view["report"] is not None:
-                    view["report"] = map_strings(view["report"],
-                                                 path_formatter(request))
+        if scan["job_id"] and not scan["running"] and scan["finished_at"] is None:
+            scan["report"] = {"checks": [], **(scan["report"] or {}), "verdict": diagnostics.ERROR,
+                              "error": "it was stopped before it was finished"}
+        for view in (snap, scan):
+            if view["report"] is not None:
+                view["report"] = _for_page(view["report"], lists)
+                if not caller_is_operator(request):
+                    view["report"] = map_strings(view["report"], path_formatter(request))
         return snap
 
     @app.post("/api/doctor/run",
