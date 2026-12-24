@@ -1032,14 +1032,12 @@ def check_model_integrity(on_progress: Optional[Callable] = None, again: str = "
     try:
         from localm.config import load_registry
         from localm.model_manager import model_scan
-        rows = []
+        fresh = model_scan.scan_registered(model_scan.names_to_scan_again(again), use_stored=False,
+                                           on_progress=on_progress) if again else []
+        read = {name for names, _path, _rec in fresh for name in names}
+        rows = model_scan.scan_registered(use_stored=True, only_stored=bool(again), on_progress=on_progress)
         if again:
-            rows = model_scan.scan_registered(
-                model_scan.names_to_scan_again(again), use_stored=False, on_progress=on_progress)
-        read = {name for names, _path, _rec in rows for name in names}
-        rows += [row for row in model_scan.scan_registered(
-            use_stored=True, only_stored=bool(again), on_progress=on_progress) if not read & set(row[0])]
-        rows.sort(key=lambda row: row[0][0])
+            rows = sorted(fresh + [row for row in rows if not read & set(row[0])], key=lambda row: row[0][0])
         registry = load_registry()
         uncovered = model_scan.not_covered()
         missing = model_scan.not_found()
