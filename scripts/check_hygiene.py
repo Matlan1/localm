@@ -3121,6 +3121,11 @@ def _check_upload(lines: str, workers: int, strict: bool) -> int:
                 found = _run_checks(tracked, workers)
             else:
                 found = _check_changes(base)
+            failures, warnings = found["_release_manifest_gate"]
+            if failures and base is not None:
+                # The manifest is no file of the commit and can be ahead of both.
+                before = _in_commit(base, _release_manifest_gate)[0]
+                found["_release_manifest_gate"] = [f for f in failures if f not in before], warnings
             changelog = base is None or base.blobs.get(_CHANGELOG) != _COMMIT.blobs.get(_CHANGELOG)
             result |= _verdict(found, strict, _published_by_commits(new), changelog)
         except _GitFailed as e:

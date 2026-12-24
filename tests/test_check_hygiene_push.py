@@ -462,10 +462,24 @@ def test_the_release_manifest_is_judged_by_the_commit(repo, capsys):
 def test_the_release_manifest_is_asked_when_a_change_can_matter_to_it(repo, capsys, monkeypatch, rel, asked):
     repo.write({rel: "one\n"})
     repo.publish(repo.commit())
-    monkeypatch.setattr(repo.ch, "_release_manifest_gate", lambda: (["from the manifest"], []))
+    monkeypatch.setattr(repo.ch, "_release_manifest_gate", lambda: (
+        ["from the manifest"] if "two" in repo.ch._read(repo.ch.REPO / rel) else [], []))
     repo.write({rel: "two\n"})
     repo.commit()
     assert repo.upload(capsys)[1] == (["from the manifest"] if asked else [])
+
+
+@pytest.mark.parametrize("whole", [False, True])
+def test_a_manifest_ahead_of_the_branch_stops_no_upload(repo, capsys, monkeypatch, whole):
+    monkeypatch.setattr(repo.ch, "_release_manifest_gate", lambda: (
+        ["page: not there"] + [f"{n}: not listed" for n in repo.ch._tracked_names() if "loose" in n], []))
+    repo.write({"docs/new.md": "x\n"} | ({"scripts/check_hygiene.py": "x = 1\n"} if whole else {}))
+    repo.commit()
+    code, found, err = repo.upload(capsys)
+    assert code == 0 and found == [] and ("whole tree" in err) == whole
+    repo.write({"docs/loose.md": "x\n"})
+    repo.commit()
+    assert repo.upload(capsys)[1] == ["docs/loose.md: not listed"]
 
 
 @pytest.mark.parametrize("why", ["script changed", "running script is another", "no origin/master"])
