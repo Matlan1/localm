@@ -40,6 +40,7 @@ def register(app: FastAPI, ctx) -> None:
         if warning is not None:
             warning = _hs.path_formatter(request)(warning)
         return {"keys": list_keys(), "is_owner": is_owner, "presets": presets,
+                "may_grant_owner_keys": is_owner and _hs.caller_may_use_owner_keys(request),
                 "owner_key_warning": warning}
 
     @app.post("/v1/keys", dependencies=[Depends(require_scope(scopes.KEYS_ADMIN))])
@@ -94,6 +95,15 @@ def register(app: FastAPI, ctx) -> None:
                 "Refusing to set rag_roots: only the owner key may confine a "
                 "new key's RAG-indexing reach to specific folders."
             )
+        # The owner's Claude and OpenAI keys: the owner grants them, and so does
+        # an admin key that has them itself.
+        owner_keys = body.get("owner_provider_keys", False)
+        if not isinstance(owner_keys, bool):
+            raise HTTPException(400, "'owner_provider_keys' must be true or false")
+        if owner_keys and not (is_owner and _hs.caller_may_use_owner_keys(request)):
+            raise HTTPException(
+                403, "Only the owner, or an admin key that may use them itself, "
+                     "can let a new key use the owner's Claude and OpenAI keys.")
         if not is_owner:
             beyond = [s for s in scopes.normalize(scope_list)
                       if not _hs.caller_grants(request, s)]
@@ -115,7 +125,8 @@ def register(app: FastAPI, ctx) -> None:
             created = create_key(body.get("name", ""), scope_list,
                                  allow_privileged=is_owner, expires=expires,
                                  fs_access=fs_access, rag_roots=rag_roots or None,
-                                 plugin_scopes=plugin_scopes)
+                                 plugin_scopes=plugin_scopes,
+                                 owner_provider_keys=owner_keys)
         except PermissionError as e:
             raise HTTPException(403, str(e)) from e
         except ValueError as e:

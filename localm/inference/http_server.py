@@ -5926,6 +5926,18 @@ def caller_is_admin_key(request: Request) -> bool:
     return held is not None and scopes.ADMIN in held
 
 
+def caller_may_use_owner_keys(request: Request) -> bool:
+    """True when this caller may spend the owner's Claude and OpenAI keys: open
+    mode, the owner key or a session it minted, or a key created with that
+    permission."""
+    if request_is_open(request) or caller_minted_by_owner_key(request):
+        return True
+    from localm import auth
+    principal = principal_id(request)
+    return (auth.is_owner_identity(principal)
+            or auth.may_use_owner_provider_keys(principal))
+
+
 def path_formatter(request: Request) -> Callable[[object], str]:
     """A function rendering a path (or any text) for this caller's response:
     ``str`` for the local operator (``caller_is_operator``), otherwise ``str``

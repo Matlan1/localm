@@ -144,9 +144,10 @@ def keyless(monkeypatch):
 def _self_backend(stub, **kw):
     from localm.plugins.builtin.coder.plug import (CreateSessionRequest,
                                                    _resolve_backend)
+    from localm.plugins.coder.providers import OWNER
     backend, _info, _notes = _resolve_backend(
         CreateSessionRequest(cwd="."), self_url=stub.url, model_name="m",
-        restricted=False, session_mode="log", **kw)
+        restricted=False, session_mode="log", payer=OWNER, **kw)
     return backend
 
 

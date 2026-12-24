@@ -48,7 +48,7 @@ from ..backends.http import (
     CoderAuthError,
     CoderServerError,
 )
-from ..providers import PROVIDERS, saved_key
+from ..providers import OWNER, PROVIDERS, saved_key
 from .. import project_checks
 from .. import providers
 from .. import model_catalog
@@ -525,7 +525,7 @@ def main(
         max_turns=max_turns,
         auto_approve=yes,
         always_confirm=always_confirm,
-        session_mode=session_mode,
+        session_mode=session_mode, payer=OWNER,
         gen_kw=gen_kw,
         verbose=verbose,
         dry_run=dry_run,

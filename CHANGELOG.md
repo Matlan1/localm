@@ -22,6 +22,8 @@ permanent public record of what shipped and are never rewritten; the in-progress
   `report-issue.bat` / `report-issue.sh` run by hand attaches it too.
 - Setup now says at the end which parts it finished without, and how to add them. With `setup.sh --yes`, a failed
   step also says how to report it.
+- **The LocaLM keys you hand out no longer spend your Claude or OpenAI key on their own.** A new key may use them only when you tick "May use my Claude and OpenAI keys" (or pass `--allow-owner-provider-keys`) while creating it. Keys made before this update do not have that permission: whoever holds a full coder or admin key types their own provider key, and your `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` no longer reach the commands run for that key. This also covers admin keys, which can no longer work in your open Claude or OpenAI sessions, run your jobs that one of them reviews, or switch such a reviewer on.
+- The Coder tab and the cloud reviewer now use the Claude or OpenAI key you saved, then the environment variable. With no model named, the Coder tab asks for the provider's model, not your local one.
 
 ### Fixed
 

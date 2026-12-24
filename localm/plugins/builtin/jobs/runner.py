@@ -1055,6 +1055,33 @@ def _created_by_owner(job: Job) -> bool:
     return False
 
 
+def _payer(job: Job):
+    """Whose Claude and OpenAI keys *job*'s run may spend
+    (``providers.Payer``): the owner's for an ownerless or owner-key job, else
+    the creating key's."""
+    from localm.plugins.coder.providers import OWNER, Payer
+    return OWNER if _created_by_owner(job) else Payer(job.owner)
+
+
+def spends_owner_key(job: Job, changes: Optional[dict] = None) -> bool:
+    """True when a run of *job*, as it is or with *changes* applied, would have
+    its diff reviewed by Claude or OpenAI on the owner's key: a coder job with
+    shell access, a cloud reviewer configured, and a payer who may use the
+    owner's keys."""
+    changes = changes or {}
+    shapes = ((job.task_kind, job.allow_shell),
+              (changes.get("task_kind", job.task_kind),
+               changes.get("allow_shell", job.allow_shell)))
+    if not any(kind == "coder" and shell for kind, shell in shapes):
+        return False
+    from localm.config import load_config
+    cfg = load_config()
+    reviewer = str(cfg.get("coder_reviewer") or "").strip().lower()
+    if not cfg.get("coder_review") or reviewer not in ("openai", "anthropic"):
+        return False
+    return _payer(job).may_use_owner_keys()
+
+
 def _creator_rag_roots(job: Job) -> Optional[list]:
     """The creating key's RAG folder allowlist: ``[]`` for an owner or open-mode
     job and for a key with none, the key's ``rag_roots`` otherwise, or None when
@@ -1255,6 +1282,7 @@ def _run_coder(job: Job, *, engine=None) -> str:
         scope=job.scope,
         restricted=restricted,
         server_side=True,
+        payer=_payer(job),
     )
     from localm.plugins.coder.runner import unattended_network_setting
     agent.unattended_network = unattended_network_setting()

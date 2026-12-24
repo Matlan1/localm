@@ -1203,7 +1203,7 @@ export async function refreshKeysPanel() {
     card.classList.toggle("sec-hidden", hidden);
     if (typeof buildSettingsNav === "function") buildSettingsNav();
   };
-  let keys, isOwner, presets;
+  let keys, isOwner, presets, mayGrantOwnerKeys;
   try {
     const r = await fetch("/v1/keys", { headers: authHeaders() });
     if (!r.ok) { setHidden(true); return; }   // 401/403 -> not a key minter
@@ -1212,9 +1212,13 @@ export async function refreshKeysPanel() {
     keys = data.keys || [];
     isOwner = !!data.is_owner;
     presets = data.presets || [];
+    mayGrantOwnerKeys = !!data.may_grant_owner_keys;
   } catch { setHidden(true); return; }
   // Open mode as GET /api/session last reported it (refreshCsrf).
   applyOwnerGate(isOwner, window.__LOCALM_AUTH_REQUIRED__ === false);
+  const ownerKeys = $("key-owner-keys");
+  ownerKeys.disabled = !mayGrantOwnerKeys;
+  if (ownerKeys.disabled) ownerKeys.checked = false;
   buildKeyPresets(presets, isOwner);
 
   list.replaceChildren();
@@ -1226,6 +1230,9 @@ export async function refreshKeysPanel() {
     const row = el("div", "key-row");
     row.appendChild(el("span", "name", k.name || k.id));
     row.appendChild(el("span", "mono key-scope-tags", (k.scopes || []).join(", ")));
+    if (k.owner_provider_keys) {
+      row.appendChild(el("span", "sub key-expiry-tag", t("settings.keys.ownerKeysTag")));
+    }
     row.appendChild(el("span", "sub key-expiry-tag", keyExpiryLabel(k.expires)));
     row.appendChild(el("span", "sub key-lastused-tag", keyLastUsedLabel(k.last_used)));
     const rm = el("button", "btn-secondary", t("settings.keys.revokeButton"));
@@ -1268,6 +1275,7 @@ export async function refreshKeysPanel() {
     const body = { name, scopes };
     const ttl = Number(($("key-expiry") || {}).value || 0);
     if (ttl > 0) body.expires_in = ttl;   // server computes the deadline (its own clock)
+    if (ownerKeys.checked) body.owner_provider_keys = true;
     let r;
     try {
       r = await fetch("/v1/keys", {
@@ -1282,6 +1290,7 @@ export async function refreshKeysPanel() {
       return;
     }
     const made = await r.json();
+    ownerKeys.checked = false;            // the next key is asked about anew
     // The first key on an open-mode server turns authentication on: the shell
     // token stops working and the reply set an owner session cookie, so switch
     // this page to that session before anything else is fetched.

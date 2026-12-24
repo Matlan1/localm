@@ -993,13 +993,15 @@ CORE_FIELDS: list = [
                  link=("https://civitai.com/user/account",
                        "Get a key (Account, then API Keys)")),
     SettingField("anthropic_api_key", Widget.SECRET, "Anthropic API key",
-                 "For Claude in the terminal coder (localm coder --anthropic). Blank "
-                 "uses the ANTHROPIC_API_KEY environment variable.",
+                 "Your key for Claude in the coder and its reviewer. Blank uses the "
+                 "ANTHROPIC_API_KEY environment variable. Other keys use it only when "
+                 "you allowed that.",
                  group="Coder", owner="coder", tier=Tier.OWNER, secret=True,
                  link=("https://platform.claude.com/keys/api-keys", "Get a key")),
     SettingField("openai_api_key", Widget.SECRET, "OpenAI API key",
-                 "For OpenAI models in the terminal coder (localm coder --online). "
-                 "Blank uses the OPENAI_API_KEY environment variable.",
+                 "Your key for OpenAI models in the coder and its reviewer. Blank uses "
+                 "the OPENAI_API_KEY environment variable. Other keys use it only "
+                 "when you allowed that.",
                  group="Coder", owner="coder", tier=Tier.OWNER, secret=True,
                  link=("https://platform.openai.com/api-keys", "Get a key")),
     # ---- Plugins ----

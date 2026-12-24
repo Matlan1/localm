@@ -1314,15 +1314,7 @@ class HTTPBackend(BaseLLMBackend):
             from localm.model_source_credentials import env_name
             variable = env_name(provider.credential_key)
             if callable(self._api_key):
-                from localm.model_source_credentials import (credentials_path,
-                                                             get_credential_source)
-                if get_credential_source(provider.credential_key) == "unreadable":
-                    return (f"The saved keys cannot be used: {credentials_path().name} "
-                            "cannot be read. Repair or remove that file, or set the "
-                            f"{variable} environment variable.")
-                return (f"Save a valid key with `localm config "
-                        f"{provider.credential_key}`, or set the {variable} "
-                        "environment variable.")
+                return self._saved_key(provider).advice()
             return (f"Set the {variable} environment variable to a valid "
                     f"{provider.label} API key.")
         if self._is_local_server:
@@ -1330,6 +1322,13 @@ class HTTPBackend(BaseLLMBackend):
         return ("Pass the key this server expects with `--api-key <key>` or set "
                 "the LOCALM_API_KEY environment variable. For a localm server, "
                 "`localm key show --reveal` shows its key.")
+
+    def _saved_key(self, provider) -> providers.SavedKey:
+        """This backend's key function for *provider*: its own when it is a
+        ``SavedKey``, else the owner's."""
+        if isinstance(self._api_key, providers.SavedKey):
+            return self._api_key
+        return providers.saved_key(provider.name)
 
     def set_model(self, model: str, *, pinned: Optional[bool] = None) -> None:
         """Repoint this backend at a different model NAME, in place. *pinned*,
@@ -1843,9 +1842,7 @@ class HTTPBackend(BaseLLMBackend):
         if provider is None:
             return None
         if callable(self._api_key):
-            from localm.model_source_credentials import get_credential_source
-            source = get_credential_source(provider.credential_key)
-            return provider, "saved" if source == "stored" else source
+            return provider, self._saved_key(provider).source()
         return provider, "session" if str(self._api_key or "").strip() else None
 
     def _headers(self) -> dict:

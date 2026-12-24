@@ -372,6 +372,7 @@ def key_list():
     table.add_column("Scopes")
     table.add_column("FS access")
     table.add_column("RAG roots")
+    table.add_column("Your keys")
     table.add_column("Age")
     table.add_column("Expires")
     table.add_column("Used")
@@ -382,6 +383,7 @@ def key_list():
                       escape(str(k.get("fs_access", "none"))),
                       (", ".join(escape(r) for r in rag_roots)
                        if rag_roots else "(unrestricted)"),
+                      "yes" if k.get("owner_provider_keys") else "no",
                       _fmt_since(k.get("created")),
                       _fmt_expires(k.get("expires")),
                       _fmt_since(k.get("last_used")))
@@ -416,7 +418,13 @@ def key_list():
                    "an owner-equivalent credential; pass this to mint one "
                    "deliberately instead of always reaching for the wildcard "
                    "owner key.")
-def key_create(name, scopes, fs_access, rag_roots, expires_in, allow_privileged):
+@click.option("--allow-owner-provider-keys", "owner_provider_keys", is_flag=True,
+              default=False,
+              help="Let this key's coder sessions and jobs use your Claude and "
+                   "OpenAI keys, billed to you. Off by default; cannot be changed "
+                   "later.")
+def key_create(name, scopes, fs_access, rag_roots, expires_in, allow_privileged,
+               owner_provider_keys):
     """Mint a named key limited to SCOPES; print the secret once.
 
     Privileged scopes (admin, keys:admin, plugins:admin, config:write,
@@ -454,7 +462,8 @@ def key_create(name, scopes, fs_access, rag_roots, expires_in, allow_privileged)
         rec = auth.create_key(name, list(scopes), allow_privileged=allow_privileged,
                               fs_access=fs_access,
                               rag_roots=list(rag_roots) or None,
-                              expires=expires, plugin_scopes=plugin_scopes)
+                              expires=expires, plugin_scopes=plugin_scopes,
+                              owner_provider_keys=owner_provider_keys)
     except PermissionError:
         refused = [s for s in S.normalize(scopes) if s in S.PRIVILEGED_SCOPES]
         console.print(f"[red]Refusing to grant privileged scope(s): "
@@ -486,6 +495,8 @@ def key_create(name, scopes, fs_access, rag_roots, expires_in, allow_privileged)
                   f"fs-access {escape(rec['fs_access'])}"
                   f"{rag_note}{expires_note}{priv_note}) - shown once:[/green]")
     console.print(f"  [bold]{escape(rec['key'])}[/bold]")
+    if rec["owner_provider_keys"]:
+        console.print("This key may use your Claude and OpenAI keys.")
     console.print(f"[dim]id {escape(rec['id'])}; revoke with: "
                   f"localm key rm {escape(rec['id'])}[/dim]")
     if not auth.get_api_key():

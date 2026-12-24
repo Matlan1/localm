@@ -48,16 +48,17 @@ def pending_root() -> Path:
 
 def write(*, cwd: Path, task: str, diff: str, outcome: str, files: list,
           turns: int, errors: str, ts: float,
-          root: Optional[Path] = None) -> Optional[Path]:
+          root: Optional[Path] = None, payer: str = "") -> Optional[Path]:
     """Write one pending lesson atomically, under the store lock of its project's
     episode log, and return its path; None (logged at WARNING) when it cannot be
-    written. The text is cut to the lengths the reflection prompt uses."""
+    written. The text is cut to the lengths the reflection prompt uses. *payer*
+    names the LocaLM key the session ran for, "" the owner."""
     base = Path(root) if root is not None else pending_root()
     record = {"version": _VERSION, "task": (task or "")[:_MAX_TASK],
               "diff": (diff or "")[:_MAX_DIFF], "outcome": outcome,
               "files": [str(f) for f in (files or [])], "turns": int(turns or 0),
               "errors": (errors or "")[:_MAX_ERRORS], "cwd": str(cwd),
-              "ts": float(ts), "attempts": 0}
+              "ts": float(ts), "attempts": 0, "payer": payer}
     path = base / f"{int(ts * 1000):013d}-{uuid.uuid4().hex[:12]}{_SUFFIX}"
     try:
         base.mkdir(parents=True, exist_ok=True)
@@ -160,7 +161,8 @@ def _claim(path: Path) -> Optional[Path]:
 
 def recover(complete: Callable[[str], str], *, root: Optional[Path] = None,
             store_root: Optional[Path] = None,
-            abandoned: Optional[threading.Event] = None) -> int:
+            abandoned: Optional[threading.Event] = None,
+            payer: str = "", paid: bool = False) -> int:
     """Distil every pending lesson found, oldest first, with *complete* (the
     model call of ``episodes.reflect_and_store``), and delete each one whose
     lesson is settled. Returns how many were settled.
@@ -169,8 +171,9 @@ def recover(complete: Callable[[str], str], *, root: Optional[Path] = None,
     pending lesson, or that has already been handed to the model
     :data:`MAX_ATTEMPTS` times, is renamed with a ``.bad`` suffix and logged at
     WARNING. A file whose model call failed stays for the next start, its attempt
-    counted. A file a live process is distilling is left alone. Stops at the first
-    sign that *abandoned* is set. Never raises."""
+    counted. A file a live process is distilling is left alone. With *paid* True
+    (*complete* costs *payer* money) a lesson of another payer is left as it is.
+    Stops at the first sign that *abandoned* is set. Never raises."""
     from localm.debuglog import logger
     base = Path(root) if root is not None else pending_root()
     settled = 0
@@ -188,7 +191,8 @@ def recover(complete: Callable[[str], str], *, root: Optional[Path] = None,
             if claim is None:
                 continue
             try:
-                settled += _recover_one(path, complete, store_root, abandoned)
+                settled += _recover_one(path, complete, store_root, abandoned,
+                                        payer if paid else None)
             finally:
                 try:
                     claim.unlink()
@@ -202,9 +206,11 @@ def recover(complete: Callable[[str], str], *, root: Optional[Path] = None,
 
 def _recover_one(path: Path, complete: Callable[[str], str],
                  store_root: Optional[Path],
-                 abandoned: Optional[threading.Event]) -> int:
-    """Distil the pending lesson at *path*, whose claim this process holds.
-    Returns 1 when it is settled, else 0."""
+                 abandoned: Optional[threading.Event],
+                 only_payer: Optional[str] = None) -> int:
+    """Distil the pending lesson at *path*, whose claim this process holds,
+    unless *only_payer* is given and the lesson is another payer's. Returns 1
+    when it is settled, else 0."""
     from localm.debuglog import logger
     if not path.exists():
         return 0
@@ -212,6 +218,8 @@ def _recover_one(path: Path, complete: Callable[[str], str],
         data = _read(path)
     except ValueError as e:
         _set_aside(path, f"is unusable: it {e}")
+        return 0
+    if only_payer is not None and data.get("payer", "") != only_payer:
         return 0
     if data["attempts"] >= MAX_ATTEMPTS:
         _set_aside(path, f"was handed to the model {data['attempts']} times without "
@@ -260,9 +268,12 @@ _recovery_started = False
 
 
 def start_recovery(complete: Callable[[str], str],
-                   abandoned: threading.Event) -> Optional[threading.Thread]:
+                   abandoned: threading.Event, *, payer: str = "",
+                   paid: bool = False) -> Optional[threading.Thread]:
     """Distil the pending lessons on a daemon thread, the first time this is
     called in the process; None on every later call or when none is pending.
+    With *paid* True that run distils *payer*'s own lessons only (see
+    ``recover``); the others stay for a later start.
     *complete* is the model call, *abandoned* ends the work when the process
     stops. The caller registers the thread so a stop can wait for it."""
     global _recovery_started
@@ -276,6 +287,7 @@ def start_recovery(complete: Callable[[str], str],
     except OSError:
         return None
     thread = threading.Thread(
-        target=lambda: recover(complete, abandoned=abandoned),
+        target=lambda: recover(complete, abandoned=abandoned, payer=payer,
+                               paid=paid),
         name="coder-pending-lessons", daemon=True)
     return thread

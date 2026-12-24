@@ -22,11 +22,13 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 import localm.plugins.coder.agent as _agent
+from localm.config import withheld_owner_keys
 from localm.textguard import GuardedText, compose, compose_join, untrusted_span
 from ..backends.base import BaseLLMBackend
 from ..display import print_info
 from ..indexer import ProjectMap
 from ..patch_overlay import PatchOverlay
+from ..providers import Payer, in_payers_environment
 from ..tools import SAFE_RESTRICTED_TOOLS
 from ..audit import AuditLogT, SessionMode, register_coder_session_mode
 from .constants import expand_shell_disable
@@ -171,6 +173,7 @@ class Agent(
         interactive_tools: bool = False,
         server_side: bool = False,
         language_context=None,
+        payer: Optional[Payer] = None,
         **gen_kwargs,
     ) -> None:
         # Live-attribute access, so a patched agent.load_memory /
@@ -243,6 +246,12 @@ class Agent(
         # network, env, or sub-agents) and given no external (MCP/plugin/skill)
         # tools. The effective disabled set is finalised after tool registration.
         self.restricted = restricted
+        # Whose Claude and OpenAI keys this agent may spend: its reviewer uses
+        # no provider key without one, and a payer not allowed the owner's keys
+        # keeps the server's provider variables out of the programs it starts.
+        self.payer = payer
+        self._provider_env_withheld = (payer is not None
+                                       and not payer.may_use_owner_keys())
         # The project's languages and toolchains (toolchains.LanguageContext);
         # resolved on first use when the caller passed none.
         self._language_context = language_context
@@ -659,7 +668,8 @@ class Agent(
         self._init_tool_hooks(cwd)
         _hooks = self._tool_hooks
         self._project_trust_loaded: bool = bool(_hooks is not None and _hooks.trusted)
-        self._init_mcp_tools(cwd)
+        with withheld_owner_keys(self._provider_env_withheld):
+            self._init_mcp_tools(cwd)
         self._init_plugin_tools()
         self._init_skill_tools(cwd)
         # Unconditional, unlike the narrowings below: browser automation is off
@@ -686,7 +696,8 @@ class Agent(
         # every later rebuild goes through the same helper so the kwargs - notably
         # the COMBINED mcp+plugin+skill tool docs - cannot drift.
         self._system_prompt: str = ""
-        self._rebuild_system_prompt()
+        with withheld_owner_keys(self._provider_env_withheld):
+            self._rebuild_system_prompt()
 
         # Register OpenAI-format tool definitions when the backend supports it
         # (excluding any tool disabled for this session, and every deferred tool
@@ -857,7 +868,8 @@ class Agent(
         try:
             from ..reviewer import reviewer_for_agent
             self._reviewer = reviewer_for_agent(
-                self.backend, self.mode, self.restricted, warn=self._warn_and_emit)
+                self.backend, self.mode, self.restricted, warn=self._warn_and_emit,
+                payer=self.payer)
         except Exception:
             self._reviewer = None
 
@@ -917,6 +929,7 @@ class Agent(
         _agent.print_warning(message, to_stderr=True)
         self._emit("info", text=message)
 
+    @in_payers_environment
     def start_deferred_mcp(self) -> list:
         """Start the MCP servers held back because they were not trusted, if
         they are trusted now (for this session, or in the trust store, which is

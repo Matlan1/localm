@@ -2974,6 +2974,7 @@ input.auto-detected, select.auto-detected { color: var(--text-dim); font-style: 
 .key-preset-save { font-size: 12px; opacity: 0.85; }
 .key-scope-disabled { opacity: 0.45; }
 .key-expiry-row { display: flex; align-items: center; gap: 8px; font-size: 13px; margin: 6px 0; }
+.key-owner-keys { display: flex; align-items: center; gap: 8px; font-size: 13px; margin: 6px 0; }
 .key-expiry { width: auto; }
 .key-expiry-tag { white-space: nowrap; font-size: 12px; opacity: 0.7; }
 .key-lastused-tag { white-space: nowrap; font-size: 12px; opacity: 0.55; }
