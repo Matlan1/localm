@@ -24,8 +24,8 @@ import sys
 # dependencies) that ``import localm.cli`` loads. If they all resolve, every
 # entry point can start, whatever the interpreter's directory is named; a
 # feature whose own dependency is missing reports it when used.
-_CORE_DEPS = ("click", "rich", "requests", "certifi", "pydantic", "fastapi",
-              "starlette")
+_CORE_DEPS = ("click", "rich", "requests", "certifi", "urllib3", "pydantic",
+              "fastapi", "starlette")
 
 
 def _missing_runtime_deps() -> list:
