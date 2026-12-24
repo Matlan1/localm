@@ -23,7 +23,7 @@ async function page(lang = "en", may = ALL, network_bind = false) {
   const { window } = loadApp();
   window.fetch = (url) => Promise.resolve({ ok: true, status: 200, text: async () => "",
     json: async () => LANGS[(/i18n\/(\w+)\.json/.exec(String(url)) || [])[1]] || {} });
-  await runScript(window, `window.__p = { applyLanguage, pageText, REMEDIES, setRights, toast, showInlineError,
+  await runScript(window, `window.__p = { applyLanguage, checkText, pageText, REMEDIES, setRights, toast, showInlineError,
     streamJob, pageInferenceError, t };`);
   if (lang !== "en") await window.__p.applyLanguage(lang);
   window.__p.setRights({ may, network_bind });
@@ -63,6 +63,21 @@ for (const lang of Object.keys(LANGS)) {
     }
     assert.equal(p.pageText(`Failed to load 'm': The llama.cpp runtime is not installed, so no model can run. ${remedy}`),
       `${p.t("said.notLoaded", { name: "m" }).slice(0, -1)}: ${p.t("said.noRuntime")} ${p.t("remedy.runtimeReinstall")}`);
+  });
+}
+
+for (const lang of Object.keys(LANGS)) {
+  test(`${lang}: the lines of the self-checks and of the model scan have words`, async () => {
+    const { __p: p } = await page(lang);
+    for (const { to, says } of p.REMEDIES.checks) {
+      for (const line of says) {
+        const written = line.replace(/\{(\w+)\}/g, (_w, gap) => ({ ...SAMPLE, why: " (x)" })[gap]);
+        const said = p.checkText(written);
+        assert.ok(said !== written || said === p.t(to), said);
+        assert.ok(!COMMAND.test(said) && !/[{}]|\.\.|undefined/.test(said), said);
+      }
+    }
+    assert.equal(p.checkText("nothing found in 12 models. Nothing to do."), `${p.t("check.scanClean", { count: 12 })} ${p.t("check.scanNoWork")}`);
   });
 }
 
