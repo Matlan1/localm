@@ -146,7 +146,7 @@ def test_the_file_of_a_workflow_input_is_opened(tmp_path, monkeypatch):
     seen = []
     monkeypatch.setattr(media.Path, "is_file", lambda self: seen.append(str(self)) or False)
     with pytest.raises(SystemExit):
-        media._workflow_kwargs(("mask=%USERPROFILE%\\mask.png",), ())
+        media._workflow_kwargs(None, {}, ("mask=%USERPROFILE%\\mask.png",), (), {})
     assert seen == [str(tmp_path / "mask.png")]
 
 
