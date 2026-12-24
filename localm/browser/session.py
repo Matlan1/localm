@@ -355,6 +355,7 @@ class BrowserSession:
     async def _check_lookups(self) -> None:
         """Raise BrowserUnavailableError unless a page's request reaches the look-up
         server under the name only that server knows."""
+        assert self._ctx is not None
         page = await self._ctx.new_page()
         self._probe_url = self._lookups.probe_url
         try:

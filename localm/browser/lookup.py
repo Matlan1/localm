@@ -42,7 +42,7 @@ def _hook_driver_start() -> None:
     add the hook for a driver started inside :meth:`Lookups.driver`. Raises
     ImportError or AttributeError when playwright has no such function."""
     from playwright._impl import transport
-    original = transport.get_driver_env
+    original = getattr(transport, "get_driver_env")  # noqa: B009
     if getattr(original, "localm_hook", False):
         return
 
@@ -53,8 +53,8 @@ def _hook_driver_start() -> None:
             env["NODE_OPTIONS"] = " ".join(filter(None, [env.get("NODE_OPTIONS"), load]))
             env["LOCALM_LOOKUP"] = ask_at
         return env
-    get_driver_env.localm_hook = True  # pyright: ignore[reportFunctionMemberAccess]
-    transport.get_driver_env = get_driver_env
+    setattr(get_driver_env, "localm_hook", True)  # noqa: B010
+    setattr(transport, "get_driver_env", get_driver_env)  # noqa: B010
 
 
 class Lookups:
