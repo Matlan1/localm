@@ -169,13 +169,47 @@ test("whatever is cut off at the size it is drawn in can be shown whole, by one 
     Object.defineProperty(box, "scrollHeight", { value: 700 });
     a.w.fitAsk(card);
     assert.ok(!all.hidden && box.tabIndex === 0, "it scrolls with the keyboard and offers the rest");
+    assert.equal(all.textContent, "Show all (22 more lines)");
+    a.w.document.querySelector(".coder-feed, body").append(a.feedEl);
+    all.focus();
     all.click();
     assert.ok(card.classList.contains("whole") && !card.querySelector(".ask-all"));
+    assert.equal(a.w.document.activeElement, box, "the keyboard goes to what was opened");
     assert.equal(a.posts.length, 0);
   }
   const a = app();
   assert.ok(!a.ask("run_shell", { command: "x".repeat(900) }).querySelector(".ask-all").hidden, "not drawn yet: by its length");
   assert.ok(!a.ask("run_shell", { command: "x\n".repeat(30) }).querySelector(".ask-all").hidden);
+});
+
+test("the name of an argument never takes the room of its value", () => {
+  const css = readFileSync(new URL("../localm/plugins/gui/static/style.css", import.meta.url), "utf-8");
+  for (const rule of [/^\.ask-args \{[^}]*\}/m, /^\.step-body dl \{[^}]*\}/m]) assert.match(css.match(rule)[0], /columns: fit-content\(40%\) minmax\(0, 1fr\)/);
+  assert.match(css, /\.step-body dt, \.ask-args dt \{ overflow-wrap: anywhere; \}/);
+});
+
+test("a plan writes out what cannot be seen and leaves a joined emoji whole", () => {
+  const a = app();
+  const family = "\u{1f469}\u200d\u{1f467}", worker = "\u{1f469}\u{1f3fd}\u200d\u{1f527}", heart = "\u2764\ufe0f\u200d\u{1f525}";
+  a.ask("exit_plan_mode", { plan: `Read a\u202eb and c\u200dd ${family} ${worker} ${heart}` });
+  const text = a.feedEl.querySelector(".plan-body").textContent;
+  assert.ok(text.includes("a\\u202eb and c\\u200dd"), text);
+  for (const emoji of [family, worker, heart]) assert.ok(text.includes(emoji), emoji);
+});
+
+test("the line an answer left the keyboard on still rests after another window had it", async () => {
+  const a = app();
+  const card = a.ask("run_shell", { command: "ls" });
+  card.focus();
+  a.answer(true);
+  const line = a.feedEl.querySelector(".step > summary");
+  assert.equal(a.w.document.activeElement, line);
+  line.dispatchEvent(new a.w.FocusEvent("blur"));
+  assert.ok(line.rests, "the window lost the keyboard, not the line");
+  a.ask("run_shell", { command: "pwd" });
+  await settle();
+  assert.ok(a.w.document.activeElement.classList.contains("ask"), "the next question gets it");
+  assert.ok(!line.rests);
 });
 
 test("a change without a preview keeps the name of its file, also in a sub-agent's line", () => {

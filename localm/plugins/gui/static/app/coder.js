@@ -1116,7 +1116,11 @@ function fitAsk(card) {
   if (card.classList.contains("whole")) return;
   const cut = [...card.querySelectorAll("pre.diff, .ask-args dd, .plan-body")].filter(cutOff);
   for (const box of cut) box.tabIndex = 0;
-  card.querySelector(".ask-all").hidden = !cut.length;
+  const lines = cut.reduce((sum, box) => sum + Math.ceil((box.scrollHeight - box.clientHeight)
+    / (parseFloat(getComputedStyle(box).lineHeight) || 18)), 0);
+  const all = card.querySelector(".ask-all");
+  all.hidden = !cut.length;
+  all.textContent = tn("coder.ask.showAll", Math.max(1, lines));
 }
 
 const askSizes = typeof ResizeObserver === "function"
@@ -1180,7 +1184,11 @@ function askCard(s, ev, cls, title, shown, buttons, entry = {}) {
   const name = el("div", "title", title);
   name.id = `confirm-title-${ev.confirm_id}`;
   head.append(name, el("span", "job-state st-running", t("coder.ask.waiting")));
-  const all = askButton("ask-all", t("coder.ask.showAll"), () => { card.classList.add("whole"); all.remove(); });
+  const all = askButton("ask-all", "", () => {
+    card.classList.add("whole");
+    if (document.activeElement === all) (card.querySelector("[tabindex='0']") || card).focus({ preventScroll: true });
+    all.remove();
+  });
   inner.append(head, ...shown, all, buttons);
   card.append(inner);
   fitAsk(card);
@@ -1223,7 +1231,7 @@ function askBox(label, checked) {
 export function buildPlanCard(s, ev) {
   const body = el("div", "plan-body");
   const plan = ev.args && typeof ev.args.plan === "string" ? ev.args.plan : "";
-  renderMarkdown(body, plan, { document: true, imageScope: "coder:" + s.info.id });
+  renderMarkdown(body, seen(plan), { document: true, imageScope: "coder:" + s.info.id });
   const feedback = document.createElement("textarea");
   feedback.className = "plan-feedback";
   feedback.placeholder = t("coder.plan.feedbackPlaceholder");

@@ -1211,7 +1211,8 @@ details[open] > summary > .step-open svg { transform: rotate(90deg); }
 .steps-in > .think-block { margin: 2px 0; }
 .steps-in > .confirm-card { margin: 6px 0; padding: 0; max-width: none; font-size: 14.5px; color: var(--text); }
 .step-body { font-size: 12px; line-height: 18px; }
-.step-body dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 10px; margin: 4px 0; }
+.step-body dl { display: grid; grid-template-columns: fit-content(40%) minmax(0, 1fr); gap: 0 10px; margin: 4px 0; }
+.step-body dt, .ask-args dt { overflow-wrap: anywhere; }
 .step-body dd { margin: 0; font-family: var(--mono); color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }
 .step-body pre {
   margin: 6px 0;
@@ -1362,7 +1363,7 @@ details[open] > summary > .step-open svg { transform: rotate(90deg); }
   font-size: 12.5px;
   cursor: pointer;
 }
-.ask-args { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 10px; margin: 0; padding: 8px 12px; font-size: 12px; }
+.ask-args { display: grid; grid-template-columns: fit-content(40%) minmax(0, 1fr); gap: 0 10px; margin: 0; padding: 8px 12px; font-size: 12px; }
 .ask-args dt { color: var(--text-dim); }
 .ask-args dd { margin: 0; max-height: 320px; overflow: auto; font-family: var(--mono); white-space: pre-wrap; }
 .ask-offer { padding-bottom: 8px; }

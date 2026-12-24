@@ -105,8 +105,9 @@ const BAD_NEWS = new Set(["agent_failed", "agent_not_finished", "agent_stopped",
 const NO_MATTER = new Set(["nothing_to_commit", "no_browser", "already_running"]);
 const UNSURE_NEWS = new Set(["agent_tests_fail", "agents_tests_fail", "tests_unclear"]);
 
-// A character that cannot be seen or that turns the direction of writing.
-const UNSEEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
+// A character that cannot be seen or that turns the direction of writing, but not
+// the joiner inside an emoji of several parts.
+const UNSEEN = /(?!(?<=[\p{Extended_Pictographic}\p{Emoji_Modifier}\u{fe0f}])\u{200d}\p{Extended_Pictographic})[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
 
 /** *text* with every character that cannot be seen written out as its number. */
 export const seen = (text) => String(text ?? "").replace(/\r\n/g, "\n").replace(UNSEEN, (c) => (c === "\n" || c === "\t" ? c
@@ -385,7 +386,13 @@ export const asksInside = (group) => !!group.querySelector(".confirm-card:not(.a
 export function restOn(summary) {
   summary.focus({ preventScroll: true });
   summary.rests = true;
-  summary.addEventListener("blur", () => { summary.rests = false; }, { once: true });
+  const left = () => {
+    // The browser's window lost the keyboard, the line did not.
+    if (document.activeElement === summary) return;
+    summary.rests = false;
+    summary.removeEventListener("blur", left);
+  };
+  summary.addEventListener("blur", left);
 }
 
 /** Whether somebody is reading in *group*: something in it is open, the
