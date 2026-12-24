@@ -5,7 +5,7 @@ from pathlib import Path
 import click
 
 from ..plugins.media_config import REQUEST_RANGES
-from ._core import console, main
+from ._core import _opened, console, main
 
 
 def _media_plugin(plugin: str, submodule: str):
@@ -284,6 +284,8 @@ def _workflow_kwargs(media_backend, s: dict, inputs, sets, named: dict,
         key, sep, path = item.partition("=")
         if not sep or not key.strip() or not path:
             _fail(f"--input takes KEY=FILE, not {item!r}.")
+        if sys.platform == "win32":
+            path = _opened(path, False)[0]
         if not Path(path).is_file():
             _fail(f"--input {key}: file not found: {path}")
         if key.strip() in files:

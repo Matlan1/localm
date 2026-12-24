@@ -408,7 +408,7 @@ def test_rollback_bat_with_yes_ends_with_the_real_exit_code_and_no_key_press(tmp
     inst = Install(make_windows_clone(tmp_path, "rollback.bat"))
     done = subprocess.run(["cmd", "/d", "/c", "call", str(inst.root / "rollback.bat"), "--yes"], env=inst.env(),
                           text=True, stdin=subprocess.DEVNULL, capture_output=True, timeout=120, **HIDDEN)
-    assert done.returncode == 1 and "No update backup" in done.stderr
+    assert done.returncode == 1 and "No backup found in" in done.stderr
     assert "press any key" not in done.stdout.lower()
 
 
