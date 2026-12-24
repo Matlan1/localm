@@ -106,7 +106,7 @@ EXPLAIN = [
     'Translate "run" into German.',
     "Translate 'run' into German.",
     "Describe the difference between 'run' and 'execute'.",
-    "Show me how to do it with grep, for example how to run it",
+    "Show me how to do it, for example how to run it",
     "Show the syntax to execute a query in SQL.",
     "Show me, for example, how to run it.",
     "Can you summarise what grep does?",
