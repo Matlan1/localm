@@ -61,7 +61,7 @@ def chips(library: bytes) -> tuple[str, str]:
                 break
             found[kind].add(struct.unpack_from("<I", library, entry + 28)[0])
             entry += header + length
-        at = library.find(_MAGIC, max(entry, at + 4))
+        at = library.find(_MAGIC, entry if entry > at + 16 else at + 4)
     code, ptx = (" ".join(f"{c // 10}.{c % 10}" for c in sorted(found[k])) for k in (_CODE, _PTX))
     return code, ptx
 
