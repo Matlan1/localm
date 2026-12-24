@@ -135,12 +135,15 @@ def _unpacked(wheel: Path) -> int:
 
 def leaving(installed: Mapping, coming: Mapping) -> list:
     """The names among the packages *installed* (``updater_components.dists``) that go
-    when the packages *coming* (``{name: version}``) replace Intel's build of PyTorch by
-    another: Intel's build of Triton, whose module ``triton`` PyTorch takes for one that
-    works with its device."""
+    when the packages *coming* (``{name: version}``) bring another PyTorch: with Intel's
+    build of it Intel's build of Triton, whose module ``triton`` PyTorch takes for one that
+    works with its device, and AMD's library package of another family of cards."""
     torch = coming.get("torch") or ""
     gone = _torch(installed).endswith("+xpu") and torch and not torch.endswith("+xpu")
-    return [_INTEL_TRITON] if gone and _INTEL_TRITON in installed.keys() - coming.keys() else []
+    library = shared.updater_components._AMD_LIBRARIES
+    amd = [n for n in installed.keys() - coming.keys() if n.startswith(library)]
+    return ([_INTEL_TRITON] if gone and _INTEL_TRITON in installed.keys() - coming.keys() else []) + (
+        amd if any(n.startswith(library) for n in coming) else [])
 
 
 def torch_args(site: Path, *, keep: bool = False) -> Optional[list]:
@@ -159,7 +162,8 @@ def torch_args(site: Path, *, keep: bool = False) -> Optional[list]:
         stack = [n for n in hwdetect.TORCH_PIN_PACKAGES if n in installed]
         return [f"{n}!={installed[n]['version']}" for n in stack] + args[args.index("--index-url"):]
     pinned = [r for r in shared.updater_components._requirements_in(args) if "==" in r]
-    if not pinned or not shared.updater_components.unsatisfied(pinned, installed):
+    if not pinned or not (shared.updater_components.unsatisfied(pinned, installed)
+                          or shared.updater_components.other_amd_family(pinned, site)):
         return None
     # AMD's builds for two card families have the same version.
     same = f"torch=={_torch(installed)}" in args

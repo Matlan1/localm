@@ -254,17 +254,32 @@ def stage_packages(root, update_id: str, argv: Iterable, *, env: Mapping, projec
     else:
         disk.unlink(path)
     staged_site = _site(stage)
-    for name, folder in leaving:
-        inner = f"{staged_site.relative_to(stage).as_posix()}/{folder}/"
-        disk.remove_tree(staged_site / folder)
-        staged.base = {rel for rel in staged.base if not rel.startswith(inner)}
-        staged.removed.add((name, folder))
+    _take_out(staged, stage, leaving)
     _run(run, *_into(full, tree, env, stage))
     staged.installed -= {e[0] for e in removed}
     staged.installed |= {e[0] for e in installed}
     _check_stage(stage, staged_site, staged)
     staged.write(path)
     return True
+
+
+def stage_leaving(root, update_id: str, names: Iterable[str]) -> None:
+    """Let the packages *names* of the venv go together with what :func:`stage_packages`
+    staged, without another in their place. Raises like it."""
+    venv, stage = mover.venv_of(root), stage_folder(root, update_id)
+    staged = _Staged.read(_staged_path(stage))
+    there = {n for n, _f in _infos(_site(venv), names)} - {n for n, _f in staged.removed}
+    _take_out(staged, stage, _leaving(venv, _site(venv), [(n, "", False) for n in there]))
+    staged.write(_staged_path(stage))
+
+
+def _take_out(staged: _Staged, stage: Path, leaving: list) -> None:
+    site = _site(stage)
+    for name, folder in leaving:
+        inner = f"{site.relative_to(stage).as_posix()}/{folder}/"
+        disk.remove_tree(site / folder)
+        staged.base = {rel for rel in staged.base if not rel.startswith(inner)}
+        staged.removed.add((name, folder))
 
 
 @dataclass

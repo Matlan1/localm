@@ -901,3 +901,138 @@ def test_the_linux_hip_build_has_code_for_every_family(pc, monkeypatch, tmp_path
     monkeypatch.setattr(card_family, "runtime_kernel_targets", lambda d: {"gfx1030", "gfx1201"})
     (tmp_path / ".localm-backend").write_text("hip b1 for=gfx103x", encoding="utf-8")
     assert card_family.moved_card(tmp_path, "hip") == moved
+
+
+# ------------------------------------------- AMD's PyTorch of another family of cards
+
+ROCM = "2.11.0+rocm7.13.0"
+R6800 = "AMD Radeon RX 6800"
+
+
+def _amd_torch(site, built, *libraries):
+    """What AMD's PyTorch for the family *built* ("gfx120X") leaves in *site*, with the
+    library packages of the families *libraries*. Every version is the same for all of them."""
+    named = f'Requires-Dist: rocm-sdk-libraries-{built}-all==7.13.0; extra == "libraries"\n' if built else ""
+    for name, version, more in [("torch", ROCM, ""), ("torchvision", "0.26.0+rocm7.13.0", ""),
+                                ("torchaudio", ROCM, ""), ("rocm", "7.13.0", named),
+                                ("rocm-sdk-core", "7.13.0", ""),
+                                *((f"rocm-sdk-libraries-{f.lower()}-all", "7.13.0", "") for f in libraries)]:
+        folder = site / f"{name.replace('-', '_')}-{version}.dist-info"
+        folder.mkdir(parents=True)
+        (folder / "METADATA").write_text(f"Name: {name}\nVersion: {version}\n{more}", encoding="utf-8")
+
+
+#: What is in the PC, the family PyTorch was built for, the libraries that are there, and
+#: the cards it was made for when they are others than the one in the PC.
+FAMILIES = [
+    (R6800, "gfx1030", "gfx120X", ("gfx103X", "gfx120X"), "RX 9000 cards"),
+    (RX, "gfx1201", "gfx103X", ("gfx103X", "gfx120X"), "RX 6000 cards"),
+    ("AMD Radeon RX 7900 XT", "gfx1100", "gfx120X", ("gfx110X", "gfx120X"), "RX 9000 cards"),
+    (R6800, "gfx1030", "gfx103X", ("gfx103X",), ""),
+    (RX, "gfx1201", "gfx120X", ("gfx103X", "gfx120X"), ""),   # right, with a library left over
+    (RX, "gfx1201", "", ("gfx103X", "gfx120X"), "")]          # rocm does not say
+
+
+@pytest.mark.parametrize("name, chip, built, libraries, made_for", FAMILIES)
+def test_amds_pytorch_of_another_family_is_seen_in_every_place(pc, monkeypatch, tmp_path, name, chip,  # noqa: F811
+                                                               built, libraries, made_for):
+    det = pc(name, archs=[chip])
+    site = tmp_path / ".venv" / "Lib" / "site-packages"
+    _amd_torch(site, built, *libraries)
+    root = updater.repo_root()
+    monkeypatch.setattr(updater_components, "torch_args",
+                        lambda *a: hwdetect.torch_pip_args("amd-rocm", det))
+    monkeypatch.setattr(updater_components, "_extras", lambda tree, extras: [
+        "rocm-sdk-libraries-gfx103x-all"] if "gpu" in extras else [])
+    monkeypatch.setattr(hwdetect, "TORCH_COUPLED_REQUIREMENTS", ())
+    plan = updater_components._plan_torch(root, tmp_path, True, new_maker=True, backend="amd-rocm")
+    assert (f"torch for {made_for}" in (plan["note"] or "")) == bool(made_for)
+    assert bool(managed_comfy_packages.torch_args(site)) == bool(made_for)
+    assert card_fit._other_amd_cards("rocm7.13.0", site, det) == made_for
+
+
+@pytest.mark.parametrize("version, built, words", [
+    (ROCM, "gfx103X", "Your RX 9070 XT is not used by ComfyUI: the installed PyTorch was made for RX 6000 cards."),
+    (ROCM, "gfx120X", ""), ("2.14.1+cu126", "gfx103X", "")])   # the last with a rocm left over
+def test_the_notice_speaks_when_only_comfyuis_pytorch_is_of_another_family(install, monkeypatch, tmp_path,
+                                                                           version, built, words):
+    from localm.media import managed_comfy
+    root = tmp_path / "comfy"
+    site = root / "venv" / "Lib" / "site-packages"
+    _amd_torch(site, built, built)
+    (site / f"torch-{ROCM}.dist-info" / "METADATA").write_text(f"Name: torch\nVersion: {version}\n", encoding="utf-8")
+    monkeypatch.setattr(managed_comfy, "managed_comfy_paths", lambda: SimpleNamespace(root=root))
+    install.set("amd-rocm b1 for=gfx120x", RX, **CHIP)
+    fit = card_fit.misfit()
+    assert (fit.sentence() if fit else "") == words
+
+
+def test_comfyuis_amd_pytorch_is_not_named_beside_an_nvidia_card(install, monkeypatch, tmp_path):
+    """The setup gives ComfyUI the PyTorch for the NVIDIA card or leaves it, never AMD's."""
+    from localm.media import managed_comfy
+    root = tmp_path / "comfy"
+    _amd_torch(root / "venv" / "Lib" / "site-packages", "gfx103X", "gfx103X")
+    monkeypatch.setattr(managed_comfy, "managed_comfy_paths", lambda: SimpleNamespace(root=root))
+    install.set("cuda b1 for=cuda-12", RTX, RX, **CHIP)
+    assert card_fit.misfit() is None
+
+
+def test_the_notice_reads_localms_own_pytorch(install, monkeypatch, tmp_path):
+    root = tmp_path / "inst"
+    _amd_torch(root / ".venv" / "Lib" / "site-packages", "gfx103X", "gfx103X")
+    monkeypatch.setattr(updater, "repo_root", lambda: root)
+    install.set("amd-rocm b1 for=gfx120x", RX, **CHIP)
+    install.torch, install.coming = "rocm7.13.0", {"update": True, "wanted": "rocm7.13.0"}
+    assert card_fit.misfit().torch == "RX 6000 cards"
+
+
+@pytest.mark.parametrize("built, planned", [("gfx103X", ["PyTorch: torch for RX 6000 cards"]), ("gfx120X", [])])
+def test_an_update_of_comfyui_exchanges_the_pytorch_of_another_family(pc, monkeypatch, tmp_path, built, planned):  # noqa: F811
+    det = pc(RX, archs=["gfx1201"])
+    site = tmp_path / "venv" / "Lib" / "site-packages"
+    _amd_torch(site, built, "gfx103X", "gfx120X")
+    wanted = managed_comfy_fresh.comfy_torch_install_args(comfy_torch_spec(det))
+    monkeypatch.setattr(updater_components, "comfy_info", lambda tree: {"torch": wanted})
+    monkeypatch.setattr(updater_components, "unsatisfied", lambda reqs, installed: [])
+    assert updater_components._comfy_extra_changes(tmp_path, tmp_path) == (planned, None)
+
+
+@pytest.mark.parametrize("name, chip, own, other", [
+    (R6800, "gfx1030", "gfx103X", "gfx120X"), (RX, "gfx1201", "gfx120X", "gfx103X")])
+def test_a_half_install_gets_its_own_library_when_the_other_goes(pc, monkeypatch, tmp_path, name, chip, own, other):  # noqa: F811
+    det = pc(name, archs=[chip])
+    site = tmp_path / ".venv" / "Lib" / "site-packages"
+    _amd_torch(site, own, other)
+    monkeypatch.setattr(updater_components, "torch_args", lambda *a: hwdetect.torch_pip_args("amd-rocm", det))
+    monkeypatch.setattr(updater_components, "_extras", lambda tree, extras: [
+        "rocm-sdk-libraries-gfx103x-all"] if "gpu" in extras else [])
+    monkeypatch.setattr(hwdetect, "TORCH_COUPLED_REQUIREMENTS", ())
+    plan = updater_components._plan_torch(updater.repo_root(), tmp_path, True, new_maker=True, backend="amd-rocm")
+    library = f"rocm-sdk-libraries-{own.lower()}-all"
+    assert plan["update"] and f"{library} missing" in plan["note"]
+    left = updater_components.amd_libraries_left([library, f"rocm-sdk-libraries-{other.lower()}-all"],
+                                                 hwdetect.amd_torch_built_for(site))
+    assert left == [f"rocm-sdk-libraries-{other.lower()}-all"]
+
+
+def test_only_amds_pytorch_is_asked_for_its_family(pc, tmp_path):  # noqa: F811
+    _amd_torch(tmp_path, "gfx103X", "gfx103X")
+    det = pc(RX, archs=["gfx1201"])
+    assert card_fit._other_amd_cards("cu126", tmp_path, det) == ""
+    assert card_fit._other_amd_cards("rocm7.13.0", None, det) == ""
+    old = pc("AMD Radeon RX 580", archs=["gfx803"])
+    assert card_fit._other_amd_cards("rocm7.13.0", tmp_path, old) == ""
+    assert updater_components.other_amd_family(["torch==2.14.1"], tmp_path) == []
+
+
+def test_the_notice_names_the_cards_amds_pytorch_was_made_for(install, monkeypatch):
+    install.set("amd-rocm b1 for=gfx120x", RX, **CHIP)
+    install.torch, install.coming = "rocm7.13.0", {"update": True, "wanted": "rocm7.13.0"}
+    monkeypatch.setattr(card_fit, "_other_amd_cards", lambda torch, site, det: "RX 6000 cards")
+    fit = card_fit.misfit()
+    assert fit.sentence() == ("Your RX 9070 XT is not used by HuggingFace models: the installed "
+                              "PyTorch was made for RX 6000 cards.")
+    todo = setup_card.Needed("RX 9070 XT", fit, True, False, False, {})
+    monkeypatch.setattr("localm.card_setup.drop_misfit", lambda: None)
+    monkeypatch.setattr(update_prepare, "other_runtime_note", lambda: "")
+    assert setup_card._state(todo)["needed"]["torch_for"] == "RX 6000 cards"

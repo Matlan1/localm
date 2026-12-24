@@ -172,7 +172,7 @@ def _state(todo: Needed) -> dict:
     fit = todo.fit
     return {"card": todo.card, "later": bool(fit and card_fit.is_later(fit)),
             "needed": {"made_for": fit.made_for if fit else "", "effect": fit.effect if fit else "",
-                       "torch_for": card_fit.MADE_FOR.get(fit.torch or fit.comfy, "") if fit else "",
+                       "torch_for": card_fit.MADE_FOR.get(made := fit.torch or fit.comfy, made) if fit else "",
                        "parts": todo.parts(), "back_to_automatic": list(todo.saved),
                        "update_brings": bool(other_runtime_note())}
             if todo.parts() else None, "comfy": _comfyui_command() if todo.comfy else None}
