@@ -147,7 +147,7 @@ def test_the_sentence_reaches_the_update_and_doctor(tmp_path, machine, monkeypat
     moves = _plan(tmp_path, commit="2" * 40)
     plans = [moves if n == "comfyui" else uc._new(n) for n in uc.ORDER]
     monkeypatch.setattr(uc, "plan", lambda *a, **k: plans)
-    monkeypatch.setattr(updater_runtime, "plan", lambda *a: {"note": None, "reprovision": False})
+    monkeypatch.setattr(updater_runtime, "plan", lambda *a, **kw: {"note": None, "reprovision": False})
     monkeypatch.setattr(updater, "_deps_env", lambda root: {})
     monkeypatch.setattr(update_prepare, "_prepare_comfyui", lambda *a: {})
     out = update_prepare._prepare(tmp_path, "u", "uv", lambda m: None)
