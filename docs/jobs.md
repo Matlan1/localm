@@ -43,7 +43,7 @@ localm job add ping --every 1800 --prompt "Say hello."
 `--model` takes a name as `localm list` shows it. Without it, the job uses the active model, or another one if **Model autoswitch**
 allows it. The [command reference](cli.md#localm-job) lists all options of `job add`.
 
-`localm job list` shows the ID of each job, which the other commands need:
+`localm job list` shows when each job runs and its ID, which the other commands need:
 
 ```bash
 localm job list
@@ -280,7 +280,8 @@ A create/update body carries:
 | `collection` | required for `rag` |
 | `enabled` | default true |
 
-A job in an answer also has `last_run`, `last_status` and `running`. A job the coding agent set up has `by_coder`, `waiting` (empty
+A job in an answer also has `last_run`, `last_status`, `running` and `when`, its times taken apart (`kind` is `daily`, `weekly`, `monthly`,
+`minutes`, `seconds`, or `other` for a cron expression without a simple sentence). A job the coding agent set up has `by_coder`, `waiting` (empty
 once it was turned on), `session_mode` and `next_run`. Its card uses `/api/coder/sessions/{session}/schedules/{id}`: `GET`, `POST` with
 `{"on": true}` or `false`, and `DELETE`.
 

@@ -2452,6 +2452,7 @@ input.auto-detected, select.auto-detected { color: var(--text-dim); font-style: 
    the full row does not fit its wrapper. */
 .data-table .actions-cell { white-space: nowrap; text-align: right; }
 .data-table .shrink-cell { white-space: nowrap; width: 1%; }
+.data-table .when-cell { white-space: normal; min-width: 16em; }
 /* A long hf: source or path is reference text, not the row's identity - clipping it
    with an ellipsis (full value on the element's title) keeps the row one line high.
    Deliberately NOT applied to the name column: a model name's tail carries the quant
