@@ -69,6 +69,10 @@ def test_every_ecosystem_groups_only_its_minor_and_patch_updates():
                 f"group {name} must apply to version updates only, so a security update keeps its own pull request"
 
 
+def test_an_update_pull_request_gets_no_label():
+    assert [entry["labels"] for entry in _config()["updates"]] == [[], [], []]
+
+
 def test_the_uv_group_takes_no_dependency_with_a_cap_or_a_pin():
     mod = _load()
     members, requirements = _uv_members(mod)
