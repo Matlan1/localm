@@ -83,8 +83,10 @@ class _Tool(NamedTuple):
     whose section goes on to the next such line or a line that matches *end*, its
     *total* line, the lines of a section that carry the failure (*key*); where
     items look like other text, the line *after* which they stand and the *other*
-    line that ends this part; the line that names a test which *passed* later; and
-    a line that every output of the tool *has*, where another tool's may look alike."""
+    line that ends this part; the line that names a test which *passed* later; a
+    line that every output of the tool *has*, where another tool's may look alike;
+    and a line that stands *before* the first item only when the tool prints what a
+    test says before its item: such an output has names and no sections."""
     item: re.Pattern
     end: re.Pattern
     total: re.Pattern
@@ -93,6 +95,7 @@ class _Tool(NamedTuple):
     other: Optional[re.Pattern] = None
     passed: Optional[re.Pattern] = None
     has: Optional[re.Pattern] = None
+    before: Optional[re.Pattern] = None
 
 
 _MAVEN_END = re.compile(r"^\[(?:INFO|ERROR|WARNING)\]")
@@ -102,7 +105,8 @@ _TOOLS = (
     _Tool(re.compile(r"^ +(?:TRY \d+ )?(?:FAIL|TIMEOUT|ABORT|LEAK-FAIL|SIG\w+) \[[^\]]*\] +(?:\([ \d]+/\d+\) +)?(\S.*)$"),
           re.compile(r"^ +(?:PASS|Summary|Cancel\w*|TRY|FLAKY) |^-{4,}"), re.compile(r"^ +Summary \[.*"),
           re.compile(r"panicked at|^\s*(?:left|right):|Error|assertion"),
-          passed=re.compile(r"^ +FLAKY \d+/\d+ \[[^\]]*\] +(?:\([ \d]+/\d+\) +)?(\S.*)$")),
+          passed=re.compile(r"^ +FLAKY \d+/\d+ \[[^\]]*\] +(?:\([ \d]+/\d+\) +)?(\S.*)$"),
+          before=re.compile(r"^running \d+ tests?$")),
     # cargo test: every failing test, then the output of those that printed something
     _Tool(re.compile(r"^(?:test (\S.*?)(?: - (?:should panic|compile fail|compile))? \.\.\. FAILED|---- (\S.*) stdout ----)$"),
           re.compile(r"^(?:test (?:\S.* \.\.\. |result: )|failures:$)"), re.compile(r"^test result: FAILED\..*"),
@@ -316,7 +320,7 @@ def _parse_mocha(lines: list[str]) -> _Parsed:
 
 def _parse_tool(lines: list[str], tool: _Tool) -> _Parsed:
     found: list[tuple[str, list[str]]] = []
-    listed, inside = tool.after is None, False
+    listed, inside, apart = tool.after is None, False, False
     for ln in lines:
         if tool.after and tool.after.match(ln):
             listed, inside = True, False
@@ -327,13 +331,15 @@ def _parse_tool(lines: list[str], tool: _Tool) -> _Parsed:
             inside = True
         elif inside := inside and not tool.end.match(ln):
             found[-1][1].append(ln)
+        elif not found and tool.before and tool.before.match(ln):
+            apart = True
     later = {m.group(1) for m in map(tool.passed.match, lines) if m} if tool.passed else set()
     sections: dict[str, str] = {}
     for name, body in found:
         if name not in later:
             sections[name] = max(sections.get(name, ""), "\n".join(body).rstrip(), key=len)
     total = next((m.group(m.lastindex or 0) for m in map(tool.total.match, reversed(lines)) if m), "")
-    texts = list(sections.items()) if any("\n" in body for body in sections.values()) else []
+    texts = list(sections.items()) if not apart and any("\n" in body for body in sections.values()) else []
     return _Parsed(total, texts, list(sections), tool.key)
 
 

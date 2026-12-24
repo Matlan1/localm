@@ -66,8 +66,9 @@ _STOPS_EARLY = re.compile(r"(?:^|\s)(?:-x|--exitfirst|--maxfail|--bail|-f|--fail
 _NAMES_SHOWN = 3
 # The name of a test that begins with its file ("tests/test_a.py::test_x"), unlike "module::test".
 _IN_FILE = re.compile(r"[^:]*\.\w+::")
-# The class unittest adds to the name of a test: "test_x (test_a.TestX.test_x)".
-_CLASS = re.compile(r" \((?:\w+\.)+\w+\)$")
+# The class unittest adds to the name of a test: "test_x (test_a.TestX.test_x)", also before
+# the values of a subtest: "test_x (test_a.TestX.test_x) (i=1)".
+_CLASS = re.compile(r" \((?:\w+\.)+\w+\)(?=$| [\[(])")
 # Options of make that change neither what it runs nor whether it fails.
 _MAKE_SAME = re.compile(r"-[jl]\d*|--jobs(?:=\d+)?|-[bBdkrRsSw]+|-O\w*"
                         r"|--(?:keep-going|silent|quiet|always-make|no-print-directory|output-sync(?:=\w+)?)")

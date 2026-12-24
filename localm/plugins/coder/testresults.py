@@ -401,7 +401,7 @@ _NOT_BUILT = {
                re.compile(r"^(?:> Task :\S*[tT]est|\d+ tests? completed, .*)$", re.M),
                re.compile(r"^\d+ tests? completed, [1-9]\d* failed", re.M)),
     # A line of MSBuild ends in the project file, unlike a compiler message that a test quotes.
-    "dotnet": (re.compile(r"^[^\[\n]*: error (?:CS|FS|BC)\d+: .*\[[^\]\n]+proj[^\]\n]*\][ \t]*$", re.M), _DOTNET_TOTAL,
+    "dotnet": (re.compile(r": error (?:CS|FS|BC)\d+: [^\n]*\.\w*proj(?:::[^\]\n]*)?\][ \t]*$", re.M), _DOTNET_TOTAL,
                re.compile(r"^[ \t]*\S+![ \t]+[-:] [^:,\n]+: +[1-9]", re.M)),
 }
 # A part of a command line that only enters a folder or sets a variable.

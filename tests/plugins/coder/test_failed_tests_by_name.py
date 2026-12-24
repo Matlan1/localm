@@ -17,6 +17,7 @@ import pytest
 from localm.plugins.coder import testrunners, verify
 from localm.plugins.coder.agent.execution import read_test_run
 from localm.plugins.coder.failure_report import MAX_FIX_ROUNDS, FixRounds, failing_ids, failure_report
+from localm.plugins.coder.testcalls import all_skipped
 from localm.plugins.coder.testresults import (
     NONE, NOT_BUILT, UNREAD, UNSURE, english_env, read_failed, read_run, read_tests,
 )
@@ -122,6 +123,21 @@ def test_the_failed_tests_are_named(output, names, text):
     assert text in failure_report(output)
 
 
+def _nextest(*tests) -> str:
+    """The output of ``cargo nextest run --no-capture``, where a test prints before its line."""
+    shown = "".join(f"       START             (1/2) x tests::{name}\n\nrunning 1 test\nthread 'tests::{name}' panicked at src/lib.rs:3:5:\n"
+                    f"{text}\ntest tests::{name} ... FAILED\n\n        FAIL [   0.005s] (1/2) x tests::{name}\n" for name, text in tests)
+    return (f"    Starting 2 tests across 1 binary\n{shown}     Summary [   0.006s] 2 tests run: 0 passed, {len(tests)} failed\n"
+            + "".join(f"        FAIL [   0.005s] (1/2) x tests::{name}\n" for name, _ in tests) + "error: test run failed\n")
+
+
+@pytest.mark.parametrize("tests", [[("adds", "no 3")], [("adds", "no 3"), ("subs", "no 4")]])
+def test_nextest_that_prints_a_test_before_its_line_loses_no_text(tests):
+    output = _nextest(*tests)
+    assert failing_ids(output) == {f"x tests::{name}" for name, _ in tests}
+    assert all(text in failure_report(output) for _, text in tests)
+
+
 def test_a_name_is_one_short_line_without_control_characters():
     (name,) = failing_ids("test \x1b[31mbad\x1b[0m\x07 " + "x" * 400 + " ... FAILED\n")
     assert name.startswith("bad ") and len(name) <= 200 and name.isprintable()
@@ -134,10 +150,11 @@ def test_a_test_with_long_arguments_is_named(line):
     assert "all(aaa" in name and len(name) == 200
 
 
-def test_a_wide_line_of_blanks_is_read_quickly():
+def test_a_long_line_is_read_quickly():
     from time import process_time
     began = process_time()
     assert not failing_ids("x\n" + " " * 10_000 + "x\n")
+    assert read_failed("dotnet test", ": error CS1: " + "[proj " * 600 + "\n") == ("", "")
     assert process_time() - began < 0.5
 
 
@@ -230,14 +247,28 @@ def test_a_run_with_a_skipped_test_is_not_taken_for_an_empty_one(tmp_path, monke
 
 
 _PASSED, _ALL_SKIPPED = "==== 3 passed in 0.1s ====\n", "==== 1 skipped in 0.1s ====\n"
+_TWO, _TWO_SKIPPED = "Ran 2 tests in 0.1s\n\nOK\n", "Ran 2 tests in 0.1s\n\nOK (skipped=2)\n"
+_NET_PASSED = "Passed!  - Failed:     0, Passed:     1, Skipped:     0, Total:     1, Duration: 3 ms - x.dll (net10.0)\n"
 
 
 @pytest.mark.parametrize("command, output", [
     ("pytest tests/a && pytest tests/b", _PASSED + _ALL_SKIPPED), ("tox", _ALL_SKIPPED + _PASSED),
-    ("python -m unittest a && python -m unittest b", "Ran 5 tests in 0.1s\n\nOK\n\nRan 1 test in 0.1s\n\nOK (skipped=1)\n")])
+    ("python -m unittest a && python -m unittest b", "Ran 5 tests in 0.1s\n\nOK\n\nRan 1 test in 0.1s\n\nOK (skipped=1)\n"),
+    ("tox", _TWO + _TWO_SKIPPED), ("tox", _TWO_SKIPPED + _TWO), ("tox", "==== 2 xfailed in 0.1s ====\n" + _ALL_SKIPPED),
+    ("tox", _ALL_SKIPPED + "==== 2 xpassed in 0.1s ====\n"),
+    *[("pytest tests/b", ran + _ALL_SKIPPED) for ran in (
+        "ok  \texample.com/p\t0.012s\n", _NET_PASSED, "[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0\n",
+        "OK (3 tests, 3 assertions)\n", "3 examples, 0 failures\n")]])
 def test_one_skipped_part_does_not_hide_the_passed_tests_of_another(command, output):
     assert read_run(command, output)[0] == UNREAD
     assert verify.unproven(command, 0, output) == ("", "")
+
+
+@pytest.mark.parametrize("output", [
+    _ALL_SKIPPED, _TWO_SKIPPED, _TWO_SKIPPED + _TWO_SKIPPED, _TWO_SKIPPED.replace("\n", "\r\n"),
+    "ok  \tx\t0.1s [no tests to run]\n" + _ALL_SKIPPED, "?   \tx\t[no test files]\n" + _ALL_SKIPPED])
+def test_only_skipped_tests_are_still_seen(output):
+    assert all_skipped(output) and read_run("tox", output) == (NONE, "every test was skipped")
 
 
 _FOO = "> No tests found for given includes: [FooTest](--tests filter)\n"
@@ -260,7 +291,8 @@ def test_another_part_or_program_does_not_hide_a_failure(tmp_path, monkeypatch, 
 
 
 @pytest.mark.parametrize("line", [
-    "CSC : error CS5001: no Main [/w/x.csproj::TargetFramework=net8.0]", "C:\\w\\A.fs(1,6): error FS0039: Wert [C:\\w\\x.fsproj]"])
+    "CSC : error CS5001: no Main [/w/x.csproj::TargetFramework=net8.0]", "C:\\w\\A.fs(1,6): error FS0039: Wert [C:\\w\\x.fsproj]",
+    "C:\\w\\[old]\\P.cs(1,1): error CS0103: no x [C:\\w\\[old]\\app.csproj]"])
 def test_a_line_of_msbuild_is_a_build_error(line):
     assert read_failed("dotnet test", line + "\n")[0] == NOT_BUILT
 
@@ -376,7 +408,8 @@ def test_a_module_of_rust_is_no_file(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("name, label", [
-    ("test_a (__main__.T.test_a)", "test_a"), ("tests/test_a.py::test_x", "test_x in tests/test_a.py"),
+    ("test_a (__main__.T.test_a)", "test_a"), ("test_s (test_a.T.test_s) (i=1)", "test_s (i=1)"),
+    ("test_s (test_a.T.test_s) [so far] (i=2)", "test_s [so far] (i=2)"), ("tests/test_a.py::test_x", "test_x in tests/test_a.py"),
     ("Sum adds (fast)", "Sum adds (fast)"), ("src/lib.rs - m::g (line 9)", "src/lib.rs - m::g (line 9)"),
     ("db::refused", "db::refused"), ("A.Adds(x: 1, y: 2)", "A.Adds(x: 1, y: 2)")])
 def test_a_failed_test_is_shown_by_a_readable_name(tmp_path, name, label):
