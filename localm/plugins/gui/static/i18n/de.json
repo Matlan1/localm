@@ -985,7 +985,7 @@
   "coder.stepWhy.agents_finished.other": "{n} von {of} fertig",
   "coder.stepWhy.agents_tests_fail.one": "{n} von {of} fertig, bei {red} schlagen Tests fehl",
   "coder.stepWhy.agents_tests_fail.other": "{n} von {of} fertig, bei {red} schlagen Tests fehl",
-  "coder.stepWhy.build_failed": "Bauen fehlgeschlagen, kein Test lief",
+  "coder.stepWhy.build_failed": "Build fehlgeschlagen, kein Test lief",
   "coder.stepWhy.job_done": "fertig",
   "coder.stepWhy.job_failed": "mit einem Fehler abgebrochen",
   "coder.stepWhy.job_running": "läuft noch",
