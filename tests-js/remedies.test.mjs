@@ -171,10 +171,35 @@ const NOTES = [
   ["the stable-diffusion.cpp image runtime is a-1, but localm 0.3.7 pins a-2", "stable-diffusion.cpp hat die Version a-1, zu LocaLM 0.3.7 gehört a-2."],
   ["kept your own uv 0.1 (D:\\a b\\uv.exe); this release pins uv 0.2", "Ihr eigenes uv 0.1 wurde behalten (D:\\a b\\uv.exe). Zu diesem Release gehört uv 0.2."],
   ["the components were not updated: close python.exe (pid 12), then start localm again",
-    "Es wurde nichts aktualisiert: Schließen Sie python.exe (pid 12) und starten Sie LocaLM dann neu."],
+    "Es wurde nichts aktualisiert. Schließen Sie python.exe (pid 12) und starten Sie LocaLM dann neu."],
   ["a note in words the page does not know", "a note in words the page does not know"],
-  ["The update to 0.3.8 failed and was undone: x. localm 0.3.7 runs.", "Die Aktualisierung auf 0.3.8 wurde rückgängig gemacht: x. LocaLM 0.3.7 ist da wie vorher."],
+  ["The update to 0.3.8 failed and was undone: x. localm 0.3.7 runs.", "Die Aktualisierung auf 0.3.8 ist fehlgeschlagen, und LocaLM hat sie rückgängig gemacht: x. LocaLM 0.3.7 ist da wie vorher."],
+  ["3 file(s) that were your own are in D:\\LocaLM\\kept. What the update replaced stays in D:\\LocaLM\\old: [Errno 13] x",
+    "Eigene Dateien von Ihnen liegen jetzt in D:\\LocaLM\\kept (3). Die Dateien, die die Aktualisierung ersetzt hat, liegen noch in D:\\LocaLM\\old: [Errno 13] x"],
 ];
+
+test("a Windows path or an address at the end of a sentence stays in one piece", async () => {
+  const { __p: p } = await page("de");
+  const say = { list: p.pageText, starts: p.pageText, reasons: (s) => p.failureText([s]), updates: p.updateText, parts: p.partsText };
+  let seen = 0;
+  for (const [list, swap] of Object.entries(say)) {
+    for (const { to, says } of p.REMEDIES[list]) {
+      for (const text of says) {
+        const last = /\{(any|why|rest|path|folder|name)\}$/.exec(text);
+        if (!last || !to || !p.t(to).includes(`{${last[1]}}`)) continue;
+        for (const place of ["D:\\a b\\c-1", "http://127.0.0.1:8188/x"]) {
+          for (const end of ["", ": [Errno 5] y", "; next"]) {
+            const before = text.slice(0, last.index).replace(/\{(\w+)\}/g, (_w, gap) => ({ ...SAMPLE, any: "0.3.6" })[gap]);
+            const said = swap(`${/^\W/.test(text) ? "It broke" : ""}${before}${place}${end}`);
+            assert.ok(said.includes(place), `${to}: ${said}`);
+            seen += 1;
+          }
+        }
+      }
+    }
+  }
+  assert.ok(seen > 60, String(seen));
+});
 
 test("the card on the installed parts says what differs and what the last update did", async () => {
   const { __p: p } = await page("de");

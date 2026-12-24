@@ -62,7 +62,7 @@ def pattern(says, to="remedy"):
 
     src = re.sub(r"([.*+?^${}()|\[\]\\])", r"\\\1", says)
     src = re.sub(r"\\\{(\w+)\\\}", gap, src)
-    end = r"(?:\.(?!\w)|(?=[,;:)\]]|\s*(?:\n|\Z)))" if to else r"\.?(?!\w)"
+    end = r"(?:\.(?!\w)|(?=[,;)\]]|:(?![\\/\d])|\s*(?:\n|\Z)))" if to else r"\.?(?!\w)"
     src = re.sub(r"\s+", lambda _: r"\s+", src)
     return re.compile((src if to else re.sub(r"^\\s\+", lambda _: r"\s*", src)) + end)
 
