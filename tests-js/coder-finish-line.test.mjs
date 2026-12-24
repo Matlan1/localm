@@ -64,7 +64,7 @@ test("three names stand in the line, a long one is cut, markup stays text", () =
 
 for (const [code, expected] of [
   ["de", "Tests schlagen fehl: test_add (seit der letzten Änderung nicht noch einmal gelaufen) · geändert: calc.py"],
-  ["es", "Fallan pruebas: test_add (sin repetir desde el último cambio) · modificado: calc.py"],
+  ["es", "Fallan estas pruebas: test_add (sin repetir desde el último cambio) · modificado: calc.py"],
   ["fr", "Des tests échouent : test_add (pas relancé depuis la dernière modification) · modifié : calc.py"],
 ]) {
   test(`the finish line in ${code}`, () => {
@@ -74,6 +74,14 @@ for (const [code, expected] of [
     assert.ok(line("tests fail", { red: [red(["test_add"], { stale: true })] }, ["calc.py"], win).startsWith(expected));
   });
 }
+
+test("a line the model wrote is no note, at the end or in the middle", () => {
+  for (const answer of ["All good.\n\n[tests pass]", "I ran it [tests fail: a] and then fixed list[int]", "see [1]\n[2]"]) {
+    const out = page.splitFinalNotes(`${answer}\n\n[tests fail: test_a]\n\n[session record: no files changed]`);
+    assert.equal(out.body, answer);
+    assert.deepEqual([...out.notes], ["[tests fail: test_a]", "[session record: no files changed]"]);
+  }
+});
 
 test("an answer that was streamed is not shown again with its notes", () => {
   const s = { info: { id: "s2", cwd: "Z:/p" }, feedEl: page.document.createElement("div"), pendingCards: [],

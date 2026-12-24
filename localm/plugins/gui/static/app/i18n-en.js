@@ -817,7 +817,7 @@ export const I18N_EN = {
   "coder.why.missing": "{names} is not installed",
   "coder.why.broken": "the test command could not run",
   "coder.why.skipped": "every test was skipped",
-  "coder.why.none": "no test was found",
+  "coder.why.none": "no test ran",
   "coder.why.uncovered": "no test found for {names}",
   "coder.why.changed": "{names} changed after the last test run",
   "coder.why.late": "no test ran after the last change",
