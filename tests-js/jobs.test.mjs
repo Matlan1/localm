@@ -128,6 +128,20 @@ test("the jobs view renders canned job names via textContent", async () => {
   assert.match(view.textContent, /Nightly digest/, "job name is rendered");
 });
 
+test("a job the coder set up waits for the user and names its folder", async () => {
+  const { win } = makeEnv({ jobs: [
+    { ...JOB, id: "a", enabled: false, waiting: "new", by_coder: true, cwd: "D:\\shop" },
+    { ...JOB, id: "b", enabled: false }] });
+  const mod = await importJobs();
+  await mod.register({ toast: () => {}, authHeaders: () => ({}) });
+  win.onViewShown("jobs");
+  await settle();
+  const [coders, own] = win.document.querySelectorAll("#view-jobs tbody tr");
+  assert.match(coders.textContent, /waits for you.*Set up by the coder in D:\\shop/);
+  assert.match(own.textContent, /disabled/);
+  assert.doesNotMatch(own.textContent, /waits for you|Set up by the coder/);
+});
+
 test("a scheduler_warning from the server shows above the jobs list", async () => {
   const { win } = makeEnv({ schedulerWarning: "RuntimeError: jobs.json unreadable" });
   const mod = await importJobs();

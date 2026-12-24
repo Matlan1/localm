@@ -223,7 +223,9 @@ yourself - and are written in every session mode, privacy included:
   prompt, the full reply, status, and timing to
   `<data dir>/jobs/results/<job_id>/<timestamp>.json`, on its own schedule,
   whether or not anyone is watching. You asked the job to run and keep its
-  output, so this is not gated on session mode.
+  output, so this is not gated on session mode. A job the coder set up in a
+  private session is saved only when you turn it on, and its runs keep no record
+  of their conversations.
 - **Knowledge (RAG) collections.** Indexing a document into a collection
   writes to `<data dir>/rag/`, the same way saving a generated image does.
   One-off attachment extraction (`/api/chat/extract`, and `/api/rag/extract`

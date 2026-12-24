@@ -1096,6 +1096,7 @@ terminal offers; its plan-mode tools work through the plan card (see [gui.md](gu
 | `ask_user` | Ask the user a question, optionally with numbered options (REPL only) | no | no |
 | `enter_plan_mode` | Switch to plan mode: only read-only tools run until a plan is approved | no | no |
 | `exit_plan_mode` | Present the plan for approval and leave plan mode when approved | no | no |
+| `schedule_job` | Set up a scheduled job for this folder that is off until you turn it on ([jobs.md](jobs.md#jobs-the-coder-sets-up)) | no | no |
 | `search_tools` | Return the full usage of tools the prompt lists by name only | no | no |
 | `read_output` | Read back a tool output that was too long to show in full, by line range or regex | no | yes |
 | `write_file` | Write a new file or replace a whole one. It does not run when it would drop lines the model does not have in its context, or would leave a much shorter file without `allow_shrink`. When a reply ends in the middle of it, the finished lines are kept and the model sends only the rest, with `start_line` where it is not clear which line it continues | yes | yes |
@@ -1169,12 +1170,13 @@ Things the table cannot express, and each of them matters:
   unavailable to a shared session until it is explicitly added, so this column
   fails closed rather than open.
 - **LocaLM's own data.** A tool call that reaches LocaLM's key, settings or
-  scheduled-job files, or changes a key or a setting with `localm key` or
-  `localm config`, needs your approval of that exact call, even with writes
+  scheduled-job files, changes a key or a setting with `localm key` or
+  `localm config`, or runs `localm job disable` or `remove`, needs your approval of that exact call, even with writes
   auto-approved, and is denied when nobody can be asked. A command that does it
   another way, such as from a script file, changes nothing: LocaLM refuses it and
   tells the coder to run the plain command, for which you are asked. In a terminal
-  window the coder opened, LocaLM asks you there. A program that works around this on
+  window the coder opened, LocaLM asks you there. `localm job add`, `enable` and `run`
+  are refused with a hint to the `schedule_job` tool. A program that works around this on
   purpose is not stopped. A restricted session is refused and not asked.
 - **A restricted session stays in its project folder.** Its file and git tools
   see that folder only, also when it lies inside a larger repository.

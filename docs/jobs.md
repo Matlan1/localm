@@ -111,6 +111,32 @@ There is no edit action in the GUI; to
 change a job's schedule or prompt, delete it and add it again, or use
 `PUT /api/jobs/{id}` directly. See [gui.md](gui.md).
 
+## Jobs the coder sets up
+
+Ask the coder for something regular ("every morning at 9, run the tests and write the
+result to a file") in a page session or in `localm coder`, and it sets up a coder job for
+the session's folder with its `schedule_job` tool. The job is off and waits for you:
+
+- On the page a card shows its name, when it runs, whether it can run programs (its
+  `allow_shell`), whether a review of its changes can cost money, and under **Details** the
+  task and the folder. **Turn on**, **Turn off** and **Remove** are yours; auto-approve does
+  not turn a job on. In a terminal the coder's answer is followed by the same facts and one
+  question. The Jobs page marks such a job "waits for you" and names the folder.
+- It never runs at the moment you turn it on. A job for 09:00 first runs at the next 09:00,
+  one for every 60 minutes an hour later.
+- It can run every day, on chosen weekdays or on one day of the month at a time, or every
+  15 minutes and longer. A session sets up at most 5, and at most 20 jobs of the coder are
+  on or waiting. Anything else is made on the Jobs page.
+- It keeps the session's file scope, and records no more of its conversations than the
+  session did. In a private session nothing is saved before you turn the job on.
+- It belongs to the key of the session (the owner's to the owner) and works with the local
+  model that is loaded when it runs, whatever model the session used.
+
+The tool is not offered in a dry run or patch-mode session, to a restricted key or one
+without the `jobs` scope, or where nobody can answer (a one-shot run, a scheduled run, a
+sub-agent, MCP). `localm job add`, `enable` and `run` started by the coder are refused, and
+`disable` and `remove` need your approval of that exact command.
+
 ## HTTP API
 
 When the plugin is active the server mounts a small REST surface, scoped to the
@@ -143,6 +169,11 @@ A create/update body carries: `name`, `task_kind` (`chat`, `coder`, `memory`, or
 need no `prompt`), `prompt`, `schedule_kind` (`interval` or `cron`), `schedule`
 (seconds as an integer, or a 5-field cron string), and the optional `model`,
 `cwd` (required for a `coder` job), `scope`, `collection`, `allow_shell`, and `enabled` fields.
+A job in an answer also has `last_run`, `last_status`, `running`, and for a job the coder
+set up `by_coder`, `waiting` (not empty until it was turned on once), `session_mode` and
+`next_run`. The card of such a job reads and changes it at
+`/api/coder/sessions/{session}/schedules/{id}` (`GET`; `POST` with `{"on": true}` or
+`false`; `DELETE`), which also reaches a private session's job that is not saved yet.
 Creating a job needs the scope for its task kind as well as `jobs`: `chat`,
 `coder`, `memory` or `rag` (a `jobs`-only key gets `403`). At run time a job
 created by a key other than the owner key runs only while that key still exists

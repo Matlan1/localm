@@ -1,0 +1,253 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""schedule_job: what the model may ask for, and that the job it sets up is off until
+the user turns it on, on the page or in the terminal."""
+
+from __future__ import annotations
+
+import threading
+from pathlib import Path
+
+import pytest
+
+from localm.audit import SessionMode
+from localm.plugins.builtin.jobs.store import Job, JobStore
+from localm.plugins.coder.agent import Agent
+from localm.plugins.coder.cli import job_prompt
+from localm.plugins.coder.schedules import IN_ALL, PER_SESSION, Refused, Schedules, time_line, when
+from tests.plugins.coder.test_data_guard import _call, _StubBackend
+
+
+@pytest.fixture(autouse=True)
+def jobs_plugin(monkeypatch):
+    """The Jobs plugin counts as installed; ``jobs_plugin["on"] = False`` switches it off."""
+    state = {"on": True}
+    monkeypatch.setattr("localm.plugins.lookup.is_available", lambda name: state["on"])
+    return state
+
+
+@pytest.fixture
+def proj(tmp_path):
+    folder = tmp_path / "proj"
+    folder.mkdir()
+    return folder
+
+
+def _agent(proj, schedules=None, mode=SessionMode.LOG, **kwargs):
+    return Agent(_StubBackend(), cwd=proj, mode=mode, schedules=schedules, **kwargs)
+
+
+def _ask(agent, **args):
+    wish = {"name": "Morning tests", "task": "Run the tests", "at": "09:00", **args}
+    return agent._execute_tool(_call("schedule_job", **wish), interactive=False)
+
+
+@pytest.mark.parametrize("wish, line", [
+    ({"at": "09:00"}, ("cron", "0 9 * * *")),
+    ({"at": "7:05", "days": []}, ("cron", "5 7 * * *")),
+    ({"at": "23:59", "days": ["Monday", "sun"]}, ("cron", "59 23 * * 1,0")),
+    ({"at": "09:00", "days": "monday, friday"}, ("cron", "0 9 * * 1,5")),
+    ({"at": "09:00", "days": ["weekdays"]}, ("cron", "0 9 * * 1,2,3,4,5")),
+    ({"at": "09:00", "days": ["weekdays", "saturday", "sunday"]}, ("cron", "0 9 * * *")),
+    ({"at": "00:00", "day_of_month": 31}, ("cron", "0 0 31 * *")),
+    ({"every_minutes": 15}, ("interval", 900)),
+    ({"every_minutes": "90"}, ("interval", 5400)),
+    ({"every_minutes": 1440, "days": None}, ("interval", 86400)),
+])
+def test_a_wish_becomes_a_time_line(wish, line):
+    assert time_line(**wish) == line
+
+
+@pytest.mark.parametrize("wish", [
+    {}, {"at": ""}, {"at": "9"}, {"at": "24:00"}, {"at": "09:60"}, {"at": 9}, {"at": "0 9 * * *"},
+    {"at": "09:00", "days": ["someday"]}, {"at": "09:00", "days": [3]}, {"at": "09:00", "days": {"a": 1}},
+    {"at": "09:00", "day_of_month": 32}, {"at": "09:00", "day_of_month": -1},
+    {"at": "09:00", "day_of_month": "x"}, {"at": "09:00", "days": ["monday"], "day_of_month": 1},
+    {"every_minutes": 14}, {"every_minutes": -60}, {"every_minutes": 15.5}, {"every_minutes": True},
+    {"every_minutes": 10 ** 9}, {"every_minutes": "often"}, {"every_minutes": 60, "at": "09:00"},
+])
+def test_a_wrong_time_is_refused_in_words(wish):
+    with pytest.raises(Refused, match=r"\w+ \w+"):
+        time_line(**wish)
+
+
+@pytest.mark.parametrize("kind, schedule, said", [
+    ("cron", "5 7 * * *", {"kind": "daily", "time": "07:05"}),
+    ("cron", "0 9 * * 1,0", {"kind": "weekly", "time": "09:00", "days": [0, 6]}),
+    ("cron", "0 9 31 * *", {"kind": "monthly", "time": "09:00", "day": 31}),
+    ("interval", 5400, {"kind": "minutes", "minutes": 90}),
+    ("interval", 90, {"kind": "other", "schedule": "90 s"}),
+    ("cron", "*/5 9-17 * * 1-5", {"kind": "other", "schedule": "*/5 9-17 * * 1-5"}),
+    ("cron", "0 9 1 * 1", {"kind": "other", "schedule": "0 9 1 * 1"}),
+])
+def test_the_card_reads_any_time_line(kind, schedule, said):
+    assert when(Job(name="n", prompt="p", schedule_kind=kind, schedule=schedule)) == said
+
+
+@pytest.mark.parametrize("args, said", [
+    ({"name": ""}, "short name"), ({"name": None}, "short name"), ({"name": "x" * 81}, "short name"),
+    ({"name": "\x1b\x07"}, "short name"), ({"task": "  "}, "each time"), ({"task": "x" * 4001}, "each time"),
+    ({"programs": "maybe"}, "true or false"), ({"at": "soon"}, "like 09:00"),
+])
+def test_a_wrong_wish_saves_nothing(proj, args, said):
+    result = _ask(_agent(proj, Schedules()), **args)
+    assert not result.ok and said in result.output
+    assert JobStore().list() == []
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"auto_approve": True}, {"auto_approve": False},
+    {"auto_approve": False, "confirm_handler": lambda call, **_kw: True},
+])
+def test_the_job_is_off_whatever_is_approved(proj, kwargs):
+    schedules = Schedules()
+    result = _ask(_agent(proj, schedules, **kwargs), name="A\x1b[31m name", programs=True)
+    assert result.ok and "Do not say that it is running" in result.output, result.output
+    (job,) = JobStore().list()
+    assert (job.enabled, job.waiting, job.by_coder, job.last_run) == (False, "new", True, None)
+    assert (job.task_kind, job.allow_shell, job.cwd) == ("coder", True, str(proj.resolve()))
+    assert (job.name, job.session_mode, job.owner) == ("A[31m name", "log", None)
+    assert job.id not in result.output
+    assert [j.id for j in schedules.to_ask] == [job.id]
+
+
+def test_a_short_month_is_told(proj):
+    assert "without that day" in _ask(_agent(proj, Schedules()), day_of_month=31).output
+
+
+def test_the_job_keeps_the_sessions_limits_and_owner(proj):
+    agent = _agent(proj, Schedules(owner="k" * 64), scope="src/**")
+    assert _ask(agent).ok
+    (job,) = JobStore().list()
+    assert (job.scope, job.owner) == ("src/**", "k" * 64)
+    no_shell = _agent(proj, Schedules(), disabled_tools=frozenset({"run_shell"}))
+    assert "may not run programs" in _ask(no_shell, programs=True, task="other").output
+
+
+def test_the_same_wish_makes_one_job(proj):
+    agent = _agent(proj, Schedules())
+    threads = [threading.Thread(target=_ask, args=(agent,)) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(JobStore().list()) == 1
+    other = _agent(proj, Schedules())
+    assert "already. It is off." in _ask(other).output
+    assert len(JobStore().list()) == 1 and len(other.schedules.to_ask) == 1
+    JobStore().add(Job(name="mine", prompt="By hand", task_kind="coder", cwd=str(proj.resolve()),
+                       schedule_kind="cron", schedule="0 9 * * *"))
+    assert "already. It is on." in _ask(other, task="By hand").output
+    assert len(other.schedules.to_ask) == 1, "a job the user made has no card"
+
+
+def test_a_session_and_all_together_have_a_limit(proj):
+    agent = _agent(proj, Schedules())
+    for i in range(PER_SESSION):
+        assert _ask(agent, task=f"task {i}").ok
+    assert "set up 5 jobs already" in _ask(agent, task="one more").output
+    agent.schedules.remove(JobStore().list()[0].id)
+    assert _ask(agent, task="one more").ok
+    for i in range(IN_ALL - PER_SESSION):
+        JobStore().add(Job(name="n", prompt=f"old {i}", by_coder=True, waiting="new", enabled=False))
+    assert "are on or waiting" in _ask(_agent(proj, Schedules()), task="too many").output
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"schedules": None}, {"restricted": True}, {"dry_run": True}, {"patch_mode": True}, {"off": True},
+])
+def test_it_is_offered_only_where_the_user_answers(proj, jobs_plugin, kwargs):
+    jobs_plugin["on"] = not kwargs.pop("off", False)
+    agent = _agent(proj, **{"schedules": Schedules(), **kwargs})
+    assert "schedule_job" in agent.disabled_tools
+    assert not _ask(agent).ok
+    jobs_plugin["on"] = True
+    assert JobStore().list() == []
+
+
+def test_it_is_offered_in_a_session_and_ends_with_the_plugin(proj, jobs_plugin):
+    agent = _agent(proj, Schedules())
+    assert "schedule_job" not in agent.disabled_tools
+    jobs_plugin["on"] = False
+    assert "switched off" in _ask(agent).output
+
+
+def test_plan_mode_and_a_skills_limit_hold(proj):
+    agent = _agent(proj, Schedules(), interactive_tools=True)
+    agent.plan_mode = True
+    assert not _ask(agent).ok
+    agent.plan_mode = False
+    agent._active_skill_tools, agent._active_skill_names = frozenset({"read_file"}), ["s"]
+    assert not _ask(agent).ok
+    assert JobStore().list() == []
+
+
+def test_a_store_that_cannot_be_written_is_told(proj, monkeypatch):
+    def full(*_a, **_kw):
+        raise OSError("disk full")
+    monkeypatch.setattr(JobStore, "_write_all", full)
+    result = _ask(_agent(proj, Schedules()))
+    assert not result.ok and "not saved: disk full" in result.output
+
+
+def _files(home):
+    return sorted(str(p) for p in Path(home).rglob("*"))
+
+
+def test_a_private_session_saves_nothing_before_turn_on(proj, tmp_path):
+    import localm.config as cfg
+    schedules = Schedules()
+    agent = _agent(proj, schedules, mode=SessionMode.PRIVACY)
+    before = _files(cfg.HOME_DIR)
+    assert "saved only when they turn it on" in _ask(agent).output
+    assert _files(cfg.HOME_DIR) == before
+    (waiting,) = schedules.to_ask
+    card = schedules.get(waiting.id)
+    assert (card["stored"], card["private"], card["on"], schedules.unsaved()) == (False, True, False, True)
+    card = schedules.turn(waiting.id, True)
+    assert (card["id"], card["stored"], card["on"], schedules.unsaved()) == (waiting.id, True, True, False)
+    assert schedules.turn(waiting.id, True)["on"] and len(JobStore().list()) == 1
+    (job,) = JobStore().list()
+    assert job.session_mode == "privacy" and job.last_run is not None and job.waiting == ""
+
+
+def test_a_private_job_that_cannot_be_saved_still_waits(proj, monkeypatch):
+    schedules = Schedules()
+    _ask(_agent(proj, schedules, mode=SessionMode.PRIVACY))
+    (waiting,) = schedules.to_ask
+    with monkeypatch.context() as m:
+        m.setattr(JobStore, "_write_all", lambda *_a: (_ for _ in ()).throw(OSError("disk full")))
+        with pytest.raises(OSError):
+            schedules.turn(waiting.id, True)
+    assert schedules.unsaved() and not schedules.get(waiting.id)["on"]
+    schedules.forget()
+    assert schedules.get(waiting.id) is None and JobStore().list() == []
+
+
+def test_a_session_reaches_only_its_own_jobs(proj):
+    theirs = JobStore().add(Job(name="n", prompt="p", by_coder=True))
+    schedules = Schedules()
+    schedules.remove(theirs.id)
+    assert schedules.get(theirs.id) is None and schedules.turn(theirs.id, False) is None
+    assert JobStore().get(theirs.id).enabled
+
+
+@pytest.mark.parametrize("mode, answer, left", [
+    (SessionMode.LOG, "y", (True, "")), (SessionMode.LOG, "", (False, "new")),
+    (SessionMode.LOG, None, (False, "new")), (SessionMode.LOG, "r", None),
+    (SessionMode.PRIVACY, "y", (True, "")), (SessionMode.PRIVACY, "", None),
+    (SessionMode.PRIVACY, None, None),
+])
+def test_the_terminal_asks(proj, monkeypatch, capsys, mode, answer, left):
+    agent = _agent(proj, Schedules(), mode=mode)
+    _ask(agent, name="Morning [red]tests", programs=True)
+    asked = []
+    answers = iter(["what?", answer])
+    monkeypatch.setattr(job_prompt, "_read", lambda prompt: (asked.append(prompt), next(answers))[1])
+    monkeypatch.setattr(job_prompt, "_localm_open", lambda: False)
+    job_prompt.ask_schedules(agent)
+    said = " ".join(capsys.readouterr().out.split())
+    assert "New scheduled job: Morning [red]tests" in said and "Every day at 09:00. Can run programs." in said
+    assert ("private session" in said) is (mode == SessionMode.PRIVACY)
+    assert ("this window alone does not start it" in said) is (answer == "y")
+    assert len(asked) == 2 and not agent.schedules.to_ask
+    assert [(j.enabled, j.waiting) for j in JobStore().list()] == ([] if left is None else [left])
