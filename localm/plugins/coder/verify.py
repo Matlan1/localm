@@ -50,6 +50,9 @@ class VerifyOutcome(tuple):
     A plain tuple (a test double patching ``cli._run_verify``) has no such
     attribute, and :func:`launch_failed` reads it as False."""
 
+    stopped: bool
+    cancelled: bool
+
     def __new__(cls, code: int, output: str, launch_failed: bool = False,
                 stopped: bool = False, cancelled: bool = False):
         outcome = super().__new__(cls, (code, output))
