@@ -608,8 +608,8 @@ def test_only_a_yes_sends(home, monkeypatch, capsys, answer, sends):
     assert ri.main([]) == 0
     out = capsys.readouterr().out
     assert len(sent) == (1 if sends else 0)
-    assert " ".join(out.split()).endswith(QUESTION) is False
-    assert PUBLIC in out and asked[-1].startswith("  Type y to send")
+    said = " ".join((out[:out.index(PUBLIC)] + PUBLIC).split()) + " " + asked[-1].strip()
+    assert said.rstrip(":").endswith(QUESTION)
     assert ("Not sent. Saved at" in out) is not sends
 
 
@@ -648,6 +648,8 @@ def test_every_place_that_can_send_says_it_is_public_and_defaults_to_no():
     for name in ("scripts/report_issue.py", "scripts/report_issue.ps1", "report-issue.sh"):
         text = (_REPO / name).read_text(encoding="utf-8")
         assert text.count(PUBLIC) == 1, name
+        uses = text.count("{PUBLIC}") + text.count("$becomesPublic\"") + text.count("${public}")
+        assert uses == 3, f"{name}: every question says it"
         assert "[Y/n]" not in text, name
         assert text.count("[y/N]") == 3, name
     window = " ".join((_REPO / "installer" / "gui.py").read_text(encoding="utf-8").split())

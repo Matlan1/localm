@@ -485,9 +485,15 @@ function Save-Local {
     return $p
   } catch { return $null }
 }
+function Exit-NotSent {
+  $p = Save-Local
+  if ($p) { Write-Host "  Not sent. Saved at $p - email it to $email if you change your mind." }
+  else { Write-Host "  Not sent, and the report could not be saved. Copy it from above and email it to $email if you change your mind." }
+  exit 0
+}
 
 $pair = Read-Proxy; $url = $pair[0]; $tok = $pair[1]
-$public = 'It will be public: anyone can read it on GitHub.'
+$becomesPublic = 'It will be public: anyone can read it on GitHub.'
 $netMode = 'ask'; $netWhy = ''
 if ($url) { $r = Get-NetMode; $netMode = $r[0]; $netWhy = $r[1] }
 $sendAnywayEffect = 'Sending anyway makes one connection to the bug-report server to send this report only. Network access stays off.'
@@ -495,12 +501,10 @@ if ($netMode -eq 'off' -and $anyway) {
   Write-Host "  Network access is off; sending this report anyway (--send-anyway). $sendAnywayEffect"
 } elseif ($netMode -eq 'off' -and $interactive -and -not $yes) {
   Write-Host "  Network access is off (net_mode=off), so the report was not sent. $netOffRemedy."
-  Write-Host "  $sendAnywayEffect $public"
+  Write-Host "  $sendAnywayEffect $becomesPublic"
   try { $ans = Read-Host '  Send this one report anyway? [y/N]' } catch { $ans = '' }
   if ($ans -notmatch '^\s*(y|yes)\s*$') {
-    $p = Save-Local
-    Write-Host "  Not sent. Saved at $p - email it to $email if you change your mind."
-    exit 0
+    Exit-NotSent
   }
   $anyway = $true
 } elseif ($netMode -eq 'off') {
@@ -518,12 +522,10 @@ if ($netMode -eq 'unknown' -and -not $anyway) {
     Write-Host "  No one can confirm that here, so nothing was sent. The report is saved at $p; email it to $email."
     exit 1
   }
-  Write-Host "  $public"
+  Write-Host "  $becomesPublic"
   try { $ans = Read-Host '  Send it anyway? [y/N]' } catch { $ans = '' }
   if ($ans -notmatch '^\s*(y|yes)\s*$') {
-    $p = Save-Local
-    Write-Host "  Not sent. Saved at $p - email it to $email if you change your mind."
-    exit 0
+    Exit-NotSent
   }
   $send = $true
 }
@@ -537,7 +539,7 @@ if (-not $send) {
     exit 0
   }
   try {
-    Write-Host "  Send this report so the problem can be fixed? $public"
+    Write-Host "  Send this report so the problem can be fixed? $becomesPublic"
     $ans = Read-Host '  Type y to send, or press Enter to only save it. [y/N]'
     $send = $ans -match '^\s*(y|yes)\s*$'
   } catch {
@@ -545,9 +547,7 @@ if (-not $send) {
   }
 }
 if (-not $send) {
-  $p = Save-Local
-  Write-Host "  Not sent. Saved at $p - email it to $email if you change your mind."
-  exit 0
+  Exit-NotSent
 }
 
 if (-not $url) {

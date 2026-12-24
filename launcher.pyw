@@ -148,19 +148,26 @@ def logo_parts() -> tuple:
     return LOGO_STYLES.get(style, LOGO_STYLES[LOGO_DEFAULT])
 
 
+def _always_held(cmd: list, env: dict | None) -> bool:
+    """Whether the window of *cmd* stays open however it ends: in debug mode, and
+    for the problem reporter, whose last line says where the report is."""
+    source = env if env is not None else os.environ
+    return ("--debug" in cmd or str(source.get("LOCALM_DEBUG", "")) == "1"
+            or os.path.basename(str(cmd[-1])) == "report_issue.py")
+
+
 def _console_hold(cmd: list, env: dict | None) -> str:
     """The cmd.exe tail that decides whether the child's console window stays
     open after the child exits.
 
-    Debug mode holds it whatever happened. Otherwise it is held for any
+    :func:`_always_held` holds it whatever happened. Otherwise it is held for any
     non-zero exit, testing both signs: "errorlevel 1" alone is a >= test on a
     signed value and misses a native fault's negative code.
 
     Debug is read from BOTH signals the launcher uses - the --debug flag, and
     LOCALM_DEBUG for the coder mode, which has no such flag.
     See tests/test_launcher_console_hold.py."""
-    source = env if env is not None else os.environ
-    if "--debug" in cmd or str(source.get("LOCALM_DEBUG", "")) == "1":
+    if _always_held(cmd, env):
         return " & pause"
     return " || pause"
 
@@ -558,11 +565,10 @@ _LINUX_TERMINALS = (
 
 def _posix_hold_script(cmd: list, env: dict | None) -> str:
     """The sh line that runs *cmd* in a terminal and keeps the terminal open
-    when the child fails (or always in debug mode), like the Windows hold."""
+    when the child fails, or always (:func:`_always_held`), like the Windows hold."""
     line = shlex.join(cmd)
     wait = "printf '\\nPress Enter to close this window. '; read _"
-    source = env if env is not None else os.environ
-    if "--debug" in cmd or str(source.get("LOCALM_DEBUG", "")) == "1":
+    if _always_held(cmd, env):
         return f"{line}; {wait}"
     return f"{line} || {{ {wait}; }}"
 
@@ -1321,7 +1327,7 @@ class Launcher(tk.Tk):
             self.status_msg("Reporter not found (scripts/report_issue.py)", error=True)
             return
         try:
-            _spawn_detached([python_exe(), str(script)], cwd=str(REPO_DIR))
+            _spawn_detached([python_exe(), str(script)], cwd=str(REPO_DIR), terminal=True)
             self.status_msg("Opened the problem reporter in a new window")
         except Exception as e:
             self.status_msg(f"Could not open the reporter: {e}", error=True)
