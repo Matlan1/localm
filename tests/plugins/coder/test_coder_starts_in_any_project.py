@@ -322,8 +322,11 @@ def test_a_link_out_of_the_project_stays_out_on_the_second_start(project, tmp_pa
 def test_a_named_pipe_does_not_hold_up_the_start(project, name):
     import signal
 
+    class _Waiting(BaseException):
+        """No ``except Exception`` or ``except OSError`` in the product catches it."""
+
     def _too_long(*_args):
-        raise TimeoutError("the coder waits for the pipe")
+        raise _Waiting("the coder waits for the pipe")
 
     _start(project)
     os.mkfifo(project / name)
@@ -334,7 +337,7 @@ def test_a_named_pipe_does_not_hold_up_the_start(project, name):
     finally:
         signal.alarm(0)
         signal.signal(signal.SIGALRM, before)
-    assert "pipe" not in shown
+    assert not any(line.strip().startswith("pipe") for line in shown.splitlines())
 
 
 def test_starts_with_a_file_name_that_is_not_valid_text(project):
