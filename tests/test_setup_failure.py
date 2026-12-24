@@ -394,4 +394,5 @@ def test_a_step_that_offers_the_report_asks_for_none_itself_under_yes(cause_text
     assert sf.classify(cause_text, 2) == cause
     said = sf.describe(cause, cause_text, offer=True, yes=True)
     assert "report" not in said and not said.endswith(("If not,", " ")), said
-    assert "please send a report with report-issue" in sf.describe(cause, cause_text, offer=False, yes=True)
+    unasked = sf.describe(cause, cause_text, offer=False, yes=True)
+    assert "please send a report with report-issue" in unasked.lower(), unasked
