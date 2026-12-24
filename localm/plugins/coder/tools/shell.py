@@ -11,6 +11,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Optional, Union
 
+from localm.pathsafe import is_unc_or_device_path
 from ..pyenv import find_any_python, find_project_python
 from .base import (
     ToolResult,
@@ -1518,43 +1519,39 @@ def _no_test_ran_note(why: str, narrowed: str) -> str:
 _RE_GO_TEST = re.compile(r"^func\s+((?:Test|Example|Fuzz)\w*)\s*\(", re.MULTILINE)
 
 
-def _project_path(cwd: Path, path: str) -> str:
-    """*path* relative to the project folder *cwd* with ``/``, "." for the
-    folder itself. Raises ``ValueError`` for a path outside it; a link in the
-    project that leads out of it is inside."""
-    from localm.pathsafe import is_unc_or_device_path
-    base = cwd.resolve()
-    spelled = Path(os.path.abspath(base / path))
-    # A network path is judged as it is spelled and never looked up.
+def _project_path(cwd: Path, path: str, shown: str = "") -> str:
+    """*path* relative to the project folder *cwd* with ``/``; a link that leads out of it is inside.
+    Raises ``ValueError`` naming *shown* for a path outside it. A network path is not looked up."""
+    base, top = cwd.resolve(), Path(os.path.abspath(cwd))
+    spelled = Path(os.path.abspath(top / path))
     for target in ((spelled,) if is_unc_or_device_path(path) else ((base / path).resolve(), spelled)):
-        if target.is_relative_to(base):
-            return target.relative_to(base).as_posix()
-    raise ValueError(f"The test path '{path}' is outside the project folder. To run those "
-                     "tests, use run_shell with the test command.")
+        for root in (base, top):
+            if target.is_relative_to(root):
+                return target.relative_to(root).as_posix()
+    raise ValueError(f"The test path '{shown or path}' is outside the project folder. To run "
+                     "those tests, use run_shell with the test command.")
 
 
-# Test options that take no value: what follows one can be a test path.
-_BARE_TEST_OPTION = re.compile(r"-[lqsvx]+|--(?:lf|ff|verbose|quiet|exitfirst|bail|runInBand|)")
+# Options of test programs that name settings or a place for results.
+_TEST_SETTINGS = re.compile(
+    r"-[co]|-D.*|--?(?:rootdir|confcutdir|basetemp|config\S*|cov|cov-\S+|coverprofile|coverage[A-Z.]\S*"
+    r"|junit-?xml|log-?file|outputFile|results-directory|settings|ignore\S*|deselect|exclude\S*)")
 
 
 def _check_test_paths(cwd: Path, path: str, extra_args: str) -> None:
-    """Raise ``ValueError`` (:func:`_project_path`) when *path*, or an existing file
-    or folder that *extra_args* names, lies outside the project *cwd*. The value of
-    an option (``-c ../pytest.ini``) is not looked at."""
-    from localm.pathsafe import is_unc_or_device_path
+    """Raise ``ValueError`` when *path* or a word of *extra_args*, but none after a settings
+    option, names a file or folder outside the project *cwd* or leads there with ``..``."""
+    def check(folder: Path, word: str) -> None:
+        place = re.sub(r"[/\\]?\.\.\.$", "", word.split("::")[0]) or "."
+        named = os.path.abspath(folder / place)
+        if place.startswith("..") or is_unc_or_device_path(word) or os.path.exists(named):
+            _project_path(cwd, named, word)
 
-    def place(name: str) -> str:
-        return re.sub(r"[/\\]?\.\.\.$", "", name.split("::")[0]) or "."
-
-    if path:
-        _project_path(cwd, place(path))
-    part = _part_of(cwd, path)
-    folder, before = part[0] if part else cwd.resolve(), ""
-    for word in (extra_args or "").split():
-        if not word.startswith("-") and (not before.startswith("-") or _BARE_TEST_OPTION.fullmatch(before)):
-            named = os.path.abspath(os.path.join(folder, place(word)))
-            if is_unc_or_device_path(word) or os.path.exists(named):
-                _project_path(cwd, named)
+    check(cwd, path or ".")
+    part, before = _part_of(cwd, path), ""
+    for word in (extra_args or "").replace("=", " ").split():
+        if not word.startswith("-") and not _TEST_SETTINGS.fullmatch(before):
+            check(part[0] if part else cwd, word)
         before = word
 
 
@@ -1623,7 +1620,6 @@ def tool_run_tests(
     extra_args: str = "",
     _cancel=None,
     _changed: list | None = None,
-    _checked: bool = False,
 ) -> ToolResult:
     """
     Run the project's test suite and return the result.
@@ -1636,8 +1632,7 @@ def tool_run_tests(
         ``npm``, ``yarn``, ``maven``, ``gradle``, ``dotnet``, ``ctest``,
         ``meson`` or ``make`` explicitly.
     path:
-        Subdirectory or file to limit the test run (default: whole project). One
-        outside the project folder is refused, also in *extra_args*.
+        Subdirectory or file to limit the test run (default: whole project).
     extra_args:
         Additional arguments appended verbatim to the test command (for npm,
         past its ``--`` separator, or npm would swallow anything flag-shaped).
@@ -1652,16 +1647,19 @@ def tool_run_tests(
     build.gradle or CMakeLists.txt under the root's) runs that module's tests
     from the root build.
     """
-    if not _checked:
-        try:
-            _check_test_paths(cwd, path, extra_args)
-        except ValueError as e:
-            return ToolResult.error(str(e))
+    try:
+        _check_test_paths(cwd, path, extra_args)
+    except ValueError as e:
+        return ToolResult.error(str(e))
+    return _run_tests(cwd, runner, path, extra_args, _cancel, _changed)
+
+
+def _run_tests(cwd: Path, runner: str, path: str, extra_args: str, _cancel, _changed=None) -> ToolResult:
+    """:func:`tool_run_tests` for a *path* and *extra_args* that lie in the project."""
     part = _part_of(cwd, path)
     if part is not None:
         root, rel = part
-        inner = tool_run_tests(root, runner=runner, path=rel, extra_args=extra_args,
-                               _cancel=_cancel, _checked=True)
+        inner = _run_tests(root, runner, rel, extra_args, _cancel)
         folder = root.relative_to(cwd.resolve()).as_posix()
         return replace(inner, output=f"<folder>{folder}/</folder>\n{inner.output}")
     if runner in _BUILD_RUNNERS:
