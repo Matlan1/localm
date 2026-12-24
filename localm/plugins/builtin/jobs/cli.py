@@ -57,11 +57,11 @@ def _store():
     return JobStore()
 
 
-def _fmt_schedule(schedule_kind: str, schedule) -> str:
-    """One-line schedule rendering, shared so `list` and `show` never disagree
-    on how the same job reads."""
-    return (f"every {schedule}s" if schedule_kind == "interval"
-            else f"cron '{schedule}'")
+def _fmt_schedule(job) -> str:
+    """When *job* runs, in words; the cron line where there are none for it."""
+    from localm.plugins.builtin.jobs.scheduler import time_of, time_text
+    when = time_of(job)
+    return f"cron '{job.schedule}'" if when["kind"] == "other" else time_text(when)[:-1]
 
 
 def _fmt_ts(ts) -> str:
@@ -184,7 +184,7 @@ def job_list():
         click.echo("No jobs.")
         return
     for j in jobs:
-        sched = _fmt_schedule(j.schedule_kind, j.schedule)
+        sched = _fmt_schedule(j)
         state = "enabled" if j.enabled else "waits for you" if j.waiting else "disabled"
         last = j.last_status or "never run"
         running = "  running" if claim_is_live(j.claim) else ""
@@ -215,7 +215,9 @@ def job_show(job_id):
     click.echo(f"  state:       {state}")
     if d["by_coder"]:
         click.echo("  set up by:   the coder")
-    click.echo(f"  schedule:    {_fmt_schedule(d['schedule_kind'], d['schedule'])}")
+    stored = f"  (cron '{job.schedule}')" if job.schedule_kind == "cron" else f"  ({job.schedule} s)"
+    words = _fmt_schedule(job)
+    click.echo(f"  schedule:    {words}{'' if words.startswith('cron') else stored}")
     click.echo(f"  model:       {d['model'] or '(default)'}")
     # Printed unconditionally rather than only for task_kind == 'coder'/'rag':
     # this command exists so an operator can AUDIT a job, and a stale or

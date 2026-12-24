@@ -26,6 +26,7 @@ that read the table and the ones naming a new key, and any other change to it,
 a key addition beside a changed default included, selects every importer.
 """
 
+import ast
 import importlib.util
 import os
 import re
@@ -174,6 +175,8 @@ def test_a_replaced_part_of_the_script_gets_an_answer_of_its_own(monkeypatch):
 def test_a_part_used_through_another_function_belongs_to_the_answer():
     script = types.SimpleNamespace(outer=lambda text: inner(text), inner=lambda text: _LIMIT, _LIMIT=1, other=2)  # noqa: F821
     assert _text_answers._parts(script, script.outer) == ["_LIMIT", "inner"]
+    script.outer = lambda text: any(x in _LIMIT for x in text) or (lambda: other)  # noqa: F821
+    assert _text_answers._parts(script, script.outer) == ["_LIMIT", "other"]
 
 
 # --------------------------------------------------------------------------- #
@@ -232,6 +235,109 @@ def test_a_script_loaded_by_its_name_without_the_ending_selects_its_test(repo, s
     _git(root, "add", "-A")
     assert ("tests/test_loads.py" in _select(mod, ["scripts/tool.py"])) is named
     assert mod.tool_change(["tests/test_loads.py"], mod.Graph()) is named
+
+
+@pytest.mark.parametrize("uses,linked", [
+    ("import tool", True), ("from tool import x", True), ("P = HERE / 'tool.py'", True), ("P = HERE / 'scripts/tool.py'", True),
+    ("NAMES = ['scripts/tool.py']", False), ("P = HERE / 'tool.toml'", False), ("# HERE / 'tool.py'", False)])
+def test_the_tests_of_a_script_run_when_a_script_it_uses_changes(repo, uses, linked):
+    mod, root = repo
+    (root / "scripts" / "user.py").write_text(uses + "\n", encoding="utf-8")
+    (root / "tests" / "test_user.py").write_text('_load("user")\n', encoding="utf-8")
+    (root / "tests" / "test_word.py").write_text("NOTE = 'a user'\n", encoding="utf-8")
+    _git(root, "add", "-A")
+    selected = _select(mod, ["scripts/tool.py"], depth=1)
+    assert selected.get("tests/test_user.py") == (["names user.py, which uses a changed script"] if linked else None)
+    assert "tests/test_word.py" not in selected
+    assert "tests/test_user.py" not in _select(mod, ["localm/a.py"], depth=1)
+
+
+def test_the_scripts_check_pins_starts_are_the_ones_of_its_table():
+    spec = importlib.util.spec_from_file_location("check_pins", REPO_ROOT / "scripts" / "check_pins.py")
+    pins = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = pins
+    spec.loader.exec_module(pins)
+    mod, started = _load(), tuple(row[2] for row in pins._LEGACY)
+    assert mod._STARTED_FROM_A_TABLE == {"scripts/check_pins.py": started}
+    reverse = mod.Graph().reverse
+    assert started and all("scripts.check_pins" in reverse[mod.module_name(rel)] for rel in started)
+
+
+def _code_words(rel: str) -> str:
+    """What the program *rel* spells outside comments and docstrings."""
+    text = (REPO_ROOT / rel).read_text(encoding="utf-8")
+    if not rel.endswith((".py", ".pyw")):
+        return "\n".join(ln for ln in text.splitlines() if not re.match(r"\s*(#|rem\b|::)", ln, re.I))
+    tree = ast.parse(text)
+    docs = {id(node.value) for node in ast.walk(tree) if isinstance(node, ast.Expr)}
+    return "\n".join([node.value for node in ast.walk(tree)
+                      if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docs])
+
+
+def test_a_shipped_script_that_names_another_has_its_tests_run_when_the_other_changes():
+    mod = _load()
+    graph, words = mod.Graph(), {rel: _code_words(rel) for rel in mod.SHIPPED_SCRIPTS}
+    named = sorted((rel, other) for rel, text in words.items() for other in mod.SHIPPED_SCRIPTS - {rel}
+                   if re.search(rf"(?<![\w-]){Path(other).stem if other.endswith('.py') else re.escape(Path(other).name)}(?!\w)",
+                                text))
+    assert ("scripts/update_watchdog.py", "scripts/rollback_update.py") in named
+    missed = {}
+    for rel, other in named:
+        its_own = {t for t in graph.test_files if mod._spelled(rel).search(mod._read(t))} - {"tests/test_affected_tests.py"}
+        if left := sorted(its_own - set(mod.select([other], graph, depth=1))):
+            missed[f"{rel} uses {other}"] = left
+    assert missed == {}, "a change of the second script does not run these tests of the first"
+
+
+@pytest.fixture
+def lending_repo(repo):
+    """The base checkout plus a test file that names a script of each kind, one that borrows
+    from it, one that borrows from the borrower, and one that borrows from a test of localm."""
+    mod, root = repo
+    for rel, text in {
+        "scripts/gate.sh": "exit 0\n",
+        "tests/test_lender.py": "NAMES = ('gate.sh', 'tool.py')\nclass Install: pass\n",
+        "tests/sub/test_borrower.py": "from tests.test_lender import Install\n",
+        "tests/test_second.py": "from tests.sub.test_borrower import Install\n",
+        "tests/test_bare.py": "import test_lender\n",
+        "tests/test_from_b.py": "from tests.test_b import test_b as other\n",
+    }.items():
+        (root / rel).write_text(text, encoding="utf-8")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", "lenders")
+    return mod, root
+
+
+_BORROWERS = {"tests/sub/test_borrower.py", "tests/test_second.py", "tests/test_bare.py"}
+
+
+@pytest.mark.parametrize("changed", ["tests/test_lender.py", "scripts/gate.sh", "scripts/tool.py"])
+def test_a_test_file_that_imports_an_affected_one_runs_too(lending_repo, changed):
+    mod, _ = lending_repo
+    selected = _select(mod, [changed], depth=1)
+    how = "changed" if changed == "tests/test_lender.py" else "a change reaches"
+    assert selected["tests/test_bare.py"] == [f"imports tests/test_lender.py, which {how}"]
+    assert _BORROWERS <= selected.keys() and "tests/test_from_b.py" not in selected
+
+
+def test_a_test_file_that_is_gone_still_selects_the_ones_that_import_it(lending_repo):
+    mod, root = lending_repo
+    _git(root, "rm", "-q", "tests/test_lender.py")
+    assert _BORROWERS <= _select(mod, ["tests/test_lender.py"], depth=1).keys()
+
+
+def test_a_change_of_localm_does_not_reach_a_test_through_another_test_file(lending_repo):
+    mod, _ = lending_repo
+    selected = _select(mod, ["localm/b.py"], depth=1)
+    assert "tests/test_b.py" in selected and "tests/test_from_b.py" not in selected
+
+
+def test_a_file_a_scan_and_an_import_select_is_no_mere_scan(lending_repo, monkeypatch):
+    mod, _ = lending_repo
+    monkeypatch.setattr(mod, "_TREE_SCANNERS", {"tests/test_bare.py": (("scripts/*",), "reads all")})
+    scanned: set[str] = set()
+    mod.select(["scripts/gate.sh"], mod.Graph(), depth=1, scanned=scanned)
+    assert scanned == set()
 
 
 def test_the_name_of_a_module_of_localm_alone_selects_nothing(repo):

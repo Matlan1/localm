@@ -87,14 +87,19 @@ def _done_by(runs: list[dict], date: str, weekly: bool):
     return None
 
 
+def finished(runs: list[dict]) -> list[dict]:
+    """The completed ones of *runs* (newest first), without a successful one that
+    found its night taken and tested nothing."""
+    return [run for index, run in enumerate(runs)
+            if run["status"] == "completed"
+            and (run["conclusion"] != "success"
+                 or _done_by(runs[index + 1:], str(run["created_at"])[:10],
+                             run.get("display_title") == _WEEKLY) is None)]
+
+
 def _compare(api, env, runs: list[dict], ignore: list[str]) -> tuple[bool, str]:
     repo, sha = env["GITHUB_REPOSITORY"], env["GITHUB_SHA"]
-    # A successful run that found its night taken tested nothing.
-    earlier = [run for index, run in enumerate(runs)
-               if run["status"] == "completed"
-               and (run["conclusion"] != "success"
-                    or _done_by(runs[index + 1:], str(run["created_at"])[:10],
-                                run.get("display_title") == _WEEKLY) is None)]
+    earlier = finished(runs)
     if not earlier:
         return True, "there is no earlier scheduled run"
     last = earlier[0]

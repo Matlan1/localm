@@ -1726,7 +1726,7 @@ async function _streamSessionLoop(s, replay, ctl) {
  * beyond that, the session on screen and the busy ones (or those waiting for
  * an approval) hold the streams and the rest are parked, then re-read in full
  * from the server (replay) when one of them is shown or becomes busy. A Run now
- * on a job's card holds a connection until the run ends, and takes one of them. */
+ * of a job holds a connection until the run ends, and takes one of them. */
 const MAX_LIVE_STREAMS = 3;
 let runsAwaited = 0;
 let _deferRebalance = false;
@@ -1789,6 +1789,19 @@ export function rebalanceStreams() {
     } else if (s.streamCtl) {
       _closeStream(s);
     }
+  }
+}
+
+/** What `start` answers: the request that starts a job, which ends with the job's run.
+ *  Until then it takes the place of one session's stream. */
+export async function awaitRun(start) {
+  runsAwaited += 1;
+  rebalanceStreams();
+  try {
+    return await start();
+  } finally {
+    runsAwaited -= 1;
+    rebalanceStreams();
   }
 }
 
@@ -4012,15 +4025,19 @@ export function scheduleText(when) {
     .toLocaleTimeString(dateLanguage(), { hour: "2-digit", minute: "2-digit" });
   if (when.kind === "daily") return t("coder.schedule.daily", { time });
   if (when.kind === "weekly") {
-    // 1 January 2024 was a Monday.
-    const days = when.days.map((d) => new Date(2024, 0, 1 + d)
-      .toLocaleDateString(dateLanguage(), { weekday: "short" })).join(", ");
+    const days = when.days.join() === "0,1,2,3,4" ? t("coder.schedule.workdays")
+      : new Intl.ListFormat(currentLanguage()).format(when.days.map((d) => t(`coder.schedule.day.${d}`)));
     return t("coder.schedule.weekly", { days: days.charAt(0).toUpperCase() + days.slice(1), time });
   }
-  if (when.kind === "monthly") return t("coder.schedule.monthly", { day: when.day, time });
+  if (when.kind === "monthly") {
+    const day = when.day === 1 && currentLanguage() === "fr" ? "1er" : when.day;
+    return t(when.day > 28 ? "coder.schedule.monthlyLate" : "coder.schedule.monthly", { day, time });
+  }
   if (when.kind === "other") return t("jobs.cron", { expression: when.schedule });
+  if (when.kind === "seconds") return tn("coder.schedule.seconds", when.seconds);
+  if (when.minutes % 1440 === 0) return tn("coder.schedule.days", when.minutes / 1440);
   return when.minutes % 60 === 0 ? tn("coder.schedule.hours", when.minutes / 60)
-    : t("coder.schedule.minutes", { n: when.minutes });
+    : tn("coder.schedule.minutes", when.minutes);
 }
 
 /** The card of a scheduled job the coder set up in this session: what will run, when
@@ -4141,12 +4158,11 @@ export function buildScheduleCard(s, ev) {
   const runNow = async () => {
     started = true;
     draw();
-    runsAwaited += 1;
-    rebalanceStreams();
     const shown = setTimeout(read, 500);
     let failed = "";
     try {
-      const run = await ask("POST", undefined, `/api/jobs/${encodeURIComponent(ev.job_id)}/run`);
+      const run = await awaitRun(() =>
+        ask("POST", undefined, `/api/jobs/${encodeURIComponent(ev.job_id)}/run`));
       if (run.status === "error") {
         failed = t("jobs.jobFailed", { name: job.name, error: run.error || t("jobs.statusError") });
       } else if (run.status === "tests fail") {
@@ -4160,8 +4176,6 @@ export function buildScheduleCard(s, ev) {
     }
     clearTimeout(shown);
     started = false;
-    runsAwaited -= 1;
-    rebalanceStreams();
     if (failed) toast(failed, true);
     await read();
   };

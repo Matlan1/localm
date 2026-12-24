@@ -260,6 +260,7 @@ jobs:
           --shard ${{ matrix.shard }}/5 --shard-files shard-out/files-${{ matrix.shard }}.txt
           --shard-ids-out shard-out/ids-${{ matrix.shard }}.json
           --shard-durations-out shard-out/durations-${{ matrix.shard }}.json
+          --shard-results-out shard-out/results-${{ matrix.shard }}.jsonl
           -m "not integration" -n auto --durations=25 -rs
           --cov=localm --cov-report= --cov-fail-under=0
 
@@ -292,6 +293,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     needs: [changes, test-shard]
     timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: read
     # Runs after a shard failed so the report still names what ran. See
     # test_the_test_job_cannot_pass_over_a_failed_shard.
     if: >-
@@ -386,6 +390,15 @@ jobs:
         if: always()
         continue-on-error: true
         run: python scripts/write_coverage_summary.py
+
+      # Which failed test files the changes since the last night did not select.
+      - name: Publish the failures no change selected
+        if: always() && (github.event_name == 'schedule' || inputs.nightly)
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python scripts/write_missed_tests_summary.py shard-out
 
       # The measured seconds per test, merged: the input for refreshing
       # tests/shard_durations_*.json.

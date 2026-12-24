@@ -64,6 +64,11 @@ _MAX_ENTRIES = 200_000
 # A flag that ends a run at its first failures.
 _STOPS_EARLY = re.compile(r"(?:^|\s)(?:-x|--exitfirst|--maxfail|--bail|-f|--failfast|--fail-fast)(?:[\s=]|$)")
 _NAMES_SHOWN = 3
+# The name of a test that begins with its file ("tests/test_a.py::test_x"), unlike "module::test".
+_IN_FILE = re.compile(r"[^:]*\.\w+::")
+# The class unittest adds to the name of a test: "test_x (test_a.TestX.test_x)", also before
+# the values of a subtest: "test_x (test_a.TestX.test_x) (i=1)".
+_CLASS = re.compile(r" \((?:\w+\.)+\w+\)(?=$| [\[(])")
 # Options of make that change neither what it runs nor whether it fails.
 _MAKE_SAME = re.compile(r"-[jl]\d*|--jobs(?:=\d+)?|-[bBdkrRsSw]+|-O\w*"
                         r"|--(?:keep-going|silent|quiet|always-make|no-print-directory|output-sync(?:=\w+)?)")
@@ -114,7 +119,7 @@ class TestRun:
     def label(self) -> str:
         """The failing tests by name, at most three, else the files or the
         command."""
-        shown = [" in ".join(reversed(n.split(" (")[0].split("::", 1)))
+        shown = [" in ".join(reversed(n.split("::", 1))) if _IN_FILE.match(n) else _CLASS.sub("", n)
                  for n in sorted(self.names)]
         if not shown:
             what = self.command()[:80]
@@ -461,8 +466,8 @@ class SessionTests:
             shown = self._test_files_in("\n".join(
                 ln for ln in printed.splitlines() if _FAILURE_LINE.search(ln) and "PASSED" not in ln), base)
             within = base.resolve().relative_to(self.cwd.resolve())
-            new.names = {(within / n).as_posix() if "::" in n else n for n in failing_ids(text)}
-            in_names = {n.split("::", 1)[0] for n in new.names if "::" in n}
+            new.names = {(within / n).as_posix() if _IN_FILE.match(n) else n for n in failing_ids(text)}
+            in_names = {n.split("::", 1)[0] for n in new.names if _IN_FILE.match(n)}
             new.failing = {f for f in in_names if (self.cwd / f).is_file()} or shown or set(new.files)
             if not any(map(is_code, self.changed())):
                 self.failed_before |= new.names or new.failing
