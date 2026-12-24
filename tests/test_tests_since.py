@@ -400,9 +400,12 @@ def test_a_narrowed_selection_is_no_release_matrix(tmp_path, monkeypatch, result
     policy = _load("merge_policy")
     since = tmp_path / "since.json"
     since.write_text(json.dumps(result), encoding="utf-8")
+    plan = tmp_path / "plan.json"
+    plan.write_text(json.dumps({"mode": "nothing", "paths": [], "count": 1, "reason": "no test"}), encoding="utf-8")
     jobs = [arg for name in policy.JOBS for arg in ("--result", f"{name}=success")]
     scope = json.dumps({job: {"ubuntu-latest": "run"} for job in policy.SCOPED})
     assert policy.main(["--full-ci", "false", *jobs, "--scope", scope, "--mutation-modules", "[]",
+                        "--plan", str(plan), "--shards", str(tmp_path / "shards"),
                         "--since", str(since), "--version", "1.2.3", "--files", "VERSION"]) == code
 
 
@@ -758,16 +761,14 @@ def test_an_inherited_failed_test_stays_failed_until_it_passes(rerun, red):
     assert ts.passed_at(SHA, [{"id": 1}], "o/r", inherited)["red"] == red
 
 
-def test_the_verdict_names_what_failed_before_and_passes_now(tmp_path, monkeypatch, capsys):
+def test_the_verdict_names_what_failed_before_and_passes_now(tmp_path, monkeypatch):
     plan = tmp_path / "plan.json"
     plan.write_text("{}", encoding="utf-8")
     (tmp_path / "results-1.jsonl").write_text(_line(A2) + '{"exit": 0}', encoding="utf-8")
     monkeypatch.setattr(rat, "load_plan", lambda path: (
-        {"mode": "selected", "summary": "S", "count": 1, "red": [A2, B1], "parts": {}}, ""))
+        {"mode": "selected", "paths": ["tests/test_a.py"], "count": 1, "red": [A2, B1], "parts": {}}, ""))
     monkeypatch.setattr(rat, "_verify_shards", lambda directory, count: (0, "all ran"))
-    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
-    assert rat.collect(tmp_path, plan, "success") == 0
-    assert f"Failed before, pass now: {A2}\n" in capsys.readouterr().out
+    assert rat.collect(tmp_path, plan, "ubuntu-latest") == ([], ["all ran", f"failed before, pass now: {A2}"])
 
 
 def test_an_inherited_failed_test_that_is_gone_is_forgotten():
