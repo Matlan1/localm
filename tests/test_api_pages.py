@@ -44,6 +44,12 @@ def test_docs_needs_nothing_from_another_host(app):
     assert "://" not in page.text
 
 
+def test_docs_can_be_searched(app):
+    """More than about 100 calls are drawn only while in view, so the browser's own
+    search does not find them."""
+    assert '"filter": true' in TestClient(app).get("/docs").text
+
+
 def test_every_inline_script_of_docs_carries_the_nonce_of_its_policy(app):
     page = TestClient(app).get("/docs")
     nonce = re.search(r"'nonce-([^']+)'", page.headers["content-security-policy"])[1]

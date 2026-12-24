@@ -55,7 +55,7 @@ def add_api_docs(app: FastAPI) -> None:
             swagger_js_url=root + "/docs/swagger-ui.js",
             swagger_css_url=root + "/docs/swagger-ui.css",
             swagger_favicon_url="data:,",
-            swagger_ui_parameters={"validatorUrl": None}).body).decode()
+            swagger_ui_parameters={"validatorUrl": None, "filter": True}).body).decode()
         return HTMLResponse(page.replace(
             "<script>", f'<script nonce="{request.state.csp_nonce}">'))
 
