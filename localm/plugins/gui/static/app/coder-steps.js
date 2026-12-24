@@ -99,7 +99,8 @@ export function todoHint(items) {
 /** Reasons with which a command or a test run did run. */
 const RAN = new Set(["exit", "tests_failed", "tests_red", "time_limit", "stopped"]);
 /** Reasons of a call that worked and reports something that did not. */
-const BAD_NEWS = new Set(["agent_failed", "agent_not_finished", "agent_stopped"]);
+const BAD_NEWS = new Set(["agent_failed", "agent_not_finished", "agent_stopped",
+  "job_failed", "exit", "tests_failed", "tests_red"]);
 /** Reasons why there was nothing to do that need nobody's attention. */
 const NO_MATTER = new Set(["nothing_to_commit", "no_browser"]);
 const UNSURE_NEWS = new Set(["agent_tests_fail", "agents_tests_fail", "tests_unclear"]);
@@ -128,7 +129,8 @@ export function diffCounts(diff) {
 /** The server's reason in the language of the page, "" without one. */
 function whyText(why) {
   const key = `coder.stepWhy.${why?.code}`;
-  return why?.code && hasKey(key) ? t(key, why) : "";
+  if (hasKey(key)) return t(key, why);
+  return hasKey(`${key}.other`) ? tn(key, why.n, why) : "";
 }
 
 const serverWords = (end) => oneLine(pageText(String(end.summary || "").replace(/^ERROR: /, "")));
@@ -146,7 +148,8 @@ export function stepWords({ call, end, over }) {
   const code = end?.why?.code;
   const ran = (["done", "incomplete"].includes(outcome) && code !== "would_change")
     || (outcome === "nothing" && verb !== "change")
-    || (outcome === "failed" && RAN.has(code) && ["run", "start", "tests"].includes(verb));
+    || (outcome === "failed" && RAN.has(code) && !end.why.building
+      && ["run", "start", "tests"].includes(verb));
   const notes = [];
   const note = (text, tone = "") => { if (text) notes.push({ text, tone }); };
   let what = oneLine(about ? about(args)
@@ -191,6 +194,7 @@ export function stepWords({ call, end, over }) {
  *  `notes`, what failed, did not run or stays unchecked. */
 export function foldWords(steps) {
   const read = new Set(), changed = new Set();
+  const patches = steps.filter((s) => s.end?.outcome === "captured").length;
   let unnamed = 0, ran = 0, other = 0, searched = false, tests = false, web = false;
   const bad = [], warn = [], earlier = [];
   const troubled = (notes) => notes.some((n) => n.tone === "bad" || n.tone === "warn");
@@ -214,6 +218,7 @@ export function foldWords(steps) {
     }
     for (const { text, tone } of words.notes) {
       if (tone !== "bad" && tone !== "warn") continue;
+      if (patches > 1 && text === t("coder.step.captured")) continue;
       const said = kind === "tests" || !words.what ? text : `${words.what}: ${text}`;
       const mended = steps.slice(at + 1).some((later) => same(later, step)
         && !troubled(stepWords(later).notes));
@@ -236,6 +241,7 @@ export function foldWords(steps) {
     const what = earlier.length > 1 ? t("coder.fold.bad", { count: earlier.length }) : earlier[0];
     notes.push({ text: t("coder.fold.earlier", { what }), tone: "bad" });
   }
+  if (patches > 1) notes.push({ text: t("coder.fold.captured", { count: patches }), tone: "warn" });
   for (const text of new Set(warn)) notes.push({ text, tone: "warn" });
   if (!joined && !notes.length) {
     const { key, what, notes: own } = stepWords(steps[steps.length - 1]);
@@ -270,6 +276,9 @@ export function slimArgs(args) {
   return slim;
 }
 
+/** The name of the argument *name* in the language of the page, for the frequent ones. */
+const argName = (name) => (hasKey(`coder.arg.${name}`) ? t(`coder.arg.${name}`) : name);
+
 /** What an opened step shows: the tool, every argument, the change, the output. */
 function stepBody(call, end) {
   const body = el("div", "step-body");
@@ -280,7 +289,7 @@ function stepBody(call, end) {
   row(t("coder.step.tool"), call.tool + took);
   const diff = end?.diff || call.diff;
   for (const [name, value] of Object.entries((diff ? slimArgs(call.args) : call.args) || {})) {
-    row(name, typeof value === "string" ? value : JSON.stringify(value, null, 1));
+    row(argName(name), typeof value === "string" ? value : JSON.stringify(value, null, 1));
   }
   body.appendChild(list);
   if (diff) body.appendChild(renderDiff(diff));

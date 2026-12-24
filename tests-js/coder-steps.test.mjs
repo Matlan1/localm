@@ -131,6 +131,12 @@ const LINES = [
   ["exit_plan_mode", { plan: "p" }, {}, "Showed you the plan"],
   ["spawn_agent", { task: "write tests" }, { why: { code: "agent_finished", n: 6 } }, "Gave a sub-agent write tests  finished after 6 turns"],
   ["spawn_agent", { task: "docs" }, { outcome: "incomplete", why: { code: "agent_not_finished", n: 40 } }, "Gave a sub-agent docs  not finished, ended after 40 turns"],
+  ["spawn_agent", { task: "docs" }, { why: { code: "agent_finished", n: 1 } }, "Gave a sub-agent docs  finished after 1 turn"],
+  ["edit_file", { path: "t.py" }, { files: ["t.py"], warnings: [{ code: "tests_removed", n: 1 }] }, "Changed t.py  removed 1 test"],
+  ["run_tests", {}, { ok: false, outcome: "failed", why: { code: "build_failed" } }, "Run the tests  the build failed, no test ran"],
+  ["run_tests", {}, { ok: false, outcome: "failed", why: { code: "time_limit", building: true } }, "Run the tests  time limit reached"],
+  ["check_shell_job", { job_id: "job_1" }, { ok: false, outcome: "done", why: { code: "exit", n: 1 }, summary: "job_1 $ x [exit 1]" }, "Looked up job_1  exit 1"],
+  ["check_shell_job", { job_id: "job_1" }, { why: { code: "job_running" }, summary: "job_1 $ x [running 3s]" }, "Looked up job_1  still running"],
   ["dispatch_parallel", { tasks: ["a", "b"] }, { why: { code: "agents_tests_fail", n: 2, of: 2, red: 1 } }, "Gave a sub-agent a, b  2 of 2 finished, tests fail in 1"],
   ["git_commit", { message: "x" }, { outcome: "nothing", why: { code: "nothing_to_commit" } }, "Ran git commit  nothing to commit"],
   ["write_file", { file_path: "a.py" }, { ok: false, outcome: "not_run", why: { code: "plan_mode" } }, "write_file  not run: plan mode is on"],
@@ -183,6 +189,13 @@ test("the folded line never counts what did not happen and keeps what stayed unc
     "Read 1 file, 1 other step  docs: not finished, ended after 4 turns");
   assert.equal(fold(["edit_file", { path: "a" }, { outcome: "nothing", files: [] }], ["read_file", { path: "a" }, {}]),
     "Read 1 file");
+  const kept = (path, more = {}) => ["edit_file", { path }, { outcome: "captured", ...more }];
+  assert.equal(fold(kept("a"), kept("b", { warnings: [{ code: "syntax_error" }] }), kept("c")),
+    "  3 changes kept as a patch, not written  b: syntax error");
+  assert.equal(fold(["run_tests", {}, bad("build_failed", "failed")], ["read_file", { path: "a" }, {}]),
+    "Read 1 file  the build failed, no test ran");
+  assert.equal(fold(["check_shell_job", { job_id: "job_1" }, bad("exit", "done", { why: { code: "exit", n: 1 } })], ["read_file", { path: "a" }, {}]),
+    "Read 1 file, 1 other step  job_1: exit 1");
   assert.equal(fold(["edit_files", {}, { ok: false, outcome: "failed", files: ["a"], summary: "ERROR: disk full" }], ["read_file", { path: "b" }, {}]),
     "Read 1 file, changed 1 file  a: disk full", "a file that did change is counted although the step failed");
   assert.equal(fold(["read_file", { path: "a.py" }, {}], ["read_file", { path: "./a.py" }, {}], ["read_file", { path: "/p/a.py" }, {}]),
@@ -454,6 +467,14 @@ test("an opened step holds the tool, every argument, the change and the output",
   for (const part of ["tickets_create", "board", "x", "tags", "one", "two", "made"]) assert.ok(second.includes(part), part);
   a.call("write_file", { path: "b.py", content: "NO DIFF" })({ ok: false, outcome: "not_run", why: { code: "disabled" } });
   assert.ok(a.feedEl.querySelectorAll(".step-body")[2].textContent.includes("NO DIFF"));
+});
+
+test("the frequent arguments have names in the language of the page, the others keep theirs", async () => {
+  const a = app();
+  await a.w.applyLanguage("de");
+  const names = () => [...a.feedEl.querySelectorAll(".step:last-child dt")].map((n) => n.textContent);
+  a.call("tickets_create", { command: "x", path: "x", pattern: "x", query: "x", url: "x", glob: "x", constructor: "x" })({});
+  assert.deepEqual(names(), ["Werkzeug", "Befehl", "Pfad", "Muster", "Suchwörter", "Adresse", "glob", "constructor"]);
 });
 
 test("a change too large to show says how many files are left out, and the folded line counts all", () => {

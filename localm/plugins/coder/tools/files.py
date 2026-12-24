@@ -608,6 +608,7 @@ def tool_read_file(cwd: Path, path: str, offset: int = 0, limit: int = 0,
                 output=f"<path>{rel}</path>\n<cells>{n}</cells>\n<content>\n{output}\n</content>",
                 summary=f"{rel} - {n} cells",
                 truncated=trunc,
+                shown=text,
             )
         except Exception:
             pass  # fall through to plain-text read if JSON is malformed
@@ -635,6 +636,7 @@ def tool_read_file(cwd: Path, path: str, offset: int = 0, limit: int = 0,
                     + _read_syntax_note(p, raw, rel)),
             summary=f"{rel} - lines {range_label}",
             truncated=trunc,
+            shown=text,
         )
 
     output, trunc = _truncate(raw, budget)
@@ -646,6 +648,7 @@ def tool_read_file(cwd: Path, path: str, offset: int = 0, limit: int = 0,
                 + _read_syntax_note(p, raw, rel)),
         summary=f"{rel} - {total_lines} lines",
         truncated=trunc,
+        shown=raw,
     )
 
 
