@@ -43,6 +43,10 @@ _MARK = re.compile(r"([+-])([0-9]{1,9})")
 _TOP = frozenset(n.casefold() for n in shared.apply_update.NEVER_TOUCH) | {FOLDER}
 
 
+#: What to do about a Python package that is not complete.
+SETUP_REPAIRS = "Run localm's setup again, which repairs that."
+
+
 class Refused(Exception):
     """The step cannot be made; nothing was changed."""
 

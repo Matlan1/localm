@@ -412,9 +412,19 @@ def test_a_command_that_would_replace_localm_unasked_is_refused(world, tmp_path)
 def test_a_package_without_a_record_is_refused_by_name(root, world):
     (site(root) / "alpha-1.0.dist-info" / "RECORD").unlink()
     before = tree(root)
-    with pytest.raises(mover.Refused, match="alpha has no list of its files"):
+    with pytest.raises(mover.Refused, match="alpha is not complete .*setup again, which repairs that"):
         plan(root, world)
     assert tree(root) == before
+
+
+def test_a_package_without_its_description_is_refused_with_the_way_out(root, world):
+    (site(root) / "alpha-1.0.dist-info" / "METADATA").unlink()
+    begin(root)
+    packages.stage_packages(root, ID, argv(world), env=world.env)
+    with pytest.raises(mover.Refused) as e:
+        packages._leaving(root / ".venv", site(root), [("alpha", "1.0", False)])
+    assert str(e.value) == ("the package alpha is not complete (its METADATA is missing), so it cannot "
+                            "be replaced safely. Run localm's setup again, which repairs that.")
 
 
 def test_a_package_with_an_empty_record_is_refused_by_name(root, world):

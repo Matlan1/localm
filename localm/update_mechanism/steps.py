@@ -256,7 +256,7 @@ Reinstall = Callable[[list], object]
 
 
 def put_back(restore: Callable[[], job.Result], reinstall: Optional[Reinstall],
-             repair: str = "Run localm's setup again, which repairs that.") -> job.Result:
+             repair: str = mover.SETUP_REPAIRS) -> job.Result:
     """What *restore*, a way back, returns once *reinstall* has installed the packages
     it named again. When some stay named, its last error names them and says *repair*."""
     result = restore()

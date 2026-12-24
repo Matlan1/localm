@@ -198,6 +198,8 @@ export const REMEDIES = {
       "Retry with a different -n name, or 'localm alias' it in"] },
     { "to": "remedy.interrupted", "may": "models", "says": [
       "Delete its saved data with localm pull --delete-interrupted {any} and pull the model again to download the current version"] },
+    { "to": "remedy.setupRepairs", "says": [
+      "Run localm's setup again, which repairs that"] },
     { "to": "remedy.tryChat", "says": [
       "Try it: localm run <model>"] },
     { "to": "remedy.noRollback", "may": "settings", "says": [
@@ -269,6 +271,8 @@ export const REMEDIES = {
   "starts": [
     { "to": "said.latestNotRocm", "says": [
       "Note: '--tag latest' does not apply to the amd-rocm backend - it ships from lemonade-sdk's own release numbering ({any}), a different tag series, fixed by the localm release you are running. The setting stays and applies to every other backend"] },
+    { "to": "said.packageBroken", "says": [
+      "the package {name} is not complete ({any}), so it cannot be replaced safely"] },
     { "to": "said.runtimeCardAway", "says": [
       "kept the {backend} runtime {name}: no graphics card it can use is in this PC now"] },
     { "to": "said.netNoDownload", "says": [

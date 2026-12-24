@@ -140,8 +140,8 @@ def _records(site: Path, base: Path, folder: str, name: str) -> dict:
     try:
         rows = shared.updater_components.record_rows(site, folder)
     except (OSError, ValueError, csv.Error) as e:
-        raise Refused(f"the package {name} has no list of its files (RECORD), so it cannot be "
-                      f"replaced safely: {e}") from None
+        raise Refused(f"the package {name} is not complete ({e}), so it cannot be replaced "
+                      f"safely. {mover.SETUP_REPAIRS}") from None
     if not rows:
         raise Refused(f"the package {name} has an empty list of its files (RECORD)")
     found: dict = {}
@@ -328,9 +328,12 @@ def _leaving(venv: Path, site: Path, removed: list) -> list:
     a = Area(venv, venv, venv, venv)
     for name in sorted(set(wanted)):
         have = _infos(site, [name])
-        if not have or len(have) != wanted.count(name):
-            raise Refused(f"the package {name} has no list of its files (RECORD), so it cannot "
-                          "be replaced safely")
+        if not have:
+            raise Refused(f"the package {name} is not complete (its METADATA is missing), so it "
+                          f"cannot be replaced safely. {mover.SETUP_REPAIRS}")
+        if len(have) != wanted.count(name):
+            raise Refused(f"the package {name} is there more than once, so it cannot be replaced "
+                          "safely")
         for _n, folder in have:
             try:
                 for rel in _records(site, venv, folder, name):
