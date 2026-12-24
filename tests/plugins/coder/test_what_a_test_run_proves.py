@@ -56,7 +56,7 @@ def c_project(tmp_path, monkeypatch):
     return _Project(tmp_path, monkeypatch, "a.c", Makefile="test:\n\t./t\n")
 
 
-_WAYS = [{}, {"command": "make test"}, {"command": "mingw32-make test"}, {"command": "make -j4 check"}]
+_WAYS = [{}, {"command": "make test"}, {"command": "mingw32-make test"}, {"command": "make check"}]
 
 
 @pytest.mark.parametrize("args", _WAYS)
@@ -79,10 +79,22 @@ def test_a_green_make_run_takes_back_the_red_one(c_project, red, green):
 
 @pytest.mark.parametrize("args, output", [
     ({}, _IDLE), ({"command": "make test"}, _IDLE), ({"extra_args": "-n"}, "./t\n"),
-    ({"extra_args": "--dry-run"}, "./t\n"), ({"command": "make -n test"}, "./t\n")])
-def test_a_make_run_that_did_nothing_proves_nothing(c_project, args, output):
+    ({"extra_args": "-Bn"}, "./t\n"), ({"command": "make -n test"}, "./t\n"),
+    ({"command": "make -Bn test"}, "./t\n"), ({"command": "make -s test"}, ""),
+    ({"command": "make test"}, "./t\nmake: [Makefile:2: test] Error 1 (ignored)\n"),
+    ({}, "./t\nmake: [Makefile:2: test] Error 1 (ignored)\n")])
+def test_a_make_run_that_shows_no_passed_test_proves_nothing(c_project, args, output):
     c_project.run(output, **args)
     assert not c_project.proven()
+    assert not c_project.tests.last_run or c_project.tests.last_run[0] != "passed"
+
+
+@pytest.mark.parametrize("red, green", [
+    ("make test", "make check"), ("make -C a test", "make -C b test"), ("make -f a.mk test", "make test")])
+def test_another_target_or_folder_takes_no_red_run_back(c_project, red, green):
+    c_project.run("t: failed\nmake: *** [test] Error 1\n", code=2, command=red)
+    c_project.run(_DONE, command=green)
+    assert c_project.tests.open_reds() and not c_project.proven()
 
 
 @pytest.mark.parametrize("file, command, empty, green", [

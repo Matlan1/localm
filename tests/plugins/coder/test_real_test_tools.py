@@ -53,7 +53,7 @@ def test_the_real_program_is_read_right(tmp_path, program):
         pytest.skip(f"{program} is not installed")
     command, files, name, runs, skipped = _TOOLS[program]
     cases = {"runs": runs, "skipped": skipped}
-    if program != "make":       # without a test target make ends with an error
+    if program != "make":
         cases["without"] = None
     for case, text in cases.items():
         folder = tmp_path / case

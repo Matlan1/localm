@@ -350,6 +350,15 @@ class SessionTests:
         return path.name.startswith("test") and all(
             (base / folder / "__init__.py").is_file() for folder in list(inside.parents)[:-1])
 
+    def _make_target(self, tool: str, call) -> str:
+        """What a run of make was asked for: its test targets with the folder and the
+        Makefile named in the command, or the target ``run_tests`` starts."""
+        if tool == "run_tests" or call is None:
+            from .testrunners import _makefile_target
+            return _makefile_target(self.cwd) or "test"
+        return " ".join(re.findall(
+            r"(?<!\S)(?:-[Cf]\s*\S+|--(?:directory|file)[= ]\S+|tests?(?!\S)|check(?!\S))", call.part))
+
     def record(self, tool: str, args: dict, run: dict, output: str,
                complete: str = "", runner: str = "", took: float = 0.0,
                began: Optional[dict] = _NOW) -> None:
@@ -362,10 +371,11 @@ class SessionTests:
         *began* the files (``look``) before it, None when not known."""
         from .failure_report import failing_ids
         from .testcalls import _ASSIGNMENT, entered_folder, run_words, runner_call
+        from .testresults import test_program
         text, printed = complete or output or "", f"{output or ''}\n{complete}"
         ended = self.look()
         began = ended if began is _NOW else began
-        if tool == "run_tests" and runner == "make" and runner_call(
+        if tool == "run_tests" and runner == "make" and test_program(
                 f"make test {args.get('extra_args') or ''}") is None:
             run = {"state": "unknown"}      # an option with which make runs nothing
         self.last_run, self.last_began = (run["state"], text, tool), began
@@ -379,9 +389,10 @@ class SessionTests:
         base, command = entered_folder(command, self.cwd)
         call, words = runner_call(command), run_words(command)
         runner, base = runner or (call.runner if call else ""), base or self.cwd
-        runner = re.sub(r"^(?:make|(?:gmake|mingw32-make) test)$", "make test", runner)
-        new = TestRun(tool, dict(args), runner, run["state"],
-                      f"{runner} {base} {' '.join(words[0]) if words else args}", base,
+        what = " ".join(words[0]) if words else str(args)
+        if re.fullmatch(r"make|(?:g?make|mingw32-make) test", runner):
+            runner, what = "make test", f"{self._make_target(tool, call)} {what}"
+        new = TestRun(tool, dict(args), runner, run["state"], f"{runner} {base} {what}", base,
                       shown=self._shown(printed, base),
                       detail=run.get("detail", ""), text=text, began=began,
                       ended=None if began is None else ended, took=took, part=words is None)
