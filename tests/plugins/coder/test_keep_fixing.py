@@ -243,6 +243,18 @@ def test_a_general_and_a_named_order_hold_together(task, more, holds, tests, sta
     assert named_order(order_after("do not run anything", named_order(order))).words == stays
 
 
+@pytest.mark.parametrize("words, heard", [
+    ("pytest", True), ("unittest", True), ("npm test", True), ("cargo nextest", True), ("vitest run", True),
+    ("PHPUnit", True), ("rspec", True), ("ctest", True), ("make check", True), ("dotnet test", True),
+    ("node --test", True), ("go", False), ("make", False), ("dotnet", False), ("node", False), ("cargo", False),
+    ("npm run test", False), ("test_calc.py", False), ("pytest twice", False), ("prettier", False),
+    ("go twice", False)])
+def test_every_test_tool_of_the_table_can_be_forbidden_by_name(words, heard):
+    order = no_run_order(f"Fix add, but do not run {words}.")
+    assert (order.words, order.named) == ((f"do not run {words}.",) * 2 if heard else ("", ""))
+    assert not order or order.tests
+
+
 @pytest.mark.parametrize("more, allowed", [("", True), ("stop, do not run anything", False)])
 def test_a_later_order_to_run_nothing_stops_the_linter_too(tmp_path, more, allowed):
     agent, _answer, _backend = _go(tmp_path, ["Done."] * 3, "fix add in calc.py but do not run pytest", _FILES)
