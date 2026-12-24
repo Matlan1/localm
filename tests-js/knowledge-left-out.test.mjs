@@ -177,6 +177,7 @@ test("look again is a link beside the date, look now a button without a record",
   const { win, calls, body, button } = setup({ detail });
   await info(win);
   assert.match(body.querySelector(".kb-looked").textContent, /^Looked at on .*Look again$/);
+  assert.ok(!/:\d\d:\d\d/.test(body.querySelector(".kb-looked").textContent), "no seconds");
   assert.equal(button(body, "Look again").className, "kb-link");
   detail.left_out = { ...detail.left_out, recorded: false, at: null };
   button(body, "Look again").click();

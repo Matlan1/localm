@@ -251,6 +251,16 @@ class TestFolder:
         (coll.dir / "looked.json").write_text(json.dumps(looked), encoding="utf-8")
         assert coll.left_out()["at"] is None
 
+    @pytest.mark.parametrize("text", ["{", "[1]", "ROOT: null", "ROOT: \"x\"", "ROOT: [1]"])
+    def test_an_odd_looked_file_only_costs_the_date(self, coll, docs, text):
+        coll.add_paths([docs])
+        root = json.dumps(str(docs))
+        (coll.dir / "looked.json").write_text(
+            "{" + text.replace("ROOT", root) + "}" if "ROOT" in text else text, encoding="utf-8")
+        assert coll.left_out()["at"] is None and len(_left(coll)) == 3
+        coll.look()
+        assert coll.left_out()["at"] > 0
+
 
 class TestLook:
     def test_it_lists_what_is_new_and_indexes_nothing(self, coll, docs):

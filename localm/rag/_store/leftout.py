@@ -402,7 +402,8 @@ class _CollectionLeftOut:
             at = json.loads((coll_dir / _LOOKED_FILE).read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return {}
-        return at if isinstance(at, dict) else {}
+        return ({r: t for r, t in at.items() if type(t) in (int, float)}
+                if isinstance(at, dict) else {})
 
     def left_out(self) -> dict:
         """What the indexed folders and archives hold that this collection does

@@ -1161,7 +1161,8 @@ function reasonText(reason) {
 /** When the folders were looked at, with a link to look again; a button when a folder
  *  was not looked at yet. */
 function lookedRow(box, name, left) {
-  const when = left.at ? t("knowledge.leftOut.lookedAt", { when: new Date(left.at * 1000).toLocaleString() }) : "";
+  const when = left.at ? t("knowledge.leftOut.lookedAt", {
+    when: new Date(left.at * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) }) : "";
   const said = el("span", "", left.recorded ? when : t("knowledge.leftOut.notRecorded"));
   said.setAttribute("role", "status");
   const look = el("button", left.recorded ? "kb-link" : "btn-secondary btn-small",
