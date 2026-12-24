@@ -236,7 +236,7 @@ def test_the_terminal_says_that_nothing_was_changed(store, tmp_path, monkeypatch
 @pytest.mark.parametrize("damaged", [b'{"task": "bad \xff byte", "lesson": "x"}',
                                      b'{"task": "cut in ha', b'{"lesson": "no task"}',
                                      b"not json at all", b"[1, 2]",
-                                     b'{"task": "t", "files": 5}', b'{"task": 5}',
+                                     b'{"task": "t", "files": 5}', b'{"id": "x", "task": 5}',
                                      b'{"task": "t", "files": [1]}',
                                      b'{"task": "t", "turns": "many"}',
                                      b'{"task": "t", "merged": 1e999}'])
