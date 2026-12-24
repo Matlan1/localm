@@ -616,7 +616,14 @@ def test_the_log_of_a_download_on_the_page_names_no_command(tmp_path, monkeypatc
 #  One model scanned again                                            #
 # ------------------------------------------------------------------ #
 
-def test_only_the_named_model_is_read_anew_and_the_report_covers_all(tmp_path, monkeypatch, loader_accepts):
+def _count_reads(monkeypatch):
+    read = []
+    real = model_scan.scan_model_path
+    monkeypatch.setattr(model_scan, "scan_model_path", lambda p, progress=None: read.append(p.name) or real(p, progress))
+    return read
+
+
+def test_only_the_named_model_is_read_anew_under_all_its_names(tmp_path, monkeypatch, loader_accepts):
     _register("other", write_gguf(tmp_path / "other.gguf", basic_tensors()))
     path = write_gguf(tmp_path / "m.gguf", basic_tensors())
     _register("m", path)
@@ -625,10 +632,68 @@ def test_only_the_named_model_is_read_anew_and_the_report_covers_all(tmp_path, m
     unfinished = model_scan.result_record(ScanReport(path="x", incomplete=["it stopped"]), model_scan.file_stamp(path))
     model_scan._store(["m", "m2"], load_registry(), unfinished)
     assert diagnostics.check_model_integrity().status == "warn"
-    read = []
-    real = model_scan.scan_model_path
-    monkeypatch.setattr(model_scan, "scan_model_path", lambda p, progress=None: read.append(p.name) or real(p, progress))
-    result = diagnostics.check_model_integrity(again=("m", "m2"))
+    read = _count_reads(monkeypatch)
+    result = diagnostics.check_model_integrity(again="m2")
     assert read == ["m.gguf"]
     assert [f.text for f in result.findings] == ["nothing found in 2 models. Nothing to do."]
     assert {load_registry()[n]["integrity"]["verdict"] for n in ("m", "m2", "other")} == {"clean"}
+
+
+def test_models_without_a_result_are_named_and_not_read_with_it(tmp_path, monkeypatch, loader_accepts):
+    for name in ("m", "new", "flagged"):
+        _register(name, write_gguf(tmp_path / f"{name}.gguf", basic_tensors(), **(
+            {"trailing": b"MZ" + bytes(20)} if name == "flagged" else {})))
+    model_scan.scan_registered(["flagged"])
+    # A finding that an older scanner made is still shown.
+    update_registry(lambda reg: reg["flagged"]["integrity"].update(loader="an older one"))
+    read = _count_reads(monkeypatch)
+    result = diagnostics.check_model_integrity(again="m")
+    assert read == ["m.gguf"]
+    assert result.findings[0].text.startswith("model flagged: the integrity scan found 1 problem")
+    assert [f.text for f in result.findings[1:]] == [
+        "1 other model has not been checked yet: new", "nothing found in 1 other model."]
+    assert "integrity" not in load_registry()["new"]
+    assert "outdated" not in load_registry()["flagged"]["integrity"]
+
+
+def _flagged(tmp_path):
+    path = write_gguf(tmp_path / "bad.gguf", basic_tensors(), trailing=b"MZ" + bytes(20))
+    _register("bad", path)
+    model_scan.scan_registered()
+    return path, load_registry()["bad"]["integrity"]
+
+
+def test_a_finding_stays_when_scanning_again_is_interrupted(tmp_path, monkeypatch, loader_accepts):
+    _path, found = _flagged(tmp_path)
+
+    def _stopped(*a, **k):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(model_scan, "scan_model_path", _stopped)
+    with pytest.raises(KeyboardInterrupt):
+        diagnostics.check_model_integrity(again="bad")
+    assert load_registry()["bad"]["integrity"] == found
+
+
+def test_a_finding_stays_when_the_file_cannot_be_read_again(tmp_path, monkeypatch, loader_accepts):
+    path, found = _flagged(tmp_path)
+    monkeypatch.setattr(model_scan, "scan_model_path", lambda p, progress=None: ScanReport(
+        path=str(p), incomplete=["bad.gguf: the file could not be read (PermissionError)"]))
+    line = diagnostics.check_model_integrity(again="bad").findings[0]
+    assert line.status == "fail" and line.text.endswith(found["findings"][0]["message"])
+    assert [b["text"] for b in line.page["box"]] == [
+        found["findings"][0]["message"], "not checked: the file could not be read (PermissionError)"]
+    now = load_registry()["bad"]
+    assert now["integrity"]["verdict"] == "findings" and model_scan.integrity_state(now, path)[0] == "fresh"
+
+
+@pytest.mark.parametrize("name, error, says", [
+    ("nobody", LookupError, "nobody is not in the model list"), ("gone", ValueError, "the file of gone is not there"),
+    ("other-kind", ValueError, "no scan for the kind of model other-kind is")])
+def test_a_model_that_cannot_be_scanned_again_says_why(tmp_path, name, error, says):
+    _register("gone", tmp_path / "gone.gguf")
+    (tmp_path / "voice").mkdir()
+    (tmp_path / "voice" / "config.txt").write_text("x")
+    _register("other-kind", tmp_path / "voice")
+    with pytest.raises(error, match=says):
+        model_scan.names_to_scan_again(name)
+    assert diagnostics.check_model_integrity(again=name).findings[0].page["kind"] == diagnostics.SCAN_FAILED

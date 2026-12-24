@@ -61,7 +61,7 @@ def stub_run(monkeypatch):
     def _set(report, *, block: threading.Event | None = None,
              progress: list | None = None):
         def _fake(*, timeout=360.0, on_progress=None, scan_models=False,
-                  self_checks=True, scan_again=()):
+                  self_checks=True, scan_again="", on_start=None):
             _set.scan_again_seen.append(scan_again)
             _set.scan_models_seen.append(scan_models)
             _set.self_checks_seen.append(self_checks)
@@ -575,23 +575,21 @@ def test_who_may_not_list_models_gets_no_list_of_them_from_either_half(app, home
 #  One model scanned again                                                    #
 # --------------------------------------------------------------------------- #
 
-def test_one_model_is_scanned_again_under_every_name_of_its_file(app, tmp_path, stub_run):
-    from tests.test_gguf_integrity_scan import _register
-    _planted(tmp_path, "one", "two", "else")
-    _register("else", tmp_path / "other.gguf")
-    _register("two", (tmp_path / "m.gguf").as_posix())
+def test_the_model_to_scan_again_reaches_the_scan_and_the_page(app, tmp_path, stub_run):
+    _planted(tmp_path, "one", "two")
     stub_run(_made_scan())
     with TestClient(app) as client:
         assert client.post("/api/doctor/run", json={**_SCAN_ONLY, "scan_again": "two"}).status_code == 200
         assert _wait_for_scan(client)["model_scan"]["again"] == "two"
         assert client.post("/api/doctor/run", json=_SCAN_ONLY).status_code == 200
         assert _wait_for_scan(client)["model_scan"]["again"] is None
-    assert [sorted(names) for names in stub_run.scan_again_seen] == [["one", "two"], []]
+    assert stub_run.scan_again_seen == ["two", ""]
 
 
 @pytest.mark.parametrize("sent, status, says", [
-    ({**_SCAN_ONLY, "scan_again": "nobody"}, 404, "not registered: nobody"),
-    ({**_SCAN_ONLY, "scan_again": "gone"}, 409, "The file of gone is not there"),
+    ({**_SCAN_ONLY, "scan_again": "nobody"}, 404, "nobody is not in the model list."),
+    ({**_SCAN_ONLY, "scan_again": "gone"}, 409, "the file of gone is not there."),
+    ({**_SCAN_ONLY, "scan_again": "voice"}, 409, "localm has no scan for the kind of model voice is."),
     ({**_SCAN_ONLY, "scan_again": 7}, 400, "names one model"),
     ({**_SCAN_ONLY, "scan_again": ["gone"]}, 400, "names one model"),
     ({"scan_models": True, "scan_again": "gone"}, 400, "names one model"),
@@ -600,6 +598,8 @@ def test_one_model_is_scanned_again_under_every_name_of_its_file(app, tmp_path, 
 def test_a_model_that_cannot_be_scanned_again_is_refused_with_the_reason(app, tmp_path, stub_run, sent, status, says):
     from tests.test_gguf_integrity_scan import _register
     _register("gone", tmp_path / "gone.gguf")
+    (tmp_path / "voice").mkdir()
+    _register("voice", tmp_path / "voice")
     stub_run(_made_scan())
     with TestClient(app) as client:
         res = client.post("/api/doctor/run", json=sent)
@@ -618,4 +618,36 @@ def test_a_model_is_not_scanned_again_while_a_scan_runs(app, tmp_path, stub_run)
             assert client.post("/api/doctor/run", json={**_SCAN_ONLY, "scan_again": "m"}).status_code == 409
     finally:
         gate.set()
-    assert stub_run.scan_again_seen == [()]
+    assert stub_run.scan_again_seen == [""]
+
+
+def test_a_stopped_scan_ends_its_process_and_leaves_the_scan_before(app, monkeypatch):
+    started = threading.Event()
+
+    class _Child:
+        ended = threading.Event()
+
+        def poll(self):
+            return 1 if self.ended.is_set() else None
+
+        def terminate(self):
+            self.ended.set()
+    child = _Child()
+
+    def _run(*, on_start, **kw):
+        on_start(child)
+        started.set()
+        assert child.ended.wait(10)
+        return d.DiagnosticsReport(verdict=d.ERROR, error="it printed no result")
+    monkeypatch.setattr(d, "run_report_isolated", _run)
+    app.state.model_scan_run["report"] = _made_scan().as_dict()
+    with TestClient(app) as client:
+        job_id = client.post("/api/doctor/run", json=_SCAN_ONLY).json()["job_id"]
+        assert started.wait(10)
+        assert client.post(f"/api/jobs/{job_id}/cancel").status_code == 200
+        assert child.ended.wait(10)
+        for _ in range(20):
+            scan = client.get("/api/doctor").json()["model_scan"]
+            assert not scan["running"] and scan["report"]["error"] == "it was stopped before it was finished"
+            time.sleep(0.01)
+    assert scan["report"]["checks"][0]["summary"] == "a problem"

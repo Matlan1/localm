@@ -46,6 +46,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 
 from localm import config, diagnostics, scopes
 from localm.debuglog import logger
@@ -185,18 +186,6 @@ def _for_page(report: dict, lists: bool) -> dict:
     return out
 
 
-def _names_of_the_file(model: str) -> tuple:
-    """Every name that the file of the registered *model* has. A 404 for an unknown name, a 409
-    when the file is not there."""
-    registry = config.load_registry()
-    if model not in registry:
-        raise HTTPException(404, f"Model not registered: {model}")
-    path = _entry_path(registry[model])
-    if not path or not Path(path).exists():
-        raise HTTPException(409, f"The file of {model} is not there.")
-    return tuple(n for n, e in registry.items() if (ep := _entry_path(e)) and Path(ep) == Path(path))
-
-
 def register(app: FastAPI, ctx) -> None:
     jobs = ctx.jobs
     app.state.diagnostics_run = _blank_state()
@@ -239,9 +228,10 @@ def register(app: FastAPI, ctx) -> None:
         Optional JSON body, both values booleans: ``scan_models`` (default false)
         adds the model integrity scan, ``self_checks`` (default true) set to
         false leaves out the five active checks. Any other value, or both off,
-        is a 400. ``scan_again`` names one registered model to read anew, under every
-        name its file has; it needs ``scan_models`` without ``self_checks``, and is
-        a 404 for an unknown name and a 409 when the file is not there.
+        is a 400. ``scan_again`` names one registered model: only that one is read,
+        anew, and the report shows the others by their stored results. It needs
+        ``scan_models`` without ``self_checks``, and is a 404 for an unknown name and a
+        409 when the file is not there or of a kind the scan does not check.
 
         Refuses (409) while one is already running. Returns the job id so a
         client can stream it; the structured result is read back from
@@ -269,7 +259,13 @@ def register(app: FastAPI, ctx) -> None:
                                      "scan_models is not true.")
         if again is not None and (not isinstance(again, str) or self_checks or not scan_models):
             raise HTTPException(400, "scan_again names one model, with scan_models true and self_checks false.")
-        names = _names_of_the_file(again) if again is not None else ()
+        if again is not None:
+            try:
+                await run_in_threadpool(model_scan.names_to_scan_again, again)
+            except LookupError as e:
+                raise HTTPException(404, f"{e}.") from e
+            except ValueError as e:
+                raise HTTPException(409, f"{e}.") from e
         if jobs.has_running(_KIND) or jobs.has_running(_SCAN_KIND):
             raise HTTPException(
                 409, "A diagnostics run or model scan is already in progress.")
@@ -298,9 +294,17 @@ def register(app: FastAPI, ctx) -> None:
                 job.progress(phase=label, done=done, total=total, unit="checks")
                 state["progress"] = {"phase": label, "done": done, "total": total}
 
+            def _started(proc) -> None:
+                # Ends with the job when that is cancelled.
+                job._proc = proc
+                if job.cancel_requested:
+                    proc.kill()
+
             report = diagnostics.run_report_isolated(on_progress=_progress,
                                                      scan_models=scan_models,
-                                                     self_checks=self_checks, scan_again=names)
+                                                     self_checks=self_checks, scan_again=again or "",
+                                                     on_start=_started)
+            job.raise_if_cancelled()
             if not self_checks:
                 report = _after_scan(report, before)
             # finished_at BEFORE report, so a reader that can see the report can

@@ -82,7 +82,7 @@ def test_the_help_names_the_switch(cli_runner):
 def test_the_isolated_run_adds_the_scan_only_when_asked(monkeypatch):
     seen = []
 
-    def _fake_run_checks(on_check_start=None, *, scan_models=False, self_checks=True):
+    def _fake_run_checks(on_check_start=None, *, scan_models=False, self_checks=True, scan_again=""):
         seen.append((scan_models, self_checks))
         return []
 
@@ -104,7 +104,7 @@ def test_run_checks_runs_the_scan_as_a_sixth_check_only_when_asked(monkeypatch):
     monkeypatch.setattr(diagnostics, "check_hf_backend", lambda: ok("hf_backend"))
     scans = []
     monkeypatch.setattr(diagnostics, "check_model_integrity",
-                        lambda on_progress=None, again=(): scans.append(1) or ok(diagnostics.MODEL_SCAN_KEY))
+                        lambda on_progress=None, again="": scans.append(1) or ok(diagnostics.MODEL_SCAN_KEY))
     progress = []
 
     plain = diagnostics.run_checks(lambda *ev: progress.append(ev))
@@ -152,7 +152,7 @@ def test_a_scan_without_self_checks_runs_only_the_scan(monkeypatch):
     scan = diagnostics.CheckResult(key=diagnostics.MODEL_SCAN_KEY, label="scan",
                                    status=diagnostics.OK, summary="", findings=())
     monkeypatch.setattr(diagnostics, "check_model_integrity",
-                        lambda on_progress=None, again=(): scan)
+                        lambda on_progress=None, again="": scan)
     progress = []
 
     results = diagnostics.run_checks(lambda *ev: progress.append(ev),
@@ -170,7 +170,7 @@ def test_nothing_selected_is_refused_rather_than_reported_clean():
 def test_a_child_told_to_skip_the_self_checks_passes_that_on(monkeypatch, capsys):
     seen = []
 
-    def _fake(on_check_start=None, *, scan_models=False, self_checks=True):
+    def _fake(on_check_start=None, *, scan_models=False, self_checks=True, scan_again=""):
         seen.append((scan_models, self_checks))
         return diagnostics.build_report([])
 
@@ -186,14 +186,15 @@ def test_the_scan_only_deadline_is_the_scan_allowance_plus_headroom():
         diagnostics.MODEL_SCAN_ALLOWANCE_S + diagnostics.UNBOUNDED_HEADROOM_S)
 
 
-def test_the_models_to_read_anew_reach_the_scan_in_the_child_process(monkeypatch, capsys):
-    names = ('two words "and" quotes', "--scan-models", "\u00fcber/x")
+@pytest.mark.parametrize("name", ['two words "and" quotes', "--scan-models", "\u00fcber/x", ""])
+def test_the_model_to_read_anew_reaches_the_scan_in_the_child_process(monkeypatch, capsys, name):
     commands, asked = [], []
     monkeypatch.setattr(diagnostics.subprocess, "Popen", lambda cmd, **kw: commands.append(cmd) or 1 / 0)
-    diagnostics.run_report_isolated(scan_models=True, self_checks=False, scan_again=names)
-    monkeypatch.setattr(diagnostics, "check_model_integrity", lambda on_progress=None, again=(): asked.append(again) or (
+    diagnostics.run_report_isolated(scan_models=True, self_checks=False, scan_again=name)
+    monkeypatch.setattr(diagnostics, "check_model_integrity", lambda on_progress=None, again="": asked.append(again) or (
         diagnostics.CheckResult(key=diagnostics.MODEL_SCAN_KEY, label="s", status=diagnostics.OK, summary="")))
-    monkeypatch.setattr(diagnostics.sys, "argv", ["-c", *commands[0][-3:]])
+    code = next(i for i, part in enumerate(commands[0]) if "main_json" in part)
+    monkeypatch.setattr(diagnostics.sys, "argv", ["-c", *commands[0][code + 1:]])
     diagnostics.main_json()
-    assert asked == [names]
+    assert asked == [name]
     assert diagnostics.JSON_PREFIX in capsys.readouterr().out

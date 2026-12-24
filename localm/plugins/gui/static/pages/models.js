@@ -1225,15 +1225,21 @@ function scanDetailRow(name, integrity) {
   if (badge.tagName !== "BUTTON") row.appendChild(document.createTextNode(" " + t(d.labelKey)));
   for (const line of d.lines) row.appendChild(el("div", "sub", line));
   row.appendChild(el("div", "sub", t(d.hintKey, d.vars)));
+  if (!caps.modelScan) return row;
   const again = el("button", "btn-secondary", t("settings.diagnostics.scanAgain"));
   again.type = "button";
-  again.onclick = async () => {
-    const error = await whileBusy(again, t("settings.diagnostics.scanRunning"), () => window.scanModelAgain(name));
-    toast(error || t("settings.diagnostics.scanAgainDone", { name }), !!error);
-    refreshModelsPage();
+  // Says that the *scan* runs, and shows the model anew after it.
+  const wait = async (scan) => {
+    await whileBusy(again, t("settings.diagnostics.scanRunning"), () => scan);
     if (row.isConnected && $("modal").style.display !== "none") showModelDetail(name);
   };
+  again.onclick = () => wait(window.scanModelAgain(name).then((error) => {
+    toast(error || t("settings.diagnostics.scanAgainDone", { name }), !!error);
+    refreshModelsPage();
+  }));
   row.appendChild(again);
+  const running = window.modelScanUnderWay();
+  if (running) wait(running);
   return row;
 }
 
