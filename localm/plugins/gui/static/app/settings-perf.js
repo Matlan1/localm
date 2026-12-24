@@ -10,7 +10,7 @@ import { iconEl } from "./icons.js";
 import { COMPACT_KEEP, addMessageRow, audioPart, chat, chatBusy, chatParams, chatSurfaceHeaders, claimQueued, compactConversation, currentConv, elideAudioForWire, elideImagesForWire, hydrateConversation, isToolEvent, latestTurnHasAudio, latestTurnIsAudioOnly, lsSetScoped, markNotSent, markRefusedBy, maybeCompactConversation, memorySavedText, modelCannotHearAudio, modelReadsImages, mountStatusIndicator, msgAudioClips, msgImages, msgText, newConversation, newToolEvent, noteLabel, persistChatParams, pinnedModelName, queuedDone, refreshWebPolicy, removeStatusIndicator, renderChat, renderConvList, resolvePinnedModel, returnComposer, saveConversations, saveDraftsSoon, scopedKeyPrivate, setConversationPin, showPinnedGone, syncPinModelToggle, takeComposer, titleFromText, titleIsAutomatic, unclaimQueued, updateStatusIndicator, wireHasImageAndAudio, wireParts } from "./chat.js";
 import { $, GIB, TOOL_CALL_DELIM, authHeaders, autoGrow, confirmDanger, confirmDangerAsync, el, liveThinkText, nearBottom, openModal, promptText, readSSE, refreshPreviewButtons, renderMarkdown, revealFilledAdvanced, safeStorageGet, setCanvasNavigationAllowed, setPreviewAllowed, splitThink, streamJob, stripAsrPrefix, stripThink, toast } from "./helpers.js";
 import { fitTable } from "./table-fit.js";
-import { hasKey, onLanguageReload, pluginLabel, t, tn } from "./i18n.js";
+import { currentLanguage, hasKey, onLanguageReload, pluginLabel, t, tn } from "./i18n.js";
 import { announcedLoadingModel, isPeerSelected, modelCache, modelOptionText, modelSelect, refreshModels, reloadModel, toastLoadResult, waitForModelLoad, warnOnModelPick } from "./models-sidebar.js";
 import { pickPath, saveTextFs } from "./picker.js";
 import { openServicesWindow, searchWordsLines } from "./search-services.js";
@@ -3207,7 +3207,7 @@ const LIVE_RENDER_MS = 50;
 
 /** After a refusal that names a model the server did not switch to on its
  *  own: a button under the chat that selects offer.suggest and sends the
- *  conversation again, with offer.reason (why the server did not switch) shown
+ *  conversation again, with offer.why (why the server did not switch) shown
  *  beside it when present. Returns the row, or null when there is no chat to
  *  show it in. The row is not saved with the chat; a later re-render or
  *  another send removes it. */
@@ -3230,12 +3230,44 @@ function showMediaOffer(conv, offer) {
     runCompletion(conv);
   };
   row.appendChild(btn);
-  if (offer.reason) {
-    row.appendChild(el("div", "media-offer-why", t("chat.routed.askReason", { reason: offer.reason })));
+  if (offer.why) {
+    row.appendChild(el("div", "media-offer-why", offer.why));
   }
   box.appendChild(row);
   box.scrollTop = box.scrollHeight;
   return row;
+}
+
+/** Why routing asked before using another model, in the interface language: from the
+ *  figures in *askFacts*, or the server's own words (*askReason*) when it has none.
+ *  "" when there is neither. */
+export function askReasonText({ askReason, askFacts } = {}) {
+  if (!askReason) return "";
+  const { fit, evicts, layers, gb } = askFacts || {};
+  const why = [];
+  if (evicts && evicts.length) {
+    why.push(t("chat.routed.ask.unloads", { names: evicts.map((n) => `'${n}'`).join(", ") }));
+  }
+  if (fit === "disk") {
+    why.push(gb ? t("chat.routed.ask.diskSized", { gb: gb.toLocaleString(currentLanguage()) })
+      : t("chat.routed.ask.disk"));
+  } else if (fit === "cpu_only") {
+    why.push(Number.isFinite(layers) ? t("chat.routed.ask.cpuBySetting", { layers })
+      : t("chat.routed.ask.cpu"));
+  } else if (fit === "unsized") {
+    why.push(t("chat.routed.ask.unsized"));
+  }
+  return why.length ? [t("chat.routed.ask.notSwitched"), ...why].join(" ") : t("chat.routed.askReason", { reason: askReason });
+}
+
+/** The figures of a routing object that askReasonText words. */
+function askFactsOf(data) {
+  return {
+    ...(typeof data.fit === "string" ? { fit: data.fit } : {}),
+    ...(Array.isArray(data.evicts) && data.evicts.length ? { evicts: data.evicts.map(String) } : {}),
+    ...(Number.isFinite(data.configured_layers) ? { layers: data.configured_layers } : {}),
+    ...(Number.isFinite(data.disk_read_gb) ? { gb: data.disk_read_gb } : {}),
+  };
 }
 
 /** parseRoutingHeader for an already-parsed routing object (the `routing`
@@ -3254,7 +3286,8 @@ export function parseRoutingData(data) {
         ? Object.keys(data.gaps).filter((g) => !unmet.includes(g)) : [],
       unmet,
       ...(typeof data.suggested === "string" && data.suggested ? { suggested: data.suggested } : {}),
-      ...(typeof data.ask_reason === "string" && data.ask_reason ? { askReason: data.ask_reason } : {}),
+      ...(typeof data.ask_reason === "string" && data.ask_reason 
+        ? { askReason: data.ask_reason, askFacts: askFactsOf(data) } : {}),
       ...(typeof data.note === "string" && data.note ? { note: data.note } : {}),
       ...(data.placement && typeof data.placement === "object"
         && Number.isFinite(data.placement.gpu_layers) && Number.isFinite(data.placement.total_layers)
@@ -3714,7 +3747,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
         : markNotSent(conv, "input_audio");
       saveConversations(conv);
       if (suggest && n) {
-        mediaOffer = { suggest, reason: e.routing.askReason || "" };
+        mediaOffer = { suggest, why: askReasonText(e.routing) };
         toast(t("chat.audio.rejectedSuggest", { model: modelName, suggest }), true);
       } else {
         toast(n
@@ -3759,7 +3792,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
       const n = markRefusedBy(conv, "image_url", modelName);
       saveConversations(conv);
       if (suggest && n) {
-        mediaOffer = { suggest, reason: e.routing.askReason || "" };
+        mediaOffer = { suggest, why: askReasonText(e.routing) };
         toast(t("chat.vision.rejectedSuggest", { model: modelName, suggest }), true);
       } else {
         toast(n
@@ -3784,7 +3817,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
         ? t("chat.input.refusedEarlier", { detail: e.detail || e.message })
         : t("chat.requestFailed", { message: e.message }), true);
       const suggest = !pinnedModel && e.routing && e.routing.suggested;
-      if (suggest) mediaOffer = { suggest, reason: e.routing.askReason || "" };
+      if (suggest) mediaOffer = { suggest, why: askReasonText(e.routing) };
     }
   } finally {
     signal.removeEventListener("abort", forwardAbort);
@@ -3830,7 +3863,8 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
     : (routing && !routing.pinned && routing.suggested
       ? { from: routing.requested || modelName, suggest: routing.suggested,
           gaps: [...routing.gaps, ...routing.unmet],
-          ...(routing.askReason ? { askReason: routing.askReason } : {}) }
+          ...(routing.askReason
+            ? { askReason: routing.askReason, askFacts: routing.askFacts } : {}) }
       : (routing && !routing.pinned && routing.note
         ? { fallback: routing.note, gaps: [] } : null));
   if (aborted) {

@@ -1536,7 +1536,7 @@ def test_the_mtp_toggle_help_says_it_applies_only_while_drafting_is_inherit():
     from localm.settings_schema import CORE_FIELDS
 
     field = next(f for f in CORE_FIELDS if f.key == "mtp_enabled")
-    assert "only while Speculative drafting is Inherit" in field.help
+    assert 'only while Speculative drafting is "Like the MTP switch"' in field.help
 
 
 def test_bench_mtp_names_cpu_offload_when_mtp_loses(cli_runner):

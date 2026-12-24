@@ -449,7 +449,7 @@ def _run_spec_bench(model, label, arm, rounds, kinds=None):
         overriding = _spec_source_overriding("mtp") if label == "MTP" else None
         if overriding:
             how = (f"Speculative drafting is set to [cyan]{overriding}[/cyan], which "
-                   "takes precedence over the MTP toggle. Set it to mtp (or Inherit) "
+                   "takes precedence over the MTP toggle. Set it to mtp (or \"Like the MTP switch\") "
                    "in Settings > Model > Speculative drafting, or set "
                    "[cyan]spec_source[/cyan].")
         elif label == "MTP":

@@ -41,7 +41,7 @@ const musicGallery = createGallery({
   },
 
   buildPreview: musicPreview,
-  buildDetailPreview: playerDetail("audio", "music.mediaWhat"),
+  buildDetailPreview: playerDetail("audio", "music.playFailed", "mediaGallery.trackLoadFailed"),
   caption: (item) => item.name,
 
   reuse: (item) => reuseMusicItem(item),
@@ -462,7 +462,7 @@ async function runMusicJob(start) {
       const player = document.createElement("audio");
       player.controls = true;
       player.style.width = "100%";
-      reportMediaLoadFailure(player, t("music.mediaWhat"));
+      reportMediaLoadFailure(player, "music.playFailed");
       player.dataset.downloadName = end.result;
       player.src = await fetchImageURL(
         "/api/music/file/" + encodeURIComponent(end.result));

@@ -474,7 +474,7 @@ test("importing a localm image restores sampler, scheduler and hires; a foreign 
   const foreign = { source: "a1111", params: { prompt: "q", sampler: "Euler a", scheduler: "Karras" } };
   runScript(win, `globalThis.__sk = applyImportedParams(${JSON.stringify(foreign)});`);
   const skipped = await win.__sk;
-  assert.deepEqual([...skipped].sort(), ["sampler", "scheduler"]);
+  assert.deepEqual([...skipped].sort(), ["Sampler", "Scheduler"]);
   assert.equal($("img-sampler").value, "dpm++2m", "an unmatched foreign name leaves the dropdown alone");
   const exact = { source: "a1111", params: { prompt: "q", sampler: "euler_a" } };
   runScript(win, `globalThis.__sk = applyImportedParams(${JSON.stringify(exact)});`);

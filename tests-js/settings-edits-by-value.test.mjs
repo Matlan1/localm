@@ -139,8 +139,8 @@ test("the Media Shared and Experimental boxes each save only their own controls"
   assert.notEqual(shared, experimental);
   const sharedSave = [...shared.querySelectorAll("button.btn-primary")].pop();
   const experimentalSave = [...experimental.querySelectorAll("button.btn-primary")].pop();
-  assert.equal(sharedSave.textContent, "Save Shared");
-  assert.equal(experimentalSave.textContent, "Save Experimental");
+  assert.equal(sharedSave.textContent, "Save shared settings");
+  assert.equal(experimentalSave.textContent, "Save experimental settings");
   sharedSave.click();
   await settle();
   assert.deepEqual(patches, [{ comfy_fast_dequant: true }],
