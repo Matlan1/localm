@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient
 from localm import auth, local_door
 from localm.config import update_config
 from localm.inference.http_server import create_app, mount_gui_surface
-from localm.local_door import LocalDoor, door_port, token_for
+from localm.local_door import LocalDoor, door_ports, token_for
 
 MAIN = 8642
 PAGE = f"http://127.0.0.1:{MAIN}"
@@ -33,7 +33,7 @@ def _keyless(monkeypatch):
 
 @pytest.fixture
 def app(monkeypatch):
-    monkeypatch.setattr(local_door, "door_port", lambda main: 0)
+    monkeypatch.setattr(local_door, "door_ports", lambda main: ())
     a = create_app(None)
     a.state.instance_mode, a.state.bind_host = "api", "127.0.0.1"
     assert mount_gui_surface(a) is True
@@ -174,7 +174,25 @@ def test_a_silent_visitor_is_cut_off(app, monkeypatch):
 
 
 def test_the_door_keeps_its_port_over_a_restart():
-    assert (door_port(8642), door_port(45535), door_port(45536)) == (28642, 65535, 25536)
+    assert door_ports(8642) == (28642, 18642)
+    assert door_ports(45536) == (25536, 55536) and door_ports(60000) == (40000, 50000)
+
+
+def test_with_the_usual_port_taken_a_restart_finds_the_same_other_one():
+    with socket.socket() as other:
+        other.bind(("127.0.0.1", 0))
+        other.listen()
+        main = other.getsockname()[1] - 20000
+        ports = []
+        for _ in range(2):
+            door = LocalDoor(main, lambda: "T")
+            ports.append(door.open())
+            door.close()
+    assert ports == [main + 10000] * 2
+
+
+def test_the_door_listens_on_this_computer_only(door):
+    assert door._server.socket.getsockname() == ("127.0.0.1", door.port)
 
 
 def test_a_taken_or_reserved_port_gives_another_one(monkeypatch):
@@ -187,7 +205,7 @@ def test_a_taken_or_reserved_port_gives_another_one(monkeypatch):
         monkeypatch.setattr(local_door, "create_listen_socket", listen)
         door = LocalDoor(MAIN, lambda: "T")
         try:
-            assert door.open() not in (None, door_port(MAIN)) and door.open() == door.port
+            assert door.open() not in (None, *door_ports(MAIN)) and door.open() == door.port
         finally:
             door.close()
 

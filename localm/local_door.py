@@ -25,17 +25,17 @@ from localm.netlisten import create_listen_socket
 
 _log = logging.getLogger("localm.door")
 
-#: Distance of the door's port from the main port.
-PORT_OFFSET = 20000
+#: Distances of the door's port from the main port, in the order they are tried.
+PORT_OFFSETS = (20000, 10000)
 #: Seconds one connection may take to send its request.
 REQUEST_TIMEOUT = 5.0
 _MAX_BODY = 200
 
 
-def door_port(main_port: int) -> int:
-    """The port tried first for the door of a server on *main_port*, the same on
-    every start."""
-    return main_port + (PORT_OFFSET if main_port + PORT_OFFSET <= 65535 else -PORT_OFFSET)
+def door_ports(main_port: int) -> tuple[int, ...]:
+    """The ports tried for the door of a server on *main_port*, before any free one.
+    The same, in the same order, on every start."""
+    return tuple(main_port + (n if main_port + n <= 65535 else -n) for n in PORT_OFFSETS)
 
 
 def _origin_is_the_page(origin: str, main_port: int, scheme: str) -> bool:
@@ -72,7 +72,7 @@ class LocalDoor:
         with self._lock:
             if self.port is not None or self._closed:
                 return self.port
-            for wanted in (door_port(self.main_port), 0):
+            for wanted in (*door_ports(self.main_port), 0):
                 try:
                     sock = create_listen_socket("127.0.0.1", wanted)
                 except OSError as e:
