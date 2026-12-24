@@ -1,10 +1,16 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """``localm setup-card``: set up what does not use the graphics card of this PC."""
 
+import json
+import os
 import subprocess
 import sys
+from dataclasses import dataclass
+from typing import Optional
 
 import click
+
+from localm.card_fit import Misfit
 
 from ._core import console, main
 
@@ -14,11 +20,48 @@ _GPU_KEYS = {"main_gpu_index": "Main GPU", "gpu_split_indices": "GPU split",
              "gpu_split_ratios": "GPU split shares"}
 
 
+@dataclass
+class Needed:
+    """What ``setup-card`` would do on this PC; *fit* is None when the runtime is right, *saved*
+    has the names of the GPU settings that go back to automatic."""
+    card: str
+    fit: Optional[Misfit]
+    torch: bool
+    comfy: bool
+    pictures: bool
+    saved: dict
+
+    def parts(self) -> list:
+        """``{"part", "gb"}`` of each part, the runtime's with ``backend``."""
+        backend = self.fit.backend if self.fit and self.fit.made_for else ""
+        runtime = {"part": "runtime", "gb": _RUNTIME_GB.get(backend, 0.1), "backend": backend}
+        return [runtime] * bool(backend) + [
+            {"part": part, "gb": gb} for part, there, gb in (
+                ("pytorch", self.torch, 2), ("pictures", self.pictures, 0),
+                ("comfyui", self.comfy, 2)) if there]
+
+
+def needed(cfg: dict, det) -> Needed:
+    """:class:`Needed` with the settings *cfg* and the cards *det*. Can take seconds."""
+    from localm import card_fit, runtime_choice
+    models = cfg.get("n_gpu_layers") != 0
+    fit = card_fit.misfit(asked=True) if models else None
+    pictures = _picture_engine_is_foreign()
+    torch, comfy = _pytorch_to_replace(fit, det, models)
+    return Needed(fit.card if fit else card_fit._name(det, runtime_choice.main_vendor(det)), fit,
+                  torch, comfy, pictures, {k: name for k, name in _GPU_KEYS.items()
+                                           if fit and fit.made_for and cfg.get(k) is not None})
+
+
 @main.command("setup-card")
 @click.option("--yes", "-y", is_flag=True, help="Do it without asking.")
 @click.option("--later", is_flag=True,
               help="Not now: say nothing more about it until the cards or the parts change.")
-def setup_card(yes: bool, later: bool) -> None:
+@click.option("--prepare", is_flag=True, hidden=True,
+              help="Only make the parts ready beside the installed ones (used by the server).")
+@click.option("--state", is_flag=True, hidden=True,
+              help="Print what would be done as JSON (used by the server).")
+def setup_card(yes: bool, later: bool, prepare: bool, state: bool) -> None:
     """Set LocaLM up for the graphics card in this PC.
 
     For after a change of the card: replaces the runtime, PyTorch and the engine for
@@ -27,17 +70,21 @@ def setup_card(yes: bool, later: bool) -> None:
     """
     from rich.markup import escape
 
-    from localm import card_fit, hwdetect, runtime_choice
+    from localm import card_fit, hwdetect
     from localm.config import DEFAULT_CONFIG, load_config, update_config
     from localm.setup_llama.cli import _refuse_when_net_off
     from localm.setup_spec import VC_RUNTIME_ABSENT_EXIT
     cfg = load_config()
     det, models = hwdetect.detect(), cfg.get("n_gpu_layers") != 0
-    if not models:
+    if not (models or prepare or state):
         console.print("GPU layers is set to 0, so models stay on the processor. Their runtime "
                       "and PyTorch are left as they are.")
-    fit, pictures = card_fit.misfit(asked=True) if models else None, _picture_engine_is_foreign()
-    torch, comfy = _pytorch_to_replace(fit, det, models)
+    todo = needed(cfg, det)
+    if state:
+        return click.echo(json.dumps(_state(todo)))
+    if prepare:
+        return _prepare(todo, cfg)
+    fit, torch, comfy, pictures = todo.fit, todo.torch, todo.comfy, todo.pictures
     if not (fit or pictures or torch or comfy):
         if not det.probe_ok:
             console.print("[red]The graphics cards of this PC could not be read.[/red] "
@@ -55,9 +102,8 @@ def setup_card(yes: bool, later: bool) -> None:
                           "replace was made for other hardware.")
         _say_pytorch_that_stays()
         return
-    name = card_fit._name(det, runtime_choice.main_vendor(det))
     why = (fit.sentence() if fit else
-           f"The installed PyTorch is not the one for your {name}." if torch or comfy else
+           f"The installed PyTorch is not the one for your {todo.card}." if torch or comfy else
            "The engine for pictures and videos was made for another graphics card.")
     console.print(f"[yellow]{escape(why)}[/yellow]")
     if later:
@@ -67,8 +113,7 @@ def setup_card(yes: bool, later: bool) -> None:
                       f"To set it up then: {card_fit.COMMAND}")
         return
 
-    fit = fit or card_fit.Misfit(name)
-    saved = {k: name for k, name in _GPU_KEYS.items() if cfg.get(k) is not None}
+    fit, saved = fit or Misfit(todo.card), todo.saved
     console.print(f"This sets LocaLM up for your {escape(fit.card)}:")
     if fit.made_for:
         console.print(f"  - the runtime for models: {fit.backend}, "
@@ -102,8 +147,7 @@ def setup_card(yes: bool, later: bool) -> None:
             sys.exit(code)
     restart = torch and _pytorch()
     if comfy:
-        _run("PyTorch of ComfyUI", "comfy", "update", "--reinstall-requirements",
-             *_comfyui_version())
+        _run("PyTorch of ComfyUI", *_comfyui_command())
     if pictures:
         _run("The engine for pictures and videos", "setup-sdcpp", "--yes")
     if restart:
@@ -116,6 +160,49 @@ def setup_card(yes: bool, later: bool) -> None:
         sys.exit(1)
     console.print(f"[green]Done.[/green] LocaLM is set up for your {escape(fit.card)}.")
     _say_pytorch_that_stays()
+
+
+def _state(todo: Needed) -> dict:
+    """What the page shows of *todo*: ``needed`` is None when there is nothing to do. Deletes
+    prepared parts that do not fit any more."""
+    from localm import card_fit, card_setup
+    card_setup.drop_misfit()
+    fit = todo.fit
+    return {"card": todo.card, "later": bool(fit and card_fit.is_later(fit)),
+            "needed": {"made_for": fit.made_for if fit else "", "effect": fit.effect if fit else "",
+                       "parts": todo.parts(), "back_to_automatic": list(todo.saved)}
+            if todo.parts() else None, "comfy": _comfyui_command() if todo.comfy else None}
+
+
+def _comfyui_command() -> list:
+    return ["comfy", "update", "--reinstall-requirements", *_comfyui_version()]
+
+
+def _prepare(todo: Needed, cfg: dict) -> None:
+    """``card_setup.prepare`` for all of *todo* but ComfyUI, whose own update the server runs
+    after the restart; reports each part as job progress. Exits 1 when one fails."""
+    from localm import card_setup
+    from localm.config import home_dir
+    from localm.model_manager import PROGRESS_SENTINEL
+
+    from .update_prepare import _run_localm
+    parts = [p for p in todo.parts() if p["part"] != "comfyui"]
+    names = [p["part"] for p in parts]
+
+    def say(line: str) -> None:
+        print(line, flush=True)
+
+    def step(part: str) -> None:
+        say(PROGRESS_SENTINEL + json.dumps({"part": part, "number": names.index(part) + 1,
+                                            "of": len(names)}))
+    try:
+        card_setup.prepare(next((p["backend"] for p in parts if "backend" in p), ""), todo.torch,
+                           todo.pictures, run=lambda *a: _run_localm(list(a), say), step=step, say=say,
+                           comfy=_comfyui_command() if todo.comfy else None, settings={k: cfg[k] for k in todo.saved},
+                           home=str(home_dir()), owner=os.environ.get("LOCALM_SETUP_OWNER") or None)
+    except card_setup.Failed as e:
+        card_setup.discard(last=e.last("prepare"))
+        sys.exit(1)
 
 
 def _run(what: str, *args: str, also: int = 0) -> int:
