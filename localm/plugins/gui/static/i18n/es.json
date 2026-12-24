@@ -2434,6 +2434,8 @@
   "jobs.statusOk": "correcta",
   "jobs.statusError": "error",
   "jobs.statusSkipped": "omitida",
+  "jobs.statusTestsFail": "fallan pruebas",
+  "jobs.testsFail": "El trabajo «{name}» se ejecutó, pero fallan pruebas",
   "jobs.collectionLine": "colección: {name}",
   "jobs.runNow": "Ejecutar ahora",
   "jobs.runningButton": "En curso...",

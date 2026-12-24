@@ -2168,6 +2168,8 @@ export const I18N_EN = {
   "jobs.statusOk": "ok",
   "jobs.statusError": "error",
   "jobs.statusSkipped": "skipped",
+  "jobs.statusTestsFail": "tests fail",
+  "jobs.testsFail": "Job \"{name}\" ran, and tests fail",
   "jobs.collectionLine": "collection: {name}",
   "jobs.runNow": "Run now",
   "jobs.runningButton": "Running...",

@@ -60,17 +60,17 @@ function clear(node) {
 }
 
 // A colored run-status pill (.job-state st-<status>). Unknown statuses fall back to
-// the neutral base pill. Real backend statuses are ok / error / skipped / stopped;
+// the neutral base pill. Real backend statuses are ok / error / skipped / stopped / tests fail;
 // running is a transient UI state, pending / paused round out the vocabulary.
 const JOB_STATUS_CLASS = {
   ok: "st-ok", done: "st-done", error: "st-error", failed: "st-failed",
   skipped: "st-skipped", stopped: "st-stopped", running: "st-running", pending: "st-pending",
-  paused: "st-paused",
+  paused: "st-paused", "tests fail": "st-failed",
 };
 // The statuses the server reports, by the key that names each.
 const JOB_STATUS_TEXT = {
   ok: "jobs.statusOk", error: "jobs.statusError", skipped: "jobs.statusSkipped",
-  stopped: "jobs.stoppedStatus",
+  stopped: "jobs.stoppedStatus", "tests fail": "jobs.statusTestsFail",
 };
 function statusText(status) {
   const key = String(status || "").toLowerCase();
@@ -429,6 +429,8 @@ export function register(ctx) {
         toast(tr("jobs.stoppedToast", { name: job.name }));
       } else if (res && res.status === "error") {
         toast(tr("jobs.jobFailed", { name: job.name, error: res.error || tr("jobs.statusError") }), true);
+      } else if (res && res.status === "tests fail") {
+        toast(tr("jobs.testsFail", { name: job.name }), true);
       } else {
         toast(tr("jobs.ran", { name: job.name, status: statusText((res && res.status) || "ok") }));
       }

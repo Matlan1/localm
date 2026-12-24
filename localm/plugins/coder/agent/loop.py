@@ -3304,6 +3304,20 @@ class _LoopMixin:
         self._run_end = RunEnd(FINISHED, self._run_end.facts if self._run_end else Facts())
         self._last_run_ok = True
 
+    def goal_missed(self, response: str, said: str, tests: bool) -> str:
+        """The command that decides this run (``--until``) did not end well: *said*
+        names it and how it ended, *tests* says whether it ran tests and they failed.
+        Returns *response* with the notes about the end replaced by that. A stopped
+        run stays stopped and its *response* as it is."""
+        old = self._run_end or RunEnd(FINISHED, Facts())
+        if self._user_stopped:
+            return response
+        self._run_end = decide(Facts(red=old.facts.red or (said,)) if tests else Facts(broke_off=said))
+        self._last_run_ok = self._run_end.ok
+        if old.notes():
+            response = response.replace(old.notes(), "")
+        return response + (self._run_end.notes() or f"\n\n[not finished: {said}]")
+
     def _run_facts(self, st) -> Facts:
         """What the run recorded, for ``run_end.decide``."""
         from ..session_tests import cut_short

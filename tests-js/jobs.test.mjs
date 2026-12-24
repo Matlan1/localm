@@ -698,6 +698,26 @@ test("a stopped run in the history says so and keeps its text", async () => {
   assert.ok(view.querySelector(".job-state.st-stopped"));
 });
 
+test("a run whose tests fail is shown red, with its answer", async () => {
+  const red = { result_id: "r3", status: "tests fail", output: "[tests fail: test_add]", error: null,
+                started: 1700000000, finished: 1700000180 };
+  const env = makeEnv({ jobs: [{ ...JOB, last_status: "tests fail" }], results: [red] });
+  const plain = env.win.fetch;
+  global.fetch = env.win.fetch = async (url, opts = {}) =>
+    /\/abc123\/run$/.test(url) ? { ok: true, status: 200, json: async () => red } : plain(url, opts);
+  const { toasts, button, view } = await openJobs(env);
+  assert.equal(view.querySelector(".job-state.st-failed").textContent, "tests fail");
+  button("run").click();
+  await settle();
+  await settle();
+  assert.deepEqual(toasts, [['Job "Nightly digest" ran, and tests fail', true]]);
+  button("results").click();
+  await settle();
+  await settle();
+  assert.equal(view.querySelector(".job-result .job-state.st-failed").textContent, "tests fail");
+  assert.match(view.querySelector(".job-log").textContent, /tests fail: test_add/);
+});
+
 test("Run now while another run is shown names the running job", async () => {
   const other = { ...RUNNING, id: "other", name: "Weekly report" };
   const env = makeEnv({ jobs: [{ ...JOB }, other] });
