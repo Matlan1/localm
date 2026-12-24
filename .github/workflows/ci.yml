@@ -1662,7 +1662,7 @@ jobs:
           echo "$FILES" | wc -l
           python -m pytest $FILES -m "not integration" -n 2 -rs -q --continue-on-collection-errors
 
-  # The one check that sums up the others (docs/architecture.md, "Merge
+  # The one check that sums up the others (docs/development.md, "Merge
   # policy"). Runs on every pull_request once the six jobs it needs have
   # finished, whatever their results, and never on push, dispatch or
   # schedule. scripts/merge_policy.py reads those results and the change:
