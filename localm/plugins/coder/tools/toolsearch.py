@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .base import ToolResult
+from .base import NOTHING, ToolResult
 
 # Most tools one keyword search returns.
 MAX_MATCHES = 5
@@ -109,7 +109,7 @@ def tool_search_tools(cwd: Path, query: str | None = None, _session=None,
         return (_ForeignDocsResult if foreign else ToolResult).success(
             f"{head} Tools listed without their usage: {listing}. "
             'Try other keywords, or "select:<name>".',
-            summary="no matching tool")
+            summary="no matching tool", outcome=NOTHING)
 
     activate = getattr(_session, "_activate_tools", None)
     if callable(activate):

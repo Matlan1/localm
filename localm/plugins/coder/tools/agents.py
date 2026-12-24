@@ -10,8 +10,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Optional
 
-from ..run_end import end_in, end_of, verdict
-from .base import ToolResult
+from ..run_end import FINISHED, STOPPED, TESTS_FAIL, end_in, end_of, verdict
+from .base import INCOMPLETE, ToolResult, because
 from .files import tool_read_file
 
 # Sentinel: "no explicit scope given, inherit the parent's". A plain None cannot
@@ -483,7 +483,17 @@ def tool_spawn_agent(
         compose(note, untrusted_span(result_text)),
         summary=f"sub-agent '{name}' {verdict(end_of(child))} {turns_used} turn(s)"
                 + (f", {len(denied)} tool call(s) denied" if denied else ""),
+        **agent_facts(end_of(child), turns_used),
     )
+
+
+def agent_facts(end: str, turns: int) -> dict:
+    """The outcome and the reason of a sub-agent that ended with *end* after
+    *turns*."""
+    code = {FINISHED: "agent_finished", TESTS_FAIL: "agent_tests_fail",
+            STOPPED: "agent_stopped"}.get(end, "agent_not_finished")
+    return {"outcome": "" if end in (FINISHED, TESTS_FAIL) else INCOMPLETE,
+            "why": because(code, n=turns)}
 
 
 def _override_note_line(child: Any, name: str) -> str:
@@ -836,7 +846,7 @@ def tool_check_agent_job(cwd: Path, job_id: str) -> ToolResult:
     if st.get("error"):
         return ToolResult.success(
             f"sub-agent '{st['label']}' ({job_id}) FAILED: {st['error']}",
-            summary=f"{job_id}: {state}")
+            summary=f"{job_id}: {state}", why=because("agent_failed"))
 
     body = result.get("summary") or "(no output)"
     warn = ("\nwarnings: " + "; ".join(st["warnings"])) if st.get("warnings") else ""
@@ -859,4 +869,6 @@ def tool_check_agent_job(cwd: Path, job_id: str) -> ToolResult:
         compose("sub-agent '", untrusted_span(st["label"]),
                 f"' ({job_id}) {said} {result.get('turns', 0)} turn(s):\n\n",
                 body, warn),
-        summary=f"{job_id}: {state}")
+        summary=f"{job_id}: {state}",
+        why=agent_facts(STOPPED if state == "killed" else end_in(result),
+                        result.get("turns", 0))["why"])
