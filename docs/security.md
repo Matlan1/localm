@@ -404,11 +404,11 @@ With a key set, these still answer without it:
 | `GET /health` | Status and model name, for monitoring |
 | `GET /whoami` | Tells which LocaLM this is |
 | `GET /localm-ca.crt` | The certificate that devices need to trust |
-| `GET /`, `HEAD /` | The page, or a redirect with `localm serve`. The page's files are public too; the page then asks for the key. |
+| `GET /`, `HEAD /` | The page. With `localm serve`: a redirect, or a short page if the server is open to the network. The page's files are public too; the page then asks for the key. |
 | `GET /api/session`, `POST /api/session`, `POST /api/session/logout` | Sign in and out |
 | `POST /v1/surfaces/gui`, `GET /v1/instances/status`, `POST /v1/instances/status`, `POST /v1/instances/vouch`, `POST /v1/instances/cooperate-unload` | Used between LocaLM servers on this computer. They check the caller in their own way. |
 
-While LocaLM listens only on this computer, the API description (`/openapi.json`, `/docs`, `/redoc`) is open too.
+While LocaLM listens only on this computer, the API description (`/openapi.json`, `/docs`) is open too.
 
 ### Routes that other web pages may call
 

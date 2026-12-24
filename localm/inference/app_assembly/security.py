@@ -26,6 +26,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from localm.inference.app_assembly.api_pages import DOCS_FILES
 from localm.inference.app_assembly.errors import error_body
 
 import localm.inference.http_server as _hs
@@ -538,7 +539,7 @@ def add_security_headers(app: FastAPI) -> None:
 
 def add_docs_loopback_gate(app: FastAPI) -> None:
     """Serve /docs, /redoc and /openapi.json only on a loopback bind."""
-    # API-surface disclosure guard. FastAPI's built-in docs (/docs, /redoc,
+    # API-surface disclosure guard. The API docs (/docs, /redoc,
     # /openapi.json) enumerate every route + schema. Fine on a loopback bind, but
     # on a NETWORK bind it hands an unauthenticated remote a full attack-surface
     # map (every endpoint stays scope-gated, so no access is granted, but it is
@@ -547,7 +548,7 @@ def add_docs_loopback_gate(app: FastAPI) -> None:
     # loopback). 404 not 403, so they simply do not exist off-loopback. bind_host
     # unset in tests / standalone mount -> default loopback -> docs stay available.
     _DOCS_PATHS = frozenset(
-        {"/openapi.json", "/docs", "/redoc", "/docs/oauth2-redirect"})
+        {"/openapi.json", "/docs", "/redoc", *DOCS_FILES})
 
     @app.middleware("http")
     async def _docs_loopback_only(request, call_next):
