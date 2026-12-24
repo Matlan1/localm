@@ -8,8 +8,9 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 from pathlib import Path
-from typing import Callable, Iterable, Optional
+from typing import TYPE_CHECKING, Callable, Iterable, Optional
 
 from localm.models_folder import secret_entries_in
 
@@ -32,6 +33,9 @@ _CHOSEN_KEYS = "chosen_keys"
 # one that went in as a key file.
 _BY_KEY = "uploaded_by_key"
 _KEY_FILE = "key_file"
+
+# When each folder was last looked at. Not one of the files a snapshot is made of.
+_LOOKED_FILE = "looked.json"
 
 # Most names recorded per other reason.
 _MAX_NAMES = 50
@@ -66,6 +70,20 @@ def _is_key_name(name: str, text: str) -> bool:
     return is_secret_index_name(name) and not holds_no_key(name, text)
 
 
+def only_for_owner(source: str, entry: dict, archive: Optional[dict]) -> Optional[str]:
+    """Why only the owner can search the indexed document *source*, as far as its docs
+    *entry* and its record *archive* say: "key" for a key file, "inside" for an archive
+    holding some, None for any other document."""
+    if entry.get(_BY_KEY):
+        return None
+    name = member_parts(source.removeprefix("upload:"))[-1]
+    if (entry.get(_KEY_FILE)
+            or is_secret_index_name(name) and not name.lower().endswith(".asc")
+            or not source.startswith("upload:") and is_own_secret(source)):
+        return "key"
+    return "inside" if archive and (archive["in"] or archive["no_text"]) else None
+
+
 def tidy_left_out(meta: dict) -> dict:
     """Drop the blocks of this module from *meta* that are not an object. Returns
     *meta*."""
@@ -88,7 +106,7 @@ def _groups(items: list) -> dict:
 
 
 class KeyRun:
-    """The key files one add, upload or re-sync meets, and what becomes of them.
+    """The key files one add, upload, re-sync or look meets, and what becomes of them.
     *key_files* True takes all of them. *owner* False takes none. *named*: the
     resolved paths of files the caller named as key files (see ``add_paths``)."""
 
@@ -259,11 +277,12 @@ class KeyRun:
                 for source in self.archives
                 for member, reason in self._block(_ARCHIVES)[source]["no_text"].items()]
 
-    def tell(self, read: list) -> dict:
+    def tell(self, read: Optional[list]) -> dict:
         """Record what the walked folders hold that the collection does not, and
         return what the owner is told: ``left_out_keys``, ``new_left_out_keys`` and
         ``refused`` (see ``add_paths``); nothing for any other caller. *read*: the
-        ``{"path", "reason"}`` entries of the files that were read without success."""
+        ``{"path", "reason"}`` entries of the files that were read without success,
+        None to keep the recorded ones."""
         docs, chosen = self._block("docs"), self._block(_CHOSEN_KEYS)
         record = self._block(_LEFT_OUT)
         out = {k for found in self.keys.values() for k in found
@@ -279,7 +298,7 @@ class KeyRun:
 
             self._meta.setdefault(_LEFT_OUT, {})[root] = {
                 "keys": sorted(keys), "unread": _groups(own(self.unread.get(root, []))),
-                "read": _groups(own(read)),
+                "read": _groups(own(read)) if read is not None else before.get("read") or {},
                 **self._untold(set(keys) & out, before, "keys")}
         if not self.owner:
             return {}
@@ -290,13 +309,37 @@ class KeyRun:
                     {"path": s, "members": left} for s, left in self.archives.items() if left],
                 "new_left_out_keys": new, "refused": self.refused}
 
+    def look(self, coll: _CollectionLeftOut, archives: list) -> None:
+        """Record in *coll*, loaded under its write lock, what this run's walks met.
+        *archives*: ``(source, content hash, key files in it or None)`` each."""
+        self._meta, self._from_text, self._in_text = coll._meta, coll._keys_in_text, None
+        for source, digest, members in archives:
+            rec = self._block(_ARCHIVES).get(source)
+            if members is None:
+                self._block(_ARCHIVES).pop(source, None)
+            elif not rec or rec["hash"] != digest:
+                held = self.held(source)
+                self._record(source, digest,
+                             ArchiveKeys(members & held, members - held), "", held)
+            else:
+                self.archives[source] = rec["left"]
+        coll._forget_left_out_gone(lambda k: not os.path.exists(k)
+                                   and any(_below(k, r) for r in self.keys))
+        self.tell(None)
+
 
 class _CollectionLeftOut:
     """Mixin of ``Collection``: the record of what was left out, and which
     documents hold key files."""
 
-    _meta: dict
-    _chunks: list
+    if TYPE_CHECKING:
+        dir: Path
+        _meta: dict
+        _chunks: list
+
+        def _atomic_write(self, filename: str, content: str) -> None:
+            """Provided by ``_CollectionFiles`` (files.py)."""
+            ...
 
     def _keys_in_text(self) -> dict:
         """``{source: members}``: the key files whose text this collection holds
@@ -342,16 +385,33 @@ class _CollectionLeftOut:
         return [json.dumps(self._meta.get(b)) for b in (
             _LEFT_OUT, _ARCHIVES, _CHOSEN_KEYS)]
 
+    def _note_looked(self, roots) -> None:
+        """Store that *roots* were looked at now."""
+        if roots:
+            at = {**self._looked(self.dir), **dict.fromkeys(roots, time.time())}
+            self._atomic_write(_LOOKED_FILE, json.dumps(at))
+
+    @staticmethod
+    def _looked(coll_dir: Path) -> dict:
+        """When each folder was last looked at; empty when that is not known."""
+        try:
+            at = json.loads((coll_dir / _LOOKED_FILE).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return at if isinstance(at, dict) else {}
+
     def left_out(self) -> dict:
         """What the indexed folders and archives hold that this collection does
         not: ``keys``, the files that look like keys, passwords or certificates
         (``{"path"}``, plus ``members`` for the ones inside an archive);
         ``other``, ``{"reason", "n", "names"}`` per other reason with some of the
-        names; and ``recorded``, False when a folder was not looked at yet."""
-        return self._left_out_from_meta(self._meta)
+        names; ``at``, when the folder looked at longest ago was looked at, None
+        when that is not known; and ``recorded``, False when a folder was not
+        looked at yet."""
+        return self._left_out_from_meta(self._meta, self.dir)
 
-    @staticmethod
-    def _left_out_from_meta(meta: dict) -> dict:
+    @classmethod
+    def _left_out_from_meta(cls, meta: dict, coll_dir: Path) -> dict:
         roots, docs = (block if isinstance(block, dict) else {}
                        for block in (meta.get("roots"), meta.get("docs")))
         meta = tidy_left_out({k: meta[k] for k in (_LEFT_OUT, _ARCHIVES, _CHOSEN_KEYS)
@@ -376,10 +436,12 @@ class _CollectionLeftOut:
         for source, rec in archives.items():
             for member, reason in rec["no_text"].items():
                 add(reason, 1, [f"{source}: {member}"])
+        looked = cls._looked(coll_dir)
         return {"keys": [{"path": k} for k in sorted(keys)] + [
                     {"path": source, "members": rec["left"]}
                     for source, rec in sorted(archives.items()) if rec["left"]],
                 "other": sorted(other.values(), key=lambda g: (-g["n"], g["reason"])),
+                "at": min((looked[r] for r in records if r in looked), default=None),
                 "recorded": len(records) == len(roots)}
 
     def _drop_left_out(self, source: str) -> bool:

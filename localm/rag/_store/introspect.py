@@ -17,7 +17,7 @@ from .cache import _files_changing
 from .commit import finish_save, read_current
 from .confine import _path_within
 from .files import _STATS_CACHE_KEY
-from .leftout import _CollectionLeftOut
+from .leftout import _ARCHIVES, _CollectionLeftOut, only_for_owner, tidy_left_out
 
 if TYPE_CHECKING:
     from localm.rag.store import Collection
@@ -100,9 +100,13 @@ class _CollectionIntrospection:
         return self._docs_from_meta(self._meta)
 
     @classmethod
-    def _detail(cls, stats: dict, meta: dict) -> dict:
-        return {**stats, "docs": cls._docs_from_meta(meta),
-                "left_out": _CollectionLeftOut._left_out_from_meta(meta)}
+    def _detail(cls, stats: dict, meta: dict, coll_dir: Path) -> dict:
+        docs, archives = cls._docs_from_meta(meta), tidy_left_out(dict(meta)).get(_ARCHIVES) or {}
+        for doc in docs:
+            if why := only_for_owner(doc["path"], doc, archives.get(doc["path"])):
+                doc["only_for_owner"] = why
+        return {**stats, "docs": docs,
+                "left_out": _CollectionLeftOut._left_out_from_meta(meta, coll_dir)}
 
     @staticmethod
     def _docs_from_meta(meta: dict) -> list[dict]:
@@ -213,7 +217,7 @@ class _CollectionIntrospection:
             return None
         checked_name, coll_dir, meta = found
         stats = cls._stats_from_meta(checked_name, coll_dir, meta)
-        return None if stats is None else cls._detail(stats, meta)
+        return None if stats is None else cls._detail(stats, meta, coll_dir)
 
     @staticmethod
     def _doc_is_host_path(doc_key: str) -> bool:

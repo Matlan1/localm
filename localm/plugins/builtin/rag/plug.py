@@ -935,14 +935,15 @@ def _push_kept_for_owner(job, result: dict) -> None:
 
 
 def _push_left_out_keys(job, result: dict) -> None:
-    """Say how many files looking like key files were left out, when *result*
-    is the owner's and has some."""
+    """Say how many files looking like key files were left out, and give the page
+    their names, when *result* is the owner's and has some."""
     from localm.rag.store import left_out_sentence
     left = result.get("left_out_keys") or []
     if left:
         n = sum(len(k.get("members") or [k]) for k in left)
         job.push({"type": "line", "text": (
             f"  {left_out_sentence(n)} (Info on the Knowledge page lists them)")})
+        job.push({"type": "left_out", "keys": left})
 
 
 async def _write_off_loop(call):
@@ -1231,6 +1232,34 @@ async def rag_add(name: str, req: RagAddRequest, request: Request):
 
     from localm.inference.http_server import principal_id
     job = jobs.start_fn("rag-index", _index, owner=principal_id(request))
+    return {"job_id": job.id}
+
+
+@_router.post("/api/rag/collections/{name}/look")
+async def rag_look(name: str, request: Request):
+    """Look through the collection's folders again and record what they hold that
+    it does not (``left_out`` of the detail route). Indexes nothing. Owner only.
+    Runs as a background job."""
+    from localm.rag import CollectionLockedError
+    import localm.inference.http_server as _hs
+    if not _hs.caller_is_operator(request):
+        raise HTTPException(403, "Only the owner can see what was left out.")
+    coll = _get_collection_unloaded(name)
+    jobs = _require_jobs(request)
+    from localm.rag.store import indexing_policy, left_out_sentence
+    policy = indexing_policy(owner=True)
+
+    def _look(job):
+        try:
+            left = coll.look(policy=policy, on_progress=_job_progress(job))["keys"]
+        except (ValueError, CollectionLockedError) as e:
+            job.push({"type": "line", "text": f"error: {e}"})
+            return False
+        n = sum(len(k.get("members") or [k]) for k in left)
+        job.push({"type": "line", "text": f"done: {left_out_sentence(n)}"})
+        return True
+
+    job = jobs.start_fn("rag-look", _look, owner=_hs.principal_id(request))
     return {"job_id": job.id}
 
 

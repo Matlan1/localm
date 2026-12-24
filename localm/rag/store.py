@@ -31,6 +31,7 @@ absolute relevance floor, so an unrelated query returns nothing.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os  # noqa: F401
 import re
@@ -44,7 +45,7 @@ from localm.storekit import NamespaceLockRegistry, atomic_write as _storekit_ato
 from .bm25 import BM25
 from .collection_lock import (CollectionLockedError, collection_write_lock,
                               lock_path_for, wait_budget)
-from .extract import ExtractError, extract_bytes  # noqa: F401
+from .extract import ExtractError, archive_key_members, extract_bytes  # noqa: F401
 from ._store.cache import (  # noqa: F401
     _COLLECTION_CACHE, _COLLECTION_CACHE_MAX_BYTES, _FLOAT_BYTES, _INT_BYTES,
     _JSON_CONTAINERS, _MAX_CACHED_COLLECTIONS, _POSTING_BYTES, _PROXY_BYTES,
@@ -64,7 +65,7 @@ from ._store.files import (  # noqa: F401
 from ._store.indexing import (  # noqa: F401
     _MAX_WALK_DEPTH, _SKIP_DIRS, _CollectionIndexing, _walk_files)
 from ._store.introspect import _CollectionIntrospection
-from ._store.leftout import _CollectionLeftOut
+from ._store.leftout import KeyRun, _CollectionLeftOut, maybe_archive
 from ._store.provenance import (  # noqa: F401
     _provenance_excludable, collection_provenance_note,
     collection_provenance_report, lexical_only_collection_names)
@@ -413,6 +414,39 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
                     prepared=prepared, key_files=key_files,
                     named_keys=named_keys)
 
+    def look(self, *, policy: Optional[dict] = None,
+             on_progress: Optional[ProgressFn] = None) -> dict:
+        """Look through the indexed folders again and record what they hold that
+        this collection does not, indexing nothing. *policy* decides per file as in
+        ``add_paths``; a folder it refuses as a whole is looked through without it.
+        A folder that is not available keeps its record. Returns ``left_out()``."""
+        say = on_progress or (lambda _t, **_: None)
+        self._load()
+        run, archives = KeyRun(self), []
+        for root in self._partition_roots(None, say)[0]:
+            try:
+                confine_index_path(root, policy)
+                files = self._expand([root], policy, None, run)
+            except ConfinementError:
+                files = self._expand([root], None, None, run)
+            for f in files:
+                if maybe_archive(f.name):
+                    say("")
+                    try:
+                        data = f.read_bytes()
+                        archives.append((str(f), hashlib.sha256(data).hexdigest(),
+                                         archive_key_members(data, f.name)))
+                    except (ExtractError, OSError) as e:
+                        say(f"could not look into {f.name}: {e}")
+        with _collection_lock(self.name), self._write_lock("a look", on_progress):
+            self._load_reporting(on_progress)
+            before = self._left_out_state()
+            run.look(self, archives)
+            if run.mark_documents() or self._left_out_state() != before:
+                self._save_meta()
+            self._note_looked(run.keys)
+            return self.left_out()
+
     @contextlib.contextmanager
     def _unchanged_on_refusal(self):
         """Run a write that may raise ``EmbeddingLossRefused``; on that refusal
@@ -557,7 +591,7 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
 
     def detail(self) -> dict:
         """``stats()`` plus the docs list and ``left_out()``."""
-        return self._detail(self.stats(), self._meta)
+        return self._detail(self.stats(), self._meta, self.dir)
 
     def _stored_doc_key(self, source: str) -> Optional[str]:
         """The key under which *source* is indexed, or None. Accepts the stored

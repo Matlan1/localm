@@ -73,15 +73,15 @@ _IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
 AUDIO_SUFFIXES = {".mp3", ".wav", ".ogg", ".oga", ".opus", ".flac", ".m4a", ".aac"}
 MAX_TRANSCRIBE_BYTES = 25 * 1024 * 1024
 AUDIO_NO_TRANSCRIBER_REASON = "audio, not transcribed here (needs a speech model)"
-AUDIO_TOO_LARGE_REASON = ("audio over 25 MB (transcribing it in parts needs PyAV: "
-                          "pip install \"localm[voice]\")")
+AUDIO_TOO_LARGE_REASON = ("audio over 25 MB (reading it in parts needs the voice plugin: "
+                          "install it with its packages on the Plugins page)")
 AUDIO_NO_SPEECH_REASON = "audio with no speech"
 AUDIO_NO_SPEECH_MODEL_REASON = "audio (no speech model installed)"
-AUDIO_DECODER_BROKEN_REASON = ("audio (PyAV is installed but cannot load: reinstall it "
-                               "with pip install \"localm[voice]\")")
+AUDIO_DECODER_BROKEN_REASON = ("audio (PyAV, which reads sound files, is installed but does "
+                               "not start: run setup again and pick install again / repair)")
 AUDIO_SPEECH_MODEL_NOT_DOWNLOADED_REASON = (
-    "audio (the speech model is not downloaded: download it once with the mic "
-    "button in the chat, or set net_mode=allow)")
+    "audio (the speech model is not downloaded: download it once in Settings "
+    "under Voice, or with the mic button in the chat)")
 DESCRIPTION_CUT_NOTE = "[description cut short: the vision model's output limit was reached]"
 _ARCHIVE_SUFFIXES = {".zip", ".tar", ".gz", ".bz2", ".xz", ".tgz", ".tbz", ".txz"}
 

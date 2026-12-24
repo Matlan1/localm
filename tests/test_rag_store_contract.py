@@ -1369,6 +1369,7 @@ COLLECTION_METHODS = {
     'is_confined_to': ('function', "(self, key_roots: 'list') -> 'bool'"),
     'left_out': ('function', "(self) -> 'dict'"),
     'load_and_maybe_backfill': ('classmethod', "(name: 'str', base: 'Optional[Path]' = None) -> 'Collection'"),
+    'look': ('function', "(self, *, policy: 'Optional[dict]' = None, on_progress: 'Optional[ProgressFn]' = None) -> 'dict'"),
     'peek_detail': ('classmethod', "(name: 'str', base: 'Optional[Path]' = None) -> 'Optional[dict]'"),
     'peek_stats': ('classmethod', "(name: 'str', base: 'Optional[Path]' = None) -> 'Optional[dict]'"),
     'query': ('function', "(self, text: 'str', k: 'int' = 4, embed_fn: 'Optional[EmbedFn]' = None, *, relevant_only: 'bool' = False, rerank_fn: 'Optional[RerankFn]' = None, rerank_candidates: 'int' = 20, rerank_min_score: 'Optional[float]' = None, rerank_lean_score: 'Optional[float]' = None, context: 'Optional[str]' = None) -> 'list[dict]'"),

@@ -2163,10 +2163,10 @@ export function createJobLog(pre, maxLines = JOB_LOG_MAX_LINES) {
 
 /** streamJob(*jobId*) into the element *pre* through createJobLog, flushed
  *  when the job ends. Resolves with streamJob's end event. */
-export async function streamJobToLog(jobId, pre) {
+export async function streamJobToLog(jobId, pre, onEvent) {
   const log = createJobLog(pre);
   try {
-    return await streamJob(jobId, log.line, log.progress);
+    return await streamJob(jobId, log.line, log.progress, null, onEvent);
   } finally {
     log.flush();
   }
@@ -2393,7 +2393,7 @@ export function confirmDanger(title, message, confirmLabel, onConfirm) {
  *  confirmed, false if cancelled OR dismissed via the shared modal chrome
  *  (x / Escape) - same polling pattern as promptText above, since those
  *  handlers are not ours. */
-export function confirmDangerAsync(title, message, confirmLabel) {
+export function confirmDangerAsync(title, message, confirmLabel, okClass = "btn-secondary btn-danger") {
   return new Promise((resolve) => {
     let settled = false;
     let watch = null;
@@ -2409,7 +2409,7 @@ export function confirmDangerAsync(title, message, confirmLabel) {
       const row = el("div", "actions");
       const cancel = el("button", "btn-secondary", t("common.modal.cancel"));
       cancel.onclick = () => finish(false);
-      const ok = el("button", "btn-secondary btn-danger", confirmLabel);
+      const ok = el("button", okClass, confirmLabel);
       ok.onclick = () => finish(true);
       row.appendChild(cancel);
       row.appendChild(ok);

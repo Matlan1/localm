@@ -134,18 +134,24 @@ file it leads to. Once in, it is kept up to date by a re-sync like
 any other document. One that turns up later is listed, never added by itself,
 also in a folder you added with all its key files.
 
+- **Knowledge page:** after an add, a line under the log names the files left out,
+  with a button to add them all. **Info** on the collection lists them: add one,
+  a folder or all, and see what was left out for other reasons. **Look again**
+  brings the list up to date and indexes nothing.
 - **Terminal:** `localm rag add` prints the names. `--key-files` adds them all;
   a file you name is added without it. `localm rag docs NAME --left-out` prints
   the list again, with everything else that was left out and why.
 - **API:** the owner's `GET /api/rag/collections/{name}` carries `left_out`.
-  `.../add` takes the ones named in `paths`, and with `key_files` all of them.
+  `.../add` takes the ones named in `paths`, and with `key_files` all of them;
+  `.../look` brings `left_out` up to date.
 
 Archives (`.zip`, `.tar` and the like) follow the same rule: naming an archive
 does not name the key files inside it. They are listed with the archive, name it
 with `--key-files` (`key_files`) to add them all, and
 adding them leaves what is already indexed from it as it is. Ones in a folder of the
 archive that localm skips (`.config`, `node_modules`) are not listed. localm does not keep an uploaded archive, so
-its key files are added by uploading it again with `key_files`.
+its key files are added by uploading it again with `key_files`; the page does that
+by itself, or asks for the file when it was opened after the upload.
 
 Only the owner can add such files. Any other API key is refused one it names, and
 never gets one out of a folder or an archive, and its adds, repairs and re-syncs
