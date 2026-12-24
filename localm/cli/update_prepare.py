@@ -148,6 +148,8 @@ def _prepare_runtime(root: Path, update_id: str, plan: dict, out: dict, say: Say
                 staged, backend, built, plan["target"], plan["pins"], after=True):
             raise PrepareFailed(f"setup-llama provided the {sl._provisioned_backend(staged)} "
                                 f"runtime {built}, not {backend} {plan['target']}")
+        if plan.get("foreign"):
+            out["notes"].append(plan["note"])
         return part
     job.discard(folder, update_id)
     if code != sl.BUILD_UNUSABLE_EXIT:

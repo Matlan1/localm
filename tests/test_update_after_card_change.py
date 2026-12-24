@@ -179,6 +179,16 @@ def test_an_update_whose_new_and_old_runtime_do_not_load_is_still_refused(prepar
         prepare(_plan(away=True), {"cpu": False, "cuda": False})
 
 
+def test_an_update_says_that_it_exchanged_the_runtime(prepare, monkeypatch):
+    monkeypatch.setattr(sl, "_provisioned_backend", lambda folder: "vulkan")
+    monkeypatch.setattr(sl, "_provisioned_build", lambda folder: "b2")
+    monkeypatch.setattr(updater_runtime, "_is_current", lambda *a, **kw: True)
+    plan = _plan(backend="vulkan", replaces="cuda", foreign="b3", note="moves the runtime")
+    part, out, _fetched = prepare(plan, {}, code=0)
+    assert (part["backend"], part["to"], out["notes"], out["kept"]) == (
+        "vulkan", "b2", ["moves the runtime"], [])
+
+
 def test_a_fitting_build_that_does_not_work_leaves_the_installed_one(prepare):
     plan = _plan(backend="vulkan", target="b2", replaces="cuda", foreign="b3")
     part, out, fetched = prepare(plan, {"vulkan": False})
