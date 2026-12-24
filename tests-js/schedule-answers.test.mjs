@@ -92,7 +92,8 @@ async function settings(data, ...choices) {
       : { ...data, folders: data.folders.filter((f) => f.folder !== body.folder || body.choice) }));
   for (const choice of choices) window.noteGeneralAnswer(choice);
   const box = window.buildScheduleAnswers();
-  window.document.body.appendChild(box);
+  const field = window.document.body.appendChild(window.document.createElement("div"));
+  field.append(window.document.createElement("select"), box);
   await settle();
   const press = async (text) => {
     [...box.querySelectorAll("button")].find((b) => b.textContent === text).click();
@@ -114,6 +115,7 @@ test("Settings lists the folders with their own answer; each can be changed or d
   await press("Use the general answer");
   assert.deepEqual(sent.map((s) => s[2]), [{ folder: "D:\\shop", choice: "ask" }, { folder: "D:\\shop", choice: null }]);
   assert.equal(box.querySelectorAll(".sched-path").length, 2);
+  assert.equal(box.ownerDocument.activeElement, box.querySelector("summary"));
 });
 
 test("moving with the arrow keys keeps nothing until the person is done", async () => {
@@ -159,6 +161,7 @@ test("answers that cannot be read are said, and nothing shows to who may not see
   assert.deepEqual(damaged.sent, [], "never by itself");
   await damaged.press("Discard them");
   assert.deepEqual(damaged.sent.map((s) => s.slice(0, 2)), [["POST", "/api/coder/schedule-choices/discard"]]);
+  assert.equal(damaged.box.ownerDocument.activeElement, damaged.box.parentElement.querySelector("select"));
   assert.equal((await settings({ detail: "Owner only" })).box.textContent, "");
 });
 

@@ -111,6 +111,8 @@ export function noteGeneralAnswer(choice) { if (choice) scheduleOfferOff = choic
 export function buildScheduleAnswers() {
   const box = el("div", "sched-answers");
   let sent = Promise.resolve();
+  // The button that was pressed is gone after a redraw.
+  const focus = () => (box.querySelector("summary") || box.parentElement?.querySelector("select"))?.focus();
   const draw = (data) => {
     box.textContent = "";
     if (scheduleOfferOff && data.on) {
@@ -119,7 +121,7 @@ export function buildScheduleAnswers() {
       const leave = el("button", "btn-secondary", t("settings.schedules.leave"));
       off.onclick = () => change(scheduleRequest(`${SCHEDULES_URL}/turn-off`, "POST"),
         () => { scheduleOfferOff = false; });
-      leave.onclick = () => { scheduleOfferOff = false; row.remove(); };
+      leave.onclick = () => { scheduleOfferOff = false; row.remove(); focus(); };
       row.append(el("span", "", tn("settings.schedules.on", data.on)), off, leave);
       box.appendChild(row);
     }
@@ -136,8 +138,7 @@ export function buildScheduleAnswers() {
     for (const { folder, choice, state } of data.folders) {
       const row = el("div", "buttons sched-folder");
       const general = el("button", "btn-secondary", t("settings.schedules.general"));
-      general.onclick = () => change(sent.catch(() => {}).then(() => keepScheduleAnswer(null, folder)),
-        () => setTimeout(() => (box.querySelector("summary") || box.closest(".card")?.querySelector("select"))?.focus()));
+      general.onclick = () => change(sent.catch(() => {}).then(() => keepScheduleAnswer(null, folder)));
       row.appendChild(el("span", "sched-path", folder));
       if (state === "ok") {
         row.appendChild(folderSelect(folder, choice));
@@ -184,6 +185,7 @@ export function buildScheduleAnswers() {
       const data = await sent;
       then();
       draw(data);
+      focus();
     } catch (e) {
       toast(t("coder.schedule.saveFailed", { error: e.message }), true);
       load();
