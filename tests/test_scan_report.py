@@ -766,6 +766,51 @@ def test_a_milder_finding_does_not_replace_a_serious_one_that_was_not_checked_ag
     assert _again(monkeypatch, "bad").page["kind"] == "clean"
 
 
+@pytest.mark.parametrize("skipped, new, stays", [
+    (SKIP_NO_LLAMA, [], True), (SKIP_BAD_LLAMA, [], True), (SKIP_OLD_LLAMA, [], True),
+    (SKIP_NO_TRANSFORMERS, [], True), (SKIP_OLD_TRANSFORMERS, [], True),
+    (SKIP_UNUSED, [Finding("url", "medium", "a web address")], True), (SKIP_UNUSED, [], False), (None, [], False)])
+def test_a_finding_of_the_loader_stays_when_the_loader_was_not_asked(tmp_path, monkeypatch, loader_accepts, skipped, new, stays):
+    path = write_gguf(tmp_path / "m.gguf", basic_tensors())
+    _register("m", path)
+    unread = Finding("gguf-unread-tensors", "high", "tensors nothing uses")
+    model_scan._store(["m"], load_registry(), model_scan.result_record(
+        ScanReport(path="x", findings=[HIGH, unread]), model_scan.file_stamp(path)))
+    _again(monkeypatch, "m", findings=list(new), **({"skipped": [skipped], "not_judged": ["not asked"]} if skipped else {}))
+    now = load_registry()["m"]
+    codes = {f["code"] for f in now["integrity"]["findings"]}
+    assert ("gguf-unread-tensors" in codes) is stays and HIGH.code not in codes
+    assert model_scan.integrity_state(now, path)[0] == "fresh"
+
+
+def test_a_kept_finding_is_named_in_the_terminal(tmp_path, monkeypatch, loader_accepts, capsys):
+    _path, found = _flagged(tmp_path)
+    monkeypatch.setattr(model_scan, "scan_model_path", lambda p, progress=None: ScanReport(path=str(p), incomplete=["it stopped"]))
+    make_console_wide_and_plain(monkeypatch)
+    model_scan.scan_registered(["bad"], use_stored=False,
+                               on_result=lambda name, p, report, rec: model_scan.print_report(name, rec, report=report))
+    out = capsys.readouterr().out
+    assert "1 problem(s)" in out and found["findings"][0]["message"] in out
+
+
+def test_an_unfinished_scan_of_one_name_does_not_lose_the_finding_of_another(tmp_path, monkeypatch, loader_accepts):
+    path, found = _flagged(tmp_path)
+    update_registry(lambda reg: reg["bad"]["integrity"].update(loader="an older one"))
+    _register("b", path)
+    unfinished = model_scan.result_record(ScanReport(path="x", incomplete=["it stopped"]), model_scan.file_stamp(path))
+    model_scan._store(["b"], load_registry(), unfinished)
+    _register("z", write_gguf(tmp_path / "z.gguf", basic_tensors()))
+    assert diagnostics.check_model_integrity(again="z").findings[0].status == "fail"
+
+    def _stopped(*a, **k):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(model_scan, "scan_model_path", _stopped)
+    with pytest.raises(KeyboardInterrupt):
+        diagnostics.check_model_integrity(again="b")
+    assert load_registry()["bad"]["integrity"]["findings"] == found["findings"]
+    assert _again(monkeypatch, "b", incomplete=["it stopped"]).status == "fail"
+
+
 def test_kept_findings_keep_their_number(tmp_path, monkeypatch, loader_accepts):
     path = write_gguf(tmp_path / "m.gguf", basic_tensors())
     _register("m", path)

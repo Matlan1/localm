@@ -29,7 +29,8 @@ from .gguf import (PRISMML_TYPES, _fmt_bytes, _starts_with_gguf_magic, scan_gguf
                    split_gguf_parts)
 from .gguf_dead_bytes import NO_RULE
 from .template_lint import (LINT_MAX_TEMPLATES, SCANNER_VERSION, SEVERITY_HIGH, SEVERITY_MEDIUM,
-                            SKIP_BAD_LLAMA, SKIP_FORMAT, SKIP_NO_TRANSFORMERS, SKIP_UNUSED,
+                            SKIP_BAD_LLAMA, SKIP_FORMAT, SKIP_NO_LLAMA, SKIP_NO_TRANSFORMERS,
+                            SKIP_OLD_LLAMA, SKIP_OLD_TRANSFORMERS, SKIP_UNUSED,
                             VERDICT_CLEAN, VERDICT_FINDINGS, VERDICT_INCOMPLETE,
                             VERDICT_PARTIAL, Finding, ScanReport, exception_reason, lint_all_into)
 from .weight_scan import (PICKLE_SUFFIXES, SAFETENSORS_SUFFIXES, scan_checkpoint,
@@ -43,6 +44,11 @@ ACK_KEY = "integrity_ack"
 VERDICT_PENDING = "pending"
 _VERDICTS = frozenset({VERDICT_CLEAN, VERDICT_FINDINGS, VERDICT_INCOMPLETE,
                        VERDICT_PARTIAL, VERDICT_PENDING})
+
+# The findings a loader's answer makes, and the ``skipped`` codes for a loader that gave none.
+_LOADER_FINDINGS = frozenset({"gguf-unread-tensors", "hf-unread-tensors"})
+_LOADER_NOT_ASKED = frozenset({SKIP_NO_LLAMA, SKIP_BAD_LLAMA, SKIP_OLD_LLAMA, SKIP_OLD_TRANSFORMERS,
+                               SKIP_NO_TRANSFORMERS})
 
 # States of a stored record (``integrity_state``).
 STATE_FRESH = "fresh"
@@ -925,10 +931,12 @@ def names_to_scan_again(name: str) -> list:
 
 
 def _stored(registry: dict, names: list, path: Path) -> Optional[dict]:
-    """The stored result of the file *path* with the registered *names*: a current one before
-    an ``outdated`` one, then one with findings before the others."""
+    """The stored result of the file *path* with the registered *names*: a current one with
+    findings, else a current clean one, else an ``outdated`` one with findings, else any."""
+    first = {(False, VERDICT_FINDINGS): 0, (False, VERDICT_CLEAN): 1, (True, VERDICT_FINDINGS): 2}
     results = [r for n in names if (r := stored_result(registry.get(n), path)) is not None]
-    return min(results, default=None, key=lambda r: (bool(r.get("outdated")), r["verdict"] != VERDICT_FINDINGS))
+    return min(results, default=None, key=lambda r: first.get(
+        (bool(r.get("outdated")), r["verdict"]), 3 + bool(r.get("outdated"))))
 
 
 def _with_acknowledgement(registry: dict, names: list, path: Path, rec: dict) -> dict:
@@ -940,16 +948,23 @@ def _with_acknowledgement(registry: dict, names: list, path: Path, rec: dict) ->
     return rec
 
 
-def _keep_findings(rec: dict, old: dict) -> dict:
-    """The result *rec* of a scan that could not check everything, with the findings of *old*
-    that it lacks."""
-    own = [(f["code"], f["message"]) for f in rec["findings"]]
-    lacks = [f for f in old["findings"] if (f["code"], f["message"]) not in own]
-    findings = lacks + rec["findings"]
-    more = max(old["finding_count"] - len(old["findings"]), rec["finding_count"] - len(rec["findings"]))
-    return {**rec, "verdict": VERDICT_FINDINGS, "findings": findings[:_STORED_FINDINGS],
-            "severity": SEVERITY_HIGH if SEVERITY_HIGH in (rec["severity"], old["severity"]) else SEVERITY_MEDIUM,
-            "finding_count": len(findings) + more, "codes": sorted(_record_codes(rec) | _record_codes(old))}
+def _keep_findings(report: ScanReport, old: dict) -> dict:
+    """Puts back into *report* the findings of the stored result *old* that it lacks and whose
+    check was not made this time: all of them when the scan is incomplete, those about weights
+    nothing uses when their loader could not be asked. Returns what the record on *report* has
+    to say about the findings that *old* counts but does not list."""
+    asked = not _LOADER_NOT_ASKED.intersection(report.skipped) and not (
+        report.findings and SKIP_UNUSED in report.skipped)
+    if asked and not report.incomplete:
+        return {}
+    codes = _record_codes(old) if report.incomplete else _record_codes(old) & _LOADER_FINDINGS
+    own = [(f.code, f.message) for f in report.findings]
+    report.findings[:0] = [Finding(f["code"], f.get("severity") or SEVERITY_HIGH, f["message"]) for f in old["findings"]
+                           if f["code"] in codes and (f["code"], f["message"]) not in own]
+    more = old["finding_count"] - len(old["findings"])
+    if not more or not report.incomplete:
+        return {}
+    return {"finding_count": len(report.findings) + more, "codes": sorted(codes | {f.code for f in report.findings})}
 
 
 def scan_registered(names: Optional[Iterable[str]] = None, *,
@@ -973,8 +988,8 @@ def scan_registered(names: Optional[Iterable[str]] = None, *,
     (``acknowledgement``) carries ``"acknowledged"`` (when) in what is passed and
     returned, never in what is stored. Entries whose path is missing or not scannable are
     skipped. While a path is read, a stored result with findings stays in place, and its
-    findings stay when the new scan of the unchanged files could not check everything. A
-    failure to store a result is logged at WARNING and the result is still returned."""
+    findings stay when the new scan of the unchanged files did not make their check
+    (``_keep_findings``). A failure to store a result is logged at WARNING and the result is still returned."""
     from localm.config import load_registry
     reg = load_registry()
     out = []
@@ -986,10 +1001,8 @@ def scan_registered(names: Optional[Iterable[str]] = None, *,
             out.append((entry_names, p, _with_acknowledgement(reg, entry_names, p, _stored(reg, entry_names, p) or {})))
             continue
         if use_stored:
-            for n in entry_names:
-                rec = stored_result(reg.get(n), p)
-                if rec is not None and not rec.get("outdated"):
-                    break
+            rec = _stored(reg, entry_names, p)
+            if rec is not None and rec.get("outdated"):
                 rec = None
             if rec is not None and (bare := [n for n in entry_names if stored_result(reg.get(n), p) is None]):
                 _store_or_warn(bare, reg, rec)
@@ -1015,9 +1028,8 @@ def scan_registered(names: Optional[Iterable[str]] = None, *,
             if not stamp_current(p, before):
                 old = None
                 report.incomplete.append("the file changed while it was scanned; scan it again")
-            rec = result_record(report, before)
-            if old is not None and report.incomplete:
-                rec = _keep_findings(rec, old)
+            kept = _keep_findings(report, old) if old is not None else {}
+            rec = {**result_record(report, before), **kept}
             _store_or_warn(entry_names, reg, rec)
         rec = _with_acknowledgement(reg, entry_names, p, rec)
         if on_result is not None:
