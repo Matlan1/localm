@@ -288,14 +288,9 @@ def _pypi_latest(package: str) -> tuple[str, _dt.datetime | None]:
     return version, stamp
 
 
-def _version_key(text: str) -> tuple[int, ...]:
-    """The release number at the start of *text* without trailing zeros: "0.24.0" and
-    "0.24" compare equal. Empty when there is none."""
-    m = re.match(r"\d+(?:\.\d+)*", text.strip())
-    parts = [int(p) for p in m.group(0).split(".")] if m else []
-    while parts and parts[-1] == 0:
-        parts.pop()
-    return tuple(parts)
+def _bound_key(text: str) -> tuple[int, ...] | None:
+    """The comparable key of a version bound such as "1", "0.24.0" or "3.13"."""
+    return _semver_key(text if "." in text else f"{text}.0")
 
 
 def _pypi_limit(holder: str, package: str) -> tuple[str, str]:
@@ -668,7 +663,7 @@ def _python_limit(package: str) -> str:
         raise LocalReadError("pyproject.toml: no upper bound in requires-python")
     info = _get_json(f"https://pypi.org/pypi/{package}/json")["info"]
     needs = re.search(r">=\s*([\d.]+)", info.get("requires_python") or "")
-    return needs.group(1) if needs and _version_key(needs.group(1)) >= _version_key(ours.group(1)) else ""
+    return needs.group(1) if needs and _bound_key(needs.group(1)) >= _bound_key(ours.group(1)) else ""
 
 
 def _check_held(package: str, holders: tuple[str, ...]):
@@ -682,7 +677,7 @@ def _check_held(package: str, holders: tuple[str, ...]):
             if not m:
                 raise LocalReadError(f"uv.lock: no {package} entry found")
             pinned, (latest, stamp) = m.group(1), _pypi_latest(package)
-            if _version_key(latest) <= _version_key(pinned):
+            if _bound_key(latest) <= _bound_key(pinned):
                 return Row(name=name, status=CURRENT, pinned=pinned, latest=latest, days=0,
                            advancer=advancer, group=group)
             limits = [(h, *_pypi_limit(h, package)) for h in holders if h != "python"]
@@ -690,7 +685,7 @@ def _check_held(package: str, holders: tuple[str, ...]):
         except FetchError as e:
             return _unknown(name, group, advancer, e)
         why = [f"{h} {v} requires {package}<{below}" for h, v, below in limits
-               if below and _version_key(latest) >= _version_key(below)]
+               if below and _bound_key(latest) >= _bound_key(below)]
         why += [f"{package} {latest} needs Python {python}"] if python else []
         return Row(name=name, status=BLOCKED if why else STALE, pinned=pinned, latest=latest,
                    days=(now - stamp).days if stamp else None, advancer=advancer, group=group,
