@@ -94,6 +94,9 @@ for (const lang of Object.keys(LANGS)) {
       }
     }
     assert.equal(p.failureText(["pip exited 1"]), p.t("why.other", { any: "pip exited 1." }));
+    for (const outside of ["it reports 3 errors", "a, b and 3 more"]) {
+      assert.equal(p.failureText([outside]), p.t("why.other", { any: `${outside}.` }));
+    }
     assert.equal(p.failureText([]), "");
     for (const word of ["failed", "cancelled"]) assert.equal(p.jobStatusWord(word), p.t(`jobLog.status.${word}`));
   });

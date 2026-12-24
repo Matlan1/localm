@@ -542,21 +542,16 @@ export const REMEDIES = {
     { "to": "load.osPackageName", "says": [
       "{package} - on Debian/Ubuntu: sudo apt install {any}",
       "{package} - on Debian/Ubuntu: sudo apt install {any} (or your GPU vendor's Vulkan ICD/driver package)"] },
-    { "to": "load.notStarted", "says": ["could not run setup-llama", "could not run its update"] },
     { "to": "load.notInstalled", "says": ["{files} not installed at {path}"] },
-    { "to": "load.heldBy", "says": ["the runtime is in use by {any}"] },
+    { "to": "load.brokenMore", "says": ["; The package {package}: files of it are lost or changed ({any} and {count} more). Install {name} {version} again",
+      "The package {package}: files of it are lost or changed ({any} and {count} more). Install {name} {version} again"] },
     { "to": "load.brokenPackage", "says": ["; The package {package}: files of it are lost or changed ({any}). Install {name} {version} again",
       "The package {package}: files of it are lost or changed ({any}). Install {name} {version} again"] },
     { "to": "load.notComplete", "says": [".; These Python packages are not complete", "; These Python packages are not complete", "These Python packages are not complete"] },
     { "to": "load.notAgain", "says": ["{package} {version} could not be installed again"] },
     { "to": "load.noNetwork", "says": ["They could not be fetched, because localm may not use the network"] },
     { "to": "load.needsNetwork", "says": ["It needs the network"] },
-    { "to": "load.more", "says": ["and {count} more"] },
-    { "to": "load.differs", "says": ["it still differs: updates the {any}", "it still differs"] },
-    { "to": "load.notFinished", "says": [
-      "setup-llama installed the {any} runtime instead of {path}", "setup-llama installed {any}, not {path}", "the replacement was interrupted",
-      "it reports {any}", "the installed uv reports {any}, not {path}", "could not swap in the new uv", "these are no packages", "{program} is not a Python environment any more",
-      "{program} exited {count}"] },
+    { "to": "load.notFinished", "says": ["these are no packages", "{program} is not a Python environment any more"] },
     { "to": "load.notTested", "says": ["the load test of the runtime could not be run"] },
     { "to": "load.notForThis", "says": ["runtime loaded but registered no compute backends (\"no backends are loaded\") - this build does not fit this machine"] },
     { "to": "load.noModel", "says": ["the runtime loaded but could not run a model"] },
@@ -570,6 +565,12 @@ export const REMEDIES = {
     { "to": "load.otherVersion", "says": ["the runtime does not match this build's struct layout"] }
   ],
   "parts": [
+    { "to": "load.heldBy", "says": ["the runtime is in use by {any}"] },
+    { "to": "load.differs", "says": ["it still differs: updates the {any}", "it still differs"] },
+    { "to": "load.notStarted", "says": ["could not run setup-llama", "could not run its update"] },
+    { "to": "load.notFinished", "says": [
+      "setup-llama installed the {any} runtime instead of {path}", "setup-llama installed {any}, not {path}", "the replacement was interrupted", "it reports {any}",
+      "the installed uv reports {any}, not {path}", "could not swap in the new uv", "{program} exited {count}"] },
     { "to": "remedy.runtimeBackend", "may": "settings", "says": [
       " (to update the runtime: localm setup-llama --backend {backend} --force)", " (to install it: localm setup-llama --backend {backend} --force)",
       "; to try it again: localm setup-llama --backend {backend} --force", "; to update it: localm setup-llama --backend {backend} --force",
