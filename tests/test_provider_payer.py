@@ -314,3 +314,19 @@ def test_a_job_reviewed_on_the_owners_key_is_not_run_or_edited_by_others(
     assert spends_owner_key(job(allow_shell=False), {"allow_shell": True}) is True
     _, key_hash = _made("k", ["coder:full"])
     assert spends_owner_key(job(owner=key_hash)) is False
+
+
+def test_an_admin_key_without_the_permission_cannot_switch_the_cloud_reviewer_on(home):
+    from localm.config import load_config
+    from localm.inference.http_server import create_app
+    without, _ = _made("a", ["admin"])
+    wanted = {"coder_review": True, "coder_reviewer": "anthropic"}
+    with TestClient(create_app(None)) as client:
+        r = client.patch("/v1/config", headers=_h(without), json=wanted)
+        assert r.status_code == 403, r.text
+        assert load_config().get("coder_reviewer") != "anthropic"
+        r = client.patch("/v1/config", headers=_h(without),
+                         json={"coder_reviewer": ""})
+        assert r.status_code == 200, r.text
+        r = client.patch("/v1/config", headers=_h(OWNER_KEY), json=wanted)
+        assert r.status_code == 200, r.text

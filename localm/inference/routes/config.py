@@ -330,6 +330,19 @@ def register(app: FastAPI, ctx) -> None:
             raise HTTPException(400, str(e)) from e
         from localm.config import load_config as _stored_cfg
         stored_now = await run_in_threadpool(_stored_cfg)
+        # Switching the cloud reviewer on, or changing it while it is on,
+        # spends the owner's key in the owner's runs.
+        after = {**stored_now, **validated}
+        if (any(k in validated and validated[k] != stored_now.get(k) for k in
+                ("coder_review", "coder_reviewer", "coder_reviewer_model"))
+                and after.get("coder_review")
+                and str(after.get("coder_reviewer") or "").strip().lower()
+                in ("openai", "anthropic")
+                and not await run_in_threadpool(_hs.caller_may_use_owner_keys, request)):
+            raise HTTPException(
+                403, "A Claude or OpenAI reviewer is billed to the owner, so this "
+                     "key may not set one up.")
+
         def _checked():
             from localm.config import withheld_owner_keys
             with withheld_owner_keys(not _hs.caller_may_use_owner_keys(request)):

@@ -98,11 +98,13 @@ class SavedKey:
         if not self.payer.may_use_owner_keys():
             return (f"Type one for this session. The owner has not allowed this "
                     f"key to use their {label} API key.")
-        unreadable = self.source() == "unreadable"
+        source = self.source()
+        unreadable = source == "unreadable"
         if not self.payer.is_owner():
-            return ("Type one for this session. The owner's saved keys cannot be "
-                    "read." if unreadable else
-                    "Type one for this session. The owner has none saved either.")
+            why = ("The owner's saved keys cannot be read." if unreadable else
+                   "The owner has none saved either." if source is None else
+                   "The owner's key was not accepted.")
+            return f"Type one for this session. {why}"
         if unreadable:
             fix = ("type a key for this session" if self.payer.page
                    else f"set the {variable} environment variable")
@@ -117,13 +119,14 @@ class SavedKey:
 
 
 def in_payers_environment(method):
-    """Run the Agent method *method* with the server's provider variables left
-    out of every program it starts, when that agent's payer may not use the
-    owner's keys."""
+    """Run *method* with the server's provider variables left out of every
+    program it starts, when the agent's payer may not use the owner's keys. The
+    first argument is the Agent, or an object whose ``agent`` is."""
     @wraps(method)
     def run(self, *args, **kwargs):
         from localm.config import withheld_owner_keys
-        with withheld_owner_keys(getattr(self, "_provider_env_withheld", False)):
+        agent = getattr(self, "agent", self)
+        with withheld_owner_keys(getattr(agent, "_provider_env_withheld", False)):
             return method(self, *args, **kwargs)
     return run
 

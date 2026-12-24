@@ -322,8 +322,8 @@
           <input type="text" id="setup-backend-url" placeholder="http://127.0.0.1:11434/v1" spellcheck="false">
         </div>
         <div id="setup-backend-key-wrap" style="display:none">
-          <label for="setup-backend-key" title="Held for this session only and never written to disk. Leave blank to use OPENAI_API_KEY / ANTHROPIC_API_KEY from the environment." data-i18n-title="coder.setup.backendKeyTitle" data-i18n="coder.setup.backendKeyLabel">API key (this session only, never saved)</label>
-          <input type="password" id="setup-backend-key" placeholder="from the environment if blank" spellcheck="false" autocomplete="off" data-i18n-placeholder="coder.setup.backendKeyPlaceholder">
+          <label for="setup-backend-key" title="Held for this session only and never written to disk. Blank uses the saved key, then the environment variable, if this LocaLM key may use them." data-i18n-title="coder.setup.backendKeyTitle" data-i18n="coder.setup.backendKeyLabel">API key (this session only, never saved)</label>
+          <input type="password" id="setup-backend-key" placeholder="saved key if blank" spellcheck="false" autocomplete="off" data-i18n-placeholder="coder.setup.backendKeyPlaceholder">
         </div>
         <!-- The consequence of the choice, shown ON SELECT and kept visible.
              Not a tooltip: hover does not exist on touch, and Companion means
@@ -1126,7 +1126,7 @@
               </label>
               <label class="key-owner-keys"><input type="checkbox" id="key-owner-keys">
                 <span data-i18n="settings.keys.ownerKeysLabel">May use my Claude and OpenAI keys</span></label>
-              <div class="sub" data-i18n="settings.keys.ownerKeysHelp">Off: the holder types their own Claude or OpenAI key. On: it may also spend yours. A key with shell access can read your saved keys either way.</div>
+              <div class="sub" data-i18n="settings.keys.ownerKeysHelp">For keys with coder (full) or admin; other keys always use this localm. Off: the holder types their own Claude or OpenAI key. On: it may also spend yours. Such a key can read your saved keys either way.</div>
               <div class="actions">
                 <button class="btn-secondary" id="key-create" data-i18n="settings.keys.createButton">Create &amp; show QR</button>
               </div>

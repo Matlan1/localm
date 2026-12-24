@@ -272,15 +272,15 @@ def start_recovery(complete: Callable[[str], str],
                    paid: bool = False) -> Optional[threading.Thread]:
     """Distil the pending lessons on a daemon thread, the first time this is
     called in the process; None on every later call or when none is pending.
-    A call with *paid* True distils *payer*'s own lessons only and does not
-    count as that first time (see ``recover``).
+    With *paid* True that run distils *payer*'s own lessons only (see
+    ``recover``); the others stay for a later start.
     *complete* is the model call, *abandoned* ends the work when the process
     stops. The caller registers the thread so a stop can wait for it."""
     global _recovery_started
     with _recovery_lock:
         if _recovery_started:
             return None
-        _recovery_started = not paid
+        _recovery_started = True
     try:
         if not any(pending_root().glob(f"*{_SUFFIX}")):
             return None

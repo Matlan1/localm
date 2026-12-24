@@ -352,7 +352,7 @@ def reviewer_for_agent(agent_backend, mode, restricted: bool, force: bool = Fals
                     "privacy mode: skipping the cloud reviewer "
                     f"('{low}') and reviewing with the local model instead.")
                 return _local_same_model()
-            from .providers import saved_key
+            from .providers import PROVIDERS, saved_key
             from .backends.http import (
                 ANTHROPIC_BASE_URL,
                 OPENAI_BASE_URL,
@@ -370,9 +370,13 @@ def reviewer_for_agent(agent_backend, mode, restricted: bool, force: bool = Fals
                        else make_anthropic_backend)
             key = None if payer is None else saved_key(low, payer)
             if key is None or not key():
-                why = (f"the {low} reviewer is not available to this run."
-                       if key is None else key.advice())
-                print_warning(f"{why} Reviewing with the local model instead.")
+                label = PROVIDERS[low].label
+                why = ("this run has no payer" if payer is None
+                       else f"this key may not use the owner's {label} API key"
+                       if not payer.may_use_owner_keys()
+                       else f"no {label} API key is saved or set")
+                print_warning(f"The {label} reviewer was skipped: {why}. "
+                              "Reviewing with the local model instead.")
                 return _local_same_model()
             b = factory(model=rmodel or None, pinned=True,
                         gate_mode=_gate_mode(mode), api_key=key)

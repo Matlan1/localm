@@ -43,6 +43,7 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError as _FuturesTimeo
 from pathlib import Path
 from typing import Any, Optional
 
+from ..providers import in_payers_environment
 from .. import child_limit
 from .. import delegated as _delegated
 from ..confirm import invoke_confirm
@@ -428,6 +429,7 @@ def _child_backend(backend: Any, model: Any) -> tuple:
     return child, detail
 
 
+@in_payers_environment
 def _run_one_child(parent: Any, spec: dict, child_cwd: Path, branch: str,
                    max_turns: int, outcome: _ChildOutcome) -> None:
     """Run one child agent to completion inside its own worktree.

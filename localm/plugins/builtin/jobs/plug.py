@@ -499,7 +499,9 @@ async def update_job(job_id: str, req: JobUpdate, request: Request,
     if getattr(job, "allow_shell", False) and not can_shell:
         raise HTTPException(
             403, "editing a shell-enabled job needs the owner key or a coder:full key.")
-    await run_in_threadpool(_check_owner_spending, job, request, changes)
+    # Pausing a job or taking its shell away spends nothing.
+    if not (set(changes) <= {"enabled", "allow_shell"} and not any(changes.values())):
+        await run_in_threadpool(_check_owner_spending, job, request, changes)
     # PUT is the second write path into `model` (and `cwd`) and needs the same
     # gates as POST, or the create-time checks are simply routed around with an
     # update.

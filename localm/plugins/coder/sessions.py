@@ -32,6 +32,7 @@ from .diffutil import (
 )
 from .agent.checkpoint import STATE_FINISHED, checkpoint_state, register_live_checkpoint_ids
 from .agent.persistence import drop_created_and_deleted
+from .providers import in_payers_environment
 from .parser import results_follow, strip_calls_made
 from .verify import VerifyCommand as _VerifyCommand, command_text as _verify_text
 
@@ -934,6 +935,7 @@ class CoderSession:
                 pass
         return scope
 
+    @in_payers_environment
     def set_verify(self, command: Optional[str], *, detect: bool = False):
         """Set, re-detect, or turn off the exit-code oracle (the REPL's /verify).
 
@@ -964,6 +966,7 @@ class CoderSession:
                               if new is None and detect else None)
         return new
 
+    @in_payers_environment
     def set_cwd(self, cwd: Path) -> bool:
         """Move a live session to another project directory (the REPL's /cd).
 

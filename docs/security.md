@@ -293,10 +293,13 @@ localm process's own permissions rather than a sandbox:
   server bound to loopback; a plugin's routes must sit under `/api/` or `/v1/`.
 - **Your Claude and OpenAI keys** (saved, or `ANTHROPIC_API_KEY` / `OPENAI_API_KEY`) are used only by the owner and by a key
   created with that permission ("May use my Claude and OpenAI keys", or `localm key create --allow-owner-provider-keys`).
-  For any other key, the programs its coder session starts do not get those variables, it types its own provider key,
-  and it cannot drive your Claude or OpenAI sessions or run your jobs that one of them reviews, `admin` keys included.
+  For any other key, the commands, checks, hooks and MCP servers its coder session starts do not get those variables, and
+  it cannot work in a Claude or OpenAI session someone else opened or run your jobs that one of them reviews, `admin`
+  keys included. Only a `coder:full` or `admin` key can use Claude or OpenAI at all, so without the permission it types
+  its own provider key.
   The permission cannot be changed later. It is no wall against a key with shell access (`coder:full`, `admin`):
   its commands run as your account and can read your saved keys.
+  It does not change what a plain `coder` key can do: that key always uses this localm.
 - **`config:write` / `plugins:admin` / `keys:admin` / `coder:full` / `admin`**
   are privileged and are never granted implicitly: a `POST /v1/keys` call made
   with the owner key (or a key holding `admin`), or `localm key create --allow-privileged` from this

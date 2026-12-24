@@ -394,7 +394,8 @@ def _bind_session(request: Request, session_id: str) -> None:
     caller may touch (404 for an unknown id or another principal's session) and
     hands it to the handler as ``request.state.coder_session``."""
     session = _get_session(request, session_id)
-    # A GET, a stop or ending the session spends nothing.
+    # A GET or a stop spends nothing; ending the session writes the session's
+    # own closing notes, as the idle reaper does.
     if request.method == "POST" and not request.url.path.endswith("/stop"):
         _refuse_owner_spending(request, session)
     request.state.coder_session = session
@@ -456,8 +457,8 @@ def _refuse_owner_spending(request: Request, session) -> None:
     caller = _caller_identity(request)[2]
     if caller != session.key_hash and not caller_may_use_owner_keys(request):
         raise HTTPException(
-            403, "This session uses the owner's Claude or OpenAI key, which this "
-                 "key may not use.")
+            403, "This session spends Claude or OpenAI money for another key, so "
+                 "this key may not work in it.")
 
 
 def _url_leaves_machine(url: str) -> bool:
@@ -582,8 +583,8 @@ def _resolve_backend(req: CreateSessionRequest, *, self_url: str,
     # for the project's source and a billing channel for someone else's account.
     if restricted:
         raise HTTPException(
-            403, "Choosing a model server needs the owner key; a scoped key "
-                 "uses this localm.")
+            403, "Choosing a model server needs the owner key or a key with "
+                 "coder:full; this key uses this localm.")
 
     if mode == "url":
         base = (req.backend_url or "").strip()
@@ -1037,27 +1038,31 @@ async def create_session(req: CreateSessionRequest, request: Request):
     notes.extend(language_context.notes)
 
     # Agent construction scans the project (map build) - keep it off the loop
-    session = await loop.run_in_executor(get_plugin_executor(), lambda: CoderSession(
-        cwd,
-        backend,
-        auto_approve=req.auto_approve,
-        max_turns=req.max_turns,
-        mode=session_mode,
-        scope=req.scope,
-        dry_run=req.dry_run,
-        interactive_confirm=req.interactive_confirm,
-        patch_mode=req.patch_mode,
-        restricted=restricted,
-        browser_enabled=browser_enabled,
-        custom_instructions=req.custom_instructions,
-        verify=req.verify,
-        auto_verify=req.auto_verify,
-        backend_info=backend_info,
-        language_context=language_context,
-        payer=payer,
-        **verify_kwargs,
-        **gen_kwargs,
-    ))
+    def _new_session():
+        with withheld_owner_keys(withheld):
+            return CoderSession(
+                cwd,
+                backend,
+                auto_approve=req.auto_approve,
+                max_turns=req.max_turns,
+                mode=session_mode,
+                scope=req.scope,
+                dry_run=req.dry_run,
+                interactive_confirm=req.interactive_confirm,
+                patch_mode=req.patch_mode,
+                restricted=restricted,
+                browser_enabled=browser_enabled,
+                custom_instructions=req.custom_instructions,
+                verify=req.verify,
+                auto_verify=req.auto_verify,
+                backend_info=backend_info,
+                language_context=language_context,
+                payer=payer,
+                **verify_kwargs,
+                **gen_kwargs,
+            )
+
+    session = await loop.run_in_executor(get_plugin_executor(), _new_session)
     session.principal = principal      # who owns this session (None = the owner)
     session.key_hash = creating_key
     from localm.plugins.coder import jobctl as _jobctl

@@ -102,8 +102,8 @@ def register(app: FastAPI, ctx) -> None:
             raise HTTPException(400, "'owner_provider_keys' must be true or false")
         if owner_keys and not (is_owner and _hs.caller_may_use_owner_keys(request)):
             raise HTTPException(
-                403, "Only the owner or an admin key may let a new key use the "
-                     "owner's Claude and OpenAI keys.")
+                403, "Only the owner, or an admin key that may use them itself, "
+                     "can let a new key use the owner's Claude and OpenAI keys.")
         if not is_owner:
             beyond = [s for s in scopes.normalize(scope_list)
                       if not _hs.caller_grants(request, s)]

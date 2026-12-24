@@ -696,7 +696,8 @@ class Agent(
         # every later rebuild goes through the same helper so the kwargs - notably
         # the COMBINED mcp+plugin+skill tool docs - cannot drift.
         self._system_prompt: str = ""
-        self._rebuild_system_prompt()
+        with withheld_owner_keys(self._provider_env_withheld):
+            self._rebuild_system_prompt()
 
         # Register OpenAI-format tool definitions when the backend supports it
         # (excluding any tool disabled for this session, and every deferred tool
