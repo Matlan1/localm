@@ -13,8 +13,6 @@ from __future__ import annotations
 import re
 from typing import Optional
 
-from .store import MAX_TEXT_LEN
-
 _GREETING = r"(?:(?:hey|hi|hello|hallo|ok|okay|so|also|and|und)[,!.]?\s+)?"
 _ASKING = (
     r"(?:can|could|would|kannst|könntest|würdest)\s+(?:you|du)\s+(?:bitte\s+|please\s+)?"
@@ -71,6 +69,18 @@ _TERMINATOR_RE = re.compile(r"[.!?]+(?=\s|$)")
 _ABBREVIATIONS = frozenset((
     "e.g i.e z.b d.h u.a z.t v.a u.s.w etc vs bzw usw ca inc ltd co corp dr mr mrs ms "
     "prof st jr sr nr tel str evtl ggf bspw approx no").split())
+# A sentence after the fact that is a task for the assistant, not something about the
+# user: it opens with a request or with a verb that orders something.
+_LATER_TASK_RE = re.compile(
+    r"^(?:(?:and|then|now|also|so|ok|okay|please|pls|und|dann|jetzt|nun|bitte|also)[,!]?\s+)*"
+    r"(?:" + _TASK_VERBS + r"|write|make|create|tell|give|find|search|list|compare|draw|"
+    r"generate|calculate|convert|suggest|recommend|describe|draft|answer|"
+    r"let'?s|let\s+us|i\s+(?:want|need)\s+you\s+to|i(?:'d|\s+would)\s+like\s+you\s+to|"
+    r"(?:can|could|would|will)\s+you|(?:kannst|k\u00f6nntest|w\u00fcrdest)\s+du|"
+    r"schreib\w*|erkl\u00e4r\w*|mach|mache|erstell\w*|gib|zeig\w*|sag|such|suche|finde|"
+    r"\u00fcbersetz\w*|fass|hilf|berechne|nenn|nenne|vergleich\w*|korrigier\w*|"
+    r"verbesser\w*|pr\u00fcf\w*)\b", re.IGNORECASE)
+_FACT_END = ".!?,;: "
 _MIN_FACT_CHARS = 6
 _MAX_SCAN_CHARS = 4000
 _MAX_FACTS = 8
@@ -206,7 +216,41 @@ def explicit_fact(message: str) -> Optional[str]:
 
 
 def explicit_facts(message: str) -> list[str]:
-    """Every fact a chat *message* asks to remember, in order, or [] when it is not
+    """The facts of :func:`explicit_request`."""
+    return explicit_request(message)[0]
+
+
+def _read_on(start: str, beyond: str) -> tuple[str, str]:
+    """``(fact, what follows it)`` for a fact whose text *start* reaches the end of the
+    characters read and goes on in *beyond*. A sentence with no end in the next
+    _MAX_SCAN_CHARS characters is taken as going on to the end of *beyond*."""
+    text = " ".join((start + beyond).split())
+    window = text[:_MAX_SCAN_CHARS]
+    sentence = _first_sentence(window)
+    if len(sentence) == len(window.rstrip()) and len(window) < len(text):
+        sentence = text
+    return sentence.rstrip(_FACT_END), text[len(sentence):].strip()
+
+
+def _unsaved(text: str) -> str:
+    """The sentences of *text* up to the first question or task for the assistant,
+    without a "Thanks!" and the like. A further request to remember is no task."""
+    kept = []
+    text = " ".join(text.split())
+    while text:
+        sentence = _first_sentence(text)
+        text = text[len(sentence):].strip()
+        if not _opens_request(sentence) and (sentence.endswith("?") or _LATER_TASK_RE.match(sentence)):
+            break
+        if _without_courtesies(sentence + "\n").strip(" .!,"):
+            kept.append(sentence)
+    return " ".join(kept)
+
+
+def explicit_request(message: str) -> tuple[list[str], str]:
+    """``(facts, rest)`` of a chat *message*. *rest* is what the paragraph of the last
+    fact goes on with and no fact holds (see :func:`_unsaved`), "" when nothing is left.
+    *facts* is every fact a chat *message* asks to remember, in order, or [] when it is not
     such a request. A sentence of the same paragraph that directly follows the
     sentence of a fact and is itself a request ("Remember that X. Remember that Y.",
     with at most a "Thanks!" between) adds its own fact, up to _MAX_FACTS; on a line
@@ -230,28 +274,40 @@ def explicit_facts(message: str) -> list[str]:
     first-person word is not stored when it carries a request ("can you", "and
     explain it"), refers back to earlier chat ("from earlier", "you wrote"), or is
     followed by a task on it ("... . Fix it."). Only the first _MAX_SCAN_CHARS
-    characters of *message* are read. The fact is the first sentence after the
-    request, trailing punctuation removed, cut to MAX_TEXT_LEN. A line break in it is
-    a space (see _sentence_and_rest)."""
-    text = _plain_breaks(message[:_MAX_SCAN_CHARS]).strip() if isinstance(message, str) else ""
+    characters of *message* are read; a fact they end in is given with all that
+    follows in its paragraph. The fact is the first sentence after the request,
+    trailing punctuation removed, whatever its length. A line break in it is a space
+    (see _sentence_and_rest)."""
+    if not isinstance(message, str):
+        return [], ""
+    text = _plain_breaks(message[:_MAX_SCAN_CHARS]).strip()
+    beyond = _PARAGRAPH_RE.split(_plain_breaks(message[_MAX_SCAN_CHARS:]))[0]
+    if message[:_MAX_SCAN_CHARS][-1:].isspace():
+        beyond = " " + beyond
     facts: list[str] = []
+    rest = ""
     while text and len(facts) < _MAX_FACTS:
         got = _one_request(text)
         if got is None:
             break
-        fact, text = got
+        whole = " ".join(text.split())
+        fact, text, rest = got
+        if beyond.strip() and whole.rstrip(_FACT_END).endswith(fact):
+            fact, rest = _read_on(whole[whole.rindex(fact):], beyond)
+            text = beyond = ""
         if fact not in facts:
             facts.append(fact)
         text = _without_courtesies(text)
         if _LETTER_OPENING_RE.match(text):
             break
-    return facts
+    return facts, _unsaved(rest + (beyond if facts and rest and whole.endswith(rest) else ""))
 
 
 def _one_request(text: str) -> Optional[tuple]:
-    """``(fact, the rest of the request's paragraph)`` for the request that opens
-    *text*, or None when *text* does not open with a request for a fact. The rest is
-    "" when the chain of requests ends with this fact."""
+    """``(fact, the text a further request may be taken from, the rest of the request's
+    paragraph)`` for the request that opens *text*, or None when *text* does not open
+    with a request for a fact. The second is "" when the chain of requests ends with
+    this fact."""
     for rx, english in ((_EN_RE, True), (_DE_RE, False)):
         m = rx.match(text)
         if m is None:
@@ -270,12 +326,13 @@ def _one_request(text: str) -> Optional[tuple]:
                 return None
         elif not keyword and verb.split()[0] in ("vergiss", "denk", "denke", "erinnere"):
             return None
+        paragraph = _PARAGRAPH_RE.split(rest.strip())[0]
         sentence, after = _sentence_and_rest(
-            _PARAGRAPH_RE.split(rest.strip())[0],
-            "\n" in m.group("rest")[:connect.end()])
+            paragraph, "\n" in m.group("rest")[:connect.end()])
+        untaken = " ".join(paragraph.split())[len(sentence):].strip()
         if sentence.endswith("?") and not (_ASKED_RE.match(text) and keyword):
             return None
-        fact = sentence.strip("\"'").rstrip(".!?,;: ").strip()
+        fact = sentence.strip("\"'").rstrip(_FACT_END).strip()
         if len(fact) < _MIN_FACT_CHARS or not any(c.isalpha() for c in fact):
             return None
         if _ADDRESSES_ASSISTANT_RE.match(fact):
@@ -288,6 +345,6 @@ def _one_request(text: str) -> Optional[tuple]:
                 return None
         if (_ends_chain(sentence)
                 or _PARAGRAPH_RE.search(m.group("rest")[:connect.end()])):
-            return fact[:MAX_TEXT_LEN], ""
-        return fact[:MAX_TEXT_LEN], after
+            return fact, "", untaken
+        return fact, after, untaken
     return None

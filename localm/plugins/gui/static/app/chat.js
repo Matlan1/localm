@@ -3834,10 +3834,16 @@ export function buildMemoryChip(mem) {
 
 /** The sentence for the outcome of a "remember ..." request the server handled
  *  for a message: `saved` is `{ text, status }`, status "saved" | "exists" | "full" |
- *  "failed" | "off". For a message with several requests it is `{ status, facts }`:
+ *  "failed" | "off" | "too_long" (with `chars` and `limit`). `rest` is what the request
+ *  went on with and was not saved. For a message with several requests it is `{ status, facts }`:
  *  `facts` ([{ text, status }]) gives one line per outcome, naming the facts it
  *  applies to. */
 export function memorySavedText(saved) {
+  const rest = saved && saved.rest && saved.rest.text;
+  return memoryOutcomeText(saved) + (rest ? "\n" + t("chat.memory.rest", { text: rest }) : "");
+}
+
+function memoryOutcomeText(saved) {
   const facts = saved && Array.isArray(saved.facts) ? saved.facts : [];
   if (facts.length > 1) {
     const lines = { saved: "chat.memory.saved", exists: "chat.memory.exists",
@@ -3846,11 +3852,13 @@ export function memorySavedText(saved) {
     return Object.entries(lines).flatMap(([status, line]) => {
       const named = facts.filter((f) => f && f.status === status).map((f) => f.text);
       return named.length ? [t(line, { text: named.join("; ") })] : [];
-    }).join("\n");
+    }).concat(facts.filter((f) => f && f.status === "too_long").map((f) =>
+      t("chat.memory.tooLongFact", { text: f.text, count: f.chars, limit: f.limit }))).join("\n");
   }
   const key = { saved: "chat.memory.saved", exists: "chat.memory.exists",
-                full: "chat.memory.full", off: "chat.memory.off" }[saved && saved.status] || "chat.memory.saveFailed";
-  return t(key, { text: (saved && saved.text) || "" });
+                full: "chat.memory.full", off: "chat.memory.off",
+                too_long: "chat.memory.tooLong" }[saved && saved.status] || "chat.memory.saveFailed";
+  return t(key, { text: (saved && saved.text) || "", count: saved && saved.chars, limit: saved && saved.limit });
 }
 
 /** The confirmation line under a reply whose message asked to remember

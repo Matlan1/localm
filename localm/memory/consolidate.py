@@ -237,8 +237,12 @@ def extract(complete: Complete, session_text: str, *,
     out: list[dict] = []
     for item in facts:
         text, confidence = _fact_item(item)
-        text = text.strip()[:MAX_TEXT_LEN]
+        text = text.strip()
         if not text:
+            continue
+        if len(text) > MAX_TEXT_LEN:
+            logger.info("memory consolidation: a learned fact of %d characters was left out, "
+                        "one fact can have at most %d", len(text), MAX_TEXT_LEN)
             continue
         try:
             conf = float(confidence)
@@ -717,7 +721,7 @@ def _decide_changeset(store: MemoryStore, snapshot: list, candidates: list,
                 importance=_synth_importance(conf), created=now))
             counts["added"] += 1
         elif decision == "UPDATE":
-            matched.text = text[:MAX_TEXT_LEN]
+            matched.text = text
             matched.updated = now
             matched.importance = min(SYNTH_IMP_CAP,
                                      max(matched.importance, _synth_importance(conf)))
@@ -761,7 +765,7 @@ def _merge_changeset(fresh: list, working: list, snapshot_ids: set,
             continue                              # consolidation deleted it
         upd = updates.get(fr.id)
         if upd is not None:                       # consolidation updated it: apply onto fresh
-            fr.text = (upd.text or "")[:MAX_TEXT_LEN]
+            fr.text = upd.text or ""
             fr.updated = now
             fr.importance = min(SYNTH_IMP_CAP, max(fr.importance, upd.importance))
             invalidate.add(fr.id)

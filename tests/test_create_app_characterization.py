@@ -581,10 +581,11 @@ def test_exception_handler_registry():
     handlers = create_app(None).exception_handlers
     from localm.config import ConfigReadSlow
     from localm.inference.load_lease import LoadBusyError
+    from localm.memory import FactTooLong
     from localm.storekit import StoreFileBusy
     assert set(handlers) == {Exception, ConfigLockTimeout, StarletteHTTPException,
                              RequestValidationError, WebSocketRequestValidationError,
-                             LoadBusyError, ConfigReadSlow, StoreFileBusy}
+                             LoadBusyError, ConfigReadSlow, StoreFileBusy, FactTooLong}
     assert handlers[WebSocketRequestValidationError] is (
         websocket_request_validation_exception_handler)
     for exc_type in (Exception, StarletteHTTPException, RequestValidationError):

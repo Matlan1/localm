@@ -1607,9 +1607,11 @@ Scope: `memory`. These routes exist while the plugin is active. In privacy mode 
 | `400` | The text is empty |
 | `404` | No such fact, correction or archived fact |
 | `409` | Another program is writing |
-| `413` | More than 64,000 characters, or more than 256 facts. A list that is already over 256 may be edited, but not made longer. |
+| `413` | More than 256 facts, or a new or changed fact over 500 characters. Nothing was saved. A list that is already over 256 may be edited, but not made longer. |
 | `500` | The old value could not be archived, or the model gave no usable list |
 | `503` | No model is loaded |
+
+For a fact that is too long, the answer also has `too_long` with `chars` (its length), `limit` and `begins` (its first words).
 
 When a chat uses memories, the reply has the header `X-Localm-Memory` with JSON of at most 4 KB: `n` (how many), `items`,
 `degrade` (why the search was limited) and `saved`.
@@ -1623,7 +1625,8 @@ When a chat uses memories, the reply has the header `X-Localm-Memory` with JSON 
 | `query_embed_failed` | This message could not be embedded |
 
 `saved` says what became of a "remember this". It is `{"text", "status"}`, or `{"status", "facts": [...]}` for several facts.
-`status` is `saved`, `exists`, `full`, `failed` or `off`.
+`status` is `saved`, `exists`, `full`, `too_long`, `failed` or `off`. `too_long` comes with `chars` and `limit`. `rest` with a `text` is what
+the message went on with after the fact and was not saved.
 
 ## Web search routes (web plugin)
 

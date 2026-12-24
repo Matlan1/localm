@@ -123,10 +123,14 @@ def build(*, enable_memory_write: bool) -> dict[str, dict]:
         if not text:
             return _text_result("'text' is required", is_error=True)
 
-        from localm.memory import N_MAX, MemoryRecord, PendingCorrection
+        from localm.memory import N_MAX, FactTooLong, MemoryRecord, PendingCorrection, check_length
         from localm.memory.consolidate import (MATCH_THRESHOLD, SYNTH_IMP_CAP,
                                                _nearest)
         from localm.memory.store import TRUSTED_SOURCES
+        try:
+            check_length(text)
+        except FactTooLong as e:
+            return _text_result(f"Not saved: {e}", is_error=True)
         store = _memory_store()
         existing = store.all()
 

@@ -257,8 +257,11 @@ export const I18N_EN = {
   "chat.memory.fullFact": "Not stored, memory is full: {text}",
   "chat.memory.failedFact": "Not stored, saving failed: {text}",
   "chat.memory.off": "Not saved: memory is off (privacy mode, or Memory recall in Settings is off).",
+  "chat.memory.rest": "Not saved: {text}",
   "chat.memory.saveFailed": "Could not save this to memory.",
   "chat.memory.saved": "Saved to memory: {text}",
+  "chat.memory.tooLong": "Not saved to memory: that fact has {count} characters, and one fact can have at most {limit}. Shorten it or save it as several facts.",
+  "chat.memory.tooLongFact": "Not saved, it has {count} characters and one fact can have at most {limit}: {text}",
   "chat.memory.title":
     "Recalls facts localm has learned about you and adds them to the prompt. Add facts with /remember, view/edit with /memory. Blocked in privacy mode.",
   "chat.mic":
@@ -2619,6 +2622,8 @@ export const I18N_EN = {
   "memory.saved": "Memory saved",
   "memory.savedKeptNewer": "Memory saved. {count} fact(s) added since you opened it were kept.",
   "memory.saveFailed": "Save failed: {message}",
+  "memory.tooLong": "this text has {count} characters, and one fact can have at most {limit}. Shorten it or save it as several facts.",
+  "memory.tooLongInList": "Not saved. The fact that begins \"{begins}\" has {count} characters, and one fact can have at most {limit}. Shorten it or split it into several facts. Nothing was changed.",
   "memory.corrections.head": "Suggested corrections ({count}) - nothing changes until you choose",
   "memory.corrections.noLongerTrue": "→ no longer true - suggest forgetting it",
   "memory.corrections.lastConfirmed": "you last confirmed this {age}",

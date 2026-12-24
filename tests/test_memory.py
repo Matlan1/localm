@@ -476,17 +476,17 @@ def test_extract_unreadable_reply_raises_instead_of_returning_no_facts(tmp_path)
 
 
 def test_extract_bounds(tmp_path):
-    # confidence floor + candidate cap + text truncation + lexical dedup
+    # confidence floor + candidate cap + text limit + lexical dedup
     facts = [{"fact": "User likes Python", "confidence": 0.9},
              {"fact": "User likes Python.", "confidence": 0.9},  # near-dup -> dropped
              {"fact": "low conf fact", "confidence": 0.1},        # below floor
-             {"fact": "x" * 999, "confidence": 0.9}]              # oversized
+             {"fact": "x" * 999, "confidence": 0.9}]              # oversized -> left out
     got = extract(_extract_stub(facts), "session")
     texts = [c["text"] for c in got]
     assert "User likes Python" in texts
     assert "User likes Python." not in texts           # lexical near-dup deduped
     assert not any(c["text"] == "low conf fact" for c in got)
-    assert all(len(c["text"]) <= MAX_TEXT_LEN for c in got)
+    assert not any("xxx" in c["text"] for c in got)
 
 
 # --------------------------------------------------------------------------- #
@@ -599,10 +599,12 @@ def test_render_empty_and_caps():
 #  8. Edge / adversarial / path safety                                        #
 # --------------------------------------------------------------------------- #
 
-def test_text_truncated_on_store(tmp_path):
+def test_a_text_over_the_limit_is_refused_on_store(tmp_path):
     s = _store(tmp_path)
-    r = s.add(_rec("y" * 5000))
-    assert len(s.get(r.id).text) == MAX_TEXT_LEN
+    with pytest.raises(M.FactTooLong):
+        s.add(_rec("y" * 5000))
+    assert s.all() == []
+    assert len(s.add(_rec("y" * MAX_TEXT_LEN)).text) == MAX_TEXT_LEN
 
 
 def test_unicode_round_trip(tmp_path):

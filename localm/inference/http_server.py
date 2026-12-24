@@ -10302,7 +10302,9 @@ def _memory_used_header(ctx) -> dict:
     compact ASCII JSON, header-safe: ``{"n":<int>,"degrade":<reason|null>,"items":
     [{"id","text","source","kind"}...],"saved":{"text","status"}}`` (``saved`` only
     when the message asked to remember something; with several facts it holds
-    ``"facts":[{"text","status"}...]`` in place of ``text``) -
+    ``"facts":[{"text","status"}...]`` in place of ``text``; status "too_long" comes with
+    ``chars`` and ``limit``, and ``"rest":{"text"}`` is what the request goes on with and
+    was not saved) -
     json.dumps(ensure_ascii=True) escapes newlines and non-ASCII, so the blob is a
     single header-legal line. Each text is cut (``_cut_for_header``) so that the
     whole value stays under MEMORY_HEADER_BYTES."""

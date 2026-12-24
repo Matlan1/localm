@@ -1,0 +1,68 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// A fact that is too long is refused with its length in the page's words, and the
+// text stays where the person can shorten it.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { loadAppWithPages } from "./harness.mjs";
+
+const TOO_LONG = { detail: "Not saved: server words",
+  too_long: { chars: 612, limit: 500, begins: "How we write reports: first the" } };
+const flush = async () => { for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 0)); };
+
+function page(refusal) {
+  return loadAppWithPages({ fetchImpl: async (url, opts = {}) => {
+    const answer = (status, data) => ({ ok: status < 400, status, statusText: "", text: async () => "",
+      json: async () => data });
+    const method = (opts.method || "GET").toUpperCase();
+    if (String(url).startsWith("/api/memory") && method !== "GET") return refusal ? answer(413, refusal) : answer(200, { status: "exists" });
+    if (String(url) === "/api/memory") return answer(200, { text: "- old fact", writable: true, items: [], corrections: [] });
+    return answer(200, {});
+  } }).window;
+}
+
+test("/remember names the length and the text goes back into the message box", async () => {
+  const window = page(TOO_LONG);
+  await window.rememberFact("How we write reports");
+  const said = window.document.getElementById("toast").textContent;
+  assert.match(said, /^Could not save: this text has 612 characters, and one fact can have at most 500\./);
+  assert.equal(window.document.getElementById("chat-input").value, "/remember How we write reports");
+});
+
+test("/remember says so when the fact is already there and leaves the box empty", async () => {
+  const window = page(null);
+  await window.rememberFact("I like tea");
+  assert.match(window.document.getElementById("toast").textContent, /Already in memory: I like tea/);
+  assert.equal(window.document.getElementById("chat-input").value, "");
+});
+
+test("the memory window stays open, keeps the text and says which fact is too long", async () => {
+  const window = page(TOO_LONG);
+  await window.refreshMemory();
+  await window.openMemoryModal();
+  const box = window.document.querySelector("#modal-body textarea");
+  box.value = "- old fact\n- typed";
+  [...window.document.querySelectorAll("#modal-body button")].find((b) => b.className.includes("btn-primary")).click();
+  await flush();
+  assert.notEqual(window.document.getElementById("modal").style.display, "none");
+  assert.equal(box.value, "- old fact\n- typed");
+  assert.match(window.document.getElementById("modal-body").textContent,
+    /Not saved\. The fact that begins "How we write reports: first the" has 612 characters.*Nothing was changed\./);
+});
+
+test("the reply names what was too long and what was not saved", () => {
+  const window = page(null);
+  const shown = (saved) => {
+    const row = window.document.createElement("div");
+    window.addMessageRow(row, "assistant", "ok", { memory: window.parseMemoryHeader(
+      { headers: { get: () => JSON.stringify({ n: 0, items: [], saved }) } }) });
+    return row.querySelector(".mem-saved").textContent;
+  };
+  assert.equal(shown({ text: "I take the blue pill", status: "saved", rest: { text: "The white one only with food." } }),
+    "Saved to memory: I take the blue pill\nNot saved: The white one only with food.");
+  assert.match(shown({ text: "long...", status: "too_long", chars: 612, limit: 500 }),
+    /^Not saved to memory: that fact has 612 characters, and one fact can have at most 500\./);
+  assert.equal(shown({ status: "saved", facts: [{ text: "a", status: "saved" },
+    { text: "b...", status: "too_long", chars: 612, limit: 500 }] }),
+    "Saved to memory: a\nNot saved, it has 612 characters and one fact can have at most 500: b...");
+});
