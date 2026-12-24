@@ -383,6 +383,13 @@ _TREE_SCANNERS: dict[str, tuple[tuple[str, ...], str]] = {
     "tests/test_docs_cli_examples_use_real_flags.py": (("docs/*", "README.md"),
                                                        "checks every command line in the docs"),
     "tests/test_export_openapi.py": (("docs/*",), "lists every docs page against the site navigation"),
+    "tests/test_docs_pages.py": (
+        ("docs/*", "README.md", "localm/*.py", "localm/*.js", "localm/*.json", "localm/*.html", "installer/*",
+         "setup.sh", "setup.bat", "install.sh"),
+        "checks the links and paragraphs of every docs page, and every page the program names"),
+    "tests/test_settings_page.py": (
+        ("docs/settings.md", "localm/*.py", "launcher.pyw", "localm.bat", "docker/*.sh"),
+        "searches the program for every environment variable on the settings page"),
     "tests/test_ci_schedule_split.py": (_WORKFLOWS, "reads every workflow"),
     "tests/test_schedule_gate.py": (_WORKFLOWS, "reads every workflow"),
     "tests/test_supply_chain_workflows.py": (_WORKFLOWS, "checks the action pins of every workflow"),
@@ -437,6 +444,7 @@ _NOT_TREE_SCANNERS: dict[str, str] = {
     "tests/test_acestep_v1_parts.py": "lays the official part files out in a models folder in tmp_path",
     "tests/test_check_hygiene_non_ascii_paths.py": "runs the hygiene file list on a repository in tmp_path",
     "tests/test_check_hygiene_no_child_console_print.py": "reads the fixed module list check_hygiene names",
+    "tests/test_check_hygiene_push.py": "copies scripts/check_hygiene.py into repositories in tmp_path",
     "tests/test_conftest_isolation_guards.py": "runs one named test file",
     "tests/test_config_reading.py": "loads scripts.report_issue, whose log glob reads the data folder, not the checkout",
     "tests/test_report_setup_failure.py":

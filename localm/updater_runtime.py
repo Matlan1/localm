@@ -60,11 +60,12 @@ def _const(text: str, name: str) -> Optional[str]:
 
 def staged_pins(root) -> dict:
     """The runtime pins of the localm tree at *root*, read as text (never
-    imported): ``{"pinned_tag", "macos_x64_tag", "rocm_tag", "rocm_cpu_tag",
-    "rocm_build"}``, each None when that tree does not pin it. ``rocm_build`` is the build identity
+    imported): ``{"pinned_tag", "macos_x64_tag", "hip_linux_tag", "rocm_tag",
+    "rocm_cpu_tag", "rocm_build"}``, each None when that tree does not pin it. ``rocm_build`` is the build identity
     that tree's setup-llama records for amd-rocm: its ``_ROCM_BUILD``, or its
     ``_ROCM_TAG`` for a tree from before the SIMD CPU backend."""
     pins: dict[str, Optional[str]] = {"pinned_tag": None, "macos_x64_tag": None,
+                                      "hip_linux_tag": None,
                                       "rocm_tag": None, "rocm_cpu_tag": None,
                                       "rocm_build": None}
     for rel in _RELEASE_TREE_FILES:
@@ -76,6 +77,7 @@ def staged_pins(root) -> dict:
             continue
         pins["pinned_tag"] = _const(text, "_PINNED_TAG")
         pins["macos_x64_tag"] = _const(text, "_MACOS_X64_TAG")
+        pins["hip_linux_tag"] = _const(text, "_HIP_LINUX_TAG")
         pins["rocm_tag"] = _const(text, "_ROCM_TAG")
         pins["rocm_cpu_tag"] = _const(text, "_ROCM_CPU_TAG")
         literal = _const(text, "_ROCM_BUILD")
@@ -177,16 +179,17 @@ def _is_current(lib: Path, backend: str, build: Optional[str], target: str, pins
     return True
 
 
-def release_tag_here(pins: dict, sl) -> Optional[str]:
+def release_tag_here(pins: dict, sl, backend: Optional[str]) -> Optional[str]:
     """The upstream release the tree whose *pins* (:func:`staged_pins`) these are
-    installs on this machine, *sl* being ``localm.setup_llama``: its
-    ``_MACOS_X64_TAG`` on an Intel Mac, else its ``_PINNED_TAG``; a tree from
-    before ``_MACOS_X64_TAG`` installs its ``_PINNED_TAG`` everywhere. None when
-    the tree pins neither."""
+    installs for *backend* on this machine, *sl* being ``localm.setup_llama``: its
+    ``_MACOS_X64_TAG`` on an Intel Mac, its ``_HIP_LINUX_TAG`` for ``hip`` on Linux,
+    else its ``_PINNED_TAG``; a tree from before one of the first two installs its
+    ``_PINNED_TAG`` there. None when the tree pins none."""
     if not pins.get("pinned_tag"):
         return None
-    return sl.machine_release_tag(pins["pinned_tag"],
-                                  pins.get("macos_x64_tag") or pins["pinned_tag"])
+    return sl.machine_release_tag(backend, pinned=pins["pinned_tag"],
+                                  macos_x64=pins.get("macos_x64_tag") or pins["pinned_tag"],
+                                  hip_linux=pins.get("hip_linux_tag") or pins["pinned_tag"])
 
 
 def _manual_command(backend: str) -> str:
@@ -226,7 +229,8 @@ def plan(staged_root, installed_root, *, updating: bool = False,
             return out
         current = sl._provisioned_build(lib)
         pins = staged_pins(staged_root)
-        release_build = pins["rocm_build"] if backend == "amd-rocm" else release_tag_here(pins, sl)
+        release_build = (pins["rocm_build"] if backend == "amd-rocm"
+                         else release_tag_here(pins, sl, backend))
         if backend == "custom":
             out.update(backend=backend, pins=pins)
             if release_build:
@@ -240,7 +244,7 @@ def plan(staged_root, installed_root, *, updating: bool = False,
         moved = None if replaced else sl.moved_card(lib, backend)
         if (replaced or moved) and not updating:
             own, source = runtime_target(backend, pin=sl.pinned_tag(), tracking=sl.tracks_latest(),
-                                         release_tag=release_tag_here(pins, sl),
+                                         release_tag=release_tag_here(pins, sl, backend),
                                          rocm_build_id=pins["rocm_build"])
             kept = kept_runtime(lib) or {}
             if (source != "release" or not own or current is None
@@ -249,10 +253,10 @@ def plan(staged_root, installed_root, *, updating: bool = False,
                 out.update(backend=backend, current=current, target=own, source=source, pins=pins)
                 return out
         if replaced:
-            backend, release_build = replaced, release_tag_here(pins, sl)
+            backend, release_build = replaced, release_tag_here(pins, sl, replaced)
         pin = sl.pinned_tag()
         target, source = runtime_target(backend, pin=pin, tracking=sl.tracks_latest(),
-                                        release_tag=release_tag_here(pins, sl),
+                                        release_tag=release_tag_here(pins, sl, backend),
                                         rocm_build_id=pins["rocm_build"])
         out.update(backend=backend, current=current, target=target, source=source, pins=pins)
         if replaced and target:
@@ -891,7 +895,7 @@ def _exchange(out: dict, backend: str, sl, runtime_target: Callable) -> bool:
     the user follows upstream's newest build for *backend*, whose tag is not known here."""
     pins = out["pins"]
     target, source = runtime_target(backend, pin=sl.pinned_tag(), tracking=sl.tracks_latest(),
-                                    release_tag=release_tag_here(pins, sl),
+                                    release_tag=release_tag_here(pins, sl, backend),
                                     rocm_build_id=pins["rocm_build"])
     if not target:
         return False
@@ -1050,7 +1054,7 @@ def finish_pending(*, root=None, runner: Optional[Callable] = None,
             **{k: v for k, v in staged_pins(root).items() if v}}
     release_target, source = runtime_target(backend, pin=sl.pinned_tag(),
                                             tracking=sl.tracks_latest(),
-                                            release_tag=release_tag_here(pins, sl),
+                                            release_tag=release_tag_here(pins, sl, backend),
                                             rocm_build_id=pins.get("rocm_build"))
     if source == "release" and release_target:
         target = release_target

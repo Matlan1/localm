@@ -1,157 +1,208 @@
-# Native music generation
+# Make music
 
-localm generates music without ComfyUI through its built-in native backend, which runs
-[ACE-Step 1.5](https://github.com/ace-step/ACE-Step-1.5) on
-[KoboldCpp](https://github.com/LostRuins/koboldcpp) (AGPL-3.0), whose music engine is
-built on [acestep.cpp](https://github.com/ServeurpersoCom/acestep.cpp) (MIT). It runs in a
-separate process, needs no Python ML stack, and works on CPU and on CUDA, Vulkan and
-Metal GPUs. (ACE-Step v1 checkpoints run on localm's own PyTorch worker instead and need
-the packages listed below.)
+LocaLM makes songs from a description, with or without lyrics, on your own computer. It uses the ACE-Step models, on its own engine
+([KoboldCpp](https://github.com/LostRuins/koboldcpp)) or on ComfyUI.
 
-## Which backend runs
+If you do not see a setting named here, choose **Advanced** at the top of the Settings page.
 
-Settings > Media > Music > **Music backend** (config `plugins.music.backend`):
+## Your first song
 
-| Value | Behaviour |
-|---|---|
-| `auto` (default) | ComfyUI when it is set up (localm's managed ComfyUI is installed, `comfy_target` is `user`, `FLUX_API_URL` is set, a ComfyUI address, launcher or folder is configured, or a ComfyUI answers at the configured address), otherwise native. The job log says which one ran and why. |
-| `native` | Always the native backend. |
-| `comfy` | Always ComfyUI. |
-
-An explicit choice is never swapped for the other backend: if it cannot run, the
-generation fails and says why. The choice applies everywhere music is generated: the
-Music page, the chat `/music` and `/generate-music` commands, `POST /api/music` and
-`localm music`.
-
-## First use
+Music is a plugin that you install once. On the **Plugins** page, install **music**, or run:
 
 ```bash
-localm setup-music                  # runtime + default models + a 5 second test track
-localm setup-music --backend vulkan # or cpu, cuda, metal
-localm setup-music --status
+localm plugin install music
 ```
 
-1. **Runtime.** A pinned KoboldCpp release goes into `<data dir>/runtimes/koboldcpp/`:
-   about 90 MB (Windows) or 105 MB (Linux) for the Vulkan/CPU build, about 625 MB for the
-   CUDA build, about 70 MB on Apple Silicon. The download goes through the network policy like a model pull, and
-   its size and sha256 are checked before it is ever run. `auto` picks CUDA for NVIDIA,
-   Metal on Apple Silicon, CPU when no GPU is found, and Vulkan otherwise (AMD and Intel
-   GPUs included); a backend that does not start falls back to Vulkan, then CPU, and
-   says so. A generation installs the runtime itself when it is missing.
+Then open **Music**, enter some style tags and press **Generate**. localm offers to download the models it needs, about 3 GB.
 
-2. **Models.** The default set (about 3 GB) comes from
-   `Serveurperso/ACE-Step-1.5-GGUF`: the planner (`acestep-5Hz-lm-0.6B`), the text encoder
-   (`Qwen3-Embedding-0.6B`), the turbo diffusion model (Q4_K_M; the larger Q8_0 file can be
-   set as the native diffusion model in the music settings) and the VAE. `localm setup-music`
-   downloads it; on the Music page, Generate offers each missing file. A generation never
-   downloads models by itself.
+In a terminal, set up the engine and the models first. This ends with a 5 second test track:
+
+```bash
+localm setup-music
+localm music "synthwave, 80s, 120 bpm, dreamy" -d 60 -o song.wav
+```
+
+In a chat, on the page or in `localm run`, type `/generate-music` and the style tags.
+
+### What is downloaded
+
+| Download | Size | When |
+|---|---|---|
+| The ACE-Step 1.5 models (four files) | 3.3 GB | With `localm setup-music`, or when you accept the offer on the page |
+| The engine for AMD, Intel or the processor | about 90 MB on Windows, 110 MB on Linux | With setup or your first song |
+| The engine for NVIDIA (CUDA) | about 660 MB | With setup or your first song |
+| The engine for Macs with Apple Silicon | about 70 MB | With setup or your first song |
+
+`localm setup-music --status` shows what is installed.
+
+## Where your songs go
+
+| Started from | Kept in |
+|---|---|
+| The Music page, a chat | **History** on the Music page (`gui_music` in the [data folder](data.md)) |
+| `localm music` | The file you name with `-o`, otherwise `music_<date>_<time>.wav` in the current folder |
+
+In privacy mode, the default, songs are not kept. The page lists them below the result instead of in **History** and deletes them
+when localm stops, so download or move the ones you want. `localm music` without `-o` asks whether to save the result. See [privacy](privacy.md).
+
+Songs are stereo WAV files without hidden data. ComfyUI makes FLAC files. In the other modes, a `.json` file with the tags,
+lyrics and settings is saved next to each song.
+
+## Lyrics
+
+Without lyrics you get an instrumental. On the page, type them under the style tags. In a terminal, give a text file:
+
+```text
+[verse]
+Neon lights across the bay
+[chorus]
+We drive until the day
+```
+
+```bash
+localm music "folk ballad, acoustic guitar, female vocals" --lyrics song.txt -d 180 -o ballad.wav
+```
+
+## Options
+
+| On the page | `localm music` | What it does | Default |
+|---|---|---|---|
+| Style tags | the text | Genre, mood, instruments, tempo, voice | - |
+| Lyrics | `--lyrics FILE` | Text with `[verse]` and `[chorus]` marks | Instrumental |
+| Duration | `-d` | 1 to 3600 seconds | 120 |
+| Seed | `--seed` | The same seed and settings give the same song | Random |
+| Steps | `--steps` | 1 to 200. ACE-Step 1.5 uses at most 100. | 8 |
+| CFG | `--cfg` | How closely to follow the tags. No effect with the turbo model you start with. | 1 |
+| Shift | `--shift` | Changes how the steps are spread | 3 |
+
+Songs can come out a few seconds shorter than you ask. A planner chooses tempo, key and structure first, and it also decides where
+the song ends.
+
+The planner can be turned off in `config.json` by setting `plugins.music.native.plan` to `false`. The length is then exact, but
+the music can end early and leave near-silence.
+
+**Enhance prompt** asks your chat model to turn a short idea into style tags.
 
 ## Settings
 
-| Setting | Meaning |
+In Settings > Media > Music, or with `localm plugin config music KEY VALUE`:
+
+| Setting | Key | Default |
+|---|---|---|
+| Music backend | `backend` | `auto`: ComfyUI if you have one set up, otherwise the built-in engine. Or `native`, `comfy`. |
+| Native runtime | `native_runtime` | `auto`. Also `cuda`, `vulkan`, `cpu`, `metal`. |
+| Native diffusion model | `native_dit` | The downloaded one |
+| Native text encoder, VAE, planner | `native_text_encoder`, `native_vae`, `native_lm` | The downloaded ones |
+| Native 1.5 variant, vocoder | `native_variant`, `native_vocoder` | See [other models](#other-models) |
+
+[Make images](native-image.md) explains how `auto` decides, and how the chat model makes room on the graphics card.
+
+`auto` uses CUDA for NVIDIA, Metal on a Mac, Vulkan for other cards, and the processor if there is no card. If one does not start or
+returns a broken track, localm tries Vulkan and then the processor. `localm setup-music --force` downloads the engine again and
+makes localm try the failed ones again.
+
+To save video memory, set `plugins.music.native.lowvram` to `true` in `config.json`. The models then leave the graphics card between
+the stages of a song.
+
+## Other models
+
+Pick another model under **Diffusion model (DiT)** on the Music page. The chat there uses it too. For one song in the terminal:
+
+```bash
+localm music "jazz trio, brushed drums" --diffusion-model NAME -o jazz.wav
+```
+
+### ACE-Step 1.5 as safetensors
+
+localm converts the model once, with the first song, and reuses the result. The disk needs room for a second copy. The copy lies in
+`cache/acestep15` in the data folder and is deleted when you remove the model.
+
+If the model has no `config.json`, choose its variant: `--variant turbo`, or `--variant base` for base and SFT models. On the page
+the field is called **Variant**.
+
+A copy with BF16, F16 or F32 weights works. Scaled FP8 files do not.
+
+Base and SFT models need more steps than the default of 8, and a CFG above 1. Start with `--steps 50 --cfg 7`.
+
+### ACE-Step v1
+
+ACE-Step v1 needs [PyTorch and the Hugging Face packages](gpu-setup.md#huggingface-transformers-pytorch). The all-in-one file is the
+simplest way (7.7 GB):
+
+```bash
+localm pull Comfy-Org/ACE-Step:all_in_one/ace_step_v1_3.5b.safetensors --type diffusion-unet
+```
+
+The separate files of `ACE-Music/ACE-Step-v1-3.5B` work too. Pick the transformer as the diffusion model. localm looks for the text
+encoder, VAE and vocoder in the same folder and among your models, and offers the missing ones as a download.
+
+- Songs are 3 to 240 seconds long.
+- Lyrics can have up to 4096 tokens. Style tags are cut after 256 tokens.
+- Without a card that PyTorch can use, it runs on the processor. That is much slower and needs a lot of memory. localm says how much
+  before it starts.
+
+It has more options, on the page under **Advanced** and in the terminal:
+
+| Option | What it does | Default |
+|---|---|---|
+| `--steps`, `--cfg`, `--shift` | As above | 60, 15, 3 |
+| `--sampler` | `euler`, `heun` or `pingpong` | `euler` |
+| `--lyrics-strength` | Weight of the lyrics, 0 to 10 | 1 |
+| `--guidance-type` | `apg`, `cfg` or `cfg_star` | `apg` |
+| `--guidance-interval` | Share of the steps, in the middle, that use guidance | 0.5 |
+| `--guidance-decay`, `--min-guidance` | How far guidance falls from step to step (0 to 1), and its lowest value | 0, 3 |
+| `--text-guidance`, `--lyric-guidance` | Separate guidance for tags and lyrics. Set both above 1. | Off |
+| `--omega` | Omega scale, -100 to 100 | 10 |
+| `--step-list` | Run only these steps, such as `15,30,45,60`. Not with `heun`. | Off |
+| `--no-erg-tag`, `--no-erg-lyric`, `--no-erg-diffusion` | Turn off the weakened comparison pass for tags, lyrics or attention | On |
+
+If a value has no effect together with your other values, the job says so.
+
+## With ComfyUI
+
+With **Music backend** on ComfyUI, localm uses its ACE-Step v1 workflow (50 steps, CFG 5) or [one of yours](flux-setup.md). It needs
+the same all-in-one file, which the Music page offers to download.
+
+For an ACE-Step 1.5 workflow these options are added: `--bpm`, `--key "C major"`, `--time-signature`, `--language en` and
+`--reference-audio FILE`. The built-in engine refuses them.
+
+## Use it from a program
+
+```bash
+curl http://127.0.0.1:8642/api/music \
+  -H "Authorization: Bearer YOUR_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"tags": "lofi, piano, calm", "duration_seconds": 60}'
+```
+
+This starts a job and returns its id. The routes always need a [key](security.md) with the `music` scope, on this computer too.
+`localm key generate` makes one that has every scope.
+
+| Request | What it does |
 |---|---|
-| Native runtime | `auto`, `cuda`, `vulkan`, `cpu`, `metal`. |
-| Native diffusion model, text encoder, VAE, planner | Registered model name or file path; each must be that ACE-Step component. Blank: the default. |
+| `GET /api/jobs/{job_id}/events` | Follow the job |
+| `GET /api/music/history` | List your songs |
+| `GET /api/music/file/{name}` | Get a song. `DELETE` removes it. |
+| `POST /api/music/file/{name}/move`, `/rename` | `{"dest": "FOLDER"}`, `{"new_name": "NAME"}` |
 
-In `config.json`, `plugins.music.native.plan` (default `true`) turns the planner off and
-`plugins.music.native.lowvram` (default `false`) keeps the models out of VRAM between the
-stages of a generation.
+Fields of `POST /api/music`, all optional except `tags`:
 
-Paths and model names are owner-only settings. Network (UNC) and device paths are refused.
+| Field | Value |
+|---|---|
+| `tags`, `lyrics` | Text |
+| `duration_seconds`, `seed`, `steps`, `cfg`, `shift` | Numbers, as in [Options](#options) |
+| `native_models` | Models for this song: `dit`, `text_encoder`, `vae`, `lm`, `vocoder`, and `variant` |
+| `lyrics_strength`, `sampler_name` | ACE-Step v1 and ComfyUI |
+| `acestep_v1` | ACE-Step v1: `guidance_type`, `omega`, `guidance_interval`, `guidance_decay`, `min_guidance`, `text_guidance`, `lyric_guidance`, `erg_tag`, `erg_lyric`, `erg_diffusion`, `oss_steps` |
+| `scheduler`, `bpm`, `keyscale`, `timesignature`, `language`, `reference_audio` | ComfyUI only |
+| `images`, `workflow_inputs`, `model_overrides` | For [ComfyUI workflows](flux-setup.md) |
 
-## What it does and does not do
+## If a song fails
 
-- Two engines. ACE-Step 1.5 runs from its four GGUF parts (planner, text encoder, diffusion
-  model, VAE) on the pinned KoboldCpp. An ACE-Step 1.5 diffusion model stored as
-  `.safetensors` (the official `acestep-v15-*` folder with its `model.safetensors`, ComfyUI's
-  split diffusion model, or the diffusion part of ComfyUI's all-in-one file) is offered too:
-  the first song converts it once into the GGUF the runtime loads, with every tensor kept in
-  its stored precision, and later songs reuse the file in `<data dir>/media/acestep15/`. The
-  conversion is announced in the job's log, stops on Stop, checks first that the disk has
-  room for a second copy of the weights, and removes what it wrote when it fails. The
-  converted file is localm's: it lives in `<data dir>/cache/acestep15/`, is removed with
-  the saved data, and is removed when its model is removed from the list (`localm rm`, the
-  Models page) or its file changes. Its configuration is the `config.json` beside the
-  file; without one, the tensors must match an official model size (hidden size, decoder
-  layers, attention heads, MLP width; a file that matches none is named on the page with
-  the facts that differ), and you choose whether it is a turbo or a base (or SFT) model,
-  since the steps and guidance depend on it: the Music page shows a Variant field
-  preselected from the file name, `localm music` takes `--variant turbo|base`, the API
-  `native_models.variant`, and Settings > Media > Music a default. The silence latent it
-  needs is the `silence_latent.pt` beside the file (read as data, never run), else the one
-  in a registered ACE-Step 1.5 diffusion model GGUF, else the official 3.8 MB file from
-  `ACE-Music/Ace-Step1.5` (pinned revision and sha256), downloaded. The text
-  encoder, VAE and planner stay the GGUF parts. A file that cannot be converted is listed on
-  the Music page with the exact reason. An ACE-Step v1 all-in-one checkpoint such as
-  `ace_step_v1_3.5b.safetensors` (the single-file ComfyUI checkpoint) runs on localm's own
-  PyTorch worker, with no ComfyUI: pick it as the diffusion model on the Music page (it holds
-  its own text encoder, DCAE and vocoder, so those slots grey out), with `--diffusion-model`
-  on `localm music`, or as the diffusion model in Settings. It needs PyTorch and the
-  Hugging Face packages, as [gpu-setup.md](gpu-setup.md) describes under "HuggingFace
-  Transformers (PyTorch)"; a missing package (protobuf always, py3langid when the lyrics
-  have words, pypinyin for Chinese lyrics) is named before anything loads and before a chat
-  model is unloaded. ACE-Step v1 also runs from its separate parts as the
-  `ACE-Step/ACE-Step-v1-3.5B` repository lays them out: pick the transformer
-  (`ace_step_transformer`, as a folder or its file) as the diffusion model, and its UMT5 text
-  encoder (`umt5-base` with its `tokenizer.json`), DCAE (`music_dcae_f8c8`) and vocoder
-  (`music_vocoder`) are taken from the Text encoder, VAE and Vocoder slots, else from the
-  folder the transformer sits in, else from the registered models. The weights load as they
-  are stored. A part that is not found is named on the page and in the job, which offers
-  that part's official files from `ACE-Music/ACE-Step-v1-3.5B` (pinned revision and sha256)
-  as a download; they land together in the models folder, where the transformer finds them. Lyrics longer than 4096 tokens and values the model cannot take (a
-  non-finite or out-of-range guidance scale, more than 200 steps) are refused at the start
-  too. Tags beyond 256 tokens are cut, and the job and the track's details say so.
-- ACE-Step v1 songs run from 3 to 240 seconds, with no planner. Leave the lyrics empty for an
-  instrumental: localm then asks the model with its own `[inst]` tag. The worker decodes the audio
-  in windows of 64 to 96 latent frames sized to the free VRAM (the peak stays within 70% of
-  the card), stays loaded between songs, and exits after 10 minutes without one, on Stop, or
-  with localm. The first song of a new length is slower: the GPU library tunes each new
-  window shape once.
-- ACE-Step v1 inputs, each on the Music page (Advanced fold), in the API (`acestep_v1`
-  object, `sampler_name`, `shift`, `lyrics_strength`) and on `localm music`: sampler (euler,
-  heun, pingpong), guidance type (apg, cfg, cfg_star), shift, omega, guidance interval and
-  decay with a minimum scale, double-condition text and lyric scales, lyrics strength, three
-  switches that turn off the weakened unconditional branches, and a step list that runs
-  chosen steps of a longer schedule (euler and pingpong). Default 60 steps and guidance 15.
-  The ComfyUI sigma scheduler names have no meaning for ACE-Step v1 and are refused. A value
-  the sampler would ignore under the others you set (the step count with a step list, omega
-  with pingpong, the guidance scale, type, decay and minimum with text and lyric guidance,
-  the lyrics strength without lyrics, and the like) does not stop the job: the page greys
-  its control with the reason, and the job's log, its answer and the track's details name
-  each one.
-- Without a usable GPU (an installed PyTorch with neither CUDA nor ROCm support, which
-  includes Apple and Intel XPU builds, or one that sees no GPU) ACE-Step v1 runs on the
-  CPU in float32: it needs about 21 GB of memory the machine can still
-  commit (the weights, the libraries and the math library's working memory, counted before
-  anything loads), is far slower, keeps a loaded chat model loaded, and says which of the
-  two cases it is before it starts. It is refused up front, naming both figures, when the
-  machine cannot hold it. When the free RAM is less than it needs, the job log says so
-  with both figures: the rest goes through the page file and the song takes longer still.
-  A job is stopped only after an hour without any progress report.
-- Style tags, optional lyrics, duration, seed, steps, CFG and shift. ComfyUI-only inputs
-  (workflow model picks, sampler and scheduler for ACE-Step 1.5, lyrics strength for 1.5)
-  are refused with a reason rather than ignored. Per-component GPU placement applies to ComfyUI only; with it turned
-  on, a native job says so and loads each model on one GPU.
-- A track that comes back broken (no sound, or stuck at full scale, which some GPUs produce
-  for some prompts) is never saved. For ACE-Step 1.5, with the runtime on `auto` the job
-  generates it again on the next backend, ending on the CPU, and says so; with an explicit
-  runtime the job fails and suggests the CPU runtime. An ACE-Step v1 job that comes back
-  broken fails with the reason and is not retried.
-- The planner picks tempo, key and structure first and ends the song itself, so a track
-  usually comes out up to a few seconds shorter than requested; the job says by how much.
-  Without the planner the length is exact, but the music often ends early and the rest is
-  near-silence.
-- Progress (loading, planning, generating, with a heartbeat while a stage runs) streams to
-  the job log and the CLI. Stop ends a generation by stopping the runtime.
-- The chat model is unloaded first when the music models need the VRAM (Media VRAM swap
-  setting) and reloaded afterwards. The runtime keeps its models loaded between
-  generations and exits after 10 minutes without one, when VRAM is handed back, or with
-  localm. It listens only on 127.0.0.1, with a fresh key each start.
-- The track is a 48 kHz stereo WAV with no embedded metadata. A `.json` sidecar with the
-  tags, lyrics and settings is written next to it except in privacy mode.
+| What you see | What to do |
+|---|---|
+| "the track came back broken" | Try other style tags, or set **Native runtime** to `cpu` |
+| Missing Python packages with ACE-Step v1 | Install [PyTorch and the Hugging Face packages](gpu-setup.md#huggingface-transformers-pytorch) |
+| The song is refused because an option applies to ComfyUI only | Leave that field empty, or switch the backend |
 
-## Tested hardware
-
-Tested on Windows with an AMD Radeon RX 6900 XT (Vulkan) and on CPU, and the Linux runtime
-install under WSL. The NVIDIA CUDA and macOS builds come from the same release but have not
-been tested on real hardware by the localm project.
+The project has tested the engine on Windows with an AMD card and on the processor. The CUDA and Mac builds are untested.

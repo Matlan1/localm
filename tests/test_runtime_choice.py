@@ -193,13 +193,13 @@ def test_the_judgement_holds_codes_and_card_names_only(on):
             assert b.card == "" or any(b.card in n for n in det.gpu_labels), b
 
 
-def test_the_linux_hip_build_facts_name_the_pinned_tag():
-    """A new llama.cpp pin needs its Linux ROCm archive read again: unpack it, put
+def test_the_linux_hip_build_facts_name_the_release_it_installs():
+    """A new _HIP_LINUX_TAG needs its Linux ROCm archive read again: unpack it, put
     localm.setup_llama.card_family.runtime_kernel_targets(<folder>) into
     hip_sdk.HIP_LINUX_CHIPS under the new tag, and compare the libraries
     libggml-hip.so links with rocm_paths.HIP_LINUX_LIBRARIES."""
     from localm.setup_llama import pins
-    assert list(hip_sdk.HIP_LINUX_CHIPS) == [pins._PINNED_TAG]
+    assert list(hip_sdk.HIP_LINUX_CHIPS) == [pins._HIP_LINUX_TAG]
 
 
 # --------------------------------------------------------------------------- #

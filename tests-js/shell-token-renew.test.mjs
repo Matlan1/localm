@@ -30,9 +30,15 @@ const refused = () => ({
 });
 const shellPage = (token) => ({
   ok: true, status: 200, headers: NO_HEADERS, json: async () => ({}),
-  text: async () => '<!doctype html><html><head><script nonce="n">window.__LOCALM_SHELL_TOKEN__='
-    + JSON.stringify(token) + ';</script><title>LocaLM</title></head><body></body></html>',
+  text: async () => '<!doctype html><html><head><script nonce="n">window.__LOCALM_DOOR__='
+    + JSON.stringify({ port: 28642, value: token }) + ';</script><title>LocaLM</title></head><body></body></html>',
 });
+
+// The door gives out the value it is asked with, so shellPage(token) stands for a
+// server whose token is *token*.
+const withDoor = (impl) => async (url, init) => (String(url) === "http://127.0.0.1:28642/"
+  ? { ok: true, status: 200, headers: NO_HEADERS, text: async () => init.body }
+  : impl(url, init));
 
 const settle = (ms = 0) => new Promise((r) => setTimeout(r, ms));
 async function waitFor(fn, timeout = 2000) {
@@ -72,7 +78,7 @@ function restartServer(shellToken = () => NEW) {
 }
 
 async function bootOpen(server) {
-  const { dom, window } = loadApp({ fetchImpl: server.fetchImpl, shellToken: OLD });
+  const { dom, window } = loadApp({ fetchImpl: withDoor(server.fetchImpl), shellToken: OLD });
   const reload = countReloads(dom);
   assert.ok(await waitFor(() => window.__localmLocked === false), "premise: the page booted unlocked");
   return { dom, window, reload };

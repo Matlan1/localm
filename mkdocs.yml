@@ -1,5 +1,5 @@
 site_name: LocaLM
-site_description: Run large language models on your own machine. Offline, private, and yours.
+site_description: Run AI models on your own computer.
 site_url: https://matlan1.github.io/localm/
 repo_url: https://github.com/Matlan1/localm
 repo_name: Matlan1/localm
@@ -50,41 +50,53 @@ markdown_extensions:
 
 nav:
   - Home: index.md
-  - Getting started:
+  - Get started:
+      - Install: install.md
+      - First steps: quickstart.md
       - Linux and macOS: linux-setup.md
       - Docker: docker.md
-      - GPU setup: gpu-setup.md
-      - The web GUI: gui.md
-      - Using localm from your phone: phone.md
-      - Reaching localm by name: naming.md
-      - Native app identity: native-app.md
-  - Using localm:
-      - CLI reference: cli.md
-      - Supported models: models.md
-      - Knowledge and RAG: rag.md
-      - Durable memory: memory.md
-      - Scheduled jobs: jobs.md
+      - Graphics cards: gpu-setup.md
+      - Your data: data.md
+      - Update, roll back, uninstall: updating.md
+      - Troubleshooting: troubleshooting.md
+  - Use LocaLM:
+      - The web page: gui.md
+      - Coding agent: coder.md
       - Agent skills: skills.md
+      - Managing models: managing-models.md
+      - Supported models: models.md
+      - Model tuning: model-tuning.md
+      - Knowledge: rag.md
+      - Memory: memory.md
+      - Scheduled jobs: jobs.md
+      - Plugins: using-plugins.md
       - Internet access: network.md
-      - Privacy modes and diagnostics: privacy.md
-  - Media generation:
-      - Native image generation: native-image.md
-      - Native music generation: native-music.md
-      - Native workflows: native-workflows.md
-      - FLUX image generation: flux-setup.md
-      - Video generation: video.md
-      - Managed ComfyUI: managed-comfyui.md
-  - Server and integrations:
-      - HTTP Server API: server-api.md
-      - Ollama-compatible API: ollama-api.md
-      - API reference: api-reference.md
-      - MCP support: mcp.md
-      - TLS and reverse proxies: tls.md
-      - Security model: security.md
-  - Extending:
-      - Plugins: plugins.md
-      - Plugin interop: plugin-interop.md
-  - Internals:
+      - Privacy: privacy.md
+  - Images, video and music:
+      - Images: native-image.md
+      - Video: video.md
+      - Music: native-music.md
+      - Workflows: native-workflows.md
+      - LocaLM's own ComfyUI: managed-comfyui.md
+      - Your own ComfyUI: flux-setup.md
+  - Other devices:
+      - Your phone: phone.md
+      - An address by name: naming.md
+      - App window: native-app.md
+      - HTTPS and reverse proxies: tls.md
+      - Security: security.md
+  - Connect other programs:
+      - Connect other programs: connect-apps.md
+      - HTTP API: server-api.md
+      - Ollama API: ollama-api.md
+      - Every route: api-reference.md
+      - MCP: mcp.md
+  - Reference:
+      - Commands: cli.md
+      - Settings: settings.md
+  - Extend LocaLM:
+      - Write a plugin: plugins.md
+      - Plugins from other programs: plugin-interop.md
       - Architecture: architecture.md
       - llama.cpp binding: llamacpp-binding.md
       - GUI design standard: gui-design.md
