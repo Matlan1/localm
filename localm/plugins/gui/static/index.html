@@ -684,9 +684,9 @@
               <div class="music-v1-only" hidden><label data-i18n="musicV1.minGuidance">Minimum guidance scale (with decay)</label><input type="number" id="music-v1-min-guidance" step="0.5" min="0" max="100" placeholder="default" data-i18n-placeholder="musicV1.default"></div>
               <div class="music-v1-only" hidden><label data-i18n="musicV1.textGuidance">Text guidance scale (above 1 with lyric guidance)</label><input type="number" id="music-v1-text-guidance" step="0.5" min="0" max="100" placeholder="default" data-i18n-placeholder="musicV1.default"></div>
               <div class="music-v1-only" hidden><label data-i18n="musicV1.lyricGuidance">Lyric guidance scale (above 1 with text guidance)</label><input type="number" id="music-v1-lyric-guidance" step="0.5" min="0" max="100" placeholder="default" data-i18n-placeholder="musicV1.default"></div>
-              <div class="music-v1-only" hidden><label class="inline-check"><input type="checkbox" id="music-v1-erg-tag" checked> <span data-i18n="musicV1.ergTag">Weaken the unconditional tags (ERG, text encoder)</span></label></div>
-              <div class="music-v1-only" hidden><label class="inline-check"><input type="checkbox" id="music-v1-erg-lyric" checked> <span data-i18n="musicV1.ergLyric">Weaken the unconditional lyrics (ERG, lyric encoder)</span></label></div>
-              <div class="music-v1-only" hidden><label class="inline-check"><input type="checkbox" id="music-v1-erg-diffusion" checked> <span data-i18n="musicV1.ergDiffusion">Weaken the unconditional attention (ERG, transformer)</span></label></div>
+              <div class="music-v1-only" hidden><label class="inline-check"><input type="checkbox" id="music-v1-erg-tag" checked> <span data-i18n="musicV1.ergTag">Weaken the tags in the pass without your prompt (ERG, text encoder)</span></label></div>
+              <div class="music-v1-only" hidden><label class="inline-check"><input type="checkbox" id="music-v1-erg-lyric" checked> <span data-i18n="musicV1.ergLyric">Weaken the lyrics in the pass without your prompt (ERG, lyric encoder)</span></label></div>
+              <div class="music-v1-only" hidden><label class="inline-check"><input type="checkbox" id="music-v1-erg-diffusion" checked> <span data-i18n="musicV1.ergDiffusion">Weaken the attention in the pass without your prompt (ERG, transformer)</span></label></div>
               <div class="music-v1-only" hidden style="grid-column: 1 / -1"><label data-i18n="musicV1.ossSteps">Step list (runs only these steps of a schedule as long as the highest; euler and pingpong)</label><input type="text" id="music-v1-oss-steps" placeholder="for example 15, 30, 45, 60" data-i18n-placeholder="musicV1.ossPlaceholder"></div>
               <div class="sub" id="music-v1-inert-note" hidden style="grid-column: 1 / -1"></div>
             </div>
@@ -1016,9 +1016,9 @@
               <label for="perf-max-resident" data-i18n="settings.perf.maxResidentLabel">Max resident models</label>
               <input type="number" id="perf-max-resident" min="1" step="1" placeholder="no cap"
                      data-i18n-placeholder="settings.perf.maxResidentPlaceholder">
-              <div class="sub" data-i18n="settings.perf.maxResidentHelp">Most models kept loaded at once. Blank lets free VRAM decide
-              (a model loads alongside the others only when it provably fits). 1 keeps one
-              model only when Unload other models to make room is always. Saves immediately.</div>
+              <div class="sub" data-i18n="settings.perf.maxResidentHelp">How many models may stay loaded at once. Blank lets free VRAM decide
+              (a model loads alongside the others only when it provably fits). To really keep
+              just 1, also set "Unload other models to make room" to "Always". Saves immediately.</div>
               </div>
               <div data-view-item="r:perf-pinned-models">
               <label for="perf-pinned-models" data-i18n="settings.perf.pinnedLabel">Pinned models</label>
@@ -1740,7 +1740,7 @@
       <!-- Trust the certificate (shown only over HTTPS / built-in TLS). Mandatory
            to remove the browser warning and to install the app. -->
       <div id="key-gate-cert" class="onboard-step" style="display:none">
-        <div class="onboard-step-title" data-i18n="keygate.certTitle">Trust this device's certificate</div>
+        <div class="onboard-step-title" data-i18n="keygate.certTitle">Trust LocaLM's certificate on this device</div>
         <p class="dim" data-i18n-rich="keygate.certBody">LocaLM secures the connection with its own certificate.
           Install it once to remove the browser's "not secure" warning and to enable
           <b>Install app</b>.</p>

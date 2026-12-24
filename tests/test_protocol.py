@@ -89,6 +89,7 @@ class TestStatusChunk(unittest.TestCase):
                 self.assertIn(key, keys, f"{lang} has no label for status code {code!r}")
 
     def test_a_parameterised_status_label_names_every_arg_in_every_catalog(self):
+        """``caps`` is not shown: the page fills ``needs`` from it."""
         import re
         from pathlib import Path
         static = (Path(__file__).resolve().parents[1]
@@ -100,7 +101,7 @@ class TestStatusChunk(unittest.TestCase):
         for code, names in STATUS_ARGS_BY_CODE.items():
             key = "chat.status." + re.sub(r"_([a-z])", lambda m: m.group(1).upper(), code)
             for lang, catalog in catalogs.items():
-                self.assertEqual(set(re.findall(r"\{(\w+)\}", catalog[key])), set(names),
+                self.assertEqual(set(re.findall(r"\{(\w+)\}", catalog[key])), set(names) - {"caps"},
                                  f"{lang} {key}")
 
     def test_a_status_text_carries_its_code_and_args(self):

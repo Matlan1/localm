@@ -18,7 +18,7 @@ test("a media element whose src is refused produces a user-visible toast", () =>
   window.toast = (msg, isErr) => { toasts.push({ msg: String(msg), isErr }); };
   try {
     const player = window.document.createElement("video");
-    fn(player, "the clip");
+    fn(player, "video.playFailed");
     // jsdom does not implement media loading, so the element's error state is
     // set and the error event dispatched directly.
     Object.defineProperty(player, "error", {
@@ -46,7 +46,7 @@ test("the failed player is torn down so the button does not lie about state", ()
   try {
     let cleanedUp = false;
     const player = window.document.createElement("audio");
-    window.reportMediaLoadFailure(player, "the track", () => { cleanedUp = true; });
+    window.reportMediaLoadFailure(player, "music.playFailed", () => { cleanedUp = true; });
     Object.defineProperty(player, "error", {
       value: { code: 2, message: "network" }, configurable: true,
     });
@@ -57,6 +57,25 @@ test("the failed player is torn down so the button does not lie about state", ()
       + "instead of sitting on 'hide' over a dead element");
     assert.equal(toasts.length, 1);
     assert.match(toasts[0], /network/i, "code 2 is reported as a network error");
+  } finally {
+    window.toast = realToast;
+  }
+});
+
+test("a clip and a track that cannot be fetched each get their own sentence", async () => {
+  const { window } = loadAppWithPages({
+    fetchImpl: async () => { throw new TypeError("connection lost"); } });
+  const toasts = [];
+  const realToast = window.toast;
+  window.toast = (msg) => { toasts.push(String(msg)); };
+  try {
+    const ctx = (slug) => ({ slug, reportMediaLoadFailure: window.reportMediaLoadFailure });
+    const body = window.document.createElement("div");
+    window.playerDetail("video", "video.playFailed", "video.loadFailed")({ name: "a.mp4" }, body, ctx("video"));
+    window.playerDetail("audio", "music.playFailed", "mediaGallery.trackLoadFailed")({ name: "a.mp3" }, body, ctx("music"));
+    for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0));
+    assert.ok(toasts.some((m) => /^Could not load the clip: .*connection lost/.test(m)), toasts.join(" | "));
+    assert.ok(toasts.some((m) => /^Could not load the track: .*connection lost/.test(m)), toasts.join(" | "));
   } finally {
     window.toast = realToast;
   }

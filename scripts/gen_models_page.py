@@ -157,7 +157,7 @@ other weight. A template can also build its text in ways a scan does not recogni
 | **kept as is** | You chose to keep the model despite a finding. |
 
 The lists on the page show only **unsafe file**. To see all marks, turn on **Show model scan marks**
-(`models_show_scan_marks`) under Settings > Model > Model Library & Sources. If you turn off **Show models flagged unsafe**
+(`models_show_scan_marks`) under Settings > Model > Model Library & Sources. If you turn off **Always mark unsafe files**
 (`models_show_unsafe_flag`) as well, the lists show no marks.
 
 These two settings change only the lists. The **info** window of a model and `localm list` always show the state.

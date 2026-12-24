@@ -467,7 +467,7 @@ export function register(ctx) {
               return;
             }
             say(() => lastLine.replace(/^job error:\s*/i, "")
-              || tr("browser.stoppedStatus", { status: ev.status }));
+              || tr("browser.stoppedStatus"));
             toast(status.textContent, true);
           });
         } else {

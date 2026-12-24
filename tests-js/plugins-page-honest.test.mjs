@@ -110,8 +110,23 @@ test("an install shows the plugin's own install note (voice: the speech model do
   runScript(win, "pluginCatalogAction('install', 'voice');");
   await settle();
   const shown = win.document.getElementById("toast").textContent;
-  assert.match(shown, /^voice: installed\. /);
+  assert.match(shown, /^voice is installed\. /);
   assert.ok(shown.endsWith(note), shown);
+});
+
+test("each plugin action is reported as a sentence, done and failed", async () => {
+  const said = async (action, id, reply) => {
+    const { window: win } = setup([], { [`/api/plugins/voice/${action}`]: reply });
+    runScript(win, `pluginCatalogAction('${action}', 'voice');`);
+    await settle();
+    return win.document.getElementById(id).textContent;
+  };
+  const done = (status) => () => ok({ status, name: "voice" });
+  assert.equal(await said("enable", "toast", done("enabled")), "voice is on.");
+  assert.equal(await said("disable", "toast", done("disabled")), "voice is off.");
+  assert.equal(await said("refresh", "toast", done("up-to-date")), "voice was already up to date.");
+  assert.match(await said("enable", "toast-errors", () => ok({ detail: "Enable failed: no room" }, 500)),
+    /Could not turn voice on: no room$/);
 });
 
 test("an external install shows the plugin's install note", async () => {
