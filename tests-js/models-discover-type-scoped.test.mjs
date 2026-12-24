@@ -271,7 +271,7 @@ test("discover-filters: a per-quant GGUF file also carries the type hint", async
   [...row.querySelectorAll("button")].find((b) => b.textContent === "files").click();
   await tick();
   const fileRow = row.querySelector(".disc-file");
-  [...fileRow.querySelectorAll("button")].find((b) => b.textContent === "pull").click();
+  [...fileRow.querySelectorAll("button")].find((b) => b.textContent === "choose").click();
   assert.equal(window.document.getElementById("pull-spec").value,
     "unsloth/bge-small-en-v1.5-GGUF:bge-small-en-v1.5-f16.gguf");
   window.document.getElementById("pull-start").click();
@@ -299,7 +299,7 @@ test("discover-filters: a vision-projector (mmproj) file never inherits a type h
   const mmprojRow = [...row.querySelectorAll(".disc-file")]
     .find((r) => r.querySelector(".fname").textContent === "mmproj-model-f16.gguf");
   assert.ok(mmprojRow, "the mmproj file row renders (show-mmproj-files is on)");
-  [...mmprojRow.querySelectorAll("button")].find((b) => b.textContent === "pull").click();
+  [...mmprojRow.querySelectorAll("button")].find((b) => b.textContent === "choose").click();
   window.document.getElementById("pull-start").click();
   await tick(3);
   const pull = calls.find((c) => c.url === "/api/models/pull");

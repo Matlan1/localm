@@ -1234,6 +1234,7 @@ def test_the_environment_for_children_stays_inside_the_run_directory(cf, tmp_pat
 # --------------------------------------------------------------------------- #
 
 _NOGPU = SimpleNamespace(gpu_state="none", vendors=[], gpu_names="")
+_GPU = SimpleNamespace(gpu_state="found", vendors=["amd"], gpu_names="gpu", gpu_archs=[])
 
 
 class _Api:
@@ -1316,8 +1317,9 @@ _MODEL = {"path": "model.gguf", "name": "sd-turbo", "repo": "r", "file": "f", "s
 def _confirm(cf, api, tmp_path, **kw):
     kw.setdefault("child_runner", _healthy_runner(api))
     kw.setdefault("model_provider", lambda d: dict(_MODEL))
-    return cf.confirm(NEW_TAG, False, tmp_path, backends=["cpu"], opener=api.opener(),
-                      detector=lambda: _NOGPU, **kw)
+    kw.setdefault("backends", ["cpu", "vulkan"])
+    kw.setdefault("detector", lambda: _GPU)
+    return cf.confirm(NEW_TAG, False, tmp_path, opener=api.opener(), **kw)
 
 
 def test_a_healthy_candidate_gives_a_receipt_the_bump_script_accepts(cf, bump, bound, tmp_path):
@@ -1327,7 +1329,7 @@ def test_a_healthy_candidate_gives_a_receipt_the_bump_script_accepts(cf, bump, b
     assert rec["verdict"] == "PASS", rec["why"]
     assert (rec["schema"], rec["component"], rec["tag"], rec["current"]) == (
         1, "sdcpp", NEW_TAG, False)
-    assert rec["hardware"]["backends"] == ["cpu"] and rec["hardware"]["gpu"] is False
+    assert rec["hardware"]["backends"] == ["cpu", "vulkan"] and rec["hardware"]["gpu"] is True
     assert rec["model"]["name"] == "sd-turbo" and "path" not in rec["model"]
     assert "video generation" in rec["not_measured"]
     assert set(bump.MANDATORY_CHECKS) <= set(rec["checks"])
@@ -1378,9 +1380,26 @@ def test_generation_that_was_not_measured_makes_the_run_inconclusive_and_unbumpa
     skipped = {"status": "skip", "detail": "the model is not available: offline"}
     rec = _confirm(cf, api, tmp_path, model_provider=no_model,
                    child_runner=_healthy_runner(api, gen=skipped))
-    assert rec["verdict"] == "INCONCLUSIVE" and "generate_cpu" in rec["why"]
-    assert rec["checks"]["generate_cpu"]["status"] == "SKIP"
+    assert rec["verdict"] == "INCONCLUSIVE" and "generate_vulkan" in rec["why"]
+    assert rec["checks"]["generate_vulkan"]["status"] == "SKIP"
     assert rec["model"] is None
+    cf.write_receipt(tmp_path / "r.json", rec)
+    with pytest.raises(bump.Refused):
+        bump.load_receipt(tmp_path / "r.json", NEW_TAG)
+
+
+def test_without_a_graphics_card_no_picture_is_made_and_the_rest_is_recorded(
+        cf, bump, bound, tmp_path):
+    api = _Api(bump, bound)
+    calls = []
+    rec = _confirm(cf, api, tmp_path, backends=None, detector=lambda: _NOGPU,
+                   child_runner=_healthy_runner(api, calls=calls))
+    assert [spec["backend"] for spec, _env in calls] == ["cpu"]
+    assert calls[0][0]["model"] is None
+    assert rec["verdict"] == "INCONCLUSIVE" and "graphics card" in rec["why"]
+    assert rec["checks"]["generate_cpu"]["status"] == "SKIP"
+    assert {n: rec["checks"][n]["status"] for n in bump.MANDATORY_CHECKS} == dict.fromkeys(
+        bump.MANDATORY_CHECKS, "PASS")
     cf.write_receipt(tmp_path / "r.json", rec)
     with pytest.raises(bump.Refused):
         bump.load_receipt(tmp_path / "r.json", NEW_TAG)
@@ -1438,35 +1457,40 @@ def test_an_exception_inside_the_run_is_inconclusive_and_the_receipt_says_so(
     assert "RuntimeError: kaboom" in rec["why"] and "traceback" in rec
 
 
-def test_two_backends_add_an_agreement_check_that_never_decides_the_verdict(
+def test_two_gpu_backends_add_an_agreement_check_and_the_processor_makes_no_picture(
         cf, bump, bound, tmp_path):
     api = _Api(bump, bound)
     name, size = api.cpu_asset()
     a = _png(tmp_path, "a.png", lambda x, y: (x * 4, y * 4, 50))
     b = _png(tmp_path, "b.png", lambda x, y: (255 - x * 4, 255 - y * 4, 205))
-    pngs = {"cpu": a, "vulkan": b}
+    pngs = {"rocm": a, "vulkan": b}
+    models = {}
 
     def runner(spec, run_dir, env):
+        models[spec["backend"]] = spec["model"]
+        if not spec["model"]:
+            return _healthy_runner(api, gen={"status": "skip", "detail": spec["model_skip"]})(
+                spec, run_dir, env)
         res = _healthy_runner(api)(spec, run_dir, env)
-        res["probe"]["devices"] = [["CPU", "x"]] if spec["backend"] == "cpu" else \
-            [["Vulkan0", "gpu"]]
+        res["probe"]["devices"] = [["GPU0", "gpu"]]
         # the planted images stand in for what the children wrote
         Path(spec["png"]).write_bytes(pngs[spec["backend"]].read_bytes())
         return res
 
-    class _Gpu:
-        gpu_state = "found"
-        vendors = ["amd"]
-        gpu_names = "gpu"
-        gpu_archs: list = []
-
-    rec = cf.confirm(NEW_TAG, False, tmp_path / "w", backends=["cpu", "vulkan"],
-                     opener=api.opener(), detector=lambda: _Gpu(), child_runner=runner,
+    ran = ["cpu", "vulkan", "rocm"]
+    rec = cf.confirm(NEW_TAG, False, tmp_path / "w", backends=ran,
+                     opener=api.opener(), detector=lambda: _GPU, child_runner=runner,
                      model_provider=lambda d: dict(_MODEL))
     agree = rec["checks"]["generate_agree"]
     assert agree["required"] is False and agree["status"] == "FAIL"
     assert rec["verdict"] == "PASS", rec["why"]
-    assert rec["hardware"]["gpu"] is True and rec["hardware"]["backends"] == ["cpu", "vulkan"]
+    assert rec["hardware"]["gpu"] is True and rec["hardware"]["backends"] == ran
+    assert models == {"cpu": None, "vulkan": "model.gguf", "rocm": "model.gguf"}
+    cpu = rec["checks"]["generate_cpu"]
+    assert (cpu["status"], cpu["required"]) == ("SKIP", False)
+    assert rec["checks"]["device_cpu"]["status"] == "PASS"
+    cf.write_receipt(tmp_path / "r.json", rec)
+    assert bump.load_receipt(tmp_path / "r.json", NEW_TAG)["verdict"] == "PASS"
 
 
 # --------------------------------------------------------------------------- #

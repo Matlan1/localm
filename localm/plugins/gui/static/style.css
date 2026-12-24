@@ -524,6 +524,7 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
 .coder-session-item.active { background: var(--accent-soft); color: var(--text); }
 .coder-session-item .title { flex: 1; overflow: hidden; text-overflow: ellipsis; }
 .coder-session-item .badge { font-size: 11px; color: var(--text-dim); }
+#coder-elsewhere { display: none; color: var(--accent); border-color: var(--accent); }
 .coder-session-empty { color: var(--text-dim); font-size: 12px; padding: 8px 10px; }
 
 /* The rail groups live sessions, past sessions here, and other projects. A
@@ -1170,14 +1171,14 @@ pre:hover .canvas-btn { opacity: 1; }
 
 /* the coder's steps: lines of text that unfold, and runs of them that fold */
 
-.steps, .feed-offer {
+.steps, .feed-offer, .coder-feed > .answer {
   max-width: var(--thread-max);
   margin: 0 auto 10px;
   padding: 0 24px;
   font-size: 13px;
   color: var(--text-dim);
 }
-.steps > summary, .step > summary {
+.steps > summary, .step > summary, .answer > summary {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -1188,17 +1189,17 @@ pre:hover .canvas-btn { opacity: 1; }
   cursor: pointer;
   list-style: none;
 }
-.steps > summary::-webkit-details-marker, .step > summary::-webkit-details-marker { display: none; }
-.steps > summary:hover, .step > summary:hover { color: var(--text); }
-.steps > summary:focus-visible, .step > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.steps > summary::-webkit-details-marker, .step > summary::-webkit-details-marker, .answer > summary::-webkit-details-marker { display: none; }
+.steps > summary:hover, .step > summary:hover, .answer > summary:hover { color: var(--text); }
+.steps > summary:focus-visible, .step > summary:focus-visible, .answer > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .steps.running > summary { display: none; }
 .step-line { max-width: calc(100% - 18px); overflow-wrap: anywhere; }
 .step-line code { font: 12.5px/18px var(--mono); background: none; padding: 0; color: inherit; overflow-wrap: anywhere; }
-.steps .note { font-size: 12px; min-width: 0; overflow-wrap: anywhere; }
+.steps .note, .answer .note { font-size: 12px; min-width: 0; overflow-wrap: anywhere; }
 .feed-offer:empty { display: none; }
 .steps .note.add { color: var(--green); }
-.steps .note.del, .steps .note.bad { color: var(--red); }
-.steps .note.warn { color: var(--yellow); }
+.steps .note.del, .steps .note.bad, .answer .note.bad { color: var(--red); }
+.steps .note.warn, .answer .note.warn { color: var(--yellow); }
 .step-open { display: inline-flex; opacity: 0.6; }
 .step-open svg { width: 12px; height: 12px; }
 details[open] > summary > .step-open svg { transform: rotate(90deg); }
@@ -1210,7 +1211,8 @@ details[open] > summary > .step-open svg { transform: rotate(90deg); }
 .steps-in > .think-block { margin: 2px 0; }
 .steps-in > .confirm-card { margin: 6px 0; padding: 0; max-width: none; font-size: 14.5px; color: var(--text); }
 .step-body { font-size: 12px; line-height: 18px; }
-.step-body dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 10px; margin: 4px 0; }
+.step-body dl { display: grid; grid-template-columns: fit-content(40%) minmax(0, 1fr); gap: 0 10px; margin: 4px 0; }
+.step-body dt, .ask-args dt { overflow-wrap: anywhere; }
 .step-body dd { margin: 0; font-family: var(--mono); color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }
 .step-body pre {
   margin: 6px 0;
@@ -1244,7 +1246,7 @@ details[open] > summary > .step-open svg { transform: rotate(90deg); }
 .feed-error { color: var(--red); }
 
 @media (pointer: coarse) {
-  .steps > summary, .step > summary, .steps .think-block summary { min-height: 36px; }
+  .steps > summary, .step > summary, .answer > summary, .steps .think-block summary { min-height: 36px; }
   .coder-feed .msg-row.assistant .msg-meta { opacity: 1; }
 }
 
@@ -1287,32 +1289,23 @@ details[open] > summary > .step-open svg { transform: rotate(90deg); }
 /* The buttons of a card that just came or moved (holdCard in app/coder.js). */
 .confirm-card.held :is(.buttons, .actions) button { opacity: 0.5; cursor: default; }
 .confirm-card .title { font-weight: 600; margin-bottom: 8px; }
-.confirm-card .title .name { font-family: var(--mono); color: var(--yellow); }
-/* Which sub-agent is asking (parallel dispatch). Only rendered when a child is
-   the asker, so an ordinary prompt keeps its original spacing. */
-.confirm-card .asker {
-  font-size: 0.88em;
-  color: var(--text-dim);
-  margin: -4px 0 8px;
-}
-.confirm-card .asker .name { font-family: var(--mono); color: var(--text); }
-.confirm-card .exact-banner { margin: 0 0 8px; }
 .coder-job .actions { margin-top: 8px; }
 .coder-job .job-addresses { font-family: var(--mono); }
 .coder-job .job-addresses a:hover { text-decoration: underline; }
 .job-port-card .job-scope, .job-port-card .job-decided { margin-top: 8px; }
 .job-port-card .job-scope select { margin-left: 4px; }
-.confirm-card pre.diff {
-  background: var(--code-bg);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 10px 12px;
-  font-size: 12.5px;
-  max-height: 380px;
-  overflow: auto;
-  font-family: var(--mono);
-  line-height: 1.45;
+:is(.job-port-card, .schedule-card) .title .name { font-family: var(--mono); color: var(--yellow); }
+.schedule-card .inner { overflow-wrap: anywhere; }
+.schedule-card .sched-state { margin-top: 6px; font-weight: 600; }
+.sched-task {
+  margin-top: 6px; line-height: 1.45; overflow: hidden;
+  display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical;
 }
+.schedule-card .buttons, .schedule-card .think-block, .schedule-card .sched-problem { margin: 10px 0 0; }
+.schedule-card .buttons { flex-wrap: wrap; }
+.schedule-card .buttons button { overflow-wrap: normal; }
+.schedule-card .think-block > div { line-height: 1.5; white-space: pre-wrap; }
+.confirm-card pre.diff { background: var(--code-bg); overflow: auto; font-family: var(--mono); }
 .diff .add { color: var(--green); }
 .diff .del { color: var(--red); }
 .diff .hunk { color: var(--accent); }
@@ -1326,28 +1319,103 @@ details[open] > summary > .step-open svg { transform: rotate(90deg); }
   border-radius: 7px; padding: 8px 18px; cursor: pointer; font-size: 13.5px;
 }
 .confirm-card.answered .buttons { display: none; }
-.confirm-card .plan-body {
-  max-height: 50vh; overflow: auto; padding: 8px 12px; margin-top: 6px;
-  background: var(--code-bg); border: 1px solid var(--border); border-radius: 8px;
-}
-.confirm-card .plan-actions { flex-wrap: wrap; align-items: stretch; }
-.confirm-card .plan-feedback {
-  flex: 1 1 100%; min-height: 54px; resize: vertical; font: inherit;
-  padding: 6px 8px; border-radius: 8px; border: 1px solid var(--border);
-  background: var(--bg); color: var(--text);
-}
 .confirm-card.answered .inner { border-color: var(--border); opacity: 0.65; }
-.confirm-card .turn-limit-body { margin-top: 6px; }
-.confirm-card .turn-limit-actions { flex-wrap: wrap; align-items: center; }
-.confirm-card .turn-limit-label { display: flex; align-items: center; gap: 6px; font-size: 13px; }
-.confirm-card .turn-limit-input {
-  width: 7em; font: inherit; padding: 4px 6px; border-radius: 6px;
-  border: 1px solid var(--border); background: var(--bg); color: var(--text);
+
+/* a question that waits: the only box of a conversation */
+
+.confirm-card.ask { font-size: 13px; line-height: 18px; }
+.ask .inner {
+  position: relative;
+  padding: 0;
+  border-color: var(--border);
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.ask .inner::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 2px;
+  background: var(--accent);
+}
+.ask-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+}
+.ask .title { margin: 0; }
+.asker { padding: 8px 12px 0; font-size: 12px; color: var(--text-dim); }
+.asker .name { font-family: var(--mono); color: var(--text); }
+.ask .exact-banner { margin: 0; padding: 6px 12px; font-size: 12px; }
+.ask pre.diff {
+  margin: 0;
+  padding: 8px 12px;
+  max-height: 320px;
+  border: 0;
+  border-radius: 0;
+  font-size: 12px;
+  line-height: 18px;
+  white-space: pre-wrap;
+}
+.ask.whole :is(pre.diff, .ask-args dd, .plan-body) { max-height: none; }
+.ask :is(pre.diff, .ask-args dd, .plan-body):focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.ask-all {
+  display: block;
+  min-height: 28px;
+  padding: 0 12px;
+  background: none;
+  border: 0;
+  color: var(--accent);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.ask-args { display: grid; grid-template-columns: fit-content(40%) minmax(0, 1fr); gap: 0 10px; margin: 0; padding: 8px 12px; font-size: 12px; }
+.ask-args dt { color: var(--text-dim); }
+.ask-args dd { margin: 0; max-height: 320px; overflow: auto; font-family: var(--mono); white-space: pre-wrap; }
+.ask-offer { padding-bottom: 8px; }
+.ask-say, .ask-offer .web-ask-say { margin: 0; padding: 8px 12px 0; line-height: 18px; }
+.plan-body { max-height: 50vh; overflow: auto; padding: 8px 12px; }
+.ask .buttons { flex-wrap: wrap; align-items: center; justify-content: flex-start; gap: 8px; margin: 0; padding: 8px 12px; }
+.ask .buttons :is(.btn-primary, .btn-secondary) { min-height: 28px; padding: 5px 12px; font-size: 12.5px; line-height: 16px; border-radius: 8px; }
+.ask .buttons .bsub { text-align: left; }
+.plan-feedback {
+  flex: 1 1 100%;
+  min-height: 34px;
+  resize: vertical;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-input);
+  color: var(--text);
+  font: inherit;
+}
+.turn-limit-label { display: flex; align-items: center; gap: 6px; }
+.turn-limit-input {
+  width: 7em;
+  height: 28px;
+  padding: 3px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-input);
+  color: var(--text);
+  font: inherit;
 }
 .confirm-card .always-allow {
-  display: flex; align-items: center; gap: 6px;
-  font-size: 12.5px; color: var(--text-dim); cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
   margin-left: auto;
+  font-size: 12px;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+@media (pointer: coarse) {
+  .ask .buttons :is(.btn-primary, .btn-secondary), .ask-all, .confirm-card .always-allow { min-height: 36px; }
 }
 
 /* audit-log filter + files modal diff pane */
@@ -1397,9 +1465,21 @@ details[open] > summary > .step-open svg { transform: rotate(90deg); }
   max-width: var(--thread-max);
   margin: 4px auto 14px;
   padding: 0 24px;
-  font-size: 13px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+  min-height: 28px;
+  font-size: 12px;
   color: var(--text-dim);
 }
+.feed-final b { max-width: calc(100% - 23px); overflow-wrap: anywhere; font-size: 13px; font-weight: 600; color: var(--text); }
+.feed-final .ic svg { display: block; width: 15px; height: 15px; }
+.feed-final [data-icon-name="check"] { color: var(--green); }
+.feed-final [data-icon-name="close"] { color: var(--red); }
+.feed-final [data-icon-name="warning"] { color: var(--yellow); }
+.feed-final button { height: 26px; padding: 0 10px; font-size: 12px; }
+@media (pointer: coarse) { .feed-final button { height: 40px; } }
 
 /* ---------------- toast + misc ---------------- */
 
@@ -2362,6 +2442,7 @@ input.auto-detected, select.auto-detected { color: var(--text-dim); font-style: 
    the full row does not fit its wrapper. */
 .data-table .actions-cell { white-space: nowrap; text-align: right; }
 .data-table .shrink-cell { white-space: nowrap; width: 1%; }
+.data-table .when-cell { white-space: normal; min-width: 16em; }
 /* A long hf: source or path is reference text, not the row's identity - clipping it
    with an ellipsis (full value on the element's title) keeps the row one line high.
    Deliberately NOT applied to the name column: a model name's tail carries the quant
@@ -3427,7 +3508,7 @@ input.auto-detected, select.auto-detected { color: var(--text-dim); font-style: 
   /* Tighter gutters so content is not squeezed. */
   .page { padding: 18px 14px 48px; }
   .msg-row { padding: 0 14px; margin-bottom: 14px; }
-  .steps, .feed-offer, .feed-info, .feed-final, .inline-browser-panel, .confirm-card { padding: 0 14px; }
+  .steps, .feed-offer, .coder-feed > .answer, .feed-info, .feed-final, .inline-browser-panel, .confirm-card { padding: 0 14px; }
   .coder-feed .msg-row.assistant .msg-meta { right: 14px; }
   /* Phone bubbles can use a touch more width than the desktop 80%. */
   .msg-row.user .msg-body { max-width: 88%; }
@@ -3463,6 +3544,7 @@ input.auto-detected, select.auto-detected { color: var(--text-dim); font-style: 
      #session-select dropdown in the coder bar, and stack the coder column. */
   #view-coder.active { flex-direction: column; }
   #coder-sessions { display: none; }
+  #coder-elsewhere { display: inline-flex; }
 
   /* U-7: the conversation list collapsed to a ~5px sliver because its siblings
      (nav, model box) kept their intrinsic height while only #conversations could

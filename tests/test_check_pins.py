@@ -774,22 +774,25 @@ def test_a_fourth_component_bump_of_a_cuda_wheel_is_seen(monkeypatch):
     assert row.status == cp.BEHIND and newer in row.detail
 
 
+_BLOCKER = {"vendored marked": ("2026-12-31", "a reason long enough to be read by somebody")}
+
+
 def test_an_accepted_blocker_turns_a_stale_row_into_blocked_until_it_expires():
     rows = [cp.Row(name="vendored marked", status=cp.STALE, detail="56 newer release(s)")]
-    cp.apply_blockers(rows, NOW)
+    cp.apply_blockers(rows, NOW, _BLOCKER)
     assert rows[0].status == cp.BLOCKED and "accepted until" in rows[0].detail and "56 newer" in rows[0].detail
     assert cp.exit_code(rows) == cp.EXIT_OK
 
 
 def test_an_expired_blocker_is_stale_again():
     rows = [cp.Row(name="vendored marked", status=cp.STALE)]
-    cp.apply_blockers(rows, dt.datetime(2027, 6, 1, tzinfo=dt.UTC))
+    cp.apply_blockers(rows, dt.datetime(2027, 6, 1, tzinfo=dt.UTC), _BLOCKER)
     assert rows[0].status == cp.STALE and cp.exit_code(rows) == cp.EXIT_STALE
 
 
 def test_a_blocker_never_hides_a_row_that_is_not_stale_or_behind():
     rows = [cp.Row(name="vendored marked", status=cp.UNKNOWN), cp.Row(name="vendored marked", status=cp.INCONSISTENT)]
-    cp.apply_blockers(rows, NOW)
+    cp.apply_blockers(rows, NOW, _BLOCKER)
     assert [r.status for r in rows] == [cp.UNKNOWN, cp.INCONSISTENT]
 
 

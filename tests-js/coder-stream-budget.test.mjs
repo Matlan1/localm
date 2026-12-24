@@ -66,3 +66,43 @@ test("up to the budget every session keeps streaming", async () => {
   await settle();
   assert.deepEqual([...open].sort(), ["a", "b", "c"]);
 });
+
+test("a Run now on a job's card takes the place of one stream until the run ends", async () => {
+  const { impl, open } = eventsFetch();
+  const job = { name: "n", task: "t", folder: "f", scope: null, programs: true, when: { kind: "daily", time: "09:00" },
+    paid: null, private: false, stored: true, on: true, ran_at: null, next_run: 1, running: null };
+  let end;
+  const { window } = loadApp({ fetchImpl: async (url, opts) => {
+    if (String(url).endsWith("/run")) await new Promise((r) => { end = r; });
+    else if (!String(url).includes("/schedules/")) return impl(url, opts);
+    return { ok: true, status: 200, json: async () => (String(url).endsWith("/run") ? { status: "ok" } : job) };
+  } });
+  for (const id of ["a", "b", "c"]) register(window, id);
+  window.activateSession("c");
+  await settle();
+  const s = window.eval("coder").sessions.get("c");
+  window.handleCoderEvent(s, { type: "coder_schedule", job_id: "j1", name: "n" });
+  await settle();
+  s.feedEl.querySelector('[data-action="run"]').click();
+  await settle();
+  assert.deepEqual([...open], ["c"], "the session on screen keeps its stream");
+  end();
+  await settle();
+  assert.deepEqual([...open].sort(), ["a", "b", "c"]);
+});
+
+test("a waiting run gives its place back, also when it fails", async () => {
+  const { impl, open } = eventsFetch();
+  const { window } = loadApp({ fetchImpl: impl });
+  for (const id of ["a", "b", "c"]) register(window, id);
+  window.activateSession("c");
+  await settle();
+  let fail;
+  const run = window.awaitRun(() => new Promise((_, no) => { fail = no; }));
+  await settle();
+  assert.deepEqual([...open], ["c"]);
+  fail(new Error("no model"));
+  await assert.rejects(run, /no model/);
+  await settle();
+  assert.deepEqual([...open].sort(), ["a", "b", "c"]);
+});

@@ -750,6 +750,9 @@ def _provision_from_dir(from_dir: str, target: Path, lib_name: str) -> None:
                       f"Point --from at the build output containing {lib_name}. "
                       "The installed runtime was left as it was.")
         sys.exit(1)
+    except ArtifactError as e:
+        console.print(f"[red]{escape(str(e))}[/red] The installed runtime was left as it was.")
+        sys.exit(1)
     console.print(f"[green]Copied {n} file(s)[/green] into "
                   f"{escape(str(_sl._repo_runtime_lib()))}")
     _sl._install_runtime_wheel(_sl._runtime_pkg_dir())

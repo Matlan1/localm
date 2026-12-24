@@ -68,7 +68,9 @@ class ToolResult:
     tests_ran: bool = False
     # run_tests and a test command of run_shell whose program ended well:
     # testresults.NONE when no test ran, testresults.FAILED when tests failed
-    # all the same, "" otherwise.
+    # all the same, testresults.UNSURE when the output casts doubt on it; one
+    # that failed: testresults.NOT_BUILT when the code does not compile. ""
+    # otherwise.
     tests_state: str = ""
     # A test run of run_tests, run_shell or check_shell_job: all it printed,
     # also when output holds only its head and tail. "" for any other result.
@@ -665,8 +667,8 @@ def command_env(env: Optional[dict] = None) -> dict:
     Windows when neither ``PYTHONIOENCODING`` nor ``PYTHONUTF8`` is set in it, so
     a Python program writes its standard streams into localm's pipes as UTF-8.
     ``open()`` and every other default of the program are left as they are."""
-    from localm.config import coder_command_mark, user_command_env
-    env = {**user_command_env(env), **coder_command_mark()}
+    from localm.config import approved_command_home, coder_command_mark, user_command_env
+    env = {**user_command_env(env), **approved_command_home(), **coder_command_mark()}
     if sys.platform == "win32" and not {"PYTHONIOENCODING", "PYTHONUTF8"} & {
             k.upper() for k in env}:
         env["PYTHONIOENCODING"] = "utf-8"

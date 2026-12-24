@@ -674,6 +674,8 @@ test("coder: the list from the question is saved and the search approved", async
     type: "confirm_request", confirm_id: "c1", tool: "web_search", args: { query: "q" }, diff: null, exact: true,
     search_offer: { choice_needed: true, wikipedia: true, services: ALL().slice(0, 4) },
   });
+  const feed = a.window.document.createElement("div");
+  feed.append(card);
   a.press("Choose services", card);
   await a.listShown();
   a.part("parallel", "tick").click();
@@ -686,7 +688,7 @@ test("coder: the list from the question is saved and the search approved", async
   await until(() => posted.length, "the answer");
   assert.deepEqual(a.patches(), [{ web_search_services: ["keenable", "exa", "you", "wikipedia"] }]);
   assert.deepEqual(posted, [{ confirm_id: "c1", approved: true, always_allow: false, search_choice: "all" }]);
-  assert.match(a.said(card)[0], /go to Keenable\. If it does not answer: Exa or You\.com, last Wikipedia\./);
+  assert.match(a.said(feed.querySelector(".answer"))[0], /go to Keenable\. If it does not answer: Exa or You\.com, last Wikipedia\./);
 });
 
 test("coder: the list closed while it is being saved approves nothing", async () => {
@@ -742,7 +744,7 @@ async function jobsPage(a, results = []) {
     const path = String(url);
     if (path === "/api/jobs" && opts.method === "POST") { made.push(JSON.parse(opts.body)); return jsonResp({}); }
     if (path === "/api/jobs") return jsonResp({ jobs: [{ id: "j1", name: "News", task_kind: "chat",
-      schedule_kind: "interval", schedule: 3600, enabled: true, prompt: "p" }] });
+      schedule_kind: "interval", schedule: 3600, when: { kind: "minutes", minutes: 60 }, enabled: true, prompt: "p" }] });
     if (path.endsWith("/run")) { ran.push(path); return jsonResp({ status: "ok" }); }
     if (path.endsWith("/results")) return jsonResp({ results });
     return real(url, opts);

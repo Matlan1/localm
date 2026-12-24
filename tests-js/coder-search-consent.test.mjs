@@ -66,7 +66,7 @@ for (const [index, expected] of [
   });
 }
 
-test("a card without an offer keeps Approve and Reject, and Approve names no choice", async () => {
+test("a card without an offer has two answers, and Allow names no choice", async () => {
   const { window, session, posted } = app();
   const card = window.buildConfirmCard(session, request({ search_offer: null }));
   assert.equal(card.querySelector(".web-ask-say"), null);

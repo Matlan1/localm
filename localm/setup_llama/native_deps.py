@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Native dependencies that upstream's builds link but do not ship: bundling
-libgomp.so.1 on Linux, offering the Microsoft Visual C++ Redistributable on
+libgomp.so.1 and, for an older system, libstdc++ on Linux, offering the Microsoft Visual C++ Redistributable on
 Windows.
 """
 
@@ -53,6 +53,16 @@ Full GPLv3 text: https://www.gnu.org/licenses/gpl-3.0.txt
 """
 
 
+# Debian's libstdc++6 12.2.0-3, for a Linux whose own is older than the engine needs (Red
+# Hat 9 and its relatives). It runs from glibc 2.34 on.
+_LIBSTDCXX_DEB_URL = "https://snapshot.debian.org/file/c2f22d81242d5746085c52a48fd6fa1dc800df59"
+_LIBSTDCXX_DEB_SHA256 = "eff8b9a4595c03a492ed5343301b62fd3cac0f471e3445952e8d9b84e4e51db3"
+_LIBSTDCXX_LICENSE_NOTICE = (
+    _LIBGOMP_LICENSE_NOTICE
+    .replace("libgomp.so.1 (GCC's OpenMP runtime)", f"{elf_deps.LIBSTDCXX} (GCC's C++ library)")
+    .replace("libgomp1", "libstdc++6").replace("gcc-10/10.2.1-6", "gcc-12/12.2.0-3"))
+
+
 def _read_ar_archive(path: Path) -> dict:
     """``{member_name: bytes}`` for every member of a plain ``ar`` archive -
     the container format a Debian ``.deb`` uses (``!<arch>\\n`` then one
@@ -76,14 +86,15 @@ def _read_ar_archive(path: Path) -> dict:
     return members
 
 
-def _extract_libgomp_from_deb(deb_path: Path, workdir: Path) -> Path:
+def _extract_libgomp_from_deb(deb_path: Path, workdir: Path,
+                              name: str = "libgomp.so.1") -> Path:
     """Pull the real ``libgomp.so.1*`` file out of a Debian ``.deb`` at
     *deb_path* using only the stdlib (``ar`` reader + :mod:`tarfile`'s xz
     support), writing it into *workdir* and returning its path. Picks the
     REGULAR FILE member (Debian ships ``libgomp.so.1 -> libgomp.so.1.0.0`` as
     a symlink to it), so the destination filename this returns is never the
     ``libgomp.so.1`` the caller will rename it to - callers must not assume
-    otherwise."""
+    otherwise. *name* is what the file's name begins with, a whole name for libstdc++."""
     members = _read_ar_archive(deb_path)
     data_name = next((n for n in members if n.startswith("data.tar")), None)
     if data_name is None:
@@ -92,10 +103,11 @@ def _extract_libgomp_from_deb(deb_path: Path, workdir: Path) -> Path:
     data_tar_path.write_bytes(members[data_name])
     with tarfile.open(data_tar_path) as tf:
         member = next((m for m in tf.getmembers()
-                       if m.isfile() and Path(m.name).name.startswith("libgomp.so.1")),
+                       if m.isfile() and Path(m.name).name.startswith(name)
+                       and not m.name.endswith(".py")),
                       None)
         if member is None:
-            raise ArtifactError(f"{deb_path.name} contains no libgomp.so.1 file")
+            raise ArtifactError(f"{deb_path.name} contains no {name} file")
         extracted = workdir / "extracted-libgomp"
         src = tf.extractfile(member)
         if src is None:
@@ -171,17 +183,51 @@ def vc_runtime_blocks_load(target: Path, error_text: str) -> bool:
     return sys.platform == "win32" and vc_runtime.blocks_load(target, error_text)
 
 
+def _bundle_newer_libstdcxx(target: Path, so_files: list) -> None:
+    """Put Debian's C++ library beside the engine in *target* when the system's was read, is
+    older than *so_files* need, and Debian's is new enough. The engine's start loads it
+    (``_loader.load_lib``). One that is in *target* already stays. Raises ArtifactError when
+    it cannot be fetched."""
+    has = elf_deps.system_glibcxx()
+    needs = max((elf_deps.glibcxx(f) for f in so_files), default=())
+    if not (has and has < needs <= elf_deps.LIBSTDCXX_HAS and _sl._machine_arch() == "x64"):
+        return
+    notice = target / "LICENSE.libstdcxx"
+    if (target / elf_deps.LIBSTDCXX).is_file():
+        notice.write_text(_LIBSTDCXX_LICENSE_NOTICE, encoding="utf-8")
+        return
+    console.print("[dim]Bundling a newer C++ library (libstdc++): this Linux has an older one "
+                  "than the engine needs[/dim]")
+    old = "This Linux has an older C++ library (libstdc++) than the engine needs"
+    if not _net_allowed():
+        from localm.config import net_off_download_refusal
+        raise ArtifactError(f"{old}. {net_off_download_refusal('a newer one was not downloaded')}")
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            deb = Path(tmp) / "libstdcxx6.deb"
+            _sl._download(_LIBSTDCXX_DEB_URL, deb)
+            if _sha256_file(deb) != _LIBSTDCXX_DEB_SHA256:
+                raise ArtifactError("the download is not the expected file (sha256)")
+            shutil.copy2(_extract_libgomp_from_deb(deb, Path(tmp), elf_deps.LIBSTDCXX),
+                         target / elf_deps.LIBSTDCXX)
+        notice.write_text(_LIBSTDCXX_LICENSE_NOTICE, encoding="utf-8")
+    except Exception as e:
+        raise ArtifactError(f"{old}, and LocaLM could not add a newer one: {e}. Check the "
+                            "connection, then run setup again.") from e
+
+
 def _bundle_missing_native_deps(target: Path) -> None:
     """After a backend is placed in *target*, provide any native dependency its
     libraries need but neither the archive nor this runtime dir supplies: on
     Windows, offer the Microsoft Visual C++ Redistributable
     (:func:`offer_vc_runtime`), then add AMD's ROCm libraries an upstream hip
     build links (:func:`localm.setup_llama.hip_libraries.supply_hip_libraries`);
-    on Linux, ``libgomp.so.1`` (see the comment above _LIBGOMP_SONAME). A no-op
+    on Linux, a newer libstdc++ for an older system (:func:`_bundle_newer_libstdcxx`) and
+    ``libgomp.so.1`` (see the comment above _LIBGOMP_SONAME). A no-op
     for every other missing dependency and on macOS.
 
-    Never raises, except ``click.Abort`` from the Visual C++ question. A
-    failure is logged as a warning, never silently treated as success."""
+    Never raises, except ``click.Abort`` from the Visual C++ question and ArtifactError
+    from the C++ library. Another failure is logged as a warning, never silently treated as success."""
     if sys.platform == "win32":
         _sl.offer_vc_runtime(target)
         _sl.supply_hip_libraries(target)
@@ -198,6 +244,7 @@ def _bundle_missing_native_deps(target: Path) -> None:
     except OSError as e:
         logger.warning("could not scan %s for native dependencies: %s", target, e)
         return
+    _bundle_newer_libstdcxx(target, so_files)
     if _LIBGOMP_SONAME not in needed or _LIBGOMP_SONAME in provided:
         return
     console.print(f"[dim]Bundling {_LIBGOMP_SONAME} (OpenMP runtime; upstream's Linux "

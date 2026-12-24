@@ -962,6 +962,7 @@ def test_a_background_shell_job_is_stamped_with_the_running_sessions_owner(
     from localm.plugins.coder.background import get_registry, reset_registry
     from localm.plugins.coder.parser import ToolCall
 
+    reset_registry()
     app, proj, owner = _owner(tmp_path, monkeypatch)
     with TestClient(app) as client:
         sid = _start(client, owner, proj, auto_approve=True)

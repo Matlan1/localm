@@ -191,7 +191,7 @@ def installed_parts(root=None) -> dict:
 
     Returns ``{"app", "install_record", "install_record_matches",
     "install_record_problem", "deps_problems", "runtime", "components", "problems", "consistent",
-    "last_steps"}``:
+    "last_steps", "runtime_to_update"}``:
     ``app`` the code's version, ``install_record`` the venv's localm record
     version (None when there is none to compare: no venv, or a pip install;
     a git clone with a venv is compared like any install) and whether it is
@@ -209,7 +209,9 @@ def installed_parts(root=None) -> dict:
     compare, and ``problems`` one user-facing line per part that disagrees.
     ``consistent`` is True when ``problems`` is empty. ``last_steps`` holds
     the runtime and component update results of the last day for this version
-    (:func:`_last_steps`)."""
+    (:func:`_last_steps`). ``runtime_to_update`` is ``{"backend", "build"}`` of a runtime
+    that an update kept because its graphics card was away, once a card for it is there,
+    else None."""
     from localm import _version, updater
     root = Path(root) if root else updater.repo_root()
     app = _version.read_version()
@@ -218,9 +220,11 @@ def installed_parts(root=None) -> dict:
     record_problem, deps_problems = venv["install_record_problem"], venv["deps_problems"]
     problems: list = list(venv["problems"])
     runtime: dict = {"backend": None, "current": None, "target": None, "matches": None}
+    to_update = None
     try:
         from localm import updater_runtime
         p = updater_runtime.plan(root, root)
+        to_update = {"backend": p["backend"], "build": p["current"]} if p.get("card_back") else None
         runtime.update(backend=p.get("backend"), current=p.get("current"),
                        target=p.get("target"))
         if p.get("current") is not None and p.get("target"):
@@ -247,7 +251,7 @@ def installed_parts(root=None) -> dict:
             "install_record_problem": record_problem,
             "deps_problems": deps_problems, "last_steps": _last_steps(app, root),
             "runtime": runtime, "components": components, "problems": problems,
-            "consistent": not problems}
+            "runtime_to_update": to_update, "consistent": not problems}
 
 
 # Seconds a runtime or component update result stays in :func:`installed_parts`.
@@ -268,15 +272,19 @@ def _last_steps(version: Optional[str], root=None) -> list:
     recorded under another localm version than *version*, or naming another install
     than *root* (a data folder two installs share), is left out; one that names no
     version or no install (written by an older build) is kept. A note both parts
-    recorded (a rollback) is listed once."""
+    recorded (a rollback) is listed once; the one about a runtime kept while its card was
+    away goes with that runtime."""
     import time
     out = []
     try:
         from localm import updater, updater_components, updater_runtime
         update = updater.last_result()
         if update:
-            update = dict(update, note=" ".join([str(update.get("note") or ""),
-                                                 *map(str, update.get("notes") or ())]).strip())
+            kept = updater_runtime.kept_runtime(updater_runtime.runtime_lib(root or updater.repo_root()))
+            away = bool(kept) and kept["why"] == updater_runtime.NO_CARD
+            notes = [n for n in map(str, update.get("notes") or ()) if away or updater_runtime.NO_CARD not in n]
+            update = dict(update, note="\n".join([str(update.get("note") or ""),
+                                                 *notes]).strip())
         for part, st in (("update", update),
                          ("runtime", updater_runtime.last_status()),
                          ("components", updater_components.last_status())):

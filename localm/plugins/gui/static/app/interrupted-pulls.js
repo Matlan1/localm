@@ -87,17 +87,18 @@ export async function deleteInterrupted(id) {
   }
 }
 
-/** Post the resume of *view*. When the source changed, asks whether to
- *  download it again from the start. Resolves to the started job's response
+/** Post the resume of *view*. When the source changed, or does not say
+ *  whether it did, asks whether to download it again from the start. Resolves to the started job's response
  *  ({job_id, spec, note}) or null when nothing was started. */
 export async function startResume(view) {
   const id = encodeURIComponent(view.id);
   let data = await _json(await fetch(`/api/models/pulls/interrupted/${id}/resume`,
     _post({ fresh: false })));
   if (data.status === "changed") {
+    const why = data.compared === false ? "unsure" : "changed";
     const again = await confirmDangerAsync(
-      t("models.interrupted.changedTitle"),
-      t("models.interrupted.changedBody", { spec: view.spec, detail: data.detail }),
+      t(`models.interrupted.${why}Title`),
+      t(`models.interrupted.${why}Body`, { spec: view.spec }),
       t("models.interrupted.downloadAgain"));
     if (!again) return null;
     data = await _json(await fetch(`/api/models/pulls/interrupted/${id}/resume`,

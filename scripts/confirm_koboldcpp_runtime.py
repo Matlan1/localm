@@ -25,16 +25,14 @@ check below and records each one in the receipt:
   text_generation  /api/v1/generate returns text from a small causal GGUF.
   vulkan_device    the startup log reports a Vulkan device (required when the
                    machine has a GPU and the backend is vulkan).
-  music_generate   music.generate_wav(plan=False) on the cpu backend, the code
-                   path behind `localm setup-music --test`, returns a WAV of the
-                   requested length that is not silent or constant.
+  music_generate   music.generate_wav(plan=False) on the backend under test, the
+                   code path behind `localm setup-music --test`, returns a WAV
+                   of the requested length that is not silent or constant.
   music_plan       the same with the LM planner on (plan=True), which goes
                    through /api/extra/music/prepare.
-  music_gpu        the music_generate request on the machine's GPU backend. It
-                   is advisory: a flat or constant track on a GPU backend is a
-                   recorded upstream defect that localm answers by regenerating
-                   on the next backend, so it is reported but does not decide
-                   the verdict. The cpu checks above are the reference.
+
+Music is made on a graphics card only: with the cpu backend both music checks
+are SKIP, so such a run ends INCONCLUSIVE.
 
 A check that cannot run is SKIP with its reason; a required SKIP makes the
 verdict INCONCLUSIVE, never PASS. Exit 0 PASS, 1 FAIL, 2 INCONCLUSIVE.
@@ -85,16 +83,17 @@ SKIP = "SKIP"
 
 CHECK_NAMES = ("isolation", "release_assets", "install", "launcher_version",
                "server_api", "text_generation", "vulkan_device",
-               "music_generate", "music_plan", "music_gpu")
+               "music_generate", "music_plan")
 ALWAYS_REQUIRED = ("isolation", "release_assets", "install", "launcher_version",
                    "server_api", "text_generation", "music_generate", "music_plan")
 
-ADVISORY_CHECKS = ("music_gpu",)
+_NO_CPU_MUSIC = ("the backend under test is cpu, and music is made on a graphics card "
+                 "only: run it with a graphics backend")
 
 NOT_MEASURED = [
     "the cuda and metal backends (they need that hardware)",
     "builds other than the one run on this machine",
-    "text generation on backends other than the one run on this machine",
+    "text and music generation on backends other than the one run on this machine",
     "ACE-Step model variants other than localm's default set",
     "music quality beyond not-silent and not-constant",
     "music tracks longer than a few seconds",
@@ -253,11 +252,10 @@ def table_from_json(data) -> dict:
 def compute_verdict(checks: dict) -> tuple[str, str]:
     """(verdict, why) from the checks dict.
 
-    FAIL when any non-advisory check failed; INCONCLUSIVE when a required check
-    is not PASS and none failed; PASS only when every required check is PASS.
-    A failed advisory check is reported in the text but does not change it."""
+    FAIL when any check failed; INCONCLUSIVE when a required check is not PASS
+    and none failed; PASS only when every required check is PASS."""
     failed = sorted(n for n, c in checks.items()
-                    if c.get("status") == FAIL and n not in ADVISORY_CHECKS)
+                    if c.get("status") == FAIL)
     if failed:
         return FAIL, "failed: " + "; ".join(f"{n}: {checks[n].get('detail', '')}"
                                             for n in failed)
@@ -269,12 +267,7 @@ def compute_verdict(checks: dict) -> tuple[str, str]:
     missing = [n for n in ALWAYS_REQUIRED if n not in checks]
     if missing:
         return INCONCLUSIVE, "checks absent from the run: " + ", ".join(missing)
-    advisory = sorted(n for n in ADVISORY_CHECKS
-                      if checks.get(n, {}).get("status") == FAIL)
-    note = ("; advisory check failed (does not decide the verdict): "
-            + "; ".join(f"{n}: {checks[n].get('detail', '')}" for n in advisory)
-            if advisory else "")
-    return PASS, "every required check passed" + note
+    return PASS, "every required check passed"
 
 
 def new_receipt(tag: str, current: bool) -> dict:
@@ -1003,6 +996,11 @@ def _vulkan_check(ctx, receipt, lines, optional) -> None:
 
 
 def _music_checks(ctx, receipt, kmodels) -> None:
+    if ctx.backend == "cpu":
+        for name in ("music_generate", "music_plan"):
+            set_check(receipt, name, SKIP, _NO_CPU_MUSIC)
+        print(f"  music: SKIP: {_NO_CPU_MUSIC}", flush=True)
+        return
     music_spec = MODELS["music"]
     cfg: dict = {}
     problems = []
@@ -1026,17 +1024,10 @@ def _music_checks(ctx, receipt, kmodels) -> None:
         why = "the ACE-Step model files were not available: " + "; ".join(problems)
         set_check(receipt, "music_generate", SKIP, why)
         set_check(receipt, "music_plan", SKIP, why)
-        set_check(receipt, "music_gpu", SKIP, why, required=False)
         print(f"  music: SKIP: {why}", flush=True)
         return
-    _record(receipt, "music_generate", lambda: run_music(ctx, False, cfg, "cpu"))
-    _record(receipt, "music_plan", lambda: run_music(ctx, True, cfg, "cpu"))
-    if ctx.backend == "cpu":
-        set_check(receipt, "music_gpu", SKIP, "the backend under test is cpu",
-                  required=False)
-    else:
-        _record(receipt, "music_gpu",
-                lambda: run_music(ctx, False, cfg, ctx.backend), required=False)
+    _record(receipt, "music_generate", lambda: run_music(ctx, False, cfg, ctx.backend))
+    _record(receipt, "music_plan", lambda: run_music(ctx, True, cfg, ctx.backend))
 
 
 def cleanup_workdir(workdir: Path) -> list:

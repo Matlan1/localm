@@ -13,9 +13,9 @@
 // version floor. A test below asserts the field stays absent, so a release that
 // adds one fails the guard and gets upgraded to a floor.
 //
-// Advisory status for 18.1.2: OSV reports 0 vulns (control queries:
+// Advisory status for 18.4.4: OSV reports 0 vulns (control queries:
 // marked@18.0.1 -> 1, marked@4.0.0 -> 2) and the repository's advisory list has
-// no range containing 18.1.2 (GHSA-6v9c-7cg6-27q7 covers 18.0.0 to 18.0.1, fixed
+// no range containing 18.4.4 (GHSA-6v9c-7cg6-27q7 covers 18.0.0 to 18.0.1, fixed
 // in 18.0.2).
 //
 // The hash is taken over CRLF-normalised bytes so a Windows checkout with
@@ -30,10 +30,10 @@ const VENDOR = new URL("../localm/plugins/gui/static/vendor/", import.meta.url);
 
 // Provenance pin. sha256, base64, over CRLF-normalised bytes. Recorded from the
 // npm registry artefact, tarball shasum-verified against the registry's own
-// published dist.shasum (636e42a4418333a26356285033dec8b344487f48) before
-// extraction:  npm pack marked@18.2.1  ->  package/lib/marked.umd.js
-const VENDORED_VERSION = "18.2.1";
-const PINNED_HASH = "u5XUwV8SifeEhuqs6/O7GGiEde1YoEDvdi7UkzcJBUI=";
+// published dist.shasum (97a2d6697c78b0ce518b27dcbe464f9ca2fb4008) before
+// extraction:  npm pack marked@18.4.4  ->  package/lib/marked.umd.js
+const VENDORED_VERSION = "18.4.4";
+const PINNED_HASH = "DtL9eZhChqZju26PCwSb8LIBPLwajFd8AOIZ1gkDVxw=";
 
 function readVendored(name) {
   return fs.readFileSync(new URL(name, VENDOR));
@@ -77,7 +77,7 @@ test("marked still exposes NO runtime version, so the byte pin is the only signa
   } finally { win.close(); }
 });
 
-test("the banner comment says 18.2.1", () => {
+test("the banner comment says 18.4.4", () => {
   const banner = readVendored("marked.min.js").toString("latin1").slice(0, 300);
   const m = banner.match(/marked v(\d+\.\d+\.\d+)/);
   assert.ok(m, "no version banner found in the first 300 bytes: "

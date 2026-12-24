@@ -18,8 +18,8 @@ from localm.debuglog import logger
 from localm.setup_llama._common import console
 from localm.setup_llama.download import ArtifactError
 from localm.setup_llama.pins import (_AMD_ROCM_ASSET_TAG, _ASSET_MATCH, _CUDA_LINUX_PINNED_SHA256,
-                                     _CUDA_LINUX_REPO, _PINNED_FALLBACK_SHA256, _ROCM_TAG,
-                                     _UPSTREAM_REPO, DEFAULT_URL, DEFAULT_URL_SHA256)
+                                     _CUDA_LINUX_REPO, _CUDA_UPSTREAM, _PINNED_FALLBACK_SHA256,
+                                     _ROCM_TAG, _UPSTREAM_REPO, DEFAULT_URL, DEFAULT_URL_SHA256)
 from localm.setup_llama.versions import _tag_for
 from localm.setup_llama.cuda import _ARM64_CUDA_LINES, _CUDA_LINE
 import localm.setup_llama as _sl
@@ -111,7 +111,7 @@ def _resolve_backend_asset(backend: str, cuda_line: Optional[str] = None,
     plat = _sl._platform_key()
     arch = _sl._machine_arch()
     _require_prebuilt(backend, plat, arch)
-    if backend == "cuda" and plat == "linux" and arch == "x64":
+    if backend == "cuda" and plat == "linux" and arch == "x64" and cuda_line != _CUDA_UPSTREAM:
         return _resolve_linux_cuda_asset(backend, cuda_line, tag)
 
     entry = _ASSET_MATCH.get(plat, {}).get(backend)
@@ -426,7 +426,7 @@ def _resolve_linux_cudart_asset(tag: str, line: str = _CUDA_LINE) -> tuple[str, 
                    "digest": "sha256:" + sha}
                   for n, sha in sorted(_PINNED_FALLBACK_SHA256.items())
                   if n.startswith(f"cudart-llama-{tag}-")]
-    asset = _pick_asset(assets, "cudart", "ubuntu-" + line, arch=arch)
+    asset = _pick_asset(assets, "cudart", "ubuntu-" + line.removesuffix("-upstream"), arch=arch)
     if asset is None:
         raise click.ClickException(
             f"llama.cpp release {tag} has no Linux {line} CUDA runtime bundle for "

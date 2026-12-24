@@ -49,7 +49,7 @@ test("Installed parts: a part that differs is listed with Repair", async () => {
   await window.__localmPartsCheck();
   assert.equal(doc.getElementById("app-parts-block").hidden, false);
   assert.equal(doc.getElementById("update-repair-actions").hidden, false);
-  assert.equal(doc.getElementById("update-parts-list").textContent, DIFFERS.problems[0]);
+  assert.equal(doc.getElementById("update-parts-list").textContent, "The vulkan runtime has build b1; LocaLM 0.3.3 uses b2.");
 });
 
 test("Installed parts: a last result alone shows without Repair", async () => {
@@ -62,7 +62,7 @@ test("Installed parts: a last result alone shows without Repair", async () => {
   assert.equal(doc.getElementById("update-repair-actions").hidden, true,
     "nothing differs: nothing to repair");
   assert.equal(doc.getElementById("update-parts-steps-head").hidden, false);
-  assert.match(doc.getElementById("update-parts-steps").textContent, /b1 -> b2/);
+  assert.equal(doc.getElementById("update-parts-steps").textContent, "The cpu runtime was updated: b1 -> b2");
 });
 
 test("Installed parts: a problem line is text, never markup", async () => {

@@ -13,6 +13,7 @@ queue into the event loop.
 
 from __future__ import annotations
 
+import functools
 import queue
 import threading
 import time
@@ -34,6 +35,7 @@ from .agent.checkpoint import STATE_FINISHED, checkpoint_state, register_live_ch
 from .agent.persistence import drop_created_and_deleted
 from .providers import in_payers_environment
 from .run_end import end_of
+from .session_tests import KEEP_FIXING
 from .turn_limit import FOR_PAGE
 from .parser import results_follow, strip_calls_made
 from .verify import VerifyCommand as _VerifyCommand, command_text as _verify_text
@@ -278,8 +280,27 @@ def recap_rows(messages: list, tool_names: set, schemas: Optional[dict] = None) 
             text = _tool_only_recap(calls, malformed)
             if not text:
                 continue
-        rows.append({"role": role, "text": text[:4000]})
+        rows.append({"role": role, "text": text[:4000]} if not text.startswith(KEEP_FIXING)
+                    else {"role": role, "text": "Keep fixing", "keep_fixing": True})
     return rows
+
+
+def _holds_busy(refused):
+    """For a method that changes the session itself: it returns *refused* while a task
+    runs, and no task starts while it works; what is sent meanwhile runs after it."""
+    def holds(method):
+        @functools.wraps(method)
+        def held(self, *args):
+            with self._lock:
+                if self.busy:
+                    return refused
+                self.busy = True
+            try:
+                return method(self, *args)
+            finally:
+                self._free()
+        return held
+    return holds
 
 
 class CoderSession:
@@ -316,6 +337,8 @@ class CoderSession:
         language_context=None,
         # providers.Payer: whose Claude and OpenAI keys this session may spend.
         payer=None,
+        # schedules.Schedules of a session that may set up jobs, else None.
+        schedules=None,
         **gen_kwargs,
     ) -> None:
         from localm.plugins.coder.agent import Agent
@@ -401,8 +424,17 @@ class CoderSession:
         # does, the idle reaper leaves the session open.
         self._job_cards: dict[str, Optional[float]] = {}
         self._job_cards_lock = threading.Lock()
+        self.schedules = schedules
+        if schedules is not None:
+            from .schedules import when
+            schedules.show = lambda job: self._push(
+                {"type": "coder_schedule", "job_id": job.id, "name": job.name,
+                 "when": when(job)})
         self._lock = threading.Lock()
         self._thread: Optional[threading.Thread] = None
+        self._task_files: dict = {}        # path -> writes before the task of the last run
+        self._fix_open = False             # nothing happened since the last run ended
+        self._fix_id: Optional[str] = None     # the offer to keep fixing, see _say_offer
 
         # The exit-code oracle for this GUI session: an explicit command, else
         # the project's detected check. A RESTRICTED session gets none: those
@@ -449,6 +481,7 @@ class CoderSession:
             patch_mode=patch_mode,
             # Plan-mode tools ask on an approval card; ask_user is off.
             interactive_tools=True,
+            schedules=schedules,
             disabled_tools=frozenset(disabled_tools or ()) | {"ask_user"},
             restricted=restricted,
             browser_enabled=browser_enabled,
@@ -621,6 +654,8 @@ class CoderSession:
         share its children's events), so the card is the only place that
         attribution appears.
         """
+        from .agent.constants import HOOK_RUN_TOOL
+        from .agent.execution import current_call_id
         from .display import (
             exact_approval_reason, exact_approval_required, search_question,
         )
@@ -649,6 +684,9 @@ class CoderSession:
             "tool": pending.tool,
             "args": pending.args,
             "diff": pending.diff,
+            # The step the question is about; None for a sub-agent's call and for
+            # a project hook, which is asked about inside another call.
+            "call_id": None if agent or call.name == HOOK_RUN_TOOL else current_call_id(),
             # Absent (None) for the session's own agent.
             "agent": agent,
             # True when the approval covers this call only ("always allow" is ignored).
@@ -806,10 +844,48 @@ class CoderSession:
                 return "queued"
             self.busy = True
 
+        self._drop_offer()
         # In the event stream (and replay buffer) so reloaded pages see it too
         if _echo:
             self._push({"type": "user", "text": text})
 
+        def _task():
+            self._task_files = {f["path"]: f["writes"] for f in self.agent.changed_files()}
+            return self.agent.run_task(text)
+        self._start(_task)
+        return "started"
+
+    def keep_fixing(self, offer: str) -> bool:
+        """Go on with the task of the last run until its tests pass. *offer* is the id of
+        the newest ``keep_fixing`` event; it starts one run. False, and nothing starts,
+        when it is not open any more."""
+        with self._lock:
+            if self.closed or self.busy or not offer or offer != self._fix_id or not self.agent.may_keep_fixing():
+                return False
+            self.busy, self._fix_id = True, None
+        self._fix_open = False
+        self._push({"type": "keep_fixing", "id": None, "started": True})
+        self._start(self.agent.keep_fixing)
+        return True
+
+    def _drop_offer(self) -> None:
+        """Take back the offer to keep fixing the tests of the last run."""
+        self._fix_open = False
+        self.say_offer()
+
+    def say_offer(self) -> None:
+        """Tell every page whether the newest end can be gone on with: an event
+        ``keep_fixing`` with the id ``keep_fixing()`` takes, or None once it is gone."""
+        with self._lock:
+            may = self._fix_open and not self.busy and not self.closed and self.agent.may_keep_fixing()
+            if may == bool(self._fix_id):
+                return
+            self._fix_id = uuid.uuid4().hex if may else None
+            self._push({"type": "keep_fixing", "id": self._fix_id})
+
+    def _start(self, work) -> None:
+        """Run *work*, which returns the agent's answer, on a thread of its own. The caller
+        holds ``busy``."""
         def _run():
             # This run's OWN result dict, captured at the point it is built so
             # persist_checkpoint() below always annotates it specifically -
@@ -818,8 +894,7 @@ class CoderSession:
             # already have replaced with its own.
             own_result: Optional[dict] = None
             try:
-                before = {f["path"]: f["writes"] for f in self.agent.changed_files()}
-                final = self.agent.run_task(text)
+                final = work()
                 payload = {
                     "type": "final",
                     "text": final,
@@ -833,7 +908,7 @@ class CoderSession:
                     "total_tokens": self.agent.total_tokens,
                     # The files this task wrote, not every file of the session.
                     "changed_files": [f["path"] for f in drop_created_and_deleted(self.agent.changed_files())
-                                      if f["writes"] != before.get(f["path"])],
+                                      if f["writes"] != self._task_files.get(f["path"])],
                     "untested": self.agent.untested_files(),
                 }
                 # Latch the same numbers for GET .../result BEFORE pushing, so
@@ -850,7 +925,7 @@ class CoderSession:
                 self._push({"type": "error", "text": f"{type(e).__name__}: {e}"})
             finally:
                 with self._lock:
-                    self.busy = False
+                    self.busy, self._fix_open = False, True
                 # Save the conversation so it can be resumed later. A run that
                 # ended normally was already kept as the finished checkpoint by
                 # the agent; this re-saves the current state after every task
@@ -863,10 +938,22 @@ class CoderSession:
                     self._push({"type": "info",
                                 "text": "running queued message(s) as a follow-up"})
                     self.send_message("\n\n".join(leftover), _echo=False)
+                self.say_offer()
 
         self._thread = threading.Thread(target=_run, daemon=True)
         self._thread.start()
-        return "started"
+
+    def _free(self) -> None:
+        """Give back ``busy`` after work that was no task, and run what was sent
+        meanwhile."""
+        with self._lock:
+            self.busy = False
+        leftover = self.agent._drain_queued()
+        if leftover and not self.closed:
+            self._push({"type": "info",
+                        "text": "running queued message(s) as a follow-up"})
+            self.send_message("\n\n".join(leftover), _echo=False)
+        self.say_offer()
 
     def run_estimate(self, task: str) -> dict:
         """One planning turn on this session, claimed like an ordinary task.
@@ -893,13 +980,7 @@ class CoderSession:
         try:
             result = estimate_task(self.agent, task)
         finally:
-            with self._lock:
-                self.busy = False
-            leftover = self.agent._drain_queued()
-            if leftover and not self.closed:
-                self._push({"type": "info",
-                            "text": "running queued message(s) as a follow-up"})
-                self.send_message("\n\n".join(leftover), _echo=False)
+            self._free()
         self.push_estimate(task, result)
         return result
 
@@ -918,19 +999,18 @@ class CoderSession:
             "total_tokens": result.get("total_tokens"),
         })
 
+    @_holds_busy(None)
     def undo(self) -> Optional[str]:
         """Revert the last undoable file operation. None when nothing to undo."""
-        with self._lock:
-            if self.busy:
-                return None
-        return self.agent.undo()
+        undone = self.agent.undo()
+        if undone is not None:
+            self._drop_offer()
+        return undone
 
+    @_holds_busy(False)
     def compact(self) -> bool:
         """Summarise old conversation history. False when nothing to compact
         or the agent is mid-task."""
-        with self._lock:
-            if self.busy:
-                return False
         return self.agent.compact()
 
     # ------------------------------------------------------------------ #
@@ -1015,6 +1095,7 @@ class CoderSession:
         return new
 
     @in_payers_environment
+    @_holds_busy(False)
     def set_cwd(self, cwd: Path) -> bool:
         """Move a live session to another project directory (the REPL's /cd).
 
@@ -1025,11 +1106,9 @@ class CoderSession:
         The CALLER owns the UNC/device refusal and must run this off the event
         loop, since it scans the project tree.
         """
-        with self._lock:
-            if self.busy:
-                return False
         self.agent.set_cwd(cwd)
         self.cwd = cwd
+        self._drop_offer()
         self._say_project_notes()
         self.verify_cmd = self.agent.verify_cmd
         self.verify_reason = (
@@ -1283,7 +1362,7 @@ class CoderSession:
         import localm.plugins.coder.agent as _agent
         tool_names = set(_agent.TOOL_REGISTRY) - self.agent.disabled_tools
         for row in recap_rows(self.agent._messages, tool_names, self.agent._call_schemas()):
-            self._push({"type": "history", "role": row["role"], "text": row["text"]})
+            self._push({"type": "history", **row})
         return True
 
     def info(self) -> dict:
@@ -1457,9 +1536,12 @@ class CoderSession:
             self._job_cards.pop(job_id, None)
 
     def holds_job_card(self) -> bool:
-        """Whether a job card of this session still waits for an answer. A card
+        """Whether a card of this session still waits for an answer: one of a
+        background job, or one of a scheduled job that is only in memory. A card
         whose job ended, was kept (here or from the CLI) or is no longer known,
         or whose hold ran out, no longer counts."""
+        if self.schedules is not None and self.schedules.unsaved():
+            return True
         from .jobctl import get as _get_job
         now = time.monotonic()
         with self._job_cards_lock:
@@ -1555,6 +1637,8 @@ class CoderSession:
             # background jobs that the user did not keep stop now; kept ones
             # run until the server stops.
             self._release_jobs()
+            if self.schedules is not None:
+                self.schedules.forget()
         # A browser this session opened outlives it otherwise: it is a real
         # Chromium plus its driver, holding the session's cookies and storage,
         # and nothing else ever closes it.

@@ -642,11 +642,13 @@ LOADING_ROUTED_STATUS = "Loading '{model}' for this request: '{current}' lacks {
 def loading_routed_status(model: str, current: Optional[str], needs: list[str]) -> StatusText:
     """LOADING_ROUTED_STATUS for routing loading *model* because *current*
     lacks *needs* (capability names), as a StatusText with code
-    ``loading_routed`` and args ``model``, ``current`` and ``needs``."""
+    ``loading_routed`` and args ``model``, ``current``, ``needs`` (the words)
+    and ``caps`` (the names)."""
     words = {"vision": "image input", "audio_input": "audio input",
              "tool_use": "tool calls", "context_length": "a long enough context window"}
     args = {"model": model, "current": current or "",
-            "needs": ", ".join(words.get(n, n) for n in needs) or "what this request needs"}
+            "needs": ", ".join(words.get(n, n) for n in needs) or "what this request needs",
+            "caps": ",".join(needs)}
     return StatusText(LOADING_ROUTED_STATUS.format(**args), "loading_routed", args)
 
 
@@ -10206,7 +10208,9 @@ def _capability_route_header(route, placement=None) -> dict:
     or ``"accepted":true`` with that ``"ask_reason"`` when the request agreed in
     advance and the model answered anyway,
     plus ``"fit"``, the fit class name of the model that answered or is
-    suggested when one was measured, plus ``"load_errors":[...]`` (each cut to 200
+    suggested when one was measured, with ``"evicts"`` (the user's models its
+    load would unload), ``"configured_layers"`` and ``"disk_read_gb"`` beside
+    an ``"ask_reason"`` they are part of, plus ``"load_errors":[...]`` (each cut to 200
     characters) when every capable model failed to load, and, when a model was
     left out because its last load failed, ``"skipped":[{"model","failed_at",
     "retry_at","reason"}]`` (the times in epoch seconds). ``"note"`` carries
@@ -10240,6 +10244,12 @@ def _capability_route_header(route, placement=None) -> dict:
     if measured is not None:
         from localm.inference.capability_routing import FIT_NAMES
         payload["fit"] = FIT_NAMES.get(measured.cls, str(measured.cls))
+        if (suggested or accepted) and measured.evicts_user:
+            payload["evicts"] = list(measured.evicts_user)
+        if (suggested or accepted) and measured.configured_layers is not None:
+            payload["configured_layers"] = measured.configured_layers
+        if (suggested or accepted) and measured.disk_read_bytes:
+            payload["disk_read_gb"] = round(measured.disk_read_bytes / 1024 ** 3, 1)
     load_errors = getattr(route, "load_errors", ())
     if load_errors:
         payload["load_errors"] = [str(e)[:200] for e in load_errors]

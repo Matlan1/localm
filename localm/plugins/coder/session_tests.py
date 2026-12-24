@@ -60,19 +60,21 @@ _COUNTED = re.compile(
     r"|cmakelists\.txt|requirements[\w-]*\.txt|go\.(?:mod|sum)|pom\.xml|\.env)$", re.IGNORECASE)
 _NO_DOCUMENT = re.compile(r"^(?!.*\.(?:md|rst|adoc|log)$)", re.IGNORECASE)
 _MAX_ENTRIES = 200_000
-# The code whose tests a runner (RunnerCall.runner) runs when it is called alone.
-_LANGUAGES = {
-    r"pytest|py\.test|unittest|tox|nox|nose|manage\.py|script (?:run_|all_)?tests?\.py": ".py",
-    r"(?:npm|pnpm|yarn|bun|deno) test$|jest|vitest|mocha|ava$|jasmine|node --test":
-        ".js .mjs .cjs .jsx .ts .tsx .vue .svelte",
-    r"go\b": ".go", r"cargo": ".rs", r"maven|mvn|gradle": ".java .kt .scala .groovy", r"rspec": ".rb",
-    r"dotnet": ".cs .fs .vb", r"phpunit": ".php", r"ctest|meson": ".c .cc .cpp .h .hh .hpp"}
-_LANGUAGES[r"(?:g?make|mingw32-make|just) "] = " ".join(_LANGUAGES.values())
-
 
 # A flag that ends a run at its first failures.
 _STOPS_EARLY = re.compile(r"(?:^|\s)(?:-x|--exitfirst|--maxfail|--bail|-f|--failfast|--fail-fast)(?:[\s=]|$)")
 _NAMES_SHOWN = 3
+# The name of a test that begins with its file ("tests/test_a.py::test_x"), unlike "module::test".
+_IN_FILE = re.compile(r"[^:]*\.\w+::")
+# The class unittest adds to the name of a test: "test_x (test_a.TestX.test_x)", also before
+# the values of a subtest: "test_x (test_a.TestX.test_x) (i=1)".
+_CLASS = re.compile(r" \((?:\w+\.)+\w+\)(?=$| [\[(])")
+# Options of make that change neither what it runs nor whether it fails.
+_MAKE_SAME = re.compile(r"-[jl]\d*|--jobs(?:=\d+)?|-[bBdkrRsSw]+|-O\w*"
+                        r"|--(?:keep-going|silent|quiet|always-make|no-print-directory|output-sync(?:=\w+)?)")
+
+# A part of a command line after which the next one runs in another folder or environment.
+_MOVES = re.compile(r"[\s(]*(?:cd|pushd|source|\.|export|set)\s")
 
 
 @dataclass
@@ -111,23 +113,57 @@ class TestRun:
 
     def languages(self) -> list[str]:
         """The suffixes of the code files its runner runs the tests of."""
-        return " ".join(suffixes for runner, suffixes in _LANGUAGES.items()
-                        if re.match(runner, self.runner)).split()
+        return [ending for tool in languages.TEST_TOOLS if re.match(tool.labels, self.runner)
+                for ending in tool.covers]
 
     def label(self) -> str:
         """The failing tests by name, at most three, else the files or the
         command."""
-        shown = [" in ".join(reversed(n.split(" (")[0].split("::", 1)))
+        shown = [" in ".join(reversed(n.split("::", 1))) if _IN_FILE.match(n) else _CLASS.sub("", n)
                  for n in sorted(self.names)]
         if not shown:
-            what = self.command()[:80] or ", ".join(sorted(self.failing))
+            what = self.command()[:80]
             return f"{what} ({self.detail})" if self.detail else what
         more = len(shown) - _NAMES_SHOWN
         return ", ".join(shown[:_NAMES_SHOWN]) + (f" and {more} more" if more > 0 else "")
 
     def command(self) -> str:
-        """The command line that ran it, else its runner."""
-        return " ".join(str(self.args.get("command") or self.runner or self.tool).split())
+        """The command line that ran it, else its runner, else the files that failed."""
+        return " ".join(str(self.args.get("command") or self.runner or self.tool
+                            or ", ".join(sorted(self.failing or self.files))).split())
+
+
+def _without_neutral(command: str) -> list[str]:
+    """The words of the *command* of make without the options in ``_MAKE_SAME``."""
+    from .testcalls import _WORD
+    kept, before = [], ""
+    for word in _WORD.findall(command.strip("() ")):
+        if not _MAKE_SAME.fullmatch(word) and not (word.isdigit() and before in ("-j", "-l", "--jobs")):
+            kept.append(word)
+        before = word
+    return kept
+
+
+def _make_key(command: str) -> str:
+    """What the *command* of make asks for, equal for commands that do the same: its
+    targets but ``clean``, the folder and the Makefile it names, its variables and
+    other options, and the container it runs in."""
+    from .testcalls import _MAKES, _name
+    words = _without_neutral(command)
+    at = next((i for i, word in enumerate(words) if _name(word) in _MAKES), 0)
+    inside = any(_name(word) in ("docker", "podman", "wsl") for word in words[:at])
+    found, option = [w for w in words[:at] if inside or "=" in w], ""
+    for word in words[at + 1:]:
+        named = re.fullmatch(r"-([Cf])(.*)|--(directory|file)(?:=(.*))?", word)
+        if named:
+            option = "f" if "f" in (named.group(1) or named.group(3))[:1] else "C"
+            word = named.group(2) or named.group(4) or ""
+        if option and word:
+            found.append(f"-{option} {os.path.normpath(word.strip(chr(34) + chr(39)))}")
+            option = ""
+        elif word and word != "clean" and not re.match(r"\d?&?>", word):
+            found.append(word)
+    return " ".join(sorted(found))
 
 
 def _squash(line: str) -> str:
@@ -262,9 +298,12 @@ class SessionTests:
         self.unproven: list[str] = []      # what the green runs are not known to cover
         self.last_run: Optional[tuple[str, str, Optional[str]]] = None
         self.last_began: Optional[dict] = None
+        self.cut: Optional[TestRun] = None     # the newest run that was stopped, until its tests ran to an end
+        self.cut_told = False              # the model was asked to run a smaller part of it
         # The tests (or test files) that failed before the run changed any code.
         self.failed_before: set[str] = set()
         self.lost: set[str] = set()        # files of failed tests that were gone at a later run
+        self.fixing = False                # the person asked to fix the failing tests
 
     def reset(self) -> None:
         """Start the record of a new task."""
@@ -305,7 +344,7 @@ class SessionTests:
     def old_failures_note(self) -> str:
         """What a request to fix failing tests adds: the tests that failed before
         the run changed any code, and what to do when one is meant to fail."""
-        old = ", ".join(sorted(self.failed_before)[:_MAX_SHOWN])
+        old = "" if self.fixing else ", ".join(sorted(self.failed_before)[:_MAX_SHOWN])
         return ((f"\n\nAlready failing before you changed anything: {old}. Leave these alone "
                  "unless the task is about them; do not edit, skip or delete them."
                  if old else "")
@@ -372,12 +411,13 @@ class SessionTests:
         *runner* names what ran the tests, *took* is its time in seconds and
         *began* the files (``look``) before it, None when not known."""
         from .failure_report import failing_ids
-        from .testcalls import _ASSIGNMENT, entered_folder, run_words, runner_call
+        from .testcalls import _ASSIGNMENT, _split, entered_folder, run_words, runner_call
+        from .testrunners import _makefile_target
         text, printed = complete or output or "", f"{output or ''}\n{complete}"
         ended = self.look()
         began = ended if began is _NOW else began
         self.last_run, self.last_began = (run["state"], text, tool), began
-        if run["state"] not in ("passed", "failed"):
+        if run["state"] not in ("passed", "failed", "did not finish"):
             return
         command, label = str(args.get("command") or ""), re.search(r"<runner>([^<]*)</runner>", printed)
         if tool == "run_tests":
@@ -385,10 +425,20 @@ class SessionTests:
             everything = "./..." if runner.startswith("go") else ""
             command = f"pytest {args.get('path') or everything} {args.get('extra_args') or ''}"
         base, command = entered_folder(command, self.cwd)
-        call, words = runner_call(command), run_words(command)
+        call = runner_call(command)
+        moved = [part.strip() for part in _split(command)[0] if _MOVES.match(part)]
         runner, base = runner or (call.runner if call else ""), base or self.cwd
-        new = TestRun(tool, dict(args), runner, run["state"],
-                      f"{runner} {base} {' '.join(words[0]) if words else args}", base,
+        by_make = re.fullmatch(r"make|(?:g?make|mingw32-make) test", runner)
+        if by_make:
+            runner, command = "make test", " ".join(_without_neutral(command))
+        words = run_words(command)
+        what = " ".join(words[0]) if words else str(args)
+        if by_make and words:
+            folder = args.get("path") or "."
+            what = " ".join(moved) + _make_key(call.part if call and tool != "run_tests" else f"make {_makefile_target(self.cwd / folder) or 'test'} "
+                             + (f'-C "{folder}" ' if os.path.normpath(folder) != "." else "")
+                             + str(args.get("extra_args") or ""))
+        new = TestRun(tool, dict(args), runner, run["state"], f"{runner} {base} {what}", base,
                       shown=self._shown(printed, base),
                       detail=run.get("detail", ""), text=text, began=began,
                       ended=None if began is None else ended, took=took, part=words is None)
@@ -406,6 +456,9 @@ class SessionTests:
             new.part = new.part or "::" in word or not named
             new.own_way = new.own_way or not (named or picks or _PICKS.fullmatch(word))
             picks = bool(_PICKS.fullmatch(word)) and "=" not in word
+        if new.state == "did not finish":
+            self.cut = new
+            return
         early = new.state == "failed" and (_STOPS_EARLY.search(command) or re.search(
             r"!+ (?:Interrupted|stopping after)|INTERNALERROR", text))
         new.exact = bool(early) or words is None or any(w.startswith("-") or _ASSIGNMENT.match(w) for w in kept)
@@ -413,8 +466,8 @@ class SessionTests:
             shown = self._test_files_in("\n".join(
                 ln for ln in printed.splitlines() if _FAILURE_LINE.search(ln) and "PASSED" not in ln), base)
             within = base.resolve().relative_to(self.cwd.resolve())
-            new.names = {(within / n).as_posix() if "::" in n else n for n in failing_ids(text)}
-            in_names = {n.split("::", 1)[0] for n in new.names if "::" in n}
+            new.names = {(within / n).as_posix() if _IN_FILE.match(n) else n for n in failing_ids(text)}
+            in_names = {n.split("::", 1)[0] for n in new.names if _IN_FILE.match(n)}
             new.failing = {f for f in in_names if (self.cwd / f).is_file()} or shown or set(new.files)
             if not any(map(is_code, self.changed())):
                 self.failed_before |= new.names or new.failing
@@ -430,7 +483,13 @@ class SessionTests:
         the same command, and, unless it stopped *early*, of the test files it is known
         to have run whole when their failure is not bound to another command."""
         self.lost = self.deleted()
-        self.runs.pop(new.key, None)
+        known, cut = self.runs.pop(new.key, None), self.cut
+        if cut and (cut.key == new.key or not early and (
+                all(self._covers(new, f) for f in cut.files) if cut.files
+                else self.cut_told and new.tool and not known
+                or not (cut.part or cut.folders or new.part or new.files or new.folders)
+                and (cut.runner, cut.base) == (new.runner, new.base))):
+            self.cut = None
         for key, red in list(self.runs.items()) if not (new.part or early) else ():
             gone = {f for f in red.failing if not red.exact and self._covers(new, f)}
             red.failing -= gone
@@ -486,6 +545,8 @@ class SessionTests:
             if not sure and not any(run.own_way and run.base.resolve() in (self.cwd / rel).resolve().parents
                                     for run in ran):
                 files.append(rel)
+        files += sorted({f for red in self.open_reds() if not red.tool and self.moved(red.ended) for f in red.failing
+                         if f not in files and (self.cwd / f).is_file() and not any(self._covers(run, f) for run in runs)})
         return [run for run in runs if self.moved(run.ended) and not run.why], files
 
     def passes(self) -> bool:
@@ -508,11 +569,11 @@ class SessionTests:
         in the folder of another package does not count, nor ``go test`` without
         ``./...`` for a file in a folder below."""
         above, suffix = (self.cwd / rel).resolve().parents, Path(rel).suffix.lower()
-        known = " ".join(_LANGUAGES.values()).split()
+        known = {ending for tool in languages.TEST_TOOLS for ending in tool.covers}
         for run in self.runs.values():
-            base, languages = run.base.resolve(), run.languages()
+            base, covered = run.base.resolve(), run.languages()
             if (run.state == "passed" and not (run.part or run.files or run.folders) and base in above
-                    and languages and (suffix in languages or suffix not in known)
+                    and covered and (suffix in covered or suffix not in known)
                     and not self.moved(run.began, code=True)):
                 below = above[:list(above).index(base)]
                 if not any((folder / name).is_file() for folder in below
@@ -534,6 +595,9 @@ class SessionTests:
             failed = "\n\n".join(text for _members, _code, text in outcome.failed_runs)
             self.last_run = (outcome.state, failed or outcome.output or "", None)
             self.last_began = began
+        if outcome.state == "unfinished":
+            self.cut = TestRun("", {}, "", outcome.state, f"own {outcome.files}", self.cwd, set(outcome.files),
+                               text=outcome.output or "")
         from .failure_report import failing_ids
         runs = outcome.failed_runs if outcome.state == "failed" else [
             (sorted(ran), 0, "")] if outcome.state == "passed" else []
@@ -816,6 +880,17 @@ def unfinished_feedback(outcome: SessionRun) -> str:
         "This is a limit of the tool and not a test failure: the run did not finish and "
         "says nothing about your change. Run the tests yourself with a smaller selection "
         "and answer from their result.")
+
+
+KEEP_FIXING = "[keep fixing]"      # how the message of keep_fixing_request starts
+
+
+def keep_fixing_request(task: str) -> str:
+    """The message of a person who asks to go on with *task* until its tests pass."""
+    return (f"{KEEP_FIXING} The person asks you to go on with this task until the tests that fail pass. If the task "
+            "said to wait, or only to run or report something, that is over now. What it told you to leave alone or "
+            "not to use, by name (a file, a folder, a test, a package, a command), still holds. If the tests cannot "
+            f"pass without that, say so and change nothing. The task was:\n{task}")
 
 
 def tests_feedback(outcome: SessionRun) -> str:

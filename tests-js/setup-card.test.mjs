@@ -15,12 +15,14 @@ const state = (extra) => ({ owner: true, judged: true, card: "RX 9070 XT", later
   needed: NEEDED, running: null, ready: [], exchanging: false,
   ends: { replies: 0, coder: 0, jobs: 0 }, last: null, ...extra });
 
-/** The page with the server's answer *s*; `.s` changes it, `.posts` has what was sent. */
-async function page(s, posted = { status: "started" }) {
+/** The page with the server's answer *s*; `.s` changes it, `.posts` has what was sent;
+ *  *also* maps other addresses to their answers. */
+async function page(s, posted = { status: "started" }, also = {}) {
   const out = { s, posts: [], answer: posted, ok: true };
   const reply = (body, ok = true) => ({ ok, status: ok ? 200 : 503, statusText: "",
     json: async () => body, text: async () => JSON.stringify(body), headers: new Map() });
   out.w = loadAppWithPages({ fetchImpl: async (url, init) => {
+    if (also[url]) return reply(typeof also[url] === "function" ? await also[url](init) : also[url]);
     if (String(url) !== "/api/setup-card") return reply({ notices: [] });
     if (init?.method !== "POST") return reply(out.s);
     out.posts.push(JSON.parse(init.body));
@@ -45,7 +47,7 @@ test("a card that is not used: why, what the setup costs, and one button", async
     assert.match(text, /Your RX 9070 XT is not used/);
     assert.match(text, /LocaLM was set up for an NVIDIA card\. Models run on the processor, which is much slower\./);
     assert.match(text, /the runtime for models \(about 0\.6 GB\) and PyTorch for HuggingFace models \(2 GB or more\)\./);
-    assert.match(text, /Main GPU goes back to automatic\. Models, chats and all other settings stay\./);
+    assert.match(text, /Main GPU goes back to "Automatic"\. Models, chats and all other settings stay\./);
     assert.deepEqual(buttons(p.box(id)), ["Set up for this card", "Not now"]);
   }
   await p.press("Set up for this card");
@@ -123,6 +125,90 @@ test("a failure says what was changed, the reason and offers another try", async
   p.s = state({ last: { ...last, when: "exchange", part: "runtime" } });
   await p.w.pollSetupCard();
   assert.match(p.box().textContent, /The runtime for models could not be exchanged\. Everything is as it was/);
+  for (const when of ["prepare", "exchange"]) {
+    p.s = state({ last: { ...last, when, part: "comfyui" } });
+    await p.w.pollSetupCard();
+    assert.match(p.box().textContent, /PyTorch of ComfyUI could not be exchanged\. Everything else is done\./);
+  }
+});
+
+const BRINGS = "Your RX 9070 XT needs another runtime than the one installed. The update brings it along.";
+const brings = (yes) => state({ needed: { ...NEEDED, update_brings: yes } });
+
+test("an update that brings the runtime for the card says so below", async () => {
+  const check = { available: true, newer: true, latest: "0.3.7", current: "0.3.6", asset: { id: 1 } };
+  const also = { "/api/update/check": check };
+  const p = await page(brings(true), undefined, also);
+  const line = () => p.box("update-card-line")?.textContent;
+  assert.equal(line(), undefined);
+  await p.w.updateCheck();
+  assert.match(p.box("update-status").textContent, /^Update available: 0\.3\.7 \(you have 0\.3\.6\)\.$/);
+  assert.equal(line(), BRINGS);
+  p.s = brings(false);
+  await p.w.pollSetupCard();
+  assert.equal(line(), undefined);
+  p.s = brings(true);
+  await p.w.pollSetupCard();
+  assert.equal(line(), BRINGS);
+  also["/api/update/check"] = { ...check, newer: false, comparable: true };
+  await p.w.updateCheck();
+  assert.equal(line(), undefined);
+});
+
+test("Choose a version says it too, but not before a downgrade", async () => {
+  const rel = (version, direction) => ({ version, direction, installable: true, warnings: [] });
+  const p = await page(brings(true), undefined, { "/api/update/releases": { available: true, current: "0.3.6",
+    releases: [rel("0.3.7", "newer"), rel("0.3.6", "same"), rel("0.3.5", "older")] } });
+  await p.w.updateListVersions();
+  const select = p.box("update-version-select");
+  for (const [version, said] of [["0.3.7", true], ["0.3.6", true], ["0.3.5", false]]) {
+    select.value = version;
+    select.onchange();
+    assert.equal(p.box("update-version-info").textContent.includes(BRINGS), said, version);
+  }
+});
+
+const KEPT = "The runtime for models (cuda, b13361) was not updated: its graphics card was not in the PC.";
+const NOTE = "kept the cuda runtime b13361: no graphics card it can use is in this PC now. "
+  + "When the card is back: localm setup-llama --backend cuda --force";
+const parts = (note, back) => ({ consistent: true, problems: [], last_steps: note ? [{ part: "update", note }] : [],
+  runtime_to_update: back ? { backend: "cuda", build: "b13361" } : null });
+
+test("a runtime kept without its card is updated here once the card is back", async () => {
+  const sent = [];
+  const also = { "/api/update/parts": parts(NOTE + "\nkept your PyTorch 2.9", false) };
+  const p = await page(state(), undefined, also);
+  const steps = p.box("update-parts-steps");
+  await p.w.updatePartsCheck();
+  assert.equal(steps.textContent, `${KEPT} Once the card is back, update it here.\nkept your PyTorch 2.9`);
+  assert.deepEqual(buttons(steps), []);
+  for (const note of [NOTE, ""]) {
+    also["/api/update/parts"] = parts(note, true);
+    await p.w.updatePartsCheck();
+    assert.equal(p.box("app-parts-block").hidden, false);
+    assert.equal(steps.textContent, `${KEPT} Once the card is back, update it here.Update the runtime`);
+  }
+  let end;
+  also["/api/runtime/update"] = (init) => { sent.push(JSON.parse(init.body)); return new Promise((_ok, no) => { end = no; }); };
+  await p.press("Update the runtime", steps);
+  await p.w.updatePartsCheck();
+  await p.press("Update the runtime", steps);
+  assert.deepEqual(sent, [{}]);
+  end(new Error("not started"));
+  for (let i = 0; i < 50 && steps.querySelector("button").disabled; i++) await new Promise((r) => setTimeout(r, 5));
+  assert.equal(steps.querySelector("button").disabled, false);
+  p.w.setRights({ may: { settings: false } });
+  await p.w.updatePartsCheck();
+  assert.deepEqual(buttons(steps), []);
+  also["/api/update/parts"] = parts("", false);
+  await p.w.updatePartsCheck();
+  assert.equal(p.box("app-parts-block").hidden, true);
+});
+
+test("a runtime kept beside another maker's card names no command", async () => {
+  const p = await page(state());
+  assert.equal(p.w.pageText(NOTE.replace("When the card is back", "For the card that is here")
+    .replace("--backend cuda", "--backend amd-rocm")).trim(), KEPT);
 });
 
 test("parts another program held are still there, and Try again restarts", async () => {

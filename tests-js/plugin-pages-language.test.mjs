@@ -12,7 +12,8 @@ const file = (path) => new URL("../localm/plugins/" + path, import.meta.url);
 const PAGES = ["builtin/jobs/static/jobs.js", "builtin/browser/static/browser.js"];
 const settle = async () => { for (let i = 0; i < 12; i++) await new Promise((r) => setTimeout(r, 0)); };
 
-const JOB = { id: "j1", name: "Digest", schedule_kind: "interval", schedule: 7200, task_kind: "rag",
+const JOB = { id: "j1", name: "Digest", schedule_kind: "interval", schedule: 7200,
+  when: { kind: "minutes", minutes: 120 }, task_kind: "rag",
   collection: "docs", enabled: true, last_status: "ok", last_run: 1700000000 };
 
 function reply(body, status = 200) {
@@ -64,7 +65,7 @@ test("the Jobs page follows a language switch and keeps what was typed", async (
   assert.deepEqual(texts(view, "thead th"),
     ["Name", "Status", "Zeitplan", "Aufgabe", "Letzter Lauf", ""]);
   assert.equal(view.querySelector('button[data-action="run"]').textContent, "Jetzt ausführen");
-  assert.match(view.querySelector("tbody").textContent, /aktiv.*ok.*alle 2 h.*Sammlung: docs/);
+  assert.match(view.querySelector("tbody").textContent, /aktiv.*ok.*Alle 2 Stunden\..*Sammlung: docs/);
   assert.equal(view.querySelector("#jobs-add").textContent, "Job hinzufügen");
   assert.equal(view.querySelector("#jobs-name").placeholder, "Nächtliche Zusammenfassung");
   assert.equal(view.querySelector('#jobs-model option[value="m1"]').textContent, "m1 (aktiv)");

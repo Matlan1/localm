@@ -106,15 +106,19 @@ def _embed_fn():
     try:
         from localm.debuglog import native_console_paused
         from localm.inference.embedder import get_embedder
+        from localm.memory.store import english_only as only_english
         with native_console_paused():
             emb = get_embedder()
         if emb is None:
             return None
 
-        def _embed(texts):
-            with native_console_paused():
-                return emb.embed(texts)
-        return _embed
+        class _Quiet:
+            english_only = only_english(emb.embed)
+
+            def embed(self, texts):
+                with native_console_paused():
+                    return emb.embed(texts)
+        return _Quiet().embed
     except Exception:                                          # noqa: BLE001
         # Best effort. Reported rather than swallowed, so a vectorless save is
         # visible and can be correlated with a broken embedder later.

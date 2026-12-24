@@ -3031,13 +3031,13 @@ function _offerModelSearch(missingModel, log, plugin) {
   });
 }
 
-/** Report that the pre-check itself could not run for *kind* (the server's
+/** Report that the pre-check itself could not run (the server's
  *  status came back "unavailable", e.g. its workflow template failed to
  *  build): a distinct, honest state instead of silently reading as "nothing
  *  missing". Never blocks: the real generate call's own preflight_models()
  *  gate remains authoritative regardless of whether this pre-check ran. */
-function _reportPreflightUnavailable(kind, log) {
-  const msg = t("common.modelDownload.preflightUnavailable", { kind });
+function _reportPreflightUnavailable(log) {
+  const msg = t("common.modelDownload.preflightUnavailable");
   toast(msg, true);
   if (log) {
     log.style.display = "block";
@@ -3073,7 +3073,7 @@ export async function checkModelsBeforeGenerate(kind, log, overrides = {}) {
     return true;
   }
   if (data && data.status === "unavailable") {
-    _reportPreflightUnavailable(kind, log);
+    _reportPreflightUnavailable(log);
     return true;
   }
   const missing = (data && data.missing) || [];

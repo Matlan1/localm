@@ -11,7 +11,7 @@ import { restoreRecentGuiErrors, setRecentGuiErrorStore } from "./client-log.js"
 import { t, tn, tOr } from "./i18n.js";
 import { emptyState, iconEl } from "./icons.js";
 import { modelCache, modelSelect, warnOnModelPick } from "./models-sidebar.js";
-import { openMemoryModal, pageInferenceError, pluginState, processChatQueue, renderQueuedIndicator, runCompletion, speak, setWebAskSession, stripInferenceError, toolEventPrompt, webNameList } from "./settings-perf.js";
+import { askReasonText, openMemoryModal, pageInferenceError, pluginState, processChatQueue, renderQueuedIndicator, runCompletion, speak, setWebAskSession, stripInferenceError, toolEventPrompt, webNameList } from "./settings-perf.js";
 import { appendSearchOffer } from "./search-services.js";
 import { namesUnusedCard, onSetupCard, setupCardButton, setupCardNoAnswer } from "./setup-card.js";
 import { chatSamplers, mountChatSamplers, showSamplerReport } from "./samplers.js";
@@ -3761,6 +3761,7 @@ const MEMORY_DEGRADE_LABELS = {
   no_vectors: "chat.memoryChip.noVectors",
   low_coverage: "chat.memoryChip.lowCoverage",
   dim_mismatch: "chat.memoryChip.dimMismatch",
+  model_language: "chat.memoryChip.modelLanguage",
   query_embed_failed: "chat.memoryChip.queryEmbedFailed",
 };
 
@@ -3782,7 +3783,7 @@ export function buildRoutedChip(routed) {
     chip.title = t("chat.routed.suggestTitle", {
       from: routed.from || "?", needs, model: routed.suggest });
     if (routed.askReason) {
-      chip.title += " " + t("chat.routed.askReason", { reason: routed.askReason });
+      chip.title += " " + askReasonText(routed);
     }
     chip.onclick = () => {
       if ([...modelSelect.options].some((o) => o.value === routed.suggest)) {
@@ -5327,6 +5328,10 @@ function statusIndicatorI18nKey(code) {
  *  does not fill is not used. */
 export function statusLabel(text, code = null, args = null) {
   if (!code) return text;
+  if (code === "loading_routed" && args && args.caps) {
+    args = { ...args, needs: args.caps.split(",")
+      .map((cap) => tOr("chat.routed.cap." + cap, cap)).join(", ") };
+  }
   const label = tOr(statusIndicatorI18nKey(code), text, args || undefined);
   return /\{\w+\}/.test(label) ? text : label;
 }

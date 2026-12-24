@@ -6,7 +6,7 @@
 // check for checked with nothing found, dim plain shield for not scanned / not
 // finished / kept as is, amber alert shield for an incomplete scan or an
 // unreadable record (never clean). With "Show model scan marks" off a list draws only
-// the unsafe file button, and that only with "Show models flagged unsafe" on.
+// the unsafe file button, and that only with "Always mark unsafe files" on.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
