@@ -292,6 +292,8 @@ class CoderSession:
         language_context=None,
         # providers.Payer: whose Claude and OpenAI keys this session may spend.
         payer=None,
+        # schedules.Schedules of a session that may set up jobs, else None.
+        schedules=None,
         **gen_kwargs,
     ) -> None:
         from localm.plugins.coder.agent import Agent
@@ -377,6 +379,10 @@ class CoderSession:
         # does, the idle reaper leaves the session open.
         self._job_cards: dict[str, Optional[float]] = {}
         self._job_cards_lock = threading.Lock()
+        self.schedules = schedules
+        if schedules is not None:
+            schedules.show = lambda job: self._push(
+                {"type": "coder_schedule", "job_id": job.id, "name": job.name})
         self._lock = threading.Lock()
         self._thread: Optional[threading.Thread] = None
 
@@ -425,6 +431,7 @@ class CoderSession:
             patch_mode=patch_mode,
             # Plan-mode tools ask on an approval card; ask_user is off.
             interactive_tools=True,
+            schedules=schedules,
             disabled_tools=frozenset(disabled_tools or ()) | {"ask_user"},
             restricted=restricted,
             browser_enabled=browser_enabled,
@@ -1413,9 +1420,12 @@ class CoderSession:
             self._job_cards.pop(job_id, None)
 
     def holds_job_card(self) -> bool:
-        """Whether a job card of this session still waits for an answer. A card
+        """Whether a card of this session still waits for an answer: one of a
+        background job, or one of a scheduled job that is only in memory. A card
         whose job ended, was kept (here or from the CLI) or is no longer known,
         or whose hold ran out, no longer counts."""
+        if self.schedules is not None and self.schedules.unsaved():
+            return True
         from .jobctl import get as _get_job
         now = time.monotonic()
         with self._job_cards_lock:
@@ -1511,6 +1521,8 @@ class CoderSession:
             # background jobs that the user did not keep stop now; kept ones
             # run until the server stops.
             self._release_jobs()
+            if self.schedules is not None:
+                self.schedules.forget()
         # A browser this session opened outlives it otherwise: it is a real
         # Chromium plus its driver, holding the session's cookies and storage,
         # and nothing else ever closes it.

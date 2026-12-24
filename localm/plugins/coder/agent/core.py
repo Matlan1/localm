@@ -135,6 +135,9 @@ class Agent(
         Offer ask_user and the plan-mode tools; otherwise they are disabled. A
         terminal session sets it, and a GUI session sets it with ask_user in
         *disabled_tools* (plan approval is an approval card there).
+    schedules:
+        ``coder.schedules.Schedules`` of a session whose user is asked about each
+        job; schedule_job is offered only with it.
     server_side:
         True for an agent that runs inside the server (a GUI coder session, a
         scheduled job): a backend 401/403 fails the turn instead of asking for an
@@ -171,6 +174,7 @@ class Agent(
         confirm_handler=None,
         custom_instructions: Optional[str] = None,
         interactive_tools: bool = False,
+        schedules=None,
         server_side: bool = False,
         language_context=None,
         payer: Optional[Payer] = None,
@@ -268,6 +272,11 @@ class Agent(
         self.disabled_tools = expand_shell_disable(frozenset(disabled_tools or ()))
         if not interactive_tools:
             self.disabled_tools = self._disabled_tools | INTERACTION_TOOLS
+        from ..schedules import jobs_active
+        self.schedules = (schedules if schedules is not None and not (
+            restricted or dry_run or patch_mode) and jobs_active() else None)
+        if self.schedules is None:
+            self.disabled_tools = self._disabled_tools | {"schedule_job"}
         # Sub-agent role preset (reviewer / researcher / test-writer): a focused
         # mission plus a narrowed toolset. Resolved here so an unknown name fails
         # at construction rather than silently running a full-capability child.

@@ -380,8 +380,9 @@ def _repl(agent: Agent) -> None:
 
         # A background job that opened a port during that turn is asked about
         # now, while the user is at the prompt.
-        from .job_prompt import ask_pending
+        from .job_prompt import ask_pending, ask_schedules
         ask_pending(agent)
+        ask_schedules(agent)
 
 
 def _project_path(agent: Agent, arg: str) -> Path:

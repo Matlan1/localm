@@ -1,0 +1,289 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Scheduled jobs the coder sets up for the user.
+
+The model asks with the ``schedule_job`` tool, and :class:`Schedules` turns the wish
+into a job of the Jobs plugin that is off until the user turns it on: on the card of
+a page session, or at the question of a terminal session. In a private session the
+job is kept in memory only and saved when the user turns it on.
+"""
+
+from __future__ import annotations
+
+import re
+import threading
+from pathlib import Path
+from typing import Callable, Optional
+
+MIN_MINUTES = 15
+PER_SESSION = 5
+IN_ALL = 20
+MAX_NAME = 80
+MAX_TASK = 4000
+_MAX_MINUTES = 366 * 24 * 60
+
+_DAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+_AT = re.compile(r"([01]?\d|2[0-3]):([0-5]\d)")
+
+
+class Refused(ValueError):
+    """Why nothing was set up, in words for the model."""
+
+
+def _jobs(module: str):
+    """*module* of the Jobs plugin. Raises LookupError while the plugin is off."""
+    from localm.plugins.lookup import plugin_api
+    return plugin_api("jobs", module)
+
+
+def jobs_active() -> bool:
+    """Whether the Jobs plugin is installed and switched on."""
+    try:
+        _jobs("store")
+    except LookupError:
+        return False
+    return True
+
+
+def _number(value, what: str) -> int:
+    try:
+        if isinstance(value, bool) or int(value) != float(value):
+            raise ValueError
+        return int(value)
+    except (TypeError, ValueError, OverflowError) as e:
+        raise Refused(f"'{what}' is a whole number.") from e
+
+
+def _weekdays(days) -> list[int]:
+    """*days* (a list of names or one string) as sorted numbers, Monday 0."""
+    names = re.split(r"[\s,]+", days.strip()) if isinstance(days, str) else days
+    found = set()
+    for name in names if isinstance(names, (list, tuple)) else [None]:
+        low = name.strip().casefold() if isinstance(name, str) else ""
+        if low in ("weekdays", "weekday"):
+            found.update(range(5))
+            continue
+        hit = [i for i, day in enumerate(_DAYS) if low in (day, day[:3])]
+        if not hit:
+            raise Refused("'days' takes monday to sunday.")
+        found.update(hit)
+    return sorted(found)
+
+
+def time_line(at=None, days=None, day_of_month=None, every_minutes=None) -> tuple:
+    """``(schedule_kind, schedule)`` of a job for this wish. Raises :class:`Refused`."""
+    if every_minutes:
+        if at or days or day_of_month:
+            raise Refused("Use 'every_minutes' alone, or 'at' with 'days' or 'day_of_month'.")
+        minutes = _number(every_minutes, "every_minutes")
+        if minutes < MIN_MINUTES:
+            raise Refused(f"Every {MIN_MINUTES} minutes is the most often a job can run.")
+        if minutes > _MAX_MINUTES:
+            raise Refused("'every_minutes' is at most one year.")
+        return "interval", minutes * 60
+    if not at:
+        raise Refused("Give 'at', a time like 09:00, or 'every_minutes'.")
+    clock = _AT.fullmatch(at.strip()) if isinstance(at, str) else None
+    if clock is None:
+        raise Refused("'at' is a time like 09:00.")
+    if days and day_of_month:
+        raise Refused("Use 'days' or 'day_of_month', not both.")
+    dom, dow = "*", "*"
+    if day_of_month:
+        day = _number(day_of_month, "day_of_month")
+        if not 1 <= day <= 31:
+            raise Refused("'day_of_month' is 1 to 31.")
+        dom = str(day)
+    elif days:
+        chosen = _weekdays(days)
+        if len(chosen) < 7:
+            dow = ",".join(str((d + 1) % 7) for d in chosen)
+    return "cron", f"{int(clock[2])} {int(clock[1])} {dom} * {dow}"
+
+
+def when(job) -> dict:
+    """The time line of *job* for a card: ``kind`` is ``daily``, ``weekly`` (``days``,
+    Monday 0), ``monthly`` (``day``), each with ``time`` as HH:MM; ``minutes``
+    (``minutes``); or ``other`` (``schedule`` as it is stored)."""
+    if job.schedule_kind == "interval":
+        if int(job.schedule) % 60:
+            return {"kind": "other", "schedule": f"{job.schedule} s"}
+        return {"kind": "minutes", "minutes": int(job.schedule) // 60}
+    m = re.fullmatch(r"(\d+) (\d+) (\*|\d+) \* (\*|[0-6](?:,[0-6])*)", str(job.schedule).strip())
+    if m is None or (m[3] != "*" and m[4] != "*"):
+        return {"kind": "other", "schedule": str(job.schedule)}
+    time = f"{int(m[2]):02d}:{int(m[1]):02d}"
+    if m[3] != "*":
+        return {"kind": "monthly", "day": int(m[3]), "time": time}
+    if m[4] != "*":
+        return {"kind": "weekly", "time": time,
+                "days": sorted((int(d) + 6) % 7 for d in m[4].split(","))}
+    return {"kind": "daily", "time": time}
+
+
+def _paid_by(job) -> Optional[str]:
+    """The company whose model reviews *job*'s changes for money, or None."""
+    from localm.audit import SessionMode
+    from localm.config import load_config
+
+    from .providers import PROVIDERS
+    runner = _jobs("runner")
+    if (runner.reviewer_key_source(job) is None
+            or runner.coder_mode(job, Path(job.cwd)) == SessionMode.PRIVACY):
+        return None
+    return PROVIDERS[str(load_config().get("coder_reviewer")).strip().lower()].label
+
+
+def facts(job, stored: bool) -> dict:
+    """What the card and the terminal say about *job*. *stored* False: it is only in
+    the memory of its session."""
+    import time
+
+    store = _jobs("store")
+    running = store.claim_is_live(job.claim)
+    return {
+        "id": job.id, "name": job.name, "task": job.prompt, "folder": job.cwd,
+        "scope": job.scope, "programs": job.allow_shell, "when": when(job),
+        "paid": _paid_by(job), "private": job.session_mode == "privacy",
+        "stored": stored, "on": job.enabled, "ran_at": store.ran_at(job),
+        "next_run": _jobs("scheduler").next_run(job) if job.enabled else None,
+        "running": max(0, int(time.time() - ((job.claim or {}).get("at") or time.time())))
+        if running else None,
+    }
+
+
+def _store():
+    return _jobs("store").JobStore()
+
+
+def _same(a, b) -> bool:
+    return ((a.cwd, a.prompt, a.schedule_kind, a.schedule, a.owner)
+            == (b.cwd, b.prompt, b.schedule_kind, b.schedule, b.owner))
+
+
+class Schedules:
+    """The jobs one coder session set up. *owner* is the hash of the key the session
+    belongs to, None for the owner. *show* is called with each job that needs the
+    user's answer; without it they collect in ``to_ask``. Threads may share one
+    object."""
+
+    def __init__(self, owner: Optional[str] = None,
+                 show: Optional[Callable] = None) -> None:
+        self.owner = owner
+        self.to_ask: list = []
+        self.show = show or self.to_ask.append
+        self._made: list[str] = []
+        self._unsaved: dict = {}
+        self._lock = threading.RLock()
+
+    def propose(self, agent, name, task, programs=False, **times) -> tuple:
+        """Set up a job for *agent*'s folder that is off. Returns ``(job, new)``; *new*
+        is False when the same job was there already. Raises :class:`Refused`."""
+        from localm.audit import SessionMode
+        if agent.dry_run or agent.patch_mode:
+            raise Refused("This session changes nothing itself, so nothing is scheduled.")
+        if not jobs_active():
+            raise Refused("The Jobs plugin is switched off, so nothing can be scheduled.")
+        jobs = _jobs("store")
+        name, task = " ".join(_text(name).split()), _text(task)
+        if not 0 < len(name) <= MAX_NAME:
+            raise Refused(f"Give the job a short name, at most {MAX_NAME} characters.")
+        if not 0 < len(task) <= MAX_TASK:
+            raise Refused(f"Say what the job should do each time, in at most {MAX_TASK} "
+                          "characters.")
+        if not isinstance(programs, bool):
+            raise Refused("'programs' is true or false.")
+        if programs and "run_shell" in agent.disabled_tools:
+            raise Refused("This session may not run programs, so its jobs may not either.")
+        kind, schedule = time_line(**times)
+        if jobs.cwd_unc_error(str(agent.cwd)):
+            raise Refused("A job cannot work in a folder with a network address.")
+        job = jobs.Job(name=name, prompt=task, schedule_kind=kind, schedule=schedule,
+                  task_kind="coder", cwd=str(Path(agent.cwd).resolve()), scope=agent.scope,
+                  allow_shell=programs, enabled=False, owner=self.owner,
+                  by_coder=True, waiting="new", session_mode=agent.mode.value)
+        with self._lock:
+            try:
+                if agent.mode == SessionMode.PRIVACY:
+                    saved = self._check(job, _store().list()) or job
+                    if saved is job:
+                        self._unsaved[job.id] = job
+                else:
+                    saved = _store().add(job, lambda jobs: self._check(job, jobs))
+            except (OSError, TimeoutError, RuntimeError) as e:
+                raise Refused(f"The job was not saved: {e}") from e
+            if saved.by_coder and saved.id not in self._made:
+                self._made.append(saved.id)
+        if saved.id in self._made:
+            self.show(saved)
+        return saved, saved is job
+
+    def _check(self, job, jobs: list):
+        """The job that is *job* already, or None. Raises :class:`Refused` at a limit."""
+        waiting = list(self._unsaved.values())
+        for other in [*jobs, *waiting]:
+            if _same(job, other):
+                return other
+        if sum(1 for j in [*jobs, *waiting] if j.id in self._made) >= PER_SESSION:
+            raise Refused(f"This session has set up {PER_SESSION} jobs already. "
+                          "Ask the user before you plan more.")
+        self._check_room(jobs)
+        return None
+
+    @staticmethod
+    def _check_room(jobs: list) -> None:
+        """Raise :class:`Refused` when no more jobs of the coder fit."""
+        if sum(1 for j in jobs if j.by_coder and (j.enabled or j.waiting)) >= IN_ALL:
+            raise Refused(f"{IN_ALL} jobs set up by the coder are on or waiting. "
+                          "The user removes some on the Jobs page first.")
+
+    def get(self, job_id: str) -> Optional[dict]:
+        """:func:`facts` of a job of this session, or None when it is gone."""
+        with self._lock:
+            unsaved = self._unsaved.get(job_id)
+            job = unsaved or (_store().get(job_id) if job_id in self._made else None)
+        return None if job is None else facts(job, stored=unsaved is None)
+
+    def turn(self, job_id: str, on: bool) -> Optional[dict]:
+        """Turn a job of this session on or off, saving it first when it is only in
+        memory. Returns :meth:`get`'s answer. Raises :class:`Refused` at a limit, and
+        what the store raises when it cannot be written."""
+        with self._lock:
+            job = self._unsaved.get(job_id)
+            if job is None:
+                if job_id not in self._made:
+                    return None
+                try:
+                    return facts(_store().update(job_id, enabled=on), stored=True)
+                except KeyError:
+                    return None
+            if on:
+                from dataclasses import replace
+                mine = self._unsaved.pop(job_id)
+                try:
+                    _store().add(replace(mine, enabled=True), self._check_room)
+                except BaseException:
+                    self._unsaved[job_id] = mine
+                    raise
+        return self.get(job_id)
+
+    def remove(self, job_id: str) -> None:
+        """Remove a job of this session; one that is gone already is no error."""
+        with self._lock:
+            if self._unsaved.pop(job_id, None) is None and job_id in self._made:
+                _store().remove(job_id)
+
+    def unsaved(self) -> bool:
+        """Whether a job of this session waits for an answer and is in memory only."""
+        with self._lock:
+            return bool(self._unsaved)
+
+    def forget(self) -> None:
+        """The session ended: drop what is only in memory."""
+        with self._lock:
+            self._unsaved.clear()
+
+
+def _text(value) -> str:
+    """*value* without control characters and outer blanks, "" when it is no text."""
+    from localm.console import strip_controls
+    return strip_controls(value).strip() if isinstance(value, str) else ""

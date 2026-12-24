@@ -366,8 +366,9 @@ export function register(ctx) {
     // pill (green ok / red error / amber skipped) - two independent facts, so
     // two pills rather than one merged word.
     const stateTd = el("td");
-    stateTd.appendChild(el("span", "job-state " + (job.enabled ? "on" : "off"),
-      tr(job.enabled ? "jobs.enabled" : "jobs.disabled")));
+    const waits = !job.enabled && job.waiting;
+    stateTd.appendChild(el("span", "job-state " + (job.enabled ? "on" : waits ? "st-pending" : "off"),
+      tr(job.enabled ? "jobs.enabled" : waits ? "jobs.waiting" : "jobs.disabled")));
     if (job.running) {
       stateTd.appendChild(el("span", "job-state st-running",
         tr("jobs.running", { time: fmtDuration(job.running.seconds) })));
@@ -384,6 +385,9 @@ export function register(ctx) {
     const taskTd = el("td", "grow-cell", job.task_kind);
     if (job.task_kind === "rag" && job.collection) {
       taskTd.appendChild(el("div", "sub", tr("jobs.collectionLine", { name: job.collection })));
+    }
+    if (job.by_coder) {
+      taskTd.appendChild(el("div", "sub", tr("jobs.byCoder", { folder: job.cwd })));
     }
     row.appendChild(taskTd);
 

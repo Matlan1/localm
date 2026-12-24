@@ -1258,6 +1258,10 @@ pre:hover .canvas-btn { opacity: 1; }
 .coder-job .job-addresses a:hover { text-decoration: underline; }
 .job-port-card .job-scope, .job-port-card .job-decided { margin-top: 8px; }
 .job-port-card .job-scope select { margin-left: 4px; }
+.schedule-card .inner { overflow-wrap: anywhere; }
+.schedule-card .sched-state { margin-top: 6px; font-weight: 600; }
+.schedule-card .buttons, .schedule-card .think-block, .schedule-card .sched-problem { margin: 10px 0 0; }
+.schedule-card .think-block > div { line-height: 1.5; white-space: pre-wrap; }
 .confirm-card pre.diff {
   background: var(--code-bg);
   border: 1px solid var(--border);

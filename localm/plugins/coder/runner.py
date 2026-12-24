@@ -218,7 +218,7 @@ def build_agent(backend, work_dir: Path, *, task: str, max_turns: int,
                 server_side: bool = False,
                 allow_network: bool = False,
                 language_context=None,
-                payer: Optional[Payer] = None) -> Agent:
+                payer: Optional[Payer] = None, schedules=None) -> Agent:
     """Construct the Agent for a session the way the CLI does.
 
     A one-shot task auto-approves file writes; without ``auto_approve``
@@ -240,6 +240,9 @@ def build_agent(backend, work_dir: Path, *, task: str, max_turns: int,
     ``language_context`` is the session's ``toolchains.LanguageContext``
     (``toolchains.session_context``); None resolves it from the project on
     first use.
+
+    ``schedules`` (``schedules.Schedules``) lets the model set up jobs; pass it only
+    when somebody answers the questions about them.
 
     ``payer`` (``providers.Payer``) is whose Claude and OpenAI keys the agent
     may spend; None gives its reviewer no provider key."""
@@ -264,6 +267,7 @@ def build_agent(backend, work_dir: Path, *, task: str, max_turns: int,
         server_side=server_side,
         # Only the interactive REPL (no task) can answer a question or approve a plan.
         interactive_tools=not task,
+        schedules=schedules,
         language_context=language_context,
         payer=payer,
         **(gen_kw or {}),

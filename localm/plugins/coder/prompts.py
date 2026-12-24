@@ -105,6 +105,8 @@ _TOOL_EXAMPLES: dict = {
                                 "[ ] run the suite"]},
     "ask_user":      {"question": "Should the cache be per user or shared?",
                       "options": ["per user", "shared"]},
+    "schedule_job":  {"name": "Morning tests", "at": "09:00", "programs": True,
+                      "task": "Run the tests and write the result to test-report.txt"},
     "exit_plan_mode": {"plan": "1. Add a size limit to load_config in config.py\n"
                                "2. Test it in tests/test_config.py\n"
                                "3. Verify: pytest tests/test_config.py"},

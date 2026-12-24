@@ -73,6 +73,76 @@ def ask_pending(agent) -> None:
         print_info(f"  {line}")
 
 
+def _localm_open() -> bool:
+    """Whether a localm server of this data folder runs, which starts its jobs."""
+    from localm import config, instances
+    return any(instances.default_probe(e) for e in instances.list_entries(config.HOME_DIR))
+
+
+def _when_text(when: dict) -> str:
+    """The time line of a scheduled job (``schedules.when``) as a sentence."""
+    if when["kind"] == "minutes":
+        hours, rest = divmod(when["minutes"], 60)
+        if rest:
+            return f"Every {when['minutes']} minutes."
+        return "Every hour." if hours == 1 else f"Every {hours} hours."
+    if when["kind"] == "other":
+        return f"cron: {when['schedule']}"
+    if when["kind"] == "monthly":
+        return f"On day {when['day']} of every month at {when['time']}."
+    days = "Every day" if when["kind"] == "daily" else ", ".join(
+        "Mon Tue Wed Thu Fri Sat Sun".split()[d] for d in when["days"])
+    return f"{days} at {when['time']}."
+
+
+def ask_schedules(agent) -> None:
+    """Show each scheduled job the coder set up since the last question and ask
+    whether to turn it on. No answer leaves it off; in a private session it is not
+    saved then."""
+    schedules = getattr(agent, "schedules", None)
+    while schedules is not None and schedules.to_ask:
+        job_id = schedules.to_ask.pop(0).id
+        try:
+            job = schedules.get(job_id)
+            if job is not None and not job["on"]:
+                _ask_schedule(schedules, job)
+        except (OSError, RuntimeError, ValueError, LookupError) as e:
+            print_warning(f"Could not change the job: {e}")
+
+
+def _ask_schedule(schedules, job: dict) -> None:
+    from datetime import datetime
+
+    folder = job["folder"] + (f" ({job['scope']})" if job["scope"] else "")
+    lines = [f"[bold]New scheduled job: {safe_markup(job['name'])}[/bold]",
+             safe_markup(_when_text(job["when"])) + (
+                 " Can run programs." if job["programs"]
+                 else " Only reads and changes files in its folder.")
+             + (f" Can cost money: {job['paid']} checks its changes." if job["paid"] else ""),
+             f"Task: {safe_markup(job['task'])}", f"Folder: {safe_markup(folder)}"]
+    if not job["stored"]:
+        lines.append("This is a private session: the job is saved only if you turn it on.")
+    console.print("\n" + "\n  ".join(lines))
+    leave = "leave it off" if job["stored"] else "do not save it"
+    while True:
+        raw = _read(f"  Turn it on?  [y] yes   [Enter] {leave}   [r] remove it: ")
+        if raw in (None, "", "n", "r", "y"):
+            break
+        print_info("  Answer y, r or Enter.")
+    if raw == "r" or (raw != "y" and not job["stored"]):
+        schedules.remove(job["id"])
+        print_info("  Removed." if job["stored"] else "  Not saved.")
+    elif raw != "y":
+        print_info(f"  Off. Turn it on with: localm job enable {job['id']}")
+    else:
+        job = schedules.turn(job["id"], True) or {}
+        first = job.get("next_run")
+        at = f" First run: {datetime.fromtimestamp(first):%a %Y-%m-%d %H:%M}," if first else ""
+        print_info(f"  On.{at} while LocaLM is open (localm gui or localm serve).")
+        if not _localm_open():
+            print_info("  LocaLM is not open now: this window alone does not start it.")
+
+
 def stop_on_interrupt(agent) -> None:
     """The user pressed Ctrl+C during a run: stop its background jobs that
     are not kept (``jobs_run.interrupted``) and say what was stopped and

@@ -1742,7 +1742,7 @@ class _ExecutionMixin:
         if call.name in _TODO_TOOLS or call.name in _SKILL_STATE_TOOLS \
                 or call.name in _PROJECT_MAP_TOOLS \
                 or call.name in _BROWSER_TOOLS \
-                or call.name == "search_tools":
+                or call.name in ("search_tools", "schedule_job"):
             args["_session"] = self
         # search_replace, the git reads and the diagnosed file tools are told
         # whether this session is restricted. Injected after the copy, so a model-supplied "_restricted"
