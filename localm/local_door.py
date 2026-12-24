@@ -1,0 +1,160 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""How a browser on this computer gets the open-mode shell token.
+
+Without an API key the page carries no token, only the number of a second port on
+127.0.0.1 and a random value of this run. The page's script sends the value to that
+port with a POST and gets the token back. A browser on another computer, also one
+that came through a proxy in front of the main port, reaches its own 127.0.0.1
+there and never this one. The main server has no route that gives the token out.
+
+Another program on this computer can still ask, as it can read the page: the token
+is not a boundary between programs of one computer (an API key is).
+"""
+
+from __future__ import annotations
+
+import http.server
+import logging
+import secrets
+import threading
+from typing import Callable, Optional
+from urllib.parse import urlsplit
+
+from localm.bindhost import is_loopback_host
+from localm.netlisten import create_listen_socket
+
+_log = logging.getLogger("localm.door")
+
+#: Distance of the door's port from the main port.
+PORT_OFFSET = 20000
+#: Seconds one connection may take to send its request.
+REQUEST_TIMEOUT = 5.0
+_MAX_BODY = 200
+
+
+def door_port(main_port: int) -> int:
+    """The port tried first for the door of a server on *main_port*: always the
+    same one, so a page that is still open finds it again after a restart."""
+    return main_port + (PORT_OFFSET if main_port + PORT_OFFSET <= 65535 else -PORT_OFFSET)
+
+
+def _origin_is_the_page(origin: str, main_port: int) -> bool:
+    """True when *origin* is ``http://`` plus a loopback name plus *main_port*."""
+    try:
+        parts = urlsplit(origin)
+        port = parts.port or 80
+    except ValueError:
+        return False
+    name = parts.hostname or ""
+    return (parts.scheme == "http" and port == main_port
+            and (is_loopback_host(name) or name.endswith(".localhost"))
+            and not (parts.path or parts.query or parts.fragment or parts.username))
+
+
+class LocalDoor:
+    """The second port of a server on *main_port*, the port people see. *token*
+    returns the shell token, or "" while the door has to stay shut."""
+
+    def __init__(self, main_port: int, token: Callable[[], str]) -> None:
+        self.main_port = main_port
+        self.value = secrets.token_urlsafe(32)
+        self.port: Optional[int] = None
+        self._token = token
+        self._server: Optional[http.server.ThreadingHTTPServer] = None
+        self._lock = threading.Lock()
+        self._closed = False
+
+    def open(self) -> Optional[int]:
+        """Listen, when not listening yet, and return the port. None when no port
+        could be opened (logged once per call) or the door was closed."""
+        with self._lock:
+            if self.port is not None or self._closed:
+                return self.port
+            for wanted in (door_port(self.main_port), 0):
+                try:
+                    sock = create_listen_socket("127.0.0.1", wanted)
+                except OSError as e:
+                    _log.log(logging.DEBUG if wanted else logging.WARNING,
+                             "the second local port could not be opened (%s: %s)",
+                             wanted or "any port", e)
+                    continue
+                sock.setblocking(True)
+                server = http.server.ThreadingHTTPServer(
+                    ("127.0.0.1", 0), self._handler(), bind_and_activate=False)
+                server.socket.close()
+                server.socket = sock
+                server.server_address = sock.getsockname()
+                server.server_activate()
+                threading.Thread(target=server.serve_forever, name="localm-door",
+                                 daemon=True).start()
+                self._server, self.port = server, sock.getsockname()[1]
+                return self.port
+            return None
+
+    def close(self) -> None:
+        """Stop listening for good."""
+        with self._lock:
+            self._closed, server, self._server = True, self._server, None
+            self.port = None
+        if server is not None:
+            server.shutdown()
+            server.server_close()
+
+    def _handler(self):
+        door = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            timeout = REQUEST_TIMEOUT
+            server_version, sys_version = "localm", ""
+
+            def do_POST(self) -> None:
+                token = door._answer(self)
+                body = token.encode("ascii")
+                self.send_response(200 if token else 403)
+                if token:
+                    self.send_header("Access-Control-Allow-Origin", self.headers["Origin"])
+                    self.send_header("Vary", "Origin")
+                self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, format, *args) -> None:
+                _log.debug("door: " + format, *args)
+
+        return Handler
+
+    def _answer(self, request) -> str:
+        """The token for *request*, or "" when anything about it is wrong: its Host
+        is not the door's own, its Origin not the page of the main port, its body
+        not this run's value, or the door has to stay shut."""
+        from localm.auth import ct_equal
+        head = request.headers
+        if head.get_all("Host") != [f"127.0.0.1:{self.port}"]:
+            return ""
+        origins = head.get_all("Origin") or []
+        if len(origins) != 1 or not _origin_is_the_page(origins[0], self.main_port):
+            return ""
+        length = head.get("Content-Length", "")
+        if not length.isdecimal() or int(length) > _MAX_BODY:
+            return ""
+        sent = request.rfile.read(int(length)).decode("latin-1")
+        return self._token() if ct_equal(sent, self.value) else ""
+
+
+def token_for(app) -> Callable[[], str]:
+    """The *token* of :class:`LocalDoor` for *app*: its shell token while it is
+    bound to loopback and neither has nor demands an API key, else ""."""
+    def token() -> str:
+        return (getattr(app.state, "shell_token", "") or "") if keyless_here(app) else ""
+    return token
+
+
+def keyless_here(app) -> bool:
+    """True while *app* is bound to loopback, no API key exists (a named key alone
+    counts as one) and none is demanded."""
+    from localm import auth
+    return (is_loopback_host(getattr(app.state, "bind_host", "127.0.0.1"))
+            and not auth.any_key_configured() and not auth.require_auth_enabled())

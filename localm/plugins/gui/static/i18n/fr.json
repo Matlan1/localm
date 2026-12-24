@@ -2505,6 +2505,7 @@
   "keygate.hide": "masquer",
   "keygate.revealAria": "Afficher ou masquer la clé",
   "keygate.required": "Ce serveur LocaLM exige une clé API.",
+  "keygate.otherComputer": "Ce LocaLM n'a pas de clé API et ne s'ouvre donc que sur l'ordinateur où il tourne. Pour l'utiliser d'ici, créez-y une clé API et connectez-vous avec elle.",
   "keygate.title": "Se connecter à LocaLM",
   "keygate.certTitle": "Faire confiance au certificat de cet appareil",
   "keygate.certBody": "LocaLM sécurise la connexion avec son propre certificat. Installez-le une fois pour supprimer l'avertissement \"non sécurisé\" du navigateur et activer <b>Installer l'application</b>.",
