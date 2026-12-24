@@ -81,42 +81,48 @@ def _cut_middle(text: str, limit: int) -> str:
 class _Tool(NamedTuple):
     """How one test tool prints its failing tests: the *item* line that names one,
     whose section goes on to the next such line or a line that matches *end*, its
-    *total* line, the lines of a section that carry the failure (*key*) and, where
-    items look like other text, the line *after* which they stand."""
+    *total* line, the lines of a section that carry the failure (*key*); where
+    items look like other text, the line *after* which they stand and the *other*
+    line that ends this part; and the line that names a test which *passed* later."""
     item: re.Pattern
     end: re.Pattern
     total: re.Pattern
     key: re.Pattern
     after: Optional[re.Pattern] = None
+    other: Optional[re.Pattern] = None
+    passed: Optional[re.Pattern] = None
 
 
 _MAVEN_END = re.compile(r"^\[(?:INFO|ERROR|WARNING)\]")
 _JAVA_KEY = re.compile(r"Error|Exception|expected|\bat .+\.(?:java|kt|kts|groovy):\d+")
 _TOOLS = (
     # cargo test: every failing test, then the output of those that printed something
-    _Tool(re.compile(r"^(?:test (\S.*?)(?: - should panic)? \.\.\. FAILED|---- (\S.*) stdout ----)$"),
-          re.compile(r"^(?:test |failures:$)"), re.compile(r"^test result: FAILED\..*"),
+    _Tool(re.compile(r"^(?:test (\S.*?)(?: - (?:should panic|compile fail|compile))? \.\.\. FAILED|---- (\S.*) stdout ----)$"),
+          re.compile(r"^(?:test (?:\S.* \.\.\. |result: )|failures:$)"), re.compile(r"^test result: FAILED\..*"),
           re.compile(r"panicked at|^\s*(?:left|right):|Error|assertion")),
     # cargo nextest
-    _Tool(re.compile(r"^ +(?:FAIL|TIMEOUT|ABORT|LEAK-FAIL|SIG\w+) \[[^\]]*\] +(?:\([ \d]+/\d+\) +)?(\S.*)$"),
-          re.compile(r"^ +(?:PASS|Summary|Cancel\w*) |^-{4,}"), re.compile(r"^ +Summary \[.*"),
-          re.compile(r"panicked at|^\s*(?:left|right):|Error|assertion")),
+    _Tool(re.compile(r"^ +(?:TRY \d+ )?(?:FAIL|TIMEOUT|ABORT|LEAK-FAIL|SIG\w+) \[[^\]]*\] +(?:\([ \d]+/\d+\) +)?(\S.*)$"),
+          re.compile(r"^ +(?:PASS|Summary|Cancel\w*|TRY|FLAKY) |^-{4,}"), re.compile(r"^ +Summary \[.*"),
+          re.compile(r"panicked at|^\s*(?:left|right):|Error|assertion"),
+          passed=re.compile(r"^ +FLAKY \d+/\d+ \[[^\]]*\] +(?:\([ \d]+/\d+\) +)?(\S.*)$")),
     # Maven, Surefire 3 and 2
-    _Tool(re.compile(r"^\[ERROR\] (?!Tests run:)(\S.*?)(?: --|  ) *Time elapsed: .*<<< (?:FAILURE|ERROR)!"),
-          _MAVEN_END, re.compile(r"^\[ERROR\] (Tests run: \d+, .*\d)$"), _JAVA_KEY),
+    _Tool(re.compile(r"^(?:\[ERROR\] )?(?!Tests run:)(\S.*?)(?: --|  ) ?Time elapsed: .*<<< (?:FAILURE|ERROR)!"),
+          _MAVEN_END, re.compile(r"^(?:\[ERROR\] )?(Tests run: \d+, .*\d)$"), _JAVA_KEY,
+          passed=re.compile(r"^\[WARNING\] ([\w.$]+)$")),
     # Gradle
-    _Tool(re.compile(r"^(?!> )(?=.* > )(\S.*\S) FAILED$"), re.compile(r"^(?:$|\S)"),
+    _Tool(re.compile(r"^(?!> )(?=.* > )(\S.*\S) FAILED$"),
+          re.compile(r"^(?:> Task |\d+ (?:tests? completed|actionable tasks?)|FAILURE: |BUILD )|^\S.* > .* (?:PASSED|SKIPPED)$"),
           re.compile(r"^\d+ tests? completed, .*"), _JAVA_KEY),
     # .NET with VSTest; the line of xUnit is the same in every language
     _Tool(re.compile(r"^(?:  Failed (\S.*) \[(?:< )?[\d.,]+ (?:ms|s|m|h)\b.*\]|\[xUnit\.net [\d:.]+\] +(\S.*) \[FAIL\])$"),
           re.compile(r"^  (?:Passed|Skipped) \S|^\S+!\s+[-:] "), re.compile(r"^\S+!\s+[-:] .*"),
           re.compile(r"Error|Exception|Expected|Actual|\.(?:cs|fs|vb):line \d+")),
     # CTest
-    _Tool(re.compile(r"^ *\d+/\d+ Test +#\d+: (\S.*?) \.* *\*\*\*(?!Skipped|Not Run \(Disabled\))"),
+    _Tool(re.compile(r"^ *\d+/\d+ Test +#\d+: (?=.*\*\*\*(?!Skipped|Not Run \(Disabled\)))(\S+(?: [^ .]\S*)*)"),
           re.compile(r"^ *(?:\d+/\d+ Test |Start +\d+: |\d+% tests passed)"),
           re.compile(r"^\d+% tests passed, .*"), re.compile(r"(?i)error|fail|assert|expected")),
     # Meson
-    _Tool(re.compile(r"^ *\d+/\d+ (\S.*?) +(?:FAIL|ERROR|TIMEOUT|INTERRUPT|UNEXPECTEDPASS) +[\d.]+s"),
+    _Tool(re.compile(r"^ *\d+/\d+ (?=.* (?:FAIL|ERROR|TIMEOUT|INTERRUPT|UNEXPECTEDPASS) +[\d.]+s)(\S+(?: \S+)*?) +[A-Z]+ +[\d.]+s"),
           re.compile(r"^ *\d+/\d+ |^(?:Ok|Summary of Failures):"), re.compile(r"^Fail: +\d+"),
           re.compile(r"(?i)error|fail|assert|expected")),
     # RSpec
@@ -126,7 +132,7 @@ _TOOLS = (
     # PHPUnit
     _Tool(re.compile(r"^\d+\) (\S+::\S.*)$"), re.compile(r"^(?:--|FAILURES!|ERRORS!)$"),
           re.compile(r"^Tests: \d+, .*"), re.compile(r"Failed asserting|Error|Exception|\.php:\d+"),
-          re.compile(r"^There (?:was|were) \d+ (?:failure|error)s?:$")),
+          re.compile(r"^There (?:was|were) \d+ (?:failure|error)s?:$"), re.compile(r"^There (?:was|were) \d+ ")),
 )
 _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]+")
@@ -306,23 +312,26 @@ def _parse_mocha(lines: list[str]) -> _Parsed:
 
 
 def _parse_tool(lines: list[str], tool: _Tool) -> _Parsed:
-    first = 0 if tool.after is None else next(
-        (i + 1 for i, ln in enumerate(lines) if tool.after.match(ln)), len(lines))
     found: list[tuple[str, list[str]]] = []
-    inside = False
-    for ln in lines[first:]:
-        if item := tool.item.match(ln[:_LINE_MAX]):
+    listed, inside = tool.after is None, False
+    for ln in lines:
+        if tool.after and tool.after.match(ln):
+            listed, inside = True, False
+        elif tool.other and tool.other.match(ln):
+            listed = inside = False
+        elif listed and (item := tool.item.match(ln[:_LINE_MAX])):
             found.append((item.group(item.lastindex or 0), [ln]))
-        elif inside and not tool.end.match(ln):
+            inside = True
+        elif inside := inside and not tool.end.match(ln):
             found[-1][1].append(ln)
-        else:
-            item = None
-        inside = bool(item) or inside and not tool.end.match(ln)
+    later = {m.group(1) for m in map(tool.passed.match, lines) if m} if tool.passed else set()
     sections: dict[str, str] = {}
     for name, body in found:
-        sections[name] = max(sections.get(name, ""), "\n".join(body).rstrip(), key=len)
+        if name not in later:
+            sections[name] = max(sections.get(name, ""), "\n".join(body).rstrip(), key=len)
     total = next((m.group(m.lastindex or 0) for m in map(tool.total.match, reversed(lines)) if m), "")
-    return _Parsed(total, list(sections.items()), list(sections), tool.key)
+    texts = list(sections.items()) if any("\n" in body for body in sections.values()) else []
+    return _Parsed(total, texts, list(sections), tool.key)
 
 
 def _name(name: str) -> str:
@@ -332,7 +341,7 @@ def _name(name: str) -> str:
 
 
 def _parse(text: str) -> _Parsed:
-    parsed = _parse_raw(_ANSI.sub("", text).splitlines())
+    parsed = _parse_raw([ln.rstrip() for ln in _ANSI.sub("", text).splitlines()])
     parsed.sections = [(_name(name), body) for name, body in parsed.sections]
     parsed.names = [_name(name) for name in parsed.names]
     return parsed
@@ -344,14 +353,17 @@ def _parse_raw(lines: list[str]) -> _Parsed:
         parsed = parser(lines)
         if parsed.sections:
             return parsed
+    plain = _parse_pytest(lines)
     text = "\n".join(ln[:_LINE_MAX] for ln in lines)
+    if plain.summary and plain.names or re.search(r"^FAIL\t\S", text, re.MULTILINE):
+        return plain
     for tool in _TOOLS:
         if not re.search(tool.item.pattern, text, re.MULTILINE):
             continue
         parsed = _parse_tool(lines, tool)
-        if parsed.sections:
+        if parsed.names:
             return parsed
-    return _parse_pytest(lines)
+    return plain
 
 
 def _error_lines(body: str) -> tuple:
@@ -367,10 +379,10 @@ def failure_report(text: str, total: int = TOTAL_BUDGET) -> str:
     shares, the rest are named, not shown. A test that fails with the same
     error lines as an earlier one shown says so instead of repeating them.
     Output with no recognisable failing test is cut in the middle to *total*."""
+    parsed = _parse((text or "").strip("\r\n"))
     text = (text or "").strip()
     if not text:
         return "(no output)"
-    parsed = _parse(text)
     if not parsed.sections:
         head = f"{parsed.summary}\n" if parsed.summary else ""
         return head + _cut_middle(text, total)
@@ -405,7 +417,7 @@ def failing_ids(text: str) -> frozenset:
     lists in its short summary, else the names of the failure sections, else the
     tests and packages go reports. Empty when the output holds no recognisable
     failing test."""
-    parsed = _parse((text or "").strip())
+    parsed = _parse((text or "").strip("\r\n"))
     names = [n for n in parsed.names if n]
     return frozenset(names or [n for n, _ in parsed.sections] or _GO_FAIL.findall(text or ""))
 

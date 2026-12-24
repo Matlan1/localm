@@ -116,7 +116,7 @@ class TestRun:
     def label(self) -> str:
         """The failing tests by name, at most three, else the files or the
         command."""
-        shown = [" in ".join(reversed(n.split(" (")[0].split("::", 1)))
+        shown = [" in ".join(reversed(n.split(" (")[0].split("::", 1))) if _IN_FILE.match(n) else n
                  for n in sorted(self.names)]
         if not shown:
             what = self.command()[:80] or ", ".join(sorted(self.failing))

@@ -180,7 +180,7 @@ def _build_type(build: Path) -> Optional[str]:
         found = re.search(r"^CMAKE_CONFIGURATION_TYPES:\w+=(.+)$", cache, re.M)
         types = [name for name in found.group(1).strip().split(";") if name] if found else []
         built = {max(file.stat().st_mtime for file in files): name for name in types
-                 if (files := [*build.glob(f"{name}/*"), *build.glob(f"*/{name}/*")])}
+                 if (files := [file for deep in range(5) for file in build.glob(f"{'*/' * deep}{name}/*")])}
     except OSError:
         return None
     return built[max(built)] if built else "Debug" if "Debug" in types else types[0] if types else None
@@ -189,7 +189,7 @@ def _build_type(build: Path) -> Optional[str]:
 def with_build_type(plan: TestPlan, extra_args: str) -> TestPlan:
     """*plan* with the build type that *extra_args* name for ctest (``-C Release``)
     in its build step too."""
-    named = re.search(r"(?:^|\s)(?:-C|--build-config)[ =]?(\S+)", extra_args or "")
+    named = re.search(r"(?:^|\s)(?:-C|--build-config)[ =](\w[\w.-]*)(?=\s|$)", extra_args or "")
     if plan.runner != "ctest" or not named:
         return plan
     return replace(plan, steps=tuple(
@@ -226,9 +226,9 @@ def _binary_dir(cwd: Path, name: str, configures: list) -> Optional[Path]:
     return None
 
 
-def _presets(cwd: Path) -> Optional[tuple[str, Optional[str], str, Optional[Path]]]:
+def _presets(cwd: Path) -> Optional[tuple[str, Optional[str], str, Optional[Path], Optional[str]]]:
     """``(configure preset, build preset or None, test preset, its build
-    folder or None)`` from the project's CMake presets: the first visible test
+    folder or None, its build type or None)`` from the project's CMake presets: the first visible test
     preset, the presets it names, and the configure preset's ``binaryDir``
     (:func:`_binary_dir`). None when there is no usable test preset."""
     merged: dict[str, list] = {"configurePresets": [], "buildPresets": [], "testPresets": []}
@@ -248,10 +248,12 @@ def _presets(cwd: Path) -> Optional[tuple[str, Optional[str], str, Optional[Path
     configure = test.get("configurePreset")
     if not isinstance(configure, str):
         return None
-    build = next((p["name"] for p in merged["buildPresets"]
+    build = next((p for p in merged["buildPresets"]
                   if not p.get("hidden") and p.get("configurePreset") == configure
-                  and isinstance(p.get("name"), str)), None)
-    return configure, build, test["name"], _binary_dir(cwd, configure, merged["configurePresets"])
+                  and isinstance(p.get("name"), str)), {})
+    kind = build.get("configuration") or test.get("configuration")
+    return (configure, build.get("name"), test["name"], _binary_dir(cwd, configure, merged["configurePresets"]),
+            kind if isinstance(kind, str) else None)
 
 
 def _cmake_plan(cwd: Path, ctx: Optional[LanguageContext], subdir: str = "") -> TestPlan:
@@ -263,7 +265,7 @@ def _cmake_plan(cwd: Path, ctx: Optional[LanguageContext], subdir: str = "") -> 
             if subdir else "")
     presets = _presets(cwd)
     if presets is not None:
-        configure, build, test, binary = presets
+        configure, build, test, binary, kind = presets
         steps: list[tuple[str, tuple[str, ...]]] = [("configure", (cmake, "--preset", configure))]
         if build:
             steps.append(("build", (cmake, "--build", "--preset", build)))
@@ -273,7 +275,8 @@ def _cmake_plan(cwd: Path, ctx: Optional[LanguageContext], subdir: str = "") -> 
                     "The project's CMake presets do not say where the build folder is, so "
                     f"the tests of {subdir}/ cannot be picked by folder. Run run_tests "
                     "without a path and pick tests with extra_args=\"-R <regex>\".")
-            kind = _build_type(binary)
+            if kind is None and (kind := _build_type(binary)) and build:
+                steps[-1] = ("build", (*steps[-1][1], "--config", kind))
             steps.append(("test", (ctest, "--test-dir", str(binary / subdir),
                                    "--output-on-failure", *(("-C", kind) if kind else ()))))
         else:

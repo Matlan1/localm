@@ -1003,7 +1003,7 @@ def _script_runner_takes_no_tests_flag(cwd: Path) -> bool:
     ``--passWithNoTests`` flag (see :data:`_NO_TESTS_OK_RUNNERS`)."""
     import json
     try:
-        data = json.loads((cwd / "package.json").read_text(encoding="utf-8"))
+        data = json.loads((cwd / "package.json").read_text(encoding="utf-8-sig"))
     except Exception:                                          # noqa: BLE001
         return False        # unreadable or malformed: no evidence, so no flag
     scripts = data.get("scripts") if isinstance(data, dict) else None
@@ -1148,7 +1148,7 @@ def _has_js_test_script(cwd: Path) -> bool:
     the stub ``npm init`` writes (``echo "Error: no test specified" && exit 1``)."""
     import json
     try:
-        data = json.loads((cwd / "package.json").read_text(encoding="utf-8"))
+        data = json.loads((cwd / "package.json").read_text(encoding="utf-8-sig"))
     except (OSError, ValueError, RecursionError):
         return False
     scripts = data.get("scripts") if isinstance(data, dict) else None

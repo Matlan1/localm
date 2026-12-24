@@ -68,6 +68,33 @@ _TYPED = {
         "F.  2 / 2 (100%)\n\nThere was 1 failure:\n\n1) ATest::testBad\nFailed asserting that false is true.\n\n"
         "/work/tests/ATest.php:5\n\nFAILURES!\nTests: 2, Assertions: 2, Failures: 1.\n",
         {"ATest::testBad"}, "Failed asserting"),
+    "phpunit, other lists": (
+        "There was 1 failure:\n\n1) ATest::testBad\nFailed asserting\n\n--\n\nThere was 1 risky test:\n\n1) ATest::testRisky\n"
+        "no assertions\n\nThere were 2 skipped tests:\n\n1) ATest::testRedis\n2) ATest::testDb\n\nFAILURES!\n",
+        {"ATest::testBad"}, "Failed asserting"),
+    "spock": (
+        "ASpec > adds FAILED\n    Condition not satisfied:\n\n    a + b == 5\n    1 3 2 false\n\n        at ASpec.adds(ASpec.groovy:12)\n\n"
+        "        Caused by: java.io.FileNotFoundException: settings.json\n\nBSpec > ok PASSED\n\n2 tests completed, 1 failed\n",
+        {"ASpec > adds"}, "settings.json"),
+    "ctest -V": (
+        "2: Test command: bad\n2: assertion a == b failed\n1/2 Test #2: bad ....***Failed  0.02 sec\n\n"
+        "50% tests passed, 1 tests failed out of 2\n", {"bad"}, "assertion a == b"),
+    "maven, one passed at the second try": (
+        "[ERROR] ATest.flaky -- Time elapsed: 0.1 s <<< FAILURE!\nno\n[ERROR] ATest.bad -- Time elapsed: 0.1 s <<< FAILURE!\nno\n"
+        "[WARNING] Flakes: \n[WARNING] ATest.flaky\n[ERROR]   Run 1: ATest.flaky:3 no\n[INFO]   Run 2: PASS\n", {"ATest.bad"}, "no"),
+    "nextest, one passed at the second try": (
+        "  TRY 1 FAIL [   0.005s] (1/2) x::a flaky\n  FLAKY 2/2 [   0.005s] (1/2) x::a flaky\n  TRY 1 FAIL [   0.005s] (2/2) x::a bad\n"
+        "  TRY 2 FAIL [   0.005s] (2/2) x::a bad\n     Summary [   0.006s] 2 tests run: 1 passed (1 flaky), 1 failed\n",
+        {"x::a bad"}, "x::a bad"),
+    "cargo, a doc test": (
+        "test src/lib.rs - f (line 3) - compile fail ... FAILED\n\nfailures:\n\n---- src/lib.rs - f (line 3) stdout ----\n"
+        "test text goes on\n  left: 1\n right: 2\n\nfailures:\n    src/lib.rs - f (line 3)\n\ntest result: FAILED. 0 passed; 1 failed\n",
+        {"src/lib.rs - f (line 3)"}, "right: 2"),
+    "go, whose test prints a line of cargo": (
+        "test foo ... FAILED\n--- FAIL: TestCLI (0.00s)\nFAIL\nFAIL\texample.com/x\t0.1s\n", {"TestCLI", "example.com/x"}, "foo"),
+    "pytest, whose test prints a line of cargo": (
+        "test foo ... FAILED\nFAILED test_a.py::test_x - assert 1\n==== 1 failed in 0.1s ====\n", {"test_a.py::test_x"}, "foo"),
+    ".NET, from its first line": ("  Failed A.B [2 ms]\n  Error Message:\n   x\n  Failed A.C [2 ms]\n", {"A.B", "A.C"}, "x"),
     ".NET, a long and a named case": (
         "  Passed A.Good [1 ms]\n  Failed A.Adds(x: 1, y: 2) [< 1 ms]\n  Error Message:\n   Expected 3\n  Failed A.Slow [1 m 2 s]\n"
         "Failed!  - Failed:     2, Passed:     1, Skipped:     0, Total:     3, Duration: 1 m - x.dll (net10.0)\n",
@@ -123,7 +150,7 @@ def test_a_part_that_does_not_compile_beside_a_failed_test_says_both(tmp_path, m
     both = "FAIL\texample.com/x/a [build failed]\n--- FAIL: TestBad (0.00s)\nFAIL\nFAIL\texample.com/x/b\t0.01s\nFAIL\n"
     for args in ({}, {"command": "go test ./..."}):
         result = project.run(both, code=1, **args)
-        assert "part of the code does not compile, its tests did not run" in result.output
+        assert "part of the code does not compile, and other tests failed" in result.output
         assert "a part of the code does not compile" in read_test_run(
             "run_shell" if args else "run_tests", args.get("command", ""), result)["detail"]
     assert "TestBad" in failing_ids(both)
@@ -152,7 +179,7 @@ def test_a_filter_that_matches_nothing_is_no_failed_test(tmp_path, monkeypatch, 
 
 @pytest.mark.parametrize("file, files, args, output", [
     ("test_a.py", {}, {"path": "test_a.py"}, "==== 3 skipped in 0.01s ====\n"), ("test_a.py", {}, {}, "==== 3 skipped in 0.01s ====\n"),
-    ("a.c", {"Makefile": "test:\n\tpytest\n"}, {}, "==== 3 skipped in 0.01s ====\n"),
+    ("test_a.py", {}, {}, "==== 2 skipped, 3 deselected, 1 warning in 0.01s ====\n"),
     ("test_a.py", {}, {"command": "python -m unittest"}, "\nRan 2 tests in 0.0s\n\nOK (skipped=2)\n")])
 def test_a_run_with_every_test_skipped_ran_no_test(tmp_path, monkeypatch, file, files, args, output):
     project = _Project(tmp_path, monkeypatch, file, **files)
@@ -162,7 +189,47 @@ def test_a_run_with_every_test_skipped_ran_no_test(tmp_path, monkeypatch, file, 
     assert "every test was skipped" in str(project.agent._tests_not_begun) and not project.proven()
 
 
+@pytest.mark.parametrize("file, files, output, state", [
+    ("test_a.py", {}, "==== 2 skipped, 3 xfailed in 0.01s ====\n", ""),
+    ("a.c", {"Makefile": "test:\n"}, "==== 3 skipped in 0.01s ====\n", UNSURE),
+    ("a.c", {"Makefile": "test:\n"}, "DONE 5 tests, 1 skipped in 0.123s\n", ""),
+    ("a.c", {"Makefile": "test:\n"}, "5 tests, 0 failures, 1 skipped\n", ""),
+    ("a.c", {"Makefile": "test:\n"}, "2 ok, 1 skipped\n", ""),
+    ("a.txt", _GRADLE, "SUCCESS: Executed 5 tests in 1.2s (1 skipped)\n", "")])
+def test_a_run_with_a_skipped_test_is_not_taken_for_an_empty_one(tmp_path, monkeypatch, file, files, output, state):
+    result = _Project(tmp_path, monkeypatch, file, **files).run(output)
+    assert result.ok and result.tests_state == state and "No test ran" not in result.output
+
+
+_FOO = "> No tests found for given includes: [FooTest](--tests filter)\n"
+
+
+@pytest.mark.parametrize("command, output", [
+    ("gradle test --continue --tests FooTest", "> Task :a:test FAILED\n\nFooTest > bad() FAILED\n    java.lang.AssertionError\n\n"
+                                               "1 test completed, 1 failed\n> Task :b:test FAILED\n" + _FOO),
+    ("gradle test --tests FooTest", "> Task :a:test\n> Task :b:test FAILED\n" + _FOO),
+    ("mvn test -fae -Dtest=FooTest", "[ERROR] Tests run: 1, Failures: 1, Errors: 0, Skipped: 0\n"
+                                     '[ERROR] No tests matching pattern "FooTest" were executed!\n'),
+    ("npm test --workspaces", "> api@1.0.0 test\nError: no test specified\n\n> web@1.0.0 test\nTests:       1 failed, 2 passed, 3 total\n"),
+    ("dotnet test", "MSBUILD : error MSB1003: Specify a project or solution file.\n"),
+    ("dotnet test", "x.targets(1,1): error MSB3027: Could not copy x.dll. The file is locked.\n"),
+    ("cargo clippy -- -D warnings && cargo test", "error: unused\nerror: could not compile `x` (lib) due to 1 previous error\n")])
+def test_another_part_or_program_does_not_hide_a_failure(tmp_path, monkeypatch, command, output):
+    project = _Project(tmp_path, monkeypatch, "a.txt", **_GRADLE)
+    result = project.run(output, code=1, command=command)
+    assert not result.ok and result.tests_state == "" and project.tests.open_reds()
+
+
+def test_entering_a_folder_first_changes_no_reason():
+    assert read_failed("cd app && cargo test", REAL["cargo_broken"])[0] == NOT_BUILT
+
+
 _STUB = '{"scripts": {"test": "echo \\"Error: no test specified\\" && exit 1"}}'
+
+
+def test_a_package_json_with_a_byte_order_mark_is_read(tmp_path):
+    (tmp_path / "package.json").write_text('{"scripts": {"test": "jest"}}', encoding="utf-8-sig")
+    assert shell._has_js_test_script(tmp_path) and shell._script_runner_takes_no_tests_flag(tmp_path)
 
 
 @pytest.mark.parametrize("text", [_STUB, "[]", '{"scripts": []}'])
@@ -216,7 +283,7 @@ _ALL = "Debug;Release;MinSizeRel"
 @pytest.mark.parametrize("types, files, extra, kind", [
     (_ALL, {}, "", "Debug"), ("Fast;Small", {}, "", "Fast"), ("", {"app__Release__a": 1}, "", None),
     (_ALL, {"Release__a.exe": 5}, "", "Release"), (_ALL, {"Debug__a.exe": 9, "a.dir__Release__a.obj": 5}, "", "Release"),
-    (_ALL, {"Debug__a.exe": 1, "Release__a.exe": 5}, "", "Debug"), (_ALL, {"Debug__a.exe": 1}, "-C Release", "Release"),
+    (_ALL, {"Debug__a.exe": 1, "Release__a.exe": 5}, "", "Debug"), (_ALL, {"src__core__Release__a.obj": 5}, "", "Release"), (_ALL, {"Debug__a.exe": 1}, "-C Release", "Release"),
     (_ALL, {}, "-R good --build-config MinSizeRel", "MinSizeRel")])
 def test_cmake_builds_and_tests_one_build_type(tmp_path, monkeypatch, types, files, extra, kind):
     monkeypatch.setattr(testrunners, "_which", lambda name, cwd: f"/bin/{name}")
@@ -231,11 +298,27 @@ def test_cmake_builds_and_tests_one_build_type(tmp_path, monkeypatch, types, fil
     assert (f"Build type: {kind}." in plan.note) is bool(kind)
 
 
+@pytest.mark.parametrize("build, config", [({"configuration": "Release"}, ()), ({}, ("--config", "Debug"))])
+def test_the_tests_of_a_folder_use_the_build_type_of_the_preset(tmp_path, monkeypatch, build, config):
+    monkeypatch.setattr(testrunners, "_which", lambda name, cwd: f"/bin/{name}")
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "CMakeLists.txt").write_text("")
+    (tmp_path / "CMakeLists.txt").write_text("project(x C)\nadd_subdirectory(tests)\n")
+    _build_folder(tmp_path, _ALL, Debug__a=1)
+    (tmp_path / "CMakePresets.json").write_text(json.dumps({
+        "configurePresets": [{"name": "c", "binaryDir": "${sourceDir}/build"}],
+        "buildPresets": [{"name": "b", "configurePreset": "c", **build}], "testPresets": [{"name": "t", "configurePreset": "c"}]}))
+    steps = testrunners.build_plan("cmake", tmp_path, subdir="tests").steps
+    assert steps[1][1] == ("/bin/cmake", "--build", "--preset", "b", *config)
+    assert steps[2][1][-2:] == ("-C", build.get("configuration", "Debug"))
+
+
 def test_a_module_of_rust_is_no_file(tmp_path, monkeypatch):
     project = _Project(tmp_path, monkeypatch, "a.rs", **_CARGO)
     project.run(_TYPED["cargo without output"][0], code=101)
     (red,) = project.tests.open_reds()
     assert red.names == {"db::refused", "late"} and "db" not in red.failing
+    assert "db::refused" in red.label()
 
 
 def test_two_tests_that_fail_in_turn_end_the_fix_rounds():
