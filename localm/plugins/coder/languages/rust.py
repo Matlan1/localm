@@ -25,7 +25,7 @@ RUST = Language(
              ("mod", rf"{_PUB}mod\s+({IDENT})"),
              ("function", rf"{_PUB}(?:const\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+({IDENT})")),
     definition_line=rf"^\s*{FUNCTION}\w",
-    folders=("target",),
+    folders=("target",), test_tools=("cargo",),
 )
 
 LANGUAGES = (RUST,)

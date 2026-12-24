@@ -89,7 +89,7 @@ def after_start(app: FastAPI) -> None:
 
 def register(app: FastAPI, ctx) -> None:
     jobs, lock = ctx.jobs, threading.Lock()
-    state: dict = {"look": None, "looking": False, "job": None, "later": False}
+    state: dict = {"look": None, "looking": False, "job": None, "later": False, "of": None}
     app.state.card_setup = state
 
     def going():
@@ -108,8 +108,12 @@ def register(app: FastAPI, ctx) -> None:
             state["looking"] = False
 
     def look_soon() -> None:
-        """Look in a thread when nobody did yet, or a setup has ended since."""
+        """Look in a thread when nobody did yet, or a setup has ended or the runtime or its
+        choice has changed since."""
         with lock:
+            now = card_setup.looked_at()
+            if state["of"] != now and not jobs.has_running("runtime-update"):
+                state["look"] = None
             job = state["job"]
             if job is not None and job.finished_at is not None:
                 state.update(job=None, look=None)
@@ -118,7 +122,7 @@ def register(app: FastAPI, ctx) -> None:
                     card_setup.note_end(*(("exchange", "comfyui") if job.kind == "comfy-update"
                                           else ("prepare", at or "runtime")), _log(job))
             if state["look"] is None and not state["looking"]:
-                state["looking"] = True
+                state.update(looking=True, of=now)
                 threading.Thread(target=look, daemon=True, name="card-look").start()
 
     @app.get("/api/setup-card", dependencies=[Depends(hs.require_scope(scopes.MODELS_READ))])
@@ -161,7 +165,8 @@ def register(app: FastAPI, ctx) -> None:
                 return {"status": "later"}
             seen = state["look"]
             if not (seen or body.restart or going()):
-                seen = state["look"] = _state()
+                state.update(look=_state(), of=card_setup.looked_at())
+                seen = state["look"]
             with lock:
                 job = going()
                 if hs.card_restart.is_set():

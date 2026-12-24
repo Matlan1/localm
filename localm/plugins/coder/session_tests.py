@@ -60,19 +60,16 @@ _COUNTED = re.compile(
     r"|cmakelists\.txt|requirements[\w-]*\.txt|go\.(?:mod|sum)|pom\.xml|\.env)$", re.IGNORECASE)
 _NO_DOCUMENT = re.compile(r"^(?!.*\.(?:md|rst|adoc|log)$)", re.IGNORECASE)
 _MAX_ENTRIES = 200_000
-# The code whose tests a runner (RunnerCall.runner) runs when it is called alone.
-_LANGUAGES = {
-    r"pytest|py\.test|unittest|tox|nox|nose|manage\.py|script (?:run_|all_)?tests?\.py": ".py",
-    r"(?:npm|pnpm|yarn|bun|deno) test$|jest|vitest|mocha|ava$|jasmine|node --test":
-        ".js .mjs .cjs .jsx .ts .tsx .vue .svelte",
-    r"go\b": ".go", r"cargo": ".rs", r"maven|mvn|gradle": ".java .kt .scala .groovy", r"rspec": ".rb",
-    r"dotnet": ".cs .fs .vb", r"phpunit": ".php", r"ctest|meson": ".c .cc .cpp .h .hh .hpp"}
-_LANGUAGES[r"(?:g?make|mingw32-make|just) "] = " ".join(_LANGUAGES.values())
-
 
 # A flag that ends a run at its first failures.
 _STOPS_EARLY = re.compile(r"(?:^|\s)(?:-x|--exitfirst|--maxfail|--bail|-f|--failfast|--fail-fast)(?:[\s=]|$)")
 _NAMES_SHOWN = 3
+# Options of make that change neither what it runs nor whether it fails.
+_MAKE_SAME = re.compile(r"-[jl]\d*|--jobs(?:=\d+)?|-[bBdkrRsSw]+|-O\w*"
+                        r"|--(?:keep-going|silent|quiet|always-make|no-print-directory|output-sync(?:=\w+)?)")
+
+# A part of a command line after which the next one runs in another folder or environment.
+_MOVES = re.compile(r"[\s(]*(?:cd|pushd|source|\.|export|set)\s")
 
 
 @dataclass
@@ -111,8 +108,8 @@ class TestRun:
 
     def languages(self) -> list[str]:
         """The suffixes of the code files its runner runs the tests of."""
-        return " ".join(suffixes for runner, suffixes in _LANGUAGES.items()
-                        if re.match(runner, self.runner)).split()
+        return [ending for tool in languages.TEST_TOOLS if re.match(tool.labels, self.runner)
+                for ending in tool.covers]
 
     def label(self) -> str:
         """The failing tests by name, at most three, else the files or the
@@ -129,6 +126,39 @@ class TestRun:
         """The command line that ran it, else its runner, else the files that failed."""
         return " ".join(str(self.args.get("command") or self.runner or self.tool
                             or ", ".join(sorted(self.failing or self.files))).split())
+
+
+def _without_neutral(command: str) -> list[str]:
+    """The words of the *command* of make without the options in ``_MAKE_SAME``."""
+    from .testcalls import _WORD
+    kept, before = [], ""
+    for word in _WORD.findall(command.strip("() ")):
+        if not _MAKE_SAME.fullmatch(word) and not (word.isdigit() and before in ("-j", "-l", "--jobs")):
+            kept.append(word)
+        before = word
+    return kept
+
+
+def _make_key(command: str) -> str:
+    """What the *command* of make asks for, equal for commands that do the same: its
+    targets but ``clean``, the folder and the Makefile it names, its variables and
+    other options, and the container it runs in."""
+    from .testcalls import _MAKES, _name
+    words = _without_neutral(command)
+    at = next((i for i, word in enumerate(words) if _name(word) in _MAKES), 0)
+    inside = any(_name(word) in ("docker", "podman", "wsl") for word in words[:at])
+    found, option = [w for w in words[:at] if inside or "=" in w], ""
+    for word in words[at + 1:]:
+        named = re.fullmatch(r"-([Cf])(.*)|--(directory|file)(?:=(.*))?", word)
+        if named:
+            option = "f" if "f" in (named.group(1) or named.group(3))[:1] else "C"
+            word = named.group(2) or named.group(4) or ""
+        if option and word:
+            found.append(f"-{option} {os.path.normpath(word.strip(chr(34) + chr(39)))}")
+            option = ""
+        elif word and word != "clean" and not re.match(r"\d?&?>", word):
+            found.append(word)
+    return " ".join(sorted(found))
 
 
 def _squash(line: str) -> str:
@@ -376,7 +406,8 @@ class SessionTests:
         *runner* names what ran the tests, *took* is its time in seconds and
         *began* the files (``look``) before it, None when not known."""
         from .failure_report import failing_ids
-        from .testcalls import _ASSIGNMENT, entered_folder, run_words, runner_call
+        from .testcalls import _ASSIGNMENT, _split, entered_folder, run_words, runner_call
+        from .testrunners import _makefile_target
         text, printed = complete or output or "", f"{output or ''}\n{complete}"
         ended = self.look()
         began = ended if began is _NOW else began
@@ -389,10 +420,20 @@ class SessionTests:
             everything = "./..." if runner.startswith("go") else ""
             command = f"pytest {args.get('path') or everything} {args.get('extra_args') or ''}"
         base, command = entered_folder(command, self.cwd)
-        call, words = runner_call(command), run_words(command)
+        call = runner_call(command)
+        moved = [part.strip() for part in _split(command)[0] if _MOVES.match(part)]
         runner, base = runner or (call.runner if call else ""), base or self.cwd
-        new = TestRun(tool, dict(args), runner, run["state"],
-                      f"{runner} {base} {' '.join(words[0]) if words else args}", base,
+        by_make = re.fullmatch(r"make|(?:g?make|mingw32-make) test", runner)
+        if by_make:
+            runner, command = "make test", " ".join(_without_neutral(command))
+        words = run_words(command)
+        what = " ".join(words[0]) if words else str(args)
+        if by_make and words:
+            folder = args.get("path") or "."
+            what = " ".join(moved) + _make_key(call.part if call and tool != "run_tests" else f"make {_makefile_target(self.cwd / folder) or 'test'} "
+                             + (f'-C "{folder}" ' if os.path.normpath(folder) != "." else "")
+                             + str(args.get("extra_args") or ""))
+        new = TestRun(tool, dict(args), runner, run["state"], f"{runner} {base} {what}", base,
                       shown=self._shown(printed, base),
                       detail=run.get("detail", ""), text=text, began=began,
                       ended=None if began is None else ended, took=took, part=words is None)
@@ -523,11 +564,11 @@ class SessionTests:
         in the folder of another package does not count, nor ``go test`` without
         ``./...`` for a file in a folder below."""
         above, suffix = (self.cwd / rel).resolve().parents, Path(rel).suffix.lower()
-        known = " ".join(_LANGUAGES.values()).split()
+        known = {ending for tool in languages.TEST_TOOLS for ending in tool.covers}
         for run in self.runs.values():
-            base, languages = run.base.resolve(), run.languages()
+            base, covered = run.base.resolve(), run.languages()
             if (run.state == "passed" and not (run.part or run.files or run.folders) and base in above
-                    and languages and (suffix in languages or suffix not in known)
+                    and covered and (suffix in covered or suffix not in known)
                     and not self.moved(run.began, code=True)):
                 below = above[:list(above).index(base)]
                 if not any((folder / name).is_file() for folder in below

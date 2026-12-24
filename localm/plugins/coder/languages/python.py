@@ -16,7 +16,7 @@ PYTHON = Language(
     definition_line=r"^\s*(?:async\s+)?(?:def|class)\s+\w",
     folders=("__pycache__", ".mypy_cache", ".ruff_cache", ".pytest_cache", "venv", ".venv",
              "env", ".env", ".tox", ".eggs", "*.egg-info"),
-    test_family="python",
+    test_family="python", test_tools=("python",),
     without={"lexer": "Python's own parser says where a text stops"},
 )
 

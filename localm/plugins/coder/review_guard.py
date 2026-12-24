@@ -25,9 +25,8 @@ _TEST_SUFFIXES = tuple(f".{kind}{ending}" for ending in languages.endings("named
 # would be noise. Files here exist primarily to define a gate.
 _CI_CONFIG_NAMES = frozenset({
     ".gitlab-ci.yml", ".travis.yml", "azure-pipelines.yml",
-    ".pre-commit-config.yaml", ".pre-commit-config.yml",
-    "ruff.toml", ".ruff.toml", ".flake8", "tox.ini", "setup.cfg",
-    ".eslintrc", ".eslintrc.js", ".eslintrc.json", ".eslintrc.cjs",
+    ".pre-commit-config.yaml", ".pre-commit-config.yml", "tox.ini", "setup.cfg",
+    *(name for linter in languages.LINTERS for name in linter.files),
 })
 
 

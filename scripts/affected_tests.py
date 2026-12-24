@@ -555,7 +555,7 @@ SHIPPED_SCRIPTS = frozenset(f"scripts/{name}" for name in (
     "setup_failure.py", "update_gate.bat", "update_gate.pyw", "update_gate.sh", "update_watchdog.py",
     "verify_release.py"))
 #: The files of tests/ that belong to the internal tools.
-_TOOL_HELPERS = ("tests/_shard.py", "tests/_tree_walks.py")
+_TOOL_HELPERS = ("tests/_shard.py", "tests/_text_answers.py", "tests/_tree_walks.py")
 #: The scans a tool_change() keeps: the registry of these scans, and the check of how
 #: scripts write to the files of the CI runner.
 _TOOL_SCANS = frozenset({"tests/test_tree_scanners_registered.py", "tests/test_ci_runner_files.py"})

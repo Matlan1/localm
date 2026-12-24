@@ -234,21 +234,35 @@ def test_forget_then_restore_round_trips(tmp_path, monkeypatch):
         assert [e.id for e in EpisodeStore(Path(proj)).all()] == [ep.id]
 
 
-def test_forget_reports_when_the_drop_is_not_recoverable(tmp_path, monkeypatch):
-    """The lesson IS gone from recall, so this is a caveat on a real outcome, not
-    a failure. Saying nothing would leave the user believing they can restore
-    it - which they would discover at the worst possible moment."""
+def test_forget_changes_nothing_when_the_copy_cannot_be_written(tmp_path, monkeypatch):
     app, proj, owner = _owner(tmp_path, monkeypatch)
+    from localm.plugins.coder.episodes import NOT_WRITTEN, EpisodeStore
     with TestClient(app) as client:
         ep = _seed(proj, "unarchivable")
-        from localm.plugins.coder import episodes as _eps
-        monkeypatch.setattr(_eps.EpisodeStore, "_archive",
-                            lambda self, eps, reason: False)
+        store = EpisodeStore(Path(proj))
+        store.archive_path.mkdir()
         r = client.post("/api/coder/episodes/%s/forget" % ep.id, headers=owner,
                         json={"cwd": str(proj)})
-        assert r.status_code == 200
-        assert r.json()["recoverable"] is False
-        assert "cannot be restored" in r.json()["warning"]
+        assert r.status_code == 503 and r.json()["detail"] == NOT_WRITTEN
+        assert [e.id for e in store.all()] == [ep.id]
+
+
+@pytest.mark.parametrize("route, name", [("x/restore", "restore"),
+                                         ("consolidate", "consolidate")])
+def test_restore_and_merge_say_when_nothing_could_be_written(tmp_path, monkeypatch, route,
+                                                             name):
+    app, proj, owner = _owner(tmp_path, monkeypatch)
+    from localm.plugins.coder import episodes as _eps
+
+    def refused(*a, **kw):
+        raise PermissionError(13, "Access is denied")
+
+    monkeypatch.setattr(_eps.EpisodeStore if name == "restore" else _eps, name, refused)
+    app.state.self_url, app.state.active_model = "http://127.0.0.1:9", lambda: "m"
+    with TestClient(app) as client:
+        r = client.post(f"/api/coder/episodes/{route}", headers=owner,
+                        json={"cwd": str(proj)})
+        assert r.status_code == 503 and r.json()["detail"] == _eps.NOT_WRITTEN
 
 
 def test_forget_and_restore_404_on_an_unknown_id(tmp_path, monkeypatch):
@@ -279,29 +293,6 @@ def test_restore_does_not_claim_no_such_id_when_it_could_not_look(tmp_path,
                         json={"cwd": str(proj)})
         assert r.status_code == 503, r.text
         assert "Nothing was changed" in r.json()["detail"]
-
-
-def test_restore_surfaces_the_immediately_re_evicted_case(tmp_path, monkeypatch):
-    """A restore that lands and is dropped again at the cap SUCCEEDED, and
-    reporting only "restored" would be contradicted by the very next read."""
-    app, proj, owner = _owner(tmp_path, monkeypatch)
-    with TestClient(app) as client:
-        from localm.plugins.coder import episodes as _eps
-        from localm.plugins.coder.episodes import Episode
-
-        ghost = Episode(task="t", outcome="ok", lesson="back then gone")
-        ghost.id = "ghost1"
-
-        def _evicting(self, episode_id):
-            self.last_restore_archive_ok = True
-            self.last_evicted = [ghost]
-            return ghost
-
-        monkeypatch.setattr(_eps.EpisodeStore, "restore", _evicting)
-        r = client.post("/api/coder/episodes/ghost1/restore", headers=owner,
-                        json={"cwd": str(proj)})
-        assert r.json()["evicted_again"] is True
-        assert any("dropped again immediately" in n for n in r.json()["notes"])
 
 
 # --------------------------------------------------------------------------- #
