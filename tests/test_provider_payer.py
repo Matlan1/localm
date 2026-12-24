@@ -183,14 +183,14 @@ def test_a_sub_agent_has_its_parents_payer(tmp_path):
     assert kwargs["payer"] is payer
 
 
-def test_a_jobs_payer_is_its_creator(home):
+def test_a_jobs_payer_is_its_creator(home, tmp_path):
     from localm.plugins.builtin.jobs.runner import _payer
     from localm.plugins.builtin.jobs.store import Job
     _, key_hash = _made("k", ["coder:full"])
 
     def job(owner):
         return Job(name="j", task_kind="coder", prompt="p", schedule_kind="interval",
-                   schedule="60", owner=owner)
+                   schedule="60", cwd=str(tmp_path), owner=owner)
 
     assert _payer(job(None)) == OWNER
     assert _payer(job(auth._hash_key(OWNER_KEY))) == OWNER
@@ -261,7 +261,7 @@ def test_an_admin_key_without_the_permission_cannot_drive_the_owners_provider_se
                            ("/compact", {}), ("/model", {"model": "gpt-4o"})):
             r = client.post(base + path, headers=_h(without), json=body)
             assert r.status_code == 403, (path, r.status_code, r.text)
-            assert "may not use" in r.json()["detail"]
+            assert "may not work in it" in r.json()["detail"]
         assert client.post(base + "/stop", headers=_h(without)).status_code != 403
         assert client.get(base + "/log", headers=_h(without)).status_code != 403
         for key in (having, OWNER_KEY):
@@ -295,7 +295,7 @@ def test_a_session_records_who_pays(home, tmp_path, monkeypatch):
 # ---- the owner's cloud jobs ------------------------------------------------- #
 
 def test_a_job_reviewed_on_the_owners_key_is_not_run_or_edited_by_others(
-        home, monkeypatch):
+        home, tmp_path):
     from localm.config import update_config
     from localm.plugins.builtin.jobs.runner import spends_owner_key
     from localm.plugins.builtin.jobs.store import Job
@@ -304,7 +304,7 @@ def test_a_job_reviewed_on_the_owners_key_is_not_run_or_edited_by_others(
         kw.setdefault("allow_shell", True)
         kw.setdefault("owner", None)
         return Job(name="j", task_kind="coder", prompt="p", schedule_kind="interval",
-                   schedule="60", **kw)
+                   schedule="60", cwd=str(tmp_path), **kw)
 
     assert spends_owner_key(job()) is False          # no reviewer configured
     update_config(lambda c: c.update({"coder_review": True,
