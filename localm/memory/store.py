@@ -30,7 +30,7 @@ import math
 import threading
 import time
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, Iterable, Optional
 
 from localm.jsonl import UNDECODED_BYTE, read_lines, split_jsonl
 from localm.rag import BM25
@@ -584,6 +584,15 @@ class MemoryStore:
         vectors = [self._file.with_suffix(suffix) for suffix in SIDECAR_VECTORS]
         return [*(p for p in vectors if p.is_file()), *self._file.parent.glob(f"{self._file.stem}.*.tmp")]
 
+    def _remove(self, paths: Iterable[Path]) -> None:
+        """Delete *paths*; one that cannot be deleted is logged and the others still go."""
+        for path in paths:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError as exc:
+                from localm.debuglog import logger as _dbg
+                _dbg.warning("memory store %s: could not delete %s (%s)", self._file, path, exc)
+
     def _load(self) -> None:
         self._records = []
         self._carried = []
@@ -816,6 +825,8 @@ class MemoryStore:
             return rec
 
     def delete(self, mem_id: str, *, save: bool = True) -> bool:
+        """Drop the record *mem_id*, and with it the temporary files of a write of this
+        namespace that was cut off, which can hold its text. False when there is none."""
         with self._wlock('a delete'):
             if save:
                 self._load()
@@ -826,6 +837,7 @@ class MemoryStore:
             removed = len(self._records) != before
             if removed and save:
                 self._save()
+                self._remove(self._file.parent.glob(f"{self._file.name}.*.tmp"))
             return removed
 
     def clear(self, *, include_forgotten: bool = False) -> None:
@@ -852,12 +864,11 @@ class MemoryStore:
             self._vec_fp = {}
             self._dim = None
             self._save()
-            for path in self._leftovers():
-                path.unlink(missing_ok=True)
             if include_forgotten:
                 self._forgotten_file().unlink(missing_ok=True)
                 self._corrections_file().unlink(missing_ok=True)
                 self._dismissed_file().unlink(missing_ok=True)
+            self._remove(self._leftovers())
 
     def remnants(self) -> list[str]:
         """Names of the parts of this namespace that still hold something on

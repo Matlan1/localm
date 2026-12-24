@@ -5,6 +5,7 @@ leaves nothing of a dropped fact on the disk."""
 from __future__ import annotations
 
 import types
+from pathlib import Path
 
 import pytest
 
@@ -58,6 +59,38 @@ def test_clearing_everything_deletes_the_leftovers_of_an_older_version(store):
     assert MemoryStore("p", "chat", root=store.path.parent.parent).remnants() == []
     assert not cut_off.exists() and other.exists()
     assert [p.name for p in store.path.parent.iterdir() if ".vec." in p.name] == []
+
+
+def _locked(monkeypatch, name):
+    """Make every file whose name ends with *name* one that cannot be deleted."""
+    unlink = Path.unlink
+
+    def refuse(self, missing_ok=False):
+        if self.name.endswith(name):
+            raise PermissionError(13, "in use", str(self))
+        unlink(self, missing_ok=missing_ok)
+    monkeypatch.setattr(Path, "unlink", refuse)
+
+
+def test_a_leftover_that_cannot_be_deleted_keeps_nothing_else(store, monkeypatch):
+    _leftovers(store)
+    _locked(monkeypatch, ".forgotten.vec.json")
+    store.clear(include_forgotten=True)
+    assert not store._forgotten_file().exists() and not store._corrections_file().exists()
+    assert not store.path.with_suffix(".corrections.vec.json").exists()
+    assert store.remnants() == ["leftover files"]
+
+
+@pytest.mark.parametrize("locked", [False, True])
+def test_deleting_a_fact_deletes_the_file_of_a_write_that_was_cut_off(store, monkeypatch, locked):
+    cut_off = store.path.with_name(f"{store.path.name}.123.456.tmp")
+    other = store.path.with_name("0123456789abcdef.jsonl.123.456.tmp")
+    for path in (cut_off, other):
+        path.write_text("I like tea", encoding="utf-8")
+    if locked:
+        _locked(monkeypatch, cut_off.name)
+    assert store.delete(store.all()[0].id) and store.all() == []
+    assert cut_off.exists() is locked and other.exists()
 
 
 def test_the_leftovers_go_when_localm_starts(store, tmp_path, monkeypatch):
