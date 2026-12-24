@@ -3765,7 +3765,7 @@ export const I18N_EN = {
   "settings.keyScopes.modelsRead": "List and inspect models",
   "settings.keyScopes.modelsWrite": "Load, download, or remove models",
   "settings.keyScopes.rag": "Knowledge (RAG)",
-  "settings.keyScopes.chat": "Chat history & memory (saved conversations, personas) - NOT needed to chat",
+  "settings.keyScopes.chat": "Saved conversations and personas - NOT needed to chat",
   "settings.keyScopes.image": "Image generation",
   "settings.keyScopes.music": "Music generation",
   "settings.keyScopes.video": "Video generation",

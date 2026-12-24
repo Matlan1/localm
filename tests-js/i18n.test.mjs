@@ -727,7 +727,7 @@ test("the Settings > Other running instances empty state redraws when the langua
     runScript(window, 'window.__p = applyLanguage("de");');
     await window.__p;
     assert.ok(
-      await waitFor(() => text() && text().textContent === "Keine anderen Instanzen laufen"),
+      await waitFor(() => text() && text().textContent === "Kein weiteres LocaLM"),
       "the empty state must be rebuilt in German without a manual refresh");
   });
 
