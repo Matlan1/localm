@@ -11,8 +11,9 @@ import { restoreRecentGuiErrors, setRecentGuiErrorStore } from "./client-log.js"
 import { t, tn, tOr } from "./i18n.js";
 import { emptyState, iconEl } from "./icons.js";
 import { modelCache, modelSelect, warnOnModelPick } from "./models-sidebar.js";
-import { openMemoryModal, pageInferenceError, pluginState, processChatQueue, renderQueuedIndicator, runCompletion, speak, setWebAskSession, toolEventPrompt, webNameList } from "./settings-perf.js";
+import { openMemoryModal, pageInferenceError, pluginState, processChatQueue, renderQueuedIndicator, runCompletion, speak, setWebAskSession, stripInferenceError, toolEventPrompt, webNameList } from "./settings-perf.js";
 import { appendSearchOffer } from "./search-services.js";
+import { namesUnusedCard, onSetupCard, setupCardButton, setupCardNoAnswer } from "./setup-card.js";
 import { chatSamplers, mountChatSamplers, showSamplerReport } from "./samplers.js";
 import { showView } from "./tabs.js";
 import { runWebInChat } from "./slash.js";
@@ -4001,6 +4002,7 @@ export function addMessageRow(container, role, text, opts = {}) {
     renderMarkdown(body, text,
                    { final: opts.final, imageScope: "chat:" + (chat.activeId || "") });
   }
+  if (opts.button) body.appendChild(el("div", "actions")).appendChild(opts.button);
   for (const url of opts.images || []) {
     const img = document.createElement("img");
     img.className = "msg-img";
@@ -4575,7 +4577,10 @@ export function renderChat() {
     const evidenceSuffix = m.noWebEvidence
       ? "\n\n*[" + t("chat.web.noEvidence") + "]*"
       : "";
-    addMessageRow(box, m.role, (m.failed ? pageInferenceError(msgText(m)) : msgText(m)) + noteSuffix + evidenceSuffix, {
+    const noAnswer = failedForCard(m) ? setupCardNoAnswer() : "";
+    const said = noAnswer ? `${stripInferenceError(msgText(m))}\n\n*[${noAnswer}]*`
+      : (m.failed ? pageInferenceError(msgText(m)) : msgText(m)) + noteSuffix + evidenceSuffix;
+    addMessageRow(box, m.role, said, {
       images: msgImages(m),
       clips: msgAudioClips(m),
       audio: m.audio ? [m.audio] : [],
@@ -4587,6 +4592,7 @@ export function renderChat() {
       routed: m.routed,
       cls: tag ? "web-note" : "",
       label: noteLabel(m) || undefined,
+      button: noAnswer ? setupCardButton() : null,
       // A settled turn from history: let renderMarkdown surface a "(no reply
       // text)" note if this message rendered to a blank body (empty ```fence).
       final: true,
@@ -4606,6 +4612,13 @@ export function renderChat() {
   updateUsageDisplay(lastMsg && lastMsg.role === "assistant" ? lastMsg.usage : null);
   if (typeof renderQueuedIndicator === "function") renderQueuedIndicator();
 }
+
+/** Whether reply *m* failed with the server naming a graphics card that is not used. */
+const failedForCard = (m) => !!m.failed && namesUnusedCard(msgText(m));
+
+onSetupCard(() => {
+  if (!chatBusy() && currentConv()?.messages.some(failedForCard)) renderChat();
+});
 
 /** The fork at the end of the live timeline of *conv* (an edit that parked the
  *  old messages and is not sent yet) as { k, n, prev, next }, or null. */

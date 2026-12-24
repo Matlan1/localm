@@ -46,7 +46,7 @@ def test_every_shard_loads_only_its_own_files_and_the_gathering_job_checks_all_o
     shard = _jobs()["test-shard"]
     files = _step(shard, "Test files")["run"].split(f"/{_shard_count()} ")[1].strip()
     run = _norm(_step(shard, "Tests")["run"])
-    assert f'"@{files}"' in run and "--shard-whole-files" in run
+    assert run.startswith("python -m pytest tests -p tests._shard") and f"--shard-files {files} " in run
     names = [s.get("name", "") for s in shard["steps"]]
     assert names.index("Create the results directory") < names.index("Test files of this shard") \
         < names.index("Tests (this shard)")

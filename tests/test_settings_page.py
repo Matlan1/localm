@@ -81,3 +81,35 @@ def test_every_environment_variable_on_the_page_is_read_by_the_code():
     code = "\n".join(p.read_text(encoding="utf-8", errors="replace") for p in files)
     gone = [n for n in sorted(names) if not re.search(rf"""["']{n}["']|\$\{{?{n}\b|%{n}%""", code)]
     assert not gone, f"not read by the code any more (correct ENVIRONMENT in scripts/gen_settings_page.py): {gone}"
+
+
+#: Choices the page shows as they are: names of formats, methods, backends and models.
+NAMES = {"f16", "q8_0", "q8", "fp16", "fp32", "fp8_e4m3fn", "fp8_e4m3fn_fast", "fp8_e5m2", "mean", "cls", "last", "none",
+         "cpu", "vulkan", "cuda", "rocm", "metal", "webgpu", "turbo", "base", "tiny", "small", "medium", "kokoro"}
+
+
+def test_every_choice_has_words_in_every_language():
+    from localm import settings_schema as ss
+    page_texts = importlib.import_module("tests.test_page_texts_name_no_command").CATALOGS
+    # The search services and the voices bring their own texts.
+    fields = [(f, ()) for f in ss.CORE_FIELDS if f.key != "web_search_services"]
+    fields += [(f, (*(f.plugins or ("image", "music", "video")), "media")) for f in ss.MEDIA_PLUGIN_FIELDS]
+    fields += [(f, ("tts",)) for f in ss.TTS_FIELDS if f.key not in ("model", "voice")]
+    gen, bare = _gen(), {}
+    for field, scopes in fields:
+        for option in field.options or []:
+            if not option.isdigit() and option not in NAMES and not gen._words(field, option, scopes):
+                bare.setdefault(field.key, []).append(option)
+    assert bare == {}, "write settings.field.<key>.option.<choice> in the four catalogs"
+    words = {key for key in page_texts["en"] if re.match(r"settings\.(?:field\..+\.)?option\.", key)}
+    assert len(words) > 50
+    assert {lang: sorted(words - set(texts)) for lang, texts in page_texts.items() if words - set(texts)} == {}
+
+
+def test_no_explanation_names_a_choice_the_page_words_differently():
+    page_texts = importlib.import_module("tests.test_page_texts_name_no_command").CATALOGS
+    raw = re.compile(r"(?<![\w.'/-])(?:auto|whitelist|blacklist|same_origin|same_host|ngram|wasm|net_mode)(?![\w/-])")
+    bad = [(lang, key) for lang, texts in page_texts.items() for key, text in texts.items()
+           if re.match(r"settings\.field\..+\.(?:help|short)$", key) and raw.search(text)]
+    # Its value is typed, not chosen.
+    assert [b for b in bad if b[1] != "settings.field.tempLocation.help"] == []

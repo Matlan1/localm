@@ -76,7 +76,7 @@ Model Library & Sources. If nothing is saved, LocaLM uses the environment variab
 
 ### If downloads are refused
 
-If **Network access** is `off`, LocaLM refuses to download models. To allow only the downloads you start yourself:
+If **Network access** is off, LocaLM refuses to download models. To allow only the downloads you start yourself:
 
 ```bash
 localm config net_allow_model_downloads true

@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 
 from ..spill import active_store
-from .base import ToolResult
+from .base import NOTHING, ToolResult
 from .files import (
     _ModelRegexInvalid, _ModelRegexTooExpensive, _ModelRegexTooSlow,
     _ModelRegexUnavailable, _compile_model_pattern, _model_regex_flags,
@@ -67,7 +67,7 @@ def tool_read_output(cwd: Path, id: str, offset: int = 0, limit: int = 0,
             return ToolResult.error(str(e))
         if not picked:
             return _result(entry, f"no line of {sid} ({total} lines) matches {pattern!r}",
-                           [], total, summary=f"{sid}: 0 matches")
+                           [], total, summary=f"{sid}: 0 matches", outcome=NOTHING)
         capped = len(picked) >= _MAX_MATCHES
         note = (f"first {_MAX_MATCHES} matching lines" if capped
                 else f"{len(picked)} matching line(s)")
@@ -86,7 +86,7 @@ def tool_read_output(cwd: Path, id: str, offset: int = 0, limit: int = 0,
 
 
 def _result(entry, header: str, numbered: list[tuple[int, str]], total: int,
-            summary: str) -> ToolResult:
+            summary: str, outcome: str = "") -> ToolResult:
     body: list[str] = []
     used = 0
     cut = False
@@ -102,6 +102,7 @@ def _result(entry, header: str, numbered: list[tuple[int, str]], total: int,
         ok=True,
         output=f"[{header}, from {entry.tool}]\n" + "\n".join(body) + tail,
         summary=summary,
+        outcome=outcome,
         truncated=cut,
         untrusted_output=entry.untrusted,
     )

@@ -256,8 +256,8 @@ jobs:
 
       - name: Tests (this shard)
         run: >-
-          python -m pytest "@shard-out/files-${{ matrix.shard }}.txt" -p tests._shard
-          --shard ${{ matrix.shard }}/5 --shard-whole-files
+          python -m pytest tests -p tests._shard
+          --shard ${{ matrix.shard }}/5 --shard-files shard-out/files-${{ matrix.shard }}.txt
           --shard-ids-out shard-out/ids-${{ matrix.shard }}.json
           --shard-durations-out shard-out/durations-${{ matrix.shard }}.json
           -m "not integration" -n auto --durations=25 -rs
@@ -448,7 +448,7 @@ jobs:
           if [ "$EVENT" != "pull_request" ] || [ "$FULL_CI" = "true" ]; then echo "run=true" >> "$GITHUB_OUTPUT"; exit 0; fi
           changed=$(git diff --name-only HEAD^1 HEAD)
           if [ "$HOST_OS" != "Linux" ]; then changed=$(sed '/^CHANGELOG\.md$/d' <<< "$changed"); fi
-          if grep -qE '^(localm/plugins/gui/static/|localm/plugins/builtin/[^/]+/static/|localm/plugins/builtin/[^/]+/[^/]+\.(toml|json)$|localm/settings_schema\.py$|CHANGELOG\.md$|tests-js/|package\.json|package-lock\.json|\.github/workflows/ci\.yml)' <<< "$changed"; then
+          if grep -qE '^(localm/plugins/gui/static/|localm/plugins/builtin/[^/]+/static/|localm/plugins/builtin/[^/]+/[^/]+\.(toml|json)$|localm/(card_fit|settings_schema)\.py$|CHANGELOG\.md$|tests-js/|package\.json|package-lock\.json|\.github/workflows/ci\.yml)' <<< "$changed"; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
             echo "run=false" >> "$GITHUB_OUTPUT"

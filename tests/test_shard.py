@@ -119,11 +119,16 @@ def test_durations_file_decides_which_tests_share_a_shard(suite):
     assert _shard.verify_partition(parts, 2) == []
 
 
+def _listed(suite_dir, *lines, name="files.txt"):
+    (suite_dir / name).write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return "--shard-files", name
+
+
 def test_a_shard_of_whole_files_runs_all_of_their_tests_and_names_what_it_loaded(suite):
     (suite / "test_delta.py").write_text(
         "import pytest\n\n@pytest.mark.integration\ndef test_d():\n    pass\n", encoding="utf-8")
-    first = _shard_ids(suite, 1, 2, "--shard-whole-files", "test_alpha.py", "test_delta.py")
-    second = _shard_ids(suite, 2, 2, "--shard-whole-files", "test_beta.py", "test_gamma.py", "-n", "2")
+    first = _shard_ids(suite, 1, 2, *_listed(suite, "test_alpha.py", "test_delta.py"))
+    second = _shard_ids(suite, 2, 2, *_listed(suite, "test_beta.py", "test_gamma.py"), "-n", "2")
     assert (first["files"], second["files"]) == (["test_alpha.py", "test_delta.py"],
                                                  ["test_beta.py", "test_gamma.py"])
     assert first["platform"] == sys.platform
@@ -135,10 +140,88 @@ def test_a_shard_of_whole_files_runs_all_of_their_tests_and_names_what_it_loaded
     assert any("a split of single tests" in p for p in _shard.verify_partition([first, split], 2))
 
 
-def test_a_file_given_by_single_tests_counts_as_loaded(suite):
-    ids = _shard_ids(suite, 1, 1, "--shard-whole-files", "test_alpha.py", "test_beta.py::test_b2", "-n", "2")
-    assert ids["files"] == ["test_alpha.py", "test_beta.py"]
-    assert [i for i in ids["selected"] if "beta" in i] == ["test_beta.py::test_b2"]
+def test_only_the_listed_files_and_the_folders_above_them_are_loaded(suite):
+    """Every other test file and conftest.py raises when it is loaded. A file that
+    skips itself and one named twice count once."""
+    for path, body in {
+        "sub/deep/test_far.py": "def test_f(where):\n    assert where == 'deep'\n",
+        "sub/deep/conftest.py": "import pytest\n@pytest.fixture\ndef where():\n    return 'deep'\n",
+        "sub/test_broken.py": "raise RuntimeError('loaded')\n",
+        "other/conftest.py": "raise RuntimeError('loaded')\n",
+        "other/test_alpha.py": "raise RuntimeError('loaded')\n",
+        "test_skips.py": "import pytest\npytest.skip('no', allow_module_level=True)\n",
+    }.items():
+        (suite / path).parent.mkdir(parents=True, exist_ok=True)
+        (suite / path).write_text(body, encoding="utf-8")
+    ids = _shard_ids(suite, 1, 1, *_listed(suite, "sub/deep/test_far.py", "test_beta.py", "", "test_skips.py",
+                                           "test_beta.py"))
+    assert ids["files"] == ["sub/deep/test_far.py", "test_beta.py", "test_skips.py"]
+    assert ids["executed"] == ["sub/deep/test_far.py::test_f", *(f"test_beta.py::test_b{i}" for i in (1, 2, 3))]
+
+
+def test_a_listed_test_stands_for_itself_with_all_of_its_cases(suite):
+    (suite / "test_eps.py").write_text(
+        "import pytest\nclass TestE:\n    @pytest.mark.parametrize('n', ['a::b', 'c'])\n"
+        "    def test_e(self, n):\n        pass\n    def test_e2(self):\n        pass\n"
+        "class TestF:\n    def test_f(self):\n        pass\n", encoding="utf-8")
+    ids = _shard_ids(suite, 1, 1, *_listed(
+        suite, "test_eps.py::TestE::test_e", "test_eps.py::TestF", "test_beta.py::test_b2",
+        "test_alpha.py::test_a", "test_alpha.py", "test_gamma.py::test_g_integration"), "-n", "2")
+    assert ids["files"] == ["test_alpha.py", "test_beta.py", "test_eps.py", "test_gamma.py"]
+    assert [i for i in ids["executed"] if "alpha" not in i] == [
+        "test_beta.py::test_b2", "test_eps.py::TestE::test_e[a::b]", "test_eps.py::TestE::test_e[c]",
+        "test_eps.py::TestF::test_f"]
+    assert len(ids["executed"]) == 13
+
+
+@pytest.mark.parametrize("xdist", [(), ("-n", "2")])
+@pytest.mark.parametrize("lines,extra,why", [
+    (["test_beta.py", "test_gone.py"], ["."], "test_gone.py is listed and was not loaded"),
+    (["test_beta.py", "sub/test_gone.py"], ["."], "sub/test_gone.py is listed and was not loaded"),
+    (["test_beta.py"], [".", "test_alpha.py"], "only folders on the command line, got test_alpha.py"),
+    (["test_beta.py"], ["test_beta.py::test_b1"], "only folders on the command line, got test_beta.py::test_b1"),
+    (["test_beta.py::test_b9"], ["."], "test_beta.py::test_b9 is listed and does not exist"),
+    ([""], ["."], "lists no test file"),
+])
+def test_a_list_that_is_not_what_was_loaded_runs_nothing_and_fails(suite, lines, extra, why, xdist):
+    ran = suite / "ran.json"
+    run = _pytest(suite, *extra, *_listed(suite, *lines), "--shard-durations-out", str(ran), *xdist)
+    assert run.returncode not in (0, 5), run.stdout + run.stderr
+    assert why in run.stdout + run.stderr
+    assert not ran.exists() or json.loads(ran.read_text(encoding="utf-8")) == {}
+
+
+@pytest.mark.parametrize("xdist", [(), ("-n", "2")])
+def test_a_file_loaded_beside_the_list_fails_the_run(suite, xdist):
+    """The conftest.py answers before the plugin and has every file loaded."""
+    (suite / "conftest.py").write_text("def pytest_ignore_collect():\n    return False\n", encoding="utf-8")
+    run = _pytest(suite, ".", *_listed(suite, "test_beta.py"), *xdist)
+    assert run.returncode not in (0, 5), run.stdout + run.stderr
+    assert "test_alpha.py was loaded and is not listed" in run.stdout + run.stderr
+
+
+def test_a_file_that_cannot_be_loaded_fails_the_run_and_one_that_skips_itself_does_not(suite):
+    (suite / "test_bad.py").write_text("import no_such_module_here\n", encoding="utf-8")
+    (suite / "test_skips.py").write_text(
+        "import pytest\npytest.skip('no', allow_module_level=True)\ndef test_s():\n    pass\n", encoding="utf-8")
+    ids = _shard_ids(suite, 1, 1, *_listed(suite, "test_beta.py", "test_skips.py::test_s"))
+    assert ids["files"] == ["test_beta.py", "test_skips.py"] and len(ids["executed"]) == 3
+    run = _pytest(suite, ".", *_listed(suite, "test_beta.py", "test_bad.py"))
+    assert run.returncode not in (0, 5) and "no_such_module_here" in run.stdout
+
+
+def test_a_folder_is_read_once_however_many_files_are_listed(suite):
+    """Three listed files give each other file of the folder one question to be ignored."""
+    (suite / "count.py").write_text(
+        "seen = []\ndef pytest_ignore_collect(collection_path):\n    seen.append(collection_path.name)\n"
+        "def pytest_unconfigure():\n    print('ASKED', seen.count('test_other.py'))\n", encoding="utf-8")
+    (suite / "test_other.py").write_text("raise RuntimeError('loaded')\n", encoding="utf-8")
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join((str(REPO_ROOT), str(suite))))
+    env.pop("PYTEST_ADDOPTS", None)
+    run = subprocess.run([sys.executable, "-m", "pytest", ".", "-p", "tests._shard", "-p", "count", "-p",
+                          "no:cacheprovider", "-s", *_listed(suite, "test_alpha.py", "test_beta.py", "test_gamma.py")],
+                         cwd=suite, env=env, capture_output=True, text=True, timeout=120)
+    assert run.returncode == 0 and "ASKED 1" in run.stdout, run.stdout + run.stderr
 
 
 def test_verify_every_file_names_what_was_left_out_loaded_twice_or_is_foreign(tmp_path):
