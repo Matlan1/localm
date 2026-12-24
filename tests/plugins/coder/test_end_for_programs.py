@@ -125,7 +125,8 @@ def test_a_missed_goal_exits_and_speaks_by_its_command(home, tmp_path, monkeypat
     assert done.exit_code == code, done.output
     said, note = json.loads(done.stdout), note.format(command)
     assert said["end"] == {3: TESTS_FAIL, 1: NOT_FINISHED}[code]
-    assert f"[{note}" in said["response"] and "[tests pass]" not in said["response"], said["response"]
+    notes = [line for line in said["response"].splitlines() if line.startswith("[") and "session record" not in line]
+    assert len(notes) == 1 and notes[0].startswith(f"[{note}"), said["response"]
     line = " ".join(done.stderr.split())
     assert " ".join(note.split(": ", 1)[1].split()) in line[line.index(f"(exit {code}): "):], line
 
