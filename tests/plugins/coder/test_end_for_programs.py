@@ -112,7 +112,8 @@ def test_a_one_shot_exits_by_its_end(home, tmp_path, monkeypatch, end, code, lin
     (TESTS_FAIL, f'"{_PY}" -m pytest -q -p no:cacheprovider', 3, "tests fail: test_add in test_calc.py"),
     (FINISHED, f'"{_PY}" -m pytest -q -p no:cacheprovider test_more.py', 3, "tests fail: {} (exit 1)"),
     (FINISHED, f'"{_PY}" -c "raise SystemExit(1)"', 1, "not finished: {} fails (exit 1)"),
-    (FINISHED, "no-such-program-here", 1, "not finished: {} could not run")])
+    (FINISHED, f'"{_PY}" -m pytest -q -p no:cacheprovider -k nothing', 1,
+     "not finished: {} collected no tests (exit 5)")])
 def test_a_missed_goal_exits_and_speaks_by_its_command(home, tmp_path, monkeypatch, end, command, code, note):
     _files(tmp_path / "proj", end)
     (tmp_path / "proj" / "test_more.py").write_text("def test_more():\n    assert False\n", encoding="utf-8")
