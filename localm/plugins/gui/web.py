@@ -868,6 +868,8 @@ def attach_gui(
     _routes_comfy.register(app, ctx)
     from .routes import runtime as _routes_runtime
     _routes_runtime.register(app, ctx)
+    from .routes import setup_card as _routes_setup_card
+    _routes_setup_card.register(app, ctx)
     from .routes import doctor as _routes_doctor
     _routes_doctor.register(app, ctx)
     from .routes import instances as _routes_instances

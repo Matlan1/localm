@@ -1,0 +1,175 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""The setup for another graphics card from the page.
+
+  GET  /api/setup-card   what the parts of this install need for the card in the PC, and how
+                         far a setup is
+  POST /api/setup-card   ``{}`` makes the new parts ready beside the installed ones, as a job;
+                         ``{"restart": true}`` exchanges them during a restart;
+                         ``{"later": true}`` is "Not now"
+
+Everything stays usable while the parts are made ready (``localm.card_setup``). Only the
+restart asked for here exchanges them.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import subprocess
+import threading
+
+from fastapi import Depends, FastAPI, HTTPException, Request
+from pydantic import BaseModel, ConfigDict
+
+from localm import card_setup, scopes, selfcmd
+from localm.config import home_dir
+from localm.debuglog import logger
+from localm.executor import get_plugin_executor
+from localm.inference import http_server as hs
+
+
+class _Body(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    restart: bool = False
+    later: bool = False
+
+
+def _command(*args: str) -> str:
+    """The last line ``localm setup-card`` with *args* prints. Can take seconds. Raises
+    OSError and subprocess.SubprocessError."""
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+    done = subprocess.run(selfcmd.argv("setup-card", *args, flags=("-X", "utf8")), timeout=300,
+                          capture_output=True, text=True, encoding="utf-8", errors="replace",
+                          stdin=subprocess.DEVNULL, creationflags=flags, check=True)
+    return (done.stdout.strip().splitlines() or [""])[-1]
+
+
+def _ends(jobs, own) -> dict:
+    """How much a restart would end: replies, busy coder tasks and jobs other than *own*."""
+    manager = hs._coder_session_manager
+    coder = manager.list(is_owner=True, reap=False) if manager is not None else []
+    return {"replies": sum(hs._has_requests_in_flight(e) for e in list(hs._engines.values())),
+            "coder": sum(bool(s.get("busy")) for s in coder),
+            "jobs": sum(r.get("status") == "running" and r.get("id") != own
+                        for r in jobs.snapshot(visible=lambda _owner: True))}
+
+
+def _comfyui(jobs, command: list, owner):
+    return jobs.start_cli("comfy-update", command, host_label="ComfyUI update", owner=owner)
+
+
+def after_start(app: FastAPI) -> None:
+    """Start ComfyUI's own update when the setup that the restart finished has one. A
+    failure is logged."""
+    data = card_setup.read()
+    if not data.get("comfy") or data.get("now") or data.get("home") != str(home_dir()):
+        return
+    try:
+        card_setup.discard(last=data.get("last"))
+        app.state.card_setup["job"] = _comfyui(app.state.jobs, data["comfy"], data.get("owner"))
+    except Exception:
+        logger.warning("ComfyUI's update was not started", exc_info=True)
+
+
+def register(app: FastAPI, ctx) -> None:
+    jobs, lock = ctx.jobs, threading.Lock()
+    state: dict = {"look": None, "looking": False, "job": None}
+    app.state.card_setup = state
+
+    def going():
+        """The job that makes the parts ready, until its programs have ended."""
+        job = state["job"]
+        return job if job is not None and job.finished_at is None else None
+
+    def look() -> None:
+        try:
+            state["look"] = json.loads(_command("--state"))
+            card_setup.hold()
+        except (OSError, ValueError, subprocess.SubprocessError):
+            state["look"] = {}
+            logger.warning("could not tell what the graphics card needs", exc_info=True)
+        finally:
+            state["looking"] = False
+
+    def look_soon() -> None:
+        """Look in a thread when nobody did yet, or a setup has ended since."""
+        with lock:
+            job = state["job"]
+            if job is not None and job.finished_at is not None:
+                state.update(job=None, look=None)
+            if state["look"] is None and not state["looking"]:
+                state["looking"] = True
+                threading.Thread(target=look, daemon=True, name="card-look").start()
+
+    @app.get("/api/setup-card", dependencies=[Depends(hs.require_scope(scopes.MODELS_READ))])
+    async def setup_card_state(request: Request):
+        """``{owner, judged, card, later, needed, running, ready, exchanging, ends, last}``.
+        ``judged`` is False until the cards and parts were looked at, in the background;
+        ``ends`` (what a restart would end) is the owner's only."""
+        def answer() -> dict:
+            look_soon()
+            seen, job = state["look"] or {}, going()
+            progress = (job._last_progress or {}) if job else {}
+            last = card_setup.read().get("last")
+            if last and last.get("detail"):
+                last = {**last, "detail": hs.path_formatter(request)(last["detail"])}
+            needed, owner = seen.get("needed"), hs.caller_is_operator(request)
+            return {"owner": owner, "judged": state["look"] is not None,
+                    "card": seen.get("card"), "later": seen.get("later", False), "needed": needed,
+                    "running": {k: progress.get(k) for k in ("part", "number", "of")} if job else None,
+                    "ready": card_setup.ready() if needed and not job else [],
+                    "exchanging": hs.card_restart.is_set(),
+                    "ends": _ends(jobs, job.id if job else None) if owner else None, "last": last}
+        return await asyncio.get_running_loop().run_in_executor(get_plugin_executor(), answer)
+
+    @app.post("/api/setup-card", dependencies=[Depends(hs.require_scope(scopes.CONFIG_WRITE))])
+    async def setup_card_go(request: Request, body: _Body):
+        """``{"status": ...}``: "started" and "running" (also with ``job_id``), "ready",
+        "restarting", "later" or "nothing". Only the owner (403)."""
+        if not hs.caller_is_operator(request):
+            raise HTTPException(403, "Setting localm up for another graphics card requires an "
+                                     "owner (admin) key: it replaces its runtime and PyTorch.")
+        owner = hs.principal_id(request)
+
+        def go() -> dict:
+            if body.later:
+                _command("--later")
+                state["look"] = None
+                return {"status": "later"}
+            seen = state["look"]
+            if not (seen or body.restart or going()):
+                seen = state["look"] = json.loads(_command("--state"))
+            with lock:
+                job = going()
+                if hs.card_restart.is_set():
+                    return {"status": "restarting"}
+                if job:
+                    return {"status": "running", "job_id": job.id}
+                there = card_setup.ready()
+                if body.restart and there:
+                    card_setup.hold()
+                    hs._request_restart(port=getattr(app.state, "instance_port", None),
+                                        instance_id=getattr(app.state, "instance_id", None), card=True)
+                    return {"status": "restarting"}
+                needed = {p["part"] for p in ((seen or {}).get("needed") or {}).get("parts", ())}
+                if body.restart or not needed:
+                    return {"status": "nothing"}
+                if there and needed & {"runtime", "pytorch"} <= set(there):
+                    return {"status": "ready"}
+                card_setup.release()
+                if seen and needed == {"comfyui"}:
+                    card_setup.discard()
+                    job = _comfyui(jobs, seen["comfy"], owner)
+                else:
+                    job = jobs.start_cli("setup-card", ["setup-card", "--prepare"],
+                                         extra_env={"LOCALM_SETUP_OWNER": owner or ""},
+                                         host_label="setup for the graphics card", owner=owner)
+                state["job"] = job
+                return {"status": "started", "job_id": job.id}
+        try:
+            return await asyncio.get_running_loop().run_in_executor(get_plugin_executor(), go)
+        except (OSError, ValueError, subprocess.SubprocessError) as e:
+            logger.warning("the setup for the graphics card was not started", exc_info=True)
+            raise HTTPException(503, "localm could not look at the graphics card. Its log says "
+                                     "why.") from e
