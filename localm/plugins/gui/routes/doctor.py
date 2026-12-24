@@ -67,7 +67,7 @@ def _blank_state() -> dict:
     NOT persisted across a restart: a diagnostic is a statement about this
     machine at the moment it ran."""
     return {"job_id": None, "started_at": None, "finished_at": None,
-            "progress": None, "report": None, "scan_models": False}
+            "progress": None, "report": None, "scan_models": False, "again": None}
 
 
 def _view(st: dict, running: bool, keys: tuple) -> dict:
@@ -84,6 +84,8 @@ def _view(st: dict, running: bool, keys: tuple) -> dict:
         "progress": st["progress"] if running else None,
         # Of a model scan: the last one that was made, until a new one is.
         "report": st["report"],
+        # The model that this scan was asked to read anew.
+        "again": st.get("again"),
         "covers": [{"key": k, "label": labels[k]} for k in keys],
     }
 
@@ -183,6 +185,18 @@ def _for_page(report: dict, lists: bool) -> dict:
     return out
 
 
+def _names_of_the_file(model: str) -> tuple:
+    """Every name that the file of the registered *model* has. A 404 for an unknown name, a 409
+    when the file is not there."""
+    registry = config.load_registry()
+    if model not in registry:
+        raise HTTPException(404, f"Model not registered: {model}")
+    path = _entry_path(registry[model])
+    if not path or not Path(path).exists():
+        raise HTTPException(409, f"The file of {model} is not there.")
+    return tuple(n for n, e in registry.items() if (ep := _entry_path(e)) and Path(ep) == Path(path))
+
+
 def register(app: FastAPI, ctx) -> None:
     jobs = ctx.jobs
     app.state.diagnostics_run = _blank_state()
@@ -198,13 +212,14 @@ def register(app: FastAPI, ctx) -> None:
         may poll it while a run is in flight. Every string in a ``report`` is
         path-scrubbed (``http_server.path_formatter``) for a caller other than
         the local operator. ``model_scan`` says in ``may`` whether the caller may
-        remove models, keep them as they are and install the runtime; the lists of
+        scan, remove models, keep them as they are and install the runtime; the lists of
         model names are left out for a caller who may not list models."""
         snap = _snapshot(request.app, jobs)
         scan = snap["model_scan"]
-        lists, changes = (caller_grants(request, s) for s in (scopes.MODELS_READ, scopes.MODELS_WRITE))
+        lists, changes, runs = (caller_grants(request, s) for s in (
+            scopes.MODELS_READ, scopes.MODELS_WRITE, scopes.CONFIG_WRITE))
         scan["may"] = {"remove": changes, "keep": changes and lists,
-                       "runtime": caller_grants(request, scopes.CONFIG_WRITE)}
+                       "scan": runs, "runtime": runs}
         if scan["job_id"] and not scan["running"] and scan["finished_at"] is None:
             scan["report"] = {"checks": [], **(scan["report"] or {}), "verdict": diagnostics.ERROR,
                               "error": "it was stopped before it was finished"}
@@ -224,7 +239,9 @@ def register(app: FastAPI, ctx) -> None:
         Optional JSON body, both values booleans: ``scan_models`` (default false)
         adds the model integrity scan, ``self_checks`` (default true) set to
         false leaves out the five active checks. Any other value, or both off,
-        is a 400.
+        is a 400. ``scan_again`` names one registered model to read anew, under every
+        name its file has; it needs ``scan_models`` without ``self_checks``, and is
+        a 404 for an unknown name and a 409 when the file is not there.
 
         Refuses (409) while one is already running. Returns the job id so a
         client can stream it; the structured result is read back from
@@ -232,6 +249,7 @@ def register(app: FastAPI, ctx) -> None:
         raw = await request.body()
         scan_models = False
         self_checks = True
+        again = None
         if raw.strip():
             try:
                 body = json.loads(raw)
@@ -245,9 +263,13 @@ def register(app: FastAPI, ctx) -> None:
             self_checks = body.get("self_checks", True)
             if not isinstance(self_checks, bool):
                 raise HTTPException(400, "self_checks must be true or false.")
+            again = body.get("scan_again")
         if not self_checks and not scan_models:
             raise HTTPException(400, "Nothing to run: self_checks is false and "
                                      "scan_models is not true.")
+        if again is not None and (not isinstance(again, str) or self_checks or not scan_models):
+            raise HTTPException(400, "scan_again names one model, with scan_models true and self_checks false.")
+        names = _names_of_the_file(again) if again is not None else ()
         if jobs.has_running(_KIND) or jobs.has_running(_SCAN_KIND):
             raise HTTPException(
                 409, "A diagnostics run or model scan is already in progress.")
@@ -259,6 +281,7 @@ def register(app: FastAPI, ctx) -> None:
         state = _blank_state()
         state["started_at"] = time.time()
         state["scan_models"] = scan_models
+        state["again"] = again
         before = None
         if self_checks:
             request.app.state.diagnostics_run = state
@@ -277,7 +300,7 @@ def register(app: FastAPI, ctx) -> None:
 
             report = diagnostics.run_report_isolated(on_progress=_progress,
                                                      scan_models=scan_models,
-                                                     self_checks=self_checks)
+                                                     self_checks=self_checks, scan_again=names)
             if not self_checks:
                 report = _after_scan(report, before)
             # finished_at BEFORE report, so a reader that can see the report can

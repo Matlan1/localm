@@ -610,3 +610,25 @@ def test_the_log_of_a_download_on_the_page_names_no_command(tmp_path, monkeypatc
     assert "remove the model" in out and "click Run model scan in Settings > System" in out
     assert "none found" in out and "needs timm" in out
     assert _commands(out) == [] and "pip install" not in out
+
+
+# ------------------------------------------------------------------ #
+#  One model scanned again                                            #
+# ------------------------------------------------------------------ #
+
+def test_only_the_named_model_is_read_anew_and_the_report_covers_all(tmp_path, monkeypatch, loader_accepts):
+    _register("other", write_gguf(tmp_path / "other.gguf", basic_tensors()))
+    path = write_gguf(tmp_path / "m.gguf", basic_tensors())
+    _register("m", path)
+    _register("m2", path)
+    model_scan.scan_registered()
+    unfinished = model_scan.result_record(ScanReport(path="x", incomplete=["it stopped"]), model_scan.file_stamp(path))
+    model_scan._store(["m", "m2"], load_registry(), unfinished)
+    assert diagnostics.check_model_integrity().status == "warn"
+    read = []
+    real = model_scan.scan_model_path
+    monkeypatch.setattr(model_scan, "scan_model_path", lambda p, progress=None: read.append(p.name) or real(p, progress))
+    result = diagnostics.check_model_integrity(again=("m", "m2"))
+    assert read == ["m.gguf"]
+    assert [f.text for f in result.findings] == ["nothing found in 2 models. Nothing to do."]
+    assert {load_registry()[n]["integrity"]["verdict"] for n in ("m", "m2", "other")} == {"clean"}

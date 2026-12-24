@@ -1225,6 +1225,15 @@ function scanDetailRow(name, integrity) {
   if (badge.tagName !== "BUTTON") row.appendChild(document.createTextNode(" " + t(d.labelKey)));
   for (const line of d.lines) row.appendChild(el("div", "sub", line));
   row.appendChild(el("div", "sub", t(d.hintKey, d.vars)));
+  const again = el("button", "btn-secondary", t("settings.diagnostics.scanAgain"));
+  again.type = "button";
+  again.onclick = async () => {
+    const error = await whileBusy(again, t("settings.diagnostics.scanRunning"), () => window.scanModelAgain(name));
+    toast(error || t("settings.diagnostics.scanAgainDone", { name }), !!error);
+    refreshModelsPage();
+    if (row.isConnected && $("modal").style.display !== "none") showModelDetail(name);
+  };
+  row.appendChild(again);
   return row;
 }
 

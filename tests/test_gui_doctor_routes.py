@@ -61,7 +61,8 @@ def stub_run(monkeypatch):
     def _set(report, *, block: threading.Event | None = None,
              progress: list | None = None):
         def _fake(*, timeout=360.0, on_progress=None, scan_models=False,
-                  self_checks=True):
+                  self_checks=True, scan_again=()):
+            _set.scan_again_seen.append(scan_again)
             _set.scan_models_seen.append(scan_models)
             _set.self_checks_seen.append(self_checks)
             for ev in (progress or []):
@@ -73,6 +74,7 @@ def stub_run(monkeypatch):
         monkeypatch.setattr(d, "run_report_isolated", _fake)
     _set.scan_models_seen = []
     _set.self_checks_seen = []
+    _set.scan_again_seen = []
     return _set
 
 
@@ -567,3 +569,53 @@ def test_who_may_not_list_models_gets_no_list_of_them_from_either_half(app, home
         _show(client, app, report, key)
         got = client.get("/api/doctor", headers={"Authorization": f"Bearer {key}"}).text
     assert got.count("4 models were not checked, because the files were not found.") >= 2 and "hidden-" not in got
+
+
+# --------------------------------------------------------------------------- #
+#  One model scanned again                                                    #
+# --------------------------------------------------------------------------- #
+
+def test_one_model_is_scanned_again_under_every_name_of_its_file(app, tmp_path, stub_run):
+    from tests.test_gguf_integrity_scan import _register
+    _planted(tmp_path, "one", "two", "else")
+    _register("else", tmp_path / "other.gguf")
+    _register("two", (tmp_path / "m.gguf").as_posix())
+    stub_run(_made_scan())
+    with TestClient(app) as client:
+        assert client.post("/api/doctor/run", json={**_SCAN_ONLY, "scan_again": "two"}).status_code == 200
+        assert _wait_for_scan(client)["model_scan"]["again"] == "two"
+        assert client.post("/api/doctor/run", json=_SCAN_ONLY).status_code == 200
+        assert _wait_for_scan(client)["model_scan"]["again"] is None
+    assert [sorted(names) for names in stub_run.scan_again_seen] == [["one", "two"], []]
+
+
+@pytest.mark.parametrize("sent, status, says", [
+    ({**_SCAN_ONLY, "scan_again": "nobody"}, 404, "not registered: nobody"),
+    ({**_SCAN_ONLY, "scan_again": "gone"}, 409, "The file of gone is not there"),
+    ({**_SCAN_ONLY, "scan_again": 7}, 400, "names one model"),
+    ({**_SCAN_ONLY, "scan_again": ["gone"]}, 400, "names one model"),
+    ({"scan_models": True, "scan_again": "gone"}, 400, "names one model"),
+    ({"scan_again": "gone"}, 400, "names one model"),
+])
+def test_a_model_that_cannot_be_scanned_again_is_refused_with_the_reason(app, tmp_path, stub_run, sent, status, says):
+    from tests.test_gguf_integrity_scan import _register
+    _register("gone", tmp_path / "gone.gguf")
+    stub_run(_made_scan())
+    with TestClient(app) as client:
+        res = client.post("/api/doctor/run", json=sent)
+        assert res.status_code == status and says in res.json()["detail"]
+        assert client.get("/api/doctor").json()["model_scan"]["job_id"] is None
+    assert stub_run.scan_again_seen == []
+
+
+def test_a_model_is_not_scanned_again_while_a_scan_runs(app, tmp_path, stub_run):
+    _planted(tmp_path, "m")
+    gate = threading.Event()
+    stub_run(_made_scan(), block=gate)
+    try:
+        with TestClient(app) as client:
+            assert client.post("/api/doctor/run", json=_SCAN_ONLY).status_code == 200
+            assert client.post("/api/doctor/run", json={**_SCAN_ONLY, "scan_again": "m"}).status_code == 409
+    finally:
+        gate.set()
+    assert stub_run.scan_again_seen == [()]

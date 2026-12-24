@@ -657,3 +657,105 @@ test("only the box that was open is open again, also when another one has the sa
   win.renderDoctorReport(scanned([...report(), line("ok", "another line", { kind: "models" })]));
   assert.deepEqual(boxes(win).map((b) => b.open), [false, false, true]);
 });
+
+
+// --------------------------------------------------------------------------- //
+//  Scan again                                                                  //
+// --------------------------------------------------------------------------- //
+
+const UNFINISHED = line("warn", "model bad: not everything", { kind: "incomplete", names: ["bad"] });
+
+// The page with a server whose scan ends when `end` is set, with the report of `after`.
+function withScan({ findings = [UNFINISHED], after = findings, refuse = null, over = {} } = {}) {
+  const state = { end: false, sent: [], running: false, again: null };
+  const report = () => scanned(state.running ? findings : after, { job_id: "j2", running: state.running, again: state.again,
+    may: { ...MAY, scan: true }, ...(state.running ? {} : over) });
+  const reply = (ok, status, data) => ({ ok, status, json: async () => data, text: async () => "" });
+  const { window: win } = loadAppWithPages({ fetchImpl: async (url, opts = {}) => {
+    const u = String(url);
+    if (u === "/api/doctor/run") {
+      state.sent.push(JSON.parse(opts.body));
+      if (refuse) return reply(false, 409, { detail: refuse });
+      state.running = true;
+      state.again = state.sent.at(-1).scan_again || null;
+      return reply(true, 200, { job_id: "j2" });
+    }
+    if (u === "/api/doctor") {
+      if (state.end) state.running = false;
+      return reply(true, 200, report());
+    }
+    if (u === "/v1/models/bad") {
+      return reply(true, 200, { aliases: [], integrity: { state: "fresh", verdict: "incomplete", incomplete: ["x"] } });
+    }
+    return reply(true, 200, { models: [] });
+  } });
+  win.renderDoctorReport(scanned(findings, { may: { ...MAY, scan: true } }));
+  return { win, state, toast: () => win.document.getElementById("toast").textContent,
+    again: () => buttons(win).find((b) => (b.getAttribute("aria-label") || "").startsWith("Scan again")) };
+}
+
+test("Scan again is offered for a model, to those who may run a scan", () => {
+  const win = load();
+  win.renderDoctorReport(scanned([PROBLEM, UNFINISHED], { may: { ...MAY, scan: true } }));
+  assert.deepEqual(labels(win), ["Remove", "Scan again", "Keep it as it is", "Scan again", "Remove"]);
+  win.renderDoctorReport(scanned([PROBLEM, UNFINISHED], { may: { ...MAY, scan: false } }));
+  assert.deepEqual(labels(win), ["Remove", "Keep it as it is", "Remove"]);
+});
+
+test("Scan again sends the model, says that it runs, and starts nothing a second time", async () => {
+  const s = withScan({ findings: [UNFINISHED, PROBLEM] });
+  s.again().onclick();
+  await later();
+  assert.deepEqual(s.state.sent, [{ scan_models: true, self_checks: false, scan_again: "bad" }]);
+  assert.equal(s.again().textContent, "Scanning the models...");
+  assert.ok(buttons(s.win).every((b) => b.disabled));
+  assert.equal(s.win.document.getElementById("doctor-run-scan").disabled, true);
+  s.again().onclick();
+  await later(1100);
+  assert.equal(s.again().textContent, "Scanning the models...");
+  assert.equal(s.state.sent.length, 1);
+  s.state.end = true;
+  await later(1200);
+  assert.match(scanStatusText(s.win), /^bad was scanned again\. The model scan finished\. Something needs attention\.$/);
+  assert.match(scanRows(s.win)[0].textContent, /Scanned again: still not completely checked\. That does not mean anything was found\./);
+  assert.equal(s.again().textContent, "Scan again");
+  assert.ok(buttons(s.win).every((b) => !b.disabled));
+});
+
+test("a scan again that fails does not say the model was scanned again", async () => {
+  const s = withScan({ over: { report: { verdict: "error", error: "no progress", checks: [{ ...scanCheck("warn", UNFINISHED.text), findings: [UNFINISHED] }] } } });
+  s.state.end = true;
+  s.again().onclick();
+  await later(1200);
+  assert.match(scanStatusText(s.win), /could not be run: no progress/);
+  assert.doesNotMatch(scanRows(s.win)[0].textContent, /Scanned again/);
+});
+
+test("Scan again while another scan runs says why and can be used again", async () => {
+  const s = withScan({ refuse: "A model scan is already in progress." });
+  s.again().onclick();
+  await later();
+  assert.match(scanStatusText(s.win), /already in progress/);
+  assert.equal(s.again().textContent, "Scan again");
+  assert.equal(s.again().disabled, false);
+});
+
+test("the model's window scans it again, says so also when the result is the same, and shows a failure", async () => {
+  for (const [over, says] of [[{}, /^bad was scanned again\.$/],
+    [{ report: { verdict: "error", error: "no progress", checks: [] } }, /could not be run: no progress/]]) {
+    const s = withScan({ over });
+    const modal = s.win.document.getElementById("modal");
+    const button = () => [...modal.querySelectorAll("button")].find((b) => /^Scan/.test(b.textContent));
+    await s.win.showModelDetail("bad");
+    button().onclick();
+    await later();
+    assert.deepEqual(s.state.sent, [{ scan_models: true, self_checks: false, scan_again: "bad" }]);
+    assert.equal(button().textContent, "Scanning the models...");
+    assert.equal(button().disabled, true);
+    s.state.end = true;
+    await later(1300);
+    assert.match(s.toast(), says);
+    assert.equal(button().textContent, "Scan again");
+    assert.equal(button().disabled, false);
+  }
+});

@@ -4335,20 +4335,23 @@ let _doctorPolling = false;
 // What stands under a line of the model scan, by its kind (Finding.page in
 // localm/diagnostics.py): the advice, the buttons and the words after them.
 const _SCAN_LINES = {
-  problem: { advice: "settings.diagnostics.scanAdviceProblem", buttons: ["remove", "keep"] },
-  check: { advice: "settings.diagnostics.scanAdviceCheck", buttons: ["remove", "keep"] },
-  incomplete: { advice: "settings.diagnostics.scanAdviceIncomplete", buttons: ["remove"] },
+  problem: { advice: "settings.diagnostics.scanAdviceProblem", buttons: ["remove", "again", "keep"] },
+  check: { advice: "settings.diagnostics.scanAdviceCheck", buttons: ["remove", "again", "keep"] },
+  incomplete: { advice: "settings.diagnostics.scanAdviceIncomplete", buttons: ["again", "remove"] },
   missing: { buttons: ["models"] },
   "runtime-missing": { buttons: ["install"], after: "settings.diagnostics.scanThenAgain" },
   "runtime-broken": { buttons: ["repair"], after: "settings.diagnostics.scanThenAgain" },
 };
 
-// The buttons. `right` is the one of the caller's rights (`may`) it needs.
+// The buttons. `right` is the one of the caller's rights (`may`) it needs, `busy` what it
+// says while its action runs.
 const _SCAN_BUTTONS = {
   remove: { label: "models.remove.confirmLabel", right: "remove",
     run: (names, button) => openRemoveWindow(names, button) },
   keep: { label: "settings.diagnostics.scanKeep", right: "keep",
     run: (names) => window.keepModelAsItIs(names[0]) },
+  again: { label: "settings.diagnostics.scanAgain", busy: "settings.diagnostics.scanRunning", right: "scan",
+    run: (names) => _startDoctorRun(_DOCTOR_PARTS.scan, names[0]) },
   models: { label: "settings.diagnostics.scanOpenModels", run: () => showView("models") },
   install: { label: "loadNotice.action.installRuntime", right: "runtime",
     run: () => window.installRuntimeFromElsewhere() },
@@ -4363,9 +4366,20 @@ const _scanBusy = new Set();
 // What the server says was done to a model since the scan (`page.done`).
 const _SCAN_DONE = { removed: "settings.diagnostics.scanRemoved", kept: "settings.diagnostics.scanKept" };
 
+/** Disables the buttons under the lines of the model scan while a scan runs (*running*), and
+ *  each one while its own action does. */
+function paintScanButtons(running) {
+  for (const b of document.querySelectorAll(".doctor-scan-actions button")) {
+    const busy = _scanBusy.has(b.dataset.key);
+    b.disabled = !!running || busy;
+    if (b.dataset.busy) b.textContent = busy ? b.dataset.busy : b.dataset.label;
+  }
+}
+
 /** The elements under a line of the model scan: its advice, buttons and box. *page* is the
- *  line's Finding.page, *may* says what the caller has the right to. */
-function scanLineParts(page, may) {
+ *  line's Finding.page, *may* says what the caller has the right to, *again* names the model
+ *  that was scanned again. */
+function scanLineParts(page, may, again) {
   const look = _SCAN_LINES[page.kind] || {};
   const names = page.names || [];
   // A screen reader hears which model a button or a box belongs to.
@@ -4383,7 +4397,8 @@ function scanLineParts(page, may) {
     parts.push(done);
   } else {
     if (look.advice) {
-      parts.push(said(look.advice));
+      parts.push(said(page.kind === "incomplete" && names.includes(again)
+        ? "settings.diagnostics.scanAgainIncomplete" : look.advice));
       parts[0].classList.add("doctor-scan-advice");
     }
     const row = el("div", "doctor-scan-actions");
@@ -4391,6 +4406,7 @@ function scanLineParts(page, may) {
       const button = label(el("button", "btn-secondary", t(b.label)), t(b.label));
       button.type = "button";
       const key = button.dataset.key = JSON.stringify([b.label, names]);
+      if (b.busy) Object.assign(button.dataset, { label: t(b.label), busy: t(b.busy) });
       button.onclick = async () => {
         if (_scanBusy.has(key)) return;
         _scanBusy.add(key);
@@ -4432,8 +4448,8 @@ function scanLineParts(page, may) {
 
 /** One check as a row: name + status pill, its sentence, and any extra lines
  *  the check produced (an ABI mismatch lists the fields that differ). *may*: see
- *  scanLineParts. */
-function renderDoctorCheck(check, may) {
+ *  scanLineParts, *again* too. */
+function renderDoctorCheck(check, may, again) {
   const box = el("div", "doctor-check");
   const head = el("div", "job-head");
   head.appendChild(el("span", "job-name", check.label));
@@ -4463,7 +4479,7 @@ function renderDoctorCheck(check, may) {
       box.appendChild(el("div", "doctor-check-hint" + sign(f), words(f)));
     }
     if (f.page) {
-      box.append(...scanLineParts(f.page, may));
+      box.append(...scanLineParts(f.page, may, again));
       // Tells the fold-out of this line apart from the others, in every language.
       if (box.lastChild.tagName === "DETAILS") box.lastChild.dataset.line = f.text;
     }
@@ -4536,6 +4552,7 @@ function renderDoctorPart(part, body) {
   if (!list) return;
   const report = body.report;
   const covers = body.covers || [];
+  const again = body.running || !report || report.verdict === "error" ? null : body.again;
 
   if (status) {
     status.hidden = false;
@@ -4548,7 +4565,8 @@ function renderDoctorPart(part, body) {
       showInlineError(status, t(part.keys.couldNotRun,
         { error: report.error || t("settings.diagnostics.noReasonReported") }));
     } else {
-      status.textContent = part.finished(report.checks || []);
+      status.textContent = (again ? t("settings.diagnostics.scanAgainDone", { name: again }) + " " : "")
+        + part.finished(report.checks || []);
     }
   }
 
@@ -4568,18 +4586,18 @@ function renderDoctorPart(part, body) {
                               summary: placeholder(i), findings: [] }));
   // The rows stay as they are while they say the same, so an open box, its scroll position
   // and the keyboard focus outlive the poll.
-  const shown = JSON.stringify([document.documentElement.lang, body.may, rows]);
+  const shown = JSON.stringify([document.documentElement.lang, body.may, again, rows]);
   if (list.dataset.shown !== shown) {
     list.dataset.shown = shown;
     const open = [...list.querySelectorAll("details[open]")].map((box) => box.dataset.line);
     list.replaceChildren(el("div", "sub doctor-earlier", t("settings.diagnostics.scanEarlier")),
-      ...rows.map((c) => renderDoctorCheck(c, body.may)));
+      ...rows.map((c) => renderDoctorCheck(c, body.may, again)));
     for (const box of list.querySelectorAll("details")) box.open = open.includes(box.dataset.line);
   }
   // A scan that runs or could not be made leaves the result of the one before it.
   list.firstChild.hidden = !(part === _DOCTOR_PARTS.scan && report && (report.checks || []).length
     && (body.running || report.verdict === "error"));
-  for (const b of list.querySelectorAll(".doctor-scan-actions button")) b.disabled = !!body.running || _scanBusy.has(b.dataset.key);
+  if (part === _DOCTOR_PARTS.scan) paintScanButtons(body.running);
 }
 
 // The half whose run was last seen in flight.
@@ -4614,7 +4632,8 @@ export async function refreshDiagnosticsCard() {
   } catch { /* a card that cannot reach the server just stays as it was */ }
 }
 
-/** Poll until the run finishes, then paint the result. */
+/** Poll until the run finishes, then paint the result. Resolves to the last answer, or to
+ *  undefined when the server could not be reached. */
 export async function pollDiagnostics() {
   if (_doctorPolling) return;
   _doctorPolling = true;
@@ -4625,37 +4644,45 @@ export async function pollDiagnostics() {
       if (!r.ok) throw new Error(r.statusText);
       const body = await r.json();
       renderDoctorReport(body);
-      if (!_doctorIsRunning(body)) return;
+      if (!_doctorIsRunning(body)) return body;
     }
   } catch {
     // Say so rather than leaving the card frozen mid-run: a stalled poll and a
     // still-running check look identical from the outside.
     const status = $(_doctorRunningPart.status);
     if (status) { status.hidden = false; status.textContent = t(_doctorRunningPart.keys.lostContact); }
-    for (const b of [..._doctorButtons(), ...document.querySelectorAll(".doctor-scan-actions button")]) b.disabled = false;
+    for (const b of _doctorButtons()) b.disabled = false;
+    paintScanButtons();
   } finally { _doctorPolling = false; }
 }
 
-async function _startDoctorRun(part) {
+/** Start the runs of *part* and wait for the result; *again* names a model to read anew.
+ *  Resolves to "" when the result is there, else to what the status line says went wrong. */
+async function _startDoctorRun(part, again) {
   const status = $(part.status);
   const buttons = _doctorButtons();
   for (const b of buttons) b.disabled = true;
+  paintScanButtons(true);
   _doctorRunningPart = part;
   if (status) { status.hidden = false; status.textContent = t(part.keys.starting); }
   try {
     const r = await fetch("/api/doctor/run", {
       method: "POST", headers: authHeaders(),
-      body: JSON.stringify(part.request),
+      body: JSON.stringify({ ...part.request, ...(again && { scan_again: again }) }),
     });
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(d.detail || r.statusText);
   } catch (e) {
     showInlineError(status, t(part.keys.couldNotStart, { message: e.message }));
     for (const b of buttons) b.disabled = false;
-    return;
+    paintScanButtons();
+    return status.textContent;
   }
-  pollDiagnostics();
+  const body = await pollDiagnostics();
+  const made = body && (body.model_scan || {}).report;
+  return made && made.verdict !== "error" ? "" : status.textContent;
 }
+window.scanModelAgain = (name) => _startDoctorRun(_DOCTOR_PARTS.scan, name);
 
 /** Start the self-checks; the models are not scanned. */
 export async function runDiagnostics() {

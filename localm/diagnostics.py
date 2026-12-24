@@ -1011,7 +1011,7 @@ MODEL_SCAN_LABEL = "Model integrity scan"
 SCAN_FAILED = "failed"
 
 
-def check_model_integrity(on_progress: Optional[Callable] = None) -> CheckResult:
+def check_model_integrity(on_progress: Optional[Callable] = None, again: tuple = ()) -> CheckResult:
     """Scan every registered model file and folder for hidden
     data and a poisoned chat template (``model_scan.scan_registered``; a stored
     result whose files are unchanged is reused). The lines come worst first: a
@@ -1022,7 +1022,8 @@ def check_model_integrity(on_progress: Optional[Callable] = None) -> CheckResult
     acknowledged; one OK line for all models with nothing found, which counts
     those checked only in part; information lines saying which checks those did not
     get, and which registered models are of a kind the scan does not cover.
-    *on_progress* is ``scan_registered``'s.
+    *on_progress* is ``scan_registered``'s. The models named in *again* are read anew first,
+    whatever result they have.
 
     NOT part of ``CHECK_KEYS``: it reads every registered model, so it runs only
     when a caller asks for it (``localm doctor --scan-models``, the GUI's
@@ -1030,6 +1031,8 @@ def check_model_integrity(on_progress: Optional[Callable] = None) -> CheckResult
     try:
         from localm.config import load_registry
         from localm.model_manager import model_scan
+        if again:
+            model_scan.scan_registered(again, use_stored=False, on_progress=on_progress)
         rows = model_scan.scan_registered(use_stored=True, on_progress=on_progress)
         registry = load_registry()
         uncovered = model_scan.not_covered()
@@ -1290,11 +1293,11 @@ def skipped_native_abi() -> CheckResult:
 
 
 def run_checks(on_check_start: Optional[Callable] = None, *,
-               scan_models: bool = False, self_checks: bool = True) -> list:
+               scan_models: bool = False, self_checks: bool = True, scan_again: tuple = ()) -> list:
     """Run all five active checks in THIS process and return their results,
     plus the model integrity scan as a sixth when *scan_models* is true.
     With *self_checks* false the five are not run and the scan is the only
-    result. Raises ValueError when both are off.
+    result. *scan_again* is the scan's *again*. Raises ValueError when both are off.
 
     ``check_native_abi`` is skipped, not run, when the library is not healthy:
     load-testing a runtime already known to be truncated tells nobody anything
@@ -1360,7 +1363,7 @@ def run_checks(on_check_start: Optional[Callable] = None, *,
                 except Exception:  # noqa: BLE001 - a progress line never costs the scan.
                     pass
 
-        results.append(check_model_integrity(on_progress=_scanning))
+        results.append(check_model_integrity(on_progress=_scanning, again=scan_again))
     return results
 
 
@@ -1380,10 +1383,10 @@ def build_report(checks) -> DiagnosticsReport:
 
 def run_report(on_check_start: Optional[Callable] = None, *,
                scan_models: bool = False,
-               self_checks: bool = True) -> DiagnosticsReport:
+               self_checks: bool = True, scan_again: tuple = ()) -> DiagnosticsReport:
     """Run the checks ``run_checks`` selects in THIS process and aggregate."""
     return build_report(run_checks(on_check_start, scan_models=scan_models,
-                                   self_checks=self_checks))
+                                   self_checks=self_checks, scan_again=scan_again))
 
 
 # The child command. ``-c`` rather than ``-m localm.diagnostics``: multiprocessing's
@@ -1391,12 +1394,14 @@ def run_report(on_check_start: Optional[Callable] = None, *,
 # re-run this module for every spawn the worker-spawn check performs. A ``-c`` main
 # has no spec and no __file__, so multiprocessing skips that.
 _CHILD_CODE = "import localm.diagnostics as d; d.main_json()"
+# The argument of the child that names the models to read anew, as JSON.
+_SCAN_AGAIN = "--scan-again="
 
 
 def run_report_isolated(*, timeout: Optional[float] = None,
                         on_progress: Optional[Callable] = None,
                         scan_models: bool = False,
-                        self_checks: bool = True) -> DiagnosticsReport:
+                        self_checks: bool = True, scan_again: tuple = ()) -> DiagnosticsReport:
     """Run the checks in a FRESH child interpreter and parse its one JSON line.
 
     This is what a server surface must use, for two reasons:
@@ -1409,7 +1414,7 @@ def run_report_isolated(*, timeout: Optional[float] = None,
 
     *scan_models* adds the model integrity scan as a sixth check (the child is
     started with ``--scan-models``). *self_checks* false leaves out the five
-    active checks (``--no-self-checks``).
+    active checks (``--no-self-checks``). *scan_again* names models to read anew.
 
     *on_progress* is called as ``(key, label, done, total)`` each time the child
     starts a check, so a caller can report which one is in flight rather than
@@ -1439,7 +1444,8 @@ def run_report_isolated(*, timeout: Optional[float] = None,
         proc = subprocess.Popen(
             selfcmd.code_argv(_CHILD_CODE)
             + ([] if self_checks else ["--no-self-checks"])
-            + (["--scan-models"] if scan_models else []),
+            + (["--scan-models"] if scan_models else [])
+            + ([_SCAN_AGAIN + json.dumps(scan_again)] if scan_again else []),
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     except Exception as e:
         return DiagnosticsReport(
@@ -1538,7 +1544,9 @@ def main_json() -> None:
 
     try:
         report = run_report(_emit, scan_models="--scan-models" in sys.argv[1:],
-                            self_checks="--no-self-checks" not in sys.argv[1:])
+                            self_checks="--no-self-checks" not in sys.argv[1:],
+                            scan_again=next((tuple(json.loads(a.removeprefix(_SCAN_AGAIN)))
+                                             for a in sys.argv[1:] if a.startswith(_SCAN_AGAIN)), ()))
     except Exception as e:  # noqa: BLE001 - the parent must get a verdict, not a crash
         report = DiagnosticsReport(
             checks=(), verdict=ERROR,
