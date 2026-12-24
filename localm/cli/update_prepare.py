@@ -118,8 +118,9 @@ def _prepare_runtime(root: Path, update_id: str, plan: dict, out: dict, say: Say
     live = Path(os.path.realpath(ur.runtime_lib(root)))
     folder, backend = live.parent, plan["backend"]
     if plan.get("away") and ur._runtime_loads(live, "cpu", sl)[0]:
-        out["notes"].append(f"kept the {backend} runtime {plan['current']}: {ur.NO_CARD}. When the "
-                            f"card is back: {ur._manual_command(backend)}")
+        when = "When the card is back" if plan["away"] == backend else "For the card that is here"
+        out["notes"].append(f"kept the {backend} runtime {plan['current']}: {ur.NO_CARD}. {when}: "
+                            f"{ur._manual_command(plan['away'])}")
         out["kept"].append({"backend": backend, "kept": plan["current"] or "",
                             "target": plan["target"], "why": ur.NO_CARD})
         return None
@@ -153,12 +154,12 @@ def _prepare_runtime(root: Path, update_id: str, plan: dict, out: dict, say: Say
     job.discard(folder, update_id)
     if code != sl.BUILD_UNUSABLE_EXIT:
         raise PrepareFailed(f"the {backend} runtime {plan['target']} could not be fetched: {last}")
-    loads, why_not = ur._runtime_loads(live, backend, sl)
-    if not loads and not plan.get("replaces"):
+    foreign = plan.get("foreign")
+    loads, why_not = ur._runtime_loads(live, "cpu" if foreign else backend, sl)
+    if not loads and (foreign or not plan.get("replaces")):
         raise PrepareFailed(f"the {backend} runtime {plan['target']} does not work here ({last}), "
                             f"and the installed one does not work with the new version "
                             f"({why_not})")
-    foreign = plan.get("foreign")
     out["notes"].append(f"kept the {plan['replaces'] if foreign else backend} runtime "
                         f"{plan['current']}: this release's {backend + ' ' if foreign else ''}"
                         f"{plan['target']} did not work here ({last})")

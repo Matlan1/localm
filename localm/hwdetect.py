@@ -341,6 +341,16 @@ def named_vendors(det: Detection) -> list:
             or (v == "amd" and det.gpu_archs)]
 
 
+def separate_card_vendors(det: Detection) -> list:
+    """The makers of :func:`named_vendors` that have a graphics card of their own here,
+    not only graphics inside the processor. An adapter without a name counts for NVIDIA,
+    and for AMD when the driver reports its chip."""
+    cards = {label_vendor(n) for n in det.gpu_labels if not in_processor(n)}
+    if amd_card_is_discrete(det):
+        cards.add("amd")
+    return [v for v in named_vendors(det) if v in cards or v == "nvidia"]
+
+
 # Intel cards by adapter name ("Arc A770", "Arc Pro B60", "Iris Xe MAX"; "Arc B370" and
 # "Arc B390" are graphics inside a processor), and AMD
 # graphics inside a processor whose name carries no marker of AMD_ROCM_FAMILIES.
@@ -1118,8 +1128,8 @@ def _torch_line_args(line: str, installed: Optional[dict], backend: str,
     """The arguments that install the PyTorch build *line* (a ``_TORCH_BACKEND`` value)
     where *installed* (:func:`installed_torch`) is there. uv takes any installed torch for
     the one asked for, so one that cannot run on the cards of this machine is named for
-    replacement: a build for a maker no card here is of, a CUDA line older than cu128
-    where the Blackwell line is wanted, and the processor build when *backend* names a
+    replacement: a build for a maker that has no card here (graphics inside the processor
+    count only without a separate card), a CUDA line older than cu128 where the Blackwell line is wanted, and the processor build when *backend* names a
     maker. *extra* are further requirements."""
     have = (installed or {}).get("torch") or ""
     letters = re.sub(r"[^a-z].*", "", have)
@@ -1130,8 +1140,9 @@ def _torch_line_args(line: str, installed: Optional[dict], backend: str,
         other = (line == _TORCH_BACKEND["cuda-blackwell"] and digits != ""
                  and int(digits) < _CUDA_BLACKWELL_FIRST_LINE)
     else:
+        d = det or detect()
         other = (letters in _TORCH_MAKERS and not line.startswith(letters)
-                 and _TORCH_MAKERS[letters] not in named_vendors(det or detect()))
+                 and _TORCH_MAKERS[letters] not in (separate_card_vendors(d) or named_vendors(d)))
     audio = " torchaudio" if other and "torchaudio" in (installed or {}) else ""
     again = "".join(f" --reinstall-package={p}" for p in TORCH_PIN_PACKAGES
                     if p != "torchaudio" or audio) if other else ""

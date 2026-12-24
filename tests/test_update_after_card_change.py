@@ -21,6 +21,7 @@ from tests.test_update_runtime_reprovision import (_PINS_032, _lib, _provision, 
 RTX = "NVIDIA GeForce RTX 4070"
 RX = "AMD Radeon RX 9070 XT"
 UHD = "Intel UHD Graphics 770"
+RYZEN = "AMD Radeon Graphics"
 
 
 def _pc(*names, archs=(), tools=(), **kw):
@@ -61,6 +62,10 @@ def pc(monkeypatch):
     ("sycl", (RTX,), {}, "cuda"),
     ("amd-rocm", ("AMD Radeon RX 580",), {}, "vulkan"),
     ("hip", ("NVIDIA Corporation Device 2c02",), {}, "cuda"),
+    ("amd-rocm", (RTX, RYZEN), {"archs": ["gfx1036"]}, "cuda"),
+    ("hip", (RTX, RYZEN), {"archs": ["gfx1036"]}, ""),
+    ("amd-rocm", (RYZEN,), {"archs": ["gfx1036"]}, "away"),
+    ("sycl", (RTX, "Intel UHD Graphics 630"), {}, "cuda"),
     ("cuda", (UHD,), {}, "away"),
     ("cuda", ("Intel Arc B390",), {}, "away"),
     ("cuda", ("AMD Radeon 780M Graphics",), {"archs": ["gfx1103"]}, "away"),
@@ -80,10 +85,14 @@ def test_a_build_no_card_of_the_pc_can_use(pc, backend, names, kw, answer):
     assert sl.foreign_build(backend) == answer
 
 
-def test_an_amd_card_linux_has_no_name_for_counts_by_its_chip(pc):
-    det = pc(archs=["gfx1201"], tools=("amd",))
-    det.gpu_names = "03:00.0 vga compatible controller: [amd/ati] device 7590"
-    assert sl.foreign_build("cuda") == "amd-rocm"
+@pytest.mark.parametrize("line, maker, archs, answer", [
+    ("advanced micro devices, inc. [amd/ati] device 7590", "amd", ["gfx1201"], "amd-rocm"),
+    ("advanced micro devices, inc. [amd/ati] device 7590", "amd", [], ""),
+    ("intel corporation device e20b", "intel", [], "")])
+def test_a_card_linux_has_no_name_for(pc, line, maker, archs, answer):
+    det = pc(archs=archs, tools=(maker,))
+    det.gpu_names = f"03:00.0 vga compatible controller: {line}"
+    assert sl.foreign_build("cuda") == answer
 
 
 def test_only_an_update_exchanges_the_build_of_another_maker(pc, tmp_path, cfg):  # noqa: F811
@@ -112,6 +121,17 @@ def test_the_exchange_installs_the_build_setup_llama_would(pc, tmp_path, cfg,  #
     assert (update["reprovision"], update["backend"], update["target"]) == (True, "cuda", target)
 
 
+def test_an_update_does_not_move_to_the_graphics_of_the_processor_beside_a_card(
+        pc, tmp_path, cfg):  # noqa: F811
+    inst, staged = _tree(tmp_path / "inst"), _tree(tmp_path / "s")
+    _provision(inst, "amd-rocm", "b1355-cpu-b11908")
+    pc(RTX, RYZEN, archs=["gfx1036"])
+    assert updater_runtime.plan(staged, inst, updating=True)["backend"] == "cuda"
+    assert updater_runtime.plan(staged, inst)["backend"] == "hip"
+    pc(RYZEN, archs=["gfx1036"])
+    assert updater_runtime.plan(staged, inst, updating=True)["backend"] == "hip"
+
+
 def test_who_follows_the_newest_build_keeps_the_runtime_in_an_update(pc, tmp_path, cfg,  # noqa: F811
                                                                      monkeypatch):
     pc(RTX)
@@ -121,7 +141,7 @@ def test_who_follows_the_newest_build_keeps_the_runtime_in_an_update(pc, tmp_pat
     _provision(inst, "amd-rocm", "b1349-cpu-b11719")
     staged = _tree(tmp_path / "s")
     update = updater_runtime.plan(staged, inst, updating=True)
-    assert (update["backend"], update["away"], "replaces" in update) == ("amd-rocm", True, False)
+    assert (update["backend"], update["away"], "replaces" in update) == ("amd-rocm", "cuda", False)
     updater_runtime._record_kept(_lib(inst), "amd-rocm", update["current"], update["target"],
                                  updater_runtime.NO_CARD)
     assert updater_runtime.plan(staged, inst)["reprovision"] is False
@@ -138,6 +158,33 @@ def test_a_start_leaves_what_an_update_kept_for_a_card_that_was_away(pc, tmp_pat
     assert updater_runtime.plan(_tree(tmp_path / "s"), inst)["reprovision"] is again
 
 
+def test_an_update_with_the_card_back_brings_the_kept_runtime_up_to_date(pc, tmp_path,
+                                                                         cfg):  # noqa: F811
+    pc(RTX)
+    inst, staged = _tree(tmp_path / "inst"), _tree(tmp_path / "s")
+    _provision(inst, "cuda", "b11757")
+    updater_runtime._record_kept(_lib(inst), "cuda", "b11757", "b11928", updater_runtime.NO_CARD)
+    assert updater_runtime.plan(staged, inst)["reprovision"] is False
+    assert updater_runtime.plan(staged, inst, updating=True)["reprovision"] is True
+
+
+def test_the_whole_preparation_of_an_update_asks_about_the_cards(pc, tmp_path, cfg,  # noqa: F811
+                                                                 monkeypatch):
+    from localm import updater, updater_components
+    pc(RX, archs=["gfx1201"])
+    inst = _tree(tmp_path / "inst")
+    _provision(inst, "cuda", "b11757")
+    monkeypatch.setattr(updater_components, "plan", lambda *a, **kw: [
+        {"name": n, "update": False, "note": None}
+        for n in ("pytorch", "sdcpp", "koboldcpp", "comfyui", "uv")])
+    monkeypatch.setattr(updater, "_deps_env", lambda root: {})
+    monkeypatch.setattr(updater_runtime, "_runtime_loads", lambda *a: (False, "no device"))
+    monkeypatch.setattr(update_prepare, "_prepare_runtime",
+                        lambda root, update_id, plan, out, say: plan)
+    (plan,) = update_prepare._prepare(inst, "0" * 32, "uv", lambda line: None)["parts"]
+    assert (plan["backend"], plan["replaces"]) == ("amd-rocm", "cuda")
+
+
 def test_no_load_test_is_made_when_the_update_brings_no_runtime(pc, tmp_path, cfg,  # noqa: F811
                                                                 monkeypatch):
     pc(UHD)
@@ -147,17 +194,20 @@ def test_no_load_test_is_made_when_the_update_brings_no_runtime(pc, tmp_path, cf
     assert update_prepare._runtime_plan(_tree(tmp_path / "s"), inst)["reprovision"] is False
 
 
+@pytest.mark.parametrize("card", [RTX, UHD])
 @pytest.mark.parametrize("finds_a_device", [True, False])
 def test_a_build_that_finds_a_device_is_not_exchanged(pc, tmp_path, cfg, monkeypatch,  # noqa: F811
-                                                      finds_a_device):
-    pc(RTX)
+                                                      finds_a_device, card):
+    pc(card)
     inst, staged = _tree(tmp_path / "inst"), _tree(tmp_path / "s")
     _provision(inst, "hip", "b11757")
     asked = []
     monkeypatch.setattr(updater_runtime, "_runtime_loads", lambda lib, backend, module: (
         asked.append((lib, backend)) or finds_a_device, ""))
     plan = update_prepare._runtime_plan(staged, inst)
-    assert plan["backend"] == ("hip" if finds_a_device else "cuda")
+    changed = plan.get("replaces") or plan.get("away")
+    assert plan["reprovision"] and changed == (None if finds_a_device else "hip")
+    assert plan["backend"] == ("cuda" if card == RTX and not finds_a_device else "hip")
     assert asked == [(_lib(inst), "hip")]
 
 
@@ -191,7 +241,7 @@ def _plan(**kw):
 
 
 def test_an_update_leaves_the_runtime_of_a_card_that_is_away(prepare):
-    part, out, fetched = prepare(_plan(away=True), {"cpu": True, "cuda": False})
+    part, out, fetched = prepare(_plan(away="cuda"), {"cpu": True, "cuda": False})
     assert part is None and fetched == []
     assert out["kept"] == [{"backend": "cuda", "kept": "b1", "target": "b2",
                             "why": "no graphics card it can use is in this PC now"}]
@@ -199,9 +249,17 @@ def test_an_update_leaves_the_runtime_of_a_card_that_is_away(prepare):
                             "now. When the card is back: localm setup-llama --backend cuda --force"]
 
 
-def test_an_update_whose_new_and_old_runtime_do_not_load_is_still_refused(prepare):
+def test_an_update_names_the_build_for_the_card_that_is_here(prepare):
+    _part, out, _fetched = prepare(_plan(away="vulkan"), {"cpu": True})
+    assert out["notes"][0].endswith(
+        "For the card that is here: localm setup-llama --backend vulkan --force")
+
+
+@pytest.mark.parametrize("plan", [
+    {"away": "cuda"}, {"backend": "vulkan", "replaces": "cuda", "foreign": "b3"}])
+def test_an_update_whose_new_and_old_runtime_do_not_load_is_still_refused(prepare, plan):
     with pytest.raises(update_prepare.PrepareFailed):
-        prepare(_plan(away=True), {"cpu": False, "cuda": False})
+        prepare(_plan(**plan), {"cpu": False, "cuda": False})
 
 
 def test_an_update_says_that_it_exchanged_the_runtime(prepare, monkeypatch):
@@ -216,7 +274,7 @@ def test_an_update_says_that_it_exchanged_the_runtime(prepare, monkeypatch):
 
 def test_a_fitting_build_that_does_not_work_leaves_the_installed_one(prepare):
     plan = _plan(backend="vulkan", target="b2", replaces="cuda", foreign="b3")
-    part, out, fetched = prepare(plan, {"vulkan": False})
+    part, out, fetched = prepare(plan, {"cpu": True})
     assert part is None and fetched[0][:3] == ["setup-llama", "--backend", "vulkan"]
     assert out["kept"][0]["backend"] == "cuda" and out["kept"][0]["target"] == "b3"
     assert out["notes"] == ["kept the cuda runtime b1: this release's vulkan b2 did not work "
@@ -251,6 +309,8 @@ AGAIN = "--reinstall-package=torch --reinstall-package=torchvision"
 
 
 @pytest.mark.parametrize("backend, names, caps, installed, replaced", [
+    ("cuda", [RTX, RYZEN], [(8, 9)], "rocm7.13.0", True),
+    ("cuda", [RTX, UHD], [(8, 9)], "xpu", True),
     ("cuda", [RTX], [(8, 9)], "rocm7.13.0", True),
     ("cuda", [RTX], [(8, 9)], "cpu", True),
     ("cuda", [RTX], [(12, 0)], "cu126", True),

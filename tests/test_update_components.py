@@ -540,10 +540,12 @@ def _cuda_torch_install(tmp_path, torch_version):
 def test_pytorch_wheel_line_setup_installs_is_moved_to_the_releases_line(
         tmp_path, home, monkeypatch):
     inst, staged = _cuda_torch_install(tmp_path, "2.9.0+cu126")
-    monkeypatch.setattr(uc, "torch_args",
-                        lambda *a: "torch torchvision --torch-backend=cu130")
+    asked = []
+    monkeypatch.setattr(uc, "torch_args", lambda *a: (
+        asked.append(a) or "torch torchvision --torch-backend=cu130"))
     p = _plans(staged, inst)["pytorch"]
     assert p["update"] and "wants the cu130 build" in p["note"]
+    assert asked[-1][1:] == ("cuda", inst / ".venv")
     assert p["items"][0] == ["pip", "install", "-p", ".venv", "torch", "torchvision",
                              "--torch-backend=cu130"]
 

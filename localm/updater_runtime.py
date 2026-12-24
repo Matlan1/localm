@@ -206,8 +206,8 @@ def plan(staged_root, installed_root, *, updating: bool = False) -> dict:
     ``setup_llama.kernel_packs_missing``). With *updating* (an update the user started)
     it is also True for a build no graphics card of this machine can use: ``backend`` is
     then the fitting one, ``replaces`` the installed one and ``foreign`` its target.
-    ``away`` True says that there is no other card or build to change to
-    (``setup_llama.foreign_build``).
+    ``away`` names the backend to install by hand when there is no other card to change
+    to, or the build to change to is not known (``setup_llama.foreign_build``).
     ``note`` is a one-line, user-facing
     sentence for the update summary, or None. Never raises: a failure to read the marker or the
     configuration answers ``reprovision`` False with a note saying so."""
@@ -229,7 +229,10 @@ def plan(staged_root, installed_root, *, updating: bool = False) -> dict:
                 out["note"] = ("kept the llama.cpp build you installed yourself (--from or "
                                f"--url); this release ships {release_build}")
             return out
-        replaced, installed = sl.replacement_backend(backend), backend
+        foreign = (sl.foreign_build(backend) if updating and runtime_target(
+            backend, pin=sl.pinned_tag(), tracking=sl.tracks_latest())[1] == "release" else "")
+        separate = foreign and foreign != sl.CARD_AWAY
+        replaced, installed = "" if separate else sl.replacement_backend(backend), backend
         if replaced:
             backend, release_build = replaced, release_tag_here(pins, sl)
         pin = sl.pinned_tag()
@@ -250,11 +253,10 @@ def plan(staged_root, installed_root, *, updating: bool = False) -> dict:
                        note=(f"moves the runtime from {installed} to {backend}: the "
                              f"{installed} build has no kernels for this GPU"))
             return out
-        foreign = sl.foreign_build(backend) if updating and source == "release" else ""
-        if foreign and foreign != sl.CARD_AWAY and _exchange(out, foreign, sl, runtime_target):
+        if separate and _exchange(out, foreign, sl, runtime_target):
             return out
         if foreign:
-            out["away"] = True
+            out["away"] = foreign if separate else backend
         moved = sl.moved_card(lib, backend)
         if moved and source == "release" and target:
             out["reprovision"] = True
@@ -286,7 +288,8 @@ def plan(staged_root, installed_root, *, updating: bool = False) -> dict:
             return out
         kept = kept_runtime(lib)
         if (kept is not None and kept["backend"] == backend and kept["target"] == target
-                and kept["kept"] == current and (current != target or kept["why"] == NO_CARD)):
+                and kept["kept"] == current and (current != target or kept["why"] == NO_CARD)
+                and not (updating and kept["why"] == NO_CARD)):
             out["note"] = (f"kept the {backend} runtime {current}: this release's {target} did "
                            f"not work here ({kept['why']}); to try it again: "
                            f"{_manual_command(backend)}")
