@@ -15,7 +15,8 @@ import { fitTable } from "../app/table-fit.js";
 import { refreshModels, scanMarkShown, setScanMarkSettings, showKeyGate, switchModel, toastLoadFailure, toastLoadResult } from "../app/models-sidebar.js";
 import { deleteInterrupted, findInterrupted, interruptedState, loadInterrupted, onInterruptedChange, renderInterrupted, setResumeHandler, startResume } from "../app/interrupted-pulls.js";
 import { PLAIN_RELOAD_KEYS, backendOverrideNote, caps, capsLoaded, refreshBackendInfo, refreshPerfEstimate, reloadWithToasts } from "../app/settings-perf.js";
-import { pageText } from "../app/remedies.js";
+import { mayDo, pageText } from "../app/remedies.js";
+import { onSetupCard, setupCardUpdateLine } from "../app/setup-card.js";
 
 /* ================================================================ */
 /*  Models page                                                      */
@@ -2694,6 +2695,15 @@ document.addEventListener("localm:language", () => {
   }
 });
 
+/** The line about the graphics card below an update that is offered. */
+function _drawUpdateCardLine() {
+  $("update-card-line")?.remove();
+  const line = el("div", "sub", setupCardUpdateLine());
+  line.id = "update-card-line";
+  if (line.textContent && $("update-apply")?.hidden === false) $("update-status")?.after(line);
+}
+for (const again of [onSetupCard, onLanguageReload]) again(() => { _drawUpdateCardLine(); _renderVersionInfo(); });
+
 // Updates: a check-only auto-surface (a throttled startup check in app.js calls
 // __localmUpdateCheck) plus an explicit "Update now". The apply runs only on
 // that click; the server rolls back and reports on failure.
@@ -2735,6 +2745,7 @@ export async function updateCheck() {
     if (out) out.hidden = false;
     showInlineError(out, t("settings.update.checkFailed", { message: e.message }));
   } finally {
+    _drawUpdateCardLine();
     setBusy(checkBtn, false);
   }
 }
@@ -2827,6 +2838,7 @@ function _renderVersionInfo() {
   if (rel.published_at) lines.push(t("settings.update.versionPublished", { date: String(rel.published_at).slice(0, 10) }));
   if (!rel.installable) lines.push(t("settings.update.versionNotInstallable", { reason: rel.reason || "" }));
   for (const w of rel.warnings || []) lines.push(w);
+  if (rel.installable && rel.direction !== "older" && setupCardUpdateLine()) lines.push(setupCardUpdateLine());
   info.textContent = lines.join(" · ");
 }
 
@@ -3079,7 +3091,8 @@ export async function updatePartsCheck() {
     const d = await r.json().catch(() => ({}));
     const steps = (r.ok && d.last_steps) || [];
     const differs = r.ok && d.consistent === false;
-    if (!differs && !steps.length) { block.hidden = true; return; }
+    const kept = r.ok && d.runtime_to_update;
+    if (!differs && !steps.length && !kept) { block.hidden = true; return; }
     block.hidden = false;
     const item = (text) => {
       const li = document.createElement("li");
@@ -3090,14 +3103,31 @@ export async function updatePartsCheck() {
       if ($(id)) $(id).hidden = !differs;
     }
     if (list) list.replaceChildren(...(differs ? d.problems || [] : []).map(item));
-    if ($("update-parts-steps-head")) $("update-parts-steps-head").hidden = !steps.length;
-    if ($("update-parts-steps")) $("update-parts-steps").replaceChildren(...steps.map((s) => item(s.note)));
+    const notes = steps.map((s) => pageText(s.note));
+    const away = kept && t("said.runtimeCardAway", { backend: kept.backend, name: kept.build });
+    if (away && !notes.some((note) => note.includes(away))) notes.push(`${away} ${t("said.runtimeCardBack")}`);
+    if ($("update-parts-steps-head")) $("update-parts-steps-head").hidden = !notes.length;
+    if ($("update-parts-steps")) $("update-parts-steps").replaceChildren(...notes.map(item));
+    if (kept && mayDo("settings")) $("update-parts-steps")?.appendChild(_updateKeptRuntime(kept.backend));
   } catch (e) {
     block.hidden = true;
     console.warn("could not read the installed parts:", e);
   }
 }
 window.__localmPartsCheck = updatePartsCheck;
+onLanguageReload(() => { if ($("app-parts-block")?.hidden === false) updatePartsCheck(); });
+
+/** The button that updates the *backend* runtime an update kept. */
+function _updateKeptRuntime(backend) {
+  const btn = el("button", "btn-secondary", t("settings.parts.updateRuntime"));
+  btn.onclick = async () => {
+    btn.disabled = true;
+    $("runtime-update-status")?.scrollIntoView?.({ block: "center" });
+    await runtimeProvision(backend, "");
+    await updatePartsCheck();
+  };
+  return btn;
+}
 
 export async function updateRepair() {
   const out = $("update-repair-status"), btn = $("update-repair");

@@ -164,6 +164,21 @@ def test_a_start_says_why_the_runtime_was_kept(pc, tmp_path, cfg):  # noqa: F811
         "once the card is back: localm setup-llama --backend cuda --force")
 
 
+@pytest.mark.parametrize("cards, installed, why, offered", [
+    ((RTX,), "b11757", updater_runtime.NO_CARD, True), ((UHD,), "b11757", updater_runtime.NO_CARD, False),
+    ((RX,), "b11757", updater_runtime.NO_CARD, False), ((), "b11757", updater_runtime.NO_CARD, False),
+    ((RTX,), "b11928", updater_runtime.NO_CARD, False), ((RTX,), "b11757", "no device", False)])
+def test_a_kept_runtime_can_be_updated_once_its_card_is_back(pc, tmp_path, cfg, cards,  # noqa: F811
+                                                             installed, why, offered):
+    from localm import updater_parts
+    pc(*cards)
+    inst = _tree(tmp_path / "inst")
+    _provision(inst, "cuda", installed)
+    updater_runtime._record_kept(_lib(inst), "cuda", "b11757", "b11928", why)
+    assert updater_parts.installed_parts(inst)["runtime_to_update"] == (
+        {"backend": "cuda", "build": "b11757"} if offered else None)
+
+
 @pytest.mark.parametrize("why, again", [(updater_runtime.NO_CARD, False), ("no device", True)])
 def test_a_start_leaves_what_an_update_kept_for_a_card_that_was_away(pc, tmp_path, cfg,  # noqa: F811
                                                                      monkeypatch, why, again):
