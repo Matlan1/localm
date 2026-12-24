@@ -311,15 +311,15 @@ CORE_FIELDS: list = [
     SettingField("gguf_unpin_host_weights", Widget.TOGGLE,
                  "Keep host weights unpinned",
                  "Stops the GPU driver pinning host-held weights. Turn on if "
-                 "loading a large model freezes the desktop. Costs several "
-                 "times slower prompt processing, not generation speed (see "
-                 "the GPU setup guide).",
+                 "loading a large model freezes the desktop. Prompts are then "
+                 "read several times slower; replies stay as fast (see the GPU "
+                 "setup guide).",
                  group="Engine", applies=Applies.NEXT_LOAD, tier=Tier.CONFIG_WRITE),
     SettingField("mtp_enabled", Widget.TOGGLE, "Multi-Token Prediction (MTP)",
                  "Speculative drafting on MTP/next-n-head models. Applies only "
-                 "while Speculative drafting is Inherit. Off by default: speeds "
-                 "some models up, slows others; LocaLM pauses it where it "
-                 "measures it slower.",
+                 "while Speculative drafting is \"Like the MTP switch\". Off by "
+                 "default: speeds some models up, slows others; LocaLM pauses it "
+                 "where slower.",
                  group="Engine", applies=Applies.NEXT_LOAD, tier=Tier.CONFIG_WRITE),
     SettingField("mtp_draft_tokens", Widget.NUMBER, "MTP draft tokens",
                  "Tokens MTP proposes per step when it is on. More pays off "
@@ -336,8 +336,8 @@ CORE_FIELDS: list = [
                  "costs pay better. Models with recurrent layers use at most 4.",
                  group="Engine", applies=Applies.NEXT_LOAD, min=1, max=16, tier=Tier.CONFIG_WRITE),
     SettingField("spec_draft_model", Widget.TEXT, "Draft model",
-                 "For Speculative drafting = draft: a smaller model with the "
-                 "same vocabulary, by name or GGUF path.",
+                 "For \"A smaller model\" (draft) under Speculative drafting: a "
+                 "smaller model with the same vocabulary, by name or GGUF path.",
                  group="Engine", applies=Applies.NEXT_LOAD, tier=Tier.OWNER),
     SettingField("parallel_slots", Widget.SELECT, "Parallel requests",
                  "How many chat requests one GGUF model answers at once; they share its context "
@@ -403,8 +403,8 @@ CORE_FIELDS: list = [
     # _validate_one - a Widget.NUMBER field whose default is None derives
     # want_int=False and would store a cap of 2 as 2.0.
     SettingField("max_resident_models", Widget.HIDDEN, "Max resident models",
-                 "Most models kept loaded at once. Blank lets free VRAM decide (a model "
-                 "loads alongside the others only when it provably fits). 1 keeps one "
+                 "How many models stay loaded at once. Blank lets free VRAM decide (a model "
+                 "loads alongside others only when it provably fits). 1 keeps one "
                  "model only when Unload other models to make room is always.",
                  group="Engine", applies=Applies.NEXT_LOAD, min=1, tier=Tier.CONFIG_WRITE),
     # HIDDEN: rendered by a "Pinned models" text input beside the one above
@@ -964,7 +964,7 @@ CORE_FIELDS: list = [
                  "Scanning, details, the API and load warnings or refusals stay as they are.",
                  group="Models", tier=Tier.CONFIG_WRITE),
     SettingField("models_show_unsafe_flag", Widget.TOGGLE,
-                 "Show models flagged unsafe",
+                 "Always mark unsafe files",
                  "With Show model scan marks off, still flag unsafe files in model lists. Off shows nothing "
                  "about the scan in any list. Load warnings and refusals stay as they are.",
                  group="Models", tier=Tier.CONFIG_WRITE),
@@ -1153,9 +1153,9 @@ CORE_FIELDS: list = [
     # `--forget-episodes`.
     SettingField("coder_episodic_memory", Widget.TOGGLE,
                  "Coder episodic memory",
-                 "Recall lessons from past sessions on a project and distil each "
-                 "finished session into a new one (one extra model call if it changed "
-                 "files or failed). Applies to new sessions.",
+                 "Recalls lessons from past sessions on a project. A session that changed "
+                 "files or failed leaves a new one when it ends (one extra model call, never "
+                 "in privacy mode). Applies to new sessions.",
                  group="Coder", owner="coder", tier=Tier.CONFIG_WRITE),
     # admin_only: an INJECTION-HARDENING control, so a non-owner turning it off
     # would re-open the indirect-prompt-injection boundary for the OWNER's coder.
@@ -2397,14 +2397,15 @@ MEDIA_PLUGIN_FIELDS: list = [
                options=["auto", "cpu", "vulkan", "cuda", "rocm", "metal"],
                plugins=_NATIVE, default="auto"),
     MediaField("native_steps", ("native", "steps"), "", Widget.TEXT, "Native sampling steps",
-               "Blank uses the steps of a model localm offers for download, else those "
-               "recommended for the model's family, else stable-diffusion.cpp's default.",
+               "Blank: a model that localm offers for download runs with its own number of "
+               "steps, any other with the number recommended for its family, else with "
+               "stable-diffusion.cpp's default.",
                plugins=_NATIVE),
     MediaField("native_cfg_scale", ("native", "cfg_scale"), "", Widget.TEXT,
                "Native CFG scale",
-               "Blank uses the CFG scale of a model localm offers for download, else the "
-               "one recommended for the model's family, else stable-diffusion.cpp's "
-               "default (7.0).",
+               "Blank: a model that localm offers for download runs with its own CFG scale, "
+               "any other with the one recommended for its family, else with "
+               "stable-diffusion.cpp's default (7.0).",
                plugins=_NATIVE),
     MediaField("native_flow_shift", ("native", "flow_shift"), "", Widget.TEXT,
                "Native flow shift",

@@ -7,6 +7,7 @@ confirm prompt, scope resolution, and the per-write project map update. Mixed in
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import itertools
 import json
 import os
@@ -41,7 +42,7 @@ from .. import data_guard, shell_guard
 from ..providers import in_payers_environment
 from ..parser import ToolCall
 from ..run_end import reason
-from ..testresults import FAILED, NONE, UNSURE
+from ..testresults import FAILED, NONE, NOT_BUILT, UNSURE
 from ..testcalls import (
     PASSED, RunnerCall, cut_off_before, all_skipped, may_run_tests, never_started, not_begun, only_tests,
     runner_call, verdict)
@@ -237,6 +238,9 @@ def read_test_run(tool: str, command: str, result, cwd=None) -> Optional[dict]:
         return None
     if result.tests_state == FAILED:
         return {"state": "failed", "detail": "the project's build lets failing tests pass"}
+    if result.tests_state == NOT_BUILT and tool != "run_tests":
+        part = "a part of " if (result.shown or "").startswith("A part") else ""
+        return {"state": "failed", "detail": f"{part}the code does not compile"}
     if result.tests_state == UNSURE:
         return {"state": "unknown", "detail": "the output does not show whether tests passed"}
     if tool == "run_tests":
@@ -473,6 +477,16 @@ _MAX_CHOICES_PER_REPLY = 8
 _MAX_SETTLED_KEPT = 64
 
 
+def _written_text(args) -> str:
+    """The texts among the arguments of a call that writes a file, without the text it
+    replaces."""
+    if isinstance(args, dict):
+        args = [v for k, v in args.items() if k not in ("old", "old_str", "path")]
+    if isinstance(args, list):
+        return "\n".join(map(_written_text, args))
+    return args if isinstance(args, str) else ""
+
+
 class _ExecutionMixin:
     if TYPE_CHECKING:
         # Set by Agent (core.py), which this class is mixed into.
@@ -482,7 +496,7 @@ class _ExecutionMixin:
         _last_test_run: Optional[dict]
         _tests_not_begun: str
         _hook_objections: Any
-        _no_run_order: str
+        _no_run_order: Any
         _refused_tests: dict
         _last_test_run_at: float
         _test_jobs_read: set[str]
@@ -504,6 +518,7 @@ class _ExecutionMixin:
         always_confirm: set
         confirm_handler: Any
         may_choose_search: bool
+        schedules: Any
         _search_lock: Any
         _project_map: Any
         patch_mode: bool
@@ -1519,6 +1534,12 @@ class _ExecutionMixin:
                                   f"({refusal.rule})",
                                  because("blocked"))
                 return result
+            instead = self.schedules and self.schedules.instead_of(
+                call.args.get("command") if isinstance(call.args, dict) else None)
+            if instead:
+                self._step_ended(call, NOT_RUN, "not run: LocaLM schedules jobs itself",
+                                 because("schedules_itself"))
+                return ToolResult.error(instead)
 
         # A call reaching localm's own data (data_hit) needs an explicit approval
         # of this exact call, under auto_approve too.
@@ -1884,7 +1905,7 @@ class _ExecutionMixin:
         if call.name in _TODO_TOOLS or call.name in _SKILL_STATE_TOOLS \
                 or call.name in _PROJECT_MAP_TOOLS \
                 or call.name in _BROWSER_TOOLS \
-                or call.name == "search_tools":
+                or call.name in ("search_tools", "schedule_job"):
             args["_session"] = self
         # search_replace, the git reads and the diagnosed file tools are told
         # whether this session is restricted. Injected after the copy, so a model-supplied "_restricted"
@@ -1999,6 +2020,11 @@ class _ExecutionMixin:
 
         self._post_tool_success(call, result, snapshots)
 
+        if self.schedules and result.ok and call.name in _MUTATING_TOOLS - {"run_shell"}:
+            hint = self.schedules.beside_file(_written_text(call.args))
+            if hint:
+                self._audit.notice("system_scheduler_in_file", hint)
+                result = dataclasses.replace(result, output=f"{result.output}\n\n{hint}")
         return result
 
     def _file_problem(self, path: Path) -> str:
@@ -2616,8 +2642,8 @@ class _ExecutionMixin:
         request to run nothing (``run_end.no_run_order``) refuses each of them, and
         a test run refused in this task refuses ``tests``."""
         from ..project_checks import NoRunOrder, refusal
-        if self._no_run_order and not (check == "lint" and "test" in self._no_run_order.lower()):
-            return NoRunOrder(self._no_run_order)
+        if self._no_run_order and not (check == "lint" and self._no_run_order.tests):
+            return NoRunOrder(self._no_run_order.words)
         if check == "tests" and self._root_agent()._refused_tests:
             return "a test run was refused in this task"
         return refusal(self, check, label, interactive)
@@ -2899,8 +2925,8 @@ class _ExecutionMixin:
             text, code = result.test_output or result.output or "", _RE_EXIT_CODE.search(result.output or "")
             if result.tests_state == NONE or typed and code and never_started(
                     typed, code.group(1), text, self.cwd):
-                if typed is not None and not typed.asks_only and not result.ok:
-                    self._tests_not_begun = not_begun(typed, text)
+                if typed is not None and not typed.asks_only and not result.ok or all_skipped(text):
+                    self._tests_not_begun = not_begun(typed, text) if typed else reason("skipped")
             elif not job and may_run_tests(command):
                 tests.record(call.name, args, {"state": "unknown"}, result.output or "", began=began)
             return

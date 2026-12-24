@@ -2865,7 +2865,7 @@ export async function buildMediaSection(form, fields) {
     }
     const actions = el("div", "actions");
     const save = el("button", "btn-primary settings-save",
-      t("settings.save.section", { name: t("settings.media.sharedHead") }));
+      t("settings.media.saveShared"));
     save.type = "button";
     save.onclick = () => savingState(save, () => saveSettingsSection("media", box));
     actions.appendChild(save);
@@ -2893,7 +2893,7 @@ export async function buildMediaSection(form, fields) {
       _settingsControls.push(ctrl);
       const actions = el("div", "actions");
       const save = el("button", "btn-primary settings-save",
-        t("settings.save.section", { name: t("settings.media.experimentalHead") }));
+        t("settings.media.saveExperimental"));
       save.type = "button";
       save.onclick = () => savingState(save, () => saveSettingsSection("media", box));
       actions.appendChild(save);

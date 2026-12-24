@@ -217,7 +217,7 @@ test("pulling a CivitAI file prefills civitai:<version>:<file> into the Add box"
   const filesBtn = [...row.querySelectorAll("button")].find((b) => b.textContent === "files");
   filesBtn.click();
   await new Promise((r) => setTimeout(r, 0));
-  const pullBtn = [...row.querySelectorAll("button")].find((b) => b.textContent === "pull");
+  const pullBtn = [...row.querySelectorAll("button")].find((b) => b.textContent === "choose");
   pullBtn.click();
 
   assert.equal(window.document.getElementById("pull-spec").value, "civitai:135867:99264");

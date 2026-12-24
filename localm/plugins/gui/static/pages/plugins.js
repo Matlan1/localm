@@ -206,6 +206,19 @@ export function _catalogBtn(action, name, cls, label, title = name) {
   return b;
 }
 
+/** What a plugin action did, as a sentence, with the note the server sent along. */
+function actionDone(action, name, data) {
+  const done = data.status === "up-to-date" ? "upToDate" : action;
+  return t("plugins.done." + done, { name }) + (data.note ? ` ${pageText(data.note)}` : "");
+}
+
+/** That a plugin action did not work and why, as a sentence, without the
+ *  "Install failed: " the server's own message starts with. */
+function actionFailed(action, name, message) {
+  return t("plugins.failed." + action,
+    { name, message: message.replace(/^(?:Install|Uninstall|Refresh|Enable|Disable) failed: /, "") });
+}
+
 // Install every plugin a given plugin requires but that is not yet installed.
 // Sequential; each result is toasted, then the catalog re-renders.
 export async function installRequirements(name, missing, btn = null) {
@@ -221,12 +234,12 @@ export async function installRequirements(name, missing, btn = null) {
                               { method: "POST", headers: authHeaders() });
         const d = await r.json().catch(() => ({}));
         if (!r.ok) {
-          toast(`install ${dep}: ${d.detail || "failed"}`, true);
+          toast(actionFailed("install", dep, d.detail || r.statusText), true);
         } else {
-          toast(`${dep}: ${d.status || "installed"}` + (d.note ? `. ${d.note}` : ""));
+          toast(actionDone("install", dep, d));
         }
       } catch (e) {
-        toast(`install ${dep} failed: ${e.message}`, true);
+        toast(actionFailed("install", dep, e.message), true);
       }
     }
   });
@@ -326,14 +339,14 @@ export function pluginCatalogAction(action, name, btn = null, title = name) {
         const msg = d.detail || (r.status === 404 ? t("plugins.error.noSuchPlugin")
                    : r.status === 409 ? t("plugins.error.notAllowed")
                    : t("plugins.error.failed"));
-        toast(`${action} ${title}: ${msg}`, true);
+        toast(actionFailed(action, title, msg), true);
         return;
       }
       // An install's note is the plugin's own on_install outcome (voice: the
       // speech model download, or why it did not start).
-      toast(`${title}: ${d.status || action}` + (d.note ? `. ${d.note}` : ""));
+      toast(actionDone(action, title, d));
     } catch (e) {
-      toast(`${action} ${title} failed: ${e.message}`, true);
+      toast(actionFailed(action, title, e.message), true);
       return;
     }
     // Re-derive from one place: the catalog table and the slash-hint cache.

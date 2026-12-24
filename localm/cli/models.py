@@ -449,7 +449,7 @@ def _run_spec_bench(model, label, arm, rounds, kinds=None):
         overriding = _spec_source_overriding("mtp") if label == "MTP" else None
         if overriding:
             how = (f"Speculative drafting is set to [cyan]{overriding}[/cyan], which "
-                   "takes precedence over the MTP toggle. Set it to mtp (or Inherit) "
+                   "takes precedence over the MTP toggle. Set it to mtp (or \"Like the MTP switch\") "
                    "in Settings > Model > Speculative drafting, or set "
                    "[cyan]spec_source[/cyan].")
         elif label == "MTP":
@@ -2572,15 +2572,15 @@ def config_cmd(key, value):
     """
     from rich.markup import escape
 
+    from localm.coder_started import stop_unasked_change
     from localm.config import ConfigUnreadable
     from localm.model_source_credentials import CREDENTIAL_KEYS, set_credentials
     from localm.sampler_values import SAVED_DEFAULTS
     from localm.settings_schema import validate_update
 
-    from .keys import stop_unasked_coder_change
     from .samplers import saved_note
     if value is not None or key in CREDENTIAL_KEYS:
-        stop_unasked_coder_change()
+        stop_unasked_change()
     # Tokens and API keys are not config.json keys (see settings_schema.py's
     # comment above their SettingField entries): route them to their own
     # owner-only file instead of validate_update/update_config, and never echo

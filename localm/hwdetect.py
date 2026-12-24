@@ -728,6 +728,23 @@ def amd_torch_family(det: Detection | None = None) -> str:
     return amd_family(d)
 
 
+def amd_torch_built_for(site: Path) -> str:
+    """The family of AMD cards ("gfx120x") the PyTorch in *site* was built for, "" when it
+    does not say. Packages of two families have the same version; the package ``rocm`` names
+    its family in ``Requires-Dist: rocm-sdk-libraries-gfx120X-all==...; extra == "libraries"``."""
+    folders = {f.lower(): family for family, fam in AMD_ROCM_FAMILIES.items()
+               for f in (fam.win_torch, fam.linux_torch) if f}
+    for info in Path(site).glob("rocm-*.dist-info"):
+        try:
+            text = (info / "METADATA").read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        named = re.search(r"(?mi)^Requires-Dist: rocm-sdk-libraries-([\w-]+)", text)
+        if named:
+            return folders.get(named[1].lower(), "")
+    return ""
+
+
 def hip_kernel_chips() -> frozenset:
     """The chips AMD's ROCm kernels are pinned for in the newest ROCm release of
     ``hip_sdk._HIP_SDK_WHEELS``, the one the pinned Windows ``hip`` build uses."""

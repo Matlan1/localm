@@ -39,6 +39,7 @@ from .. import run_baseline as _run_baseline
 from ..hooks import Objections
 from ..session_tests import is_code
 from ..run_end import FINISHED, Facts, RunEnd, Said, changed_after_failing, decide, no_run_order, order_after, reason
+from ..run_end import NOT_FINISHED, TESTS_FAIL, named_order
 from .constants import (
     _ACTION_VERBS, _IMPERATIVE_LEADS, _IMPERATIVE_ONLY_VERBS, _MAX_NOCALL_ESCALATIONS, _MAX_TOOL_REPAIRS,
     _NON_FILE_SUFFIXES, _STATEMENT_LINKS, _STATEMENT_PARTICIPLES, _STATEMENT_PREDICATES,
@@ -161,7 +162,7 @@ _RE_WORKSPACE_NOUN = re.compile(
 def _names_a_path(text: str) -> bool:
     """True when *text* contains a token that is a file name with an extension
     or a path with a separator. A domain name (``github.com``), a version number
-    (``3.12``), an abbreviation (``e.g``) and a bare ellipsis are not paths."""
+    (``3.12``), an abbreviation (``e.g``, ``a.m``) and a bare ellipsis are not paths."""
     for token in _RE_PATH_TOKEN_SPLIT.split(text):
         token = token.rstrip(".,:;!?")
         if not token or "://" in token:
@@ -171,11 +172,19 @@ def _names_a_path(text: str) -> bool:
             ext = m.group(1)
             if (any(c.isalpha() for c in ext)
                     and ext.lower() not in _NON_FILE_SUFFIXES
-                    and token.lower() not in ("e.g", "i.e")):
+                    and token.lower() not in ("e.g", "i.e", "a.m", "p.m")):
                 return True
         if _RE_SEPARATED_PATH.fullmatch(token):
             return True
     return False
+
+
+def _file_names(text: str) -> set[str]:
+    """The names of the files with an extension that *text* names, in lower case and
+    without their folder."""
+    names = (re.split(r"[/\\]", token.rstrip(".,:;!?"))[-1].lower()
+             for token in _RE_PATH_TOKEN_SPLIT.split(text or ""))
+    return {name for name in names if _names_a_path(name)}
 
 
 def _is_question(text: str) -> bool:
@@ -933,6 +942,8 @@ class _LoopMixin:
 
         def changed_files(self) -> list[dict]: ...
         def created_and_deleted_files(self) -> list[str]: ...
+        def _created_files(self) -> list[str]: ...
+        schedules: Any
 
         def _call_llm(self, messages: list[dict], interactive: bool) -> str: ...
         def _is_context_overflow(self, error: Exception) -> bool: ...
@@ -1144,6 +1155,85 @@ class _LoopMixin:
         self._add_user_with_plan_note(message)
         return self._with_kept_report(self._loop(interactive=interactive))
 
+    def may_keep_fixing(self) -> bool:
+        """Whether the last run left tests that fail or did not finish and
+        :meth:`keep_fixing` can go on with it."""
+        end = self._run_end
+        return bool(end is not None and self.parent is None and (end.facts.red or end.facts.cut)
+                    and (end.end == TESTS_FAIL or end.end == NOT_FINISHED and self._broke_off == "the turn limit was reached")
+                    and not (self.plan_mode or self.restricted or self.dry_run or self.patch_mode))
+
+    def keep_fixing(self, *, interactive: bool = False) -> str:
+        """Go on with the task of the last run until its tests pass: its record, its
+        changed files and what the person refused stay, the turn limit and the fix
+        rounds are new. *interactive* is as for :meth:`run_task`. A run that raises
+        leaves the end of the last one as it was."""
+        self._no_run_order, last = named_order(self._no_run_order), (self._run_end, self._broke_off)
+        try:
+            return self._with_kept_report(self._loop(interactive=interactive, again=True))
+        except Exception:
+            self._run_end, self._broke_off = last
+            raise
+
+    def _go_on_from_last_run(self, st, again: bool) -> None:
+        """Keep *st*, what the running task has done so far; with *again* it starts with
+        what the last run did."""
+        for name in ("writes_at_start", "files_text_at_start", "possible_write", "tool_calls_made") if again else ():
+            setattr(st, name, getattr(self._run_state, name))
+        self._run_state = st
+
+    def _start_fixing(self, interactive: bool, st, again: bool = True) -> Optional[str]:
+        """The first step of :meth:`keep_fixing`, none without *again*: the failing tests
+        run again and the model is told what fails. Returns the answer of a run that ends
+        here (stopped, or nothing fails any more), else None."""
+        if not again:
+            return None
+        from ..failure_report import failing_ids
+        from ..session_tests import SessionRun, cut_short, keep_fixing_request, tests_feedback, unfinished_feedback
+        tests, told = self._session_tests, None
+        tests.fixing, last, self._typed_now = True, tests.last_run, self._last_user_request or ""
+        self._add_user(keep_fixing_request(self._last_user_request or ""))
+        if not cut_short(last):
+            tests.cut = None
+        before = tests.open_reds()
+        for red in before:
+            red.why, red.ended = "", None
+        self._feedback_joined = True
+        try:
+            if before:
+                st.verify_checked_at = -1
+                told = self._run_verify_gate("", interactive, st)
+                if not self._user_stopped:
+                    asked, st.asked_at = getattr(st, "asked_at", None), None
+                    told = self._run_session_tests_gate("", interactive, st) or told
+                    st.asked_at = st.asked_at or asked
+            checked = [] if told is None else [id(red) for red in tests.open_reds() if red.ended is not None]
+            cut_again = bool(told and tests.last_run is not last and cut_short(tests.last_run))
+            for red in tests.open_reds():
+                if red.ended is None and red.tool and not (red.why or cut_again or self._user_stopped):
+                    self._repeat_test_run(red, interactive)
+            if self._user_stopped:
+                return told[1] if told and told[0] else self._finish_answer("", interactive, st)[1]
+            if told is None and not tests.cut and not tests.open_reds():
+                self._emit("info", text="nothing fails any more")
+                return self._finish_answer("Nothing fails any more.", interactive, st)[1]
+            left = [red for red in tests.open_reds() if id(red) not in checked]
+            if left:
+                runs = [([red.command()], red.detail.removeprefix("exit "), red.text) for red in left]
+                self._add_gate_feedback("", tests_feedback(SessionRun(
+                    "failed", [red.command() for red in left], failed_runs=runs)) + tests.old_failures_note())
+            if tests.cut and not cut_again:
+                self._add_gate_feedback("", unfinished_feedback(SessionRun(
+                    "unfinished", [tests.cut.command()], output=tests.cut.text)))
+            tests.cut_told = bool(tests.cut)
+            if told is None:
+                self._fix_rounds(st, "session_tests_rounds").ask_again(
+                    frozenset().union(*(failing_ids(red.text) for red in left)))
+                st.asked_at, st.fix_attempts = self._work_done(), 1
+        finally:
+            self._feedback_joined = False
+        return None
+
     def chat(self, user_input: str, attachments: str = "", *,
              record_request: bool = True) -> str:
         """
@@ -1246,13 +1336,16 @@ class _LoopMixin:
         """Whether this session runs in privacy mode."""
         return self.mode == SessionMode.PRIVACY
 
-    def _start_run_record(self) -> None:
+    def _start_run_record(self, again: bool = False) -> None:
         """Start the record of a new run: how it ends, its test runs and what the
-        files were like before it."""
+        files were like before it. With *again* only how it ends: the run goes on
+        with the task of the last one."""
         self._broke_off = ""               # see _break_off
         self._run_end = None               # see _settle_end
         self._last_test_run = None         # no test run seen yet
         self._tests_not_begun = ""
+        if again:
+            return
         self._checks_refused = False
         self._files_at_task_start = {f["path"]: f["writes"]
                                      for f in self._written_files(keep_gone=True)}
@@ -1264,10 +1357,10 @@ class _LoopMixin:
         self._session_tests.reset()
 
     @in_payers_environment
-    def _loop(self, interactive: bool) -> str:
+    def _loop(self, interactive: bool, again: bool = False) -> str:
         """
         Agentic loop: call LLM → parse tool calls → execute → repeat.
-        Returns the final response text.
+        Returns the final response text. *again*: see :meth:`keep_fixing`.
         """
         # Record whether this session owns a terminal it can prompt on. A spawned
         # child always runs _loop(interactive=False).
@@ -1293,7 +1386,7 @@ class _LoopMixin:
         self._last_run_ok = True           # per-run: an earlier run's failure does not
                                            # label this run failed. _had_any_failure is
                                            # the session-wide flag, set in the finally.
-        self._start_run_record()
+        self._start_run_record(again)
         self._verify_unproven = ""
         self._last_verify_state = None     # per-run: this run is unverified until
                                            # its own gate says otherwise
@@ -1318,6 +1411,8 @@ class _LoopMixin:
         asker = self._turn_limit_asker_for(interactive)
         self.checks_unanswered = False
         budget_escalated = False           # uncertainty escalation fires at most once per task
+        if getattr(self, "schedules", None) is not None:
+            self.schedules.new_task(getattr(self, "_last_user_request", ""), self._created_files())
         # Per-task one-shot flags for the no-tool-calls handler: self-verification
         # and pre-done review fire once each, repair re-prompts are capped. Held on
         # a namespace so the helper can persist them across turns. The verify_*
@@ -1332,6 +1427,7 @@ class _LoopMixin:
                              nocall_response="", code_nudged=False, code_forced=False, code_reminded=0,
                              announce_nudged=False, verify_answer="",
                              possible_write=False, announced_step="",
+                             jobs_at_start=len(self._jobs_set_up()),
                              writes_at_start=self._write_total(),
                              files_at_start=self._files_at_task_start,
                              files_text_at_start=_run_baseline.snapshot(
@@ -1345,9 +1441,11 @@ class _LoopMixin:
                              unfounded_checked=False,
                              plan_submitted=False, plan_nudges=0,
                              declines_at_start=self._user_declines)
+        self._go_on_from_last_run(st, again)
 
         try:
-            while self._task_turns_left() or self._more_turns(asker):
+            ended = self._start_fixing(interactive, st, again)
+            while self._goes_on(ended, asker):
                 if self.stop_pending:
                     self._stop_requested = False
                     final_response = self._stopped_text()
@@ -1729,7 +1827,7 @@ class _LoopMixin:
                     break
 
             else:
-                final_response = self._end_at_turn_limit(interactive, st)
+                final_response = self._end_at_turn_limit(interactive, st, ended)
 
         except KeyboardInterrupt:
             if interactive and self._messages:
@@ -2597,6 +2695,10 @@ class _LoopMixin:
             return ask_on_terminal
         return self.turn_limit_asker
 
+    def _goes_on(self, ended: Optional[str], asker) -> bool:
+        """Whether the run takes another turn: it has not *ended* and has turns left."""
+        return ended is None and (self._task_turns_left() or self._more_turns(asker))
+
     def _more_turns(self, asker) -> bool:
         """At the turn limit: ask *asker* for more turns. True when the user
         gave the task more turns (the limit is raised, or lifted by an answer
@@ -2629,12 +2731,15 @@ class _LoopMixin:
             print_info(f"({note})")
         return True
 
-    def _end_at_turn_limit(self, interactive: bool, st) -> str:
-        """The final response of a task that stopped at its turn limit: the
+    def _end_at_turn_limit(self, interactive: bool, st, ended: Optional[str] = None) -> str:
+        """*ended* when the run has ended already, else the
+        final response of a task that stopped at its turn limit: the
         model's closing account (``_closing_summary``), then a user stop when
         the user stopped it there, a stop already pending, or else the
         ``[max_turns=N reached]`` failure with how to raise the limit."""
         from ..turn_limit import FOR_PARENT, STOP, raise_hint
+        if ended is not None:
+            return ended
         print_warning = _agent.print_warning
         limit = self._task_turn_cap or 0
         self._break_off("the turn limit was reached")
@@ -3016,7 +3121,7 @@ class _LoopMixin:
             self._session_tests.look()
         for red in reds:
             if (red.tool and not red.why and self._session_tests.moved(red.ended)
-                    and self._predone_checks_apply() and not self._user_stopped):
+                    and (self._predone_checks_apply() or self._session_tests.fixing) and not self._user_stopped):
                 self._repeat_test_run(red, interactive)
         ended = self._settle_end("", st)
         not_run += closing + ended
@@ -3081,8 +3186,10 @@ class _LoopMixin:
     def _unfinished_work_gate(self, response, request, interactive, st):
         """Hold back a final answer that leaves the requested work undone.
 
-        Three cases:
+        Four cases:
 
+        * the request asks for something regular, no job was set up, and the reply sends
+          the user to the system's own scheduler: the agent is told once which tool does it;
         * in a run nobody answers, a short question while a change is still owed:
           the agent is told once to find out for itself, and a second question
           stands as the answer;
@@ -3099,6 +3206,15 @@ class _LoopMixin:
         the final answer when the run ends with the case still open (it is then
         reported as not finished), or ``""``."""
         turns_left = self._task_turns_left() and not self.plan_mode
+        hint = (self.schedules.after_answer(response)
+                if turns_left and getattr(self, "schedules", None) is not None else None)
+        if hint:
+            self._audit.notice("system_scheduler_named",
+                               "the answer sends the user to the system's scheduler")
+            self._add_assistant(response)
+            self._add_user(hint)
+            self._emit("info", text="LocaLM schedules jobs itself - asking the agent to set one up")
+            return (False, "")
         if (self._change_still_owed(request, st) and _asks_a_question(response)
                 and turns_left and not interactive and self.confirm_handler is None
                 and not st.question_answered):
@@ -3201,8 +3317,9 @@ class _LoopMixin:
         in plan mode, and nothing that can write has run this task: no write
         the tracker saw, no unverified changed file, no patch-mode capture, no
         call :func:`_may_write_files` counts as a possible write, no dry-run
-        session (its writes are shown, never made) and no call the user refused
-        at an approval prompt (their answer stands)."""
+        session (its writes are shown, never made), no call the user refused
+        at an approval prompt (their answer stands) and no scheduled job set up
+        whose task names every file the request names (it does the work at its times)."""
         if self.plan_mode:
             return False
         if not {"write_file", "edit_file", "patch_file"} - self.disabled_tools:
@@ -3212,7 +3329,18 @@ class _LoopMixin:
         return not (self._write_total() > st.writes_at_start or self.patch_mode
                     or self.dry_run or st.possible_write
                     or bool(self._unverified_writes)
-                    or self._user_declines > st.declines_at_start)
+                    or self._user_declines > st.declines_at_start
+                    or self._scheduled_instead(request, st))
+
+    def _jobs_set_up(self) -> list:
+        """The tasks of the scheduled jobs this session set up."""
+        schedules = getattr(self, "schedules", None)
+        return schedules.set_up if schedules is not None else []
+
+    def _scheduled_instead(self, request: str, st) -> bool:
+        """True when a scheduled job set up in this task covers *request*."""
+        tasks = self._jobs_set_up()[getattr(st, "jobs_at_start", 0):]
+        return bool(tasks) and _file_names(request) <= _file_names(" ".join(tasks))
 
     def _tool_demanded(self, request: str, st) -> bool:
         """True when *request* names an available tool or tells the agent to
@@ -3475,11 +3603,14 @@ class _LoopMixin:
             elif attempts := getattr(st, "fix_attempts", 0):
                 said += f", after {attempts} attempt{'s' if attempts != 1 else ''} to fix it"
             red.append(Said(said, tests=sorted(run.names) or [run.label()], old=old, stale=stale))
-        passed = tests.passes()
+        passed, cut = tests.passes(), cut_short(tests.last_run)
+        if tests.fixing and tests.cut and not cut:
+            what = ", ".join(sorted(tests.cut.files)) or tests.cut.command()
+            cut = f"{what}, {cut_short((tests.cut.state, tests.cut.text))}"
         return Facts(self._broke_off, self._user_stopped, ", ".join(denied),
                      tuple(dict.fromkeys(red)),
                      tuple(sorted(tests.deleted() - set(self.created_and_deleted_files()))),
-                     cut_short(tests.last_run),
+                     cut,
                      getattr(st, "change_owed", False) and self._change_still_owed(
                          self._last_user_request or "", st),
                      passed, "" if passed else self._why_not_tested(changed),
@@ -3491,11 +3622,11 @@ class _LoopMixin:
         is code or the session's check passed and is no test run."""
         tests = self._session_tests
         if not any(map(is_code, changed)):
-            known = self._verify_unproven or (reason("order", self._no_run_order) if self._no_run_order
+            known = self._verify_unproven or (reason("order", self._no_run_order.words) if self._no_run_order
                                               else reason("checks") if self._checks_refused else "")
             return known if self._last_verify_state == "inconclusive" else ""
         if self._no_run_order:
-            return reason("order", self._no_run_order)
+            return reason("order", self._no_run_order.words)
         last = tests.last_run[0] if tests.last_run else ""
         if not last and self._last_verify_state == "passed" and not self._verify_unproven:
             return ""
@@ -3900,9 +4031,8 @@ class _LoopMixin:
                 failing_ids(output)):
             st.verify_retries += 1
             st.asked_at, st.fix_attempts = self._work_done(), st.verify_retries
-            self._add_assistant(response)
-            self._add_user(_verify.verify_feedback(cmd, code, output)
-                           + self._session_tests.old_failures_note())
+            self._add_gate_feedback(response, _verify.verify_feedback(cmd, code, output)
+                                    + self._session_tests.old_failures_note())
             msg = (f"verification failed (exit {code}); asking for a fix "
                    f"(round {st.verify_retries})")
             self._emit("info", text=msg)
@@ -3925,8 +4055,7 @@ class _LoopMixin:
         if getattr(st, "check_silence_told", False) or not self._task_turns_left():
             return self._end_failed_check(response, interactive, st)
         st.check_silence_told, st.asked_at = True, self._work_done()
-        self._add_assistant(response)
-        self._add_user(_verify.stopped_feedback(cmd, output))
+        self._add_gate_feedback(response, _verify.stopped_feedback(cmd, output))
         msg = f"verification: `{label}` {why}; telling the agent that this is no failure"
         self._emit("info", text=msg)
         if interactive:
@@ -4040,7 +4169,8 @@ class _LoopMixin:
         return (False, "")
 
     def _run_session_tests_gate(self, response, interactive, st):
-        """The pre-done check of a run that has no project check (``verify_cmd``):
+        """The pre-done check of a run that has no project check (``verify_cmd``), with
+        one only for the test files whose last run was localm's own and failed:
         the test files this run wrote, those that cover the files it changed and
         those whose last run failed run again with the language's own runner,
         when this task changed code or a test. A red result is fed back while the
@@ -4049,11 +4179,13 @@ class _LoopMixin:
 
         Returns None to go on, or the ``(should_break, final_response)`` pair
         ``_handle_no_tool_calls`` returns. Not run in plan mode, dry-run or patch
-        mode, in a restricted session, or when verification is off."""
-        if (self.verify_cmd is not None or self.verify_off or self.plan_mode
+        mode, in a restricted session, or when verification is off, unless the
+        person asked to keep fixing."""
+        tests = self._session_tests
+        own = {f for red in tests.open_reds() if not red.tool for f in red.failing}
+        if (self.verify_cmd is not None and not own or self.verify_off and not tests.fixing or self.plan_mode
                 or self.restricted or self.dry_run or self.patch_mode):
             return None
-        tests = self._session_tests
         if getattr(st, "session_tests_settled", False):
             return None
         if tests.start is None:
@@ -4070,7 +4202,7 @@ class _LoopMixin:
                 self._repeat_test_run(run, interactive)
         if self._user_stopped:
             return self._finish_answer(response, interactive, st)
-        files = tests.to_rerun()[1]
+        files = [f for f in tests.to_rerun()[1] if self.verify_cmd is None or f in own]
         repeated = {run.key for run in again}
         reds = [red for red in tests.open_reds() if red.tool and not tests.moved(red.ended)
                 and (red.failing or red.key in repeated)]
@@ -4086,6 +4218,8 @@ class _LoopMixin:
             self._report_not_checked(st, refusal, (
                 f"the tests of this run were not run: they run code the project "
                 f"controls and {refusal} - nothing was actually verified"))
+            for red in tests.open_reds():
+                red.why = red.why if red.tool else "it was not allowed"
             if not reds:
                 return None
         elif files:
@@ -4118,8 +4252,7 @@ class _LoopMixin:
             st.session_tests_settled = True
             if not getattr(st, "session_tests_cut_told", False) and self._task_turns_left():
                 st.session_tests_cut_told = True
-                self._add_assistant(response)
-                self._add_user(unfinished_feedback(outcome))
+                self._add_gate_feedback(response, unfinished_feedback(outcome))
                 msg = ("the tests of this run were stopped by the tool before they "
                        "finished: telling the agent it is a tool limit, not a failure")
                 self._emit("info", text=msg)
@@ -4144,8 +4277,7 @@ class _LoopMixin:
         if self._task_turns_left() and rounds.ask_again(failing):
             st.session_tests_retries = rounds.asked
             st.asked_at, st.fix_attempts = self._work_done(), rounds.asked
-            self._add_assistant(response)
-            self._add_user(tests_feedback(outcome) + tests.old_failures_note())
+            self._add_gate_feedback(response, tests_feedback(outcome) + tests.old_failures_note())
             msg = (f"the tests of this run failed; asking for a fix "
                    f"(round {rounds.asked}, {len(failing)} failing)")
             self._emit("info", text=msg)

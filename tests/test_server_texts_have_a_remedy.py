@@ -15,7 +15,11 @@ import pytest
 
 from localm import settings_schema
 from localm.config import NET_OFF_DOWNLOAD_REMEDY, NET_OFF_REMEDY, NET_OFF_UPDATE_REMEDY, net_off_lead
-from localm.setup_llama import download
+from localm.setup_llama import download, load_probe
+from localm.setup_llama.card_family import moved_card_note
+from localm.setup_llama.load_probe import _name_missing_dll
+from localm.updater_components import INTEL_TORCH_KEPT
+from localm.vc_runtime import describe_missing
 from tests.test_page_texts_name_no_command import CATALOGS, COMMANDS, STATIC, command_in
 from tests.test_settings_section_placement import GROUP_PLACEMENT, MEDIA_GROUP
 
@@ -61,7 +65,7 @@ def pattern(says, to="remedy"):
 
     src = re.sub(r"([.*+?^${}()|\[\]\\])", r"\\\1", says)
     src = re.sub(r"\\\{(\w+)\\\}", gap, src)
-    end = r"(?:\.(?!\w)|(?=[,;:)\]]|\s*(?:\n|\Z)))" if to else r"\.?(?!\w)"
+    end = r"(?:\.(?!\w)|(?=[,;)\]]|:(?![\\/\d])|\s*(?:\n|\Z)))" if to else r"\.?(?!\w)"
     src = re.sub(r"\s+", lambda _: r"\s+", src)
     return re.compile((src if to else re.sub(r"^\\s\+", lambda _: r"\s*", src)) + end)
 
@@ -71,6 +75,8 @@ PATTERNS = sorted(((says, pattern(says, remedy["to"])) for remedy in REMEDIES["l
 STARTS = [(says, pattern(says)) for start in REMEDIES["starts"] for says in start["says"]]
 CHECKS = [(says, pattern(says)) for check in REMEDIES["checks"] for says in check["says"]]
 UPDATES = [(says, pattern(says)) for reason in REMEDIES["updates"] for says in reason["says"]]
+LOAD = sorted(((says, pattern(says, part["to"])) for part in REMEDIES["load"] for says in part["says"]), key=lambda entry: -len(entry[0]))
+PARTS = sorted(((says, pattern(says, part["to"])) for part in REMEDIES["parts"] for says in part["says"]), key=lambda entry: -len(entry[0]))
 REASONS = [(says, pattern(says)) for reason in REMEDIES["reasons"] for says in reason["says"]]
 
 
@@ -329,15 +335,110 @@ def test_every_reason_of_a_failed_update_has_the_words_of_the_page():
     assert not raw, f"write these in static/app/remedies.js under updates: {raw}"
 
 
+#: What an update is about to do and what a repair did, which the card on the installed parts never
+#: shows, and the line about a runtime whose graphics card was away, which has its own words.
+RAW_PARTS = re.compile(r"^(?:updates|re-provisions) the |has no kernels for this GPU$|no graphics card it can use"
+                       r"|while localm restarts$|^the components are at this version's pins$")
+
+
+def test_every_line_of_the_installed_parts_has_the_words_of_the_page():
+    raw, seen = [], 0
+    for name in ("updater_parts.py", "updater_runtime.py", "updater_components.py", "cli/update_prepare.py",
+                 "update_mechanism/applier.py", "update_mechanism/job.py"):
+        source = (ROOT / "localm" / name).read_text(encoding="utf-8")
+        for node in ast.walk(ast.parse(source.replace("{_manual_command(backend)}", "localm setup-llama --backend vulkan --force"))):
+            found = []
+            if isinstance(node, ast.Call):
+                found += [k.value for k in node.keywords if k.arg == "note"]
+                if re.search(r"(?:problems|notes|notes'\]|skipped)\.append$", ast.unparse(node.func)):
+                    found += node.args
+                if ast.unparse(node.func) == "self._result":
+                    found += node.args[1:]
+                if ast.unparse(node.func) == "result.note":
+                    found += node.args[:1]
+            elif isinstance(node, ast.Assign) and ast.unparse(node.targets[0]).endswith("['note']"):
+                found.append(node.value)
+            for value in found:
+                versions = [v for v in (text_of(value, s) for s in ("vulkan", "b10355", "7")) if v and " " in v.strip()]
+                if not versions or RAW_PARTS.search(versions[0]):
+                    continue
+                seen += 1
+                left = []
+                for said in versions:
+                    said = re.sub(r"(?:managed )?(PyTorch|ComfyUI|llama\.cpp)(?: stack| runtime)?", r"\1", said)
+                    for start in (said, swapped(said)):
+                        for _, part in PARTS:
+                            start = part.sub("", start)
+                        left.append(swapped(start).replace("vulkan", ""))
+                if all(re.search(r"[a-z]{4}", said) for said in left):
+                    raw.append(f"{name}:{node.lineno}: {min(left, key=len)}")
+    kept = INTEL_TORCH_KEPT.format(build="2.9.1+xpu", card="AMD Radeon RX 7600").replace("managed ", "")
+    assert any(p.sub("", swapped(kept)).strip() == "" for _, p in PARTS), swapped(kept)
+    assert seen > 45
+    assert not raw, f"write these in static/app/remedies.js under parts: {raw}"
+
+
+#: What the loader's test says of a build, taken from the functions that return it.
+LOAD_FUNCTIONS = {"setup_llama/load_probe.py": ("_informative_error_line", "_name_missing_dll", "_name_missing_shared_lib", "_made",
+                                                "_native_loads_ok", "_native_gpu_loads_ok"),
+                  "updater_components.py": ("_verify", "stage_uv", "_update_uv", "finish_pending"),
+                  "updater_runtime.py": ("finish_pending",),
+                  "update_mechanism/packages.py": ("_look",),
+                  "update_mechanism/steps.py": ("put_back",),
+                  "update_mechanism/steps_packages.py": ("reinstall",),
+                  "update_mechanism/steps_update.py": ("put_back",)}
+#: The repair sentence behind them.
+SETUP_REPAIRS = "Run localm's setup again, which repairs that."
+
+
+def test_every_sentence_of_the_load_test_has_the_words_of_the_page():
+    raw, seen = [], 0
+    said = [describe_missing({"vcruntime140.dll": ["ggml.dll"], "vulkan-1.dll": ["ggml-vulkan.dll"]}),
+            _name_missing_dll("x: vcruntime140.dll is missing (the Microsoft Visual C++ runtime; needed by a.dll)"),
+            load_probe._ABI_REJECT_PREFIX, moved_card_note("amd-rocm", ("gfx120x", "gfx117x")), moved_card_note("cuda", ("x", "y"))]
+    for name, functions in LOAD_FUNCTIONS.items():
+        for fn in ast.walk(ast.parse((ROOT / "localm" / name).read_text(encoding="utf-8"))):
+            if not (isinstance(fn, ast.FunctionDef) and fn.name in functions):
+                continue
+            for node in ast.walk(fn):
+                value = node.value if isinstance(node, ast.Return) else None
+                if isinstance(node, ast.Assign) and ast.unparse(node.targets[0]) in ("problem", "repair"):
+                    value = node.value
+                if isinstance(node, ast.Call) and ast.unparse(node.func).endswith(".errors.append"):
+                    value = node.args[0]
+                if isinstance(node, ast.Raise) and isinstance(node.exc, ast.Call) and node.exc.args:
+                    value = node.exc.args[0]
+                options = [value]
+                while any(isinstance(one, ast.IfExp) for one in options):
+                    options = [part for one in options for part in ((one.body, one.orelse) if isinstance(one, ast.IfExp) else (one,))]
+                for one in value.elts if isinstance(value, ast.Tuple) else options:
+                    text = text_of(one, "vulkan") if one is not None else None
+                    if text and re.search(r" exited |files of it are lost", text):
+                        text = text_of(one, "7")
+                    if text and "installed again: " in text:
+                        text = text_of(one, "7 7")
+                    if text and " " in text.strip() and "C++ runtime) - vulkan" not in text:
+                        said.append(text)
+    for text in said:
+        seen += 1
+        left = text.replace(SETUP_REPAIRS, "")
+        for _, words in (*LOAD, *PARTS):
+            left = words.sub("", left)
+        if re.search(r"[a-z]{3}", re.sub(r"vulkan|https?://\S+", "", left)):
+            raw.append(left)
+    assert seen > 12
+    assert not raw, f"write these in static/app/remedies.js under load: {raw}"
+
+
 @pytest.mark.parametrize("lang", sorted(CATALOGS))
 def test_every_remedy_has_its_words(lang):
     keys = {r["to"] for r in REMEDIES["list"] if r["to"]} | {"remedy.packagesElsewhere", "loadNotice.askOwner", "why.other"}
-    keys |= {start["to"] for start in REMEDIES["starts"] + REMEDIES["checks"] + REMEDIES["reasons"] + REMEDIES["updates"]}
+    keys |= {start["to"] for start in REMEDIES["starts"] + REMEDIES["checks"] + REMEDIES["reasons"] + REMEDIES["updates"] + REMEDIES["parts"] + REMEDIES["load"] if start["to"]}
     keys |= {"settings.field." + re.sub(r"_(\w)", lambda m: m.group(1).upper(), r["key"]) + ".label"
              for r in REMEDIES["list"] + REMEDIES["starts"] if "key" in r}
     for key in keys:
         assert CATALOGS[lang][key] and not command_in(CATALOGS[lang][key]), key
-    assert {k for k in CATALOGS[lang] if k.startswith(("remedy.", "said.", "check.", "why."))} <= keys
+    assert {k for k in CATALOGS[lang] if k.startswith(("remedy.", "said.", "check.", "why.", "parts.", "load."))} <= keys
 
 
 #: The place a sentence names -> the texts it is written with on the page itself.
@@ -406,6 +507,8 @@ def test_every_place_is_called_what_the_page_calls_it(lang):
     for name, keys in PLACES.items():
         for key in keys:
             assert CATALOGS[lang][key] in CATALOGS[lang]["remedy." + name], (name, key)
+    for key in PLACES["runtimeInstall"]:
+        assert CATALOGS[lang][key] in CATALOGS[lang]["parts.cardBack"], key
 
 
 def test_every_setting_of_a_remedy_has_the_right_and_the_place_it_names():

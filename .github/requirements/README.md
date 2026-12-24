@@ -45,11 +45,11 @@ uv export --quiet --locked --no-emit-project --extra dev --no-hashes --no-header
 printf 'mutmut==3.7.0\n' | uv pip compile - --no-config --upgrade -c mutmut-constraints.txt --generate-hashes \
   --python-version 3.12 --python-platform x86_64-manylinux_2_28 -o .github/requirements/mutmut.txt
 
-printf 'build==1.6.1\nhatchling==1.32.4\ntwine==7.0.0\n' | uv pip compile - --no-config --upgrade --generate-hashes \
+printf 'build==1.6.1\nhatchling==1.33.0\ntwine==7.0.0\n' | uv pip compile - --no-config --upgrade --generate-hashes \
   --python-version 3.12 --python-platform x86_64-manylinux_2_28 -o .github/requirements/build.txt
 
 uv export --quiet --locked --no-emit-project --extra dev --no-hashes --no-header -o editable-constraints.txt
-printf 'editables==0.5\nhatchling==1.32.4\nsetuptools==84.2.1\n' | uv pip compile - --no-config --upgrade -c editable-constraints.txt --generate-hashes \
+printf 'editables==0.6\nhatchling==1.33.0\nsetuptools==84.2.1\n' | uv pip compile - --no-config --upgrade -c editable-constraints.txt --generate-hashes \
   --python-version 3.12 --python-platform x86_64-manylinux_2_28 -o .github/requirements/editable.txt
 ```
 
@@ -57,7 +57,9 @@ printf 'editables==0.5\nhatchling==1.32.4\nsetuptools==84.2.1\n' | uv pip compil
 directory and compares the result with the committed files, and looks up every pinned
 version in the OSV database. The `requirements currency` workflow runs it weekly and
 on pushes to master that touch the sets; a red run means regenerate the set (or move
-the pin past the advisory) with the commands above. A pull request that changes a set,
+the pin past the advisory) with the commands above. An advisory with no newer release to
+move to can be named in `ACCEPTED_ADVISORIES` in the script, with the reason it does not
+reach the workflows; it counts again as soon as PyPI has a newer release. A pull request that changes a set,
 the check or the workflow runs the drift comparison alone (no advisory lookup) and fails
 when a set differs from a fresh regeneration. Dependabot does not manage these
 files: `torch-cpu.txt` must stay on the CPU index builds, and `mutmut.txt` and `editable.txt` must agree

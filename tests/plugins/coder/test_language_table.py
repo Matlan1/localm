@@ -170,6 +170,7 @@ _OTHER_LISTS = {
     "mcp_launch.py _SCRIPTS": "files an interpreter runs, programs and scripts alike",
     "predone_checks.py _SCRATCH_SUFFIXES": "files a task may leave behind by mistake",
     "requirements.py _FILE_SUFFIXES": "how a file name looks in a request",
+    "schedules.py _COMMAND": "how a command line looks, scripts by their ending",
     "session_tests.py _COUNTED": "files whose change outdates a test run",
     "session_tests.py _FAILURE_LINE": "how a runner names the place of a failure",
     "session_tests.py _FILE_NAME": "how a file name looks in a runner's output",
@@ -178,6 +179,7 @@ _OTHER_LISTS = {
     "testcalls.py _PLAIN_RUNNER": "test commands, not languages",
     "tools/shell.py _SCRIPT_BIN_SUFFIXES": "what a program installed by npm can be",
     "versioncheck.py version_note": "languages checked by release or standard",
+    "failure_report.py _JAVA_KEY": "how a stack trace names a place in the code",
 }
 
 _WORDS = re.compile(r"\.?[A-Za-z#+]+")

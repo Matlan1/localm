@@ -288,8 +288,7 @@ export function pickPath(opts = {}) {
         if (multi) {
           const n = selected.size;
           countEl.textContent = tn("picker.selectedCount", n);
-          okBtn.textContent = tn("picker.addItems", n,
-            { label: opts.confirmLabel || t("picker.confirmAdd") });
+          okBtn.textContent = tn("picker.addItems", n);
           okBtn.disabled = n === 0;
         } else if (mode === "dir") {
           okBtn.disabled = !current;

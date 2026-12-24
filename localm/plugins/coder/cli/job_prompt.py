@@ -7,6 +7,7 @@ from __future__ import annotations
 from typing import Optional
 
 from rich.markup import escape
+from rich.padding import Padding
 
 from ..display import console, print_info, print_warning, safe_markup
 
@@ -71,6 +72,69 @@ def ask_pending(agent) -> None:
     from ..jobs_run import ask_now
     for line in ask_now(agent, ask_on_terminal):
         print_info(f"  {line}")
+
+
+def _localm_open() -> bool:
+    """Whether a localm server of this data folder runs, which starts its jobs."""
+    from localm import config, instances
+    return any(instances.default_probe(e) for e in instances.list_entries(config.HOME_DIR))
+
+
+def ask_schedules(agent) -> None:
+    """Show each scheduled job the coder set up since the last question and ask
+    whether to turn it on. No answer leaves it off; in a private session it is not
+    saved then."""
+    schedules = getattr(agent, "schedules", None)
+    while schedules is not None and schedules.to_ask:
+        job_id = schedules.to_ask.pop(0).id
+        try:
+            job = schedules.get(job_id)
+            if job is not None and not job["on"]:
+                _ask_schedule(schedules, job)
+        except (OSError, RuntimeError, ValueError, LookupError) as e:
+            print_warning(f"Could not change the job: {e}")
+
+
+def _ask_schedule(schedules, job: dict) -> None:
+    from datetime import datetime
+
+    from ..schedules import when_text
+    folder = " ".join((job["folder"] + (f" ({job['scope']})" if job["scope"] else "")).splitlines())
+    console.print(f"\n[bold]New scheduled job: {safe_markup(job['name'])}[/bold]\n"
+                  f"  {safe_markup(when_text(job['when']))}\n  Task:")
+    # Each line of the task, also one the window breaks, stands further in than LocaLM's own.
+    task = "\n".join(line for line in job["task"].splitlines() if line.strip())
+    console.print(Padding(safe_markup(task), (0, 0, 0, 6)))
+    lines = [f"Folder: {safe_markup(folder)}"]
+    if not job["stored"]:
+        lines.append("This is a private session: the job is saved only if you turn it on.")
+    lines.append(("Can run programs." if job["programs"]
+                  else "Only reads and changes files in its folder.")
+                 + (f" Can cost money: {job['paid']} checks its changes." if job["paid"] else ""))
+    console.print("  " + "\n  ".join(lines))
+    leave = "leave it off" if job["stored"] else "do not save it"
+    while True:
+        raw = _read(f"  Turn it on?  [y] yes   [Enter] {leave}   [r] remove it: ")
+        if raw in (None, "", "n", "r", "y"):
+            break
+        print_info("  Answer y, r or Enter.")
+    if schedules.get(job["id"]) is None:
+        print_info("  This job was removed.")
+    elif raw == "r" or (raw != "y" and not job["stored"]):
+        schedules.remove(job["id"])
+        print_info("  Removed." if job["stored"] else "  Not saved.")
+    elif raw != "y":
+        print_info(f"  Off. Turn it on with: localm job enable {job['id']}")
+    else:
+        job = schedules.turn(job["id"], True)
+        if job is None:
+            print_info("  This job was removed.")
+            return
+        first = job["next_run"]
+        at = f"{datetime.fromtimestamp(first):%a %Y-%m-%d %H:%M}" if first else "-"
+        print_info(f"  On. First run: {at}, while LocaLM is open (localm gui or localm serve).")
+        if not _localm_open():
+            print_info("  LocaLM is not open now: this window alone does not start it.")
 
 
 def stop_on_interrupt(agent) -> None:

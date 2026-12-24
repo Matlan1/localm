@@ -43,7 +43,7 @@ localm job add ping --every 1800 --prompt "Say hello."
 `--model` takes a name as `localm list` shows it. Without it, the job uses the active model, or another one if **Model autoswitch**
 allows it. The [command reference](cli.md#localm-job) lists all options of `job add`.
 
-`localm job list` shows the ID of each job, which the other commands need:
+`localm job list` shows when each job runs and its ID, which the other commands need:
 
 ```bash
 localm job list
@@ -115,6 +115,28 @@ What a coding job may do:
 
 A run in which the project's tests fail is marked `tests fail`. One that did not finish, or was refused a step, is marked
 `error`, and its result names the refused steps.
+
+## Jobs the coder sets up
+
+Ask the [coding agent](coder.md) for something regular, for example "every morning at 9, run the tests and write the result to a
+file". It sets up a coding job for the folder of the session. The job is off until you turn it on:
+
+- **On the page** a card shows when it runs, how its task begins, and whether it may run programs or can cost money.
+  **Details** shows the whole task and the folder. Press **Turn on**, or **Remove**. A job that is on also has **Turn off** and **Run now**.
+- **In a terminal** you see the same and are asked once.
+- **On the Jobs page** the job is marked "waits for you".
+
+Auto-approve does not turn a job on. A job never runs at the moment you turn it on: one for 09:00 runs at the next 09:00, one for every
+hour an hour later.
+
+The agent can set up a job for every day, chosen weekdays, one day of the month, or every 15 minutes and longer. One session can
+set up 5 jobs. No more are added while 20 jobs of the agent are on or waiting. For anything else, use the Jobs page.
+
+- The job keeps the scope of the session and saves no more of its conversations than the session did. In a private session,
+  the job itself is saved only when you turn it on.
+- It belongs to the key of the session, and works with the local model that is loaded when it runs.
+- The agent cannot do this in a single task, a dry run, patch mode, a scheduled job, a sub-agent or over MCP, nor with a key that
+  lacks `coder:full` or `jobs`.
 
 ## Memory jobs
 
@@ -222,6 +244,11 @@ A create/update body carries:
 | `cwd`, `scope`, `allow_shell` | for `coder`; `cwd` is required |
 | `collection` | required for `rag` |
 | `enabled` | default true |
+
+A job in an answer also has `last_run`, `last_status`, `running` and `when`, its times taken apart (`kind` is `daily`, `weekly`, `monthly`,
+`minutes`, `seconds`, or `other` for a cron expression without a simple sentence). A job the coding agent set up has `by_coder`, `waiting` (empty
+once it was turned on), `session_mode` and `next_run`. Its card uses `/api/coder/sessions/{session}/schedules/{id}`: `GET`, `POST` with
+`{"on": true}` or `false`, and `DELETE`.
 
 ### What a key may do
 

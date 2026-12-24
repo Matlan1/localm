@@ -29,9 +29,10 @@ WHAT IT CHECKS (each recorded in the receipt with status PASS / FAIL / SKIP and 
                    own verify_abi passes for the candidate commit
   device_<b>       the runtime registers a compute device for that backend (any
                    device for cpu, a non-CPU device for a GPU backend)
-  generate_<b>     one small image is generated through localm's native image
-                   backend (SD-Turbo, 256x256, the product's own step count) and is
-                   checked for size, contrast and saturation
+  generate_<b>     (a GPU backend; cpu is SKIP) one small image is generated
+                   through localm's native image backend (SD-Turbo, 256x256, the
+                   product's own step count) and is checked for size, contrast and
+                   saturation
   generate_agree   not required: how far the images of two backends differ
 
 <b> is each backend run: cpu always, plus vulkan and the machine's recommended
@@ -53,7 +54,8 @@ the recorded tree) in a ``finally``. Nothing outside ``--workdir`` is deleted.
 MODEL. SD-Turbo (localm's recommended native image model, 2 GB) is downloaded once
 into the persistent pin cache, its sha256 is compared with the one in
 ``native.RECOMMENDED_MODELS``, and it is reused afterwards. Without it (offline, no
-disk) generate_<b> is SKIP and, being required, the verdict is INCONCLUSIVE.
+disk) generate_<b> is SKIP and, being required, the verdict is INCONCLUSIVE. So it is
+when no GPU backend is run: the other checks are recorded, the picture is not.
 
 VERDICT / EXIT CODE. PASS (0) only if every required check is PASS. FAIL (1) if any
 required check failed (the build is bad for localm). INCONCLUSIVE (2) if nothing
@@ -697,6 +699,9 @@ def receipt_candidate(cand: dict) -> dict:
 #  Hardware and backends                                                       #
 # --------------------------------------------------------------------------- #
 
+_NO_CPU_PICTURE = "a picture is made on a graphics card only"
+
+
 def choose_backends(available: list, gpu_state: str, recommended: str) -> list:
     """The backends to confirm: cpu when upstream ships it, and when a GPU was found
     vulkan and *recommended* if each is available."""
@@ -1238,12 +1243,17 @@ def confirm(tag: str | None, current: bool, workdir: Path, *, keep: bool = False
         runner = child_runner or run_child
         for backend in run_backends:
             print(f"=== {backend} @ {cand['tag']} ===", flush=True)
+            pictures = backend != "cpu"
             spec = {"backend": backend, "tag": cand["tag"], "commit": cand["commit"],
                     "override": override, "home": env["LOCALM_HOME"],
-                    "model": model["path"] if model else None, "model_skip": model_skip,
+                    "model": model["path"] if model and pictures else None,
+                    "model_skip": model_skip if pictures else _NO_CPU_PICTURE,
                     "png": str(run_dir / f"out-{backend}.png"), "cpu_cores": cpu_cores}
             res = runner(spec, run_dir, child_env)
             checks.update(checks_for_backend(backend, res, cand["commit"], sizes))
+            if not pictures and checks[f"device_{backend}"]["status"] == PASS:
+                set_check(checks, f"generate_{backend}", SKIP, _NO_CPU_PICTURE,
+                          required=run_backends == ["cpu"])
             for name in (f"download_{backend}", f"abi_{backend}", f"device_{backend}",
                          f"generate_{backend}"):
                 print(f"  {name}: {checks[name]['status']} - {checks[name]['detail']}",

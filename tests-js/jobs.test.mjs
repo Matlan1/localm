@@ -25,6 +25,7 @@ const JOB = {
   name: "Nightly digest",
   schedule_kind: "interval",
   schedule: 3600,
+  when: { kind: "minutes", minutes: 60 },
   task_kind: "chat",
   prompt: "summarise my notes",
   model: null,
@@ -57,6 +58,7 @@ function makeEnv({ jobs = [JOB], models = MODELS, active = "chat-model",
   giveCatalog(win);
   const calls = [];
 
+  win.scheduleText = (when) => `at ${JSON.stringify(when)}`;
   win.confirm = () => { throw new Error("the browser's own confirm() must not be used"); };
   win.fetch = async (url, opts = {}) => {
     const method = (opts.method || "GET").toUpperCase();
@@ -128,6 +130,21 @@ test("the jobs view renders canned job names via textContent", async () => {
   assert.match(view.textContent, /Nightly digest/, "job name is rendered");
 });
 
+test("a job the coder set up waits for the user and names its folder", async () => {
+  const { win } = makeEnv({ jobs: [
+    { ...JOB, id: "a", enabled: false, waiting: "new", by_coder: true, cwd: "D:\\shop", prompt: "\n\n  Tidy\n\nup" },
+    { ...JOB, id: "b", enabled: false }] });
+  const mod = await importJobs();
+  await mod.register({ toast: () => {}, authHeaders: () => ({}) });
+  win.onViewShown("jobs");
+  await settle();
+  const [coders, own] = win.document.querySelectorAll("#view-jobs tbody tr");
+  assert.match(coders.textContent, /waits for you.*Set up by the coder in D:\\shop/);
+  assert.equal(coders.querySelector(".sched-task").textContent, "Tidy up", "what will run is there before it is enabled");
+  assert.match(own.textContent, /disabled/);
+  assert.doesNotMatch(own.textContent, /waits for you|Set up by the coder/);
+});
+
 test("a scheduler_warning from the server shows above the jobs list", async () => {
   const { win } = makeEnv({ schedulerWarning: "RuntimeError: jobs.json unreadable" });
   const mod = await importJobs();
@@ -186,6 +203,22 @@ test("Run now issues a POST to /api/jobs/<id>/run", async () => {
   const ran = calls.find(
     (c) => c.method === "POST" && c.url.endsWith(`/api/jobs/${JOB.id}/run`));
   assert.ok(ran, "clicking Run now POSTs to /api/jobs/<id>/run");
+});
+
+test("Run now has the main page keep a connection free until the run ends", async () => {
+  const { win, calls } = makeEnv();
+  const ran = () => calls.some((c) => c.method === "POST" && c.url.endsWith("/run"));
+  const seen = [];
+  win.awaitRun = async (start) => { seen.push(ran()); const got = await start(); seen.push(ran()); return got; };
+  const mod = await importJobs();
+  const said = [];
+  await mod.register({ toast: (m) => said.push(m), authHeaders: () => ({}) });
+  win.onViewShown("jobs");
+  await settle();
+  win.document.querySelector(`#view-jobs [data-action="run"][data-id="${JOB.id}"]`).click();
+  await settle();
+  assert.deepEqual(seen, [false, true], "the run starts inside it");
+  assert.equal(said.length, 1, "its answer still arrives");
 });
 
 test("the Model field is a dropdown populated from /api/models", async () => {
@@ -362,9 +395,20 @@ test("each row's cells carry the job's own fields", async () => {
   assert.match(tds[1].textContent, /ok/, "state cell carries the last-run status pill");
   assert.ok(tds[1].querySelector(".job-state.st-ok"),
     "the last-run status is a pill (gui-design.md rule 6), not bare text");
-  assert.match(tds[2].textContent, /every 1h/, "schedule cell");
+  assert.equal(tds[2].textContent, 'at {"kind":"minutes","minutes":60}', "the card's words for the time");
   assert.match(tds[3].textContent, /chat/, "task cell");
   assert.notEqual(tds[4].textContent, "never", "last-run cell is a formatted time");
+});
+
+test("a cron line stays readable as a tip on the time", async () => {
+  const { win } = makeEnv({ jobs: [{ ...JOB, schedule_kind: "cron", schedule: "0 9 * * *",
+    when: { kind: "daily", time: "09:00" } }] });
+  const mod = await importJobs();
+  await mod.register({ toast: () => {}, authHeaders: () => ({}) });
+  win.onViewShown("jobs");
+  await settle();
+  const cell = win.document.querySelector('#view-jobs td[title="cron: 0 9 * * *"]');
+  assert.equal(cell.textContent, 'at {"kind":"daily","time":"09:00"}');
 });
 
 test("the name cell leads with the shared icon helper", async () => {
