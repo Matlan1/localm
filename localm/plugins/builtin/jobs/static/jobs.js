@@ -558,8 +558,8 @@ export function register(ctx) {
       }
       const pre = el("pre", "job-log");
       pre.textContent = r.status === "error"
-        ? (r.error || tr("jobs.noDetail"))
-        : (r.output || tr("jobs.noOutput"));
+        ? (window.pageText(r.error) || tr("jobs.noDetail"))
+        : ((job.task_kind === "rag" ? window.pageText(r.output) : r.output) || tr("jobs.noOutput"));
       item.appendChild(pre);
       // Who answered the run's web searches; the newest run has the buttons for
       // the first search that needs them.
