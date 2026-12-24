@@ -288,6 +288,34 @@ def _pypi_latest(package: str) -> tuple[str, _dt.datetime | None]:
     return version, stamp
 
 
+def _version_key(text: str) -> tuple[int, ...]:
+    """The release number at the start of *text* without trailing zeros: "0.24.0" and
+    "0.24" compare equal. Empty when there is none."""
+    m = re.match(r"\d+(?:\.\d+)*", text.strip())
+    parts = [int(p) for p in m.group(0).split(".")] if m else []
+    while parts and parts[-1] == 0:
+        parts.pop()
+    return tuple(parts)
+
+
+def _pypi_limit(holder: str, package: str) -> tuple[str, str]:
+    """The newest release of *holder* on PyPI and the version it requires *package* to
+    stay below ("" when it sets no such bound). Requirements of an extra do not count."""
+    data = _get_json(f"https://pypi.org/pypi/{holder}/json")
+    try:
+        version, wanted = data["info"]["version"], data["info"]["requires_dist"] or []
+    except (KeyError, TypeError) as e:
+        raise FetchError(f"{holder}: unexpected PyPI response shape") from e
+    for req in wanted:
+        spec, _, marker = req.partition(";")
+        m = re.match(r"[A-Za-z0-9._-]+", spec)
+        if m and re.sub(r"[-_.]+", "-", m.group(0)).lower() == package and "extra" not in marker:
+            bound = re.search(r"<\s*(\d[\d.]*)", spec)
+            if bound:
+                return version, bound.group(1)
+    return version, ""
+
+
 def _assess_releases(name: str, group: str, advancer: str, pinned: str,
                      releases: list[tuple[str, _dt.datetime]],
                      key: Callable[[str], tuple[int, ...] | None],
@@ -622,6 +650,52 @@ def _check_llama_asset_checksums(now):
                       if missing else ""))
     return Row(name=name, status=CURRENT, pinned=pinned_label, latest=pinned_label, days=0,
                advancer=advancer, group=group, detail=f"{checked} pinned checksum(s) match the published digests")
+
+
+# Packages kept below their newest release because of other packages: name -> the packages
+# whose own requirement is the reason. "python" stands for the package's own newest release
+# needing a newer Python than localm runs on.
+_HELD_BY = {"tokenizers": ("transformers", "faster-whisper"),
+            "huggingface-hub": ("transformers", "tokenizers"),
+            "librosa": ("python",)}
+
+
+def _python_limit(package: str) -> str:
+    """The Python version the newest release of *package* needs when it is above the one
+    pyproject.toml allows, else ""."""
+    ours = re.search(r'^requires-python = "[^"]*<\s*([\d.]+)"', _read_text("pyproject.toml"), re.MULTILINE)
+    if not ours:
+        raise LocalReadError("pyproject.toml: no upper bound in requires-python")
+    info = _get_json(f"https://pypi.org/pypi/{package}/json")["info"]
+    needs = re.search(r">=\s*([\d.]+)", info.get("requires_python") or "")
+    return needs.group(1) if needs and _version_key(needs.group(1)) >= _version_key(ours.group(1)) else ""
+
+
+def _check_held(package: str, holders: tuple[str, ...]):
+    """A check that reads BLOCKED while one of *holders* still keeps *package* below its
+    newest release, and STALE once none does."""
+    def check(now):
+        name, group, advancer = f"{package} (held back)", "tooling", "by hand, once nothing holds it"
+        try:
+            m = re.search(rf'^name = "{re.escape(package)}"\nversion = "([^"]+)"',
+                          _read_text("uv.lock"), re.MULTILINE)
+            if not m:
+                raise LocalReadError(f"uv.lock: no {package} entry found")
+            pinned, (latest, stamp) = m.group(1), _pypi_latest(package)
+            if _version_key(latest) <= _version_key(pinned):
+                return Row(name=name, status=CURRENT, pinned=pinned, latest=latest, days=0,
+                           advancer=advancer, group=group)
+            limits = [(h, *_pypi_limit(h, package)) for h in holders if h != "python"]
+            python = _python_limit(package) if "python" in holders else ""
+        except FetchError as e:
+            return _unknown(name, group, advancer, e)
+        why = [f"{h} {v} requires {package}<{below}" for h, v, below in limits
+               if below and _version_key(latest) >= _version_key(below)]
+        why += [f"{package} {latest} needs Python {python}"] if python else []
+        return Row(name=name, status=BLOCKED if why else STALE, pinned=pinned, latest=latest,
+                   days=(now - stamp).days if stamp else None, advancer=advancer, group=group,
+                   detail="; ".join(why) or "no longer held back by " + ", ".join(holders))
+    return check
 
 
 _CUDA_RUNTIME_RE = re.compile(r'^_CUDA_RUNTIME_PIN = \{(.*?)^\}', re.MULTILINE | re.DOTALL)
@@ -1183,6 +1257,8 @@ def build_registry() -> list[PinSpec]:
         PinSpec("ROCm CPU archive", "rocm", "rides the ROCm pin", _check_rocm_cpu_asset),
         PinSpec("Linux CUDA runtime wheels", "cuda", "its bump script (review PR)", _check_cuda_runtime_wheels),
         PinSpec("torch (uv.lock)", "tooling", "by hand (dependabot ignores torch)", _check_torch_lock),
+        *(PinSpec(f"{p} (held back)", "tooling", "by hand, once nothing holds it", _check_held(p, by))
+          for p, by in _HELD_BY.items()),
         PinSpec(_HF_PINS_NAME, "models", "by hand: re-read the digest on the hub and update the table",
                 _check_hf_file_digests),
         PinSpec(_KOKORO_NAME, "models",

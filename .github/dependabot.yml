@@ -51,10 +51,14 @@ updates:
       # Pinned exactly: .github/basedpyright-baseline.json is regenerated with the
       # version it was written by. Bump by hand together with the baseline.
       - dependency-name: "basedpyright"
-      # Major versions stay held while tokenizers requires huggingface-hub<2.
+      # Major versions stay held while tokenizers and transformers require huggingface-hub<3.
       # See test_huggingface_hub_stays_below_what_tokenizers_accepts.
       - dependency-name: "huggingface-hub"
         update-types: ["version-update:semver-major"]
+      # transformers requires tokenizers<0.24, faster-whisper tokenizers<1.
+      # The pin currency check turns red when neither does any more.
+      - dependency-name: "tokenizers"
+        versions: [">=0.24.0"]
       # 2026.11.25 brings back the stale required-string cache ghost match (the heap-read
       # bug, regex issue 612) that tests/test_model_supplied_regex_bound.py pins; a newer
       # release is still proposed.
