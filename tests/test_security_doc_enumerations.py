@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Binds the enumerations docs/security.md, docs/server-api.md, docs/network.md,
-docs/privacy.md and README.md publish to the code they describe.
+docs/privacy.md, docs/install.md and README.md publish to the code they describe.
 
 Each test derives the real set from the code (the live app, the settings
 schema, pyproject.toml) and compares it with the literal list in the document,
@@ -168,11 +168,11 @@ def test_server_api_md_lists_exactly_the_owner_only_config_keys():
 #  pip extras                                                                  #
 # --------------------------------------------------------------------------- #
 
-def test_readme_extras_table_lists_exactly_the_pyproject_extras():
+def test_install_md_extras_table_lists_exactly_the_pyproject_extras():
     import tomllib
     with open(_ROOT / "pyproject.toml", "rb") as fh:
         extras = set(tomllib.load(fh)["project"]["optional-dependencies"])
-    text = (_ROOT / "README.md").read_text(encoding="utf-8")
+    text = (_ROOT / "docs/install.md").read_text(encoding="utf-8")
     table = _between(text, "The defined extras are:", "Not every plugin needs an extra")
     documented = set(re.findall(r"^\| `([a-z0-9_-]+)` \|", table, re.M))
     assert documented == extras
@@ -236,7 +236,7 @@ def test_cuda_driver_floor_in_docs_matches_setup_llama():
     from localm.setup_llama.cuda import _MIN_DRIVER_CUDA
     major, minor = _MIN_DRIVER_CUDA["cuda-13"]
     stated = set()
-    for rel in ("README.md", "docs/gpu-setup.md", "docs/docker.md"):
+    for rel in ("docs/gpu-setup.md", "docs/docker.md"):
         stated |= set(re.findall(r"CUDA (?:>= )?(13\.\d+)", _collapsed(rel)))
     assert stated == {f"{major}.{minor}"}
 
