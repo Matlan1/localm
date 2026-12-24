@@ -565,6 +565,15 @@ def coder_command_mark() -> dict:
             else {CODER_COMMAND_ENV: _home_fingerprint()})
 
 
+def approved_command_home() -> dict:
+    """``LOCALM_HOME`` for a command inside ``approved_coder_command(True)`` when this
+    localm got its data folder from the environment, else ``{}``: the command the
+    user approved then works on this localm's data, not on the default folder's."""
+    if _coder_command_approved.get() and os.environ.get("LOCALM_HOME"):
+        return {"LOCALM_HOME": str(home_dir())}
+    return {}
+
+
 def coder_command_refusal(what: str = "LocaLM's keys or settings",
                           instead: str = "Run it as a plain localm command of its own, "
                                          "then the user is asked.") -> Optional[str]:

@@ -93,6 +93,19 @@ def test_an_approved_command_runs(home, tmp_path):
     assert _mode(home) == "full", result.output
 
 
+@pytest.mark.parametrize("approved, from_environment", [(True, True), (False, True), (True, False)])
+def test_an_approved_command_works_on_the_running_data_folder(
+        home, tmp_path, monkeypatch, approved, from_environment):
+    """Without it a plain localm command changes the default folder's data."""
+    if not from_environment:
+        monkeypatch.delenv("LOCALM_HOME")
+    (tmp_path / "show.py").write_text(
+        "import os\nprint('folder', os.environ.get('LOCALM_HOME'))\n", encoding="utf-8")
+    with cfg.approved_coder_command(approved):
+        result = tool_run_shell(tmp_path, command=f'"{sys.executable}" show.py', timeout=120)
+    assert f"folder {home if approved and from_environment else None}" in result.output
+
+
 def test_a_project_with_a_data_folder_of_its_own_is_left_alone(home, tmp_path):
     own = tmp_path / "own"
     own.mkdir()
