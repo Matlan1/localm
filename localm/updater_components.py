@@ -853,15 +853,17 @@ def _plan_torch(tree: Path, installed_root: Path, deep: bool, new_maker: bool = 
     installed when its build label is one either tree's setup installs from
     its wheel sources (:func:`torch_labels`), or, against an exact pin, a build
     of the pin's family; any other build is the user's and is kept, and so is one for
-    another maker's cards unless *new_maker*."""
+    another maker's cards unless *new_maker*, with which a missing one is installed too: every
+    setup installs it with the runtime of a card and leaves it out for the processor."""
     out = _new("pytorch")
     site = site_packages(Path(installed_root) / ".venv")
     if site is None:
         return out
     installed = dists(site)
-    if "torch" not in installed:
+    there = "torch" in installed
+    if not there and not new_maker:
         return out
-    out.update(installed=True, current=_describe_torch(installed))
+    out.update(installed=there, current=_describe_torch(installed) if there else None)
     if not deep:
         out["check"] = True
         return out
@@ -876,11 +878,11 @@ def _plan_torch(tree: Path, installed_root: Path, deep: bool, new_maker: bool = 
     if not spec:
         return out
     reqs, commands, line = torch_step(tree, spec)
-    have = installed["torch"]["version"]
+    have = installed["torch"]["version"] if there else ""
     label = _local_label(have)
     wanted = out["wanted"] = line or _torch_req_label(reqs)
     known = torch_labels(tree) | torch_labels(Path(installed_root))
-    ours = label is not None and (label in known or (
+    ours = not there or label is not None and (label in known or (
         line is None and wanted is not None and _family(label) == _family(wanted)))
     if not ours or (not new_maker and wanted and _family(label) != _family(wanted)):
         if wanted and label != wanted:
@@ -889,7 +891,7 @@ def _plan_torch(tree: Path, installed_root: Path, deep: bool, new_maker: bool = 
                            f"{wanted} build for the {backend} runtime")
         return out
     problems = unsatisfied(reqs, installed) + other_amd_family(reqs, site)
-    if line and label != line and not _newer_cuda_line_works(label, line):
+    if there and line and label != line and not _newer_cuda_line_works(label, line):
         problems.append(f"torch {have} (wants the {line} build)")
     if not problems:
         return out
