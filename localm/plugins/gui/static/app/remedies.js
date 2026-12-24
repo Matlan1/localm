@@ -668,9 +668,9 @@ export const REMEDIES = {
   "scanParts": [
     { "to": "scanPart.windows", "says": ["a Windows program", "a Windows program (MZ header)"] },
     { "to": "scanPart.linux", "says": ["a Linux program", "a Linux program (ELF header)"] },
-    { "to": "scanPart.zip", "says": ["a ZIP archive"] },
+    { "to": "scanPart.archive", "says": ["a {any} archive"] },
     { "to": "scanPart.gzip", "says": ["gzip-compressed data"] },
-    { "to": "scanPart.sevenZip", "says": ["a 7-Zip archive", "a RAR archive", "a 7-Zip or RAR archive"] },
+    { "to": "scanPart.sevenZip", "says": ["a 7-Zip or RAR archive"] },
     { "to": "scanPart.ggufFile", "says": ["another GGUF file"] },
     { "to": "scanPart.startsLike", "says": ["it starts like {why}"] },
     { "to": "scanPart.startsZero", "says": ["it starts with zero bytes"] },
@@ -704,9 +704,7 @@ export const REMEDIES = {
     { "to": "scanPart.llamaGone", "says": ["the llama.cpp runtime is not available"] },
     { "to": "scanPart.torchGone", "says": ["torch or transformers is not installed"] },
     { "to": "scanPart.stopped", "says": ["llama.cpp was stopped while reading it: {any}"] },
-    { "to": "scanPart.noAnswer", "says": [
-      "llama.cpp ended without an answer while reading it (exit code {count})",
-      "transformers ended without an answer (exit code {count})"] },
+    { "to": "scanPart.noAnswer", "says": ["{any} ended without an answer while reading it (exit code {count})", "{any} ended without an answer (exit code {count})"] },
     { "to": "scanPart.needsNew", "says": ["it needs {any}"] },
     { "to": "scanPart.endedEarly", "says": ["the file ended early"] }
   ],

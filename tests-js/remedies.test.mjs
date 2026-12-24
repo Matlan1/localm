@@ -199,7 +199,7 @@ test("what the scan says of one model is in the page's language, and a quote fro
     ["the metadata value 'a\\' \" holds 1 bytes' holds 5.0 MiB; no loader needs it",
       "Der Metadaten-Wert 'a\\' \" holds 1 bytes' enthält 5.0 MiB; kein Programm braucht das, um das Modell zu laden"],
     ["the file is 16 bytes shorter than its tensors (an incomplete download or a damaged file)",
-      "Die Datei ist 16 Bytes zu kurz für ihre Tensoren (ein unvollständiger Download oder eine beschädigte Datei)"],
+      "Die Datei ist um 16 Bytes zu kurz für ihre Tensoren (ein unvollständiger Download oder eine beschädigte Datei)"],
   ];
   for (const [written, said] of lines) assert.equal(p.scanText(written), said);
   const shown = p.integrityDescribe({ name: "m", integrity: { state: "fresh", verdict: "findings", severity: "high", findings: [lines[0][0]] } });
