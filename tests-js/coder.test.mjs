@@ -135,7 +135,7 @@ test("CODER-EMPTY-MODEL: a tool-only assistant turn leaves no empty Model row", 
   const emptyRows = [...feedEl.querySelectorAll(".msg-row.assistant")]
     .filter((r) => !(r.querySelector(".msg-body")?.textContent || "").trim());
   assert.equal(emptyRows.length, 0, "the empty Model row is dropped (no blank bubble above the tool card)");
-  assert.ok(feedEl.querySelector(".tool-card"), "the tool call still renders its card");
+  assert.ok(feedEl.querySelector(".step"), "the tool call still has its step");
 });
 
 test("CODER-EMPTY-MODEL: an assistant turn WITH text keeps its Model row", () => {
@@ -175,24 +175,24 @@ function _rejectionSequence(window, s) {
   window.handleCoderEvent(s, { type: "tool_call", tool: "run_shell", args: { command: "rm -rf /" } });
   window.handleCoderEvent(s, { type: "confirm_request", confirm_id: "c1", tool: "run_shell", args: {} });
   window.handleCoderEvent(s, { type: "confirm_resolved", confirm_id: "c1", approved: false, timed_out: false });
-  window.handleCoderEvent(s, { type: "tool_result", tool: "run_shell", ok: false, summary: "rejected by user" });
+  window.handleCoderEvent(s, { type: "tool_result", tool: "run_shell", ok: false, summary: "rejected by user",
+    outcome: "declined", why: { code: "declined" } });
 }
 
-test("rejected-2-shell: a rejected call shows ONE card, not two", () => {
+test("a call the user said no to stays as a step that says so", () => {
   const { window } = loadApp({ fetchImpl: okFetch() });
   const feedEl = window.document.createElement("div");
   const s = { info: { id: "z" }, feedEl, liveBody: null, liveText: "",
              pendingCards: [], confirmCards: new Map() };
   _rejectionSequence(window, s);
 
-  assert.equal(feedEl.querySelectorAll(".tool-card").length, 0,
-    "the tool_call card has nothing left to show once the confirm card narrates the rejection");
+  assert.equal(feedEl.querySelector(".step > summary").textContent, "Run rm -rf /you said no");
   const confirmCards = feedEl.querySelectorAll(".confirm-card");
   assert.equal(confirmCards.length, 1, "the confirm card stays - it is the one useful record");
   assert.match(confirmCards[0].textContent, /Rejected run_shell/);
 });
 
-test("rejected-2-shell CONTROL: an APPROVED call keeps both cards (output still matters)", () => {
+test("an approved call keeps its step with the output", () => {
   const { window } = loadApp({ fetchImpl: okFetch() });
   const feedEl = window.document.createElement("div");
   const s = { info: { id: "z" }, feedEl, liveBody: null, liveText: "",
@@ -203,14 +203,13 @@ test("rejected-2-shell CONTROL: an APPROVED call keeps both cards (output still 
   window.handleCoderEvent(s, { type: "tool_result", tool: "run_shell", ok: true, summary: "ok",
                               output: "file1.txt\nfile2.txt" });
 
-  assert.equal(feedEl.querySelectorAll(".tool-card").length, 1,
-    "an approved call's real output is not redundant with the confirm checkmark");
-  assert.match(feedEl.querySelector(".tool-card").textContent, /file1\.txt/);
+  assert.equal(feedEl.querySelectorAll(".step").length, 1);
+  assert.match(feedEl.querySelector(".step .tool-output").textContent, /file1\.txt/);
   assert.equal(feedEl.querySelectorAll(".confirm-card").length, 1);
   assert.match(feedEl.querySelector(".confirm-card").textContent, /Approved run_shell/);
 });
 
-test("approval-timeout: a timed-out approval keeps its tool card, unlike a rejection", () => {
+test("a question nobody answered in time leaves a step that says so", () => {
   const { window } = loadApp({ fetchImpl: okFetch() });
   const feedEl = window.document.createElement("div");
   const s = { info: { id: "z" }, feedEl, liveBody: null, liveText: "",
@@ -219,9 +218,7 @@ test("approval-timeout: a timed-out approval keeps its tool card, unlike a rejec
   window.handleCoderEvent(s, { type: "confirm_request", confirm_id: "c3", tool: "run_shell", args: {} });
   window.handleCoderEvent(s, { type: "confirm_resolved", confirm_id: "c3", approved: false, timed_out: true });
   window.handleCoderEvent(s, { type: "tool_result", tool: "run_shell", ok: false,
-                              summary: "approval timed out", output: "run_shell was not run: nobody answered" });
+                              summary: "approval timed out", outcome: "not_run", why: { code: "no_answer" } });
 
-  const cards = feedEl.querySelectorAll(".tool-card");
-  assert.equal(cards.length, 1, "only the rejected literal drops the tool card");
-  assert.match(cards[0].textContent, /approval timed out/);
+  assert.equal(feedEl.querySelector(".step > summary").textContent, "Run lsnot run: no answer");
 });
