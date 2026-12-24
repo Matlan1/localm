@@ -167,7 +167,7 @@ for (const lang of Object.keys(LANGS)) {
 const COMMAND_OF = (backend) => `localm setup-llama --backend ${backend} --force`;
 const NOTES = [
   ["the venv does not have the dependencies localm 0.3.7 needs: av missing (wants >=12), Pillow 9.0 (wants >=10,<12) (and 3 more)",
-    "Pakete, die LocaLM 0.3.7 braucht, fehlen oder haben die falsche Version: av fehlt (nötig: >=12), Pillow 9.0 (nötig: >=10,<12) und 3 weitere"],
+    "Pakete, die LocaLM 0.3.7 braucht, fehlen oder haben die falsche Version: av fehlt (nötig: >=12), Pillow 9.0 (nötig: >=10,<12), 3 weitere"],
   ["the stable-diffusion.cpp image runtime is a-1, but localm 0.3.7 pins a-2", "stable-diffusion.cpp hat die Version a-1, zu LocaLM 0.3.7 gehört a-2."],
   ["kept your own uv 0.1 (D:\\a b\\uv.exe); this release pins uv 0.2", "Ihr eigenes uv 0.1 wurde behalten (D:\\a b\\uv.exe). Zu diesem Release gehört uv 0.2."],
   ["the components were not updated: close python.exe (pid 12), then start localm again",
