@@ -958,7 +958,7 @@ inspected.
 | `sha256`, `size_bytes` | Of the file |
 | `aliases` | Its other names |
 | `model_type` | Such as `llm`. `model_type_recorded` is `false` when this is only assumed. |
-| `integrity` | The result of the model scan: `state`, and `verdict` (`clean`, `partial`, `findings`, `incomplete`), `severity`, `findings`, `incomplete`, `not_judged`, `scanned_at`, `acknowledged` |
+| `integrity` | The result of the model scan: `state`, and `verdict` (`clean`, `partial`, `findings`, `incomplete`), `severity`, `findings`, `finding_codes` (the kind of each finding), `incomplete`, `not_judged`, `scanned_at`, `acknowledged` |
 | `adapters` | The LoRA adapters in use |
 | `peer_route` | Set when [another LocaLM](#use-a-model-another-localm-has-loaded) answers for it |
 
