@@ -54,6 +54,7 @@ from ._core import (  # noqa: F401
 from . import (  # noqa: F401
     chat as _chat,
     serve as _serve,
+    setup_card as _setup_card,
     models as _models,
     media as _media,
     comfy as _comfy,

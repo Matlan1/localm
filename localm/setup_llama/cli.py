@@ -31,7 +31,7 @@ from localm.setup_llama.runtime_dir import (_exit_provisioning_busy, _exit_runti
 from localm.setup_llama.versions import (_apply_version_request, _pin_note_for_backend,
                                          _record_runtime_history)
 from localm.setup_llama.card_family import (CARD_AWAY, current_family, foreign_build, moved_card,
-                                          moved_card_note, replacement_backend)
+                                          moved_card_note, note_cards, replacement_backend)
 from localm.setup_llama.cuda import _ARM64_CUDA_LINES, _CUDA_LINE
 from localm.setup_llama.provision import (BUILD_UNUSABLE_EXIT, _provision_with_fallback,
                                           _refuse_other_backend)
@@ -684,6 +684,7 @@ def _prove_own_build() -> None:
 def _accept_installed_backend(target: Path, installed: str) -> None:
     """The user explicitly asked for the backend already installed: drop any
     recorded choice of a different backend, and say so."""
+    note_cards(target, installed, chosen=True)
     rec = _read_backend_choice(target)
     if rec and rec["requested"] != installed:
         _record_backend_choice(target, None)
@@ -909,6 +910,7 @@ def _provision_release(backend: str, target: Path, sha256: Optional[str],
     _record_provisioned_backend(target, result, build=build,
                                 family=(cuda_line if result == "cuda"
                                         else current_family(result)))
+    note_cards(target, result, chosen=not keep_choice)
     if keep_choice and _read_backend_choice(target) is not None:
         if not_used_reason:
             console.print(f"[yellow]{result} installed:[/yellow] {escape(not_used_reason)}")

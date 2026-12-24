@@ -145,8 +145,9 @@ def leaving(installed: Mapping, coming: Mapping) -> list:
 
 def torch_args(site: Path, *, keep: bool = False) -> Optional[list]:
     """The pip arguments that install the PyTorch this machine's managed ComfyUI uses,
-    None when the packages in *site* are the exact versions it pins, or it pins none, or
-    with *keep* when ``updater_components.keeps_intel_torch`` holds for the installed one."""
+    None when the packages in *site* are the exact versions it pins, or it pins none and
+    they are not made for another maker's cards, or with *keep* when they are or
+    ``updater_components.keeps_intel_torch`` holds for the installed one."""
     from localm import hwdetect
     from localm.media import managed_comfy_fresh as fresh
     det = hwdetect.detect()
@@ -154,6 +155,9 @@ def torch_args(site: Path, *, keep: bool = False) -> Optional[list]:
     installed = shared.updater_components.dists(site)
     if keep and shared.updater_components.keeps_intel_torch(_torch(installed), args, det.vendors):
         return None
+    if not keep and not any("==" in a for a in args) and hwdetect.torch_maker(
+            _torch(installed), hwdetect.separate_card_vendors(det)):
+        return [f"{a}!={installed[a]['version']}" if a in installed else a for a in args]
     pinned = [r for r in shared.updater_components._requirements_in(args) if "==" in r]
     return args if pinned and shared.updater_components.unsatisfied(pinned, installed) else None
 

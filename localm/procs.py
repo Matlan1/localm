@@ -59,7 +59,7 @@ COMMANDS = frozenset({
     "add", "bench-mtp", "bench-spec", "benchmark", "coder", "comfy", "doctor", "gui",
     "image", "install-packages", "job", "mcp", "memory", "models", "music", "plugin",
     "pull", "rag", "relocate", "rerank", "run", "search", "serve", "setup-browser",
-    "setup-embeddings", "setup-llama", "setup-music", "setup-sdcpp", "speak", "status",
+    "setup-card", "setup-embeddings", "setup-llama", "setup-music", "setup-sdcpp", "speak", "status",
     "stop", "update", "video",
 })
 SCRIPTS = {"localm": "", "localm.exe": "", "localm.py": "", "localcoder": "coder",

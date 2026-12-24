@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import atexit
+import contextlib
 import functools
 import sys
 import threading
@@ -14,7 +15,7 @@ from pathlib import Path
 
 import click
 
-from localm import procs
+from localm import card_fit, procs
 from localm.netlisten import is_wildcard_host
 
 
@@ -1239,6 +1240,20 @@ def _start_preload(console, engine) -> None:
     threading.Thread(target=_preload, daemon=True, name="preload").start()
 
 
+def _say_unused_card(console, self_host: str, port: int) -> None:
+    """Once ``(self_host, port)`` accepts a connection, say on *console* and in the log
+    that a graphics card of this PC is not used (``card_fit.tell``), from a daemon thread."""
+    import socket
+
+    def look() -> None:
+        for _ in range(480):
+            with contextlib.suppress(OSError), socket.create_connection((self_host, port), 0.5):
+                card_fit.tell(lambda text: console.print(text, style="yellow", markup=False))
+                return
+            time.sleep(0.25)
+    threading.Thread(target=look, daemon=True, name="card-fit").start()
+
+
 def _open_when_ready(url: str, self_host: str, port: int, timeout: float = 20.0) -> None:
     """Open *url* in a browser tab once ``(self_host, port)`` accepts a TCP
     connection, polling every 0.25 s, or after *timeout* seconds regardless. A
@@ -1677,6 +1692,7 @@ def main(model, host, port, ctx, gpu_layers, no_browser, no_model, pull_spec, de
 
     # Preload.
     _start_preload(console, engine)
+    _say_unused_card(console, plan.self_host, plan.port)
     _url_label, _shown_url = _console_url_line(api_mode, plan.base_url, open_url)
     console.print(f"  [dim]{_url_label}:[/dim] [cyan]{show_url(_shown_url)}[/cyan]",
                   soft_wrap=True)

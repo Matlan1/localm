@@ -51,6 +51,11 @@ role = "Model inference (engine, backends, the HTTP server and its routes) and G
 units = ["inference", "discover"]
 
 [[tier]]
+name = "card-fit"
+role = "Whether the installed runtimes and PyTorch builds use the graphics card of this machine, and the sentences that say so. Above everything it judges, below the engine, whose crash report names the card."
+units = ["card_fit"]
+
+[[tier]]
 name = "jobs"
 role = "The background job manager: job subprocesses, their event stream, the job registry and the exit-time child cleanup. Below the server, the engine and every plugin that reports progress, above the model registry whose progress markers it parses."
 units = ["jobmanager"]

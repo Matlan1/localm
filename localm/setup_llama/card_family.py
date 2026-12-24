@@ -12,12 +12,14 @@ decide the same way.
 from __future__ import annotations
 
 import glob
+import json
 import re
 import sys
 from pathlib import Path
 from typing import Optional
 
 from localm.debuglog import logger
+from localm.runtime_location import CARDS_RECORD as _CARDS_RECORD
 
 CARD_BACKENDS = frozenset({"amd-rocm", "hip", "cuda"})
 
@@ -108,11 +110,12 @@ CARD_AWAY = "away"
 _UNNAMED_CARD = re.compile(r"\bdevice [0-9a-f]{4}\b")
 
 
-def foreign_build(backend: Optional[str]) -> str:
+def foreign_build(backend: Optional[str], det=None) -> str:
     """Whether the *backend* build has code for no graphics chip of this machine: the
     backend to install instead when a separate card is there, :data:`CARD_AWAY` when there
     is none (only graphics inside a processor, or nothing), else "". "" also when the
-    adapters could not be listed or one has no name to judge it by. Detects the hardware."""
+    adapters could not be listed or one has no name to judge it by. Detects the hardware
+    when *det* (``hwdetect.detect``) is not given."""
     maker = _BACKEND_MAKER.get(backend or "")
     if not maker:
         return ""
@@ -120,7 +123,7 @@ def foreign_build(backend: Optional[str]) -> str:
         import dataclasses
 
         from localm import hwdetect
-        det = hwdetect.detect()
+        det = det or hwdetect.detect()
         if not det.probe_ok:
             return ""
         det = dataclasses.replace(det, vendors=hwdetect.named_vendors(det))
@@ -173,9 +176,64 @@ def moved_card(target: Path, backend: Optional[str]) -> Optional[tuple]:
         return None
     import localm.setup_llama as _sl
     built = _sl._provisioned_family(target) or _family_from_files(target, backend, now)
-    if not built or built == now:
+    if not built or built == now or (built == "cuda-13" and _runs_cuda_13()):
         return None
     return built, now
+
+
+# The oldest compute capability (Turing) the CUDA 13 build has code for.
+_CUDA_13_FROM = (7, 5)
+
+
+def _runs_cuda_13() -> bool:
+    """Whether the CUDA 13 build has code for the NVIDIA card of this machine; False also
+    when its compute capability cannot be read."""
+    import localm.setup_llama as _sl
+    from localm.setup_llama.cuda import _ver_tuple
+    cap = _ver_tuple(_sl.nvidia_preflight().compute_capability)
+    return cap is not None and cap >= _CUDA_13_FROM
+
+
+# ------------------------------------------------------------------ the record of the cards
+
+def read_cards(lib: Path) -> Optional[dict]:
+    """``{"card", "later"}`` of the runtime in *lib*, None without a readable record.
+    *card*: whether a separate graphics card was there when its build was chosen (None:
+    the cards could not be read); *later*: the notices answered with "Not now"."""
+    try:
+        data = json.loads((lib / _CARDS_RECORD).read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return None
+    if not isinstance(data, dict) or data.get("card", "") not in (True, False, None):
+        return None
+    later = data.get("later")
+    return {"card": data["card"], "later": later if isinstance(later, list) else []}
+
+
+def write_cards(lib: Path, record: dict) -> None:
+    from localm.update_mechanism import disk
+    disk.write_json(lib / _CARDS_RECORD, record)
+
+
+def idle(backend: str, cards: list) -> bool:
+    """Whether the *backend* build runs on no card of the makers *cards*."""
+    return backend == "cpu" or (backend in _BACKEND_MAKER and _BACKEND_MAKER[backend] not in cards)
+
+
+def note_cards(lib: Path, backend: str, *, chosen: bool) -> None:
+    """Record for the *backend* runtime in *lib* whether a separate graphics card is there
+    now. *chosen*: somebody installs or picks the build; else a record that is there stays,
+    and none is made while a separate card is idle. A failure is logged."""
+    from localm import hwdetect
+    try:
+        if not chosen and read_cards(lib) is not None:
+            return
+        det = hwdetect.detect()
+        cards = hwdetect.separate_card_vendors(det)
+        if chosen or not (cards and idle(backend, cards)):
+            write_cards(lib, {"card": bool(cards) if det.probe_ok else None, "later": []})
+    except Exception as e:  # noqa: BLE001 - an install never fails over this record
+        logger.warning("could not record the graphics cards of this install: %s", e)
 
 
 def moved_card_note(backend: str, moved: tuple) -> str:

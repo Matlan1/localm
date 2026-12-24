@@ -26,6 +26,9 @@ BACKEND_MARKER = ".localm-backend"
 #: is installed (written and documented there too).
 CHOICE_MARKER = ".localm-backend-choice"
 
+# Whether a graphics card was there when the runtime was chosen (``card_family.read_cards``).
+CARDS_RECORD = ".localm-backend-cards"
+
 
 class Installed(NamedTuple):
     """The runtime installed here: its ``backend`` ("custom" for a build the user

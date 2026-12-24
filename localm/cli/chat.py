@@ -9,6 +9,7 @@ from typing import NoReturn, Optional
 import click
 from rich.panel import Panel
 
+from .. import card_fit
 from ..config import load_config
 from ..model_manager.registry import get_operator_model_info
 from ..console import show_url
@@ -280,7 +281,8 @@ class _TurnRouter:
             if getattr(e, "loaded", False):
                 e.unload()
         if not getattr(eng, "loaded", False):
-            eng.load()
+            with card_fit.beside_load(lambda t: err_console.print(t, style="yellow", markup=False)):
+                eng.load()
         self.current = name
         return eng
 

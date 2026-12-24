@@ -107,6 +107,33 @@ on record for the installed backend. This is also how a GUI-only user installs a
 runtime for the first time on a machine that has none, or switches backend,
 without touching a terminal.
 
+## After a change of the graphics card
+
+When localm was set up for other hardware and your card is not used because of it, it
+says so: `localm run` and the coder beside the first load, `localm serve` and
+`localm gui` at every start (on the console and in the log), and `localm doctor`. For
+example: "Your RX 9070 XT is not used: LocaLM was set up for an NVIDIA card and runs on
+the processor." Then:
+
+```bash
+localm setup-card           # shows what it will do and how much it downloads, then asks
+localm setup-card --yes     # without asking
+localm setup-card --later   # not now: quiet until the card or an installed part changes
+```
+
+It replaces the llama.cpp runtime, localm's PyTorch, the PyTorch of the managed ComfyUI
+and the engine for pictures and videos, each only where it was made for other hardware,
+and puts a saved Main GPU or GPU split back to automatic. PyTorch that is in use is
+replaced when localm is started the next time. A PyTorch you installed yourself stays.
+
+Nothing is downloaded for another card without your yes. An update that brings another
+runtime for your card says so before it asks whether to install.
+
+localm stays quiet when a card is only unplugged, when the graphics cards could not be
+read, for a build of your own, in the container image, on macOS, and when GPU layers is
+set to 0. If you chose the `cpu` backend while a card was in the PC, that is kept without
+a word.
+
 ## AMD (ROCm / HIP)
 
 localm uses the native llama.cpp HIP (ROCm) build for AMD GPUs (`llama.dll` on Windows, `libllama.so` on Linux). No Python GPU packages are needed for GGUF inference: only the prebuilt native libraries.

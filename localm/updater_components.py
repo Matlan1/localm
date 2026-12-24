@@ -807,11 +807,18 @@ def _describe_torch(installed: dict) -> str:
     return ", ".join(parts)
 
 
-def _plan_torch(tree: Path, installed_root: Path, deep: bool) -> dict:
+def plan_torch_for_card(root: Path) -> dict:
+    """The plan (:func:`plan`) that brings the PyTorch stack of the install at *root* to
+    the one for the card of this machine, another maker's included."""
+    return _plan_torch(Path(root), Path(root), True, new_maker=True)
+
+
+def _plan_torch(tree: Path, installed_root: Path, deep: bool, new_maker: bool = False) -> dict:
     """The PyTorch stack's plan. The installed torch counts as the one setup
     installed when its build label is one either tree's setup installs from
     its wheel sources (:func:`torch_labels`), or, against an exact pin, a build
-    of the pin's family; any other build is the user's and is kept."""
+    of the pin's family; any other build is the user's and is kept, and so is one for
+    another maker's cards unless *new_maker*."""
     out = _new("pytorch")
     site = site_packages(Path(installed_root) / ".venv")
     if site is None:
@@ -840,7 +847,7 @@ def _plan_torch(tree: Path, installed_root: Path, deep: bool) -> dict:
     known = torch_labels(tree) | torch_labels(Path(installed_root))
     ours = label is not None and (label in known or (
         line is None and wanted is not None and _family(label) == _family(wanted)))
-    if not ours or (wanted and _family(label) != _family(wanted)):
+    if not ours or (not new_maker and wanted and _family(label) != _family(wanted)):
         if wanted and label != wanted:
             out["kept"] = True
             out["note"] = (f"kept your PyTorch {have}; this release installs the "
@@ -882,7 +889,8 @@ def _plan_uv(staged: Optional[str], installed_root: Path) -> dict:
     return out
 
 
-def plan(staged_root, installed_root, *, home=None, deep: bool = True) -> list:
+def plan(staged_root, installed_root, *, home=None, deep: bool = True,
+         new_maker: bool = False) -> list:
     """What applying the tree at *staged_root* over the install at
     *installed_root* (data dir *home*, default the configured one) must do to
     each component, in :data:`ORDER`: a list of ``{"name", "label",
@@ -900,7 +908,8 @@ def plan(staged_root, installed_root, *, home=None, deep: bool = True) -> list:
     The PyTorch stack and the managed ComfyUI's PyTorch and custom nodes are
     decided by running the staged tree's own code (:func:`_ask_tree`); with
     *deep* False that is skipped and ``check`` is True for an installed one,
-    meaning only :func:`finish_pending` can tell. Never raises: a component
+    meaning only :func:`finish_pending` can tell. *new_maker*: PyTorch may change to the
+    build for another maker's cards. Never raises: a component
     that cannot be read is reported in its note and not updated."""
     staged_root, installed_root = Path(staged_root), Path(installed_root)
     staged = staged_pins(staged_root)
@@ -908,7 +917,7 @@ def plan(staged_root, installed_root, *, home=None, deep: bool = True) -> list:
     home = _home(home)
     plat = _platform()
     makers = {
-        "pytorch": lambda: _plan_torch(staged_root, installed_root, deep),
+        "pytorch": lambda: _plan_torch(staged_root, installed_root, deep, new_maker),
         "sdcpp": lambda: _plan_tagged(
             "sdcpp", staged["sdcpp"], installed["sdcpp"], home / "runtimes" / "sdcpp",
             _SDCPP_MARKER, "backend", plat, failed_marker=_SDCPP_FAILED),
@@ -998,18 +1007,25 @@ def _stop_comfy(root: Path, say: Callable) -> list:
     return [{"pid": pid, "name": "the managed ComfyUI"} for pid in left]
 
 
-def _stop_torch_holders(installed_root: Path, say: Callable) -> list:
-    """Stop this install's own processes that hold the PyTorch stack's native
-    libraries (``updater_runtime.stop_own_holders``). Returns the holders left."""
-    updater_runtime = _runtime()
+def _torch_folders(installed_root: Path) -> list:
+    """The folders with the PyTorch stack's native libraries of the install."""
     site = site_packages(installed_root / ".venv")
     if site is None:
         return []
-    left = []
-    for d in [site / rel for rel in _TORCH_HELD] + sorted(site.glob(_TORCH_HELD_GLOB)):
-        if d.is_dir():
-            left += updater_runtime.stop_own_holders(d, installed_root, say=say)
-    return left
+    return [d for d in [site / rel for rel in _TORCH_HELD] + sorted(site.glob(_TORCH_HELD_GLOB))
+            if d.is_dir()]
+
+
+def torch_holders(installed_root: Path) -> list:
+    """The processes that hold the PyTorch stack (``updater_runtime.holders``)."""
+    return [h for d in _torch_folders(installed_root) for h in _runtime().holders(d)]
+
+
+def _stop_torch_holders(installed_root: Path, say: Callable) -> list:
+    """Stop this install's own processes that hold the PyTorch stack's native
+    libraries (``updater_runtime.stop_own_holders``). Returns the holders left."""
+    return [h for d in _torch_folders(installed_root)
+            for h in _runtime().stop_own_holders(d, installed_root, say=say)]
 
 
 # ------------------------------ pending marker -------------------------------
@@ -1019,12 +1035,13 @@ def _updates_dir(create: bool = True) -> Path:
     return updater._updates_dir(create=create)
 
 
-def write_pending(plans, *, root, version: str, repair: bool = False) -> None:
+def write_pending(plans, *, root, version: str, repair: bool = False,
+                  new_maker: bool = False) -> None:
     """Record that the components of *plans* (:func:`needs_finish`) must be
     finished in the install at *root*, for :func:`finish_pending`; *repair*
-    marks a repair of the installed version (a failure rolls nothing back).
-    Raises OSError."""
-    data = {"root": str(Path(root).resolve()), "version": version,
+    marks a repair of the installed version (a failure rolls nothing back),
+    *new_maker* as in :func:`plan`. Raises OSError."""
+    data = {"root": str(Path(root).resolve()), "version": version, "new_maker": new_maker,
             "components": [p["name"] for p in plans if p["update"] or p.get("check")],
             "repair": bool(repair)}
     path = _updates_dir() / PENDING_FILE
@@ -2554,7 +2571,7 @@ def finish_pending(*, root=None, home=None, runner: Optional[Callable] = None,
     why = steps.unsettled(root, wait_s=steps.SETTLE_WAIT_S)
     if why:
         _warn("update: %s", why)
-    plans = plan(root, root, home=home)
+    plans = plan(root, root, home=home, new_maker=bool(pending.get("new_maker")))
     todo = [p for p in plans if p["update"]]
     status = {"state": None, "components": plans, "note": summary(plans), "error": None}
     if not todo:

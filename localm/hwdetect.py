@@ -1123,6 +1123,14 @@ _TORCH_MAKERS = {"cu": "nvidia", "rocm": "amd", "xpu": "intel"}
 _CUDA_BLACKWELL_FIRST_LINE = 128
 
 
+def torch_maker(version: str, cards: list) -> str:
+    """The maker the PyTorch *version* ("2.11.0+rocm7.13.0") was made for when none of the
+    makers *cards* is it, else ""."""
+    label = version.partition("+")[2]
+    maker = next((m for k, m in _TORCH_MAKERS.items() if label.startswith(k)), "")
+    return maker if maker and maker not in cards else ""
+
+
 def _torch_line_args(line: str, installed: Optional[dict], backend: str,
                      det: Detection | None, extra: str = "") -> str:
     """The arguments that install the PyTorch build *line* (a ``_TORCH_BACKEND`` value),

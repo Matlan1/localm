@@ -247,6 +247,12 @@ yourself - and are written in every session mode, privacy included:
   download writes its own record, which replaces it. A record you dismiss stays until one of those happens. Like the
   model registry, it holds model source details only, never conversation
   content.
+- **The graphics card record.** `setup-llama` and an update write
+  `.localm-backend-cards` into the runtime's folder in the install: whether a
+  separate graphics card was in the PC when the runtime was chosen. "Not now"
+  (`localm setup-card --later`) adds the names of the installed parts and of the
+  graphics cards it was said for. It is what lets localm tell a processor runtime
+  you chose from one a new card made unfit.
 - **ComfyUI launch records.** When localm starts ComfyUI (for a generation or
   `localm comfy start`), it writes `<data dir>/comfy-launched-<id>.json`, one
   per ComfyUI address, so `localm comfy stop` can end that ComfyUI from another

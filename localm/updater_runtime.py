@@ -193,7 +193,8 @@ def _manual_command(backend: str) -> str:
     return f"localm setup-llama --backend {backend} --force"
 
 
-def plan(staged_root, installed_root, *, updating: bool = False) -> dict:
+def plan(staged_root, installed_root, *, updating: bool = False,
+         at_start: bool = False) -> dict:
     """Whether applying the tree at *staged_root* over the install at
     *installed_root* must re-provision the native runtime.
 
@@ -209,7 +210,8 @@ def plan(staged_root, installed_root, *, updating: bool = False) -> dict:
     then the fitting one, ``replaces`` the installed one and ``foreign`` its target.
     ``away`` names the backend to install by hand when there is no other card to change
     to, or the build to change to is not known (``setup_llama.foreign_build``).
-    ``note`` is a one-line, user-facing
+    ``card`` is True when the change is made for the graphics card; with *at_start* none
+    is. ``note`` is a one-line, user-facing
     sentence for the update summary, or None. Never raises: a failure to read the marker or the
     configuration answers ``reprovision`` False with a note saying so."""
     out = {"reprovision": False, "backend": None, "current": None, "target": None,
@@ -233,7 +235,8 @@ def plan(staged_root, installed_root, *, updating: bool = False) -> dict:
         foreign = (sl.foreign_build(backend) if updating and runtime_target(
             backend, pin=sl.pinned_tag(), tracking=sl.tracks_latest())[1] == "release" else "")
         separate = foreign and foreign != sl.CARD_AWAY
-        replaced, installed = "" if separate else sl.replacement_backend(backend), backend
+        replaced, installed = ("" if separate or at_start
+                               else sl.replacement_backend(backend)), backend
         if replaced:
             backend, release_build = replaced, release_tag_here(pins, sl)
         pin = sl.pinned_tag()
@@ -250,7 +253,7 @@ def plan(staged_root, installed_root, *, updating: bool = False) -> dict:
                                f"({kept['why']}); to use the GPU: localm setup-llama "
                                "--backend vulkan --force")
                 return out
-            out.update(reprovision=True, replaces=installed,
+            out.update(reprovision=True, card=True, replaces=installed,
                        note=(f"moves the runtime from {installed} to {backend}: the "
                              f"{installed} build has no kernels for this GPU"))
             return out
@@ -258,9 +261,9 @@ def plan(staged_root, installed_root, *, updating: bool = False) -> dict:
             return out
         if foreign:
             out["away"] = foreign if separate else backend
-        moved = sl.moved_card(lib, backend)
+        moved = None if at_start else sl.moved_card(lib, backend)
         if moved and source == "release" and target:
-            out["reprovision"] = True
+            out["reprovision"] = out["card"] = True
             out["note"] = (f"re-provisions the {backend} runtime: "
                            f"{sl.moved_card_note(backend, moved)}")
             return out
@@ -883,7 +886,7 @@ def _exchange(out: dict, backend: str, sl, runtime_target: Callable) -> bool:
     if not target:
         return False
     replaced = out["backend"]
-    out.update(reprovision=True, backend=backend, target=target, source=source,
+    out.update(reprovision=True, card=True, backend=backend, target=target, source=source,
                replaces=replaced, foreign=out["target"],
                note=(f"moves the runtime from {replaced} to {backend}: the {replaced} build "
                      "cannot use a graphics card of this PC"))
@@ -894,7 +897,7 @@ def catch_up(root=None, *, repair: bool = False) -> Optional[dict]:
     """Record a pending re-provision when none is pending and the runtime
     installed at *root* (default the running install) is not the build that
     install's own release pins for its backend, the user having chosen neither
-    a pin nor "latest" (:func:`plan` of the install against itself); *repair*
+    a pin nor "latest" (:func:`plan` of the install against itself, *at_start*); *repair*
     marks it as in :func:`write_pending`. Covers an
     install updated by an updater from before this check, setup re-run over an
     older runtime, and a copied install. Returns the plan when it recorded one,
@@ -904,7 +907,7 @@ def catch_up(root=None, *, repair: bool = False) -> Optional[dict]:
     if read_pending() is not None:
         return None
     _settle(root)
-    p = plan(root, root)
+    p = plan(root, root, at_start=True)
     if not p["reprovision"]:
         return None
     write_pending(p, root=root, version=_version.read_version(), repair=repair)
