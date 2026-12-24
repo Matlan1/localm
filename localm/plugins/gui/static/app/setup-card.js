@@ -154,11 +154,6 @@ function _mark() {
   try { sessionStorage.setItem(ASKED, "1"); } catch { /* the end is not told */ }
 }
 
-async function _setUp() {
-  await _postSetup({});
-  _mark();
-}
-
 async function _restart() {
   await pollSetupCard();
   const ends = _ends();
@@ -171,7 +166,7 @@ async function _restart() {
   window.onServerUnreachable?.({ priorInstanceId: before?.instance_id });
 }
 
-const _RUN = { setUp: _setUp, restart: _restart, later: () => _postSetup({ later: true }) };
+const _RUN = { setUp: () => _postSetup({}).then(_mark), restart: _restart, later: () => _postSetup({ later: true }) };
 
 function _button(action, label, cls) {
   const b = el("button", cls, label);
