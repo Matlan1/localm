@@ -30,9 +30,9 @@ def register_dep_routes(app, manager) -> None:
     async def install_plugin_deps_ep(name: str):
         if not deps_task.host_pip_allowed(app):
             raise HTTPException(
-                403, "Dependency install runs on the host only, and this server "
-                     "is on a network bind. Install on the machine running localm "
-                     f"(e.g. localm plugin install-deps {name}).")
+                403, "While other devices can reach LocaLM, it installs no packages. "
+                     "On the computer LocaLM runs on, set Bind address to 127.0.0.1 in "
+                     "Settings > Server & network, restart, install them, then set it back.")
         if manager._spec_for(name) is None:
             raise HTTPException(404, f"No such plugin: {name}")
         if not manager.is_installed(name):

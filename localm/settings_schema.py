@@ -323,14 +323,12 @@ CORE_FIELDS: list = [
                  group="Engine", applies=Applies.NEXT_LOAD, tier=Tier.CONFIG_WRITE),
     SettingField("mtp_draft_tokens", Widget.NUMBER, "MTP draft tokens",
                  "Tokens MTP proposes per step when it is on. More pays off "
-                 "when most drafts are accepted; `localm bench-mtp <model> "
-                 "--draft-tokens N` measures it.",
+                 "when most drafts are accepted.",
                  group="Engine", applies=Applies.NEXT_LOAD, min=1, max=3, tier=Tier.CONFIG_WRITE),
     SettingField("spec_source", Widget.SELECT, "Speculative drafting",
                  "Where drafts come from: mtp (the model's MTP head), ngram "
                  "(repeats of earlier text), draft (a smaller model, Draft "
-                 "model) or off. Inherit follows the MTP toggle. Check: `localm "
-                 "bench-spec <model>`.",
+                 "model) or off. Inherit follows the MTP toggle.",
                  group="Engine", applies=Applies.NEXT_LOAD,
                  options=["", "off", "mtp", "ngram", "draft"], tier=Tier.CONFIG_WRITE),
     SettingField("spec_draft_tokens", Widget.NUMBER, "Draft tokens per step",
@@ -339,9 +337,8 @@ CORE_FIELDS: list = [
                  "costs pay better. Models with recurrent layers use at most 4.",
                  group="Engine", applies=Applies.NEXT_LOAD, min=1, max=16, tier=Tier.CONFIG_WRITE),
     SettingField("spec_draft_model", Widget.TEXT, "Draft model",
-                 "For Speculative drafting = draft: a smaller model with the same "
-                 "vocabulary, by name or GGUF path. `localm spec-drafts <model>` "
-                 "lists the ones you have.",
+                 "For Speculative drafting = draft: a smaller model with the "
+                 "same vocabulary, by name or GGUF path.",
                  group="Engine", applies=Applies.NEXT_LOAD, tier=Tier.OWNER),
     SettingField("parallel_slots", Widget.SELECT, "Parallel requests",
                  "How many chat requests one GGUF model answers at once; they share "
@@ -491,9 +488,10 @@ CORE_FIELDS: list = [
                  "HuggingFace-format model.",
                  group="Timeouts", min=1, step=1000, tier=Tier.CONFIG_WRITE),
     SettingField("import_max_depth", Widget.NUMBER, "Folder import depth",
-                 "Folder levels `localm add <dir>` and the models-folder scan search: "
-                 "1 is the folder itself, 2 also its subfolders. The models-folder "
-                 "scan always searches at least 2 levels.",
+                 "Folder levels searched when you add a folder and by the "
+                 "models-folder scan: 1 is the folder itself, 2 also its "
+                 "subfolders. The models-folder scan always searches at least 2 "
+                 "levels.",
                  group="Models", min=1, max=10, step=1, tier=Tier.CONFIG_WRITE),
     # ---- Chat (the DEFAULTS every chat starts from) ----
     # The GUI's per-chat "parameters" drawer OVERRIDES any of these for a single
@@ -616,9 +614,10 @@ CORE_FIELDS: list = [
                  applies=Applies.LIVE, tier=Tier.CONFIG_WRITE),
     SettingField("chat_style_note", Widget.TOGGLE,
                  "Add the chat style note",
-                 "In this app's chat and in localm run, add a short note to the "
-                 "system prompt asking the model to answer directly and to speak of "
-                 "itself as \"I\". API requests from other programs never get it.",
+                 "In this app's chat and in the terminal chat, add a short note "
+                 "to the system prompt asking the model to answer directly and "
+                 'to speak of itself as "I". API requests from other programs '
+                 "never get it.",
                  group="Chat", owner="chat", applies=Applies.LIVE, tier=Tier.CONFIG_WRITE),
     # HIDDEN: the Settings > Model > Avatars panel renders these with its own
     # upload/emoji picker, not a generic text box - see settings.js.
@@ -763,9 +762,9 @@ CORE_FIELDS: list = [
                  "local disks.",
                  group="Security", tier=Tier.OWNER),
     SettingField("credential_redirects", Widget.SELECT, "Credentials on redirects",
-                 "Key or password on a redirect from a server you named (--url, LOCALM_URL, "
-                 "music): same_origin = same scheme, host, port; same_host = also http to "
-                 "https; any = always. Not updates, bug reports.",
+                 "Key or password on a redirect from a server you named: "
+                 "same_origin = same scheme, host, port; same_host = also http "
+                 "to https; any = always. Not updates, bug reports.",
                  group="Security", tier=Tier.OWNER,
                  options=["same_origin", "same_host", "any"]),
     # ---- Interface ----
@@ -826,10 +825,9 @@ CORE_FIELDS: list = [
                  "(default) or left.",
                  group="Coder", options=["right", "left"], tier=Tier.CONFIG_WRITE),
     SettingField("desktop_window_mode", Widget.SELECT, "Default window mode",
-                 "How `localm gui` opens when the standalone-window extra "
-                 "(localm[desktop]) is installed. auto (default): the app "
-                 "window when available, else a browser tab. browser: always "
-                 "a browser tab.",
+                 "How LocaLM opens when its own window is installed. auto "
+                 "(default): the app window when available, else a browser tab. "
+                 "browser: always a browser tab.",
                  group="Desktop", options=["auto", "browser"], tier=Tier.CONFIG_WRITE),
     SettingField("temp_location", Widget.TEXT, "Temporary files",
                  "Where temporary files go: auto (default; the data folder "
@@ -962,8 +960,9 @@ CORE_FIELDS: list = [
                  min=0, max=999, step=1, tier=Tier.CONFIG_WRITE),
     SettingField("confirm_remove", Widget.TOGGLE,
                  "Confirm before deleting models",
-                 "Ask for confirmation before `localm rm` deletes a model's "
-                 "files on disk. The Remove button on the Models page always asks.",
+                 "Ask for confirmation before the terminal deletes a model's "
+                 "files on disk. The Remove button on the Models page always "
+                 "asks.",
                  group="Models", tier=Tier.CONFIG_WRITE),
     SettingField("models_show_scan_marks", Widget.TOGGLE,
                  "Show model scan marks",
@@ -989,9 +988,10 @@ CORE_FIELDS: list = [
     # for the same "where does an outbound credential go" boundary as
     # net_search_url/bugreport_upload_url above.
     SettingField("hf_token", Widget.SECRET, "Hugging Face API token",
-                 "Optional: raises rate limits and unlocks gated models. Blank uses HF_TOKEN, "
-                 "else anonymous access; a saved huggingface-cli login then covers downloads "
-                 "only, not model search and its file lists.",
+                 "Optional: raises rate limits and unlocks gated models. Blank "
+                 "uses HF_TOKEN, else anonymous access; a saved Hugging Face "
+                 "login then covers downloads only, not model search and its "
+                 "file lists.",
                  group="Models", tier=Tier.OWNER, secret=True,
                  link=("https://huggingface.co/settings/tokens", "Get a token")),
     SettingField("civitai_api_key", Widget.SECRET, "CivitAI API key",
@@ -1023,9 +1023,10 @@ CORE_FIELDS: list = [
     # server-side install (the install path is gated on the local principal).
     SettingField("auto_install_plugin_deps", Widget.TOGGLE,
                  "Auto-install plugin dependencies",
-                 "When you install or enable a plugin that needs extra Python packages, "
-                 "install them automatically on this machine. Skipped on a network bind "
-                 "and by `localm plugin install <folder>`.",
+                 "When a plugin you install or enable needs extra Python "
+                 "packages, install them on this machine. Skipped while other "
+                 "devices can reach LocaLM, and for a plugin added from a "
+                 "folder in the terminal.",
                  group="Plugins", tier=Tier.CONFIG_WRITE),
     SettingField("plugins_enabled", Widget.HIDDEN, "Enabled plugins",
                  "Names of enabled engine plugins. Managed by the Plugins page "
@@ -1236,14 +1237,14 @@ CORE_FIELDS: list = [
                  suggest="/api/coder/model-suggestions/coder_reviewer_model"),
     SettingField("coder_anthropic_model", Widget.TEXT,
                  "Claude model",
-                 "The model `localm coder --anthropic` starts on. Blank: the "
-                 "built-in default. --model overrides it for one run.",
+                 "The Claude model the terminal coder starts on. Blank: the "
+                 "built-in default.",
                  group="Coder", owner="coder", tier=Tier.OWNER,
                  suggest="/api/coder/model-suggestions/coder_anthropic_model"),
     SettingField("coder_openai_model", Widget.TEXT,
                  "OpenAI model",
-                 "The model `localm coder --online` starts on. Blank: the "
-                 "built-in default. --model overrides it for one run.",
+                 "The OpenAI model the terminal coder starts on. Blank: the "
+                 "built-in default.",
                  group="Coder", owner="coder", tier=Tier.OWNER,
                  suggest="/api/coder/model-suggestions/coder_openai_model"),
     # ---- Knowledge (RAG plugin) ----
@@ -1251,9 +1252,10 @@ CORE_FIELDS: list = [
     # may read (a filesystem-read boundary). Credential folders (.ssh, .aws, ...)
     # are refused in BOTH modes regardless - a hard floor.
     SettingField("rag_indexing_mode", Widget.SELECT, "Indexing folder rule",
-                 "Which folders the server may index (`localm rag add` in a terminal is "
-                 "not bound). whitelist = home, the working directory and Allowed "
-                 "folders. blacklist = all but Denied folders. Credentials never.",
+                 "Which folders the server may index (adding a folder in the "
+                 "terminal is not bound). whitelist = home, the working "
+                 "directory and Allowed folders. blacklist = all but Denied "
+                 "folders. Credentials never.",
                  group="Knowledge", owner="rag", tier=Tier.OWNER,
                  options=["whitelist", "blacklist"]),
     SettingField("rag_allowed_roots", Widget.PATHLIST, "Allowed folders",
@@ -1262,9 +1264,10 @@ CORE_FIELDS: list = [
                  "list offers to add it here and continue.",
                  group="Knowledge", owner="rag", tier=Tier.OWNER),
     SettingField("rag_denied_roots", Widget.PATHLIST, "Denied folders",
-                 "Folders the server and scheduled jobs never index in blacklist mode "
-                 "(everything else is allowed). Ignored in whitelist mode. `localm rag "
-                 "add` in a terminal is not bound by this.",
+                 "Folders the server and scheduled jobs never index in "
+                 "blacklist mode (everything else is allowed). Ignored in "
+                 "whitelist mode. Adding a folder in the terminal is not bound "
+                 "by this.",
                  group="Knowledge", owner="rag", tier=Tier.OWNER),
     # Narrow by construction: format tagging from the extension and content is
     # already free, so the LLM is asked only about an unknown extension it cannot
@@ -1398,9 +1401,10 @@ CORE_FIELDS: list = [
     # ComfyUI is never modified either way, and neither install's settings are
     # lost by switching back and forth.
     SettingField("comfy_target", Widget.SELECT, "ComfyUI to use",
-                 "own = localm's own managed ComfyUI, installed under the localm "
-                 "data folder by 'localm comfy setup'. user = always your own "
-                 "ComfyUI install, even when a managed one exists.",
+                 "own = localm's own managed ComfyUI, installed under the "
+                 "localm data folder with the button \"Set up localm's own "
+                 'ComfyUI". user = always your own ComfyUI install, even when a '
+                 "managed one exists.",
                  group="Media", owner="image", options=["own", "user"], tier=Tier.CONFIG_WRITE),
     # The GLOBAL fallback behind the per-plugin "Model weight dtype" Media
     # field (MEDIA_PLUGIN_FIELDS "float_type"): the music/video backends read
@@ -2457,8 +2461,8 @@ MEDIA_PLUGIN_FIELDS: list = [
                plugins=_MUSIC_ONLY, default="auto"),
     MediaField("native_dit", ("native", "dit"), "", Widget.TEXT,
                "Native diffusion model",
-               "ACE-Step diffusion model (registered name or file path). Blank uses the "
-               "default, which localm setup-music or the Music page downloads.",
+               "ACE-Step diffusion model (registered name or file path). Blank "
+               "uses the default, which the Music page downloads.",
                plugins=_MUSIC_ONLY, admin_only=True),
     MediaField("native_text_encoder", ("native", "text_encoder"), "", Widget.TEXT,
                "Native text encoder",
