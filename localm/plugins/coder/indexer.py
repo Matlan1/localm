@@ -427,7 +427,7 @@ def _summarize(abs_path: Path, rel: Path, root_resolved: Path) -> Optional[FileS
             refs=_extract_call_sites(text, lang) if known else [])
         summary.one_line()   # raises here when the file's line cannot be written
         return summary
-    except FileNotFoundError:
+    except (FileNotFoundError, NotADirectoryError):
         return None
     except OSError as e:
         unread.mtime = 0.0   # the next _rescan_if_dirty() tries it again

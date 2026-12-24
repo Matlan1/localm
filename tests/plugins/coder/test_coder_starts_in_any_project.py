@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""The coder starts whatever a project folder holds: every case here constructs
+"""The coder starts whatever a project folder holds. ``_start_twice`` constructs
 the real Agent twice in a session mode that keeps the project map on disk, so the
-second start reads the map the first one saved."""
+second start reads the map the first one saved. The other tests cover the reading
+of one file and the saved map on their own."""
 
 from __future__ import annotations
 
@@ -57,6 +58,7 @@ def _start(cwd: Path):
     """A started coder: (agent, the map as the model gets it)."""
     from localm.plugins.coder.agent import Agent
     agent = Agent(_StubBackend(), cwd=cwd, mode=SessionMode.LOG)
+    agent._system_prompt.encode("utf-8")
     return agent, agent._project_map.to_context_string()
 
 
@@ -262,6 +264,17 @@ def test_a_folder_nobody_may_open_is_named_in_the_log(project, caplog):
         _start_twice(project)
     assert any("folder" in r.getMessage() and "closed" in r.getMessage()
                and "could not be opened" in r.getMessage() for r in caplog.records)
+
+
+def test_a_folder_that_became_a_file_takes_its_files_along(project):
+    folder = project / "part"
+    folder.mkdir()
+    (folder / "gone.py").write_text("def gone():\n    pass\n", encoding="utf-8")
+    assert "gone.py" in _start(project)[1]
+    (folder / "gone.py").unlink()
+    folder.rmdir()
+    folder.write_text("now a file\n", encoding="utf-8")
+    assert "gone.py" not in _start_twice(project)
 
 
 # ---------------------------------------------------------------------------

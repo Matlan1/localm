@@ -42,7 +42,7 @@ def tool_find_references(cwd: Path, symbol: str = "", _session=None) -> ToolResu
         return ToolResult.success(
             f"No call sites found for '{name}' in the indexed project.\n"
             "The index is best-effort (regex, not a real call graph) and "
-            "only covers files the project map tracks - grep for the name "
+            "only covers files the project map has read - grep for the name "
             "directly for an exhaustive search.",
             summary=f"0 reference(s) to '{name}'",
         )

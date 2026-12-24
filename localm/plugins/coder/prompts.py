@@ -393,7 +393,12 @@ _FILE_TOOLS = ("grep", "search_files", "list_dir", "read_file")
 def _display_cwd(cwd) -> str:
     """The working directory as shown to the model: home-anchored (``~/proj/app``)
     when under the user's home, else just the project folder name. Keeps the OS
-    username and absolute machine layout out of the prompt."""
+    username and absolute machine layout out of the prompt. Characters that are
+    not valid Unicode are shown as "?"."""
+    return _cwd_name(cwd).encode("utf-8", "replace").decode("utf-8")
+
+
+def _cwd_name(cwd) -> str:
     try:
         p = Path(cwd).resolve()
     except Exception:
