@@ -32,6 +32,7 @@ def home(tmp_path, monkeypatch):
     (folder / "config.json").write_text('{"mode": "log"}', encoding="utf-8")
     monkeypatch.setenv("LOCALM_HOME", str(folder))
     monkeypatch.setattr(cfg, "HOME_DIR", folder)
+    monkeypatch.setattr(cfg, "CONFIG_FILE", folder / "config.json")
     return folder
 
 
