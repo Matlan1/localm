@@ -28,6 +28,8 @@ from tests.test_update_after_card_change import RTX, RX, RYZEN, UHD, _pc, pc  # 
 from tests.test_update_runtime_reprovision import _PINS_032, _provision, _tree, cfg  # noqa: F401
 
 ARC = "Intel Arc B580 Graphics"
+ASKS_FOR_BOTH = setup_card._pytorch_to_replace
+PLAN_FOR_CARD = updater_components.plan_torch_for_card
 doctor = importlib.import_module("localm.cli.doctor")
 
 
@@ -531,11 +533,13 @@ def test_the_failed_first_answer_names_the_card(unused, tmp_path, monkeypatch):
 # ------------------------------------------------------------------ localm setup-card
 
 @pytest.fixture
-def setup(monkeypatch, unused):
-    """``localm setup-card`` with every step recorded; ``.fail`` names one that fails."""
+def setup(monkeypatch, unused, pc):  # noqa: F811
+    """``localm setup-card`` with every step recorded; ``.fail`` names one that fails,
+    ``.older`` the PyTorches made for another card of the same maker."""
+    pc(RX)
     out = SimpleNamespace(steps=[], fail="", code=5, settings={"n_gpu_layers": 99},
                           pictures=False, held=[], state="updated", fit=unused, marker={},
-                          replaces=True)
+                          replaces=True, older=(False, False))
 
     def run(argv):
         name = next(a for a in argv if a in ("setup-llama", "comfy", "setup-sdcpp"))
@@ -554,7 +558,8 @@ def setup(monkeypatch, unused):
     monkeypatch.setattr(setup_card, "_picture_engine_is_foreign", lambda: out.pictures)
     monkeypatch.setattr(setup_card, "_say_pytorch_that_stays", lambda: None)
     monkeypatch.setattr(setup_card, "_pytorch_to_replace",
-                        lambda fit: (bool(fit.torch), bool(fit.comfy)))
+                        lambda fit, det, models: (bool(models and fit and fit.torch) or out.older[0],
+                                                  bool(fit and fit.comfy) or out.older[1]))
     monkeypatch.setattr("localm.setup_llama.cli._refuse_when_net_off", lambda: None)
     monkeypatch.setattr("localm.config.load_config", lambda: out.settings)
     monkeypatch.setattr("localm.config.update_config", lambda change: change(out.settings))
@@ -659,24 +664,95 @@ def test_a_runtime_that_is_not_the_automatic_one_is_named(setup, backend, asked)
     assert f"the runtime for models: {backend}" in done.output
 
 
-def test_with_gpu_layers_0_nothing_is_looked_at(setup):
-    setup.settings["n_gpu_layers"] = 0
+@pytest.mark.parametrize("pictures, comfy, steps", [
+    (False, False, []), (True, False, ["setup-sdcpp"]), (True, True, ["comfy", "setup-sdcpp"])])
+def test_with_gpu_layers_0_only_the_parts_for_models_are_left(setup, pictures, comfy, steps):
+    setup.settings["n_gpu_layers"], setup.pictures, setup.older = 0, pictures, (False, comfy)
     done = setup.call("--yes")
-    assert "GPU layers is set to 0" in done.output and setup.steps == []
+    assert "GPU layers is set to 0" in done.output and done.exit_code == 0
+    assert [s[0] for s in setup.steps] == steps
+    assert ("Nothing else to set up" in done.output) is not bool(steps)
 
 
-@pytest.mark.parametrize("made_for, torch, update, args, answer", [
-    ("another NVIDIA card", "", True, ["x"], (True, True)),
-    ("another NVIDIA card", "", False, None, (False, False)),
-    ("", "amd", False, ["x"], (True, False))])
-def test_beside_a_new_runtime_a_pytorch_of_the_same_maker_counts(monkeypatch, tmp_path, made_for,
-                                                                torch, update, args, answer):
-    monkeypatch.setattr(updater_components, "plan_torch_for_card",
-                        lambda root, backend: {"update": update})
-    monkeypatch.setattr(updater_components, "site_packages", lambda venv: tmp_path)
-    monkeypatch.setattr(updater_components, "dists", lambda site: {"torch": {"version": "2"}})
-    monkeypatch.setattr(managed_comfy_packages, "torch_args", lambda site: args)
-    assert setup_card._pytorch_to_replace(card_fit.Misfit("X", made_for, torch=torch)) == answer
+@pytest.fixture
+def stacks(setup, monkeypatch, tmp_path, pc):  # noqa: F811
+    """``localm setup-card`` that asks for both PyTorches itself. Call it with the cards, the
+    installed runtime, the version of both PyTorches and what else ``_pc`` takes."""
+    parts = SimpleNamespace(there={}, source="provisioned", backend="")
+    monkeypatch.setattr(setup_card, "_pytorch_to_replace", ASKS_FOR_BOTH)
+    monkeypatch.setattr(sl, "runtime_in_use", lambda: {"source": parts.source})
+    monkeypatch.setattr(sl, "installed_backend", lambda: parts.backend)
+    monkeypatch.setattr(updater, "in_container_image", lambda: False)
+    own = updater_components
+    monkeypatch.setattr(own, "plan_torch_for_card", PLAN_FOR_CARD)
+    monkeypatch.setattr(own, "_llama_backend", lambda root: parts.backend)
+    monkeypatch.setattr(own, "torch_labels", lambda tree: {"cu126", "cu130", "rocm7.13.0"})
+    monkeypatch.setattr(own, "torch_args", lambda tree, backend, venv: hwdetect.torch_pip_args(
+        backend, hwdetect.detect(), {"torch": parts.there["torch"]["version"].partition("+")[2]}))
+    monkeypatch.setattr(own, "torch_step", lambda tree, spec: (
+        [r for r in own._requirements_in(spec.split()) if "==" in r], [],
+        spec.partition("--torch-backend=")[2].partition(" ")[0] or None))
+    for module in (own, managed_comfy_packages.shared.updater_components):
+        monkeypatch.setattr(module, "site_packages", lambda venv: tmp_path)
+        monkeypatch.setattr(module, "dists", lambda site: parts.there)
+
+    def set_(names, backend, torch, *, cap=(8, 9), library="gfx120x-all", **kw):
+        pc(*names, **kw)
+        monkeypatch.setattr(hwdetect, "_cuda_compute_capabilities", lambda: [cap])
+        parts.backend = backend
+        parts.there = {"torch": {"version": torch}}
+        if "rocm" in torch:
+            wanted = hwdetect.amd_rocm_torch_args("gfx120x").split() + managed_comfy_fresh.                comfy_torch_install_args(comfy_torch_spec(_pc(RX, archs=["gfx1201"])))
+            parts.there |= {r.split("==")[0]: {"version": r.split("==")[1]} for r in wanted
+                            if "==" in r and "libraries" not in r}
+            parts.there[f"rocm-sdk-libraries-{library}"] = {"version": "7.13.0"}
+        return parts
+    setup.set = set_
+    return setup
+
+
+ROCM, NEW, OLD = "2.11.0+rocm7.13.0", {"archs": ["gfx1201"]}, "NVIDIA GeForce GTX 1080"
+
+
+@pytest.mark.parametrize("names, backend, torch, kw, answer", [
+    (("NVIDIA GeForce RTX 5070",), "cuda", "2.9.1+cu126", {"cap": (12, 0)}, (True, True)),
+    ((OLD,), "cuda", "2.9.1+cu130", {"cap": (6, 1)}, (True, True)),
+    ((RX,), "amd-rocm", ROCM, {**NEW, "library": "gfx103x-all"}, (True, True)),
+    ((RX,), "amd-rocm", ROCM, NEW, (False, False)),
+    ((RTX,), "cuda", "2.9.1+cu126", {}, (False, False)),
+    ((RTX,), "cuda", "2.9.1+cu130", {}, (False, False)),
+    ((RTX, RX), "amd-rocm", "2.9.1+cu126", NEW, (False, False)),
+    ((RYZEN,), "vulkan", "2.9.1+cu126", {}, (False, False)),
+    ((), "cuda", "2.9.1+cu126", {"cap": (12, 0), "probe_ok": False}, (False, False))])
+def test_both_pytorches_are_asked_for_beside_a_runtime_that_fits(stacks, names, backend, torch, kw,
+                                                                 answer):
+    stacks.set(names, backend, torch, **kw)
+    assert ASKS_FOR_BOTH(None, hwdetect.detect(), True) == answer
+    assert ASKS_FOR_BOTH(None, hwdetect.detect(), False) == (False, answer[1])
+
+
+def test_beside_a_new_runtime_the_pytorch_goes_with_it(stacks):
+    parts = stacks.set((RTX, RX), "cuda", "2.9.1+cu126", **NEW)
+    fit = card_fit.Misfit("X", "another card", backend="amd-rocm")
+    assert ASKS_FOR_BOTH(fit, hwdetect.detect(), True)[0] is True
+    parts.source = "binary_dir"
+    stacks.set(("NVIDIA GeForce RTX 5070",), "cuda", "2.9.1+cu126", cap=(12, 0))
+    assert ASKS_FOR_BOTH(None, hwdetect.detect(), True) == (False, True)
+    assert ASKS_FOR_BOTH(card_fit.Misfit("X", torch="amd"), hwdetect.detect(), True)[0] is True
+
+
+def test_a_run_after_one_that_broke_off_finishes_the_rest(stacks):
+    stacks.set(("NVIDIA GeForce RTX 5070",), "cuda", "2.9.1+cu126", cap=(12, 0))
+    stacks.fit = card_fit.Misfit("RTX 5070", "another NVIDIA card", backend="cuda")
+    stacks.state = "failed"
+    assert stacks.call("--yes").exit_code == 1
+    assert [s if isinstance(s, str) else s[0] for s in stacks.steps] == [
+        "setup-llama", "pending", "pytorch"]
+    stacks.steps, stacks.fit, stacks.state = [], None, "updated"
+    done = stacks.call("--yes")
+    assert "The installed PyTorch is not the one for your RTX 5070." in done.output
+    assert [s if isinstance(s, str) else s[0] for s in stacks.steps] == ["pending", "pytorch", "comfy"]
+    assert done.exit_code == 0 and "Done. LocaLM is set up for your RTX 5070." in done.output
 
 
 def test_a_pytorch_in_use_is_replaced_at_the_next_start(setup):

@@ -170,10 +170,27 @@ def _of_another_maker(installed: Mapping, det) -> str:
     """The maker the PyTorch among *installed* was made for when it has no card here and
     the one for this machine is for the maker of a card that is, else ""."""
     from localm import hwdetect
-    from localm.media import managed_comfy_fresh as fresh
     cards = hwdetect.separate_card_vendors(det)
-    maker = {"cuda": "nvidia", "rocm": "amd", "xpu": "intel"}.get(fresh.comfy_torch_spec(det).variant)
-    return hwdetect.torch_maker(_torch(installed), cards) if maker in cards else ""
+    return hwdetect.torch_maker(_torch(installed), cards) if _maker_here(det) in cards else ""
+
+
+def _maker_here(det) -> str:
+    """The maker whose cards the PyTorch for this machine is made for, "" for none."""
+    from localm.media import managed_comfy_fresh as fresh
+    return {"cuda": "nvidia", "rocm": "amd", "xpu": "intel"}.get(
+        fresh.comfy_torch_spec(det).variant, "")
+
+
+def torch_to_set_up(root: Path, det, *, any_maker: bool) -> bool:
+    """Whether :func:`torch_args` replaces the PyTorch of the managed ComfyUI at *root*.
+    Without *any_maker* one that runs on a card of another maker in this machine stays."""
+    from localm import hwdetect
+    site = shared.updater_components.site_packages(root / "venv")
+    installed = shared.updater_components.dists(site) if site else {}
+    if "torch" not in installed or torch_args(site) is None:
+        return False
+    return any_maker or hwdetect.torch_maker(
+        _torch(installed), [_maker_here(det)]) not in hwdetect.separate_card_vendors(det)
 
 
 def _unfit(installed: Mapping, det, args: list) -> bool:

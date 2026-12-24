@@ -807,11 +807,22 @@ def _describe_torch(installed: dict) -> str:
     return ", ".join(parts)
 
 
-def plan_torch_for_card(root: Path, backend: Optional[str] = None) -> dict:
+def plan_torch_for_card(root: Path, backend: Optional[str] = None,
+                        new_maker: bool = True) -> dict:
     """The plan (:func:`plan`) that brings the PyTorch stack of the install at *root* to
-    the one for the card of this machine, another maker's included, beside the *backend*
-    runtime (default the installed one). ``wanted`` is the label of the new build."""
-    return _plan_torch(Path(root), Path(root), True, new_maker=True, backend=backend)
+    the one for the card of this machine, with *new_maker* also from another maker's, beside
+    the *backend* runtime (default the installed one). ``wanted`` is the label of the new
+    build."""
+    return _plan_torch(Path(root), Path(root), True, new_maker=new_maker, backend=backend)
+
+
+def _newer_cuda_line_works(label: Optional[str], line: str) -> bool:
+    """Whether the installed CUDA build *label* ("cu130") is of the newer line, the wanted
+    *line* is not, and the installed one has code for a card of this machine."""
+    from localm import hwdetect
+    have, wanted = (int(x[2:]) if x and re.fullmatch(r"cu\d+", x) else 0 for x in (label, line))
+    return (0 < wanted < hwdetect._CUDA_BLACKWELL_FIRST_LINE <= have
+            and not hwdetect.cuda_line_unfit(have, wanted))
 
 
 def _plan_torch(tree: Path, installed_root: Path, deep: bool, new_maker: bool = False,
@@ -856,7 +867,7 @@ def _plan_torch(tree: Path, installed_root: Path, deep: bool, new_maker: bool = 
                            f"{wanted} build for the {backend} runtime")
         return out
     problems = unsatisfied(reqs, installed)
-    if line and label != line:
+    if line and label != line and not _newer_cuda_line_works(label, line):
         problems.append(f"torch {have} (wants the {line} build)")
     if not problems:
         return out

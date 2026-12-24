@@ -27,22 +27,26 @@ def setup_card(yes: bool, later: bool) -> None:
     """
     from rich.markup import escape
 
-    from localm import card_fit, hwdetect
+    from localm import card_fit, hwdetect, runtime_choice
     from localm.config import DEFAULT_CONFIG, load_config, update_config
     from localm.setup_llama.cli import _refuse_when_net_off
     from localm.setup_spec import VC_RUNTIME_ABSENT_EXIT
     cfg = load_config()
-    if cfg.get("n_gpu_layers") == 0:
-        console.print("GPU layers is set to 0, so models stay on the processor and nothing was "
-                      "looked at.")
-        return
-    fit, pictures = card_fit.misfit(asked=True), _picture_engine_is_foreign()
-    if fit is None and not pictures:
-        if not hwdetect.detect().probe_ok:
+    det, models = hwdetect.detect(), cfg.get("n_gpu_layers") != 0
+    if not models:
+        console.print("GPU layers is set to 0, so models stay on the processor. Their runtime "
+                      "and PyTorch are left as they are.")
+    fit, pictures = card_fit.misfit(asked=True) if models else None, _picture_engine_is_foreign()
+    torch, comfy = _pytorch_to_replace(fit, det, models)
+    if not (fit or pictures or torch or comfy):
+        if not det.probe_ok:
             console.print("[red]The graphics cards of this PC could not be read.[/red] "
                           "'localm doctor' says why.")
             sys.exit(1)
-        idle = _idle_runtime()
+        idle = _idle_runtime() if models else ""
+        if not models:
+            console.print("Nothing else to set up.")
+            return
         if idle:
             console.print(f"The installed runtime is '{idle}', which does not use your graphics "
                           "card. If you want it used: localm setup-llama --backend auto --force")
@@ -51,7 +55,9 @@ def setup_card(yes: bool, later: bool) -> None:
                           "replace was made for other hardware.")
         _say_pytorch_that_stays()
         return
+    name = card_fit._name(det, runtime_choice.main_vendor(det))
     why = (fit.sentence() if fit else
+           f"The installed PyTorch is not the one for your {name}." if torch or comfy else
            "The engine for pictures and videos was made for another graphics card.")
     console.print(f"[yellow]{escape(why)}[/yellow]")
     if later:
@@ -61,9 +67,8 @@ def setup_card(yes: bool, later: bool) -> None:
                       f"To set it up then: {card_fit.COMMAND}")
         return
 
-    fit = fit or card_fit.Misfit("graphics card")
+    fit = fit or card_fit.Misfit(name)
     saved = {k: name for k, name in _GPU_KEYS.items() if cfg.get(k) is not None}
-    torch, comfy = _pytorch_to_replace(fit)
     console.print(f"This sets LocaLM up for your {escape(fit.card)}:")
     if fit.made_for:
         console.print(f"  - the runtime for models: {fit.backend}, "
@@ -126,17 +131,24 @@ def _run(what: str, *args: str, also: int = 0) -> int:
     sys.exit(code)
 
 
-def _pytorch_to_replace(fit) -> tuple:
-    """Whether the PyTorch of LocaLM and the one of ComfyUI are replaced for *fit*: when
-    made for another maker, and beside a new runtime also when for other cards of the same."""
-    from localm import updater, updater_components as uc
+def _pytorch_to_replace(fit, det, models: bool) -> tuple:
+    """Whether the PyTorch of LocaLM (never without *models*) and the one of ComfyUI are
+    replaced: one made for another maker, or for other cards of the same. Unless *fit* names
+    a new runtime, one that runs on another card of this PC stays."""
+    from localm import hwdetect, setup_llama as sl, updater, updater_components as uc
     from localm.media import managed_comfy, managed_comfy_packages
-    if not fit.made_for:
-        return bool(fit.torch), bool(fit.comfy)
-    site = uc.site_packages(managed_comfy.managed_comfy_paths().root / "venv")
-    return (bool(uc.plan_torch_for_card(updater.repo_root(), fit.backend)["update"]),
-            site is not None and "torch" in uc.dists(site)
-            and managed_comfy_packages.torch_args(site) is not None)
+    new = bool(fit and fit.made_for)
+    if not new and (sys.platform == "darwin" or updater.in_container_image() or not det.probe_ok
+                    or not hwdetect.separate_card_vendors(det)):
+        return False, False
+    comfy = managed_comfy_packages.torch_to_set_up(
+        managed_comfy.managed_comfy_paths().root, det, any_maker=new)
+    if not new and fit and fit.torch:
+        return True, comfy
+    ours = new or (models and sl.runtime_in_use()["source"] == "provisioned"
+                   and sl.installed_backend() not in (None, "custom"))
+    return ours and bool(uc.plan_torch_for_card(
+        updater.repo_root(), fit.backend if new else None, new_maker=new)["update"]), comfy
 
 
 def _say_pytorch_that_stays() -> None:
