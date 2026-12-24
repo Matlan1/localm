@@ -449,7 +449,7 @@ def test_an_empty_run_does_not_wipe_out_a_failure(tmp_path, monkeypatch):
         [_write(), _xml("run_tests"), _xml("run_tests", extra_args="-run Typo"),
          "All tests pass."],
         [(1, "--- FAIL: TestA\nFAIL\tx\t0.1s\nFAIL\n"), (0, _output("go", NONE, 1))])
-    assert not agent.last_run_ok and "the last test run failed" in answer
+    assert not agent.last_run_ok and "[tests fail: " in answer
 
 
 def test_an_empty_run_does_not_wipe_out_a_pass(tmp_path, monkeypatch):

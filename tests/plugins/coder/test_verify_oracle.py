@@ -489,7 +489,7 @@ class TestVerifyGate:
         agent._run_verify_gate("done", False, st)          # retry 1
         should_break, text = agent._run_verify_gate("done", False, st)
         assert should_break is True
-        assert "verification FAILED" in text
+        assert '[not finished: your check "exit 1" fails (exit 1)]' in text
         assert agent.last_run_ok is False
 
     def test_inconclusive_pytest_does_not_loop_and_does_not_claim_success(
@@ -537,7 +537,7 @@ class TestVerifyGate:
         assert st.verify_retries == 1             # the model IS asked to fix it
         should_break, text = agent._run_verify_gate("done", False, st)
         assert should_break is True
-        assert "verification FAILED" in text
+        assert '[not finished: your check "exit 1" fails (exit 1)]' in text
         assert agent.last_run_ok is False
         assert agent.last_verify_state == "failed"
 
@@ -626,7 +626,7 @@ class TestInteractiveSessionEndToEnd:
         agent = _make_agent(tmp_path, self._SCRIPT,
                             verify_cmd="exit 1", verify_max_retries=1)
         final = agent.chat("write mod.py")
-        assert "verification FAILED" in final
+        assert '[not finished: your check "exit 1" fails (exit 1)]' in final
         assert agent.last_run_ok is False
         assert (tmp_path / "mod.py").exists()      # the write really happened
 
@@ -658,7 +658,7 @@ class TestInteractiveSessionEndToEnd:
         agent = _make_agent(tmp_path, self._SCRIPT,
                             verify_cmd="exit 0", verify_max_retries=1)
         final = agent.chat("write mod.py")
-        assert "verification FAILED" not in final
+        assert "[not finished" not in final
         assert "All done" in final
         assert agent.last_run_ok is True
 
@@ -673,13 +673,13 @@ class TestInteractiveSessionEndToEnd:
                         " == 'x = 1' else 1)"],
             verify_max_retries=1)
         final = agent.chat("write mod.py")
-        assert "verification FAILED" not in final
+        assert "[not finished" not in final
         assert agent.last_run_ok is True
 
     def test_no_command_leaves_the_old_behaviour_untouched(self, tmp_path):
         agent = _make_agent(tmp_path, self._SCRIPT)
         final = agent.chat("write mod.py")
-        assert "verification FAILED" not in final
+        assert "[not finished" not in final
         assert agent.last_run_ok is True
 
     def test_gui_shaped_session_emits_the_failure(self, tmp_path):

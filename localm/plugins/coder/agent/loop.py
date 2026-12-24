@@ -3654,8 +3654,7 @@ class _LoopMixin:
         if self._write_total() <= st.verify_checked_at:
             return None
         if getattr(st, "asked_at", None) == self._work_done():
-            st.verify_settled = True
-            return self._finish_answer(response, interactive, st, unfinished=st.check_failed)
+            return self._end_failed_check(response, interactive, st)
 
         from .. import verify as _verify
         cmd = self.verify_cmd
@@ -3714,6 +3713,7 @@ class _LoopMixin:
             return None
 
         from ..failure_report import failing_ids
+        st.check_label, st.check_code = label, code
         st.check_failed = "" if tests else (
             f"\n\n[not finished: your check \"{label}\" fails (exit {code})]")
         if self._task_turns_left() and self._fix_rounds(st, "verify_rounds").ask_again(
@@ -3730,11 +3730,14 @@ class _LoopMixin:
                 _agent.print_warning(f"({msg})")
             return (False, "")
 
-        # The asking is over and the check still fails.
+        return self._end_failed_check(response, interactive, st)
+
+    def _end_failed_check(self, response, interactive, st) -> tuple[bool, str]:
+        """End the run with the answer *response*: the session's check still fails."""
         st.verify_settled = True
         self._last_verify_state = "failed"
         self._emit("info", text=(
-            f"verification FAILED: `{label}` still exits {code} after "
+            f"verification FAILED: `{st.check_label}` still exits {st.check_code} after "
             f"{st.verify_retries} fix attempt(s)"))
         return self._finish_answer(response, interactive, st, unfinished=st.check_failed)
 

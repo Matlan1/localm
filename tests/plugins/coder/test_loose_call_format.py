@@ -418,7 +418,7 @@ def test_an_example_does_not_skip_the_verify_command(tmp_path):
                    verify_max_retries=1)
     result = agent.run_task("create a.txt and explain with an example how a call looks")
     assert agent.last_run_ok is False
-    assert "NOT verified" in result
+    assert "[not finished: your check " in result
 
 
 # --- [run] never waives another reason to confirm -------------------------
