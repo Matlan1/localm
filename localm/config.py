@@ -435,6 +435,24 @@ def contain_hf_cache() -> None:
                   file=sys.stderr)
 
 
+# The switches huggingface_hub and hf-xet read before they report a transfer or
+# their use to Hugging Face, and the env var recording that localm set the first.
+_HF_REPORT_SWITCHES = ("HF_HUB_DISABLE_TELEMETRY", "DISABLE_TELEMETRY", "DO_NOT_TRACK")
+_HF_REPORTS_MARKER = "LOCALM_PINNED_HF_REPORTS_OFF"
+
+
+def switch_hf_reports_off() -> None:
+    """Set ``HF_HUB_DISABLE_TELEMETRY=1`` for this process and its children, so
+    that huggingface_hub and hf-xet report nothing to Hugging Face. Changes
+    nothing when the user set any of the switches they read, to any value.
+
+    Both read it once, when they are first imported, so this runs when
+    ``localm.config`` is imported."""
+    if not any(name in os.environ for name in _HF_REPORT_SWITCHES):
+        os.environ[_HF_REPORT_SWITCHES[0]] = "1"
+        os.environ[_HF_REPORTS_MARKER] = "1"
+
+
 # GPU driver caches that default to the user profile, as (env var, subfolder of
 # cache_dir()). Each is pinned only when the user has not set the variable.
 _GPU_CACHE_PINS = (
@@ -586,8 +604,8 @@ def user_command_env(base: Optional[dict] = None, keep_localm: bool = False) -> 
 
     Drops ``HF_HOME`` and ``HF_TOKEN_PATH`` when localm set them (``HF_HOME``
     equal to the pin marker, ``HF_TOKEN_PATH`` equal to the default login
-    location localm pinned it to), each GPU cache variable equal to its pin
-    marker, and the markers. A value the user set is left exactly as set, so a
+    location localm pinned it to), ``HF_HUB_DISABLE_TELEMETRY`` when localm set
+    it, each GPU cache variable equal to its pin marker, and the markers. A value the user set is left exactly as set, so a
     command sees the caches and login it would see outside localm.
 
     *keep_localm* True leaves the other ``LOCALM_*`` variables in place, for a
@@ -606,6 +624,9 @@ def user_command_env(base: Optional[dict] = None, keep_localm: bool = False) -> 
         del env["HF_HOME"]
         if env.get("HF_TOKEN_PATH") == _default_hf_token_path(env):
             del env["HF_TOKEN_PATH"]
+    if (env.pop(_HF_REPORTS_MARKER, None) is not None
+            and env.get(_HF_REPORT_SWITCHES[0]) == "1"):
+        del env[_HF_REPORT_SWITCHES[0]]
     for var, _ in _GPU_CACHE_PINS:
         pin = env.pop(_gpu_pin_marker(var), None)
         if pin is not None and env.get(var) == pin:
@@ -744,6 +765,7 @@ MODELS_DIR = models_folder.own_folder(HOME_DIR)
 REGISTRY_FILE = HOME_DIR / "registry.json"
 CONFIG_FILE = HOME_DIR / "config.json"
 contain_hf_cache()
+switch_hf_reports_off()
 contain_gpu_caches()
 hiprtc_std.contain()
 contain_temp_dir()
