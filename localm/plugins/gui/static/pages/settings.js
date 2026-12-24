@@ -12,6 +12,7 @@ import { onLanguageReload, t, tn, tOr, tOrFirst } from "../app/i18n.js";
 import { emptyState } from "../app/icons.js";
 import { keyGateErrorText, loginWithKeyResult, modelCache } from "../app/models-sidebar.js";
 import { samplerPanel, samplerSearchText } from "../app/samplers.js";
+import { addSimpleForms } from "../app/settings-simple.js";
 import { showView } from "../app/tabs.js";
 import { openRemoveWindow } from "./models-remove.js";
 import { nativeModelSelect } from "../app/native-models.js";
@@ -756,6 +757,8 @@ export function buildSettingControl(field) {
     if (input.type === "checkbox") input.checked = !!v;
     else if (Array.isArray(v)) input.value = v.join(", ");
     else input.value = v == null ? "" : String(v);
+    // A select without a blank option goes back to the option shown as saved.
+    if (input.tagName === "SELECT" && input.selectedIndex < 0) input.value = String(value);
     input.classList.remove("auto-detected");
     if (field.widget === "secret" && statusTag && input.value) {
       statusTag.textContent = t("settings.field.secretNewValueTag");
@@ -1687,10 +1690,16 @@ export function applySettingsFilter() {
     const secHit = !gated && filterMatches(secText, terms);
     let fieldHits = 0;
     for (const field of sec.querySelectorAll("[data-field-key]")) {
-      const hit = !gated && (secHit || filterMatches(
+      const hit = !gated && !field.classList.contains("view-hidden") && (secHit || filterMatches(
         filterTextOf(field, false).join(" ") + " " + field.dataset.fieldKey, terms));
       field.classList.toggle("filter-hidden", !hit);
       if (hit) fieldHits += 1;
+    }
+    for (const form of sec.querySelectorAll("[data-simple-for]:not(.filter-hidden)")) {
+      for (const key of form.dataset.simpleFor.split(" ")) {
+        const raw = sec.querySelector(`[data-field-key="${key}"]`);
+        if (raw.classList.contains("view-outside")) raw.classList.add("filter-hidden");
+      }
     }
     const show = !gated && (secHit || fieldHits > 0);
     sec.classList.toggle("active", show);
@@ -2470,6 +2479,7 @@ export async function refreshSettingsPage() {
     const grid = el("div", "settings-fields");
     for (const c of sec.ctrls) grid.appendChild(c.node);
     panel.appendChild(grid);
+    addSimpleForms(sec.ctrls);
 
     if (sec.label === "Voice") {
       const sttBox = el("div", "media-comfy-box voice-model-setup-box");

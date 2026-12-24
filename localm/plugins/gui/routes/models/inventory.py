@@ -598,7 +598,8 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
     async def vram_estimate(model: str = "", n_ctx: int = 4096, n_gpu_layers: int = 99,
                             measure: bool = False):
         """Approximate VRAM needed to load *model* (defaults to the active one)
-        at the given context + GPU-offload, vs free/total VRAM. Powers the live
+        at the given context (held to the window the model was trained for) +
+        GPU-offload, vs free/total VRAM. Powers the live
         readout under the Settings performance sliders. 'approximate' unless
         the figures are the runtime's own for this load (``measured``): those
         are used when already read for this model file and these settings, and
@@ -733,6 +734,9 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
              input_layer_bytes, keeps_kv,
              held_moe_pinned) = await asyncio.get_running_loop().run_in_executor(
                 get_plugin_executor(), _measure, epath)
+            from localm.inference.engine import held_to_training
+            n_ctx = await asyncio.get_running_loop().run_in_executor(
+                get_plugin_executor(), held_to_training, n_ctx, epath)
         est = estimate_vram(model_bytes, n_ctx, n_gpu_layers, n_layers=n_layers,
                             kv_bytes_per_token=kv_bytes_per_token,
                             moe_pinned_bytes=moe_pinned_bytes,

@@ -282,6 +282,15 @@ def backend_plugin_of(backend: Any) -> Optional[str]:
         return None
 
 
+def held_to_training(n_ctx: int, model_path: str) -> int:
+    """*n_ctx*, or the context window the GGUF model at *model_path* was trained for
+    where its file states a smaller one."""
+    from localm.model_manager.gguf import _gguf_capability_probe, gguf_window_limit
+    meta = _gguf_capability_probe(Path(model_path))
+    limit = gguf_window_limit(Path(model_path), meta) or (None,)
+    return min(int(n_ctx), *(w for w in (meta["context_length"], limit[0], n_ctx) if w))
+
+
 def create_backend(
     model_path: str,
     *,
@@ -306,6 +315,9 @@ def create_backend(
                                          that claims it (backend_registry),
                                          built with ``device`` and ``n_ctx``
 
+    n_ctx:        None reads the ``n_ctx`` config key, held to the window a GGUF
+                  model was trained for once somebody set it; an int is used as
+                  it is.
     mtp_enabled:  None reads the ``mtp_enabled`` config key; True or False
                   overrides it for this backend only, leaving the stored
                   setting untouched.
@@ -349,10 +361,14 @@ def create_backend(
         source = resolve_spec_source(cfg, mtp_enabled, spec_source)
         if n_gpu_layers is None and (device or "").strip().lower() == "cpu":
             n_gpu_layers = 0   # --device cpu: nothing is offloaded to a GPU
+        saved_ctx = config_key_stored("n_ctx")
+        window = n_ctx or cfg["n_ctx"]
+        if not n_ctx and saved_ctx:
+            window = held_to_training(window, model_path)
         backend = GgufBackend(
             model_path,
             mmproj_path=mmproj_path,
-            n_ctx=n_ctx or cfg["n_ctx"],
+            n_ctx=window,
             n_gpu_layers=n_gpu_layers if n_gpu_layers is not None else cfg["n_gpu_layers"],
             n_ctx_max=cfg.get("n_ctx_max", 16384),
             n_ctx_grow=cfg.get("n_ctx_grow", 4096),
@@ -373,8 +389,10 @@ def create_backend(
             ctx_reserve=_resolve_ctx_reserve(cfg, ctx_reserve),
             vram_margin=vram_margin,
         )
-        backend.context_set_by_user = (n_ctx is not None or config_key_stored("n_ctx")
+        backend.context_set_by_user = (n_ctx is not None or saved_ctx
                                        or config_key_stored("ctx_reserve"))
+        if window < (n_ctx or cfg["n_ctx"]):
+            backend.ctx_held_from = cfg["n_ctx"]
         return backend
 
     raise ValueError(
@@ -689,6 +707,11 @@ class Engine:
         integrity_warning = unchecked_load_warning(self.model_path, self.display_name)
         if integrity_warning:
             console.print(f"[yellow]Warning: {escape(integrity_warning)}[/yellow]")
+        saved = getattr(self._backend, "ctx_held_from", None)
+        if saved:
+            held = f"context {saved} held to the {self._backend.n_ctx} the model was trained for"
+            logger.info("%s: %s", self.display_name, held)
+            console.print(f"[dim]  {held}[/dim]")
         self._attach_registered_adapters()
         for path, scale in getattr(self._backend, "adapters", None) or ():
             console.print(f"[dim]  with LoRA adapter {escape(Path(path).name)} "
