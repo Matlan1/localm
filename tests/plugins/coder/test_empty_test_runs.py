@@ -123,6 +123,34 @@ CASES = [
     ("ctest", RAN, _CTEST + "\n100% tests passed, 0 tests failed out of 1\n"),
     ("ctest", NONE, _CTEST + "\n100% tests passed out of 1\n\n"
      "The following tests did not run:\n\t  1 - good (Skipped)\n"),
+    ("js", NONE, "> a@1.0.0 test\n> jest --passWithNoTests\n\n\x1b[1mNo tests found, exiting with code 0\x1b[22m\n"),
+    ("js", NONE, "No tests found related to files changed since last commit.\n"),
+    ("js", NONE, "\n RUN  v4.0.0 D:/x\n\nNo test files found, exiting with code 0\n"),
+    ("js", NONE, "\n\n  0 passing (1ms)\n  2 pending\n"),
+    ("js", NONE, "\u2139 tests 0\n\u2139 suites 0\n\u2139 pass 0\n\u2139 fail 0\n\u2139 skipped 0\n"),
+    ("js", NONE, "TAP version 13\n1..0\n# tests 0\n# pass 0\n# fail 0\n"),
+    ("js", NONE, "Test Suites: 1 skipped, 0 of 1 total\nTests:       2 skipped, 2 total\n"),
+    ("js", NONE, " Test Files  1 skipped (1)\n      Tests  2 skipped | 1 todo (3)\n"),
+    ("js", RAN, "Test Suites: 1 passed, 1 total\nTests:       1 skipped, 2 passed, 3 total\n"),
+    ("js", RAN, "      Tests  2 passed | 1 skipped (3)\n"),
+    ("js", RAN, "\u2139 tests 1\n\u2139 pass 1\n\u2139 fail 0\n"),
+    ("js", RAN, "No tests found, exiting with code 0\n\n  4 passing (3ms)\n"),
+    ("js", RAN, "  0 passing (1ms)\n# tests 2\n# pass 2\n# fail 0\n"),
+    ("js", RAN, "  12 tests passed\nNo tests found, exiting with code 0\n"),
+    ("make", NONE, "make: 'test' is up to date.\n"),
+    ("make", NONE, "make[1]: Entering directory '/x'\nmake[1]: Nothing to be done for 'test'.\n"
+     "make[1]: Leaving directory '/x'\n"),
+    ("make", UNREAD, "make[1]: Nothing to be done for 'all'.\n./run-tests\nall good\n"),
+    ("rspec", NONE, "No examples found.\n\n\nFinished in 0.0002 seconds\n0 examples, 0 failures\n"),
+    ("rspec", NONE, "**\n\nFinished in 0.002 seconds\n2 examples, 0 failures, 2 pending\n"),
+    ("rspec", RAN, ".*\n\n2 examples, 0 failures, 1 pending\n"),
+    ("rspec", RAN, "0 examples, 0 failures\n.\n1 example, 0 failures\n"),
+    ("rspec", FAILED, "F\n\n1 example, 1 failure\n"),
+    ("phpunit", NONE, "PHPUnit 11.5.0 by Sebastian Bergmann and contributors.\n\nNo tests executed!\n"),
+    ("phpunit", NONE, "OK, but some tests were skipped!\nTests: 3, Assertions: 0, Skipped: 2, Incomplete: 1.\n"),
+    ("phpunit", RAN, ".  1 / 1 (100%)\n\nOK (1 test, 1 assertion)\n"),
+    ("phpunit", RAN, "OK, but some tests were skipped!\nTests: 3, Assertions: 1, Skipped: 2.\n"),
+    ("phpunit", RAN, "OK (5 tests, 5 assertions)\nNo tests executed!\n"),
 ]
 
 
@@ -158,7 +186,12 @@ def test_an_output_nobody_can_read_is_never_called_empty(program):
     ("gradle connectedDebugAndroidTest", "gradle"), ("gradle integrationTest", "gradle"), ("gradle :app:testDebugUnitTest", "gradle"),
     ("go run ./cmd test", None), ("dotnet run test", None), ("cargo +nightly test", "cargo"),
     ("go vet ./...", None), ("cargo build", None), ("gradle assemble", None),
-    ("make test", None), ("", None), ([], None),
+    ("make test", "make"), (["C:/m/mingw32-make.exe", "check"], "make"), ("make -j 4 tests", "make"),
+    ("make -n test", None), ("make -C test", None), ("make", None), ("just test", None),
+    ("npm test", "js"), (["C:/n/npm.CMD", "test", "--", "--passWithNoTests"], "js"),
+    ("yarn run test", "js"), ("npm run test:unit", None), ("npm run build", None), ("npm install", None),
+    ("vendor/bin/phpunit --filter a", "phpunit"), ("cd x && rspec a_spec.rb", "rspec"),
+    ("", None), ([], None),
 ])
 def test_the_program_of_a_command(command, program):
     assert testresults.test_program(command) == program
@@ -204,7 +237,8 @@ _EMPTY = [("go.mod", "module x\n", _output("go", NONE), "go found no test files"
           ("build.gradle", "", _output("gradle", NONE), "Gradle found no test sources"),
           ("x.csproj", "<Project/>", _output("dotnet", NONE), "dotnet found no tests"),
           ("meson.build", "project('x')\n", _output("meson", NONE), "meson found no tests"),
-          ("CMakeLists.txt", "project(x)\n", _output("ctest", NONE), "ctest found no tests")]
+          ("CMakeLists.txt", "project(x)\n", _output("ctest", NONE), "ctest found no tests"),
+          ("package.json", '{"scripts": {"test": "jest"}}', _output("js", NONE), "the test script found no tests")]
 
 
 @pytest.mark.parametrize("name, content, output, why", _EMPTY)
@@ -217,7 +251,8 @@ def test_run_tests_never_calls_an_empty_run_passed(tmp_path, monkeypatch, name, 
     assert "<status>no tests found</status>" in whole.output and why in whole.output
     assert read_test_run("run_tests", "", whole) is None
     extra = {"go.mod": "-run Typo", "pom.xml": "-Dtest=Typo", "build.gradle": "--tests Typo",
-             "x.csproj": "--filter Typo", "CMakeLists.txt": "-R Typo"}.get(name, "Typo")
+             "x.csproj": "--filter Typo", "CMakeLists.txt": "-R Typo",
+             "package.json": "-t Typo"}.get(name, "Typo")
     narrowed = shell.tool_run_tests(tmp_path, extra_args=extra)
     assert not narrowed.ok and f"Nothing matched '{extra}'" in narrowed.output
 

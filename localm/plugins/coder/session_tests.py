@@ -365,6 +365,9 @@ class SessionTests:
         text, printed = complete or output or "", f"{output or ''}\n{complete}"
         ended = self.look()
         began = ended if began is _NOW else began
+        if tool == "run_tests" and runner == "make" and runner_call(
+                f"make test {args.get('extra_args') or ''}") is None:
+            run = {"state": "unknown"}      # an option with which make runs nothing
         self.last_run, self.last_began = (run["state"], text, tool), began
         if run["state"] not in ("passed", "failed"):
             return
@@ -376,6 +379,7 @@ class SessionTests:
         base, command = entered_folder(command, self.cwd)
         call, words = runner_call(command), run_words(command)
         runner, base = runner or (call.runner if call else ""), base or self.cwd
+        runner = re.sub(r"^(?:make|(?:gmake|mingw32-make) test)$", "make test", runner)
         new = TestRun(tool, dict(args), runner, run["state"],
                       f"{runner} {base} {' '.join(words[0]) if words else args}", base,
                       shown=self._shown(printed, base),

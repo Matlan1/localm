@@ -12,6 +12,8 @@ _TAKES_A_PATH = "its tests are picked by path"
 _OWN_CHECK = "testrunners.py reads the files"
 _NOT_READ = "its output is not read yet"
 _NO_MODULES = "it has no modules"
+_NOT_STARTED: dict[str, str] = dict.fromkeys(("project_files", "module_files", "hint", "picks"),
+                                             "run_tests does not start it yet")
 
 _CARGO = TestTool(
     name="cargo", labels="cargo", covers=(".rs",), programs={"cargo": "cargo"}, asks="word",
@@ -31,9 +33,9 @@ _GO = TestTool(
 
 _JS = TestTool(
     name="js", labels=r"(?:npm|pnpm|yarn|bun|deno) test$|jest|vitest|mocha|ava$|jasmine|node --test",
-    covers=_JS_FILES, programs={name: name for name in ("npm", "yarn", "pnpm", "bun")},
-    without={"project_files": _FOUND_BY_SHELL, "hint": _TAKES_A_PATH, "module_files": _NO_MODULES,
-             "asks": _NOT_READ, "picks": _NOT_READ},
+    covers=_JS_FILES, programs={name: name for name in ("npm", "yarn", "pnpm", "bun")}, asks="own",
+    picks=r"-t|-g|--(?:testNamePattern|grep|test-name-pattern)",
+    without={"project_files": _FOUND_BY_SHELL, "hint": _TAKES_A_PATH, "module_files": _NO_MODULES},
 )
 
 _MAVEN = TestTool(
@@ -80,23 +82,24 @@ _MESON = TestTool(
 )
 
 _RSPEC = TestTool(
-    name="rspec", labels="rspec", covers=(".rb",),
-    without={"programs": _NOT_READ, "asks": _NOT_READ, "picks": _NOT_READ,
-             **dict.fromkeys(("project_files", "module_files", "hint"), "run_tests does not start it yet")},
+    name="rspec", labels="rspec", covers=(".rb",), programs={"rspec": "rspec"}, asks="name",
+    without=_NOT_STARTED,
 )
 
 _PHPUNIT = TestTool(
-    name="phpunit", labels="phpunit", covers=(".php",), without=_RSPEC.without,
+    name="phpunit", labels="phpunit", covers=(".php",), programs={"phpunit": "phpunit"}, asks="name",
+    without=_NOT_STARTED,
 )
 
 _ONE_LANGUAGE = (_CARGO, _GO, _JS, _MAVEN, _GRADLE, _DOTNET, _PYTHON, _CMAKE, _MESON, _RSPEC, _PHPUNIT)
 # Its tests can be of any language.
 _MAKE = TestTool(
-    name="make", labels=r"(?:g?make|mingw32-make|just) ", programs={"make": "make"},
+    name="make", labels=r"(?:g?make|mingw32-make|just) ",
+    programs={name: name for name in ("make", "gmake", "mingw32-make")}, asks="own",
     covers=tuple(dict.fromkeys(e for tool in _ONE_LANGUAGE for e in tool.covers)),
     hint="a target of the Makefile",
-    without={"project_files": _OWN_CHECK, "module_files": _NO_MODULES, "asks": _NOT_READ,
-             "picks": _NOT_READ},
+    without={"project_files": _OWN_CHECK, "module_files": _NO_MODULES,
+             "picks": "a target names its tests"},
 )
 
 # The tools run_tests starts, in the order a project is asked for them.

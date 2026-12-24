@@ -37,6 +37,10 @@ permanent public record of what shipped and are never rewritten; the in-progress
 - A plugin whose packages fail to install now shows the installer's own error instead of "No module named pip",
   and names a command that retries it. On Linux, installing the ExLlama plugin's packages is no longer refused before
   it starts.
+- **An empty test run of Jest, Vitest, Mocha, Node, RSpec or PHPUnit no longer counts as tested.** These programs end without an error when they find no test or skip all of them. The coder now says that no test ran.
+- **A green `make test` counts.** The coder said that a change was not tested although `make test` had passed, and kept an earlier failed run open.
+- The coder no longer uses `npm test` as its check in a project whose test script is still the one `npm init` writes, which always fails.
+- The coder finds ESLint settings in `eslint.config.mts` and `eslint.config.cts`, and names every changed settings file of ESLint and Pyright to you.
 
 ## [0.3.7b1] - 2026-12-23
 

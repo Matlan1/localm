@@ -35,10 +35,10 @@ _TYPED = re.compile(
 
 
 def test_program(command: Union[list, tuple, str, None]) -> Optional[str]:
-    """``go``, ``cargo``, ``maven``, ``gradle``, ``dotnet``, ``meson`` or
-    ``ctest`` when *command*, an argument list or a typed command line, runs
-    that program's tests; None for any other command. Of a line joined with
-    ``&&`` the last part counts."""
+    """The test tool (``TestTool.called`` in ``languages/test_tools.py``: ``go``,
+    ``maven``, ``ctest``, ``js`` for npm and yarn ...) whose tests *command*, an
+    argument list or a typed command line, runs; None for any other command. Of
+    a line joined with ``&&`` the last part counts."""
     if isinstance(command, (list, tuple)):
         if not command:
             return None
@@ -53,8 +53,7 @@ def test_program(command: Union[list, tuple, str, None]) -> Optional[str]:
     if tool is None:
         return None
     if tool.asks == "own":
-        words = [w for i, w in enumerate(words) if not i or words[i - 1] not in _TAKES_A_NAME]
-        asked = any(_OWN[tool.name].search(w) for w in words)
+        asked = _OWN[tool.name](name, words)
     else:
         asked = tool.asks == "name" or next((w for w in words if w[:1] not in "-+"), "") == "test"
     return tool.called if asked else None
@@ -73,7 +72,32 @@ _GRADLE_BUILDS = (r"(?:compile|javaPreCompile|process|assemble|install|uninstall
                   r"|test(?:Classes|Fixtures\w*)|\w*(?:Classes|Jar|Resources|Metadata)")
 _GRADLE_NAME = rf"(?!(?:{_GRADLE_BUILDS})$)(?:test|test[A-Z]\w*UnitTest|\w*[a-z0-9]Test)"
 _GRADLE_TEST = re.compile(rf"^(?:[\w.:-]*:)?{_GRADLE_NAME}$")
-_OWN = {"maven": _MAVEN_TEST, "gradle": _GRADLE_TEST}
+
+
+def _asks_maven(name: str, words: list[str]) -> bool:
+    return any(map(_MAVEN_TEST.search, _goals(words)))
+
+
+def _asks_gradle(name: str, words: list[str]) -> bool:
+    return any(map(_GRADLE_TEST.search, _goals(words)))
+
+
+def _goals(words: list[str]) -> list[str]:
+    """*words* without the names that belong to an option."""
+    return [w for i, w in enumerate(words) if not i or words[i - 1] not in _TAKES_A_NAME]
+
+
+def _asks_js(name: str, words: list[str]) -> bool:
+    from .testcalls import _task_runner
+    return _task_runner(name, words) == f"{name} test"
+
+
+def _asks_make(name: str, words: list[str]) -> bool:
+    from .testcalls import _make_runner
+    return _make_runner(name, words) is not None
+
+
+_OWN = {"maven": _asks_maven, "gradle": _asks_gradle, "js": _asks_js, "make": _asks_make}
 _BY_NAME = {tool.called: tool for tool in languages.TEST_TOOLS}
 
 
@@ -210,8 +234,64 @@ def _ctest(text: str) -> tuple[str, str]:
     return (RAN, "") if int(total.group(1)) > skipped else (NONE, "ctest skipped every test")
 
 
+# A sign that a JavaScript test ran, whichever tool ran it.
+_JS_RAN = re.compile(
+    r"\b[1-9]\d* (?:pass(?:ed|ing|es)?|fail(?:ed|ing|ures?)?|succeeded|specs?|assertions?"
+    r"|tests? (?:passed|ran|run|completed?))\b|\b(?:pass|fail)(?:ed)?:? [1-9]"
+    r"|^[ \t]*(?:(?:not )?ok [1-9]|(?:PASS|FAIL)\b|[\u2713\u2714\u221a\u2715\u2716\u00d7]|Ran [1-9])", re.M)
+# The words of jest, vitest, mocha and node --test for a run without tests, and
+# of jest and vitest for one that skipped them all.
+_JS_NONE = re.compile(
+    r"^No tests? (?:files? )?found\b|^[ \t]*0 passing\b|^\S{1,4} pass 0[ \t]*$", re.M)
+_JS_SKIPPED = re.compile(
+    r"^[ \t]*Tests:?[ \t]+(?:[1-9]\d* (?:skipped|todo)(?:, | \| |[ \t]+))+(?:\d+ total|\(\d+\))", re.M)
+
+
+def _js(text: str) -> tuple[str, str]:
+    if _JS_RAN.search(text):
+        return RAN, ""
+    if _JS_SKIPPED.search(text):
+        return NONE, "every test was skipped"
+    return (NONE, "the test script found no tests") if _JS_NONE.search(text) else (UNREAD, "")
+
+
+def _make(text: str) -> tuple[str, str]:
+    lines = [ln for ln in text.split("\n") if ln.strip()
+             and not re.match(r"\S*make(?:\[\d+\])?: (?:Entering|Leaving) directory ", ln)]
+    idle = [ln for ln in lines if re.match(
+        r"\S*make(?:\[\d+\])?: (?:Nothing to be done for [`']|[`'][^'\n]*' is up to date\.)", ln)]
+    return (NONE, "make had nothing to do") if lines and lines == idle else (UNREAD, "")
+
+
+def _rspec(text: str) -> tuple[str, str]:
+    totals = [(int(ran), int(failed), int(pending or 0)) for ran, failed, pending in re.findall(
+        r"^(\d+) examples?, (\d+) failures?(?:, (\d+) pending)?", text, re.M)]
+    if any(failed for _, failed, _ in totals):
+        return FAILED, _ALLOWED
+    if any(ran > pending for ran, _, pending in totals):
+        return RAN, ""
+    if not totals:
+        return UNREAD, ""
+    return NONE, ("every example is pending" if any(ran for ran, _, _ in totals)
+                  else "rspec found no examples")
+
+
+def _phpunit(text: str) -> tuple[str, str]:
+    skipped = False
+    if re.search(r"^OK \([1-9]\d* tests?, ", text, re.M):
+        return RAN, ""
+    for ran, rest in re.findall(r"^Tests: (\d+), (.*)$", text, re.M):
+        if int(ran) > sum(map(int, re.findall(r"\b(?:Skipped|Incomplete): (\d+)", rest))):
+            return RAN, ""
+        skipped = True
+    if skipped:
+        return NONE, "phpunit skipped every test"
+    return (NONE, "phpunit found no tests") if "No tests executed!" in text else (UNREAD, "")
+
+
 _READERS = {"go": _go, "cargo": _cargo, "maven": _maven, "gradle": _gradle,
-            "dotnet": _dotnet, "meson": _meson, "ctest": _ctest}
+            "dotnet": _dotnet, "meson": _meson, "ctest": _ctest, "js": _js, "make": _make,
+            "rspec": _rspec, "phpunit": _phpunit}
 
 
 def read_tests(program: Optional[str], output: str) -> tuple[str, str]:

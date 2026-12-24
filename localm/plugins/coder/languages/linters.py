@@ -10,7 +10,7 @@ LINTERS = (
            sections={"pyproject.toml": "tool.basedpyright"}),
     Linter("pyright", "python", ("pyrightconfig.json",), sections={"pyproject.toml": "tool.pyright"}),
     Linter("eslint", "js",
-           (*(f"eslint.config.{e}" for e in ("js", "mjs", "cjs", "ts")),
+           (*(f"eslint.config.{e}" for e in ("js", "mjs", "cjs", "ts", "mts", "cts")),
             *(f".eslintrc{e}" for e in ("", ".js", ".cjs", ".json", ".yml", ".yaml"))),
            keys={"package.json": "eslintConfig"}),
 )

@@ -1,0 +1,132 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""What a run of make, rspec, phpunit or npm proves about a changed file, which
+checks a project gets, and how they are called in the question to the person."""
+
+from __future__ import annotations
+
+import itertools
+import json
+
+import pytest
+
+from localm.plugins.coder import predone_checks, project_checks, review_guard, verify
+from localm.plugins.coder.parser import ToolCall
+from localm.plugins.coder.tools import shell
+from localm.plugins.coder.tools.base import SubprocessResult
+from tests.plugins.coder.test_loose_call_format import _agent, _Backend
+
+_DONE = "cc -o t a.c\n./t\nall good\n"
+_IDLE = "make: 'test' is up to date.\n"
+
+
+class _Project:
+    """An agent in a folder with one changed file, whose commands print what the
+    test gives them."""
+
+    def __init__(self, folder, monkeypatch, file, **files):
+        self.folder, self.file, self.monkeypatch = folder, file, monkeypatch
+        for name, text in {file: "old", **files}.items():
+            (folder / name).write_text(text)
+        monkeypatch.setattr(shell, "resolve_tool", lambda name, project=None: f"/bin/{name}")
+        self.agent = _agent(folder, _Backend([]))
+        self.tests = self.agent._session_tests
+        self.tests.begin()
+        self.texts = itertools.count()
+        self.change()
+
+    def change(self):
+        (self.folder / self.file).write_text(f"changed for the {next(self.texts)}. time")
+
+    def run(self, output, code=0, **args):
+        """Run ``run_shell`` with a *command* or ``run_tests`` without one."""
+        self.monkeypatch.setattr(shell, "run_subprocess", lambda argv, cwd, **kwargs: SubprocessResult(
+            ok=code == 0, returncode=code, stdout=output, stderr=""))
+        tool = "run_shell" if "command" in args else "run_tests"
+        result = (shell.tool_run_shell if "command" in args else shell.tool_run_tests)(self.folder, **args)
+        self.agent._note_test_run(ToolCall(tool, args, "", 0, 0), result)
+        return result
+
+    def proven(self) -> bool:
+        self.tests.look()
+        return self.tests.passes()
+
+
+@pytest.fixture
+def c_project(tmp_path, monkeypatch):
+    return _Project(tmp_path, monkeypatch, "a.c", Makefile="test:\n\t./t\n")
+
+
+_WAYS = [{}, {"command": "make test"}, {"command": "mingw32-make test"}, {"command": "make -j4 check"}]
+
+
+@pytest.mark.parametrize("args", _WAYS)
+def test_a_green_make_run_proves_the_change(c_project, args):
+    assert not c_project.proven()
+    assert c_project.run(_DONE, **args).ok
+    assert c_project.proven()
+    c_project.change()
+    assert not c_project.proven()
+
+
+@pytest.mark.parametrize("red, green", itertools.product(_WAYS[:3], repeat=2))
+def test_a_green_make_run_takes_back_the_red_one(c_project, red, green):
+    c_project.run("t: failed\nmake: *** [test] Error 1\n", code=2, **red)
+    assert c_project.tests.open_reds()
+    c_project.change()
+    c_project.run(_DONE, **green)
+    assert not c_project.tests.open_reds() and c_project.proven()
+
+
+@pytest.mark.parametrize("args, output", [
+    ({}, _IDLE), ({"command": "make test"}, _IDLE), ({"extra_args": "-n"}, "./t\n"),
+    ({"extra_args": "--dry-run"}, "./t\n"), ({"command": "make -n test"}, "./t\n")])
+def test_a_make_run_that_did_nothing_proves_nothing(c_project, args, output):
+    c_project.run(output, **args)
+    assert not c_project.proven()
+
+
+@pytest.mark.parametrize("file, command, empty, green", [
+    ("a.rb", "rspec", "0 examples, 0 failures\n", "1 example, 0 failures\n"),
+    ("a.php", "vendor/bin/phpunit", "No tests executed!\n", "OK (1 test, 1 assertion)\n"),
+    ("a.js", "npm test", "No tests found, exiting with code 0\n", "Tests:       1 passed, 1 total\n")])
+def test_an_empty_run_proves_nothing_and_says_so(tmp_path, monkeypatch, file, command, empty, green):
+    project = _Project(tmp_path, monkeypatch, file)
+    result = project.run(empty, command=command)
+    assert "No test ran" in result.output and not project.proven()
+    project.run(green, command=command)
+    assert project.proven()
+    assert verify.unproven(command, 0, empty)[0] == "none"
+    assert verify.unproven(command, 0, green) == ("", "")
+
+
+@pytest.mark.parametrize("scripts, checked", [
+    ({"test": 'echo "Error: no test specified" && exit 1'}, False), ({}, False), (None, False),
+    ({"test": ""}, False), ({"test": 3}, False), ({"test": "jest"}, True)])
+def test_the_stub_of_npm_init_is_no_check(tmp_path, monkeypatch, scripts, checked):
+    monkeypatch.setattr(shell, "resolve_tool", lambda name, project=None: f"/bin/{name}")
+    (tmp_path / "package.json").write_text(json.dumps({"scripts": scripts}))
+    assert (verify.detect_verify_command(tmp_path) is not None) is checked
+
+
+def test_no_check_for_a_package_file_that_is_no_json(tmp_path):
+    (tmp_path / "package.json").write_text("{")
+    assert verify.detect_verify_command(tmp_path) is None
+
+
+@pytest.mark.parametrize("name", [f"eslint.config.{e}" for e in ("js", "mjs", "cjs", "ts", "mts", "cts")])
+def test_every_settings_file_of_eslint_is_known(tmp_path, monkeypatch, name):
+    (tmp_path / name).write_text("")
+    (tmp_path / "a.js").write_text("")
+    assert predone_checks.configured_linters(tmp_path) == ["eslint"]
+    assert review_guard.classify_sensitive_changes([name])["ci_config"] == [name]
+    program = tmp_path / "node_modules" / ".bin" / "eslint"
+    program.parent.mkdir(parents=True)
+    program.write_text("")
+    assert project_checks.folder_checks(tmp_path, None, linters_only=True) == ["eslint"]
+
+
+@pytest.mark.parametrize("command, name", [
+    (["C:/m/mingw32-make.exe", "test"], "mingw32-make test"), (["/usr/bin/make", "check"], "make check"),
+    (["make", "test"], "make test"), (["/x/mvnw", "test"], "mvn test"), (["yarn.cmd", "test"], "yarn test")])
+def test_the_question_names_the_command(command, name):
+    assert project_checks.check_name(command) == name
