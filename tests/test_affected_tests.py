@@ -150,13 +150,21 @@ def test_a_known_text_is_not_parsed_again_and_its_answer_cannot_be_changed(monke
             getattr(second, name)("another = 'x-unknown'\n", *args[1:])
 
 
-def test_a_replaced_constant_of_the_script_gets_an_answer_of_its_own(monkeypatch):
+def test_a_replaced_part_of_the_script_gets_an_answer_of_its_own(monkeypatch):
     source = "@r.get('/api/x_const')\ndef f(): pass\n@r.other('/api/x_other')\ndef g(): pass\n"
     first, second = _load(), _load()
     assert first.route_prefixes(source) == {"/api/x_const"}
     monkeypatch.setattr(second, "_ROUTE_METHODS", {"other"})
     assert second.route_prefixes(source) == {"/api/x_other"}
     assert first.route_prefixes(source) == {"/api/x_const"}
+    literal, long = "NEEDS = 'x-part'\n", "(?:" + "z|" * 200
+    assert first.named_distributions(literal) == {"x-part"}
+    monkeypatch.setattr(second, "_NAME_LITERAL", re.compile(long + "(x))"))
+    assert second.named_distributions(literal) == {"x"}
+    monkeypatch.setattr(second, "_NAME_LITERAL", re.compile(long + "(x-p))"))
+    assert second.named_distributions(literal) == {"x-p"}
+    monkeypatch.setattr(second, "dist_key", lambda name: "replaced")
+    assert second.named_distributions(literal) == {"replaced"}
 
 
 # --------------------------------------------------------------------------- #
