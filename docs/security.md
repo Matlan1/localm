@@ -59,8 +59,7 @@ with it. After that, **Owner key** (Advanced view) changes or removes it. That n
   listen on the network.
 - A new owner key does not sign out browsers that are signed in, and other keys keep working.
 - Removing the owner key also deletes every other key and signs out every browser.
-- The launcher saves its key field each time you press **Launch**, and an empty field removes all keys. If you changed keys
-  somewhere else, close and open the launcher first.
+- In the launcher, emptying the key field and pressing **Launch** removes all keys, after a question.
 
 ### Keys for other people and devices
 
@@ -288,7 +287,7 @@ A project from somebody else can contain things that run programs or steer the a
   - LocaLM's own look at a repository starts none of them. The question before a commit or before parallel sub-agents names them.
   - A run that nobody watches commits in such a repository only with `--yes`.
 
-[The coding agent](cli.md#coding-agent) has the details.
+[The coding agent](coder.md) has the details.
 
 ## Other LocaLM servers on this computer
 

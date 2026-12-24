@@ -1,68 +1,67 @@
-# Native workflows
+# Saved workflows
 
-A native workflow is a saved preset for the built-in (native) image, video and music
-generators: the models of a job (the main model, its text encoders and VAE, and LoRAs with
-their strengths) and the generation settings. The Images, Video and Music pages show a
-**Workflow** card while the native backend is active (the ComfyUI workflow card takes its place
-when ComfyUI runs).
+A workflow saves which models and settings make an image, video or song, so you can use them again or on another computer. This page is
+about workflows for localm's built-in engines. For ComfyUI's own, see [use your own ComfyUI](flux-setup.md).
 
-## Using the card
+You find them in the **Workflow** card on the Images, Video and Music pages. The card belongs to the engine that is in use, so it shows
+ComfyUI workflows while ComfyUI is. The terminal commands do not use saved workflows. They take the models from Settings.
 
-- **Apply** fills the page's model picker and settings from the selected workflow. A model you
-  have registered is used by its name, or by the registered model with the same file name. Every
-  model you do not have yet is offered for download, one dialog per file, with its repository,
-  file and size; the download is checked against the workflow's sha256 when it has one. A model
-  you skip is offered again when you press Generate. While the workflow's main model is still not
-  downloaded, Generate stops with a message instead of running another model, unless you pick a
-  main model yourself.
-- **Save current as...** stores the page's current model choice and settings under a new name.
-  A model localm knows a public download for is saved with that download, so the workflow works
-  on another machine too.
-- **Rename**, **Delete** and **Export** act on saved workflows. Built-in workflows cannot be
-  renamed or deleted; save a copy instead.
-- **Import...** takes a workflow exported here or a ComfyUI workflow (see below).
+## Use a workflow
 
-Built-in starter workflows: SD-Turbo, FLUX.1 schnell and FLUX.1 dev (Q4_K_S GGUF with CLIP-L,
-T5-XXL fp8 and the FLUX VAE), Wan 2.1 text to video 1.3B, and the ACE-Step 1.5 default set.
+Choose one and press **Apply**. It fills in the models and settings on the page. localm offers each model you do not have as a
+download, with its size and where it comes from.
 
-Saved workflows are JSON files in `workflows/<image|video|music>/native/` under the localm data
-directory.
+If you skip the main model, **Generate** stops until you download it or pick another one.
 
-## Importing a ComfyUI workflow
+These are built in:
 
-Both ComfyUI formats import: **Save (API format)** and the regular **Save**. These nodes map onto
-the native workflow: `UNETLoader`, `UnetLoaderGGUF`, `CheckpointLoaderSimple`, `DualCLIPLoader`,
-`TripleCLIPLoader`, `CLIPLoader`, their GGUF forms (`CLIPLoaderGGUF`, `DualCLIPLoaderGGUF`,
-`TripleCLIPLoaderGGUF`, `QuadrupleCLIPLoaderGGUF`), `CLIPVisionLoader`, `VAELoader`, `LoraLoader`,
-`LoraLoaderModelOnly`, `KSampler`, `KSamplerAdvanced`, `EmptyLatentImage`, `EmptySD3LatentImage`,
-`EmptyHunyuanLatentVideo`, `WanImageToVideo`, `WanFirstLastFrameToVideo` and
-`Wan22ImageToVideoLatent` (size and length), `FluxGuidance`, `CLIPTextEncode` (the prompts
-connected to the sampler), `ModelSamplingSD3` (flow shift for video, shift for music), and for
-music `EmptyAceStepLatentAudio`, `TextEncodeAceStepAudio` and `TextEncodeAceStepAudio15`. Output
-and plumbing nodes (`VAEDecode`, `SaveImage`, `CreateVideo`, notes, reroutes, ...) need nothing.
+| Page | Workflow | Download |
+|---|---|---|
+| Images | SD-Turbo (fast, 512 px) | 2 GB |
+| Images | FLUX.1 schnell (Q4_K_S), 4 steps | 12 GB |
+| Images | FLUX.1 dev (Q4_K_S), 20 steps | 12 GB. The two FLUX workflows share 5.5 GB. |
+| Video | Wan 2.1 text to video 1.3B | 6.3 GB |
+| Music | ACE-Step 1.5 turbo | 3.3 GB |
 
-A video workflow with two samplers chained one after the other, each fed by its own model loader
-(the Wan 2.2 A14B high-noise and low-noise halves), imports as the native pair: the loader of the
-sampler that runs first becomes the **high-noise model** and the other one the **model** (the
-low-noise half), read from the graph, not from the file names. A LoRA on only one half keeps that
-half as its stage. The step at which the first sampler hands over becomes **High-noise steps**.
-stable-diffusion.cpp samples both halves on one schedule with one CFG, sampler, scheduler and
-flow shift, so where the two samplers differ in those the first one's value is kept and the
-report says so. A `LoadImage` that feeds the start or end image of the video
-becomes a workflow input: applying the workflow marks the page's **Start image** and **End
-image** fields; the images themselves are not part of a workflow, so pick them there.
+## Save your own
 
-After an import the card shows a report: which nodes were mapped, every node with no native
-equivalent (the result can differ from ComfyUI), and every value that was not kept (a sampler
-or scheduler name stable-diffusion.cpp does not have, a denoise below 1, a second sampler, a
-LoRA's separate CLIP strength). The sampler's seed is kept. A model file gets its download from localm's own
-list of files when it is on it; any other one can be searched for on Hugging Face by its exact
-file name when you apply the workflow (nothing is searched until you click Search).
+1. Set up the page the way you want it.
+2. Press **Save current as...** and give it a name.
 
-The native music backend runs ACE-Step 1.5 GGUF parts, so a ComfyUI music workflow keeps its
-settings and prompts but not its model files.
+**Rename**, **Delete** and **Export** work on workflows you saved. To change a built-in one, apply it, then save it under a new name.
+
+**Export** writes a `.json` file. If localm knows where a model can be downloaded, the file says so, and another computer can fetch it.
+**Import...** reads such a file.
+
+Your workflows are stored in the [data folder](data.md), in `workflows/image/native`, `workflows/video/native` and
+`workflows/music/native`.
+
+## Import a ComfyUI workflow
+
+**Import...** also reads ComfyUI workflows, both the normal saved file and the API format. A report then lists what was taken over, which
+nodes localm cannot use, and which values were not kept.
+
+What is taken over:
+
+| From ComfyUI | Becomes |
+|---|---|
+| Model, text encoder, vision encoder and VAE loaders, also the GGUF ones | The models |
+| LoRA loaders | The LoRAs and their strength. A separate CLIP strength is not kept. |
+| Samplers | Steps, CFG, sampler, scheduler, seed |
+| Empty image, video and audio nodes | Size and length |
+| Prompt, guidance and shift nodes | Prompts, guidance, flow shift |
+| Start and end image loaders | A note to pick the pictures on the page |
+
+- If localm does not know a model file, it can search for it on Hugging Face. It does so only when you ask for it in the download window.
+- A video workflow with a high-noise and a low-noise model keeps both. If their samplers have different settings, the first one counts.
+- A music workflow keeps its settings and prompts, but not its model files.
+- Nodes without a counterpart are left out, so the result can differ from ComfyUI.
+
+To run a ComfyUI workflow exactly as it is, [use ComfyUI](flux-setup.md).
 
 ## File format
+
+You only need this to write a workflow by hand or with a program.
 
 ```json
 {
@@ -70,13 +69,15 @@ settings and prompts but not its model files.
   "version": 1,
   "media": "image",
   "name": "FLUX.1 schnell",
-  "description": "",
   "models": {
-    "model": {"name": "flux1-schnell-Q4_K_S", "file": "flux1-schnell-Q4_K_S.gguf",
-              "source": {"repo": "city96/FLUX.1-schnell-gguf",
-                         "file": "flux1-schnell-Q4_K_S.gguf",
-                         "sha256": "4fd16477...", "size_bytes": 6783943712,
-                         "model_type": "diffusion-unet"}},
+    "model": {
+      "name": "flux1-schnell-Q4_K_S",
+      "source": {
+        "repo": "city96/FLUX.1-schnell-gguf",
+        "file": "flux1-schnell-Q4_K_S.gguf",
+        "model_type": "diffusion-unet"
+      }
+    },
     "vae": {"name": "ae"}
   },
   "loras": [{"name": "my-style", "strength": 0.8}],
@@ -84,26 +85,34 @@ settings and prompts but not its model files.
 }
 ```
 
-A video workflow may also carry `"inputs": ["start_image", "end_image"]` (the images the job
-takes) and a LoRA `"stage": "high"` or `"low"` (one half of a two-model job).
+- A model `name` is its name in localm. A model you leave out is picked automatically.
+- `source` is optional. It names a `.safetensors`, `.sft` or `.gguf` file on Hugging Face. It can also have a `sha256` of 64
+  characters, which the download must match, and `size_bytes`.
+- A workflow can have up to 8 LoRAs, with a strength from -4 to 4. Music has none.
 
-- `models` slots: `model`, `clip_l`, `clip_g`, `t5xxl`, `llm`, `vae` (image);
-  `model`, `high_noise_model`, `t5xxl`, `llm`, `clip_vision`, `vae` (video); `dit`, `text_encoder`, `vae`, `lm`
-  (music, no LoRAs). A slot left out is picked automatically.
-- `source` is optional: a Hugging Face repository and a `.safetensors`, `.sft` or `.gguf` file
-  in it, an optional lowercase `sha256` and size, and the registry type the download gets.
-- `params`: `steps`, `cfg`, `sample_method`, `scheduler`, `width`, `height`, `prompt`,
-  `negative_prompt` and `seed` for image and video; plus `guidance` and `clip_skip` (image),
-  `seconds`, `fps`, `flow_shift` and `high_noise_steps` (video). Music takes `steps`, `cfg`,
-  `shift`, `seed`, `duration_seconds`, `tags` and `lyrics`.
+| | Image | Video | Music |
+|---|---|---|---|
+| `models` | `model`, `clip_l`, `clip_g`, `t5xxl`, `llm`, `llm_vision`, `vae` | `model`, `high_noise_model`, `t5xxl`, `llm`, `clip_vision`, `vae` | `dit`, `text_encoder`, `vae`, `lm`, `vocoder` |
+| `params` | `prompt`, `negative_prompt`, `seed`, `steps`, `cfg`, `sample_method`, `scheduler`, `width`, `height`, `guidance`, `clip_skip` | The same without the last two, and `seconds`, `fps`, `flow_shift`, `high_noise_steps` | `tags`, `lyrics`, `duration_seconds`, `seed`, `steps`, `cfg`, `shift` |
+| Also | - | `inputs`: `["start_image", "end_image"]`, and `"stage": "high"` or `"low"` on a LoRA | - |
 
-## API
+## Use it from a program
 
-Each media plugin serves `/api/<image|video|music>/native-workflows`: `GET` lists them,
-`GET /{id}` returns one, `POST {"workflow": {...}}` saves one (`"id"` replaces a saved one),
-`POST /{id}/rename {"name"}`, `DELETE /{id}`, `POST /import {"data": {...}, "name"}` imports
-a native or ComfyUI workflow and returns the report, and `POST /{id}/resolve` returns the
-`native_models`, `loras` and `params` a generate request sends, the `inputs` the job takes,
-plus the `missing` models with their downloads. `POST /api/media/<kind>/preflight {"native_workflow": "<id>"}` lists the
-workflow's missing models the way the generate pre-check does. `POST /api/video` takes
-`flow_shift` and `high_noise_steps` for the native backend.
+The paths start with `/api/image/native-workflows`, `/api/video/native-workflows` or `/api/music/native-workflows`. They always need a
+[key](security.md) with the scope `image`, `video` or `music`.
+
+| Request | What it does |
+|---|---|
+| `GET` | List the workflows |
+| `POST` with `{"workflow": {...}}` | Save one. Add `"id"` to replace a saved one. |
+| `GET /{id}`, `DELETE /{id}` | Get or delete one |
+| `POST /{id}/rename` with `{"name": "NAME"}` | Rename it |
+| `POST /import` with `{"data": {...}, "name": "NAME"}` | Import a localm or ComfyUI workflow and return the report |
+| `POST /{id}/resolve` | Return what a generate request needs, and the `missing` models with their downloads |
+
+To run a workflow, use what `resolve` returned in a request to [`POST /api/imagine`](native-image.md),
+[`POST /api/video`](video.md) or [`POST /api/music`](native-music.md):
+
+- Send `native_models` and `loras` as they are.
+- Send each entry of `params` as a field of its own. For images, turn `width` and `height` into one field: `"size": "1024x1024"`.
+- `inputs` names the pictures a video needs. Send them as `input_image` (start) and `end_image`.

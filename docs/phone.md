@@ -25,9 +25,8 @@ Choose one way:
 - **Page:** set **Settings > Server & network > Bind address** to `0.0.0.0`, save, and press **Restart server**. If the
   page does not come back by itself, reload it. It then uses `https`, so a browser on the computer also warns about the certificate.
   Continue to the page, and enter your key if it asks.
-- **Launcher:** after step 1, [stop LocaLM](native-app.md#close-reopen-and-stop) and close the launcher if it is open. Open it again.
-  Its key field must show your key, because **Launch** saves what is in it. Tick **Expose on the network
-  (0.0.0.0, HTTPS)** and press **Launch**.
+- **Launcher:** [stop LocaLM](native-app.md#close-reopen-and-stop) and open the launcher. Its key field shows your key. Tick
+  **Expose on the network (0.0.0.0, HTTPS)** and press **Launch**. If there is no key yet, it makes one and shows it.
 
 Windows may ask whether Python or LocaLM may use the network. Allow it for private networks. If you refused, allow it under
 **Windows Security > Firewall & network protection > Allow an app through firewall**.

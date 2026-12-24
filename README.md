@@ -11,9 +11,8 @@
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-lightgrey" alt="Platform: Windows | Linux">
 </p>
 
-LocaLM downloads open models (GGUF and Hugging Face) and runs them on your graphics card or processor. You use it in your
-browser, in a terminal, or from other programs through an OpenAI, Anthropic or Ollama compatible API. Your chats stay on your
-machine.
+LocaLM is a program that downloads AI models and runs them on your computer. You use it in the browser or in a terminal. Other
+programs can use the models through an OpenAI, Anthropic or Ollama compatible API, or through MCP.
 
 It runs on Windows and Linux with AMD, NVIDIA and Intel graphics, or without a graphics card. macOS is experimental.
 
@@ -58,7 +57,9 @@ If your terminal does not find `localm`, run `.\localm.bat` (Windows) or `./loca
 - **[Memory](docs/memory.md):** it remembers facts about you between chats, if you turn it on.
 - **[Scheduled jobs](docs/jobs.md)** that run a prompt every hour or every morning.
 - **[Voice](docs/gui.md):** speak instead of typing, and have replies read aloud.
-- **[A server for other programs](docs/server-api.md)**, and [MCP](docs/mcp.md) in both directions.
+- **[Models](docs/models.md):** GGUF files and Hugging Face models.
+- **[Server](docs/server-api.md)** with an OpenAI, Anthropic and Ollama compatible API.
+- **[MCP](docs/mcp.md):** use your models from Claude Desktop or Claude Code, and add tools to the coding agent.
 - **[Your phone](docs/phone.md)** as a second screen, over your own network.
 
 Chat, the server and phone access are always there. The rest are [plugins](docs/using-plugins.md): setup suggests a few, and you add
