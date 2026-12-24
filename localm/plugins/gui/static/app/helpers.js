@@ -2275,9 +2275,11 @@ export function createJobPreview(mountId) {
 }
 
 /** Add *line* of a job's output to *tail*, its last six lines, which stand as the reason when
- *  the job fails. Left out: blank lines, the records of localm's own log and lines that only tell how far it is. */
+ *  the job fails. Left out: blank lines, the records of localm's own log and lines that only tell how far it is.
+ *  "Sorry - " begins the message of an error that ends the command: what came before it goes. */
 export function keepReason(tail, line) {
   if (!line || !line.trim() || /^(?:DEBUG|INFO|WARNING|ERROR|CRITICAL)\s+localm\b/.test(line) || isProgress(line)) return;
+  if (line.startsWith("Sorry - ")) tail.length = 0;
   tail.push(line.trim());
   if (tail.length > 6) tail.shift();
 }

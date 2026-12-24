@@ -377,7 +377,8 @@ export const REMEDIES = {
     "Warning: Custom URL download is unverified", "Downloading ", "Fetching", "Backend: ", "CUDA build: ",
     "CUDA runtime: ", "CPU backend: ", "ROCm libraries: ", "Adding AMD's ROCm ", "Bundling ", "Note: ",
     "Pinned llama.cpp ", "Now tracking upstream's newest", "Back to localm's confirmed build", "Rolling back the ",
-    "Trying ", "Replacing ", "Re-downloading the ", "Upgrading the "],
+    "Trying ", "Replacing ", "Re-downloading the ", "Upgrading the ",
+    "A bug report was saved", "Send it to the maintainer"],
   "reasons": [
     { "to": "why.notInstalled", "says": [
       "Provisioning {backend} failed",
@@ -400,6 +401,8 @@ export const REMEDIES = {
       "The {backend} build is not used"] },
     { "to": "why.missingLibrary", "says": [
       "Missing OS library"] },
+    { "to": "why.notDone", "says": [
+      "not provisioned"] },
     { "to": "why.noneWorks", "says": [
       "no llama.cpp backend could be provisioned and loaded"] },
     { "to": "why.noneOfThem", "says": [
@@ -429,6 +432,15 @@ export const REMEDIES = {
       "download is too small ({count} bytes < {count} minimum)",
       "download is not a valid zip or tar archive",
       "could not stat downloaded file"] },
+    { "to": "why.gotPage", "says": [
+      "the response is an HTML page, not the archive - almost always a network that blocks or filters this download (a corporate proxy or security product), not a problem with the release itself",
+      "the response is {any}, not the archive - most likely an error response from a proxy or the CDN standing in for the real file (again typically a corporate network filter)"] },
+    { "to": "why.cutOff", "says": [
+      "the response starts like the real archive but cuts off partway through - this looks like a genuinely interrupted transfer (a dropped or throttled connection), not a deliberate block"] },
+    { "to": "why.gotNothing", "says": [
+      "nothing was received at all"] },
+    { "to": "why.unclear", "says": [
+      "the content does not clearly indicate the cause - it is neither a recognisable webpage nor a valid archive"] },
     { "to": "why.wrongFile", "says": [
       "download sha256 does not match the expected pin (expected {any}, got {any}). Refusing to install a possibly tampered or wrong artifact",
       "the release listing's sha256 for {any} ({any}) does not match the pinned sha256 ({any}). Refusing to install it"] },
@@ -740,11 +752,13 @@ export function isProgress(line) {
 /** The last *lines* of a failed installation of the runtime or of ComfyUI, as the server wrote
  *  them, as one text in the page's language. What comes from outside (Windows, GitHub, pip) stays
  *  as it is; a sentence of the page stands before a text that has no words here at all. The advice
- *  for a blocked network is left out when the server answered with something else than a refusal. */
+ *  for a blocked network is left out when the server answered or a file came, as the reason names the cause then. */
 export function failureText(output) {
-  const answered = output.some((line) => /HTTP (?!40[137]|451)\d{3}\b/.test(line));
-  const lines = output.filter((line) => !answered || !line.startsWith("If your network blocks"));
+  const answered = output.some((line) => /HTTP \d{3}\b|bytes received;|sha256/.test(line));
+  const setBack = (line) => line.startsWith("The llama.cpp pin is back");
+  const lines = output.filter((line) => !setBack(line) && !(answered && line.startsWith("If your network blocks")))
+    .concat(output.filter(setBack)).map((line) => line.replace(/^(?:Sorry - |Reason: )| \(\d+ bytes received;[^\n]*?\)(?=\.?(?:\s|$))/g, ""));
   const text = lines.map((line) => _swap(pageText(line), _REASONS).trim()).filter(Boolean)
-    .map((said) => (/[.!?:]$/.test(said) ? said : `${said}.`)).join(" ");
+    .map((said) => (/[.!?:]$/.test(said) ? said : `${said}.`)).join(" ").replace(/\.(?=;|\.(?:\s|$))/g, "");
   return !text || lines.some((line) => _swap(line, _KNOWN) !== line) ? text : t("why.other", { any: text });
 }

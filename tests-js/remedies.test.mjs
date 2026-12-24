@@ -89,7 +89,8 @@ for (const lang of Object.keys(LANGS)) {
         const written = reason.replace(/\{(\w+)\}/g, (_w, gap) => ({ ...SAMPLE, tag: "b10355", why: "[Errno 1] z", path: "D:\\a b\\c" })[gap]);
         const said = p.failureText([`${written}: pip exited 1`, "[WinError 5] x"]);
         assert.ok(!said.includes(written) && !/[{}]|undefined/.test(said), `${to}: ${said}`);
-        assert.ok(said.endsWith(": pip exited 1. [WinError 5] x."), said);
+        // Which build is set stands last, whatever comes after it.
+        assert.ok(said.endsWith(to === "why.pinBack" ? ": pip exited 1." : ": pip exited 1. [WinError 5] x."), said);
       }
     }
     assert.equal(p.failureText(["pip exited 1"]), p.t("why.other", { any: "pip exited 1." }));
@@ -121,9 +122,24 @@ test("the reason of a failed runtime begins at the failure, not at the lines bef
   assert.ok(said.endsWith(p.t("why.pinBack")) && !/--|localm |HTTP/.test(said), said);
   const network = p.t("remedy.runtimeNetwork", { backend: "vulkan" });
   assert.ok(!said.includes(network), "the server answered, so the network is not to blame");
-  const blocked = "Provisioning vulkan failed: the server, or a proxy on the way, refused the download of https://a.b/x.zip (HTTP 403: Forbidden): access is denied, which a corporate network filter often causes, so retrying will not help until that changes.";
-  assert.ok(p.failureText([blocked, BUILD_MISSING.at(-2)]).endsWith(network));
+  const broken = "Provisioning vulkan failed: the connection was interrupted after 0 of an unknown number of bytes (timed out) - this looks like a dropped or flaky connection, not a blocked download. Retry, or provision from a local build with 'localm setup-llama --from <build-dir>' / '--url <archive-url>'.";
+  assert.ok(p.failureText([broken, BUILD_MISSING.at(-2)]).endsWith(network));
+  const cut = `Provisioning vulkan failed: download is not a valid zip or tar archive: the response starts like the real archive but cuts off partway through - this looks like a genuinely interrupted transfer (a dropped or throttled connection), not a deliberate block (5 bytes received; 9 expected (Content-Length); final URL: https://a.b/x?sig=${"k".repeat(700)}).`;
+  assert.equal(p.failureText([BUILD_MISSING.at(-1), cut, BUILD_MISSING.at(-2)]),
+    `${first}: ${p.t("why.damaged").replace(/\.$/, "")}: ${p.t("why.cutOff")} ${p.t("why.pinBack")}`);
   for (const line of BUILD_MISSING) assert.ok(!/--[a-z]/.test(p.pageText(line)), p.pageText(line));
+});
+
+test("an error that ends the command gives its own message, without the program's trace and the bug report", async () => {
+  const { __p: p } = await page("de");
+  const tail = [], missing = "the server has no file at https://a.b/x.zip (HTTP 404: Not Found): the release tag or the archive named in it does not exist. Retrying will not help: check the tag you asked for against the project's published releases. To install without this download, provision from a local build with 'localm setup-llama --from <build-dir>' or '--url <archive-url>'.";
+  for (const line of ["    raise LocalmError(", "localm.bugreport.LocalmError: no llama.cpp backend could be provisioned and loaded",
+    "Sorry - no llama.cpp backend could be provisioned and loaded.",
+    `Reason: none of 3 backends loaded on this machine - hip: not provisioned; vulkan: ${missing}; cpu: ${missing}. You can provide a local build with: localm setup-llama --from <build dir>, or see docs/gpu-setup.md.`,
+    "A bug report was saved (edit it before sending): D:\\a\\bug.md", "Send it to the maintainer (a@b.c) by email or Discord."]) p.keepReason(tail, line);
+  const said = p.failureText(tail);
+  assert.ok(said.startsWith(p.t("why.noneWorks")) && said.endsWith(p.t("why.noSuchBuild")), said);
+  assert.ok(said.includes(`hip: ${p.t("why.notDone")}; vulkan: `) && !/LocalmError|Sorry|Reason|bug|\.[;.]/.test(said), said);
 });
 
 const SAID = [

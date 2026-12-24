@@ -232,6 +232,14 @@ def test_every_answer_of_the_download_server_has_the_words_of_the_page(code):
         assert not re.search(r"[a-z]{3}", rest), rest
 
 
+@pytest.mark.parametrize("content", [b"", b"<html><body>no</body></html>", b'{"error": 1}', b"PK\x03\x04 cut", b"\x00\xff\x01" * 99])
+def test_every_kind_of_a_wrong_file_has_the_words_of_the_page(content, tmp_path):
+    (tmp_path / "a.zip").write_bytes(content)
+    said = download._diagnose_bad_artifact(tmp_path / "a.zip", None)
+    rest = said[:said.index(" (0 bytes" if not content else f" ({len(content)} bytes")]
+    assert any(p.fullmatch(rest) for _, p in REASONS), rest
+
+
 #: Lines that need --from, --url, --sha256, a build of one's own or two choices at once, which the
 #: page never passes, and the refusals of a roll back, which its route gives before the installer.
 NOT_FROM_THE_PAGE = re.compile(r"no --sha256 provided|Point --from at|Try a different --url|build with --from instead"
@@ -255,7 +263,7 @@ def test_no_line_of_the_installer_names_an_option_of_the_terminal():
 
 
 def test_every_line_of_progress_is_one_the_installer_prints():
-    printed = [_COLOURS.sub("", line) for path in (ROOT / "localm" / "setup_llama").glob("*.py")
+    printed = [_COLOURS.sub("", line) for path in [*(ROOT / "localm" / "setup_llama").glob("*.py"), ROOT / "localm/bugreport/consent.py"]
                for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
                if isinstance(node, ast.Call) and ast.unparse(node.func).endswith(("print", "echo")) and node.args
                for line in (text_of(node.args[0], SAMPLES[0]) or "").split("\n")]
