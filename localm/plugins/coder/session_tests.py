@@ -60,15 +60,6 @@ _COUNTED = re.compile(
     r"|cmakelists\.txt|requirements[\w-]*\.txt|go\.(?:mod|sum)|pom\.xml|\.env)$", re.IGNORECASE)
 _NO_DOCUMENT = re.compile(r"^(?!.*\.(?:md|rst|adoc|log)$)", re.IGNORECASE)
 _MAX_ENTRIES = 200_000
-# The code whose tests a runner (RunnerCall.runner) runs when it is called alone.
-_LANGUAGES = {
-    r"pytest|py\.test|unittest|tox|nox|nose|manage\.py|script (?:run_|all_)?tests?\.py": ".py",
-    r"(?:npm|pnpm|yarn|bun|deno) test$|jest|vitest|mocha|ava$|jasmine|node --test":
-        ".js .mjs .cjs .jsx .ts .tsx .vue .svelte",
-    r"go\b": ".go", r"cargo": ".rs", r"maven|mvn|gradle": ".java .kt .scala .groovy", r"rspec": ".rb",
-    r"dotnet": ".cs .fs .vb", r"phpunit": ".php", r"ctest|meson": ".c .cc .cpp .h .hh .hpp"}
-_LANGUAGES[r"(?:g?make|mingw32-make|just) "] = " ".join(_LANGUAGES.values())
-
 
 # A flag that ends a run at its first failures.
 _STOPS_EARLY = re.compile(r"(?:^|\s)(?:-x|--exitfirst|--maxfail|--bail|-f|--failfast|--fail-fast)(?:[\s=]|$)")
@@ -111,8 +102,8 @@ class TestRun:
 
     def languages(self) -> list[str]:
         """The suffixes of the code files its runner runs the tests of."""
-        return " ".join(suffixes for runner, suffixes in _LANGUAGES.items()
-                        if re.match(runner, self.runner)).split()
+        return [ending for tool in languages.TEST_TOOLS if re.match(tool.labels, self.runner)
+                for ending in tool.covers]
 
     def label(self) -> str:
         """The failing tests by name, at most three, else the files or the
@@ -505,11 +496,11 @@ class SessionTests:
         in the folder of another package does not count, nor ``go test`` without
         ``./...`` for a file in a folder below."""
         above, suffix = (self.cwd / rel).resolve().parents, Path(rel).suffix.lower()
-        known = " ".join(_LANGUAGES.values()).split()
+        known = {ending for tool in languages.TEST_TOOLS for ending in tool.covers}
         for run in self.runs.values():
-            base, languages = run.base.resolve(), run.languages()
+            base, covered = run.base.resolve(), run.languages()
             if (run.state == "passed" and not (run.part or run.files or run.folders) and base in above
-                    and languages and (suffix in languages or suffix not in known)
+                    and covered and (suffix in covered or suffix not in known)
                     and not self.moved(run.began, code=True)):
                 below = above[:list(above).index(base)]
                 if not any((folder / name).is_file() for folder in below

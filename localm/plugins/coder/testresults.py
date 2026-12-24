@@ -14,6 +14,8 @@ import re
 from pathlib import PurePath
 from typing import Optional, Union
 
+from . import languages
+
 RAN = "ran"          # at least one test ran, now or in an unchanged earlier run
 NONE = "none"        # no test ran
 FAILED = "failed"    # tests failed although the program ended with exit code 0
@@ -25,10 +27,11 @@ _ALLOWED = "the project's build lets failing tests pass"
 ENGLISH_OUTPUT = {"DOTNET_CLI_UI_LANGUAGE": "en", "VSLANG": "1033"}
 
 _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+# Program -> the test tool it starts, for the tools whose commands are known here.
+_PROGRAMS = {program: tool for tool in languages.TEST_TOOLS if tool.asks for program in tool.programs}
 _TYPED = re.compile(
-    r"^(?:\"[^\"]*[/\\]|'[^']*[/\\]|[\"']?(?:[^\s\"']*[/\\])?)(?P<name>go|cargo|mvnw?|gradlew?|dotnet|meson|ctest)"
+    r"^(?:\"[^\"]*[/\\]|'[^']*[/\\]|[\"']?(?:[^\s\"']*[/\\])?)(?P<name>" + "|".join(_PROGRAMS) + ")"
     r"(?:\.exe|\.cmd|\.bat)?[\"']?(?=\s|$)(?P<rest>.*)$", re.IGNORECASE)
-_NAMES = {"mvn": "maven", "mvnw": "maven", "gradlew": "gradle"}
 
 
 def test_program(command: Union[list, tuple, str, None]) -> Optional[str]:
@@ -46,17 +49,15 @@ def test_program(command: Union[list, tuple, str, None]) -> Optional[str]:
         if match is None:
             return None
         name, words = match.group("name").lower(), match.group("rest").split()
-    name = _NAMES.get(name, name)
-    if name == "ctest":
-        return name
-    if name in ("maven", "gradle"):
+    tool = _PROGRAMS.get(name)
+    if tool is None:
+        return None
+    if tool.asks == "own":
         words = [w for i, w in enumerate(words) if not i or words[i - 1] not in _TAKES_A_NAME]
-        wanted = _MAVEN_TEST if name == "maven" else _GRADLE_TEST
-        return name if any(wanted.search(w) for w in words) else None
-    if name in ("go", "cargo", "dotnet", "meson"):
-        first = next((w for w in words if w[:1] not in "-+"), "")
-        return name if first == "test" else None
-    return None
+        asked = any(_OWN[tool.name].search(w) for w in words)
+    else:
+        asked = tool.asks == "name" or next((w for w in words if w[:1] not in "-+"), "") == "test"
+    return tool.called if asked else None
 
 
 # Options of Maven and Gradle whose next word is a name, not a goal or task to run.
@@ -72,27 +73,16 @@ _GRADLE_BUILDS = (r"(?:compile|javaPreCompile|process|assemble|install|uninstall
                   r"|test(?:Classes|Fixtures\w*)|\w*(?:Classes|Jar|Resources|Metadata)")
 _GRADLE_NAME = rf"(?!(?:{_GRADLE_BUILDS})$)(?:test|test[A-Z]\w*UnitTest|\w*[a-z0-9]Test)"
 _GRADLE_TEST = re.compile(rf"^(?:[\w.:-]*:)?{_GRADLE_NAME}$")
-# The options of each program that pick some of its tests.
-_FILTERS = {"go": r"--?run", "cargo": r"--test", "maven": r"-D(?:it\.)?test", "gradle": r"--tests",
-            "dotnet": r"--filter[\w-]*", "meson": r"--suite",
-            "ctest": r"-R|-L|--tests-regex|--label-regex"}
-# The programs that take a test's name as a bare word, with their options whose
-# next word is a value.
-_VALUE_OF = {
-    "cargo": {"-p", "--package", "--features", "-F", "--target", "--target-dir", "--profile",
-              "-j", "--jobs", "--color", "--manifest-path", "--config", "-Z", "--bin", "--example",
-              "--bench", "--exclude", "--message-format", "--test-threads", "--format", "--skip",
-              "--logfile", "--shuffle-seed"},
-    "meson": {"-C", "-t", "--timeout-multiplier", "-j", "--num-processes", "--repeat", "--logbase",
-              "--wrapper", "--wrap", "--setup", "--test-args", "--maxfail", "--gdb-path",
-              "--max-lines", "-k"}}
+_OWN = {"maven": _MAVEN_TEST, "gradle": _GRADLE_TEST}
+_BY_NAME = {tool.called: tool for tool in languages.TEST_TOOLS}
 
 
 def narrows(program: Optional[str], extra_args: str) -> bool:
     """True when *extra_args* limits a run of *program* to some of its tests: a
     filter option, or for cargo and meson a test's name."""
-    words, values = (extra_args or "").split(), _VALUE_OF.get(program or "")
-    option = re.compile(rf"(?:{_FILTERS.get(program or '', '(?!)')})(?:=|$)")
+    tool, words = _BY_NAME.get(program or ""), (extra_args or "").split()
+    values = tool.value_options if tool else None
+    option = re.compile(rf"(?:{tool.picks if tool and tool.picks else '(?!)'})(?:=|$)")
     return any(option.match(w) or (values is not None and not w.startswith("-")
                                    and (not i or words[i - 1] not in values))
                for i, w in enumerate(words))
