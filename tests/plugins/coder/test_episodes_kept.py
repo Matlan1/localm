@@ -235,7 +235,11 @@ def test_the_terminal_says_that_nothing_was_changed(store, tmp_path, monkeypatch
 
 @pytest.mark.parametrize("damaged", [b'{"task": "bad \xff byte", "lesson": "x"}',
                                      b'{"task": "cut in ha', b'{"lesson": "no task"}',
-                                     b"not json at all", b"[1, 2]"])
+                                     b"not json at all", b"[1, 2]",
+                                     b'{"task": "t", "files": 5}', b'{"task": 5}',
+                                     b'{"task": "t", "files": [1]}',
+                                     b'{"task": "t", "turns": "many"}',
+                                     b'{"task": "t", "merged": 1e999}'])
 @pytest.mark.parametrize("which", ["path", "archive_path"])
 def test_a_line_that_cannot_be_read_costs_nothing(store, which, damaged):
     dropped = store.add(_ep("dropped"))
@@ -246,9 +250,10 @@ def test_a_line_that_cannot_be_read_costs_nothing(store, which, damaged):
     file.write_bytes(damaged + b"\n" + file.read_bytes())
 
     assert _lessons(store) == ["one", "two"]
-    if damaged != b'{"lesson": "no task"}':
-        assert [r["lesson"] for r in store.forgotten()] == ["dropped"]
+    assert [r["lesson"] for r in store.forgotten()] == ["dropped"]
     store.add(_ep("three"))
+    assert [e.lesson for e in store.search("job three")] == ["three"]
+    assert consolidate(store, complete=lambda p: "")["merged"] == 0
     store.forget(other.id)
     store.restore(dropped.id)
     assert _lessons(store) == ["one", "three", "dropped"]
@@ -377,9 +382,35 @@ if what == "merge":
 elif what == "restore":
     E._MAX_EPISODES = 2
     s.restore(s.forgotten()[0]["id"])
+elif what == "again":
+    s.add(E.Episode(task="job again", lesson="again"))
 else:
     s.forget(s.all()[0].id)
 """
+
+
+def _start_other(store, what):
+    """Another program that is about to rewrite the log, which takes it a while."""
+    env = dict(os.environ, PYTHONPATH=str(Path(jsonl.__file__).parents[1]))
+    other = subprocess.Popen(
+        [sys.executable, "-c", _OTHER, what, str(store.cwd), str(store.path.parent)],
+        stdout=subprocess.PIPE, text=True, env=env,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    assert other.stdout.readline().strip() == "REWRITING"
+    return other
+
+
+def test_erased_lessons_do_not_come_back_from_another_program(store):
+    for text in ("one", "two", "again"):
+        store.add(_ep(text))
+    other = _start_other(store, "again")
+    try:
+        store.clear()
+        assert other.wait(timeout=30) == 0
+    finally:
+        other.kill()
+        other.stdout.close()
+    assert _lessons(store) == [] and store.forgotten() == []
 
 
 @pytest.mark.parametrize("what, left", [
@@ -394,13 +425,8 @@ def test_a_lesson_added_while_another_program_rewrites_the_file_stays(
     now = time.time()
     store.add(_ep("retry with exponential backoff", ts=now - 90 * 86400))
     store.add(_ep("retry using exponential backoff", ts=now))
-    env = dict(os.environ, PYTHONPATH=str(Path(jsonl.__file__).parents[1]))
-    other = subprocess.Popen(
-        [sys.executable, "-c", _OTHER, what, str(store.cwd), str(store.path.parent)],
-        stdout=subprocess.PIPE, text=True, env=env,
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    other = _start_other(store, what)
     try:
-        assert other.stdout.readline().strip() == "REWRITING"
         store.add(_ep("added meanwhile"))
         assert other.wait(timeout=30) == 0
     finally:

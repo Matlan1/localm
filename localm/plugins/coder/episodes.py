@@ -145,11 +145,19 @@ class Episode:
 
     @classmethod
     def from_dict(cls, data: dict) -> Episode:
-        # A record with extra keys loads; they are kept in ``extra``.
+        # A record with extra keys loads; they are kept in ``extra``. One with a value
+        # of the wrong kind raises TypeError or ValueError.
         known = set(cls.__dataclass_fields__)        # type: ignore[attr-defined]
         ep = cls(**{k: v for k, v in data.items() if k in known})
         ep.extra = {k: v for k, v in data.items() if k not in known}
-        ep.ts, ep.merged = float(ep.ts or 0), int(ep.merged or 0)
+        ep.files = ep.files or []
+        for k in ("task", "outcome", "summary", "what_worked", "what_failed", "lesson", "id"):
+            setattr(ep, k, getattr(ep, k) or "")
+            if not isinstance(getattr(ep, k), str):
+                raise TypeError(f"{k} is not a text")
+        if not isinstance(ep.files, list) or not all(isinstance(f, str) for f in ep.files):
+            raise TypeError("files is not a list of texts")
+        ep.ts, ep.merged, ep.turns = float(ep.ts or 0), int(ep.merged or 0), int(ep.turns or 0)
         if not ep.id:
             # A record stored before ids existed still needs one. The derivation is
             # pure content, so the same record always resolves to the same id
@@ -209,6 +217,14 @@ def _record(line: str) -> Optional[dict]:
     except (ValueError, RecursionError):
         return None
     return rec if isinstance(rec, dict) else None
+
+
+def _episode(record: Optional[dict]) -> Optional[Episode]:
+    """The episode in *record*, None when it holds none."""
+    try:
+        return None if record is None else Episode.from_dict(record)
+    except (ValueError, TypeError, RecursionError, OverflowError):
+        return None
 
 
 def _line(record: dict) -> str:
@@ -331,15 +347,7 @@ class EpisodeStore:
         """``(line, episode)`` for every line of the log, oldest first; the episode is
         None for a line that cannot be read. Raises OSError when the file cannot be
         read."""
-        rows: list = []
-        for line in read_lines(self._file):
-            rec, ep = _record(line), None
-            if rec is not None:
-                try:
-                    ep = Episode.from_dict(rec)
-                except (ValueError, TypeError, RecursionError):
-                    pass
-            rows.append((line, ep))
+        rows = [(line, _episode(_record(line))) for line in read_lines(self._file)]
         damaged = sum(1 for _line_, ep in rows if ep is None)
         if damaged:
             from localm.debuglog import logger
@@ -405,7 +413,7 @@ class EpisodeStore:
                            "(%s); recovery list is INCOMPLETE", e)
             self.last_forgotten_ok = False
             return []
-        rows = [r for r in map(_record, lines) if r is not None]
+        rows = [r for r in map(_record, lines) if r is not None and _episode(r) is not None]
         if len(rows) < len(lines):
             from localm.debuglog import logger
             logger.warning("episodic memory: %d line(s) of %s cannot be read; they are "
@@ -633,9 +641,10 @@ class EpisodeStore:
         """Erase everything this project remembers, ARCHIVE INCLUDED.
 
         The archive goes too, so no lesson text survives in a sidecar."""
-        self._file.unlink(missing_ok=True)
-        self._file.with_suffix(".vec.json").unlink(missing_ok=True)
-        self.archive_path.unlink(missing_ok=True)
+        with self._locked():
+            self._file.unlink(missing_ok=True)
+            self._file.with_suffix(".vec.json").unlink(missing_ok=True)
+            self.archive_path.unlink(missing_ok=True)
 
 
 def render_for_prompt(episodes: list):
