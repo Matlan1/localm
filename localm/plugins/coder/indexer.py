@@ -46,6 +46,7 @@ from __future__ import annotations
 
 import heapq
 import json
+import logging
 import os
 import re
 import stat
@@ -53,6 +54,8 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
+
+from localm.debuglog import logger
 
 
 # ---------------------------------------------------------------------------
@@ -123,6 +126,9 @@ _BUILD_DEADLINE_S = 20.0
 # age cap bounds how long that lasts.
 _MAX_CACHE_AGE_S = 7 * 24 * 3600
 
+# Version of the cached map. A map saved under another version is not used.
+_CACHE_VERSION = 2
+
 
 def _lang_for_ext(ext: str) -> str:
     """Map a lowercased suffix to its language tag, or "text" / "unknown".
@@ -192,8 +198,13 @@ def _extract_symbols_go(text: str) -> list[str]:
     return re.findall(r"^func\s+(?:\(\w+\s+\*?\w+\)\s+)?(\w+)", text, re.MULTILINE)
 
 
+# A Rust function up to its name, within one line (blanks and tabs, never \s).
+_RUST_FN = (r"(?:pub(?:\([^)\n]*\))?[ \t]+)?"
+            r"(?:(?:const|async|unsafe|extern(?:[ \t]+\"[^\"\n]*\")?)[ \t]+)*fn[ \t]+")
+
+
 def _extract_symbols_rust(text: str) -> list[str]:
-    return re.findall(r"^pub\s+(?:async\s+)?fn\s+(\w+)|^(?:async\s+)?fn\s+(\w+)", text, re.MULTILINE)
+    return re.findall(rf"^{_RUST_FN}(\w+)", text, re.MULTILINE)
 
 
 def _extract_symbols_java_cs(text: str) -> list[str]:
@@ -219,7 +230,7 @@ def _extract_symbols(text: str, lang: str) -> list[str]:
     }
     fn = extractors.get(lang, _extract_symbols_generic)
     syms = fn(text)
-    # deduplicate + filter empty strings (Rust alternation groups produce "")
+    # deduplicate + filter empty strings
     seen: set[str] = set()
     result: list[str] = []
     for s in syms:
@@ -243,7 +254,7 @@ _DEF_LINE_PATTERNS: dict[str, re.Pattern[str]] = {
     "javascript": re.compile(r"^\s*(?:export\s+)?(?:async\s+)?(?:function|class)\s+\w"),
     "typescript": re.compile(r"^\s*(?:export\s+)?(?:async\s+)?(?:function|class)\s+\w"),
     "go":         re.compile(r"^\s*func\s"),
-    "rust":       re.compile(r"^\s*(?:pub\s+)?(?:async\s+)?fn\s+\w"),
+    "rust":       re.compile(rf"^\s*{_RUST_FN}\w"),
     "java":       re.compile(r"^\s*(?:public|private|protected|static|final|abstract|synchronized)\s"),
     "csharp":     re.compile(r"^\s*(?:public|private|protected|internal|static|virtual|override|sealed)\s"),
 }
@@ -312,7 +323,7 @@ def _extract_call_sites(text: str, lang: str) -> list[tuple[str, int]]:
 class FileSummary:
     path:    Path          # relative to project root
     lang:    str           # "python", "markdown", "unknown", …
-    lines:   int
+    lines:   int           # -1: the file could not be read
     symbols: list[str] = field(default_factory=list)
     # mtime/size captured from the same stat() call build()/refresh_file() already
     # make: the staleness baseline _rescan_if_dirty() compares against after a
@@ -336,7 +347,7 @@ class FileSummary:
             if len(self.symbols) > 8:
                 syms += f", +{len(self.symbols) - 8}"
             sym_str = f"  - {syms}"
-        lines_str = f" ({self.lines}L)" if self.lines else ""
+        lines_str = " (not read)" if self.lines < 0 else f" ({self.lines}L)" if self.lines else ""
         return f"  {self.path}{lines_str} {lang_tag}{sym_str}"
 
 
@@ -344,12 +355,20 @@ class FileSummary:
 #  .gitignore parser (minimal)
 # ---------------------------------------------------------------------------
 
-def _load_gitignore_patterns(root: Path) -> list[str]:
+def _load_gitignore_patterns(root: Path, level: int = logging.DEBUG) -> list[str]:
+    """The patterns of the root's .gitignore. One that cannot be read counts as
+    empty, with a line in the log at *level*."""
     gi = root / ".gitignore"
-    if not gi.exists():
+    try:
+        if not gi.is_file():
+            return []
+        text = gi.read_text(encoding="utf-8", errors="ignore")
+    except OSError as e:
+        logger.log(level, "coder: .gitignore could not be read (%s); the project map "
+                   "may list files it names", type(e).__name__)
         return []
     patterns: list[str] = []
-    for line in gi.read_text(encoding="utf-8", errors="ignore").splitlines():
+    for line in text.splitlines():
         line = line.strip()
         if line and not line.startswith("#"):
             patterns.append(line.rstrip("/"))
@@ -369,6 +388,55 @@ def _is_ignored(rel: Path, patterns: list[str]) -> bool:
             if name.endswith(pat[1:]):
                 return True
     return False
+
+
+def _inside(path: Path, root_resolved: Path) -> bool:
+    """Whether *path* resolves to a location inside *root_resolved*. False for a
+    link that points to itself.
+
+    ``os.walk`` skips a directory SYMLINK but descends a Windows JUNCTION,
+    which is not ``islink``. See
+    test_project_map_does_not_index_through_a_directory_link.
+    """
+    try:
+        return path.resolve().is_relative_to(root_resolved)
+    except (OSError, RuntimeError):
+        return False
+
+
+def _summarize(abs_path: Path, rel: Path, root_resolved: Path) -> Optional[FileSummary]:
+    """Read and index one file; never raises. None for a path that is gone, is no
+    regular file, or lies outside the root. A file that cannot be read or indexed
+    is listed by name only, with a line in the log."""
+    lang = _lang_for_ext(abs_path.suffix.lower())
+    unread = FileSummary(path=rel, lang=lang, lines=-1)
+    try:
+        if not _inside(abs_path, root_resolved):
+            return None
+        st = abs_path.stat()
+        if not stat.S_ISREG(st.st_mode):
+            return None
+        unread.mtime, unread.size = st.st_mtime, st.st_size
+        text = abs_path.read_text(encoding="utf-8", errors="ignore")
+        known = lang in _SYMBOL_LANGS.values()
+        summary = FileSummary(
+            path=rel, lang=lang,
+            lines=text.count("\n") + (1 if text and not text.endswith("\n") else 0),
+            symbols=_extract_symbols(text, lang) if known else [],
+            mtime=st.st_mtime, size=st.st_size,
+            refs=_extract_call_sites(text, lang) if known else [])
+        summary.one_line()   # raises here when the file's line cannot be written
+        return summary
+    except FileNotFoundError:
+        return None
+    except OSError as e:
+        unread.mtime = 0.0   # the next _rescan_if_dirty() tries it again
+        logger.debug("coder: project map: %a could not be read (%s)",
+                     str(rel), type(e).__name__)
+    except Exception as e:                                     # noqa: BLE001
+        logger.warning("coder: project map: %a could not be indexed (%s: %s)",
+                       str(rel), type(e).__name__, e)
+    return unread
 
 
 # ---------------------------------------------------------------------------
@@ -435,6 +503,7 @@ class ProjectMap:
         for the next call to reconcile from. build() therefore stays the ONE
         call production code makes into ProjectMap.
         """
+        gi_patterns = _load_gitignore_patterns(root, logging.WARNING)
         if cache_path is not None:
             cached = cls.load_cached_and_reconcile(root, cache_path)
             if cached is not None:
@@ -443,28 +512,19 @@ class ProjectMap:
                 return cached
 
         pm = cls(root=root)
-        gi_patterns = _load_gitignore_patterns(root)
         start = time.monotonic()
         # Collect a bounded set of candidate files, then sort only those. Headroom
-        # over max_files because some candidates are dropped below (unreadable).
+        # over max_files because some candidates are dropped below (gone, no file).
         candidate_cap = max(_MAX_WALK_FILES, max_files * 4, max_files + 50)
         candidates: list[Path] = []
         hit_cap = False
         root_resolved = root.resolve()
 
-        def _inside_root(p: Path) -> bool:
-            """Whether *p* resolves to a location still inside *root*.
+        def _unopened(e: OSError) -> None:
+            logger.debug("coder: project map: folder %a could not be opened (%s)",
+                         e.filename, type(e).__name__)
 
-            ``os.walk`` skips a directory SYMLINK but descends a Windows
-            JUNCTION, which is not ``islink``. See
-            test_project_map_does_not_index_through_a_directory_link.
-            """
-            try:
-                return p.resolve().is_relative_to(root_resolved)
-            except OSError:
-                return False
-
-        for dirpath, dirnames, filenames in os.walk(root):
+        for dirpath, dirnames, filenames in os.walk(root, onerror=_unopened):
             if deadline_s is not None and (time.monotonic() - start) > deadline_s:
                 pm.truncated = pm.files_capped = pm.walk_capped = True
                 break
@@ -475,7 +535,7 @@ class ProjectMap:
                 if not d.startswith(".")
                 and d not in _SKIP_DIRS
                 and not _is_ignored((Path(dirpath) / d).relative_to(root), gi_patterns)
-                and _inside_root(Path(dirpath) / d)
+                and _inside(Path(dirpath) / d, root_resolved)
             )
             for name in sorted(filenames):
                 if name.startswith("."):           # skip hidden files
@@ -513,35 +573,10 @@ class ProjectMap:
                 rel = abs_path.relative_to(root)
             except ValueError:
                 continue
-            if not _inside_root(abs_path):
+            summary = _summarize(abs_path, rel, root_resolved)
+            if summary is None:
                 continue
-
-            # One stat() call covers the is_file() check AND the mtime/size
-            # _rescan_if_dirty() later compares against - not a second syscall.
-            try:
-                st = abs_path.stat()
-            except OSError:
-                continue
-            if not stat.S_ISREG(st.st_mode):
-                continue
-
-            ext  = abs_path.suffix.lower()
-            lang = _lang_for_ext(ext)
-
-            try:
-                text  = abs_path.read_text(encoding="utf-8", errors="ignore")
-                lines = text.count("\n") + (1 if text and not text.endswith("\n") else 0)
-            except OSError:
-                continue
-
-            syms: list[str] = []
-            refs: list[tuple[str, int]] = []
-            if lang in _SYMBOL_LANGS.values():
-                syms = _extract_symbols(text, lang)
-                refs = _extract_call_sites(text, lang)
-
-            pm.files.append(FileSummary(path=rel, lang=lang, lines=lines, symbols=syms,
-                                         mtime=st.st_mtime, size=st.st_size, refs=refs))
+            pm.files.append(summary)
             count += 1
 
         pm.files.sort(key=lambda f: f.path)
@@ -576,7 +611,7 @@ class ProjectMap:
         makes an actual collision astronomically unlikely, but the check
         costs one string compare either way."""
         return {
-            "version": 1,
+            "version": _CACHE_VERSION,
             "root": str(self.root),
             "cached_at": time.time(),
             "truncated": self.truncated,
@@ -585,7 +620,9 @@ class ProjectMap:
             "unindexed": sorted(self.unindexed_paths),
             "files": [
                 {"path": str(f.path), "lang": f.lang, "lines": f.lines,
-                 "symbols": f.symbols, "mtime": f.mtime, "size": f.size,
+                 "symbols": f.symbols, "size": f.size,
+                 # 0: the next session tries a file that could not be read again.
+                 "mtime": f.mtime if f.lines >= 0 else 0.0,
                  # json.dumps renders each (name, lineno) tuple as a 2-element
                  # array; _from_cache_dict() below reverses that on load.
                  "refs": f.refs}
@@ -599,7 +636,7 @@ class ProjectMap:
         anything that does not look right - a corrupt/foreign/future-version
         cache file must fall back to a full build(), never raise and never be
         silently trusted."""
-        if not isinstance(data, dict) or data.get("version") != 1:
+        if not isinstance(data, dict) or data.get("version") != _CACHE_VERSION:
             return None
         if data.get("root") != str(root):
             return None
@@ -614,6 +651,8 @@ class ProjectMap:
                             refs=[(name, lineno) for name, lineno in (f.get("refs") or [])])
                 for f in data["files"]
             ]
+            for f in files:
+                f.one_line()
         except (KeyError, TypeError, ValueError):
             return None
         files_capped = bool(data.get("files_capped", False))
@@ -674,7 +713,7 @@ class ProjectMap:
             cache_path.parent.mkdir(parents=True, exist_ok=True)
             tmp_path = cache_path.with_suffix(cache_path.suffix + ".tmp")
             tmp_path.write_text(
-                json.dumps(self.to_cache_dict(), ensure_ascii=False),
+                json.dumps(self.to_cache_dict()),
                 encoding="utf-8")
             os.replace(tmp_path, cache_path)
         except OSError:
@@ -694,31 +733,13 @@ class ProjectMap:
         except ValueError:
             return
 
-        ext  = abs_path.suffix.lower()
-        lang = _lang_for_ext(ext)
-
         self.files = [f for f in self.files if f.path != rel]
         self.unindexed_paths.discard(rel.as_posix())
 
-        try:
-            st = abs_path.stat()
-        except OSError:
-            return   # file was deleted (or otherwise inaccessible)
-
-        try:
-            text  = abs_path.read_text(encoding="utf-8", errors="ignore")
-            lines = text.count("\n") + (1 if text and not text.endswith("\n") else 0)
-        except OSError:
+        summary = _summarize(abs_path, rel, self.root.resolve())
+        if summary is None:
             return
-
-        syms: list[str] = []
-        refs: list[tuple[str, int]] = []
-        if lang in _SYMBOL_LANGS.values():
-            syms = _extract_symbols(text, lang)
-            refs = _extract_call_sites(text, lang)
-
-        self.files.append(FileSummary(path=rel, lang=lang, lines=lines, symbols=syms,
-                                       mtime=st.st_mtime, size=st.st_size, refs=refs))
+        self.files.append(summary)
         self.files.sort(key=lambda f: f.path)
 
     # ------------------------------------------------------------------
@@ -822,8 +843,12 @@ class ProjectMap:
     def to_context_string(self) -> str:
         """
         Produce the block injected into the agent's system prompt.
-        Capped at _MAX_MAP_CHARS to avoid dominating context.
+        Capped at _MAX_MAP_CHARS to avoid dominating context. A file name that is
+        not valid Unicode is shown with "?" in place of the characters at fault.
         """
+        return self._render().encode("utf-8", "replace").decode("utf-8")
+
+    def _render(self) -> str:
         self._rescan_if_dirty()
         # Home-anchored: this block lands in the same system prompt as the
         # identity line, so the raw root is never printed. Imported inside the
