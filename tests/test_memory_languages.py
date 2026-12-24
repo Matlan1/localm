@@ -138,7 +138,7 @@ def test_lessons_are_found_in_german_and_russian_and_not_by_small_words(tmp_path
                          ("load_config fails on a missing file", "load_config needs a default path")):
         store.add(Episode(task=task, lesson=lesson))
     first = [e.task[:12] for e in store.search("Warum ist die Pr\u00fcfung der Rechnungen so langsam?")]
-    assert first == ["Die Pr\u00fcfung f"]
+    assert first == ["Die Pr\u00fcfung "]
     assert len(store.search("\u043e\u0442\u0447\u0435\u0442 \u0437\u0430 \u043c\u0430\u0439")) == 1
     assert store.search("Kannst du mir bitte erkl\u00e4ren, was das hier ist und wie es geht?") == []
     assert len(store.search("load config is broken")) == 1
