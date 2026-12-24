@@ -36,6 +36,8 @@ SKIP_UNUSED = "unused-weights"
 # The same, because this install has no llama.cpp runtime, or one that cannot be used:
 SKIP_NO_LLAMA = "unused-weights:no-llama.cpp"
 SKIP_BAD_LLAMA = "unused-weights:llama.cpp-unusable"
+# The same, because the installed llama.cpp or transformers does not know its type yet:
+SKIP_NEW_TYPE = "unused-weights:unknown-type"
 # The same, because torch or transformers cannot be used:
 SKIP_NO_TRANSFORMERS = "unused-weights:no-transformers"
 # Hidden data in the weights of one format; the format's name follows.

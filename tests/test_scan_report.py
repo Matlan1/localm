@@ -13,7 +13,7 @@ from localm import diagnostics
 from localm.config import load_registry, update_registry
 from localm.model_manager import gguf_dead_bytes, model_scan, unread_tensors
 from localm.model_manager.template_lint import (
-    SKIP_BAD_LLAMA, SKIP_FORMAT, SKIP_NO_LLAMA, SKIP_NO_TRANSFORMERS, SKIP_UNUSED)
+    SKIP_BAD_LLAMA, SKIP_FORMAT, SKIP_NEW_TYPE, SKIP_NO_LLAMA, SKIP_NO_TRANSFORMERS, SKIP_UNUSED)
 from tests.conftest import make_console_wide_and_plain
 from tests.test_gguf_integrity_scan import _STR, _register, _s, basic_tensors, write_gguf
 from tests.test_weight_integrity_scan import TENSORS, write_ckpt, write_st
@@ -93,14 +93,16 @@ def test_a_runtime_that_could_not_be_asked_is_one_warning_with_a_command(monkeyp
 
 def test_a_model_that_lacks_two_checks_is_counted_once_and_named_for_both(monkeypatch):
     result = _overview(monkeypatch, a=_partly(SKIP_FORMAT + "PQ2_0", SKIP_UNUSED),
-                       b=_partly(SKIP_FORMAT + "Q8_K", SKIP_FORMAT + "PQ2_0"), c=_partly(SKIP_NO_TRANSFORMERS))
+                       b=_partly(SKIP_FORMAT + "Q8_K", SKIP_FORMAT + "PQ2_0"), c=_partly(SKIP_NO_TRANSFORMERS), d=_partly(SKIP_NEW_TYPE))
     assert [f.text for f in result.findings] == [
-        "nothing found in 3 models, 3 of them checked only in part. Nothing to do.", UNTOLD,
+        "nothing found in 4 models, 4 of them checked only in part. Nothing to do.", UNTOLD,
+        "1 model was not checked for weights that nothing uses, because the installed llama.cpp or transformers "
+        "does not know the type yet.",
         "1 model was not checked for weights that nothing uses, because transformers is not installed or "
         "could not be used.",
-        "the weights of 2 models were not searched for hidden data: localm has no check for their format "
+        "some weights of 2 models were not searched for hidden data: localm has no check for their format "
         "(PQ2_0, Q8_K)."]
-    assert [bool(f.hints) for f in result.findings] == [False, False, False, True]
+    assert [bool(f.hints) for f in result.findings] == [False, False, False, False, True]
 
 
 def test_a_long_reason_becomes_one_sentence_and_a_short_one_stays_whole(monkeypatch):
@@ -112,6 +114,12 @@ def test_a_long_reason_becomes_one_sentence_and_a_short_one_stays_whole(monkeypa
     short = "the loader could not read this file (key not found in model: llama.vocab_size)"
     result = _overview(monkeypatch, m={"verdict": "incomplete", "incomplete": [short, "b", "c" * 200, "d", "e"]})
     assert result.findings[0].text.endswith(f"everything: {short}; b; {'c' * 120}...; and 2 more")
+
+
+def test_only_the_parentheses_that_end_a_long_reason_are_left_out(monkeypatch):
+    note = "part (1).safetensors: tensor dtypes are not known (" + "D(1), " * 40 + "(x))"
+    result = _overview(monkeypatch, m={"verdict": "incomplete", "incomplete": [note]})
+    assert result.findings[0].text.endswith("everything: part (1).safetensors: tensor dtypes are not known")
 
 
 def test_a_registered_model_whose_file_is_not_there_is_named_as_not_checked(tmp_path, loader_accepts):
@@ -183,7 +191,8 @@ def test_a_class_name_localm_does_not_know_earns_no_explanation(tmp_path, monkey
     monkeypatch.setattr(unread_tensors, "ask_transformers", lambda folder: UNRECOGNIZED)
     write_st(tmp_path / "x" / "model.safetensors", TENSORS)
     (tmp_path / "x" / "config.json").write_text('{"_class_name": "Whatever"}')
-    assert "does not know this model type yet" in model_scan.scan_model_path(tmp_path / "x").not_judged[0]
+    report = model_scan.scan_model_path(tmp_path / "x")
+    assert "does not know this model type yet" in report.not_judged[0] and report.skipped == [SKIP_NEW_TYPE]
 
 
 def test_a_folder_that_calls_itself_a_media_part_does_not_hide_a_finding(tmp_path):
@@ -256,6 +265,30 @@ def test_an_old_clean_result_of_a_single_weight_file_no_longer_claims_every_chec
     assert model_scan.scan_registered()[0][2]["verdict"] == "partial"
 
 
+def test_an_old_clean_result_of_a_folder_with_a_gguf_inside_no_longer_claims_every_check(tmp_path, monkeypatch):
+    monkeypatch.setattr(unread_tensors, "ask_transformers", lambda folder: unread_tensors.FolderAnswer("answered"))
+    for name in ("both", "plain"):
+        write_st(tmp_path / name / "model.safetensors", TENSORS)
+        (tmp_path / name / "config.json").write_text("{}")
+    write_gguf(tmp_path / "both" / "extra.gguf", basic_tensors())
+    for name in ("both", "plain"):
+        _store_old(name, tmp_path / name, verdict="clean", not_judged=[])
+    _no_reading(monkeypatch)
+    assert {n[0]: rec["verdict"] for n, _p, rec in model_scan.scan_registered()} == {"both": "partial", "plain": "clean"}
+
+
+def test_a_file_replaced_while_its_old_result_is_renewed_is_scanned_in_full(tmp_path, monkeypatch):
+    path = write_st(tmp_path / "ae.safetensors", TENSORS)
+    _store_old("ae", path, verdict="clean", not_judged=[])
+    real = model_scan._with_skip_codes
+
+    def _replaced(rec, p):
+        write_st(path, TENSORS, trailing=b"PK\x03\x04" + bytes(32))
+        return real(rec, p)
+    monkeypatch.setattr(model_scan, "_with_skip_codes", _replaced)
+    assert model_scan.scan_registered()[0][2]["verdict"] == "findings"
+
+
 def test_an_old_result_with_a_finding_or_a_full_check_is_left_as_it_is(tmp_path, monkeypatch, loader_accepts):
     red = _store_old("red", write_gguf(tmp_path / "r.gguf", basic_tensors(), trailing=b"MZ" + bytes(64)))
     clean = _store_old("clean", write_gguf(tmp_path / "c.gguf", basic_tensors()))
@@ -278,5 +311,5 @@ def test_the_scan_of_all_models_ends_with_the_names_that_need_attention(tmp_path
     _register("lost", tmp_path / "lost.gguf")
     result = cli_runner.invoke(cli.main, ["scan"])
     assert result.exit_code == 1
-    assert result.output.rstrip().endswith("2 models scanned; 1 needs attention: evil")
-    assert "not checked, because the files were not found: lost" in result.output
+    assert result.output.rstrip().endswith("2 models scanned; 1 needs attention: evil\n"
+                                           "! not checked, because the files were not found: lost")

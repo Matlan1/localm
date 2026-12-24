@@ -1110,17 +1110,27 @@ _WHY_SHOWN = 3
 
 def _why_incomplete(names: list, path, notes: list) -> str:
     """The first ``_WHY_SHOWN`` of *notes*, each as one short sentence: without the model's own
-    name in front and, when it is longer than ``_WHY_CHARS``, without what stands in parentheses
-    at its end, else cut there. ``localm scan`` shows them whole."""
+    name in front and, when it is longer than ``_WHY_CHARS``, without the parentheses at its end,
+    then cut there. ``localm scan`` shows them whole."""
     own = [f"{n}: " for n in (*names, getattr(path, "name", "")) if n]
     short = []
     for note in notes[:_WHY_SHOWN]:
         note = next((note[len(o):] for o in own if note.startswith(o)), note)
         if len(note) > _WHY_CHARS:
-            note = note.split(" (", 1)[0]
+            note = _without_last_parentheses(note)
         short.append(note if len(note) <= _WHY_CHARS else note[:_WHY_CHARS].rstrip() + "...")
     more = len(notes) - _WHY_SHOWN
     return "; ".join(short) + (f"; and {more} more" if more > 0 else "")
+
+
+def _without_last_parentheses(text: str) -> str:
+    """*text* without the parentheses, and all in them, that end it; *text* when none do."""
+    depth = 0
+    for i in range(len(text) - 1, -1, -1):
+        depth += (text[i] == ")") - (text[i] == "(")
+        if depth <= 0:
+            return text[:i].rstrip() if i < len(text) - 1 else text
+    return text
 
 
 def _runtime_not_asked(partly: list) -> list:
@@ -1147,15 +1157,16 @@ def _checks_not_made(partly: list) -> list:
     if any(codes.SKIP_UNUSED in skipped or not skipped for skipped in partly):
         out.append("checked in part: for image, video and music models, projectors and a few other kinds "
                    "localm cannot tell whether a file holds weights that nothing uses.")
-    count = sum(codes.SKIP_NO_TRANSFORMERS in skipped for skipped in partly)
-    if count:
-        out.append(f"{_models(count)} not checked for weights that nothing uses, because transformers "
-                   "is not installed or could not be used.")
+    for code, why in ((codes.SKIP_NEW_TYPE, "the installed llama.cpp or transformers does not know the type yet"),
+                      (codes.SKIP_NO_TRANSFORMERS, "transformers is not installed or could not be used")):
+        count = sum(code in skipped for skipped in partly)
+        if count:
+            out.append(f"{_models(count)} not checked for weights that nothing uses, because {why}.")
     formats = [{c[len(codes.SKIP_FORMAT):] for c in skipped if c.startswith(codes.SKIP_FORMAT)}
                for skipped in partly]
     count = sum(1 for f in formats if f)
     if count:
-        out.append(f"the weights of {count} model{'' if count == 1 else 's'} were not searched for hidden data: localm has no check for "
+        out.append(f"some weights of {count} model{'' if count == 1 else 's'} were not searched for hidden data: localm has no check for "
                    f"their format ({', '.join(sorted(set().union(*formats)))}).")
     if not out:
         return []

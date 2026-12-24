@@ -383,12 +383,19 @@ test("each line under the first carries the sign of its own result, a second fai
   ];
   win.renderDoctorReport(body({ report: { verdict: "fail", checks: [check("llama_lib", "fail", findings[0].text, findings)] } }));
   const lines = [...rows(win)[0].querySelectorAll(".doctor-check-hint")].map((n) => [n.className, n.textContent]);
+  assert.equal(rows(win)[0].querySelector(".sub").className, "sub doctor-line-fail");
   assert.deepEqual(lines, [
     ["doctor-check-hint doctor-line-fail", "model b: hidden data"],
     ["doctor-check-hint doctor-line-warn", "model c: not everything"],
     ["doctor-check-hint doctor-line-ok", "nothing found in 3 other models."],
     ["doctor-check-hint doctor-line-info", "checked in part"],
   ]);
+});
+
+test("a check with one line keeps its result in the pill alone", () => {
+  const win = load();
+  win.renderDoctorReport(body({ report: { verdict: "ok", checks: [check("venv", "ok", "works")] } }));
+  assert.equal(rows(win)[0].querySelector(".sub").className, "sub");
 });
 
 test("the line on models checked in part names the way on the page, not terminal commands", () => {

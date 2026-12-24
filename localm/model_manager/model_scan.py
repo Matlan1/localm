@@ -801,11 +801,15 @@ def not_covered() -> list[str]:
 
 def _lacks_skip_codes(rec: dict, path: Path) -> bool:
     """Whether *rec*, a fresh record with nothing found, was stored by a localm that did not
-    record which check a note is about, or that a single weight file did not get every check."""
+    record which check a note is about, or that a single weight file and a GGUF inside a model
+    folder did not get every check."""
     if "skipped" in rec:
         return False
-    return rec["verdict"] == VERDICT_PARTIAL or (
-        rec["verdict"] == VERDICT_CLEAN and path.is_file() and _weight_kind(path) != "gguf")
+    if rec["verdict"] == VERDICT_CLEAN:
+        if path.is_dir():
+            return any(_weight_kind(p) == "gguf" for p in _folder_weights(path))
+        return _weight_kind(path) != "gguf"
+    return rec["verdict"] == VERDICT_PARTIAL
 
 
 def _with_skip_codes(rec: dict, path: Path) -> dict:
@@ -873,7 +877,10 @@ def scan_registered(names: Optional[Iterable[str]] = None, *,
                 rec = None
         if rec is not None and _lacks_skip_codes(rec, p):
             rec = _with_skip_codes(rec, p)
-            _store_or_warn(entry_names, rec)
+            if stamp_current(p, rec["stamp"]):
+                _store_or_warn(entry_names, rec)
+            else:
+                rec = None
         if rec is None:
             before = file_stamp(p)
             try:
