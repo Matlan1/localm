@@ -208,6 +208,7 @@ class Schedules:
         self.show = show or self.to_ask.append
         self._made: list[str] = []
         self._told = False
+        self.set_up = 0
         self._unsaved: dict = {}
         self._lock = threading.RLock()
 
@@ -253,6 +254,7 @@ class Schedules:
                 self._made.append(saved.id)
             if saved is job:
                 self._remove_replaced(job)
+            self.set_up += 1
         if saved.id in self._made:
             self.show(saved)
         return saved, saved is job

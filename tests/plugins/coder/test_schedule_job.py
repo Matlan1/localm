@@ -4,8 +4,10 @@ the user turns it on, on the page or in the terminal."""
 
 from __future__ import annotations
 
+import json
 import threading
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -407,3 +409,17 @@ def test_a_terminal_session_offers_it_when_somebody_answers(proj, monkeypatch, e
 def test_only_a_known_mode_that_records_writes(mode, writes):
     from localm.audit import mode_writes
     assert mode_writes(mode) is writes
+
+
+@pytest.mark.parametrize("when_, second, pushed", [
+    ("every day at 09:00", "It waits for you.", False), ("soon", "Done.", True)])
+def test_a_job_that_was_set_up_is_the_work_asked_for(proj, when_, second, pushed):
+    """The run ends well after the call, without a push to write a file; a refused call does not count."""
+    agent = _agent(proj, Schedules(), max_turns=6)
+    args = json.dumps({"name": "Morning tests", "when": when_, "task": "Run the tests", "programs": True})
+    replies = iter([f'<tool_call>\n{{"name": "schedule_job", "args": {args}}}\n</tool_call>', *[second] * 5])
+    with patch.object(agent, "_call_llm", side_effect=lambda *a, **k: next(replies)):
+        result = agent.run_task("Write the test results to a file every morning at 9. Set that up.")
+    texts = [str(m.get("content", "")) for m in agent._messages if m["role"] == "user"]
+    assert any("[nothing written]" in t for t in texts) is pushed
+    assert ("no file changed" in result) is pushed and agent.last_run_ok is not pushed

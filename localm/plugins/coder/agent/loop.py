@@ -1209,6 +1209,7 @@ class _LoopMixin:
                              nocall_response="", code_nudged=False, code_forced=False, code_reminded=0,
                              announce_nudged=False, verify_answer="",
                              possible_write=False, announced_step="",
+                             jobs_at_start=self._jobs_set_up(),
                              writes_at_start=self._write_total(),
                              files_at_start=self._files_at_task_start,
                              files_text_at_start=_run_baseline.snapshot(
@@ -3067,8 +3068,9 @@ class _LoopMixin:
         in plan mode, and nothing that can write has run this task: no write
         the tracker saw, no unverified changed file, no patch-mode capture, no
         call :func:`_may_write_files` counts as a possible write, no dry-run
-        session (its writes are shown, never made) and no call the user refused
-        at an approval prompt (their answer stands)."""
+        session (its writes are shown, never made), no call the user refused
+        at an approval prompt (their answer stands) and no scheduled job set up
+        (it does the work at its times)."""
         if self.plan_mode:
             return False
         if not {"write_file", "edit_file", "patch_file"} - self.disabled_tools:
@@ -3078,7 +3080,13 @@ class _LoopMixin:
         return not (self._write_total() > st.writes_at_start or self.patch_mode
                     or self.dry_run or st.possible_write
                     or bool(self._unverified_writes)
-                    or self._user_declines > st.declines_at_start)
+                    or self._user_declines > st.declines_at_start
+                    or self._jobs_set_up() > getattr(st, "jobs_at_start", 0))
+
+    def _jobs_set_up(self) -> int:
+        """How often this session set up a scheduled job."""
+        schedules = getattr(self, "schedules", None)
+        return schedules.set_up if schedules is not None else 0
 
     def _tool_demanded(self, request: str, st) -> bool:
         """True when *request* names an available tool or tells the agent to
