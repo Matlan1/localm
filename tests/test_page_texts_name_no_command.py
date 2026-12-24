@@ -6,6 +6,7 @@ page's scripts. A text names what does the thing on the page (a button, a settin
 page) instead. The texts that may name a command stand in ALLOWED, each with its reason.
 """
 
+import html
 import json
 import re
 from pathlib import Path
@@ -26,19 +27,22 @@ ALLOWED = {
     "settings.ownerKey.removedRequireAuth": "TODO: needs a question before the key is removed",
 }
 
-#: "localm image" and the like in running text: a picture, an update, not a command.
-NOUNS = {"image", "music", "video", "update", "job", "status", "plugin", "browser"}
+#: Running text in which a command's name follows the word localm.
+PROSE = re.compile(r"\bthis LocaLM key\b|\ba localm image\b|\blet localm run its\b")
 
 COMMANDS = sorted(name for name in main.commands if not name.startswith("_"))
-_WORDS = "|".join(map(re.escape, COMMANDS))
-_NOUNS = "|".join(NOUNS)
-COMMAND = re.compile(
-    rf"(?<!\blet )\blocalm(?:\.exe|\.bat|\.sh)? (?!(?:{_NOUNS})\b(?! -| \w+-))(?:{_WORDS})\b"
-    rf"|[`'\">]localm (?:{_WORDS})\b"
-    r"|\blocalcoder (?:-|agent\b)"
+_COMMAND = re.compile(
+    rf"\blocalm(?:\.exe|\.bat|\.sh)? (?:{'|'.join(map(re.escape, COMMANDS))})\b"
+    r"|(?<![\w.])localcoder\b(?!\.)"
     r"|(?:^|[\s`'\"(])--[a-z][a-z-]+"
     r"|\b(?:setup(?:-gui)?|install|localm)\.(?:bat|sh)\b"
-    r"|\bpip install\b|\bpython3? -m\b|\bhuggingface-cli\b")
+    r"|\bpip install\b|\bpython3? -m\b|\bhuggingface-cli\b", re.I)
+
+
+def command_in(text):
+    """The first command, switch or program of the terminal in *text*, or None."""
+    found = _COMMAND.search(PROSE.sub("", text))
+    return found.group(0) if found else None
 
 
 def english():
@@ -55,17 +59,18 @@ CATALOGS = {"en": english(), **{p.stem: json.loads(p.read_text(encoding="utf-8")
     "or run: localm pull owner/repo", "Check: `localm bench-spec <model>`.", "via 'localm mcp'",
     "<code>localm gui</code>", "what localcoder --forget-episode takes", "add --redownload",
     'pip install "localm[voice]"', "Re-run setup.bat", "a saved huggingface-cli login",
-    "run localm update --repair", "'localm job list'"])
+    "run localm update --repair", "'localm job list'", "Run localm status.", "Run LocaLM doctor",
+    "run localm update to finish", "localm plugin install voice", "run localcoder in the folder"])
 def test_a_command_is_recognised(text):
-    assert COMMAND.search(text)
+    assert command_in(text)
 
 
 @pytest.mark.parametrize("text", [
     "a localm image", "This localm could not reach it.", "An update of localm may support it.",
-    "The localm data folder", "a long - and wide -- list", "The terminal coder",
-    "let localm run its own ComfyUI"])
+    "The localm data folder", "a long - and wide -- list", "The terminal coder", "this LocaLM key",
+    "Add it to .localcoder/config.toml", "let localm run its own ComfyUI"])
 def test_running_text_is_not_a_command(text):
-    assert not COMMAND.search(text)
+    assert not command_in(text)
 
 
 def test_the_catalogs_were_read_whole():
@@ -77,12 +82,12 @@ def test_the_catalogs_were_read_whole():
 @pytest.mark.parametrize("lang", sorted(CATALOGS))
 def test_no_catalog_text_names_a_command(lang):
     bad = {key: text for key, text in CATALOGS[lang].items()
-           if key not in ALLOWED and COMMAND.search(text)}
+           if key not in ALLOWED and command_in(text)}
     assert not bad, f"name the button or the setting instead: {bad}"
 
 
 def test_every_allowed_text_still_names_one():
-    gone = [key for key in ALLOWED if not COMMAND.search(CATALOGS["en"].get(key, ""))]
+    gone = [key for key in ALLOWED if not command_in(CATALOGS["en"].get(key, ""))]
     assert not gone, f"take these out of ALLOWED: {gone}"
 
 
@@ -92,7 +97,7 @@ def test_the_markup_of_the_page_names_no_command():
     allowed = [re.escape(key) for key in ALLOWED]
     page = re.sub(rf'<(\w+)[^>]*data-i18n(?:-\w+)?="(?:{"|".join(allowed)})"[^>]*>.*?</\1>', "", page, flags=re.S)
     text = " ".join(page.split())
-    assert not [text[max(0, m.start() - 60):m.end() + 30] for m in COMMAND.finditer(text)]
+    assert command_in(html.unescape(text)) is None
 
 
 def test_no_string_in_the_scripts_of_the_page_names_a_command():
@@ -107,6 +112,7 @@ def test_no_string_in_the_scripts_of_the_page_names_a_command():
         for number, line in enumerate(code.splitlines(), 1):
             line = re.sub(r"(^|\s)//.*$", "", line)
             for literal in re.findall(r"\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`", line):
-                if re.search(rf"\blocalm (?:{_WORDS})\b|\blocalcoder -|\bpip install\b", literal):
+                # A style variable is written like a switch.
+                if command_in(re.sub(r"\bvar\(--[\w-]+|^--[\w-]+$", "", literal[1:-1])):
                     bad.append(f"{path.name}: {literal[:120]}")
-    assert not bad
+    assert not bad, bad

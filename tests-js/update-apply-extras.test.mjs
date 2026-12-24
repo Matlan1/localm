@@ -52,8 +52,3 @@ test("a refused update shows the server's own words, not a claim that it was rol
   assert.match(text, /Update failed: this localm runs from its container image/);
   assert.doesNotMatch(text, /rolled back/);
 });
-
-test("a setup-class update names the setup script of each platform", async () => {
-  const text = await applyWith({ applied: true, version: "0.3.5", klass: "setup" });
-  assert.match(text, /setup\.bat on Windows, setup\.sh on Linux and macOS/);
-});

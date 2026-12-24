@@ -2530,7 +2530,7 @@ export const I18N_EN = {
   "init.pullConfirm": "Download model \"{spec}\"?\n\nA link or page just asked localm to start this download. Only continue if you started this yourself.",
   "init.pullTitle": "Download a model?",
   "plugins.deps.failedToast": "install deps failed: {message}",
-  "plugins.deps.onHostToast": "The packages of {name} were not installed: while other devices can reach LocaLM, it installs none. On the computer LocaLM runs on, set Bind address to 127.0.0.1 in Settings > Server & network, restart, install them, then set it back.",
+  "plugins.deps.onHostToast": "The packages of {name} were not installed: while other devices can reach LocaLM, it installs none. On the computer LocaLM runs on, set Bind address to 127.0.0.1 in Settings > Server & network, restart, install them, then set it back. If the file that starts LocaLM sets the address, change it there; in Docker the page cannot install packages.",
   "plugins.deps.refusedToast": "install deps: {detail}",
   "plugins.deps.failedPlain": "install deps: failed",
   "plugins.deps.installing": "Installing {name} dependencies...",
@@ -3716,7 +3716,7 @@ export const I18N_EN = {
   "settings.instances.noAnswer": "no answer",
   "settings.instances.otherInstall": "other install",
   "settings.instances.otherInstallTitle":
-    "This server belongs to a different LocaLM install, which keeps its own data folder. Stop it from that install's own window.",
+    "This server belongs to a different LocaLM install, which keeps its own data folder. Stop it from that install itself.",
   "settings.instances.stop": "Stop",
   "settings.instances.stopTitle": "Stop this instance?",
   "settings.instances.stopBody": "This stops the LocaLM server at {address} (serving {dir}). Its model is unloaded first when possible. Work in progress there (a download, a generation, a folder being registered) stops with it.",

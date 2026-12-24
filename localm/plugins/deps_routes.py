@@ -32,7 +32,9 @@ def register_dep_routes(app, manager) -> None:
             raise HTTPException(
                 403, "While other devices can reach LocaLM, it installs no packages. "
                      "On the computer LocaLM runs on, set Bind address to 127.0.0.1 in "
-                     "Settings > Server & network, restart, install them, then set it back.")
+                     "Settings > Server & network, restart, install them, then set it back. If "
+                     "the file that starts LocaLM sets the address, change it there; in "
+                     "Docker the page cannot install packages.")
         if manager._spec_for(name) is None:
             raise HTTPException(404, f"No such plugin: {name}")
         if not manager.is_installed(name):
