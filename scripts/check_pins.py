@@ -1116,10 +1116,7 @@ def _check_kokoro_pin(now):
 # A pin that is stale for a known reason no automation can fix is reported as BLOCKED, with
 # the reason, until the expiry date; after it the row reads STALE again and has to be
 # decided afresh. name -> (expiry ISO date, reason).
-ACCEPTED_BLOCKERS: dict[str, tuple[str, str]] = {
-    "vendored marked": ("2026-12-31", "marked 16 and later no longer ships the file the page "
-                        "loads, so moving past 15.x needs a code change in the GUI"),
-}
+ACCEPTED_BLOCKERS: dict[str, tuple[str, str]] = {}
 
 
 def apply_blockers(rows: list[Row], now: _dt.datetime,

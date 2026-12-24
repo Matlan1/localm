@@ -44,6 +44,10 @@ dependencies = [
     # directly, so it is declared directly: never rely on a transitive package
     # staying present. See localm/http_ssl.py.
     "certifi>=2026.10.18",
+    # Imported directly, among others by localm/netpin.py (urllib3) and
+    # localm/model_manager/pull.py (filelock).
+    "urllib3>=2.8.1",
+    "filelock>=4.4.2",
     # The updater's dependency step runs the uv this package installs into the
     # venv (localm.uv_tool.bundled_uv), found without PATH.
     # Below 0.14: from 0.14 an unset UV_SYSTEM_CERTS means the system certificate
@@ -366,7 +370,7 @@ cpu = []
 # Development + CI tooling (lint + tests). Install with:  pip install -e ".[dev]"
 dev = [
     "ruff>=0.16.5",
-    "basedpyright==1.40.2",
+    "basedpyright==1.40.3",
     "pytest>=8.0",
     # Coverage measurement (TEST-1). pytest-cov enforces the fail_under floor
     # from [tool.coverage.report] below.

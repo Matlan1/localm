@@ -190,6 +190,48 @@ def test_main_exits_1_on_an_advisory_and_2_when_the_lookup_cannot_run(monkeypatc
     assert mod.main(["--only", "advisories"]) == 2
 
 
+_ACCEPTED = {("pillow", "GHSA-one"): "a reason long enough to be read by somebody"}
+
+
+@pytest.mark.parametrize("newest, ids, code", [
+    ("13.0.0", ["GHSA-one"], 0),
+    ("13.1.0", ["GHSA-one"], 1),
+    ("13.0.0", ["GHSA-one", "GHSA-two"], 1),
+])
+def test_an_advisory_is_accepted_by_name_only_while_the_pin_is_the_newest_release(
+        monkeypatch, capsys, newest, ids, code):
+    monkeypatch.setattr(mod, "ACCEPTED_ADVISORIES", _ACCEPTED)
+    monkeypatch.setattr(mod, "advisories", lambda found: {"pillow==13.0.0": list(ids)})
+    monkeypatch.setattr(mod, "newest_release", lambda name: newest)
+    assert mod.main(["--only", "advisories"]) == code
+    out = capsys.readouterr().out
+    reported = [ln for ln in out.splitlines() if ln.startswith("ADVISORY")]
+    if code == 0:
+        assert reported == []
+        assert "accepted pillow==13.0.0: GHSA-one" in out and _ACCEPTED["pillow", "GHSA-one"] in out
+    elif newest == "13.0.0":
+        assert reported == ["ADVISORY pillow==13.0.0: GHSA-two"]
+    else:
+        assert len(reported) == 1 and "GHSA-one" in reported[0] and "13.1.0" in reported[0]
+
+
+def test_an_accepted_advisory_whose_newest_release_cannot_be_read_is_not_a_pass(monkeypatch):
+    def down(name):
+        raise mod.CheckError("network down")
+
+    monkeypatch.setattr(mod, "ACCEPTED_ADVISORIES", _ACCEPTED)
+    monkeypatch.setattr(mod, "advisories", lambda found: {"pillow==13.0.0": ["GHSA-one"]})
+    monkeypatch.setattr(mod, "newest_release", down)
+    assert mod.main(["--only", "advisories"]) == 2
+
+
+def test_every_accepted_advisory_names_a_pinned_package_and_its_reason():
+    pinned = {name for f in mod.SETS
+              for name in mod.pins((mod.REQUIREMENTS / f).read_text(encoding="utf-8"))}
+    for (name, advisory), reason in mod.ACCEPTED_ADVISORIES.items():
+        assert name in pinned and advisory.startswith("GHSA-") and len(reason) > 30
+
+
 def test_the_workflow_runs_the_script_on_a_schedule_and_on_a_pull_request_that_edits_a_set():
     doc = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
     triggers = doc.get(True, doc.get("on"))
