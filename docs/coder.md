@@ -252,7 +252,7 @@ On the page, the last line of a task says what the tests say:
 - `Task finished · tests pass · changed: calc.py`
 - `Tests fail: test_add, test_sub · changed: calc.py`
 - `Task finished · not tested: pytest is not installed · changed: calc.py`
-- `Task ended, the answer broke off`, for a question. When files were changed, the task counts as finished and the line says both.
+- `Task ended, the answer broke off`, for a question. When work was done all the same, the task counts as finished and the line says both.
 
 It goes by the test runs of the task, not by the words of the answer. When tests fail, the line has a **Keep fixing** button. In a
 terminal session LocaLM asks `Keep fixing? [y/N]` instead.

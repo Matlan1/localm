@@ -671,7 +671,7 @@
   "coder.final.testsFail": "Tests schlagen fehl: {tests}",
   "coder.final.cut": "der letzte Testlauf wurde nicht beendet",
   "coder.final.answerBroke": "die Antwort bricht ab",
-  "coder.final.noAnswer": "es gibt keine Antwort",
+  "coder.final.noAnswer": "es gibt keine abschließende Antwort",
   "coder.final.gone": "fehlgeschlagen und nicht mehr da: {files}",
   "coder.final.testsPass": "Tests bestanden",
   "coder.final.notTested": "nicht getestet: {why}",

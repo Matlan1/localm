@@ -72,7 +72,8 @@ class Facts:
     the changed code. *never_written* names the files whose writing was cut off and
     that are not there. *answer* is what is wrong with the final answer
     (:func:`broken_answer`), *delivered* is True when the run changed a file, and *acted*
-    when a command ran that may have changed something, or tests."""
+    when it did something else for a request that is no question, or said something
+    before it ended without a word."""
     broke_off: str = ""
     stopped: bool = False
     denied: str = ""
@@ -183,7 +184,7 @@ def verdict(end: str) -> str:
 
 
 _ANSWER = {"cut": "the answer is cut off", "held": "the answer was held back by a content filter",
-           "error": "the answer broke off with an error of the server", "empty": "there is no answer"}
+           "error": "the answer broke off with an error of the server", "empty": "there is no final answer"}
 _BROKEN = {"length": "cut", "model_context_window_exceeded": "cut", "content_filter": "held",
            "refusal": "held", "error": "error"}
 
@@ -197,8 +198,7 @@ def broken_answer(text: str, finish: str) -> str:
 def decide(facts: Facts) -> RunEnd:
     """The end of a run with *facts*. The first that holds wins: stopped by the
     person, broken off, a red or unfinished test run, a change that is owed, a
-    broken answer when no file changed (a missing one: and nothing was done either);
-    any other run is finished."""
+    broken answer when nothing else came of the run; any other run is finished."""
     if facts.stopped:
         end = STOPPED
     elif facts.broke_off or facts.denied or facts.never_written:
@@ -207,7 +207,7 @@ def decide(facts: Facts) -> RunEnd:
         end = TESTS_FAIL
     elif facts.change_owed:
         end = NO_CHANGE
-    elif facts.answer and not (facts.delivered or facts.answer == "empty" and facts.acted):
+    elif facts.answer and not (facts.delivered or facts.acted):
         end = NOT_FINISHED
     else:
         end = FINISHED

@@ -29,6 +29,7 @@ from ..tools.base import FAILED, NOT_RUN, because
 from ..backends.http import CoderServerError, CoderServerLostError
 from localm.inference.backends.base import ContextCapacityExceededError
 from localm.textguard import written_out
+from localm.textnorm import strip_think
 from ..audit import SessionMode
 from ..providers import in_payers_environment
 from .persistence import drop_created_and_deleted
@@ -685,6 +686,11 @@ _CACHE_DIRS = frozenset({"__pycache__", ".pytest_cache", ".localcoder",
                          ".mypy_cache", ".ruff_cache", "node_modules"})
 _MAX_RECORD_PATHS = 10
 # A shell command that runs a project's tests.
+# Tools that do something no changed file shows.
+_DOES = frozenset({"git_commit", "git_push", "git_create_branch", "schedule_job",
+                   "browser_click", "browser_fill"})
+
+
 def _may_write_files(call, cwd) -> bool:
     """True for a call that can change files without the write tracker seeing
     it: search_replace, generate_image, a sub-agent that can write, an MCP or
@@ -1426,7 +1432,7 @@ class _LoopMixin:
                              nocall_escalation=0, nocall_declined=False, tool_calls_made=0,
                              nocall_response="", code_nudged=False, code_forced=False, code_reminded=0,
                              announce_nudged=False, verify_answer="",
-                             possible_write=False, announced_step="", answer="",
+                             possible_write=False, announced_step="", answer="", acted=False, spoke=False,
                              jobs_at_start=len(self._jobs_set_up()),
                              writes_at_start=self._write_total(),
                              files_at_start=self._files_at_task_start,
@@ -1666,6 +1672,9 @@ class _LoopMixin:
                 st.tool_calls_made += len(used)
                 st.possible_write = st.possible_write or any(
                     _may_write_files(c, self.cwd) for c in used)
+                st.acted = st.acted or st.possible_write or any(c.name in _DOES for c in used)
+                st.spoke = st.spoke or any(isinstance(part, str) and strip_think(part).strip()
+                                           for part in split_response(response, calls))
                 st.plan_submitted = st.plan_submitted or any(
                     c.name == "exit_plan_mode" for c in calls)
                 request = getattr(self, "_last_user_request", "") or ""
@@ -2790,7 +2799,9 @@ class _LoopMixin:
                                  or _RE_NO_TOOL_NEEDED.fullmatch(response.strip())):
             response = st.verify_answer
         else:
-            st.answer = broken_answer(response, getattr(self, "_reply_finish", ""))
+            said = "" if _RE_NO_TOOL_NEEDED.fullmatch(response.strip()) else response
+            st.answer = broken_answer(said, getattr(self, "_reply_finish", ""))
+            st.spoke = st.spoke or bool(said.strip())
         if nudge:
             self._add_assistant(response)
             self._add_user(nudge)
@@ -3613,6 +3624,9 @@ class _LoopMixin:
         # A new file that no write tool wrote may be left behind by a build.
         delivered = bool(self._files_changed_this_task(st) or any(f in (tests.start or {}) for f in changed)
                          or self.patch_mode or self.dry_run)
+        answer = getattr(st, "answer", "")
+        acted = bool(answer and ((st.acted or st.plan_submitted or tests.last_run)
+                                 and not _is_question(self._last_user_request or "") or answer == "empty" and st.spoke))
         return Facts(self._broke_off, self._user_stopped, ", ".join(denied),
                      tuple(dict.fromkeys(red)),
                      tuple(sorted(tests.deleted() - set(self.created_and_deleted_files()))),
@@ -3622,7 +3636,7 @@ class _LoopMixin:
                      passed, "" if passed else self._why_not_tested(changed),
                      tuple(f for f in tests.weakened() if (self.cwd / f).is_file()),
                      tuple(f for f in self._never_written() if f not in self._files_not_needed),
-                     getattr(st, "answer", ""), delivered, bool(st.possible_write or tests.last_run))
+                     answer, delivered, acted)
 
     def _why_not_tested(self, changed: list[str]) -> str:
         """Why the tests are not known to pass, "" when none of the *changed* files

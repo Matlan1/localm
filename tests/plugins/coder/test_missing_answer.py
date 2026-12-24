@@ -50,7 +50,8 @@ def test_what_is_wrong_with_an_answer(text, finish, wrong):
     (_HALF, "length", "the answer is cut off"),
     (_HALF, "content_filter", "the answer was held back by a content filter"),
     (_HALF, "error", "the answer broke off with an error of the server"),
-    ("", "stop", "there is no answer"),
+    ("", "stop", "there is no final answer"),
+    ("[no tool needed]", "stop", "there is no final answer"),
 ])
 def test_a_question_without_a_whole_answer_is_not_finished(tmp_path, reply, finish, words):
     agent, result = _run(tmp_path, "what is wrong with add in calc.py?", [_READ], reply, finish)
@@ -76,13 +77,36 @@ def test_a_change_that_was_made_stays_finished(tmp_path, step):
 
 def test_a_silent_end_after_a_change_is_not_mentioned(tmp_path):
     agent, result = _run(tmp_path, "fix add in calc.py", [_READ, _FIX], "", "stop")
-    assert result.end == FINISHED and "no answer" not in result.response
+    assert result.end == FINISHED and "no final answer" not in result.response
     assert agent._run_end.tests()["answer"] == ""
 
 
-def test_nothing_said_after_a_command_is_finished_and_told(tmp_path):
-    agent, result = _run(tmp_path, "tag this version", [_shell("print(1)")], "", "stop")
-    assert result.end == FINISHED and "[there is no answer]" in result.response
+@pytest.mark.parametrize("task, step", [
+    ("tag this version", _shell("print(1)")),
+    ("commit this", _xml("git_commit", message="m")),
+    ("fill in the form", _xml("browser_fill", selector="#a", text="x")),
+    ("run the tests", _xml("run_tests")),
+])
+@pytest.mark.parametrize("reply, finish, words", [
+    ("", "stop", "there is no final answer"), (_HALF, "length", "the answer is cut off")])
+def test_work_that_changes_no_file_is_finished_and_told(tmp_path, task, step, reply, finish, words):
+    agent, result = _run(tmp_path, task, [step], reply, finish)
+    assert (result.success, result.end) == (True, FINISHED)
+    assert f"[{words}]" in result.response
+
+
+@pytest.mark.parametrize("said", [
+    "add subtracts its numbers; it has to add them.\n" + _READ,
+    "add subtracts its numbers; it has to add them.\n" + _xml("set_todos", todos=[]),
+])
+def test_an_answer_beside_a_call_and_then_silence_is_not_unfinished(tmp_path, said):
+    agent, result = _run(tmp_path, "what is wrong with add in calc.py?", [said], "", "stop")
+    assert result.end == FINISHED and "[there is no final answer]" in result.response
+
+
+def test_a_cut_answer_after_words_beside_a_call_is_not_finished(tmp_path):
+    agent, result = _run(tmp_path, "what is wrong with add in calc.py?", ["I look at it.\n" + _READ], _HALF, "length")
+    assert result.end == NOT_FINISHED
 
 
 @pytest.mark.parametrize("facts, end, told", [
@@ -90,7 +114,8 @@ def test_nothing_said_after_a_command_is_finished_and_told(tmp_path):
     (Facts(broke_off="the turn limit was reached", answer="empty"), NOT_FINISHED, ""),
     (Facts(red=(Said("test_add", tests=["test_add"], old=False, stale=False),), answer="cut"), TESTS_FAIL, "cut"),
     (Facts(change_owed=True, answer="empty"), NO_CHANGE, "empty"),
-    (Facts(answer="cut", acted=True), NOT_FINISHED, "cut"),
+    (Facts(answer="cut", acted=True), FINISHED, "cut"),
+    (Facts(answer="held"), NOT_FINISHED, "held"),
     (Facts(answer="empty", acted=True), FINISHED, "empty"),
 ])
 def test_what_comes_before_a_broken_answer(facts, end, told):
