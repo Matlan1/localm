@@ -8,6 +8,7 @@ import math
 import operator
 import re
 import sys
+import weakref
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -118,6 +119,7 @@ class _CollectionSearch:
     embedding_model: Callable[[], Optional[str]]
     embedding_model_mixed: Callable[[], bool]
     _closed_sources: Callable[[], set]
+    _snapshot_ref: Optional[weakref.ref]
 
     def open_view(self):
         """This collection as everybody but the owner searches it: without the

@@ -135,7 +135,7 @@ def _report_not_indexed(console, result):
         console.print(f"  [dim]{escape(line)}[/dim]")
 
 
-def _print_left_out_keys(console, keys, how, more=None):
+def _print_left_out_keys(console, keys, how, more=""):
     """List *keys* (``left_out()["keys"]``) by name, then *how* to add them. With
     *more*, at most 20 lines and *more* as the command that lists the rest."""
     from rich.markup import escape

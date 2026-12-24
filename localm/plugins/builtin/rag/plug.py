@@ -1059,7 +1059,7 @@ async def rag_detail(name: str, request: Request):
                 raise HTTPException(400, str(e)) from e
             if not coll.exists():
                 raise HTTPException(404, f"No such collection: {name}")
-            return {**coll.stats(), "docs": coll.docs(), "left_out": coll.left_out()}
+            return coll.detail()
         peeked = await loop.run_in_executor(get_plugin_executor(), load)
     _require_rag_confinement(name, request)
     # Best-effort, never a load.

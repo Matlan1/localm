@@ -213,19 +213,21 @@ class KeyRun:
         """``(outcome, ArchiveKeys or None)`` of reading a document: its text or the
         ``ExtractError``. *only*: what ``wanted_from_unchanged`` returned. *ready*:
         a reading made before (``_Ready``), used when it was made with the same
-        choice. *extract* gets the choice and, for an archive, its bytes. *whole*
-        reads an archive with every key file and records none."""
+        choice. *extract* gets the choice and, for an archive, its bytes; what it
+        raises besides ``ExtractError``, as from a progress callback, is raised.
+        *whole* reads an archive with every key file and records none."""
         choice, content = only, None
         try:
             if not whole and maybe_archive(name):
-                content = data()
-                if choice is None:
-                    choice = self._choice(source, name, content)
+                try:
+                    content = data()
+                    if choice is None:
+                        choice = self._choice(source, name, content)
+                except OSError as e:
+                    return ExtractError(f"Cannot read {name}: {e}"), None
             if ready is not None and ready.outcome is not None and ready.keys == choice:
                 return ready.outcome, choice
             return extract(choice, content), choice
-        except OSError as e:
-            return ExtractError(f"Cannot read {name}: {e}"), None
         except ExtractError as e:
             return e, choice
 
@@ -339,8 +341,8 @@ class _CollectionLeftOut:
 
     @staticmethod
     def _left_out_from_meta(meta: dict) -> dict:
-        roots = meta.get("roots") if isinstance(meta.get("roots"), dict) else {}
-        docs = meta.get("docs") if isinstance(meta.get("docs"), dict) else {}
+        roots, docs = (block if isinstance(block, dict) else {}
+                       for block in (meta.get("roots"), meta.get("docs")))
         meta = tidy_left_out({k: meta[k] for k in (_LEFT_OUT, _ARCHIVES, _CHOSEN_KEYS)
                               if k in meta})
         records = {r: rec for r, rec in (meta.get(_LEFT_OUT) or {}).items() if r in roots}

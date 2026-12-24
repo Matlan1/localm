@@ -99,6 +99,15 @@ class _CollectionIntrospection:
     def docs(self) -> list[dict]:
         return self._docs_from_meta(self._meta)
 
+    def detail(self) -> dict:
+        """``stats()`` plus the docs list and ``left_out()``."""
+        return self._detail(self.stats(), self._meta)
+
+    @classmethod
+    def _detail(cls, stats: dict, meta: dict) -> dict:
+        return {**stats, "docs": cls._docs_from_meta(meta),
+                "left_out": _CollectionLeftOut._left_out_from_meta(meta)}
+
     @staticmethod
     def _docs_from_meta(meta: dict) -> list[dict]:
         return [
@@ -201,18 +210,14 @@ class _CollectionIntrospection:
 
     @classmethod
     def peek_detail(cls, name: str, base: Optional[Path] = None) -> Optional[dict]:
-        """``peek_stats()`` plus the docs list and ``left_out()``, for the
-        collection-detail route; meta.json is read once. Same None contract as
-        peek_stats()."""
+        """``detail()`` without a load, for the collection-detail route; meta.json
+        is read once. Same None contract as peek_stats()."""
         found = cls._peek_meta(name, base)
         if found is None:
             return None
         checked_name, coll_dir, meta = found
         stats = cls._stats_from_meta(checked_name, coll_dir, meta)
-        if stats is None:
-            return None
-        return {**stats, "docs": cls._docs_from_meta(meta),
-                "left_out": _CollectionLeftOut._left_out_from_meta(meta)}
+        return None if stats is None else cls._detail(stats, meta)
 
     @staticmethod
     def _doc_is_host_path(doc_key: str) -> bool:

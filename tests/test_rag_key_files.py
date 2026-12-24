@@ -430,6 +430,22 @@ class TestArchives:
         assert add(3, key_files=True)["updated"] == 1
         assert f"{FAKE}id_rsa" in _text(coll) and _left(coll) == {}
 
+    @pytest.mark.parametrize("upload", [False, True])
+    def test_a_stop_while_an_archive_is_read_ends_the_run(self, coll, docs, upload):
+        """A key revoked meanwhile raises a PermissionError in the progress callback."""
+        data = _zip(docs / "b.zip", "a.md", "id_rsa").read_bytes()
+
+        def stop(text, **_kw):
+            if "reading" in text:
+                raise PermissionError("the key was revoked")
+        with pytest.raises(PermissionError, match="revoked"):
+            if upload:
+                coll.add_uploads([{"filename": "b.zip", "data": data}], on_progress=stop)
+            else:
+                coll.add_paths([docs / "b.zip"], on_progress=stop)
+        coll._load(use_cache=False)
+        assert coll.documents() == [] and coll.left_out()["keys"] == []
+
     def test_a_file_that_is_no_archive_any_more(self, coll, docs):
         _zip(docs / "b.foo", "a.md", "id_rsa")
         coll.add_paths([docs])
@@ -775,15 +791,25 @@ class TestSearchByAnotherKey:
             assert (self._found(view, f"printer {guess}", relevant_only=True)
                     == self._found(view, "printer zzqqxx", relevant_only=True))
 
-    def test_with_vectors(self, mixed):
+    @pytest.mark.parametrize("matrix", [True, False])
+    def test_with_vectors(self, mixed, monkeypatch, matrix):
+        """With the matrix numpy makes of them, where it is installed, and without."""
+        from localm.rag import store
+        if not matrix:
+            monkeypatch.setattr(store, "_numpy", None)
+
         def embed(texts):
             return [[1.0, float("hunter2" in t), float("room" in t)] for t in texts]
         mixed.reembed(embed_fn=embed)
         c = Collection("kb", base=mixed.dir.parent)
         for _ in range(2):       # built, then taken from the cache
             view = c.open_view()
+            has_matrix = c._norm_matrix is not None
+            assert has_matrix is (store._numpy is not None)
+            assert len(view._vectors) == len(view._chunks)
+            assert len(view._norm_matrix if has_matrix else view._vectors) == len(view._chunks)
             assert ".env" not in self._found(view, "hunter2", embed_fn=embed)
-            assert len(view._vectors) == len(view._chunks) == len(view._norm_matrix)
+            assert next(iter(self._found(view, "room", embed_fn=embed))) == "notes.md"
             c = Collection("kb", base=mixed.dir.parent)
         assert ".env" in self._found(c, "hunter2", embed_fn=embed)
 

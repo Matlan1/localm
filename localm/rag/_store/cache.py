@@ -159,6 +159,7 @@ class _Snapshot:
                  "meta_unreadable", "rejected", "bm25", "bm25_lock", "nbytes",
                  "open_view",
                  "__weakref__")
+    bm25_lock: threading.Lock
 
 
 def _freeze_snapshot(coll: Collection, key: str, fingerprint: dict) -> _Snapshot:

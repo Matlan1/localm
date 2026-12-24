@@ -998,7 +998,7 @@ def archive_key_members(data: bytes, filename: str, *, _depth: int = 0) -> Optio
         with tf:
             files = [m for m in itertools.islice(tf, MAX_ARCHIVE_MEMBERS) if m.isfile()]
             return _own_members([m.name for m in files]) | {m.name for m in files if _is_key_member(
-                m.name, lambda m=m: tf.extractfile(m).read(_KEY_HEAD_BYTES))}
+                m.name, lambda m=m: (tf.extractfile(m) or io.BytesIO()).read(_KEY_HEAD_BYTES))}
     except Exception as e:
         raise ExtractError(f"Cannot parse {filename} as tar archive: {e}") from e
 
