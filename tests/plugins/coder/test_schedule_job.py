@@ -94,7 +94,8 @@ def test_the_card_reads_any_time_line(kind, schedule, said):
     ({"name": ""}, "short name"), ({"name": None}, "short name"), ({"name": "x" * 81}, "short name"),
     ({"name": "\x1b\x07"}, "short name"), ({"task": "  "}, "each time"), ({"task": "x" * 4001}, "each time"),
     ({"programs": "maybe"}, "true or false"), ({"when": "soon"}, "like: every day at 09:00"),
-    ({"task": "python run.py"}, "'programs' to true"), ({"task": ".\\\\run_tests.bat"}, "'programs' to true"),
+    ({"task": "python run.py"}, "'programs' to true"),
+    ({"task": "cd shop && pytest -v"}, "'programs' to true"), ({"task": "tree -h > sizes.txt"}, "'programs' to true"), ({"task": ".\\\\run_tests.bat"}, "'programs' to true"),
 ])
 def test_a_wrong_wish_saves_nothing(proj, args, said):
     result = _ask(_agent(proj, Schedules()), **args)
@@ -280,6 +281,19 @@ def test_the_terminal_asks(proj, monkeypatch, capsys, mode, answer, left):
     assert ("this window alone does not start it" in said) is (answer == "y")
     assert len(asked) == 2 and not agent.schedules.to_ask
     assert [(j.enabled, j.waiting) for j in JobStore().list()] == ([] if left is None else [left])
+
+
+@pytest.mark.parametrize("mode", [SessionMode.LOG, SessionMode.PRIVACY])
+def test_the_model_reads_what_a_run_cannot_do(proj, mode):
+    agent = _agent(proj, Schedules(), mode=mode)
+    assert "start nothing" in _ask(agent, programs=False).output
+    assert "start nothing" not in _ask(agent, programs=True).output
+
+
+@pytest.mark.parametrize("task", ["Run the tests and write them to a.txt", "Compare a -> b and note it",
+                                  "List every TODO", "Check that x > 3 in setup.py"])
+def test_a_task_in_words_is_no_command(proj, task):
+    assert _ask(_agent(proj, Schedules()), task=task, programs=False).ok
 
 
 @pytest.mark.parametrize("mode", [SessionMode.LOG, SessionMode.PRIVACY])

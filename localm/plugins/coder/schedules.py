@@ -24,7 +24,8 @@ _MAX_MINUTES = 366 * 24 * 60
 _DAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 # A task that is a command line and not words for a coder.
 _COMMAND = re.compile(r"(?i)(?:python\d?|py|node|npm|npx|bash|sh|cmd|powershell|pwsh|git|make|cargo)"
-                      r"(?:\.exe)? \S|\S+\.(?:bat|cmd|sh|ps1|py|exe)(?: |$)")
+                      r"(?:\.exe)? \S|\S+\.(?:bat|cmd|sh|ps1|py|exe)(?: |$)|"
+                      r"(?s:.*)(?: && | >>? ?[\w./\\$()%+-]+\.\w+)")
 # A command that sets something up with the system's own scheduler.
 _SYSTEMS_SCHEDULER = re.compile(r"(?i)\bschtasks(?:\.exe)?\b.*/create|\bcrontab\b(?! -l)|"
                                 r"\b(?:Register|New)-ScheduledTask")

@@ -9,6 +9,9 @@ from .base import ToolResult
 
 _DONE = ("Nothing more to do for it, no script and no trial run. Tell the user that it waits; "
          "do not say that it is running or active.")
+_FILES_ONLY = (" Its runs can read and change files but start nothing: no tests, no script, no "
+               "command. If the task needs one, call this again now with 'programs' true; that "
+               "takes the place of this job.")
 
 
 def tool_schedule_job(cwd: Path, name=None, task=None, when=None, programs=False,
@@ -35,6 +38,8 @@ def tool_schedule_job(cwd: Path, name=None, task=None, when=None, programs=False
                 + _DONE)
     else:
         said = f"Set up and saved, switched off. The user sees a card and turns it on. {_DONE}"
+    if not job.allow_shell:
+        said += _FILES_ONLY
     if job.schedule_kind == "cron" and job.schedule.split()[2] in ("29", "30", "31"):
         said += " In a month without that day it does not run."
     return ToolResult.success(said)
