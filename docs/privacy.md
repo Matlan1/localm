@@ -109,6 +109,8 @@ Privacy mode stops what LocaLM would save on its own. Things you ask it to keep 
 In privacy mode, a file you attach to a single message is read in memory and not saved. In `log` and `full` mode it is saved with the
 chat.
 
+A job the coding agent sets up in a private session is saved only when you turn it on. Its runs keep no session log or transcript.
+
 Warning: privacy mode alone does not mean that nothing is left on the disk. A scheduled job, an indexed document or an upload stays
 until you [delete it](#delete-what-is-saved).
 

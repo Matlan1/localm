@@ -320,6 +320,7 @@ def _repl(agent: Agent) -> None:
             stop = _handle_command(user_input, agent)
             if stop:
                 break
+            _ask_about_jobs(agent)
             continue
 
         if agent.goal_cmd is not None and agent.goal_detected and not agent.plan_mode:
@@ -378,10 +379,15 @@ def _repl(agent: Agent) -> None:
             console.print("[dim]Bye.[/dim]")
             break
 
-        # A background job that opened a port during that turn is asked about
-        # now, while the user is at the prompt.
-        from .job_prompt import ask_pending
-        ask_pending(agent)
+        _ask_about_jobs(agent)
+
+
+def _ask_about_jobs(agent: Agent) -> None:
+    """Ask about the background jobs that opened a port and the scheduled jobs that
+    were set up since the last question, while the user is at the prompt."""
+    from .job_prompt import ask_pending, ask_schedules
+    ask_pending(agent)
+    ask_schedules(agent)
 
 
 def _project_path(agent: Agent, arg: str) -> Path:

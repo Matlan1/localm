@@ -571,6 +571,11 @@ export function showCoderUI(hasSession) {
     !hasSession && coder.sessions.size > 0 ? "" : "none";
 }
 
+/** Read the cards of scheduled jobs of the session on screen again. */
+export function readScheduleCards() {
+  for (const card of activeSession()?.scheduleCards?.values() || []) card.read();
+}
+
 export function activateSession(id) {
   const previousId = coder.activeId;
   coder.activeId = id;
@@ -605,6 +610,7 @@ export function activateSession(id) {
     $("coder-usage").textContent = s.info.total_tokens
       ? t("coder.usage.tokTurn", { tokens: s.info.total_tokens, turn: s.info.turns }) : "";
     if (s.inlineBrowser) startInlineBrowserStream(s);
+    readScheduleCards();
     syncPlanToggle(s);
     const modelBtn = $("coder-model");
     if (modelBtn) {
@@ -1501,6 +1507,20 @@ export function handleCoderEvent(s, ev) {
       holdCard(card);
       break;
     }
+    case "coder_schedule": {
+      // The coder set up a scheduled job, which waits on its card.
+      if (!ev.job_id) break;
+      // It may have taken the place of an earlier one, whose card then says so.
+      s.scheduleCards = s.scheduleCards || new Map();
+      for (const card of s.scheduleCards.values()) card.read();
+      if (s.scheduleCards.has(ev.job_id)) break;
+      const card = buildScheduleCard(s, ev);
+      s.scheduleCards.set(ev.job_id, card);
+      flushAssistantBlock(s);
+      feedAppend(s, card);
+      holdCard(card);
+      break;
+    }
     case "plan_mode": {
       s.info.plan_mode = !!ev.on;
       syncPlanToggle(s);
@@ -1661,8 +1681,10 @@ async function _streamSessionLoop(s, replay, ctl) {
  * several sessions are open. Up to MAX_LIVE_STREAMS sessions keep a stream;
  * beyond that, the session on screen and the busy ones (or those waiting for
  * an approval) hold the streams and the rest are parked, then re-read in full
- * from the server (replay) when one of them is shown or becomes busy. */
+ * from the server (replay) when one of them is shown or becomes busy. A Run now
+ * on a job's card holds a connection until the run ends, and takes one of them. */
 const MAX_LIVE_STREAMS = 3;
+let runsAwaited = 0;
 let _deferRebalance = false;
 const STREAM_TICK_MS = 4000;
 let _streamTick = null;
@@ -1691,6 +1713,8 @@ function _resetSessionView(s) {
   s.follows = true;
   s.eventLog = [];
   s.confirmCards.clear();
+  s.jobPortCards?.clear();
+  s.scheduleCards?.clear();
   s.phaseKey = "";
   s.inlineBrowser = null;
   s.inlineBrowserAttempted = false;
@@ -1698,13 +1722,14 @@ function _resetSessionView(s) {
 
 export function rebalanceStreams() {
   const all = [...coder.sessions.values()].filter((s) => !s.closed);
+  const budget = MAX_LIVE_STREAMS - (runsAwaited ? 1 : 0);
   let keep;
-  if (all.length <= MAX_LIVE_STREAMS) {
+  if (all.length <= budget) {
     keep = new Set(all);
   } else {
     keep = new Set(all.filter((s) => _streamRank(s) < 2)
       .sort((a, b) => _streamRank(a) - _streamRank(b))
-      .slice(0, MAX_LIVE_STREAMS));
+      .slice(0, budget));
   }
   for (const s of all) {
     if (keep.has(s)) {
@@ -3930,6 +3955,191 @@ export function buildJobPortCard(s, ev) {
       body.appendChild(buildCoderJobRow(rec, done, getScope));
     } catch { /* the event's view stays; its buttons still work */ }
   })();
+  return card;
+}
+
+// The page's language for dates; English keeps the browser's own format.
+const dateLanguage = () => (currentLanguage() === "en" ? undefined : currentLanguage());
+
+/** The time line of a scheduled job (schedules.when on the server) as a sentence. */
+export function scheduleText(when) {
+  const [hour, minute] = String(when.time || "0:0").split(":").map(Number);
+  const time = new Date(2024, 0, 1, hour, minute)
+    .toLocaleTimeString(dateLanguage(), { hour: "2-digit", minute: "2-digit" });
+  if (when.kind === "daily") return t("coder.schedule.daily", { time });
+  if (when.kind === "weekly") {
+    // 1 January 2024 was a Monday.
+    const days = when.days.map((d) => new Date(2024, 0, 1 + d)
+      .toLocaleDateString(dateLanguage(), { weekday: "short" })).join(", ");
+    return t("coder.schedule.weekly", { days: days.charAt(0).toUpperCase() + days.slice(1), time });
+  }
+  if (when.kind === "monthly") return t("coder.schedule.monthly", { day: when.day, time });
+  if (when.kind === "other") return t("jobs.cron", { expression: when.schedule });
+  return when.minutes % 60 === 0 ? tn("coder.schedule.hours", when.minutes / 60)
+    : t("coder.schedule.minutes", { n: when.minutes });
+}
+
+/** The card of a scheduled job the coder set up in this session: what will run, when
+ *  and with what rights, and the buttons that turn it on or off or remove it. It is
+ *  drawn from what the server says about the job, read again after every click and
+ *  when the window gets the focus. It never blocks the run. */
+export function buildScheduleCard(s, ev) {
+  const url = `/api/coder/sessions/${s.info.id}/schedules/${encodeURIComponent(ev.job_id)}`;
+  const card = el("div", "confirm-card schedule-card");
+  card.tabIndex = -1;
+  const inner = el("div", "inner");
+  const title = el("div", "title");
+  const [before, after] = t("coder.schedule.title", { name: "\n" }).split("\n");
+  const name = el("span", "name", ev.name || ev.job_id);
+  title.append(before, name, after || "");
+  const what = el("div", "sched-what");
+  const task = el("div", "sched-task");
+  const state = el("div", "sched-state");
+  state.setAttribute("aria-live", "polite");
+  const problem = el("div", "modal-warn sched-problem");
+  const buttons = el("div", "buttons");
+  const details = el("details", "think-block");
+  details.appendChild(el("summary", "", t("coder.schedule.details")));
+  const lines = el("div");
+  details.appendChild(lines);
+  inner.append(title, what, task, state, problem, buttons, details);
+  card.appendChild(inner);
+
+  let job = null;
+  let busy = false;
+  let started = false;
+  let again = null;
+  const ask = async (method, body, to = url) => {
+    const r = await fetch(to, { method, headers: authHeaders(),
+                                 body: body && JSON.stringify(body) });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(typeof data.detail === "string" ? data.detail : r.statusText);
+    return data;
+  };
+
+  const draw = (trouble = "", known = true) => {
+    problem.textContent = trouble;
+    problem.hidden = !trouble;
+    const focused = buttons.contains(document.activeElement) && document.activeElement.dataset.action;
+    buttons.textContent = "";
+    lines.textContent = "";
+    details.hidden = !job || !!job.gone;
+    card.classList.toggle("answered", !!(job && job.gone));
+    task.textContent = job && !job.gone
+      ? t("coder.schedule.task", { text: job.task.trim().split(/\s+/).join(" ") }) : "";
+    if (!job) {
+      what.textContent = ev.when ? scheduleText(ev.when) : "";
+      return;
+    }
+    if (job.gone) {
+      what.textContent = "";
+      state.textContent = t("coder.schedule.removed");
+      return;
+    }
+    name.textContent = job.name;
+    what.textContent = [scheduleText(job.when),
+      t(job.programs ? "coder.schedule.programs" : "coder.schedule.files"),
+      job.paid ? t("coder.schedule.paid", { provider: job.paid }) : ""].filter(Boolean).join(" ");
+    if (job.on) {
+      const time = job.next_run ? new Date(job.next_run * 1000).toLocaleString(dateLanguage(),
+        { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "-";
+      state.textContent = t(job.ran_at ? "coder.schedule.next" : "coder.schedule.on", { time });
+    } else {
+      state.textContent = t("coder.schedule.off")
+        + (job.stored ? "" : " " + t("coder.schedule.unsaved"));
+    }
+    clearTimeout(again);
+    if (job.running !== null) {
+      again = setTimeout(() => card.isConnected && read(), 5000);
+      const time = job.running < 60 ? `${job.running} s` : `${Math.floor(job.running / 60)} min`;
+      state.append(" ", el("span", "job-state st-running", t("jobs.running", { time })));
+    }
+    for (const text of [t("coder.schedule.task", { text: job.task }),
+      t("coder.schedule.folder", { path: job.folder + (job.scope ? ` (${job.scope})` : "") }),
+      t("coder.schedule.model"), t("coder.schedule.open"),
+      job.private ? t("coder.schedule.private") : ""]) {
+      if (text) lines.appendChild(el("div", "", text));
+    }
+    if (!known) return;
+    const add = (label, cls, action, run) => {
+      const b = el("button", cls, label);
+      b.dataset.action = action;
+      b.onclick = run;
+      buttons.appendChild(b);
+    };
+    add(t(job.on ? "coder.schedule.turnOff" : "coder.schedule.turnOn"),
+      job.on ? "btn-secondary" : "btn-primary", job.on ? "off" : "on",
+      () => act("POST", { on: !job.on }));
+    if (job.on && !started && job.running === null) {
+      add(t("jobs.runNow"), "btn-secondary", "run", runNow);
+    }
+    add(t("coder.schedule.remove"), "btn-secondary", "remove", async () => {
+      if (job.ran_at && !await confirmDangerAsync(t("jobs.deleteTitle", { name: job.name }),
+        t("jobs.deleteBody"), t("coder.schedule.remove"))) return;
+      act("DELETE");
+    });
+    if (focused) (buttons.querySelector(`[data-action="${focused}"]`) || card).focus();
+  };
+
+  const act = async (method, body) => {
+    busy = true;
+    for (const b of buttons.querySelectorAll("button")) b.disabled = true;
+    try {
+      job = await ask(method, body);
+      draw();
+    } catch (e) {
+      draw(t("coder.schedule.failed", { error: e.message }));
+    } finally {
+      busy = false;
+    }
+  };
+  // The answer comes when the run has ended; read shows it running meanwhile.
+  const runNow = async () => {
+    started = true;
+    draw();
+    runsAwaited += 1;
+    rebalanceStreams();
+    const shown = setTimeout(read, 500);
+    let failed = "";
+    try {
+      const run = await ask("POST", undefined, `/api/jobs/${encodeURIComponent(ev.job_id)}/run`);
+      if (run.status === "error") {
+        failed = t("jobs.jobFailed", { name: job.name, error: run.error || t("jobs.statusError") });
+      } else if (run.status === "tests fail") {
+        failed = t("jobs.testsFail", { name: job.name });
+      } else {
+        toast(run.status === "stopped" ? t("jobs.stoppedToast", { name: job.name })
+          : t("jobs.ran", { name: job.name, status: run.status === "ok" ? t("jobs.statusOk") : run.status }));
+      }
+    } catch (e) {
+      failed = t("jobs.runFailed", { error: e.message });
+    }
+    clearTimeout(shown);
+    started = false;
+    runsAwaited -= 1;
+    rebalanceStreams();
+    if (failed) toast(failed, true);
+    await read();
+  };
+  const read = async () => {
+    if (busy || s.closed || (job && job.gone)) return;
+    try {
+      const now = await ask("GET");
+      if (busy) return;
+      job = now;
+      draw();
+    } catch (e) {
+      if (!busy) draw(t("coder.schedule.unreadable", { error: e.message }), false);
+    }
+  };
+  const onFocus = () => {
+    if (card.isConnected) read();
+    else window.removeEventListener("focus", onFocus);
+  };
+  window.addEventListener("focus", onFocus);
+  card.read = read;
+  draw();
+  read();
   return card;
 }
 
