@@ -4380,7 +4380,6 @@
   "remedy.gatedRepo": "Para un repositorio privado o de acceso restringido, introduce «Token de API de Hugging Face» en Ajustes > Modelo y acepta las condiciones del repositorio en huggingface.co.",
   "remedy.setting": "Configura «{label}» en {place}.",
   "remedy.settingTo": "Pon «{label}» en {count} en {place}.",
-<<<<<<< HEAD
   "setupCard.title.offer": "Tu {card} no se usa",
   "setupCard.title.part": "Tu {card} no se usa en {who}",
   "setupCard.title.running": "Preparando LocaLM para tu {card}",
@@ -4433,8 +4432,6 @@
   "setupCard.done": "LocaLM está configurado para tu {card}.",
   "setupCard.notStarted": "La configuración no empezó: {message}",
   "setupCard.noAnswer": "Sin respuesta: tu {card} no se usa. LocaLM se configuró para {made} y los modelos se detienen en la primera respuesta.",
-=======
->>>>>>> origin/master
   "loadNotice.title": "{model} no se cargó",
   "loadNotice.dismiss": "Descartar",
   "loadNotice.loadAgain": "Cargar {model} de nuevo",

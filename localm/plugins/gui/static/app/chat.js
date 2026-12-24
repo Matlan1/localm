@@ -11,11 +11,7 @@ import { restoreRecentGuiErrors, setRecentGuiErrorStore } from "./client-log.js"
 import { t, tn, tOr } from "./i18n.js";
 import { emptyState, iconEl } from "./icons.js";
 import { modelCache, modelSelect, warnOnModelPick } from "./models-sidebar.js";
-<<<<<<< HEAD
 import { openMemoryModal, pageInferenceError, pluginState, processChatQueue, renderQueuedIndicator, runCompletion, speak, setWebAskSession, stripInferenceError, toolEventPrompt, webNameList } from "./settings-perf.js";
-=======
-import { openMemoryModal, pageInferenceError, pluginState, processChatQueue, renderQueuedIndicator, runCompletion, speak, setWebAskSession, toolEventPrompt, webNameList } from "./settings-perf.js";
->>>>>>> origin/master
 import { appendSearchOffer } from "./search-services.js";
 import { onSetupCard, setupCardButton, setupCardNoAnswer } from "./setup-card.js";
 import { chatSamplers, mountChatSamplers, showSamplerReport } from "./samplers.js";
@@ -4581,14 +4577,10 @@ export function renderChat() {
     const evidenceSuffix = m.noWebEvidence
       ? "\n\n*[" + t("chat.web.noEvidence") + "]*"
       : "";
-<<<<<<< HEAD
     const noAnswer = failedForCard(m) ? setupCardNoAnswer() : "";
     const said = noAnswer ? `${stripInferenceError(msgText(m))}\n\n*[${noAnswer}]*`
       : (m.failed ? pageInferenceError(msgText(m)) : msgText(m)) + noteSuffix + evidenceSuffix;
     addMessageRow(box, m.role, said, {
-=======
-    addMessageRow(box, m.role, (m.failed ? pageInferenceError(msgText(m)) : msgText(m)) + noteSuffix + evidenceSuffix, {
->>>>>>> origin/master
       images: msgImages(m),
       clips: msgAudioClips(m),
       audio: m.audio ? [m.audio] : [],
