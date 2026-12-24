@@ -234,12 +234,19 @@ def _requests(length):
     return text + "." * (length - len(text))
 
 
-@pytest.mark.parametrize("shift", range(-45, 46))
+@pytest.mark.parametrize("shift", range(-45, 43))
 @pytest.mark.parametrize("ending", ["my PIN is 1234", "my dog is 'Rex' at home"])
 def test_a_fact_at_the_end_of_the_read_part_is_whole(shift, ending):
     message = _requests(_MAX_SCAN_CHARS - 40 + shift) + f" Remember that I say {ending}. It is secret."
     facts, rest = explicit_request(message)
     assert len(facts) == 8 and facts[-1] == f"I say {ending}" and rest == "It is secret."
+
+
+@pytest.mark.parametrize("shift", range(43, 60))
+def test_a_request_behind_the_read_part_is_named_whole(shift):
+    last = "Remember that I say my PIN is 1234. It is secret."
+    facts, rest = explicit_request(_requests(_MAX_SCAN_CHARS - 40 + shift) + " " + last)
+    assert len(facts) == 7 and rest == last
 
 
 @pytest.mark.parametrize("shift", range(-4, 5))
