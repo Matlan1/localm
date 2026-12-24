@@ -2615,7 +2615,7 @@ class _ExecutionMixin:
         a test run refused in this task refuses ``tests``."""
         from ..project_checks import NoRunOrder, refusal
         if self._no_run_order and not (check == "lint" and self._no_run_order.tests):
-            return NoRunOrder(self._no_run_order)
+            return NoRunOrder(self._no_run_order.words)
         if check == "tests" and self._root_agent()._refused_tests:
             return "a test run was refused in this task"
         return refusal(self, check, label, interactive)

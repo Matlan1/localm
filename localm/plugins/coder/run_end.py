@@ -220,16 +220,17 @@ def _own_sentences(request: str) -> list[str]:
     return found
 
 
-class Order(str):
-    """The words of an order to run nothing. *tests* is True when it is about tests only,
-    *named* are the words of an order that holds with it and names a test program."""
-    tests: bool
-    named: str
+@dataclass(frozen=True)
+class Order:
+    """An order to run nothing in its *words*, false when there is none. *tests* is True
+    when it is about tests only, *named* are the words of an order that holds with it and
+    names a test program."""
+    words: str = ""
+    tests: bool = False
+    named: str = ""
 
-    def __new__(cls, words: str = "", tests: bool = False, named: str = ""):
-        self = super().__new__(cls, words)
-        self.tests, self.named = tests, named
-        return self
+    def __bool__(self) -> bool:
+        return bool(self.words)
 
 
 def no_run_order(request: str) -> Order:
@@ -271,4 +272,4 @@ def order_after(message: str, order: Order) -> Order:
     if any(_LIFTS.search(sentence) for sentence in _own_sentences(message)):
         return own
     first = order if order and (not own or own.tests and not order.tests) else own
-    return Order(first, first.tests, own.named or order.named)
+    return Order(first.words, first.tests, own.named or order.named)

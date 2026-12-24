@@ -1356,12 +1356,15 @@ ws     ::= [ \t\n\r]*
         return 0
 
     def _latest_request(self):
-        """The most recent user request: ``_last_user_request`` when set, else
+        """The most recent user request: ``_last_user_request`` when set (with what a
+        click on "Keep fixing" asks, while it is worked on), else
         the last user message that is neither a tool result nor a compaction
         summary, else ``""``."""
         request = getattr(self, "_last_user_request", "") or ""
         if request:
-            return request
+            from ..session_tests import keep_fixing_request
+            fixing = getattr(getattr(self, "_session_tests", None), "fixing", False)
+            return keep_fixing_request(request) if fixing else request
         for m in reversed(self._messages):
             if m.get("role") == "user" and not self._is_tool_result(m):
                 content = m.get("content", "")

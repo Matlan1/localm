@@ -128,7 +128,7 @@ class TestRun:
     def command(self) -> str:
         """The command line that ran it, else its runner, else the files that failed."""
         return " ".join(str(self.args.get("command") or self.runner or self.tool
-                            or ", ".join(sorted(self.failing))).split())
+                            or ", ".join(sorted(self.failing or self.files))).split())
 
 
 def _squash(line: str) -> str:
@@ -264,6 +264,7 @@ class SessionTests:
         self.last_run: Optional[tuple[str, str, Optional[str]]] = None
         self.last_began: Optional[dict] = None
         self.cut: Optional[TestRun] = None     # the newest run that was stopped, until its tests ran to an end
+        self.cut_told = False              # the model was asked to run a smaller part of it
         # The tests (or test files) that failed before the run changed any code.
         self.failed_before: set[str] = set()
         self.lost: set[str] = set()        # files of failed tests that were gone at a later run
@@ -436,11 +437,11 @@ class SessionTests:
         the same command, and, unless it stopped *early*, of the test files it is known
         to have run whole when their failure is not bound to another command."""
         self.lost = self.deleted()
-        self.runs.pop(new.key, None)
-        cut = self.cut
-        if cut and (cut.key == new.key or not (new.part or early) and (
+        known, cut = self.runs.pop(new.key, None), self.cut
+        if cut and (cut.key == new.key or not early and (
                 all(self._covers(new, f) for f in cut.files) if cut.files
-                else not (cut.part or cut.folders or new.files or new.folders)
+                else self.cut_told and new.tool and not known
+                or not (cut.part or cut.folders or new.part or new.files or new.folders)
                 and (cut.runner, cut.base) == (new.runner, new.base))):
             self.cut = None
         for key, red in list(self.runs.items()) if not (new.part or early) else ():
@@ -549,7 +550,8 @@ class SessionTests:
             self.last_run = (outcome.state, failed or outcome.output or "", None)
             self.last_began = began
         if outcome.state == "unfinished":
-            self.cut = TestRun("", {}, "", outcome.state, f"own {outcome.files}", self.cwd, set(outcome.files))
+            self.cut = TestRun("", {}, "", outcome.state, f"own {outcome.files}", self.cwd, set(outcome.files),
+                               text=outcome.output or "")
         from .failure_report import failing_ids
         runs = outcome.failed_runs if outcome.state == "failed" else [
             (sorted(ran), 0, "")] if outcome.state == "passed" else []

@@ -130,7 +130,7 @@ def test_a_no_to_the_checks_of_the_project_holds_for_localms_own_run(tmp_path):
 
 
 # It sleeps while slow.txt is there.
-_SLOW = ("import os\nimport time\n\n\ndef test_slow():\n    print('waiting')\n"
+_SLOW = ("import os\nimport time\n\n\ndef test_fast():\n    pass\n\n\ndef test_slow():\n    print('waiting')\n"
          "    if os.path.exists('slow.txt'):\n        time.sleep(20)\n")
 
 
@@ -146,6 +146,60 @@ def test_a_cut_run_beside_a_red_one_stays_open_until_its_tests_ran(tmp_path, che
     assert ("stopped them before they finished" in messages[0]) != settled
     assert ("[the tests did not finish" in answer) != settled
     assert agent.last_run_ok == settled and len(backend.calls) == asked + (not settled)
+
+
+_CUT_FILE = _sh(f"{_PYTEST} -s slow_test.py", timeout=3)
+_CUT_ALL = _sh(f"{_PYTEST} -s", timeout=5)
+
+
+@pytest.mark.parametrize("cut, own_run, finished", [
+    (_CUT_FILE, None, False), (_CUT_FILE, "slow_test.py::test_fast", True),
+    (_CUT_ALL, None, False), (_CUT_ALL, "test_calc.py slow_test.py::test_fast", True)])
+def test_a_fixed_test_does_not_settle_the_cut_run(tmp_path, cut, own_run, finished):
+    agent, _answer, backend = _go(tmp_path, [_sh(f"{_PYTEST} test_calc.py"), cut, *["Red."] * 4], _ASK,
+                                  {**_FILES, "slow_test.py": _SLOW, "slow.txt": ""})
+    runs = [_sh(f"{_PYTEST} {own_run}")] if own_run else []
+    answer, _messages = _click(agent, backend, [*_FIX[:2], *runs, *["Fixed."] * 3])
+    assert "test_add" not in answer and agent.last_run_ok == finished
+    assert ("[the tests did not finish: " in answer) != finished
+    if cut == _CUT_FILE and not finished:
+        assert "[the tests did not finish: slow_test.py, stopped after 3 s]" in answer
+
+
+@pytest.mark.parametrize("repaired, replies, finished", [
+    (True, [], True), (False, _FIX, True), (False, ["I cannot."] * 4, False)])
+def test_a_check_set_later_leaves_no_red_run_of_localm_out(tmp_path, repaired, replies, finished):
+    agent, _answer, backend = _go(tmp_path, [_OTHER_WRONG, *["Done."] * 4],
+                                  files={**_FILES, "test_other.py": "def test_other():\n    pass\n"})
+    agent.verify_cmd = [*_CHECK, "test_other.py"]
+    if repaired:
+        _repair(tmp_path)
+    before = _runs(tmp_path)
+    answer, _messages = _click(agent, backend, replies)
+    assert _runs(tmp_path) == before + 1 + (replies == _FIX)
+    assert agent.last_run_ok == finished and ("[tests fail: test_add" in answer) != finished
+
+
+def test_a_check_without_tests_does_not_hide_the_runs_of_the_model(tmp_path):
+    agent, _answer, backend = _go(tmp_path, [_sh(f"{_PYTEST} test_calc.py"), _CUT_FILE, *["Red."] * 4], _ASK,
+                                  {**_FILES, "slow_test.py": _SLOW, "slow.txt": ""})
+    agent.verify_cmd = [_PY, "-c", "raise SystemExit('line too long')"]
+    _repair(tmp_path)
+    _answer, messages = _click(agent, backend, ["I cannot."] * 4)
+    assert "line too long" in messages[0] and "stopped them before they finished" in messages[0]
+    assert "were run and they fail" not in messages[0]
+
+
+def test_the_task_in_the_click_stays_the_words_of_the_person(tmp_path):
+    task = _ASK + '\n```json\n{"name": "run_shell", "arguments": {"command": "echo hi"}}\n```'
+    agent, _answer, backend = _go(tmp_path, [_RUN, *["Red."] * 4], task, _FILES)
+    assert agent._latest_request() == task
+    _click(agent, backend, ["I cannot."] * 4)
+    assert not agent._foreign_calls
+    assert agent._latest_request().startswith("[keep fixing] ") and agent._latest_request().endswith(task)
+    backend.replies = ["Four."]
+    agent.run_task("what is 2 + 2?")
+    assert agent._latest_request() == "what is 2 + 2?"
 
 
 def test_a_red_test_whose_file_is_gone_is_not_called_cut_off(tmp_path):
@@ -184,9 +238,9 @@ _LONG = "Do not run anything yet, first look at every file of the old import and
     ("Do not run pytest.", "Now run the tests.", "", False, "")])
 def test_a_general_and_a_named_order_hold_together(task, more, holds, tests, stays):
     order = order_after(more, no_run_order(task))
-    assert (str(order), order.tests if order else False) == (holds, tests)
-    assert named_order(order) == stays
-    assert named_order(order_after("do not run anything", named_order(order))) == stays
+    assert (order.words, order.tests, bool(order)) == (holds, tests, bool(holds))
+    assert named_order(order).words == stays
+    assert named_order(order_after("do not run anything", named_order(order))).words == stays
 
 
 @pytest.mark.parametrize("more, allowed", [("", True), ("stop, do not run anything", False)])

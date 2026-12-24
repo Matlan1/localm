@@ -122,8 +122,9 @@ test("a resumed session and the export name the click", () => {
   const s = session();
   page.handleCoderEvent(s, { type: "history", role: "user", text: "Keep fixing", keep_fixing: true });
   assert.match(s.feedEl.lastElementChild.textContent, /Keep fixing/);
-  const out = page.coderLogToMarkdown([RED, { type: "keep_fixing", id: "one" }, { type: "keep_fixing", id: null, started: true },
-                                       { type: "keep_fixing", id: null }], "# t");
+  for (const ev of [RED, { type: "keep_fixing", id: "one" }, { type: "keep_fixing", id: null, started: true }, RED,
+                    { type: "keep_fixing", id: null }]) page.handleCoderEvent(s, ev);
+  const out = page.coderLogToMarkdown(s.eventLog, "# t");
   assert.equal(out.match(/\*\*.*\*\*: Keep fixing/g).length, 1);
 });
 

@@ -63,7 +63,6 @@ _SPAWN_TOOLS = frozenset({"spawn_agent", "spawn_agent_background", "dispatch_par
 # How to write a long file in parts, in the notes to the model.
 # A failed test run that took longer than this many seconds is not repeated.
 _REPEAT_MAX_S = 120
-_TURN_LIMIT = "the turn limit was reached"
 
 _SPLIT_ADVICE = ("To change an existing file, use edit_file on the parts that change. "
                  "For a new long file, write the first part with write_file, then add "
@@ -1151,7 +1150,7 @@ class _LoopMixin:
         :meth:`keep_fixing` can go on with it."""
         end = self._run_end
         return bool(end is not None and self.parent is None and (end.facts.red or end.facts.cut)
-                    and (end.end == TESTS_FAIL or end.end == NOT_FINISHED and self._broke_off == _TURN_LIMIT)
+                    and (end.end == TESTS_FAIL or end.end == NOT_FINISHED and self._broke_off == "the turn limit was reached")
                     and not (self.plan_mode or self.restricted or self.dry_run or self.patch_mode))
 
     def keep_fixing(self, *, interactive: bool = False) -> str:
@@ -1182,30 +1181,30 @@ class _LoopMixin:
         from ..failure_report import failing_ids
         from ..session_tests import SessionRun, cut_short, keep_fixing_request, tests_feedback, unfinished_feedback
         tests, told = self._session_tests, None
-        tests.fixing = True
+        tests.fixing, last, self._typed_now = True, tests.last_run, self._last_user_request or ""
         self._add_user(keep_fixing_request(self._last_user_request or ""))
+        if not cut_short(last):
+            tests.cut = None
         before = tests.open_reds()
         for red in before:
             red.why, red.ended = "", None
-        cut = tests.last_run if cut_short(tests.last_run) else None
         self._feedback_joined = True
         try:
             if before:
                 st.verify_checked_at = -1
-                told = self._run_verify_gate("", interactive, st) or self._run_session_tests_gate("", interactive, st)
+                told = self._run_verify_gate("", interactive, st)
+                if not self._user_stopped:
+                    asked, st.asked_at = getattr(st, "asked_at", None), None
+                    told = self._run_session_tests_gate("", interactive, st) or told
+                    st.asked_at = st.asked_at or asked
             checked = [] if told is None else [id(red) for red in tests.open_reds() if red.ended is not None]
-            again_cut = bool(told and cut_short(tests.last_run))
+            cut_again = bool(told and tests.last_run is not last and cut_short(tests.last_run))
             for red in tests.open_reds():
-                if red.ended is None and red.tool and not (red.why or again_cut or self._user_stopped):
+                if red.ended is None and red.tool and not (red.why or cut_again or self._user_stopped):
                     self._repeat_test_run(red, interactive)
             if self._user_stopped:
                 return told[1] if told and told[0] else self._finish_answer("", interactive, st)[1]
-            if tests.cut is None or again_cut:
-                cut = None
-            elif cut_short(tests.last_run):
-                cut = tests.last_run
-            tests.last_run = cut or tests.last_run
-            if told is None and not cut and not tests.open_reds():
+            if told is None and not tests.cut and not tests.open_reds():
                 self._emit("info", text="nothing fails any more")
                 return self._finish_answer("Nothing fails any more.", interactive, st)[1]
             left = [red for red in tests.open_reds() if id(red) not in checked]
@@ -1213,8 +1212,10 @@ class _LoopMixin:
                 runs = [([red.command()], red.detail.removeprefix("exit "), red.text) for red in left]
                 self._add_gate_feedback("", tests_feedback(SessionRun(
                     "failed", [red.command() for red in left], failed_runs=runs)) + tests.old_failures_note())
-            if cut:
-                self._add_gate_feedback("", unfinished_feedback(SessionRun("unfinished", ["the last run"], output=cut[1])))
+            if tests.cut and not cut_again:
+                self._add_gate_feedback("", unfinished_feedback(SessionRun(
+                    "unfinished", [tests.cut.command()], output=tests.cut.text)))
+            tests.cut_told = bool(tests.cut)
             if told is None:
                 self._fix_rounds(st, "session_tests_rounds").ask_again(
                     frozenset().union(*(failing_ids(red.text) for red in left)))
@@ -2728,7 +2729,7 @@ class _LoopMixin:
             return ended
         print_warning = _agent.print_warning
         limit = self._task_turn_cap or 0
-        self._break_off(_TURN_LIMIT)
+        self._break_off("the turn limit was reached")
         if self.stop_pending:
             self._stop_requested = False
             self._user_stopped = True
@@ -3566,11 +3567,14 @@ class _LoopMixin:
             elif attempts := getattr(st, "fix_attempts", 0):
                 said += f", after {attempts} attempt{'s' if attempts != 1 else ''} to fix it"
             red.append(Said(said, tests=sorted(run.names) or [run.label()], old=old, stale=stale))
-        passed = tests.passes()
+        passed, cut = tests.passes(), cut_short(tests.last_run)
+        if tests.fixing and tests.cut and not cut:
+            what = ", ".join(sorted(tests.cut.files)) or tests.cut.command()
+            cut = f"{what}, {cut_short((tests.cut.state, tests.cut.text))}"
         return Facts(self._broke_off, self._user_stopped, ", ".join(denied),
                      tuple(dict.fromkeys(red)),
                      tuple(sorted(tests.deleted() - set(self.created_and_deleted_files()))),
-                     cut_short(tests.last_run),
+                     cut,
                      getattr(st, "change_owed", False) and self._change_still_owed(
                          self._last_user_request or "", st),
                      passed, "" if passed else self._why_not_tested(changed),
@@ -3582,11 +3586,11 @@ class _LoopMixin:
         is code or the session's check passed and is no test run."""
         tests = self._session_tests
         if not any(map(is_code, changed)):
-            known = self._verify_unproven or (reason("order", self._no_run_order) if self._no_run_order
+            known = self._verify_unproven or (reason("order", self._no_run_order.words) if self._no_run_order
                                               else reason("checks") if self._checks_refused else "")
             return known if self._last_verify_state == "inconclusive" else ""
         if self._no_run_order:
-            return reason("order", self._no_run_order)
+            return reason("order", self._no_run_order.words)
         last = tests.last_run[0] if tests.last_run else ""
         if not last and self._last_verify_state == "passed" and not self._verify_unproven:
             return ""
@@ -4130,7 +4134,8 @@ class _LoopMixin:
         return (False, "")
 
     def _run_session_tests_gate(self, response, interactive, st):
-        """The pre-done check of a run that has no project check (``verify_cmd``):
+        """The pre-done check of a run that has no project check (``verify_cmd``), with
+        one only for the test files whose last run was localm's own and failed:
         the test files this run wrote, those that cover the files it changed and
         those whose last run failed run again with the language's own runner,
         when this task changed code or a test. A red result is fed back while the
@@ -4142,7 +4147,8 @@ class _LoopMixin:
         mode, in a restricted session, or when verification is off, unless the
         person asked to keep fixing."""
         tests = self._session_tests
-        if (self.verify_cmd is not None or self.verify_off and not tests.fixing or self.plan_mode
+        own = {f for red in tests.open_reds() if not red.tool for f in red.failing}
+        if (self.verify_cmd is not None and not own or self.verify_off and not tests.fixing or self.plan_mode
                 or self.restricted or self.dry_run or self.patch_mode):
             return None
         if getattr(st, "session_tests_settled", False):
@@ -4161,7 +4167,7 @@ class _LoopMixin:
                 self._repeat_test_run(run, interactive)
         if self._user_stopped:
             return self._finish_answer(response, interactive, st)
-        files = tests.to_rerun()[1]
+        files = [f for f in tests.to_rerun()[1] if self.verify_cmd is None or f in own]
         repeated = {run.key for run in again}
         reds = [red for red in tests.open_reds() if red.tool and not tests.moved(red.ended)
                 and (red.failing or red.key in repeated)]
