@@ -182,7 +182,7 @@ def _quote_arg_for_cmd(arg: str) -> str:
     if '"' in arg:
         raise ValueError(
             "cannot safely quote an argument containing a literal quote "
-            "character for cmd.exe: {!r}".format(arg))
+            f"character for cmd.exe: {arg!r}")
     trailing_backslashes = len(arg) - len(arg.rstrip("\\"))
     return '"' + arg + ("\\" * trailing_backslashes) + '"'
 
@@ -196,7 +196,7 @@ def _windows_command_line(cmd: list, env: dict | None) -> str:
     test_the_hold_is_not_escaped."""
     inner = " ".join(_quote_arg_for_cmd(a) for a in cmd)
     # The hold is appended after the outer quote, unescaped. See test_the_hold_is_not_escaped.
-    return 'cmd.exe /c "{}"{}'.format(inner, _console_hold(cmd, env))
+    return f'cmd.exe /c "{inner}"{_console_hold(cmd, env)}'
 
 
 def _spawn_detached(cmd: list, *, cwd: str, env: dict | None = None,
@@ -475,6 +475,22 @@ def load_settings() -> dict:
         return {}
 
 
+ENV_KEY_TEXT = ("This key comes from the environment variable LOCALM_API_KEY, which counts "
+                "before the stored one. Change it there.")
+KEY_DEMANDED_TEXT = ("The key was not removed: the environment variable LOCALM_REQUIRE_AUTH "
+                     "demands one, so without it nobody could use this LocaLM any more.")
+#: (title, text) of the questions asked before every key is removed.
+REMOVE_KEYS_QUESTION = (
+    "Remove the API key?",
+    "The key field is empty. The owner key and all device keys, for example your "
+    "phone's, will be deleted, and every browser is signed out. After that LocaLM needs "
+    "no key on this computer. Remove them and launch?")
+REQUIRE_OFF_QUESTION = (
+    "Switch off \"Require a key\" as well?",
+    "\"Require a key\" is on. Without a key, nobody could use this LocaLM any more, not "
+    "even you. Switch it off as well?")
+
+
 def save_settings(data: dict) -> str | None:
     """Save the launcher choices. Returns None on success, else why they were
     not saved."""
@@ -632,15 +648,22 @@ class Launcher(tk.Tk):
         self.privacy_chat = tk.StringVar(value=modes[1])
         self.privacy_coder = tk.StringVar(value=modes[2])
 
-        _a = _auth()
-        self.api_key = tk.StringVar(value=(_a.get_api_key() if _a else "") or "")
+        # The stored key and "Require a key" as last read; a field that differs
+        # from them was changed in this window.
+        self._key_seen, self._require_seen = self._read_access()
+        self.api_key = tk.StringVar(value=self._key_seen)
         self.show_key = tk.BooleanVar(value=False)
-        self.require_auth = tk.BooleanVar(
-            value=bool(_a.require_auth_enabled()) if _a else False)
+        self.require_auth = tk.BooleanVar(value=self._require_seen)
+        # Set by the person's own environment variables, which count before the
+        # stored values: shown, not editable.
+        self._env_key = bool(os.environ.get("LOCALM_API_KEY", "").strip())
+        _a = _auth()
+        self._env_demands = _a is not None and _a.require_auth_source() == "environment"
 
         self._ticker_active = False
 
         self._build()
+        self.bind("<FocusIn>", self._on_focus)
         self._on_mode_change()
         self._pin_width()
         self._center()
@@ -887,7 +910,8 @@ class Launcher(tk.Tk):
         ttk.Label(auth_card, text="Authentication", style="Card.TLabel").grid(
             row=0, column=0, columnspan=4, sticky="w")
         ttk.Label(auth_card,
-                  text="API key clients must send (Bearer token). Blank = open "
+                  text=ENV_KEY_TEXT if self._env_key else
+                       "API key clients must send (Bearer token). Blank = open "
                        "(local only); a key is required to expose on the network.",
                   style="Dim.TLabel").grid(row=1, column=0, columnspan=4,
                                            sticky="w", pady=(0, 6))
@@ -897,15 +921,21 @@ class Launcher(tk.Tk):
         self.gen_btn = ttk.Button(auth_card, text="Generate", style="Quiet.TButton",
                                   command=self._gen_key)
         self.gen_btn.grid(row=2, column=1, padx=(8, 0), pady=(2, 0))
-        ttk.Button(auth_card, text="Clear", style="Quiet.TButton",
-                   command=lambda: self.api_key.set("")).grid(
-            row=2, column=2, padx=(8, 0), pady=(2, 0))
+        self.clear_btn = ttk.Button(auth_card, text="Clear", style="Quiet.TButton",
+                                    command=lambda: self.api_key.set(""))
+        self.clear_btn.grid(row=2, column=2, padx=(8, 0), pady=(2, 0))
+        if self._env_key:
+            for widget in (self.key_entry, self.gen_btn, self.clear_btn):
+                widget.configure(state="disabled")
         ttk.Checkbutton(auth_card, text="Show", variable=self.show_key,
                         command=self._toggle_key).grid(
             row=2, column=3, padx=(8, 0), pady=(2, 0))
         ttk.Checkbutton(auth_card,
-                        text="Require a key (server refuses to run without one)",
-                        variable=self.require_auth).grid(
+                        text="Require a key (demanded by the environment variable "
+                             "LOCALM_REQUIRE_AUTH)" if self._env_demands else
+                             "Require a key (server refuses to run without one)",
+                        variable=self.require_auth,
+                        state="disabled" if self._env_demands else "normal").grid(
             row=3, column=0, columnspan=4, sticky="w", pady=(8, 0))
         auth_card.columnconfigure(0, weight=1)
 
@@ -1111,6 +1141,8 @@ class Launcher(tk.Tk):
         Re-enabled when the work finishes."""
         state = "disabled" if busy else "normal"
         for b in (*self.import_btns, self.launch_btn, self.gen_btn, self.refresh_btn):
+            if b is self.gen_btn and self._env_key:
+                continue
             try:
                 b.configure(state=state)
             except tk.TclError:
@@ -1455,22 +1487,110 @@ class Launcher(tk.Tk):
                      "and are not applied; the settings saved before apply")
 
     @staticmethod
-    def _expose_key_plan(mode, host_lan, current_key, auth_mod):
-        """Decide the API key for this launch. Exposing on the network requires
-        one (a loopback-only launch stays open and needs none); if the field is
-        empty we MINT one rather than making the user pre-set LOCALM_API_KEY - the
-        launcher already persists + injects the key, so instructing the user to do
-        it by hand was busywork. Returns ``(key, auto_generated, error)``:
-        *auto_generated* is True when we minted one just now (the caller reveals it
-        and keeps the window open so the user can copy it / pair a phone)."""
-        key = (current_key or "").strip()
-        exposing = mode in ("gui", "serve") and bool(host_lan)
-        if exposing and not key:
-            if auth_mod is None:
-                return "", False, ("Cannot expose on the network: the auth module "
-                                   "is unavailable to mint a key.")
-            return auth_mod.generate_key(), True, None
-        return key, False, None
+    def _read_access() -> tuple:
+        """``(key, require a key)`` as localm holds them now; ("", False) when
+        localm cannot be imported."""
+        a = _auth()
+        if a is None:
+            return "", False
+        return a.get_api_key() or "", bool(a.require_auth_enabled())
+
+    def _on_focus(self, event) -> None:
+        if event.widget is self:
+            self._sync_access()
+
+    def _sync_access(self) -> None:
+        """Read the stored key and requirement again. What was not changed in this
+        window shows the new state; what was changed stays."""
+        key, required = self._read_access()
+        if self.api_key.get().strip() == self._key_seen:
+            self.api_key.set(key)
+        if bool(self.require_auth.get()) == self._require_seen:
+            self.require_auth.set(required)
+        self._key_seen, self._require_seen = key, required
+
+    def _show_access(self) -> None:
+        """Show the stored key and requirement, dropping changes made here."""
+        self._key_seen, self._require_seen = self._read_access()
+        self.api_key.set(self._key_seen)
+        self.require_auth.set(self._require_seen)
+
+    def _save_access(self) -> bool | None:
+        """Store what was changed here: the key, and "Require a key". Emptying the
+        field removes every key after a question, except for a launch that opens
+        localm to the network, which gets a new key. Such a launch without any key
+        makes one. Returns True when a key was made, False when not, and None when
+        nothing may be launched; the status line then says why."""
+        a = _auth()
+        exposing = self.mode.get() in ("gui", "serve") and bool(self.host_lan.get())
+        self._sync_access()
+        key = self.api_key.get().strip()
+        changed = key != self._key_seen
+        require = bool(self.require_auth.get())
+        if not (changed or require != self._require_seen or (exposing and not key)):
+            return False
+        if a is None:
+            self.status_msg("Not launched: the key cannot be saved, because localm "
+                            "could not be imported.", error=True)
+            return None
+        made = False
+        try:
+            if changed and (key or exposing):
+                made = not key
+                a.set_api_key(key or a.generate_key())
+            elif changed:
+                if not self._remove_keys(a):
+                    return None
+                return False
+            elif exposing and not key:
+                made = a.ensure_owner_key()[1]
+            if require != self._require_seen:
+                self._store_require(require)
+        except Exception as e:
+            self.status_msg(f"Not launched: the key settings could not be saved: {e}",
+                            error=True)
+            return None
+        self._show_access()
+        return made
+
+    @staticmethod
+    def _store_require(on: bool) -> None:
+        from localm.config import update_config
+        update_config(lambda cfg: cfg.update(require_auth=on))
+
+    def _remove_keys(self, a) -> bool:
+        """Remove every key and sign every browser out, after asking. When a key is
+        required, by what is stored or by the box here, that is asked about too and
+        switched off first. False when nothing may be launched: the answer was no
+        (nothing is changed), a key is demanded by the environment, or something
+        could not be removed."""
+        demanded = a.require_auth_source()
+        if demanded == "environment":
+            self.api_key.set(self._key_seen)
+            self.status_msg(KEY_DEMANDED_TEXT, error=True)
+            return False
+        ask = [REMOVE_KEYS_QUESTION]
+        if demanded or self.require_auth.get():
+            ask.append(REQUIRE_OFF_QUESTION)
+        for title, text in ask:
+            if not messagebox.askyesno(title, text, default="no", icon="warning",
+                                       parent=self):
+                self.api_key.set(self._key_seen)
+                self.status_msg("Nothing was removed and nothing launched.")
+                return False
+        if demanded:
+            self._store_require(False)
+        left = [f"{item['what']}: {item['path']}" for item in a.clear_api_key()]
+        if left and demanded:
+            self._store_require(True)
+        from localm import sessions
+        if sessions.revoke_all() is None:
+            left.append(f"{sessions.REVOKE_FAILURE_LABEL}: {sessions.sessions_file()}")
+        self._show_access()
+        if left:
+            self.status_msg("Not launched: could not be removed: " + "; ".join(left),
+                            error=True)
+        return not left
 
     def _launch(self) -> None:
         cmd = self._build_command()
@@ -1486,37 +1606,14 @@ class Launcher(tk.Tk):
         if self.mode.get() == "gui" and not self.debug.get():
             env["LOCALM_OWN_CONSOLE"] = "1"
 
-        # --- authentication: persist the key + require flag, inject into env ---
-        a = _auth()
-        key, auto_keyed, err = self._expose_key_plan(
-            self.mode.get(), self.host_lan.get(), self.api_key.get(), a)
-        if err:
-            self.status_msg(err, error=True)
+        auto_keyed = self._save_access()
+        if auto_keyed is None:
             return
         if auto_keyed:
-            # Surface the freshly minted key: reveal it in the field so the user
-            # can copy it / pair a phone (Companion QR), and keep the window open
-            # below even if "keep open" is off, so it is not lost behind a close.
-            self.api_key.set(key)
+            # Reveal the freshly made key so the user can copy it / pair a phone
+            # (Companion QR).
             self.show_key.set(True)
             self._toggle_key()
-        if key and len(key) < 8:
-            self.status_msg("API key must be at least 8 characters long.", error=True)
-            return
-        a = _auth()
-        if a:
-            try:
-                a.set_api_key(key)            # writes/clears <data dir>/auth.key
-                from localm.config import load_config, save_config
-                cfg = load_config()
-                cfg["require_auth"] = bool(self.require_auth.get())
-                save_config(cfg)
-            except Exception:
-                pass
-        if key:
-            env["LOCALM_API_KEY"] = key
-        if self.require_auth.get():
-            env["LOCALM_REQUIRE_AUTH"] = "1"
 
         settings_problem = save_settings({
             "mode": self.mode.get(),
