@@ -492,7 +492,7 @@ def test_every_line_of_the_scan_has_the_words_of_the_page():
 def test_every_remedy_has_its_words(lang):
     keys = {r["to"] for r in REMEDIES["list"] if r["to"]} | {"remedy.packagesElsewhere", "loadNotice.askOwner", "why.other"}
     keys |= {start["to"] for start in REMEDIES["starts"] + REMEDIES["checks"] + REMEDIES["reasons"] + REMEDIES["updates"] + REMEDIES["parts"] + REMEDIES["load"] if start["to"]}
-    keys |= {part["to"] for part in REMEDIES["scan"] + REMEDIES["scanParts"]} | {"scanPart.more"}
+    keys |= {part["to"] for part in REMEDIES["scan"] + REMEDIES["scanParts"]} | {"scanPart.more", "scanPart.bytes"}
     keys |= {"settings.field." + re.sub(r"_(\w)", lambda m: m.group(1).upper(), r["key"]) + ".label"
              for r in REMEDIES["list"] + REMEDIES["starts"] + REMEDIES["scan"] if "key" in r}
     for key in keys:

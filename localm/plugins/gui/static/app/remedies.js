@@ -1248,11 +1248,24 @@ function _whole(line, entries) {
     if (!gaps) continue;
     const why = gaps.why && _whole(gaps.why, _SCAN_PARTS);
     if (!why && remedy.known) continue;
+    if (/^\d+ bytes$/.test(gaps.path)) gaps.path = t("scanPart.bytes", { count: parseInt(gaps.path, 10) });
     const more = (_all, count) => ` ${t("scanPart.more", { count })}`;
     if (remedy.list) gaps[remedy.list] = gaps[remedy.list].replace(/ and (\d+) more$/, more);
     return _sentence(remedy, why ? { ...gaps, why } : gaps);
   }
   return undefined;
+}
+
+/** Where the quoted name that begins at *at* in *line* ends (the server writes it as Python does, with the
+ *  quote in it escaped), or *at* when none begins there. */
+function _pastQuote(line, at) {
+  const mark = line[at];
+  if (mark !== "'" && mark !== '"') return at;
+  for (let i = at + 1; i < line.length; i += 1) {
+    if (line[i] === "\\") i += 1;
+    else if (line[i] === mark) return i + 1;
+  }
+  return at;
 }
 
 /** What stands in the gaps of *cut* (text, gap, text, ...) when *line* is that sentence, else null. */
@@ -1263,7 +1276,7 @@ function _filled(line, cut) {
   const gaps = {};
   let at = cut[0].length;
   for (let i = 1; i < cut.length; i += 2) {
-    const next = i + 2 < cut.length ? line.indexOf(cut[i + 1], at) : end;
+    const next = i + 2 < cut.length ? line.indexOf(cut[i + 1], _pastQuote(line, at)) : end;
     if (next < at || next > end) return null;
     gaps[cut[i]] = line.slice(at, next);
     at = next + cut[i + 1].length;

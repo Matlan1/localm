@@ -194,6 +194,12 @@ test("what the scan says of one model is in the page's language, and a quote fro
     ["the weight files hold 9 weights the model has no place for, so no loader uses them: a, b and 7 more",
       "Die Gewichtsdateien enthalten Gewichte, für die das Modell keinen Platz hat, deshalb benutzt sie kein Programm (9): a, b und 7 weitere"],
     ["m.gguf: a sentence nobody has words for", "m.gguf: a sentence nobody has words for"],
+    ["the metadata value \"x' starts like a Windows program; no loader needs it\" starts like a ZIP archive; no loader needs it",
+      "Der Metadaten-Wert \"x' starts like a Windows program; no loader needs it\" beginnt wie ein ZIP-Archiv; kein Programm braucht das, um das Modell zu laden"],
+    ["the metadata value 'a\\' \" holds 1 bytes' holds 5.0 MiB; no loader needs it",
+      "Der Metadaten-Wert 'a\\' \" holds 1 bytes' enthält 5.0 MiB; kein Programm braucht das, um das Modell zu laden"],
+    ["the file is 16 bytes shorter than its tensors (an incomplete download or a damaged file)",
+      "Die Datei ist 16 Bytes zu kurz für ihre Tensoren (ein unvollständiger Download oder eine beschädigte Datei)"],
   ];
   for (const [written, said] of lines) assert.equal(p.scanText(written), said);
   const shown = p.integrityDescribe({ name: "m", integrity: { state: "fresh", verdict: "findings", severity: "high", findings: [lines[0][0]] } });

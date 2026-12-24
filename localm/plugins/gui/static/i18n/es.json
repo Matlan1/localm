@@ -4767,6 +4767,7 @@
   "scanPart.needsNew": "necesita {any}",
   "scanPart.endedEarly": "el archivo terminó antes de tiempo",
   "scanPart.more": "y {count} más",
+  "scanPart.bytes": "{count} bytes",
   "parts.unread": "LocaLM no pudo leer sus propios paquetes.",
   "parts.noRecord": "LocaLM no está instalado en su propio entorno de Python.",
   "parts.otherRecord": "El entorno de Python sigue siendo de LocaLM {any}, pero está instalado {name}.",

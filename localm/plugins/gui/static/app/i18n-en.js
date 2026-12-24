@@ -5166,6 +5166,7 @@ export const I18N_EN = {
   "scanPart.needsNew": "it needs {any}",
   "scanPart.endedEarly": "the file ended early",
   "scanPart.more": "and {count} more",
+  "scanPart.bytes": "{count} bytes",
   "parts.unread": "LocaLM could not read its own packages.",
   "parts.noRecord": "LocaLM is not installed in its own Python environment.",
   "parts.otherRecord": "The Python environment still belongs to LocaLM {any}, but {name} is installed.",
