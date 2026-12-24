@@ -112,15 +112,20 @@ class RunEnd:
 
     def notes(self) -> str:
         """The lines the answer ends with, each in square brackets after an
-        empty line. Failing tests are named whatever the end is."""
-        facts, said = self.facts, []
-        if facts.denied and self.end == NOT_FINISHED:
-            said.append(f"not finished: {facts.denied} needed a yes and nobody could give it")
-        if facts.never_written and self.end == NOT_FINISHED:
+        empty line. What kept the run from finishing stands in one line. Failing tests
+        are named whatever the end is."""
+        facts, said, kept = self.facts, [], []
+        if facts.denied:
+            kept.append(f"{facts.denied} needed a yes and nobody could give it")
+        if facts.never_written:
             one = len(facts.never_written) == 1
-            said.append(f"not finished: {', '.join(facts.never_written)} "
-                        + ("was cut off while it was written and does not exist" if one
-                           else "were cut off while they were written and do not exist"))
+            kept.append(', '.join(facts.never_written)
+                        + (" was cut off while it was written and does not exist" if one
+                           else " were cut off while they were written and do not exist"))
+        if self.answer:
+            kept.append(_ANSWER[self.answer])
+        if kept and self.end == NOT_FINISHED:
+            said.append("not finished: " + "; ".join(kept))
         if facts.red:
             said.append(f"tests fail: {'; '.join(facts.red)}")
         if facts.cut:
@@ -134,8 +139,8 @@ class RunEnd:
                 said.append(f"not tested: {facts.not_tested}")
         if self.end == FINISHED and said and facts.weaker:
             said[-1] += ", but " + changed_after_failing(facts.weaker)
-        if self.answer:
-            said.append(("not finished: " if self.end == NOT_FINISHED else "") + _ANSWER[self.answer])
+        if self.answer and self.end != NOT_FINISHED:
+            said.append(_ANSWER[self.answer])
         if self.end == NO_CHANGE:
             said.append("no file changed, although the task asks for a change")
         return "".join(f"\n\n[{line}]" for line in said)

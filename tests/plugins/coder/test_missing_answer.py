@@ -98,6 +98,12 @@ def test_the_reason_named_is_the_change_that_is_owed():
         "Task not finished (exit 1): no file changed, although the task asks for a change.")
 
 
+def test_two_reasons_stand_in_one_line():
+    ended = decide(Facts(denied="run_shell", never_written=("a.py",), answer="cut"))
+    assert ended.notes() == ("\n\n[not finished: run_shell needed a yes and nobody could give it; a.py was cut off while it "
+                             "was written and does not exist; the answer is cut off]")
+
+
 def test_a_refusal_of_an_openai_model_is_an_answer_held_back():
     reply = read_reply({"status": "completed", "output": [{"type": "message", "content": [
         {"type": "refusal", "refusal": "I can't help with that."}]}]})
