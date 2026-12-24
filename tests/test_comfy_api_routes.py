@@ -117,3 +117,12 @@ def test_no_request_is_built_past_the_route_function():
                and getattr(n.values[0].value, "id", "") in names
                and isinstance(n.values[1], ast.Constant) and str(n.values[1].value).startswith("/")]
     assert by_hand == ["f'{url}/models/unload'"], by_hand
+
+
+def test_only_a_missing_api_route_leads_to_the_old_ones(comfy):
+    """An ``/api`` route that is there and fails keeps its answer, also while the old
+    route would work."""
+    comfy.prefix, comfy.odd = "", {"/api/system_stats": 503}
+    assert c._comfy_alive(comfy.url) is False
+    assert comfy.asked == ["/api/system_stats"] and c._unprefixed_urls == set()
+    assert c.comfy_failure_detail(comfy.url).startswith("it answers HTTP 503")
