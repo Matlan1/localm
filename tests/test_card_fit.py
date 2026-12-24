@@ -1108,7 +1108,7 @@ def test_the_runtime_for_the_processor_brings_none(without_torch, monkeypatch):
 def test_no_update_installs_a_missing_pytorch(without_torch):
     """Neither one the person starts nor the check at a start."""
     plans = {p["name"]: p for p in updater_components.plan(without_torch, without_torch, deep=True)}
-    assert plans["pytorch"]["update"] is False and plans["pytorch"]["installed"] is False
+    assert plans["pytorch"] == updater_components._new("pytorch")   # nothing to do and nothing to say
     updater_components.catch_up(without_torch)
     pending = updater_components.read_pending() or {}
     assert not [p for p in pending.get("components", []) if p.get("name") == "pytorch" and p.get("update")]
