@@ -63,7 +63,7 @@
  "localm/rag/_store/sidecar.py": {"terminal": 2},
  "localm/rag/collection_lock.py": {"terminal": 1},
  "localm/settings_schema.py": {"terminal": 10},
- "localm/setup_llama/cli.py": {"terminal": 9},
+ "localm/setup_llama/cli.py": {"terminal": 8},
  "localm/setup_llama/repair.py": {"page": 1},
  "localm/setup_llama/versions.py": {"terminal": 3},
  "localm/tls.py": {"terminal": 1},

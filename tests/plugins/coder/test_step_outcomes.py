@@ -5,6 +5,8 @@ that has to be read out of an English sentence."""
 
 import json
 import re
+import subprocess
+import sys
 import threading
 import time
 from concurrent.futures import Future
@@ -18,8 +20,10 @@ import localm.plugins.coder.agent as agent_pkg
 from localm.audit import SessionMode
 from localm.plugins.coder import run_end
 from localm.plugins.coder.confirm import mark_unanswered
+from localm.plugins.coder.hooks import PostHookReport
 from localm.plugins.coder.parser import ToolCall
 from localm.plugins.coder.tools import ToolResult
+from localm.plugins.coder.tools.browser import tool_browser_close
 
 
 class _Stub:
@@ -343,6 +347,32 @@ def test_a_late_page_gets_the_streamed_text_whole_and_an_open_one_piece_by_piece
     assert [e["text"] for e in s.history] == ["Hello", "x"]
 
 
+def test_a_refused_call_names_its_arguments_as_the_tool_does(tmp_path):
+    events = []
+    agent = _agent(tmp_path, events, disabled_tools=["write_file"])
+    agent._execute_tools([_call("write_file", file_path="new.md", content="x")], interactive=False)
+    [call] = [e for e in events if e["type"] == "tool_call"]
+    assert call["refused"] and call["args"] == {"path": "new.md", "content": "x"}
+
+
+def test_a_file_that_was_not_there_is_told_as_created(tmp_path):
+    (tmp_path / "empty.md").write_bytes(b"")
+    new = _end(tmp_path, _call("write_file", path="new.md", content="x\n"))
+    assert (new["files"], new["created"]) == (["new.md"], ["new.md"])
+    old = _end(tmp_path, _call("write_file", path="empty.md", content="x\n"))
+    assert old["files"] == ["empty.md"] and "created" not in old
+
+
+def test_nothing_to_do_says_what_there_was_not(tmp_path):
+    for command in (["init", "-q"], ["config", "user.name", "x"], ["config", "user.email", "x@x"]):
+        subprocess.run(["git", *command], cwd=tmp_path, check=True, capture_output=True)
+    (tmp_path / ".gitignore").write_text("*\n", encoding="utf-8")
+    commit = _end(tmp_path, _call("git_commit", message="x"))
+    assert (commit["outcome"], commit["why"]) == ("nothing", {"code": "nothing_to_commit"}), commit
+    closed = tool_browser_close(tmp_path, _session=SimpleNamespace(browser_enabled=True, job_owner="nobody"))
+    assert (closed.outcome, closed.why) == ("nothing", {"code": "no_browser"})
+
+
 def test_a_change_tool_that_reports_success_without_a_change_changed_nothing(tmp_path, monkeypatch):
     monkeypatch.setattr(agent_pkg.TOOL_REGISTRY["write_file"], "fn",
                         lambda cwd, path, content, **kw: ToolResult.success("Wrote a.txt"))
@@ -446,3 +476,213 @@ def test_a_queued_call_the_batch_never_began_is_not_run(tmp_path, monkeypatch):
         release.set()
     ends = [e["outcome"] for e in events if e["type"] == "tool_result"]
     assert sorted(ends) == ["failed"] * 8 + ["not_run"]
+
+
+_PRINT = f'"{sys.executable}" -c "import sys; print(\'hello\'); sys.exit(3)"'
+
+
+def test_the_page_gets_what_a_person_reads_and_the_model_keeps_its_tags(tmp_path):
+    (tmp_path / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    (tmp_path / "test_red.py").write_text("def test_red():\n    assert 0\n", encoding="utf-8")
+    (tmp_path / "n.ipynb").write_text(json.dumps({"cells": [
+        {"cell_type": "code", "source": ["1 + 1"], "outputs": []}]}), encoding="utf-8")
+    for call, part, tag in [
+        (_call("run_shell", command=_PRINT), "hello", "<exit_code>3"),
+        (_call("run_tests"), "test_red", "<runner>"),
+        (_call("read_file", path="a.txt"), "one\ntwo\n", "<content>"),
+        (_call("read_file", path="a.txt", offset=2), "two\n", "<lines>"),
+        (_call("read_file", path="n.ipynb"), "1 + 1", "<cells>"),
+        (_call("run_shell_background", command=_PRINT), "", "<job>"),
+    ]:
+        events = []
+        agent = _agent(tmp_path, events)
+        told = agent._execute_tools([call], interactive=False)
+        end = next(e for e in events if e["type"] == "tool_result")
+        assert part in end["output"], call
+        assert not re.search(r"</?(exit_code|output|runner|status|path|lines|cells|content|job|pid|note)>",
+                             end["output"]), call
+        assert tag in str(told), call
+        agent.close()
+
+
+def test_a_change_that_was_made_repeats_nothing_below_its_diff(tmp_path):
+    whole = [{"path": "a.txt", "old": "one", "new": "1"}]
+    for call in (_call("edit_file", **_EDIT), _call("edit_files", edits=whole),
+                 _call("write_file", path="b.txt", content="x\n"),
+                 _call("search_replace", pattern="on", replacement="x", glob="b.txt")):
+        for patch_mode in (False, True):
+            assert _end(tmp_path, call, patch_mode=patch_mode)["output"] == "", call
+    trial = _end(tmp_path, _call("search_replace", pattern="on", replacement="x", dry_run=True))
+    assert "a.txt" in trial["output"] or "b.txt" in trial["output"]
+    assert _end(tmp_path, _call("edit_file", path="a.txt", old="zz", new="y"))["output"]
+
+
+def _shown(cwd, call, attrs=None):
+    """What the opened step of *call* shows, and what the model is told."""
+    events = []
+    agent = _agent(cwd, events)
+    for name, value in (attrs or {}).items():
+        setattr(agent, name, value)
+    told = agent._execute_tools([call], interactive=False)[0]
+    return next(e for e in events if e["type"] == "tool_result")["output"], told
+
+
+@pytest.mark.parametrize("call, part", [
+    (_call("edit_file", path="m.py", old="def g():\n    return 2\n", new=""), "g"),
+    (_call("write_file", path="bad.py", content="def f(:\n"), "does not parse"),
+    (_call("edit_file", path="m.py", old="return 2", new="return missing_name"), "missing_name"),
+], ids=["definition gone", "syntax error", "ruff"])
+def test_what_is_wrong_with_a_change_is_shown_without_the_text_for_the_model(tmp_path, call, part):
+    shown, told = _shown(tmp_path, call)
+    assert part in shown and "copy `old`" not in shown and shown in told
+
+
+def test_a_check_that_could_not_run_is_shown(tmp_path, monkeypatch):
+    from localm.plugins.coder.tools import files
+    monkeypatch.setattr(files, "run_diagnostics", lambda *a: "[ruff] diagnostics skipped: no ruff")
+    shown, _ = _shown(tmp_path, _call("edit_file", path="m.py", old="return 2", new="return 3"))
+    assert shown == "[ruff] diagnostics skipped: no ruff"
+
+
+def test_a_file_written_in_place_is_shown_as_that(tmp_path, monkeypatch):
+    from localm.plugins.coder.tools import files
+    monkeypatch.setattr(files, "_storekit", SimpleNamespace(
+        replace_file=lambda path, data: Path(path).write_bytes(data) and "a.txt was written in place"))
+    shown, told = _shown(tmp_path, _call("edit_file", **_EDIT))
+    assert shown == "[not atomic] a.txt was written in place" and shown in told
+
+
+def test_files_a_replacement_left_out_are_shown(tmp_path, monkeypatch):
+    from localm.plugins.coder.tools import files
+    monkeypatch.setattr(files, "_grep_config", lambda: {"coder_grep_max_file_bytes": 6})
+    shown, told = _shown(tmp_path, _call("search_replace", pattern="one", replacement="1", glob="*.txt"))
+    assert "a.txt" in shown and "NOT replaced" in shown and "b.txt" not in shown
+    assert "Replaced 1 match(es)" in told and "Replaced" not in shown
+
+
+def test_what_a_hook_said_stands_below_what_the_tool_said(tmp_path):
+    hooks = SimpleNamespace(trusted=True,
+                            run_post=lambda *a, **kw: PostHookReport(feedback=["formatted it"]))
+    attrs = {"_hooks_for": lambda event, tool: hooks if event == "post_tool_use" else None,
+             "_hook_project_dir": lambda hooks: tmp_path}
+    for call, before in (
+            (_call("edit_file", **_EDIT), ""), (_call("grep", pattern="one"), "a.txt"),
+            (_call("edit_file", path="a.txt", old="zz", new="y"), "zz"),
+            (_call("search_replace", pattern="on", replacement="x", dry_run=True), "a.txt")):
+        shown, _ = _shown(tmp_path, call, attrs)
+        assert shown.endswith("formatted it") and before in shown, call
+        assert (shown == "formatted it") is (before == ""), call
+
+
+def test_advice_for_the_model_after_failures_is_not_shown(tmp_path):
+    bad = _call("edit_file", path="a.txt", old="zz", new="y")
+    events = []
+    agent = _agent(tmp_path, events)
+    told = [agent._execute_tools([bad], interactive=False)[0] for _ in range(3)]
+    shown = [e["output"] for e in events if e["type"] == "tool_result"]
+    assert "[Hint: this tool" in told[1] and "times consecutively" in told[2]
+    assert len(shown) == 3 and all("zz" in o and "[Hint: this" not in o and "[Warning" not in o
+                                   for o in shown)
+
+
+def test_a_file_read_again_unchanged_says_only_that(tmp_path):
+    (tmp_path / "big.txt").write_text("".join(f"line {i} of it\n" for i in range(400)),
+                                      encoding="utf-8")
+    events = []
+    agent = _agent(tmp_path, events)
+    call = _call("read_file", path="big.txt")
+    first = agent._execute_tools([call], interactive=False)[0]
+    agent._messages.append({"role": "user", "content": first})
+    told = agent._execute_tools([call], interactive=False)[0]
+    shown = [e["output"] for e in events if e["type"] == "tool_result"][1]
+    assert "Next step:" in told
+    assert shown == "big.txt is unchanged since it was read 0 turn(s) ago."
+
+
+def test_a_command_started_twice_says_that_nothing_new_was_started(tmp_path, monkeypatch):
+    command = f'"{sys.executable}" -c "import time; time.sleep(30)"'
+    events = []
+    agent = _agent(tmp_path, events)
+    try:
+        for _ in range(2):
+            agent._execute_tools([_call("run_shell_background", command=command)], interactive=False)
+        first, second = [e for e in events if e["type"] == "tool_result"]
+        assert first["outcome"] == "done" and "why" not in first
+        assert second["outcome"] == "nothing" and second["why"] == {"code": "already_running"}
+        assert "nothing new was started" in second["output"]
+        assert "check_shell_job(" not in first["output"] + second["output"]
+    finally:
+        agent.close()
+
+
+@pytest.mark.parametrize("ended, code, extra", [
+    ({"returncode": 2, "stdout": "no rule"}, "build_failed", {}),
+    ({"timed_out": True}, "time_limit", {"building": True}),
+    ({"cancelled": True}, "stopped", {"building": True}),
+])
+def test_a_build_that_ends_before_the_tests_says_that_no_test_ran(
+        tmp_path, monkeypatch, ended, code, extra):
+    from localm.plugins.coder.testrunners import TestPlan as Plan
+    from localm.plugins.coder.tools import shell
+    plan = Plan("ctest", (("build", ("cmake", "--build", "b")), ("test", ("ctest",))))
+    facts = {"returncode": 0, "stdout": "", "stderr": "", "not_found": False, "cancelled": False,
+             "timed_out": False, "error": None}
+    runs = []
+
+    def run(cmd, *a, **kw):
+        runs.append(cmd)
+        return SimpleNamespace(**{**facts, **(ended if len(runs) == fails_at else {})})
+
+    monkeypatch.setattr(shell, "run_subprocess", run)
+    monkeypatch.setattr(shell, "_launch_form", lambda cmd: cmd)
+    monkeypatch.setattr(shell, "_partial_on_timeout", lambda result: "")
+    fails_at = 1
+    result = shell._run_plan(tmp_path, plan, ".", "", None)
+    assert len(runs) == 1 and result.why == {"code": code, **extra} and not result.ok
+    runs.clear()
+    fails_at = 2
+    late = shell._run_plan(tmp_path, plan, ".", "", None)
+    assert len(runs) == 2 and "building" not in late.why and late.why["code"] != "build_failed"
+
+
+@pytest.mark.parametrize("command, state, code", [
+    ("exit 3", "done", {"code": "exit", "n": 3}),
+    ("exit 0", "done", {"code": "job_done"}),
+    ("pytest -q", "done", {"code": "tests_failed", "n": 1}),
+    ("x", "running", {"code": "job_running"}),
+    ("x", "killed", {"code": "stopped"}),
+    ("x", "failed", {"code": "job_failed"}),
+])
+def test_a_command_looked_up_later_tells_how_it_stands(tmp_path, monkeypatch, command, state, code):
+    from localm.plugins.coder.tools import shell
+    ended = {"exit 3": 3, "pytest -q": 1}.get(command, 0) if state == "done" else None
+    status = {"id": "job_1", "state": state, "pid": 1, "elapsed": 2.0, "label": command,
+              "result": {"exit_code": ended}, "warnings": [], "ports": [{"url": "http://x:1", "proven": True}],
+              "error": "broke" if state == "failed" else None}
+    job = SimpleNamespace(cwd=tmp_path, status=lambda: dict(status),
+                          output=lambda: ("FAILED t.py::test_x - 1\n", "", 7))
+    monkeypatch.setattr(shell, "_find_job", lambda *a, **kw: (job, None))
+    result = shell.tool_check_shell_job(tmp_path, "job_1")
+    assert result.why == code and result.outcome in ("", "done")
+    assert result.ok is (state in ("running", "killed") or ended == 0)
+    assert "<" not in result.shown and "7 characters not shown" in result.shown
+    assert ("broke" in result.shown) is (state == "failed")
+    assert "http://x:1" in result.shown
+    assert ("stops when this run ends" in result.shown) is (state == "running")
+
+
+@pytest.mark.parametrize("call, told", [
+    (_call("run_shell", command=f'"{sys.executable}" -c "import sys; print(1); '
+                                "sys.stderr.write('bad'); sys.exit(3)\""),
+     '<tool_result name="run_shell" status="error">\n<exit_code>3</exit_code>\n<output>\n1\n\n'
+     "STDERR:\nbad\n</output>\n</tool_result>"),
+    (_call("edit_file", **_EDIT),
+     '<tool_result name="edit_file" status="ok">\nReplaced 1 occurrence in a.txt\na.txt now reads '
+     "(copy `old` for a next edit from these lines, not from an earlier read):\n   1: one\n   2: 2\n"
+     "   3: \n</tool_result>"),
+    (_call("read_file", path="a.txt"),
+     '<tool_result name="read_file" status="ok">\n<path>a.txt</path>\n<lines>2</lines>\n<content>\n'
+     "one\ntwo\n\n</content>\n</tool_result>"),
+], ids=lambda v: v.name if isinstance(v, ToolCall) else None)
+def test_the_model_is_told_all_of_it_word_for_word(tmp_path, call, told):
+    assert _agent(tmp_path, [])._execute_tools([call], interactive=False) == [told]

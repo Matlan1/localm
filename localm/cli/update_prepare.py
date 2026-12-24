@@ -141,9 +141,11 @@ def _prepare_runtime(root: Path, update_id: str, plan: dict, out: dict, say: Say
     live = Path(os.path.realpath(ur.runtime_lib(root)))
     folder, backend = live.parent, plan["backend"]
     if plan.get("away") and ur._runtime_loads(live, "cpu", sl)[0]:
-        when = "When the card is back" if plan["away"] == backend else "For the card that is here"
-        out["notes"].append(f"kept the {backend} runtime {plan['current']}: {ur.NO_CARD}. {when}: "
-                            f"{ur._manual_command(plan['away'])}")
+        kept = f"kept the {backend} runtime {plan['current']}: no graphics card it can use is in this PC now."
+        out["notes"].append(
+            f"{kept} When the card is back: localm setup-llama --backend {backend} --force"
+            if plan["away"] == backend else
+            f"{kept} For the card that is here: localm setup-llama --backend {plan['away']} --force")
         out["kept"].append({"backend": backend, "kept": plan["current"] or "",
                             "target": plan["target"], "why": ur.NO_CARD})
         return None

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// jsdom tests for the task-list surfacing in coder.js: a set_todos tool card
-// shows the model's plan progress on its collapsed head line (todoHint), and the
-// tool_result fills the card body with the rendered checklist.
+// jsdom tests for the to-do list in the coder's steps: a set_todos step shows the
+// progress of the list in its line (todoHint) and the whole list when opened.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -42,21 +41,19 @@ test("todoHint: returns nothing for a non-todo tool's args", () => {
   }
 });
 
-test("a set_todos tool card shows the plan on its head line", () => {
+test("a set_todos step shows the progress in its line", () => {
   const { window } = loadApp();
-  const card = window.buildToolCard({ tool: "set_todos", args: { items: PLAN } });
-  assert.equal(card.querySelector(".name").textContent, "set_todos");
-  assert.equal(card.querySelector(".hint").textContent, "1/3 done · fix the parser");
-  // The full plan is still in the body.
-  assert.ok(card.querySelector(".body").textContent.includes("[>] fix the parser"));
+  const step = window.newStep({ tool: "set_todos", args: { items: PLAN } });
+  assert.equal(step.querySelector(".note").textContent, "1/3 done · fix the parser");
+  assert.ok(step.querySelector(".step-body").textContent.includes("[>] fix the parser"));
 });
 
-test("the hint never displaces a file/command hint on other tools", () => {
+test("other tools show their file or command and no progress", () => {
   const { window } = loadApp();
-  const write = window.buildToolCard({
+  const write = window.newStep({
     tool: "write_file", args: { path: "src/main.py", content: "x" } });
-  assert.equal(write.querySelector(".hint").textContent, "src/main.py");
-  const shell = window.buildToolCard({
+  assert.equal(write.querySelector("summary code").textContent, "src/main.py");
+  const shell = window.newStep({
     tool: "run_shell", args: { command: "pytest -q" } });
-  assert.equal(shell.querySelector(".hint").textContent, "pytest -q");
+  assert.equal(shell.querySelector("summary code").textContent, "pytest -q");
 });

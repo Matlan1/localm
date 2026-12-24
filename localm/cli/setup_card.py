@@ -168,12 +168,15 @@ def _state(todo: Needed) -> dict:
     """What the page shows of *todo*: ``needed`` is None when there is nothing to do. Deletes
     prepared parts that do not fit any more."""
     from localm import card_fit, card_setup
+
+    from .update_prepare import other_runtime_note
     card_setup.drop_misfit()
     fit = todo.fit
     return {"card": todo.card, "later": bool(fit and card_fit.is_later(fit)),
             "needed": {"made_for": fit.made_for if fit else "", "effect": fit.effect if fit else "",
                        "torch_for": card_fit.MADE_FOR.get(made := fit.torch or fit.comfy, made) if fit else "",
-                       "parts": todo.parts(), "back_to_automatic": list(todo.saved)}
+                       "parts": todo.parts(), "back_to_automatic": list(todo.saved),
+                       "update_brings": bool(other_runtime_note())}
             if todo.parts() else None, "comfy": _comfyui_command() if todo.comfy else None}
 
 
