@@ -32,7 +32,7 @@ from .template_lint import (LINT_MAX_TEMPLATES, SCANNER_VERSION, SEVERITY_HIGH, 
                             SKIP_BAD_LLAMA, SKIP_FORMAT, SKIP_NO_LLAMA, SKIP_NO_TRANSFORMERS,
                             SKIP_OLD_LLAMA, SKIP_OLD_TRANSFORMERS, SKIP_UNUSED,
                             VERDICT_CLEAN, VERDICT_FINDINGS, VERDICT_INCOMPLETE,
-                            VERDICT_PARTIAL, Finding, ScanReport, exception_reason, lint_all_into)
+                            VERDICT_PARTIAL, Finding, ScanReport, exception_reason, lint_all_into, from_file, visible)
 from .weight_scan import (PICKLE_SUFFIXES, SAFETENSORS_SUFFIXES, scan_checkpoint,
                           scan_safetensors)
 
@@ -283,7 +283,7 @@ def _scan_folder_code(folder: Path, report: ScanReport, unread: tuple = ()) -> N
         else:
             report.checked.append(f"calls in the folder's code that would matter if it ran: {shown}")
     if found.adapter_base:
-        report.checked.append(f"adapter: transformers fetches its base model {found.adapter_base!r} "
+        report.checked.append(f"adapter: transformers fetches its base model {from_file(found.adapter_base, True)} "
                               "from the Hugging Face Hub when it is not a local folder")
     unloaded = [*found.unloaded_files, *(p.relative_to(folder).as_posix() for p in unread)]
     if unloaded:
@@ -305,8 +305,8 @@ def _missing_shards(folder: Path, report: ScanReport) -> None:
                 RecursionError) as exc:
             report.incomplete.append(f"{index.name} could not be read ({type(exc).__name__})")
             continue
-        for name in missing:
-            report.incomplete.append(f"the weight file {name} named by {index.name} is missing")
+        if missing:
+            report.incomplete.append(f"weight files named by {index.name} are missing: {folder_code.listed(missing)}")
 
 
 def _check_unread_tensors(first_part: Path, report: ScanReport) -> None:
@@ -511,12 +511,12 @@ def result_record(report: ScanReport, stamp: Optional[list]) -> dict:
         "severity": report.severity,
         "stamp": stamp,
         "scanned_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "findings": [{"code": f.code, "severity": f.severity, "message": f.message}
+        "findings": [{"code": f.code, "severity": f.severity, "message": visible(f.message)}
                      for f in report.findings[:_STORED_FINDINGS]],
         "finding_count": len(report.findings),
         "codes": sorted({f.code for f in report.findings}),
-        "incomplete": list(report.incomplete),
-        "not_judged": list(report.not_judged),
+        "incomplete": [visible(line) for line in report.incomplete],
+        "not_judged": [visible(line) for line in report.not_judged],
         "skipped": list(report.skipped),
         "loader": report.loader,
     }
@@ -1446,11 +1446,14 @@ def print_report(name: str, record: dict, *, report: Optional[ScanReport] = None
     findings = report.findings if report is not None else [
         Finding(f.get("code", ""), f.get("severity", ""), f.get("message", ""))
         for f in record.get("findings") or [] if isinstance(f, dict)]
-    for f in findings:
+    for f in findings[:_STORED_FINDINGS]:
         mark = "[red]✗[/red]" if f.severity == SEVERITY_HIGH else "[yellow]![/yellow]"
-        console.print(f"    {mark} {escape(f.message)}")
+        console.print(f"    {mark} {escape(visible(f.message))}")
         if f.evidence:
             console.print(f"       [dim]{escape(f.evidence)}[/dim]")
+    more = record.get("finding_count", len(findings)) - _STORED_FINDINGS
+    if more > 0:
+        console.print(f"    and {more:,} more")
     said = without_quoted_commands if gui else str
     for line in record.get("incomplete") or []:
         console.print(f"    [yellow]![/yellow] not checked: {escape(said(line))}")

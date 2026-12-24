@@ -622,7 +622,7 @@ export const REMEDIES = {
     { "to": "scan.unreadEnd", "of": "not checked", "says": ["{name} could not be read to its end ({why})"] },
     { "to": "scan.tplMore", "of": "not checked", "says": ["{count} file(s) in additional_chat_templates were not read: at most {any} chat templates are checked per model"] },
     { "to": "scan.codeUnread", "of": "not checked", "says": ["{name} could not be read for the code check"] },
-    { "to": "scan.shardGone", "of": "not checked", "says": ["the weight file {name} named by {any} is missing"] },
+    { "to": "scan.shardGone", "of": "not checked", "list": "name", "says": ["weight files named by {any} are missing: {name}"] },
     { "to": "scan.notJson", "of": "not checked", "says": ["{name} is not valid JSON ({why})"] },
     { "to": "scan.partGone", "of": "not checked", "says": ["split part {name} is missing"] },
     { "to": "scan.changed", "of": "not checked", "says": ["the file changed while it was scanned; scan it again"] },
@@ -1249,6 +1249,7 @@ function _whole(line, entries, kind) {
     const why = gaps.why && _whole(gaps.why, _SCAN_PARTS, kind);
     if (!why && remedy.known) continue;
     if (/^\d+ bytes$/.test(gaps.path)) gaps.path = t("scanPart.bytes", { count: parseInt(gaps.path, 10) });
+    for (const [name, held] of Object.entries(gaps)) gaps[name] = held.replace(/\.\.\. \(([\d,]+) characters\)/g, (_all, count) => t("scanPart.length", { count }));
     const more = (_all, count) => ` ${t("scanPart.more", { count })}`;
     if (remedy.list) gaps[remedy.list] = gaps[remedy.list].replace(/ and (\d+) more$/, more);
     return _sentence(remedy, why ? { ...gaps, why } : gaps);

@@ -26,7 +26,7 @@ VERDICT_PARTIAL = "partial"
 
 # Bumped when a check or the stored record changes, so a stored result from an
 # older scanner reads as stale.
-SCANNER_VERSION = 5
+SCANNER_VERSION = 6
 
 _EVIDENCE_CHARS = 120
 
@@ -148,9 +148,24 @@ def evidence_excerpt(text: str, start: int = 0, end: Optional[int] = None) -> st
         end = len(text)
     pad = max(0, (_EVIDENCE_CHARS - (end - start)) // 2)
     lo, hi = max(0, start - pad), min(len(text), max(end, start) + pad)
-    piece = text[lo:hi][:_EVIDENCE_CHARS]
+    piece = visible(text[lo:hi][:_EVIDENCE_CHARS])
+    return ("..." if lo else "") + piece + ("..." if hi < len(text) else "")
+
+
+def from_file(value: object, quoted: bool = False) -> str:
+    """A name or value the scanned file holds, as it may stand in a line of the scan: at most
+    ``_EVIDENCE_CHARS`` characters with its full length behind them, ``visible``, and in
+    quotes when *quoted*."""
+    text = str(value)
+    shown = repr(text[:_EVIDENCE_CHARS]) if quoted else visible(text[:_EVIDENCE_CHARS])
+    return shown + (f"... ({len(text):,} characters)" if len(text) > _EVIDENCE_CHARS else "")
+
+
+def visible(text: str) -> str:
+    """*text* with control characters and invisible ones, those that turn the reading
+    direction among them, written as ``\\uXXXX``."""
     out = []
-    for ch in piece:
+    for ch in text:
         cp = ord(ch)
         if ch in "\n\r\t":
             out.append({"\n": "\\n", "\r": "\\r", "\t": "\\t"}[ch])
@@ -158,7 +173,7 @@ def evidence_excerpt(text: str, start: int = 0, end: Optional[int] = None) -> st
             out.append(f"\\u{cp:04x}" if cp <= 0xFFFF else f"\\U{cp:08x}")
         else:
             out.append(ch)
-    return ("..." if lo else "") + "".join(out) + ("..." if hi < len(text) else "")
+    return "".join(out)
 
 
 def _is_invisible(cp: int) -> bool:

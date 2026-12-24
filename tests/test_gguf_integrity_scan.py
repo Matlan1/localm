@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from localm.model_manager import model_scan
+from localm.model_manager import model_scan, template_lint
 from localm.model_manager.gguf import scan_gguf, write_gguf_sanitized
 from localm.model_manager.template_lint import lint_chat_template
 
@@ -1026,3 +1026,41 @@ def test_an_engine_load_of_a_flagged_model_prints_and_logs_a_warning(tmp_path, m
     out = capsys.readouterr().out
     assert "Warning: loading model eng-flag although its integrity scan found" in out
     assert any("eng-flag" in g for g in got)
+
+
+# ------------------------------------------------------------------ #
+#  Names the file holds, in the lines of the scan                     #
+# ------------------------------------------------------------------ #
+
+#: Every character that turns the reading direction, a clear-screen sequence and a bell.
+TURNING = "\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069\u200e\u200f\u061c"
+HIDING = TURNING + "\x1b[2J\x07"
+
+
+def test_a_long_name_is_cut_and_says_its_length(tmp_path):
+    key = _s("k" * 100_000) + struct.pack("<I", _STR) + struct.pack("<Q", 100) + b"PK\x03\x04" + b"\0" * 96
+    (found,) = scan_gguf(write_gguf(tmp_path / "long.gguf", basic_tensors(), extra_kvs=(key,))).findings
+    assert found.message == f"the metadata value '{'k' * 120}'... (100,000 characters) starts like a ZIP archive; no loader needs it"
+    assert template_lint.from_file("k" * 120) == "k" * 120
+
+
+def test_no_invisible_character_of_a_name_reaches_a_line(tmp_path):
+    names = {str(i): f"{i}{HIDING}.safetensors" for i in range(1000)}
+    (tmp_path / "model.safetensors.index.json").write_text(json.dumps({"weight_map": names}), encoding="utf-8")
+    report = template_lint.ScanReport(path=str(tmp_path))
+    model_scan._missing_shards(tmp_path, report)
+    (line,) = report.incomplete
+    assert line.endswith(" and 992 more") and len(line) < 2000
+    report.findings.append(template_lint.Finding("x", "high", f"a {HIDING} b"))
+    report.skip("y", f"c {HIDING} d")
+    stored = model_scan.result_record(report, None)
+    for text in (line, stored["findings"][0]["message"], *stored["incomplete"], *stored["not_judged"]):
+        assert not set(text) & set(HIDING.replace("[2J", "")), ascii(text)
+
+
+def test_the_terminal_shows_twenty_findings_and_counts_the_rest(capsys):
+    report = template_lint.ScanReport(path="m.gguf")
+    report.findings.extend(template_lint.Finding("gguf-x", "medium", f"finding number {i}") for i in range(10_000))
+    model_scan.print_report("m", model_scan.result_record(report, None), report=report)
+    said = capsys.readouterr().out
+    assert said.count("finding number") == 20 and "and 9,980 more" in said
