@@ -13,6 +13,7 @@ import { emptyState } from "../app/icons.js";
 import { keyGateErrorText, loginWithKeyResult, modelCache } from "../app/models-sidebar.js";
 import { samplerPanel, samplerSearchText } from "../app/samplers.js";
 import { showView } from "../app/tabs.js";
+import { openRemoveWindow } from "./models-remove.js";
 import { nativeModelSelect } from "../app/native-models.js";
 import { applyServerTtsConfig, browserVoiceOverride, caps, capsReady, clearBrowserVoiceOverride, refreshBackendInfo, refreshPerfEstimate, reloadActiveModelAfterSave, syncIndexSpaceHint, syncPerfCtxHelp, ttsProvider } from "../app/settings-perf.js";
 import { adoptSettingsView, applySettingsView, paintSettingsViewFoot, paintSettingsViewNote, revealSettings, settingItemName, settingsViewChanges, shortHelpFor, settingsViewStacked, setupSettingsViews, stackSettings, unstackSettings } from "../app/settings-views.js";
@@ -4331,15 +4332,108 @@ function _doctorWord(status) {
 // second poll loop against the same job.
 let _doctorPolling = false;
 
-// Finding.page_hint (localm/diagnostics.py) -> the text shown instead of its hints.
-const _DOCTOR_PAGE_HINTS = {
-  "which-models": () => t("settings.diagnostics.scanWhichModels", {
-    setting: t("settings.field.modelsShowScanMarks.label"), info: t("models.action.info") }),
+// What stands under a line of the model scan, by its kind (Finding.page in
+// localm/diagnostics.py): the advice, the buttons and the words after them.
+const _SCAN_LINES = {
+  problem: { advice: "settings.diagnostics.scanAdviceProblem", buttons: ["remove", "keep"] },
+  check: { advice: "settings.diagnostics.scanAdviceCheck", buttons: ["remove", "keep"] },
+  incomplete: { advice: "settings.diagnostics.scanAdviceIncomplete", buttons: ["remove"] },
+  missing: { buttons: ["models"] },
+  "runtime-missing": { buttons: ["install"], after: "settings.diagnostics.scanThenAgain" },
+  "runtime-broken": { buttons: ["repair"], after: "settings.diagnostics.scanThenAgain" },
 };
 
+// The buttons. `right` is the one of the caller's rights (`may`) it needs.
+const _SCAN_BUTTONS = {
+  remove: { label: "models.remove.confirmLabel", right: "remove",
+    run: (names, button) => openRemoveWindow(names, button) },
+  keep: { label: "settings.diagnostics.scanKeep", right: "keep",
+    run: (names) => window.keepModelAsItIs(names[0]) },
+  models: { label: "settings.diagnostics.scanOpenModels", run: () => showView("models") },
+  install: { label: "loadNotice.action.installRuntime", right: "runtime",
+    run: () => window.installRuntimeFromElsewhere() },
+  repair: { label: "loadNotice.action.repairRuntime", right: "runtime",
+    run: () => window.installRuntimeFromElsewhere() },
+};
+
+// The buttons whose action is still running, by label key and models. A row drawn anew
+// meanwhile has them disabled.
+const _scanBusy = new Set();
+
+// What the server says was done to a model since the scan (`page.done`).
+const _SCAN_DONE = { removed: "settings.diagnostics.scanRemoved", kept: "settings.diagnostics.scanKept" };
+
+/** The elements under a line of the model scan: its advice, buttons and box. *page* is the
+ *  line's Finding.page, *may* says what the caller has the right to. */
+function scanLineParts(page, may) {
+  const look = _SCAN_LINES[page.kind] || {};
+  const names = page.names || [];
+  // A screen reader hears which model a button or a box belongs to.
+  const label = (node, text) => {
+    if (names.length) node.setAttribute("aria-label", `${text}: ${names[0]}`);
+    return node;
+  };
+  const said = (key) => el("div", "doctor-check-hint", t(key));
+  const parts = [];
+  const buttons = (look.buttons || []).map((b) => _SCAN_BUTTONS[b]).filter((b) => !b.right || (may || {})[b.right]);
+  if (_SCAN_DONE[page.done]) {
+    const done = said(_SCAN_DONE[page.done]);
+    done.dataset.done = names[0];
+    done.tabIndex = -1;
+    parts.push(done);
+  } else {
+    if (look.advice) {
+      parts.push(said(look.advice));
+      parts[0].classList.add("doctor-scan-advice");
+    }
+    const row = el("div", "doctor-scan-actions");
+    for (const b of buttons) {
+      const button = label(el("button", "btn-secondary", t(b.label)), t(b.label));
+      button.type = "button";
+      const key = button.dataset.key = JSON.stringify([b.label, names]);
+      button.onclick = async () => {
+        if (_scanBusy.has(key)) return;
+        _scanBusy.add(key);
+        try {
+          await b.run(names, button);
+        } finally {
+          _scanBusy.delete(key);
+        }
+        await refreshDiagnosticsCard();
+        const done = [...document.querySelectorAll("[data-done]")].find((n) => n.dataset.done === names[0]);
+        if (done && document.activeElement === document.body) done.focus();
+      };
+      row.appendChild(button);
+    }
+    if (buttons.length) {
+      if (look.after) row.appendChild(el("span", "doctor-check-hint", t(look.after)));
+      parts.push(row);
+    }
+  }
+  const entries = page.box || [];
+  if (entries.length) {
+    const count = entries.reduce((n, e) => n + (e.names || []).length, 0);
+    const title = count ? tn("settings.diagnostics.scanWhich", count) : t("settings.diagnostics.scanDetails");
+    const box = el("details", "think-block scan-box");
+    box.appendChild(label(el("summary", "", title), title));
+    const inside = el("div");
+    for (const e of entries) {
+      if (e.text) inside.appendChild(el("p", "", e.text));
+      if (!e.names) continue;
+      const list = el("ul");
+      for (const name of e.names) list.appendChild(el("li", "", name));
+      inside.appendChild(list);
+    }
+    box.appendChild(inside);
+    parts.push(box);
+  }
+  return parts;
+}
+
 /** One check as a row: name + status pill, its sentence, and any extra lines
- *  the check produced (an ABI mismatch lists the fields that differ). */
-function renderDoctorCheck(check) {
+ *  the check produced (an ABI mismatch lists the fields that differ). *may*: see
+ *  scanLineParts. */
+function renderDoctorCheck(check, may) {
   const box = el("div", "doctor-check");
   const head = el("div", "job-head");
   head.appendChild(el("span", "job-name", check.label));
@@ -4358,16 +4452,22 @@ function renderDoctorCheck(check) {
   // Its class gives a line the sign `localm doctor` prints for it (style.css). A check
   // with one line has its result in the pill alone.
   const sign = (f) => " doctor-line-" + (f.info ? "info" : f.status);
+  const words = (f) => (f.page ? f.page.text : f.note ? `${f.text} (${f.note})` : f.text);
   if (check.summary) {
-    box.appendChild(el("div", "sub" + (lead && findings.length > 1 ? sign(lead) : ""), check.summary));
+    box.appendChild(el("div", "sub" + (lead && findings.length > 1 ? sign(lead) : ""),
+      lead && lead.page ? words(lead) : check.summary));
   }
   // The line in `summary` keeps its hints under it, wherever it stands in the list.
   for (const f of lead ? [lead, ...findings.filter((x) => x !== lead)] : findings) {
     if (f !== lead) {
-      box.appendChild(el("div", "doctor-check-hint" + sign(f), f.note ? `${f.text} (${f.note})` : f.text));
+      box.appendChild(el("div", "doctor-check-hint" + sign(f), words(f)));
     }
-    const pageHint = _DOCTOR_PAGE_HINTS[f.page_hint];
-    for (const h of (pageHint ? [pageHint()] : (f.hints || []))) box.appendChild(el("div", "doctor-check-hint", h));
+    if (f.page) {
+      box.append(...scanLineParts(f.page, may));
+      // Tells the fold-out of this line apart from the others, in every language.
+      if (box.lastChild.tagName === "DETAILS") box.lastChild.dataset.line = f.text;
+    }
+    else for (const h of f.hints || []) box.appendChild(el("div", "doctor-check-hint", h));
   }
   return box;
 }
@@ -4434,7 +4534,6 @@ function _doctorButtons() {
 function renderDoctorPart(part, body) {
   const status = $(part.status), list = $(part.list);
   if (!list) return;
-  list.textContent = "";
   const report = body.report;
   const covers = body.covers || [];
 
@@ -4467,7 +4566,20 @@ function renderDoctorPart(part, body) {
     ? report.checks
     : covers.map((c, i) => ({ key: c.key, label: c.label, status: "skipped",
                               summary: placeholder(i), findings: [] }));
-  for (const c of rows) list.appendChild(renderDoctorCheck(c));
+  // The rows stay as they are while they say the same, so an open box, its scroll position
+  // and the keyboard focus outlive the poll.
+  const shown = JSON.stringify([document.documentElement.lang, body.may, rows]);
+  if (list.dataset.shown !== shown) {
+    list.dataset.shown = shown;
+    const open = [...list.querySelectorAll("details[open]")].map((box) => box.dataset.line);
+    list.replaceChildren(el("div", "sub doctor-earlier", t("settings.diagnostics.scanEarlier")),
+      ...rows.map((c) => renderDoctorCheck(c, body.may)));
+    for (const box of list.querySelectorAll("details")) box.open = open.includes(box.dataset.line);
+  }
+  // A scan that runs or could not be made leaves the result of the one before it.
+  list.firstChild.hidden = !(part === _DOCTOR_PARTS.scan && report && (report.checks || []).length
+    && (body.running || report.verdict === "error"));
+  for (const b of list.querySelectorAll(".doctor-scan-actions button")) b.disabled = !!body.running || _scanBusy.has(b.dataset.key);
 }
 
 // The half whose run was last seen in flight.
@@ -4510,7 +4622,7 @@ export async function pollDiagnostics() {
     for (;;) {
       await new Promise((res) => setTimeout(res, 1000));
       const r = await fetch("/api/doctor", { headers: authHeaders() });
-      if (!r.ok) return;
+      if (!r.ok) throw new Error(r.statusText);
       const body = await r.json();
       renderDoctorReport(body);
       if (!_doctorIsRunning(body)) return;
@@ -4520,7 +4632,7 @@ export async function pollDiagnostics() {
     // still-running check look identical from the outside.
     const status = $(_doctorRunningPart.status);
     if (status) { status.hidden = false; status.textContent = t(_doctorRunningPart.keys.lostContact); }
-    for (const b of _doctorButtons()) b.disabled = false;
+    for (const b of [..._doctorButtons(), ...document.querySelectorAll(".doctor-scan-actions button")]) b.disabled = false;
   } finally { _doctorPolling = false; }
 }
 

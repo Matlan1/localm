@@ -53,7 +53,7 @@ import os
 import multiprocessing as mp
 import subprocess
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -100,9 +100,12 @@ class Finding:
     # checked model): its status is OK, and the terminal prints the information
     # symbol rather than the green tick.
     info: bool = False
-    # Names a text of the page (``_DOCTOR_PAGE_HINTS`` in settings.js) that it shows
-    # in place of ``hints``, whose commands belong to a terminal.
-    page_hint: str = ""
+    # What the page shows in place of ``note`` and ``hints``, whose commands belong to a
+    # terminal: ``kind`` (a key of ``_SCAN_LINES`` in settings.js), ``text`` (in place of the
+    # line's own) and ``box``, what folds out: ``[{"text": ..., "names": [...]}, ...]``, either
+    # key may be missing. A line on one model has ``model`` as well: the ``names``, ``ids`` and
+    # ``path`` it had in the registry at the scan; its ``text`` follows "model NAMES: ".
+    page: dict = field(default_factory=dict)
 
     def as_dict(self) -> dict:
         out: dict = {"status": self.status, "text": self.text}
@@ -112,8 +115,8 @@ class Finding:
             out["info"] = True
         if self.hints:
             out["hints"] = list(self.hints)
-        if self.page_hint:
-            out["page_hint"] = self.page_hint
+        if self.page:
+            out["page"] = self.page
         return out
 
     @classmethod
@@ -123,7 +126,7 @@ class Finding:
                    note=str(d.get("note") or ""),
                    hints=tuple(str(h) for h in (d.get("hints") or ())),
                    info=d.get("info") is True,
-                   page_hint=str(d.get("page_hint") or ""))
+                   page=dict(d.get("page") or {}))
 
 
 @dataclass(frozen=True)
@@ -1004,8 +1007,8 @@ def check_hf_backend(torch_mod: Any = None, transformers_mod: Any = None, *,
 
 MODEL_SCAN_KEY = "model_integrity"
 MODEL_SCAN_LABEL = "Model integrity scan"
-# ``Finding.page_hint``: how to see on the page which models were checked only in part.
-WHICH_MODELS = "which-models"
+# ``Finding.page["kind"]`` of the only line of a scan that could not be made.
+SCAN_FAILED = "failed"
 
 
 def check_model_integrity(on_progress: Optional[Callable] = None) -> CheckResult:
@@ -1025,53 +1028,61 @@ def check_model_integrity(on_progress: Optional[Callable] = None) -> CheckResult
     when a caller asks for it (``localm doctor --scan-models``, the GUI's
     "Run model scan")."""
     try:
+        from localm.config import load_registry
         from localm.model_manager import model_scan
         rows = model_scan.scan_registered(use_stored=True, on_progress=on_progress)
+        registry = load_registry()
         uncovered = model_scan.not_covered()
         missing = model_scan.not_found()
     except Exception as e:  # noqa: BLE001 - a check must not fail the run; surface why.
         return _result(MODEL_SCAN_KEY, MODEL_SCAN_LABEL, [Finding(
             WARN, "could not scan the registered models for hidden data",
-            note=f"{type(e).__name__}: {e}")])
+            note=f"{type(e).__name__}: {e}", page={
+                "kind": SCAN_FAILED,
+                "text": f"could not scan the registered models for hidden data ({type(e).__name__}: {e})"})])
     failed: list = []
     warned: list = []
     kept: list = []
     partly: list = []
     ok = 0
-    for names, _path, rec in rows:
+    for names, path, rec in rows:
         label = ", ".join(names)
         verdict = rec.get("verdict")
         count = rec.get("finding_count", 1)
+        model = {"names": list(names), "path": str(path),
+                 "ids": [e["id"] for n in names if isinstance(e := registry.get(n), dict) and e.get("id")]}
+        found = [f.get("message", "") for f in
+                 sorted(rec.get("findings") or [], key=lambda f: f.get("severity") != "high")]
+        whole = found + ([f"and {count - len(found)} more"] if count > len(found) else [])
         if verdict == "findings" and rec.get("acknowledged"):
-            kept.append(Finding(
-                OK, f"model {label}: {_count(count, 'integrity finding')} kept as "
-                    f"{'it is' if count == 1 else 'they are'} (acknowledged {rec['acknowledged']})",
-                note=f"localm scan {names[0]} shows them", info=True))
+            text = (f"{_count(count, 'integrity finding')} kept as {'it is' if count == 1 else 'they are'} "
+                    f"(acknowledged {rec['acknowledged']})")
+            kept.append(Finding(OK, f"model {label}: {text}", note=f"localm scan {names[0]} shows them", info=True,
+                                page=_page("kept", model, text, whole)))
         elif verdict == "findings":
             first = (rec.get("findings") or [{}])[0].get("message", "")
-            hints = (f"details and what to do: localm scan {names[0]}; keep it as it "
-                     f"is: localm scan {names[0]} --keep-anyway",)
-            if rec.get("severity") == "medium":
-                warned.append(Finding(
-                    WARN, f"model {label}: the integrity scan found {_count(count, 'thing')} "
-                          f"to check: {first}", hints=hints))
-            else:
-                failed.append(Finding(
-                    FAIL, f"model {label}: the integrity scan found "
-                          f"{_count(count, 'problem')}: {first}", hints=hints))
+            medium = rec.get("severity") == "medium"
+            text = f"the integrity scan found {_count(count, 'thing') + ' to check' if medium else _count(count, 'problem')}: "
+            line = Finding(WARN if medium else FAIL, f"model {label}: {text}{first}", hints=(f"details and what to do: localm scan {names[0]}; keep it as it "
+                     f"is: localm scan {names[0]} --keep-anyway",),
+                page=_page("check" if medium else "problem", model, text + (found or [""])[0],
+                           whole if len(whole) > 1 else []))
+            (warned if medium else failed).append(line)
         elif verdict == "incomplete":
+            whole = [_without_name(names, path, note) for note in rec.get("incomplete") or []]
+            text = "the integrity scan could not check everything: "
+            shown = [model_scan.without_quoted_commands(note) for note in whole]
+            why = _why_incomplete(shown)
             warned.append(Finding(
-                WARN, f"model {label}: the integrity scan could not check everything: "
-                      + _why_incomplete(names, _path, rec.get("incomplete") or []),
-                hints=(f"details: localm scan {names[0]}",)))
+                WARN, f"model {label}: {text}{_why_incomplete(whole)}", hints=(f"details: localm scan {names[0]}",),
+                page=_page("incomplete", model, text + why, shown if why != "; ".join(shown) else [])))
         else:
             ok += 1
             if verdict == "partial":
-                partly.append((names[0], rec.get("skipped") or []))
+                partly.append((names[0], _skipped_checks(names, path, rec)))
     if missing:
-        warned.append(Finding(
-            WARN, f"{_models(len(missing))} not checked, because the files were not found: "
-                  + ", ".join(missing)))
+        text = f"{_models(len(missing))} not checked, because the files were not found"
+        warned.append(Finding(WARN, f"{text}: {', '.join(missing)}", page=_page_names("missing", text, missing)))
     others = bool(failed or warned or kept)
     warned += _runtime_not_asked(partly)
     findings = failed + warned + kept
@@ -1080,14 +1091,36 @@ def check_model_integrity(on_progress: Optional[Callable] = None) -> CheckResult
                                 + ("" if failed or warned or _can_be_helped(partly) else " Nothing to do.")))
     findings += _checks_not_made(partly)
     if uncovered:
-        findings.append(Finding(
-            OK, f"{_count(len(uncovered), 'model')} {'is' if len(uncovered) == 1 else 'are'} of a kind the "
-                "scan does not check",
-            note=", ".join(uncovered), info=True))
+        text = (f"{_count(len(uncovered), 'model')} {'is' if len(uncovered) == 1 else 'are'} of a kind the "
+                "scan does not check")
+        findings.append(Finding(OK, text, note=", ".join(uncovered), info=True,
+                                page=_page_names("models", text, uncovered)))
     if not findings:
         findings.append(Finding(
             OK, "model integrity: no registered model has files to scan", info=True))
     return _result(MODEL_SCAN_KEY, MODEL_SCAN_LABEL, findings)
+
+
+def _page(kind: str, model: dict, text: str, lines: list) -> dict:
+    """``Finding.page`` of the line *text* on one *model*; *lines* fold out."""
+    return {"kind": kind, "model": model, "text": text, "box": [{"text": line} for line in lines]}
+
+
+def _page_names(kind: str, text: str, models: list) -> dict:
+    """``Finding.page`` of the line *text* on *models*: it names up to ``_NAMED``, more fold out."""
+    if len(models) <= _NAMED:
+        return {"kind": kind, "text": f"{text}: {', '.join(models)}"}
+    return {"kind": kind, "text": text + ".", "box": [{"names": models}]}
+
+
+def _page_reasons(models: list) -> dict:
+    """``Finding.page`` of a line on several *models* (name and reason each): every reason
+    folds out once with the names it holds for, the one with the most names first."""
+    groups: dict = {}
+    for name, reason in models:
+        groups.setdefault(reason, []).append(name)
+    return {"kind": "models", "box": [{"text": reason, "names": names} for reason, names in
+                                      sorted(groups.items(), key=lambda g: -len(g[1]))]}
 
 
 def _count(count: int, word: str) -> str:
@@ -1114,14 +1147,18 @@ _WHY_SHOWN = 3
 _NAMED = 3
 
 
-def _why_incomplete(names: list, path, notes: list) -> str:
-    """The first ``_WHY_SHOWN`` of *notes*, each as one short sentence: without the model's own
-    name in front and, when it is longer than ``_WHY_CHARS``, without the parentheses at its end,
-    then cut there. ``localm scan`` shows them whole."""
+def _without_name(names: list, path, note: str) -> str:
+    """*note* without the model's own name, or its file's, and the colon in front."""
     own = [f"{n}: " for n in (*names, getattr(path, "name", "")) if n]
+    return next((note[len(o):] for o in own if note.startswith(o)), note)
+
+
+def _why_incomplete(notes: list) -> str:
+    """The first ``_WHY_SHOWN`` of *notes*, each as one short sentence: when it is longer than
+    ``_WHY_CHARS``, without the parentheses at its end, then cut there. ``localm scan`` shows
+    them whole."""
     short = []
     for note in notes[:_WHY_SHOWN]:
-        note = next((note[len(o):] for o in own if note.startswith(o)), note)
         if len(note) > _WHY_CHARS:
             note = _without_last_parentheses(note)
         short.append(note if len(note) <= _WHY_CHARS else note[:_WHY_CHARS].rstrip() + "...")
@@ -1139,20 +1176,38 @@ def _without_last_parentheses(text: str) -> str:
     return text
 
 
+def _skipped_checks(names: list, path, rec: dict) -> dict:
+    """The ``skipped`` codes of the partly checked model *rec*, each with the reason, which
+    leaves out the model's own name and what the line on that check says already."""
+    from localm.model_manager import model_scan, template_lint as codes
+    from localm.model_manager.unread_tensors import CANNOT_TELL
+    notes = rec.get("not_judged") or []
+    out: dict = {}
+    skipped = rec.get("skipped") or [codes.SKIP_UNUSED] * max(len(notes), 1)
+    for code, note in zip(skipped, [*notes, *[""] * len(skipped)], strict=False):
+        note = _without_name(names, path, note).removesuffix(f"; {CANNOT_TELL}")
+        for own in (*names, getattr(path, "name", "")):
+            note = note.removeprefix(f"{own} is ").removeprefix(f"{own} ") if own else note
+        note = model_scan.without_quoted_commands(note)
+        out[code] = f"{out[code]}; {note}" if out.get(code) else note
+    return out
+
+
 def _runtime_not_asked(partly: list) -> list:
     """A warning when some models did not get a check because this install's llama.cpp runtime is
-    missing or could not be used. *partly* has the name and the ``skipped`` codes of each
+    missing or could not be used. *partly* has the name and the ``_skipped_checks`` of each
     partly checked model."""
     from localm.model_manager import template_lint as codes
     out = []
-    for code, why, hint in (
-            (codes.SKIP_NO_LLAMA, "is not installed", "install it: localm setup-llama; then run the scan again"),
-            (codes.SKIP_BAD_LLAMA, "could not be used", "what is wrong with it: localm doctor")):
-        count = sum(code in skipped for _name, skipped in partly)
-        if count:
+    for code, kind, why, hint in (
+            (codes.SKIP_NO_LLAMA, "runtime-missing", "is not installed",
+             "install it: localm setup-llama; then run the scan again"),
+            (codes.SKIP_BAD_LLAMA, "runtime-broken", "could not be used", "what is wrong with it: localm doctor")):
+        names = [name for name, skipped in partly if code in skipped]
+        if names:
             out.append(Finding(
-                WARN, f"{_models(count)} not checked for weights that nothing uses, because the "
-                      f"llama.cpp runtime {why}", hints=(hint,)))
+                WARN, f"{_models(len(names))} not checked for weights that nothing uses, because the "
+                      f"llama.cpp runtime {why}", hints=(hint,), page={"kind": kind, "box": [{"names": names}]}))
     return out
 
 
@@ -1164,41 +1219,43 @@ def _can_be_helped(partly: list) -> bool:
 
 def _checks_not_made(partly: list) -> list:
     """The information lines on checks the partly checked models did not get because localm
-    cannot make them; the last one says how to see which models are meant, unless all are
-    named. *partly* has the name and the ``skipped`` codes of each."""
+    cannot make them; on the page the models of each fold out by reason, and the last line's hint
+    says how to see them in a terminal, unless all are named. *partly* has the name and the
+    ``_skipped_checks`` of each."""
     from localm.model_manager import template_lint as codes
     out = []
     all_named = True
-    if any(codes.SKIP_UNUSED in skipped or not skipped for _name, skipped in partly):
+
+    def _lacking(code: str) -> list:
+        return [(name, skipped[code]) for name, skipped in partly if code in skipped]
+
+    if models := _lacking(codes.SKIP_UNUSED):
         all_named = False
-        out.append("checked in part: for image, video and music models, projectors and a few other kinds "
-                   "localm cannot tell whether a file holds weights that nothing uses.")
+        out.append(("checked in part: for image, video and music models, projectors and a few other kinds "
+                    "localm cannot tell whether a file holds weights that nothing uses.", models))
     for code, loader, helps in (
             (codes.SKIP_OLD_LLAMA, "llama.cpp", " An update of localm can bring a newer llama.cpp."),
             (codes.SKIP_OLD_TRANSFORMERS, "transformers", "")):
-        names = [name for name, skipped in partly if code in skipped]
-        if names:
-            one = len(names) == 1
-            all_named = all_named and len(names) <= _NAMED
-            who = f"{', '.join(names)} {'was' if one else 'were'}" if len(names) <= _NAMED else _models(len(names))
-            out.append(f"{who} not checked for weights that nothing uses, because the installed {loader} does not "
-                       f"support {'it' if one else 'them'} yet.{helps}")
-    count = sum(codes.SKIP_NO_TRANSFORMERS in skipped for _name, skipped in partly)
-    if count:
+        if models := _lacking(code):
+            one = len(models) == 1
+            all_named = all_named and len(models) <= _NAMED
+            who = (f"{', '.join(name for name, _why in models)} {'was' if one else 'were'}"
+                   if len(models) <= _NAMED else _models(len(models)))
+            out.append((f"{who} not checked for weights that nothing uses, because the installed {loader} does not "
+                        f"support {'it' if one else 'them'} yet.{helps}", models))
+    if models := _lacking(codes.SKIP_NO_TRANSFORMERS):
         all_named = False
-        out.append(f"{_models(count)} not checked for weights that nothing uses, because transformers "
-                   "is not installed or could not be used.")
-    formats = [{c[len(codes.SKIP_FORMAT):] for c in skipped if c.startswith(codes.SKIP_FORMAT)}
-               for _name, skipped in partly]
-    count = sum(1 for f in formats if f)
-    if count:
+        out.append((f"{_models(len(models))} not checked for weights that nothing uses, because transformers "
+                    "is not installed or could not be used.", [(name, "") for name, _why in models]))
+    formats = [(name, sorted(c[len(codes.SKIP_FORMAT):] for c in skipped if c.startswith(codes.SKIP_FORMAT)))
+               for name, skipped in partly]
+    if models := [(name, ", ".join(own)) for name, own in formats if own]:
         all_named = False
-        out.append(f"some weights of {_count(count, 'model')} were not searched for hidden data: localm has no check for "
-                   f"their format ({', '.join(sorted(set().union(*formats)))}).")
-    lines = [Finding(OK, text, info=True) for text in out]
+        out.append((f"some weights of {_count(len(models), 'model')} were not searched for hidden data: localm has no "
+                    f"check for their format ({', '.join(sorted({f for _name, own in formats for f in own}))}).", models))
+    lines = [Finding(OK, text, info=True, page=_page_reasons(models)) for text, models in out]
     if not all_named:
-        lines[-1] = Finding(OK, out[-1], info=True, page_hint=WHICH_MODELS,
-                            hints=("which ones: localm list, column Scan; more about one: localm scan NAME",))
+        lines[-1] = replace(lines[-1], hints=("which ones: localm list, column Scan; more about one: localm scan NAME",))
     return lines
 
 

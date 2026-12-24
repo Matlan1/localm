@@ -372,15 +372,24 @@ def test_doctor_model_scan_report_strings(home, tmp_path):
     leaked = str(tmp_path / "models" / "tiny.gguf")
     check = d.CheckResult(key=d.MODEL_SCAN_KEY, label=d.MODEL_SCAN_LABEL,
                           status=d.WARN, summary="could not check",
-                          findings=(d.Finding(d.WARN, f"unreadable: {leaked}"),))
+                          findings=(d.Finding(d.WARN, f"unreadable: {leaked}", page={
+                              "kind": "models", "text": f"unreadable: {leaked}", "box": [{"text": leaked, "names": ["tiny"]}]}),))
     app = _gui_app(tmp_path)
     app.state.model_scan_run = {"job_id": None, "started_at": 1.0,
                                 "finished_at": 2.0, "progress": None,
                                 "report": d.build_report([check]).as_dict()}
     reader, admin = _key(["config:read"]), _key(["admin"])
+    lister = _key(["config:read", "models:read", "models:write"])
     with TestClient(app) as c:
-        mine = c.get("/api/doctor", headers=_h(reader)).json()["model_scan"]["report"]
-        full = c.get("/api/doctor", headers=_h(admin)).json()["model_scan"]["report"]
+        mine, full, listed = (c.get("/api/doctor", headers=_h(k)).json()["model_scan"] for k in (reader, admin, lister))
+    assert [v["may"] for v in (mine, full, listed)] == [
+        {"remove": False, "keep": False, "runtime": False}, {"remove": True, "keep": True, "runtime": True},
+        {"remove": True, "keep": True, "runtime": False}]
+    mine, full, listed = mine["report"], full["report"], listed["report"]
+    boxes = [r["checks"][0]["findings"][0]["page"]["box"] for r in (mine, full, listed)]
+    assert str(tmp_path) not in str(boxes[0][0]["text"] + boxes[2][0]["text"])
+    assert "names" not in boxes[0][0] and boxes[2][0]["names"] == ["tiny"]
+    assert boxes[1] == [{"text": leaked, "names": ["tiny"]}]
     assert str(tmp_path) not in mine["checks"][0]["findings"][0]["text"]
     assert "unreadable:" in mine["checks"][0]["findings"][0]["text"]
     assert full["checks"][0]["findings"][0]["text"] == f"unreadable: {leaked}"

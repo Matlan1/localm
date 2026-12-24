@@ -606,7 +606,8 @@ def test_the_gui_keep_anyway_route_acknowledges_and_the_list_shows_it(tmp_path):
     with TestClient(app) as client:
         before = {m["name"]: m for m in client.get("/api/models").json()["models"]}
         assert before["gk"]["integrity"]["acknowledged"] is None
-        assert client.post("/api/models/integrity/keep", json={"model": "gclean"}).status_code == 409
+        refused = client.post("/api/models/integrity/keep", json={"model": "gclean"})
+        assert refused.status_code == 409 and refused.json()["detail"].endswith("run the model scan again.")
         r = client.post("/api/models/integrity/keep", json={"model": "gk"})
         assert r.status_code == 200, r.text
         after = {m["name"]: m for m in client.get("/api/models").json()["models"]}

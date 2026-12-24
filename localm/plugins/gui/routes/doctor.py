@@ -41,13 +41,18 @@ from __future__ import annotations
 
 import json
 import time
+from dataclasses import replace
+from pathlib import Path
+from typing import Any, Optional
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 
-from localm import diagnostics, scopes
+from localm import config, diagnostics, scopes
+from localm.debuglog import logger
+from localm.model_manager import _entry_path, model_scan
 from localm.pathscrub import map_strings
 from localm.inference.http_server import (
-    caller_is_operator, path_formatter, principal_id, require_scope,
+    caller_grants, caller_is_operator, path_formatter, principal_id, require_scope,
 )
 
 # The job kinds, which ``has_running`` is keyed on. One run of either kind at a
@@ -77,6 +82,7 @@ def _view(st: dict, running: bool, keys: tuple) -> dict:
         "finished_at": st["finished_at"],
         # Only while something is in flight.
         "progress": st["progress"] if running else None,
+        # Of a model scan: the last one that was made, until a new one is.
         "report": st["report"],
         "covers": [{"key": k, "label": labels[k]} for k in keys],
     }
@@ -103,6 +109,80 @@ def _snapshot(app: FastAPI, jobs) -> dict:
     return body
 
 
+def _after_scan(report: diagnostics.DiagnosticsReport, before) -> diagnostics.DiagnosticsReport:
+    """What to show after a model scan ended with *report*: that one, or when the scan could not
+    be made, an error with the checks of the report *before* it (a dict, None for none)."""
+    first = next((f for c in report.checks for f in c.findings), None)
+    if first is not None and first.page.get("kind") == diagnostics.SCAN_FAILED:
+        report = diagnostics.DiagnosticsReport(verdict=diagnostics.ERROR, error=f"{first.text} ({first.note})")
+    if before and report.verdict == diagnostics.ERROR and not report.checks:
+        report = replace(report, checks=diagnostics.DiagnosticsReport.from_dict(before).checks)
+    return report
+
+
+def _since_the_scan(model: dict, registry: dict) -> tuple[list, bool]:
+    """The names now of the *model* a line is about (``Finding.page``), none once it is off the
+    list, and whether its findings were acknowledged. It is the same model under another name
+    (the entry keeps its ID), and another entry of its file is it while that has a problem."""
+    names = []
+    kept = False
+    for name, entry in sorted(registry.items()):
+        path = _entry_path(entry)
+        same = isinstance(entry, dict) and entry.get("id") in model["ids"]
+        if not same and not (path and Path(path) == Path(model["path"])):
+            continue
+        try:
+            summary = model_scan.integrity_summary(entry, Path(path)) if path else None
+        except Exception:  # noqa: BLE001 - the line then keeps its buttons, and Keep names the reason.
+            logger.debug("could not read the integrity record of %s", name, exc_info=True)
+            summary = None
+        if same or model_scan.problem_state(summary):
+            names.append(name)
+            kept = kept or bool((summary or {}).get("acknowledged"))
+    return names, kept
+
+
+def _page_of(line: dict, registry: Optional[dict], lists: bool) -> dict:
+    """What the page shows for the *line* of a model scan: its ``Finding.page`` with the names a
+    model has now and what was done to it since (``done``: ``removed``, ``kept`` or ""; not
+    known without a *registry*). Without *lists* its lists of names are left out."""
+    page: dict[str, Any] = {k: v for k, v in line["page"].items() if k != "model"}
+    page["text"] = page.get("text") or line["text"]
+    if page["kind"] == diagnostics.SCAN_FAILED:
+        page["text"] = model_scan.without_commands(page["text"])
+    if model := line["page"].get("model"):
+        now, kept = _since_the_scan(model, registry) if registry is not None else (model["names"], False)
+        page["names"] = now or model["names"]
+        page["text"] = f"model {', '.join(page['names'])}: {page['text']}"
+        page["done"] = "removed" if not now else "kept" if kept and page["kind"] in ("problem", "check") else ""
+    if not lists:
+        page["box"] = [{"text": entry["text"]} for entry in page.get("box") or [] if entry.get("text")]
+    return page
+
+
+def _for_page(report: dict, lists: bool) -> dict:
+    """*report* with the lines of the model scan as the page shows them (``_page_of``). A
+    registry that cannot be read is read as an empty one, so its state is asked as well."""
+    registry: Optional[dict] = config.load_registry()
+    if not registry and config._read_json_state(config.REGISTRY_FILE, {})[1] == config.READ_UNREADABLE:
+        registry = None
+    checks = []
+    for check in report["checks"]:
+        if check["key"] == diagnostics.MODEL_SCAN_KEY:
+            lines = [{**line, "page": _page_of(line, registry, lists)} if line.get("page") else line
+                     for line in check["findings"]]
+            if not lists:
+                lines = [{**line, "text": line["page"]["text"], "note": ""} if line.get("page") else line for line in lines]
+                lead = next((line["text"] for line in lines if line["status"] == check["status"]), check["summary"])
+                check = {**check, "summary": lead}
+            check = {**check, "findings": lines}
+        checks.append(check)
+    out = {**report, "checks": checks}
+    if report.get("error"):
+        out["error"] = model_scan.without_commands(report["error"])
+    return out
+
+
 def register(app: FastAPI, ctx) -> None:
     jobs = ctx.jobs
     app.state.diagnostics_run = _blank_state()
@@ -110,20 +190,29 @@ def register(app: FastAPI, ctx) -> None:
 
     @app.get("/api/doctor",
              dependencies=[Depends(require_scope(scopes.CONFIG_READ))])
-    async def doctor_report_ep(request: Request):
+    def doctor_report_ep(request: Request):
         """The last self-check report and the last model scan report, or nulls
         where nothing has been run.
 
         Read-only and cheap: it runs no probe and starts no process, so a card
         may poll it while a run is in flight. Every string in a ``report`` is
         path-scrubbed (``http_server.path_formatter``) for a caller other than
-        the local operator."""
+        the local operator. ``model_scan`` says in ``may`` whether the caller may
+        remove models, keep them as they are and install the runtime; the lists of
+        model names are left out for a caller who may not list models."""
         snap = _snapshot(request.app, jobs)
-        if not caller_is_operator(request):
-            for view in (snap, snap["model_scan"]):
-                if view["report"] is not None:
-                    view["report"] = map_strings(view["report"],
-                                                 path_formatter(request))
+        scan = snap["model_scan"]
+        lists, changes = (caller_grants(request, s) for s in (scopes.MODELS_READ, scopes.MODELS_WRITE))
+        scan["may"] = {"remove": changes, "keep": changes and lists,
+                       "runtime": caller_grants(request, scopes.CONFIG_WRITE)}
+        if scan["job_id"] and not scan["running"] and scan["finished_at"] is None:
+            scan["report"] = {"checks": [], **(scan["report"] or {}), "verdict": diagnostics.ERROR,
+                              "error": "it was stopped before it was finished"}
+        for view in (snap, scan):
+            if view["report"] is not None:
+                view["report"] = _for_page(view["report"], lists)
+                if not caller_is_operator(request):
+                    view["report"] = map_strings(view["report"], path_formatter(request))
         return snap
 
     @app.post("/api/doctor/run",
@@ -170,9 +259,11 @@ def register(app: FastAPI, ctx) -> None:
         state = _blank_state()
         state["started_at"] = time.time()
         state["scan_models"] = scan_models
+        before = None
         if self_checks:
             request.app.state.diagnostics_run = state
         else:
+            before = state["report"] = request.app.state.model_scan_run["report"]
             request.app.state.model_scan_run = state
 
         def _work(job) -> bool:
@@ -187,6 +278,8 @@ def register(app: FastAPI, ctx) -> None:
             report = diagnostics.run_report_isolated(on_progress=_progress,
                                                      scan_models=scan_models,
                                                      self_checks=self_checks)
+            if not self_checks:
+                report = _after_scan(report, before)
             # finished_at BEFORE report, so a reader that can see the report can
             # always see when it landed. The reverse order leaves a window where
             # a finished report looks like it never finished.

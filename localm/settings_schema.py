@@ -959,7 +959,7 @@ CORE_FIELDS: list = [
     SettingField("models_show_scan_marks", Widget.TOGGLE,
                  "Show model scan marks",
                  "Scan shields and the check file button in model lists. Off, only unsafe files are flagged. "
-                 "Scanning, details, localm list, the API and load warnings or refusals stay as they are.",
+                 "Scanning, details, the API and load warnings or refusals stay as they are.",
                  group="Models", tier=Tier.CONFIG_WRITE),
     SettingField("models_show_unsafe_flag", Widget.TOGGLE,
                  "Show models flagged unsafe",

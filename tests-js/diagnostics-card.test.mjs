@@ -3,7 +3,7 @@
 // active `localm doctor` self-checks.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { loadAppWithPages } from "./harness.mjs";
+import { loadAppWithPages, runScript } from "./harness.mjs";
 
 const COVERS = [
   { key: "llama_lib", label: "llama.cpp library" },
@@ -398,20 +398,262 @@ test("a check with one line keeps its result in the pill alone", () => {
   assert.equal(rows(win)[0].querySelector(".sub").className, "sub");
 });
 
-test("the line on models checked in part names the way on the page, not terminal commands", () => {
-  const win = load();
-  const findings = [{ status: "ok", text: "nothing found" },
-    { status: "ok", info: true, text: "checked in part", hints: ["which ones: localm list"], page_hint: "which-models" }];
-  win.renderDoctorReport(body({ report: { verdict: "ok", checks: [check("llama_lib", "ok", "nothing found", findings)] } }));
-  const hints = [...rows(win)[0].querySelectorAll(".doctor-check-hint")].map((n) => n.textContent);
-  assert.deepEqual(hints, ["checked in part",
-    "Which ones: the Models page, with Show model scan marks switched on (Settings > Model). More about one: its info button there."]);
-});
-
 test("the hints of the line on top stand under it when another line came first", () => {
   const win = load();
   const findings = [{ status: "ok", text: "spawn works" }, { status: "warn", text: "a switch is set", hints: ["remove it"] }];
   win.renderDoctorReport(body({ report: { verdict: "warn", checks: [check("worker_spawn", "warn", "a switch is set", findings)] } }));
   const lines = [...rows(win)[0].children].slice(1).map((n) => n.textContent);
   assert.deepEqual(lines, ["a switch is set", "remove it", "spawn works"]);
+});
+
+// --------------------------------------------------------------------------- //
+//  Under a line of the model scan: advice, buttons, box                        //
+// --------------------------------------------------------------------------- //
+
+const MAY = { remove: true, keep: true, runtime: true };
+const line = (status, text, page, extra = {}) => ({ status, text, hints: ["details: localm scan bad"], page: { text, ...page }, ...extra });
+const PROBLEM = line("fail", "model bad: found 2 problems: a program", { kind: "problem", names: ["bad", "alias"],
+  box: [{ text: "a program" }, { text: "hidden text" }] });
+const scanned = (findings, over = {}) => body({ model_scan: scanPart({ job_id: "j1", may: MAY, report: {
+  verdict: "fail", checks: [{ ...scanCheck(findings[0].status, findings[0].text), findings }] }, ...over }) });
+const buttons = (win) => [...win.document.querySelectorAll("#model-scan-checks .doctor-scan-actions button")];
+const labels = (win) => buttons(win).map((b) => b.textContent);
+const boxes = (win) => [...win.document.querySelectorAll("#model-scan-checks details")];
+const later = (ms = 20) => new Promise((r) => setTimeout(r, ms));
+
+test("every kind of line has its advice and its buttons, and none names a command", () => {
+  const DO_NOT_USE = "Do not use it: remove it and get it again from a publisher you trust.";
+  const kinds = {
+    problem: [[DO_NOT_USE], ["Remove", "Keep it as it is"]],
+    check: [["Remove it and download it again, or keep it as it is."], ["Remove", "Keep it as it is"]],
+    incomplete: [["That does not mean anything was found."], ["Remove"]],
+    kept: [[], []],
+    models: [[], []],
+    missing: [[], ["Open Models"]],
+    "runtime-missing": [["then run the model scan again"], ["Install the runtime"]],
+    "runtime-broken": [["then run the model scan again"], ["Repair the runtime"]],
+  };
+  for (const [kind, [says, offers]] of Object.entries(kinds)) {
+    const win = load();
+    win.renderDoctorReport(scanned([line("warn", "the line", { kind, names: ["bad"] }, { note: "localm scan bad shows them" })]));
+    const row = scanRows(win)[0];
+    assert.deepEqual([...row.querySelectorAll(".doctor-check-hint")].map((n) => n.textContent), says, kind);
+    assert.deepEqual(labels(win), offers, kind);
+    assert.doesNotMatch(row.outerHTML, /localm/, kind);
+  }
+});
+
+test("a line without anything for the page keeps its hints", () => {
+  const win = load();
+  win.renderDoctorReport(body({ report: { verdict: "warn", checks: [check("venv", "warn", "inconclusive",
+    [{ status: "warn", text: "inconclusive", hints: ["try again"] }])] } }));
+  assert.match(rows(win)[0].textContent, /inconclusivetry again/);
+});
+
+test("who may not change models or the runtime gets the sentences without the buttons", () => {
+  const runtime = line("warn", "not checked", { kind: "runtime-missing" });
+  for (const [may, offers] of [[{ remove: false, keep: false, runtime: false }, []], [undefined, []],
+    [{ remove: true, keep: false }, ["Remove"]], [{ remove: true, keep: true }, ["Remove", "Keep it as it is"]],
+    [{ runtime: true }, ["Install the runtime"]]]) {
+    const win = load();
+    win.renderDoctorReport(scanned([PROBLEM, runtime], { may }));
+    assert.deepEqual(labels(win), offers);
+    assert.match(scanRows(win)[0].textContent, /Do not use it/);
+    assert.equal(/then run the model scan again/.test(scanRows(win)[0].textContent), offers.includes("Install the runtime"));
+  }
+});
+
+test("a box says how many models are in it and names each reason once with its models", () => {
+  const win = load();
+  const box = [{ text: "a projector", names: ["a", "b"] }, { text: "single file", names: ["c"] }];
+  win.renderDoctorReport(scanned([PROBLEM, line("ok", "checked in part", { kind: "models", box }, { info: true }),
+    line("warn", "9 models lost", { kind: "missing", text: "9 models not found.", box: [{ names: ["x"] }] })]));
+  const [details, which, one] = boxes(win);
+  assert.deepEqual(boxes(win).map((d) => d.querySelector("summary").textContent),
+    ["Details", "Which models (3)", "Which model (1)"]);
+  assert.equal(details.open, false);
+  assert.deepEqual([...details.querySelectorAll("p")].map((p) => p.textContent), ["a program", "hidden text"]);
+  assert.deepEqual([...which.querySelector("div").children].map((n) => n.textContent), ["a projector", "ab", "single file", "c"]);
+  assert.equal(one.previousElementSibling.previousElementSibling.textContent, "9 models not found.");
+  assert.equal(details.querySelector("summary").getAttribute("aria-label"), "Details: bad");
+  assert.deepEqual(buttons(win).slice(0, 2).map((b) => b.getAttribute("aria-label")), ["Remove: bad", "Keep it as it is: bad"]);
+});
+
+test("names and reasons are drawn as text, never as markup", () => {
+  const win = load();
+  const evil = "<img src=x onerror=alert(1)>";
+  win.renderDoctorReport(scanned([line("fail", evil, { kind: "problem", names: [evil], box: [{ text: evil, names: [evil] }] })]));
+  assert.equal(scanRows(win)[0].querySelectorAll("img").length, 0);
+});
+
+test("an open box and its line stay the same elements while a scan is polled", () => {
+  const win = load();
+  win.renderDoctorReport(scanned([PROBLEM]));
+  const box = boxes(win)[0];
+  box.open = true;
+  const running = (done) => scanned([PROBLEM], { job_id: "j2", running: true, progress: { phase: `Scan: m (${done}/9)`, done, total: 9 } });
+  for (const done of [1, 2]) win.renderDoctorReport(running(done));
+  assert.equal(boxes(win)[0], box);
+  assert.equal(box.open, true);
+  assert.ok(buttons(win).every((b) => b.disabled));
+  assert.match(scanStatusText(win), /m \(2\/9\)/);
+});
+
+test("the result of the scan before stays, and is called that, while the next runs and when it fails", () => {
+  const win = load();
+  const earlier = () => {
+    const node = win.document.querySelector("#model-scan-checks .doctor-earlier");
+    return node.hidden ? null : node.textContent;
+  };
+  win.renderDoctorReport(scanned([PROBLEM]));
+  assert.equal(earlier(), null);
+  win.renderDoctorReport(scanned([PROBLEM], { running: true, job_id: "j2" }));
+  assert.equal(earlier(), "This is still the result of the scan before:");
+  const failed = scanned([PROBLEM], { job_id: "j2" });
+  failed.model_scan.report = { ...failed.model_scan.report, verdict: "error", error: "no progress" };
+  win.renderDoctorReport(failed);
+  assert.match(scanStatusText(win), /could not be run: no progress/);
+  assert.equal(earlier(), "This is still the result of the scan before:");
+  assert.match(scanRows(win)[0].textContent, /a program/);
+  assert.ok(buttons(win).every((b) => !b.disabled));
+  win.renderDoctorReport(body({ model_scan: scanPart({ report: { verdict: "error", error: "x", checks: [] } }) }));
+  assert.equal(earlier(), null);
+});
+
+// The page with a server that answers for the model `bad`.
+function withServer({ integrity, keep = { ok: true, status: 200 }, end = "done", done = "" }) {
+  const sent = [];
+  const reply = (ok, status, data) => ({ ok, status, json: async () => data, text: async () => "" });
+  const { window: win } = loadAppWithPages({ fetchImpl: async (url, opts = {}) => {
+    const u = String(url), data = opts.body ? JSON.parse(opts.body) : null;
+    if (u === "/api/doctor") return reply(true, 200, scanned([{ ...PROBLEM, page: { ...PROBLEM.page, done } }]));
+    if (u === "/v1/models/bad") return reply(true, 200, { aliases: [], integrity });
+    if (u === "/api/models/remove" && data.preview) {
+      return reply(true, 200, { always: false, models: data.models.map((name) => (
+        { name, path: "/m/bad.gguf", size_bytes: 1, exists: true, deletes: true, choice: false })) });
+    }
+    // Every error message of the page is reported to the server as well.
+    if (opts.method === "POST" && u !== "/api/gui-error") sent.push([u, data]);
+    if (u === "/api/models/integrity/keep") return reply(keep.ok, keep.status, keep.data || {});
+    return reply(true, 200, { job_id: "j", models: [] });
+  } });
+  runScript(win, `streamJob = async () => ({ status: ${JSON.stringify(end)} });`);
+  win.renderDoctorReport(scanned([PROBLEM]));
+  return { win, sent, modal: win.document.getElementById("modal"), toast: () => win.document.getElementById("toast").textContent,
+    async click(name) { buttons(win).find((b) => b.textContent === name).onclick(); await later(); },
+    async confirm() { win.document.querySelector("#modal .btn-danger").onclick(); await later(); } };
+}
+const FOUND = { state: "fresh", verdict: "findings", severity: "high", findings: ["found just now"], incomplete: [], acknowledged: null };
+
+test("Keep asks with what the last scan found, not with the report, and then says it is kept", async () => {
+  const s = withServer({ integrity: FOUND, done: "kept" });
+  boxes(s.win)[0].open = true;
+  await s.click("Keep it as it is");
+  assert.match(s.modal.textContent, /found just now/);
+  assert.match(s.modal.textContent, /Do not use it: remove it and get it again/);
+  assert.doesNotMatch(s.modal.textContent, /localm|--sanitize/);
+  assert.deepEqual(s.sent, []);
+  await s.confirm();
+  assert.deepEqual(s.sent, [["/api/models/integrity/keep", { model: "bad" }]]);
+  assert.deepEqual(labels(s.win), []);
+  assert.match(scanRows(s.win)[0].textContent, /Kept as it is\./);
+  assert.doesNotMatch(scanRows(s.win)[0].textContent, /Do not use it/);
+  assert.equal(s.win.document.activeElement.textContent, "Kept as it is.");
+  assert.equal(boxes(s.win)[0].open, true);
+  // A new scan that finds the same again in the file, by now another one, offers the buttons again.
+  s.win.renderDoctorReport(scanned([PROBLEM], { job_id: "j2" }));
+  assert.deepEqual(labels(s.win), ["Remove", "Keep it as it is"]);
+});
+
+test("Keep asks nothing when the model has no open finding any more", async () => {
+  for (const integrity of [null, { state: "stale" }, { ...FOUND, acknowledged: "2026-12-01" }]) {
+    const s = withServer({ integrity });
+    await s.click("Keep it as it is");
+    assert.match(s.toast(), /nothing to keep for bad/);
+    assert.deepEqual(s.sent, []);
+    assert.deepEqual(labels(s.win), ["Remove", "Keep it as it is"]);
+  }
+});
+
+test("a Keep the server refuses says why and leaves the buttons", async () => {
+  const s = withServer({ integrity: FOUND, keep: { ok: false, status: 409, data: { detail: "run the model scan again." } } });
+  await s.click("Keep it as it is");
+  await s.confirm();
+  assert.match(s.toast(), /run the model scan again/);
+  assert.deepEqual(labels(s.win), ["Remove", "Keep it as it is"]);
+});
+
+test("Remove takes every name of the file and says it is removed only when it is", async () => {
+  for (const [end, offers] of [["done", []], ["failed", ["Remove", "Keep it as it is"]]]) {
+    const s = withServer({ integrity: FOUND, end, done: end === "done" ? "removed" : "" });
+    await s.click("Remove");
+    await s.confirm();
+    assert.deepEqual(s.sent, [["/api/models/remove", { models: ["bad", "alias"] }]]);
+    assert.deepEqual(labels(s.win), offers, end);
+    assert.equal(/Removed\./.test(scanRows(s.win)[0].textContent), end === "done");
+  }
+});
+
+test("the buttons for the Models page and for the runtime go there", async () => {
+  const report = scanned([line("warn", "lost", { kind: "missing" }), line("warn", "no runtime", { kind: "runtime-missing" })]);
+  const { window: win } = loadAppWithPages({ fetchImpl: async (url) => (
+    { ok: true, status: 200, json: async () => (String(url) === "/api/doctor" ? report : {}) }) });
+  const went = [];
+  win.installRuntimeFromElsewhere = () => { went.push("runtime"); };
+  win.renderDoctorReport(report);
+  for (const b of buttons(win)) b.onclick();
+  await later();
+  assert.deepEqual(went, ["runtime"]);
+  assert.ok(win.document.getElementById("view-models").classList.contains("active"));
+  assert.deepEqual(labels(win), ["Open Models", "Install the runtime"]);
+});
+
+test("a thing to check is kept with the words for it, not with those for a problem", async () => {
+  const s = withServer({ integrity: { ...FOUND, severity: "medium" } });
+  await s.click("Keep it as it is");
+  assert.match(s.modal.textContent, /Remove it and download it again, or keep it as it is\./);
+  assert.doesNotMatch(s.modal.textContent, /publisher you trust/);
+});
+
+test("a second click while the first is being answered does nothing", async () => {
+  const s = withServer({ integrity: FOUND });
+  const keep = buttons(s.win)[1];
+  let asked = 0;
+  s.win.keepModelAsItIs = async () => { asked += 1; await later(30); };
+  keep.onclick();
+  // Another line changes meanwhile, so all lines are drawn anew.
+  s.win.renderDoctorReport(scanned([PROBLEM, line("warn", "new", { kind: "missing" })]));
+  assert.notEqual(buttons(s.win)[1], keep);
+  assert.deepEqual(buttons(s.win).map((b) => b.disabled), [false, true, false]);
+  buttons(s.win)[1].onclick();
+  await later(60);
+  assert.deepEqual(buttons(s.win).map((b) => b.disabled), [false, false]);
+  buttons(s.win)[1].onclick();
+  assert.equal(asked, 2);
+});
+
+test("the buttons can be used again when the server cannot be reached or answers an error during a scan", async () => {
+  for (const fail of [() => { throw new Error("gone"); }, () => ({ ok: false, status: 500, json: async () => ({}) })]) {
+    let asked = 0;
+    const { window: win } = loadAppWithPages({ fetchImpl: async (url) => {
+      if (String(url) !== "/api/doctor") return { ok: true, status: 200, json: async () => ({}) };
+      if (++asked > 1) return fail();
+      return { ok: true, status: 200, json: async () => scanned([PROBLEM], { running: true }) };
+    } });
+    await win.refreshDiagnosticsCard();
+    assert.ok(buttons(win).length === 2 && buttons(win).every((b) => b.disabled));
+    await later(1200);
+    assert.match(scanStatusText(win), /Lost contact/);
+    assert.ok(buttons(win).every((b) => !b.disabled));
+  }
+});
+
+test("only the box that was open is open again, also when another one has the same title", () => {
+  const win = load();
+  const box = [{ names: ["a", "b"] }];
+  const report = () => [PROBLEM, line("warn", "no runtime", { kind: "runtime-missing", box }), line("ok", "in part", { kind: "models", box })];
+  win.renderDoctorReport(scanned(report()));
+  boxes(win)[2].open = true;
+  win.renderDoctorReport(scanned([...report(), line("ok", "another line", { kind: "models" })]));
+  assert.deepEqual(boxes(win).map((b) => b.open), [false, false, true]);
 });

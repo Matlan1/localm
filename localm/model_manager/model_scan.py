@@ -16,6 +16,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import struct
 import time
 from datetime import datetime, UTC
@@ -631,7 +632,8 @@ def integrity_summary(entry: Optional[dict], path: Path) -> Optional[dict]:
     """What the model list shows for the registry *entry* of the model at
     *path*: ``{"state": ...}`` from ``integrity_state``, plus for a fresh record
     its ``verdict``, ``severity``, finding messages, ``incomplete`` notes,
-    ``not_judged`` notes (checks that were not made for this model), ``scanned_at`` and ``acknowledged`` (when the user kept it, else None). None for a model the scan does not cover that has no
+    ``not_judged`` notes (checks that were not made for this model), both
+    ``without_quoted_commands``, ``scanned_at`` and ``acknowledged`` (when the user kept it, else None). None for a model the scan does not cover that has no
     record."""
     state, rec = integrity_state(entry, path)
     # A folder is not listed here: it is shown as not scanned until a scan reads it.
@@ -644,8 +646,8 @@ def integrity_summary(entry: Optional[dict], path: Path) -> Optional[dict]:
             "verdict": rec["verdict"],
             "severity": rec.get("severity"),
             "findings": [f["message"] for f in rec["findings"]],
-            "incomplete": list(rec["incomplete"]),
-            "not_judged": [str(line) for line in rec.get("not_judged") or []],
+            "incomplete": [without_quoted_commands(line, path.name) for line in rec["incomplete"]],
+            "not_judged": [without_quoted_commands(str(line), path.name) for line in rec.get("not_judged") or []],
             "scanned_at": rec.get("scanned_at"),
             "acknowledged": ack.get("at") if ack else None,
         })
@@ -664,6 +666,33 @@ def scrub_summary(summary: Optional[dict], show: Callable[[object], str]) -> Opt
         if isinstance(out.get(key), list):
             out[key] = [show(note) for note in out[key]]
     return out
+
+
+# A command for a terminal in the text of an error, with the words that introduce it: in quotes
+# up to the closing one, else with its options and, of an installation, the first package.
+_PIP = r"(?:uv\s{1,3}|python3?\s{1,3}-m\s{1,3})?pip3?\s{1,3}install\b"
+_OWN = r"localm\s{1,3}(?:setup-llama|scan|doctor|update)\b"
+_WORD = r"""[^\s`'"();,]*[^\s`'"();,.]"""
+_OPTIONS = rf"(?:\s{{1,3}}-{{1,2}}{_WORD}){{0,4}}"
+_COMMAND = re.compile(
+    r"[\s:;,-]{0,4}(?:\b(?:run|with|using|use|via)\b:?\s{1,3})?"
+    rf"""(?:(?P<quote>[`'"])(?:{_PIP}|{_OWN})[^\n]{{0,200}}?(?P=quote)(?=[\s.,;:)]|$)"""
+    rf"""|\b(?:{_PIP}{_OPTIONS}(?:\s{{1,3}}['"]?{_WORD}['"]?)?|{_OWN}{_OPTIONS}))""", re.I)
+
+
+def without_commands(error: str) -> str:
+    """The text of an *error* of a library or of the llama.cpp runtime, without the terminal
+    commands in it, for the page."""
+    return _COMMAND.sub("", error)
+
+
+def without_quoted_commands(note: str, *names: str) -> str:
+    """The *note* of a scan on a check it did not make, for the page: ``without_commands`` in
+    the error it quotes in parentheses. What stands before that stays as it is, and so does a
+    name of the model (*names*) at the start, whatever is in it."""
+    start = max((len(n) for n in names if note.startswith(n)), default=0)
+    before, bracket, quoted = note[start:].partition("(")
+    return note[:start] + before + bracket + without_commands(quoted)
 
 
 def state_words(summary: Optional[dict]) -> Optional[tuple[str, str]]:
@@ -755,7 +784,9 @@ def acknowledge(names: Iterable[str], path: Path, record: dict) -> dict:
     return ack
 
 
-def _store(names: Iterable[str], record: dict) -> None:
+def _store(names: Iterable[str], seen: dict, record: dict) -> None:
+    """Store the result *record* on the entries *names*. An entry that has another file than
+    in *seen*, the registry the scan started from, is left as it is."""
     from . import _entry_path
     from localm.config import update_registry
     wanted = set(names)
@@ -763,15 +794,15 @@ def _store(names: Iterable[str], record: dict) -> None:
     def _apply(reg: dict) -> None:
         for name in wanted:
             entry = reg.get(name)
-            if isinstance(entry, dict) and _entry_path(entry):
+            if isinstance(entry, dict) and _entry_path(entry) and _entry_path(entry) == _entry_path(seen.get(name)):
                 entry[INTEGRITY_KEY] = record
     update_registry(_apply)
 
 
-def _store_or_warn(names: list, record: dict) -> None:
+def _store_or_warn(names: list, seen: dict, record: dict) -> None:
     """:func:`_store`; a failure is logged at WARNING."""
     try:
-        _store(names, record)
+        _store(names, seen, record)
     except Exception:  # noqa: BLE001 - the result is still shown; the store failure is logged.
         logger.warning("could not store the integrity result for %s", names[0], exc_info=True)
 
@@ -862,7 +893,8 @@ def scan_registered(names: Optional[Iterable[str]] = None, *,
     once, and store each result on every entry of that path.
 
     With *use_stored*, a path whose stored result is still fresh (same scanner,
-    same file stamps) and not ``outdated`` is not read again; where ``_ask_loader_again``
+    same file stamps) and not ``outdated`` is not read again, and an entry of that path
+    without a fresh result gets it; where ``_ask_loader_again``
     says so, only its loader is asked again. *on_progress* is called while a path is
     read, as ``(first_name, index, count, bytes_done, bytes_total)`` with
     *index* counting from 1 over the *count* paths.
@@ -902,13 +934,15 @@ def scan_registered(names: Optional[Iterable[str]] = None, *,
                 if rec is not None and not rec.get("outdated"):
                     break
                 rec = None
+            if rec is not None and (bare := [n for n in entry_names if stored_result(reg.get(n), p) is None]):
+                _store_or_warn(bare, reg, rec)
         if rec is not None and _ask_loader_again(rec, p):
             old, rec = rec, _with_loader_asked(rec, p)
             rec = _store_instead(entry_names, p, old, rec) if stamp_current(p, rec["stamp"]) else None
         if rec is None:
             before = file_stamp(p)
             try:
-                _store(entry_names, pending_record(before))
+                _store(entry_names, reg, pending_record(before))
             except Exception:  # noqa: BLE001 - the scan still runs; the store failure is logged.
                 logger.warning("could not mark the integrity scan of %s as started",
                                entry_names[0], exc_info=True)
@@ -920,7 +954,7 @@ def scan_registered(names: Optional[Iterable[str]] = None, *,
             if not stamp_current(p, before):
                 report.incomplete.append("the file changed while it was scanned; scan it again")
             rec = result_record(report, before)
-            _store_or_warn(entry_names, rec)
+            _store_or_warn(entry_names, reg, rec)
         for n in entry_names:
             ack = acknowledgement(reg.get(n), p, rec)
             if ack is not None:
@@ -999,12 +1033,18 @@ def load_check(name: str, *, keep_anyway: bool = False) -> tuple[Optional[str], 
     return None, None
 
 
-def load_warning_for(entry: dict, path: Path, name: str) -> Optional[str]:
+def _more_about(name: str, page: bool) -> str:
+    """Where the details of the scan of the model *name* are shown."""
+    return "the info button on the Models page" if page else f"localm scan {name}"
+
+
+def load_warning_for(entry: dict, path: Path, name: str, page: bool = False) -> Optional[str]:
     """The text of the warning printed when the model *name* (registry *entry*,
     file or folder *path*) loads while its stored integrity scan did not finish,
     could not check everything, or found something the user did not acknowledge;
-    None when there is nothing to warn about. Reads only the stored record and
-    the file's size and time; never scans or logs. Never raises."""
+    None when there is nothing to warn about. For the *page* it names the page's own
+    way to the details instead of the command. Reads only the stored record and the
+    file's size and time; never scans or logs. Never raises."""
     try:
         state, rec = integrity_state(entry, path)
         why = None
@@ -1013,14 +1053,15 @@ def load_warning_for(entry: dict, path: Path, name: str) -> Optional[str]:
         elif state == STATE_FRESH and rec is not None:
             if rec["verdict"] == VERDICT_INCOMPLETE:
                 why = ("its integrity scan could not check everything ("
-                       + "; ".join(rec["incomplete"]) + ")")
+                       + "; ".join(without_quoted_commands(n, path.name) if page else n for n in rec["incomplete"])
+                       + ")")
             elif (rec["verdict"] == VERDICT_FINDINGS
                   and acknowledgement(entry, path, rec) is None):
                 why = (f"its integrity scan found {rec['finding_count']} problem(s): "
                        + "; ".join(f["message"] for f in rec["findings"][:3]))
         if why is None:
             return None
-        return f"loading model {name} although {why}; details: localm scan {name}"
+        return f"loading model {name} although {why}; details: {_more_about(name, page)}"
     except Exception as e:  # noqa: BLE001 - reported as the warning text.
         return f"could not read the integrity record of {name} ({exception_reason(e)})"
 
@@ -1058,16 +1099,17 @@ def problem_state(summary: Optional[dict]) -> Optional[tuple[str, str]]:
     return (key, words[0]) if key is not None else None
 
 
-def pick_warning(entry: dict, path: Path, name: str) -> Optional[str]:
+def pick_warning(entry: dict, path: Path, name: str, page: bool = False) -> Optional[str]:
     """The warning to show where the user picks the model *name*: the text
     ``load_warning_for`` gives, else for a scan result that is unreadable or kept
-    as is a line naming that state. None when there is nothing to warn about."""
-    text = load_warning_for(entry, path, name)
+    as is a line naming that state. *page* as there. None when there is nothing to
+    warn about."""
+    text = load_warning_for(entry, path, name, page)
     if text:
         return text
     problem = problem_state(integrity_summary(entry, path))
     if problem is not None and problem[0] in ("unreadable", "kept"):
-        return f"{name}: {problem[1]}; details: localm scan {name}"
+        return f"{name}: {problem[1]}; details: {_more_about(name, page)}"
     return None
 
 
@@ -1231,10 +1273,18 @@ def scan_after_change(snapshot: dict, keep_anyway: bool = False) -> None:
             _close_gui_job(flagged)
     except Exception as exc:  # noqa: BLE001 - the pull or add already succeeded; say the scan did not run.
         logger.warning("integrity scan after a registry change failed", exc_info=True)
-        console.print(f"[yellow]The integrity scan did not run:[/yellow] {escape(str(exc))}. "
-                      "Run [bold]localm scan[/bold] to check the new model.")
+        console.print(f"[yellow]The integrity scan did not run:[/yellow] {escape(str(exc))}. {how_to_scan()}")
         if _shared._gui_job():
             _close_gui_job(0)
+
+
+def how_to_scan() -> str:
+    """The sentence (console markup) after a scan of a new model that did not run: in a GUI job
+    the page's own way, else the command."""
+    from . import _shared
+    if _shared._gui_job():
+        return "To check the new model, click Run model scan in Settings > System."
+    return "Run [bold]localm scan[/bold] to check the new model."
 
 
 def _close_gui_job(flagged: int) -> None:
@@ -1328,10 +1378,11 @@ def print_report(name: str, record: dict, *, report: Optional[ScanReport] = None
         console.print(f"    {mark} {escape(f.message)}")
         if f.evidence:
             console.print(f"       [dim]{escape(f.evidence)}[/dim]")
+    said = without_quoted_commands if gui else str
     for line in record.get("incomplete") or []:
-        console.print(f"    [yellow]![/yellow] not checked: {escape(line)}")
+        console.print(f"    [yellow]![/yellow] not checked: {escape(said(line))}")
     for line in record.get("not_judged") or []:
-        console.print(f"    [dim]not checked: {escape(line)}[/dim]")
+        console.print(f"    [dim]not checked: {escape(said(line))}[/dim]")
     if verbose and report is not None:
         for line in report.checked:
             console.print(f"    [dim]checked: {escape(line)}[/dim]")
@@ -1345,8 +1396,9 @@ def print_report(name: str, record: dict, *, report: Optional[ScanReport] = None
                           "publisher you trust", soft_wrap=True)
         if any(c.startswith("gguf-") and c not in _NOT_SANITIZABLE for c in codes) or (
                 is_gguf is not False and any(c.startswith("template-") for c in codes)):
-            console.print(f"      write a cleaned copy:  localm scan {label} --sanitize "
-                          "[--chat-template-file FILE]")
+            if not gui:
+                console.print(f"      write a cleaned copy:  localm scan {label} --sanitize "
+                              "[--chat-template-file FILE]")
         elif any(c.startswith("template-") for c in codes):
             console.print("      replace the chat template in the files named above with a "
                           "reviewed one")

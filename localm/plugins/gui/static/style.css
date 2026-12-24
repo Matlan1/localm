@@ -1993,6 +1993,15 @@ input.auto-detected, select.auto-detected { color: var(--text-dim); font-style: 
 .doctor-line-warn::before { content: "!"; color: var(--yellow); }
 .doctor-line-ok::before { content: "\2713"; color: var(--green); }
 .doctor-line-info::before { content: "i"; content: "i" / ""; }
+.doctor-scan-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 6px 0 6px 18px; }
+.doctor-scan-actions .doctor-check-hint { margin-top: 0; }
+.doctor-scan-actions button { padding: 4px 12px; font-size: 12px; }
+.doctor-check .doctor-scan-advice { color: var(--text); }
+/* What folds out under a line of the model scan, drawn like a model's thoughts. */
+.think-block.scan-box { margin: 4px 0 8px 18px; font-size: 12px; }
+.scan-box > div { max-height: 260px; overflow: auto; }
+.scan-box p { margin: 4px 0; overflow-wrap: anywhere; }
+.scan-box ul { margin: 0 0 8px; padding-left: 18px; columns: 24em; color: var(--text); overflow-wrap: anywhere; }
 /* Settings page per-media-subsection badge (.job-state pill, docs/gui-design.md
    rule 6) - spacing only, sits inline after the subsection's <h4>. */
 .comfy-status-badge { margin-left: 12px; }
