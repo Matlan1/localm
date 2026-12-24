@@ -873,7 +873,7 @@ def test_a_test_that_failed_and_was_changed_or_removed(tmp_path, replies, task, 
     agent, answer, _ = _go(tmp_path, replies, task, files)
     said = agent._run_end.tests()
     assert (said["gone"], said["weaker"], agent.last_run_ok) == (gone, weaker, True), answer
-    assert note in answer
+    assert note in answer and ("test_calc.py was changed after it failed" in answer) == bool(weaker), answer
 
 
 def test_a_check_that_could_not_start_is_said_for_a_text_file(tmp_path):

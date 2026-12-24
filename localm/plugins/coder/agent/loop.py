@@ -3502,8 +3502,8 @@ class _LoopMixin:
         if tests.uncovered:
             parts.append("no test found for: " + ", ".join(tests.uncovered))
         for rel, removed in tests.weakened().items():
-            shown = "; ".join(removed[:3])
-            parts.append(f"{changed_after_failing([rel])}: {shown}")
+            said = changed_after_failing([rel]) if (self.cwd / rel).is_file() else f"{rel} failed and is no longer there"
+            parts.append(f"{said}: {'; '.join(removed[:3])}")
         return parts
 
     def untested_files(self) -> list[str]:

@@ -1287,7 +1287,7 @@ def test_an_objection_to_a_file_that_is_gone_is_settled(tmp_path):
     assert agent._hook_objections.still_open() == []
 
 
-def test_open_objections_and_a_partial_review_stand_at_every_end_once(tmp_path):
+def test_an_open_objection_stands_at_every_end_once(tmp_path):
     for limit in (1, 5):
         folder = tmp_path / str(limit)
         folder.mkdir()
