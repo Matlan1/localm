@@ -669,10 +669,9 @@ CORE_FIELDS: list = [
     # delegated config:write key's. CLI flags (--no-tls / --tls-cert/--tls-key)
     # win over all three for that process; see cli._resolve_tls.
     SettingField("tls_enabled", Widget.TOGGLE, "Encrypt network traffic (TLS)",
-                 "Serve HTTPS on a network bind (built-in certificate, or a "
-                 "custom pair). Off = plain HTTP, so the API key crosses the "
-                 "network readable by anyone on it. Loopback is always plain "
-                 "HTTP.",
+                 "On: HTTPS on your network (built-in certificate or your own pair), for this "
+                 "computer too. Off: anyone on the network can read your API key. If only this "
+                 "computer can reach LocaLM, it is plain HTTP.",
                  group="Server", applies=Applies.RESTART, tier=Tier.OWNER),
     SettingField("tls_cert", Widget.PATH, "Custom TLS certificate (PEM)",
                  "Use this certificate instead of the built-in one; blank = built-in. "
@@ -692,9 +691,9 @@ CORE_FIELDS: list = [
     # requires the shell token in open mode, so for it this waives only the
     # cross-origin half. See routes/config.py admin_only gate.
     SettingField("cors_origins", Widget.TEXT, "CORS origins",
-                 "Addresses such as https://example.com, comma-separated; they replace the "
-                 "default. Blank = only pages served from this computer. \"*\" = any website, and "
-                 "the protection against other sites is then off.",
+                 "Websites that may use the API from a browser, e.g. https://example.com, "
+                 "comma-separated. Blank = only pages from this computer. \"*\" = any site, and "
+                 "the protection against other sites is off.",
                  group="Server", applies=Applies.RESTART, tier=Tier.OWNER),
     SettingField("allowed_hosts", Widget.TEXT, "Allowed host names",
                  "Extra names this server answers to (reverse proxy, own DNS name), "
@@ -753,8 +752,8 @@ CORE_FIELDS: list = [
     # drive letter.
     SettingField("allow_network_drives", Widget.TOGGLE,
                  "Allow network drives as filesystem locations",
-                 "For mapped network drives on Windows (e.g. Z:\\) in the folder picker, when "
-                 "moving models and in Knowledge. When off, they are refused there.",
+                 "Lets you use mapped network drives on Windows (e.g. Z:\\) in the folder picker, "
+                 "when moving models and in Knowledge. Off: they are refused there.",
                  group="Security", tier=Tier.OWNER),
     SettingField("credential_redirects", Widget.SELECT, "Credentials on redirects",
                  "Whether your key or password goes along when a server you named forwards LocaLM "
@@ -846,15 +845,15 @@ CORE_FIELDS: list = [
                  group="Privacy", options=_PRIVACY, tier=Tier.OWNER),
     # Both children name the parent setting rather than pointing at a position:
     # in the two-column grid the parent sits to the LEFT, not above.
-    SettingField("chat_mode", Widget.SELECT, "Kept from chats",
+    SettingField("chat_mode", Widget.SELECT, "Saved from chats",
                  "A choice of its own for chat, stricter or looser than \"What is kept\". It "
                  "never makes the server record more of the chat, only less.",
                  group="Privacy", owner="chat", options=_PRIVACY_INHERIT,
                  tier=Tier.OWNER),
-    SettingField("coder_mode", Widget.SELECT, "Kept from the coder",
+    SettingField("coder_mode", Widget.SELECT, "Saved from the coder",
                  "A choice of its own for the coder; .localcoder/config.toml in the project comes "
-                 "first. Until \"What is kept\" is chosen, it keeps everything. Open sessions do "
-                 "not change.",
+                 "first. With no choice here or in \"What is kept\", the coder keeps everything. "
+                 "Open sessions do not change.",
                  group="Privacy", owner="coder", options=_PRIVACY_INHERIT,
                  tier=Tier.OWNER),
     SettingField("privacy_keep", Widget.LIST, "Keep in privacy mode",
@@ -1132,9 +1131,9 @@ CORE_FIELDS: list = [
                  group="Coder", owner="coder", min=0, step=1048576, tier=Tier.CONFIG_WRITE),
     SettingField("coder_tool_grammar", Widget.TOGGLE,
                  "Keep the coder's tool calls correctly formatted",
-                 "Once the model starts a tool call, the call has to be valid (only local models "
-                 "that can do it). If a needed call does not come, the model is asked for it once "
-                 "more.",
+                 "Once the model starts a tool call, it has to be well-formed. If a needed call "
+                 "does not come, the model is asked for it again. Only for local models that "
+                 "support this.",
                  group="Coder", owner="coder", tier=Tier.CONFIG_WRITE),
     SettingField("coder_tool_format", Widget.SELECT,
                  "Coder tool-call format",
@@ -1164,9 +1163,9 @@ CORE_FIELDS: list = [
                  group="Coder", owner="coder", tier=Tier.OWNER),
     SettingField("coder_unattended_network", Widget.SELECT,
                  "Network tools in unattended coder runs",
-                 "With Network access on Ask first and nobody there to answer (a task, MCP, a "
-                 "scheduled job): may the coder use the web, the browser and git_push? Not after "
-                 "it has read outside content.",
+                 "With Network access on Ask first and nobody to answer (a task, MCP, a scheduled "
+                 "job): may the coder use the web, the browser and git_push? After it has read "
+                 "outside content only with --yes.",
                  group="Coder", owner="coder", options=["deny", "allow"],
                  tier=Tier.OWNER),
     # Owner-only: these decide which of the coder's processes keep running on
@@ -1174,8 +1173,8 @@ CORE_FIELDS: list = [
     SettingField("coder_background_servers", Widget.SELECT,
                  "Coder background servers",
                  "What happens to programs the coder started in the background (such as a dev "
-                 "server) when its run ends. Ask me covers only programs with a port; others are "
-                 "stopped. A project's own answer wins.",
+                 "server) when its run ends. \"Ask me\" covers only programs with a port; others "
+                 "are stopped. A project's own answer wins.",
                  group="Coder", owner="coder", options=["ask", "keep", "stop"],
                  tier=Tier.OWNER),
     SettingField("coder_background_jobs_per_run", Widget.NUMBER,
@@ -1240,8 +1239,9 @@ CORE_FIELDS: list = [
     # may read (a filesystem-read boundary). Credential folders (.ssh, .aws, ...)
     # are refused in BOTH modes regardless - a hard floor.
     SettingField("rag_indexing_mode", Widget.SELECT, "Indexing folder rule",
-                 "Which folders the server may index (adding a folder in the terminal is not "
-                 "bound). The lists are Allowed folders and Denied folders. Credentials never.",
+                 "The lists are Allowed folders and Denied folders; they do not apply in the "
+                 "terminal. Folders with credentials (such as .ssh) are never indexed, in the "
+                 "terminal neither.",
                  group="Knowledge", owner="rag", tier=Tier.OWNER,
                  options=["whitelist", "blacklist"]),
     SettingField("rag_allowed_roots", Widget.PATHLIST, "Allowed folders",
@@ -1410,20 +1410,20 @@ CORE_FIELDS: list = [
     # included.
     SettingField("net_mode", Widget.SELECT, "Network access",
                  "May the model use the web? Ask first: chat and coder ask, jobs and API clients "
-                 "do not; an unwatched coder stays offline. Off refuses model downloads too, "
-                 "unless you allow them.",
+                 "do not; an unwatched coder stays offline unless you allow it. Off also refuses "
+                 "model downloads, unless allowed.",
                  group="Network", owner="web", options=["off", "ask", "allow"], tier=Tier.OWNER),
     SettingField("net_allow", Widget.LIST, "Allowed domains",
-                 "Domains localm may reach, model requests and model downloads alike. "
-                 "Empty = any. e.g. example.com (also covers *.example.com). A list "
-                 "must also name the hosts you pull models from.",
+                 "Only these domains for the model and model downloads; also name the hosts you "
+                 "pull models from. example.com covers *.example.com too. Empty = any. Does not "
+                 "apply to updates and the runtime download.",
                  group="Network", owner="web", tier=Tier.OWNER),
     # Owner-only: net_deny is the suppressive half of the domain policy and is
     # stored verbatim, so a non-owner could clear it and un-block every host
     # the owner blocked.
     SettingField("net_deny", Widget.LIST, "Denied domains",
                  "Domains the model and model downloads never reach, even when listed in Allowed "
-                 "domains (deny wins). Empty = none. Does not apply to updates and the engine "
+                 "domains (deny wins). Empty = none. Does not apply to updates and the runtime "
                  "download.",
                  group="Network", owner="web", tier=Tier.OWNER),
     SettingField("net_allow_private", Widget.TOGGLE,
@@ -1439,9 +1439,9 @@ CORE_FIELDS: list = [
                  group="Network", owner="web", tier=Tier.OWNER),
     SettingField("net_allow_model_downloads", Widget.TOGGLE,
                  "Allow model downloads while network access is off",
-                 "What you download yourself still works while Network access is off: models, "
-                 "voices, engines, Python packages, and the search for models. The model itself "
-                 "stays offline.",
+                 "On: what you download yourself still works while Network access is off: models, "
+                 "voices, runtimes, Python packages, and the model search. The model itself stays "
+                 "offline.",
                  # admin_only: same reasoning as net_allow_private - this loosens a
                  # network-policy floor, so a non-owner config:write key must not be
                  # able to set it.

@@ -474,9 +474,9 @@ def _running_session_modes(existing: dict) -> dict:
 # conflict names that surface's own setting), for _chosen_mode_conflicts.
 _CHOSEN_MODE_SURFACES = (
     ("server", "effective_mode", '"What is kept"'),
-    ("chat", "effective_chat_mode", '"Kept from chats"'),
+    ("chat", "effective_chat_mode", '"Saved from chats"'),
     ("coder", "effective_coder_mode",
-     '"Kept from the coder"'),
+     '"Saved from the coder"'),
 )
 
 

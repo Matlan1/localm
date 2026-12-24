@@ -23,7 +23,7 @@ If you do not see a setting named here, choose **Advanced** at the top of the Se
    ```
 
    This also saves your chats and a log of requests from other programs. [Privacy](privacy.md#1-session-modes) explains the modes.
-   With only **Kept from chats** set, `/remember` works, but LocaLM does not learn from chats on the page by itself.
+   With only **Saved from chats** set, `/remember` works, but LocaLM does not learn from chats on the page by itself.
 
 3. Recommended: install the small model that compares meanings. Without it, memory mostly finds a fact only if your message shares
    a word with it. This model understands English only. Facts in German, French or Spanish are found by a shared word. A long
