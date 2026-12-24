@@ -195,6 +195,13 @@ def test_the_shipped_scripts_exist():
     assert sorted(rel for rel in mod._TOOL_HELPERS if not (REPO_ROOT / rel).is_file()) == []
 
 
+def test_the_scans_a_tool_change_keeps_read_the_scripts():
+    mod = _load()
+    assert "tests/test_tree_scanners_registered.py" in mod._TOOL_SCANS
+    for test in mod._TOOL_SCANS:
+        assert any(pattern.startswith("scripts/") for pattern in mod._TREE_SCANNERS[test][0]), test
+
+
 def test_a_tool_change_selects_its_own_tests_and_runs_them_on_linux_only(repo, monkeypatch, capsys):
     """Of the scans stay the one of the scripts themselves and those of the folder of a changed page."""
     mod, _ = repo

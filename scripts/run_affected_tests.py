@@ -315,7 +315,7 @@ def with_also(selection: Selection, also: list[str],
     neither selected nor nothing, or a path that is no test file, is returned
     as failed or unchanged and runs nothing. A file of *also* runs whole, unless
     *scans* has it: then it runs what *scans* says, and what *selection* says
-    when that already holds it."""
+    too when that already holds it."""
     if not also or selection.mode not in ("selected", "nothing"):
         return selection
     bad = [p for p in also if not _TEST_PATH.match(p) or not (REPO / p).is_file()]
@@ -324,7 +324,15 @@ def with_also(selection: Selection, also: list[str],
     selection.mode = "selected"
     scans = scans or {}
     selection.scans = {p: scan for p, scan in selection.scans.items() if p not in also or p in scans}
-    selection.scans |= {p: scans[p] for p in also if p in scans and p not in selection.paths}
+    for p in scans.keys() & set(also):
+        if p not in selection.paths:
+            selection.scans[p] = scans[p]
+        elif p in selection.scans:
+            here = selection.scans.pop(p)
+            both = {"tests": sorted({*here["tests"], *scans[p]["tests"]}) if here["tests"] and scans[p]["tests"] else [],
+                    "linux_only": here["linux_only"] and scans[p]["linux_only"]}
+            if both["tests"] or both["linux_only"]:
+                selection.scans[p] = both
     for path in also:
         if path not in selection.paths:
             selection.paths.append(path)

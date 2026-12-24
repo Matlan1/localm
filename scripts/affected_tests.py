@@ -550,8 +550,9 @@ SHIPPED_SCRIPTS = frozenset(f"scripts/{name}" for name in (
     "verify_release.py"))
 #: The files of tests/ that belong to the internal tools.
 _TOOL_HELPERS = ("tests/_shard.py", "tests/_tree_walks.py")
-#: The scan that checks the scripts and the tests themselves.
-_TOOL_SCANS = frozenset({"tests/test_tree_scanners_registered.py"})
+#: The scans a tool_change() keeps: the registry of these scans, and the check of how
+#: scripts write to the files of the CI runner.
+_TOOL_SCANS = frozenset({"tests/test_tree_scanners_registered.py", "tests/test_ci_runner_files.py"})
 #: Opens the reason of a test file selected by a change that tool_change() accepts:
 #: it runs on Linux only.
 LINUX_ONLY = "[linux] "

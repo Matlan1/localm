@@ -930,6 +930,27 @@ def test_a_tool_change_runs_on_linux_only_and_starts_no_windows_shard(rat, repo,
     assert verdict("windows-latest") == 1
 
 
+_OWED = "tests/test_scan.py"
+
+
+@pytest.mark.parametrize("here,carried,runs", [
+    ({"tests": ["a"], "linux_only": True}, {"tests": ["a"], "linux_only": False}, {"tests": ["a"], "linux_only": False}),
+    ({"tests": [], "linux_only": True}, {"tests": ["a"], "linux_only": False}, None),
+    ({"tests": ["a"], "linux_only": True}, {"tests": ["b"], "linux_only": True}, {"tests": ["a", "b"], "linux_only": True}),
+    ({"tests": ["a"], "linux_only": True}, None, None),
+    (None, {"tests": ["a"], "linux_only": True}, None),
+    ("not selected", {"tests": ["a"], "linux_only": True}, {"tests": ["a"], "linux_only": True}),
+])
+def test_a_file_owed_from_before_runs_all_that_is_owed_whatever_a_later_tool_change_says(rat, repo, scans, here, carried, runs):
+    """None: the whole file on both systems."""
+    paths = ["tests/test_a.py"] + ([] if here == "not selected" else [_OWED])
+    selection = rat.Selection("selected", paths=paths, scans={_OWED: here} if isinstance(here, dict) else {})
+    after = rat.with_also(selection, [_OWED], {_OWED: carried} if carried else {})
+    assert after.scans == ({_OWED: runs} if runs else {}) and _OWED in after.paths
+    windows = rat.paths_on("win32", after.paths, after.scans)
+    assert (_OWED in windows) is (runs is None or not runs["linux_only"])
+
+
 def test_every_selection_of_one_plan_uses_one_graph(rat, monkeypatch):
     built, asked = [], []
     monkeypatch.setattr(rat.affected_tests, "Graph", lambda: built.append(1) or "the graph")
