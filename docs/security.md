@@ -384,9 +384,12 @@ Use the Python that LocaLM was installed with. A `git clone` is not signed this 
 ## Log of logins and key changes
 
 In log and full mode LocaLM records keys created and revoked, refused logins, saved settings, plugin changes and updates in
-`logs/management.jsonl` in the data folder. It holds names, never keys or values. For a refused login it says whether it came
+`logs/management.jsonl` in the data folder. It holds names, never keys or values.
+
+For a refused login it says whether it came
 from this computer, not which device it was. A login through a proxy counts as this computer when the proxy runs here and sends no
 `X-Forwarded-For` header, and as another one when it sends that header.
+
 In privacy mode, the default, nothing is recorded.
 
 ## What LocaLM does not protect against
@@ -404,11 +407,11 @@ With a key set, these still answer without it:
 | `GET /health` | Status and model name, for monitoring |
 | `GET /whoami` | Tells which LocaLM this is |
 | `GET /localm-ca.crt` | The certificate that devices need to trust |
-| `GET /`, `HEAD /` | The page, or a redirect with `localm serve`. The page's files are public too; the page then asks for the key. |
+| `GET /`, `HEAD /` | The page. With `localm serve`: a redirect, or a short page if the server is open to the network. The page's files are public too; the page then asks for the key. |
 | `GET /api/session`, `POST /api/session`, `POST /api/session/logout` | Sign in and out |
 | `POST /v1/surfaces/gui`, `GET /v1/instances/status`, `POST /v1/instances/status`, `POST /v1/instances/vouch`, `POST /v1/instances/cooperate-unload` | Used between LocaLM servers on this computer. They check the caller in their own way. |
 
-While LocaLM listens only on this computer, the API description (`/openapi.json`, `/docs`, `/redoc`) is open too.
+While LocaLM listens only on this computer, the API description (`/openapi.json`, `/docs`) is open too.
 
 ### Routes that other web pages may call
 

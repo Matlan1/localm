@@ -14,12 +14,11 @@ the changed-file list (``Agent.changed_files()``).
 
 from __future__ import annotations
 
+from . import languages
+
 # JS/TS test files by suffix.
-_TEST_SUFFIXES = (
-    ".test.js", ".spec.js", ".test.jsx", ".spec.jsx",
-    ".test.ts", ".spec.ts", ".test.tsx", ".spec.tsx",
-    ".test.mjs", ".spec.mjs",
-)
+_TEST_SUFFIXES = tuple(f".{kind}{ending}" for ending in languages.endings("named", "js")
+                       for kind in ("test", "spec"))
 
 # CI / lint / format config by exact filename. pyproject.toml is NOT here: it
 # also holds dependencies and project metadata, so flagging every edit to it

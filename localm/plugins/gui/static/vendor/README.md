@@ -134,6 +134,20 @@ cp package/LICENSE       localm/plugins/gui/static/vendor/LICENSE.jsqr
 npm test    # then update VENDORED_VERSION + PINNED_JSQR in tests-js/vendor-jsqr.test.mjs
 ```
 
+```
+npm pack swagger-ui-dist@<version>
+tar -xzf swagger-ui-dist-<version>.tgz
+cp package/swagger-ui-bundle.js              localm/plugins/gui/static/vendor/swagger-ui-bundle.js
+cp package/swagger-ui.css                    localm/plugins/gui/static/vendor/swagger-ui.css
+cp package/LICENSE                           localm/plugins/gui/static/vendor/LICENSE.swagger-ui
+cp package/NOTICE                            localm/plugins/gui/static/vendor/NOTICE.swagger-ui
+cp package/swagger-ui-bundle.js.LICENSE.txt  localm/plugins/gui/static/vendor/swagger-ui-bundle.js.LICENSE.txt
+npm test    # then update VENDORED_VERSION + PINNED in tests-js/vendor-swagger-ui.test.mjs
+```
+
+`index.html` does not load Swagger UI. The server gives both files to its own `/docs` page
+(`localm/inference/app_assembly/api_pages.py`).
+
 KaTeX is three files that MUST move together, from one release. A half-bump
 renders visibly broken: 0.18.0's one breaking change prefixed the structural CSS
 classes (`base` became `katex-base`, and likewise `strut` and `sizing`), so a new

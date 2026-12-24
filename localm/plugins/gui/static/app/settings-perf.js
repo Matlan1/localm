@@ -8,7 +8,7 @@
 // --- ES module imports (auto-generated boundary; bodies unchanged) ---
 import { iconEl } from "./icons.js";
 import { COMPACT_KEEP, addMessageRow, audioPart, chat, chatBusy, chatParams, chatSurfaceHeaders, claimQueued, compactConversation, currentConv, elideAudioForWire, elideImagesForWire, hydrateConversation, isToolEvent, latestTurnHasAudio, latestTurnIsAudioOnly, lsSetScoped, markNotSent, markRefusedBy, maybeCompactConversation, memorySavedText, modelCannotHearAudio, modelReadsImages, mountStatusIndicator, msgAudioClips, msgImages, msgText, newConversation, newToolEvent, noteLabel, persistChatParams, pinnedModelName, queuedDone, refreshWebPolicy, removeStatusIndicator, renderChat, renderConvList, resolvePinnedModel, returnComposer, saveConversations, saveDraftsSoon, scopedKeyPrivate, setConversationPin, showPinnedGone, syncPinModelToggle, takeComposer, titleFromText, titleIsAutomatic, unclaimQueued, updateStatusIndicator, wireHasImageAndAudio, wireParts } from "./chat.js";
-import { $, GIB, TOOL_CALL_DELIM, authHeaders, localizeServerNotes, autoGrow, confirmDanger, confirmDangerAsync, el, liveThinkText, nearBottom, openModal, promptText, readSSE, refreshPreviewButtons, renderMarkdown, revealFilledAdvanced, safeStorageGet, setCanvasNavigationAllowed, setPreviewAllowed, splitThink, streamJob, stripAsrPrefix, stripThink, toast } from "./helpers.js";
+import { $, GIB, TOOL_CALL_DELIM, authHeaders, autoGrow, confirmDanger, confirmDangerAsync, el, liveThinkText, nearBottom, openModal, promptText, readSSE, refreshPreviewButtons, renderMarkdown, revealFilledAdvanced, safeStorageGet, setCanvasNavigationAllowed, setPreviewAllowed, splitThink, streamJob, stripAsrPrefix, stripThink, toast } from "./helpers.js";
 import { fitTable } from "./table-fit.js";
 import { hasKey, onLanguageReload, pluginLabel, t, tn } from "./i18n.js";
 import { announcedLoadingModel, isPeerSelected, modelCache, modelOptionText, modelSelect, refreshModels, reloadModel, toastLoadResult, waitForModelLoad, warnOnModelPick } from "./models-sidebar.js";
@@ -17,6 +17,7 @@ import { openServicesWindow, searchWordsLines } from "./search-services.js";
 import { chatSamplers, parseSamplerHeader, unreportedSamplers } from "./samplers.js";
 import { execChatCommand, handleSlashSubmit } from "./slash.js";
 import { CORE_VIEWS, VIEWS, _applyActiveClasses, closeNav, showView } from "./tabs.js";
+import { pageText, setRights } from "./remedies.js";
 
 /* ================================================================ */
 /*  Settings: performance sliders (GPU layers + context) + VRAM est  */
@@ -368,7 +369,7 @@ export async function refreshBackendInfo() {
     // localm_llama_runtime install, a bad LLAMA_CPP_LIB override) can be set
     // even before setup-llama has ever provisioned a marker.
     if (warnEl) {
-      warnEl.textContent = data.warning || "";
+      warnEl.textContent = pageText(data.warning);
       warnEl.hidden = !data.warning;
     }
     if (choiceEl) {
@@ -1519,6 +1520,13 @@ const _TOOL_CALL_TAGS = new RegExp(TOOL_CALL_DELIM, "g");
 // localm/inference/http_server.py).
 const _INFERENCE_ERROR_MARK = "[inference error:";
 
+/** *text* of a failed reply with its last "[inference error: ...]" block as
+ *  pageText() says it; what the model wrote before it stays as it is. */
+export function pageInferenceError(text) {
+  const at = text.lastIndexOf(_INFERENCE_ERROR_MARK);
+  return at < 0 ? text : text.slice(0, at) + pageText(text.slice(at));
+}
+
 /** *text* without its last "[inference error: ...]" block and anything after
  *  it, trimmed at the end. */
 export function stripInferenceError(text) {
@@ -2017,7 +2025,7 @@ export async function refreshVoiceStatus(isCurrent = () => true) {
     const data = await r.json();
     if (!isCurrent()) return;
     voice.available = data.available;
-    voice.reason = data.reason || "";
+    voice.reason = pageText(data.reason);
     voice.modelCached = data.model_cached !== false;
     voice.model = data.model || "";
     voice.canDownload = !!data.can_download;
@@ -2029,7 +2037,7 @@ export async function refreshVoiceStatus(isCurrent = () => true) {
     // it needs the extra forever, since nothing ever wrote over the stale text.
     btn.title = data.available
       ? t("voice.micReadyTitle")
-      : (data.reason || "") + (voice.canDownload
+      : voice.reason + (voice.canDownload
           ? " " + t("voice.micDownloadSuffix")
           : "");
   } catch { /* server unreachable - status refreshes on next load */ }
@@ -2512,6 +2520,7 @@ export async function refreshPluginCommands() {
     caps.fsSave = data.fs_save === true;
     caps.networkBind = data.network_bind === true;
     caps.modelScan = data.model_scan === true;
+    setRights(data);
     // The rail comes first, from the plugins whose tab needs no client module, so
     // nothing below can keep an entry such as Coder from appearing.
     _step("render the sidebar", renderNav);
@@ -3770,7 +3779,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
     } else {
       requestFailed = true;
       unreachable = e.status === undefined;
-      renderMarkdown(liveBody, full + "\n\n*[error: " + localizeServerNotes(e.message) + "]*");
+      renderMarkdown(liveBody, full + "\n\n*[error: " + pageText(e.message) + "]*");
       toast(e.status === 400 && e.refusal === "input"
         ? t("chat.input.refusedEarlier", { detail: e.detail || e.message })
         : t("chat.requestFailed", { message: e.message }), true);
@@ -3934,7 +3943,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
   if (memUsed && memUsed.saved) {
     const unsaved = (memUsed.saved.facts || [memUsed.saved])
       .some((f) => f.status !== "saved" && f.status !== "exists");
-    toast(memorySavedText(memUsed.saved), unsaved);
+    toast(memorySavedText(memUsed.saved), unsaved, true);
     if (memUsed.saved.status === "saved") refreshMemory();
   }
   // Save usage on the reply itself, not just the DOM, so tok/s and the context

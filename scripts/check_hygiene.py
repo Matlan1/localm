@@ -8,6 +8,10 @@ Scans tracked files and fails on:
      component, a leaked secret (token / key / private key), or a known private
      external path. NOTE: the maintainer's contact email is intentionally
      published for bug reports (see localm/bugreport/_common.py) and is NOT flagged.
+     Searched in every tracked file, vendored and binary ones too; what a file
+     holds in compressed form or as UTF-16 text is not seen. Checks 1 and 3 leave
+     out vendored folders, files with a binary suffix and files that are no UTF-8
+     text.
   3. An absolute or machine-specific path used in code/config (not docs), which
      a default must never assume.
   4. A CHANGELOG.md that is not append-only: a shipped entry line removed or
@@ -78,12 +82,15 @@ At an upload:             the hook passes --push and git's list of commits. Then
                           it stands in them, compared with the point of
                           origin/master the branch starts from: added lines
                           where a check judges a line, the changed files where
-                          it judges a file. The files of every one of the
-                          commits are searched for secrets and internal files.
+                          it judges a file. The files and the message of every
+                          one of the commits, and the message of a tag, are
+                          searched for secrets and internal files.
 Not seen by --push, but by a run without it: two changes that are clean alone
 and not together on origin/master, and what was wrong there before. An import
 circle shows as an import that goes up. The release manifest and .gitignore
 are those of the working folder. git push --no-verify checks nothing.
+Seen by --push only: secrets and internal files in earlier commits, and secrets in
+the messages of commits and tags.
 
 A line that genuinely needs an absolute-looking example (help text, a doc
 sample) can carry a trailing  hygiene-ok  marker to be skipped by check 3.
@@ -136,7 +143,7 @@ _ABS_PATH = re.compile(
     re.X,
 )
 
-# directories never scanned
+# directories only check 2 reads
 _SKIP_DIRS = {".git", ".venv", "node_modules", "__pycache__", "vendor",
               "lib"}  # runtime binaries live in lib/ and are gitignored anyway
 
@@ -278,21 +285,30 @@ def _tracked_files() -> list[Path]:
     return [REPO / rel for rel in out.split("\0") if rel and _scannable(rel)]
 
 
+def _left_out_files() -> list[Path]:
+    """The tracked files _tracked_files leaves out; only check 2 reads them."""
+    return [REPO / rel for rel in _tracked_names() or [] if not _scannable(rel)]
+
+
 def _disclosed(line: str) -> list[str]:
-    """The patterns of check 2 that *line* matches."""
+    """The patterns of check 2 that *line*, or a line of a longer text, matches."""
     return [rx.pattern for rx in _DISCLOSURE if rx.search(line)]
 
 
 def _scan(path: Path) -> list[str]:
+    """Check 2 over *path* and, in a text file of our own, checks 1 and 3. Of a symbolic
+    link the target is read, as git stores it."""
+    rel = path.relative_to(REPO).as_posix()
+    own_text = _scannable(rel)
     try:
-        text = _read(path)
-    except (UnicodeDecodeError, OSError):
-        return []   # binary or unreadable: not our concern here
-    return _scan_lines(path.relative_to(REPO).as_posix(), enumerate(text.splitlines(), 1))
-
-
-def _scan_lines(rel: str, numbered) -> list[str]:
-    """Checks 1 to 3 over (line number, line) pairs of the file *rel*."""
+        link = _COMMIT is None and path.is_symlink()
+        text = os.readlink(path).replace("\\", "/") if link else _read(path)
+    except UnicodeDecodeError:
+        text, own_text = _read(path, errors="replace"), False
+    except OSError:
+        return []   # unreadable: not our concern here
+    if not own_text and not _disclosed(text):
+        return []
     # Test files skip the absolute-path heuristic only; the dash and disclosure
     # checks still apply. Covers Python tests/test_*.py plus the frontend
     # tests-js/ and tests-e2e/ *.test.mjs / *.spec.mjs naming.
@@ -303,13 +319,13 @@ def _scan_lines(rel: str, numbered) -> list[str]:
                or fname.endswith((".test.js", ".test.mjs", ".spec.js", ".spec.mjs")))
     is_code = Path(rel).suffix.lower() in _CODE_EXTS and not is_test
     problems = []
-    for i, line in numbered:
-        for d in _DASHES:
+    for i, line in enumerate(text.splitlines(), 1):
+        for d in _DASHES if own_text else ():
             if d in line:
                 name = "em-dash" if d == _EM_DASH else "en-dash"
                 problems.append(f"{rel}:{i}: {name} (U+{ord(d):04X}) not allowed")
         problems.extend(f"{rel}:{i}: disclosure: {found}" for found in _disclosed(line))
-        if is_code and "hygiene-ok" not in line and _ABS_PATH.search(line):
+        if own_text and is_code and "hygiene-ok" not in line and _ABS_PATH.search(line):
             problems.append(f"{rel}:{i}: absolute/machine path in code "
                             "(use a relative path or user config, or mark "
                             "hygiene-ok if it is a documented example)")
@@ -1469,9 +1485,13 @@ def _child_process_console_print_violations(only: set[Path] | None = None) -> li
     problems: list[str] = []
     for rel in _CHILD_PROCESS_MODULES:
         path = REPO / rel
-        if not _is_file(path) or only is not None and path not in only:
-            continue   # not a localm checkout, or the module moved; other
-                        # gates (or this list going stale) surface that
+        if only is not None and path not in only:
+            continue
+        if not _is_file(path):
+            if _is_dir(REPO / "localm"):
+                problems.append(f"{rel}: named in _CHILD_PROCESS_MODULES and not there "
+                                "(renamed or removed?); correct the list")
+            continue
         try:
             tree = ast.parse(_read(path, errors="replace"))
         except SyntaxError as e:
@@ -2879,6 +2899,7 @@ def _run_checks(tracked: list[Path], workers: int) -> dict:
     checks run here instead."""
     tree_args = {name: (tracked,) if takes_tracked else ()
                  for name, takes_tracked in _TREE_CHECKS}
+    tree_args["_scan_all"] = (tracked + _left_out_files(),)
 
     def call(name: str):
         return globals()[name](*tree_args.get(name, ()))
@@ -2938,40 +2959,38 @@ _SCRIPT = "scripts/check_hygiene.py"
 _DIFF = ("diff-tree", "-r", "-c", "--root", "--no-renames", "--diff-filter=d")
 
 
-def _added_lines(*args: str, given: str = "") -> list[tuple[str, str, str]]:
-    """(commit, path, line) for each line the commits in *args*, or in *given* with
-    --stdin, add. The commit is empty without --stdin. A merge adds what none of its
-    parents has, of a file git calls binary every line. Paths _scannable refuses are
-    left out."""
+def _added(*args: str, given: str = "") -> list[tuple[str, str, str]]:
+    """(commit, path, added lines) for each file the commits in *args*, or in *given*
+    with --stdin, add lines to. The commit is empty without --stdin. A merge adds what
+    none of its parents has; of a file with a NUL byte, or one git calls binary, all."""
     def path(name: str) -> str:
         if name.startswith('"'):
             return ast.literal_eval("b" + name).decode("utf-8", "surrogateescape")
         return name.rstrip("\t")
 
-    out = _git_text(*_DIFF, "-p", "-U0", "--text", *args, "--", ".",
-                    *(f":(exclude,icase,glob)**/?*{ext}" for ext in sorted(_BINARY_EXTS)), given=given)
-    added: list[tuple[str, str, str]] = []
-    commit, rel, parents, in_hunk = "", "", 1, False
+    out = _git_text(*_DIFF, "-p", "-U0", "--text", *args, given=given)
+    added: dict[tuple[str, str], list[str]] = {}
+    commit, rel, body, parents, in_hunk = "", "", "", 1, False
     for line in out.split("\n"):
-        new: list[str] = []
         if line.startswith("@@"):
             parents, in_hunk = len(line) - len(line.lstrip("@")) - 1, True
         elif in_hunk and line[:1] in ("+", "-", " ", "\\"):
             if line[:parents] == "+" * parents:
-                new = line[parents:].splitlines()
+                added.setdefault((commit, rel), []).append(line[parents:])
         elif line.startswith("diff --"):
             in_hunk = False
             if line.startswith("diff --combined "):
                 rel = path(line.removeprefix("diff --combined "))
+                body = _git_text("cat-file", "blob", f"{commit}:{rel}")
+                if "\0" in body:
+                    added[commit, rel] = [body]
         elif line.startswith("+++ "):
             rel = path(line[4:])[2:]
         elif line == "Binary files differ":
-            new = _git_text("cat-file", "blob", f"{commit}:{rel}").splitlines()
+            added[commit, rel] = [body]
         elif "--stdin" in args and re.fullmatch("[0-9a-f]{40,64}", line):
             commit, in_hunk = line, False
-        if new and _scannable(rel):
-            added.extend((commit, rel, part) for part in new)
-    return added
+    return [(commit, rel, "\n".join(lines)) for (commit, rel), lines in added.items()]
 
 
 def _in_commit(source: _CommitFiles, fn, *args):
@@ -3041,8 +3060,9 @@ def _check_changes(base: _CommitFiles) -> dict:
     return {
         "_never_tracked_violations": _never_tracked_violations(),
         "_scan_all": _scan_all(sorted({
-            REPO / rel for _, rel, line in _added_lines(base.commit, _COMMIT.commit)
-            if _scan_lines(rel, [(1, line)])})),
+            REPO / rel for _, rel, text in _added(base.commit, _COMMIT.commit)
+            if _disclosed(text) or _scannable(rel) and (
+                _EM_DASH in text or _EN_DASH in text or _ABS_PATH.search(text))})),
         "_changelog_append_only":
             _changelog_append_only() if names & {_CHANGELOG, "VERSION"} else [],
         "_raw_accessor_violations": _raw_accessor_violations(files),
@@ -3066,12 +3086,34 @@ def _check_changes(base: _CommitFiles) -> dict:
     }
 
 
+def _disclosed_in_message(obj: str) -> list[str]:
+    """The patterns of check 2 in the message (or the names) of a commit or tag."""
+    text = _COMMIT.read_blob(obj).decode("utf-8", "replace")
+    return [f"its message: disclosure: {hit}" for hit in _disclosed(text)]
+
+
+def _published_by_tag(obj: str) -> list[str]:
+    """Check 2 over the message of the tag *obj* and of the tags it points at, down to
+    _COMMIT. Empty when *obj* is the commit. Raises _GitFailed."""
+    problems = []
+    while obj != _COMMIT.commit:
+        # object <id>, type <type>, tag <name>, tagger, an empty line, the message
+        fields = _COMMIT.read_blob(obj).decode("utf-8", "replace").split("\n", 3)
+        target, name = fields[0].split()[1], fields[2].removeprefix("tag ")
+        problems += [f"tag {name}: {hit}\n      Make it anew without it: git tag -d {name}, "
+                     f"git tag -a {name} {target[:9]}. Replace a real key."
+                     for hit in _disclosed_in_message(obj)]
+        obj = target
+    return problems
+
+
 def _published_by_commits(commits: str) -> list[str]:
-    """Check 2 over the lines, and the never-tracked list over the names, that each of
-    *commits*, one id a line, adds. Raises _GitFailed."""
-    found = [(where, f"{rel}: disclosure: {hit}")
-             for where, rel, line in _added_lines("--stdin", given=commits)
-             for hit in _disclosed(line)]
+    """Check 2 over the messages and the added lines, and the never-tracked list over
+    the added names, of each of *commits*, one id a line. Raises _GitFailed."""
+    found = [(where, hit) for where in commits.split() for hit in _disclosed_in_message(where)]
+    found += [(where, f"{rel}: disclosure: {hit}")
+              for where, rel, text in _added("--stdin", given=commits)
+              for hit in _disclosed(text)]
     where = ""
     for entry in _git_text(*_DIFF, "--name-only", "-z", "--stdin", given=commits).split("\0"):
         if re.fullmatch("[0-9a-f]{40,64}", entry):
@@ -3089,9 +3131,9 @@ def _published_by_commits(commits: str) -> list[str]:
 
 def _check_upload(lines: str, workers: int, strict: bool) -> int:
     """Check each commit named in *lines*, the input git gives a pre-push hook
-    (``<local ref> <local id> <remote ref> <remote id>``). A deletion and a commit a
-    branch of origin has already have nothing to check. 1 with a problem or when git
-    cannot answer, else 0."""
+    (``<local ref> <local id> <remote ref> <remote id>``). A deletion has nothing to
+    check, and of a commit a branch of origin has already only its tag is new. 1 with a
+    problem or when git cannot answer, else 0."""
     global _COMMIT
     result = 0
     uploads = {line.rsplit(" ", 3)[1]: line.rsplit(" ", 3)[0]
@@ -3105,7 +3147,11 @@ def _check_upload(lines: str, workers: int, strict: bool) -> int:
         try:
             _COMMIT = _CommitFiles(_git_text("rev-parse", "--verify", sent + "^{commit}").strip())
             new = _git_text("rev-list", _COMMIT.commit, "--not", "--remotes=origin")
+            in_tag = _published_by_tag(sent)
             if not new:
+                if in_tag:
+                    nothing = {**dict.fromkeys(_CHECK_ORDER, []), "_release_manifest_gate": ([], [])}
+                    result |= _verdict(nothing, strict, in_tag, False)
                 continue
             tracked = _tracked_files()
             if not tracked:
@@ -3127,7 +3173,7 @@ def _check_upload(lines: str, workers: int, strict: bool) -> int:
                 before = _in_commit(base, _release_manifest_gate)[0]
                 found["_release_manifest_gate"] = [f for f in failures if f not in before], warnings
             changelog = base is None or base.blobs.get(_CHANGELOG) != _COMMIT.blobs.get(_CHANGELOG)
-            result |= _verdict(found, strict, _published_by_commits(new), changelog)
+            result |= _verdict(found, strict, in_tag + _published_by_commits(new), changelog)
         except _GitFailed as e:
             print(f"Hygiene check FAILED: could not check {sent[:9]} ({e}); nothing is "
                   "uploaded.", file=sys.stderr)

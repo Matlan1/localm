@@ -19,6 +19,9 @@ from ..verify import (
     is_inconclusive as _is_inconclusive,
     launch_failed as _launch_failed,
     run_verify as _run_verify,
+    stopped as _stopped,
+    stopped_feedback as _stopped_feedback,
+    STOPPED,
     unproven as _unproven,
     verify_feedback as _goal_feedback,
 )
@@ -68,6 +71,7 @@ def _run_goal_loop(agent: Agent, task: str, until_cmd: str, max_iters: int,
     else:
         response = agent.run_task(_goal_task_wrap(task, until_cmd), record_request=False,
                                   **mode)
+    told = False
     for attempt in range(1, max_iters + 1):
         outcome = _run_verify(until_cmd, work_dir)
         code, output = outcome
@@ -102,6 +106,18 @@ def _run_goal_loop(agent: Agent, task: str, until_cmd: str, max_iters: int,
             return False, agent.goal_missed(
                 response, f"{shown} {_inconclusive_reason(until_cmd, code, did_not_start)} (exit {code})",
                 tests=False)
+        if _stopped(outcome):
+            if not told and attempt < max_iters:
+                told, before = True, agent._work_done()
+                print_warning(f"The goal command did not finish: {STOPPED}. Telling the agent "
+                              "that this is no failure.")
+                response = agent.continue_task(_stopped_feedback(until_cmd, output), **mode)
+                if agent._work_done() != before:
+                    continue
+            print_error(f"Goal NOT verified: `{shown}` did not finish: {STOPPED}. It gave "
+                        "no answer, so this is neither a pass nor a failure.")
+            return False, agent.goal_missed(
+                response, f"{shown} did not finish: {STOPPED}", tests=False)
         if attempt == max_iters:
             print_error(
                 f"Goal NOT met: `{shown}` still failing (exit {code}) after "

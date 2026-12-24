@@ -12,6 +12,7 @@
 import { authHeaders, checkModelsBeforeGenerate, confirmDangerAsync, el, promptText, toast } from "./helpers.js";
 import { t } from "./i18n.js";
 import { saveTextFile } from "./settings-perf.js";
+import { pageText } from "./remedies.js";
 
 const NWF_FORMAT = "localm-native-workflow";
 const NWF_MAIN_SLOT = { image: "model", video: "model", music: "dit" };
@@ -114,7 +115,7 @@ export function createNativeWorkflowCard({ media, mountId, picker, fields, logId
 
     const w = current();
     if (w) {
-      box.appendChild(el("div", "sub native-workflow-desc", w.error || w.description || ""));
+      box.appendChild(el("div", "sub native-workflow-desc", pageText(w.error || w.description)));
     }
     const row = el("div", "actions native-workflow-actions");
     const btn = (key, onClick, disabled) => {

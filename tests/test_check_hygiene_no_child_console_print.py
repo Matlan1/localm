@@ -176,16 +176,18 @@ def test_unparseable_child_module_is_reported_not_skipped(tmp_path, monkeypatch)
     assert any("could not parse" in p for p in problems), problems
 
 
-def test_a_module_in_the_list_that_does_not_exist_is_skipped_quietly(tmp_path, monkeypatch):
-    """Not a localm checkout, or the module moved: this check stays quiet and
-    lets other gates (or the list itself going stale) surface that - mirrors
-    check 7's "absent localm package" contract."""
+def test_a_module_in_the_list_that_does_not_exist_is_reported(tmp_path, monkeypatch):
+    """A renamed module would otherwise drop out of the check. Quiet only where there is
+    no localm package at all, as in check 7."""
     ch = _load_check_hygiene()
     monkeypatch.setattr(ch, "REPO", tmp_path)
     monkeypatch.setattr(ch, "_CHILD_PROCESS_MODULES",
                          ("localm/inference/backends/llamacpp/llama.py",))
     monkeypatch.setattr(ch, "_CHILD_PROCESS_CONSOLE_PRINT_ALLOWLIST", {})
     assert ch._child_process_console_print_violations() == []
+    (tmp_path / "localm").mkdir()
+    problems = ch._child_process_console_print_violations()
+    assert len(problems) == 1 and "llamacpp/llama.py: named in" in problems[0]
 
 
 # --------------------------------------------------------------------------- #

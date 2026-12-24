@@ -149,8 +149,8 @@ def register(app: FastAPI, ctx) -> None:
         The optional JSON body ``{"last_key": ...}`` says what happens when no key
         is left while ``require_auth`` is on, so that everyone would be refused:
         "ask" removes nothing and answers 409 with ``LAST_KEY_HEADER``; "open"
-        switches the ``require_auth`` setting off first (on again when a key could
-        not be removed), and answers that same 409 when the environment variable
+        switches the ``require_auth`` setting off first (on again while a key that
+        could not be removed is left), and answers that same 409 when the environment variable
         sets it. Without the body the key is removed
         and ``still_protected`` is "require_auth".
         """
@@ -160,7 +160,7 @@ def register(app: FastAPI, ctx) -> None:
                 403,
                 "Missing or invalid CSRF token. Send the session's csrf token "
                 "(from GET /api/session) in the X-CSRF-Token header.")
-        from localm.auth import clear_api_key, removal_leaves_no_key, require_auth_source
+        from localm.auth import any_key_configured, clear_api_key, removal_leaves_no_key, require_auth_source
         from localm.config import ConfigUnreadable, update_config
         if (_hs.network_bind_needs_key(request.app)
                 and removal_leaves_no_key(clear_all=True)):
@@ -185,7 +185,7 @@ def register(app: FastAPI, ctx) -> None:
                 except ConfigUnreadable as e:
                     raise HTTPException(409, str(e)) from e
         failed = await run_in_threadpool(clear_api_key)
-        if failed and demands:
+        if failed and demands and any_key_configured():
             await run_in_threadpool(
                 update_config, lambda cfg: cfg.update(require_auth=True))
         # The key that minted every current session is gone; those sessions carry
@@ -221,7 +221,7 @@ def register(app: FastAPI, ctx) -> None:
         if warnings:
             return {"cleared": False, "warnings": warnings}
         _dbg.info("owner API key cleared via /api/auth/key/clear; session invalidated")
-        from localm.auth import any_key_configured, require_auth_enabled
+        from localm.auth import require_auth_enabled
         from localm.config import ConfigReadSlow
         try:
             auth_required = require_auth_enabled()
