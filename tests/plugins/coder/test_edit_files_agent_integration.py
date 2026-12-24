@@ -305,6 +305,7 @@ class TestDiffMatchesWhatTheToolWrites:
         from localm.plugins.coder.sessions import CoderSession
         session = CoderSession.__new__(CoderSession)
         session.cwd = indented
+        session.agent = _make_agent(indented)
         diff = session._diff_preview(
             _call("edit_files", edits=[dict(self._TOLERANT)]))
         assert diff is not None and "+    x = 2" in diff

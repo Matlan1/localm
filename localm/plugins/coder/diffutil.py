@@ -69,13 +69,14 @@ def read_old_content(cwd: Path, path_arg: str) -> str:
 
 
 def resolve_new_content(tool_name: str, args: dict, old_content: str) -> Optional[str]:
-    """The new_content a write_file/edit_file call would produce, given the
-    file's old_content. For edit_file this is the tool's own resolution
+    """The new_content a write_file/edit_file/patch_file call would produce,
+    given the file's old_content. For edit_file this is the tool's own resolution
     (``planned_edit_text``: an exact match first, else a single
     whitespace-tolerant one, re-indented when that keeps the file parsing),
-    and *old_content* unchanged when the tool would refuse the call. None for
-    patch_file (no new_content concept - the diff is supplied directly) or any
-    other tool name."""
+    and *old_content* unchanged when the tool would refuse the call. For
+    patch_file it is what the hunks make of *old_content*, whatever file the
+    diff's own header names, and None when they do not apply. None for any other
+    tool name."""
     if tool_name == "write_file":
         return args.get("content", "")
     if tool_name == "edit_file":
@@ -84,6 +85,12 @@ def resolve_new_content(tool_name: str, args: dict, old_content: str) -> Optiona
                                     str(args.get("old", "") or ""),
                                     str(args.get("new", "") or ""))
         return old_content if planned is None else planned
+    if tool_name == "patch_file":
+        from ._patch import PatchError, apply_diff
+        try:
+            return apply_diff(old_content, str(args.get("diff") or ""))
+        except PatchError:
+            return None
     return None
 
 
@@ -154,17 +161,13 @@ def compute_search_replace_diff(cwd: Path, pattern: str, replacement: str,
 def compute_tool_diff(tool_name: str, args: dict, old_content: str) -> Optional[str]:
     """
     Unified diff a write_file/edit_file/patch_file tool call would produce
-    against *old_content*, or None when nothing would change or the tool
-    isn't one of the three diff-producing writes.
+    against *old_content*, or None when nothing would change, a patch does not
+    apply, or the tool isn't one of the three diff-producing writes.
 
     ``args["path"]`` is used only for the diff's a/ and b/ file labels.
     ``edit_files`` is not handled here - it spans several files, so it has no
     single *old_content*; use :func:`compute_multifile_diff` for it.
     """
-    if tool_name == "patch_file":
-        diff = args.get("diff", "")
-        return diff if diff else None
-
     new_content = resolve_new_content(tool_name, args, old_content)
     if new_content is None:
         return None

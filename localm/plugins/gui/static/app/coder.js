@@ -127,26 +127,104 @@ export function syncCoderTitle() {
   if (current !== want) document.title = want;
 }
 
-/** Scroll a pending card into view and focus its first button. An answer is
- *  wanted, so this overrides the "do not move the feed" rule of feedAppend.
- *  `force` is a click on the pill; without it, a user typing into another
- *  card's feedback box is left alone. */
+// How long the buttons of a card are off after the card came or moved, and how
+// close in time and place a second press is the rest of a double click.
+const CARD_HOLD_MS = 500;
+const SAME_SPOT_PX = 40;
+
+/** Switch the buttons of *card* off for CARD_HOLD_MS. */
+function holdCard(card) {
+  card.classList.add("held");
+  clearTimeout(card.holdTimer);
+  card.holdTimer = setTimeout(() => card.classList.remove("held"), CARD_HOLD_MS);
+}
+
+function holdCards(s) {
+  for (const { card } of pendingConfirms(s)) holdCard(card);
+}
+
+window.addEventListener("focus", () => {
+  const s = activeSession();
+  if (s) holdCards(s);
+});
+
+// What answers on a card.
+const CARD_BUTTONS = ".confirm-card :is(.buttons, .actions) :is(button, .always-allow)";
+
+// A press by mouse or finger on a button of a card counts only when it began on
+// a card that is not held, in a window that had the keyboard, and not as the rest
+// of a double click. A press by keyboard has detail 0 and always counts.
+let _lastPress = null;
+let _strayPress = false;
+document.addEventListener("pointerdown", (e) => {
+  const before = _lastPress;
+  _lastPress = { at: Date.now(), x: e.clientX, y: e.clientY };
+  _strayPress = !document.hasFocus()
+    || !!(e.target.closest && e.target.closest(".confirm-card.held"))
+    || (!!before && _lastPress.at - before.at < CARD_HOLD_MS
+        && Math.hypot(e.clientX - before.x, e.clientY - before.y) <= SAME_SPOT_PX);
+}, true);
+// A stray press does not leave the keyboard on the button either.
+for (const type of ["mousedown", "click"]) {
+  document.addEventListener(type, (e) => {
+    if (!e.detail || !_strayPress || !e.target.closest) return;
+    if (!e.target.closest(CARD_BUTTONS)) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  }, true);
+}
+
+/** Scroll a pending card into view. The keyboard goes to the card itself, never
+ *  to a button, and only when nothing else on the page has it or with `force`
+ *  (the pill or Ctrl+K asked for the card). A user typing into another card's
+ *  feedback box is left alone without `force`. */
 export function revealConfirmCard(s, card, force = false) {
   if (!card || card.classList.contains("answered")) return;
-  const typing = document.activeElement;
-  if (!force && typing && typing !== document.body && s.feedEl.contains(typing)
-      && /^(TEXTAREA|INPUT)$/.test(typing.tagName)) return;
+  const at = document.activeElement;
+  const free = !at || at === document.body || !!at.closest(".confirm-card.answered");
+  if (!force && !free && s.feedEl.contains(at) && /^(TEXTAREA|INPUT)$/.test(at.tagName)) return;
   if (typeof card.scrollIntoView === "function") {
     card.scrollIntoView({ block: "nearest" });
   }
-  const first = card.querySelector(".buttons button");
-  if (first && !card.classList.contains("checks-card")) first.focus({ preventScroll: true });
+  s.feedShownAt = s.feedEl.scrollTop;
+  holdCards(s);
+  if (force || free) card.focus({ preventScroll: true });
 }
 
-function revealOldestPending() {
+/** Say in the page's hidden status line that a question waits; "" empties it. */
+function announceQuestion(title) {
+  const line = $("coder-announce");
+  if (line) line.replaceChildren(...(title ? [el("span", "", questionLabel(title))] : []));
+}
+
+function questionLabel(title) {
+  return `${t("coder.title.waiting")}: ${title}`;
+}
+
+/** The question that waits, of the session on screen before any other: its
+ *  `label` and `show()`, which goes to its card in the coder view; null when
+ *  none waits. */
+export function waitingQuestion() {
+  const sessions = [...coder.sessions.values()].filter((s) => !s.closed && pendingConfirms(s).length)
+    .sort((a, b) => (b.info.id === coder.activeId) - (a.info.id === coder.activeId));
+  if (!sessions.length) return null;
+  const s = sessions[0];
+  const { card, title } = pendingConfirms(s)[0];
+  return {
+    label: questionLabel(title.textContent),
+    show: () => {
+      activateSession(s.info.id);
+      revealConfirmCard(s, card, true);
+    },
+  };
+}
+
+/** Bring the oldest waiting question of the session on screen into view, with
+ *  the keyboard on its card when `force` is set or nothing else has it. */
+export function revealOldestPending(force = true) {
   const s = activeSession();
   const waiting = s ? pendingConfirms(s) : [];
-  if (waiting.length > 0) revealConfirmCard(s, waiting[0].card, true);
+  if (waiting.length > 0) revealConfirmCard(s, waiting[0].card, force);
 }
 
 document.addEventListener("click", (e) => {
@@ -582,8 +660,14 @@ export function registerSession(info, { replay }) {
 
 /* per-session feed helpers */
 
+/** Whether the feed of *s* follows its newest line. It stands still while a
+ *  question waits. */
+function feedFollows(s) {
+  return nearBottom(s.feedEl) && pendingConfirms(s).length === 0;
+}
+
 export function feedAppend(s, node) {
-  const stick = nearBottom(s.feedEl);
+  const stick = feedFollows(s);
   s.feedEl.appendChild(node);
   if (stick) s.feedEl.scrollTop = s.feedEl.scrollHeight;
 }
@@ -696,7 +780,7 @@ export function startAssistantBlock(s) {
 // and "reasoning" event handlers call this so a mid-stream re-render of one
 // channel never clobbers the other.
 function renderLiveBlock(s) {
-  const stick = nearBottom(s.feedEl);
+  const stick = feedFollows(s);
   // imageScope: a coder session is its own conversation, so a "load images
   // from this site" answer given in one must not carry into another.
   renderMarkdown(s.liveBody,
@@ -863,8 +947,20 @@ export function buildToolCard(ev) {
 export function resolveConfirmCard(s, confirmId, approved, timedOut, verdict, extendBy) {
   const entry = s.confirmCards.get(confirmId);
   if (!entry || entry.card.classList.contains("answered")) return;
+  const hadKeyboard = entry.card.contains(document.activeElement);
   entry.card.classList.add("answered");
   tickCoderBusyIndicator();
+  const next = pendingConfirms(s)[0];
+  if (next) {
+    holdCards(s);
+    if (s.info.id === coder.activeId) revealConfirmCard(s, next.card, hadKeyboard);
+  } else {
+    announceQuestion("");
+    // The feed follows again, unless the user moved it while the question waited.
+    if (s.feedFollowed && s.feedEl.scrollTop === s.feedShownAt) {
+      s.feedEl.scrollTop = s.feedEl.scrollHeight;
+    }
+  }
   entry.title.replaceChildren();
   entry.title.appendChild(iconEl(!timedOut && approved ? "check" : "close", "btn-ic"));
   if (entry.turnLimit) {
@@ -899,6 +995,16 @@ export function resolveConfirmCard(s, confirmId, approved, timedOut, verdict, ex
  *  another tab, timed out) toasts and resolves false, and the confirm_resolved
  *  event carries the real outcome. */
 async function postConfirmAnswer(s, confirmId, payload) {
+  const card = s.confirmCards.get(confirmId)?.card;
+  const controls = card ? card.querySelectorAll(".buttons button, .buttons input") : [];
+  if (card && card.contains(document.activeElement)) card.focus({ preventScroll: true });
+  for (const c of controls) c.disabled = true;
+  const taken = await _sendConfirmAnswer(s, confirmId, payload);
+  if (!taken) for (const c of controls) c.disabled = false;
+  return taken;
+}
+
+async function _sendConfirmAnswer(s, confirmId, payload) {
   try {
     const r = await fetch(`/api/coder/sessions/${s.info.id}/confirm`, {
       method: "POST",
@@ -914,6 +1020,17 @@ async function postConfirmAnswer(s, confirmId, payload) {
     toast(t("coder.confirm.answerFailed") + e.message, true);
     return false;
   }
+}
+
+/** Enter a new card in the session's questions: a group named by its title,
+ *  which can take the keyboard itself. */
+function registerCard(s, ev, entry) {
+  const { card, title } = entry;
+  title.id = `confirm-title-${ev.confirm_id}`;
+  card.tabIndex = -1;
+  card.setAttribute("role", "group");
+  card.setAttribute("aria-labelledby", title.id);
+  s.confirmCards.set(ev.confirm_id, { ...entry, tool: ev.tool, at: Date.now() });
 }
 
 /** The approval card for a plan (the agent's exit_plan_mode call): the plan as
@@ -938,13 +1055,11 @@ export function buildPlanCard(s, ev) {
   autorun.title = t("coder.plan.autorunTitle");
   const revise = el("button", "btn-secondary", t("coder.plan.reviseBtn"));
   const answer = async (approved, verdict) => {
-    for (const b of [approve, autorun, revise]) b.disabled = true;
     const ok = await postConfirmAnswer(s, ev.confirm_id, {
       approved, verdict,
       feedback: approved ? "" : feedback.value.trim(),
     });
     if (ok) resolveConfirmCard(s, ev.confirm_id, approved, false, verdict);
-    else for (const b of [approve, autorun, revise]) b.disabled = false;
   };
   approve.onclick = () => answer(true, "approve");
   autorun.onclick = () => answer(true, "autorun");
@@ -955,7 +1070,7 @@ export function buildPlanCard(s, ev) {
   buttons.appendChild(revise);
   inner.appendChild(buttons);
   card.appendChild(inner);
-  s.confirmCards.set(ev.confirm_id, { card, title, tool: ev.tool, plan: true, at: Date.now() });
+  registerCard(s, ev, { card, title, plan: true });
   return card;
 }
 
@@ -983,13 +1098,10 @@ export function buildTurnLimitCard(s, ev) {
   const extend = el("button", "btn-primary", t("coder.turnLimit.extendBtn"));
   const unlimited = el("button", "btn-secondary", t("coder.turnLimit.unlimitedBtn"));
   const stop = el("button", "btn-secondary", t("coder.turnLimit.stopBtn"));
-  const all = [extend, unlimited, stop, input];
   const answer = async (approved, extendBy) => {
-    for (const b of all) b.disabled = true;
     const payload = approved ? { approved, extend_by: extendBy } : { approved };
     const ok = await postConfirmAnswer(s, ev.confirm_id, payload);
     if (ok) resolveConfirmCard(s, ev.confirm_id, approved, false, null, extendBy);
-    else for (const b of all) b.disabled = false;
   };
   extend.onclick = () => {
     const raw = String(input.value).trim();
@@ -1008,13 +1120,13 @@ export function buildTurnLimitCard(s, ev) {
   buttons.appendChild(stop);
   inner.appendChild(buttons);
   card.appendChild(inner);
-  s.confirmCards.set(ev.confirm_id, { card, title, tool: ev.tool, turnLimit: true, at: Date.now() });
+  registerCard(s, ev, { card, title, turnLimit: true });
   return card;
 }
 
 /** The card asking whether the project's own checks (args.checks) may run.
- *  Neither button takes the focus by itself. The box that keeps the answer is
- *  offered only where it can be kept (args.can_remember). */
+ *  The box that keeps the answer is offered only where it can be kept
+ *  (args.can_remember). */
 export function buildChecksCard(s, ev) {
   const args = ev.args || {};
   const card = el("div", "confirm-card checks-card");
@@ -1031,10 +1143,8 @@ export function buildChecksCard(s, ev) {
   keepBox.type = "checkbox";
   keepBox.checked = !!args.can_remember;
   const answer = async (approved) => {
-    run.disabled = skip.disabled = true;
     const ok = await postConfirmAnswer(s, ev.confirm_id, { approved, remember: keepBox.checked });
     if (ok) resolveConfirmCard(s, ev.confirm_id, approved, false);
-    else run.disabled = skip.disabled = false;
   };
   run.onclick = () => answer(true);
   skip.onclick = () => answer(false);
@@ -1048,7 +1158,7 @@ export function buildChecksCard(s, ev) {
   }
   inner.appendChild(buttons);
   card.appendChild(inner);
-  s.confirmCards.set(ev.confirm_id, { card, title, tool: ev.tool, checks: true, at: Date.now() });
+  registerCard(s, ev, { card, title, checks: true });
   return card;
 }
 
@@ -1151,7 +1261,7 @@ export function buildConfirmCard(s, ev) {
   if (!ev.exact) buttons.appendChild(allowLabel);
   inner.appendChild(buttons);
   card.appendChild(inner);
-  s.confirmCards.set(ev.confirm_id, { card, title, tool: ev.tool, at: Date.now() });
+  registerCard(s, ev, { card, title });
   return card;
 }
 
@@ -1278,11 +1388,16 @@ export function handleCoderEvent(s, ev) {
     }
     case "confirm_request": {
       flushAssistantBlock(s);
+      const first = pendingConfirms(s).length === 0;
+      if (first) s.feedFollowed = s.feedEl.clientHeight > 0 && nearBottom(s.feedEl);
       const card = buildConfirmCard(s, ev);
       feedAppend(s, card);
+      holdCard(card);
       tickCoderBusyIndicator();
       setTimeout(() => {
-        if (s.info.id === coder.activeId) revealConfirmCard(s, card);
+        if (card.classList.contains("answered")) return;
+        announceQuestion(card.querySelector(".title").textContent);
+        if (first && s.info.id === coder.activeId) revealConfirmCard(s, card);
       }, 0);
       break;
     }
@@ -1298,7 +1413,9 @@ export function handleCoderEvent(s, ev) {
       if (s.jobPortCards.has(ev.job_id)) break;
       s.jobPortCards.add(ev.job_id);
       flushAssistantBlock(s);
-      feedAppend(s, buildJobPortCard(s, ev));
+      const card = buildJobPortCard(s, ev);
+      feedAppend(s, card);
+      holdCard(card);
       break;
     }
     case "plan_mode": {
@@ -1360,7 +1477,9 @@ export function handleCoderEvent(s, ev) {
     }
     case "replay_done": {
       flushAssistantBlock(s);
-      s.feedEl.scrollTop = s.feedEl.scrollHeight;
+      const [waiting] = pendingConfirms(s);
+      if (!waiting) s.feedEl.scrollTop = s.feedEl.scrollHeight;
+      else if (s.info.id === coder.activeId) revealConfirmCard(s, waiting.card);
       break;
     }
     case "final": {

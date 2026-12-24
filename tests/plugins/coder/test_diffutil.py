@@ -61,9 +61,14 @@ class TestComputeToolDiff:
             "edit_file", {"path": "a.py", "old": "nomatch", "new": "y"}, "x = 1\n")
         assert diff is None
 
-    def test_patch_file_returns_diff_verbatim(self):
+    def test_patch_file_diff_is_headed_with_the_path_of_the_call(self):
         raw = "--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-old\n+new\n"
-        assert compute_tool_diff("patch_file", {"diff": raw}, "") == raw
+        assert compute_tool_diff("patch_file", {"path": "y.py", "diff": raw}, "old\n") == (
+            raw.replace("x.py", "y.py"))
+
+    def test_patch_file_that_does_not_apply_returns_none(self):
+        raw = "@@ -1 +1 @@\n-old\n+new\n"
+        assert compute_tool_diff("patch_file", {"path": "y.py", "diff": raw}, "else\n") is None
 
     def test_patch_file_empty_diff_returns_none(self):
         assert compute_tool_diff("patch_file", {"diff": ""}, "") is None
