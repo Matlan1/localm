@@ -23,7 +23,7 @@ async function page(lang = "en", may = ALL, network_bind = false) {
   const { window } = loadApp();
   window.fetch = (url) => Promise.resolve({ ok: true, status: 200, text: async () => "",
     json: async () => LANGS[(/i18n\/(\w+)\.json/.exec(String(url)) || [])[1]] || {} });
-  await runScript(window, `window.__p = { applyLanguage, checkText, jobStatusWord, keepReason, pageText, failureText, updateText, REMEDIES, setRights, toast, showInlineError,
+  await runScript(window, `window.__p = { applyLanguage, checkText, jobStatusWord, keepReason, pageText, failureText, partsText, updateText, REMEDIES, setRights, toast, showInlineError,
     streamJob, pageInferenceError, t };`);
   if (lang !== "en") await window.__p.applyLanguage(lang);
   window.__p.setRights({ may, network_bind });
@@ -163,6 +163,27 @@ for (const lang of Object.keys(LANGS)) {
     assert.equal(p.updateText(`${route}OSError: [Errno 28] x`), `${p.t("why.backHalfHelp")}: OSError: [Errno 28] x`);
   });
 }
+
+const COMMAND_OF = (backend) => `localm setup-llama --backend ${backend} --force`;
+const NOTES = [
+  ["the venv does not have the dependencies localm 0.3.7 needs: av missing (wants >=12), Pillow 9.0 (wants >=10,<12) (and 3 more)",
+    "Pakete, die LocaLM 0.3.7 braucht, fehlen oder haben die falsche Version: av fehlt (nötig: >=12), Pillow 9.0 (nötig: >=10,<12), 3 weitere"],
+  ["the stable-diffusion.cpp image runtime is a-1, but localm 0.3.7 pins a-2", "stable-diffusion.cpp hat die Version a-1, zu LocaLM 0.3.7 gehört a-2."],
+  ["kept your own uv 0.1 (D:\\a b\\uv.exe); this release pins uv 0.2", "Ihr eigenes uv 0.1 wurde behalten (D:\\a b\\uv.exe). Zu diesem Release gehört uv 0.2."],
+  ["the components were not updated: close python.exe (pid 12), then start localm again",
+    "Es wurde nichts aktualisiert: Schließen Sie python.exe (pid 12) und starten Sie LocaLM dann neu."],
+  ["The update to 0.3.8 failed and was undone: x. localm 0.3.7 runs.", "Die Aktualisierung auf 0.3.8 wurde rückgängig gemacht: x. LocaLM 0.3.7 ist da wie vorher."],
+];
+
+test("the card on the installed parts says what differs and what the last update did", async () => {
+  const { __p: p } = await page("de");
+  for (const [written, said] of NOTES) assert.equal(p.partsText(written), said);
+  const choose = p.t("remedy.runtimeBackend", { backend: "vulkan" });
+  assert.equal(p.partsText(`kept the vulkan runtime b1: this release's b2 did not work here (x). To try it again: ${COMMAND_OF("vulkan")}`),
+    `Die Laufzeit vulkan b1 wurde behalten. Die neuere, b2, funktionierte hier nicht (x). ${choose}`);
+  const away = `kept the cuda runtime b1: no graphics card it can use is in this PC now. When the card is back: ${COMMAND_OF("cuda")}`;
+  assert.equal(p.partsText(away), p.pageText(away), "this line has its own words");
+});
 
 const SAID = [
   ["CUDA did not load here. Fix the cause and retry with: localm setup-llama --backend cuda --force - or provide your own build with --from <build dir>. See docs/gpu-setup.md.",
