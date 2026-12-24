@@ -140,12 +140,15 @@ also in a folder you added with all its key files.
 
 Archives (`.zip`, `.tar` and the like) follow the same rule: naming an archive
 does not name the key files inside it. They are listed with the archive, and
-adding them reads the archive again. localm does not keep an uploaded archive, so
+adding them leaves what is already indexed from it as it is. Ones in a folder of the
+archive that localm skips (`.config`, `node_modules`) are not listed. localm does not keep an uploaded archive, so
 its key files are added by uploading it again with `key_files`.
 
 Only the owner can add such files. Any other API key is refused one it names, and
-never gets one out of a folder or an archive; an archive you added key files from
-is left as it is by other keys. What another key uploads itself goes in whole.
+never gets one out of a folder or an archive, and its adds, repairs and re-syncs
+leave your key files and the archives you added some from as they are. It can still
+remove a document, as it can any other in the collection. What another key uploads
+itself goes in whole.
 
 Only you can search them: a search with any other key, and so a chat that uses the
 collection with that key, leaves out your key files and every archive that holds
@@ -162,15 +165,16 @@ What counts, by name (a `.gz`, `.bz2` or `.xz` at the end does not matter):
 - the endings `.pem`, `.key`, `.crt`, `.cer`, `.der`, `.p7b`, `.p7c`, `.p8`,
   `.p12`, `.pfx`, `.pk8`, `.pkcs12`, `.ppk`, `.pvk`, `.jks`, `.jceks`, `.bks`,
   `.keystore`, `.truststore`, `.gpg`, `.kdb`, `.kdbx`, `.ovpn`, `.token`,
-  `.tfstate` and `.tfvars`; `.asc` when the file is a PGP file and not AsciiDoc
-- `.netrc`, `.pgpass`, `.htpasswd`, `.git-credentials`, `.npmrc`, `.pypirc`,
+  `.tfstate`, `.tfstate.backup`, `.tfvars` and `.tfvars.json`; `.asc` when the
+  file is a PGP file and not AsciiDoc
+- `.netrc`, `_netrc`, `.pgpass`, `.htpasswd`, `.git-credentials`, `.npmrc`, `.pypirc`,
   `.dockercfg`, `.s3cfg`, `.boto`, `.envrc`, `auth.json`, `client_secret*.json`,
   `service-account*.json`
 - a file called nothing but `password`, `passwords`, `passwd`, `secret`,
   `secrets`, `credential`, `credentials` or `kubeconfig`, or in German, Spanish
   or French `Passwort`, `Passwörter`, `Kennwort`, `Kennwörter`, `Zugangsdaten`,
   `contraseña`, `contraseñas`, `credenciales`, `mot de passe`, `mots de passe`,
-  `identifiants`, without an ending or as `.txt`, `.csv`, `.json`, `.yaml`,
+  `identifiants` (also without the accents and umlauts), without an ending or as `.txt`, `.csv`, `.json`, `.yaml`,
   `.yml`, `.toml`, `.ini`, `.cfg`, `.conf` or `.xml`. `secrets.md` is a document.
 
 Only the name decides: a password inside `notes.txt` is not recognised. What a
