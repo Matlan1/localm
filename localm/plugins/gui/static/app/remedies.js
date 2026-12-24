@@ -41,7 +41,7 @@ export const REMEDIES = {
     { "to": "said.runtimeCardBack", "may": "settings", "says": [
       "When the card is back: localm setup-llama --backend {backend} --force"] },
     { "to": "", "says": [
-      "For the card that is here: localm setup-llama --backend {backend} --force"] },
+      " For the card that is here: localm setup-llama --backend {backend} --force"] },
     { "to": "remedy.newestBuild", "may": "settings", "says": [
       "; update localm for a newer runtime, or try upstream's newest release with localm setup-llama --tag {tag} (which localm has not tested)"] },
     { "to": "remedy.runtimeInstall", "may": "settings", "says": [
