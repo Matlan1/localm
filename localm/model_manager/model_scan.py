@@ -924,6 +924,34 @@ def names_to_scan_again(name: str) -> list:
     raise ValueError(f"localm has no scan for the kind of model {name} is")
 
 
+def _stored(registry: dict, names: list, path: Path) -> Optional[dict]:
+    """The stored result of the file *path* with the registered *names*: a current one before
+    an ``outdated`` one, then one with findings before the others."""
+    results = [r for n in names if (r := stored_result(registry.get(n), path)) is not None]
+    return min(results, default=None, key=lambda r: (bool(r.get("outdated")), r["verdict"] != VERDICT_FINDINGS))
+
+
+def _with_acknowledgement(registry: dict, names: list, path: Path, rec: dict) -> dict:
+    """*rec* with ``"acknowledged"`` (when) if the user acknowledged its findings under one of
+    *names*."""
+    for n in names:
+        if (ack := acknowledgement(registry.get(n), path, rec)) is not None:
+            return {**rec, "acknowledged": ack.get("at")}
+    return rec
+
+
+def _keep_findings(rec: dict, old: dict) -> dict:
+    """The result *rec* of a scan that could not check everything, with the findings of *old*
+    that it lacks."""
+    own = [(f["code"], f["message"]) for f in rec["findings"]]
+    lacks = [f for f in old["findings"] if (f["code"], f["message"]) not in own]
+    findings = lacks + rec["findings"]
+    more = max(old["finding_count"] - len(old["findings"]), rec["finding_count"] - len(rec["findings"]))
+    return {**rec, "verdict": VERDICT_FINDINGS, "findings": findings[:_STORED_FINDINGS],
+            "severity": SEVERITY_HIGH if SEVERITY_HIGH in (rec["severity"], old["severity"]) else SEVERITY_MEDIUM,
+            "finding_count": len(findings) + more, "codes": sorted(_record_codes(rec) | _record_codes(old))}
+
+
 def scan_registered(names: Optional[Iterable[str]] = None, *,
                     use_stored: bool = True, only_stored: bool = False,
                     on_result: Optional[Callable[[str, Path, ScanReport | None, dict], None]] = None,
@@ -945,7 +973,7 @@ def scan_registered(names: Optional[Iterable[str]] = None, *,
     (``acknowledgement``) carries ``"acknowledged"`` (when) in what is passed and
     returned, never in what is stored. Entries whose path is missing or not scannable are
     skipped. While a path is read, a stored result with findings stays in place, and its
-    findings stay when the new scan could not check everything and found nothing. A
+    findings stay when the new scan of the unchanged files could not check everything. A
     failure to store a result is logged at WARNING and the result is still returned."""
     from localm.config import load_registry
     reg = load_registry()
@@ -954,26 +982,27 @@ def scan_registered(names: Optional[Iterable[str]] = None, *,
     for index, (p, entry_names) in enumerate(files, 1):
         rec = None
         report = None
+        if only_stored:
+            out.append((entry_names, p, _with_acknowledgement(reg, entry_names, p, _stored(reg, entry_names, p) or {})))
+            continue
         if use_stored:
             for n in entry_names:
                 rec = stored_result(reg.get(n), p)
-                if rec is not None and (only_stored or not rec.get("outdated")):
+                if rec is not None and not rec.get("outdated"):
                     break
                 rec = None
-            if rec is not None and not only_stored and (bare := [n for n in entry_names if stored_result(reg.get(n), p) is None]):
+            if rec is not None and (bare := [n for n in entry_names if stored_result(reg.get(n), p) is None]):
                 _store_or_warn(bare, reg, rec)
-        if only_stored and rec is None:
-            out.append((entry_names, p, {}))
-            continue
-        if rec is not None and not only_stored and _ask_loader_again(rec, p):
+        if rec is not None and _ask_loader_again(rec, p):
             old, rec = rec, _with_loader_asked(rec, p)
             rec = _store_instead(entry_names, p, old, rec) if stamp_current(p, rec["stamp"]) else None
         if rec is None:
             before = file_stamp(p)
-            found = next((r for n in entry_names if (r := stored_result(reg.get(n), p)) is not None
-                          and r["verdict"] == VERDICT_FINDINGS), None)
+            old = _stored(reg, entry_names, p)
+            if old is not None and old["verdict"] != VERDICT_FINDINGS:
+                old = None
             try:
-                if found is None:
+                if old is None:
                     _store(entry_names, reg, pending_record(before))
             except Exception:  # noqa: BLE001 - the scan still runs; the store failure is logged.
                 logger.warning("could not mark the integrity scan of %s as started",
@@ -984,17 +1013,13 @@ def scan_registered(names: Optional[Iterable[str]] = None, *,
 
             report = scan_model_path(p, progress=_step)
             if not stamp_current(p, before):
+                old = None
                 report.incomplete.append("the file changed while it was scanned; scan it again")
-            if found is not None and not found.get("outdated") and report.incomplete and not report.findings:
-                report.findings += [Finding(f["code"], f.get("severity") or SEVERITY_HIGH, f["message"])
-                                    for f in found["findings"]]
             rec = result_record(report, before)
+            if old is not None and report.incomplete:
+                rec = _keep_findings(rec, old)
             _store_or_warn(entry_names, reg, rec)
-        for n in entry_names:
-            ack = acknowledgement(reg.get(n), p, rec)
-            if ack is not None:
-                rec = {**rec, "acknowledged": ack.get("at")}
-                break
+        rec = _with_acknowledgement(reg, entry_names, p, rec)
         if on_result is not None:
             on_result(entry_names[0], p, report, rec)
         out.append((entry_names, p, rec))

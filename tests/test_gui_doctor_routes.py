@@ -575,15 +575,29 @@ def test_who_may_not_list_models_gets_no_list_of_them_from_either_half(app, home
 #  One model scanned again                                                    #
 # --------------------------------------------------------------------------- #
 
-def test_the_model_to_scan_again_reaches_the_scan_and_the_page(app, tmp_path, stub_run):
+def test_the_model_to_scan_again_reaches_the_scan(app, tmp_path, stub_run):
     _planted(tmp_path, "one", "two")
     stub_run(_made_scan())
     with TestClient(app) as client:
         assert client.post("/api/doctor/run", json={**_SCAN_ONLY, "scan_again": "two"}).status_code == 200
-        assert _wait_for_scan(client)["model_scan"]["again"] == "two"
+        _wait_for_scan(client)
         assert client.post("/api/doctor/run", json=_SCAN_ONLY).status_code == 200
-        assert _wait_for_scan(client)["model_scan"]["again"] is None
+        _wait_for_scan(client)
     assert stub_run.scan_again_seen == ["two", ""]
+
+
+def test_the_line_of_the_model_scanned_again_is_marked_also_after_it_was_renamed(app, tmp_path, loader_accepts):
+    _planted(tmp_path, "m")
+    _planted(tmp_path, "other", file="other.gguf")
+    report = d.build_report([d.check_model_integrity(again="m")])
+
+    def _marks():
+        return {line["page"]["names"][0]: line["page"]["again"]
+                for line in _show(client, app, report)["checks"][0]["findings"] if line["page"].get("names")}
+    with TestClient(app) as client:
+        assert _marks() == {"m": True, "other": False}
+        assert client.post("/api/models/rename", json={"model": "m", "new_name": "now"}).status_code == 200
+        assert _marks() == {"now": True, "other": False}
 
 
 @pytest.mark.parametrize("sent, status, says", [

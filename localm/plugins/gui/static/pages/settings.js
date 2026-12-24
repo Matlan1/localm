@@ -4378,14 +4378,15 @@ function paintScanButtons() {
   for (const b of document.querySelectorAll(".doctor-scan-actions button")) {
     const busy = _scanBusy.has(b.dataset.key);
     b.disabled = busy || (b.dataset.busy ? _doctorRuns.any : _doctorRuns.scan);
-    if (b.dataset.busy) b.textContent = busy ? b.dataset.busy : b.dataset.label;
+    if (!b.dataset.busy) continue;
+    b.textContent = busy ? b.dataset.busy : b.dataset.label;
+    b.setAttribute("aria-label", `${b.textContent}: ${b.dataset.model}`);
   }
 }
 
 /** The elements under a line of the model scan: its advice, buttons and box. *page* is the
- *  line's Finding.page, *may* says what the caller has the right to, *again* names the model
- *  that was scanned again. */
-function scanLineParts(page, may, again) {
+ *  line's Finding.page, *may* says what the caller has the right to. */
+function scanLineParts(page, may) {
   const look = _SCAN_LINES[page.kind] || {};
   const names = page.names || [];
   // A screen reader hears which model a button or a box belongs to.
@@ -4403,7 +4404,7 @@ function scanLineParts(page, may, again) {
     parts.push(done);
   } else {
     if (look.advice) {
-      parts.push(said(page.kind === "incomplete" && names.includes(again)
+      parts.push(said(page.kind === "incomplete" && page.again
         ? "settings.diagnostics.scanAgainIncomplete" : look.advice));
       parts[0].classList.add("doctor-scan-advice");
     }
@@ -4412,7 +4413,7 @@ function scanLineParts(page, may, again) {
       const button = label(el("button", "btn-secondary", t(b.label)), t(b.label));
       button.type = "button";
       const key = button.dataset.key = JSON.stringify([b.label, names]);
-      if (b.busy) Object.assign(button.dataset, { label: t(b.label), busy: t(b.busy) });
+      if (b.busy) Object.assign(button.dataset, { label: t(b.label), busy: t(b.busy), model: names[0] });
       button.onclick = async () => {
         if (_scanBusy.has(key)) return;
         _scanBusy.add(key);
@@ -4456,8 +4457,8 @@ function scanLineParts(page, may, again) {
 
 /** One check as a row: name + status pill, its sentence, and any extra lines
  *  the check produced (an ABI mismatch lists the fields that differ). *may*: see
- *  scanLineParts, *again* too. */
-function renderDoctorCheck(check, may, again) {
+ *  scanLineParts. */
+function renderDoctorCheck(check, may) {
   const box = el("div", "doctor-check");
   const head = el("div", "job-head");
   head.appendChild(el("span", "job-name", check.label));
@@ -4487,7 +4488,7 @@ function renderDoctorCheck(check, may, again) {
       box.appendChild(el("div", "doctor-check-hint" + sign(f), words(f)));
     }
     if (f.page) {
-      box.append(...scanLineParts(f.page, may, again));
+      box.append(...scanLineParts(f.page, may));
       // Tells the fold-out of this line apart from the others, in every language.
       if (box.lastChild.tagName === "DETAILS") box.lastChild.dataset.line = f.text;
     }
@@ -4560,7 +4561,6 @@ function renderDoctorPart(part, body) {
   if (!list) return;
   const report = body.report;
   const covers = body.covers || [];
-  const again = body.running || !report || report.verdict === "error" ? null : body.again;
 
   if (status) {
     status.hidden = false;
@@ -4574,9 +4574,11 @@ function renderDoctorPart(part, body) {
         { error: report.error || t("settings.diagnostics.noReasonReported") }));
     } else {
       const checks = report.checks || [];
-      const named = checks.some((c) => (c.findings || []).some((f) => ((f.page || {}).names || []).includes(again)));
-      const said = again && t(named ? "settings.diagnostics.scanAgainDone" : "settings.diagnostics.scanAgainClean", { name: again });
-      status.textContent = !said ? part.finished(checks) : named ? `${said} ${part.finished(checks)}` : said;
+      // The line of the model that was scanned again.
+      const again = checks.flatMap((c) => c.findings || []).map((f) => f.page || {}).find((page) => page.again);
+      const name = again && again.names[0];
+      status.textContent = again && again.kind === "clean" ? t("settings.diagnostics.scanAgainClean", { name })
+        : (again ? t("settings.diagnostics.scanAgainDone", { name }) + " " : "") + part.finished(checks);
     }
   }
 
@@ -4596,12 +4598,12 @@ function renderDoctorPart(part, body) {
                               summary: placeholder(i), findings: [] }));
   // The rows stay as they are while they say the same, so an open box, its scroll position
   // and the keyboard focus outlive the poll.
-  const shown = JSON.stringify([document.documentElement.lang, body.may, again, rows]);
+  const shown = JSON.stringify([document.documentElement.lang, body.may, rows]);
   if (list.dataset.shown !== shown) {
     list.dataset.shown = shown;
     const open = [...list.querySelectorAll("details[open]")].map((box) => box.dataset.line);
     list.replaceChildren(el("div", "sub doctor-earlier", t("settings.diagnostics.scanEarlier")),
-      ...rows.map((c) => renderDoctorCheck(c, body.may, again)));
+      ...rows.map((c) => renderDoctorCheck(c, body.may)));
     for (const box of list.querySelectorAll("details")) box.open = open.includes(box.dataset.line);
   }
   // A scan that runs or could not be made leaves the result of the one before it.
@@ -4701,8 +4703,11 @@ async function _startDoctorRun(part, again) {
   return made && made.verdict !== "error" ? "" : status.textContent;
 }
 window.scanModelAgain = (name) => _startDoctorRun(_DOCTOR_PARTS.scan, name);
-/** The model scan that this page waits for, or null. */
-window.modelScanUnderWay = () => (_doctorRuns.scan ? _doctorPolling : null);
+/** The model scan that runs, wherever it was started, as {ended}: a promise for its end; else null. */
+window.modelScanUnderWay = async () => {
+  if (!_doctorPolling) await refreshDiagnosticsCard();
+  return _doctorRuns.scan && _doctorPolling ? { ended: _doctorPolling } : null;
+};
 
 /** Start the self-checks; the models are not scanned. */
 export async function runDiagnostics() {

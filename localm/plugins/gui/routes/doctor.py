@@ -68,7 +68,7 @@ def _blank_state() -> dict:
     NOT persisted across a restart: a diagnostic is a statement about this
     machine at the moment it ran."""
     return {"job_id": None, "started_at": None, "finished_at": None,
-            "progress": None, "report": None, "scan_models": False, "again": None}
+            "progress": None, "report": None, "scan_models": False}
 
 
 def _view(st: dict, running: bool, keys: tuple) -> dict:
@@ -85,8 +85,6 @@ def _view(st: dict, running: bool, keys: tuple) -> dict:
         "progress": st["progress"] if running else None,
         # Of a model scan: the last one that was made, until a new one is.
         "report": st["report"],
-        # The model that this scan was asked to read anew.
-        "again": st.get("again"),
         "covers": [{"key": k, "label": labels[k]} for k in keys],
     }
 
@@ -148,7 +146,7 @@ def _since_the_scan(model: dict, registry: dict) -> tuple[list, bool]:
 def _page_of(line: dict, registry: Optional[dict], lists: bool) -> dict:
     """What the page shows for the *line* of a model scan: its ``Finding.page`` with the names a
     model has now and what was done to it since (``done``: ``removed``, ``kept`` or ""; not
-    known without a *registry*). Without *lists* its lists of names are left out."""
+    known without a *registry*), and whether the scan was one of this model again (``again``). Without *lists* its lists of names are left out."""
     page: dict[str, Any] = {k: v for k, v in line["page"].items() if k != "model"}
     page["text"] = page.get("text") or line["text"]
     if page["kind"] == diagnostics.SCAN_FAILED:
@@ -157,6 +155,7 @@ def _page_of(line: dict, registry: Optional[dict], lists: bool) -> dict:
         now, kept = _since_the_scan(model, registry) if registry is not None else (model["names"], False)
         page["names"] = now or model["names"]
         page["text"] = f"model {', '.join(page['names'])}: {page['text']}"
+        page["again"] = bool(model.get("again"))
         page["done"] = "removed" if not now else "kept" if kept and page["kind"] in ("problem", "check") else ""
     if not lists:
         page["box"] = [{"text": entry["text"]} for entry in page.get("box") or [] if entry.get("text")]
@@ -277,7 +276,6 @@ def register(app: FastAPI, ctx) -> None:
         state = _blank_state()
         state["started_at"] = time.time()
         state["scan_models"] = scan_models
-        state["again"] = again
         before = None
         if self_checks:
             request.app.state.diagnostics_run = state

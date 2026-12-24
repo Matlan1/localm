@@ -1023,7 +1023,8 @@ def check_model_integrity(on_progress: Optional[Callable] = None, again: str = "
     those checked only in part; information lines saying which checks those did not
     get, and which registered models are of a kind the scan does not cover.
     *on_progress* is ``scan_registered``'s. With *again*, the name of a model, only that one is
-    read, anew under every name of its file; the others are shown by their stored results.
+    read, anew under every name of its file; the others are shown by their stored results. Its
+    line says ``again`` in the ``model`` of its page, and it has one when nothing was found, too.
 
     NOT part of ``CHECK_KEYS``: it reads every registered model, so it runs only
     when a caller asks for it (``localm doctor --scan-models``, the GUI's
@@ -1031,9 +1032,14 @@ def check_model_integrity(on_progress: Optional[Callable] = None, again: str = "
     try:
         from localm.config import load_registry
         from localm.model_manager import model_scan
+        rows = []
         if again:
-            model_scan.scan_registered(model_scan.names_to_scan_again(again), use_stored=False, on_progress=on_progress)
-        rows = model_scan.scan_registered(use_stored=True, only_stored=bool(again), on_progress=on_progress)
+            rows = model_scan.scan_registered(
+                model_scan.names_to_scan_again(again), use_stored=False, on_progress=on_progress)
+        read = {name for names, _path, _rec in rows for name in names}
+        rows += [row for row in model_scan.scan_registered(
+            use_stored=True, only_stored=bool(again), on_progress=on_progress) if not read & set(row[0])]
+        rows.sort(key=lambda row: row[0][0])
         registry = load_registry()
         uncovered = model_scan.not_covered()
         missing = model_scan.not_found()
@@ -1048,6 +1054,7 @@ def check_model_integrity(on_progress: Optional[Callable] = None, again: str = "
     kept: list = []
     partly: list = []
     unread: list = []
+    clean: list = []
     ok = 0
     for names, path, rec in rows:
         if not rec:
@@ -1057,7 +1064,8 @@ def check_model_integrity(on_progress: Optional[Callable] = None, again: str = "
         verdict = rec.get("verdict")
         count = rec.get("finding_count", 1)
         model = {"names": list(names), "path": str(path),
-                 "ids": [e["id"] for n in names if isinstance(e := registry.get(n), dict) and e.get("id")]}
+                 "ids": [e["id"] for n in names if isinstance(e := registry.get(n), dict) and e.get("id")],
+                 **({"again": True} if read & set(names) else {})}
         found = [f.get("message", "") for f in
                  sorted(rec.get("findings") or [], key=lambda f: f.get("severity") != "high")]
         whole = (found + ([f"and {count - len(found)} more"] if count > len(found) else [])
@@ -1088,6 +1096,9 @@ def check_model_integrity(on_progress: Optional[Callable] = None, again: str = "
                 page=_page("incomplete", model, text + why, shown if why != "; ".join(shown) else [])))
         else:
             ok += 1
+            if "again" in model:
+                text = "nothing found" + (", checked only in part" if verdict == "partial" else "")
+                clean.append(Finding(OK, f"model {label}: {text}", page=_page("clean", model, text, [])))
             if verdict == "partial":
                 partly.append((names[0], _skipped_checks(names, path, rec)))
     if missing:
@@ -1098,7 +1109,7 @@ def check_model_integrity(on_progress: Optional[Callable] = None, again: str = "
         warned.append(Finding(WARN, f"{text}: {', '.join(unread)}", page=_page_names("models", text, unread)))
     others = bool(failed or warned or kept)
     warned += _runtime_not_asked(partly)
-    findings = failed + warned + kept
+    findings = failed + warned + kept + clean
     if ok:
         findings.append(Finding(OK, _nothing_found(ok, len(partly), others)
                                 + ("" if failed or warned or _can_be_helped(partly) else " Nothing to do.")))
