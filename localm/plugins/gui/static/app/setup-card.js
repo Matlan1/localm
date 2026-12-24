@@ -143,8 +143,8 @@ async function _post(body) {
 /** What a restart ends now, as text; "" for nothing. */
 function _ends() {
   const { replies, coder, jobs } = _state.ends || {};
-  return _list([["replies", replies], ["coder", coder], ["jobs", jobs]].filter(([, n]) => n)
-    .map(([what, n]) => tn(`setupCard.ends.${what}`, n)));
+  return [["replies", replies], ["coder", coder], ["jobs", jobs]].filter(([, n]) => n)
+    .map(([what, n]) => tn(`setupCard.ends.${what}`, n)).join(", ");
 }
 
 async function _restart() {

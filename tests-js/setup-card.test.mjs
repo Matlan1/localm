@@ -101,7 +101,7 @@ test("a restart names what it ends and asks first", async () => {
   Object.defineProperty(p.w, "onServerUnreachable", { value: (o) => waits.push(o) });
   await p.press("Restart now");
   const modal = p.w.document.getElementById("modal");
-  assert.match(modal.textContent, /This ends what is running now: a reply, a coding task,? and 2 jobs\./);
+  assert.match(modal.textContent, /This ends what is running now: a reply, a coding task, 2 jobs\./);
   assert.deepEqual(p.posts, []);
   await p.press("Restart now", modal);
   assert.deepEqual(p.posts, [{ restart: true }]);
