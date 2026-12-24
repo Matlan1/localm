@@ -3762,6 +3762,7 @@ class _LoopMixin:
         if state == FAILED:
             said = f"tests failed: {why}"
             self._last_test_run = {"state": "failed", "detail": why}
+            self._last_test_run_at = time.time()
         self._verify_unproven = f"`{label}` exited 0, but {said}"
         self._checked_untested |= self._unverified_writes
         self._unverified_writes.clear()
@@ -3856,6 +3857,7 @@ class _LoopMixin:
         if outcome.state == "passed" and not any(
                 state == "failed" for state in tests.state.values()):
             self._last_test_run = {"state": "passed", "detail": ""}
+            self._last_test_run_at = time.time()
             self._writes_were_tested()
         if outcome.state == "unfinished":
             st.session_tests_settled = True

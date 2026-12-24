@@ -54,6 +54,8 @@ class ToolResult:
     test_output: str = field(default="", repr=False, compare=False)
     # check_shell_job only: the command of a finished job that runs tests.
     test_command: str = ""
+    # Its start (time.time()), 0 for any other result.
+    test_started: float = 0.0
     # web_search only: who answered and who got the search words
     # (SearchNotice.to_dict), for the session's window.
     notice: dict | None = None

@@ -159,7 +159,9 @@ def _shell_test_run(call: RunnerCall, code: str, text: str, cwd) -> Optional[dic
     """:func:`read_test_run` for the test run *call* of a shell command that
     ended with exit *code* and printed *text*. The exit code counts when it is
     the runner's, else the result lines in *text*; of several test runs only a
-    failure."""
+    failure. A run with an option that runs no test says nothing."""
+    if call.asks_only:
+        return None
     if call.own_exit:
         if code == "0":
             return {"state": "passed", "detail": ""}
@@ -412,6 +414,7 @@ class _ExecutionMixin:
         _session_tests: Any
         _last_test_run: Optional[dict]
         _last_test_runner: str
+        _last_test_run_at: float
         _test_jobs_read: set[str]
         language_context: Any
         def _build_messages(self) -> list[dict]: ...
@@ -2670,8 +2673,10 @@ class _ExecutionMixin:
         """Record the test run *call* was, if any (``read_test_run``): as the
         last test run and in the run's own tests. A run that does not count
         leaves a last run that failed and counts in place, unless it passed with
-        the same runner. A finished background job is taken in once, not in the
-        run's own tests, and never replaces a last run by a passed one."""
+        the same runner and its result line says so; without that line a passed
+        one is not taken into the run's own tests. A finished background job is
+        taken in once and not in the run's own tests. It becomes the last run
+        when there is none, or when it failed and started after that one."""
         if call.name not in ("run_tests", "run_shell", "check_shell_job"):
             return
         command = str(call.args.get("command", ""))
@@ -2691,16 +2696,18 @@ class _ExecutionMixin:
             text = f"{label.group(0)}\n{text}"
         counts = call.name == "run_tests" or (
             call.name == "run_shell" and typed is not None and typed.plain)
+        proven = run["state"] == "passed" and (counts or verdict(text) == PASSED)
         last = self._last_test_run
         holds = last and last["state"] == "failed" and last.get("counts", True)
         if call.name == "check_shell_job":
-            taken = not last or (run["state"] == "failed" and not holds)
+            taken = not last or (run["state"] == "failed" and not holds
+                                 and result.test_started > self._last_test_run_at)
         else:
-            taken = (counts or not holds
-                     or (run["state"] == "passed" and runner == self._last_test_runner))
+            taken = counts or not holds or (proven and runner == self._last_test_runner)
         if taken:
             self._last_test_run, self._last_test_runner = run, runner
-        if call.name != "check_shell_job":
+            self._last_test_run_at = time.time()
+        if call.name != "check_shell_job" and (proven or run["state"] != "passed"):
             self._session_tests.record(call.name, call.args, run, text)
 
     def _post_tool_success(self, call: ToolCall, result: ToolResult,

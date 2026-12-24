@@ -85,10 +85,43 @@ def test_other_commands_are_no_test_run(command):
     assert not runs_tests(command)
 
 
-def test_a_runner_after_an_unknown_program_may_be_a_test_run():
-    assert may_run_tests("mytool --fast pytest -q") and not runs_tests("mytool --fast pytest -q")
-    for command in ("pip install pytest", "echo pytest", "git commit -m 'run pytest'", "ls"):
-        assert not may_run_tests(command)
+@pytest.mark.parametrize("command", [
+    'bash -c "cd api && pytest -q"', 'cmd /c "cd api && pytest -q"', 'ssh host "cd a && pytest -q"',
+    'wsl bash -lc "cd a && pytest -q"', 'docker compose exec web sh -c "cd /app && pytest -q"',
+    'mvn -Dargs="a>b" test'])
+def test_a_run_in_a_quoted_command_is_plain(command):
+    call = runner_call(command)
+    assert call is not None and call.own_exit and call.plain
+
+
+@pytest.mark.parametrize("command", [
+    'bash -c "pytest -q | tail -5"', 'cmd /c "pytest a.py || echo no"',
+    'bash -c "pytest a.py; pytest b.py"'])
+def test_the_exit_code_of_an_inner_command_is_not_the_runners(command):
+    assert runs_tests(command) and not is_test_command(command)
+
+
+@pytest.mark.parametrize("command", [
+    "make -C tests all", "make -n test", "make --dry-run test", "make -f test install"])
+def test_make_without_a_test_target_is_no_test_run(command):
+    assert not runs_tests(command)
+
+
+def test_what_may_be_a_test_run():
+    for command in ("mytool --fast pytest -q", "pytest-3 -q", "./run-pytest.sh", "make unittests",
+                    "find . -name 'test_*.py' -exec python -m pytest {} +", "git bisect run pytest"):
+        assert may_run_tests(command), command
+    for command in ("pip install pytest", "echo pytest", "git commit -m 'run pytest'", "ls",
+                    "pytest --version", "uv run pytest --collect-only"):
+        assert not may_run_tests(command), command
+
+
+@pytest.mark.parametrize("command", ["pytest --version", "uv run pytest --collect-only -q",
+                                     'bash -c "pytest --version"', "cargo test --no-run"])
+def test_an_option_that_runs_no_test_says_nothing(tmp_path, monkeypatch, command):
+    monkeypatch.setattr(shell, "run_subprocess", lambda *a, **k: SubprocessResult(
+        ok=True, returncode=0, stdout="pytest 9.0", stderr=""))
+    assert read_test_run("run_shell", command, shell.tool_run_shell(tmp_path, command)) is None
 
 
 # --------------------------------------------------------------------------- #
@@ -120,7 +153,7 @@ def test_a_text_without_a_result_line_has_no_verdict():
 
 def test_the_readers_take_long_lines_in_time():
     began = time.perf_counter()
-    for piece in ("1 a, ", "=", "Tests: 1 a, ", '"a', "a=", "FAIL: a (", "==\n"):
+    for piece in ("1 a, ", "=", "Tests: 1 a, ", '"a', "a=", "FAIL: a (", "==\n", "\n", " \n"):
         text = piece * (300_000 // len(piece))
         for read in (verdict, runner_call, failing_ids,
                      lambda t: never_started(runner_call("pytest"), "4", t)):
@@ -191,6 +224,7 @@ def test_a_missing_starter_started_no_test(command, output):
     ("pytest", 4, "ImportError while loading conftest 'conftest.py'."),
     ("pytest", 3, "INTERNALERROR> ValueError\n\nno tests ran in 0.01s"),
     ("npm test", 1, "npm error code 1\nnpm error command failed"),
+    ("npm test", 1, 'npm error Missing script: "unit"'),
     ("python tests.py", 2, "usage: tool [-h]\ntool: error: unrecognized arguments: --new"),
     ("python tests.py", 1, "'ffmpeg' is not recognized as an internal or external command\n"
                            "AssertionError"),
@@ -336,6 +370,25 @@ def test_a_red_run_with_a_quoted_pipe_fails_no_task(tmp_path, monkeypatch):
     assert agent.last_run_ok and "last test run: FAILED (exit 1)" in answer
 
 
+@pytest.mark.parametrize("command, text, replaces", [
+    ("npx --yes pytest", "2 passed in 0.10s", True), ("uv run pytest", "all went well", False),
+    ("uv run pytest --version", "pytest 9.0", False),
+    ('bash -c "pytest -q | tail -5"', "1 failed in 0.10s", False)])
+def test_what_clears_a_red_run_that_counts(tmp_path, monkeypatch, command, text, replaces):
+    from localm.plugins.coder.parser import ToolCall
+    agent = _agent(tmp_path, _Backend(["Done."]))
+    (tmp_path / "test_a.py").write_text("def test_a(): pass\n", encoding="utf-8")
+
+    def ran(line, code, output):
+        monkeypatch.setattr(shell, "run_subprocess", lambda *a, **k: SubprocessResult(
+            ok=code == 0, returncode=code, stdout=output, stderr=""))
+        agent._note_test_run(ToolCall(name="run_shell", args={"command": line}, raw="", start=0, end=0),
+                             shell.tool_run_shell(tmp_path, line))
+        return agent._last_test_run["state"], agent._session_tests.state.get("test_a.py")
+    assert ran("pytest -q", 1, "FAILED test_a.py::test_a - x\n1 failed in 0.1s") == ("failed", "failed")
+    assert ran(command, 0, text) == (("passed", "passed") if replaces else ("failed", "failed"))
+
+
 def test_a_green_run_tests_clears_the_red_one_before(tmp_path, monkeypatch):
     (tmp_path / "test_a.py").write_text("def test_a(): pass\n", encoding="utf-8")
     outcomes = [RED_RUN, GREEN_RUN]
@@ -389,14 +442,14 @@ def test_a_finished_background_run_is_read_once(tmp_path):
     assert agent._last_test_run is None
 
 
-def test_a_green_background_run_never_replaces_the_last_run(tmp_path):
+def test_which_background_run_becomes_the_last_run(tmp_path):
     from localm.plugins.coder.parser import ToolCall
     from localm.plugins.coder.tools import ToolResult
     agent = _agent(tmp_path, _Backend(["Done."]))
 
-    def finished(job_id, code, text):
+    def finished(job_id, code, text, started=2.0):
         result = ToolResult(ok=code == 0, output=f"<exit_code>{code}</exit_code>",
-                            test_command="pytest -q", test_output=text)
+                            test_command="pytest -q", test_output=text, test_started=started)
         agent._note_test_run(ToolCall(name="check_shell_job", args={"job_id": job_id}, raw="",
                                       start=0, end=0), result)
         return agent._last_test_run
@@ -404,5 +457,7 @@ def test_a_green_background_run_never_replaces_the_last_run(tmp_path):
     agent._last_test_run, agent._last_test_runner = dict(red), "pytest"
     assert finished("j1", *GREEN_RUN) == red
     assert finished("j2", *RED_RUN) == red
-    agent._last_test_run = {"state": "passed", "detail": ""}
-    assert finished("j3", *RED_RUN) == {**red, "counts": False}
+    green = {"state": "passed", "detail": ""}
+    agent._last_test_run, agent._last_test_run_at = green, 5.0
+    assert finished("j3", *RED_RUN, started=4.0) == green
+    assert finished("j4", *RED_RUN, started=6.0) == {**red, "counts": False}

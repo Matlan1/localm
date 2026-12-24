@@ -456,6 +456,7 @@ class Agent(
         self._last_test_run: Optional[dict] = None
         # What ran it (testcalls.RunnerCall.runner, or run_tests' own label).
         self._last_test_runner = ""
+        self._last_test_run_at = 0.0       # time.time() when it ended
         # Per-run: which tests failed, which the run wrote, and what a failing
         # test asserted (see session_tests.py).
         from ..session_tests import SessionTests
