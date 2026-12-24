@@ -104,6 +104,9 @@ EXPLAIN = [
     "List the ways to run a Flask app",
     "Describe the difference between grep and search_files.",
     'Translate "run" into German.',
+    "Translate 'run' into German.",
+    "Describe the difference between 'run' and 'execute'.",
+    "Show me how to do it with grep, for example how to run it",
     "Show the syntax to execute a query in SQL.",
     "Show me, for example, how to run it.",
     "Can you summarise what grep does?",
@@ -135,6 +138,11 @@ ORDERS = [
     "Show the way run.py works by executing it",
     "Print the example and try running it",
     "Show me how grep does on this folder",
+    "Use 'grep' to find the TODO markers", "Please use 'run_tests' now",
+    "Fix the bug and 'run' the tests", "Use grep's -r flag to find TODO",
+    "Describe how to run the tests, then git_status",
+    "Summarise what grep does and then list_dir",
+    "Show me how to run the tests - go ahead", "Show me how to run the tests; do it",
 ]
 
 
@@ -283,6 +291,13 @@ def test_until_with_a_command_that_hangs_ends_after_the_second_time(make, checks
     assert (agent.cwd / "calc.py").read_text(encoding="utf-8") == "x = 3\n"
     assert f"did not finish: {verify.STOPPED}]" in answer and agent.last_run_ok is False
     assert len(_told(agent, "[check]")) == 1 and not _told(agent, "Diagnose the real cause")
+
+
+def test_until_does_not_repeat_a_check_that_hung_when_nothing_changed(make, checks):
+    agent = make()
+    met, answer = _goal(agent, HANGS, [READ, _edit("x = 1", "x = 2"), "Done.", "I change nothing."])
+    assert met is False and len(checks) == 1
+    assert "I change nothing." in answer and "did not finish" in answer
 
 
 def test_until_with_one_round_ends_at_the_first_hang(make, checks):

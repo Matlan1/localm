@@ -79,8 +79,10 @@ _RUN_WORDS = frozenset({"run", "rerun", "execute"})
 _RUNNING_WORDS = frozenset({"running", "rerunning", "executing"})
 _RUNNING_LEADS = frozenset({"by", "from", "start", "try"})
 _RE_RERUN = re.compile(r"\bre-(?=run)")
-_RE_ORDER_WORD = re.compile(r"[a-z][a-z_']*")
+_RE_ORDER_WORD = re.compile(r"[a-z][a-z_]*")
 _RE_ORDER_SPLIT = re.compile(r"[,!?:;\n]|\.(?=\s|$)|\b(?:and|then)\b")
+_RE_BETWEEN = re.compile(r"\bbetween (?:the )?[`'\"]?([a-z][a-z_]*)[`'\"]? and (?=(?:the )?[`'\"]?([a-z][a-z_]*))")
+_RE_DO_IT = re.compile(r"(?<!to )(?<!you )(?<!i )\b(?:go ahead|do (?:it|so|that|this))\b")
 # A tag this harness puts at the start of its own re-prompts.
 _RE_HARNESS_TAG = re.compile(
     r"\s*\[(?:no tool call|nothing written|code not written|tool-call format"
@@ -206,20 +208,23 @@ def orders_a_tool(text: str, names) -> bool:
     "by", "try", "start" or "from".
 
     Every mention is looked at and one that orders is enough. A mention that is only
-    spoken about does not order: see :func:`_only_speaks_of`. *text* is read in parts,
-    split at punctuation, "and" and "then"."""
-    lowered = _RE_RERUN.sub("re", (text or "").lower())
+    spoken about does not order (see :func:`_only_speaks_of`), unless the text also
+    says "do it" or "go ahead". *text* is read in parts, split at punctuation, "and"
+    and "then"; of "between grep and tree" only the second name is read."""
+    tools = _RUN_WORDS.union(names)
+    lowered = _RE_BETWEEN.sub(
+        lambda m: "between " if m[1] in tools and m[2] in tools else m[0],
+        _RE_RERUN.sub("re", (text or "").lower()))
     spoken = False
     for part in _RE_ORDER_SPLIT.split(lowered):
         words = _RE_ORDER_WORD.findall(part)
-        named = [i for i, w in enumerate(words) if w in _RUN_WORDS or w in names
+        named = [i for i, w in enumerate(words) if w in tools
                  or w in _RUNNING_WORDS and i and words[i - 1] in _RUNNING_LEADS]
-        if not named or spoken and len(words) == 1 and words[0] in names:
-            continue                     # "the difference between grep and tree"
-        spoken = _asks_for_words(part, words)
-        if not spoken or not all(_only_speaks_of(part, words, i) for i in named):
+        if named and not (_asks_for_words(part, words)
+                          and all(_only_speaks_of(part, words, i) for i in named)):
             return True
-    return False
+        spoken = spoken or bool(named)
+    return spoken and _RE_DO_IT.search(lowered) is not None
 
 
 def _asks_for_words(part: str, words: list[str]) -> bool:
