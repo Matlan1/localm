@@ -228,16 +228,19 @@ test("the card on the installed parts says what differs and what the last update
 
 const LOAD = [
   ["Missing OS library: vulkan-1.dll (needed by ggml-vulkan.dll) - install the driver or program that provides it, then retry",
-    "Die Ursache: es fehlt vulkan-1.dll, gebraucht von ggml-vulkan.dll. Installieren Sie den Treiber oder das Programm, zu dem es gehört, und versuchen Sie es noch einmal."],
+    "Die Ursache: Es fehlt vulkan-1.dll, gebraucht von ggml-vulkan.dll. Installieren Sie den Treiber oder das Programm, zu dem es gehört, und versuchen Sie es noch einmal."],
   ["Missing OS library: vcruntime140.dll, msvcp140.dll (the Microsoft Visual C++ runtime) - Run 'localm setup-llama', which offers to install the Microsoft Visual C++ Redistributable, or install it from Microsoft: https://learn.microsoft.com/x",
-    "Die Ursache: es fehlt vcruntime140.dll, msvcp140.dll. Installieren Sie das Microsoft Visual C++ Redistributable von der Seite von Microsoft: https://learn.microsoft.com/x."],
+    "Die Ursache: Es fehlt vcruntime140.dll, msvcp140.dll. Installieren Sie das Microsoft Visual C++ Redistributable von der Seite von Microsoft: https://learn.microsoft.com/x."],
   ["Cause: it loaded but registered no GPU device (registered: CPU); the GPU driver libraries may be missing",
-    "Die Ursache: die Engine startet, findet aber keine Grafikkarte; vielleicht fehlt der Treiber der Grafikkarte."],
+    "Die Ursache: Die Engine startet, findet aber keine Grafikkarte; vielleicht fehlt der Treiber der Grafikkarte."],
 ];
 
 test("what the test of a runtime found is said on both cards", async () => {
   const { __p: p } = await page("de");
   for (const [written, said] of LOAD) assert.equal(p.failureText([written]), said);
+  assert.equal(p.failureText(["Missing OS library: libgomp.so.1 - on Debian/Ubuntu: sudo apt install libgomp1"]),
+    "Die Ursache: libgomp.so.1 fehlt. Installieren Sie das Paket libgomp1 mit der Paketverwaltung Ihres Systems.");
+  assert.equal(p.failureText(["Cause: dlopen failed"]), "Die Ursache: dlopen failed.");
   assert.ok(p.partsText("kept the vulkan runtime b1: this release's b2 did not work here (the runtime loaded but could not run a model: x)")
     .endsWith("funktionierte hier nicht (die Engine startet, kann aber kein Modell ausführen: x)."));
   assert.equal(p.partsText("the PyTorch stack was not updated (it still differs: updates the PyTorch stack: torch 2.4 (wants the cu124 build)); the previous versions were put back"),

@@ -8,7 +8,7 @@
 "use strict";
 
 // --- ES module imports ---
-import { hasKey, t } from "./i18n.js";
+import { currentLanguage, hasKey, t } from "./i18n.js";
 
 /** The endings the server writes. `to` is the text that replaces them,
  *  "" when the rest of the message already says it; `may` is the right the sentence
@@ -1058,6 +1058,11 @@ export function checkText(text) {
   return _swap(pageText(text), _CHECKS);
 }
 
+/** Whether the words of *remedy* begin a sentence of their own after *before*: in German, behind "Die Ursache:". */
+function _opens(remedy, before) {
+  return currentLanguage() === "de" && /^[a-zäöü]/.test(t(remedy.to)) && before.endsWith(`${t("why.missingLibrary")}: `);
+}
+
 function _swap(text, patterns) {
   let out = text;
   for (const { remedy, says, pattern } of patterns) {
@@ -1068,8 +1073,9 @@ function _swap(text, patterns) {
       const stop = found[0].endsWith(".") ? "." : "";
       // Nothing is left of a sentence of its own; of the end of another one, its full stop.
       if (!remedy.to) return /(^|[.!?\n])\s*$/.test(found.at(-1).slice(0, found.at(-2))) ? "" : stop;
-      const said = (/^[^\w'{]/.test(says) ? ". " : "") + _sentence(remedy, { ...gaps, said: found[0].replace(/\.$/, "") })
+      let said = (/^[^\w'{]/.test(says) ? ". " : "") + _sentence(remedy, { ...gaps, said: found[0].replace(/\.$/, "") })
         + (rest && ` ${rest[0].toUpperCase()}${rest.slice(1)}.`);
+      if (_opens(remedy, found.at(-1).slice(0, found.at(-2)))) said = said[0].toUpperCase() + said.slice(1);
       return !stop && /[,;:)]/.test(after) ? said.replace(/\.$/, "") : said;
     });
   }
