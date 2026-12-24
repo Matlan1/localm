@@ -127,7 +127,7 @@ def load_receipt(path: Path, tag: str) -> dict:
     for name, c in checks.items():
         if not isinstance(c, dict):
             problems.append(f"{name}: malformed")
-        elif c.get("status") == "FAIL" and name not in confirm.ADVISORY_CHECKS:
+        elif c.get("status") == "FAIL":
             problems.append(f"{name}: FAIL ({c.get('detail', '')})")
         elif c.get("required") is True and c.get("status") != "PASS":
             problems.append(f"{name}: {c.get('status')} ({c.get('detail', '')})")
@@ -137,9 +137,6 @@ def load_receipt(path: Path, tag: str) -> dict:
     if receipt.get("version") != confirm.version_of_tag(tag):
         raise Refused(f"the receipt records version {receipt.get('version')!r}, "
                       f"expected {confirm.version_of_tag(tag)!r}")
-    receipt["_advisory"] = [
-        f"{n}: {c.get('detail', '')}" for n, c in checks.items()
-        if n in confirm.ADVISORY_CHECKS and c.get("status") == "FAIL"]
     try:
         receipt["_table"] = confirm.table_from_json(receipt.get("assets"))
     except ValueError as e:
@@ -336,9 +333,6 @@ def checklist(tag: str, receipt: dict | None) -> str:
         f"  2. CHANGELOG.md, [Unreleased]: one bullet, native music generation now runs "
         f"KoboldCpp {confirm.version_of_tag(tag)}",
     ]
-    if receipt is not None and receipt.get("_advisory"):
-        lines.append("  - ADVISORY failures in the receipt (they did not block the bump):")
-        lines += [f"       - {a}" for a in receipt["_advisory"]]
     if receipt is not None:
         lines.append("  3. NOT measured by the confirm run (say so rather than claiming "
                      "them):")
