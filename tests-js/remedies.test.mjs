@@ -211,6 +211,22 @@ test("the card on the installed parts says what differs and what the last update
   assert.equal(p.partsText(away), p.pageText(away), "this line has its own words");
 });
 
+const LOAD = [
+  ["Missing OS library: vulkan-1.dll (needed by ggml-vulkan.dll) - install the driver or program that provides it, then retry",
+    "Die Ursache: es fehlt vulkan-1.dll, gebraucht von ggml-vulkan.dll. Installieren Sie den Treiber oder das Programm, zu dem es gehört, und versuchen Sie es noch einmal."],
+  ["Missing OS library: vcruntime140.dll, msvcp140.dll (the Microsoft Visual C++ runtime) - Run 'localm setup-llama', which offers to install the Microsoft Visual C++ Redistributable, or install it from Microsoft: https://learn.microsoft.com/x",
+    "Die Ursache: es fehlt vcruntime140.dll, msvcp140.dll. Installieren Sie das Microsoft Visual C++ Redistributable von der Seite von Microsoft: https://learn.microsoft.com/x."],
+  ["Cause: it loaded but registered no GPU device (registered: CPU); the GPU driver libraries may be missing",
+    "Die Ursache: die Laufzeit startet, findet aber keine Grafikkarte; vielleicht fehlt der Treiber der Grafikkarte."],
+];
+
+test("what the test of a runtime found is said on both cards", async () => {
+  const { __p: p } = await page("de");
+  for (const [written, said] of LOAD) assert.equal(p.failureText([written]), said);
+  assert.ok(p.partsText("kept the vulkan runtime b1: this release's b2 did not work here (the runtime loaded but could not run a model: x)")
+    .endsWith("funktionierte hier nicht (die Laufzeit startet, kann aber kein Modell ausführen: x)."));
+});
+
 const SAID = [
   ["CUDA did not load here. Fix the cause and retry with: localm setup-llama --backend cuda --force - or provide your own build with --from <build dir>. See docs/gpu-setup.md.",
     "CUDA did not load here. Once the cause is gone, choose cuda in Settings > System > Updates, under \"Inference runtime\", and install it again."],

@@ -15,8 +15,10 @@ import pytest
 
 from localm import settings_schema
 from localm.config import NET_OFF_DOWNLOAD_REMEDY, NET_OFF_REMEDY, NET_OFF_UPDATE_REMEDY, net_off_lead
-from localm.setup_llama import download
+from localm.setup_llama import download, load_probe
+from localm.setup_llama.load_probe import _name_missing_dll
 from localm.updater_components import INTEL_TORCH_KEPT
+from localm.vc_runtime import describe_missing
 from tests.test_page_texts_name_no_command import CATALOGS, COMMANDS, STATIC, command_in
 from tests.test_settings_section_placement import GROUP_PLACEMENT, MEDIA_GROUP
 
@@ -72,6 +74,7 @@ PATTERNS = sorted(((says, pattern(says, remedy["to"])) for remedy in REMEDIES["l
 STARTS = [(says, pattern(says)) for start in REMEDIES["starts"] for says in start["says"]]
 CHECKS = [(says, pattern(says)) for check in REMEDIES["checks"] for says in check["says"]]
 UPDATES = [(says, pattern(says)) for reason in REMEDIES["updates"] for says in reason["says"]]
+LOAD = sorted(((says, pattern(says, part["to"])) for part in REMEDIES["load"] for says in part["says"]), key=lambda entry: -len(entry[0]))
 PARTS = sorted(((says, pattern(says, part["to"])) for part in REMEDIES["parts"] for says in part["says"]), key=lambda entry: -len(entry[0]))
 REASONS = [(says, pattern(says)) for reason in REMEDIES["reasons"] for says in reason["says"]]
 
@@ -374,15 +377,49 @@ def test_every_line_of_the_installed_parts_has_the_words_of_the_page():
     assert not raw, f"write these in static/app/remedies.js under parts: {raw}"
 
 
+#: What the loader's test says of a build, taken from the functions that return it.
+LOAD_FUNCTIONS = {"setup_llama/load_probe.py": ("_informative_error_line", "_name_missing_dll", "_name_missing_shared_lib", "_made",
+                                                "_native_loads_ok", "_native_gpu_loads_ok"),
+                  "setup_llama/card_family.py": ("moved_card_note",)}
+
+
+def test_every_sentence_of_the_load_test_has_the_words_of_the_page():
+    raw, seen = [], 0
+    said = [describe_missing({"vcruntime140.dll": ["ggml.dll"], "vulkan-1.dll": ["ggml-vulkan.dll"]}),
+            _name_missing_dll("x: vcruntime140.dll is missing (the Microsoft Visual C++ runtime; needed by a.dll)"),
+            load_probe._ABI_REJECT_PREFIX]
+    for name, functions in LOAD_FUNCTIONS.items():
+        for fn in ast.walk(ast.parse((ROOT / "localm" / name).read_text(encoding="utf-8"))):
+            if not (isinstance(fn, ast.FunctionDef) and fn.name in functions):
+                continue
+            for node in ast.walk(fn):
+                value = node.value if isinstance(node, ast.Return) else None
+                if isinstance(node, ast.Raise) and isinstance(node.exc, ast.Call) and node.exc.args:
+                    value = node.exc.args[0]
+                for one in value.elts if isinstance(value, ast.Tuple) else [value]:
+                    text = text_of(one, "vulkan") if one is not None else None
+                    if text and " " in text.strip() and "C++ runtime) - vulkan" not in text:
+                        said.append(text)
+    for text in said:
+        seen += 1
+        left = text
+        for _, words in LOAD:
+            left = words.sub("", left)
+        if re.search(r"[a-z]{3}", re.sub(r"vulkan|https?://\S+", "", left)):
+            raw.append(left)
+    assert seen > 12
+    assert not raw, f"write these in static/app/remedies.js under load: {raw}"
+
+
 @pytest.mark.parametrize("lang", sorted(CATALOGS))
 def test_every_remedy_has_its_words(lang):
     keys = {r["to"] for r in REMEDIES["list"] if r["to"]} | {"remedy.packagesElsewhere", "loadNotice.askOwner", "why.other"}
-    keys |= {start["to"] for start in REMEDIES["starts"] + REMEDIES["checks"] + REMEDIES["reasons"] + REMEDIES["updates"] + REMEDIES["parts"] if start["to"]}
+    keys |= {start["to"] for start in REMEDIES["starts"] + REMEDIES["checks"] + REMEDIES["reasons"] + REMEDIES["updates"] + REMEDIES["parts"] + REMEDIES["load"] if start["to"]}
     keys |= {"settings.field." + re.sub(r"_(\w)", lambda m: m.group(1).upper(), r["key"]) + ".label"
              for r in REMEDIES["list"] + REMEDIES["starts"] if "key" in r}
     for key in keys:
         assert CATALOGS[lang][key] and not command_in(CATALOGS[lang][key]), key
-    assert {k for k in CATALOGS[lang] if k.startswith(("remedy.", "said.", "check.", "why.", "parts."))} <= keys
+    assert {k for k in CATALOGS[lang] if k.startswith(("remedy.", "said.", "check.", "why.", "parts.", "load."))} <= keys
 
 
 #: The place a sentence names -> the texts it is written with on the page itself.
