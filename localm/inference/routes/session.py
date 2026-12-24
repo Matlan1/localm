@@ -257,7 +257,7 @@ def register(app: FastAPI, ctx) -> None:
         chose_own = bool(requested and requested.strip())
         if chose_own:
             try:
-                auth.set_api_key(requested)
+                await run_in_threadpool(auth.set_api_key, requested)
             except ValueError as e:
                 # set_api_key refuses a key that is too short or uses characters an
                 # HTTP Authorization header cannot carry. That is caller input, so
@@ -265,7 +265,7 @@ def register(app: FastAPI, ctx) -> None:
                 raise HTTPException(400, str(e)) from e
             key = requested.strip()
         else:
-            key = auth.regenerate_key()
+            key = await run_in_threadpool(auth.regenerate_key)
 
         # READ THE KEY BACK rather than assuming the write decided the outcome.
         # Two different things can make a "successful" rotation a no-op on the

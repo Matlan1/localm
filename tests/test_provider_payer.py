@@ -307,6 +307,7 @@ def test_a_job_reviewed_on_the_owners_key_is_not_run_or_edited_by_others(
                    schedule="60", cwd=str(tmp_path), **kw)
 
     assert reviewer_key_source(job()) is None          # no reviewer configured
+    set_credentials({"anthropic_api_key": "sk-saved-owner"})
     update_config(lambda c: c.update({"coder_review": True,
                                       "coder_reviewer": "anthropic"}))
     assert reviewer_key_source(job()) == "saved"

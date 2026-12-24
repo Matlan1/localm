@@ -772,19 +772,18 @@ def _set_session_model(session: CoderSession, model: str,
 #  Session lifecycle                                                  #
 # ------------------------------------------------------------------ #
 
-def _review_billing_note(payer: Payer, session_mode: str) -> str:
-    """A sentence saying the review of a session's changes is billed to the key
-    the caller saved, or "" when no cloud reviewer runs on that key."""
-    from localm.audit import SessionMode, parse_mode
-    from localm.config import load_config
-    cfg = load_config()
-    name = str(cfg.get("coder_reviewer") or "").strip().lower()
-    if (not cfg.get("coder_review") or name not in PROVIDERS
-            or parse_mode(session_mode) == SessionMode.PRIVACY
-            or saved_key(name, payer).source() != "own"):
+def _review_note(session) -> str:
+    """Says the review is billed to the caller's saved key, or "" when it is not."""
+    reviewer = getattr(session.agent, "_reviewer", None)
+    key = getattr(getattr(reviewer, "backend", None), "_api_key", None)
+    if not (isinstance(key, SavedKey) and key.source() == "own"):
         return ""
-    return (f"The review of its changes is billed to your saved "
-            f"{PROVIDERS[name].label} key.")
+    return f"The review of its changes is billed to your saved {key.provider.label} key."
+
+
+def _configured_mode(cwd=None):
+    from localm.audit import effective_mode
+    return effective_mode("coder", cwd=cwd)
 
 
 def _remember_model(name: str, backend, model: str) -> None:
@@ -804,7 +803,6 @@ def _remember_model(name: str, backend, model: str) -> None:
 
 
 def _holder_key_id(request: Request) -> Optional[str]:
-    """The calling LocaLM key's record id, or None for the owner."""
     from localm import auth
     key_hash = _caller_identity(request)[2]
     if key_hash is None or auth.is_owner_identity(key_hash):
@@ -813,10 +811,9 @@ def _holder_key_id(request: Request) -> Optional[str]:
 
 
 async def _json_object(request: Request) -> dict:
-    """The request's JSON object, or {}; no error text repeats the body."""
     try:
         body = await request.json()
-    except ValueError:
+    except (ValueError, RecursionError):
         return {}
     return body if isinstance(body, dict) else {}
 
@@ -874,11 +871,11 @@ async def save_provider_key(provider: str, request: Request):
 def _listing_backend(server: str, body: dict, payer: Payer, restricted: bool):
     """The backend to list *server*'s models with, after the checks a session
     makes; None when the caller has no key."""
-    from localm.audit import effective_mode, mode_at_least_as_private, parse_mode
+    from localm.audit import mode_at_least_as_private, parse_mode
     from localm.model_source_credentials import provider_key_problem, remember_secret
     from localm.plugins.coder.backends.http import (HTTPBackend, make_anthropic_backend,
                                                     make_openai_backend)
-    floor = effective_mode("coder")
+    floor = _configured_mode()
     mode = floor.value
     if body.get("mode"):
         try:
@@ -1074,13 +1071,12 @@ async def create_session(req: CreateSessionRequest, request: Request):
                                           keep_others=req.keep_others,
                                           ram_ok=req.ram_ok)
 
-    from localm.audit import (effective_mode, mode_at_least_as_private, parse_mode,
-                              project_mode)
+    from localm.audit import mode_at_least_as_private, parse_mode, project_mode
     # Pass the session's project dir so a per-project .localcoder/config.toml mode
     # is honored by the GUI coder, not just the global coder_mode.
     # Resolved BEFORE the backend, not after: the privacy gate needs it to decide
     # whether this session may talk to an off-machine model at all.
-    floor_mode = effective_mode("coder", cwd=cwd)
+    floor_mode = _configured_mode(cwd)
     if req.mode:
         try:
             requested_mode = parse_mode(req.mode)
@@ -1130,10 +1126,6 @@ async def create_session(req: CreateSessionRequest, request: Request):
     # the session's own mode.
     if pin_note:
         notes.append(pin_note)
-    if not restricted:
-        review_note = await run_in_threadpool(_review_billing_note, payer, session_mode)
-        if review_note:
-            notes.append(review_note)
     if hasattr(backend, "session_mode"):
         backend.session_mode = parse_mode(session_mode).value
     if req.native_tools and not backend.supports_native_tools:
@@ -1237,9 +1229,11 @@ async def create_session(req: CreateSessionRequest, request: Request):
     mgr.create(session)
     picked = (req.backend_model or "").strip()
     if picked and payer.is_owner() and backend_info.get("backend") in PROVIDERS:
-        # The start does not wait for the provider's answer.
         loop.run_in_executor(get_plugin_executor(), _remember_model,
                              backend_info["backend"], backend, picked)
+    review_note = await run_in_threadpool(_review_note, session)
+    if review_note:
+        notes.append(review_note)
     if creating_key:
         from localm import auth
         if await run_in_threadpool(auth.key_hash_live_checked, creating_key) is False:

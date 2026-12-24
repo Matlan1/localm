@@ -12,8 +12,9 @@ import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
-from localm import auth, model_catalog
+from localm import auth
 from localm import model_source_credentials as msc
+from localm.plugins.coder import model_catalog
 from localm.plugins.coder.backends.http import HTTPBackend
 from localm.plugins.coder.providers import Payer, saved_key
 from tests._provider_standin import point_at, serving
@@ -39,7 +40,15 @@ def home(tmp_path, monkeypatch):
     for name in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY"):
         monkeypatch.delenv(name, raising=False)
     import localm.netpolicy as np
-    monkeypatch.setattr(np, "check_url", lambda url: None)
+    real = np.check_url
+
+    def check_url(url, **kw):
+        # The providers' own addresses are not looked up in a test.
+        if url.startswith(("https://api.anthropic.com", "https://api.openai.com")):
+            return None
+        return real(url, **kw)
+
+    monkeypatch.setattr(np, "check_url", check_url)
     from localm.config import update_config
     update_config(lambda c: c.update({"coder_mode": "log"}))
     return h
@@ -300,6 +309,9 @@ def test_the_owner_sees_which_keys_saved_one_and_can_remove_it(home, tmp_path, m
 
 
 def test_the_model_list_asks_with_the_callers_own_key(home, tmp_path, monkeypatch):
+    from localm.config import update_config
+    # A running session holds its server to the network policy, the stand-in too.
+    update_config(lambda c: c.update({"net_allow_private": True}))
     app, proj = _app(tmp_path, monkeypatch)
     mine, _ = _made("a")
     other, _ = _made("b")
@@ -314,13 +326,14 @@ def test_the_model_list_asks_with_the_callers_own_key(home, tmp_path, monkeypatc
 
         r = client.post(url, headers=_h(mine["key"]), json={})
         assert r.status_code == 200, r.text
-        assert r.json()["models"] == ["claude-opus-5-6"] and MINE not in r.text
+        assert r.json()["models"] == ["claude-opus-5-6"], r.json()
+        assert MINE not in r.text
         assert keys_asked() == [MINE]
         r = client.post(url, headers=_h(other["key"]), json={})
         assert r.json()["models"] == [] and keys_asked() == [MINE]
         r = client.post(url, headers=_h(other["key"]),
                         json={"backend_api_key": "sk-typed-0123456789"})
-        assert r.json()["models"] == ["claude-opus-5-6"]
+        assert r.json()["models"] == ["claude-opus-5-6"], r.json()
         assert keys_asked()[-1] == "sk-typed-0123456789"
         assert "sk-typed" not in r.text
         r = client.post("/api/coder/providers/url/models", headers=_h(mine["key"]),
@@ -329,7 +342,7 @@ def test_the_model_list_asks_with_the_callers_own_key(home, tmp_path, monkeypatc
         sid = client.post("/api/coder/sessions", headers=_h(mine["key"]), json={
             "cwd": str(proj), "mode": "log", "backend": "anthropic"}).json()["id"]
         r = client.post(url, headers=_h(mine["key"]), json={"session_id": sid})
-        assert r.json()["models"] == ["claude-opus-5-6"]
+        assert r.json()["models"] == ["claude-opus-5-6"], r.json()
         assert client.post(url, headers=_h(other["key"]),
                            json={"session_id": sid}).status_code == 404
 

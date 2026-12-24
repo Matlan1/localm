@@ -2192,7 +2192,6 @@ function syncCoderBackendFields() {
 }
 
 $("setup-backend").addEventListener("change", () => {
-  // A key or model typed for one server is never sent to another.
   $("setup-backend-key").value = "";
   $("setup-backend-model").value = "";
   syncCoderBackendFields();

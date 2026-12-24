@@ -1171,7 +1171,7 @@ def test_session_set_model_remote_backend(tmp_path, monkeypatch):
 
     monkeypatch.setattr(socket, "getaddrinfo", _spy_getaddrinfo)
     # Remembering the owner's named model asks the provider, after the start.
-    from localm import model_catalog
+    from localm.plugins.coder import model_catalog
     from localm.plugins.coder.backends.http import HTTPBackend
     monkeypatch.setattr(HTTPBackend, "provider_model_check",
                         lambda self, model: model_catalog.ModelCheck(None, ""))

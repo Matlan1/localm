@@ -142,8 +142,7 @@ def own_credential_names() -> tuple:
 
 
 def drop_own_credentials(keep) -> int:
-    """Delete entries whose key id is not in ``keep()`` (called under the store lock;
-    None deletes nothing); returns the count. Raises ConfigUnreadable or OSError."""
+    """Delete entries not in ``keep()`` (None: none), under the store lock; the count."""
     if not credentials_path().exists():
         return 0
     from localm.storekit import store_lock

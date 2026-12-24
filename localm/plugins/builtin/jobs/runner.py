@@ -1064,8 +1064,7 @@ def _payer(job: Job):
 
 
 def reviewer_key_source(job: Job, changes: Optional[dict] = None) -> Optional[str]:
-    """Whose key *job*'s cloud review would spend: "own" (its creator's), "saved" or
-    "env" (the owner's), or None when nothing is spent."""
+    """Whose key *job*'s review spends: "own", "saved", "env" (owner's) or None."""
     changes = changes or {}
     shapes = ((job.task_kind, job.allow_shell),
               (changes.get("task_kind", job.task_kind),
