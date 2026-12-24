@@ -68,7 +68,8 @@ class ToolResult:
     tests_ran: bool = False
     # run_tests and a test command of run_shell whose program ended well:
     # testresults.NONE when no test ran, testresults.FAILED when tests failed
-    # all the same, testresults.UNSURE when the output casts doubt on it, ""
+    # all the same, testresults.UNSURE when the output casts doubt on it; one
+    # that failed: testresults.NOT_BUILT when the code does not compile. ""
     # otherwise.
     tests_state: str = ""
     # A test run of run_tests, run_shell or check_shell_job: all it printed,

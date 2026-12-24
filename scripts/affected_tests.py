@@ -568,6 +568,8 @@ _ROOT_DECLARATIONS = ("dependencies", "optional-dependencies", "dev-dependencies
 _ROOT_METADATA_DECLARATIONS = ("requires-dist", "requires-dev", "provides-extras")
 _SOURCE_ROOTS = ("localm", "scripts", "tests")
 _TESTS_ROOT = "tests"
+# Folders whose files import each other by the bare name.
+_BARE_ROOTS = ("scripts/", _TESTS_ROOT + "/")
 _TEST_FILE = re.compile(r"(^|/)test_[^/]*\.py$")
 # A string literal that is a distribution or import name, alone or opening a
 # requirement (an extras list, a version specifier, a marker, a direct reference).
@@ -722,6 +724,24 @@ def route_prefixes(source: str) -> frozenset[str]:
     return frozenset(out)
 
 
+#: Scripts a script starts from a table: script -> the started ones.
+_STARTED_FROM_A_TABLE: dict[str, tuple[str, ...]] = {
+    "scripts/check_pins.py": ("scripts/check_llama_pin.py", "scripts/check_llama_rocm_pin.py",
+                              "scripts/check_comfyui_pin.py", "scripts/check_amd_rocm_wheels_pin.py"),
+}
+
+
+def joined_files(source: str) -> set[str]:
+    """The Python files *source* joins a path to: `x.py` in `folder / "x.py"`."""
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError):
+        return set()
+    return {node.right.value.rsplit("/", 1)[-1] for node in ast.walk(tree)
+            if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div)
+            and isinstance(node.right, ast.Constant) and str(node.right.value).endswith(".py")}
+
+
 def _whole_file_name(name: str) -> re.Pattern[str]:
     """*name* where it is not part of a longer name: `es.json` in `docs/es.json`
     and after a written escape (`\\nes.json`), not in `modules.json`, and `app.js`
@@ -763,15 +783,19 @@ class Graph:
                 mod = module_name(rel)
                 self.sources[mod] = rel
                 self.aliases[mod] = mod
-                if rel.startswith(_TESTS_ROOT + "/") and "." in mod:
-                    self.aliases[mod.split(".", 1)[1]] = mod
+                if rel.startswith(_BARE_ROOTS) and "." in mod:
+                    self.aliases.setdefault(mod.split(".", 1)[1], mod)
         self.test_files.sort()
         for mod, rel in self.sources.items():
             text = _read(rel)
             names = imported_names(text, mod, rel.endswith("__init__.py"))
             self.source_top[mod] = _top_levels(names)
             self.source_named[mod] = named_distributions(text)
-            for dep in self.resolve(names):
+            used = self.resolve(names)
+            if rel.startswith("scripts/"):
+                started = {f"scripts/{name}" for name in joined_files(text)} | set(_STARTED_FROM_A_TABLE.get(rel, ()))
+                used |= {m for m in map(module_name, started) if m in self.sources}
+            for dep in used:
                 if dep != mod:
                     self.reverse.setdefault(dep, set()).add(mod)
         for facade, pkg in _REEXPORT_MODULE_FACADES.items():
@@ -2108,6 +2132,11 @@ def select(changed: list[str], graph: Graph, depth: int = 0, base_ref: str = "HE
             name = Path(rel).name
             if name:
                 needles.append((f"names {name}", _whole_file_name(name)))
+    scripts = {m for m in changed_modules if graph.sources.get(m, "").startswith("scripts/")}
+    for user, hop in sorted(graph.importers(scripts, depth).items()):
+        rel = graph.sources[user]
+        if hop and rel.startswith("scripts/"):
+            needles.append((f"names {Path(rel).name}, which uses a changed script", _spelled(rel)))
     for facade in sorted(facades - changed_modules):
         changed_modules.add(facade)
         needles.append((f"names {facade}", re.compile(re.escape(facade) + r"\b")))

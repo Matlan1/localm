@@ -42,7 +42,7 @@ from .. import data_guard, shell_guard
 from ..providers import in_payers_environment
 from ..parser import ToolCall
 from ..run_end import reason
-from ..testresults import FAILED, NONE, UNSURE
+from ..testresults import FAILED, NONE, NOT_BUILT, UNSURE
 from ..testcalls import (
     PASSED, RunnerCall, cut_off_before, all_skipped, may_run_tests, never_started, not_begun, only_tests,
     runner_call, verdict)
@@ -238,6 +238,9 @@ def read_test_run(tool: str, command: str, result, cwd=None) -> Optional[dict]:
         return None
     if result.tests_state == FAILED:
         return {"state": "failed", "detail": "the project's build lets failing tests pass"}
+    if result.tests_state == NOT_BUILT and tool != "run_tests":
+        part = "a part of " if (result.shown or "").startswith("A part") else ""
+        return {"state": "failed", "detail": f"{part}the code does not compile"}
     if result.tests_state == UNSURE:
         return {"state": "unknown", "detail": "the output does not show whether tests passed"}
     if tool == "run_tests":
@@ -2922,8 +2925,8 @@ class _ExecutionMixin:
             text, code = result.test_output or result.output or "", _RE_EXIT_CODE.search(result.output or "")
             if result.tests_state == NONE or typed and code and never_started(
                     typed, code.group(1), text, self.cwd):
-                if typed is not None and not typed.asks_only and not result.ok:
-                    self._tests_not_begun = not_begun(typed, text)
+                if typed is not None and not typed.asks_only and not result.ok or all_skipped(text):
+                    self._tests_not_begun = not_begun(typed, text) if typed else reason("skipped")
             elif not job and may_run_tests(command):
                 tests.record(call.name, args, {"state": "unknown"}, result.output or "", began=began)
             return
