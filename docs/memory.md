@@ -43,8 +43,8 @@ The same fact is not stored twice.
 
 ## See and change what it knows
 
-Type `/memory` in the chat. A window shows all facts, one per line. Edit them and press **Save**; a line you remove is deleted. In
-privacy mode the window is read-only.
+Type `/memory` in the chat. A window shows all facts, one per line. Edit them and press **Save**; a line you remove is deleted. If a
+fact has several lines, the further ones begin with two spaces. In privacy mode the window is read-only.
 
 A reply that used remembered facts shows how many. Point at the mark to read them, or click it to open the window.
 

@@ -2479,7 +2479,7 @@ export const I18N_EN = {
   "memory.embedder.hint": "Semantic recall is off until '{model}' is downloaded once. Download it now with the button below. With network access set to allow, it is also downloaded the first time recall needs it, unless it is only the default and another embedding model is registered.",
   "memory.embedder.setupHint": "Semantic recall is off until '{model}' is downloaded once. Install or enable the Knowledge plugin to download it from here. With network access set to allow, it is downloaded the first time recall needs it, unless it is only the default and another embedding model is registered.",
   "memory.modal.title": "Memory - what the model knows about you",
-  "memory.modal.writable": "Durable facts localm remembers about you, added to the prompt while the memory toggle is on. With \"Grow memory automatically\" and \"Memory recall\" on, memory also grows as you chat; it never grows on its own in privacy mode. Edit freely - one fact per line; Save replaces the list.",
+  "memory.modal.writable": "Durable facts localm remembers about you, added to the prompt while the memory toggle is on. With \"Grow memory automatically\" and \"Memory recall\" on, memory also grows as you chat; it never grows on its own in privacy mode. Edit freely - one fact per line; a line that begins with two spaces belongs to the fact above. Save replaces the list.",
   "memory.modal.readOnly": "Read-only: privacy mode blocks memory writes (no new traces). Existing memory is recalled only if \"Allow memory recall in privacy mode\" is on.",
   "memory.saved": "Memory saved",
   "memory.savedKeptNewer": "Memory saved. {count} fact(s) added since you opened it were kept.",

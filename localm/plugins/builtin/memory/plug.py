@@ -34,6 +34,7 @@ import asyncio
 import json
 import re
 import threading as _threading
+from collections import Counter
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
@@ -346,8 +347,26 @@ def _fact_key(text: str) -> str:
 
 def _strip_bullet(line: str) -> str:
     """Strip any leading list markers (a model may emit '- ', '* ', or even a
-    nested '- - ') and surrounding whitespace, leaving the bare fact."""
-    return re.sub(r"^[\s\-*]+", "", line).strip()
+    nested '- - ') and surrounding whitespace, leaving the bare fact. A dash or star
+    with no space after it belongs to the fact ("-5 C", "**never** nuts")."""
+    return re.sub(r"^\s*(?:[-*](?:\s+|$))*", "", line).strip()
+
+
+def _line_feeds(text: str) -> str:
+    """*text* with every line break as a line feed, as a browser's text box has it."""
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _parse_list(text: str) -> list:
+    """The facts of a list as ``_rendered_text`` writes it: one mark is taken off each,
+    and a line that begins with two spaces belongs to the fact above it."""
+    facts: list = []
+    for line in _line_feeds(text).split("\n"):
+        if facts and line.startswith("  "):
+            facts[-1] += "\n" + line[2:]
+        elif line.strip():
+            facts.append(re.sub(r"^\s?[-*] ", "", line, count=1))
+    return [f for f in facts if _strip_bullet(f)]
 
 
 def _owns_legacy_file(store) -> bool:
@@ -484,12 +503,12 @@ def _forgotten_item(entry: dict) -> dict:
 
 def _rendered_text(store) -> str:
     """The store's facts as a markdown bullet list (what the memory modal textarea
-    shows). Falls back to the legacy flat file only for the namespace that owns
+    shows), further lines of a fact indented by two spaces. Falls back to the legacy flat file only for the namespace that owns
     it (``_owns_legacy_file``), while the structured store is empty and that file
     has not been imported into it yet."""
     recs = store.all()
     if recs:
-        return "\n".join(f"- {r.text}" for r in recs)
+        return "\n".join("- " + _line_feeds(r.text).replace("\n", "\n  ") for r in recs)
     if _legacy_marker(store).exists():
         return ""
     try:
@@ -533,15 +552,15 @@ async def memory_get(request: Request = None):
 @_router.put("/api/memory")
 async def memory_put(req: MemoryUpdate, request: Request = None):
     """Bulk-edit from the memory dialog: *text* is the edited list and *base* the
-    list the edit started from. Lines and facts are matched with case and
-    spacing ignored, as ``add_user_fact`` matches them. A fact in *base* that is
-    no longer in *text* is deleted; a line of *text* that matches an existing
-    record keeps that record, taking the line's text when it differs (and
-    then counting as a user record, as ``add_user_fact`` makes it); a line
-    that repeats an earlier one is dropped; any other line becomes a new user
-    record. A record that is in neither (added after *base* was read, by another
-    tab, the background pass, the CLI or an MCP client) is kept, so a dialog
-    opened earlier never deletes it.
+    list the edit started from, both as ``_rendered_text`` writes them. A fact that is
+    in both, word for word, is not touched, and a list saved without a change writes
+    nothing. A fact in *base* that is no longer in *text* is deleted. A fact only in
+    *text* that matches a record with case and spacing ignored, as ``add_user_fact``
+    matches them, gives that record its text (which then counts as a user record); one
+    that repeats a kept fact is dropped; any other becomes a new user record. A record
+    that is in neither (added after *base* was read, by another tab, the background
+    pass, the CLI or an MCP client) is kept, so a dialog opened earlier never deletes
+    it.
 
     The existing/records diff below is a snapshot-then-decide-then-write sequence,
     so this route holds the namespace lock across the whole thing: a concurrent
@@ -552,13 +571,10 @@ async def memory_put(req: MemoryUpdate, request: Request = None):
     from localm.memory import MAX_TEXT_LEN, N_MAX, MemoryRecord
     if len(req.text) > _MEMORY_MAX:
         raise HTTPException(413, "Memory too large (max 64k chars)")
-    facts = [_strip_bullet(ln)[:MAX_TEXT_LEN]
-             for ln in req.text.splitlines() if _strip_bullet(ln)]
-    base_keys = {_fact_key(_strip_bullet(ln))
-                 for ln in req.base.splitlines() if _strip_bullet(ln)}
+    facts, base = _parse_list(req.text), _parse_list(req.base)
     # Over the cap, a list is accepted only when it is no longer than the one that was
     # opened; _do_put checks the same against the store.
-    if len(facts) > max(N_MAX, sum(1 for ln in req.base.splitlines() if _strip_bullet(ln))):
+    if len(facts) > max(N_MAX, len(base)):
         raise HTTPException(
             413, f"Too many memory records ({len(facts)}); the store keeps at "
             f"most {N_MAX}. Trim the list before saving.")
@@ -574,37 +590,50 @@ async def memory_put(req: MemoryUpdate, request: Request = None):
         with store.lock():
             store._load()
             current = store.all()
-            existing: dict = {}
-            for r in current:
-                existing.setdefault(_fact_key(r.text), r)
-            seen: set = set()
+            free = list(current)
+            opened = Counter(base)
+            slots: list = []                   # a record, or the text of a changed line
+            for f in facts:
+                same = next((r for r in free if _line_feeds(r.text) == f), None)
+                if same is not None:
+                    free.remove(same)
+                    slots.append(same)
+                elif not opened[f]:
+                    slots.append(_strip_bullet(f)[:MAX_TEXT_LEN])
+                opened[f] -= opened[f] > 0
+            gone = {_fact_key(f) for f, left in opened.items() if left}
+            seen = {_fact_key(s.text) for s in slots if not isinstance(s, str)}
             records: list = []
             retexted: list = []
-            for f in facts:
-                key = _fact_key(f)
+            for s in slots:
+                if not isinstance(s, str):
+                    records.append(s)
+                    continue
+                key = _fact_key(s)
                 if key in seen:
                     continue                  # collapse duplicate lines
                 seen.add(key)
-                keep = existing.get(key)
+                keep = next((r for r in free if _fact_key(r.text) == key), None)
                 if keep is None:
                     records.append(MemoryRecord(
-                        text=f, kind="semantic", source="user", importance=0.8))
+                        text=s, kind="semantic", source="user", importance=0.8))
                     continue
-                if keep.text != f:
-                    keep.text = f
+                free.remove(keep)
+                if keep.text != s:
+                    keep.text = s
                     keep.source = "user"
                     keep.importance = max(keep.importance, 0.8)
                     retexted.append(keep.id)
                 records.append(keep)
-            newer = [r for r in current
-                     if _fact_key(r.text) not in seen and _fact_key(r.text) not in base_keys]
+            newer = [r for r in free if _fact_key(r.text) not in gone]
             records.extend(newer)
             if len(records) > max(N_MAX, len(current)):
                 raise HTTPException(
                     413, f"Too many memory records ({len(records)}, with "
                     f"{len(newer)} added since this list was opened); the store "
                     f"keeps at most {N_MAX}. Trim the list before saving.")
-            store.replace(records, invalidate_ids=retexted)
+            if facts != base:
+                store.replace(records, invalidate_ids=retexted)
         if store.lacks_vector():
             _fill_vectors_later(store)
         return records, len(newer)
