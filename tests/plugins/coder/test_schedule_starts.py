@@ -10,9 +10,11 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
+from click.testing import CliRunner
 
 import localm.config as cfg
 from localm.audit import SessionMode
+from localm.plugins.builtin.jobs import cli as jobs_cli
 from localm.plugins.builtin.jobs.scheduler import JobScheduler
 from localm.plugins.builtin.jobs.store import JobStore
 from localm.plugins.coder import schedule_choices
@@ -87,7 +89,21 @@ def test_a_page_that_was_read_counts_for_the_whole_conversation(proj):  # noqa: 
     ("curl -s https://example.org/x", True), ("cd a && wget example.org", True), ("gh pr view 3", True),
     ("git -C sub pull", True), ("Invoke-WebRequest example.org", True), ("curl http://localhost:5173/", False),
     ("curl http://127.0.0.1:80/; curl example.org", True), ("python -m pytest", False), ("git status", False),
-    ("npm run fetch", False), ("ls curls", False)])
+    ("npm run fetch", False), ("ls curls", False),
+    # The host decides, not the word somewhere in the command.
+    ("curl https://example.org/localhost-guide", True), ("curl https://localhost.example.org/", True),
+    ("curl http://127.0.0.1.example.org/", True), ("curl http://localhost@example.org/", True),
+    ("curl 'http://example.org\\@localhost/'", True), ("curl -H 'Host: localhost' example.org", True),
+    ("curl -x http://127.0.0.1:8080 example.org", True), ("gh search issues localhost", True),
+    ("curl -O example.org/a localhost:80/b", True), ("wget -m example.org localhost", True),
+    ("curl --url=example.org localhost", True), ("curl -K list.txt localhost", True),
+    ("curl localhost/a > out.txt example.org", True), ("curl localhost & curl example.org", True),
+    ("curl localhost/$(curl example.org)", True), ("curl 'localhost'example.org", True),
+    ("curl -sS -X POST -H 'Accept: a/b' -d '{\"a\": 1}' http://localhost:8000/v1 -o out.json", False),
+    ("curl -s http://[::1]:8000/x > out.json 2>&1", False), ("iwr -Uri http://localhost:3000 -UseBasicParsing", False),
+    ("curl localhost:3000/health", False), ("grep -r http src", False),
+    ("git submodule update --init", True), ("git remote update", True), ("git remote -v", False),
+    ("Start-BitsTransfer -Source x -Destination y", True)])
 def test_a_command_that_reads_from_the_network_counts_as_outside_content(proj, command, outside):  # noqa: F811
     agent = _agent(proj, Schedules())
     agent._result_block(SimpleNamespace(name="run_shell", args={"command": command}), ToolResult.success("text"))
@@ -130,6 +146,52 @@ def test_a_continued_conversation_knows_whether_a_page_was_read(proj, read, olde
     agent.resume_checkpoint(json.loads(json.dumps(data)))
     _ask(agent)
     assert (_card(agent)["on"], _card(agent)["why"]) == (why is None, why)
+
+
+@pytest.mark.parametrize("read, left, outside", [(True, True, True), (True, False, False), (False, True, False)])
+def test_another_conversation_keeps_the_page_while_an_agent_can_still_bring_it(proj, monkeypatch, read, left, outside):  # noqa: F811
+    older = _agent(proj, Schedules())
+    _go_on(older, "hello")
+    assert older.save_checkpoint()
+    agent = _agent(proj, Schedules())
+    if read:
+        _read_a_page(agent)
+    from localm.plugins.coder import background
+    monkeypatch.setattr(background, "get_registry", lambda: SimpleNamespace(
+        list_status=lambda owner: [{"id": "agent_1"}] if left else []))
+    agent.resume_checkpoint(older.load_checkpoint())
+    assert agent._read_outside is outside
+
+
+@pytest.mark.parametrize("way", ["page", "terminal"])
+def test_every_way_to_turn_a_job_on_turns_off_the_same_one_with_other_rights(proj, way):  # noqa: F811
+    _choose("start")
+    agent = _agent(proj, Schedules())
+    _ask(agent, name="Small")
+    _ask(agent, name="Another", task="Something else")
+    _ask(agent, name="Large", programs=True)
+    large = _card(agent)["id"]
+    if way == "page":
+        JobStore().update(large, enabled=True)
+    else:
+        done = CliRunner().invoke(jobs_cli.main, ["enable", large])
+        assert done.exit_code == 0 and "(Small): it does the same at the same times." in done.output, done.output
+        assert "Another" not in done.output
+    assert {j.name: j.enabled for j in JobStore().list()} == {"Small": False, "Another": True, "Large": True}
+
+
+def test_the_terminal_shows_and_drops_the_answer_of_a_folder(proj):  # noqa: F811
+    def said(*args):
+        done = CliRunner().invoke(jobs_cli.main, ["answers", *args])
+        assert done.exit_code == 0, done.output
+        return done.output
+    _choose("ask")
+    schedule_choices.choose(proj, "start")
+    assert "all folders: ask" in said() and f"{proj}: start" in said()
+    assert str(proj) not in said("--forget", str(proj))
+    assert schedule_choices.folders() == []
+    schedule_choices.answers_file().write_text("{", encoding="utf-8")
+    assert str(schedule_choices.answers_file()) in said("--forget", str(proj)), "the way out is named"
 
 
 def test_other_rights_than_a_job_that_is_on_always_wait(proj):  # noqa: F811

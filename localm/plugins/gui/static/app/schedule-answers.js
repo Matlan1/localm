@@ -110,6 +110,7 @@ export function noteGeneralAnswer(choice) { if (choice) scheduleOfferOff = choic
  *  after "Ask me first" was chosen, and the folders with their own answer. */
 export function buildScheduleAnswers() {
   const box = el("div", "sched-answers");
+  let sent = Promise.resolve();
   const draw = (data) => {
     box.textContent = "";
     if (scheduleOfferOff && data.on) {
@@ -122,7 +123,12 @@ export function buildScheduleAnswers() {
       row.append(el("span", "", tn("settings.schedules.on", data.on)), off, leave);
       box.appendChild(row);
     }
-    if (!data.folders) box.appendChild(el("div", "modal-warn", t("settings.schedules.unreadable")));
+    if (!data.folders) {
+      const discard = el("button", "btn-secondary", t("settings.schedules.discard"));
+      discard.onclick = () => change(scheduleRequest(`${SCHEDULES_URL}/discard`, "POST"));
+      box.append(el("div", "modal-warn", t("settings.schedules.unreadable")),
+        el("div", "sub", t("settings.schedules.discardHint")), discard);
+    }
     if (!data.folders?.length) return;
     const list = el("details", "think-block");
     list.open = true;
@@ -130,21 +136,47 @@ export function buildScheduleAnswers() {
     for (const { folder, choice, state } of data.folders) {
       const row = el("div", "buttons sched-folder");
       const general = el("button", "btn-secondary", t("settings.schedules.general"));
-      general.onclick = () => change(keepScheduleAnswer(null, folder));
+      general.onclick = () => change(sent.catch(() => {}).then(() => keepScheduleAnswer(null, folder)),
+        () => setTimeout(() => (box.querySelector("summary") || box.closest(".card")?.querySelector("select"))?.focus()));
       row.appendChild(el("span", "sched-path", folder));
       if (state === "ok") {
-        const select = scheduleSelect();
-        select.value = choice;
-        select.setAttribute("aria-label", folder);
-        select.onchange = () => change(keepScheduleAnswer(select.value, folder));
-        row.appendChild(select);
+        row.appendChild(folderSelect(folder, choice));
       } else {
         row.appendChild(el("span", "sub", t(`settings.schedules.${state}`)));
       }
       row.appendChild(general);
       list.appendChild(row);
     }
-    box.appendChild(list);
+    said.textContent = "";
+    box.append(list, said);
+  };
+  const said = el("div", "sub");
+  said.setAttribute("aria-live", "polite");
+  // An arrow key changes the select at once. The answer is kept when the person is done:
+  // on Enter, on leaving the select, or on a pick with the mouse.
+  const folderSelect = (folder, choice) => {
+    const select = scheduleSelect();
+    let kept = choice;
+    let moving = false;
+    const save = async () => {
+      if (select.value === kept) return;
+      const before = kept;
+      kept = select.value;
+      try {
+        await (sent = keepScheduleAnswer(kept, folder));
+        said.textContent = t("coder.schedule.saved");
+      } catch (e) {
+        select.value = kept = before;
+        said.textContent = t("coder.schedule.saveFailed", { error: e.message });
+      }
+    };
+    select.value = choice;
+    select.setAttribute("aria-label", folder);
+    select.onkeydown = (e) => { moving = e.key !== "Enter"; if (!moving) save(); };
+    select.onpointerdown = () => { moving = false; };
+    select.onchange = () => { if (!moving) save(); };
+    select.onblur = save;
+    return select;
   };
   const load = () => scheduleRequest(SCHEDULES_URL).then(draw, () => { box.textContent = ""; });
   const change = async (sent, then = () => {}) => {
@@ -168,6 +200,9 @@ let scheduleShownFor = "";
 export async function showFolderAnswer(cwd) {
   const box = $("setup-schedules");
   if (!box) return;
+  const picked = $("setup-schedules-answer");
+  if (picked && scheduleShownFor === cwd && picked.value !== picked.dataset.shown) return;
+  if (scheduleShownFor !== cwd) box.textContent = "";
   scheduleShownFor = cwd;
   let data = null;
   try {
@@ -181,7 +216,12 @@ export async function showFolderAnswer(cwd) {
   const select = scheduleSelect(t(of === "all" ? "coder.schedule.generalNow" : "coder.schedule.aboveNow",
     { answer: scheduleAnswerText(choice), place: of }));
   select.id = "setup-schedules-answer";
-  select.value = data.answer.of === "folder" ? data.answer.choice : "";
+  if (data.answer.replaced) {
+    const option = el("option", "", t("settings.schedules.replaced"));
+    option.value = "replaced";
+    select.prepend(option);
+  }
+  select.value = data.answer.replaced ? "replaced" : data.answer.of === "folder" ? data.answer.choice : "";
   select.dataset.shown = select.value;
   const label = el("label", "", t("coder.setup.schedulesLabel"));
   label.htmlFor = select.id;

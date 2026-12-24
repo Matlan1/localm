@@ -2195,6 +2195,17 @@ async def coder_schedule_choose(req: ScheduleChoiceRequest):
     return await _saved_session_op(_choose, "Could not save the answer")
 
 
+@_owner_router.post("/api/coder/schedule-choices/discard", dependencies=[_owner_only(403, "Owner only")])
+async def coder_schedules_discard():
+    """Empty the file with the folders' answers when it cannot be read."""
+    def _discard():
+        from localm.plugins.coder import schedule_choices
+        schedule_choices.discard_unreadable()
+        return _schedule_choices()
+
+    return await _saved_session_op(_discard, "Could not discard the answers")
+
+
 @_owner_router.post("/api/coder/schedule-choices/turn-off", dependencies=[_owner_only(403, "Owner only")])
 async def coder_schedules_turn_off():
     """Turn off the owner's jobs that the coder set up."""

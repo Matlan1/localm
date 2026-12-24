@@ -5161,6 +5161,8 @@
   "settings.schedules.missing": "Dossier introuvable",
   "settings.schedules.replaced": "Ce dossier a été remplacé depuis votre choix, le Coder demande donc à nouveau",
   "settings.schedules.unreadable": "Les réponses pour les dossiers n'ont pas pu être lues, chaque nouvelle tâche attend donc que vous l'activiez.",
+  "settings.schedules.discard": "Les effacer",
+  "settings.schedules.discardHint": "Si vous effacez les réponses, tous les dossiers suivent la réponse générale.",
   "settings.schedules.on.one": "{count} tâche du Coder est activée.",
   "settings.schedules.on.other": "{count} tâches du Coder sont activées.",
   "settings.schedules.turnOff": "Les désactiver",

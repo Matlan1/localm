@@ -321,10 +321,8 @@ def _store():
 def _same(a, b, rights: bool = True) -> bool:
     """Whether two jobs do the same at the same times, with *rights* also with the
     same rights."""
-    def key(j):
-        return (j.cwd, j.prompt, j.schedule_kind, j.schedule, j.owner,
-                *((j.allow_shell, j.scope) if rights else ()))
-    return key(a) == key(b)
+    return _jobs("store").same_work(a, b) and (
+        not rights or (a.allow_shell, a.scope) == (b.allow_shell, b.scope))
 
 
 class Schedules:
@@ -553,7 +551,7 @@ class Schedules:
                 if job_id not in self._made:
                     return None
                 try:
-                    job = _store().update(job_id, enabled=on)
+                    _store().update(job_id, enabled=on)
                 except KeyError:
                     return None
             elif on:
@@ -566,9 +564,6 @@ class Schedules:
                 _store().add(replace(job, enabled=True), check)
                 del self._unsaved[job_id]
             self._decided.pop(job_id, None)
-            if on:
-                for other in self._on_with_other_rights(job):
-                    _store().update(other.id, enabled=False)
         return self.get(job_id)
 
     def remove(self, job_id: str) -> None:

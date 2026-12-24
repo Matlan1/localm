@@ -63,7 +63,7 @@ def general() -> Optional[str]:
     return None
 
 
-def _store() -> Path:
+def answers_file() -> Path:
     from localm.config import home_dir
     return home_dir() / _FILENAME
 
@@ -83,7 +83,7 @@ def _entries() -> Optional[dict]:
     """The answers of the folders by :func:`project_key`, or None when they cannot be
     read. A backup copy does not count: it can hold an answer that was changed since."""
     from localm.storekit import READ_ABSENT, READ_CURRENT, read_json_state
-    store = _store()
+    store = answers_file()
     value, state = read_json_state(store, {})
     if state == READ_ABSENT or not store.is_file():
         return {}
@@ -110,13 +110,16 @@ def folders() -> Optional[list]:
 def answer(folder, own: bool = True) -> dict:
     """The answer that counts for *folder*, with *own* False the one without its own: ``choice``, None when it cannot be read; ``of``:
     ``folder``, ``all`` or the path of the folder above that makes it stricter; and
-    ``chosen``: whether the user has answered yet."""
+    ``chosen``: whether the user has answered yet. A looser answer than ``ask`` of a folder
+    that was replaced since is none: ``replaced`` is there then, and jobs wait."""
     from localm.config import config_key_stored
     entries, everything = _entries(), general()
     if entries is None or everything is None:
         return {"choice": None, "of": "all", "chosen": True}
     key = project_key(folder)
     if own and key in entries:
+        if entries[key]["choice"] != "ask" and entries[key].get("id") != _folder_id(key):
+            return {"choice": "ask", "of": "folder", "chosen": False, "replaced": True}
         return {"choice": entries[key]["choice"], "of": "folder", "chosen": True}
     above = [entries[str(p)] for p in Path(key).parents if str(p) in entries]
     strictest = min([{"choice": everything}, *above], key=lambda e: CHOICES.index(e["choice"]))
@@ -130,7 +133,7 @@ def choose(folder, choice: Optional[str]) -> None:
     from localm.storekit import atomic_write_private, store_lock
     if choice is not None and choice not in CHOICES:
         raise ValueError(f"must be one of {', '.join(CHOICES)}")
-    store = _store()
+    store = answers_file()
     store.parent.mkdir(parents=True, exist_ok=True)
     with _LOCK, store_lock(store):
         entries = _entries()
@@ -138,15 +141,24 @@ def choose(folder, choice: Optional[str]) -> None:
             raise OSError(f"{_FILENAME} could not be read, so it was not changed")
         key = project_key(folder)
         if choice is None:
-            # The folder can be a link to another one by now.
-            for name in (key, os.path.normcase(os.path.abspath(folder))):
-                entries.pop(name, None)
+            # The folder can be a link to another one by now, whose answer stays.
+            written = os.path.normcase(os.path.abspath(folder))
+            entries.pop(written if written in entries else key, None)
         else:
             now = _folder_id(key)
             if now is None or not os.path.isdir(key):
                 raise ValueError("the folder was not found")
             entries[key] = {"folder": str(Path(folder).resolve()), "choice": choice, "id": now}
         atomic_write_private(store, json.dumps(entries, indent=2, sort_keys=True), retrying=True)
+
+
+def discard_unreadable() -> None:
+    """Empty the file with the folders' answers when it cannot be read. One that can be
+    read stays as it is."""
+    from localm.storekit import atomic_write_private, store_lock
+    with _LOCK, store_lock(answers_file()):
+        if _entries() is None:
+            atomic_write_private(answers_file(), "{}", retrying=True)
 
 
 def _broad(key: str) -> bool:
@@ -162,16 +174,16 @@ def _broad(key: str) -> bool:
 def decide(folder, risky: bool, outside: bool) -> Decision:
     """Whether a job for *folder* is turned on at once. *risky*: it may run programs or
     can cost money. *outside*: outside content was read in the conversation."""
-    choice, of, _chosen = answer(folder).values()
+    counts = answer(folder)
+    choice = counts["choice"]
     if choice is None:
         return Decision(False, "unreadable")
+    if "replaced" in counts:
+        return Decision(False, "replaced")
     if choice == "ask" or (choice == "risky" and risky):
         return Decision(False)
-    key = project_key(folder)
-    if of == "folder" and (_entries() or {}).get(key, {}).get("id") != _folder_id(key):
-        return Decision(False, "replaced")
     if outside:
         return Decision(False, "outside")
-    if _broad(key):
+    if _broad(project_key(folder)):
         return Decision(False, "broad")
     return Decision(True)

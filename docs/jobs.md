@@ -155,6 +155,7 @@ Plugins > Coder**. The answer counts for one folder or for all folders:
 - A folder's own answer wins.
 - A folder without one follows the general answer. When a folder above it is stricter, it follows that one. "Start without asking"
   does not reach the folders inside a folder.
+- `localm job answers` shows all answers in the terminal, and `localm job answers --forget FOLDER` drops the one of a folder.
 - An answer counts for jobs set up from then on. When you choose **Ask me first** in Settings, LocaLM
   offers to turn off the jobs that are on.
 
@@ -163,12 +164,13 @@ A job that starts without a question still shows its card, with **Turn off** and
 Whatever you chose, a job waits when:
 
 - the agent may have read a web page or other outside content in this conversation, also before you continued it later. That
-  includes a command that names an address or a program such as `curl`, `gh` or `git pull`; what a program or script fetches by
-  itself, LocaLM cannot see;
+  includes a command that names an address or a program such as `curl`, `gh` or `git pull`, unless every address in it is this
+  computer's own, such as `http://localhost:8000`; what a program or script fetches by itself, LocaLM cannot see;
 - it would work in your home folder, on a whole drive, or in the folder with LocaLM's data;
 - the folder was replaced by another one since you answered;
-- it has other rights than the same job that is on already. If you turn it on, the other one is turned off;
-- your answer cannot be read;
+- it has other rights than the same job that is on already. If you turn it on, on the card, on the Jobs page
+  or with `localm job enable`, the other one is turned off;
+- your answer cannot be read. Settings then offers to discard the answers of the folders, and all of them follow the general one;
 - the session is private, or belongs to a key that is not the owner's.
 
 A project's files cannot give an answer, and LocaLM asks you before the agent changes the file with your answers.

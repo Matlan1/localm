@@ -3120,6 +3120,8 @@ export const I18N_EN = {
   "settings.schedules.missing": "Folder not found",
   "settings.schedules.replaced": "This folder was replaced since you chose, so the coder asks again",
   "settings.schedules.unreadable": "The answers for the folders could not be read, so every new job waits until you turn it on.",
+  "settings.schedules.discard": "Discard them",
+  "settings.schedules.discardHint": "If you discard the answers, all folders follow the general answer.",
   "settings.schedules.on.one": "{count} job the coder made is on.",
   "settings.schedules.on.other": "{count} jobs the coder made are on.",
   "settings.schedules.turnOff": "Turn them off",

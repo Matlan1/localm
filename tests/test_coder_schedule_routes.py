@@ -126,6 +126,7 @@ CHOICES = "/api/coder/schedule-choices"
 
 
 def test_the_owner_gives_changes_and_drops_a_folders_answer(app, tmp_path):  # noqa: F811
+    from localm.plugins.coder.schedule_choices import answers_file
     folder = tmp_path / "shop"
     folder.mkdir()
     with TestClient(app) as client:
@@ -143,6 +144,13 @@ def test_the_owner_gives_changes_and_drops_a_folders_answer(app, tmp_path):  # n
         assert put(folder=str(folder), choice="always").status_code == 400
         assert put(folder=str(tmp_path / "none"), choice="start").status_code == 400
         assert put(folder="//server/share", choice="start").status_code == 400
+        file = answers_file()
+        good = file.read_text(encoding="utf-8")
+        file.write_text("{", encoding="utf-8")
+        assert client.get(CHOICES, headers=OWNER).json()["folders"] is None
+        assert client.post(CHOICES + "/discard", headers=OWNER).json()["folders"] == []
+        file.write_text(good, encoding="utf-8")
+        assert len(client.post(CHOICES + "/discard", headers=OWNER).json()["folders"]) == 1, "readable answers stay"
         folder.rmdir()
         assert [f["state"] for f in client.get(CHOICES, headers=OWNER).json()["folders"]] == ["missing"]
         assert put(folder=str(folder)).json()["folders"] == []
@@ -173,5 +181,6 @@ def test_the_answers_are_the_owners(app, tmp_path):  # noqa: F811
             assert client.get(CHOICES, headers=headers).status_code == status
             assert client.put(CHOICES, headers=headers, json={
                 "folder": str(tmp_path), "choice": "start"}).status_code == status
-            assert client.post(CHOICES + "/turn-off", headers=headers).status_code == status
+            for act in ("/turn-off", "/discard"):
+                assert client.post(CHOICES + act, headers=headers).status_code == status
     assert folders() == []

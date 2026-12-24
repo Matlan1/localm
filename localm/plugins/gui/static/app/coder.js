@@ -1998,6 +1998,7 @@ export async function startCoderSession(opts = {}) {
   if (resume) {
     const already = _liveSessionForCwd(cwd);
     if (already) {
+      keepFolderAnswer(cwd);
       if (_sameCheckpoint(already, opts.checkpointId)) {
         const wantedModel = opts.model || $("setup-model").value.trim() || null;
         if (wantedModel && already.info.model && already.info.model !== wantedModel) {

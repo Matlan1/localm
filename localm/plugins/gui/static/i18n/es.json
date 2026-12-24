@@ -5161,6 +5161,8 @@
   "settings.schedules.missing": "Carpeta no encontrada",
   "settings.schedules.replaced": "Esta carpeta se ha reemplazado desde que elegiste, por eso el coder vuelve a preguntar",
   "settings.schedules.unreadable": "No se pudieron leer las respuestas de las carpetas, así que cada trabajo nuevo espera a que lo actives.",
+  "settings.schedules.discard": "Descartarlas",
+  "settings.schedules.discardHint": "Si descartas las respuestas, todas las carpetas siguen la respuesta general.",
   "settings.schedules.on.one": "{count} trabajo del coder está activado.",
   "settings.schedules.on.other": "{count} trabajos del coder están activados.",
   "settings.schedules.turnOff": "Desactivarlos",

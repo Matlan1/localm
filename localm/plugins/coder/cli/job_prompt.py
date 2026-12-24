@@ -143,7 +143,7 @@ def _ask_next_time(folder: str) -> None:
         update_config(lambda c: c.update({schedule_choices.SETTING: answers[raw]}))
     else:
         return
-    print_info("  Saved. It counts from the next job on.")
+    print_info("  Saved. It counts from the next job on. See and change it with: localm job answers")
 
 
 def _print_schedule(job: dict) -> None:

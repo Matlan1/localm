@@ -149,8 +149,33 @@ def test_the_answer_of_a_folder_that_is_a_link_now_can_be_dropped(shop, general)
     else:
         shop.symlink_to(real)
     assert [f["state"] for f in folders()] != [] and not decide(shop, True, False).starts
+    choose(real, "ask")
+    choose(shop, None)
+    assert [f["choice"] for f in folders()] == ["ask"], "the folder behind the link keeps its own"
     choose(shop, None)
     assert folders() == []
+
+
+def test_unreadable_answers_can_be_discarded_and_readable_ones_stay(shop, home, general):
+    general("start")
+    choose(shop, "ask")
+    sc.discard_unreadable()
+    assert not decide(shop, False, False).starts, "readable: nothing is lost"
+    sc.answers_file().write_text('{"x": {"choice": "Start"}}', encoding="utf-8")
+    assert folders() is None and decide(shop, False, False) == (False, "unreadable")
+    sc.discard_unreadable()
+    assert folders() == [] and decide(shop, False, False) == STARTS
+
+
+def test_a_replaced_folders_answer_is_not_shown_as_the_one_that_counts(shop, general):
+    general("ask")
+    choose(shop, "start")
+    shop.rename(shop.with_name("old"))
+    shop.mkdir()
+    counts = sc.answer(shop)
+    assert (counts["choice"], counts["chosen"], counts["replaced"]) == ("ask", False, True)
+    choose(shop, "start")
+    assert "replaced" not in sc.answer(shop) and decide(shop, True, False) == STARTS
 
 
 def test_the_answer_without_the_folders_own(shop, general):

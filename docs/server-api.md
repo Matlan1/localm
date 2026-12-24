@@ -1744,6 +1744,7 @@ For the owner; others get `403`. The answer for everything is the setting `coder
 |---|---|
 | `GET /api/coder/schedule-choices` | `general` (`ask`, `risky` or `start`), `folders` with their own answer (`folder`, `choice`, and `state`: `ok`, `missing` or `replaced`), `on`: how many jobs the coder set up are on, and `jobs`: whether the Jobs plugin is on. `null` where an answer cannot be read. With `?folder=PATH` also `answer`, the one that counts for that folder, and `without`, the one that would without its own |
 | `PUT /api/coder/schedule-choices` | Keeps the answer of one folder: `folder`, `choice`. Without `choice` the folder uses the general one again |
+| `POST /api/coder/schedule-choices/discard` | Empties the folders' answers when they cannot be read |
 | `POST /api/coder/schedule-choices/turn-off` | Turns off the jobs the coder set up |
 
 Each answers with the same fields. The coder decides by them when it sets up a job; a change does not touch jobs that are there.
