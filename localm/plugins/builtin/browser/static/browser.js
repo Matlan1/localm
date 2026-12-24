@@ -462,6 +462,7 @@ export function register(ctx) {
             if (st && !st.ready && st.problem) {
               const button = setup.querySelector("button");
               if (button) button.focus();
+              if (setup.animate) setup.animate([{ opacity: 0.3 }, { opacity: 1 }], 500);
               say(() => "");
               return;
             }
