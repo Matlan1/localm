@@ -197,6 +197,8 @@ def test_gguf_text_and_picture(monkeypatch, picture, thinking, end):
         pass
 
     class Media:
+        marker = "<media>"
+
         def tokenize(self, prompt, images, add_special):
             encoded.append(prompt)
             raise Seen
@@ -208,7 +210,8 @@ def test_gguf_text_and_picture(monkeypatch, picture, thinking, end):
     llm._messages_with_markers = lambda messages, *a, **k: (messages, ["picture"])
     box: list = []
     with pytest.raises(Seen):
-        list(llm._generate_image(HI, thinking=thinking, opener_box=box))
+        list(llm._generate_image(HI, max_new_tokens=9, temperature=0.0, top_k=1, top_p=1.0,
+                                 repeat_penalty=1.0, thinking=thinking, opener_box=box))
     assert encoded == [CHATML + end] and box == [reply_opener_of(CHATML + end)]
 
 
