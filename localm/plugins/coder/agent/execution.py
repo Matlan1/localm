@@ -40,6 +40,7 @@ from ..confirm import consume_unanswered, invoke_confirm
 from .. import data_guard, shell_guard
 from ..providers import in_payers_environment
 from ..parser import ToolCall
+from ..run_end import reason
 from ..testresults import FAILED, NONE
 from ..testcalls import (
     PASSED, RunnerCall, cut_off_before, all_skipped, may_run_tests, never_started, not_begun, only_tests,
@@ -2562,6 +2563,14 @@ class _ExecutionMixin:
             _agent.print_warning(w, to_stderr=not interactive)
             self._emit("info", text=w)
             self._audit.notice("tool_hook_failed", w)
+        for hook, said in report.verdicts.items():
+            where = str(call.args.get("path") or call.name)
+            self._hook_objections.pop((hook, where), None)
+            if said.strip():
+                said = f"your check {hook} reports a problem in {where}: {said.strip().splitlines()[0][:200]}"
+                self._hook_objections[hook, where] = said
+                self._emit("info", text=said)
+                _agent.print_warning(said, to_stderr=not interactive)
         if not report.feedback:
             return result
         from dataclasses import replace
@@ -2570,11 +2579,6 @@ class _ExecutionMixin:
         for text in report.feedback:
             parts += ["\n\n[post_tool_use hook]\n", untrusted_span(text)]
             self._audit.notice("tool_hook_feedback", text)
-        if interactive:
-            from localm.console import markup_safe
-            for text in report.feedback:
-                console.print(f"    [dim yellow]post_tool_use hook:[/dim yellow] "
-                              f"{markup_safe(text.splitlines()[0][:200])}")
         return replace(result, output=compose(*parts))
 
     def _track_tool_failure(self, call: ToolCall, result: ToolResult,
@@ -2757,7 +2761,7 @@ class _ExecutionMixin:
                 run["state"] != "failed" or command in [ran.command() for ran in tests.runs.values()]):
             return
         if run["state"] == "passed" and all_skipped(text):
-            self._tests_not_begun = "every test was skipped"
+            self._tests_not_begun = reason("skipped")
             return
         self._last_test_run, self._last_test_run_at = run, time.time()
         if run["state"] == "passed" and call.name != "run_tests" and verdict(text) != PASSED and (

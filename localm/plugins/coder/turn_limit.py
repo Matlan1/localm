@@ -89,15 +89,19 @@ def ask_on_terminal(used: int, limit: int, default: int) -> Answer:
 FOR_USER = "user"
 FOR_PARENT = "parent"
 FOR_MCP = "mcp"
+FOR_PAGE = "page"
 
 
 def raise_hint(limit: int, reader: str = FOR_USER) -> str:
     """The note a task that used all its turns ends with when nobody could be
     asked for more: the limit, and how *reader* raises or lifts it.
 
-    *reader* is :data:`FOR_USER` (the localm coder command, the project config
-    and the GUI), :data:`FOR_PARENT` (the model that started this task as a
-    sub-agent) or :data:`FOR_MCP` (a caller of the run_coder_task tool)."""
+    *reader* is :data:`FOR_USER` (the localm coder command and the project config),
+    :data:`FOR_PAGE` (the Coder page), :data:`FOR_PARENT` (the model that started this
+    task as a sub-agent) or :data:`FOR_MCP` (a caller of the run_coder_task tool)."""
+    if reader == FOR_PAGE:
+        return (f"This task used all {limit} turns of its turn limit. To give a task "
+                "more turns, raise Max turns in the coder setup. 0 means no turn limit.")
     if reader == FOR_PARENT:
         return (f"This sub-agent used all {limit} turns of its turn limit. To give "
                 "a sub-agent more turns, start it again with a higher max_turns "

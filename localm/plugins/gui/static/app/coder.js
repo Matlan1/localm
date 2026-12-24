@@ -9,7 +9,7 @@
 import { addMessageRow, isWarnStatus, lsSetScoped, statusLabel } from "./chat.js";
 import { initCoderLanguages, languageRequestFields, refreshLanguages } from "./coder-languages.js";
 import { $, authHeaders, autoGrow, chooseAsync, closeModal, confirmDanger, confirmDangerAsync, el, liveThinkText, nearBottom, openModal, readSSE, renderMarkdown, toast } from "./helpers.js";
-import { t, tn } from "./i18n.js";
+import { hasKey, t, tn } from "./i18n.js";
 import { emptyState, iconEl } from "./icons.js";
 import { confirmLoadLoop, confirmLoadText, maybeRoutePeer, modelCache, modelOptionText, refreshModels, warnOnModelPick } from "./models-sidebar.js";
 import { pickDirectory } from "./picker.js";
@@ -707,7 +707,7 @@ function renderLiveBlock(s) {
 
 // The bracketed lines the harness appends to a run's final text.
 const FINAL_NOTE_RE =
-  /\[(?:max_turns=\d+ reached|turn limit: [^\]]*|stopped by user at the turn limit [^\]]*|session record: [^\]]*|unverified code: [^\]]*|refused, not run: [^\]]*)\]$/;
+  /\[(?:max_turns=\d+ reached|turn limit: [^\]]*|stopped by user at the turn limit [^\]]*|session record: [^\]]*|unverified code: [^\]]*|refused, not run: [^\]]*|(?:tests fail|not tested|not finished|the tests did not finish|failed and is no longer there|your check|the reviewer only saw)[: ][^\n]*|tests pass[^\n]*|no file changed, although the task asks for a change)\]$/;
 
 /** The final text without the harness's trailing bracketed lines
  *  ("[max_turns=40 reached]", "[session record: ...]"), and those lines apart. */
@@ -721,6 +721,41 @@ export function splitFinalNotes(text) {
     body = body.slice(0, m.index).trim();
   }
   return { body, notes };
+}
+
+/** Up to three *names*, each at most 80 characters, and how many more there are. */
+function fewNames(names) {
+  const shown = names.slice(0, 3).map((n) => (n.length > 80 ? n.slice(0, 79) + "…" : n)).join(", ");
+  return names.length > 3 ? t("coder.final.more", { names: shown, count: names.length - 3 }) : shown;
+}
+
+/** The last line of a task, from its *final* event. */
+export function finalLineText(ev) {
+  const { red = [], cut, gone = [], weaker = [], passed, why } = ev.tests || {};
+  const parts = [];
+  if (red.length) {
+    parts.push(t("coder.final.testsFail", { tests: fewNames(red.flatMap((r) => {
+      const mark = [r.old && t("coder.final.old"), r.stale && t("coder.final.stale")].filter(Boolean).join(", ");
+      return r.tests.map((name) => fewNames([name]) + (mark ? ` (${mark})` : ""));
+    })) }));
+  }
+  if (cut) parts.push(t("coder.final.cut"));
+  if (gone.length) parts.push(t("coder.final.gone", { files: fewNames(gone) }));
+  if (ev.ok && !parts.length && (passed || why)) {
+    const key = `coder.why.${why?.group}`;
+    parts.push(passed ? t("coder.final.testsPass") : t("coder.final.notTested", {
+      why: hasKey(key) ? t(key, { names: fewNames(why.names || []) }) : why.text }));
+  }
+  if (ev.ok && parts.length && weaker.length) {
+    parts.push(`${parts.pop()}, ${t("coder.final.weaker", { files: fewNames(weaker) })}`);
+  }
+  if (ev.end !== "tests fail" || !parts.length) {
+    parts.unshift(t(ev.ok ? "coder.final.taskFinished" : "coder.final.taskEnded"));
+  }
+  if (ev.changed_files?.length) parts.push(t("coder.final.changed", { files: fewNames(ev.changed_files) }));
+  const line = parts.join(" · ");
+  return line[0].toUpperCase() + line.slice(1)
+    + tn("coder.final.turnsTokens", ev.turns, { turns: ev.turns, tokens: ev.total_tokens });
 }
 
 /** Whether the info text *text* was already shown to the user since the last
@@ -1371,24 +1406,11 @@ export function handleCoderEvent(s, ev) {
       s.info.total_tokens = ev.total_tokens;
       if (s.info.id === coder.activeId) setCoderState("idle");
       renderSessionSelect();
-      // "inconclusive" means the check could not run or collected nothing, so
-      // an unqualified "Task finished" would claim a verification that never
-      // happened. ok stays the run's own outcome; this names the gate's.
-      const verifyNote = ev.verify_state === "inconclusive"
-        ? t("coder.final.notVerified") : "";
-      let finalLine = t(ev.ok ? "coder.final.taskFinished" : "coder.final.taskEnded") + verifyNote +
-        tn("coder.final.turnsTokens", ev.turns, { turns: ev.turns, tokens: ev.total_tokens });
-      if (ev.changed_files?.length) {
-        finalLine += tn("coder.final.filesChanged", ev.changed_files.length);
-      }
-      if (ev.untested?.length) {
-        finalLine += t("coder.final.notTested", { files: ev.untested.join(", ") });
-      }
       // A run that ended without finishing says why when the reason was not
       // already shown as the model's reply (for example "[max_turns=5 reached]").
       if (!ev.ok) {
         const { body: reason, notes } = splitFinalNotes(withoutShownInfo(s, ev.text));
-        if (reason && reason !== (s.lastAssistantText || "").trim()) {
+        if (reason && reason !== splitFinalNotes(s.lastAssistantText).body) {
           feedInfoOnce(s, reason);
         }
         const fresh = notes.filter((n) => !infoShown(s, n));
@@ -1397,7 +1419,7 @@ export function handleCoderEvent(s, ev) {
           for (const n of fresh) s.shownInfo.add(n);
         }
       }
-      feedAppend(s, el("div", "feed-final", finalLine));
+      feedAppend(s, el("div", "feed-final", finalLineText(ev)));
       break;
     }
     case "error": {

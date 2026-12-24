@@ -5,6 +5,7 @@ answer decide nothing."""
 
 from __future__ import annotations
 
+import ast
 import re
 import subprocess
 import sys
@@ -15,8 +16,9 @@ import pytest
 
 from localm.plugins.coder.agent import loop
 from localm.plugins.coder.run_end import (
-    FINISHED, NO_CHANGE, NOT_FINISHED, STOPPED, TESTS_FAIL, Facts, decide, no_run_order, order_after)
-from localm.plugins.coder.session_tests import SessionRun, SessionTests, cut_short, files_state, run_session_tests
+    FINISHED, NO_CHANGE, NOT_FINISHED, REASONS, STOPPED, TESTS_FAIL, Facts, Said, decide, no_run_order, order_after,
+    reason)
+from localm.plugins.coder.session_tests import SessionRun, SessionTests, TestRun, cut_short, files_state, run_session_tests
 from localm.plugins.coder.testcalls import all_skipped, not_begun, only_tests, run_words, runner_call
 from localm.plugins.coder.tools import TOOL_REGISTRY
 from tests.plugins.coder.test_loose_call_format import _agent, _Backend, _texts, _xml
@@ -46,7 +48,9 @@ _SCRIPT = ("import sys\nfrom calc import add\nif add(1, 2) != 3:\n    print('1 f
      "[no file changed, although the task asks for a change]"),
     (Facts(tests_pass=True), FINISHED, "[tests pass]"),
     (Facts(not_tested="pytest is not installed"), FINISHED, "[not tested: pytest is not installed]"),
-    (Facts(tests_pass=True, deleted="test_a.py"), FINISHED, "[failed and is no longer there: test_a.py]"),
+    (Facts(tests_pass=True, deleted=("test_a.py",)), FINISHED, "[failed and is no longer there: test_a.py]"),
+    (Facts(tests_pass=True, weaker=("test_a.py",)), FINISHED, "[tests pass, but test_a.py checks less than before]"),
+    (Facts(tests_pass=True, weaker=("a", "b")), FINISHED, "[tests pass, but a, b check less than before]"),
     (Facts(), FINISHED, ""),
 ])
 def test_the_end_and_what_it_says(facts, end, notes):
@@ -311,6 +315,7 @@ def _sh(command, **args):
 
 
 def _go(tmp_path, replies, task="fix add in calc.py", files=None, **kwargs):
+    tmp_path.mkdir(exist_ok=True)
     for name, text in (files or {"calc.py": _WRONG, "test_calc.py": _TEST}).items():
         (tmp_path / name).write_text(text, encoding="utf-8")
     backend = _Backend([_xml("read_file", path="calc.py"), *replies])
@@ -793,3 +798,67 @@ def test_a_red_run_is_repeated_with_its_variable(tmp_path):
         tmp_path, [_sh(sets + _PYTEST), _xml("read_file", path="src/deep.py"), _write(_RIGHT, "src/deep.py"), "Fixed."],
         files={"calc.py": _RIGHT, "test_deep.py": _TEST.replace("calc", "deep")})
     assert agent.last_run_ok and "[tests fail" not in answer and agent._last_test_run["state"] == "passed"
+
+
+# --------------------------------------------------------------------------- #
+#  What a page gets                                                            #
+# --------------------------------------------------------------------------- #
+
+def test_every_reason_is_made_from_the_table():
+    """No place answers with a sentence of its own, which would have no group."""
+    from localm.plugins.coder import testcalls
+    from localm.plugins.coder.agent import execution
+    makers, own = {"_why_not_tested", "not_begun"}, []
+
+    def sentence(node):
+        return isinstance(node, ast.JoinedStr) or isinstance(node, ast.Constant) and bool(node.value)
+
+    for module in (loop, execution, testcalls):
+        for node in ast.walk(ast.parse(Path(module.__file__).read_text(encoding="utf-8"))):
+            if isinstance(node, ast.FunctionDef) and node.name in makers:
+                makers.discard(node.name)
+                for answer in (n.value for n in ast.walk(node) if isinstance(n, ast.Return)):
+                    parts = [v for b in ast.walk(answer) if isinstance(b, ast.BoolOp) for v in b.values]
+                    own += [ast.unparse(v) for v in (answer, *parts) if sentence(v)]
+            if isinstance(node, ast.Assign) and any(isinstance(t, ast.Attribute) and t.attr in (
+                    "_tests_not_begun", "_verify_unproven") for t in node.targets) and sentence(node.value):
+                own.append(ast.unparse(node))
+    assert not makers and own == []
+
+
+def test_every_group_of_reasons_has_its_words_on_the_page():
+    static = Path(loop.__file__).parents[2] / "gui" / "static"
+    pages = [static / "app" / "i18n-en.js", *(static / "i18n" / f"{code}.json" for code in ("de", "es", "fr"))]
+    for page in pages:
+        words = set(re.findall(r'"coder\.why\.(\w+)":', page.read_text(encoding="utf-8")))
+        assert words == {group for group, _sentence in REASONS.values()}, page.name
+
+
+def test_the_parts_a_page_gets():
+    red = Said("a in t.py (was already failing before this task)", tests=["a"], old=True, stale=False)
+    ended = decide(Facts(red=(red,), cut="stopped", deleted=("t.py",), not_tested=reason("uncovered", "a", "b", "c", "d")))
+    assert ended.tests() == {
+        "red": [{"tests": ["a"], "old": True, "stale": False}], "cut": True, "gone": ["t.py"], "weaker": [],
+        "passed": False, "why": {"text": "no test found for a, b, c", "group": "uncovered", "names": ("a", "b", "c", "d")}}
+    assert decide(Facts()).tests()["why"] is None
+
+
+@pytest.mark.parametrize("names, shown", [
+    ({"t.py::test_a", "t.py::test_b"}, ["test_a", "test_b"]),
+    ({"t.py::test_a", "u.py::test_a", "u.py::test_b"}, ["t.py::test_a", "u.py::test_a", "test_b"]),
+    (set(), ["pytest -q (exit 1)"])])
+def test_the_names_of_the_failing_tests(tmp_path, names, shown):
+    run = TestRun("run_shell", {"command": "pytest -q"}, "pytest", "failed", "k", tmp_path, names=names, detail="exit 1")
+    assert run.tests() == shown
+
+
+def test_a_stale_and_a_weakened_and_a_deleted_test_reach_the_page(tmp_path):
+    emptied = _write("from calc import add\n\n\ndef test_add():\n    add(1, 2)\n", "test_calc.py")
+    ran = _xml("run_tests", runner="pytest")
+    agent, answer, _ = _go(tmp_path / "a", [ran, emptied, ran, "Done.", "It was wrong.", "Done."], "make the tests pass")
+    assert agent._run_end.tests()["weaker"] == ["test_calc.py"] and agent._run_end.tests()["passed"]
+    assert "[tests pass, but test_calc.py checks less than before]" in answer
+    remove = f'"{_PY}" -c "import os; os.remove(\'test_calc.py\')"'
+    agent, answer, _ = _go(tmp_path / "b", [ran, _sh(remove), _write(_RIGHT), "Removed."], "remove test_calc.py and fix add")
+    said = agent._run_end.tests()
+    assert (said["gone"], said["weaker"], agent.last_run_ok) == (["test_calc.py"], [], True), answer

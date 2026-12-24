@@ -169,10 +169,10 @@ test("a finished run names the code files it did not test", () => {
   const { window } = loadApp();
   const s = session(window);
   window.handleCoderEvent(s, { type: "final", ok: true, text: "All done.",
-    turns: 4, total_tokens: 10, changed_files: ["src/game.py"], untested: ["src/game.py"] });
-  const final = feedText(s).at(-1);
-  assert.match(final, /^Task finished/);
-  assert.match(final, / · not tested: src\/game\.py$/);
+    turns: 4, total_tokens: 10, changed_files: ["src/game.py"],
+    tests: { why: { group: "uncovered", names: ["src/game.py"], text: "no test found for src/game.py" } } });
+  assert.equal(feedText(s).at(-1),
+    "Task finished · not tested: no test found for src/game.py · changed: src/game.py - 4 turns, 10 tokens");
 });
 
 test("a finished run whose code was tested has no untested note", () => {

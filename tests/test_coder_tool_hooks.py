@@ -1238,3 +1238,28 @@ def test_browser_tools_in_one_reply_run_one_after_another_in_order(tmp_path):
     agent._execute_tools([_call("read_file", {"path": "a"}),
                           _call("read_file", {"path": "b"})], interactive=False)
     assert [on_main for _n, on_main in seen] == [False, False], seen
+
+
+def test_an_objection_is_said_and_gone_once_the_same_hook_accepts_the_file(tmp_path):
+    argv = _py_hook(tmp_path, "post", """\
+        if "print" in str(payload["args"].get("content")):
+            sys.stderr.write("print() in library code\\nuse logging")
+            sys.exit(2)
+        """)
+    proj = _project(tmp_path, _hooks_toml(POST, argv))
+    agent = _trusted_agent(proj)
+    agent._start_run_record()
+    said = []
+    agent.on_event = lambda event: said.append(event.get("text")) if event.get("type") == "info" else None
+    with patch("localm.plugins.coder.agent.print_warning") as warn:
+        for path, content in (("a.py", "print(1)"), ("a.py", "print(2)"), ("b.py", "print(3)"), ("a.py", "x = 1")):
+            agent._execute_tool(_call("write_file", {"path": path, "content": content}), interactive=False)
+    (objection,) = agent._hook_objections.values()
+    assert objection.startswith("your check ") and objection.endswith(
+        " reports a problem in b.py: print() in library code"), objection
+    assert len(said) == 3 == warn.call_count and objection in said
+    st = MagicMock(spec=[])
+    answer = agent._finish_answer("Done.", False, st)[1]
+    assert f"\n\n[{objection}]" in answer and "a.py:" not in answer
+    agent._start_run_record()
+    assert agent._hook_objections == {}

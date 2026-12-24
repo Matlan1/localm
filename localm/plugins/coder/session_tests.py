@@ -114,6 +114,13 @@ class TestRun:
         return " ".join(suffixes for runner, suffixes in _LANGUAGES.items()
                         if re.match(runner, self.runner)).split()
 
+    def tests(self) -> list[str]:
+        """The failing tests by name, with the file where a name is there twice, else
+        the files or the command (:meth:`label`)."""
+        full = [n.split(" (")[0] for n in sorted(self.names)]
+        short = [n.split("::", 1)[-1] for n in full]
+        return [s if short.count(s) == 1 else f for s, f in zip(short, full, strict=True)] or [self.label()]
+
     def label(self) -> str:
         """The failing tests by name, at most three, else the files or the
         command."""
@@ -811,8 +818,8 @@ def unfinished_feedback(outcome: SessionRun) -> str:
         f"[tests] Before finishing, the tests of this task ({', '.join(outcome.files)}) "
         f"were started and the tool stopped them before they finished:\n{tail}\n\n"
         "This is a limit of the tool and not a test failure: the run did not finish and "
-        "says nothing about your change. Run the tests yourself with a smaller selection, "
-        "or with timeout=N, and answer from their result.")
+        "says nothing about your change. Run the tests yourself with a smaller selection "
+        "and answer from their result.")
 
 
 def tests_feedback(outcome: SessionRun) -> str:

@@ -34,6 +34,7 @@ from .agent.checkpoint import STATE_FINISHED, checkpoint_state, register_live_ch
 from .agent.persistence import drop_created_and_deleted
 from .providers import in_payers_environment
 from .run_end import end_of
+from .turn_limit import FOR_PAGE
 from .parser import results_follow, strip_calls_made
 from .verify import VerifyCommand as _VerifyCommand, command_text as _verify_text
 
@@ -451,6 +452,7 @@ class CoderSession:
             **gen_kwargs,
         )
         self.agent.turn_limit_asker = self._ask_turn_limit
+        self.agent.turn_limit_reader = FOR_PAGE
         self.agent.checks_asker = self._ask_project_checks
         self.agent.verify_off = self.verify_off
         self.agent.typed_verify = None if restricted else verify
@@ -780,6 +782,7 @@ class CoderSession:
                     "text": final,
                     "ok": self.agent.last_run_ok,
                     "end": end_of(self.agent),
+                    "tests": self.agent._run_end.tests() if self.agent._run_end else {},
                     # "passed"/"failed"/"inconclusive"/null. Separate from
                     # "ok": a check that could not run is neither.
                     "verify_state": self.agent.last_verify_state,

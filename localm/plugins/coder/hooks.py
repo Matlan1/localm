@@ -364,10 +364,12 @@ def run_hook(spec: HookSpec, payload: dict, project_dir: Path,
 
 @dataclass
 class PostHookReport:
-    """Text a post hook gave the model (*feedback*) and the problems to show the
-    user (*warnings*)."""
+    """Text a post hook gave the model (*feedback*), the problems to show the
+    user (*warnings*), and for each hook that ran to its end, by its command, its
+    objection or "" (*verdicts*)."""
     feedback: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    verdicts: dict[str, str] = field(default_factory=dict)
 
 
 class ToolHooks:
@@ -667,10 +669,12 @@ class ToolHooks:
                 on_start(spec)
             outcome = run_hook(spec, payload, run_dir, cancel)
             if outcome.returncode == 0:
+                report.verdicts[spec.command_text(60)] = ""
                 continue
             if outcome.returncode == BLOCK_EXIT:
                 report.feedback.append(
                     _tail(outcome.stderr) or "(the hook exited 2 with no message on stderr)")
+                report.verdicts[spec.command_text(60)] = report.feedback[-1]
                 continue
             report.warnings.append(
                 f"The project's {spec.label} ({spec.command_text()}) after {tool} "
