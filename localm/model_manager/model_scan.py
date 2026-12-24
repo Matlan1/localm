@@ -503,7 +503,8 @@ def stamp_current(path: Path, stamp) -> bool:
 
 
 def result_record(report: ScanReport, stamp: Optional[list]) -> dict:
-    """The dict stored on a registry entry for *report*."""
+    """The dict stored on a registry entry for *report*, whose findings it puts in order: the worst first."""
+    report.findings.sort(key=lambda f: f.severity != SEVERITY_HIGH)
     return {
         "scanner": SCANNER_VERSION,
         "hf_trust": _trust_setting(),
@@ -1451,8 +1452,7 @@ def print_report(name: str, record: dict, *, report: Optional[ScanReport] = None
         console.print(f"    {mark} {escape(visible(f.message))}")
         if f.evidence:
             console.print(f"       [dim]{escape(f.evidence)}[/dim]")
-    more = record.get("finding_count", len(findings)) - _STORED_FINDINGS
-    if more > 0:
+    if (more := record.get("finding_count", len(findings)) - _STORED_FINDINGS) > 0:
         console.print(f"    and {more:,} more")
     said = without_quoted_commands if gui else str
     for line in record.get("incomplete") or []:

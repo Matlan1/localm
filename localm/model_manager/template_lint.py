@@ -29,6 +29,8 @@ VERDICT_PARTIAL = "partial"
 SCANNER_VERSION = 6
 
 _EVIDENCE_CHARS = 120
+# The characters that turn the reading direction.
+_TURNING = {0x061C, 0x200E, 0x200F, *range(0x202A, 0x202F), *range(0x2066, 0x206A)}
 
 # Codes of ``ScanReport.skipped``: which check a ``not_judged`` line says was not made.
 # Whether the model holds weights nothing uses, which its loader cannot be asked:
@@ -148,28 +150,26 @@ def evidence_excerpt(text: str, start: int = 0, end: Optional[int] = None) -> st
         end = len(text)
     pad = max(0, (_EVIDENCE_CHARS - (end - start)) // 2)
     lo, hi = max(0, start - pad), min(len(text), max(end, start) + pad)
-    piece = visible(text[lo:hi][:_EVIDENCE_CHARS])
+    piece = visible(text[lo:hi][:_EVIDENCE_CHARS], _is_invisible)
     return ("..." if lo else "") + piece + ("..." if hi < len(text) else "")
 
 
 def from_file(value: object, quoted: bool = False) -> str:
-    """A name or value the scanned file holds, as it may stand in a line of the scan: at most
-    ``_EVIDENCE_CHARS`` characters with its full length behind them, ``visible``, and in
-    quotes when *quoted*."""
+    """A name or value the scanned file holds, for a line of the scan: ``visible``, cut at
+    ``_EVIDENCE_CHARS`` with its full length behind it, and in quotes when *quoted*."""
     text = str(value)
     shown = repr(text[:_EVIDENCE_CHARS]) if quoted else visible(text[:_EVIDENCE_CHARS])
     return shown + (f"... ({len(text):,} characters)" if len(text) > _EVIDENCE_CHARS else "")
 
 
-def visible(text: str) -> str:
-    """*text* with control characters and invisible ones, those that turn the reading
-    direction among them, written as ``\\uXXXX``."""
+def visible(text: str, hidden=_TURNING.__contains__) -> str:
+    """*text* with control characters, and those *hidden* names, written as ``\\uXXXX``."""
     out = []
     for ch in text:
         cp = ord(ch)
         if ch in "\n\r\t":
             out.append({"\n": "\\n", "\r": "\\r", "\t": "\\t"}[ch])
-        elif cp < 0x20 or cp == 0x7F or _is_invisible(cp):
+        elif cp < 0x20 or 0x7F <= cp < 0xA0 or hidden(cp):
             out.append(f"\\u{cp:04x}" if cp <= 0xFFFF else f"\\U{cp:08x}")
         else:
             out.append(ch)

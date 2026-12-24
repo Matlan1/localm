@@ -1058,9 +1058,19 @@ def test_no_invisible_character_of_a_name_reaches_a_line(tmp_path):
         assert not set(text) & set(HIDING.replace("[2J", "")), ascii(text)
 
 
-def test_the_terminal_shows_twenty_findings_and_counts_the_rest(capsys):
+def test_twenty_findings_are_shown_the_worst_first_and_the_rest_is_counted(capsys):
     report = template_lint.ScanReport(path="m.gguf")
     report.findings.extend(template_lint.Finding("gguf-x", "medium", f"finding number {i}") for i in range(10_000))
-    model_scan.print_report("m", model_scan.result_record(report, None), report=report)
+    report.findings.append(template_lint.Finding("gguf-y", "high", "the one that matters"))
+    record = model_scan.result_record(report, None)
+    assert record["findings"][0]["message"] == "the one that matters" and len(record["findings"]) == 20
+    model_scan.print_report("m", record, report=report)
     said = capsys.readouterr().out
-    assert said.count("finding number") == 20 and "and 9,980 more" in said
+    assert said.count("finding number") == 19 and said.index("the one that matters") < said.index("finding number")
+    assert "and 9,981 more" in said
+
+
+@pytest.mark.parametrize("name", ["\u0646\u0645\u0648\u0630\u062c.gguf", "\u05de\u05d5\u05d3\u05dc.gguf",
+                                  "\U0001f468\u200d\U0001f469\u200d\U0001f467 \u2764\ufe0f.gguf", "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645.gguf"])
+def test_a_name_in_another_script_or_an_emoji_stays_readable(name):
+    assert template_lint.visible(name) == name == template_lint.from_file(name)
