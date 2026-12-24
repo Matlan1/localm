@@ -493,7 +493,7 @@ class _ExecutionMixin:
         _last_test_run: Optional[dict]
         _tests_not_begun: str
         _hook_objections: Any
-        _no_run_order: str
+        _no_run_order: Any
         _refused_tests: dict
         _last_test_run_at: float
         _test_jobs_read: set[str]
@@ -2639,8 +2639,8 @@ class _ExecutionMixin:
         request to run nothing (``run_end.no_run_order``) refuses each of them, and
         a test run refused in this task refuses ``tests``."""
         from ..project_checks import NoRunOrder, refusal
-        if self._no_run_order and not (check == "lint" and "test" in self._no_run_order.lower()):
-            return NoRunOrder(self._no_run_order)
+        if self._no_run_order and not (check == "lint" and self._no_run_order.tests):
+            return NoRunOrder(self._no_run_order.words)
         if check == "tests" and self._root_agent()._refused_tests:
             return "a test run was refused in this task"
         return refusal(self, check, label, interactive)

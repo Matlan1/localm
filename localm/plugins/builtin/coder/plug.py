@@ -6,6 +6,7 @@ Routes (mounted by the engine, auto-scoped to the ``coder`` capability):
   POST   /api/coder/sessions                    - start a session (optional model switch)
   GET    /api/coder/sessions/{id}/events        - SSE event stream (?replay=true)
   POST   /api/coder/sessions/{id}/message       - send a task / steering message
+  POST   /api/coder/sessions/{id}/keep-fixing   - go on until the tests pass
   POST   /api/coder/sessions/{id}/estimate      - plan a task without running it
   POST   /api/coder/sessions/{id}/confirm       - answer a pending confirmation
   POST   /api/coder/sessions/{id}/undo          - revert the last file write
@@ -198,6 +199,10 @@ class MessageRequest(BaseModel):
 
 class EstimateRequest(BaseModel):
     text: str
+
+
+class KeepFixingRequest(BaseModel):
+    id: str      # the id of the newest keep_fixing event
 
 
 class EpisodeTargetRequest(BaseModel):
@@ -1356,6 +1361,15 @@ async def session_message(session_id: str, req: MessageRequest, request: Request
     return {"status": status}
 
 
+@_session_router.post("/api/coder/sessions/{session_id}/keep-fixing")
+async def session_keep_fixing(session_id: str, req: KeepFixingRequest, request: Request):
+    """Go on with the task of the last run until its tests pass."""
+    if not request.state.coder_session.keep_fixing(req.id):
+        raise HTTPException(409, "The agent is working" if request.state.coder_session.busy
+                            else "This offer is no longer open")
+    return {"status": "started"}
+
+
 @_session_router.post("/api/coder/sessions/{session_id}/estimate")
 async def session_estimate(session_id: str, req: EstimateRequest, request: Request):
     """Plan a task without running it: the web form of the CLI's --estimate.
@@ -1620,6 +1634,7 @@ async def session_settings(session_id: str, req: SessionSettingsRequest,
         changed.append("checks_ask_again")
     if "plan_mode" in sent and req.plan_mode is not None:
         session.agent.set_plan_mode(req.plan_mode)
+        session.say_offer()
         changed.append("plan_mode")
     # info() reports the EFFECTIVE state, so the caller reads back what actually
     # took rather than an echo of what it asked for - a re-detect that found no

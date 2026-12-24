@@ -26,12 +26,14 @@ export const REMEDIES = {
     "name": "[^'\\n]{1,200}",
     "type": "[a-z][a-z-]+",
     "any": "[^\\n]{1,300}?",
-    "count": "\\d+",
+    "count": "\\d{1,12}",
     "key": "[a-z][a-z0-9_]*",
     "why": "[^\\n]{0,300}?",
     "rest": "[^\\n]{1,300}?",
-    "package": "[\\w.-]+",
-    "version": "\\d[\\w.+!-]*",
+    "program": "(?<![^\\s();])[^\\s();]{1,300}(?: [^\\s();]{1,300}){0,2}",
+    "files": "(?<![\\w.+-])[\\w.+-]{1,100}(?:, [\\w.+-]{1,100}){0,40}",
+    "package": "(?<![\\w.-])[\\w.-]{1,100}",
+    "version": "\\d[\\w.+!-]{0,99}",
     "path": "[^\\n]{1,300}?",
     "folder": "[^\\n]{1,300}?(?=\\.(?:\\s|$)|;|$)"
   },
@@ -409,7 +411,7 @@ export const REMEDIES = {
     { "to": "why.notUsed", "says": [
       "The {backend} build is not used"] },
     { "to": "why.missingLibrary", "says": [
-      "Missing OS library"] },
+      "Missing OS library", "Cause"] },
     { "to": "why.notDone", "says": [
       "not provisioned"] },
     { "to": "why.noneWorks", "says": [
@@ -527,7 +529,48 @@ export const REMEDIES = {
     { "to": "why.comfyAbsent", "says": [
       "No managed ComfyUI is installed"] }
   ],
+  "load": [
+    { "to": "load.notLoaded", "says": ["library failed to load"] },
+    { "to": "load.missing", "says": ["{files} (needed by {any}) - install the driver or program that provides it, then retry"] },
+    { "to": "load.isMissing", "says": ["{files} is missing (needed by {any})", "{files} are missing (needed by {any})"] },
+    { "to": "load.visual", "says": [
+      "{files} is missing (the Microsoft Visual C++ runtime; needed by {any})",
+      "{files} are missing (the Microsoft Visual C++ runtime; needed by {any})"] },
+    { "to": "load.visualHint", "says": [
+      "{files} (the Microsoft Visual C++ runtime) - Run 'localm setup-llama', which offers to install the Microsoft Visual C++ Redistributable, or install it from Microsoft"] },
+    { "to": "load.osPackage", "says": ["{package} - install the OS package that provides it, then retry"] },
+    { "to": "load.osPackageName", "says": [
+      "{package} - on Debian/Ubuntu: sudo apt install {any}",
+      "{package} - on Debian/Ubuntu: sudo apt install {any} (or your GPU vendor's Vulkan ICD/driver package)"] },
+    { "to": "load.notInstalled", "says": ["{files} not installed at {path}"] },
+    { "to": "load.brokenMore", "says": ["; The package {package}: files of it are lost or changed ({any} and {count} more). Install {name} {version} again",
+      "The package {package}: files of it are lost or changed ({any} and {count} more). Install {name} {version} again"] },
+    { "to": "load.brokenPackage", "says": ["; The package {package}: files of it are lost or changed ({any}). Install {name} {version} again",
+      "The package {package}: files of it are lost or changed ({any}). Install {name} {version} again"] },
+    { "to": "load.notComplete", "says": [".; These Python packages are not complete", "; These Python packages are not complete", "These Python packages are not complete"] },
+    { "to": "load.notAgain", "says": ["{package} {version} could not be installed again"] },
+    { "to": "load.noNetwork", "says": ["They could not be fetched, because localm may not use the network"] },
+    { "to": "load.needsNetwork", "says": ["It needs the network"] },
+    { "to": "load.notFinished", "says": ["these are no packages", "{program} is not a Python environment any more"] },
+    { "to": "load.notTested", "says": ["the load test of the runtime could not be run"] },
+    { "to": "load.notForThis", "says": ["runtime loaded but registered no compute backends (\"no backends are loaded\") - this build does not fit this machine"] },
+    { "to": "load.noModel", "says": ["the runtime loaded but could not run a model"] },
+    { "to": "load.testCode", "says": ["the load test ended with exit code {package}"] },
+    { "to": "load.noCard", "says": [
+      "the runtime loaded but registered no GPU device (registered: {any})",
+      "it loaded but registered no GPU device (registered: {any})"] },
+    { "to": "load.driver", "says": ["the GPU driver libraries may be missing"] },
+    { "to": "load.otherCard", "says": ["the installed {backend} build was made for {any} cards, and this machine's card needs the one for {path} cards",
+      "the installed {backend} build was made for {any}, and this machine's card needs the one for {path}"] },
+    { "to": "load.otherVersion", "says": ["the runtime does not match this build's struct layout"] }
+  ],
   "parts": [
+    { "to": "load.heldBy", "says": ["the runtime is in use by {any}"] },
+    { "to": "load.differs", "says": ["it still differs: updates the {any}", "it still differs"] },
+    { "to": "load.notStarted", "says": ["could not run setup-llama", "could not run its update"] },
+    { "to": "load.notFinished", "says": [
+      "setup-llama installed the {any} runtime instead of {path}", "setup-llama installed {any}, not {path}", "the replacement was interrupted", "it reports {any}",
+      "the installed uv reports {any}, not {path}", "could not swap in the new uv", "{program} exited {count}"] },
     { "to": "remedy.runtimeBackend", "may": "settings", "says": [
       " (to update the runtime: localm setup-llama --backend {backend} --force)", " (to install it: localm setup-llama --backend {backend} --force)",
       "; to try it again: localm setup-llama --backend {backend} --force", "; to update it: localm setup-llama --backend {backend} --force",
@@ -539,8 +582,8 @@ export const REMEDIES = {
     { "to": "parts.otherRecord", "says": ["the venv's install record is localm {any}, but localm {name} is installed"] },
     { "to": "parts.packages", "says": ["the venv does not have the dependencies localm {any} needs"] },
     { "to": "parts.missing", "says": ["{package} missing (wants {any})"] },
-    { "to": "parts.wrong", "says": ["{package} {version} (wants {any})"] },
-    { "to": "parts.more", "says": ["and {count} more"] },
+    { "to": "parts.wrong", "says": ["{package} {version} (wants the {any} build)", "{package} {version} (wants {any})"] },
+    { "to": "parts.more", "says": ["plus {count} more"] },
     { "to": "parts.runtimeIs", "says": ["the {backend} runtime is {any}, but localm {name} uses {path}"] },
     { "to": "parts.partIs", "says": ["the {any} is {why}, but localm {name} pins {path}"] },
     { "to": "parts.notCompared", "says": ["could not compare the native runtime with this version", "could not compare the components with this version"] },
@@ -983,7 +1026,8 @@ const _CHECKS = _patterns(REMEDIES.checks);
 const _REASONS = _patterns(REMEDIES.reasons);
 const _UPDATES = _patterns(REMEDIES.updates);
 const _PARTS = _patterns(REMEDIES.parts);
-const _KNOWN = [..._patterns(REMEDIES.starts), ..._REASONS];
+const _LOAD = _patterns(REMEDIES.load);
+const _KNOWN = [..._patterns(REMEDIES.starts), ..._REASONS, ..._patterns(REMEDIES.load)];
 
 const _camel = (key) => key.replace(/_(\w)/g, (_whole, c) => c.toUpperCase());
 
@@ -1024,7 +1068,7 @@ function _swap(text, patterns) {
       const stop = found[0].endsWith(".") ? "." : "";
       // Nothing is left of a sentence of its own; of the end of another one, its full stop.
       if (!remedy.to) return /(^|[.!?\n])\s*$/.test(found.at(-1).slice(0, found.at(-2))) ? "" : stop;
-      const said = (/^[^\w'{]/.test(says) ? ". " : "") + _sentence(remedy, gaps)
+      const said = (/^[^\w'{]/.test(says) ? ". " : "") + _sentence(remedy, { ...gaps, said: found[0].replace(/\.$/, "") })
         + (rest && ` ${rest[0].toUpperCase()}${rest.slice(1)}.`);
       return !stop && /[,;:)]/.test(after) ? said.replace(/\.$/, "") : said;
     });
@@ -1046,7 +1090,7 @@ export function failureText(output) {
   const setBack = (line) => line.startsWith("The llama.cpp pin is back");
   const lines = output.filter((line) => !setBack(line) && !(answered && line.startsWith("If your network blocks")))
     .concat(output.filter(setBack)).map((line) => line.replace(/^(?:Sorry - |Reason: )| \(\d+ bytes received;[^\n]*?\)(?=\.?(?:\s|$))/g, ""));
-  const text = lines.map((line) => _swap(pageText(line), _REASONS).trim()).filter(Boolean)
+  const text = lines.map((line) => _swap(_swap(pageText(line), _REASONS), _LOAD).trim()).filter(Boolean)
     .map((said) => (/[.!?:]$/.test(said) ? said : `${said}.`)).join(" ").replace(/\.(?=;|\.(?:\s|$))/g, "");
   return !text || lines.some((line) => _swap(line, _KNOWN) !== line) ? text : t("why.other", { any: text });
 }
@@ -1055,8 +1099,8 @@ export function failureText(output) {
  *  update did. The line about a runtime whose graphics card was away goes to pageText() whole. */
 export function partsText(text) {
   return String(text ?? "").split("\n").map((line) => (/no graphics card it can use/.test(line) ? pageText(line)
-    : updateText(_swap(line.replace(/ \(and (\d+ more)\)$/, ", and $1")
-      .replace(/(?:managed )?(PyTorch|stable-diffusion\.cpp|KoboldCpp|ComfyUI|llama\.cpp)(?: stack|(?: image| music)? runtime)?/g, "$1"), _PARTS))
+    : _swap(updateText(_swap(line.replace(/ \(and (\d+ more)\)$/, ", plus $1")
+      .replace(/(?:managed )?(PyTorch|stable-diffusion\.cpp|KoboldCpp|ComfyUI|llama\.cpp)(?: stack|(?: image| music)? runtime)?/g, "$1"), _PARTS)), _LOAD)
       .replace(/\.(?=[;:]|\.(?:\s|$))/g, ""))).join("\n");
 }
 

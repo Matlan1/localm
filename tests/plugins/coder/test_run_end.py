@@ -16,7 +16,7 @@ import pytest
 
 from localm.plugins.coder.agent import loop
 from localm.plugins.coder.run_end import (
-    FINISHED, NO_CHANGE, NOT_FINISHED, REASONS, STOPPED, TESTS_FAIL, Facts, Said, decide, no_run_order, order_after,
+    FINISHED, NO_CHANGE, NOT_FINISHED, REASONS, STOPPED, TESTS_FAIL, Facts, Order, Said, decide, no_run_order, order_after,
     reason)
 from localm.plugins.coder.session_tests import SessionRun, SessionTests, cut_short, files_state, run_session_tests
 from localm.plugins.coder.testcalls import all_skipped, not_begun, only_tests, run_words, runner_call
@@ -101,7 +101,7 @@ def test_every_place_that_fails_a_run_names_its_reason():
     ("Do not run anything, only edit calc.py.", "Do not run anything, only edit calc.py."),
 ])
 def test_an_order_to_run_nothing(request_text, words):
-    said = no_run_order(request_text)
+    said = no_run_order(request_text).words
     assert said == words if words is not None else (len(said) <= 80 and said.endswith("..."))
 
 
@@ -110,7 +110,7 @@ def test_an_order_to_run_nothing(request_text, words):
     ("the tests do not run here", "Do not run it."),
     ("please run prettier over the tests folder", "Do not run it."), ("do not run anything", "do not run anything")])
 def test_a_further_message_can_lift_the_order(message, order):
-    assert order_after(message, "Do not run it.") == order
+    assert order_after(message, Order("Do not run it.")).words == order
 
 
 def test_a_long_run_of_blank_lines_is_read_quickly():

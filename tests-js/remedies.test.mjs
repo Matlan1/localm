@@ -94,6 +94,9 @@ for (const lang of Object.keys(LANGS)) {
       }
     }
     assert.equal(p.failureText(["pip exited 1"]), p.t("why.other", { any: "pip exited 1." }));
+    for (const outside of ["it reports 3 errors", "a, b and 3 more"]) {
+      assert.equal(p.failureText([outside]), p.t("why.other", { any: `${outside}.` }));
+    }
     assert.equal(p.failureText([]), "");
     for (const word of ["failed", "cancelled"]) assert.equal(p.jobStatusWord(word), p.t(`jobLog.status.${word}`));
   });
@@ -178,6 +181,18 @@ const NOTES = [
     "Eigene Dateien von Ihnen liegen jetzt in D:\\LocaLM\\kept (3). Die Dateien, die die Aktualisierung ersetzt hat, liegen noch in D:\\LocaLM\\old: [Errno 13] x"],
 ];
 
+test("a very long line without blanks does not hold the page up", async () => {
+  const { __p: p } = await page("de");
+  const long = [`The package ${"a.".repeat(4000)}: files of it`, `${"a, ".repeat(2700)}is missing (needed by`,
+    `${"a".repeat(8000)} could not be installed again`, `torch ${"1".repeat(8000)} could not be installed again`];
+  for (const line of long) {
+    const start = performance.now();
+    p.failureText([line]);
+    p.partsText(line);
+    assert.ok(performance.now() - start < 1000, line.slice(0, 40));
+  }
+});
+
 test("a Windows path or an address at the end of a sentence stays in one piece", async () => {
   const { __p: p } = await page("de");
   const say = { list: p.pageText, starts: p.pageText, reasons: (s) => p.failureText([s]), updates: p.updateText, parts: p.partsText };
@@ -209,6 +224,32 @@ test("the card on the installed parts says what differs and what the last update
     `Die Engine vulkan b1 wurde behalten. Die neuere, b2, funktionierte hier nicht (x). ${choose}`);
   const away = `kept the cuda runtime b1: no graphics card it can use is in this PC now. When the card is back: ${COMMAND_OF("cuda")}`;
   assert.equal(p.partsText(away), p.pageText(away), "this line has its own words");
+});
+
+const LOAD = [
+  ["Missing OS library: vulkan-1.dll (needed by ggml-vulkan.dll) - install the driver or program that provides it, then retry",
+    "Die Ursache: es fehlt vulkan-1.dll, gebraucht von ggml-vulkan.dll. Installieren Sie den Treiber oder das Programm, zu dem es gehört, und versuchen Sie es noch einmal."],
+  ["Missing OS library: vcruntime140.dll, msvcp140.dll (the Microsoft Visual C++ runtime) - Run 'localm setup-llama', which offers to install the Microsoft Visual C++ Redistributable, or install it from Microsoft: https://learn.microsoft.com/x",
+    "Die Ursache: es fehlt vcruntime140.dll, msvcp140.dll. Installieren Sie das Microsoft Visual C++ Redistributable von der Seite von Microsoft: https://learn.microsoft.com/x."],
+  ["Cause: it loaded but registered no GPU device (registered: CPU); the GPU driver libraries may be missing",
+    "Die Ursache: die Engine startet, findet aber keine Grafikkarte; vielleicht fehlt der Treiber der Grafikkarte."],
+];
+
+test("what the test of a runtime found is said on both cards", async () => {
+  const { __p: p } = await page("de");
+  for (const [written, said] of LOAD) assert.equal(p.failureText([written]), said);
+  assert.ok(p.partsText("kept the vulkan runtime b1: this release's b2 did not work here (the runtime loaded but could not run a model: x)")
+    .endsWith("funktionierte hier nicht (die Engine startet, kann aber kein Modell ausführen: x)."));
+  assert.equal(p.partsText("the PyTorch stack was not updated (it still differs: updates the PyTorch stack: torch 2.4 (wants the cu124 build)); the previous versions were put back"),
+    "PyTorch wurde nicht aktualisiert (es passt noch nicht: torch 2.4 (nötig: cu124)). Die frühere Version ist wieder da.");
+  assert.equal(p.partsText("the managed ComfyUI was not updated (localm comfy exited 1); the previous versions were put back"),
+    "ComfyUI wurde nicht aktualisiert (LocaLM konnte das nicht abschließen: localm comfy exited 1). Die frühere Version ist wieder da.");
+  const broken = "The package torch: files of it are lost or changed (a/x.py, b/y.py, c/z.py and 7 more). Install torch 2.11.0+cu130 again.; "
+    + "These Python packages are not complete: torch 2.11.0+cu130.";
+  const said = "Dateien des Pakets torch fehlen oder sind verändert (a/x.py, b/y.py, c/z.py und 7 weitere). "
+    + "Das Setup von LocaLM installiert torch 2.11.0+cu130 noch einmal. Diese Pakete sind unvollständig: torch 2.11.0+cu130.";
+  assert.equal(p.partsText(broken), said);
+  assert.equal(p.failureText([broken]), said);
 });
 
 const SAID = [
