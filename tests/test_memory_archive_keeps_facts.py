@@ -101,14 +101,14 @@ def test_a_damaged_archive_line_stops_nothing_and_stays(store):
     assert store._forgotten_file().read_bytes().splitlines()[0] == damaged
 
 
-def test_restoring_a_fact_leaves_a_damaged_line_alone(store):
+def test_restoring_a_fact_leaves_damaged_lines_alone(store):
     _fill(store, 3)
-    damaged = b'{"id": "x", "text": "caf\xe9"}'
-    store._forgotten_file().write_bytes(damaged + b"\n")
+    damaged = [b'{"id": "x", "text": "caf\xe9"}', b'{"id": "y", "te']
+    store._forgotten_file().write_bytes(b"\n".join(damaged) + b"\n")
     mem_id = store.all()[0].id
     store.forget(mem_id)
     assert store.restore_forgotten(mem_id).id == mem_id
-    assert store._forgotten_file().read_bytes().splitlines() == [damaged]
+    assert store._forgotten_file().read_bytes().splitlines() == damaged
     assert len(_texts(store)[0]) == 3
 
 
