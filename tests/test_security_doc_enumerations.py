@@ -63,8 +63,8 @@ def _keyless_routes() -> set[tuple[str, str]]:
 
 def test_security_md_lists_exactly_the_routes_that_take_no_bearer_key():
     section = _between(_collapsed("docs/security.md"),
-                       "The routes that take no bearer key are",
-                       "*State-changing endpoints* below")
+                       "## Routes that work without a key",
+                       "While LocaLM listens only on this computer")
     documented = set(re.findall(r"`(GET|POST|HEAD) (/[^`\s]*)`", section))
     assert documented == _keyless_routes()
 
@@ -86,15 +86,15 @@ def test_security_md_lists_exactly_the_cross_origin_exempt_paths(app):
             | set(anthropic_protocol.CROSS_ORIGIN_OK_PATHS)
             | set(responses_protocol.CROSS_ORIGIN_OK_PATHS))
     section = _between(_collapsed("docs/security.md"),
-                       "Two kinds of route are exempt",
-                       'A configured `"cors_origins"`')
+                       "### Routes that other web pages may call",
+                       "### What other web pages may read")
     documented = set(re.findall(r"`(/(?:v1|api)/[^`\s]*)`", section))
     assert documented == live
 
 
 def test_security_md_says_exempt_paths_are_exact_matches():
     doc = _collapsed("docs/security.md")
-    assert "matched as an exact route, not a prefix" in doc
+    assert "Only these exact paths are open" in doc
 
 
 def test_a_route_under_an_exempt_path_is_not_exempt_by_inheritance(app):
@@ -144,7 +144,8 @@ def _open_mode_exempt_reads(app) -> set[str]:
 def test_security_md_lists_exactly_the_open_mode_exempt_reads(app):
     live = _open_mode_exempt_reads(app) - set(_live_cross_origin_ok(app))
     section = _between(_collapsed("docs/security.md"),
-                       "The exempt read paths", "never enter this gate")
+                       "### What other web pages may read while no key is set",
+                       "Pages from websites can read none of this")
     documented = {_normalise(p) for p in
                   re.findall(r"`GET (/(?:v1|api)/[^`\s]*)`", section)}
     assert documented == live
