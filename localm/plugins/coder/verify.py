@@ -22,6 +22,7 @@ from contextlib import nullcontext as _nullcontext
 from pathlib import Path
 from typing import Optional, Union
 
+from .run_end import reason
 from .tools.base import _partial_on_timeout, run_subprocess
 
 # A command is either a shell string (user-supplied: pipes, &&, redirects all
@@ -137,11 +138,15 @@ def unproven(command: VerifyCommand, code: int, output: str) -> tuple[str, str]:
     nothing: ``testresults.NONE`` when no test ran, ``testresults.FAILED`` when
     tests failed and the project's build lets that pass. ``("", "")`` for any
     other result."""
+    from .testcalls import all_skipped, runner_call
     from .testresults import FAILED, NONE, read_tests, test_program
     if code != 0:
         return "", ""
     state, why = read_tests(test_program(command), output)
-    return (state, why) if state in (NONE, FAILED) else ("", "")
+    if state in (NONE, FAILED):
+        return state, why
+    ran_tests = runner_call(command if isinstance(command, str) else shlex.join(command))
+    return (NONE, reason("skipped")) if ran_tests and all_skipped(output) else ("", "")
 
 
 def command_text(command: VerifyCommand) -> str:

@@ -883,3 +883,24 @@ def test_a_check_that_could_not_start_is_said_for_a_text_file(tmp_path):
         pytest.skip(f"this shell runs a missing program as a failed check: {agent.last_verify_state}")
     assert "[not tested: the test command could not run as written]" in answer
     assert agent._run_end.tests()["why"]["group"] == "broken"
+
+
+_SKIPPED = "import pytest\n\n\n@pytest.mark.skip\ndef test_add():\n    pass\n"
+
+
+@pytest.mark.parametrize("files, check, group, note", [
+    ({}, [_PY, "-m", "pytest", "-q"], "none", "[not tested: no test was found]"),
+    ({"test_calc.py": _SKIPPED}, [_PY, "-m", "pytest", "-q"], "skipped", "[not tested: every test was skipped]"),
+    ({}, ["npm-is-not-there", "test"], "broken", "[not tested: the test command could not run as written]")])
+def test_a_check_that_ran_no_test_is_no_failed_test(tmp_path, files, check, group, note):
+    agent, answer, _ = _go(tmp_path, [_write(_RIGHT), "Fixed.", "Done.", "Done."], "fix add in calc.py",
+                           {"calc.py": _WRONG, **files}, verify_cmd=check)
+    said = agent._run_end.tests()
+    assert agent.last_run_ok and said["red"] == [] and not said["passed"], answer
+    assert said["why"]["group"] == group and note in answer, answer
+
+
+def test_a_failed_test_stays_open_when_the_check_cannot_start(tmp_path):
+    agent, answer, _ = _go(tmp_path, [_RUN, *["Red."] * 4], "run the tests", {"calc.py": _WRONG, "test_calc.py": _TEST},
+                           verify_cmd=["npm-is-not-there", "test"])
+    assert not agent.last_run_ok and "[tests fail: test_add in test_calc.py" in answer, answer

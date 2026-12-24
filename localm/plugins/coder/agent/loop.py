@@ -3362,7 +3362,7 @@ class _LoopMixin:
         is code or the session's check passed and is no test run."""
         tests = self._session_tests
         if not any(map(is_code, changed)):
-            return (self._verify_unproven or reason("command")) if self._last_verify_state == "inconclusive" else ""
+            return (self._verify_unproven or reason("checks")) if self._last_verify_state == "inconclusive" else ""
         if self._no_run_order:
             return reason("order", self._no_run_order)
         last = tests.last_run[0] if tests.last_run else ""
@@ -3713,10 +3713,11 @@ class _LoopMixin:
             outcome = _verify.run_verify(cmd, self.cwd)
         code, output = outcome
         self._verify_unproven = ""
-        tests = self._note_check_run(cmd, code, output, began)
         # Whether the command STARTED is carried on the outcome, never inferred
         # from the exit code.
         did_not_start = _verify.launch_failed(outcome)
+        inconclusive = _verify.is_inconclusive(cmd, code, did_not_start)
+        tests = not inconclusive and self._note_check_run(cmd, code, output, began)
 
         if code == 0:
             # Passing is not terminal: anything written after this point is
@@ -3736,7 +3737,8 @@ class _LoopMixin:
                 print_success(f"Verification passed: `{label}` exited 0.")
             return None
 
-        if _verify.is_inconclusive(cmd, code, did_not_start):
+        if inconclusive:
+            self._verify_unproven = reason("command" if did_not_start else "none")
             # Not a pass and not a fixable failure: the check either could not
             # start or collected nothing, so settle instead of retrying, state
             # that nothing was verified, and record the third state.
@@ -3816,7 +3818,8 @@ class _LoopMixin:
             self._last_test_run = {"state": "failed", "detail": why}
             self._last_test_run_at = time.time()
             self._session_tests.record("run_shell", {"command": label}, self._last_test_run, "")
-        self._verify_unproven = reason("proved nothing", f"`{label}` exited 0, but {said}")
+        self._verify_unproven = why if isinstance(why, Said) else reason(
+            "proved nothing", f"`{label}` exited 0, but {said}")
         self._checked_untested |= self._unverified_writes
         self._unverified_writes.clear()
         self._emit("info", text=f"verification: {self._verify_unproven}")
