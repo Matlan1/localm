@@ -4337,22 +4337,6 @@ async function runPull(payload, start = () => postPull(payload)) {
       const code = end.returncode != null ? `, exit ${end.returncode}` : "";
       pct.textContent = t("models.pull.failedStatus", { code });
       toast(t("models.pull.failedToast", { status: end.status, code }), true);
-      // The job's own log is the CLI's console output verbatim (it streams a
-      // spawned `localm pull`), so a net_mode=off refusal in there names a
-      // terminal command a browser cannot run. Never rewritten in place
-      // (the log is a faithful transcript) - append a GUI-native pointer
-      // instead, whenever that state is actually true right now. Silently
-      // skipped without config:read scope; this is a hint, not the failure.
-      try {
-        const cr = await fetch("/v1/config", { headers: authHeaders() });
-        if (cr.ok) {
-          const c = await cr.json();
-          if (c.net_mode === "off" && !c.net_allow_model_downloads) {
-            log.textContent += t("models.pull.netOffHint") + "\n";
-            log.scrollTop = log.scrollHeight;
-          }
-        }
-      } catch { /* best-effort hint only */ }
     }
   } catch (e) {
     activePull = null;
