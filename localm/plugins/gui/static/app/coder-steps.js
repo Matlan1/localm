@@ -102,7 +102,7 @@ const RAN = new Set(["exit", "tests_failed", "tests_red", "time_limit", "stopped
 const BAD_NEWS = new Set(["agent_failed", "agent_not_finished", "agent_stopped"]);
 /** Reasons why there was nothing to do that need nobody's attention. */
 const NO_MATTER = new Set(["nothing_to_commit", "no_browser"]);
-const UNSURE_NEWS = new Set(["agent_tests_fail", "agents_tests_fail"]);
+const UNSURE_NEWS = new Set(["agent_tests_fail", "agents_tests_fail", "tests_unclear"]);
 
 const LINE_MAX = 160;
 const oneLine = (text) => {

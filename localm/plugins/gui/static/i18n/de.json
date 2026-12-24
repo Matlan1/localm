@@ -1009,6 +1009,7 @@
   "coder.why.tests_failed": "{n} fehlgeschlagen",
   "coder.why.tests_red": "Tests schlagen fehl",
   "coder.why.tests_removed": "{n} Tests entfernt",
+  "coder.why.tests_unclear": "Ergebnis unklar",
   "coder.why.time_limit": "Zeitlimit erreicht",
   "coder.why.unknown_tool": "kein Werkzeug heißt so",
   "coder.why.would_change": "nur Probelauf, Treffer: {n}, Dateien: {files}",

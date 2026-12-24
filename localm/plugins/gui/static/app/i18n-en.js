@@ -1177,6 +1177,7 @@ export const I18N_EN = {
   "coder.why.tests_failed": "{n} failed",
   "coder.why.tests_red": "tests fail",
   "coder.why.tests_removed": "removed {n} tests",
+  "coder.why.tests_unclear": "result unclear",
   "coder.why.time_limit": "time limit reached",
   "coder.why.unknown_tool": "no tool has that name",
   "coder.why.would_change": "trial only, matches: {n}, files: {files}",

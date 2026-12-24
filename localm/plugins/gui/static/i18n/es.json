@@ -1022,6 +1022,7 @@
   "coder.why.tests_failed": "{n} fallaron",
   "coder.why.tests_red": "las pruebas fallan",
   "coder.why.tests_removed": "quitó {n} pruebas",
+  "coder.why.tests_unclear": "resultado poco claro",
   "coder.why.time_limit": "límite de tiempo alcanzado",
   "coder.why.unknown_tool": "ninguna herramienta se llama así",
   "coder.why.would_change": "solo prueba, coincidencias: {n}, archivos: {files}",

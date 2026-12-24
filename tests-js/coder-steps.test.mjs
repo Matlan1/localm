@@ -126,6 +126,7 @@ const LINES = [
   ["run_shell", { command: "sleep 9" }, { ok: false, outcome: "failed", why: { code: "time_limit" } }, "Ran sleep 9  time limit reached"],
   ["run_tests", {}, { ok: false, outcome: "failed", why: { code: "tests_failed", n: 2 } }, "Ran the tests  2 failed"],
   ["run_tests", {}, { outcome: "nothing", why: { code: "no_tests" } }, "Ran the tests  no tests found"],
+  ["run_tests", {}, { why: { code: "tests_unclear" } }, "Ran the tests  result unclear"],
   ["exit_plan_mode", { plan: "p" }, { outcome: "declined", why: { code: "declined" } }, "Show you the plan  you said no"],
   ["exit_plan_mode", { plan: "p" }, {}, "Showed you the plan"],
   ["spawn_agent", { task: "write tests" }, { why: { code: "agent_finished", n: 6 } }, "Gave a sub-agent write tests  finished after 6 turns"],
@@ -190,6 +191,8 @@ test("the folded line never counts what did not happen and keeps what stayed unc
     "Read 1 file, 1 other step  a: 1 of 1 finished, tests fail in 1");
   assert.equal(fold(["git_commit", {}, { outcome: "nothing", why: { code: "nothing_to_commit" } }], ["read_file", { path: "a" }, {}]),
     "Read 1 file, ran 1 command");
+  assert.equal(fold(["run_shell", { command: "make test" }, { why: { code: "tests_unclear" } }], ["read_file", { path: "a" }, {}]),
+    "Read 1 file, ran 1 command  make test: result unclear");
   assert.equal(fold(["set_todos", { items: ["[ ] a"] }, {}], ["set_todos", { items: ["[x] a"] }, {}]),
     "To-do list  1/1 done", "a run of nothing but lists still has a line");
 });
