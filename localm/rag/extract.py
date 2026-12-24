@@ -171,7 +171,8 @@ def is_secret_index_name(name: str) -> bool:
         low = low.rpartition(".")[0]
     if low in SAFE_ENV_TEMPLATE_NAMES:
         return False
-    if low == ".env" or low.startswith(".env.") or low in SECRET_INDEX_NAMES:
+    if (low == ".env" or low.startswith((".env.", "model_source_credentials.json"))
+            or low in SECRET_INDEX_NAMES):
         return True
     stem, dot, end = low.rpartition(".")
     suffix = dot + end if stem else ""
@@ -202,9 +203,10 @@ def holds_no_key(name: str, text: str) -> bool:
 def is_key_file(path: Path) -> bool:
     """Whether the file at *path* looks like it holds keys, passwords or
     certificates: ``is_secret_index_name``, except for a ``.asc`` file that can be
-    read and ``holds_no_key``."""
+    read and ``holds_no_key``. localm's own files with keys count too, by place."""
+    from ._store.confine import is_own_secret
     if not is_secret_index_name(path.name):
-        return False
+        return is_own_secret(path)
     if path.suffix.lower() != ".asc":
         return True
     try:
@@ -976,8 +978,9 @@ def archive_key_members(data: bytes, filename: str, *, _depth: int = 0) -> Optio
     if kind == ".zip":
         try:
             with zipfile.ZipFile(io.BytesIO(data)) as zf:
-                return frozenset(m for m in zf.namelist() if not m.endswith("/") and _is_key_member(
-                    m, lambda m=m: _read_member_capped(zf, m, filename, _KEY_HEAD_BYTES)))
+                names = [m for m in zf.namelist() if not m.endswith("/")]
+                return _own_members(names) | {m for m in names if _is_key_member(
+                    m, lambda m=m: _read_member_capped(zf, m, filename, _KEY_HEAD_BYTES))}
         except Exception as e:
             raise ExtractError(f"Cannot parse {filename} as zip: {e}") from e
     if kind not in _TAR_LIKE_SUFFIXES:
@@ -993,12 +996,17 @@ def archive_key_members(data: bytes, filename: str, *, _depth: int = 0) -> Optio
                                    _depth=_depth + 1) or frozenset()
     try:
         with tf:
-            return frozenset(
-                m.name for m in itertools.islice(tf, MAX_ARCHIVE_MEMBERS)
-                if m.isfile() and _is_key_member(
-                    m.name, lambda m=m: tf.extractfile(m).read(_KEY_HEAD_BYTES)))
+            files = [m for m in itertools.islice(tf, MAX_ARCHIVE_MEMBERS) if m.isfile()]
+            return _own_members([m.name for m in files]) | {m.name for m in files if _is_key_member(
+                m.name, lambda m=m: tf.extractfile(m).read(_KEY_HEAD_BYTES))}
     except Exception as e:
         raise ExtractError(f"Cannot parse {filename} as tar archive: {e}") from e
+
+
+def _own_members(names: list) -> frozenset:
+    """The files of *names* that hold localm's own keys (``secret_entries_in``)."""
+    from localm.models_folder import secret_entries_in
+    return frozenset(m for m in secret_entries_in(names) if not _in_skipped_dir(m))
 
 
 def _is_key_member(member: str, read_head: Callable[[], bytes]) -> bool:

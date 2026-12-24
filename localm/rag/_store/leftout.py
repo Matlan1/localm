@@ -12,10 +12,13 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Optional, Union
 
+from localm.models_folder import secret_entries_in
+
 from ..extract import (_ARCHIVE_SUFFIXES, AUDIO_SUFFIXES, EXTRACTABLE_SUFFIXES,
                        ArchiveKeys, ExtractError, NoTextToIndex,
                        archive_key_members, holds_no_key, is_secret_index_name,
                        member_parts)
+from .confine import is_own_secret
 
 
 # meta.json blocks: what was left out per folder, the key files of each archive
@@ -54,7 +57,8 @@ def maybe_archive(name: str) -> bool:
 def names_key_file(path: str) -> bool:
     """Whether *path* names a key file, or one inside an archive as ``no_text``
     writes it."""
-    return is_secret_index_name(member_parts(path)[-1].rpartition(": ")[2])
+    return (is_secret_index_name(member_parts(path)[-1].rpartition(": ")[2])
+            or is_own_secret(path))
 
 
 def _below(path: str, root: str) -> bool:
@@ -331,13 +335,18 @@ class _CollectionLeftOut:
         """``{source: members}``: the key files whose text this collection holds
         from archives, read from the stored text."""
         out: dict = {}
+        names: dict = {}
         for c in self._chunks:
             text, source = c.get("text") or "", str(c.get("source") or "")
             if "[file: " not in text or not maybe_archive(source):
                 continue
             for m in _MEMBER_RE.finditer(text):
+                names.setdefault(source, set()).add(m.group(1))
                 if _is_key_name(member_parts(m.group(1))[-1], text[m.end():m.end() + 4096]):
                     out.setdefault(source, set()).add(m.group(1))
+        for source, held in names.items():
+            if own := secret_entries_in(held):
+                out.setdefault(source, set()).update(own)
         return out
 
     def _closed_sources(self) -> set:
@@ -356,7 +365,8 @@ class _CollectionLeftOut:
                     entry.get(_KEY_FILE)
                     or _is_key_name(member_parts(source.removeprefix("upload:"))[-1],
                                     c.get("text") or "")
-                    or (maybe_archive(source) and run.held(source))):
+                    or (maybe_archive(source) and run.held(source))
+                    or (not source.startswith("upload:") and is_own_secret(source))):
                 closed.add(source)
         return closed
 

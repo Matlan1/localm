@@ -44,14 +44,33 @@ def _is_folder(path: str, dev: int, ino: int) -> bool:
     return (st.st_dev, st.st_ino) == (dev, ino)
 
 
+def below(path, folder) -> Optional[str]:
+    """*path* (resolved, or below no link) relative to *folder*, "" for the folder
+    itself, however the folder is spelled; None when it does not lie in it."""
+    try:
+        top = os.stat(folder)
+    except OSError:
+        return None
+    for d in (Path(path), *Path(path).parents):
+        if _is_folder(str(d), top.st_dev, top.st_ino):
+            rel = os.path.relpath(path, d)
+            return "" if rel == "." else rel
+    return None
+
+
+def is_own_secret(path) -> bool:
+    """Whether *path* is one of localm's own files with keys, settings or jobs in its
+    data folder (``models_folder.is_secret_entry``)."""
+    from localm.config import home_dir
+    from localm.models_folder import is_secret_entry
+    rel = below(path, home_dir())
+    return bool(rel) and is_secret_entry(rel)
+
+
 def in_index_dir(p) -> bool:
     """Whether *p* (resolved, or below no link) is the folder that holds the
     collections, or lies in it, however it is spelled."""
-    try:
-        top = os.stat(_st.rag_dir())
-    except OSError:
-        return False
-    return any(_is_folder(str(d), top.st_dev, top.st_ino) for d in (Path(p), *Path(p).parents))
+    return below(p, _st.rag_dir()) is not None
 
 
 def _path_within(child: Path, parent: Path) -> bool:
@@ -280,7 +299,8 @@ def confine_index_path(p, policy: Optional[dict] = None) -> Path:
     # is_file(): a directory merely NAMED like a secret stays walkable, and a
     # path that does not exist is refused here too.
     if not by_owner(policy) and not rp.is_dir() and (
-            is_secret_index_name(rp.name) or is_secret_index_name(Path(p).name)):
+            is_secret_index_name(rp.name) or is_secret_index_name(Path(p).name)
+            or is_own_secret(rp)):
         raise ConfinementError(
             f"{rp.name} was not added: only the owner can add files that look "
             f"like keys, passwords or certificates.",

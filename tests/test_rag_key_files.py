@@ -354,12 +354,13 @@ class TestArchives:
         vectors stay."""
         with zipfile.ZipFile(docs / "b.zip", "w") as z:
             z.writestr("pic.png", b"\x89PNG\r\n\x1a\n" + b"0" * 20)
+            z.writestr("a.md", "ordinary text")
             z.writestr("id_rsa", FAKE + "id_rsa")
         coll.add_paths([docs / "b.zip"], describe_image_fn=lambda *_: "a red bicycle",
                        embed_fn=lambda texts: [[1.0, 0.0] for _ in texts])
         for _ in range(2):
             coll.add_paths([docs / "b.zip"], key_files=True)
-            assert "a red bicycle" in _text(coll) and _text(coll).count(FAKE) == 1
+            assert [_text(coll).count(t) for t in ("a red bicycle", "ordinary text", FAKE)] == [1] * 3
             assert [bool(v) for v in coll._vectors] == [True, False]
             assert coll.docs()[0]["chunks"] == 2
 
@@ -559,6 +560,55 @@ class TestAnotherKey:
         assert res["key_files_kept_for_owner"] == (4 if how == "resync" else 1)
         assert sorted(_text(coll).splitlines()) == sorted(before.splitlines())
         assert _left(coll) == listed
+
+
+class TestLocalmsOwnFiles:
+    """The files of localm's data folder that hold keys count as key files there,
+    and one of the same name elsewhere does not."""
+
+    OWN = ("config.json", "config.json.bak", "config.json.12.34.tmp", "sessions.json",
+           "auth.kdf.json", "model_source_credentials.json", "jobs/jobs.json", "run/1.json")
+
+    @pytest.fixture
+    def home(self, docs, monkeypatch):
+        home = docs / "data"
+        monkeypatch.setenv("LOCALM_HOME", str(home))
+        for n in (*self.OWN, "registry.json", "prompts.json"):
+            (home / n).parent.mkdir(parents=True, exist_ok=True)
+            (home / n).write_text(json.dumps({"printer": f"OWNSECRET {n}"}), encoding="utf-8")
+        (docs / "config.json").write_text('{"printer": "a project"}', encoding="utf-8")
+        return home
+
+    def test_they_are_listed_for_the_owner_and_theirs_to_choose(self, coll, docs, home):
+        coll.add_paths([docs])
+        assert {"config.json", "registry.json", "prompts.json"} <= _names(coll)
+        listed = {Path(k["path"]).relative_to(home.resolve()).as_posix()
+                  for k in coll.left_out()["keys"] if "data" in Path(k["path"]).parts}
+        assert listed == set(self.OWN)
+        coll.add_paths([home / "sessions.json"])
+        assert coll.query("OWNSECRET sessions")
+        assert "OWNSECRET sessions" not in str(coll.open_view().query("printer", k=20))
+        assert "a project" in str(coll.open_view().query("printer", k=20))
+
+    def test_another_key_gets_none(self, coll, docs, home, other):
+        coll.add_paths([docs], policy=other)
+        assert not [n for n in self.OWN if f"OWNSECRET {n}" in _text(coll)]
+        for n in self.OWN:
+            with pytest.raises(ConfinementError) as e:
+                coll.add_paths([home / n], policy=other)
+            assert e.value.reason == "secret_file"
+
+    def test_a_copy_of_the_saved_keys_counts_anywhere(self, coll, docs):
+        (docs / "model_source_credentials.json.bak").write_text("{}", encoding="utf-8")
+        coll.add_paths([docs])
+        assert "model_source_credentials.json.bak" in _left(coll)
+
+    def test_in_an_archive_of_a_data_folder(self, coll, docs):
+        _zip(docs / "b.zip", "old/config.json", "old/registry.json", "old/jobs/jobs.json",
+             "project/config.json", "project/sessions.json")
+        coll.add_paths([docs / "b.zip"])
+        assert _left(coll)["b.zip"] == ["old/config.json", "old/jobs/jobs.json"]
+        assert "project/config.json" in _text(coll)
 
 
 class TestUploads:
