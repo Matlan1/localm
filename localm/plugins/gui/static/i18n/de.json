@@ -4612,7 +4612,7 @@
   "parts.oneFailed": "{any} wurde nicht aktualisiert ({why}).",
   "parts.done": "{any} wurde aktualisiert.",
   "parts.updated": "LocaLM wurde auf {any} aktualisiert.",
-  "parts.wentBack": "LocaLM wurde auf {any} zurückgesetzt.",
+  "parts.wentBack": "Die Version {any} von LocaLM ist wiederhergestellt.",
   "parts.undone": "Die Aktualisierung auf {any} wurde rückgängig gemacht.",
   "parts.runs": "LocaLM {any} ist da wie vorher.",
   "parts.ownFiles": "Eigene Dateien von Ihnen liegen jetzt in {path} ({count}).",
