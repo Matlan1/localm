@@ -23,11 +23,17 @@ from localm.media import managed_comfy_packages
 from localm.media.managed_comfy_fresh import comfy_torch_spec
 from localm.plugins.gui import cli as gui
 from localm.setup_llama import card_family, runtime_dir
+from tests.conftest import make_console_wide_and_plain
 from tests.test_update_after_card_change import RTX, RX, RYZEN, UHD, _pc, pc  # noqa: F401
 from tests.test_update_runtime_reprovision import _PINS_032, _provision, _tree, cfg  # noqa: F401
 
 ARC = "Intel Arc B580 Graphics"
 doctor = importlib.import_module("localm.cli.doctor")
+
+
+@pytest.fixture(autouse=True)
+def _plain_console(monkeypatch):
+    make_console_wide_and_plain(monkeypatch)
 
 
 @pytest.fixture
@@ -130,6 +136,7 @@ CHIP = {"archs": ["gfx1201"]}
     ("vulkan b1", (RTX, RYZEN), {}, [], ""),
     ("cuda b1 for=cuda-12", (), {}, None, ""),
     ("cpu b1", (), {}, [], ""),
+    ("cpu b1", (UHD,), {}, [], ""),
     ("cuda b1 for=cuda-12", (), {"probe_ok": False, "tools": ("amd",)}, None, ""),
     ("cuda b1 for=cuda-12", (), {"tools": ("amd",)}, None, ""),
     ("custom", (RX,), CHIP, [], ""),
@@ -274,6 +281,13 @@ def test_an_update_keeps_the_record_and_a_choice_renews_it(install):
     assert card_family.read_cards(install.lib) == {"cards": [], "later": [["x"]], "idle": None}
     card_family.note_cards(install.lib, "cpu", chosen=True)
     assert card_family.read_cards(install.lib) == {"cards": ["nvidia"], "later": [], "idle": None}
+
+
+def test_an_update_while_the_card_is_out_keeps_that_it_was_there(install):
+    install.set("cpu b1", UHD)
+    _record(install.lib, ["nvidia"])
+    card_family.note_cards(install.lib, "cpu", chosen=False)
+    assert card_family.read_cards(install.lib)["cards"] == ["nvidia"]
 
 
 def test_a_new_runtime_takes_the_record_along(tmp_path):
@@ -560,7 +574,7 @@ def test_one_yes_sets_up_every_part(setup):
     for words in (LINES[0], "amd-rocm, about 0.6 GB", "back to automatic: Main GPU, GPU split shares",
                   "PyTorch for HuggingFace models", "PyTorch of ComfyUI",
                   "the engine for pictures and videos"):
-        assert done.output.index(words) < question
+        assert words in done.output[:question]
     assert done.exit_code == 0 and "Done. LocaLM is set up for your RX 9070 XT." in done.output
 
 
