@@ -38,7 +38,7 @@ from .. import project_checks
 from .. import run_baseline as _run_baseline
 from ..hooks import Objections
 from ..session_tests import is_code
-from ..run_end import FINISHED, Facts, RunEnd, Said, changed_after_failing, decide, no_run_order, order_after, reason
+from ..run_end import FINISHED, Facts, RunEnd, Said, broken_answer, changed_after_failing, decide, no_run_order, order_after, reason
 from ..run_end import NOT_FINISHED, TESTS_FAIL, named_order
 from .constants import (
     _ACTION_VERBS, _IMPERATIVE_LEADS, _IMPERATIVE_ONLY_VERBS, _MAX_NOCALL_ESCALATIONS, _MAX_TOOL_REPAIRS,
@@ -1426,7 +1426,7 @@ class _LoopMixin:
                              nocall_escalation=0, nocall_declined=False, tool_calls_made=0,
                              nocall_response="", code_nudged=False, code_forced=False, code_reminded=0,
                              announce_nudged=False, verify_answer="",
-                             possible_write=False, announced_step="",
+                             possible_write=False, announced_step="", answer="",
                              jobs_at_start=len(self._jobs_set_up()),
                              writes_at_start=self._write_total(),
                              files_at_start=self._files_at_task_start,
@@ -2789,6 +2789,8 @@ class _LoopMixin:
         if st.verify_answer and (not response.strip()
                                  or _RE_NO_TOOL_NEEDED.fullmatch(response.strip())):
             response = st.verify_answer
+        else:
+            st.answer = broken_answer(response, getattr(self, "_reply_finish", ""))
         if nudge:
             self._add_assistant(response)
             self._add_user(nudge)
@@ -3608,6 +3610,9 @@ class _LoopMixin:
         if tests.fixing and tests.cut and not cut:
             what = ", ".join(sorted(tests.cut.files)) or tests.cut.command()
             cut = f"{what}, {cut_short((tests.cut.state, tests.cut.text))}"
+        # A new file that no write tool wrote may be left behind by a build.
+        delivered = bool(self._files_changed_this_task(st) or any(f in (tests.start or {}) for f in changed)
+                         or self.patch_mode or self.dry_run)
         return Facts(self._broke_off, self._user_stopped, ", ".join(denied),
                      tuple(dict.fromkeys(red)),
                      tuple(sorted(tests.deleted() - set(self.created_and_deleted_files()))),
@@ -3616,7 +3621,8 @@ class _LoopMixin:
                          self._last_user_request or "", st),
                      passed, "" if passed else self._why_not_tested(changed),
                      tuple(f for f in tests.weakened() if (self.cwd / f).is_file()),
-                     tuple(f for f in self._never_written() if f not in self._files_not_needed))
+                     tuple(f for f in self._never_written() if f not in self._files_not_needed),
+                     getattr(st, "answer", ""), delivered, bool(st.possible_write or tests.last_run))
 
     def _why_not_tested(self, changed: list[str]) -> str:
         """Why the tests are not known to pass, "" when none of the *changed* files

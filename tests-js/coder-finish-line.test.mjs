@@ -20,6 +20,10 @@ const line = (end, tests, changed = ["calc.py"], win = page) => {
 for (const [name, end, tests, expected] of [
   ["green", "finished", { passed: true }, "check | Task finished, tests pass"],
   ["red", "tests fail", { red: [red(["test_add", "test_sub"])] }, "close | Tests fail: test_add, test_sub"],
+  ["a question cut off", "not finished", { answer: "cut" }, "warning | Task ended, the answer broke off"],
+  ["a question without an answer", "not finished", { answer: "empty" }, "warning | Task ended, there is no answer"],
+  ["green, the text cut off", "finished", { passed: true, answer: "held" }, "warning | Task finished, tests pass, the answer broke off"],
+  ["red, the text cut off", "tests fail", { red: [red(["test_add"])], answer: "error" }, "close | Tests fail: test_add, the answer broke off"],
   ["program missing", "finished", { why: why("missing", ["pytest"]) },
     "warning | Task finished, not tested: pytest is not installed"],
   ["green, a changed test", "finished", { passed: true, weaker: ["test_calc.py"] },

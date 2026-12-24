@@ -252,6 +252,7 @@ On the page, the last line of a task says what the tests say:
 - `Task finished · tests pass · changed: calc.py`
 - `Tests fail: test_add, test_sub · changed: calc.py`
 - `Task finished · not tested: pytest is not installed · changed: calc.py`
+- `Task ended, the answer broke off`, for a question. When files were changed, the task counts as finished and the line says both.
 
 It goes by the test runs of the task, not by the words of the answer. When tests fail, the line has a **Keep fixing** button. In a
 terminal session LocaLM asks `Keep fixing? [y/N]` instead.
@@ -537,7 +538,7 @@ Web tools and `git push` are denied in such a run while network access is on `as
 | Code | Meaning |
 |---|---|
 | 0 | Finished. Also a run you stopped yourself, unless you used `--ci` or `--until`. |
-| 1 | Not finished: turn limit, a denied tool, stuck, a file it began and never wrote, or a failed `--until` command that is not a test run. Without `--ci`, also when it could not start. |
+| 1 | Not finished: turn limit, a denied tool, stuck, a file it began and never wrote, a question whose answer broke off or is missing, or a failed `--until` command that is not a test run. Without `--ci`, also when it could not start. |
 | 2 | Could not start, with `--ci`. Also wrong options. |
 | 3 | The work is done but tests fail |
 

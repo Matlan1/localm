@@ -70,7 +70,9 @@ class Facts:
     *change_owed* is True when the task asks for a change and nothing that can
     make one ran. *tests_pass* and *not_tested* (a reason) describe the state of
     the changed code. *never_written* names the files whose writing was cut off and
-    that are not there."""
+    that are not there. *answer* is what is wrong with the final answer
+    (:func:`broken_answer`), *delivered* is True when the run changed a file, and *acted*
+    when a command ran that may have changed something, or tests."""
     broke_off: str = ""
     stopped: bool = False
     denied: str = ""
@@ -82,6 +84,9 @@ class Facts:
     not_tested: str = ""
     weaker: tuple[str, ...] = ()
     never_written: tuple[str, ...] = ()
+    answer: str = ""
+    delivered: bool = False
+    acted: bool = False
 
 
 @dataclass(frozen=True)
@@ -94,6 +99,15 @@ class RunEnd:
     @property
     def ok(self) -> bool:
         return self.end == FINISHED
+
+    @property
+    def answer(self) -> str:
+        """What to say is wrong with the final answer, a key of ``_ANSWER``, else "".
+        A run that stopped before its answer says so itself, and one that changed a
+        file needs no closing text."""
+        facts = self.facts
+        quiet = facts.stopped or facts.broke_off or facts.answer == "empty" and facts.delivered
+        return "" if quiet else facts.answer
 
     def notes(self) -> str:
         """The lines the answer ends with, each in square brackets after an
@@ -121,17 +135,21 @@ class RunEnd:
                 said.append(f"not tested: {facts.not_tested}")
         if self.end == FINISHED and said and facts.weaker:
             said[-1] += ", but " + changed_after_failing(facts.weaker)
+        if self.answer:
+            said.append(("not finished: " if self.end == NOT_FINISHED else "") + _ANSWER[self.answer])
         return "".join(f"\n\n[{line}]" for line in said)
 
     def tests(self) -> dict:
         """What the run knows about its tests, for a page: *red* (the parts of each), *cut*, *gone*
-        and *weaker* (files), *passed*, and *why* it is not tested (its parts and its *text*)."""
+        and *weaker* (files), *passed*, and *why* it is not tested (its parts and its *text*);
+        *answer* is what is wrong with the final answer."""
         facts, why = self.facts, self.facts.not_tested
         short = [name.split("::", 1)[-1] for red in facts.red for name in vars(red)["tests"]]
         red = [{**vars(red), "tests": [tail if short.count(tail := name.split("::", 1)[-1]) == 1 else name
                                        for name in vars(red)["tests"]]} for red in facts.red]
         return {"red": red, "cut": bool(facts.cut),
                 "gone": list(facts.deleted), "weaker": list(facts.weaker), "passed": facts.tests_pass,
+                "answer": self.answer,
                 "why": {"text": str(why), **getattr(why, "__dict__", {})} if why else None}
 
 
@@ -164,10 +182,23 @@ def verdict(end: str) -> str:
                 end, "DID NOT COMPLETE its task, stopping after")
 
 
+_ANSWER = {"cut": "the answer is cut off", "held": "the answer was held back by a content filter",
+           "error": "the answer broke off with an error of the server", "empty": "there is no answer"}
+_BROKEN = {"length": "cut", "model_context_window_exceeded": "cut", "content_filter": "held",
+           "refusal": "held", "error": "error"}
+
+
+def broken_answer(text: str, finish: str) -> str:
+    """What is wrong with the final answer *text* of a reply that ended for the reason
+    *finish*: a key of ``_ANSWER``, "" for a whole answer."""
+    return _BROKEN.get(finish) or ("" if text.strip() else "empty")
+
+
 def decide(facts: Facts) -> RunEnd:
     """The end of a run with *facts*. The first that holds wins: stopped by the
-    person, broken off, a red or unfinished test run, a change that is owed; any
-    other run is finished."""
+    person, broken off, a red or unfinished test run, a change that is owed, a
+    broken answer when no file changed (a missing one: and nothing was done either);
+    any other run is finished."""
     if facts.stopped:
         end = STOPPED
     elif facts.broke_off or facts.denied or facts.never_written:
@@ -176,6 +207,8 @@ def decide(facts: Facts) -> RunEnd:
         end = TESTS_FAIL
     elif facts.change_owed:
         end = NO_CHANGE
+    elif facts.answer and not (facts.delivered or facts.answer == "empty" and facts.acted):
+        end = NOT_FINISHED
     else:
         end = FINISHED
     return RunEnd(end, facts)
