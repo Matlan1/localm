@@ -4416,6 +4416,8 @@
   "remedy.packagesElsewhere": "Tant que d'autres appareils peuvent atteindre LocaLM, il n'installe aucun paquet. Sur l'ordinateur où LocaLM tourne, réglez Adresse d'écoute sur 127.0.0.1 dans Paramètres > Serveur et réseau, redémarrez, cliquez sur « Installer les dépendances » à côté de {plugin} sur la page Plugins, puis remettez l'adresse précédente.",
   "remedy.addModel": "Ajoutez {spec} sur la page Modèles, sous « Ajouter un modèle ».",
   "remedy.addAnyModel": "Ajoutez le modèle sur la page Modèles, sous « Ajouter un modèle ».",
+  "remedy.addAbleModel": "Ajoutez-en un qui le peut sur la page Modèles, sous « Ajouter un modèle ».",
+  "remedy.addAbleExample": "Ajoutez-en un qui le peut sur la page Modèles, sous « Ajouter un modèle », par exemple {spec}.",
   "remedy.embeddingModel": "Si c'en est un, ajoutez-le sur la page Modèles et choisissez embedding dans sa colonne Rôle.",
   "remedy.setType": "Pour l'utiliser comme {type}, choisissez cette option dans la colonne Rôle de {name} sur la page Modèles.",
   "remedy.setRole": "Choisissez son rôle dans la colonne Rôle de {name} sur la page Modèles.",

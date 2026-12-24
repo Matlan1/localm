@@ -190,6 +190,8 @@ PLACES = {
     "packagesElsewhere": ("plugins.installDependencies", "settings.field.bindHost.label", "settings.group.server"),
     "addModel": ("nav.models", "models.pull.title"),
     "addAnyModel": ("nav.models", "models.pull.title"),
+    "addAbleModel": ("nav.models", "models.pull.title"),
+    "addAbleExample": ("nav.models", "models.pull.title"),
     "keepChats": ("settings.title", "settings.group.privacy", "settings.field.mode.label", "settings.option.log", "settings.option.full"),
     "addImageModel": ("nav.models", "models.pull.title", "settings.group.media"),
     "embeddingModel": ("nav.models", "models.col.role"),

@@ -4817,6 +4817,8 @@ export const I18N_EN = {
   "remedy.packagesElsewhere": "While other devices can reach LocaLM, it installs no packages. On the computer LocaLM runs on, set Bind address to 127.0.0.1 in Settings > Server & network, restart, press \"Install dependencies\" beside {plugin} on the Plugins page, then set it back.",
   "remedy.addModel": "Add {spec} on the Models page, under \"Add a model\".",
   "remedy.addAnyModel": "Add the model on the Models page, under \"Add a model\".",
+  "remedy.addAbleModel": "Add one that can on the Models page, under \"Add a model\".",
+  "remedy.addAbleExample": "Add one that can on the Models page, under \"Add a model\", for example {spec}.",
   "remedy.embeddingModel": "If it is one, add it on the Models page and choose embedding in its Role column.",
   "remedy.setType": "To use it as {type}, choose that in the Role column of {name} on the Models page.",
   "remedy.setRole": "Choose its role in the Role column of {name} on the Models page.",

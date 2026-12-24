@@ -74,16 +74,18 @@ export const REMEDIES = {
       " - pull it whole with: localm pull {spec}",
       "download it with 'localm pull {spec} --type {any}'",
       "Download it with 'localm pull {spec}{any}'",
-      "Pull a GGUF model whose projector has an audio encoder, for example `localm pull {spec}`",
-      "Pull one, for example 'localm pull {spec}'",
       "Or pull a model that hears audio, for example 'localm pull {spec}', and this route will use it"] },
+    { "to": "remedy.addAbleExample", "may": "models", "says": [
+      "Pull a GGUF model whose projector has an audio encoder, for example `localm pull {spec}`",
+      "Pull one, for example 'localm pull {spec}'"] },
     { "to": "remedy.addImageModel", "may": "models", "says": [
       "Download the recommended one ({any}) with 'localm pull {spec} --type diffusion-unet --sha256 {any}', or set Settings > Media > Image > Native model to a model you have"] },
+    { "to": "remedy.addAbleModel", "may": "models", "says": [
+      " - pull a vision-capable GGUF model with its projector, e.g. `localm pull <repo> --mmproj <repo>:<file>`. Or install the HuggingFace stack (see docs/gpu-setup.md) and load a vision-capable model (Gemma 3 vision / Qwen2.5-VL) instead",
+      " - pull a vision-capable HuggingFace model such as a Gemma 3 vision or Qwen2.5-VL checkpoint (`localm pull <repo>`), then run it with --image"] },
     { "to": "remedy.addAnyModel", "may": "models", "says": [
       "Re-run 'localm pull' to download all parts",
       "Use 'localm pull' to add a new model",
-      " - pull a vision-capable GGUF model with its projector, e.g. `localm pull <repo> --mmproj <repo>:<file>`. Or install the HuggingFace stack (see docs/gpu-setup.md) and load a vision-capable model (Gemma 3 vision / Qwen2.5-VL) instead",
-      " - pull a vision-capable HuggingFace model such as a Gemma 3 vision or Qwen2.5-VL checkpoint (`localm pull <repo>`), then run it with --image",
       "Run 'localm list' to see the registered models, add one with 'localm pull <spec>', or register a local file with 'localm add <path>'. A filesystem path is not accepted here: only a command-line run may name a model by path",
       "Register the file once with 'localm add <path>', then use its name ('localm list' shows the registered names)",
       ", or register it (localm add <path>)"] },

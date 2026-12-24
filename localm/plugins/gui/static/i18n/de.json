@@ -4416,6 +4416,8 @@
   "remedy.packagesElsewhere": "Solange andere Geräte LocaLM erreichen können, installiert es keine Pakete. Stellen Sie auf dem Computer, auf dem LocaLM läuft, unter Einstellungen > Server & Netzwerk die Bindeadresse auf 127.0.0.1, starten Sie neu, klicken Sie auf der Seite Plugins bei {plugin} auf „Abhängigkeiten installieren“ und stellen Sie die Adresse dann zurück.",
   "remedy.addModel": "Fügen Sie {spec} auf der Seite Modelle unter „Modell hinzufügen“ hinzu.",
   "remedy.addAnyModel": "Fügen Sie das Modell auf der Seite Modelle unter „Modell hinzufügen“ hinzu.",
+  "remedy.addAbleModel": "Fügen Sie auf der Seite Modelle unter „Modell hinzufügen“ eines hinzu, das es kann.",
+  "remedy.addAbleExample": "Fügen Sie auf der Seite Modelle unter „Modell hinzufügen“ eines hinzu, das es kann, zum Beispiel {spec}.",
   "remedy.embeddingModel": "Wenn es eines ist, fügen Sie es auf der Seite Modelle hinzu und wählen Sie dort in der Spalte Rolle embedding.",
   "remedy.setType": "Um es als {type} zu verwenden, wählen Sie das auf der Seite Modelle in der Spalte Rolle von {name}.",
   "remedy.setRole": "Wählen Sie seine Rolle auf der Seite Modelle in der Spalte Rolle von {name}.",
