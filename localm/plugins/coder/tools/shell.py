@@ -998,20 +998,26 @@ def _runner_basename(token: str) -> str:
     return name
 
 
-def _script_runner_takes_no_tests_flag(cwd: Path) -> bool:
-    """True when this package's ``test`` script ends in a runner that has a
-    ``--passWithNoTests`` flag (see :data:`_NO_TESTS_OK_RUNNERS`)."""
+def _js_test_script(cwd: Path) -> Optional[str]:
+    """The ``test`` script in *cwd*'s ``package.json``, "" when it names none or is
+    the stub ``npm init`` writes, None when the file is missing or cannot be read."""
     import json
     try:
         data = json.loads((cwd / "package.json").read_text(encoding="utf-8-sig"))
-    except Exception:                                          # noqa: BLE001
-        return False        # unreadable or malformed: no evidence, so no flag
+    except (OSError, ValueError, RecursionError):
+        return None
     scripts = data.get("scripts") if isinstance(data, dict) else None
     script = scripts.get("test") if isinstance(scripts, dict) else None
-    if not isinstance(script, str):
-        return False
+    if not isinstance(script, str) or script.strip() == 'echo "Error: no test specified" && exit 1':
+        return ""
+    return script.strip()
+
+
+def _script_runner_takes_no_tests_flag(cwd: Path) -> bool:
+    """True when this package's ``test`` script ends in a runner that has a
+    ``--passWithNoTests`` flag (see :data:`_NO_TESTS_OK_RUNNERS`)."""
     return any(_runner_basename(token) in _NO_TESTS_OK_RUNNERS
-               for token in _last_command_of(script).split())
+               for token in _last_command_of(_js_test_script(cwd) or "").split())
 
 
 def _js_test_command(cwd: Path, package_manager: str) -> list[str]:
@@ -1145,16 +1151,8 @@ def _is_python_project(cwd: Path) -> bool:
 
 def _has_js_test_script(cwd: Path) -> bool:
     """True when *cwd*'s ``package.json`` declares a ``test`` script other than
-    the stub ``npm init`` writes (``echo "Error: no test specified" && exit 1``)."""
-    import json
-    try:
-        data = json.loads((cwd / "package.json").read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError, RecursionError):
-        return False
-    scripts = data.get("scripts") if isinstance(data, dict) else None
-    script = scripts.get("test") if isinstance(scripts, dict) else None
-    return isinstance(script, str) and bool(script.strip()) and \
-        "no test specified" not in script
+    the stub ``npm init`` writes (:func:`_js_test_script`)."""
+    return bool(_js_test_script(cwd))
 
 
 def _part_of(cwd: Path, path: str) -> Optional[tuple[Path, str]]:
@@ -1806,7 +1804,7 @@ def _run_tests(cwd: Path, runner: str, path: str, extra_args: str, _cancel, _cha
         FAILED, NO_SCRIPT, NONE, NOT_BUILT, UNSURE, narrows, read_failed, read_run, test_program,
     )
     program = test_program(cmd)
-    if program == "js" and (cwd / "package.json").exists() and not _has_js_test_script(cwd):
+    if program == "js" and _js_test_script(cwd) == "":
         return ToolResult(ok=True, summary="tests no tests found", tests_state=NONE, shown=_said(NONE, NO_SCRIPT),
                           output=f"<runner>{_runner_label(cmd)}</runner>\n<status>no tests found</status>"
                                  f"{_no_test_ran_note(NO_SCRIPT, '')}", **_test_facts("no tests found", "", 0))

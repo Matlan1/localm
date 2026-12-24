@@ -370,10 +370,11 @@ def read_run(command: Union[list, tuple, str], output: str) -> tuple[str, str]:
     """:func:`read_tests` for *command*, an argument list or a typed command line
     that ended with exit code 0; ``unsure`` too when an option of make takes the
     meaning from its exit code."""
-    from .testcalls import _MAKES, _WORD, _name, _split
+    from .testcalls import _MAKES, _WORD, _name, _split, all_skipped
     program = test_program(command)
     state, why = read_tests(program, output)
-    if program is None and _ALL_SKIPPED.search(_ANSI.sub("", (output or "").replace("\r\n", "\n"))):
+    text = _ANSI.sub("", (output or "").replace("\r\n", "\n"))
+    if program is None and _ALL_SKIPPED.search(text) and all_skipped(text):
         return NONE, SKIPPED
     words = ([str(a) for a in command] if isinstance(command, (list, tuple))
              else _WORD.findall(_split(command)[0][-1]))
@@ -399,7 +400,8 @@ _NOT_BUILT = {
     "gradle": (re.compile(r"^> Task :(?=\S* FAILED$)\S*[cC]ompile", re.M),
                re.compile(r"^(?:> Task :\S*[tT]est|\d+ tests? completed, .*)$", re.M),
                re.compile(r"^\d+ tests? completed, [1-9]\d* failed", re.M)),
-    "dotnet": (re.compile(r": error (?:CS|FS|BC)\d+: "), _DOTNET_TOTAL,
+    # A line of MSBuild ends in the project file, unlike a compiler message that a test quotes.
+    "dotnet": (re.compile(r"^[^\[\n]*: error (?:CS|FS|BC)\d+: .*\[[^\]\n]+proj[^\]\n]*\][ \t]*$", re.M), _DOTNET_TOTAL,
                re.compile(r"^[ \t]*\S+![ \t]+[-:] [^:,\n]+: +[1-9]", re.M)),
 }
 # A part of a command line that only enters a folder or sets a variable.

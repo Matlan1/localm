@@ -22,7 +22,7 @@ _PYTEST_GROUP = re.compile(r"^=+ (?:FAILURES|ERRORS) =+$")
 _PYTEST_ANY_GROUP = re.compile(r"^={3,} .+ ={3,}$")
 _PYTEST_ITEM = re.compile(r"^_{2,} (.+?) _{2,}$")
 _PYTEST_SUMMARY = re.compile(
-    r"^\s*=*\s*(\d+ (?:failed|passed|errors?|skipped|xfailed|xpassed|deselected|warnings?)"
+    r"^[\s=]*(\d+ (?:failed|passed|errors?|skipped|xfailed|xpassed|deselected|warnings?)"
     r"[^\n]*? in [\d.]+s[^=\n]*?)\s*=*\s*$")
 _PYTEST_KEY = re.compile(r"^(?:>|E\s|\S+\.\w+:\d+)")
 _PYTEST_SHORT = re.compile(r"^(?:FAILED|ERROR) (?!\()(\S+)")
@@ -83,7 +83,8 @@ class _Tool(NamedTuple):
     whose section goes on to the next such line or a line that matches *end*, its
     *total* line, the lines of a section that carry the failure (*key*); where
     items look like other text, the line *after* which they stand and the *other*
-    line that ends this part; and the line that names a test which *passed* later."""
+    line that ends this part; the line that names a test which *passed* later; and
+    a line that every output of the tool *has*, where another tool's may look alike."""
     item: re.Pattern
     end: re.Pattern
     total: re.Pattern
@@ -91,20 +92,21 @@ class _Tool(NamedTuple):
     after: Optional[re.Pattern] = None
     other: Optional[re.Pattern] = None
     passed: Optional[re.Pattern] = None
+    has: Optional[re.Pattern] = None
 
 
 _MAVEN_END = re.compile(r"^\[(?:INFO|ERROR|WARNING)\]")
 _JAVA_KEY = re.compile(r"Error|Exception|expected|\bat .+\.(?:java|kt|kts|groovy):\d+")
 _TOOLS = (
-    # cargo test: every failing test, then the output of those that printed something
-    _Tool(re.compile(r"^(?:test (\S.*?)(?: - (?:should panic|compile fail|compile))? \.\.\. FAILED|---- (\S.*) stdout ----)$"),
-          re.compile(r"^(?:test (?:\S.* \.\.\. |result: )|failures:$)"), re.compile(r"^test result: FAILED\..*"),
-          re.compile(r"panicked at|^\s*(?:left|right):|Error|assertion")),
     # cargo nextest
     _Tool(re.compile(r"^ +(?:TRY \d+ )?(?:FAIL|TIMEOUT|ABORT|LEAK-FAIL|SIG\w+) \[[^\]]*\] +(?:\([ \d]+/\d+\) +)?(\S.*)$"),
           re.compile(r"^ +(?:PASS|Summary|Cancel\w*|TRY|FLAKY) |^-{4,}"), re.compile(r"^ +Summary \[.*"),
           re.compile(r"panicked at|^\s*(?:left|right):|Error|assertion"),
           passed=re.compile(r"^ +FLAKY \d+/\d+ \[[^\]]*\] +(?:\([ \d]+/\d+\) +)?(\S.*)$")),
+    # cargo test: every failing test, then the output of those that printed something
+    _Tool(re.compile(r"^(?:test (\S.*?)(?: - (?:should panic|compile fail|compile))? \.\.\. FAILED|---- (\S.*) stdout ----)$"),
+          re.compile(r"^(?:test (?:\S.* \.\.\. |result: )|failures:$)"), re.compile(r"^test result: FAILED\..*"),
+          re.compile(r"panicked at|^\s*(?:left|right):|Error|assertion")),
     # Maven, Surefire 3 and 2
     _Tool(re.compile(r"^(?:\[ERROR\] )?(?!Tests run:)(\S.*?)(?: --|  ) ?Time elapsed: .*<<< (?:FAILURE|ERROR)!"),
           _MAVEN_END, re.compile(r"^(?:\[ERROR\] )?(Tests run: \d+, .*\d)$"), _JAVA_KEY,
@@ -112,7 +114,8 @@ _TOOLS = (
     # Gradle
     _Tool(re.compile(r"^(?!> )(?=.* > )(\S.*\S) FAILED$"),
           re.compile(r"^(?:> Task |\d+ (?:tests? completed|actionable tasks?)|FAILURE: |BUILD )|^\S.* > .* (?:PASSED|SKIPPED)$"),
-          re.compile(r"^\d+ tests? completed, .*"), _JAVA_KEY),
+          re.compile(r"^\d+ tests? completed, .*"), _JAVA_KEY,
+          has=re.compile(r"^(?:> Task :|\d+ tests? completed, |BUILD FAILED|FAILURE: Build )")),
     # .NET with VSTest; the line of xUnit is the same in every language
     _Tool(re.compile(r"^(?:  Failed (\S.*) \[(?:< )?[\d.,]+ (?:ms|s|m|h)\b.*\]|\[xUnit\.net [\d:.]+\] +(\S.*) \[FAIL\])$"),
           re.compile(r"^  (?:Passed|Skipped) \S|^\S+!\s+[-:] "), re.compile(r"^\S+!\s+[-:] .*"),
@@ -137,7 +140,7 @@ _TOOLS = (
 _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]+")
 _NAME_MAX = 200
-_LINE_MAX = 500
+_LINE_MAX = 4000
 
 _JS_NOISE = re.compile(r"node:internal/|node_modules[/\\]")
 
@@ -358,7 +361,7 @@ def _parse_raw(lines: list[str]) -> _Parsed:
     if plain.summary and plain.names or re.search(r"^FAIL\t\S", text, re.MULTILINE):
         return plain
     for tool in _TOOLS:
-        if not re.search(tool.item.pattern, text, re.MULTILINE):
+        if not all(re.search(line.pattern, text, re.MULTILINE) for line in (tool.item, tool.has) if line):
             continue
         parsed = _parse_tool(lines, tool)
         if parsed.names:

@@ -14,10 +14,12 @@ from pathlib import Path
 
 import pytest
 
-from localm.plugins.coder import testrunners
+from localm.plugins.coder import testrunners, verify
 from localm.plugins.coder.agent.execution import read_test_run
 from localm.plugins.coder.failure_report import MAX_FIX_ROUNDS, FixRounds, failing_ids, failure_report
-from localm.plugins.coder.testresults import NONE, NOT_BUILT, UNSURE, english_env, read_failed, read_tests
+from localm.plugins.coder.testresults import (
+    NONE, NOT_BUILT, UNREAD, UNSURE, english_env, read_failed, read_run, read_tests,
+)
 from localm.plugins.coder.tools import shell
 from tests.plugins.coder.test_what_a_test_run_proves import _Project
 
@@ -94,6 +96,16 @@ _TYPED = {
         "test foo ... FAILED\n--- FAIL: TestCLI (0.00s)\nFAIL\nFAIL\texample.com/x\t0.1s\n", {"TestCLI", "example.com/x"}, "foo"),
     "pytest, whose test prints a line of cargo": (
         "test foo ... FAILED\nFAILED test_a.py::test_x - assert 1\n==== 1 failed in 0.1s ====\n", {"test_a.py::test_x"}, "foo"),
+    "ctest, whose test prints a line of gradle": (
+        "1/2 Test #1: cmp_tests ....***Failed  0.02 sec\ncheck: size > limit FAILED\nsize.cc:12: expected 3 got 4\n"
+        "2/2 Test #2: net_tests ....***Failed  0.02 sec\n\n0% tests passed, 2 tests failed out of 2\n",
+        {"cmp_tests", "net_tests"}, "expected 3 got 4"),
+    "meson, whose test prints a line of gradle": (
+        "1/1 x:net FAIL            0.01s   exit status 1\nretry 3 > limit FAILED\n\nOk: 0\nFail: 1\n", {"x:net"}, "retry 3"),
+    "nextest that shows the output of cargo": (
+        "running 1 test\ntest tests::adds ... FAILED\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 1 filtered out\n"
+        "        FAIL [   0.005s] (1/2) x tests::adds\n     SIGSEGV [   0.005s] (2/2) x tests::crash\n"
+        "     Summary [   0.006s] 2 tests run: 0 passed, 2 failed, 0 skipped\n", {"x tests::adds", "x tests::crash"}, "2 tests run"),
     ".NET, from its first line": ("  Failed A.B [2 ms]\n  Error Message:\n   x\n  Failed A.C [2 ms]\n", {"A.B", "A.C"}, "x"),
     ".NET, a long and a named case": (
         "  Passed A.Good [1 ms]\n  Failed A.Adds(x: 1, y: 2) [< 1 ms]\n  Error Message:\n   Expected 3\n  Failed A.Slow [1 m 2 s]\n"
@@ -113,7 +125,20 @@ def test_the_failed_tests_are_named(output, names, text):
 def test_a_name_is_one_short_line_without_control_characters():
     (name,) = failing_ids("test \x1b[31mbad\x1b[0m\x07 " + "x" * 400 + " ... FAILED\n")
     assert name.startswith("bad ") and len(name) <= 200 and name.isprintable()
-    assert not failing_ids("test " + "y" * 600 + " ... FAILED\n")
+    assert not failing_ids("test " + "y" * 5000 + " ... FAILED\n")
+
+
+@pytest.mark.parametrize("line", ["ApiTest > call({}) FAILED\n    x\n\n1 test completed, 1 failed\n", "  Failed Api.Call({}) [2 ms]\n"])
+def test_a_test_with_long_arguments_is_named(line):
+    (name,) = failing_ids(line.format("a" * 900))
+    assert "all(aaa" in name and len(name) == 200
+
+
+def test_a_wide_line_of_blanks_is_read_quickly():
+    from time import process_time
+    began = process_time()
+    assert not failing_ids("x\n" + " " * 10_000 + "x\n")
+    assert process_time() - began < 0.5
 
 
 @pytest.mark.parametrize("key", _FAILED)
@@ -160,6 +185,9 @@ def test_a_part_that_does_not_compile_beside_a_failed_test_says_both(tmp_path, m
     ("pytest", "error: could not compile `x`\nFAILED tests/test_a.py::test_x - assert 1\n1 failed in 0.1s\n"),
     ("cargo test", "running 1 test\nerror: could not compile `ui`\ntest ui ... FAILED\n\ntest result: FAILED. 0 passed; 1 failed; "
                    "0 ignored; 0 measured; 0 filtered out; finished in 0.1s\n"),
+    ("dotnet test", "  Failed A.Fix [2 ms]\n  Error Message:\n   // /0/Test0.cs(7,13): error CS0246: The type\n"
+                    "   Collection: [Generated.g.cs(3,13): error CS0103: x]\n"
+                    "Failed!  - Failed:     1, Passed:    11, Skipped:     0, Total:    12, Duration: 1 s - x.dll (net10.0)\n"),
     ("cargo test", "running 1 test\ntest compile_fails ... FAILED\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored\n"),
     ("go test ./...", "--- FAIL: TestA (0.00s)\n    a_test.go:3: got [build failed]\nFAIL\nFAIL\tx\t0.1s\n")])
 def test_words_about_a_build_in_a_failed_test_are_no_build_error(command, output):
@@ -201,6 +229,17 @@ def test_a_run_with_a_skipped_test_is_not_taken_for_an_empty_one(tmp_path, monke
     assert result.ok and result.tests_state == state and "No test ran" not in result.output
 
 
+_PASSED, _ALL_SKIPPED = "==== 3 passed in 0.1s ====\n", "==== 1 skipped in 0.1s ====\n"
+
+
+@pytest.mark.parametrize("command, output", [
+    ("pytest tests/a && pytest tests/b", _PASSED + _ALL_SKIPPED), ("tox", _ALL_SKIPPED + _PASSED),
+    ("python -m unittest a && python -m unittest b", "Ran 5 tests in 0.1s\n\nOK\n\nRan 1 test in 0.1s\n\nOK (skipped=1)\n")])
+def test_one_skipped_part_does_not_hide_the_passed_tests_of_another(command, output):
+    assert read_run(command, output)[0] == UNREAD
+    assert verify.unproven(command, 0, output) == ("", "")
+
+
 _FOO = "> No tests found for given includes: [FooTest](--tests filter)\n"
 
 
@@ -220,11 +259,26 @@ def test_another_part_or_program_does_not_hide_a_failure(tmp_path, monkeypatch, 
     assert not result.ok and result.tests_state == "" and project.tests.open_reds()
 
 
+@pytest.mark.parametrize("line", [
+    "CSC : error CS5001: no Main [/w/x.csproj::TargetFramework=net8.0]", "C:\\w\\A.fs(1,6): error FS0039: Wert [C:\\w\\x.fsproj]"])
+def test_a_line_of_msbuild_is_a_build_error(line):
+    assert read_failed("dotnet test", line + "\n")[0] == NOT_BUILT
+
+
 def test_entering_a_folder_first_changes_no_reason():
     assert read_failed("cd app && cargo test", REAL["cargo_broken"])[0] == NOT_BUILT
 
 
 _STUB = '{"scripts": {"test": "echo \\"Error: no test specified\\" && exit 1"}}'
+
+
+@pytest.mark.parametrize("text", [
+    '{"scripts": {"test": "jest",}', '{"scripts": {"test": "node t.js || echo no test specified"}}',
+    '{"scripts": {"test": "node t.js || (echo no test specified && exit 1)"}}'])
+def test_any_other_package_json_is_left_to_npm(tmp_path, monkeypatch, text):
+    project = _Project(tmp_path, monkeypatch, "a.js", **{"package.json": text})
+    result = project.run("a test failed\n", code=1, runner="npm")
+    assert not result.ok and "a test failed" in result.output and project.tests.open_reds()
 
 
 def test_a_package_json_with_a_byte_order_mark_is_read(tmp_path):
