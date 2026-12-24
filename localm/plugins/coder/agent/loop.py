@@ -1672,11 +1672,7 @@ class _LoopMixin:
                 # that the model used a tool, and changed nothing.
                 used = [c for c in calls if id(c) not in self._loose_refused]
                 st.tool_calls_made += len(used)
-                st.possible_write = st.possible_write or any(
-                    _may_write_files(c, self.cwd) for c in used)
-                st.acted = st.acted or st.possible_write or any(c.name in _DOES for c in used)
-                prose = strip_think(self._without_lone_reasoning("".join(p for p in segments if isinstance(p, str))))
-                st.spoke = st.spoke or bool(prose.replace(_announced_step(prose), "").strip(" \n*_>#-"))
+                self._note_work(st, used, segments)
                 st.plan_submitted = st.plan_submitted or any(
                     c.name == "exit_plan_mode" for c in calls)
                 request = getattr(self, "_last_user_request", "") or ""
@@ -3556,6 +3552,15 @@ class _LoopMixin:
             "the model still did not use a tool - forcing a tool call via "
             "constrained sampling"))
         return (False, "")
+
+    def _note_work(self, st, used: list, segments: list) -> None:
+        """Note in *st* what a reply with the calls *used* did: whether one may have changed
+        files or did something else, and whether words beside them said more than the
+        next step. *segments* are the texts and calls of the reply."""
+        st.possible_write = st.possible_write or any(_may_write_files(c, self.cwd) for c in used)
+        st.acted = st.acted or st.possible_write or any(c.name in _DOES for c in used)
+        prose = strip_think(self._without_lone_reasoning("".join(p for p in segments if isinstance(p, str))))
+        st.spoke = st.spoke or bool(prose.replace(_announced_step(prose), "").strip(" \n*_>#-"))
 
     def _break_off(self, reason: str) -> None:
         """The run stops before its end for *reason*; the first reason stays."""
