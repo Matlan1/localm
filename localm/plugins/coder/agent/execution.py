@@ -1164,15 +1164,6 @@ class _ExecutionMixin:
             return None
 
     @staticmethod
-    def _shown_text(call: ToolCall, outcome: str, result: ToolResult) -> str:
-        """What the page shows of the output of *call*: nothing for a change that
-        was made, unless a warning or a hook said something about it."""
-        if result.shown is not None:
-            return result.shown
-        made = outcome in (DONE, CAPTURED) and call.name in _PATCH_MODE_ELIGIBLE_TOOLS
-        return "" if made and not call.args.get("dry_run") else result.output
-
-    @staticmethod
     def _shown_diff(call: ToolCall, diffs: Iterable[str], total: int) -> dict:
         """The diff for the result of a tool of several files, whose call
         carries none: the first of *diffs*, one for each of *total* files, that
@@ -1484,10 +1475,9 @@ class _ExecutionMixin:
             # A real duration: unlike the never-ran paths below,
             # _patch_mode_intercept does the diffing work, so the elapsed time is
             # a fact about this call.
-            ended = CAPTURED if result.ok else NOT_RUN
-            self._step_ended(call, ended, result.summary,
+            self._step_ended(call, CAPTURED if result.ok else NOT_RUN, result.summary,
                              None if result.ok else because("patch_mode"), ok=result.ok,
-                             output=_event_output(self._shown_text(call, ended, result)),
+                             output="" if result.ok else _event_output(result.output),
                              duration_s=duration_s,
                              **(self._shown_diff(call, self._captured, len(self._captured))
                                 if result.ok else {}))
@@ -1994,7 +1984,8 @@ class _ExecutionMixin:
             print_progress_tool_output(result)
         outcome, changed = self._outcome_of(call, result, snapshots)
         self._step_ended(call, outcome, result.summary, result.why, ok=result.ok,
-                         output=_event_output(self._shown_text(call, outcome, result)),
+                         output=_event_output(result.output if result.shown is None
+                                              else result.shown),
                          duration_s=duration_s,
                          **changed,
                          **({"warnings": list(result.warnings)} if result.warnings else {}),
@@ -2086,7 +2077,8 @@ class _ExecutionMixin:
                 f"whole text is in that earlier result above.{problem} Next step: {step}")
         self._audit.notice("unchanged_read", f"{rel} read again unchanged; a note was "
                            "sent in place of its text")
-        return ToolResult(ok=True, output=note, summary=f"{rel} - unchanged, not resent")
+        return ToolResult(ok=True, output=note, summary=f"{rel} - unchanged, not resent",
+                          shown=f"{span}{rel} is unchanged since it was read {ago} turn(s) ago.{problem}")
 
     def _deny_unconfirmed(self, call: ToolCall, result: ToolResult,
                           reason: str,
@@ -2731,12 +2723,8 @@ class _ExecutionMixin:
         for text in report.feedback:
             parts += ["\n\n[post_tool_use hook]\n", untrusted_span(text)]
             self._audit.notice("tool_hook_feedback", text)
-        said = "\n\n".join(str(text) for text in report.feedback)
-        shown = result.shown
-        if shown is None:
-            made = result.ok and call.name in _PATCH_MODE_ELIGIBLE_TOOLS
-            shown = "" if made else str(result.output)
-        return replace(result, output=compose(*parts), shown=f"{shown}\n\n{said}".strip())
+        shown = [str(result.output) if result.shown is None else result.shown, *report.feedback]
+        return replace(result, output=compose(*parts), shown="\n\n".join(shown).strip())
 
     def _track_tool_failure(self, call: ToolCall, result: ToolResult,
                             rejected: bool = False) -> ToolResult:
@@ -2790,6 +2778,8 @@ class _ExecutionMixin:
             self._consecutive_errors[call.name] = streak
             from dataclasses import replace
             from localm.textguard import compose
+            if result.shown is None:
+                result = replace(result, shown=str(result.output))
             if streak == 2:
                 result = replace(result, output=compose(
                     result.output,

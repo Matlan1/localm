@@ -88,8 +88,7 @@ class ToolResult:
     # The files this call made, for a tool that is not tracked for undo.
     files: tuple[str, ...] = ()
     # What a person sees of ``output``: without the tags and the notes written
-    # for the model, and not cut. None when both see the same, or for a change
-    # that was made, which its diff shows.
+    # for the model, and not cut. None when both see the same.
     shown: str | None = field(default=None, repr=False, compare=False)
 
     @classmethod
@@ -121,10 +120,10 @@ class ToolResult:
 
     def noted(self, text: str, mark: str = "", warning: dict | None = None) -> ToolResult:
         """This result with *text* appended to its output, *mark* to its summary
-        and *warning* to its warnings. The text of a warning is shown."""
+        and *warning* to its warnings. A person sees *text* too."""
         return replace(self, output=self.output + text,
-                       shown=(f"{self.shown or ''}\n\n{text.strip()}".strip() if warning
-                              else self.shown),
+                       shown=(None if self.shown is None
+                              else f"{self.shown}\n\n{text.strip()}".strip()),
                        summary=self.summary + (f" \u26a0 {mark}" if mark else ""),
                        warnings=self.warnings + ((warning,) if warning else ()))
 

@@ -989,6 +989,7 @@
   "coder.stepWhy.job_done": "fertig",
   "coder.stepWhy.job_failed": "mit einem Fehler abgebrochen",
   "coder.stepWhy.job_running": "läuft noch",
+  "coder.stepWhy.already_running": "läuft schon",
   "coder.stepWhy.blocked": "als gefährlich blockiert",
   "coder.stepWhy.cannot_succeed": "es hätte nicht funktionieren können",
   "coder.stepWhy.cut_off": "die Datei war schon abgeschnitten",

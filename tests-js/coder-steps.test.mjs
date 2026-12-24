@@ -11,9 +11,11 @@ import { dirname, join } from "node:path";
 import { loadApp, runScript } from "./harness.mjs";
 
 const STATIC = join(dirname(fileURLToPath(import.meta.url)), "..", "localm", "plugins", "gui", "static");
+const DE = JSON.parse(readFileSync(join(STATIC, "i18n", "de.json"), "utf-8"));
 
 function app() {
-  const { window: w } = loadApp({ fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({}) }) });
+  const { window: w } = loadApp({ fetchImpl: async (url) => ({ ok: true, status: 200,
+    json: async () => (String(url).includes("/i18n/de.json") ? DE : {}) }) });
   runScript(w, "Object.assign(window, { coder, TOOLS, I18N_EN });");
   const feedEl = w.document.createElement("div");
   w.document.body.appendChild(feedEl);
@@ -136,6 +138,7 @@ const LINES = [
   ["run_tests", {}, { ok: false, outcome: "failed", why: { code: "build_failed" } }, "Run the tests  the build failed, no test ran"],
   ["run_tests", {}, { ok: false, outcome: "failed", why: { code: "time_limit", building: true } }, "Run the tests  time limit reached"],
   ["check_shell_job", { job_id: "job_1" }, { ok: false, outcome: "done", why: { code: "exit", n: 1 }, summary: "job_1 $ x [exit 1]" }, "Looked up job_1  exit 1"],
+  ["run_shell_background", { command: "npm start" }, { outcome: "nothing", why: { code: "already_running" } }, "Start npm start in the background  it runs already"],
   ["check_shell_job", { job_id: "job_1" }, { why: { code: "job_running" }, summary: "job_1 $ x [running 3s]" }, "Looked up job_1  still running"],
   ["dispatch_parallel", { tasks: ["a", "b"] }, { why: { code: "agents_tests_fail", n: 2, of: 2, red: 1 } }, "Gave a sub-agent a, b  2 of 2 finished, tests fail in 1"],
   ["git_commit", { message: "x" }, { outcome: "nothing", why: { code: "nothing_to_commit" } }, "Ran git commit  nothing to commit"],

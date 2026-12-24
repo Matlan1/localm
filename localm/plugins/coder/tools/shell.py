@@ -516,20 +516,20 @@ def tool_run_shell(
     state = why = ""
     if rc == 0 and is_test_command(command):
         state, why = read_tests(test_program(command), combined)
-    said = {NONE: f"<note>No test ran: {why}.</note>\n",
-            FAILED: f"<note>Tests failed: {why}.</note>\n"}.get(state, "")
+    said = {NONE: f"No test ran: {why}.", FAILED: f"Tests failed: {why}."}.get(state, "")
     facts: dict = {"why": because("exit", n=rc)} if rc else {}
     if said or (rc and runs_tests(command)):
         facts = _test_facts("no tests found" if state == NONE else "failed", combined, rc)
 
     return ToolResult(
         ok=(rc == 0),
-        output=f"<exit_code>{rc}</exit_code>\n{said}<output>\n{output}\n</output>",
+        output=(f"<exit_code>{rc}</exit_code>\n" + (f"<note>{said}</note>\n" if said else "")
+                + f"<output>\n{output}\n</output>"),
         summary=f"$ {command[:60]}  [{status}]",
         truncated=trunc,
         tests_state=state if said else "",
         test_output=combined if runs_tests(command) else "",
-        shown=shown,
+        shown=f"{said}\n\n{shown}".strip(),
         **facts,
     )
 
@@ -620,6 +620,7 @@ def _render_job(job) -> tuple[str, str, bool, dict]:
     body = _job_text(out, err)
     st["shown"] = "\n".join([
         *([st["error"]] if st["error"] else []), *st["warnings"],
+        *(re.sub(r"</?\w+>", "", line) for line in _job_lifetime_lines(st)),
         *([f"[... {dropped} characters not shown here ...]"] if dropped else []),
         *([body] if body else [])])
     if not body:
@@ -811,7 +812,8 @@ def tool_run_shell_background(
             f"{extra}"
         ),
         summary=f"{job.id} started $ {command[:50]}",
-        shown="",
+        shown="\n".join(notes),
+        **({"outcome": NOTHING, "why": because("already_running")} if how.get("duplicate") else {}),
     )
 
 
@@ -1546,7 +1548,7 @@ def _run_plan(cwd: Path, plan, path: str, extra_args: str, cancel) -> ToolResult
         tests_ran=status == "passed",
         tests_state=state if state in (NONE, FAILED) else "",
         test_output="\n\n".join(outputs),
-        shown="\n\n".join(outputs),
+        shown="\n\n".join([*([f"No test ran: {why}."] if state == NONE else []), *outputs]),
         **({"outcome": CALL_FAILED, "why": because("build_failed")} if building
            else _test_facts(status, "\n\n".join(outputs), code)),
     )
@@ -1826,7 +1828,7 @@ def _run_tests(cwd: Path, runner: str, path: str, extra_args: str, _cancel, _cha
     output, trunc = _truncate(combined)
 
     ok = result.returncode == 0
-    note = state = ""
+    note = state = why = ""
     if _collected_nothing(cmd, result.returncode, combined):
         # Nothing was collected. A project without test files has nothing to
         # run; one WITH test files the runner did not pick up has a test
@@ -1860,6 +1862,6 @@ def _run_tests(cwd: Path, runner: str, path: str, extra_args: str, _cancel, _cha
         tests_ran=status == "passed",
         tests_state=state if state == NONE else "",
         test_output=combined,
-        shown=shown,
+        shown=f"No test ran: {why}.\n\n{shown}".strip() if state == NONE else shown,
         **_test_facts(status, combined, result.returncode),
     )

@@ -102,7 +102,7 @@ const RAN = new Set(["exit", "tests_failed", "tests_red", "time_limit", "stopped
 const BAD_NEWS = new Set(["agent_failed", "agent_not_finished", "agent_stopped",
   "job_failed", "exit", "tests_failed", "tests_red"]);
 /** Reasons why there was nothing to do that need nobody's attention. */
-const NO_MATTER = new Set(["nothing_to_commit", "no_browser"]);
+const NO_MATTER = new Set(["nothing_to_commit", "no_browser", "already_running"]);
 const UNSURE_NEWS = new Set(["agent_tests_fail", "agents_tests_fail", "tests_unclear"]);
 
 const LINE_MAX = 160;
@@ -147,7 +147,7 @@ export function stepWords({ call, end, over }) {
   const outcome = end ? end.outcome || (end.ok ? "done" : "failed") : "";
   const code = end?.why?.code;
   const ran = (["done", "incomplete"].includes(outcome) && code !== "would_change")
-    || (outcome === "nothing" && verb !== "change")
+    || (outcome === "nothing" && !["change", "start"].includes(verb))
     || (outcome === "failed" && RAN.has(code) && !end.why.building
       && ["run", "start", "tests"].includes(verb));
   const notes = [];

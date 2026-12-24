@@ -1002,6 +1002,7 @@
   "coder.stepWhy.job_done": "terminé",
   "coder.stepWhy.job_failed": "interrompu par une erreur",
   "coder.stepWhy.job_running": "toujours en cours",
+  "coder.stepWhy.already_running": "tourne déjà",
   "coder.stepWhy.blocked": "bloqué car dangereux",
   "coder.stepWhy.cannot_succeed": "cela ne pouvait pas fonctionner",
   "coder.stepWhy.cut_off": "le fichier était déjà tronqué",

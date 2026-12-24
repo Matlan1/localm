@@ -1157,6 +1157,7 @@ export const I18N_EN = {
   "coder.stepWhy.job_done": "finished",
   "coder.stepWhy.job_failed": "broke off with an error",
   "coder.stepWhy.job_running": "still running",
+  "coder.stepWhy.already_running": "it runs already",
   "coder.stepWhy.blocked": "blocked as dangerous",
   "coder.stepWhy.cannot_succeed": "it could not have worked",
   "coder.stepWhy.cut_off": "the file was already cut off",
