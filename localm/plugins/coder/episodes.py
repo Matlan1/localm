@@ -54,7 +54,7 @@ from localm.jsonl import (UNDECODED_BYTE, append_lines, dumps_line, read_lines,
 from localm.storekit import NamespaceLockRegistry, atomic_write, store_lock
 
 from localm.textguard import compose, compose_join, untrusted_span
-from localm.textlang import language_of, own_small_words
+from localm.textlang import not_english, own_small_words
 
 # Cap on the per-project log. At the cap the LEAST VALUABLE episode is dropped,
 # not the oldest (see _episode_value), and it is archived first (see _archive).
@@ -613,8 +613,8 @@ class EpisodeStore:
                 qv = None
             evs = self._vectors(texts, ef) if qv else None
             from localm.memory.store import english_only
-            foreign = [english_only(ef) and language_of(t) not in (None, "en")
-                       for t in [task, *texts]]
+            foreign = (not_english([task, *texts], texts) if english_only(ef)
+                       else [False] * (len(texts) + 1))
             if foreign[0]:
                 evs = None
             if evs and all(len(v) == len(qv) for v in evs if v):

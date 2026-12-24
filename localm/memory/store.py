@@ -30,7 +30,6 @@ import math
 import re
 import threading
 import time
-from collections import Counter
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -41,7 +40,8 @@ from localm.rag.bm25 import tokenize as _tokenize
 from localm.rag.store import _cosine
 from localm.storeformat import StoreFormatTooNew, check_stamp
 from localm.storekit import NamespaceLockRegistry, atomic_write as _storekit_atomic_write
-from localm.textlang import MIN_COMPOUND_CHARS, begins_alike, language_of, own_small_words
+from localm.textlang import (MIN_COMPOUND_CHARS, guess_language, not_english, one_in_other,
+                             own_small_words)
 
 from .corrections import PendingCorrection
 from .record import MemoryRecord
@@ -186,9 +186,10 @@ def _own_words(text: str) -> set:
 
 
 def _shares_word(words: set, held: set, compounds: bool) -> bool:
-    """Whether *held* has one of *words*, with *compounds* also one that begins alike."""
+    """Whether *held* has one of *words*, with *compounds* also one that is
+    part of a longer word."""
     return bool(words & held) or (compounds and any(
-        begins_alike(w, h) for w in words if len(w) >= MIN_COMPOUND_CHARS for h in held))
+        one_in_other(w, h) for w in words if len(w) >= MIN_COMPOUND_CHARS for h in held))
 
 
 def _content_tokens(text: str) -> set:
@@ -242,10 +243,9 @@ def _names_another_person(possessive: str, word: str) -> bool:
                                      and possessive in _POSSESSIVE_DE)
 
 
-# "Erzähl mir", "Dis-moi", "Cuéntame": asks for something to be told, not about the asker.
-_TELL_ME_RE = re.compile(
-    r"^\s*(?:erzähle?|hilf|sage?|zeige?|gib|nenne?|erkläre?|schreibe?|raconte|dis|donne|montre|"
-    r"explique|aide|cuénta|cuenta|di|da|ayúda|explíca|muéstra)[\s-]*(?:mir|mich|moi|me)\b", re.IGNORECASE)
+# "Erzähl mir": asks for something to be told, not about the asker.
+_TELL_ME_RE = re.compile(r"^\s*(?:erzähle?|hilf|sage?|zeige?|gib|nenne?|erkläre?|schreibe?)\s+mir\b",
+                         re.IGNORECASE)
 
 
 def _is_self_referential(text: str) -> bool:
@@ -254,8 +254,8 @@ def _is_self_referential(text: str) -> bool:
 
     A possessive immediately followed by a word naming ANOTHER PERSON ("my friend",
     "my boss") does not count: that query is about them, not about the asker, so it
-    must not pull the asker's profile facts in behind it. Nor does a "Erzähl mir" or
-    "Dis-moi" that opens the text."""
+    must not pull the asker's profile facts in behind it. Nor does an "Erzähl mir" that
+    opens the text."""
     toks = _tokenize(_TELL_ME_RE.sub("", text or ""))
     hits = _SELF_REF & set(toks)
     if not hits:
@@ -1095,11 +1095,8 @@ class MemoryStore:
         return True, None
 
     def _not_english(self, texts: list[str]) -> list[bool]:
-        """For each of *texts* whether it is in a known language other than English. One
-        whose language is not told counts as in the one most of the records are in."""
-        told = Counter(filter(None, (language_of(r.text) for r in self._records)))
-        most = told.most_common(1)[0][0] if told else "en"
-        return [(language_of(text) or most) != "en" for text in texts]
+        """For each of *texts* whether it is not in English, judged beside the records."""
+        return not_english(texts, [r.text for r in self._records])
 
     def _cosines(self, qvec: list, embed_fn: Optional[EmbedFn]) -> list[float]:
         """The cosine of *qvec* to each record; 0.0 for a record without a vector and,
@@ -1195,10 +1192,10 @@ class MemoryStore:
         # query has no other content word.
         frequent = generic_tokens(rec_tokens)
         fact_tokens = (q_tokens - frequent) or q_tokens
-        own_language = language_of(query) not in (None, "en")
+        own_language = guess_language(query)[0] not in (None, "en")
         lex_hits = [lexical_match(q_tokens, rec_tokens[i], generic) if is_episode[i]
                     else _shares_word(fact_tokens, rec_tokens[i] - (frequent - fact_tokens),
-                                      own_language or language_of(r.text) not in (None, "en"))
+                                      own_language or guess_language(r.text)[0] not in (None, "en"))
                     for i, r in enumerate(self._records)]
         sem_hits = [cos is not None and cos[i] >= REL_COS_MIN
                     for i in range(len(self._records))]
