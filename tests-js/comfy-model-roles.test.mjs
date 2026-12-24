@@ -138,7 +138,7 @@ test("a REQUIRED role the active workflow has no slot for is called out", async 
   });
   const notes = [...box.querySelectorAll(".comfy-model-missing")]
     .map((n) => n.textContent).join(" ");
-  assert.match(notes, /no slot for: VAE/);
+  assert.match(notes, /uses no model for: VAE/);
 });
 
 test("an OPTIONAL role with no slot is not reported as a problem", async () => {

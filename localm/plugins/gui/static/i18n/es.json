@@ -2024,7 +2024,7 @@
   "models.switch.mmapFromDisk": "puede que el modelo no quepa en la memoria RAM libre, así que llama.cpp lo lee del disco a medida que lo necesita. Por eso las respuestas son más lentas",
   "models.switch.moePlacement": "{moe} de {total} capas tienen sus expertos en la memoria RAM; para cada token solo se leen allí los expertos activos (unos {gb} GB)",
   "models.switch.moePlacementNoRead": "{moe} de {total} capas tienen sus expertos en la memoria RAM",
-  "models.switch.peerModel": "{model} (en otro LocaLM)",
+  "models.switch.peerModel": "{model} de otro LocaLM",
   "models.switch.peerModels": "los modelos de otros LocaLM en este equipo",
   "models.switch.sharedModels": "los modelos compartidos (de embeddings, de reordenación de resultados y de voz)",
   "models.switch.unloadAsk": "Al cargar «{model}» se libera lo siguiente: {names}.",

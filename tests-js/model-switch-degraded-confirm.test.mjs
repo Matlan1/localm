@@ -151,8 +151,8 @@ test("the ask policy's question names what it unloads and what it frees", () => 
                     peers: ["'big' (port 9000)"], freed_mb: 4000 };
   runScript(window, "window.__text = confirmLoadText(window.__data);");
   assert.equal(window.__text,
-    "Loading 'coder' unloads 'chat-model', 'big' (port 9000) of another localm "
-    + "instance, which frees about 4000 MB of VRAM.");
+    "Loading 'coder' unloads 'chat-model', 'big' (port 9000) of another LocaLM, "
+    + "which frees about 4000 MB of VRAM.");
 });
 
 const RAM = {

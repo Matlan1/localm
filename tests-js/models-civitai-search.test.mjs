@@ -161,8 +161,8 @@ test("a MISSING allowCommercialUse field is shown as 'unknown', not 'no'", async
   const row = rowFor(window, "Detail Tweaker");
   assert.match(row.textContent, /commercial use: unknown/i,
     "an absent field is genuinely unknown, distinct from an empty (no) array");
-  assert.match(row.textContent, /derivatives: yes/i);
-  assert.match(row.textContent, /different license: no/i);
+  assert.match(row.textContent, /changes: yes/i);
+  assert.match(row.textContent, /another license: no/i);
 });
 
 test("NSFW badge shows only when the result is actually flagged nsfw", async () => {
