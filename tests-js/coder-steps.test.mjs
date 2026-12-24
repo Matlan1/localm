@@ -379,6 +379,17 @@ test("a step without a result is still told when its run folds later", () => {
   assert.deepEqual(a.lines(), ["Read 1 file  ls: no result"]);
 });
 
+test("a task sent from another device is followed, unless somebody has scrolled up", () => {
+  for (const [top, end] of [[1e6, true], [0, false]]) {
+    const a = app();
+    const at = sized(a, 0);
+    for (let n = 0; n < 6; n++) a.tell({ type: "info", text: `line ${n}` });
+    a.feedEl.scrollTop = top;
+    a.tell({ type: "user", text: "go on" });
+    assert.equal(at.top === a.feedEl.scrollHeight - 300, end);
+  }
+});
+
 test("a conversation that is not on screen folds by where it was left", () => {
   for (const follows of [true, false]) {
     const a = app();

@@ -1442,8 +1442,10 @@ export function handleCoderEvent(s, ev) {
       flushAssistantBlock(s);
       s.shownInfo = new Set();
       s.steps = null;
+      const stick = feedFollows(s);
       addMessageRow(s.feedEl, "user", ev.text,
         ev.queued ? { cls: "web-note", label: t("coder.task.queuedLabel") } : {});
+      if (stick) s.feedEl.scrollTop = s.feedEl.scrollHeight;
       break;
     }
     case "info": {
