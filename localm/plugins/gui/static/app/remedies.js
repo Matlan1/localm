@@ -542,6 +542,16 @@ export const REMEDIES = {
       "Restore that file, or reinstall localm"] },
     { "to": "why.sigBad", "says": [
       "refusing to apply the update: its signature does not verify"] },
+    { "to": "why.sigFormat", "says": [
+      "it is not a {any} signature; a release signed for localm 0.2.0 or earlier is not accepted",
+      "unsupported signature format {any}",
+      "the signature is longer than {count} characters"] },
+    { "to": "why.sigKeys", "says": [
+      "it carries key set {count}, older than the trusted key set {count}",
+      "it carries a different key set {count} than the trusted one",
+      "its new key set is not signed by {count} trusted recovery keys"] },
+    { "to": "why.sigUntrusted", "says": [
+      "the build is not signed by a trusted release key; it may be tampered with or signed with an unknown key"] },
     { "to": "why.sigNone", "says": [
       "refusing to apply an unsigned update: the release includes no signature",
       "the release has no signature, so nothing shows who built it",

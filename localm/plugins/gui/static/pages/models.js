@@ -2891,7 +2891,7 @@ async function _postSelectedVersion(rel, extra) {
       if (out) out.textContent = t("settings.update.unverifiedStatus", { version: rel.version, reason: updateText(d.reason) });
       const ok = await confirmDangerAsync(
         t("settings.update.unverifiedTitle", { version: rel.version }),
-        t("settings.update.unverifiedBody", { reason: updateText(d.reason) }),
+        t("settings.update.unverifiedBody", { reason: updateText(d.reason).replace(/\.$/, "") }),
         t("settings.update.unverifiedConfirm"));
       if (!ok) { if (out) out.textContent = t("settings.update.notInstalled"); return; }
       return await _postSelectedVersion(rel, { allow_unverified: true, sha256: d.sha256 });
@@ -2983,7 +2983,7 @@ async function _postRollback(out, extra) {
     if (out) out.textContent = t("settings.update.unverifiedStatus", { version, reason: updateText(d.reason) });
     const ok = await confirmDangerAsync(
       t("settings.update.unverifiedTitle", { version }),
-      t("settings.update.unverifiedBody", { reason: updateText(d.reason) }),
+      t("settings.update.unverifiedBody", { reason: updateText(d.reason).replace(/\.$/, "") }),
       t("settings.update.unverifiedConfirm"));
     if (!ok) { if (out) out.textContent = t("settings.update.notInstalled"); return null; }
     return await _postRollback(out, { allow_unverified: true, sha256: d.sha256 });
