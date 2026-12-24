@@ -37,6 +37,13 @@ test("jobStatusWord: cancelled/failed/anything else pass through unchanged", () 
   assert.equal(call(win, `jobStatusWord("something-new")`), "something-new");
 });
 
+test("keepReason: the reason of a failed job holds its last six lines, without log records and blank lines", () => {
+  const win = loadApp({ fetchImpl: stubFetch() }).window;
+  const lines = ["1", "INFO    localm: x", "2", " ", "WARNING localm.config: y", "3 ", "4", "5", "6", "ERROR in the archive"];
+  assert.equal(call(win, `(() => { const tail = []; for (const l of ${JSON.stringify(lines)}) keepReason(tail, l); return tail.join("|"); })()`),
+    "2|3|4|5|6|ERROR in the archive");
+});
+
 test("jobStatusWord: a result has its word in every language of the page", () => {
   for (const lang of ["de", "es", "fr"]) {
     const words = JSON.parse(readFileSync(new URL(`../localm/plugins/gui/static/i18n/${lang}.json`, import.meta.url), "utf-8"));

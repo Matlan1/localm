@@ -5,7 +5,7 @@
 // --- ES module imports ---
 import { clearRecentGuiErrors, dismissRecentGuiError, onRecentGuiErrorsChange, recentGuiErrors } from "../app/client-log.js";
 import { pickDirectory } from "../app/picker.js";
-import { $, GIB, askAndConvert, authHeaders, cancelJob, confirmDanger, confirmDangerAsync, copyTextWithFeedback, downloadRate, el, fmtBytes, fmtDuration, okToQuit, openModal, promptText, readSSE, renderMarkdown, showInlineError, streamJob, toast, setBusy, whileBusy } from "../app/helpers.js";
+import { $, GIB, askAndConvert, authHeaders, cancelJob, confirmDanger, confirmDangerAsync, copyTextWithFeedback, downloadRate, el, fmtBytes, fmtDuration, keepReason, okToQuit, openModal, promptText, readSSE, renderMarkdown, showInlineError, streamJob, toast, setBusy, whileBusy } from "../app/helpers.js";
 import { initModelRemoval, keepTicks, openRemoveWindow, refreshOffList, removalTick } from "./models-remove.js";
 import { onLanguageReload, t, tn } from "../app/i18n.js";
 import { onServerUnreachable } from "../app/init.js";
@@ -3638,7 +3638,7 @@ export async function runtimeProvision(backend, tag, rollback) {
     if (log) { log.textContent += line + "\n"; log.scrollTop = log.scrollHeight; }
     // A short tail, not just the last line: setup-llama's failure messages wrap
     // across several printed lines.
-    if (line && line.trim()) { tail.push(line.trim()); if (tail.length > 6) tail.shift(); }
+    keepReason(tail, line);
   });
   const ok = !!(end && end.status === "done");
   if (out) {

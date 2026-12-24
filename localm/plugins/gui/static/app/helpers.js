@@ -2273,6 +2273,14 @@ export function createJobPreview(mountId) {
   };
 }
 
+/** Add *line* of a job's output to *tail*, its last six lines, which stand as the reason when
+ *  the job fails. Left out: blank lines and the records of localm's own log. */
+export function keepReason(tail, line) {
+  if (!line || !line.trim() || /^(?:DEBUG|INFO|WARNING|ERROR|CRITICAL)\s+localm\b/.test(line)) return;
+  tail.push(line.trim());
+  if (tail.length > 6) tail.shift();
+}
+
 /** A streamJob() end status, worded for dropping into a "<Operation> " +
  *  jobStatusWord(status) style message (images.js/music.js/video.js/
  *  knowledge.js/slash.js all build their non-"done" message this way).
