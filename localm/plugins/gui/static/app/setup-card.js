@@ -10,7 +10,7 @@
 // --- ES module imports ---
 import { $, authHeaders, confirmDangerAsync, el, okToQuit, toast } from "./helpers.js";
 import { currentLanguage, hasKey, onLanguageReload, t, tn } from "./i18n.js";
-import { pageText } from "./remedies.js";
+import { partsText } from "./remedies.js";
 
 const POLL_MS = 2000;
 // The mark of this tab that a setup was asked for here and its end was not told yet.
@@ -133,7 +133,7 @@ function _words(kind) {
   }
   if (kind === "ready" && last?.status === "left") {
     return [t("setupCard.title.ready"), t("setupCard.ready.left", { card: _card(), part: _part(last.part) }),
-      pageText(last.detail)];
+      partsText(last.detail)];
   }
   if (kind === "ready") {
     return [t("setupCard.title.ready"), t(ready.includes("pytorch") ? "setupCard.ready.minutes"
@@ -142,7 +142,7 @@ function _words(kind) {
   // ComfyUI comes after all other parts.
   const key = last.part === "comfyui" ? "comfyui" : last.when === "prepare" ? (last.backend ? "prepareRest" : "prepare") : last.backend && last.part !== "runtime" ? "exchangeRest" : "exchange";
   return [t("setupCard.title.failed", { card: _card() }), t(`setupCard.failed.${key}`,
-    { part: _upper(last.part ? _part(last.part) : t("setupCard.part.runtime")) }), pageText(last.detail)];
+    { part: _upper(last.part ? _part(last.part) : t("setupCard.part.runtime")) }), partsText(last.detail)];
 }
 
 async function _postSetup(body) {

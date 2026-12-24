@@ -129,9 +129,11 @@ test("a failure says what was changed, the reason and offers another try", async
   const p = await page(state({ last }));
   assert.match(p.box().textContent, /PyTorch for HuggingFace models could not be downloaded\. Nothing was changed.*No connection to repo\.amd\.com\./);
   assert.deepEqual(buttons(p.box()), ["Try again", "Not now"]);
-  p.s = state({ last: { ...last, when: "exchange", backend: "amd-rocm" } });
+  p.s = state({ last: { ...last, when: "exchange", backend: "amd-rocm", detail: "AMD's PyTorch cannot be fetched again: what is left of it "
+    + "does not say which AMD cards it was made for; These Python packages are not complete: rocm 7.13.0. Run localm's setup again, which repairs that." } });
   await p.w.pollSetupCard();
   assert.match(p.box().textContent, /could not be exchanged\. The runtime for models is done/);
+  assert.match(p.box().textContent, /AMD's PyTorch cannot be downloaded again: .* These packages are not complete: rocm 7\.13\.0\. Run the setup in LocaLM's folder again/);
   p.s = state({ last: { ...last, when: "exchange", backend: "" } });
   await p.w.pollSetupCard();
   assert.match(p.box().textContent, /PyTorch for HuggingFace models could not be exchanged\. Everything is as it was/);
