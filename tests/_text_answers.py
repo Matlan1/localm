@@ -19,7 +19,7 @@ _answers: dict[tuple, frozenset[str]] = {}
 def share(script):
     """*script*, a freshly loaded copy of the module, with its answers shared."""
     for name in _FUNCTIONS:
-        setattr(script, name, _shared(script, name, getattr(script, name)))
+        setattr(script, name, _shared(script, name, inspect.unwrap(getattr(script, name))))
     return script
 
 
@@ -31,8 +31,22 @@ def _value(part):
     return getattr(part, "__code__", None) or repr(part)
 
 
+def _parts(script, work) -> list[str]:
+    """The constants and functions of *script* that *work* uses, itself or through another function."""
+    found: list[str] = []
+    todo = list(work.__code__.co_names)
+    while todo:
+        name = todo.pop()
+        part = getattr(script, name, None)
+        if name in found or not hasattr(script, name) or inspect.ismodule(part):
+            continue
+        found.append(name)
+        todo += getattr(getattr(part, "__code__", None), "co_names", ())
+    return sorted(found)
+
+
 def _shared(script, name: str, work):
-    parts = [n for n in work.__code__.co_names if hasattr(script, n) and not inspect.ismodule(getattr(script, n))]
+    parts = _parts(script, work)
 
     def answer(source: str, *rest) -> frozenset[str]:
         text = hashlib.sha256(source.encode("utf-8", "surrogatepass")).digest()

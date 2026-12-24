@@ -34,6 +34,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import types
 
 from tests import _text_answers
 
@@ -165,6 +166,14 @@ def test_a_replaced_part_of_the_script_gets_an_answer_of_its_own(monkeypatch):
     assert second.named_distributions(literal) == {"x-p"}
     monkeypatch.setattr(second, "dist_key", lambda name: "replaced")
     assert second.named_distributions(literal) == {"replaced"}
+    assert first.imported_names("import x_one\n", "own", False) == {"x_one"}
+    monkeypatch.setattr(second, "_import_statements", lambda tree: [])
+    assert second.imported_names("import x_one\n", "own", False) == set()
+
+
+def test_a_part_used_through_another_function_belongs_to_the_answer():
+    script = types.SimpleNamespace(outer=lambda text: inner(text), inner=lambda text: _LIMIT, _LIMIT=1, other=2)  # noqa: F821
+    assert _text_answers._parts(script, script.outer) == ["_LIMIT", "inner"]
 
 
 # --------------------------------------------------------------------------- #
