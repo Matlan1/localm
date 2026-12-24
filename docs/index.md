@@ -42,14 +42,14 @@ New here? [Install it](install.md), then take the [first steps](quickstart.md).
 
 ## Connect other programs
 
-- [Connect other programs](server-api.md): the address, the key, examples
+- [Connect other programs](connect-apps.md): the address, the key, examples
 - [HTTP API](server-api.md), [Ollama API](ollama-api.md), [every route](api-reference.md)
 - [MCP](mcp.md): use LocaLM from Claude Desktop, or give the coder more tools
 
 ## Look something up
 
 - [All commands](cli.md)
-- [All settings and environment variables](cli.md#localm-config)
+- [All settings and environment variables](settings.md)
 
 ## Extend LocaLM
 

@@ -63,7 +63,7 @@ localm memory reject ID           # keep the fact as it is
 localm memory clear               # delete everything
 ```
 
-The [command reference](cli.md) lists the options. These commands work without the plugin too; the plugin adds the
+The [command reference](cli.md#localm-memory) lists the options. These commands work without the plugin too; the plugin adds the
 automatic part in chats. Programs can use the [memory routes](server-api.md) of the HTTP API.
 
 ## How it learns by itself
@@ -162,5 +162,5 @@ This deletes your facts, the archive and the suggestions, and checks that they a
 
 ## The coding agent's memory
 
-The [coding agent](cli.md#coding-agent) does not use the facts on this page. It has two things of its own: lessons from earlier sessions in a
+The [coding agent](coder.md) does not use the facts on this page. It has two things of its own: lessons from earlier sessions in a
 project, and the project notes in `LOCALCODER.md`.

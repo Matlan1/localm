@@ -108,7 +108,7 @@ localm plugin config tts voice ""
 ```
 
 The first line lists the settings and the last one goes back to the default. For a plugin from somebody else, LocaLM has to be
-running. All other settings are changed with `localm config`; see [settings](cli.md#localm-config).
+running. All other settings are changed with `localm config`; see [settings](settings.md).
 
 ## Plugins from others
 

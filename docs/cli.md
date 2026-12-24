@@ -219,7 +219,7 @@ is a key, also in the page on this computer. See [security](security.md).
 
 ### localm serve
 
-Starts the [API server](server-api.md) without the page. [Connect other programs](server-api.md) shows how to use it.
+Starts the [API server](server-api.md) without the page. [Connect other programs](connect-apps.md) shows how to use it.
 
 ```bash
 localm serve llama3.2-3b
@@ -1144,7 +1144,7 @@ Every phone and computer that trusted the old certificate has to trust the new o
 
 ### localm config
 
-Changes a setting. [Settings](cli.md#localm-config) lists all of them.
+Changes a setting. [Settings](settings.md) lists all of them.
 
 ```bash
 localm config temperature 0.7

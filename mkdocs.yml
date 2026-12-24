@@ -93,6 +93,7 @@ nav:
       - MCP: mcp.md
   - Reference:
       - Commands: cli.md
+      - Settings: settings.md
   - Extend LocaLM:
       - Write a plugin: plugins.md
       - Plugins from other programs: plugin-interop.md

@@ -1074,7 +1074,7 @@ curl -X PATCH http://127.0.0.1:8642/v1/config \
 ```
 
 A change is saved at once, and the answer is the whole configuration. Settings of the engine, such as context size and GPU
-layers, apply when a model loads next. [All settings](cli.md#localm-config) lists the names.
+layers, apply when a model loads next. [All settings](settings.md) lists the names.
 
 `GET` adds these read-only values. `PATCH` ignores them, so you can send back what you read:
 
