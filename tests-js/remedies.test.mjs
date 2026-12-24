@@ -217,14 +217,14 @@ const LOAD = [
   ["Missing OS library: vcruntime140.dll, msvcp140.dll (the Microsoft Visual C++ runtime) - Run 'localm setup-llama', which offers to install the Microsoft Visual C++ Redistributable, or install it from Microsoft: https://learn.microsoft.com/x",
     "Die Ursache: es fehlt vcruntime140.dll, msvcp140.dll. Installieren Sie das Microsoft Visual C++ Redistributable von der Seite von Microsoft: https://learn.microsoft.com/x."],
   ["Cause: it loaded but registered no GPU device (registered: CPU); the GPU driver libraries may be missing",
-    "Die Ursache: die Laufzeit startet, findet aber keine Grafikkarte; vielleicht fehlt der Treiber der Grafikkarte."],
+    "Die Ursache: die Engine startet, findet aber keine Grafikkarte; vielleicht fehlt der Treiber der Grafikkarte."],
 ];
 
 test("what the test of a runtime found is said on both cards", async () => {
   const { __p: p } = await page("de");
   for (const [written, said] of LOAD) assert.equal(p.failureText([written]), said);
   assert.ok(p.partsText("kept the vulkan runtime b1: this release's b2 did not work here (the runtime loaded but could not run a model: x)")
-    .endsWith("funktionierte hier nicht (die Laufzeit startet, kann aber kein Modell ausführen: x)."));
+    .endsWith("funktionierte hier nicht (die Engine startet, kann aber kein Modell ausführen: x)."));
 });
 
 const SAID = [
