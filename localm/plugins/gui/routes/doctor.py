@@ -41,13 +41,14 @@ from __future__ import annotations
 
 import json
 import time
+from dataclasses import replace
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 
 from localm import diagnostics, scopes
 from localm.pathscrub import map_strings
 from localm.inference.http_server import (
-    caller_is_operator, path_formatter, principal_id, require_scope,
+    caller_grants, caller_is_operator, path_formatter, principal_id, require_scope,
 )
 
 # The job kinds, which ``has_running`` is keyed on. One run of either kind at a
@@ -77,6 +78,7 @@ def _view(st: dict, running: bool, keys: tuple) -> dict:
         "finished_at": st["finished_at"],
         # Only while something is in flight.
         "progress": st["progress"] if running else None,
+        # Of a model scan: the last one that was made, until a new one is.
         "report": st["report"],
         "covers": [{"key": k, "label": labels[k]} for k in keys],
     }
@@ -103,6 +105,25 @@ def _snapshot(app: FastAPI, jobs) -> dict:
     return body
 
 
+def _after_scan(report: diagnostics.DiagnosticsReport, before) -> diagnostics.DiagnosticsReport:
+    """What to show after a model scan ended with *report*: that one, or when the scan could not
+    be made, an error with the checks of the report *before* it (a dict, None for none)."""
+    first = next((f for c in report.checks for f in c.findings), None)
+    if first is not None and first.page.get("kind") == diagnostics.SCAN_FAILED:
+        report = diagnostics.DiagnosticsReport(verdict=diagnostics.ERROR, error=f"{first.text} ({first.note})")
+    if before and report.verdict == diagnostics.ERROR and not report.checks:
+        report = replace(report, checks=diagnostics.DiagnosticsReport.from_dict(before).checks)
+    return report
+
+
+def _without_names(report: dict) -> dict:
+    """*report* without the model names that fold out under its lines."""
+    checks = [{**c, "findings": [
+        {**f, "page": {**f["page"], "box": [{"text": b["text"]} for b in f["page"].get("box") or [] if b.get("text")]}}
+        if f.get("page") else f for f in c["findings"]]} for c in report["checks"]]
+    return {**report, "checks": checks}
+
+
 def register(app: FastAPI, ctx) -> None:
     jobs = ctx.jobs
     app.state.diagnostics_run = _blank_state()
@@ -117,8 +138,15 @@ def register(app: FastAPI, ctx) -> None:
         Read-only and cheap: it runs no probe and starts no process, so a card
         may poll it while a run is in flight. Every string in a ``report`` is
         path-scrubbed (``http_server.path_formatter``) for a caller other than
-        the local operator."""
+        the local operator. ``model_scan`` says in ``may`` whether the caller may
+        change models and install the runtime; its lists of model names are left
+        out for a caller who may not list models."""
         snap = _snapshot(request.app, jobs)
+        scan = snap["model_scan"]
+        scan["may"] = {"models": caller_grants(request, scopes.MODELS_WRITE),
+                       "runtime": caller_grants(request, scopes.CONFIG_WRITE)}
+        if scan["report"] is not None and not caller_grants(request, scopes.MODELS_READ):
+            scan["report"] = _without_names(scan["report"])
         if not caller_is_operator(request):
             for view in (snap, snap["model_scan"]):
                 if view["report"] is not None:
@@ -170,9 +198,11 @@ def register(app: FastAPI, ctx) -> None:
         state = _blank_state()
         state["started_at"] = time.time()
         state["scan_models"] = scan_models
+        before = None
         if self_checks:
             request.app.state.diagnostics_run = state
         else:
+            before = state["report"] = request.app.state.model_scan_run["report"]
             request.app.state.model_scan_run = state
 
         def _work(job) -> bool:
@@ -187,6 +217,8 @@ def register(app: FastAPI, ctx) -> None:
             report = diagnostics.run_report_isolated(on_progress=_progress,
                                                      scan_models=scan_models,
                                                      self_checks=self_checks)
+            if not self_checks:
+                report = _after_scan(report, before)
             # finished_at BEFORE report, so a reader that can see the report can
             # always see when it landed. The reverse order leaves a window where
             # a finished report looks like it never finished.

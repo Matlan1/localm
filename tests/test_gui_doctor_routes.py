@@ -411,3 +411,53 @@ def test_the_model_scan_job_line(status, line):
     from localm.plugins.gui.routes import doctor as route
 
     assert route._scan_job_line(_scan_report(status)) == line
+
+
+# --------------------------------------------------------------------------- #
+#  The last model scan stays until the next one is made                       #
+# --------------------------------------------------------------------------- #
+
+def _made_scan(text="a problem"):
+    return d.build_report([d.CheckResult(
+        key=d.MODEL_SCAN_KEY, label=d.MODEL_SCAN_LABEL, status=d.FAIL, summary=text,
+        findings=(d.Finding(d.FAIL, text, page={"kind": "problem", "names": ["m"], "box": []}),))])
+
+
+def _could_not_scan():
+    return d.build_report([d.CheckResult(
+        key=d.MODEL_SCAN_KEY, label=d.MODEL_SCAN_LABEL, status=d.WARN, summary="could not scan (why)",
+        findings=(d.Finding(d.WARN, "could not scan", note="why", page={"kind": d.SCAN_FAILED}),))])
+
+
+@pytest.mark.parametrize("failed, error", [
+    (d.DiagnosticsReport(verdict=d.ERROR, error="no progress for 600s"), "no progress for 600s"),
+    (_could_not_scan(), "could not scan (why)"),
+])
+def test_the_last_scan_stays_while_the_next_runs_and_when_it_fails(app, stub_run, failed, error):
+    gate = threading.Event()
+    with TestClient(app) as client:
+        stub_run(_made_scan())
+        client.post("/api/doctor/run", json=_SCAN_ONLY)
+        first = _wait_for_scan(client)["model_scan"]["report"]
+        stub_run(failed, block=gate)
+        try:
+            job_id = client.post("/api/doctor/run", json=_SCAN_ONLY).json()["job_id"]
+            during = client.get("/api/doctor").json()["model_scan"]
+            assert during["running"] and during["report"] == first and during["finished_at"] is None
+        finally:
+            gate.set()
+        after = _wait_for_scan(client)["model_scan"]["report"]
+        assert after == {"verdict": d.ERROR, "error": error, "checks": first["checks"]}
+        jobs = client.get("/api/activity").json()["operations"]
+        assert next(j for j in jobs if j["id"] == job_id)["status"] == "failed"
+        stub_run(_made_scan("another"))
+        client.post("/api/doctor/run", json=_SCAN_ONLY)
+        assert "another" in str(_wait_for_scan(client)["model_scan"]["report"])
+
+
+def test_a_first_scan_that_fails_has_no_checks_to_show(app, stub_run):
+    with TestClient(app) as client:
+        stub_run(_could_not_scan())
+        client.post("/api/doctor/run", json=_SCAN_ONLY)
+        assert _wait_for_scan(client)["model_scan"]["report"] == {
+            "verdict": d.ERROR, "checks": [], "error": "could not scan (why)"}

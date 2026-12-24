@@ -105,11 +105,12 @@ function askRemoval(plan) {
 }
 
 /** Show the window for the models *names* and remove them when it is confirmed. *btn*
- *  shows the progress. */
+ *  shows the progress. Resolves to true when they were removed. */
 export async function openRemoveWindow(names, btn) {
+  let removed = false;
   try {
     const choice = await askRemoval(await send("/api/models/remove", { models: names, preview: true }));
-    if (!choice) return;
+    if (!choice) return false;
     await whileBusy(btn, t("models.remove.working"), async () => {
       const { job_id } = await send("/api/models/remove", { models: names, ...choice });
       const stopped = [];
@@ -120,6 +121,7 @@ export async function openRemoveWindow(names, btn) {
       });
       // "disconnected": what became of the job is not known, which is not a failure.
       if (end.status === "done") {
+        removed = true;
         toast(names.length === 1 ? t("models.remove.toast", { name: names[0] })
           : t("models.remove.toastMany", { count: names.length }));
       } else {
@@ -131,6 +133,7 @@ export async function openRemoveWindow(names, btn) {
   } catch (e) {
     toast(e.message, true);
   }
+  return removed;
 }
 
 /** Draw the lines for models taken off the list and a models folder that is not connected. */

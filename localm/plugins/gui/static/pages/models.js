@@ -1160,21 +1160,39 @@ function integrityBadgeFor(m, always) {
   const badge = el("button", "job-state " + (d.state === "unsafe" ? "st-error" : "st-warn"), t(d.labelKey));
   badge.type = "button";
   badge.title = d.lines.join("\n") + "\n\n" + t(d.hintKey, d.vars);
-  badge.onclick = async () => {
-    const ok = await confirmDangerAsync(t("models.integrity.keepTitle", { name: m.name }),
-      d.lines.join("\n") + "\n\n" + t("models.integrity.keepMessage"),
-      t("models.integrity.keepConfirm"));
-    if (!ok) return;
-    const r = await fetch("/api/models/integrity/keep", {
-      method: "POST", headers: authHeaders(), body: JSON.stringify({ model: m.name }),
-    });
-    const data = await r.json().catch(() => ({}));
-    if (!r.ok) { toast(data.detail || t("models.integrity.keepFailed"), true); return; }
-    toast(t("models.integrity.keptToast", { name: m.name }));
-    refreshModelsPage();
-  };
+  badge.onclick = () => keepModelAsItIs(m.name);
   return badge;
 }
+
+/** Show what the last scan of the model *name* found, ask whether to keep it as it is, and
+ *  keep it on a yes. Resolves to true when it is kept. */
+export async function keepModelAsItIs(name) {
+  try {
+    const now = await fetch(`/v1/models/${encodeURIComponent(name)}`, { headers: authHeaders() });
+    const model = await now.json().catch(() => ({}));
+    if (!now.ok) { toast(model.detail || t("models.detail.lookupFailed"), true); return false; }
+    const d = integrityDescribe({ name, integrity: model.integrity });
+    if (!d || (d.state !== "unsafe" && d.state !== "check")) {
+      toast(t("models.integrity.nothingToKeep", { name }), true);
+      return false;
+    }
+    if (!await confirmDangerAsync(t("models.integrity.keepTitle", { name }),
+      d.lines.join("\n") + "\n\n" + t("models.integrity.keepMessage"),
+      t("models.integrity.keepConfirm"))) return false;
+    const r = await fetch("/api/models/integrity/keep", {
+      method: "POST", headers: authHeaders(), body: JSON.stringify({ model: name }),
+    });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) { toast(data.detail || t("models.integrity.keepFailed"), true); return false; }
+  } catch (e) {
+    toast(e.message, true);
+    return false;
+  }
+  toast(t("models.integrity.keptToast", { name }));
+  refreshModelsPage();
+  return true;
+}
+window.keepModelAsItIs = keepModelAsItIs;
 
 /** A Convert button for a model llama.cpp cannot read until it is converted,
  *  or null for every other model. */

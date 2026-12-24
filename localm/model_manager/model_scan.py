@@ -999,12 +999,13 @@ def load_check(name: str, *, keep_anyway: bool = False) -> tuple[Optional[str], 
     return None, None
 
 
-def load_warning_for(entry: dict, path: Path, name: str) -> Optional[str]:
+def load_warning_for(entry: dict, path: Path, name: str, details: str = "") -> Optional[str]:
     """The text of the warning printed when the model *name* (registry *entry*,
     file or folder *path*) loads while its stored integrity scan did not finish,
     could not check everything, or found something the user did not acknowledge;
-    None when there is nothing to warn about. Reads only the stored record and
-    the file's size and time; never scans or logs. Never raises."""
+    None when there is nothing to warn about. *details* says where more is shown,
+    by default ``localm scan``. Reads only the stored record and the file's size
+    and time; never scans or logs. Never raises."""
     try:
         state, rec = integrity_state(entry, path)
         why = None
@@ -1020,7 +1021,7 @@ def load_warning_for(entry: dict, path: Path, name: str) -> Optional[str]:
                        + "; ".join(f["message"] for f in rec["findings"][:3]))
         if why is None:
             return None
-        return f"loading model {name} although {why}; details: localm scan {name}"
+        return f"loading model {name} although {why}; details: {details or f'localm scan {name}'}"
     except Exception as e:  # noqa: BLE001 - reported as the warning text.
         return f"could not read the integrity record of {name} ({exception_reason(e)})"
 
@@ -1058,16 +1059,18 @@ def problem_state(summary: Optional[dict]) -> Optional[tuple[str, str]]:
     return (key, words[0]) if key is not None else None
 
 
-def pick_warning(entry: dict, path: Path, name: str) -> Optional[str]:
+def pick_warning(entry: dict, path: Path, name: str, page: bool = False) -> Optional[str]:
     """The warning to show where the user picks the model *name*: the text
     ``load_warning_for`` gives, else for a scan result that is unreadable or kept
-    as is a line naming that state. None when there is nothing to warn about."""
-    text = load_warning_for(entry, path, name)
+    as is a line naming that state. With *page* it names the page's own way to the
+    details instead of the command. None when there is nothing to warn about."""
+    details = "the info button on the Models page" if page else f"localm scan {name}"
+    text = load_warning_for(entry, path, name, details)
     if text:
         return text
     problem = problem_state(integrity_summary(entry, path))
     if problem is not None and problem[0] in ("unreadable", "kept"):
-        return f"{name}: {problem[1]}; details: localm scan {name}"
+        return f"{name}: {problem[1]}; details: {details}"
     return None
 
 
@@ -1231,10 +1234,18 @@ def scan_after_change(snapshot: dict, keep_anyway: bool = False) -> None:
             _close_gui_job(flagged)
     except Exception as exc:  # noqa: BLE001 - the pull or add already succeeded; say the scan did not run.
         logger.warning("integrity scan after a registry change failed", exc_info=True)
-        console.print(f"[yellow]The integrity scan did not run:[/yellow] {escape(str(exc))}. "
-                      "Run [bold]localm scan[/bold] to check the new model.")
+        console.print(f"[yellow]The integrity scan did not run:[/yellow] {escape(str(exc))}. {how_to_scan()}")
         if _shared._gui_job():
             _close_gui_job(0)
+
+
+def how_to_scan() -> str:
+    """The sentence (console markup) after a scan of a new model that did not run: in a GUI job
+    the page's own way, else the command."""
+    from . import _shared
+    if _shared._gui_job():
+        return "To check the new model, click Run model scan in Settings > System."
+    return "Run [bold]localm scan[/bold] to check the new model."
 
 
 def _close_gui_job(flagged: int) -> None:
@@ -1345,8 +1356,9 @@ def print_report(name: str, record: dict, *, report: Optional[ScanReport] = None
                           "publisher you trust", soft_wrap=True)
         if any(c.startswith("gguf-") and c not in _NOT_SANITIZABLE for c in codes) or (
                 is_gguf is not False and any(c.startswith("template-") for c in codes)):
-            console.print(f"      write a cleaned copy:  localm scan {label} --sanitize "
-                          "[--chat-template-file FILE]")
+            if not gui:
+                console.print(f"      write a cleaned copy:  localm scan {label} --sanitize "
+                              "[--chat-template-file FILE]")
         elif any(c.startswith("template-") for c in codes):
             console.print("      replace the chat template in the files named above with a "
                           "reviewed one")
