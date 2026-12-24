@@ -34,6 +34,7 @@ STATUS_FILE = "runtime-update.json"
 KEPT_RECORD = au.RUNTIME_KEPT_RECORD
 #: The ``why`` of a record made because the card of the runtime was not in the machine.
 NO_CARD = "no graphics card it can use is in this PC now"
+NO_CARD_NOTE = "its graphics card was not in the PC at the last update; once the card is back"
 
 # Files that carried the runtime pins, newest layout first.
 _RELEASE_TREE_FILES = ("localm/setup_llama/pins.py", "localm/setup_llama/__init__.py",
@@ -290,9 +291,9 @@ def plan(staged_root, installed_root, *, updating: bool = False) -> dict:
         if (kept is not None and kept["backend"] == backend and kept["target"] == target
                 and kept["kept"] == current and (current != target or kept["why"] == NO_CARD)
                 and not (updating and kept["why"] == NO_CARD)):
-            out["note"] = (f"kept the {backend} runtime {current}: this release's {target} did "
-                           f"not work here ({kept['why']}); to try it again: "
-                           f"{_manual_command(backend)}")
+            why = (NO_CARD_NOTE if kept["why"] == NO_CARD else
+                   f"this release's {target} did not work here ({kept['why']}); to try it again")
+            out["note"] = f"kept the {backend} runtime {current}: {why}: {_manual_command(backend)}"
             return out
         out["reprovision"] = True
         if current == target and cuda is not None:

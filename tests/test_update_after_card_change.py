@@ -64,6 +64,8 @@ def pc(monkeypatch):
     ("hip", ("NVIDIA Corporation Device 2c02",), {}, "cuda"),
     ("amd-rocm", (RTX, RYZEN), {"archs": ["gfx1036"]}, "cuda"),
     ("hip", (RTX, RYZEN), {"archs": ["gfx1036"]}, ""),
+    ("amd-rocm", (RTX, RYZEN), {}, "cuda"),
+    ("amd-rocm", (RYZEN,), {}, ""),
     ("amd-rocm", (RYZEN,), {"archs": ["gfx1036"]}, "away"),
     ("sycl", (RTX, "Intel UHD Graphics 630"), {}, "cuda"),
     ("cuda", (UHD,), {}, "away"),
@@ -88,7 +90,10 @@ def test_a_build_no_card_of_the_pc_can_use(pc, backend, names, kw, answer):
 @pytest.mark.parametrize("line, maker, archs, answer", [
     ("advanced micro devices, inc. [amd/ati] device 7590", "amd", ["gfx1201"], "amd-rocm"),
     ("advanced micro devices, inc. [amd/ati] device 7590", "amd", [], ""),
-    ("intel corporation device e20b", "intel", [], "")])
+    ("intel corporation device e20b", "intel", [], ""),
+    ("intel corporation device e20b\n00:02.0 vga compatible controller: intel corporation "
+     "raptor lake-s gt1 [uhd graphics 770]", "intel", [], ""),
+    ("intel corporation hd graphics 620 (rev 02)", "intel", [], "away")])
 def test_a_card_linux_has_no_name_for(pc, line, maker, archs, answer):
     det = pc(archs=archs, tools=(maker,))
     det.gpu_names = f"03:00.0 vga compatible controller: {line}"
@@ -145,6 +150,16 @@ def test_who_follows_the_newest_build_keeps_the_runtime_in_an_update(pc, tmp_pat
     updater_runtime._record_kept(_lib(inst), "amd-rocm", update["current"], update["target"],
                                  updater_runtime.NO_CARD)
     assert updater_runtime.plan(staged, inst)["reprovision"] is False
+
+
+def test_a_start_says_why_the_runtime_was_kept(pc, tmp_path, cfg):  # noqa: F811
+    pc(UHD)
+    inst = _tree(tmp_path / "inst")
+    _provision(inst, "cuda", "b11757")
+    updater_runtime._record_kept(_lib(inst), "cuda", "b11757", "b11928", updater_runtime.NO_CARD)
+    assert updater_runtime.plan(_tree(tmp_path / "s"), inst)["note"] == (
+        "kept the cuda runtime b11757: its graphics card was not in the PC at the last update; "
+        "once the card is back: localm setup-llama --backend cuda --force")
 
 
 @pytest.mark.parametrize("why, again", [(updater_runtime.NO_CARD, False), ("no device", True)])

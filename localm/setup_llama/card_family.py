@@ -104,6 +104,10 @@ _BACKEND_MAKER = {"cuda": "nvidia", "amd-rocm": "amd", "hip": "amd", "sycl": "in
 CARD_AWAY = "away"
 
 
+# The words an ``lspci`` line has for a device its list of names does not know.
+_UNNAMED_CARD = re.compile(r"\bdevice [0-9a-f]{4}\b")
+
+
 def foreign_build(backend: Optional[str]) -> str:
     """Whether the *backend* build has code for no graphics chip of this machine: the
     backend to install instead when a separate card is there, :data:`CARD_AWAY` when there
@@ -122,13 +126,12 @@ def foreign_build(backend: Optional[str]) -> str:
         det = dataclasses.replace(det, vendors=hwdetect.named_vendors(det))
         covers = {"amd-rocm": hwdetect.amd_rocm_covers, "hip": hwdetect.hip_covers,
                   "sycl": hwdetect.intel_sycl_covers}.get(backend or "")
-        if maker in det.vendors and (covers is None or covers(det) is not False):
+        cards = hwdetect.separate_card_vendors(det)
+        fits = covers(det) if covers else True
+        if maker in det.vendors and (fits or (fits is None and (maker in cards or not cards))):
             return ""
-        if not hwdetect.separate_card_vendors(det):
-            labelled = {hwdetect.label_vendor(n) for n in det.gpu_labels}
-            unnamed = [v for v in det.vendors if v not in labelled
-                       and not (v == "amd" and det.gpu_archs)]
-            return "" if unnamed else CARD_AWAY
+        if not cards:
+            return "" if _UNNAMED_CARD.search(det.gpu_names) else CARD_AWAY
         best = hwdetect.recommended_install_backend(det)
         return best if best != backend else ""
     except Exception as e:  # noqa: BLE001 - a failed card read keeps the install
