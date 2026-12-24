@@ -170,7 +170,7 @@ def test_a_planted_command_is_found(source, count):
 def test_every_ending_and_every_start_is_one_the_server_writes():
     said = {v for path in (ROOT / "localm").rglob("*.py")
             for _, versions in texts(path.read_text(encoding="utf-8")) for v in versions}
-    written = {v for v in said if "localm" in v or "_mode to " in v}
+    written = {v for v in said if re.search(r"localm|_mode to | --[a-z]", v)}
     unused = [says for says, ending in PATTERNS if not any(ending.search(v) for v in written)]
     assert not unused, f"no text of the server ends like this any more: {unused}"
     said |= {swapped(v) for v in written} | {net_off_lead(v) for v in said if re.search(r"\bnot?\b|nothing", v)}
@@ -230,6 +230,28 @@ def test_every_answer_of_the_download_server_has_the_words_of_the_page(code):
         for _, pattern in REASONS:
             rest = pattern.sub("", rest)
         assert not re.search(r"[a-z]{3}", rest), rest
+
+
+#: Lines that need --from, --url, --sha256, a build of one's own or two choices at once, which the
+#: page never passes, and the refusals of a roll back, which its route gives before the installer.
+NOT_FROM_THE_PAGE = re.compile(r"no --sha256 provided|Point --from at|Try a different --url|build with --from instead"
+                               r"|--sha256 pins the CUDA build|an explicit --sha256|--tag and --rollback both"
+                               r"|The build recommended for this machine|--rollback needs|cannot be rolled back|no earlier llama")
+
+
+def test_no_line_of_the_installer_names_an_option_of_the_terminal():
+    raw, seen = [], 0
+    for path in sorted((ROOT / "localm" / "setup_llama").glob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            call = isinstance(node, ast.Call) and node.args and re.search(r"(?:print|echo|Error|Exception)$", ast.unparse(node.func))
+            left = [swapped(_COLOURS.sub("", said)) for said in (text_of(node.args[0], s) for s in ("vulkan", "b10355")) if said] if call else []
+            for _, start in (*STARTS, *REASONS):
+                left = [start.sub("", said) for said in left]
+            seen += bool(left)
+            if left and all(re.search(r"(?<![\w-])--[a-z]", said) and not NOT_FROM_THE_PAGE.search(said) for said in left):
+                raw.append(f"{path.name}:{node.lineno}: {left[0]}")
+    assert seen > 200
+    assert not raw, f"give these an ending in static/app/remedies.js: {raw}"
 
 
 def test_every_line_of_progress_is_one_the_installer_prints():

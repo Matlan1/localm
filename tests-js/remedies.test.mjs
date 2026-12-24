@@ -99,7 +99,7 @@ for (const lang of Object.keys(LANGS)) {
 }
 
 const BUILD_MISSING = [
-  "Pinned llama.cpp b1 - setup-llama and localm update will keep this build until you run localm setup-llama --tag default",
+  "Pinned llama.cpp b1 - setup-llama and localm update will keep this build until you run localm setup-llama --tag default (back to localm's confirmed b13361).",
   "Backend: vulkan  (universal GPU build (AMD/NVIDIA/Intel via the display driver))",
   "Could not verify release asset list; using unverified URL: https://a.b/x.zip",
   "If download fails, pass --from <build dir> or --url <archive>.",
@@ -107,6 +107,7 @@ const BUILD_MISSING = [
   "Downloading https://a.b/x.zip",
   "  12%  (3 MB)",
   "Provisioning vulkan failed: the server has no file at https://a.b/x.zip (HTTP 404: Not Found): the release tag or the archive named in it does not exist. Retrying will not help: check the tag you asked for against the project's published releases, or run 'localm setup-llama --tag default' for localm's confirmed build. To install without this download, provision from a local build with 'localm setup-llama --from <build-dir>' or '--url <archive-url>'.",
+  "If your network blocks or filters this download (common on a corporate network), download the archive yourself through a browser and use --from <extracted-dir>, or point --url at a mirror your network allows. Retry the same command once the cause is fixed: localm setup-llama --backend vulkan",
   "The llama.cpp pin is back to what it was before.",
 ];
 
@@ -114,10 +115,15 @@ test("the reason of a failed runtime begins at the failure, not at the lines bef
   const { __p: p } = await page("de");
   const tail = [];
   for (const line of BUILD_MISSING) p.keepReason(tail, line);
-  assert.deepEqual(tail, BUILD_MISSING.slice(-2));
+  assert.deepEqual(tail, BUILD_MISSING.slice(-3));
   const said = p.reasonText(tail), [first, gone] = [p.t("why.notInstalled"), p.t("why.noFile", { any: "https://a.b/x.zip" })].map((s) => s.replace(/\.$/, ""));
   assert.ok(said.startsWith(`${first}: ${gone}: ${p.t("why.noSuchBuild")}`), said);
   assert.ok(said.endsWith(p.t("why.pinBack")) && !/--|localm |HTTP/.test(said), said);
+  const network = p.t("remedy.runtimeNetwork", { backend: "vulkan" });
+  assert.ok(!said.includes(network), "the server answered, so the network is not to blame");
+  const blocked = "Provisioning vulkan failed: the server, or a proxy on the way, refused the download of https://a.b/x.zip (HTTP 403: Forbidden): access is denied, which a corporate network filter often causes, so retrying will not help until that changes.";
+  assert.ok(p.reasonText([blocked, BUILD_MISSING.at(-2)]).endsWith(network));
+  for (const line of BUILD_MISSING) assert.ok(!/--[a-z]/.test(p.pageText(line)), p.pageText(line));
 });
 
 const SAID = [

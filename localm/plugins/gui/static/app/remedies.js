@@ -115,6 +115,7 @@ export const REMEDIES = {
     { "to": "remedy.gatedRepo", "may": "owner", "says": [
       "; for a private or gated repo set a token with `localm config hf_token hf_xxx` and accept the repo's terms on huggingface.co"] },
     { "to": "remedy.runtimeKeepOrRetry", "may": "settings", "says": [
+      "Retry it: localm setup-llama --backend {backend} --force - or keep {backend}: localm setup-llama --backend {backend}",
       "'localm doctor' and Settings show this until it changes. Retry your choice: localm setup-llama --backend {backend} --force - or keep {backend}: localm setup-llama --backend {backend}"] },
     { "to": "remedy.runtimeNetwork", "may": "settings", "says": [
       "If your network blocks or filters this download (common on a corporate network), download the archive yourself through a browser and use --from <extracted-dir>, or point --url at a mirror your network allows. Retry the same command once the cause is fixed: localm setup-llama --backend {backend}"] },
@@ -248,6 +249,9 @@ export const REMEDIES = {
       " (or: localm plugin install {plugin}, then localm plugin enable {plugin})",
       " (e.g. `localm run {name}`, or pick it in the GUI)",
       " (localm plugin install {plugin})",
+      " If download fails, pass --from <build dir> or --url <archive>", " Pass --sha256 <hex> to pin one",
+      " Or build llama.cpp yourself and pass --from <build dir>", ", or build llama.cpp yourself and pass --from <build dir>",
+      " - override with --backend", " If it fails to load, use --backend {backend} or install CUDA Toolkit", " (--tag latest)", " --yes:",
       " Or provision from a local build: localm setup-llama --from <build-dir>",
       " To install without this download, provision from a local build with 'localm setup-llama --from <build-dir>' or '--url <archive-url>'",
       ", or provision from a local build with 'localm setup-llama --from <build-dir>' / '--url <archive-url>'",
@@ -259,6 +263,8 @@ export const REMEDIES = {
       "; run 'localm gui' directly"] }
   ],
   "starts": [
+    { "to": "said.latestNotRocm", "says": [
+      "Note: '--tag latest' does not apply to the amd-rocm backend - it ships from lemonade-sdk's own release numbering ({any}), a different tag series, fixed by the localm release you are running. The setting stays and applies to every other backend"] },
     { "to": "said.netNoDownload", "says": [
       "Network access is off (net_mode=off), so {any} was not downloaded",
       "Network access is off (net_mode=off), so the Whisper '{name}' speech model is not downloaded (transcription itself runs fully offline once it is)",
@@ -367,28 +373,11 @@ export const REMEDIES = {
       "Only do that for a model you obtained from a source you trust"] }
   ],
   "progress": [
-    "Could not verify release asset list",
-    "If download fails, pass --from",
-    "Warning: this ",
-    "Warning: Custom URL download is unverified",
-    "Downloading ",
-    "Fetching",
-    "Backend: ",
-    "CUDA build: ",
-    "CUDA runtime: ",
-    "CPU backend: ",
-    "ROCm libraries: ",
-    "Adding AMD's ROCm ",
-    "Bundling ",
-    "Note: ",
-    "Pinned llama.cpp ",
-    "Now tracking upstream's newest",
-    "Back to localm's confirmed build",
-    "Rolling back the ",
-    "Trying ",
-    "Replacing ",
-    "Re-downloading the ",
-    "Upgrading the "],
+    "Could not verify release asset list", "If download fails, pass --from", "Warning: this ",
+    "Warning: Custom URL download is unverified", "Downloading ", "Fetching", "Backend: ", "CUDA build: ",
+    "CUDA runtime: ", "CPU backend: ", "ROCm libraries: ", "Adding AMD's ROCm ", "Bundling ", "Note: ",
+    "Pinned llama.cpp ", "Now tracking upstream's newest", "Back to localm's confirmed build", "Rolling back the ",
+    "Trying ", "Replacing ", "Re-downloading the ", "Upgrading the "],
   "reasons": [
     { "to": "why.notInstalled", "says": [
       "Provisioning {backend} failed",
@@ -465,6 +454,8 @@ export const REMEDIES = {
       "the server could not serve {any} right now (HTTP {any}): this is on the server's side, not your connection. Retry in a while"] },
     { "to": "why.noArchive", "says": [
       "the server answered HTTP {any} for {any} instead of the archive. Check the address"] },
+    { "to": "why.pinKept", "says": [
+      "Your pin is kept, not changed"] },
     { "to": "why.pinBack", "says": [
       "The llama.cpp pin is back to what it was before"] },
     { "to": "why.pinNotBack", "says": [
@@ -474,7 +465,7 @@ export const REMEDIES = {
     { "to": "why.buildGone", "says": [
       "{tag} is a release localm pins, and this archive of it is missing, so retrying will not help"] },
     { "to": "why.notHere", "says": [
-      "backend '{backend}' has no prebuilt build for {any} on {any}. Available here: {any}. Or build llama.cpp yourself and pass --from <build dir>",
+      "backend '{backend}' has no prebuilt build for {any} on {any}. Available here: {any}",
       "backend '{backend}' is not available on this platform ({any}). Available: {any}"] },
     { "to": "why.insteadOfCuda", "says": [
       "no Linux CUDA build found for llama.cpp tag '{tag}' on {any} - falling back to {backend}",
@@ -715,7 +706,7 @@ function _sentence(remedy, gaps) {
  *  content or what a person typed. */
 export function pageText(text) {
   const out = String(text ?? "");
-  return /localm|pip install|_mode to /.test(out) ? _swap(out, _PATTERNS) : out;
+  return /localm|pip install|_mode to | --[a-z]/.test(out) ? _swap(out, _PATTERNS) : out;
 }
 
 /** A line of the self-checks or of the model scan as the page says it. */
@@ -748,8 +739,11 @@ export function isProgress(line) {
 
 /** The last *lines* of a failed installation of the runtime or of ComfyUI, as the server wrote
  *  them, as one text in the page's language. What comes from outside (Windows, GitHub, pip) stays
- *  as it is; a sentence of the page stands before a text that has no words here at all. */
-export function reasonText(lines) {
+ *  as it is; a sentence of the page stands before a text that has no words here at all. The advice
+ *  for a blocked network is left out when the server answered with something else than a refusal. */
+export function reasonText(output) {
+  const answered = output.some((line) => /HTTP (?!40[137]|451)\d{3}\b/.test(line));
+  const lines = output.filter((line) => !answered || !line.startsWith("If your network blocks"));
   const text = lines.map((line) => _swap(pageText(line), _REASONS).trim()).filter(Boolean)
     .map((said) => (/[.!?:]$/.test(said) ? said : `${said}.`)).join(" ");
   return !text || lines.some((line) => _swap(line, _KNOWN) !== line) ? text : t("why.other", { any: text });

@@ -4456,6 +4456,8 @@
   "why.notAllowed": "La descarga de {any} fue rechazada. En redes de empresa es frecuente; reintentar no servirá hasta que se permita.",
   "why.serverBusy": "El servidor tiene un problema propio y no pudo enviar {any}. No es tu conexión. Inténtalo más tarde.",
   "why.noArchive": "El servidor no envió el archivo, solo la respuesta HTTP {any}. Comprueba la dirección.",
+  "said.latestNotRocm": "La compilación de amd-rocm es fija en cada versión de LocaLM, así que latest no la cambia. Sigue activo para los demás backends.",
+  "why.pinKept": "La compilación que fijaste sigue fijada.",
   "why.pinBack": "Vuelve a estar fijada la compilación de antes.",
   "why.pinNotBack": "No se pudo volver a fijar la compilación de antes.",
   "why.noSuchBuild": "Esta compilación no existe. Comprueba su nombre.",

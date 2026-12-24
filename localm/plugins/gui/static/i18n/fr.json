@@ -4456,6 +4456,8 @@
   "why.notAllowed": "Le téléchargement de {any} a été refusé. C'est fréquent dans les réseaux d'entreprise ; réessayer ne servira à rien tant qu'il n'est pas autorisé.",
   "why.serverBusy": "Le serveur a lui-même un problème et n'a pas pu envoyer {any}. Votre connexion n'est pas en cause. Réessayez plus tard.",
   "why.noArchive": "Le serveur n'a pas envoyé le fichier, seulement la réponse HTTP {any}. Vérifiez l'adresse.",
+  "said.latestNotRocm": "Le build d'amd-rocm est fixe pour chaque version de LocaLM ; latest ne le change donc pas. Il reste défini pour les autres backends.",
+  "why.pinKept": "Le build que vous avez défini reste défini.",
   "why.pinBack": "Le build défini auparavant est rétabli.",
   "why.pinNotBack": "Le build défini auparavant n'a pas pu être rétabli.",
   "why.noSuchBuild": "Ce build n'existe pas. Vérifiez son nom.",
