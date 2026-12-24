@@ -764,7 +764,7 @@
   "coder.schedule.daily": "Jeden Tag um {time}.",
   "coder.schedule.weekly": "{days} um {time}.",
   "coder.schedule.monthly": "Am {day}. jedes Monats um {time}.",
-  "coder.schedule.monthlyLate": "Am {day}. um {time}, in Monaten mit diesem Tag.",
+  "coder.schedule.monthlyLate": "Am {day}. um {time}, nur in Monaten mit diesem Tag.",
   "coder.schedule.hours.one": "Jede Stunde.",
   "coder.schedule.hours.other": "Alle {count} Stunden.",
   "coder.schedule.minutes.one": "Jede Minute.",

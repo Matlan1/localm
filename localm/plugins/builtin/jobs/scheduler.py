@@ -216,7 +216,7 @@ def time_text(when: dict) -> str:
         return "Every hour." if hours == 1 else f"Every {hours} hours."
     if kind == "monthly":
         if when["day"] > 28:
-            return f"On day {when['day']} at {when['time']}, in months that have it."
+            return f"On day {when['day']} at {when['time']}, only in months that have it."
         return f"On day {when['day']} of every month at {when['time']}."
     if kind == "daily":
         return f"Every day at {when['time']}."

@@ -921,7 +921,7 @@ export const I18N_EN = {
   "coder.schedule.daily": "Every day at {time}.",
   "coder.schedule.weekly": "{days} at {time}.",
   "coder.schedule.monthly": "On day {day} of every month at {time}.",
-  "coder.schedule.monthlyLate": "On day {day} at {time}, in months that have it.",
+  "coder.schedule.monthlyLate": "On day {day} at {time}, only in months that have it.",
   "coder.schedule.hours.one": "Every hour.",
   "coder.schedule.hours.other": "Every {count} hours.",
   "coder.schedule.minutes.one": "Every minute.",

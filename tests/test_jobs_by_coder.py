@@ -178,7 +178,7 @@ def test_the_coder_changes_no_job_unasked(started_by_the_coder, monkeypatch, ver
     ("cron", "45 7 * * 1-5", "Monday to Friday at 07:45", "  (cron '45 7 * * 1-5')"),
     ("cron", "0 9 1-7 * 1", "cron '0 9 1-7 * 1'", ""), ("interval", 172800, "Every 2 days", "  (172800 s)"),
     ("interval", 90, "Every 90 seconds", "  (90 s)"), ("cron", "*/1 * * * *", "Every minute", "  (cron '*/1 * * * *')"),
-    ("cron", "0 9 31 * *", "On day 31 at 09:00, in months that have it", "  (cron '0 9 31 * *')"),
+    ("cron", "0 9 31 * *", "On day 31 at 09:00, only in months that have it", "  (cron '0 9 31 * *')"),
 ])
 def test_the_terminal_says_the_time_in_words(kind, schedule, words, stored):
     from localm.plugins.builtin.jobs.plug import _job_dict

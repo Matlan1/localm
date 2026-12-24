@@ -777,7 +777,7 @@
   "coder.schedule.daily": "Tous les jours à {time}.",
   "coder.schedule.weekly": "{days} à {time}.",
   "coder.schedule.monthly": "Le {day} de chaque mois à {time}.",
-  "coder.schedule.monthlyLate": "Le {day} à {time}, les mois qui ont ce jour.",
+  "coder.schedule.monthlyLate": "Le {day} à {time}, seulement les mois qui ont ce jour.",
   "coder.schedule.hours.one": "Toutes les heures.",
   "coder.schedule.hours.other": "Toutes les {count} heures.",
   "coder.schedule.minutes.one": "Toutes les minutes.",
