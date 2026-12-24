@@ -12,9 +12,11 @@ language). A scanner that is unsure returns None; it never reports a guess.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
+
+from .. import languages
+from ..languages import Lexer as _Lang
 
 
 class _Unreadable(Exception):
@@ -25,43 +27,8 @@ def _line(text: str, index: int) -> int:
     return text.count("\n", 0, index) + 1
 
 
-@dataclass(frozen=True)
-class _Lang:
-    line_comments: tuple = ("//",)
-    comment_needs_space: bool = False
-    nested_comments: bool = False
-    squote: str = "char"
-    backtick: str = ""
-    triple: bool = False
-    preproc: bool = False
-    regex: bool = False
-    jsx: bool = False
-    bail: Optional[re.Pattern] = None
-
-
-_C_BAIL = re.compile(
-    r"(?m)^[ \t]*#[ \t]*(?:else|elif|elifdef|elifndef)\b|(?<![\w])(?:u8|u|U|L)?R\"")
-_RUST_BAIL = re.compile(r"(?<![\w])b?r#*\"")
-_CS_BAIL = re.compile(
-    r"(?m)^[ \t]*#[ \t]*(?:else|elif)\b|@\"|\$@\"|@\$\"")
-_SWIFT_BAIL = re.compile(r"#+\"")
-_PHP_BAIL = re.compile(r"\?>|<<<")
-
-_JS = _Lang(squote="string", backtick="template", regex=True)
 _LANGS: dict[str, _Lang] = {
-    **{s: _JS for s in (".js", ".mjs", ".cjs", ".ts", ".mts", ".cts")},
-    **{s: _Lang(squote="string", backtick="template", regex=True, jsx=True)
-       for s in (".jsx", ".tsx")},
-    ".go": _Lang(backtick="raw"),
-    ".java": _Lang(triple=True),
-    **{s: _Lang(preproc=True, bail=_C_BAIL)
-       for s in (".c", ".h", ".cpp", ".cc", ".cxx", ".hpp", ".hh", ".hxx")},
-    ".rs": _Lang(nested_comments=True, bail=_RUST_BAIL),
-    ".cs": _Lang(preproc=True, triple=True, bail=_CS_BAIL),
-    ".kt": _Lang(nested_comments=True, triple=True),
-    ".kts": _Lang(nested_comments=True, triple=True),
-    ".swift": _Lang(nested_comments=True, triple=True, bail=_SWIFT_BAIL),
-    ".php": _Lang(line_comments=("//", "#"), squote="string", bail=_PHP_BAIL),
+    **languages.lexers(),
     ".json": _Lang(squote="none"),
     ".jsonc": _Lang(squote="none"),
     ".css": _Lang(line_comments=(), squote="string"),

@@ -92,6 +92,26 @@ class TestConsoleHold:
         assert tail != " & pause"
 
 
+def test_the_window_of_the_problem_reporter_stays_open():
+    """Its last line says where the report was saved."""
+    mod = _load_launcher_pyw("launcher_hold_reporter")
+    cmd = ["python", str(ROOT / "scripts" / "report_issue.py")]
+    assert mod._console_hold(cmd, {}) == " & pause"
+    assert "|| {" not in mod._posix_hold_script(cmd, {})
+    assert mod._posix_hold_script(cmd, {}).endswith("read _")
+
+
+def test_the_problem_reporter_opens_in_a_terminal(monkeypatch):
+    from types import SimpleNamespace
+    mod = _load_launcher_pyw("launcher_reporter_terminal")
+    started = []
+    monkeypatch.setattr(mod, "_spawn_detached", lambda cmd, **kw: started.append((cmd, kw)))
+    said = []
+    mod.Launcher._report_problem(SimpleNamespace(status_msg=lambda *a, **k: said.append(a)))
+    (cmd, kw), = started
+    assert cmd[-1].endswith("report_issue.py") and kw["terminal"] is True, said
+
+
 # --------------------------------------------------------------------------- #
 #  The Windows command line _spawn_detached hands to cmd.exe                   #
 # --------------------------------------------------------------------------- #

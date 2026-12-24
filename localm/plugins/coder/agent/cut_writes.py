@@ -154,6 +154,32 @@ def file_state(path: Path) -> tuple:
         return False, 0, 0
 
 
+def standing(name: str, kept: Kept, target: Optional[Path]) -> str:
+    """What is so about the file *name* whose ``write_file`` was cut off and never
+    completed, read from the file *target* itself (None for one outside the working
+    folder, which is not looked at). "" when there was no such file at the cut and
+    there is one now that begins with the kept lines and goes on after them."""
+    cut = "its write_file was cut off"
+    if target is None:
+        return f"{name} is outside the project folder and was not looked at: {cut}"
+    if not target.is_file():
+        return f"{name} does not exist: {cut}"
+    if file_state(target) == kept.target:
+        return f"{name} is NOT written: {cut}"
+    if not (kept.target and kept.target[0]):
+        try:
+            with target.open(encoding="utf-8", errors="replace") as f:
+                text = f.read(len(kept.text) + 1)
+        except OSError:
+            text = ""
+        if text == kept.text:
+            return f"{name} holds only the lines from before the cut: {cut}"
+        if text.startswith(kept.text):
+            return ""
+    return (f"{name} was written another way after {cut}, and was not compared with "
+            "what the cut call held")
+
+
 def join(kept: Kept, content: str, start_line: Optional[int] = None,
          confirmed: bool = False) -> tuple[Optional[str], str]:
     """``(file, "")`` for a ``write_file`` of *content* after *kept*, or

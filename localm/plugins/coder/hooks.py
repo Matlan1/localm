@@ -48,6 +48,7 @@ restricted session, and project hooks run only once trusted (hook_trust.py).
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import threading
@@ -55,6 +56,8 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional, Union
+
+from localm.textguard import neutralise
 
 EVENTS = ("pre_tool_use", "post_tool_use")
 PRE, POST = EVENTS
@@ -368,6 +371,34 @@ class PostHookReport:
     user (*warnings*)."""
     feedback: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    verdicts: dict[str, tuple[str, str]] = field(default_factory=dict)  # by label: command, objection or ""
+
+
+class Objections:
+    """What the post_tool_use hooks of the project *cwd* object to, by hook and file."""
+
+    def __init__(self, cwd: Path) -> None:
+        self.cwd, self._open = Path(cwd), {}
+
+    def take(self, report: PostHookReport, tool: str, files: list, wrote: bool) -> list[str]:
+        """The sentences of the objections to a call of *tool* on *files*. When it *wrote* them they
+        stay open, and each verdict ends what the same hook said about the same file."""
+        said = []
+        for label, (command, objection) in report.verdicts.items():
+            for file in [os.path.normpath(f).replace("\\", "/") for f in files] or [""]:
+                key = label, file and os.path.normcase(os.path.abspath(self.cwd / file))
+                if wrote:
+                    self._open.pop(key, None)
+                if objection.strip():
+                    where, line = f"in {file}" if file else f"after {tool}", objection.strip().splitlines()[0][:200]
+                    said.append(neutralise(" ".join(f"your check {command} reports a problem {where}: {line}".split())))
+                    if wrote:
+                        self._open[key] = said[-1]
+        return said
+
+    def still_open(self) -> list[str]:
+        """The objections nothing has settled, without those about a file that is gone."""
+        return [said for (_label, path), said in self._open.items() if not path or os.path.exists(path)]
 
 
 class ToolHooks:
@@ -667,10 +698,12 @@ class ToolHooks:
                 on_start(spec)
             outcome = run_hook(spec, payload, run_dir, cancel)
             if outcome.returncode == 0:
+                report.verdicts[spec.label] = (spec.command_text(None)[-60:], "")
                 continue
             if outcome.returncode == BLOCK_EXIT:
                 report.feedback.append(
                     _tail(outcome.stderr) or "(the hook exited 2 with no message on stderr)")
+                report.verdicts[spec.label] = (spec.command_text(None)[-60:], report.feedback[-1])
                 continue
             report.warnings.append(
                 f"The project's {spec.label} ({spec.command_text()}) after {tool} "

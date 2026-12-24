@@ -21,6 +21,7 @@ helpers below.
 
 from __future__ import annotations
 
+import contextlib
 import sys
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -78,6 +79,7 @@ from ..runner import (
     warn_unfinished_background as _warn_unfinished_background,
 )
 from ..run_end import TESTS_FAIL, end_of
+from ..schedules import Schedules
 from ..display import (
     console,
     print_banner,
@@ -524,6 +526,7 @@ def main(
     if output_format == "jsonl":
         from ..eventstream import JsonlEventWriter
         events = JsonlEventWriter(sys.stdout)
+    asks_about_jobs = job_prompt.can_ask(ci=ci, output_format=output_format)
     agent = build_agent(
         backend, work_dir,
         task=task,
@@ -541,6 +544,7 @@ def main(
         on_event=events,
         allow_network=allow_network,
         language_context=language_context,
+        schedules=Schedules() if asks_about_jobs and not task and not patch_mode else None,
     )
     if events is not None:
         # The close-time reflection runs synchronously, so a one-shot process
@@ -548,7 +552,6 @@ def main(
         agent.reflect_in_background = False
         agent.share_child_events = True
     agent.job_host = _job_host(backend, provider, own_server=force_new)
-    asks_about_jobs = job_prompt.can_ask(ci=ci, output_format=output_format)
     agent.job_questions = asks_about_jobs
     if asks_about_jobs and not yes:
         from ..turn_limit import ask_on_terminal
@@ -796,6 +799,58 @@ def _run_doctor(work_dir: Path, model, url, api_key, native_tools, port,
         sys.exit(1)
 
 
+@contextlib.contextmanager
+def _lessons_written(work_dir: Path):
+    """A change of the lessons of *work_dir* that could not be written ends with one
+    plain message and exit code 3."""
+    from localm.plugins.coder.episodes import NOT_WRITTEN, EpisodeStore
+    try:
+        yield
+    except OSError as e:
+        click.echo(f"{NOT_WRITTEN}\nFolder: {EpisodeStore(work_dir).path.parent}\n"
+                   f"Reason: {e}", err=True)
+        sys.exit(3)
+
+
+def _change_one_episode(work_dir: Path, store, forget_episode_id,
+                        restore_episode_id) -> None:
+    """``--forget-episode`` or ``--restore-episode``."""
+    if forget_episode_id:
+        if store.forget(forget_episode_id):
+            click.echo(f"Forgot episode {forget_episode_id} (archived; restore it "
+                       f"with --restore-episode {forget_episode_id}).")
+        else:
+            click.echo(f"No episode with id {forget_episode_id} for {work_dir}.",
+                       err=True)
+            sys.exit(1)
+        return
+
+    if restore_episode_id:
+        ep = store.restore(restore_episode_id)
+        if ep is not None:
+            _safe_echo(f"Restored episode {ep.id}: {ep.lesson or ep.summary}")
+            if not store.last_restore_archive_ok:
+                # The lesson IS live again, so this is a caveat and not a failure.
+                click.echo(
+                    "Note: the archive could not be updated, so this lesson is "
+                    "also still listed by --episodes-archive. Re-run this command "
+                    "once the archive is writable to tidy that up.", err=True)
+        elif not store.last_forgotten_ok:
+            # The archive EXISTS but could not be read, so no-such-id cannot be
+            # claimed: the episode may still be in there, recoverable.
+            click.echo(
+                f"Could not read the episode archive for {work_dir}, so episode "
+                f"{restore_episode_id} could not be looked up. The archive file "
+                f"exists ({store.archive_path.name}); it may be locked by another "
+                f"process. Nothing was changed - try again.", err=True)
+            # Exit 3: the lookup did not happen, which a script must be able to
+            # tell apart from a genuine no-such-episode (exit 1).
+            sys.exit(3)
+        else:
+            click.echo(f"No archived episode with id {restore_episode_id}.", err=True)
+            sys.exit(1)
+
+
 def _handle_episode_flags(work_dir: Path, show_episodes: bool,
                           forget_episodes: bool, forget_episode_id=None,
                           show_archive: bool = False,
@@ -814,47 +869,9 @@ def _handle_episode_flags(work_dir: Path, show_episodes: bool,
         click.echo(f"Cleared episodic memory for {work_dir} (archive included).")
         return True
 
-    if forget_episode_id:
-        if store.forget(forget_episode_id):
-            click.echo(f"Forgot episode {forget_episode_id} (archived; restore it "
-                       f"with --restore-episode {forget_episode_id}).")
-        else:
-            click.echo(f"No episode with id {forget_episode_id} for {work_dir}.",
-                       err=True)
-            sys.exit(1)
-        return True
-
-    if restore_episode_id:
-        ep = store.restore(restore_episode_id)
-        if ep is not None:
-            _safe_echo(f"Restored episode {ep.id}: {ep.lesson or ep.summary}")
-            if not store.last_restore_archive_ok:
-                # The lesson IS live again, so this is a caveat and not a failure.
-                click.echo(
-                    "Note: the archive could not be updated, so this lesson is "
-                    "also still listed by --episodes-archive. Re-run this command "
-                    "once the archive is writable to tidy that up.", err=True)
-            if any(e.id == ep.id for e in store.last_evicted):
-                # It came back and went straight out again at the cap.
-                click.echo(
-                    "Note: the store is at its episode cap and this lesson ranked "
-                    "lowest, so it was dropped again immediately (a recovery copy "
-                    "was kept). Forget a lesson you no longer need first, with "
-                    "--forget-episode.", err=True)
-        elif not store.last_forgotten_ok:
-            # The archive EXISTS but could not be read, so no-such-id cannot be
-            # claimed: the episode may still be in there, recoverable.
-            click.echo(
-                f"Could not read the episode archive for {work_dir}, so episode "
-                f"{restore_episode_id} could not be looked up. The archive file "
-                f"exists ({store.archive_path.name}); it may be locked by another "
-                f"process. Nothing was changed - try again.", err=True)
-            # Exit 3: the lookup did not happen, which a script must be able to
-            # tell apart from a genuine no-such-episode (exit 1).
-            sys.exit(3)
-        else:
-            click.echo(f"No archived episode with id {restore_episode_id}.", err=True)
-            sys.exit(1)
+    if forget_episode_id or restore_episode_id:
+        with _lessons_written(work_dir):
+            _change_one_episode(work_dir, store, forget_episode_id, restore_episode_id)
         return True
 
     if show_archive:
@@ -901,7 +918,8 @@ def _run_episode_consolidation(work_dir: Path, backend) -> None:
                                         max_tokens=1024) or "")
 
     store = EpisodeStore(work_dir)
-    rep = consolidate(store, complete=_complete)
+    with _lessons_written(work_dir):
+        rep = consolidate(store, complete=_complete)
     if not rep.get("groups"):
         click.echo("Nothing to consolidate: no related lessons found.")
         return
@@ -909,10 +927,8 @@ def _run_episode_consolidation(work_dir: Path, backend) -> None:
                "(restore any with --restore-episode)."
                % (rep["groups"], rep["replaced"], rep["merged"], rep["archived"]))
     if rep.get("skipped"):
-        click.echo("%d group(s) left untouched (the model returned no usable merge)."
+        click.echo("%d group(s) left untouched (no usable merge)."
                    % rep["skipped"])
-    if rep.get("warning"):
-        print_warning(rep["warning"])
 
 
 def _detect_verify(work_dir: Path, language_context=None):

@@ -988,6 +988,7 @@ class _ContextMixin:
         _typed_now: str
 
         def _rebuild_system_prompt(self) -> None: ...
+        def _note_not_needed(self, reply) -> None: ...
         _notes_marked: bool
 
         def _emit(self, event_type: str, **data) -> None: ...
@@ -1355,12 +1356,15 @@ ws     ::= [ \t\n\r]*
         return 0
 
     def _latest_request(self):
-        """The most recent user request: ``_last_user_request`` when set, else
+        """The most recent user request: ``_last_user_request`` when set (with what a
+        click on "Keep fixing" asks, while it is worked on), else
         the last user message that is neither a tool result nor a compaction
         summary, else ``""``."""
         request = getattr(self, "_last_user_request", "") or ""
         if request:
-            return request
+            from ..session_tests import keep_fixing_request
+            fixing = getattr(getattr(self, "_session_tests", None), "fixing", False)
+            return keep_fixing_request(request) if fixing else request
         for m in reversed(self._messages):
             if m.get("role") == "user" and not self._is_tool_result(m):
                 content = m.get("content", "")
@@ -3753,6 +3757,7 @@ ws     ::= [ \t\n\r]*
     def _add_assistant(self, content: str) -> None:
         content = self._without_lone_reasoning(content)
         self._messages.append({"role": "assistant", "content": content})
+        self._note_not_needed(content)
 
     # True while a pre-done gate adds its findings to the feedback an earlier
     # gate of the same round already sent (``_add_gate_feedback``).

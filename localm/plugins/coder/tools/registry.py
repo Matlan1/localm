@@ -64,6 +64,7 @@ from .outline import tool_outline_file
 from .references import tool_find_references
 from .tasks import tool_read_todos, tool_set_todos
 from .outputs import tool_read_output
+from .schedule import tool_schedule_job
 from .interact import tool_ask_user, tool_enter_plan_mode, tool_exit_plan_mode
 from .toolsearch import tool_search_tools
 
@@ -766,6 +767,25 @@ TOOL_REGISTRY: dict[str, ToolDef] = {
             "resuming a session, or whenever you are unsure what is left to do."
         ),
         params={},
+    ),
+    # Not destructive: the job is off until the user turns it on (schedules.py), so
+    # there is nothing for a confirmation to decide.
+    "schedule_job": ToolDef(
+        name="schedule_job",
+        fn=tool_schedule_job,
+        description=(
+            "Do something again and again at set times: every morning, each Friday, "
+            "every 30 minutes. Whenever the user asks for that, call this. A coder does "
+            "the task at each of those times, so write no script for it, and use no other "
+            "scheduler (schtasks, cron) unless the user names it. The user sees a card "
+            "and turns the job on; until then say that it waits for them."
+        ),
+        params={
+            "name": {"type": "string", "description": "Short name of the job", "required": True},
+            "when": {"type": "string", "description": "Like: every day at 09:00; monday, friday at 18:30; day 1 of every month at 07:00; every 30 minutes. A cron line works too", "required": True},
+            "task": {"type": "string", "description": "What to do each time, in words and complete: the run knows nothing of this conversation", "required": True},
+            "programs": {"type": "bool", "description": "true when the task has to run anything: tests, a script, a command", "required": True},
+        },
     ),
     # The interaction tools (tools/interact.py) are not destructive: they write
     # nothing, and each runs alone in its batch (agent/planmode.INTERACTION_TOOLS).

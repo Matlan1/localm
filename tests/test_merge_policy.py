@@ -32,12 +32,19 @@ _CI = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 
 GREEN_UNLABELLED = {"python-pr-gate": "success", "python-pr-gate-windows": "success",
                     "lint": "success",
-                    "gui-tests": "skipped", "test": "skipped",
+                    "gui-tests": "skipped", "test": "skipped", "proxy-tests": "skipped",
+                    "voice-stack": "skipped", "optional-stacks": "skipped",
                     "mutation-scope": "success", "mutation-test": "skipped"}
 GREEN_LABELLED = {"python-pr-gate": "skipped", "python-pr-gate-windows": "skipped",
                   "lint": "success",
-                  "gui-tests": "success", "test": "success",
+                  "gui-tests": "success", "test": "success", "proxy-tests": "skipped",
+                  "voice-stack": "skipped", "optional-stacks": "success",
                   "mutation-scope": "success", "mutation-test": "skipped"}
+#: What mutation-scope decided about a change that needs lint alone.
+SCOPE = {"lint": {"ubuntu-latest": "run"},
+         "gui-tests": {"windows-latest": "not needed", "ubuntu-latest": "green at " + "a" * 40},
+         "proxy-tests": {"ubuntu-latest": "not needed"}, "voice-stack": {"ubuntu-latest": "not needed"},
+         "optional-stacks": {"ubuntu-latest": "not needed"}, "native-decode": {"windows-latest": "run"}}
 
 
 def _load(path=_SCRIPT, name="merge_policy"):
@@ -51,6 +58,10 @@ def _load(path=_SCRIPT, name="merge_policy"):
 @pytest.fixture(scope="module")
 def mp():
     return _load()
+
+
+def _decide(mp, *args, scope=SCOPE, **kwargs):
+    return mp.decide(*args, scope=scope, **kwargs)
 
 
 # --- classifying the change -------------------------------------------------
@@ -176,7 +187,7 @@ def test_every_pattern_names_something_that_exists_in_the_tree(mp):
 # --- the decision -------------------------------------------------------------
 
 def test_a_docs_only_unlabelled_pr_passes_on_the_cheap_jobs(mp):
-    v = mp.decide(False, GREEN_UNLABELLED, {})
+    v = _decide(mp, False, GREEN_UNLABELLED, {})
     assert v.ok and v.reasons == []
     assert v.is_release is False
 
@@ -188,13 +199,13 @@ def test_a_matrix_category_alone_never_blocks_an_unlabelled_pr(mp, path):
     """The two-platform matrix runs at release, not on an ordinary PR."""
     categories = mp.classify([path])
     assert categories and mp.RELEASE not in categories
-    v = mp.decide(False, GREEN_UNLABELLED, categories)
+    v = _decide(mp, False, GREEN_UNLABELLED, categories)
     assert v.ok, v.reasons
     assert v.categories == categories
 
 
 def test_a_release_without_the_label_fails_naming_version_and_the_label(mp):
-    v = mp.decide(False, GREEN_UNLABELLED, mp.classify(["VERSION", "CHANGELOG.md"]))
+    v = _decide(mp, False, GREEN_UNLABELLED, mp.classify(["VERSION", "CHANGELOG.md"]))
     assert not v.ok
     assert len(v.reasons) == 1
     assert "release" in v.reasons[0] and "VERSION" in v.reasons[0]
@@ -204,9 +215,9 @@ def test_a_release_without_the_label_fails_naming_version_and_the_label(mp):
 
 def test_a_release_tested_from_a_finished_matrix_needs_no_label(mp):
     changed = mp.classify(["VERSION", "CHANGELOG.md"])
-    assert mp.decide(False, GREEN_UNLABELLED, changed, matrix_at="a" * 40).ok
+    assert _decide(mp, False, GREEN_UNLABELLED, changed, matrix_at="a" * 40).ok
     for job in ("python-pr-gate", "python-pr-gate-windows"):
-        assert not mp.decide(False, {**GREEN_UNLABELLED, job: "failure"}, changed, matrix_at="a" * 40).ok
+        assert not _decide(mp, False, {**GREEN_UNLABELLED, job: "failure"}, changed, matrix_at="a" * 40).ok
 
 
 @pytest.mark.parametrize("base, code", [("a" * 40, 0), ("origin/master", 1)])
@@ -215,7 +226,8 @@ def test_only_a_named_commit_lifts_the_label_for_a_release(mp, tmp_path, base, c
     since.write_text(json.dumps({"base": base, "also": []}), encoding="utf-8")
     results = [a for job, res in GREEN_UNLABELLED.items() for a in ("--result", f"{job}={res}")]
     assert mp.main(["--full-ci", "false", "--mutation-modules", "[]", "--files", "VERSION",
-                    "--version", "1.2.3", "--since", str(since), *results]) == code
+                    "--version", "1.2.3", "--since", str(since), "--scope", json.dumps(SCOPE),
+                    *results]) == code
 
 
 @pytest.mark.parametrize("version, code", [
@@ -224,90 +236,123 @@ def test_only_a_named_commit_lifts_the_label_for_a_release(mp, tmp_path, base, c
 def test_only_a_beta_needs_no_label(mp, version, code):
     results = [a for job, res in GREEN_UNLABELLED.items() for a in ("--result", f"{job}={res}")]
     assert mp.main(["--full-ci", "false", "--mutation-modules", "[]", "--files", "VERSION",
-                    "--version", version, *results]) == code
+                    "--version", version, "--scope", json.dumps(SCOPE), *results]) == code
 
 
 @pytest.mark.parametrize("version, ok", [("1.2.3b1\n", True), ("1.2.3\n", False)])
 def test_the_version_is_read_from_the_version_file(mp, monkeypatch, tmp_path, version, ok):
     (tmp_path / "VERSION").write_text(version, encoding="utf-8")
     monkeypatch.setattr(mp, "REPO", tmp_path)
-    assert mp.evaluate(False, GREEN_UNLABELLED, "origin/master", ["VERSION"]).ok is ok
+    assert mp.evaluate(False, GREEN_UNLABELLED, "origin/master", ["VERSION"], scope=SCOPE).ok is ok
 
 
 @pytest.mark.parametrize("job", ["python-pr-gate", "python-pr-gate-windows", "lint"])
 def test_a_beta_still_needs_every_other_job(mp, job):
     changed = mp.classify(["VERSION", "CHANGELOG.md"])
-    assert mp.decide(False, GREEN_UNLABELLED, changed, beta=True).ok
+    assert _decide(mp, False, GREEN_UNLABELLED, changed, beta=True).ok
     for result in ("failure", "skipped"):
-        assert not mp.decide(False, {**GREEN_UNLABELLED, job: result}, changed, beta=True).ok
+        assert not _decide(mp, False, {**GREEN_UNLABELLED, job: result}, changed, beta=True).ok
 
 
 def test_a_release_with_the_label_and_a_green_matrix_passes(mp):
-    v = mp.decide(True, GREEN_LABELLED, mp.classify(["VERSION", "CHANGELOG.md"]))
+    v = _decide(mp, True, GREEN_LABELLED, mp.classify(["VERSION", "CHANGELOG.md"]))
     assert v.ok, v.reasons
 
 
 def test_a_trust_boundary_change_with_the_label_and_a_green_matrix_passes(mp):
-    v = mp.decide(True, GREEN_LABELLED, mp.classify(["localm/auth.py"]))
+    v = _decide(mp, True, GREEN_LABELLED, mp.classify(["localm/auth.py"]))
     assert v.ok, v.reasons
 
 
 def test_the_labelled_arm_fails_when_the_matrix_was_skipped_rather_than_passing_silently(mp):
-    v = mp.decide(True, {**GREEN_LABELLED, "test": "skipped"}, {})
+    v = _decide(mp, True, {**GREEN_LABELLED, "test": "skipped"}, {})
     assert not v.ok
     assert v.reasons == ["test: skipped (must be success on a labelled PR)"]
 
 
 def test_the_labelled_arm_fails_on_a_red_matrix(mp):
-    v = mp.decide(True, {**GREEN_LABELLED, "test": "failure"}, {})
+    v = _decide(mp, True, {**GREEN_LABELLED, "test": "failure"}, {})
     assert not v.ok
     assert v.reasons == ["test: failure"]
 
 
 def test_the_labelled_arm_fails_when_gui_tests_was_skipped_rather_than_passing_silently(mp):
-    v = mp.decide(True, {**GREEN_LABELLED, "gui-tests": "skipped"}, {})
+    v = _decide(mp, True, {**GREEN_LABELLED, "gui-tests": "skipped"}, {})
     assert not v.ok
     assert v.reasons == ["gui-tests: skipped (must be success on a labelled PR)"]
 
 
 def test_the_labelled_arm_fails_on_red_gui_tests(mp):
-    v = mp.decide(True, {**GREEN_LABELLED, "gui-tests": "failure"}, {})
+    v = _decide(mp, True, {**GREEN_LABELLED, "gui-tests": "failure"}, {})
     assert not v.ok
     assert v.reasons == ["gui-tests: failure"]
 
 
 @pytest.mark.parametrize("gui", ["skipped", "success"])
 def test_an_unlabelled_pr_passes_with_gui_tests_skipped_or_green(mp, gui):
-    v = mp.decide(False, {**GREEN_UNLABELLED, "gui-tests": gui},
+    v = _decide(mp, False, {**GREEN_UNLABELLED, "gui-tests": gui},
                   mp.classify(["localm/plugins/gui/static/app/chat.js"]))
     assert v.ok, v.reasons
 
 
+SCOPED = ("lint", "gui-tests", "proxy-tests", "voice-stack", "optional-stacks")
+
+
+@pytest.mark.parametrize("job", SCOPED)
+@pytest.mark.parametrize("answers,passes", [
+    ({"ubuntu-latest": "not needed"}, True), ({"ubuntu-latest": "green at " + "b" * 40}, True),
+    ({"windows-latest": "green at " + "b" * 40, "ubuntu-latest": "not needed"}, True),
+    ({"ubuntu-latest": "run"}, False), ({"windows-latest": "run", "ubuntu-latest": "not needed"}, False),
+    ({"ubuntu-latest": ""}, False), ({"ubuntu-latest": None}, False), ({"ubuntu-latest": "maybe"}, False),
+])
+def test_a_skipped_job_passes_only_when_it_was_not_needed_or_is_still_green(mp, job, answers, passes):
+    v = _decide(mp, False, {**GREEN_UNLABELLED, job: "skipped"}, {}, scope={**SCOPE, job: answers})
+    assert v.ok is passes, v.reasons
+    assert passes or v.reasons == [f"{job}: skipped (this pull request needs it)"]
+
+
+@pytest.mark.parametrize("job", SCOPED)
+@pytest.mark.parametrize("result", ["failure", "cancelled", "missing"])
+def test_a_red_job_blocks_whatever_was_decided_about_it(mp, job, result):
+    v = _decide(mp, False, {**GREEN_UNLABELLED, job: result}, {}, scope={**SCOPE, job: {"ubuntu-latest": "not needed"}})
+    assert v.reasons == [f"{job}: {result}"]
+
+
+@pytest.mark.parametrize("scope", [None, {}, {"lint": {}}, {"lint": "run"}, {k: v for k, v in SCOPE.items() if k != "lint"}])
+def test_a_job_nothing_was_decided_about_blocks(mp, scope):
+    v = _decide(mp, False, GREEN_UNLABELLED, {}, scope=scope)
+    assert "lint: mutation-scope decided nothing about it" in v.reasons
+
+
+def test_the_scoped_jobs_are_those_of_the_deciding_script(mp):
+    assert set(mp.SCOPED) == set(SCOPED) == set(mp.ci_scope.JOBS) - {"native-decode"}
+
+
 def test_an_unlabelled_pr_fails_when_its_gui_tests_failed(mp):
-    v = mp.decide(False, {**GREEN_UNLABELLED, "gui-tests": "failure"}, {})
+    v = _decide(mp, False, {**GREEN_UNLABELLED, "gui-tests": "failure"}, {})
     assert not v.ok
     assert v.reasons == ["gui-tests: failure"]
 
 
 @pytest.mark.parametrize("gate", ["python-pr-gate", "python-pr-gate-windows"])
 def test_the_unlabelled_arm_fails_when_the_gate_was_skipped_rather_than_passing_silently(mp, gate):
-    v = mp.decide(False, {**GREEN_UNLABELLED, gate: "skipped"}, {})
+    v = _decide(mp, False, {**GREEN_UNLABELLED, gate: "skipped"}, {})
     assert not v.ok
     assert v.reasons == [f"{gate}: skipped (must be success on an unlabelled PR)"]
 
 
 @pytest.mark.parametrize("gate", ["python-pr-gate", "python-pr-gate-windows"])
 def test_the_unlabelled_arm_fails_on_a_red_gate(mp, gate):
-    v = mp.decide(False, {**GREEN_UNLABELLED, gate: "failure"}, {})
+    v = _decide(mp, False, {**GREEN_UNLABELLED, gate: "failure"}, {})
     assert not v.ok
     assert v.reasons == [f"{gate}: failure"]
 
 
-@pytest.mark.parametrize("job", ["lint", "mutation-scope"])
+@pytest.mark.parametrize("job", ["mutation-scope", "lint"])
 @pytest.mark.parametrize("full_ci, results", [(False, GREEN_UNLABELLED), (True, GREEN_LABELLED)])
 @pytest.mark.parametrize("result", ["failure", "cancelled", "skipped"])
 def test_the_jobs_every_pr_runs_must_succeed_on_both_arms(mp, job, full_ci, results, result):
-    v = mp.decide(full_ci, {**results, job: result}, {})
+    v = _decide(mp, full_ci, {**results, job: result}, {})
     assert not v.ok
     assert len(v.reasons) == 1 and v.reasons[0].startswith(f"{job}: {result}")
 
@@ -316,7 +361,7 @@ def test_the_jobs_every_pr_runs_must_succeed_on_both_arms(mp, job, full_ci, resu
 def test_a_red_mutation_scope_fails_an_otherwise_green_pr(mp, full_ci, results):
     """NEGATIVE: mutation-scope exits 1 when it cannot tell whether the change
     touches the mutation-tested trust boundary; that unknown never merges."""
-    v = mp.decide(full_ci, {**results, "mutation-scope": "failure"},
+    v = _decide(mp, full_ci, {**results, "mutation-scope": "failure"},
                   mp.classify(["localm/auth.py"]))
     assert not v.ok
     assert v.reasons == ["mutation-scope: failure"]
@@ -325,7 +370,7 @@ def test_a_red_mutation_scope_fails_an_otherwise_green_pr(mp, full_ci, results):
 @pytest.mark.parametrize("job", ["python-pr-gate", "python-pr-gate-windows", "test", "gui-tests"])
 @pytest.mark.parametrize("result", ["failure", "cancelled"])
 def test_a_job_skipped_by_design_on_one_arm_still_fails_that_arm_when_it_ran_red(mp, job, result):
-    v = mp.decide(job.startswith("python-pr-gate"), {**GREEN_LABELLED, **GREEN_UNLABELLED,
+    v = _decide(mp, job.startswith("python-pr-gate"), {**GREEN_LABELLED, **GREEN_UNLABELLED,
                                            "test": "success", job: result}, {})
     assert not v.ok
     assert f"{job}: {result}" in v.reasons
@@ -333,10 +378,10 @@ def test_a_job_skipped_by_design_on_one_arm_still_fails_that_arm_when_it_ran_red
 
 @pytest.mark.parametrize("full_ci, results", [(False, GREEN_UNLABELLED), (True, GREEN_LABELLED)])
 def test_mutation_test_blocks_when_it_ran_red_and_is_neutral_when_skipped(mp, full_ci, results):
-    assert mp.decide(full_ci, {**results, "mutation-test": "skipped"}, {}).ok
-    assert mp.decide(full_ci, {**results, "mutation-test": "success"}, {}).ok
+    assert _decide(mp, full_ci, {**results, "mutation-test": "skipped"}, {}).ok
+    assert _decide(mp, full_ci, {**results, "mutation-test": "success"}, {}).ok
     for result in ("failure", "cancelled"):
-        v = mp.decide(full_ci, {**results, "mutation-test": result}, {})
+        v = _decide(mp, full_ci, {**results, "mutation-test": result}, {})
         assert not v.ok
         assert v.reasons == [f"mutation-test: {result}"]
 
@@ -346,17 +391,17 @@ def test_a_change_needing_mutation_shards_merges_only_on_their_green_gate(mp, fu
     """NEGATIVE: a change that touches a mutation-tested module never merges
     on a skipped, failed or cancelled mutation-test."""
     green = {**results, "mutation-test": "success"}
-    assert mp.decide(full_ci, green, {}, ["auth", "config"]).ok
+    assert _decide(mp, full_ci, green, {}, ["auth", "config"]).ok
     for result in ("skipped", "failure", "cancelled", "missing"):
-        v = mp.decide(full_ci, {**results, "mutation-test": result}, {}, ["auth", "config"])
+        v = _decide(mp, full_ci, {**results, "mutation-test": result}, {}, ["auth", "config"])
         assert not v.ok, result
         assert ("mutation-test: " + result + " (must be success: this change needs the "
                 "mutation shards of auth, config)") in v.reasons
 
 
 def test_no_selected_shard_keeps_a_skipped_mutation_test_neutral(mp):
-    assert mp.decide(False, GREEN_UNLABELLED, {}, []).ok
-    assert mp.decide(False, GREEN_UNLABELLED, {}, None).ok
+    assert _decide(mp, False, GREEN_UNLABELLED, {}, []).ok
+    assert _decide(mp, False, GREEN_UNLABELLED, {}, None).ok
 
 
 @pytest.mark.parametrize("job", ["python-pr-gate", "lint", "gui-tests", "test",
@@ -364,13 +409,13 @@ def test_no_selected_shard_keeps_a_skipped_mutation_test_neutral(mp):
 def test_a_missing_result_never_passes(mp, job):
     for full_ci, results in ((False, GREEN_UNLABELLED), (True, GREEN_LABELLED)):
         results = {k: v for k, v in results.items() if k != job}
-        v = mp.decide(full_ci, results, {})
+        v = _decide(mp, full_ci, results, {})
         assert not v.ok, (full_ci, job)
         assert f"{job}: missing" in v.reasons
 
 
 def test_an_unknown_result_string_never_passes(mp):
-    v = mp.decide(False, {**GREEN_UNLABELLED, "lint": "SUCCESS "}, {})
+    v = _decide(mp, False, {**GREEN_UNLABELLED, "lint": "SUCCESS "}, {})
     assert not v.ok
     assert v.reasons[0].startswith("lint: SUCCESS ")
 
@@ -378,7 +423,7 @@ def test_an_unknown_result_string_never_passes(mp):
 # --- the summary and the command line ---------------------------------------
 
 def test_the_summary_carries_the_verdict_the_results_and_the_reasons(mp):
-    v = mp.decide(False, GREEN_UNLABELLED, mp.classify(["VERSION", "localm/auth.py"]))
+    v = _decide(mp, False, GREEN_UNLABELLED, mp.classify(["VERSION", "localm/auth.py"]))
     text = mp.render_summary(v)
     assert "**FAIL**" in text and "**PASS**" not in text
     assert "- this is a release (VERSION changed)" in text
@@ -387,7 +432,7 @@ def test_the_summary_carries_the_verdict_the_results_and_the_reasons(mp):
     assert "| mutation-scope | success |" in text
     assert "- release: `VERSION`" in text
     assert "`localm/auth.py`" in text
-    ok = mp.render_summary(mp.decide(True, GREEN_LABELLED, {}))
+    ok = mp.render_summary(_decide(mp, True, GREEN_LABELLED, {}))
     assert "**PASS**" in ok and "No changed file is in a matrix category." in ok
 
 
@@ -397,16 +442,18 @@ def _run(args, env_extra=None):
                           env={**os.environ, "GITHUB_STEP_SUMMARY": "", **(env_extra or {})})
 
 
+_SCOPE_ARGS = ["--result", "proxy-tests=skipped", "--result", "voice-stack=skipped",
+               "--result", "optional-stacks=skipped", "--scope", json.dumps(SCOPE)]
 _GREEN_UNLABELLED_ARGS = ["--full-ci", "false", "--result", "python-pr-gate=success",
                           "--result", "python-pr-gate-windows=success",
                           "--result", "lint=success", "--result", "gui-tests=success",
                           "--result", "test=skipped", "--result", "mutation-scope=success",
-                          "--result", "mutation-test=skipped", "--mutation-modules", "[]"]
+                          "--result", "mutation-test=skipped", *_SCOPE_ARGS, "--mutation-modules", "[]"]
 _GREEN_LABELLED_ARGS = ["--full-ci", "true", "--result", "python-pr-gate=skipped",
                         "--result", "python-pr-gate-windows=skipped",
                         "--result", "lint=success", "--result", "gui-tests=success",
                         "--result", "test=success", "--result", "mutation-scope=success",
-                        "--result", "mutation-test=skipped", "--mutation-modules", "[]"]
+                        "--result", "mutation-test=skipped", *_SCOPE_ARGS, "--mutation-modules", "[]"]
 
 
 def test_main_passes_a_docs_only_change():
@@ -479,6 +526,16 @@ def test_main_requires_the_mutation_modules_value():
     assert "--mutation-modules is required" in proc.stderr
 
 
+@pytest.mark.parametrize("value,status,needle", [
+    ("", 1, "lint: mutation-scope decided nothing about it"), ("{}", 1, "lint: mutation-scope decided nothing about it"),
+    ("[]", 2, "expected a JSON object"), ("{", 2, "not JSON"), (None, 2, "--scope")])
+def test_main_never_passes_without_the_decisions(value, status, needle):
+    i = _GREEN_UNLABELLED_ARGS.index("--scope")
+    args = _GREEN_UNLABELLED_ARGS[:i] + ([] if value is None else ["--scope", value]) + _GREEN_UNLABELLED_ARGS[i + 2:]
+    proc = _run([*args, "--files", "docs/architecture.md"])
+    assert proc.returncode == status and needle in proc.stdout + proc.stderr
+
+
 def test_main_writes_the_summary_to_the_step_summary_file(tmp_path):
     summary = tmp_path / "summary.md"
     proc = _run([*_GREEN_UNLABELLED_ARGS, "--files", "docs/architecture.md"],
@@ -490,8 +547,8 @@ def test_main_writes_the_summary_to_the_step_summary_file(tmp_path):
 def test_main_refuses_a_result_for_a_job_the_policy_does_not_know():
     proc = _run(["--full-ci", "false", "--result", "abi-check=success"])
     assert proc.returncode == 2
-    assert ("python-pr-gate, python-pr-gate-windows, lint, gui-tests, test, mutation-scope, "
-            "mutation-test") in proc.stderr
+    assert ("python-pr-gate, python-pr-gate-windows, lint, gui-tests, proxy-tests, voice-stack, "
+            "optional-stacks, test, mutation-scope, mutation-test") in proc.stderr
 
 
 def test_evaluate_reads_the_change_from_git_when_no_files_are_given(mp, monkeypatch):
@@ -499,7 +556,7 @@ def test_evaluate_reads_the_change_from_git_when_no_files_are_given(mp, monkeypa
     monkeypatch.setattr(mp.affected_tests, "changed_files",
                         lambda base: (seen.setdefault("base", base) and ["VERSION"],
                                       "deadbeef"))
-    v = mp.evaluate(False, GREEN_UNLABELLED, "origin/master", None, version="1.2.3")
+    v = mp.evaluate(False, GREEN_UNLABELLED, "origin/master", None, version="1.2.3", scope=SCOPE)
     assert seen["base"] == "origin/master"
     assert not v.ok and "VERSION" in v.reasons[0]
 
@@ -556,8 +613,8 @@ def test_the_merge_policy_job_cannot_be_skipped_green():
     ci = _load_workflow(_CI)
     job = ci["jobs"]["merge-policy"]
     assert _merge_policy_names(job["name"]) == ("merge-policy", "merge-policy (pull_request runs only)")
-    assert sorted(job["needs"]) == ["gui-tests", "lint", "mutation-scope", "mutation-test",
-                                    "python-pr-gate", "python-pr-gate-windows", "test"]
+    assert sorted(job["needs"]) == ["gui-tests", "lint", "mutation-scope", "mutation-test", "optional-stacks",
+                                    "proxy-tests", "python-pr-gate", "python-pr-gate-windows", "test", "voice-stack"]
     cond = _norm(job["if"])
     assert "!cancelled()" in cond or "always()" in cond, (
         "without a status function success() is implied and a failed or skipped needed job "
@@ -591,6 +648,7 @@ def test_the_merge_policy_job_feeds_the_script_every_needed_result_and_the_label
     assert '--full-ci "$FULL_CI"' in cmd
     assert env["MUTATION_MODULES"] == "${{ needs.mutation-scope.outputs.modules }}"
     assert '--mutation-modules "$MUTATION_MODULES"' in cmd
+    assert env["SCOPE"] == "${{ needs.mutation-scope.outputs.decisions }}" and '--scope "$SCOPE"' in cmd
     assert "--files" not in cmd, "CI reads the change from git"
     assert "${{" not in step["run"], "expressions reach the shell through env, not inline"
 
@@ -601,10 +659,9 @@ def test_the_jobs_the_policy_needs_still_exist_with_their_gating():
     assert "full-ci" in ci["jobs"]["python-pr-gate"]["if"]
     assert "full-ci" in ci["jobs"]["python-pr-gate-windows"]["if"]
     gated = "!cancelled() && needs.changes.outputs.run != 'false' && "
-    assert _norm(ci["jobs"]["lint"]["if"]) == gated + "github.event_name != 'push'"
-    assert _norm(ci["jobs"]["gui-tests"]["if"]) == gated + "github.event_name != 'push'"
-    scope = next(s for s in ci["jobs"]["gui-tests"]["steps"] if s.get("id") == "scope")
-    assert "full-ci" in scope["env"]["FULL_CI"], "a labelled PR runs the GUI tests on both hosts"
+    for name in ("lint", "gui-tests"):
+        assert _norm(ci["jobs"][name]["if"]).startswith(
+            gated + "github.event_name != 'push' && (github.event_name != 'pull_request' || (needs.mutation-scope.")
     assert _norm(ci["jobs"]["test"]["if"]) == _norm(ci["jobs"]["test-shard"]["if"])
     assert _norm(ci["jobs"]["test-shard"]["if"]).startswith(gated)
     # merge-policy requires mutation-scope on both arms: it runs on every pull_request.

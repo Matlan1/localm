@@ -9,6 +9,7 @@
 import { $, authHeaders, toast } from "./helpers.js";
 import { t } from "./i18n.js";
 import { pickFile } from "./picker.js";
+import { pageText } from "./remedies.js";
 
 const languageState = { detected: [], toolchainOk: true, missing: null, timer: null, seq: 0 };
 
@@ -141,14 +142,14 @@ async function probeToolchain() {
     const d = await r.json().catch(() => ({}));
     if (!r.ok) {
       languageState.toolchainOk = false;
-      out.textContent = d.detail || t("coder.setup.toolchainFailed");
+      out.textContent = pageText(d.detail) || t("coder.setup.toolchainFailed");
       out.classList.add("warn");
       return;
     }
     out.textContent = t("coder.setup.toolchainVersion", { language: d.language, version: d.version });
   } catch (e) {
     languageState.toolchainOk = false;
-    out.textContent = t("coder.setup.toolchainFailed") + " " + e.message;
+    out.textContent = t("coder.setup.toolchainFailed") + " " + pageText(e.message);
     out.classList.add("warn");
   }
 }

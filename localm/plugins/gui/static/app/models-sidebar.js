@@ -5,10 +5,12 @@
 // --- ES module imports ---
 import { buildEmptyHint, chat, lsSetScoped } from "./chat.js";
 import { recordGuiError } from "./client-log.js";
-import { $, GIB, SHELL_TOKEN, askAndConvert, authHeaders, cancelJob, chooseAsync, confirmDangerAsync, el, fmtDuration, instanceCacheTrusted, localizeServerNotes, openModal, readSSE, streamJob, toast } from "./helpers.js";
+import { $, GIB, SHELL_TOKEN, askAndConvert, authHeaders, cancelJob, chooseAsync, confirmDangerAsync, el, fmtDuration, instanceCacheTrusted, openModal, readSSE, streamJob, toast } from "./helpers.js";
 import { applyI18n, onLanguageReload, t, tn } from "./i18n.js";
 import { interruptedCount, loadInterrupted, onInterruptedChange, renderInterrupted } from "./interrupted-pulls.js";
 import { refreshPerfEstimate } from "./settings-perf.js";
+import { pageText } from "./remedies.js";
+import { onSetupCard, pollSetupCard, setupCardKey, setupCardNode } from "./setup-card.js";
 
 export const modelSelect = $("model-select");
 export const sidebarUnloadBtn = $("sidebar-unload-btn");
@@ -281,6 +283,7 @@ export function startHwStats(intervalMs = 2500) {
   pollHwStats();
   pollActivity();   // ADR-0008 U4: folded into this existing poll, not a new timer
   pollLoadNotices();
+  pollSetupCard();
   loadInterrupted();
   _liveWanted = typeof document === "undefined" || !document.hidden;
   _liveBackoffMs = LIVE_BACKOFF_MIN_MS;
@@ -291,7 +294,8 @@ export function startHwStats(intervalMs = 2500) {
       _closeLive();
       return;
     }
-    pollHwStats(); pollActivity(); pollLoadNotices();   // refresh promptly on tab focus
+    // refresh promptly on tab focus
+    pollHwStats(); pollActivity(); pollLoadNotices(); pollSetupCard();
     if (!_liveWanted) {
       _liveWanted = true;
       _liveBackoffMs = LIVE_BACKOFF_MIN_MS;
@@ -389,11 +393,11 @@ export function loadNoticeCard(n) {
     if (n.owner) after = n.stale ? "loadNotice.staleNote" : "loadNotice.customCode.afterAllowing";
     card.appendChild(el("p", "sub", t(after)));
   } else if (n.code === "refused" || !_NOTICE_ACTIONS[n.code]) {
-    card.appendChild(el("p", "load-notice-reason", n.reason));
+    card.appendChild(el("p", "load-notice-reason", pageText(n.reason)));
   } else {
     card.appendChild(el("p", "load-notice-reason", t(`loadNotice.text.${n.code}`, n)));
     const detail = n.detail || (_REASON_AS_DETAIL.has(n.code) ? n.reason : "");
-    if (detail) card.appendChild(el("p", "sub load-notice-detail", detail));
+    if (detail) card.appendChild(el("p", "sub load-notice-detail", pageText(detail)));
     if (_NOTICE_ACTIONS[n.code].owner && !n.owner) {
       card.appendChild(el("p", "sub", t("loadNotice.askOwner")));
     }
@@ -457,21 +461,24 @@ export async function toastLoadFailure(model, key, e) {
 // container id -> JSON of the notices drawn into it
 const _drawnNotices = new Map();
 
-/** Draw the notices that were not dismissed into the chat view and the Models page.
+/** Draw the graphics card's setup and the notices that were not dismissed into the chat
+ *  view and the Models page.
  *  A container whose notices did not change is left as it is, so focus stays on a
  *  card's button and a screen reader does not announce the card again. */
 export function renderLoadNotices() {
   const shown = _loadNotices.filter((n) => _dismissedNotices.get(n.model) !== n.at);
-  const key = JSON.stringify(shown);
+  const setup = setupCardNode();
+  const key = setupCardKey() + JSON.stringify(shown);
   for (const id of ["chat-load-notice", "models-load-notice"]) {
     const box = $(id);
     if (!box) continue;
     if (_drawnNotices.get(id) === key && box.isConnected) continue;
     _drawnNotices.set(id, key);
-    box.replaceChildren(...shown.map(loadNoticeCard));
-    box.hidden = shown.length === 0;
+    box.replaceChildren(...[setupCardNode()].filter(Boolean), ...shown.map(loadNoticeCard));
+    box.hidden = !setup && shown.length === 0;
   }
 }
+onSetupCard(renderLoadNotices);
 
 // --------------------------------------------------------------------------- //
 //  ADR-0008 U4: cross-session/cross-tab activity. A persistent status-bar     //
@@ -695,7 +702,7 @@ function _buildActivityBody(body) {
       head.appendChild(stop);
     }
     row.appendChild(head);
-    if (op.status === "running" && op.detail) row.appendChild(el("div", "sub", op.detail));
+    if (op.status === "running" && op.detail) row.appendChild(el("div", "sub", pageText(op.detail)));
     if (typeof op.pct === "number") {
       const dl = el("div", "dl-progress");
       const bar = el("div", "dl-bar");
@@ -1325,7 +1332,7 @@ function _paintPickNotice(box, raw) {
   box.hidden = !raw;
   if (!raw) { _pickNotices.delete(box); return; }
   _pickNotices.set(box, raw);
-  box.appendChild(el("span", "scan-pick-warn-text", localizeServerNotes(raw)));
+  box.appendChild(el("span", "scan-pick-warn-text", pageText(raw)));
   const close = el("button", "scan-pick-warn-close", "\u00d7");
   close.type = "button";
   close.title = t("models.scanPick.dismiss");

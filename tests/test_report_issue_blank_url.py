@@ -213,7 +213,7 @@ def _sh(tmp_path: Path, shipped: str, config) -> tuple:
          'export LOCALM_HOME="$(cygpath -u "$3" 2>/dev/null || printf %s "$3")"; '
          'PATH="$p:$PATH"; w="$2"; cd "$w" && bash fallback.sh',
          "_", fake.as_posix(), work.as_posix(), data.as_posix()],
-        input="x\n\n", capture_output=True, text=True, timeout=120, env=bash_env(_env(data)))
+        input="x\ny\n", capture_output=True, text=True, timeout=120, env=bash_env(_env(data)))
     return proc.returncode, " ".join((proc.stdout + proc.stderr).split()), sink.exists()
 
 

@@ -318,8 +318,9 @@ def protected_file(path: Path, home: Optional[Path] = None, *,
 
 def _localm_command(name: str, args: list[str]) -> Optional[str]:
     """A label when *name* (a shell_guard ``_argv`` base name) with *args* runs
-    ``localm key <sub>`` (not ``list``), ``localm config <key> <value>`` or
-    ``localm config <credential key>``, also through ``python -m localm`` and ``uv run``."""
+    ``localm key <sub>`` (not ``list``), ``localm config <key> <value>``,
+    ``localm config <credential key>``, ``localm job disable`` or ``remove``, also
+    through ``python -m localm`` and ``uv run``."""
     argv = list(args)
     if name == "uv" and argv[:1] == ["run"] and len(argv) > 1:
         return _localm_command(_sg._base(argv[1]), argv[2:])
@@ -343,6 +344,8 @@ def _localm_command(name: str, args: list[str]) -> Optional[str]:
         # for it at a terminal.
         if len(ops) >= 3 or ops[1] in CREDENTIAL_KEYS:
             return "localm's settings (localm config)"
+    if ops[0].casefold() == "job" and ops[1:2] and ops[1].casefold() in ("disable", "remove"):
+        return "localm's scheduled jobs"
     return None
 
 

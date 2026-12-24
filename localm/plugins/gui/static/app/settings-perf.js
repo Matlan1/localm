@@ -8,15 +8,16 @@
 // --- ES module imports (auto-generated boundary; bodies unchanged) ---
 import { iconEl } from "./icons.js";
 import { COMPACT_KEEP, addMessageRow, audioPart, chat, chatBusy, chatParams, chatSurfaceHeaders, claimQueued, compactConversation, currentConv, elideAudioForWire, elideImagesForWire, hydrateConversation, isToolEvent, latestTurnHasAudio, latestTurnIsAudioOnly, lsSetScoped, markNotSent, markRefusedBy, maybeCompactConversation, memorySavedText, modelCannotHearAudio, modelReadsImages, mountStatusIndicator, msgAudioClips, msgImages, msgText, newConversation, newToolEvent, noteLabel, persistChatParams, pinnedModelName, queuedDone, refreshWebPolicy, removeStatusIndicator, renderChat, renderConvList, resolvePinnedModel, returnComposer, saveConversations, saveDraftsSoon, scopedKeyPrivate, setConversationPin, showPinnedGone, syncPinModelToggle, takeComposer, titleFromText, titleIsAutomatic, unclaimQueued, updateStatusIndicator, wireHasImageAndAudio, wireParts } from "./chat.js";
-import { $, GIB, TOOL_CALL_DELIM, authHeaders, localizeServerNotes, autoGrow, confirmDanger, confirmDangerAsync, el, liveThinkText, nearBottom, openModal, promptText, readSSE, refreshPreviewButtons, renderMarkdown, revealFilledAdvanced, safeStorageGet, setCanvasNavigationAllowed, setPreviewAllowed, splitThink, streamJob, stripAsrPrefix, stripThink, toast } from "./helpers.js";
+import { $, GIB, TOOL_CALL_DELIM, authHeaders, autoGrow, confirmDanger, confirmDangerAsync, el, liveThinkText, nearBottom, openModal, promptText, readSSE, refreshPreviewButtons, renderMarkdown, revealFilledAdvanced, safeStorageGet, setCanvasNavigationAllowed, setPreviewAllowed, splitThink, streamJob, stripAsrPrefix, stripThink, toast } from "./helpers.js";
 import { fitTable } from "./table-fit.js";
-import { hasKey, onLanguageReload, pluginLabel, t, tn } from "./i18n.js";
+import { currentLanguage, hasKey, onLanguageReload, pluginLabel, t, tn } from "./i18n.js";
 import { announcedLoadingModel, isPeerSelected, modelCache, modelOptionText, modelSelect, refreshModels, reloadModel, toastLoadResult, waitForModelLoad, warnOnModelPick } from "./models-sidebar.js";
 import { pickPath, saveTextFs } from "./picker.js";
 import { openServicesWindow, searchWordsLines } from "./search-services.js";
 import { chatSamplers, parseSamplerHeader, unreportedSamplers } from "./samplers.js";
 import { execChatCommand, handleSlashSubmit } from "./slash.js";
 import { CORE_VIEWS, VIEWS, _applyActiveClasses, closeNav, showView } from "./tabs.js";
+import { pageText, setRights } from "./remedies.js";
 
 /* ================================================================ */
 /*  Settings: performance sliders (GPU layers + context) + VRAM est  */
@@ -368,7 +369,7 @@ export async function refreshBackendInfo() {
     // localm_llama_runtime install, a bad LLAMA_CPP_LIB override) can be set
     // even before setup-llama has ever provisioned a marker.
     if (warnEl) {
-      warnEl.textContent = data.warning || "";
+      warnEl.textContent = pageText(data.warning);
       warnEl.hidden = !data.warning;
     }
     if (choiceEl) {
@@ -1519,6 +1520,13 @@ const _TOOL_CALL_TAGS = new RegExp(TOOL_CALL_DELIM, "g");
 // localm/inference/http_server.py).
 const _INFERENCE_ERROR_MARK = "[inference error:";
 
+/** *text* of a failed reply with its last "[inference error: ...]" block as
+ *  pageText() says it; what the model wrote before it stays as it is. */
+export function pageInferenceError(text) {
+  const at = text.lastIndexOf(_INFERENCE_ERROR_MARK);
+  return at < 0 ? text : text.slice(0, at) + pageText(text.slice(at));
+}
+
 /** *text* without its last "[inference error: ...]" block and anything after
  *  it, trimmed at the end. */
 export function stripInferenceError(text) {
@@ -2017,7 +2025,7 @@ export async function refreshVoiceStatus(isCurrent = () => true) {
     const data = await r.json();
     if (!isCurrent()) return;
     voice.available = data.available;
-    voice.reason = data.reason || "";
+    voice.reason = pageText(data.reason);
     voice.modelCached = data.model_cached !== false;
     voice.model = data.model || "";
     voice.canDownload = !!data.can_download;
@@ -2029,7 +2037,7 @@ export async function refreshVoiceStatus(isCurrent = () => true) {
     // it needs the extra forever, since nothing ever wrote over the stale text.
     btn.title = data.available
       ? t("voice.micReadyTitle")
-      : (data.reason || "") + (voice.canDownload
+      : voice.reason + (voice.canDownload
           ? " " + t("voice.micDownloadSuffix")
           : "");
   } catch { /* server unreachable - status refreshes on next load */ }
@@ -2512,6 +2520,7 @@ export async function refreshPluginCommands() {
     caps.fsSave = data.fs_save === true;
     caps.networkBind = data.network_bind === true;
     caps.modelScan = data.model_scan === true;
+    setRights(data);
     // The rail comes first, from the plugins whose tab needs no client module, so
     // nothing below can keep an entry such as Coder from appearing.
     _step("render the sidebar", renderNav);
@@ -2886,8 +2895,11 @@ export async function synthesizeMemoryNow(statusEl) {
     const msg = data.status === "skipped"
       ? t(data.reason === "privacy" ? "memory.synth.privacy" : "memory.synth.nothingNew")
       : (n ? tn("memory.synth.added", n) : t("memory.synth.noFacts"));
-    if (statusEl) statusEl.textContent = msg;
-    toast(msg);
+    const note = data.archive_failed ? t("memory.synth.archiveFailed")
+      : data.evicted_user ? tn("memory.synth.evicted", data.evicted_user) : "";
+    const shown = data.reason === "archive" ? note : [msg, note].filter(Boolean).join(" ");
+    if (statusEl) statusEl.textContent = shown;
+    toast(shown, !!data.archive_failed);
     return data;
   } catch (e) {
     const msg = t("memory.synth.failed", { message: e.message });
@@ -3195,7 +3207,7 @@ const LIVE_RENDER_MS = 50;
 
 /** After a refusal that names a model the server did not switch to on its
  *  own: a button under the chat that selects offer.suggest and sends the
- *  conversation again, with offer.reason (why the server did not switch) shown
+ *  conversation again, with offer.why (why the server did not switch) shown
  *  beside it when present. Returns the row, or null when there is no chat to
  *  show it in. The row is not saved with the chat; a later re-render or
  *  another send removes it. */
@@ -3218,12 +3230,44 @@ function showMediaOffer(conv, offer) {
     runCompletion(conv);
   };
   row.appendChild(btn);
-  if (offer.reason) {
-    row.appendChild(el("div", "media-offer-why", t("chat.routed.askReason", { reason: offer.reason })));
+  if (offer.why) {
+    row.appendChild(el("div", "media-offer-why", offer.why));
   }
   box.appendChild(row);
   box.scrollTop = box.scrollHeight;
   return row;
+}
+
+/** Why routing asked before using another model, in the interface language: from the
+ *  figures in *askFacts*, or the server's own words (*askReason*) when it has none.
+ *  "" when there is neither. */
+export function askReasonText({ askReason, askFacts } = {}) {
+  if (!askReason) return "";
+  const { fit, evicts, layers, gb } = askFacts || {};
+  const why = [];
+  if (evicts && evicts.length) {
+    why.push(t("chat.routed.ask.unloads", { names: evicts.map((n) => `'${n}'`).join(", ") }));
+  }
+  if (fit === "disk") {
+    why.push(gb ? t("chat.routed.ask.diskSized", { gb: gb.toLocaleString(currentLanguage()) })
+      : t("chat.routed.ask.disk"));
+  } else if (fit === "cpu_only") {
+    why.push(Number.isFinite(layers) ? t("chat.routed.ask.cpuBySetting", { layers })
+      : t("chat.routed.ask.cpu"));
+  } else if (fit === "unsized") {
+    why.push(t("chat.routed.ask.unsized"));
+  }
+  return why.length ? [t("chat.routed.ask.notSwitched"), ...why].join(" ") : t("chat.routed.askReason", { reason: askReason });
+}
+
+/** The figures of a routing object that askReasonText words. */
+function askFactsOf(data) {
+  return {
+    ...(typeof data.fit === "string" ? { fit: data.fit } : {}),
+    ...(Array.isArray(data.evicts) && data.evicts.length ? { evicts: data.evicts.map(String) } : {}),
+    ...(Number.isFinite(data.configured_layers) ? { layers: data.configured_layers } : {}),
+    ...(Number.isFinite(data.disk_read_gb) ? { gb: data.disk_read_gb } : {}),
+  };
 }
 
 /** parseRoutingHeader for an already-parsed routing object (the `routing`
@@ -3242,7 +3286,8 @@ export function parseRoutingData(data) {
         ? Object.keys(data.gaps).filter((g) => !unmet.includes(g)) : [],
       unmet,
       ...(typeof data.suggested === "string" && data.suggested ? { suggested: data.suggested } : {}),
-      ...(typeof data.ask_reason === "string" && data.ask_reason ? { askReason: data.ask_reason } : {}),
+      ...(typeof data.ask_reason === "string" && data.ask_reason 
+        ? { askReason: data.ask_reason, askFacts: askFactsOf(data) } : {}),
       ...(typeof data.note === "string" && data.note ? { note: data.note } : {}),
       ...(data.placement && typeof data.placement === "object"
         && Number.isFinite(data.placement.gpu_layers) && Number.isFinite(data.placement.total_layers)
@@ -3702,7 +3747,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
         : markNotSent(conv, "input_audio");
       saveConversations(conv);
       if (suggest && n) {
-        mediaOffer = { suggest, reason: e.routing.askReason || "" };
+        mediaOffer = { suggest, why: askReasonText(e.routing) };
         toast(t("chat.audio.rejectedSuggest", { model: modelName, suggest }), true);
       } else {
         toast(n
@@ -3747,7 +3792,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
       const n = markRefusedBy(conv, "image_url", modelName);
       saveConversations(conv);
       if (suggest && n) {
-        mediaOffer = { suggest, reason: e.routing.askReason || "" };
+        mediaOffer = { suggest, why: askReasonText(e.routing) };
         toast(t("chat.vision.rejectedSuggest", { model: modelName, suggest }), true);
       } else {
         toast(n
@@ -3767,12 +3812,12 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
     } else {
       requestFailed = true;
       unreachable = e.status === undefined;
-      renderMarkdown(liveBody, full + "\n\n*[error: " + localizeServerNotes(e.message) + "]*");
+      renderMarkdown(liveBody, full + "\n\n*[error: " + pageText(e.message) + "]*");
       toast(e.status === 400 && e.refusal === "input"
         ? t("chat.input.refusedEarlier", { detail: e.detail || e.message })
         : t("chat.requestFailed", { message: e.message }), true);
       const suggest = !pinnedModel && e.routing && e.routing.suggested;
-      if (suggest) mediaOffer = { suggest, reason: e.routing.askReason || "" };
+      if (suggest) mediaOffer = { suggest, why: askReasonText(e.routing) };
     }
   } finally {
     signal.removeEventListener("abort", forwardAbort);
@@ -3818,7 +3863,8 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
     : (routing && !routing.pinned && routing.suggested
       ? { from: routing.requested || modelName, suggest: routing.suggested,
           gaps: [...routing.gaps, ...routing.unmet],
-          ...(routing.askReason ? { askReason: routing.askReason } : {}) }
+          ...(routing.askReason
+            ? { askReason: routing.askReason, askFacts: routing.askFacts } : {}) }
       : (routing && !routing.pinned && routing.note
         ? { fallback: routing.note, gaps: [] } : null));
   if (aborted) {
@@ -3931,7 +3977,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
   if (memUsed && memUsed.saved) {
     const unsaved = (memUsed.saved.facts || [memUsed.saved])
       .some((f) => f.status !== "saved" && f.status !== "exists");
-    toast(memorySavedText(memUsed.saved), unsaved);
+    toast(memorySavedText(memUsed.saved), unsaved, true);
     if (memUsed.saved.status === "saved") refreshMemory();
   }
   // Save usage on the reply itself, not just the DOM, so tok/s and the context

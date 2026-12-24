@@ -5,7 +5,7 @@
 // --- ES module imports ---
 import { pickDirectory, pickFile } from "../app/picker.js";
 import { pluginActive, signOutSession } from "../app/init.js";
-import { $, applyChatBackground, authHeaders, clearImageProxyCache, confirmDanger, confirmDangerAsync, copyTextWithFeedback, el, fileToAvatarDataUri, fileToBackgroundDataUri, openModal, promptText, refreshCsrf, reloadApp, safeAvatarImageSrc, SHELL_TOKEN, showInlineError, streamJob, toast, whileBusy } from "../app/helpers.js";
+import { $, applyChatBackground, authHeaders, clearImageProxyCache, confirmDanger, confirmDangerAsync, copyTextWithFeedback, el, fileToAvatarDataUri, fileToBackgroundDataUri, keepReason, openModal, pluginEntry, promptText, refreshCsrf, reloadApp, safeAvatarImageSrc, SHELL_TOKEN, showInlineError, streamJob, toast, whileBusy } from "../app/helpers.js";
 import { chat, refreshCtxLimit } from "../app/chat.js";
 import { buildServicesList } from "../app/search-services.js";
 import { onLanguageReload, t, tn, tOr, tOrFirst } from "../app/i18n.js";
@@ -18,6 +18,7 @@ import { openRemoveWindow } from "./models-remove.js";
 import { nativeModelSelect } from "../app/native-models.js";
 import { applyServerTtsConfig, browserVoiceOverride, caps, capsReady, clearBrowserVoiceOverride, refreshBackendInfo, refreshPerfEstimate, reloadActiveModelAfterSave, syncIndexSpaceHint, syncPerfCtxHelp, ttsProvider } from "../app/settings-perf.js";
 import { adoptSettingsView, applySettingsView, paintSettingsViewFoot, paintSettingsViewNote, revealSettings, settingItemName, settingsViewChanges, shortHelpFor, settingsViewStacked, setupSettingsViews, stackSettings, unstackSettings } from "../app/settings-views.js";
+import { checkText, pageText, failureText } from "../app/remedies.js";
 
 /* ================================================================ */
 /*  Settings page                                                    */
@@ -353,14 +354,16 @@ async function chatModelNames() {
   } catch { return []; }
 }
 
-/** The text of option *opt* of the select *field*: its words in the catalog, else the
- *  option itself. The options of start_model are model names except the first two. */
+/** The text of option *opt* of the select *field*: its own words in the catalog, else the
+ *  words any setting uses for it, else the option itself (a name or a number). The options
+ *  of start_model are model names except the first two. */
 function optionText(field, opt) {
   if (field.key === "start_model") {
     return opt && !opt.startsWith(":") ? opt
       : fieldCatalogText(field, opt ? "option.none" : "option.first", opt);
   }
-  return fieldCatalogText(field, `option.${opt}`, opt === "" ? t("settings.field.inheritOption") : opt);
+  return fieldCatalogText(field, `option.${opt}`,
+    opt === "" ? t("settings.field.inheritOption") : tOrFirst([`settings.option.${opt}`], opt));
 }
 
 export function buildSettingControl(field) {
@@ -424,8 +427,8 @@ export function buildSettingControl(field) {
         if (!field.chosen) {
           const o = document.createElement("option");
           o.value = "";
-          o.textContent = t("settings.field.defaultPlaceholder",
-            { value: String(field.shipped_default) });
+          o.textContent = t("settings.field.defaultChoice",
+            { value: optionText(field, String(field.shipped_default)) });
           input.insertBefore(o, input.firstChild);
           input.value = "";
           input.classList.add("auto-detected");
@@ -1193,6 +1196,12 @@ export function keyLastUsedLabel(ts) {
   return t("settings.lastUsed.recently");
 }
 
+/** What refuses everyone without a key ("setting" or "environment") when the server did
+ *  not remove a key for being the last one, else "". */
+function lastKeyRefusal(response) {
+  return (response.status === 409 && response.headers && response.headers.get("X-Localm-Last-Key")) || "";
+}
+
 // Settings -> API keys: mint named, scope-limited keys, list them, revoke them.
 // Owner-gated (/v1/keys needs keys:admin); the card hides for a non-owner key.
 export async function refreshKeysPanel() {
@@ -1294,7 +1303,7 @@ export async function refreshKeysPanel() {
         t("settings.keys.revokeConfirmBody"), t("settings.keys.revokeButton"), async () => {
           let d;
           try {
-            d = await fetch(`/v1/keys/${encodeURIComponent(k.id)}`,
+            d = await fetch(`/v1/keys/${encodeURIComponent(k.id)}?last_key=ask`,
                             { method: "DELETE", headers: authHeaders() });
           } catch { toast(t("settings.keys.revokeFailedToast"), true); return; }
           if (d.ok) {
@@ -1306,8 +1315,11 @@ export async function refreshKeysPanel() {
             refreshKeysPanel();
             return;
           }
-          const e = await d.json().catch(() => ({}));
-          toast((typeof e.detail === "string" && e.detail) || t("settings.keys.revokeFailedToast"), true);
+          const demands = lastKeyRefusal(d);
+          const e = demands ? {} : await d.json().catch(() => ({}));
+          toast(demands
+            ? t(demands === "setting" ? "settings.keys.lastKey" : "settings.keys.lastKeyEnvironment")
+            : (typeof e.detail === "string" && e.detail) || t("settings.keys.revokeFailedToast"), true);
         });
     };
     row.appendChild(rm);
@@ -1424,7 +1436,7 @@ export async function refreshOwnerKeyPanel() {
     // Independent of is_owner: the downgrade this reports can put the server
     // in OPEN mode, where this caller is no longer recognised as owner - the
     // warning must still reach them, unlike the rotate controls below.
-    setWarnHidden(!data.owner_key_warning, data.owner_key_warning);
+    setWarnHidden(!data.owner_key_warning, pageText(data.owner_key_warning));
     if (!data.is_owner) { setHidden(true); return; }
   } catch { setHidden(true); setWarnHidden(true); return; }
   setHidden(false);
@@ -1489,13 +1501,26 @@ export async function refreshOwnerKeyPanel() {
     // server put into protected mode from here could never be taken back out of it
     // from here. This is a real downgrade, so it goes through confirmDanger like
     // the other destructive key actions rather than a bare click.
-    confirmDanger(t("settings.ownerKey.removeConfirmTitle"),
-      t("settings.ownerKey.removeConfirmBody"), t("settings.ownerKey.removeConfirm"), async () => {
+    // *lastKey* "ask" removes nothing when everyone would then be refused; "open" also
+    // switches off the setting that refuses them.
+    const remove = async (lastKey) => {
         let r;
         try {
           r = await fetch("/api/auth/key/clear",
-                          { method: "POST", headers: authHeaders() });
+                          { method: "POST", headers: authHeaders(),
+                            body: JSON.stringify({ last_key: lastKey }) });
         } catch { toast(t("settings.ownerKey.removeFailedToast"), true); return; }
+        const demands = lastKeyRefusal(r);
+        if (demands === "setting") {
+          confirmDanger(t("settings.ownerKey.lastKeyTitle"), t("settings.ownerKey.lastKeyBody"),
+            t("settings.ownerKey.lastKeyConfirm"), () => remove("open"));
+          return;
+        }
+        if (demands) {
+          box.replaceChildren(el("div", "sub", t("settings.ownerKey.lastKeyEnvironment")));
+          box.style.display = "";
+          return;
+        }
         if (!r.ok) {
           const e = await r.json().catch(() => ({}));
           toast(e.detail || t("settings.ownerKey.removeFailedToast"), true);
@@ -1525,9 +1550,13 @@ export async function refreshOwnerKeyPanel() {
         toast(t("settings.ownerKey.notFullyRemovedToast"), true);
         box.replaceChildren();
         for (const w of out.warnings || []) box.appendChild(el("div", "key-warn", w));
-        box.appendChild(el("div", "sub", t("settings.ownerKey.notFullyRemovedBody")));
+        box.appendChild(el("div", "sub", t(out.still_protected === null
+          ? "settings.ownerKey.leftoverBody" : "settings.ownerKey.notFullyRemovedBody")));
         box.style.display = "";
-      });
+    };
+    confirmDanger(t("settings.ownerKey.removeConfirmTitle"),
+      t("settings.ownerKey.removeConfirmBody"), t("settings.ownerKey.removeConfirm"),
+      () => remove("ask"));
   };
 
   $("owner-key-roll").onclick = () => {
@@ -1946,7 +1975,7 @@ function confirmEmbeddingModelSwitch(model, report) {
       resolve(value);
     };
     openModal(t("settings.embeddingSwitch.title", { model }), (body) => {
-      body.appendChild(el("p", "", report.note));
+      body.appendChild(el("p", "", pageText(report.note)));
       const list = el("ul", "");
       for (const c of report.collections || []) {
         list.appendChild(el("li", "",
@@ -2091,21 +2120,6 @@ export async function saveSettingsSection(secId, within) {
   return false;
 }
 
-/** The browser plugin's entry in /api/capabilities ({installed, enabled,
- *  active, ...}), or null when the list does not name it or could not be read.
- *  On null the caller falls back to the engine check, which reports its own
- *  failure. Never throws. */
-async function browserPluginEntry() {
-  try {
-    const r = await fetch("/api/capabilities", { headers: authHeaders() });
-    if (!r.ok) return null;
-    const data = await r.json();
-    return (data.plugins || []).find((p) => p && p.name === "browser") || null;
-  } catch {
-    return null;
-  }
-}
-
 /** The "Browser setup" box under Settings > Server & network: whether the configured
  *  browser engine can start a browser, the one-time download of the bundled
  *  browser when that is what is missing, and a switch to the bundled browser
@@ -2130,7 +2144,7 @@ export function buildBrowserSetupBox() {
   const refresh = async () => {
     if (downloading) return null;
     actions.replaceChildren();
-    const plugin = await browserPluginEntry();
+    const plugin = await pluginEntry("browser");
     if (plugin && !plugin.active) {
       statusLine.textContent = t(plugin.installed
         ? "browser.setup.pluginDisabled" : "browser.setup.pluginMissing");
@@ -2538,7 +2552,7 @@ export async function refreshSettingsPage() {
             sttStatus.textContent = t("settings.voice.ready", { model: data.model || "Whisper" });
             sttBtn.style.display = "none";
           } else {
-            const why = data.download_blocked || data.reason;
+            const why = pageText(data.download_blocked || data.reason);
             sttStatus.textContent = t("settings.voice.notDownloaded", { model: data.model || "Whisper" }) +
               (why ? " " + why : "");
             sttBtn.textContent = t("settings.voice.downloadNow");
@@ -2851,7 +2865,7 @@ export async function buildMediaSection(form, fields) {
     }
     const actions = el("div", "actions");
     const save = el("button", "btn-primary settings-save",
-      t("settings.save.section", { name: t("settings.media.sharedHead") }));
+      t("settings.media.saveShared"));
     save.type = "button";
     save.onclick = () => savingState(save, () => saveSettingsSection("media", box));
     actions.appendChild(save);
@@ -2879,7 +2893,7 @@ export async function buildMediaSection(form, fields) {
       _settingsControls.push(ctrl);
       const actions = el("div", "actions");
       const save = el("button", "btn-primary settings-save",
-        t("settings.save.section", { name: t("settings.media.experimentalHead") }));
+        t("settings.media.saveExperimental"));
       save.type = "button";
       save.onclick = () => savingState(save, () => saveSettingsSection("media", box));
       actions.appendChild(save);
@@ -3282,7 +3296,7 @@ export async function buildTtsSection(form) {
     //     setting stays usable instead of an empty, value-destroying dropdown;
     //   - a current value outside the list (hand-edited config, or a list that
     //     changed) -> keep it as an option so it displays and survives a save.
-    // "(inherit)" is offered whenever the field IS overridden, so a select-backed
+    // An empty option is offered whenever the field IS overridden, so a select-backed
     // override can be cleared from the GUI, not only through the API.
     const hasOptions = !!(f.options || []).length;
     const widget = (f.widget === "select" && !hasOptions) ? "text" : f.widget;
@@ -3293,7 +3307,7 @@ export async function buildTtsSection(form) {
       if (labels) labels.unshift(f.value);
     }
     if (options && f.is_override) {
-      options.unshift("");                   // buildSettingControl labels it "(inherit)"
+      options.unshift("");                   // optionText() words it
       if (labels) labels.unshift(t("settings.tts.inherit"));
     }
     const ctrl = buildSettingControl({
@@ -3578,7 +3592,7 @@ export async function buildPluginSettingsSections(form) {
       // the option list (hand-edited config) must stay selectable so it
       // survives a save, no options at all falls back to a text box rather
       // than an empty value-destroying dropdown, and an overridden field
-      // offers "(inherit)" so the override is clearable from the GUI.
+      // offers an empty option so the override is clearable from the GUI.
       const hasOptions = !!(f.options || []).length;
       const widget = (f.widget === "select" && !hasOptions) ? "text" : f.widget;
       let options = hasOptions ? [...f.options] : f.options;
@@ -3586,7 +3600,7 @@ export async function buildPluginSettingsSections(form) {
         options.unshift(f.value);
       }
       if (options && f.is_override) {
-        options.unshift("");                 // buildSettingControl labels it "(inherit)"
+        options.unshift("");                 // optionText() words it
       }
       const ctrl = buildSettingControl({
         key: f.key, widget, label: f.label, help: f.help,
@@ -3766,7 +3780,7 @@ export async function renderManagedComfyPanel(host, toggleFields) {
     update.type = "button";
     if (st.updatable === false) {
       update.disabled = true;
-      update.title = st.update_blocked_reason || t("settings.comfy.cannotUpdate");
+      update.title = pageText(st.update_blocked_reason) || t("settings.comfy.cannotUpdate");
     }
     actions.appendChild(update);
 
@@ -3810,7 +3824,7 @@ export async function renderManagedComfyPanel(host, toggleFields) {
     if (st.updatable === false) {
       // The blocking reason as TEXT, not only a hover title - a disabled button with
       // no visible explanation is exactly the opaque dead end this route exists to fix.
-      host.appendChild(el("div", "sub", st.update_blocked_reason));
+      host.appendChild(el("div", "sub", pageText(st.update_blocked_reason)));
     }
 
     if (st.torch_unfit) {
@@ -3879,18 +3893,18 @@ export async function renderManagedComfyPanel(host, toggleFields) {
         return;
       }
       const tail = [];
-      const end = await streamJob(jobId, (line) => {
+      const end = await streamJob(jobId, (line, raw) => {
         indicator.onLine();
         ulog.textContent += line + "\n";
         // Keep a short TAIL, not just the last line: update_managed_comfy's failure
         // messages are long sentences and the console wraps them, so the final line
         // alone is often a fragment ("...comfy setup'.") with the actual reason lost.
-        if (line && line.trim()) { tail.push(line.trim()); if (tail.length > 6) tail.shift(); }
+        keepReason(tail, raw);
         ulog.scrollTop = ulog.scrollHeight;
       });
       indicator.stop();
       const ok = !!(end && end.status === "done");
-      const reason = tail.join(" ").trim();
+      const reason = failureText(tail);
       if (!ok) {
         // Rule 5: update_managed_comfy distinguishes states a user MUST be able to
         // tell apart - rolled back cleanly, rolled back but the patch re-apply
@@ -4514,7 +4528,7 @@ function scanLineParts(page, may) {
     box.appendChild(label(el("summary", "", title), title));
     const inside = el("div");
     for (const e of entries) {
-      if (e.text) inside.appendChild(el("p", "", e.text));
+      if (e.text) inside.appendChild(el("p", "", checkText(e.text)));
       if (!e.names) continue;
       const list = el("ul");
       for (const name of e.names) list.appendChild(el("li", "", name));
@@ -4532,7 +4546,7 @@ function scanLineParts(page, may) {
 function renderDoctorCheck(check, may) {
   const box = el("div", "doctor-check");
   const head = el("div", "job-head");
-  head.appendChild(el("span", "job-name", check.label));
+  head.appendChild(el("span", "job-name", checkText(check.label)));
   const pill = el("span", "job-state " + (_DOCTOR_PILL[check.status] || ""),
                   _doctorWord(check.status));
   head.appendChild(pill);
@@ -4548,10 +4562,11 @@ function renderDoctorCheck(check, may) {
   // Its class gives a line the sign `localm doctor` prints for it (style.css). A check
   // with one line has its result in the pill alone.
   const sign = (f) => " doctor-line-" + (f.info ? "info" : f.status);
-  const words = (f) => (f.page ? f.page.text : f.note ? `${f.text} (${f.note})` : f.text);
+  const words = (f) => (f.page ? checkText(f.page.text || f.text)
+    : f.note ? `${checkText(f.text).replace(/\.$/, "")} (${checkText(f.note)})` : checkText(f.text));
   if (check.summary) {
-    box.appendChild(el("div", "sub" + (lead && findings.length > 1 ? sign(lead) : ""),
-      lead && lead.page ? words(lead) : check.summary));
+    const said = lead && (lead.page || check.summary.startsWith(lead.text)) ? words(lead) : checkText(check.summary);
+    box.appendChild(el("div", "sub" + (lead && findings.length > 1 ? sign(lead) : ""), said));
   }
   // The line in `summary` keeps its hints under it, wherever it stands in the list.
   for (const f of lead ? [lead, ...findings.filter((x) => x !== lead)] : findings) {
@@ -4563,7 +4578,7 @@ function renderDoctorCheck(check, may) {
       // Tells the fold-out of this line apart from the others, in every language.
       if (box.lastChild.tagName === "DETAILS") box.lastChild.dataset.line = f.text;
     }
-    else for (const h of f.hints || []) box.appendChild(el("div", "doctor-check-hint", h));
+    else for (const h of f.hints || []) box.appendChild(el("div", "doctor-check-hint", checkText(h)));
   }
   return box;
 }
@@ -4587,7 +4602,7 @@ const _DOCTOR_PARTS = {
       // is what the server sends - never a percentage invented here.
       return p.phase
         ? t("settings.diagnostics.runningPhase",
-            { phase: p.phase, done: p.done || 0, total: p.total || (body.covers || []).length })
+            { phase: checkText(p.phase), done: p.done || 0, total: p.total || (body.covers || []).length })
         : t("settings.diagnostics.runningGeneric");
     },
     finished(checks) {

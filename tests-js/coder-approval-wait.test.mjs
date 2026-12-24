@@ -13,7 +13,7 @@ function setup(extra = "") {
   runScript(window, `
     const feedEl = document.createElement("div");
     document.body.appendChild(feedEl);
-    window.__s = { info: { id: "sid1" }, feedEl, busy: true,
+    window.__s = { info: { id: "sid1", cwd: "/p" }, feedEl, busy: true,
       phaseStartedAt: Date.now() - 400000, lastEventAt: Date.now() - 340000,
       liveBody: null, liveText: "", liveReasoning: "", pendingCards: [],
       confirmCards: new Map(), closed: false };
@@ -89,7 +89,7 @@ test("a card appended while the feed is scrolled up is scrolled into view and fo
   const card = w.__s.feedEl.querySelector(".confirm-card");
   assert.equal(w.__revealed.length, 1);
   assert.ok(w.__revealed[0] === card);
-  assert.equal(w.document.activeElement, card.querySelector(".buttons button"));
+  assert.equal(w.document.activeElement, card);
 });
 
 test("typing in another card's feedback box is not interrupted by a new card", async () => {

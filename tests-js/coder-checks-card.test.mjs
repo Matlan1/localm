@@ -44,24 +44,28 @@ test("a session that cannot keep the answer offers no box and posts none", async
   assert.deepEqual(posts, [{ confirm_id: "c1", approved: true, remember: false }]);
 });
 
-test("the answer posts the box and titles the card", async () => {
+test("the answer posts the box and leaves a line that says it", async () => {
   const { window, posts } = app();
   const s = session();
   const card = window.buildConfirmCard(s, request());
+  const feed = window.document.createElement("div");
+  feed.append(card);
   const [run, skip] = card.querySelectorAll(".buttons button");
   skip.click();
   await tick(); await tick();
   assert.deepEqual(posts, [{ confirm_id: "c1", approved: false, remember: true }]);
-  assert.match(card.querySelector(".title").textContent, /checks will not run/);
+  assert.match(feed.querySelector(".answer > summary").textContent, /checks will not run/);
+  assert.match(feed.querySelector(".answer > .step-body").textContent, /npm test, eslint/);
   assert.ok(run.disabled);
 });
 
 test("a question that ended without an answer says so", () => {
   const { window } = app();
   const s = session();
-  const card = window.buildConfirmCard(s, request());
+  const feed = window.document.createElement("div");
+  feed.append(window.buildConfirmCard(s, request()));
   window.resolveConfirmCard(s, "c1", false, true);
-  assert.match(card.querySelector(".title").textContent, /No answer: the checks did not run/);
+  assert.match(feed.querySelector(".answer .note.warn").textContent, /No answer: the checks did not run/);
 });
 
 test("no button of the card takes the focus by itself", () => {
@@ -70,7 +74,7 @@ test("no button of the card takes the focus by itself", () => {
   const card = window.buildConfirmCard(s, request());
   window.document.body.appendChild(card);
   window.revealConfirmCard(s, card, true);
-  assert.equal(card.contains(window.document.activeElement), false);
+  assert.equal(window.document.activeElement, card);
 });
 
 test("the page says in its own words when the model is given the project notes", () => {

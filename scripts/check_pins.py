@@ -6,7 +6,8 @@ Rows: the four existing gates (llama.cpp, the lemonade ROCm build, ComfyUI, the
 AMD ROCm wheels) run as subprocesses, plus a gate for each pin that had none:
 koboldcpp, stable-diffusion.cpp, the ComfyUI-GGUF node, uv (installers and the
 Docker image must agree), the Linux CUDA build source, the ROCm CPU archive, the
-Linux CUDA runtime wheels, and the vendored browser libraries.
+Linux ROCm llama.cpp build, the Linux CUDA runtime wheels, and the vendored browser
+libraries.
 
 A pin is STALE once a newer upstream version has been available for longer than
 its tolerance. It reads upstream only (GitHub API, PyPI, npm): no clone, no
@@ -598,11 +599,13 @@ def _check_llama_asset_checksums(now):
         rocm_tag = _read_const(pins, r'^_ROCM_TAG = "([^"]+)"')
         cpu_tag = _read_const(pins, r'^_ROCM_CPU_TAG = "([^"]+)"')
         mac_tag = _read_const(pins, r'^_MACOS_X64_TAG = "([^"]+)"')
+        hip_tag = _read_const(pins, r'^_HIP_LINUX_TAG = "([^"]+)"')
         upstream = _read_const(pins, r'^_UPSTREAM_REPO = "([^"]+)"')
         table = _pinned_table(pins, _ASSET_TABLE_RE, "_PINNED_FALLBACK_SHA256")
         cuda_repo = _read_const(pins, r'^_CUDA_LINUX_REPO = "([^"]+)"')
         cuda_table = _pinned_table(pins, _CUDA_LINUX_TABLE_RE, "_CUDA_LINUX_PINNED_SHA256")
         sources = {(upstream, tag): {}, (upstream, cpu_tag): {}, (upstream, mac_tag): {},
+                   (upstream, hip_tag): {},
                    (_LEMONADE_REPO, rocm_tag): {}, (cuda_repo, tag): dict(cuda_table)}
         for asset, sha in table.items():
             if asset.startswith(f"llama-{rocm_tag}-"):
@@ -611,6 +614,8 @@ def _check_llama_asset_checksums(now):
                 sources[(upstream, cpu_tag)][asset] = sha
             elif asset.startswith(f"llama-{mac_tag}-"):
                 sources[(upstream, mac_tag)][asset] = sha
+            elif asset.startswith(f"llama-{hip_tag}-"):
+                sources[(upstream, hip_tag)][asset] = sha
             else:
                 sources[(upstream, tag)][asset] = sha
         wrong, missing, undigested, checked = [], [], [], 0
@@ -630,7 +635,7 @@ def _check_llama_asset_checksums(now):
                     wrong.append(asset)
     except FetchError as e:
         return _unknown(name, group, advancer, e)
-    pinned_label = f"{tag}, {cpu_tag}, {mac_tag}, {rocm_tag}"
+    pinned_label = f"{tag}, {cpu_tag}, {mac_tag}, {hip_tag}, {rocm_tag}"
     if undigested and not (wrong or missing):
         return _unknown(name, group, advancer,
                         FetchError(f"GitHub publishes no digest for {len(undigested)} pinned "
@@ -691,6 +696,51 @@ def _check_held(package: str, holders: tuple[str, ...]):
                    days=(now - stamp).days if stamp else None, advancer=advancer, group=group,
                    detail="; ".join(why) or "no longer held back by " + ", ".join(holders))
     return check
+
+
+_HIP_LINUX_NAME = "Linux ROCm llama.cpp build"
+# Days, as scripts/check_llama_pin.py's DEFAULT_MAX_AGE_DAYS.
+_HIP_LINUX_TOLERANCE_DAYS = 7
+
+
+def _check_hip_linux_source(now):
+    """The llama.cpp release the Linux hip backend installs against the newest release
+    that has a Linux ROCm archive, aged by the days between the two like the llama.cpp
+    pin. A newer release without such an archive does not count."""
+    name, group, advancer = _HIP_LINUX_NAME, "llama", "by hand: read hip_sdk.HIP_LINUX_CHIPS again"
+    pins, pinned = "localm/setup_llama/pins.py", ""
+    try:
+        pinned = _read_const(pins, r'^_HIP_LINUX_TAG = "([^"]+)"')
+        repo = _read_const(pins, r'^_UPSTREAM_REPO = "([^"]+)"')
+        releases = _get_json(f"https://api.github.com/repos/{repo}/releases?per_page=100")
+        if not isinstance(releases, list):
+            raise FetchError(f"{repo}: unexpected releases response shape")
+    except FetchError as e:
+        return _unknown(name, group, advancer, e, pinned)
+    newer = []
+    for rel in releases:
+        if not isinstance(rel, dict) or rel.get("draft"):
+            continue
+        tag, date = str(rel.get("tag_name") or ""), _parse_date(rel.get("published_at"))
+        if (date is not None and re.fullmatch(r"b\d+", tag) and int(tag[1:]) > int(pinned[1:])
+                and any("bin-ubuntu-rocm" in str(a.get("name")) for a in rel.get("assets") or [])):
+            newer.append((int(tag[1:]), tag, date))
+    row = Row(name=name, status=CURRENT, pinned=pinned, latest=pinned, days=0,
+              tolerance=_HIP_LINUX_TOLERANCE_DAYS, advancer=advancer, group=group,
+              detail=f"no newer one among the {len(releases)} newest releases has a Linux ROCm archive")
+    if newer:
+        _n, row.latest, date = max(newer)
+        try:
+            own = _parse_date(_get_json(
+                f"https://api.github.com/repos/{repo}/releases/tags/{pinned}").get("published_at"))
+        except FetchError as e:
+            return _unknown(name, group, advancer, e, pinned)
+        if own is None:
+            return _unknown(name, group, advancer, FetchError("release date unreadable"), pinned)
+        row.days = max((date - own).days, 0)
+        row.status = STALE if row.days > _HIP_LINUX_TOLERANCE_DAYS else BEHIND
+        row.detail = f"{len(newer)} newer release(s) have a Linux ROCm archive"
+    return row
 
 
 _CUDA_RUNTIME_RE = re.compile(r'^_CUDA_RUNTIME_PIN = \{(.*?)^\}', re.MULTILINE | re.DOTALL)
@@ -769,6 +819,8 @@ _VENDORED = (
      r"Highlight\.js v(\d+\.\d+\.\d+)", ("gh", "highlightjs/highlight.js"), SECURITY_TOLERANCE_DAYS),
     ("KaTeX", "localm/plugins/gui/static/vendor/katex.min.js", r'version:"(\d+\.\d+\.\d+)"',
      ("gh", "KaTeX/KaTeX"), SECURITY_TOLERANCE_DAYS),
+    ("Swagger UI", "localm/plugins/gui/static/vendor/swagger-ui-bundle.js",
+     r'PACKAGE_VERSION:"(\d+\.\d+\.\d+)"', ("gh", "swagger-api/swagger-ui"), SECURITY_TOLERANCE_DAYS),
     ("kokoro-js", "localm/plugins/builtin/tts/static/vendor/NOTICE.md",
      r"\| `kokoro-js` \| ([0-9.]+) \|", ("npm", "kokoro-js"), SLOW_TOLERANCE_DAYS),
     ("transformers.js", "localm/plugins/builtin/tts/static/vendor/NOTICE.md",
@@ -1185,10 +1237,7 @@ def _check_kokoro_pin(now):
 # A pin that is stale for a known reason no automation can fix is reported as BLOCKED, with
 # the reason, until the expiry date; after it the row reads STALE again and has to be
 # decided afresh. name -> (expiry ISO date, reason).
-ACCEPTED_BLOCKERS: dict[str, tuple[str, str]] = {
-    "vendored marked": ("2026-12-31", "marked 16 and later no longer ships the file the page "
-                        "loads, so moving past 15.x needs a code change in the GUI"),
-}
+ACCEPTED_BLOCKERS: dict[str, tuple[str, str]] = {}
 
 
 def apply_blockers(rows: list[Row], now: _dt.datetime,
@@ -1249,6 +1298,8 @@ def build_registry() -> list[PinSpec]:
         PinSpec("Docker base image", "tooling", "its bump script (review PR)", _check_docker_base),
         PinSpec("llama.cpp asset checksums", "llama", "its bump script (llama, rocm)", _check_llama_asset_checksums),
         PinSpec("Linux CUDA build source", "cuda", "rides the llama.cpp pin", _check_cuda_linux_source),
+        PinSpec(_HIP_LINUX_NAME, "llama", "by hand: read hip_sdk.HIP_LINUX_CHIPS again",
+                _check_hip_linux_source),
         PinSpec("ROCm CPU archive", "rocm", "rides the ROCm pin", _check_rocm_cpu_asset),
         PinSpec("Linux CUDA runtime wheels", "cuda", "its bump script (review PR)", _check_cuda_runtime_wheels),
         PinSpec("torch (uv.lock)", "tooling", "by hand (dependabot ignores torch)", _check_torch_lock),

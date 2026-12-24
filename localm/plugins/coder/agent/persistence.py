@@ -93,6 +93,10 @@ class _PersistenceMixin:
     _activated_tools: frozenset
     _activated_lock: threading.Lock
 
+    def _created_files(self) -> list[str]:
+        """The paths of the files this session created that are still there."""
+        return [f["path"] for f in self.changed_files() if f.get("created") and f.get("exists")]
+
     def changed_files(self) -> list[dict]:
         """
         Files this session has written, with change counts.
@@ -655,7 +659,8 @@ class _PersistenceMixin:
         p = self._checkpoint_path
         try:
             p.parent.mkdir(parents=True, exist_ok=True)
-            atomic_write(p, json.dumps(data, indent=2, ensure_ascii=False))
+            # ASCII: a file name that is not valid Unicode is kept as it is.
+            atomic_write(p, json.dumps(data, indent=2))
         except Exception:
             logger.warning("save_checkpoint: failed to persist %s", p, exc_info=True)
             return False

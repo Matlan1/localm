@@ -247,11 +247,12 @@ def test_a_parent_reads_how_its_background_sub_agent_ended(tmp_path, monkeypatch
     assert parent._delegated[0].status == {FINISHED: "ok", NOT_FINISHED: "error"}.get(end, TESTS_FAIL)
 
 
-@pytest.mark.parametrize("end, status, ok, done", [
-    (FINISHED, "ok", True, "1/1 child(ren) finished; "),
-    (TESTS_FAIL, "tests fail", True, "0/1 child(ren) finished, 1 with failing tests; "),
-    (NOT_FINISHED, "error", False, "0/1 child(ren) finished; ")])
-def test_a_parent_reads_how_its_parallel_sub_agent_ended(tmp_path, end, status, ok, done):
+@pytest.mark.parametrize("end, status, ok, done, why", [
+    (FINISHED, "ok", True, "1/1 child(ren) finished; ", {"code": "agents_finished", "n": 1, "of": 1}),
+    (TESTS_FAIL, "tests fail", True, "0/1 child(ren) finished, 1 with failing tests; ",
+     {"code": "agents_tests_fail", "n": 1, "of": 1, "red": 1}),
+    (NOT_FINISHED, "error", False, "0/1 child(ren) finished; ", {"code": "agents_finished", "n": 0, "of": 1})])
+def test_a_parent_reads_how_its_parallel_sub_agent_ended(tmp_path, end, status, ok, done, why):
     repo = _files(tmp_path / "repo", end)
     for command in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "start"]):
         subprocess.run(["git", "-c", "user.name=x", "-c", "user.email=x@x", *command], cwd=repo, check=True,
@@ -261,7 +262,7 @@ def test_a_parent_reads_how_its_parallel_sub_agent_ended(tmp_path, end, status, 
     result = parallel.tool_dispatch_parallel(
         repo, tasks=[{"name": "kid", "task": _TASK}], max_turns=_limit(end) + 1, _parent_agent=parent)
     assert f"=== kid [{status}] ===" in result.output and result.ok is ok, result.output
-    assert done in result.summary
+    assert done in result.summary and result.why == why
     assert ("To take one of these" in result.output) == (end == FINISHED)
 
 
@@ -278,5 +279,9 @@ def test_a_session_reports_the_end_next_to_ok(home, tmp_path, monkeypatch, end):
         while session.last_result is None and time.monotonic() < deadline:
             time.sleep(0.05)
         assert (session.last_result["end"], session.last_result["ok"]) == (end, end == FINISHED)
+        said = session.last_result["tests"]
+        assert (said["passed"], [red["tests"] for red in said["red"]]) == (
+            (True, []) if end == FINISHED else (False, [["test_add"]]))
+        json.dumps(session.last_result)
     finally:
         session.close()

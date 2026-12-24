@@ -52,7 +52,7 @@ async function until(check, what) {
  *  *order* is the saved choice, *keys* maps a service id to its key state. */
 async function app({ order = [], keys = {}, canChange = true, netMode = "allow", netOff = false,
                      ownAddress = "", keyAnswer = () => jsonResp({ ok: true, reason: "" }),
-                     listStatus = 200, rounds = [] } = {}) {
+                     listStatus = 200, webPlugin = null, rounds = [] } = {}) {
   const calls = [];
   const server = { order, keys: { ...keys }, ownAddress, listStatus };
   const answer = () => {
@@ -91,6 +91,7 @@ async function app({ order = [], keys = {}, canChange = true, netMode = "allow",
       return jsonResp({});
     }
     if (path === "/v1/config") return jsonResp({ net_mode: netMode });
+    if (path === "/api/capabilities" && webPlugin) return jsonResp({ plugins: [{ name: "web", ...webPlugin }] });
     if (path === "/api/web/lookups") return lookupsResponse(body, impl);
     if (path === "/api/web/retrieve") return jsonResp(bundleOf(body.query, ROWS));
     return jsonResp({});
@@ -198,6 +199,24 @@ test("Settings: the value is there before the rows, and stays when the list cann
   assert.deepEqual([...ctrl.read()], ["you", "exa"]);
   assert.equal(a.rows(ctrl.node).length, 0);
 });
+
+for (const [plugin, words] of [
+  [{ installed: false, active: false }, /needs the Web plugin, which is not installed/],
+  [{ installed: true, active: false }, /needs the Web plugin, which is turned off/],
+]) {
+  test(`Settings: with the web plugin ${plugin.installed ? "off" : "not installed"} the list names it and opens its page`, async () => {
+    const a = await app({ listStatus: 404, webPlugin: plugin });
+    const ctrl = a.window.buildSettingControl(field([]));
+    a.doc.body.appendChild(ctrl.node);
+    await until(() => words.test(ctrl.node.textContent), "the plugin's name");
+    assert.doesNotMatch(ctrl.node.textContent, /Try again/);
+    const shown = [];
+    a.window.showView = (view) => shown.push(view);
+    const open = [...ctrl.node.querySelectorAll("button")].find((b) => b.textContent === "Open the Plugins page");
+    open.onclick();
+    assert.deepEqual(shown, ["plugins"]);
+  });
+}
 
 test("a service that needs a key is not ticked without one, and its key field opens", async () => {
   const a = await app({ order: ["parallel"] });
@@ -655,6 +674,8 @@ test("coder: the list from the question is saved and the search approved", async
     type: "confirm_request", confirm_id: "c1", tool: "web_search", args: { query: "q" }, diff: null, exact: true,
     search_offer: { choice_needed: true, wikipedia: true, services: ALL().slice(0, 4) },
   });
+  const feed = a.window.document.createElement("div");
+  feed.append(card);
   a.press("Choose services", card);
   await a.listShown();
   a.part("parallel", "tick").click();
@@ -667,7 +688,7 @@ test("coder: the list from the question is saved and the search approved", async
   await until(() => posted.length, "the answer");
   assert.deepEqual(a.patches(), [{ web_search_services: ["keenable", "exa", "you", "wikipedia"] }]);
   assert.deepEqual(posted, [{ confirm_id: "c1", approved: true, always_allow: false, search_choice: "all" }]);
-  assert.match(a.said(card)[0], /go to Keenable\. If it does not answer: Exa or You\.com, last Wikipedia\./);
+  assert.match(a.said(feed.querySelector(".answer"))[0], /go to Keenable\. If it does not answer: Exa or You\.com, last Wikipedia\./);
 });
 
 test("coder: the list closed while it is being saved approves nothing", async () => {
@@ -692,9 +713,8 @@ test("coder: the list closed while it is being saved approves nothing", async ()
 
 test("coder: a search that failed at the own server offers the list", async () => {
   const a = await app({ order: ["exa"], ownAddress: "http://192.168.1.10:8080" });
-  const card = a.window.buildToolCard({ tool: "web_search", args: { query: "q" } });
-  card.dataset.callId = "k1";
-  a.window.handleCoderEvent({ info: { id: "s1" }, busy: true, confirmCards: new Map(), pendingCards: [card] },
+  const card = a.window.document.createElement("div");
+  a.window.handleCoderEvent({ info: { id: "s1" }, busy: true, confirmCards: new Map(), pendingCards: [], feedEl: card },
     { type: "tool_result", tool: "web_search", call_id: "k1", ok: false, summary: "ERROR", output: "x" });
   await tick(60);
   assert.deepEqual([...card.querySelectorAll(".search-offer button")].map((b) => b.textContent), ["Choose services"]);
@@ -702,9 +722,8 @@ test("coder: a search that failed at the own server offers the list", async () =
 
 test("coder: a search's result says who was busy and offers help, a reason never as markup", async () => {
   const a = await app({ order: ["parallel"] });
-  const card = a.window.buildToolCard({ tool: "web_search", args: { query: "q" }, call_id: "k1" });
-  card.dataset.callId = "k1";
-  const s = { info: { id: "s1" }, busy: true, confirmCards: new Map(), pendingCards: [card] };
+  const card = a.window.document.createElement("div");
+  const s = { info: { id: "s1" }, busy: true, confirmCards: new Map(), pendingCards: [], feedEl: card };
   a.window.handleCoderEvent(s, { type: "tool_result", tool: "web_search", call_id: "k1", ok: false,
     summary: "ERROR", output: "", notice: { ...BUSY, text: "<img src=x>", asked: [gone("parallel", "<b>P</b>", "bad_key")] } });
   await tick(60);

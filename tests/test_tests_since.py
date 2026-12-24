@@ -401,7 +401,8 @@ def test_a_narrowed_selection_is_no_release_matrix(tmp_path, monkeypatch, result
     since = tmp_path / "since.json"
     since.write_text(json.dumps(result), encoding="utf-8")
     jobs = [arg for name in policy.JOBS for arg in ("--result", f"{name}=success")]
-    assert policy.main(["--full-ci", "false", *jobs, "--mutation-modules", "[]",
+    scope = json.dumps({job: {"ubuntu-latest": "run"} for job in policy.SCOPED})
+    assert policy.main(["--full-ci", "false", *jobs, "--scope", scope, "--mutation-modules", "[]",
                         "--since", str(since), "--version", "1.2.3", "--files", "VERSION"]) == code
 
 
@@ -431,7 +432,7 @@ def test_a_shard_leaves_out_what_passed_on_its_system(tmp_path, monkeypatch, pla
                                 "done": {"ubuntu-latest": ["tests/test_version.py::a"]}}), encoding="utf-8")
     ran = []
     monkeypatch.setattr(rat.sys, "platform", platform)
-    monkeypatch.setattr(rat, "_run_pytest", lambda args, inline: ran.append(inline) or 0)
+    monkeypatch.setattr(rat, "_run_pytest", lambda given, args: ran.append(args) or 0)
     monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
     assert rat.run_shard(plan, 1, tmp_path / "out", []) == 0
     skip = ran[0][ran[0].index("--shard-skip") + 1] if "--shard-skip" in ran[0] else None

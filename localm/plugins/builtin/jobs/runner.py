@@ -792,7 +792,8 @@ def _run_memory(job: Job, *, engine=None) -> str:
         return ("memory synthesis stopped: a chat request was waiting for the model. "
                 "It will run again at the next scheduled time.")
     if result.get("status") == "skipped":
-        raise _Skipped(f"memory synthesis skipped ({result.get('reason')})")
+        raise _Skipped(result.get("warning")
+                       or f"memory synthesis skipped ({result.get('reason')})")
     if result.get("status") == "error":
         raise JobError("Memory synthesis failed: "
                        + memory._model_failed_detail(result))
@@ -802,6 +803,8 @@ def _run_memory(job: Job, *, engine=None) -> str:
     pending = result.get("pending", result.get("proposed", 0))
     suffix = ("\n%d suggested correction(s) to your saved facts await review in the "
               "memory panel" % pending) if pending else ""
+    if result.get("warning"):
+        suffix += "\n" + result["warning"]
     facts = result.get("facts") or []
     if not facts:
         return "memory synthesis: no new durable facts found" + suffix
@@ -1070,6 +1073,19 @@ def _payer(job: Job):
     return OWNER if _created_by_owner(job) else Payer(job.owner)
 
 
+def coder_mode(job: Job, cwd):
+    """The session mode a coder run of *job* in *cwd* has: today's unattended mode, or
+    the one the job was set up in when that is more private."""
+    from localm.audit import SessionMode, effective_unattended_mode, most_private, parse_mode
+    mode = effective_unattended_mode("coder", cwd=cwd)
+    if job.session_mode is None:
+        return mode
+    try:
+        return most_private(mode, parse_mode(str(job.session_mode)))
+    except ValueError:
+        return SessionMode.PRIVACY
+
+
 def reviewer_key_source(job: Job, changes: Optional[dict] = None) -> Optional[str]:
     """Whose key *job*'s review spends: "own", "saved", "env" (owner's) or None."""
     changes = changes or {}
@@ -1211,7 +1227,6 @@ def _run_coder(job: Job, *, engine=None) -> str:
     The agent always talks to an OpenAI-compatible HTTP endpoint, so a job run
     needs a localm server (``self_url``) reachable; without one this raises and
     the run is recorded as an error (never crashing the tick)."""
-    from localm.audit import effective_unattended_mode
     from localm.plugins.builtin.jobs.store import cwd_unc_error
 
     # AUTHORITATIVE check, re-validated at RUN time and not only at the write: a row
@@ -1258,7 +1273,7 @@ def _run_coder(job: Job, *, engine=None) -> str:
     _bad_mode = _project_mode_error(cwd)
     if _bad_mode:
         raise JobError(_bad_mode)
-    mode = effective_unattended_mode("coder", cwd=cwd)
+    mode = coder_mode(job, cwd)
 
     # Safe-by-default: an unattended scheduled run has nobody to approve a destructive
     # tool, so it runs RESTRICTED (read plus confined edit, no run_shell, no network,

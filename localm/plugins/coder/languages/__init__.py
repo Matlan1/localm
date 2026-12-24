@@ -1,0 +1,109 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""The programming languages the coder knows, one entry each.
+
+The coder reads a language's endings, project files, version program, grammar,
+declaration patterns and folders from its entry, and what it knows about the
+programs that test and check code from ``testtools.py`` and ``linters.py``. The
+package imports nothing else from localm.
+"""
+
+from __future__ import annotations
+
+from . import c_family, dotnet, go, javascript, jvm, partly, python, rust
+from .linters import LINTERS
+from .spec import USES, Language, Lexer, Linter, TestTool
+from .testtools import STARTED, TYPED
+
+__all__ = ["ALL", "KNOWN", "LINTERS", "STARTED", "TEST_TOOLS", "USES", "Language", "Lexer",
+           "Linter", "TestTool", "aliases", "build_files", "by_ending",
+           "endings", "folders", "grammar_names", "grammars", "helping_files", "lexers", "module_roots",
+           "tools_of"]
+
+# Every entry.
+ALL: tuple[Language, ...] = (
+    *python.LANGUAGES, *jvm.LANGUAGES, *c_family.LANGUAGES, *dotnet.LANGUAGES,
+    *javascript.LANGUAGES, *go.LANGUAGES, *rust.LANGUAGES, *partly.LANGUAGES)
+# The languages a project can have.
+KNOWN: tuple[Language, ...] = tuple(lang for lang in ALL if not lang.partly)
+# Every program that runs tests.
+TEST_TOOLS: tuple[TestTool, ...] = (*STARTED, *TYPED)
+
+# Folders of version control, editors and build output, on top of each language's own.
+_COMMON_FOLDERS = (".git", ".hg", ".svn", "dist", "build", ".dist", ".idea", ".vscode")
+_FOLDERS_LEFT_OUT = {
+    "map": (),
+    # Searched for test files and for files a run may have changed.
+    "session_tests": (".hg", ".svn", ".ruff_cache", ".next", ".nuxt", ".dist", ".env", ".eggs",
+                      "*.egg-info", ".idea", ".vscode"),
+    # Hidden folders are skipped by that search itself.
+    "python_files": (*(f for f in _COMMON_FOLDERS if f.startswith(".")), ".mypy_cache",
+                     ".ruff_cache", ".pytest_cache", ".venv", ".env", ".tox", ".eggs",
+                     "*.egg-info", ".next", ".nuxt"),
+}
+
+
+def by_ending(use: str) -> dict[str, str]:
+    """Ending -> language name for every ending *use* (``spec.USES``) knows."""
+    if use not in USES:
+        raise ValueError(f"unknown use {use!r}")
+    return {ending: lang.name for lang in ALL for ending in lang.used_in(use)}
+
+
+def endings(use: str, family: str = "") -> tuple[str, ...]:
+    """The endings *use* knows, only those of one test family with *family*."""
+    return tuple(e for lang in ALL if not family or lang.test_family == family
+                 for e in lang.used_in(use))
+
+
+def aliases() -> dict[str, str]:
+    """Other name -> canonical name of every language a project can have."""
+    return {alias: lang.name for lang in KNOWN for alias in lang.aliases}
+
+
+def build_files() -> tuple[frozenset[str], tuple[str, ...]]:
+    """The names and the endings of the files that show a project's languages."""
+    return (frozenset(f for lang in ALL for f in (*lang.project_files, *lang.helping_files)),
+            tuple(dict.fromkeys(e for lang in ALL for e in lang.project_endings)))
+
+
+def helping_files() -> frozenset[str]:
+    """Build files that refine a project's languages and make no project."""
+    return frozenset(f for lang in ALL for f in lang.helping_files)
+
+
+def module_roots() -> dict[str, tuple[str, ...]]:
+    """Build file of a module -> the files that mark its build's root."""
+    return {name: roots for lang in ALL for name, roots in lang.module_of.items()}
+
+
+def grammars() -> dict[str, tuple[str, str]]:
+    """Ending -> (tree-sitter grammar, language name)."""
+    return {e: (lang.grammars.get(e, lang.grammar), lang.name)
+            for lang in ALL for e in lang.used_in("syntax")}
+
+
+def grammar_names() -> dict[str, str]:
+    """Tree-sitter grammar -> how a note calls it."""
+    return {g: lang.grammar_shown.get(g, lang.shown)
+            for lang in ALL for g in (lang.grammar, *lang.grammars.values()) if g}
+
+
+def lexers() -> dict[str, Lexer]:
+    """Ending -> how the cut-off check reads it."""
+    return {e: lexer for lang in ALL for e in lang.used_in("cut_off")
+            if (lexer := lang.lexers.get(e, lang.lexer)) is not None}
+
+
+def folders(use: str = "map", *more: str) -> frozenset[str]:
+    """The folders the search *use* skips: those of version control, editors,
+    installed packages and build output, less what that search leaves out,
+    plus *more*."""
+    left_out = _FOLDERS_LEFT_OUT[use]
+    return frozenset(f for f in (*_COMMON_FOLDERS, *(f for lang in ALL for f in lang.folders))
+                     if f not in left_out) | frozenset(more)
+
+
+def tools_of(language: str) -> tuple[str, ...]:
+    """The names of the test tools of a language a project can have, the one
+    asked first in front; empty for any other."""
+    return next((lang.test_tools for lang in KNOWN if lang.name == language), ())

@@ -5,7 +5,7 @@
 // --- ES module imports ---
 import { clearRecentGuiErrors, dismissRecentGuiError, onRecentGuiErrorsChange, recentGuiErrors } from "../app/client-log.js";
 import { pickDirectory } from "../app/picker.js";
-import { $, GIB, askAndConvert, authHeaders, cancelJob, confirmDanger, confirmDangerAsync, copyTextWithFeedback, downloadRate, el, fmtBytes, fmtDuration, okToQuit, openModal, promptText, readSSE, renderMarkdown, showInlineError, streamJob, toast, setBusy, whileBusy } from "../app/helpers.js";
+import { $, GIB, askAndConvert, authHeaders, cancelJob, confirmDanger, confirmDangerAsync, copyTextWithFeedback, downloadRate, el, fmtBytes, fmtDuration, keepReason, okToQuit, openModal, promptText, readSSE, renderMarkdown, showInlineError, streamJob, toast, setBusy, whileBusy } from "../app/helpers.js";
 import { initModelRemoval, keepTicks, openRemoveWindow, refreshOffList, removalTick } from "./models-remove.js";
 import { onLanguageReload, t, tn } from "../app/i18n.js";
 import { onServerUnreachable } from "../app/init.js";
@@ -15,6 +15,8 @@ import { fitTable } from "../app/table-fit.js";
 import { refreshModels, scanMarkShown, setScanMarkSettings, showKeyGate, switchModel, toastLoadFailure, toastLoadResult } from "../app/models-sidebar.js";
 import { deleteInterrupted, findInterrupted, interruptedState, loadInterrupted, onInterruptedChange, renderInterrupted, setResumeHandler, startResume } from "../app/interrupted-pulls.js";
 import { PLAIN_RELOAD_KEYS, backendOverrideNote, caps, capsLoaded, refreshBackendInfo, refreshPerfEstimate, reloadWithToasts } from "../app/settings-perf.js";
+import { failureText, mayDo, pageText, partsText, updateText } from "../app/remedies.js";
+import { onSetupCard, setupCardUpdateLine } from "../app/setup-card.js";
 
 /* ================================================================ */
 /*  Models page                                                      */
@@ -961,7 +963,7 @@ export async function installModelPackages(name, btn) {
       await readSSE(stream, (payload) => {
         let ev;
         try { ev = JSON.parse(payload); } catch { return; }
-        if (ev.type === "log" && ev.line) btn.title = ev.line;
+        if (ev.type === "log" && ev.line) btn.title = pageText(ev.line);
         if (ev.type === "end") end = ev;
       });
     }
@@ -2693,6 +2695,15 @@ document.addEventListener("localm:language", () => {
   }
 });
 
+/** The line about the graphics card below an update that is offered. */
+function _drawUpdateCardLine() {
+  $("update-card-line")?.remove();
+  const line = el("div", "sub", setupCardUpdateLine());
+  line.id = "update-card-line";
+  if (line.textContent && $("update-apply")?.hidden === false) $("update-status")?.after(line);
+}
+for (const again of [onSetupCard, onLanguageReload]) again(() => { _drawUpdateCardLine(); _renderVersionInfo(); });
+
 // Updates: a check-only auto-surface (a throttled startup check in app.js calls
 // __localmUpdateCheck) plus an explicit "Update now". The apply runs only on
 // that click; the server rolls back and reports on failure.
@@ -2707,7 +2718,7 @@ export async function updateCheck() {
     const d = await r.json().catch(() => ({}));
     if (out) out.hidden = false;
     if (!r.ok) throw new Error(d.detail || r.statusText);
-    if (d.error) { showInlineError(out, t("settings.update.checkFailed", { message: d.error })); return; }
+    if (d.error) { showInlineError(out, t("settings.update.checkFailed", { message: updateText(d.error) })); return; }
     if (!d.available) { if (out) out.textContent = t("settings.update.notConfigured"); return; }
     if (d.newer && d.asset && d.asset.id) {
       if (out) out.textContent = t("settings.update.available",
@@ -2732,8 +2743,9 @@ export async function updateCheck() {
     }
   } catch (e) {
     if (out) out.hidden = false;
-    showInlineError(out, t("settings.update.checkFailed", { message: e.message }));
+    showInlineError(out, t("settings.update.checkFailed", { message: updateText(e.message) }));
   } finally {
+    _drawUpdateCardLine();
     setBusy(checkBtn, false);
   }
 }
@@ -2764,7 +2776,7 @@ function _overlayAfterUpdate(d, before) {
 // The server names the other processes of LocaLM an update restarts or ends; the same
 // request again is the agreement to that.
 async function _agreeToProcesses(d, out) {
-  const ok = await confirmDangerAsync(t("settings.update.processesTitle"), d.error || "",
+  const ok = await confirmDangerAsync(t("settings.update.processesTitle"), updateText(d.error),
     t("settings.update.processesConfirm"));
   if (!ok && out) out.textContent = t("settings.update.notInstalled");
   return ok;
@@ -2794,11 +2806,11 @@ export async function updateApply() {
       if (btn) btn.hidden = true;
       _overlayAfterUpdate(d, before);
     } else if (d.error) {
-      showInlineError(out, t("settings.update.failedRolledBack", { error: d.error }));
+      showInlineError(out, t("settings.update.failedRolledBack", { error: updateText(d.error) }));
     } else {
-      if (out) out.textContent = d.reason || t("settings.update.nothingToApply");
+      if (out) out.textContent = updateText(d.reason) || t("settings.update.nothingToApply");
     }
-  } catch (e) { showInlineError(out, t("settings.update.applyFailed", { message: e.message })); }
+  } catch (e) { showInlineError(out, t("settings.update.applyFailed", { message: updateText(e.message) })); }
   finally { if (btn) btn.disabled = false; }
 }
 if ($("update-check")) $("update-check").onclick = updateCheck;
@@ -2824,8 +2836,9 @@ function _renderVersionInfo() {
   if (!rel) { info.textContent = ""; return; }
   const lines = [];
   if (rel.published_at) lines.push(t("settings.update.versionPublished", { date: String(rel.published_at).slice(0, 10) }));
-  if (!rel.installable) lines.push(t("settings.update.versionNotInstallable", { reason: rel.reason || "" }));
-  for (const w of rel.warnings || []) lines.push(w);
+  if (!rel.installable) lines.push(t("settings.update.versionNotInstallable", { reason: updateText(rel.reason) }));
+  for (const w of rel.warnings || []) lines.push(updateText(w));
+  if (rel.installable && rel.direction !== "older" && setupCardUpdateLine()) lines.push(setupCardUpdateLine());
   info.textContent = lines.join(" · ");
 }
 
@@ -2839,7 +2852,7 @@ export async function updateListVersions() {
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(d.detail || r.statusText);
     if (!d.available) { if (out) out.textContent = t("settings.update.notConfigured"); return; }
-    if (d.error) { showInlineError(out, t("settings.update.versionsFailed", { message: d.error })); return; }
+    if (d.error) { showInlineError(out, t("settings.update.versionsFailed", { message: updateText(d.error) })); return; }
     _updateReleases = Array.isArray(d.releases) ? d.releases : [];
     _updateCurrent = d.current || "";
     if (!_updateReleases.length) {
@@ -2866,7 +2879,7 @@ export async function updateListVersions() {
     _renderVersionInfo();
   } catch (e) {
     if (out) out.hidden = false;
-    showInlineError(out, t("settings.update.versionsFailed", { message: e.message }));
+    showInlineError(out, t("settings.update.versionsFailed", { message: updateText(e.message) }));
   } finally {
     if (btn) btn.disabled = false;
   }
@@ -2887,10 +2900,10 @@ async function _postSelectedVersion(rel, extra) {
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(d.detail || r.statusText);
     if (d.needs_confirmation === "unverified" && !extra.allow_unverified) {
-      if (out) out.textContent = t("settings.update.unverifiedStatus", { version: rel.version, reason: d.reason || "" });
+      if (out) out.textContent = t("settings.update.unverifiedStatus", { version: rel.version, reason: updateText(d.reason) });
       const ok = await confirmDangerAsync(
         t("settings.update.unverifiedTitle", { version: rel.version }),
-        t("settings.update.unverifiedBody", { reason: d.reason || "" }),
+        t("settings.update.unverifiedBody", { reason: updateText(d.reason).replace(/\.$/, "") }),
         t("settings.update.unverifiedConfirm"));
       if (!ok) { if (out) out.textContent = t("settings.update.notInstalled"); return; }
       return await _postSelectedVersion(rel, { allow_unverified: true, sha256: d.sha256 });
@@ -2911,12 +2924,12 @@ async function _postSelectedVersion(rel, extra) {
       if (btn) btn.hidden = true;
       _overlayAfterUpdate(d, before);
     } else if (d.error) {
-      showInlineError(out, t("settings.update.failedRolledBack", { error: d.error }));
+      showInlineError(out, t("settings.update.failedRolledBack", { error: updateText(d.error) }));
     } else {
-      if (out) out.textContent = d.reason || t("settings.update.nothingToApply");
+      if (out) out.textContent = updateText(d.reason) || t("settings.update.nothingToApply");
     }
   } catch (e) {
-    showInlineError(out, t("settings.update.applyFailed", { message: e.message }));
+    showInlineError(out, t("settings.update.applyFailed", { message: updateText(e.message) }));
   } finally {
     if (btn) btn.disabled = false;
   }
@@ -2979,10 +2992,10 @@ async function _postRollback(out, extra) {
   if (!r.ok) throw new Error(d.detail || r.statusText);
   if (d.needs_confirmation === "unverified" && !extra.allow_unverified) {
     const version = d.version || "";
-    if (out) out.textContent = t("settings.update.unverifiedStatus", { version, reason: d.reason || "" });
+    if (out) out.textContent = t("settings.update.unverifiedStatus", { version, reason: updateText(d.reason) });
     const ok = await confirmDangerAsync(
       t("settings.update.unverifiedTitle", { version }),
-      t("settings.update.unverifiedBody", { reason: d.reason || "" }),
+      t("settings.update.unverifiedBody", { reason: updateText(d.reason).replace(/\.$/, "") }),
       t("settings.update.unverifiedConfirm"));
     if (!ok) { if (out) out.textContent = t("settings.update.notInstalled"); return null; }
     return await _postRollback(out, { allow_unverified: true, sha256: d.sha256 });
@@ -3016,7 +3029,7 @@ export async function updateRollback() {
         if (btn) btn.hidden = true;
         if (window.onServerUnreachable) setTimeout(() => onServerUnreachable(), 800);
       } catch (e) {
-        showInlineError(out, t("settings.rollback.failed", { message: e.message }));
+        showInlineError(out, t("settings.rollback.failed", { message: updateText(e.message) }));
         if (btn) btn.disabled = false;
       }
     });
@@ -3078,7 +3091,8 @@ export async function updatePartsCheck() {
     const d = await r.json().catch(() => ({}));
     const steps = (r.ok && d.last_steps) || [];
     const differs = r.ok && d.consistent === false;
-    if (!differs && !steps.length) { block.hidden = true; return; }
+    const kept = r.ok && d.runtime_to_update;
+    if (!differs && !steps.length && !kept) { block.hidden = true; return; }
     block.hidden = false;
     const item = (text) => {
       const li = document.createElement("li");
@@ -3088,15 +3102,37 @@ export async function updatePartsCheck() {
     for (const id of ["update-parts-help", "update-repair-actions"]) {
       if ($(id)) $(id).hidden = !differs;
     }
-    if (list) list.replaceChildren(...(differs ? d.problems || [] : []).map(item));
-    if ($("update-parts-steps-head")) $("update-parts-steps-head").hidden = !steps.length;
-    if ($("update-parts-steps")) $("update-parts-steps").replaceChildren(...steps.map((s) => item(s.note)));
+    if (list) list.replaceChildren(...(differs ? d.problems || [] : []).map((p) => item(partsText(p))));
+    const notes = steps.map((s) => partsText(s.note));
+    const away = kept && t("said.runtimeCardAway", { backend: kept.backend, name: kept.build });
+    if (away && !notes.some((note) => note.includes(away))) notes.push(`${away} ${t("said.runtimeCardBack")}`);
+    if ($("update-parts-steps-head")) $("update-parts-steps-head").hidden = !notes.length;
+    if ($("update-parts-steps")) $("update-parts-steps").replaceChildren(...notes.map(item));
+    if (kept && mayDo("settings")) $("update-parts-steps")?.appendChild(_updateKeptRuntime());
   } catch (e) {
     block.hidden = true;
     console.warn("could not read the installed parts:", e);
   }
 }
 window.__localmPartsCheck = updatePartsCheck;
+onLanguageReload(() => { if ($("app-parts-block")?.hidden === false) updatePartsCheck(); });
+
+let _keptUpdating = false;
+
+/** The button that updates the runtime an update kept. */
+function _updateKeptRuntime() {
+  const btn = el("button", "btn-secondary", t("settings.parts.updateRuntime"));
+  btn.disabled = _keptUpdating;
+  btn.onclick = async () => {
+    btn.disabled = _keptUpdating = true;
+    $("runtime-update-status")?.scrollIntoView?.({ block: "center" });
+    // No backend named: the installed one, and the recorded choice stays.
+    await runtimeProvision("", "");
+    _keptUpdating = false;
+    await updatePartsCheck();
+  };
+  return btn;
+}
 
 export async function updateRepair() {
   const out = $("update-repair-status"), btn = $("update-repair");
@@ -3118,7 +3154,7 @@ export async function updateRepair() {
       await updatePartsCheck();
     }
   } catch (e) {
-    showInlineError(out, t("settings.parts.failed", { message: e.message }));
+    showInlineError(out, t("settings.parts.failed", { message: updateText(e.message) }));
     if (btn) btn.disabled = false;
   }
 }
@@ -3142,7 +3178,7 @@ export function renderIntegrity(state) {
   } else if (!r) {
     status.textContent = t(state && state.pending ? "settings.integrity.pending" : "settings.integrity.notChecked");
   } else if (!r.available) {
-    status.textContent = t("settings.integrity.unavailable", { reason: r.reason || "" });
+    status.textContent = t("settings.integrity.unavailable", { reason: updateText(r.reason) });
   } else {
     const rt = r.runtime || {};
     differs = r.count > 0;
@@ -3239,7 +3275,7 @@ export async function integrityRun(full) {
     renderIntegrity({ result });
     if (out) out.hidden = true;
   } catch (e) {
-    showInlineError(out, t("settings.integrity.failed", { message: e.message }));
+    showInlineError(out, t("settings.integrity.failed", { message: updateText(e.message) }));
   } finally {
     buttons.forEach((b) => (b.disabled = false));
   }
@@ -3256,22 +3292,22 @@ export async function integrityRepair() {
     const lines = [];
     if (!d.repaired) {
       if (!(rt && rt.needed)) throw new Error(d.error || t("settings.integrity.notRepairedAny"));
-      lines.push(t("settings.integrity.failed", { message: d.error || t("settings.integrity.notRepairedAny") }));
+      lines.push(t("settings.integrity.failed", { message: updateText(d.error) || t("settings.integrity.notRepairedAny") }));
     } else if ((d.files || []).length || (d.failed || []).length || !(rt && rt.needed)) {
       lines.push(t("settings.integrity.repaired", { count: (d.files || []).length }));
     }
-    for (const f of d.failed || []) lines.push(t("settings.integrity.notRepaired", { path: f.path, reason: f.reason }));
+    for (const f of d.failed || []) lines.push(t("settings.integrity.notRepaired", { path: f.path, reason: updateText(f.reason) }));
     if (rt && rt.needed && rt.repaired) {
       lines.push(t("settings.integrity.runtimeRepaired",
         { backend: rt.backend || "", build: rt.build || "", count: (rt.files || []).length }));
       if (rt.note) lines.push(rt.note);
     } else if (rt && rt.needed) {
-      lines.push(t("settings.integrity.runtimeNotRepaired", { error: rt.error || "", fix: rt.fix || "" }));
+      lines.push(t("settings.integrity.runtimeNotRepaired", { error: rt.error || "", fix: pageText(rt.fix) }));
     }
-    if (out) out.textContent = lines.join(" ");
+    if (out) out.textContent = pageText(lines.join(" "));
     if (d.result) renderIntegrity({ result: d.result });
   } catch (e) {
-    showInlineError(out, t("settings.integrity.failed", { message: e.message }));
+    showInlineError(out, t("settings.integrity.failed", { message: updateText(e.message) }));
   } finally {
     if (btn) btn.disabled = false;
   }
@@ -3286,7 +3322,7 @@ export async function integrityKeep() {
     if (out) out.textContent = t("settings.integrity.kept", { count: (d.kept || []).length });
     renderIntegrity({ result: d.result });
   } catch (e) {
-    showInlineError(out, t("settings.integrity.failed", { message: e.message }));
+    showInlineError(out, t("settings.integrity.failed", { message: updateText(e.message) }));
   } finally {
     if (btn) btn.disabled = false;
   }
@@ -3633,17 +3669,17 @@ export async function runtimeProvision(backend, tag, rollback) {
     return;
   }
   const tail = [];
-  const end = await streamJob(jobId, (line) => {
+  const end = await streamJob(jobId, (line, raw) => {
     if (log) { log.textContent += line + "\n"; log.scrollTop = log.scrollHeight; }
     // A short tail, not just the last line: setup-llama's failure messages wrap
     // across several printed lines.
-    if (line && line.trim()) { tail.push(line.trim()); if (tail.length > 6) tail.shift(); }
+    keepReason(tail, raw);
   });
   const ok = !!(end && end.status === "done");
   if (out) {
     out.textContent = ok
       ? (rollback ? t("settings.runtime.rolledBack") : t("settings.runtime.provisioned"))
-      : (tail.join(" ").trim() || t("settings.runtime.didNotFinish"));
+      : (failureText(tail) || t("settings.runtime.didNotFinish"));
   }
   setBusy(btn, false);
   setBusy(rbBtn, false);
@@ -3999,7 +4035,7 @@ if ($("logs-export")) {
           ? tn("settings.logs.exported", data.copied, { dest: data.dest })
           : t("settings.logs.none");
         // A partial export names which files failed.
-        if (data.warning) out.textContent += `  (${data.warning})`;
+        if (data.warning) out.textContent += `  (${pageText(data.warning)})`;
       }
       if (data.copied) toast(tn("settings.logs.exportedToast", data.copied), !!data.warning);
     } catch (e) {
@@ -4328,30 +4364,13 @@ async function runPull(payload, start = () => postPull(payload)) {
       pct.textContent = t("models.pull.disconnectedStatus");
       toast(t("models.pull.disconnectedToast"), true);
     } else {
-      // Surface the failure: red bar, exit code, and the inputs kept for a
+      // Surface the failure: red bar, and the inputs kept for a
       // retry.
       bar.classList.remove("indeterminate");
       bar.classList.add("failed");
       setPullButtons("idle");
-      const code = end.returncode != null ? `, exit ${end.returncode}` : "";
-      pct.textContent = t("models.pull.failedStatus", { code });
-      toast(t("models.pull.failedToast", { status: end.status, code }), true);
-      // The job's own log is the CLI's console output verbatim (it streams a
-      // spawned `localm pull`), so a net_mode=off refusal in there names a
-      // terminal command a browser cannot run. Never rewritten in place
-      // (the log is a faithful transcript) - append a GUI-native pointer
-      // instead, whenever that state is actually true right now. Silently
-      // skipped without config:read scope; this is a hint, not the failure.
-      try {
-        const cr = await fetch("/v1/config", { headers: authHeaders() });
-        if (cr.ok) {
-          const c = await cr.json();
-          if (c.net_mode === "off" && !c.net_allow_model_downloads) {
-            log.textContent += t("models.pull.netOffHint") + "\n";
-            log.scrollTop = log.scrollHeight;
-          }
-        }
-      } catch { /* best-effort hint only */ }
+      pct.textContent = t("models.pull.failedStatus");
+      toast(t("models.pull.failedToast"), true);
     }
   } catch (e) {
     activePull = null;
@@ -4781,7 +4800,7 @@ export function openImportComfyModal(initialPath = "") {
         });
         const data = await r.json().catch(() => ({}));
         if (!r.ok) {
-          previewBox.replaceChildren(el("span", "", data.detail || t("models.importComfy.previewFailedFallback")));
+          previewBox.replaceChildren(el("span", "", pageText(data.detail) || t("models.importComfy.previewFailedFallback")));
           return;
         }
         const errMsg = importComfyPreviewMessage(data);

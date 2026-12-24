@@ -18,23 +18,70 @@ TESTS_FAIL = "tests fail"
 NO_CHANGE = "no file changed"
 
 
+class Said(str):
+    """A sentence with the *parts* it was made from, for a page that says it in its own words."""
+
+    def __new__(cls, sentence: str, **parts):
+        self = super().__new__(cls, sentence)
+        self.__dict__.update(parts)
+        return self
+
+
+# Every reason: its group and its sentence, which names at most three names.
+REASONS = {
+    "order": ("order", 'your task says "{}"'),
+    "denied": ("denied", "running tests was not allowed"),
+    "checks": ("denied", "running the project's checks was not allowed"),
+    "missing": ("missing", "{} is not installed"),
+    "script": ("broken", "the project has no {}"),
+    "command": ("broken", "the test command could not run as written"),
+    "skipped": ("skipped", "every test was skipped"),
+    "none": ("none", "no test was found"),
+    "proved nothing": ("none", "{}"),
+    "uncovered": ("uncovered", "no test found for {}"),
+    "changed": ("changed", "{} changed after the last test run began"),
+    "late": ("late", "no test ran after the last change"),
+    "partial": ("unsure", "the last test run is not known to cover {}"),
+    "unread": ("unsure", "the result of the last test run could not be read"),
+    "unknown change": ("unsure", "it is not known whether a file changed since the last test run began"),
+    "large": ("unsure", "the folder is too large to see whether a file changed since the last test run"),
+}
+
+
+def changed_after_failing(files) -> str:
+    """The sentence about the test *files* that failed and lost or changed an assertion since."""
+    shown = ", ".join([*files[:3], *([f"{len(files) - 3} more"] if len(files) > 3 else [])]).rsplit(", ", 1)
+    return f"{' and '.join(shown)} {'was changed after it' if len(files) == 1 else 'were changed after they'} failed"
+
+
+def reason(kind: str, *names: str) -> Said:
+    """The reason *kind* of :data:`REASONS` about *names*, with its parts *group* and *names*."""
+    group, sentence = REASONS[kind]
+    return Said(sentence.format(", ".join(names[:3])), group=group, names=names)
+
+
 @dataclass(frozen=True)
 class Facts:
     """What a run recorded. *broke_off* says why it stopped before its end, ""
     when it did not, and *denied* names the calls nobody could allow. *red* holds a phrase for every test run that failed and was
-    not green since, *deleted* the test files that failed and are gone. *cut* says how the last test run was stopped before its end.
+    not green since (parts: the *tests* by name, *old* when they failed before the task, *stale* when a file changed
+    since), *deleted* the test files that failed and are gone, *weaker* those that lost or changed an assertion since.
+    *cut* says how the last test run was stopped before its end.
     *change_owed* is True when the task asks for a change and nothing that can
     make one ran. *tests_pass* and *not_tested* (a reason) describe the state of
-    the changed code."""
+    the changed code. *never_written* names the files whose writing was cut off and
+    that are not there."""
     broke_off: str = ""
     stopped: bool = False
     denied: str = ""
-    red: tuple[str, ...] = ()
-    deleted: str = ""
+    red: tuple[Said, ...] = ()
+    deleted: tuple[str, ...] = ()
     cut: str = ""
     change_owed: bool = False
     tests_pass: bool = False
     not_tested: str = ""
+    weaker: tuple[str, ...] = ()
+    never_written: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -54,12 +101,17 @@ class RunEnd:
         facts, said = self.facts, []
         if facts.denied and self.end == NOT_FINISHED:
             said.append(f"not finished: {facts.denied} needed a yes and nobody could give it")
+        if facts.never_written and self.end == NOT_FINISHED:
+            one = len(facts.never_written) == 1
+            said.append(f"not finished: {', '.join(facts.never_written)} "
+                        + ("was cut off while it was written and does not exist" if one
+                           else "were cut off while they were written and do not exist"))
         if facts.red:
             said.append(f"tests fail: {'; '.join(facts.red)}")
         if facts.cut:
             said.append(f"the tests did not finish: {facts.cut}")
         if facts.deleted:
-            said.append(f"failed and is no longer there: {facts.deleted}")
+            said.append(f"failed and is no longer there: {', '.join(facts.deleted)}")
         if self.end == NO_CHANGE:
             said.append("no file changed, although the task asks for a change")
         if self.end == FINISHED and not said:
@@ -67,7 +119,20 @@ class RunEnd:
                 said.append("tests pass")
             elif facts.not_tested:
                 said.append(f"not tested: {facts.not_tested}")
+        if self.end == FINISHED and said and facts.weaker:
+            said[-1] += ", but " + changed_after_failing(facts.weaker)
         return "".join(f"\n\n[{line}]" for line in said)
+
+    def tests(self) -> dict:
+        """What the run knows about its tests, for a page: *red* (the parts of each), *cut*, *gone*
+        and *weaker* (files), *passed*, and *why* it is not tested (its parts and its *text*)."""
+        facts, why = self.facts, self.facts.not_tested
+        short = [name.split("::", 1)[-1] for red in facts.red for name in vars(red)["tests"]]
+        red = [{**vars(red), "tests": [tail if short.count(tail := name.split("::", 1)[-1]) == 1 else name
+                                       for name in vars(red)["tests"]]} for red in facts.red]
+        return {"red": red, "cut": bool(facts.cut),
+                "gone": list(facts.deleted), "weaker": list(facts.weaker), "passed": facts.tests_pass,
+                "why": {"text": str(why), **getattr(why, "__dict__", {})} if why else None}
 
 
 def end_of(agent) -> str:
@@ -105,7 +170,7 @@ def decide(facts: Facts) -> RunEnd:
     other run is finished."""
     if facts.stopped:
         end = STOPPED
-    elif facts.broke_off or facts.denied:
+    elif facts.broke_off or facts.denied or facts.never_written:
         end = NOT_FINISHED
     elif facts.red or facts.cut:
         end = TESTS_FAIL
@@ -118,7 +183,7 @@ def decide(facts: Facts) -> RunEnd:
 
 _QUOTE_MAX = 80
 _TESTS = (r"(?:(?:any|all|some)\s+(?:of\s+)?)?(?:(?:the|your|my|our|these|those)\s+)?(?:unit\s+)?"
-          r"(?:tests?|test\s+suite|suite)|pytest|jest|vitest|unittest|(?:npm|cargo|go)\s+test")
+          r"(?:tests?|test\s+suite|suite)")
 _EVERYTHING = (r"anything|(?:any|all)\s+(?:code|commands?|programs?|scripts?)|(?:the\s+)?code|commands"
                r"|" + _TESTS)
 _ENDS = (r"(?=\s*(?:$|[.!?;:,)-]|\b(?:and|or|else|yet|now|again|until\s+I|here|at\s+all|because|as|since"
@@ -127,7 +192,7 @@ _ORDER = re.compile(
     r"(?:^|[,;:(-]\s?|\b(?:please|and|but|also|just|then|so|now)\s)"
     r"(?P<order>(?:do\s?not|don't|never|no\sneed\sto)\s"
     r"(?:(?:ever|actually|also|even|try\sto|attempt\sto|start\sor)\s)?(?:run|execute|test)\b"
-    r"(?:\s(?:" + _EVERYTHING + r"|(?P<them>them|it)))?" + _ENDS + ")", re.IGNORECASE)
+    r"(?:\s(?:" + _EVERYTHING + r"|(?P<them>them|it)|(?P<tool>[\w:-]+(?:\s+[\w:-]+)??)(?:\s+run)?(?!\s+--test)))?" + _ENDS + ")", re.IGNORECASE)
 # A sentence that starts so states or asks something or sets a condition.
 _NO_ORDER = re.compile(r"(?:if|when|whenever|while|unless|once|why|how|what|where|who|does|is|are)\b",
                        re.IGNORECASE)
@@ -154,33 +219,68 @@ def _own_sentences(request: str) -> list[str]:
     return found
 
 
-def no_run_order(request: str) -> str:
+def _is_test_tool(words: str) -> bool:
+    """Whether *words* are the name of a test tool or the command that starts it, and
+    nothing more."""
+    from .testcalls import runner_call
+    words = re.sub(r"\bnextest\b", "test", " ".join(words.lower().split()).rstrip(":-"))
+    whole, shorter = [any(runner_call(lead + said) for lead in ("", "python -m "))
+                      for said in (words, words.rpartition(" ")[0])]
+    return whole and not shorter
+
+
+@dataclass(frozen=True)
+class Order:
+    """An order to run nothing in its *words*, false when there is none. *tests* is True
+    when it is about tests only, *named* are the words of an order that holds with it and
+    names a test program."""
+    words: str = ""
+    tests: bool = False
+    named: str = ""
+
+    def __bool__(self) -> bool:
+        return bool(self.words)
+
+
+def no_run_order(request: str) -> Order:
     """The words with which *request* says to run nothing or no tests, up to the
     end of their sentence and at most 80 characters, else "". An order about one
     named thing ("do not run the migrations"), a condition, "without ..." and a
-    statement ("the tests don't run on Windows") are none."""
-    for sentence in _own_sentences(request):
+    statement ("the tests don't run on Windows") are none. One about everything goes
+    before one about tests only."""
+    orders, named = [], ""
+    for sentence, found in [(s, m) for s in _own_sentences(request) for m in _ORDER.finditer(s)]:
         if _NO_ORDER.match(sentence):
             continue
-        found = _ORDER.search(sentence)
-        if found and found["them"] and not re.search(
+        if found["them"] and not re.search(
                 r"\b(?:tests?|suite)\b", sentence[:found.end()], re.IGNORECASE):
-            found = None
-        if found and _FEATURE.search(sentence[:found.start()]) and not re.search(
-                r"test|suite|vitest|jest", found.group(), re.IGNORECASE):
             continue
-        if found and re.search(r"\bonly\b.*test", sentence[found.end():], re.IGNORECASE):
+        if found["tool"] and not _is_test_tool(found["tool"]):
             continue
-        if found:
-            words = sentence[found.start("order"):]
-            return words if len(words) <= _QUOTE_MAX else words[:_QUOTE_MAX - 3].rstrip() + "..."
-    return ""
+        tests = bool(found["tool"] or re.search(r"test|suite", found["order"], re.IGNORECASE))
+        if _FEATURE.search(sentence[:found.start()]) and not tests:
+            continue
+        if re.search(r"\bonly\b.*test", sentence[found.end():], re.IGNORECASE):
+            continue
+        words = sentence[found.start("order"):]
+        words = words if len(words) <= _QUOTE_MAX else words[:_QUOTE_MAX - 3].rstrip() + "..."
+        orders.append((tests, words))
+        named = named or (words if found["tool"] else "")
+    tests, words = min(orders, key=lambda order: order[0], default=(False, ""))
+    return Order(words, tests, named)
 
 
-def order_after(message: str, order: str) -> str:
+def named_order(order: Order) -> Order:
+    """What is left of *order* when the person asks to keep fixing: the part that names a
+    test program."""
+    return Order(order.named, True, order.named)
+
+
+def order_after(message: str, order: Order) -> Order:
     """The order to run nothing that holds after the person's further *message*:
-    its own, none when it asks to run the tests, else *order*."""
+    its own, and *order* with it unless the message asks to run the tests."""
     own = no_run_order(message)
-    if own or not any(_LIFTS.search(sentence) for sentence in _own_sentences(message)):
-        return own or order
-    return ""
+    if any(_LIFTS.search(sentence) for sentence in _own_sentences(message)):
+        return own
+    first = order if order and (not own or own.tests and not order.tests) else own
+    return Order(first.words, first.tests, own.named or order.named)

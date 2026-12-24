@@ -13,6 +13,7 @@
 
 // --- ES module imports ---
 import { el } from "./helpers.js";
+import { pageText } from "./remedies.js";
 
 // Wrap paths in a 24x24 currentColor-stroked <svg>. The names iconMarkup and
 // APP_ICONS must not collide with picker.js's locals: the app modules share one
@@ -54,6 +55,7 @@ const APP_ICONS = {
   compact:  iconMarkup('<path d="M8 4l4 4 4-4"/><path d="M8 20l4-4 4 4"/><path d="M4 12h16"/>'),
   // --- global chrome / actions ---
   theme:    iconMarkup('<path d="M12 3a9 9 0 1 0 9 9 7 7 0 0 1-9-9z"/>'),
+  "chevron-right": iconMarkup('<path d="M9 6l6 6-6 6"/>'),
   close:    iconMarkup('<path d="M6 6l12 12"/><path d="M18 6L6 18"/>'),
   refresh:  iconMarkup('<path d="M4 12a8 8 0 0 1 13.7-5.7L20 8"/><path d="M20 4v4h-4"/><path d="M20 12a8 8 0 0 1-13.7 5.7L4 16"/><path d="M4 20v-4h4"/>'),
   plus:     iconMarkup('<path d="M12 5v14"/><path d="M5 12h14"/>'),
@@ -106,7 +108,7 @@ export function emptyState(iconName, text, hint) {
   const box = el("div", "empty-state");
   box.appendChild(iconEl(iconName, "empty-state-ic"));
   box.appendChild(el("div", "empty-state-text", text));
-  if (hint) box.appendChild(el("div", "empty-state-hint", hint));
+  if (hint) box.appendChild(el("div", "empty-state-hint", pageText(hint)));
   return box;
 }
 window.emptyState = emptyState;

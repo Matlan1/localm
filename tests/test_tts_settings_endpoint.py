@@ -63,7 +63,7 @@ def test_device_help_does_not_claim_auto_uses_webgpu():
     help_text = {f["key"]: f["help"] for f in ss.tts_schema_json({})}["device"]
     assert "auto uses the gpu" not in help_text.lower()
     assert "webgpu" in help_text.lower()
-    assert "wasm" in help_text.lower()
+    assert "automatic always uses the processor" in help_text.lower()
 
 
 def test_schema_flags_the_admin_only_script_url_fields():

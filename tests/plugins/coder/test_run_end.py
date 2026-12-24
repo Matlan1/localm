@@ -5,6 +5,7 @@ answer decide nothing."""
 
 from __future__ import annotations
 
+import ast
 import re
 import subprocess
 import sys
@@ -15,7 +16,8 @@ import pytest
 
 from localm.plugins.coder.agent import loop
 from localm.plugins.coder.run_end import (
-    FINISHED, NO_CHANGE, NOT_FINISHED, STOPPED, TESTS_FAIL, Facts, decide, no_run_order, order_after)
+    FINISHED, NO_CHANGE, NOT_FINISHED, REASONS, STOPPED, TESTS_FAIL, Facts, Order, Said, decide, no_run_order, order_after,
+    reason)
 from localm.plugins.coder.session_tests import SessionRun, SessionTests, cut_short, files_state, run_session_tests
 from localm.plugins.coder.testcalls import all_skipped, not_begun, only_tests, run_words, runner_call
 from localm.plugins.coder.tools import TOOL_REGISTRY
@@ -46,7 +48,11 @@ _SCRIPT = ("import sys\nfrom calc import add\nif add(1, 2) != 3:\n    print('1 f
      "[no file changed, although the task asks for a change]"),
     (Facts(tests_pass=True), FINISHED, "[tests pass]"),
     (Facts(not_tested="pytest is not installed"), FINISHED, "[not tested: pytest is not installed]"),
-    (Facts(tests_pass=True, deleted="test_a.py"), FINISHED, "[failed and is no longer there: test_a.py]"),
+    (Facts(tests_pass=True, deleted=("test_a.py",)), FINISHED, "[failed and is no longer there: test_a.py]"),
+    (Facts(tests_pass=True, weaker=("test_a.py",)), FINISHED, "[tests pass, but test_a.py was changed after it failed]"),
+    (Facts(tests_pass=True, weaker=("a", "b")), FINISHED, "[tests pass, but a and b were changed after they failed]"),
+    (Facts(tests_pass=True, weaker=("a", "b", "c", "d", "e")), FINISHED,
+     "[tests pass, but a, b, c and 2 more were changed after they failed]"),
     (Facts(), FINISHED, ""),
 ])
 def test_the_end_and_what_it_says(facts, end, notes):
@@ -95,7 +101,7 @@ def test_every_place_that_fails_a_run_names_its_reason():
     ("Do not run anything, only edit calc.py.", "Do not run anything, only edit calc.py."),
 ])
 def test_an_order_to_run_nothing(request_text, words):
-    said = no_run_order(request_text)
+    said = no_run_order(request_text).words
     assert said == words if words is not None else (len(said) <= 80 and said.endswith("..."))
 
 
@@ -104,7 +110,7 @@ def test_an_order_to_run_nothing(request_text, words):
     ("the tests do not run here", "Do not run it."),
     ("please run prettier over the tests folder", "Do not run it."), ("do not run anything", "do not run anything")])
 def test_a_further_message_can_lift_the_order(message, order):
-    assert order_after(message, "Do not run it.") == order
+    assert order_after(message, Order("Do not run it.")).words == order
 
 
 def test_a_long_run_of_blank_lines_is_read_quickly():
@@ -311,6 +317,7 @@ def _sh(command, **args):
 
 
 def _go(tmp_path, replies, task="fix add in calc.py", files=None, **kwargs):
+    tmp_path.mkdir(exist_ok=True)
     for name, text in (files or {"calc.py": _WRONG, "test_calc.py": _TEST}).items():
         (tmp_path / name).write_text(text, encoding="utf-8")
     backend = _Backend([_xml("read_file", path="calc.py"), *replies])
@@ -793,3 +800,147 @@ def test_a_red_run_is_repeated_with_its_variable(tmp_path):
         tmp_path, [_sh(sets + _PYTEST), _xml("read_file", path="src/deep.py"), _write(_RIGHT, "src/deep.py"), "Fixed."],
         files={"calc.py": _RIGHT, "test_deep.py": _TEST.replace("calc", "deep")})
     assert agent.last_run_ok and "[tests fail" not in answer and agent._last_test_run["state"] == "passed"
+
+
+# --------------------------------------------------------------------------- #
+#  What a page gets                                                            #
+# --------------------------------------------------------------------------- #
+
+def test_every_reason_is_made_from_the_table():
+    """No place answers with a sentence of its own, which would have no group."""
+    from localm.plugins.coder import testcalls
+    from localm.plugins.coder.agent import execution
+    makers, own = {"_why_not_tested", "not_begun"}, []
+
+    def sentence(node):
+        return isinstance(node, ast.JoinedStr) or isinstance(node, ast.Constant) and bool(node.value)
+
+    for module in (loop, execution, testcalls):
+        for node in ast.walk(ast.parse(Path(module.__file__).read_text(encoding="utf-8"))):
+            if isinstance(node, ast.FunctionDef) and node.name in makers:
+                makers.discard(node.name)
+                for answer in (n.value for n in ast.walk(node) if isinstance(n, ast.Return)):
+                    parts = [v for b in ast.walk(answer) if isinstance(b, ast.BoolOp) for v in b.values]
+                    own += [ast.unparse(v) for v in (answer, *parts) if sentence(v)]
+            if isinstance(node, ast.Assign) and any(isinstance(t, ast.Attribute) and t.attr in (
+                    "_tests_not_begun", "_verify_unproven") for t in node.targets) and sentence(node.value):
+                own.append(ast.unparse(node))
+    assert not makers and own == []
+
+
+def test_every_group_of_reasons_has_its_words_on_the_page():
+    static = Path(loop.__file__).parents[2] / "gui" / "static"
+    pages = [static / "app" / "i18n-en.js", *(static / "i18n" / f"{code}.json" for code in ("de", "es", "fr"))]
+    for page in pages:
+        words = set(re.findall(r'"coder\.why\.(\w+)":', page.read_text(encoding="utf-8")))
+        assert words == {group for group, _sentence in REASONS.values()}, page.name
+
+
+def test_the_parts_a_page_gets():
+    red = Said("a in t.py (was already failing before this task)", tests=["a"], old=True, stale=False)
+    ended = decide(Facts(red=(red,), cut="stopped", deleted=("t.py",), not_tested=reason("uncovered", "a", "b", "c", "d")))
+    assert ended.tests() == {
+        "red": [{"tests": ["a"], "old": True, "stale": False}], "cut": True, "gone": ["t.py"], "weaker": [],
+        "passed": False, "why": {"text": "no test found for a, b, c", "group": "uncovered", "names": ("a", "b", "c", "d")}}
+    assert decide(Facts()).tests()["why"] is None
+
+
+def test_a_name_that_is_there_twice_keeps_its_file():
+    def red(*tests):
+        return Said("x", tests=list(tests), old=False, stale=False)
+    ended = decide(Facts(red=(red("t.py::test_a", "t.py::test_b"), red("u.py::test_a"), red("pytest -q (exit 1)"))))
+    assert [r["tests"] for r in ended.tests()["red"]] == [
+        ["t.py::test_a", "test_b"], ["u.py::test_a"], ["pytest -q (exit 1)"]]
+
+
+_RUN = _xml("run_tests", runner="pytest")
+_REMOVE = f'"{_PY}" -c "import os; os.remove(\'test_calc.py\')"'
+_OTHER = "def test_two():\n    assert True\n"
+
+
+@pytest.mark.parametrize("replies, task, gone, weaker, note", [
+    ([_RUN, _write(_TEST.replace("assert add(1, 2) == 3", "add(1, 2)"), "test_calc.py"), _RUN, "Done.", "It was wrong.", "Done."],
+     "make the tests pass", [], ["test_calc.py"], "[tests pass, but test_calc.py was changed after it failed]"),
+    ([_RUN, _sh(_REMOVE), _write(_RIGHT), "Removed."],
+     "remove test_calc.py and fix add", ["test_calc.py"], [], "[failed and is no longer there: test_calc.py]"),
+    ([_RUN, _sh(_REMOVE), _write(_RIGHT), _RUN, "Removed."],
+     "remove test_calc.py and fix add", ["test_calc.py"], [], "[failed and is no longer there: test_calc.py]"),
+    ([_write("def test_new():\n    assert False\n", "test_new.py"), _sh(f"{_PYTEST} test_new.py"),
+      _sh(_REMOVE.replace("test_calc", "test_new")), _write(_RIGHT), _RUN, "Fixed."],
+     "fix add in calc.py", [], [], "[tests pass]")])
+def test_a_test_that_failed_and_was_changed_or_removed(tmp_path, replies, task, gone, weaker, note):
+    files = {"calc.py": _WRONG, "test_calc.py": _TEST, "test_two.py": _OTHER}
+    agent, answer, _ = _go(tmp_path, replies, task, files)
+    said = agent._run_end.tests()
+    assert (said["gone"], said["weaker"], agent.last_run_ok) == (gone, weaker, True), answer
+    assert note in answer and ("test_calc.py was changed after it failed" in answer) == bool(weaker), answer
+
+
+def test_a_check_that_could_not_start_is_said_for_a_text_file(tmp_path):
+    agent, answer, _ = _go(tmp_path, [_write("notes\n", "notes.txt"), "Written."], "write notes.txt",
+                           verify_cmd="no-such-program-xyz", verify_max_retries=0)
+    if agent.last_verify_state != "inconclusive":
+        pytest.skip(f"this shell runs a missing program as a failed check: {agent.last_verify_state}")
+    assert "[not tested: the test command could not run as written]" in answer
+    assert agent._run_end.tests()["why"]["group"] == "broken"
+
+
+_SKIPPED = "import pytest\n\n\n@pytest.mark.skip\ndef test_add():\n    pass\n"
+
+
+@pytest.mark.parametrize("files, check, group, note", [
+    ({}, [_PY, "-m", "pytest", "-q"], "none", "[not tested: no test was found]"),
+    ({}, [_PY, "-m", "unittest"], "none", "[not tested: no test was found]"),
+    ({"test_calc.py": _SKIPPED}, [_PY, "-m", "pytest", "-q"], "skipped", "[not tested: every test was skipped]"),
+    ({}, ["npm-is-not-there", "test"], "broken", "[not tested: the test command could not run as written]")])
+def test_a_check_that_ran_no_test_is_no_failed_test(tmp_path, files, check, group, note):
+    agent, answer, _ = _go(tmp_path, [_write(_RIGHT), "Fixed.", "Done.", "Done."], "fix add in calc.py",
+                           {"calc.py": _WRONG, **files}, verify_cmd=check)
+    said = agent._run_end.tests()
+    assert agent.last_run_ok and said["red"] == [] and not said["passed"], answer
+    assert said["why"]["group"] == group and note in answer, answer
+
+
+@pytest.mark.parametrize("files, check, names", [
+    ({"test_calc.py": _TEST}, [_PY, "-m", "pytest", "-q"], ["test_add"]),
+    ({"test_calc.py": _TEST}, f'"{_PY}" -m pytest -q', ["test_add"]),
+    ({"test_calc.py": "import not_there\n"}, [_PY, "-m", "pytest", "-q"], ["test_calc.py"])])
+def test_a_check_that_fails_is_still_a_failed_test(tmp_path, files, check, names):
+    wrong = _WRONG.replace("a - b", "b - a")
+    agent, answer, _ = _go(tmp_path, [_write(wrong), *["Fixed."] * 5], "fix add in calc.py",
+                           {"calc.py": _WRONG, **files}, verify_cmd=check)
+    said = agent._run_end.tests()
+    assert not agent.last_run_ok and "[tests fail: " in answer, answer
+    assert [r["tests"] for r in said["red"]] == [names] and agent.last_verify_state == "failed"
+
+
+def test_a_failed_test_stays_open_when_the_check_cannot_start(tmp_path):
+    agent, answer, _ = _go(tmp_path, [_RUN, *["Red."] * 4], "run the tests", {"calc.py": _WRONG, "test_calc.py": _TEST},
+                           verify_cmd=["npm-is-not-there", "test"])
+    assert not agent.last_run_ok and "[tests fail: test_add in test_calc.py" in answer, answer
+
+
+_SILENT = "verification command timed out: no output for 600s"
+
+
+@pytest.mark.parametrize("check, outcome, refusal, note", [
+    ("ruff check .", {"stopped": True}, None, "[not finished: your check \"ruff check .\" did not finish"),
+    ("pytest -q", {"stopped": True}, None, "[the tests did not finish: stopped after 600 s without output]"),
+    ("pytest -q", {"cancelled": True}, None, ""),
+    ("pytest -q", {}, "nobody allowed it", "[not tested: running the project's checks was not allowed]")])
+def test_only_a_refused_check_is_called_not_allowed(tmp_path, monkeypatch, check, outcome, refusal, note):
+    from localm.plugins.coder import verify
+    from localm.plugins.coder.agent import Agent
+    monkeypatch.setattr(verify, "run_verify", lambda *a, **k: verify.VerifyOutcome(124, _SILENT, **outcome))
+    monkeypatch.setattr(Agent, "_verify_refusal", lambda *a, **k: refusal)
+    agent, answer, _ = _go(tmp_path, [_write("notes\n", "notes.txt"), *["Written."] * 3], "write notes.txt",
+                           verify_cmd=check)
+    assert agent.last_verify_state == "inconclusive" and note in answer, answer
+    assert ("not allowed" in answer) == bool(refusal), answer
+    assert bool(agent._run_end.tests()["why"]) == bool(refusal)
+
+
+def test_an_order_to_run_nothing_is_no_refused_check(tmp_path):
+    agent, answer, _ = _go(tmp_path, [_write("notes\n", "notes.txt"), *["Written."] * 3],
+                           "write notes.txt. Do not run anything.", verify_cmd="pytest -q")
+    assert "not allowed" not in answer and '[not tested: your task says "Do not run anything."]' in answer, answer

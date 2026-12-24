@@ -84,6 +84,9 @@ _PAGES = {
         b"width:300px;height:120px' onclick=\"const w=window.open('');"
         b"setTimeout(()=>{w.location='/popup-page';},500);\">go</button>"
         b"</body></html>"),
+    "/login-form": (
+        b"<html><body><form method=post action=/login><input name=u value=me>"
+        b"<button id=b>in</button></form></body></html>"),
     "/late-link": (
         b"<html><body>waiting<script>setTimeout(()=>{document.body.innerHTML="
         b"\"<a id=late href='/popup-page' target='_blank'>late</a>\";},6000);"
@@ -96,6 +99,9 @@ _PAGES = {
 #: Worker test files by path, as (content type, text); set by the worker tests.
 _WORKER_FILES: dict = {}
 
+#: Redirect targets by path, set by a test.
+_REDIRECTS: dict = {}
+
 #: Seconds the origin takes to answer /slow.png.
 _SLOW_SECONDS = 8
 
@@ -103,8 +109,23 @@ _SLOW_SECONDS = 8
 class _Recorder(http.server.BaseHTTPRequestHandler):
     seen: list = []
 
+    def do_POST(self):                               # noqa: N802
+        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        if self.path == "/login":
+            type(self).seen.append("POST /login")
+            self.send_response(302)
+            self.send_header("Location", "/home-after-login")
+            self.send_header("Set-Cookie", "sid=abc; Path=/")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        type(self).seen.append("POST " + self.path)
+        self.send_error(405)
+
     def do_GET(self):                                # noqa: N802
         type(self).seen.append(self.path)
+        if self.headers.get("Content-Type") or self.headers.get("Content-Length"):
+            type(self).seen.append("a GET with a body's headers")
         port = self.server.server_address[1]
         # Redirect fixtures. Without a 3xx in the fixture's value space, no test
         # here can express a redirect bypass at all.
@@ -113,6 +134,7 @@ class _Recorder(http.server.BaseHTTPRequestHandler):
             "/chain-1":      "http://localhost:%d/chain-2" % port,
             "/chain-2":      "http://127.0.0.1:%d/TARGET" % port,
             "/redir-ok":     "http://localhost:%d/index.html" % port,
+            **_REDIRECTS,
         }
         if self.path in hops:
             self.send_response(302)
@@ -892,3 +914,94 @@ def test_a_navigation_timeout_is_not_reported_as_a_refused_window(
     assert res["ok"] is False, res
     assert res["refused"] is None, (
         "a navigation timeout was reported as a refusal: %r" % (res,))
+
+
+def test_an_address_that_changes_after_the_check_is_refused_with_its_reason(
+        browser, origin, monkeypatch):
+    """The name is public while the gate decides the URL and this computer when the driver
+    asks for the connection."""
+    import socket
+    real, answers = socket.getaddrinfo, ["93.184.215.14"] * 2
+
+    def answer(host, *args, **kw):
+        if host in ("changes.test", b"changes.test"):
+            return real(answers.pop() if answers else "127.0.0.1", *args, **kw)
+        return real(host, *args, **kw)
+    _set(net_mode="allow")
+    b = browser()
+    monkeypatch.setattr(socket, "getaddrinfo", answer)
+    res = b.navigate("http://changes.test:%d/index.html" % origin.server_address[1])
+    assert res["ok"] is False
+    assert "non-public address 127.0.0.1" in (res["refused"] or ""), res
+    assert _Recorder.seen == []
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "%31%32%37.0.0.1", "127.0.0.1%2e", "0x7f.0x.0x.1",
+                                  "127.0.0.1.\xad"])
+def test_a_redirect_to_this_computer_is_refused_however_it_is_written(
+        browser, origin, monkeypatch, host):
+    """The first page has a public name; only its connection leads to the test's server."""
+    from localm.browser import netgate
+    port, real = origin.server_address[1], netgate.addresses
+    monkeypatch.setattr(netgate, "addresses", lambda name, **kw: (
+        ("http://site.test/", ["127.0.0.1"], None) if name == "site.test" else real(name, **kw)))
+    monkeypatch.setitem(_REDIRECTS, "/to-this-computer", f"http://{host}:{port}/index.html")
+    _set(net_mode="allow")
+    res = browser().navigate(f"http://site.test:{port}/to-this-computer")
+    assert res["ok"] is False and res["refused"], res
+    assert _Recorder.seen == ["/to-this-computer"]
+
+
+def test_a_form_is_sent_once_and_the_next_page_is_fetched(browser, origin):
+    port = origin.server_address[1]
+    _set(net_mode="allow", net_allow_private=True)
+    b = browser()
+    assert b.navigate("http://localhost:%d/login-form" % port)["ok"] is True
+    b.click("#b")
+    assert _wait_for("/home-after-login"), _Recorder.seen
+    assert [p for p in _Recorder.seen if p.startswith("POST")] == ["POST /login"]
+    assert "a GET with a body's headers" not in _Recorder.seen
+
+
+def test_a_first_visit_opens_about_as_many_connections_as_a_browser(browser):
+    """Forty pictures of a site the session has not visited yet."""
+    lock, now, pictures = threading.Lock(), {"open": 0, "most": 0}, []
+
+    class Site(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def setup(self):
+            with lock:
+                now["open"] += 1
+                now["most"] = max(now["most"], now["open"])
+            super().setup()
+
+        def finish(self):
+            super().finish()
+            with lock:
+                now["open"] -= 1
+
+        def do_GET(self):                            # noqa: N802
+            page = self.path == "/"
+            if self.path.endswith(".png"):
+                pictures.append(self.path)
+            body = b"<body>" + b"".join(b"<img src=/%d.png>" % i for i in range(40))
+            body = body if page else b"x" * 4000
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html" if page else "image/png")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+    site = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site)
+    threading.Thread(target=site.serve_forever, daemon=True).start()
+    _set(net_mode="allow", net_allow_private=True)
+    try:
+        assert browser().navigate(f"http://localhost:{site.server_address[1]}/")["ok"] is True
+    finally:
+        site.shutdown()
+        site.server_close()
+    assert len(set(pictures)) == 40
+    assert now["most"] <= 20

@@ -48,7 +48,7 @@ from .. import child_limit
 from .. import delegated as _delegated
 from ..confirm import invoke_confirm
 from ..run_end import FINISHED, TESTS_FAIL, end_of
-from .base import ToolResult, _truncate
+from .base import INCOMPLETE, ToolResult, _truncate, because
 from .git import (
     WORKTREE_PREFIX,
     WORKTREE_SUBDIR,
@@ -934,10 +934,15 @@ def tool_dispatch_parallel(
                 lambda _f, _tok=tok: child_limit.release(_tok))
 
     from localm.textguard import compose
+    ended = sum(o.status in ("ok", TESTS_FAIL) for o in outcomes)
+    red = sum(o.status == TESTS_FAIL for o in outcomes)
     return ToolResult(
-        ok=any(o.status in ("ok", TESTS_FAIL) for o in outcomes),
+        ok=ended > 0,
         output=compose(degraded, residency_note, _render_report(outcomes, repo)),
         summary=_render_summary(outcomes),
+        outcome=INCOMPLETE if 0 < ended < len(outcomes) else "",
+        why=because("agents_tests_fail", n=ended, of=len(outcomes), red=red) if red
+        else because("agents_finished", n=ended, of=len(outcomes)),
     )
 
 

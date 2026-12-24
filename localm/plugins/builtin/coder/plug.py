@@ -6,6 +6,7 @@ Routes (mounted by the engine, auto-scoped to the ``coder`` capability):
   POST   /api/coder/sessions                    - start a session (optional model switch)
   GET    /api/coder/sessions/{id}/events        - SSE event stream (?replay=true)
   POST   /api/coder/sessions/{id}/message       - send a task / steering message
+  POST   /api/coder/sessions/{id}/keep-fixing   - go on until the tests pass
   POST   /api/coder/sessions/{id}/estimate      - plan a task without running it
   POST   /api/coder/sessions/{id}/confirm       - answer a pending confirmation
   POST   /api/coder/sessions/{id}/undo          - revert the last file write
@@ -17,6 +18,9 @@ Routes (mounted by the engine, auto-scoped to the ``coder`` capability):
   POST   /api/coder/sessions/{id}/memory        - append a memory bullet
   POST   /api/coder/sessions/{id}/memory/forget - drop matching bullets
   GET    /api/coder/sessions/{id}/background    - this session's background jobs
+  GET    /api/coder/sessions/{id}/schedules/{job} - a scheduled job this session set up
+  POST   /api/coder/sessions/{id}/schedules/{job} - turn it on or off
+  DELETE /api/coder/sessions/{id}/schedules/{job} - remove it
   GET    /api/coder/sessions/{id}/log           - parsed JSONL audit log (log/full)
   GET    /api/coder/sessions/{id}/result        - last finished task, as JSON
   GET    /api/coder/sessions/{id}/files         - files changed this session
@@ -195,6 +199,10 @@ class MessageRequest(BaseModel):
 
 class EstimateRequest(BaseModel):
     text: str
+
+
+class KeepFixingRequest(BaseModel):
+    id: str      # the id of the newest keep_fixing event
 
 
 class EpisodeTargetRequest(BaseModel):
@@ -1186,6 +1194,10 @@ async def create_session(req: CreateSessionRequest, request: Request):
         raise HTTPException(400, f"Language settings: {e}") from e
     notes.extend(language_context.notes)
 
+    from localm.inference.http_server import caller_grants
+    from localm.plugins.coder.schedules import Schedules
+    schedules = Schedules(owner=creating_key) if caller_grants(request, "jobs") else None
+
     # Agent construction scans the project (map build) - keep it off the loop
     def _new_session():
         with withheld_owner_keys(withheld):
@@ -1207,6 +1219,7 @@ async def create_session(req: CreateSessionRequest, request: Request):
                 backend_info=backend_info,
                 language_context=language_context,
                 payer=payer,
+                schedules=schedules,
                 **verify_kwargs,
                 **gen_kwargs,
             )
@@ -1339,6 +1352,15 @@ async def session_message(session_id: str, req: MessageRequest, request: Request
     # "started" begins a task; "queued" steers the running one - the text
     # is injected into the conversation at the next turn boundary.
     return {"status": status}
+
+
+@_session_router.post("/api/coder/sessions/{session_id}/keep-fixing")
+async def session_keep_fixing(session_id: str, req: KeepFixingRequest, request: Request):
+    """Go on with the task of the last run until its tests pass."""
+    if not request.state.coder_session.keep_fixing(req.id):
+        raise HTTPException(409, "The agent is working" if request.state.coder_session.busy
+                            else "This offer is no longer open")
+    return {"status": "started"}
 
 
 @_session_router.post("/api/coder/sessions/{session_id}/estimate")
@@ -1605,6 +1627,7 @@ async def session_settings(session_id: str, req: SessionSettingsRequest,
         changed.append("checks_ask_again")
     if "plan_mode" in sent and req.plan_mode is not None:
         session.agent.set_plan_mode(req.plan_mode)
+        session.say_offer()
         changed.append("plan_mode")
     # info() reports the EFFECTIVE state, so the caller reads back what actually
     # took rather than an echo of what it asked for - a re-detect that found no
@@ -1748,6 +1771,50 @@ async def session_background(session_id: str, request: Request):
     """
     session = request.state.coder_session
     return {**session.background(), "supported": not session.restricted}
+
+
+class ScheduleRequest(BaseModel):
+    on: bool
+
+
+async def _on_schedules(request: Request, fn):
+    """``fn(schedules)`` of the session's scheduled jobs on a worker thread, or
+    ``{"gone": true}`` when it answers None. 403 for a key without ``jobs``, 409 when
+    the session or the server has no scheduled jobs or a limit is reached, 500 when
+    the job cannot be saved."""
+    from fastapi.concurrency import run_in_threadpool
+
+    from localm.inference.http_server import caller_grants
+    from localm.plugins.coder.schedules import Refused, jobs_active
+    schedules = request.state.coder_session.schedules
+    if not caller_grants(request, "jobs"):
+        raise HTTPException(403, "This key may not use scheduled jobs.")
+    if schedules is None or not await run_in_threadpool(jobs_active):
+        raise HTTPException(409, "The Jobs plugin is switched off.")
+    try:
+        return await run_in_threadpool(fn, schedules) or {"gone": True}
+    except Refused as e:
+        raise HTTPException(409, str(e)) from e
+    except (OSError, RuntimeError, ValueError, LookupError) as e:
+        raise HTTPException(500, str(e)) from e
+
+
+@_session_router.get("/api/coder/sessions/{session_id}/schedules/{job_id}")
+async def session_schedule(session_id: str, job_id: str, request: Request):
+    """What the card of a scheduled job this session set up shows."""
+    return await _on_schedules(request, lambda s: s.get(job_id))
+
+
+@_session_router.post("/api/coder/sessions/{session_id}/schedules/{job_id}")
+async def session_schedule_turn(session_id: str, job_id: str, req: ScheduleRequest,
+                                request: Request):
+    """Turn the job on or off. The job of a private session is saved by turning it on."""
+    return await _on_schedules(request, lambda s: s.turn(job_id, req.on))
+
+
+@_session_router.delete("/api/coder/sessions/{session_id}/schedules/{job_id}")
+async def session_schedule_remove(session_id: str, job_id: str, request: Request):
+    return await _on_schedules(request, lambda s: s.remove(job_id))
 
 
 @_session_router.delete("/api/coder/sessions/{session_id}")
@@ -2128,6 +2195,20 @@ async def _episode_op(fn):
             500, f"Episode store operation failed: {type(e).__name__}: {e}") from e
 
 
+async def _episode_change(fn):
+    """``_episode_op`` for one that leaves the lessons as they were when their files
+    cannot be read or written: a 503 that says so."""
+    from localm.plugins.coder.episodes import NOT_WRITTEN
+
+    def _run():
+        try:
+            return fn()
+        except OSError as e:
+            raise HTTPException(503, NOT_WRITTEN) from e
+
+    return await _episode_op(_run)
+
+
 @_safe_router.get("/api/coder/episodes")
 async def coder_episodes(request: Request, cwd: str = ""):
     """The episodic-memory lessons stored for *cwd*: the CLI's ``--episodes``.
@@ -2211,9 +2292,8 @@ async def coder_episode_forget(episode_id: str, request: Request,
     """Drop ONE lesson from recall: ``--forget-episode``.
 
     Reversible - the record is archived first - so this is a plain POST rather
-    than something the UI has to frighten anyone about. If the
-    archiving half failed, the lesson is still gone from recall, so that is
-    reported as a caveat on a real outcome rather than swallowed.
+    than something the UI has to frighten anyone about. When that copy cannot be
+    written the lesson stays, and the answer is a 503 that says so.
     """
     root = _episode_root(req.cwd)
 
@@ -2222,19 +2302,9 @@ async def coder_episode_forget(episode_id: str, request: Request,
         store = EpisodeStore(root)
         if not store.forget(episode_id):
             raise HTTPException(404, f"No episode with id {episode_id}")
-        return store.last_archive_ok
 
-    archived = await _episode_op(_forget)
-    return {
-        "forgotten": episode_id,
-        "recoverable": archived,
-        # Said plainly rather than left to be inferred from a boolean: without
-        # the archive copy this particular forget is NOT undoable, and a user who
-        # believed otherwise would find that out at the worst possible moment.
-        "warning": None if archived else
-        "The lesson was dropped from recall, but the archive could not be "
-        "written - so this one cannot be restored.",
-    }
+    await _episode_change(_forget)
+    return {"forgotten": episode_id, "recoverable": True, "warning": None}
 
 
 @_owner_router.post("/api/coder/episodes/{episode_id}/restore", dependencies=[_owner_only(404, "No such episode")])
@@ -2242,10 +2312,8 @@ async def coder_episode_restore(episode_id: str, request: Request,
                                 req: EpisodeTargetRequest):
     """Put an archived lesson back into recall: ``--restore-episode``.
 
-    Carries the CLI's two caveats, because both describe a restore that
-    SUCCEEDED and is still not what the user pictured: the archive may not have
-    been updated (so the lesson is live AND still listed as forgotten), and a
-    store at its cap may have evicted it again immediately.
+    Carries the CLI's caveat: the archive may not have been updated, so the
+    lesson is live AND still listed as forgotten.
     """
     root = _episode_root(req.cwd)
 
@@ -2266,18 +2334,13 @@ async def coder_episode_restore(episode_id: str, request: Request,
             "restored": ep.id,
             "lesson": ep.lesson or ep.summary,
             "archive_updated": store.last_restore_archive_ok,
-            "evicted_again": any(e.id == ep.id for e in store.last_evicted),
         }
 
-    out = await _episode_op(_restore)
+    out = await _episode_change(_restore)
     notes = []
     if not out["archive_updated"]:
         notes.append("The lesson is live again, but the archive could not be "
                      "updated, so it is also still listed as forgotten.")
-    if out["evicted_again"]:
-        notes.append("The store is at its episode cap and this lesson ranked "
-                     "lowest, so it was dropped again immediately. Forget one "
-                     "you no longer need first.")
     out["notes"] = notes
     return out
 
@@ -2365,7 +2428,7 @@ async def coder_episodes_consolidate(request: Request, req: EpisodeTargetRequest
 
         return consolidate(EpisodeStore(root), complete=_complete)
 
-    return await _episode_op(_consolidate)
+    return await _episode_change(_consolidate)
 
 
 class HooksTrustRequest(BaseModel):

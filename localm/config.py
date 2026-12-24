@@ -583,16 +583,25 @@ def coder_command_mark() -> dict:
             else {CODER_COMMAND_ENV: _home_fingerprint()})
 
 
-def coder_command_refusal() -> Optional[str]:
-    """Why this process may not change localm's keys or settings: the coder
+def approved_command_home() -> dict:
+    """``LOCALM_HOME`` for a command inside ``approved_coder_command(True)`` when this
+    localm got its data folder from the environment, else ``{}``: the command the
+    user approved then works on this localm's data, not on the default folder's."""
+    if _coder_command_approved.get() and os.environ.get("LOCALM_HOME"):
+        return {"LOCALM_HOME": str(home_dir())}
+    return {}
+
+
+def coder_command_refusal(what: str = "LocaLM's keys or settings",
+                          instead: str = "Run it as a plain localm command of its own, "
+                                         "then the user is asked.") -> Optional[str]:
+    """Why this process may not change *what*, ending with *instead*: the coder
     started it and the user was not asked about localm's own data, and it uses the data folder of the
     localm the coder runs in, or was given none. Else None."""
     mark = os.environ.get(CODER_COMMAND_ENV)
     if not mark or (os.environ.get("LOCALM_HOME") and mark != _home_fingerprint()):
         return None
-    return ("Not done: this would change LocaLM's keys or settings, and the coder "
-            "started it. Run it as a plain localm command of its own, then the "
-            "user is asked.")
+    return f"Not done: this would change {what}, and the coder started it. {instead}"
 
 
 def user_command_env(base: Optional[dict] = None, keep_localm: bool = False) -> dict:

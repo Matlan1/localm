@@ -26,6 +26,7 @@ that read the table and the ones naming a new key, and any other change to it,
 a key addition beside a changed default included, selects every importer.
 """
 
+import ast
 import importlib.util
 import os
 import re
@@ -34,6 +35,9 @@ import sys
 from pathlib import Path
 
 import pytest
+import types
+
+from tests import _text_answers
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 _SCRIPT = REPO_ROOT / "scripts" / "affected_tests.py"
@@ -43,7 +47,7 @@ def _load():
     spec = importlib.util.spec_from_file_location("affected_tests", _SCRIPT)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    return mod
+    return _text_answers.share(mod)
 
 
 _GIT_ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
@@ -115,6 +119,67 @@ def _select(mod, changed, depth=0, base_ref="HEAD"):
 
 
 # --------------------------------------------------------------------------- #
+#  The answers the copies of the script share                                 #
+# --------------------------------------------------------------------------- #
+
+def test_a_changed_text_never_gets_the_answer_of_the_old_one(repo):
+    mod, root = repo
+    assert "tests/test_a.py" not in _select(mod, ["localm/c.py"])
+    (root / "localm" / "c.py").write_text("", encoding="utf-8")
+    test = root / "tests" / "test_a.py"
+    old = test.read_text(encoding="utf-8")
+    test.write_text(old + "import localm.c\n", encoding="utf-8")
+    assert "imports localm.c" in _select(mod, ["localm/c.py"])["tests/test_a.py"]
+    test.write_text(old, encoding="utf-8")
+    assert "tests/test_a.py" not in _select(mod, ["localm/c.py"])
+
+
+def test_a_known_text_is_not_parsed_again_and_its_answer_cannot_be_changed(monkeypatch):
+    first, second = _load(), _load()
+    asked = [("imported_names", ("from . import x_known\n", "localm.pkg.m", False), {"localm.pkg", "localm.pkg.x_known"}),
+             ("imported_names", ("from . import x_known\n", "localm.pkg", True), {"localm.pkg", "localm.pkg.x_known"}),
+             ("imported_names", ("from . import x_known\n", "localm.pkg", False), {"localm", "localm.x_known"}),
+             ("named_distributions", ("NEEDS = 'x-known>=1'\n",), {"x-known"}),
+             ("route_prefixes", ("@r.get('/api/x_known')\ndef f(): pass\n",), {"/api/x_known"})]
+    for name, args, expected in asked:
+        assert getattr(first, name)(*args) == expected
+        with pytest.raises(AttributeError):
+            getattr(first, name)(*args).add("another")
+    monkeypatch.setattr(second, "ast", None)
+    for name, args, expected in asked:
+        assert getattr(second, name)(*args) == expected
+        with pytest.raises(AttributeError):
+            getattr(second, name)("another = 'x-unknown'\n", *args[1:])
+
+
+def test_a_replaced_part_of_the_script_gets_an_answer_of_its_own(monkeypatch):
+    source = "@r.get('/api/x_const')\ndef f(): pass\n@r.other('/api/x_other')\ndef g(): pass\n"
+    first, second = _load(), _load()
+    assert first.route_prefixes(source) == {"/api/x_const"}
+    monkeypatch.setattr(second, "_ROUTE_METHODS", {"other"})
+    assert second.route_prefixes(source) == {"/api/x_other"}
+    assert first.route_prefixes(source) == {"/api/x_const"}
+    literal, long = "NEEDS = 'x-part'\n", "(?:" + "z|" * 200
+    assert first.named_distributions(literal) == {"x-part"}
+    monkeypatch.setattr(second, "_NAME_LITERAL", re.compile(long + "(x))"))
+    assert second.named_distributions(literal) == {"x"}
+    monkeypatch.setattr(second, "_NAME_LITERAL", re.compile(long + "(x-p))"))
+    assert second.named_distributions(literal) == {"x-p"}
+    monkeypatch.setattr(second, "dist_key", lambda name: "replaced")
+    assert second.named_distributions(literal) == {"replaced"}
+    assert first.imported_names("import x_one\n", "own", False) == {"x_one"}
+    monkeypatch.setattr(second, "_import_statements", lambda tree: [])
+    assert second.imported_names("import x_one\n", "own", False) == set()
+
+
+def test_a_part_used_through_another_function_belongs_to_the_answer():
+    script = types.SimpleNamespace(outer=lambda text: inner(text), inner=lambda text: _LIMIT, _LIMIT=1, other=2)  # noqa: F821
+    assert _text_answers._parts(script, script.outer) == ["_LIMIT", "inner"]
+    script.outer = lambda text: any(x in _LIMIT for x in text) or (lambda: other)  # noqa: F821
+    assert _text_answers._parts(script, script.outer) == ["_LIMIT", "other"]
+
+
+# --------------------------------------------------------------------------- #
 #  The selection rules                                                        #
 # --------------------------------------------------------------------------- #
 
@@ -161,6 +226,76 @@ def test_a_script_and_a_non_python_file_select_by_file_name(repo):
         "tests/test_html.py": ["names index.html"]}
 
 
+@pytest.mark.parametrize("spelled,named", [
+    ('_load("tool")', True), ("_load('tool')", True), ('_load("tool.py")', True), ("import_module('tool')", True),
+    ('_load("a tool")', False), ('_load("tools")', False), ("_load(tool)", False), ("""_load("tool')""", False)])
+def test_a_script_loaded_by_its_name_without_the_ending_selects_its_test(repo, spelled, named):
+    mod, root = repo
+    (root / "tests" / "test_loads.py").write_text(spelled + "\n", encoding="utf-8")
+    _git(root, "add", "-A")
+    assert ("tests/test_loads.py" in _select(mod, ["scripts/tool.py"])) is named
+    assert mod.tool_change(["tests/test_loads.py"], mod.Graph()) is named
+
+
+@pytest.mark.parametrize("uses,linked", [
+    ("import tool", True), ("from tool import x", True), ("P = HERE / 'tool.py'", True), ("P = HERE / 'scripts/tool.py'", True),
+    ("NAMES = ['scripts/tool.py']", False), ("P = HERE / 'tool.toml'", False), ("# HERE / 'tool.py'", False)])
+def test_the_tests_of_a_script_run_when_a_script_it_uses_changes(repo, uses, linked):
+    mod, root = repo
+    (root / "scripts" / "user.py").write_text(uses + "\n", encoding="utf-8")
+    (root / "tests" / "test_user.py").write_text('_load("user")\n', encoding="utf-8")
+    (root / "tests" / "test_word.py").write_text("NOTE = 'a user'\n", encoding="utf-8")
+    _git(root, "add", "-A")
+    selected = _select(mod, ["scripts/tool.py"], depth=1)
+    assert selected.get("tests/test_user.py") == (["names user.py, which uses a changed script"] if linked else None)
+    assert "tests/test_word.py" not in selected
+    assert "tests/test_user.py" not in _select(mod, ["localm/a.py"], depth=1)
+
+
+def test_the_scripts_check_pins_starts_are_the_ones_of_its_table():
+    spec = importlib.util.spec_from_file_location("check_pins", REPO_ROOT / "scripts" / "check_pins.py")
+    pins = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = pins
+    spec.loader.exec_module(pins)
+    mod, started = _load(), tuple(row[2] for row in pins._LEGACY)
+    assert mod._STARTED_FROM_A_TABLE == {"scripts/check_pins.py": started}
+    reverse = mod.Graph().reverse
+    assert started and all("scripts.check_pins" in reverse[mod.module_name(rel)] for rel in started)
+
+
+def _code_words(rel: str) -> str:
+    """What the program *rel* spells outside comments and docstrings."""
+    text = (REPO_ROOT / rel).read_text(encoding="utf-8")
+    if not rel.endswith((".py", ".pyw")):
+        return "\n".join(ln for ln in text.splitlines() if not re.match(r"\s*(#|rem\b|::)", ln, re.I))
+    tree = ast.parse(text)
+    docs = {id(node.value) for node in ast.walk(tree) if isinstance(node, ast.Expr)}
+    return "\n".join([node.value for node in ast.walk(tree)
+                      if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docs])
+
+
+def test_a_shipped_script_that_names_another_has_its_tests_run_when_the_other_changes():
+    mod = _load()
+    graph, words = mod.Graph(), {rel: _code_words(rel) for rel in mod.SHIPPED_SCRIPTS}
+    named = sorted((rel, other) for rel, text in words.items() for other in mod.SHIPPED_SCRIPTS - {rel}
+                   if re.search(rf"(?<![\w-]){Path(other).stem if other.endswith('.py') else re.escape(Path(other).name)}(?!\w)",
+                                text))
+    assert ("scripts/update_watchdog.py", "scripts/rollback_update.py") in named
+    missed = {}
+    for rel, other in named:
+        its_own = {t for t in graph.test_files if mod._spelled(rel).search(mod._read(t))} - {"tests/test_affected_tests.py"}
+        if left := sorted(its_own - set(mod.select([other], graph, depth=1))):
+            missed[f"{rel} uses {other}"] = left
+    assert missed == {}, "a change of the second script does not run these tests of the first"
+
+
+def test_the_name_of_a_module_of_localm_alone_selects_nothing(repo):
+    mod, root = repo
+    (root / "tests" / "test_word.py").write_text('KIND = "a"\n', encoding="utf-8")
+    _git(root, "add", "-A")
+    assert "tests/test_word.py" not in _select(mod, ["localm/a.py"])
+
+
 def test_a_file_only_the_scanner_rule_selects_is_marked(repo, monkeypatch):
     mod, _ = repo
     monkeypatch.setattr(mod, "_TREE_SCANNERS", {t: (("localm/*.py",), "reads all") for t in (
@@ -169,6 +304,75 @@ def test_a_file_only_the_scanner_rule_selects_is_marked(repo, monkeypatch):
     selected = mod.select(["localm/b.py", "localm/a.py"], mod.Graph(), scanned=scanned)
     assert len(selected["tests/test_none.py"]) == 2 and "tests/test_b.py" in selected
     assert scanned == {"tests/test_none.py"}
+
+
+@pytest.mark.parametrize(("changed", "tool"), [
+    (["scripts/tool.py"], True), (["scripts/tool.py", "docs/a.md", "README.md", "CHANGELOG.md"], True),
+    (["docs/a.md"], True), ([".github/workflows/ci.yml", "tests/shard_durations_linux.json"], True),
+    (["scripts/tool.py", "tests/test_tool.py"], True), (["tests/test_tool.py"], True), (["tests/_shard.py"], True),
+    (["scripts/tool.py", "tests/test_mixed.py"], True), (["tests/test_mixed.py"], False),
+    (["scripts/tool.py", "localm/a.py"], False), (["docs/a.md", "localm/a.py"], False),
+    (["scripts/report_issue.py"], False), (["scripts/report_issue.ps1"], False), (["scripts/update_gate.sh"], False),
+    (["tests/test_none.py"], False), (["tests/test_a.py"], False), (["tests/_helper.py"], False),
+    (["tests/conftest.py"], False), (["scripts/tool.py", "pyproject.toml"], False), (["setup.bat"], False),
+    (["localm/README.md"], False), (["tools/bugreport-proxy/worker.js"], False), ([], False),
+])
+def test_what_counts_as_a_change_of_internal_tools(repo, changed, tool):
+    mod, root = repo
+    (root / "tests" / "test_mixed.py").write_text(
+        "import localm.a\n\n\ndef test_m():\n    assert 'scripts/tool.py'\n", encoding="utf-8")
+    assert mod.tool_change(changed, mod.Graph()) is tool
+
+
+def test_the_shipped_scripts_exist():
+    mod = _load()
+    assert sorted(rel for rel in mod.SHIPPED_SCRIPTS if not (REPO_ROOT / rel).is_file()) == []
+    assert sorted(rel for rel in mod._TOOL_HELPERS if not (REPO_ROOT / rel).is_file()) == []
+
+
+def test_the_scans_a_tool_change_keeps_read_the_scripts():
+    mod = _load()
+    assert "tests/test_tree_scanners_registered.py" in mod._TOOL_SCANS
+    for test in mod._TOOL_SCANS:
+        assert any(pattern.startswith("scripts/") for pattern in mod._TREE_SCANNERS[test][0]), test
+
+
+def test_a_tool_change_selects_its_own_tests_and_runs_them_on_linux_only(repo, monkeypatch, capsys):
+    """Of the scans stay the one of the scripts themselves and those of the folder of a changed page."""
+    mod, _ = repo
+    monkeypatch.setattr(mod, "_TREE_SCANNERS", {
+        "tests/test_none.py": (("scripts/*.py", "localm/*.py"), "reads all"), "tests/test_b.py": (("*",), "greps all"),
+        "tests/test_html.py": (("docs/*",), "reads the pages")})
+    monkeypatch.setattr(mod, "_TOOL_SCANS", frozenset())
+
+    def chosen(*files):
+        assert mod.main(["--files", *files, "--why", "--max-share", "1"]) == 0
+        return dict(line.split("  # ", 1) for line in capsys.readouterr().out.splitlines() if "  # " in line)
+    assert chosen("scripts/tool.py") == {"tests/test_tool.py": "[linux] names tool.py"}
+    assert chosen("docs/a.md") == {
+        "tests/test_html.py": "[linux] [scan] reads the pages under docs/*: docs/a.md changed"}
+    monkeypatch.setattr(mod, "_TOOL_SCANS", frozenset({"tests/test_none.py"}))
+    assert sorted(chosen("scripts/tool.py")) == ["tests/test_none.py", "tests/test_tool.py"]
+    wide = chosen("scripts/tool.py", "localm/b.py")
+    assert {"tests/test_none.py", "tests/test_b.py", "tests/test_tool.py"} <= set(wide)
+    assert not any(why.startswith(mod.LINUX_ONLY) for why in wide.values())
+
+
+@pytest.mark.parametrize("source", [
+    "import a\nif x:\n    import b\nelse:\n    from c import d\n",
+    "try:\n    import a\nexcept ImportError:\n    import b\nelse:\n    import c\nfinally:\n    import d\n",
+    "def f():\n    with x:\n        import a\n    for i in y:\n        import b\n    while z:\n        from . import c\n",
+    "class C:\n    async def f(self):\n        async with x:\n            import a\n        async for i in y:\n            import b\n",
+    "match x:\n    case 1:\n        import a\n    case _:\n        import b\n",
+    "try:\n    import a\nexcept* ValueError:\n    import b\n",
+])
+def test_every_place_of_an_import_statement_is_read(source):
+    import ast
+    mod = _load()
+    every = {n for node in ast.walk(ast.parse(source)) if isinstance(node, (ast.Import, ast.ImportFrom))
+             for n in ([a.name for a in node.names] if isinstance(node, ast.Import)
+                       else [f"{node.module or 'localm.p'}.{a.name}" for a in node.names])}
+    assert every and every <= mod.imported_names(source, "localm.p.m", False)
 
 
 @pytest.mark.parametrize(("spelled", "named"), [
@@ -354,7 +558,8 @@ def test_a_change_inside_a_reexport_facade_counts_as_a_change_to_the_package(fac
     assert at_one["tests/test_facade_caller.py"] == [
         "imports localm.updater (1 hop(s) from a change)"]
     assert "tests/test_none.py" not in at_one
-    assert mod._REEXPORT_FACADES == ("localm.setup_llama", "localm.bugreport")
+    assert mod._REEXPORT_FACADES == (
+        "localm.setup_llama", "localm.bugreport", "localm.plugins.coder.languages")
 
 
 def test_a_reexport_facade_counts_as_importing_what_its_modules_import(facade_repo):

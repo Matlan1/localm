@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from .base import ToolResult
+from .base import NOTHING, ToolResult
 
 
 def tool_rag_list_collections(cwd: Path) -> ToolResult:
@@ -26,7 +26,7 @@ def tool_rag_list_collections(cwd: Path) -> ToolResult:
         return ToolResult.success(
             "No RAG collections have been indexed yet. Create one with: "
             "localm rag add <name> <path>",
-            summary="0 collections",
+            summary="0 collections", outcome=NOTHING,
         )
     lines = []
     for name in names:
@@ -79,7 +79,7 @@ def tool_rag_search(cwd: Path, collection: str, query: str, k: int = 4) -> ToolR
     if not hits:
         return ToolResult.success(
             f"No matches for '{query}' in collection '{collection}'.",
-            summary=f"rag_search '{collection}': 0 hits",
+            summary=f"rag_search '{collection}': 0 hits", outcome=NOTHING,
         )
 
     lines = []

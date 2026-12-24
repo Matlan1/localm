@@ -1,174 +1,138 @@
-# localm GUI design standard
+# Design rules for the web page
 
-The web GUI (`localm/plugins/gui/static/`) should feel like one coherent, quiet,
-professional dark app. The file/folder picker (`app/picker.js`) and the grouped
-settings page (`pages/settings.js`) are the reference surfaces: match them.
+A checklist for every change to the web page in `localm/plugins/gui/static/`. The page should look like one quiet, consistent app in
+the dark and the light theme. The colours, styles and helpers below already exist, so a new element rarely needs new CSS.
 
-This is the checklist. When you add or touch a GUI surface, it should already
-follow these nine rules. Everything here uses tokens and helpers that already
-exist, so "consistent" is almost never "new CSS".
+When in doubt, copy the file picker (`app/picker.js`) or the settings page (`pages/settings.js`).
 
-## 1. Icons are inline SVG, never emoji
+| File or folder | Contents |
+|---|---|
+| `index.html`, `style.css` | The page and all its styles |
+| `app/` | The chat and coder pages, and shared modules such as the file picker, icons and themes |
+| `pages/` | The other pages, such as models and settings |
+| `localm/plugins/builtin/<name>/static/` | Pages that a plugin brings itself, such as Jobs |
+| `app/i18n-en.js`, `i18n/*.json` | All texts, in English and in the translations |
 
-Use the shared set in `app/icons.js`. Emoji and HTML-entity glyphs are blurry,
-off-baseline, and cannot follow the theme, so they are banned on the shipping
-surface.
+Two things apply to every change:
 
-- JS-built DOM: `iconEl("send", "cls")` returns a `<span>` with the SVG.
-- Static markup: put `<span data-icon="send"></span>` in `index.html`; it is
-  hydrated on load. Call `hydrateIcons(root)` after inserting a fragment.
-- Every icon is a 24x24 `viewBox` stroke SVG drawn with `stroke="currentColor"`,
-  so it inherits color and both themes. Add a new one to `APP_ICONS`.
-- Action buttons use an icon, including "new/add" ones (the `plus` icon, not a
-  literal `+`), so the whole chrome reads as one icon set. A close/remove `x` may
-  stay ASCII text on a dense inline affordance (a chip/tag remove): it is crisp
-  and conventional there. (A few older secondary buttons still prefix a literal
-  `+` instead of the icon; treat that as a gap to fix when you touch them, not
-  as a second accepted pattern.)
+- **Colours come from the tokens** at the top of `style.css`, for example `--bg`, `--bg-raised`, `--bg-input`, `--border`, `--text`,
+  `--text-dim`, `--accent`, `--accent-soft`, `--green`, `--red` and `--yellow`. A fixed colour does not follow the theme. The only
+  exception is the QR code for pairing, which must stay dark on white.
+- **Texts come from the language files.** Add a new text to `app/i18n-en.js` and, with the same key, to every file in `i18n/`. Show
+  it with `t()` or `data-i18n`. `npm test` fails if a key is missing.
 
-Color carries meaning in two independent registers, and they must not be mixed:
+## 1. Icons are SVG, not emoji
 
-- CATEGORY hue = which area (nav icons, and a card-head / section-head icon). Muted
-  and shared-lightness (`--cat-blue/-cyan/-green/-teal/-violet/-amber/-slate`), applied
-  via `.nav-ic[data-icon=...]` or a `.cat-ic.cat-*` class. Chrome only.
-- CONTENT-TYPE hue = what kind of thing a row is (a model, a doc, a video, a track,
-  a plugin). Applied to a row's leading icon via `.ic-model/-folder/-doc/-media/-audio/
-  -video/-code/-plugin/-job`. Content only. A data-table name cell leads with one inside
-  `.name-cell`; a `.disc-repo` history row leads with one in its head.
+Use the icons in `app/icons.js`:
 
-## 2. Every interactive row has hover + an inset accent bar when active
+- In JavaScript: `iconEl("send", "cls")`.
+- In HTML: `<span data-icon="send"></span>`. Call `hydrateIcons(root)` after you insert HTML.
+- A new icon goes into `APP_ICONS`: a 24x24 `viewBox`, drawn with `stroke="currentColor"` so it follows the theme.
 
-The picker row is canon for a plain list row: hover and active both tint the
-background, and active adds the inset accent bar:
+Buttons for actions have an icon. "New" and "Add" use the `plus` icon, not a `+` character. A small button that removes a chip or
+tag may use a plain `x`.
+
+The colour of an icon has one of two meanings. Do not mix them:
+
+| Meaning | Where | Classes |
+|---|---|---|
+| Area of the app | Navigation | `.nav-ic`, with a colour rule for the icon name in `style.css` |
+| Area of the app | Card and section heads | `.cat-ic` with `.cat-blue`, `-cyan`, `-green`, `-teal`, `-violet`, `-amber` or `-slate` |
+| Kind of item | The icon at the start of a row | `.ic-model`, `-folder`, `-doc`, `-media`, `-audio`, `-video`, `-code`, `-plugin`, `-job` |
+
+## 2. Rows react to the mouse and show which one is active
+
+A plain list row looks like a row in the file picker:
 
 ```css
 .thing:hover, .thing.active { background: var(--bg-input); }
 .thing.active { box-shadow: inset 2px 0 0 var(--accent); }
 ```
 
-A `.data-table` active row (`tr:has(.active-tag)`) uses the same inset bar but
-with `background: var(--accent-soft)` instead of `--bg-input`, so an active
-table row reads a shade stronger than an active picker row. Nav buttons
-(primary navigation, not a data row) go further still, pairing that same
-accent-soft fill and inset bar with `color: var(--accent)` and
-`font-weight: 600`:
+Three places differ:
 
-```css
-.thing:hover  { background: var(--bg-input); color: var(--text); }
-.thing.active { background: var(--accent-soft); box-shadow: inset 2px 0 0 var(--accent); color: var(--accent); font-weight: 600; }
-```
+- The active row of a `.data-table` uses `--accent-soft` as background.
+- The active entry of the main navigation also has text in `--accent` with weight 600.
+- The sections of the settings page lie side by side, so the bar is below: `inset 0 -2px 0 var(--nav-cat)`, bold, without a
+  background. Each section has its own colour.
 
-The Settings sections are a row on top of the page, so their links carry the bar
-below instead of beside: `box-shadow: inset 0 -2px 0 var(--nav-cat)` plus bold and
-`color: var(--text)`, without a fill. `--nav-cat`, set via
-`.settings-nav-link.cat-*`, is a per-section category hue, so each settings section
-stays scannable by its own color instead of all reading as the generic accent. A
-choice between views of one page (Basic | Advanced | Custom, `.settings-views`) is a
-group of joined buttons with the accent-soft fill on the pressed one, so it never
-reads as a second row of sections.
+A choice between views of one page, such as **Basic**, **Advanced** and **Custom**, is a group of joined buttons
+(`.settings-views`).
 
-## 3. Two button tiers plus danger, one vocabulary
+## 3. Three kinds of buttons
 
-- `.btn-primary` (filled accent, white text) for the one main action.
-- `.btn-secondary` (outline, dim text) for everything else.
-- `.btn-danger` (red outline that FILLS red on hover) for destructive actions.
+| Class | Look | Use |
+|---|---|---|
+| `.btn-primary` | Filled with the accent colour | The one main action |
+| `.btn-secondary` | Outline | Everything else |
+| `.btn-danger` | Red outline, filled red under the mouse | Deleting and other actions that cannot be undone |
 
-Inside a dense `.data-table`, the compact `.data-table button` styling wins;
-there, use `.primary` / `.danger` modifiers (accent rest-state / red on hover
-only for `.primary`; `.danger` stays plain until hover, then fills red).
-A class-less `el("button", "", ...)` is acceptable only for a dense inline
-remove affordance (an attachment/doc chip's `×`), matching the icon rule's
-close/remove exception above - never for a standalone action button.
+In a `.data-table`, use the compact buttons with the classes `.primary`, `.secondary`, `.warn` and `.danger`. `.warn` (yellow) is
+for an action that the row needs, such as building a missing search index. A button without a class is only for the small remove
+button of a chip.
 
-## 4. Sections are cards, with a `.card-head`
+## 4. Sections are cards with a head
 
-`bg-raised`, `1px var(--border)`, 12px radius, generous padding, and `.sub` helper
-text under labels. The head is a `.card-head`, not a lone `<h3>`: a category-hued
-leading icon + `.card-head-text` (the `<h3>`, optionally a one-line `.card-desc`) +
-a bottom divider, so no card shows a bare grey title. Every content-page card and
-settings section uses it (the schema-driven settings sections wrap their existing
-`.settings-section-head` in a `.card-head`). Loose inline clusters should adopt the
-same shell so weight is consistent.
+A card has the background `--bg-raised`, a 1px border in `--border`, corners of 12px and enough padding. Its head is a `.card-head`:
 
-## 5. Inputs are one primitive
+- an icon in the colour of the area,
+- a `.card-head-text` with an `<h3>` and, if it helps, one line in `.card-desc`,
+- a line below.
 
-`bg-input` fill, `1px var(--border)`, 8px radius, ~8-10px padding, ~13.5px sans,
-and a focus state that sets `border-color: var(--accent)`. The base
-`input, select, textarea` rule gives every field the focus accent for free; a
-filter field adds a leading search/type SVG via the `.picker-filter` shell.
+Do not use a bare `<h3>`. Helper text below a label has the class `.sub`.
 
-## 6. State is a pill, not bare colored text
+## 5. Input fields look the same everywhere
 
-ok / fail / running / active read as a `.job-state`-shaped badge: ~11px, 999px
-radius, `1px` border, a tinted background per state. Not bare `color: green`, and
-not a `(status)` parenthetical. The run-status variants are `.job-state.st-ok` /
-`.st-done` / `.st-error` / `.st-failed` / `.st-warn` / `.st-skipped` /
-`.st-unknown` / `.st-interrupted` / `.st-running` / `.st-pending` / `.st-paused`,
-their tints `color-mix`ed from the theme tokens so both themes follow the palette.
-`st-warn` reads a shade off `st-skipped` ("needs attention", not asserting a
-failure nobody measured); `st-unknown` is the same neutral treatment for a fact
-that was never established (a model's type, an install's status) rather than a
-run that did not complete; `st-interrupted` (the server stopped mid-operation,
-outcome unknown) gets the same yellow treatment for the same reason. A job's
-`cancelled` status has no dedicated `.st-cancelled` rule yet and falls back to
-the plain unmodified `.job-state` look - add one when you next touch this file.
+Background `--bg-input`, a 1px border in `--border`, corners of 8px, padding of about 8 to 10px, text of about 13.5px. A field in
+focus has a border in `--accent`; the base rule in `style.css` does this for you. A search field gets its icon from the
+`.picker-filter` shell.
 
-## 7. Empty and unsupported states are designed
+## 6. A state is a pill
 
-Every list renders a real empty state (a centered icon + a one-line "do this
-next" hint), never a blank scroll area or a lone `.sub` line. Use the
-`emptyState(icon, text, hint)` helper (renders the `.empty-state` block).
+Show states such as "ok", "failed" or "running" as a `.job-state` pill: 11px text, round ends, a 1px border and a light background.
+Do not use bare coloured text or a word in parentheses.
 
-## 8. Shared spacing and corner rhythm
+| Colour | Classes | Meaning |
+|---|---|---|
+| Green | `st-ok`, `st-done` | Finished |
+| Red | `st-error`, `st-failed` | Failed |
+| Yellow | `st-warn`, `st-skipped`, `st-stopped`, `st-interrupted`, `st-unknown` | Needs a look, or the result is not known |
+| Accent | `st-running`, `on` | Active |
+| Grey | `st-pending`, `st-paused`, and `.job-state` alone | Waiting or neutral |
 
-8px for controls and rows, 12px for cards, generous section padding. Radii come
-from the token scale (8px controls, 12px cards) for new work; a handful of
-older compact controls (the picker type select, a few toolbar buttons) still
-carry a one-off `7px` and are not a pattern to copy, not a second scale to
-match.
+Mix the background from the theme colour: `color-mix(in srgb, var(--green) 15%, transparent)`.
 
-## 9. Help text says what the control does, and what changes if you alter it
+Use red only when something really failed. If the server stopped in the middle, the result is unknown: `st-interrupted`.
 
-Nothing else. Rationale, threat models, upstream issue numbers, history and
-"why it is off by default" do not belong in help text - a comment states
-behaviour, never why, so that reasoning goes in a test or in
-the docs. A control's help is read while deciding; a paragraph is not read at
-all, so a 452-character warning protects nobody.
+A conversation is the exception. There the coder's steps are lines of text, and a state is a few words at the end of the line in
+`--red`, `--yellow` or `--text-dim`, for example "not run: outside the working folder". Several steps in a row fold into one line, which
+still names what failed.
 
-- **Target 150 characters. Hard cap 200**, enforced over `CORE_FIELDS`,
-  `MEDIA_PLUGIN_FIELDS` and `TTS_FIELDS` by `tests/test_settings_help_budget.py`.
-  The cap covers `HIDDEN` fields too: HIDDEN is a rendering decision that gets
-  reversed, and a field that becomes visible must not bring a wall of text with
-  it.
-- **Lead with the consequence.** "Lowering this risks a native crash" before the
-  explanation of what the number reserves. If the reader stops after one
-  sentence, that sentence should be the one that matters.
-- **Name the setting you mean, never its position.** No "the option above", no
-  "the toggles below". `.settings-fields` is a two-column grid, so the next
-  field renders to the *right*; and a setting can move to another nav group
-  entirely. Positional copy is false the moment anything moves, and it has been
-  false while standing still.
-- **Do not explain the UI's own gating to the only people who can read it.**
-  "Shown only when more than one GPU is detected", rendered under a control that
-  appears only on a multi-GPU box, tells its whole audience what they already
-  know.
-- **A shared explanation goes in the panel intro once**, not repeated per field.
-  Five load/timeout fields once carried the same paragraph five times.
+Only a question that waits for an answer is a box: `.confirm-card.ask`, built by `askCard()` in `app/coder.js`. It has a 2px bar in
+`--accent` at the left, its title is a question ("Run this command?") with the pill "waiting for you", what it is about stands flat
+below, and the main button names what will happen ("Run", "Apply change"). Once answered, the box goes and a line of text stays.
 
-When you cut, the removed reasoning does not move into a code comment - a
-comment states what the code does, never why. If it is worth keeping, it goes
-in a test; otherwise it was help text that should not have
-carried an argument in the first place.
+## 7. Empty lists say what to do next
 
----
+An empty list shows an icon, one line and a hint. `emptyState(icon, text, hint)` in `app/icons.js` builds it. Never leave the area
+blank.
 
-Tokens live in `:root` / `[data-theme="light"]` at the top of `style.css`
-(`--bg`, `--bg-raised`, `--bg-input`, `--border`, `--text`, `--text-dim`,
-`--accent`, `--accent-soft`, `--green`/`--red`/`--yellow`). Use them; never
-hardcode a hex that will not follow the theme. The pairing QR is deliberately
-pinned dark-on-light so a scanner can read it - a genuine, intentional
-exception. `.fmt-badge`'s backgrounds are hardcoded `rgba()` rather than
-`color-mix(in srgb, var(--green) 15%, transparent)`-style tokens, so unlike
-every other tinted badge they keep a dark-theme tint in light mode; that one
-is a bug, not a second exception - fix it forward to `color-mix` if you touch
-that rule.
+## 8. Spacing and corners
+
+Controls and rows use 8px, cards 12px, for spacing and for corners. Some older small controls have corners of 7px. Do not copy them.
+
+## 9. Help texts say what a setting does
+
+Say what the control does and what changes when you alter it. Leave out reasons, history and issue numbers.
+
+The help of a setting is in two places: `help` in `localm/settings_schema.py`, and `settings.field.<key>.help` in the language files,
+with the key in camel case (`settings.field.nCtxMax.help`). The page shows the text of the language file, so change both.
+
+- **Length:** aim at 150 characters. More than 200 fails `tests/test_settings_help_budget.py`, for hidden settings too.
+- **The most important thing first.** "Lowering this risks a crash" comes before the explanation of the number.
+- **Name other settings by their label,** never by their place. The fields are in two columns, and settings can move. Words such as
+  "above" and "below" fail the same test.
+- **Do not explain why a control is shown.** Who sees it already knows.
+- **Say shared things once,** in the text at the top of the section.
+
+Reasons that are worth keeping go into the docs or the pull request, not into a code comment.

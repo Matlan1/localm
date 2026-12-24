@@ -1,0 +1,366 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// A message of the server that ends with a command says what to do on the page instead,
+// in the page's language, wherever it is shown; everything else in it stays as it is.
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import assert from "node:assert/strict";
+
+import { loadApp, runScript } from "./harness.mjs";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const staticDir = join(here, "..", "localm", "plugins", "gui", "static");
+const catalog = (id) => JSON.parse(readFileSync(join(staticDir, "i18n", `${id}.json`), "utf-8"));
+const LANGS = { en: {}, de: catalog("de"), es: catalog("es"), fr: catalog("fr") };
+const ALL = { owner: true, settings: true, models: true, plugins: true };
+const NONE = { owner: false, settings: false, models: false, plugins: false };
+const COMMAND = /localm (?:[a-z]+-)?(?:setup|pull|add|config|plugin|rerank|list|set|llama|embeddings)\b|pip install|(?:^|\s)--[a-z]/;
+const SAMPLE = { version: "0.3.8", backend: "cuda", tag: "latest", plugin: "voice", spec: "owner/repo:file.gguf", name: "my model",
+  type: "embedding", any: "x", count: "12", key: "net_mode", rest: "Send the clip as WAV" };
+
+async function page(lang = "en", may = ALL, network_bind = false) {
+  const { window } = loadApp();
+  window.fetch = (url) => Promise.resolve({ ok: true, status: 200, text: async () => "",
+    json: async () => LANGS[(/i18n\/(\w+)\.json/.exec(String(url)) || [])[1]] || {} });
+  await runScript(window, `window.__p = { applyLanguage, checkText, jobStatusWord, keepReason, pageText, failureText, partsText, updateText, REMEDIES, setRights, toast, showInlineError,
+    streamJob, pageInferenceError, t };`);
+  if (lang !== "en") await window.__p.applyLanguage(lang);
+  window.__p.setRights({ may, network_bind });
+  return window;
+}
+
+for (const lang of Object.keys(LANGS)) {
+  test(`${lang}: no ending keeps its command, with and without the rights`, async () => {
+    for (const may of [ALL, NONE]) {
+      const { __p: p } = await page(lang, may);
+      for (const { to, says } of p.REMEDIES.list) {
+        for (const ending of says) {
+          const written = ending.replace(/\{(\w+)\}/g, (_w, gap) => SAMPLE[gap]);
+          const said = p.pageText(`It broke${/^\W/.test(written) ? "" : ". "}${written}.`);
+          assert.ok(!COMMAND.test(said), `${ending} -> ${said}`);
+          assert.ok(said.startsWith("It broke"), said);
+          assert.ok(!/[{}]|\.\.|undefined/.test(said), said);
+          assert.equal(said === "It broke.", to === "", said);
+        }
+      }
+    }
+  });
+}
+
+for (const lang of Object.keys(LANGS)) {
+  test(`${lang}: a sentence that always says the same is said whole`, async () => {
+    const { __p: p } = await page(lang);
+    const remedy = "Repair it with: localm setup-llama --force";
+    for (const { to, says } of p.REMEDIES.starts) {
+      for (const start of says) {
+        const written = start.replace(/\{(\w+)\}/g, (_w, gap) => SAMPLE[gap]);
+        const said = p.pageText(`${written}. ${remedy}`);
+        assert.ok(said.endsWith(` ${p.t("remedy.runtimeReinstall")}`), said);
+        assert.ok(!said.includes(written) || p.t(to) === `${start}.`, said);
+        assert.ok(!/[{}]|\.\.|^\W|undefined/.test(said), said);
+      }
+    }
+    assert.equal(p.pageText(`Failed to load 'm': The llama.cpp runtime is not installed, so no model can run. ${remedy}`),
+      `${p.t("said.notLoaded", { name: "m" }).slice(0, -1)}: ${p.t("said.noRuntime")} ${p.t("remedy.runtimeReinstall")}`);
+  });
+}
+
+for (const lang of Object.keys(LANGS)) {
+  test(`${lang}: the lines of the self-checks and of the model scan have words`, async () => {
+    const { __p: p } = await page(lang);
+    for (const { to, says } of p.REMEDIES.checks) {
+      for (const line of says) {
+        const written = line.replace(/\{(\w+)\}/g, (_w, gap) => ({ ...SAMPLE, why: " (x)" })[gap]);
+        const said = p.checkText(written);
+        assert.ok(said !== written || said === p.t(to), said);
+        assert.ok(!COMMAND.test(said) && !/[{}]|\.\.|undefined/.test(said), said);
+      }
+    }
+    assert.equal(p.checkText("nothing found in 12 models. Nothing to do."), `${p.t("check.scanClean", { count: 12 })} ${p.t("check.scanNoWork")}`);
+  });
+}
+
+for (const lang of Object.keys(LANGS)) {
+  test(`${lang}: the reasons of a failed installation have words, and what comes from outside stays`, async () => {
+    const { __p: p } = await page(lang);
+    for (const { to, says } of p.REMEDIES.reasons) {
+      for (const reason of says) {
+        const written = reason.replace(/\{(\w+)\}/g, (_w, gap) => ({ ...SAMPLE, tag: "b10355", why: "[Errno 1] z", path: "D:\\a b\\c" })[gap]);
+        const said = p.failureText([`${written}: pip exited 1`, "[WinError 5] x"]);
+        assert.ok(!said.includes(written) && !/[{}]|undefined/.test(said), `${to}: ${said}`);
+        // Which build is set stands last, whatever comes after it.
+        assert.ok(said.endsWith(to === "why.pinBack" ? ": pip exited 1." : ": pip exited 1. [WinError 5] x."), said);
+      }
+    }
+    assert.equal(p.failureText(["pip exited 1"]), p.t("why.other", { any: "pip exited 1." }));
+    for (const outside of ["it reports 3 errors", "a, b and 3 more"]) {
+      assert.equal(p.failureText([outside]), p.t("why.other", { any: `${outside}.` }));
+    }
+    assert.equal(p.failureText([]), "");
+    for (const word of ["failed", "cancelled"]) assert.equal(p.jobStatusWord(word), p.t(`jobLog.status.${word}`));
+  });
+}
+
+const BUILD_MISSING = [
+  "Pinned llama.cpp b1 - setup-llama and localm update will keep this build until you run localm setup-llama --tag default (back to localm's confirmed b13361).",
+  "Backend: vulkan  (universal GPU build (AMD/NVIDIA/Intel via the display driver))",
+  "Could not verify release asset list; using unverified URL: https://a.b/x.zip",
+  "If download fails, pass --from <build dir> or --url <archive>.",
+  "Warning: this release asset publishes no checksum, so the download's integrity is not cryptographically verified. Pass --sha256 <hex> to pin one.",
+  "Downloading https://a.b/x.zip",
+  "  12%  (3 MB)",
+  "Provisioning vulkan failed: the server has no file at https://a.b/x.zip (HTTP 404: Not Found): the release tag or the archive named in it does not exist. Retrying will not help: check the tag you asked for against the project's published releases, or run 'localm setup-llama --tag default' for localm's confirmed build. To install without this download, provision from a local build with 'localm setup-llama --from <build-dir>' or '--url <archive-url>'.",
+  "If your network blocks or filters this download (common on a corporate network), download the archive yourself through a browser and use --from <extracted-dir>, or point --url at a mirror your network allows. Retry the same command once the cause is fixed: localm setup-llama --backend vulkan",
+  "The llama.cpp pin is back to what it was before.",
+];
+
+test("the reason of a failed runtime begins at the failure, not at the lines before it", async () => {
+  const { __p: p } = await page("de");
+  const tail = [];
+  for (const line of BUILD_MISSING) p.keepReason(tail, line);
+  assert.deepEqual(tail, BUILD_MISSING.slice(-3));
+  const said = p.failureText(tail), [first, gone] = [p.t("why.notInstalled"), p.t("why.noFile", { any: "https://a.b/x.zip" })].map((s) => s.replace(/\.$/, ""));
+  assert.ok(said.startsWith(`${first}: ${gone}: ${p.t("why.noSuchBuild")}`), said);
+  assert.ok(said.endsWith(p.t("why.pinBack")) && !/--|localm |HTTP/.test(said), said);
+  const network = p.t("remedy.runtimeNetwork", { backend: "vulkan" });
+  assert.ok(!said.includes(network), "the server answered, so the network is not to blame");
+  const broken = "Provisioning vulkan failed: the connection was interrupted after 0 of an unknown number of bytes (timed out) - this looks like a dropped or flaky connection, not a blocked download. Retry, or provision from a local build with 'localm setup-llama --from <build-dir>' / '--url <archive-url>'.";
+  assert.ok(p.failureText([broken, BUILD_MISSING.at(-2)]).endsWith(network));
+  const cut = `Provisioning vulkan failed: download is not a valid zip or tar archive: the response starts like the real archive but cuts off partway through - this looks like a genuinely interrupted transfer (a dropped or throttled connection), not a deliberate block (5 bytes received; 9 expected (Content-Length); final URL: https://a.b/x?sig=${"k".repeat(700)}).`;
+  assert.equal(p.failureText([BUILD_MISSING.at(-1), cut, BUILD_MISSING.at(-2)]),
+    `${first}: ${p.t("why.damaged").replace(/\.$/, "")}: ${p.t("why.cutOff")} ${p.t("why.pinBack")}`);
+  for (const line of BUILD_MISSING) assert.ok(!/--[a-z]/.test(p.pageText(line)), p.pageText(line));
+});
+
+test("an error that ends the command gives its own message, without the program's trace and the bug report", async () => {
+  const { __p: p } = await page("de");
+  const tail = [], missing = "the server has no file at https://a.b/x.zip (HTTP 404: Not Found): the release tag or the archive named in it does not exist. Retrying will not help: check the tag you asked for against the project's published releases. To install without this download, provision from a local build with 'localm setup-llama --from <build-dir>' or '--url <archive-url>'.";
+  for (const line of ["    raise LocalmError(", "localm.bugreport.LocalmError: no llama.cpp backend could be provisioned and loaded",
+    "Sorry - no llama.cpp backend could be provisioned and loaded.",
+    `Reason: none of 3 backends loaded on this machine - hip: not provisioned; vulkan: ${missing}; cpu: ${missing}. You can provide a local build with: localm setup-llama --from <build dir>, or see docs/gpu-setup.md.`,
+    "A bug report was saved (edit it before sending): D:\\a\\bug.md", "Send it to the maintainer (a@b.c) by email or Discord."]) p.keepReason(tail, line);
+  const said = p.failureText(tail);
+  assert.ok(said.startsWith(p.t("why.noneWorks")) && said.endsWith(p.t("why.noSuchBuild")), said);
+  assert.ok(said.includes(`hip: ${p.t("why.notDone")}; vulkan: `) && !/LocalmError|Sorry|Reason|bug|\.[;.]/.test(said), said);
+});
+
+for (const lang of Object.keys(LANGS)) {
+  test(`${lang}: the reasons of a failed update have words, and a roll back that failed says what is left`, async () => {
+    const { __p: p } = await page(lang);
+    for (const { to, says } of p.REMEDIES.updates) {
+      for (const reason of says) {
+        const written = reason.replace(/\{(\w+)\}/g, (_w, gap) => ({ ...SAMPLE, why: "was not found", path: "D:\\a b", folder: "D:\\c d" })[gap]);
+        const said = p.updateText(`It broke${/^\W/.test(written) ? "" : ". "}${written}`);
+        assert.ok(!said.includes(written) && !/[{}]|\.\.|undefined/.test(said), `${to}: ${said}`);
+      }
+    }
+    const said = p.updateText("the rollback did not finish, so the install may be half-restored: rollback incomplete: "
+      + "the native runtime could not be restored nor put back: [WinError 5] x; the backup is kept at D:\\a b\\backup");
+    const half = [p.t("why.backHalf"), p.t("why.backNeither")].map((s) => s.replace(/\.$/, ""));
+    assert.equal(said, `${half[0]}: ${half[1]}: [WinError 5] x. ${p.t("why.backKept", { folder: "D:\\a b\\backup" })}`);
+    // The route's own sentence stands in front of the reason.
+    const route = "The rollback failed partway, so the install may be half-restored. The backup was kept for manual recovery. Details: ";
+    assert.equal(p.updateText(`${route}the rollback did not finish, so the install may be half-restored: x; the backup is kept at D:\\a b\\backup`),
+      `${half[0]}: x. ${p.t("why.backKept", { folder: "D:\\a b\\backup" })}`);
+    assert.equal(p.updateText(`${route}OSError: [Errno 28] x`), `${p.t("why.backHalfHelp")}: OSError: [Errno 28] x`);
+  });
+}
+
+const COMMAND_OF = (backend) => `localm setup-llama --backend ${backend} --force`;
+const NOTES = [
+  ["the venv does not have the dependencies localm 0.3.7 needs: av missing (wants >=12), Pillow 9.0 (wants >=10,<12) (and 3 more)",
+    "Pakete, die LocaLM 0.3.7 braucht, fehlen oder haben die falsche Version: av fehlt (nötig: >=12), Pillow 9.0 (nötig: >=10,<12), 3 weitere"],
+  ["the stable-diffusion.cpp image runtime is a-1, but localm 0.3.7 pins a-2", "stable-diffusion.cpp hat die Version a-1, zu LocaLM 0.3.7 gehört a-2."],
+  ["kept your own uv 0.1 (D:\\a b\\uv.exe); this release pins uv 0.2", "Ihr eigenes uv 0.1 wurde behalten (D:\\a b\\uv.exe). Zu diesem Release gehört uv 0.2."],
+  ["the components were not updated: close python.exe (pid 12), then start localm again",
+    "Es wurde nichts aktualisiert. Schließen Sie python.exe (pid 12) und starten Sie LocaLM dann neu."],
+  ["a note in words the page does not know", "a note in words the page does not know"],
+  ["The update to 0.3.8 failed and was undone: x. localm 0.3.7 runs.", "Die Aktualisierung auf 0.3.8 ist fehlgeschlagen, und LocaLM hat sie rückgängig gemacht: x. LocaLM 0.3.7 ist da wie vorher."],
+  ["3 file(s) that were your own are in D:\\LocaLM\\kept. What the update replaced stays in D:\\LocaLM\\old: [Errno 13] x",
+    "Eigene Dateien von Ihnen liegen jetzt in D:\\LocaLM\\kept (3). Die Dateien, die die Aktualisierung ersetzt hat, liegen noch in D:\\LocaLM\\old: [Errno 13] x"],
+];
+
+test("a very long line without blanks does not hold the page up", async () => {
+  const { __p: p } = await page("de");
+  const long = [`The package ${"a.".repeat(4000)}: files of it`, `${"a, ".repeat(2700)}is missing (needed by`,
+    `${"a".repeat(8000)} could not be installed again`, `torch ${"1".repeat(8000)} could not be installed again`];
+  for (const line of long) {
+    const start = performance.now();
+    p.failureText([line]);
+    p.partsText(line);
+    assert.ok(performance.now() - start < 1000, line.slice(0, 40));
+  }
+});
+
+test("a Windows path or an address at the end of a sentence stays in one piece", async () => {
+  const { __p: p } = await page("de");
+  const say = { list: p.pageText, starts: p.pageText, reasons: (s) => p.failureText([s]), updates: p.updateText, parts: p.partsText };
+  let seen = 0;
+  for (const [list, swap] of Object.entries(say)) {
+    for (const { to, says } of p.REMEDIES[list]) {
+      for (const text of says) {
+        const last = /\{(any|why|rest|path|folder|name)\}$/.exec(text);
+        if (!last || !to || !p.t(to).includes(last[0]) || text.indexOf(last[0]) < last.index) continue;
+        for (const place of ["D:\\a b\\c-1", "http://127.0.0.1:8188/x"]) {
+          for (const end of ["", ": [Errno 5] y", "; next"]) {
+            const before = text.slice(0, last.index).replace(/\{(\w+)\}/g, (_w, gap) => ({ ...SAMPLE, any: "0.3.6" })[gap]);
+            const said = swap(`${/^\W/.test(text) ? "It broke" : ""}${before}${place}${end}`);
+            assert.ok(said.includes(place), `${to}: ${said}`);
+            seen += 1;
+          }
+        }
+      }
+    }
+  }
+  assert.ok(seen > 60, String(seen));
+});
+
+test("the card on the installed parts says what differs and what the last update did", async () => {
+  const { __p: p } = await page("de");
+  for (const [written, said] of NOTES) assert.equal(p.partsText(written), said);
+  const choose = p.t("remedy.runtimeBackend", { backend: "vulkan" });
+  assert.equal(p.partsText(`kept the vulkan runtime b1: this release's b2 did not work here (x). To try it again: ${COMMAND_OF("vulkan")}`),
+    `Die Engine vulkan b1 wurde behalten. Die neuere, b2, funktionierte hier nicht (x). ${choose}`);
+  const away = `kept the cuda runtime b1: no graphics card it can use is in this PC now. When the card is back: ${COMMAND_OF("cuda")}`;
+  assert.equal(p.partsText(away), p.pageText(away), "this line has its own words");
+});
+
+const LOAD = [
+  ["Missing OS library: vulkan-1.dll (needed by ggml-vulkan.dll) - install the driver or program that provides it, then retry",
+    "Die Ursache: es fehlt vulkan-1.dll, gebraucht von ggml-vulkan.dll. Installieren Sie den Treiber oder das Programm, zu dem es gehört, und versuchen Sie es noch einmal."],
+  ["Missing OS library: vcruntime140.dll, msvcp140.dll (the Microsoft Visual C++ runtime) - Run 'localm setup-llama', which offers to install the Microsoft Visual C++ Redistributable, or install it from Microsoft: https://learn.microsoft.com/x",
+    "Die Ursache: es fehlt vcruntime140.dll, msvcp140.dll. Installieren Sie das Microsoft Visual C++ Redistributable von der Seite von Microsoft: https://learn.microsoft.com/x."],
+  ["Cause: it loaded but registered no GPU device (registered: CPU); the GPU driver libraries may be missing",
+    "Die Ursache: die Engine startet, findet aber keine Grafikkarte; vielleicht fehlt der Treiber der Grafikkarte."],
+];
+
+test("what the test of a runtime found is said on both cards", async () => {
+  const { __p: p } = await page("de");
+  for (const [written, said] of LOAD) assert.equal(p.failureText([written]), said);
+  assert.ok(p.partsText("kept the vulkan runtime b1: this release's b2 did not work here (the runtime loaded but could not run a model: x)")
+    .endsWith("funktionierte hier nicht (die Engine startet, kann aber kein Modell ausführen: x)."));
+  assert.equal(p.partsText("the PyTorch stack was not updated (it still differs: updates the PyTorch stack: torch 2.4 (wants the cu124 build)); the previous versions were put back"),
+    "PyTorch wurde nicht aktualisiert (es passt noch nicht: torch 2.4 (nötig: cu124)). Die frühere Version ist wieder da.");
+  assert.equal(p.partsText("the managed ComfyUI was not updated (localm comfy exited 1); the previous versions were put back"),
+    "ComfyUI wurde nicht aktualisiert (LocaLM konnte das nicht abschließen: localm comfy exited 1). Die frühere Version ist wieder da.");
+  const broken = "The package torch: files of it are lost or changed (a/x.py, b/y.py, c/z.py and 7 more). Install torch 2.11.0+cu130 again.; "
+    + "These Python packages are not complete: torch 2.11.0+cu130.";
+  const said = "Dateien des Pakets torch fehlen oder sind verändert (a/x.py, b/y.py, c/z.py und 7 weitere). "
+    + "Das Setup von LocaLM installiert torch 2.11.0+cu130 noch einmal. Diese Pakete sind unvollständig: torch 2.11.0+cu130.";
+  assert.equal(p.partsText(broken), said);
+  assert.equal(p.failureText([broken]), said);
+});
+
+const SAID = [
+  ["CUDA did not load here. Fix the cause and retry with: localm setup-llama --backend cuda --force - or provide your own build with --from <build dir>. See docs/gpu-setup.md.",
+    "CUDA did not load here. Once the cause is gone, choose cuda in Settings > System > Updates, under \"Inference runtime\", and install it again."],
+  ["No backend loaded. You can provide a local build with: localm setup-llama --from <build dir>, or see docs/gpu-setup.md.",
+    "No backend loaded."],
+  ["Run localm models for GGUF shortcuts.", ""],
+  ["the native runtime is in use (x). To repair it: close the program that uses it, then run: localm integrity --repair",
+    "the native runtime is in use (x). To repair it: close the program that uses it. Then press \"Repair\" in Settings > System > Updates, under \"Integrity\"."],
+  ["No managed ComfyUI is installed. Run 'localm comfy setup' first.",
+    "No managed ComfyUI is installed. Press \"Set up localm's own ComfyUI\" in Settings > Media."],
+  ["Chat persistence is off (privacy mode). Set mode/chat_mode to 'log' or 'full' to enable it.",
+    "Chat persistence is off (privacy mode). The person who runs LocaLM can choose \"Keep a log\" or \"Keep everything\" for Session persistence in Settings > Privacy & data."],
+  ["No installed model can. Pull one, for example 'localm pull owner/repo'.",
+    "LocaLM found no model among yours that can listen to audio. Add one that can on the Models page, under \"Add a model\", for example owner/repo."],
+  ["This model cannot accept image input (it is text-only), so the attached image would be ignored. A vision-capable model is already in your library: a-1.5, b. Switch to it (e.g. `localm run a-1.5`, or pick it in the GUI) and attach the image again.",
+    "This model cannot look at pictures. You have one that can: a-1.5, b. Switch to it and attach the picture again."],
+  ["LLAMA_CPP_LIB=x does not contain llama.dll; ignoring it and falling back to no runtime (none found - run 'localm setup-llama').",
+    "LLAMA_CPP_LIB=x does not contain llama.dll; ignoring it. Install the runtime in Settings > System > Updates, under \"Inference runtime\"."],
+  ["The llama.cpp runtime is not installed, so no model can run.\nInstall it with:  localm setup-llama",
+    "The runtime is not installed, so no model can run.\nInstall the runtime in Settings > System > Updates, under \"Inference runtime\"."],
+  ["this llama.cpp runtime exports neither; update it with  localm setup-llama",
+    "this llama.cpp runtime exports neither. Update the runtime in Settings > System > Updates, under \"Inference runtime\"."],
+  ["Install the runtime for your card with: localm setup-llama --backend hip --force.",
+    "Choose hip in Settings > System > Updates, under \"Inference runtime\", and install it."],
+  ["needs a VAE (download it with 'localm pull owner/repo:ae.gguf --type vae --sha256 ab'); a text encoder (set it in Settings)",
+    "needs a VAE (Add owner/repo:ae.gguf on the Models page, under \"Add a model\"); a text encoder (set it in Settings)"],
+  ["'m' is a llm model. Choose an embedding model, or if it is one, run 'localm set-type m embedding' first.",
+    "'m' is a llm model. Choose an embedding model. To use it as embedding, choose that in the Role column of m on the Models page."],
+  ["The 'x' is over the limit. Change 'MoE' in Settings > Media (or run: localm config comfy_launch_timeout 600). See the log.",
+    "The 'x' is over the limit. Change 'MoE' in Settings > Media. See the log."],
+  ["Install it with: pip install \"localm[rag]\" (or: pip install pypdf)",
+    "Press \"Install dependencies\" beside Knowledge on the Plugins page."],
+  ["reading it needs the voice extra (pip install 'localm[voice]'). Send the clip as WAV, or install the extra.",
+    "reading it needs the voice extra. Press \"Install dependencies\" beside voice on the Plugins page. Or attach the audio as a WAV file."],
+  ["Speech-to-text needs a package. Install it with: pip install \"localm[voice]\" (worker import failed: no module)",
+    "Speech-to-text needs a package. Press \"Install dependencies\" beside voice on the Plugins page. No module."],
+  ["'m' is a model of unknown type that no chat backend can load. Set its type with 'localm set-type m <type>'.",
+    "LocaLM does not know what kind of model m is, so it cannot chat with it. Choose its role in the Role column of m on the Models page."],
+  ["  - Keep MoE experts in system RAM:  localm config n_cpu_moe 12\n  - Run on the CPU",
+    "  - Keep MoE experts in system RAM. Set \"MoE expert layers on CPU\" to 12 in Settings > Model.\n  - Run on the CPU"],
+];
+
+test("the sentences read as a person expects them", async () => {
+  const { __p: p } = await page();
+  for (const [written, said] of SAID) {
+    assert.equal(p.pageText(written), said);
+    assert.equal(p.pageText(said), said, "a second swap changes nothing");
+  }
+});
+
+test("two remedies in one text are both swapped, and a cut ending stays whole", async () => {
+  const { __p: p } = await page();
+  const one = "Repair it with:  localm setup-llama --force";
+  assert.equal(p.pageText(`${one}\n${one}`).match(/Reinstall the runtime/g).length, 2);
+  assert.equal(p.pageText("Not started. Install it with:  localm setup-llama\nEmbedding model unavailable. Run 'localm setup-embeddings'."),
+    "Not started. Install the runtime in Settings > System > Updates, under \"Inference runtime\".\n"
+    + "Embedding model unavailable. Download the embedding model on the Knowledge page.");
+  for (const other of ["Repair it with:  localm setup-", "Run 'localm setup-llama --force' after the update for its runtime.", "Repair it with:  localm setup-llama --force --yes",
+    "a model named localm pull x", "Install it with: pip install \"numpy\""]) {
+    assert.equal(p.pageText(other), other);
+  }
+});
+
+test("somebody who may not press the button reads the sentence without it", async () => {
+  const runtime = "It broke. Repair it with:  localm setup-llama --force";
+  const packages = "It needs a package. Install it with: pip install \"localm[voice]\"";
+  const none = (await page("en", NONE)).__p;
+  assert.equal(none.pageText(runtime), "It broke. Only the person who runs this localm can fix this.");
+  assert.equal(none.pageText(packages), "It needs a package. Only the person who runs this localm can fix this.");
+  const scoped = (await page("en", { ...NONE, settings: true })).__p;
+  assert.match(scoped.pageText(runtime), /Reinstall the runtime in Settings/);
+  assert.match(scoped.pageText("Network access is off. Turn it on in Settings > Server & network > Network access, "
+    + "or run: localm config net_mode ask."), /off\. Only the person who runs this localm can fix this\.$/);
+  const shared = (await page("en", ALL, true)).__p;
+  assert.match(shared.pageText(packages), /While other devices can reach LocaLM, it installs no packages\..*"Install dependencies" beside voice/);
+  const scopedAndShared = (await page("en", { ...NONE, plugins: true }, true)).__p;
+  assert.match(scopedAndShared.pageText(packages), /Only the person who runs this localm can fix this\.$/);
+});
+
+test("a toast, a line under a card, a live log and a sentence with a gap all say it", async () => {
+  const window = await page("de");
+  const { __p: p } = window;
+  const written = "It broke. Repair it with:  localm setup-llama --force";
+  const said = `It broke. ${LANGS.de["remedy.runtimeReinstall"]}`;
+  p.toast(written, true);
+  assert.equal(window.document.getElementById("toast").textContent, said);
+  const line = window.document.createElement("div");
+  p.showInlineError(line, written);
+  assert.equal(line.textContent, said);
+  assert.equal(p.t("knowledge.failedPrefix", { message: written }),
+    LANGS.de["knowledge.failedPrefix"].replace("{message}", said));
+  const events = [{ type: "line", seq: 1, text: written }, { type: "end", seq: 2, status: "done" }];
+  const body = new TextEncoder().encode(events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join(""));
+  let sent = false;
+  window.fetch = async () => ({ ok: true, status: 200, body: { getReader: () => ({
+    read: async () => (sent ? { done: true } : (sent = true, { done: false, value: body })),
+    cancel: async () => {}, releaseLock() {} }) } });
+  const lines = [];
+  await p.streamJob("j", (l) => lines.push(l));
+  assert.deepEqual(lines, [said]);
+});
+
+test("what the model wrote and what a person typed keep their commands", async () => {
+  const window = await page();
+  const { __p: p } = window;
+  const typed = "Repair it with: localm setup-llama --force";
+  assert.equal(p.pageInferenceError(`You can type this. ${typed}`), `You can type this. ${typed}`);
+  assert.equal(p.pageInferenceError(`${typed}\n[inference error: It broke. ${typed}]`),
+    `${typed}\n[inference error: It broke. Reinstall the runtime in Settings > System > Updates, under "Inference runtime".]`);
+  p.toast(p.t("chat.memory.exists", { text: typed }), false, true);
+  assert.ok(window.document.getElementById("toast").textContent.includes(typed));
+});

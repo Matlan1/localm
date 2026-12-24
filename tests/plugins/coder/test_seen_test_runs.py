@@ -39,8 +39,7 @@ _PY = Path(sys.executable).as_posix()
     ("yarn jest", "jest"), ("bun test", "bun test"), ("npx playwright test", "playwright"),
     ("node --test", "node --test"), ("node --import tsx --test tests/", "node --test"),
     ("npm run test:unit", "npm test:unit"), ("npm --prefix web test", "npm test"),
-    ("npm run -s test", "npm test"), ("make test", "make test"),
-    ("make -C sub check", "make test"), ("make -k test", "make test"),
+    ("npm run -s test", "npm test"), ("just test", "just test"),
     ("uvx pytest -q", "pytest"), ("uv tool run pytest", "pytest"), ("pipx run pytest", "pytest"),
     ("coverage run --source pkg -m pytest", "pytest"), ("timeout -s KILL 60 pytest", "pytest"),
     ("docker compose exec web pytest -q", "pytest"), ("docker run --rm -e A=1 img pytest", "pytest"),
@@ -61,7 +60,7 @@ def test_a_runner_started_by_another_program_is_seen(command, runner):
 
 @pytest.mark.parametrize("command", [
     "pytest -q", "cd api && python -m pytest", "set CI=true && npm test", "npm test", "npm t", "go test ./...",
-    "python tests.py", r"C:\x\.venv\Scripts\pytest.exe -q"])
+    "make test", "make -C sub check", "make -k test", "python tests.py", r"C:\x\.venv\Scripts\pytest.exe -q"])
 def test_a_known_runner_called_directly_is_plain(command):
     call = runner_call(command)
     assert call is not None and call.own_exit and call.plain

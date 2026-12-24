@@ -18,6 +18,7 @@ from typing import Callable, Optional
 
 from localm.config import coder_command_mark, user_command_env
 
+from . import languages
 from .session_tests import test_file_kind
 
 _SCRATCH_SUFFIXES = frozenset({
@@ -26,8 +27,6 @@ _SCRATCH_SUFFIXES = frozenset({
 _MAX_REFERENCE_BYTES = 400_000
 _MAX_LINT_FINDINGS_SHOWN = 40
 LINT_IDLE_TIMEOUT_S = 120.0
-_PYTHON_SUFFIXES = (".py",)
-_JS_SUFFIXES = (".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx")
 
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
@@ -108,43 +107,26 @@ class LintRun:
     notes: list = field(default_factory=list)
 
 
-def _has_section(text: str, *names: str) -> bool:
-    return any(re.search(rf"^\s*\[{re.escape(n)}[\].]", text, re.MULTILINE) for n in names)
+def _has_section(text: str, name: str) -> bool:
+    return re.search(rf"^\s*\[{re.escape(name)}[\].]", text, re.MULTILINE) is not None
+
+
+def _has_key(text: str, key: str) -> bool:
+    try:
+        data = json.loads(text or "{}")
+    except (ValueError, RecursionError):
+        return False
+    return isinstance(data, dict) and key in data
 
 
 def configured_linters(cwd: Path) -> list[str]:
-    """The linters *cwd* configures: ``ruff``, ``flake8``, ``basedpyright``,
-    ``pyright``, ``eslint``, in that order. A linter counts only when the
-    project has configuration for it."""
+    """The linters *cwd* configures, in the order of ``languages.LINTERS``. A
+    linter counts only when the project has configuration for it."""
     cwd = Path(cwd)
-    pyproject = _read(cwd / "pyproject.toml")
-    found = []
-    if (cwd / "ruff.toml").is_file() or (cwd / ".ruff.toml").is_file() \
-            or _has_section(pyproject, "tool.ruff"):
-        found.append("ruff")
-    if ((cwd / ".flake8").is_file() or _has_section(_read(cwd / "setup.cfg"), "flake8")
-            or _has_section(_read(cwd / "tox.ini"), "flake8")):
-        found.append("flake8")
-    if (cwd / "basedpyrightconfig.json").is_file() or _has_section(
-            pyproject, "tool.basedpyright"):
-        found.append("basedpyright")
-    if (cwd / "pyrightconfig.json").is_file() or _has_section(pyproject, "tool.pyright"):
-        found.append("pyright")
-    if _eslint_configured(cwd):
-        found.append("eslint")
-    return found
-
-
-def _eslint_configured(cwd: Path) -> bool:
-    names = [*(f"eslint.config.{e}" for e in ("js", "mjs", "cjs", "ts")),
-             *(f".eslintrc{e}" for e in ("", ".js", ".cjs", ".json", ".yml", ".yaml"))]
-    if any((cwd / n).is_file() for n in names):
-        return True
-    try:
-        data = json.loads(_read(cwd / "package.json") or "{}")
-    except (ValueError, RecursionError):
-        return False
-    return isinstance(data, dict) and "eslintConfig" in data
+    return [linter.name for linter in languages.LINTERS
+            if any((cwd / name).is_file() for name in linter.files)
+            or any(_has_section(_read(cwd / file), name) for file, name in linter.sections.items())
+            or any(_has_key(_read(cwd / file), key) for file, key in linter.keys.items())]
 
 
 _ESLINT_PROGRAMS = ("node_modules/.bin/eslint.cmd", "node_modules/.bin/eslint")
@@ -242,9 +224,9 @@ def run_lint(cwd: Path, files: list[str],
     if not linters or not present:
         return run
     outputs, states = [], []
+    families = {linter.name: linter.family for linter in languages.LINTERS}
     for name in linters:
-        suffixes = _JS_SUFFIXES if name == "eslint" else _PYTHON_SUFFIXES
-        mine = [f for f in present if f.endswith(suffixes)]
+        mine = [f for f in present if f.endswith(languages.endings("lint", families[name]))]
         if not mine:
             continue
         try:

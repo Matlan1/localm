@@ -1,0 +1,167 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// The last line of a coder task (app/coder.js finalLine): its icon, how it ended, what its
+// tests say, the changed files, from the parts the final event carries, and the button
+// that goes on until the tests pass.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { loadApp, runScript } from "./harness.mjs";
+
+const red = (tests, more = {}) => ({ tests, old: false, stale: false, ...more });
+const why = (group, names = [], text = "in English") => ({ group, names, text });
+const END = "3 turns, 900 tokens";
+const { window: page } = loadApp();
+const line = (end, tests, changed = ["calc.py"], win = page) => {
+  const { icon, title, details } = win.finalLine({
+    type: "final", ok: end === "finished", end, tests, turns: 3, total_tokens: 900, changed_files: changed });
+  return `${icon} | ${title} | ${details}`;
+};
+
+for (const [name, end, tests, expected] of [
+  ["green", "finished", { passed: true }, "check | Task finished, tests pass"],
+  ["red", "tests fail", { red: [red(["test_add", "test_sub"])] }, "close | Tests fail: test_add, test_sub"],
+  ["program missing", "finished", { why: why("missing", ["pytest"]) },
+    "warning | Task finished, not tested: pytest is not installed"],
+  ["green, a changed test", "finished", { passed: true, weaker: ["test_calc.py"] },
+    "warning | Task finished, tests pass, but test_calc.py was changed after it failed"],
+  ["green, two changed tests", "finished", { passed: true, weaker: ["test_a.py", "test_b.py"] },
+    "warning | Task finished, tests pass, but test_a.py and test_b.py were changed after they failed"],
+  ["green, five changed tests", "finished", { passed: true, weaker: ["a", "b", "c", "d", "e"] },
+    "warning | Task finished, tests pass, but a, b, c and 2 more were changed after they failed"],
+  ["cut", "tests fail", { cut: true }, "warning | The last test run did not finish"],
+  ["red, not run again", "tests fail", { red: [red(["test_add"], { stale: true })] },
+    "close | Tests fail: test_add (not run again since the last change)"],
+  ["red before the task", "tests fail", { red: [red(["test_old"], { old: true })] },
+    "close | Tests fail: test_old (already before this task)"],
+  ["red and cut", "tests fail", { red: [red(["test_add"])], cut: true },
+    "close | Tests fail: test_add, the last test run did not finish"],
+  ["broken off and cut", "not finished", { cut: true }, "warning | Task ended, the last test run did not finish"],
+  ["broken off and red", "not finished", { red: [red(["test_add"])] }, "close | Task ended, tests fail: test_add"],
+  ["broken off and gone", "not finished", { gone: ["test_calc.py"] },
+    "warning | Task ended, failed and is gone: test_calc.py"],
+  ["stopped and red", "stopped", { red: [red(["test_add"])] }, "close | Task ended, tests fail: test_add"],
+  ["green and gone", "finished", { passed: true, gone: ["test_calc.py"] },
+    "warning | Task finished, failed and is gone: test_calc.py"],
+  ["broken off", "not finished", { passed: true, why: why("late") }, "warning | Task ended"],
+  ["an unknown reason", "finished", { why: why("new group", [], "the moon is full") },
+    "warning | Task finished, not tested: the moon is full"],
+  ["a reason without parts", "finished", { why: { text: "the moon is full" } },
+    "warning | Task finished, not tested: the moon is full"],
+  ["no word about tests", "finished", undefined, " | Task finished"],
+]) {
+  test(`the finish line: ${name}`, () => assert.equal(line(end, tests), `${expected} | changed: calc.py · ${END}`));
+}
+
+test("the finish line of a question names no file", () => {
+  assert.equal(line("finished", {}, []), ` | Task finished | ${END}`);
+});
+
+test("three names stand in the line, a long one is cut, markup stays text", () => {
+  const long = "test_" + "x".repeat(300);
+  const said = line("tests fail", { red: [red([long], { old: true, stale: true }), red(["<b>b</b>"]), red(["c", "d", "e"], { old: true })] },
+    ["a.py", "b.py", "c.py", "d.py"]);
+  assert.equal(said, `close | Tests fail: ${long.slice(0, 79)}… (already before this task, not run again since the last change), `
+    + `<b>b</b>, c (already before this task) and 2 more`
+    + ` | changed: a.py, b.py, c.py and 1 more · ${END}`);
+  const s = { info: { id: "s", cwd: "Z:/p" }, feedEl: page.document.createElement("div"), pendingCards: [],
+              eventLog: [], confirmCards: new Map(), inlineBrowserAttempted: true };
+  page.handleCoderEvent(s, { type: "final", ok: false, end: "tests fail", text: "", turns: 1, total_tokens: 1,
+                             tests: { red: [red(["<b>b</b>"])] } });
+  assert.equal(s.feedEl.querySelector(".feed-final b b"), null);
+  assert.match(s.feedEl.querySelector(".feed-final").textContent, /^Tests fail: <b>b<\/b>/);
+});
+
+for (const [code, expected] of [
+  ["de", "Tests schlagen fehl: test_add (schon vor dieser Aufgabe, seit der letzten Änderung nicht noch einmal gelaufen) | geändert: calc.py"],
+  ["es", "Fallan estas pruebas: test_add (ya antes de esta tarea, sin repetir desde el último cambio) | modificado: calc.py"],
+  ["fr", "Des tests échouent : test_add (déjà avant cette tâche, pas relancé depuis la dernière modification) | modifié : calc.py"],
+]) {
+  test(`the finish line in ${code}`, () => {
+    const { window: win } = loadApp();
+    const words = readFileSync(new URL(`../localm/plugins/gui/static/i18n/${code}.json`, import.meta.url), "utf-8");
+    runScript(win, `_catalog = ${words};`);
+    assert.ok(line("tests fail", { red: [red(["test_add"], { old: true, stale: true })] }, ["calc.py"], win).startsWith(`close | ${expected}`));
+  });
+}
+
+test("a line the model wrote is no note, at the end or in the middle", () => {
+  for (const answer of ["All good.\n\n[tests pass]", "I ran it [tests fail: a] and then fixed list[int]", "see [1]\n[2]"]) {
+    const out = page.splitFinalNotes(`${answer}\n\n[tests fail: test_a]\n\n[session record: no files changed]`);
+    assert.equal(out.body, answer);
+    assert.deepEqual([...out.notes], ["[tests fail: test_a]", "[session record: no files changed]"]);
+  }
+});
+
+test("an answer that was streamed is not shown again with its notes", () => {
+  const s = { info: { id: "s2", cwd: "Z:/p" }, feedEl: page.document.createElement("div"), pendingCards: [],
+              eventLog: [], confirmCards: new Map(), inlineBrowserAttempted: true };
+  const answer = "The test is red.\n\n[1, 2, 3]";
+  page.handleCoderEvent(s, { type: "token", text: answer });
+  page.handleCoderEvent(s, { type: "info", text: "[tests fail: test_a[x] in test_calc.py]" });
+  page.handleCoderEvent(s, { type: "final", ok: false, end: "tests fail", turns: 1, total_tokens: 1,
+    tests: { red: [red(["test_a[x]"])] },
+    text: `${answer}\n\n[tests fail: test_a[x] in test_calc.py]\n\n[session record: no files changed]` });
+  const shown = [...s.feedEl.querySelectorAll(".feed-info")].map((n) => n.textContent);
+  assert.deepEqual(shown, ["[tests fail: test_a[x] in test_calc.py]", "[session record: no files changed]"]);
+});
+
+const session = () => ({ info: { id: "s3", cwd: "Z:/p" }, feedEl: page.document.createElement("div"), pendingCards: [],
+                         eventLog: [], confirmCards: new Map(), inlineBrowserAttempted: true });
+const RED = { type: "final", ok: false, end: "tests fail", text: "", turns: 1, total_tokens: 1, tests: { red: [red(["test_a"])] } };
+const buttons = (s) => [...s.feedEl.querySelectorAll(".feed-final button")];
+
+test("the icon is decoration, the words are read", () => {
+  const s = session();
+  page.handleCoderEvent(s, RED);
+  const icon = s.feedEl.querySelector('.feed-final [data-icon-name="close"]');
+  assert.equal(icon.getAttribute("aria-hidden"), "true");
+  assert.equal(s.feedEl.querySelector(".feed-final").textContent.trim(), "Tests fail: test_a 1 turn, 1 tokens");
+});
+
+test("a resumed session and the export name the click", () => {
+  const s = session();
+  page.handleCoderEvent(s, { type: "history", role: "user", text: "Keep fixing", keep_fixing: true });
+  assert.match(s.feedEl.lastElementChild.textContent, /Keep fixing/);
+  for (const ev of [RED, { type: "keep_fixing", id: "one" }, { type: "keep_fixing", id: null, started: true }, RED,
+                    { type: "keep_fixing", id: null }]) page.handleCoderEvent(s, ev);
+  const out = page.coderLogToMarkdown(s.eventLog, "# t");
+  assert.equal(out.match(/\*\*.*\*\*: Keep fixing/g).length, 1);
+});
+
+test("the button stands on the newest line while the server offers it", () => {
+  const s = session();
+  page.handleCoderEvent(s, RED);
+  assert.equal(buttons(s).length, 0);
+  page.handleCoderEvent(s, { type: "keep_fixing", id: "one" });
+  page.handleCoderEvent(s, { type: "keep_fixing", id: null, started: true });
+  assert.equal(buttons(s).length, 0);
+  assert.equal(s.busy, true);
+  assert.match(s.feedEl.lastElementChild.textContent, /Keep fixing/);
+  page.handleCoderEvent(s, RED);
+  page.handleCoderEvent(s, { type: "keep_fixing", id: "two" });
+  assert.equal(s.busy, false);
+  assert.equal(buttons(s).length, 1);
+  assert.equal(buttons(s)[0].closest(".feed-final"), [...s.feedEl.querySelectorAll(".feed-final")].pop());
+  page.handleCoderEvent(s, { type: "keep_fixing", id: null });
+  assert.equal(buttons(s).length, 0);
+});
+
+test("a click sends the id of the offer once, a refusal gives the button back", async () => {
+  const s = session();
+  page.handleCoderEvent(s, RED);
+  page.handleCoderEvent(s, { type: "keep_fixing", id: "one" });
+  const sent = [], before = page.fetch;
+  page.fetch = async (url, opts) => {
+    if (!String(url).endsWith("/keep-fixing")) return before(url, opts);
+    sent.push([url, opts.method, JSON.parse(opts.body).id]);
+    return { ok: false, status: 409, statusText: "", json: async () => ({ detail: "This offer is no longer open" }) };
+  };
+  const [button] = buttons(s);
+  button.click();
+  button.click();
+  assert.equal(button.disabled, true);
+  await new Promise((done) => setTimeout(done, 20));
+  page.fetch = before;
+  assert.deepEqual(sent, [["/api/coder/sessions/s3/keep-fixing", "POST", "one"]]);
+  assert.equal(button.disabled, false);
+});

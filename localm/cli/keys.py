@@ -6,6 +6,8 @@ from datetime import datetime
 
 import click
 
+from localm.coder_started import stop_unasked_change
+
 from ._core import HELP_REQUESTED, console, main
 from .errors import _note_env_override
 
@@ -124,30 +126,6 @@ def _fmt_expires(ts) -> str:
 
 
 
-def _person_at_terminal() -> bool:
-    """True when what this process prints and reads is a terminal window."""
-    return _stdin_is_interactive() and bool(sys.stdout and sys.stdout.isatty())
-
-
-def stop_unasked_coder_change() -> None:
-    """Call before a command changes a key or a setting. Returns when the coder
-    did not start this localm, or the user says yes here; else raises
-    ClickException. The question is asked only in a terminal window, such as one
-    the coder opened for the user."""
-    from localm.config import coder_command_refusal
-    refusal = coder_command_refusal()
-    if not refusal:
-        return
-    if _person_at_terminal():
-        try:
-            if click.confirm("The coder opened this window. Change LocaLM's keys or settings?"):
-                return
-        except click.Abort:
-            pass
-        raise click.ClickException("Not changed.")
-    raise click.ClickException(refusal)
-
-
 @main.group("key")
 @click.pass_context
 def key_group(ctx):
@@ -165,7 +143,7 @@ def key_group(ctx):
       localm key create dashboard --scope models:read
     """
     if ctx.invoked_subcommand != "list" and not ctx.meta.get(HELP_REQUESTED):
-        stop_unasked_coder_change()
+        stop_unasked_change()
 
 
 

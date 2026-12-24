@@ -14,18 +14,18 @@ browser-specific narrowing that can refuse more but never permit more.
 ``check_url`` resolves DNS, so ``decide()`` blocks. Call it off the event loop
 that owns the browser session (see ``decide_async``).
 
-LIMIT: a URL allowed here is fetched by the playwright driver (``route.fetch``),
-which resolves the host again before it connects. So this path does NOT pin the
-resolved address the way ``netpolicy.pinned_request`` does for localm's own HTTP
-client, and a host that answers differently between the check and the
-connection is not caught.
+A URL allowed here is fetched by the playwright driver (``route.fetch``), which
+asks the session's ``lookup`` server for the host's addresses. That one has them
+from ``addresses``, which decides the host and returns the validated ones, so a
+host that answers differently between the check and the connection never leads to
+an address that was not checked.
 """
 
 from __future__ import annotations
 
 import asyncio
 import re
-from typing import Iterable, Optional
+from typing import Callable, Iterable, Optional
 
 from localm import netpolicy
 
@@ -83,6 +83,19 @@ def _policy_url(url: str, scheme: str) -> str:
     return mapped + url[len(scheme):] if mapped else url
 
 
+#: A last label that makes a browser read the whole host as an IPv4 address.
+_NUMBER_LABEL_RE = re.compile(r"\d+|0x[0-9a-f]*")
+
+
+def _reads_differently(host: str) -> bool:
+    """Whether a browser may take *host* for another one than netpolicy does: it decodes
+    ``%31`` to ``1``, and it reads a host that ends in a number as an IPv4 address, in
+    spellings ``netpolicy._literal_ipv4`` does not know."""
+    return "%" in host or (":" not in host
+                           and _NUMBER_LABEL_RE.fullmatch(host.rpartition(".")[2]) is not None
+                           and netpolicy._literal_ipv4(host) is None)
+
+
 def decide(url: str, *, extra_deny: Iterable[str] = (),
            extra_allow: Iterable[str] = ()) -> Optional[str]:
     """Return None to allow *url*, or a string reason to refuse it.
@@ -106,6 +119,9 @@ def decide(url: str, *, extra_deny: Iterable[str] = (),
     try:
         netpolicy.check_url(url)
         host = netpolicy.check_url_shape(url)
+        if _reads_differently(host):
+            return (f"'{host}' is an unusual way to write an address. LocaLM cannot tell "
+                    "where it leads, so it is not opened.")
         for pattern in netpolicy._domain_list(list(extra_deny)):
             if netpolicy._host_matches(host, pattern):
                 return f"'{host}' is on the browser deny list"
@@ -119,11 +135,29 @@ def decide(url: str, *, extra_deny: Iterable[str] = (),
     return None
 
 
+def addresses(host: str, *, extra_deny: Iterable[str] = (),
+              extra_allow: Iterable[str] = ()) -> tuple:
+    """``(url, addresses, reason)`` for a connection to *host*: the addresses it
+    may be made to, each one validated, or a string *reason* to refuse it. A host
+    that cannot be resolved has no addresses and no reason. *url* names the
+    destination in a message."""
+    url = f"http://[{host}]/" if ":" in host else f"http://{host}/"
+    reason = decide(url, extra_deny=extra_deny, extra_allow=extra_allow)
+    if reason is not None:
+        return url, [], reason
+    try:
+        return url, netpolicy._resolve_pinned_all(netpolicy.check_url_shape(url)), None
+    except netpolicy.NetworkPolicyError as exc:
+        return url, [], str(exc)
+
+
 async def decide_async(url: str, *, extra_deny: Iterable[str] = (),
-                       extra_allow: Iterable[str] = ()) -> Optional[str]:
+                       extra_allow: Iterable[str] = (),
+                       learn: Optional[Callable[[str], Optional[str]]] = None) -> Optional[str]:
     """``decide`` on a worker thread, so its DNS lookup never stalls the event
-    loop driving the browser."""
-    loop = asyncio.get_running_loop()
-    return await loop.run_in_executor(
-        None, lambda: decide(url, extra_deny=tuple(extra_deny),
-                             extra_allow=tuple(extra_allow)))
+    loop driving the browser. An allowed *url* is passed to *learn* on the same
+    thread, which may refuse it too."""
+    def work() -> Optional[str]:
+        reason = decide(url, extra_deny=tuple(extra_deny), extra_allow=tuple(extra_allow))
+        return learn(url) if reason is None and learn is not None else reason
+    return await asyncio.get_running_loop().run_in_executor(None, work)

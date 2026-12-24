@@ -1,238 +1,194 @@
-# Video generation
+# Make videos
 
-localm generates short video clips (MP4, h264) with one of two backends: its built-in native backend (stable-diffusion.cpp, see [Native backend](#native-backend-no-comfyui)) or the same local ComfyUI server it uses for images and music, described in the rest of this page. The committed workflow template runs the public **Wan 2.2 TI2V 5B** stack - text-to-video by default, image-to-video when you provide a start picture. With ComfyUI on this machine (the default `http://127.0.0.1:8188`), nothing leaves it and the one-time model download is the only network access. If you point `comfy_api_url` at another host, every request goes there over plain HTTP: the prompt, the negative prompt and any start picture.
+LocaLM makes short video clips (MP4) from text or from a picture. Video is the slowest thing it can make. A clip takes minutes to hours
+even on a graphics card, so start with short ones.
 
-## What you get
+It uses its own engine, [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp), or ComfyUI.
 
-Four surfaces: the **Video page** in the GUI, the `localm video` **CLI**, the `/generate-video` **chat** command, and the `POST /api/video` HTTP **API**. See [Usage](#usage) below for each. Generated clips are stored in the localm data directory at `gui_video/`; in privacy mode they are held only while localm runs (see [Privacy](#privacy)).
+## Your first clip
 
-## Native backend (no ComfyUI)
+Video is a plugin that you install once. On the **Plugins** page, install **video**, or run:
 
-Video can also run on localm's built-in native backend, the same stable-diffusion.cpp
-worker that generates images (see [native-image.md](native-image.md)). Settings > Media > Video >
-**Generation backend** picks `auto` (ComfyUI when it is set up, otherwise native),
-`native` or `comfy`; the Video page, `POST /api/video`, `localm video` and the chat
-`/generate-video` command all follow it.
+```bash
+localm plugin install video
+```
 
-The recommended native model is **Wan2.1 T2V 1.3B**, which needs three files (about
-6.3 GB in total):
+Then open **Video**, type a prompt, set **Duration** to 2 and **FPS** to 16, and press **Generate**. localm offers to download the
+models it needs.
+
+In a terminal, download the three files first:
 
 ```bash
 localm pull Comfy-Org/Wan-2.1:split_files/diffusion_models/wan2.1_t2v_1.3B_fp16.safetensors --type diffusion-unet
 localm pull Comfy-Org/Wan-2.1:split_files/vae/wan_2.1_vae.safetensors --type vae
 localm pull city96/umt5-xxl-encoder-gguf:umt5-xxl-encoder-Q4_K_M.gguf --type text-encoder
+localm video "a red fox running through snow, tracking shot" -d 2 --fps 16 -o fox.mp4
 ```
 
-With nothing set up yet, Generate on the Video page offers to download the three files.
-With those registered and **Native model** left blank, the native backend uses them with
-their recommended settings (832x480, 30 steps, CFG 6, flow shift 3). Any video model
-stable-diffusion.cpp supports can be picked instead, in the **Model** dropdown on the Video
-page or as **Native model** in Settings. A Wan model is recognised from the file and gets its
-umt5-xxl text encoder, its VAE and, for image-to-video, the clip_vision_h encoder from your
-registered models; **Native T5-XXL text encoder**, **Native VAE** and **Native CLIP vision
-encoder** (or the page's dropdowns) override the pick, and a missing part is offered as a
-download. These part fields also replace the matching part of the recommended set when
-**Native model** is blank. Registered LoRAs can be added with a strength each.
-A start image needs an image-to-video model (Wan I2V, FLF2V or TI2V); a text-to-video model
-such as the recommended one refuses it with a reason rather than ignoring it. An end image
-(the clip's last frame: the End image field, `end_image` in the API, `--end-image` on the
-command line) is used by Wan 2.1 FLF2V and I2V, Wan 2.2 I2V A14B, Hunyuan Video, LTX-AV and
-MiniMax-H3, and by Wan 2.2 TI2V 5B together with a start image; any other model refuses it
-by name.
+In a chat, on the page or in `localm run`, type `/generate-video` and the prompt. This makes a 5 second clip.
 
-A Wan 2.2 A14B model comes as two halves, high noise and low noise. Set the low-noise half
-as **Native model** and the high-noise half as **Native high-noise model**: the high-noise
-half runs the first steps and the low-noise half takes over below the noise level set in
-**Native high-noise boundary** (blank uses stable-diffusion.cpp's 0.875). **High-noise steps**
-(under Advanced on the Video page, `high_noise_steps` in the API) sets instead how many of the
-steps the high-noise half runs, the way a ComfyUI workflow splits them between its two samplers;
-when both are set the step count decides, and the job output says which one did. Both files must be
-halves of the same model, or the job is refused with both names; a single half runs alone
-with a note. The two halves look alike to localm, so the slot decides which runs first; when
-their file names say the opposite halves, the model preview and the job output note that they
-look swapped. stable-diffusion.cpp loads the high-noise half only from a file with plain
-weight names, such as the Wan 2.2 A14B GGUF files; a ComfyUI-style file whose weights are
-named `model.diffusion_model....` is refused with that reason (it works with the ComfyUI
-backend).
+### What is downloaded
 
-Measured on a 16 GB RX 6900 XT with the ROCm runtime: Wan2.1 T2V 1.3B at 832x480, 33
-frames (2 s at 16 fps) and 30 steps took about 9 s per step and 7 minutes in total,
-including loading the model and decoding the frames. The Vulkan runtime on the same card
-took about 165 s per step at that size (small clips such as 480x272 run at a few seconds
-per step), so prefer the ROCm or CUDA runtime for video where one is available; **Native
-runtime** `auto` already picks it.
-On Windows a native video load gets the same free-VRAM budget as a native image load, and
-the same retry without it when the budget is too small to run the model (see
-[Native image](native-image.md)), so VRAM other programs hold no longer slows it down
-silently.
+The starter model is Wan 2.1 1.3B, which makes 832x480 clips from text. Its three files take about 6.3 GB. The first clip also
+downloads the engine, unless you already have it from [images](native-image.md): 20 MB to 1 GB, depending on your graphics card.
 
-Frame counts are snapped to 4k+1 like the ComfyUI path; the native backend makes at most
-241 frames per clip and refuses a longer request with a reason. Width and height must
-be multiples of 16, from 64 to 1920. The clip is written as H.264 MP4 with PyAV (installed
-with the `voice` extra, which the installers include); a model that also returns audio
-gets an AAC track. Progress shows each sampling step, Stop cancels a running
-load or generation, and the chat model is unloaded and reloaded around the job as for
-native images. Model paths are owner-only settings; network and device paths are
-refused. Workflow model picks and per-component GPU placement are ComfyUI-only and are
-refused by the native backend with a reason.
+## Get a good clip
 
-## Expect slow render times - timing examples
+- **Describe the motion.** "a fox" often gives a still picture. "a fox running, camera tracking low" gives movement.
+- **Keep the model's resolution.** Quality drops sharply below it. To save time, make the clip shorter or use fewer steps.
+- **Use the model's frame rate.** Wan 2.1 and Wan 2.2 A14B are made for 16 frames per second, Wan 2.2 5B for 24. The
+  default is 24.
+- **Try short, then long.** Work out the prompt with short clips before you make the long one.
+- **Prefer ROCm or CUDA to Vulkan.** With Vulkan, localm refuses clips that would keep the card busy for too long at a time.
 
-Video is the **slowest and most VRAM-hungry generator** in localm. Unlike ACE-Step music (arbitrary length), a video model attends over all frames at once, so VRAM and time grow with frame count.
+## Options
 
-**Measured on a 16 GB RDNA2 card (RX 6900 XT, native ROCm, no flash attention), not independently re-verified since:**
+| On the page | `localm video` | What it does | Default |
+|---|---|---|---|
+| Prompt | the text | Subject, motion, camera, light | - |
+| Negative prompt | `--negative` | What to avoid | Blur, watermarks and similar, for the starter model and ComfyUI |
+| Duration | `-d` | 0.1 to 20 seconds | 5 |
+| FPS | `--fps` | Frames per second, up to 60 | 24 |
+| Width, Height | `--width`, `--height` | Multiples of 16. Built-in engine: 64 to 1920. | The model's own |
+| Start image | `--image` | The first frame | - |
+| End image | `--end-image` | The last frame | - |
+| Seed | `--seed` | The same seed and settings give the same clip | Random |
+| Steps | `--steps` | 1 to 200 | 30 |
+| CFG | `--cfg` | How closely to follow the prompt | Wan 2.1: 6, Wan 2.2: 5 |
+| LoRAs | - | Up to 8 installed LoRAs, each with a strength | - |
+| Sampler, Scheduler, Flow shift | - | Built-in engine only | The model's own |
 
-- **1 second at 1280x704, 20 steps: ~7.5 minutes end to end** (~13.5 s per sampler step + ~3 minutes of model loading). Queue this when you can step away. Note: the current template default is **30** steps (`localm/video_gen/comfy.py`'s `generate_video`), not 20 - at the same per-step cost this scales to roughly ~10 minutes for 1 second at the default step count, but that number is arithmetic from the measurement above, not a fresh benchmark.
-- A full 5 s clip at 30 steps (the default) is an **hours-scale job** on this class of hardware - consider batch-generating multiple variations overnight or on a faster GPU.
-- Sampling cost grows super-linearly with frame count; 8+ second clips lose coherence and should be treated as experimental.
+Video models need 5, 9, 13 and so on frames (a multiple of 4, plus 1), so localm rounds the length. The built-in engine makes at most
+241 frames per clip, which is 10 seconds at 24 FPS or 15 at 16.
 
-The default poll timeout is 60 minutes; very long/large clips on slow cards can exceed it. In the Python API, pass a larger `max_poll_seconds` to adjust. Shorter clips always finish faster.
+**Enhance prompt** asks your chat model to add motion and camera wording to a short idea.
 
-## Specifications
+## Start or end with a picture
 
-**~5 seconds is the native clip length** (121 frames at 24 fps). Quality is best there. Longer clips (the API accepts up to 20 s) cost VRAM and time linearly and lose coherence.
+```bash
+localm video "waves rolling in at dusk" --image beach.png -o beach.mp4
+localm video "day turns to night" --image day.png --end-image night.png -o day.mp4
+```
 
-**Wan requires a 4k+1 frame count.** The requested duration is snapped to the nearest valid count automatically. At 24 fps:
-- 1 s = 25 frames
-- 3 s = 73 frames
-- 5 s = 121 frames (native)
-- 10 s = 241 frames
+The starter model makes clips from text only, and refuses both pictures.
 
-**Render at the native resolution (1280x704).** The 5B was trained at 720p. Resolution is not a speed dial - well below native, output collapses into washed-out smears rather than a "faster preview". Iterate by shortening the clip and lowering steps instead, then re-render the keeper at full length with the same `--seed`. Width and height are free integers (any multiple of 16 works and nothing is enforced); these are illustrative, not a fixed preset list:
+- A start image needs an image-to-video model, such as Wan 2.1 I2V, Wan 2.2 I2V A14B or Wan 2.2 TI2V 5B.
+- An end image works with Wan 2.1 I2V and FLF2V, Wan 2.2 I2V A14B, Hunyuan Video, LTX-AV and MiniMax-H3.
+- Wan 2.2 TI2V 5B takes an end image only together with a start image.
 
-- **1280x704** (recommended - native)
-- 1024x576 (not recommended - quality drops sharply)
-- 768x432 (mush)
+On the page, enter the file name of a picture you made on the Images page, or of one you uploaded under Settings > System > Upload
+files. It is resized to the size of the clip.
 
-## Model files
+## Use another model
 
-The template expects the public Comfy-Org repackaged files (ComfyUI v0.3.46+ has the Wan 2.2 nodes built in). Download from `https://huggingface.co/Comfy-Org/Wan-2.2` into ComfyUI's model directories:
+Download a video model as `.gguf` or `.safetensors`, then pick it under **Model** on the Video page:
 
-| File | ComfyUI directory |
+```bash
+localm pull OWNER/REPO:FILE --type diffusion-unet
+```
+
+localm finds the text encoder, VAE and vision encoder for Wan models among your installed models and offers missing ones as a
+download. The chat on the page uses the model you picked there. For `localm video` and the chat in `localm run`, set it as the default:
+
+```bash
+localm plugin config video native_model NAME
+```
+
+### Wan 2.2 A14B: two files
+
+This model comes in two halves, high noise and low noise. In Settings > Media > Video, set:
+
+| Setting | Key | Value |
+|---|---|---|
+| Native model | `native_model` | The low-noise half |
+| Native high-noise model | `native_high_noise_model` | The high-noise half |
+| Native high-noise boundary | `native_moe_boundary` | When the low-noise half takes over. Empty means 0.875. |
+
+To switch after a number of steps instead, set **High-noise steps** under **Advanced** on the page. A LoRA can be applied to one half
+only, with the selector beside it.
+
+Use GGUF files, such as those in `QuantStack/Wan2.2-I2V-A14B-GGUF`. The built-in engine cannot read a high-noise half made for ComfyUI.
+
+## Where your clips go
+
+| Started from | Kept in |
 |---|---|
-| `wan2.2_ti2v_5B_fp16.safetensors` (~10 GB) | `models/diffusion_models/` |
-| `umt5_xxl_fp8_e4m3fn_scaled.safetensors` (~6 GB) | `models/text_encoders/` |
-| `wan2.2_vae.safetensors` (~1.4 GB) | `models/vae/` |
+| The Video page, a chat | **History** on the Video page (`gui_video` in the [data folder](data.md)) |
+| `localm video` | The file you name with `-o`, otherwise `video_<date>_<time>.mp4` in the current folder |
 
-In the GUI you do not have to fetch these by hand: when you press Generate and one is missing, localm offers to download it into the right folder.
+In privacy mode, the default, clips are not kept. The page lists them below the result instead of in **History** and deletes them
+when localm stops, so download or move the ones you want. `localm video` without `-o` asks whether to save the result. See [privacy](privacy.md).
 
-The fp16 encoder (`umt5_xxl_fp16.safetensors`, ~11 GB) also works but uses more VRAM; prefer the fp8_scaled file. A different encoder filename needs a custom workflow (see [Using your own workflow](#using-your-own-workflow), below).
+In the other modes, a `.json` file with the prompt and settings is saved next to each clip.
 
-## Usage
+## With ComfyUI
 
-### GUI
+localm uses ComfyUI if you have one set up. [Make images](native-image.md) explains how it decides and how to choose. The setting for
+video is **Generation backend** (Advanced view) in Settings > Media > Video.
 
-The **Video** page has the full form (prompt, negative, duration, fps, resolution, seed, steps, CFG, optional start and end image), a streamed job log, an inline player, and a history with play, move-to-folder, and delete actions. The End image field is for first-last-frame workflows; it is disabled with a note when the active workflow has no end image input, and on the native backend until it supports one. While ComfyUI cannot be asked and the workflow file alone does not show such an input, the field stays usable and says that ComfyUI must run to know. With ComfyUI, a **Workflow inputs** panel lists every other image, audio or video input of the active workflow by its title and what it feeds, and **Add field** picks any other setting of the workflow (a shift, a sampler, a frame count) to show and change; the fields you add are kept for that workflow.
+The ComfyUI workflow uses Wan 2.2 TI2V 5B, which takes text, or a start picture and text. It makes 1280x704 clips at 24 FPS, and 5
+seconds is its natural length. The Video page offers to download missing files into the right folder:
 
-### Chat
+| File | Size | Folder in ComfyUI |
+|---|---|---|
+| `wan2.2_ti2v_5B_fp16.safetensors` | 10 GB | `models/diffusion_models` |
+| `umt5_xxl_fp8_e4m3fn_scaled.safetensors` | 6.7 GB | `models/text_encoders` |
+| `wan2.2_vae.safetensors` | 1.4 GB | `models/vae` |
 
-`/generate-video <prompt>` generates a default ~5 s clip inline and attaches a player to the conversation.
+To use other files or your own workflow, see [use your own ComfyUI](flux-setup.md).
 
-### CLI
+## Settings
+
+In Settings > Media > Video, or with `localm plugin config video KEY VALUE`:
+
+| Setting | Key | Default |
+|---|---|---|
+| Generation backend | `backend` | `auto` |
+| Native model | `native_model` | Wan 2.1 1.3B, once downloaded |
+| Native runtime | `native_runtime` | `auto`. Also `cpu`, `vulkan`, `cuda`, `rocm`, `metal`. |
+| Native sampling steps, CFG scale, flow shift, sampler | `native_steps`, `native_cfg_scale`, `native_flow_shift`, `native_sample_method` | The model's own |
+| Native VAE and encoders | `native_vae`, `native_t5xxl`, `native_llm`, `native_clip_vision` | Picked from your models |
+
+[Make images](native-image.md) explains the engine builds and how the chat model makes room on the graphics card.
+
+## Use it from a program
 
 ```bash
-localm video "a red fox running through fresh snow, low tracking shot"
-localm video "waves rolling in at dusk" --image beach.png        # image-to-video
-localm video "day turns to night" --image day.png --end-image night.png   # first and last frame
-localm video "a dancer" --input "Pose ref=pose.png" --set 6.shift=8      # a workflow's own input and field
-localm video "city timelapse" -d 1 --steps 20 --seed 7   # quick iteration (~7 min)
-localm video "gentle ocean waves" --width 1280 --height 704      # explicit resolution
-localm video "a fox running, camera tracking low" --cfg 6.0      # follow the prompt harder
-```
-
-See the [CLI Reference](cli.md) for the full command syntax and options.
-
-### API
-
-`POST /api/video` accepts prompt, negative_prompt, seconds, fps, width, height, seed, steps, cfg, input_image and end_image (and, for the native backend, `high_noise_steps`: how many of the steps the high-noise model of a two-model job runs), and returns a job id. `loras` (`[{"name", "strength", "stage"}]`, registered LoRAs) work on both backends: with ComfyUI each gets a LoRA loader after the workflow's diffusion model loader, and ComfyUI must list the LoRA file (the managed ComfyUI lists every registered LoRA). `stage` (`both`, the default, `high` or `low`) picks the model of a two-model Wan 2.2 A14B job a LoRA goes to: in a ComfyUI workflow the first sampler's model is the high-noise one and the last sampler's the low-noise one, natively the Native high-noise model and the native model; a one-model job refuses `high` and `low`. The Video page shows the LoRA rows, each with its stage, on both backends. With ComfyUI it also takes `images` (a file for any of the workflow's own inputs, keyed by the input's title, its node id, or `start_image` / `end_image`) and `workflow_inputs` (`{"<node id>": {"<input>": value}}`, checked against ComfyUI's own node list). Where a request option and a workflow field set the same input (the frame count, steps, the seed), the request option wins and the job output names the field it replaced; the workflow's prompt fields are set with prompt and negative_prompt, not as fields. A key without owner rights may set only these fields: a width, height, frame count, batch, step count, duration or frame rate within the request's own limits (or the workflow's own larger value); a seed, CFG, denoise, shift, guidance or strength; a sampler or scheduler choice; and a text encoder's prompt text. Every other field is the owner's. File paths must be in the uploads folder or a media gallery. `GET /api/video/comfy-inputs` lists the active workflow's inputs and fields. With `?live=0` it answers from the workflow file alone, without asking ComfyUI, and `fields` is null.
-
-```bash
-# Start a generation (returns job_id)
-curl -X POST http://127.0.0.1:8642/api/video \
+curl http://127.0.0.1:8642/api/video \
+  -H "Authorization: Bearer YOUR_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"prompt": "a red fox running", "seconds": 5, "steps": 30}'
-
-# Stream job progress
-curl http://127.0.0.1:8642/api/jobs/{job_id}/events
-
-# List all generated clips
-curl http://127.0.0.1:8642/api/video/history
-
-# Download a clip
-curl -O http://127.0.0.1:8642/api/video/file/{name}
-
-# Delete a clip (and sidecar metadata)
-curl -X DELETE http://127.0.0.1:8642/api/video/file/{name}
-
-# Move a clip to a folder
-curl -X POST http://127.0.0.1:8642/api/video/file/{name}/move \
-  -H "Content-Type: application/json" \
-  -d '{"dest": "/path/to/folder"}'
+  -d '{"prompt": "a red fox running, tracking shot", "seconds": 2, "fps": 16}'
 ```
 
-Prompt tip: **motion verbs matter**. "a fox" tends to produce a near-static shot; "a fox running, camera tracking low" produces motion.
+This starts a job and returns its id. The routes always need a [key](security.md) with the `video` scope, on this computer too.
+`localm key generate` makes one that has every scope.
 
-## Retrieving results
+| Request | What it does |
+|---|---|
+| `GET /api/jobs/{job_id}/events` | Follow the job |
+| `GET /api/video/history` | List your newest 100 clips |
+| `GET /api/video/file/{name}` | Get a clip. `DELETE` removes it. |
+| `POST /api/video/file/{name}/move`, `/rename` | `{"dest": "FOLDER"}`, `{"new_name": "NAME"}` |
 
-Generated clips are stored at `<data dir>/gui_video/` as MP4 files, each with an optional `.json` sidecar (see [Privacy](#privacy)).
+Fields of `POST /api/video`, all optional except `prompt`:
 
-**Via the GUI Video page:** the history shows all clips with their metadata, and you can play, download, move to a folder, or delete them inline.
+| Field | Value |
+|---|---|
+| `prompt`, `negative_prompt` | Text |
+| `seconds`, `fps`, `width`, `height`, `seed`, `steps`, `cfg` | Numbers, as in [Options](#options) |
+| `input_image`, `end_image` | Path of an uploaded or generated picture |
+| `loras` | Up to 8: `[{"name": "NAME", "strength": 0.8, "stage": "both"}]`. `stage` is `high` or `low` for one half of a two-file model. |
+| `sample_method`, `scheduler`, `flow_shift`, `high_noise_steps` | Built-in engine only |
+| `native_models` | Models for this clip: `model`, `high_noise_model`, `t5xxl`, `llm`, `clip_vision`, `vae` |
+| `images`, `workflow_inputs`, `model_overrides` | For [ComfyUI workflows](flux-setup.md) |
 
-**Via the API:** `GET /api/video/history` lists clips as JSON with filenames, metadata, file sizes, and modification times; `GET /api/video/file/{name}` serves the clip. The newest 100 clips are kept in the history.
+## If a clip fails
 
-**Via the CLI:** generated clips are saved to your specified output path (or `video_<timestamp>.mp4` by default in the current directory; in privacy mode you are asked first) and are not moved to `gui_video/`.
-
-## VRAM handover
-
-**On the GUI Video page, the `/generate-video` chat command, and a direct `POST /api/video` call** (all three go through the same background job): the chat model is unloaded before the workflow is queued, and once the job finishes - whether it succeeded, failed, or was cancelled - ComfyUI is asked to release its models (`/free`) and the chat model reloads.
-
-**The `localm video` CLI does not do this on its own.** It talks to ComfyUI directly and has no server to hand the chat model back to unless you set the `LOCALM_URL` environment variable to a running localm server, as its address (`http://127.0.0.1:8642`) or its API base (`http://127.0.0.1:8642/v1`). The command authenticates with an API key it can read (`LOCALM_API_KEY`, or the key saved in the same data folder), or, for a server with no API key started from the same data folder, with that server's own instance token when `LOCALM_URL` uses the address the server registered (for example `127.0.0.1`, not `localhost`). When the server refuses or cannot be reached, the command prints one line naming the reason (for example `HTTP 403`) and generates with the chat model still loaded. Without a working `LOCALM_URL`, `localm video` never unloads or reloads anything, and a co-running chat model stays resident in VRAM alongside ComfyUI's.
-
-If ComfyUI is not running, the job tells you how to start it - or starts it automatically when `comfy_launch_cmd` is set in the config. Interrupting a CLI generation with Ctrl-C tells ComfyUI to abort the render and free its VRAM instead of leaving it running.
-
-## Using your own workflow
-
-The **Workflow** card on the Video page is the current way to do this: export your graph from ComfyUI (Save -> API format), upload it there, and select it - or keep the built-in default. The same is available from the CLI, and works fully offline:
-
-```bash
-localm comfy workflow add video my_wan.json --use   # upload and select it
-localm comfy workflow list video                    # see what is uploaded and active
-localm comfy workflow use video --clear             # back to the built-in default
-```
-
-Either way, uploaded workflows are stored per-plugin under the localm data directory (`workflows/video/`), which models you run stays private, and the choice survives a self-update (the `localm/` package directory is whole-tree-replaced on update; the data directory is not). Whatever is selected governs `localm video` too, not just the GUI.
-
-Parameters are injected by role, so node ids do not matter. The graph needs a sampler (`KSampler`, `KSamplerAdvanced` or `SamplerCustom*`). localm follows it back to the text encoders through conditioning nodes such as `WanFirstLastFrameToVideo`, `WanImageToVideo`, ControlNet and guider nodes, and writes the prompt and negative prompt there; steps, CFG and seed go to every sampler of a multi-stage chain (a two-stage Wan 2.2 workflow keeps its hand-over step, scaled to the new step count); frames, width and height go to the latent node; fps to `CreateVideo`. Each image, audio or video loader of the workflow gets its own file: the start and end images go to the loaders that feed `start_image` and `end_image`, directly or through a resize node, and any other loader is filled by its title from the Workflow inputs panel, `images` or `--input`. A loader left on ComfyUI's sample file (`example.png`) is refused with its name instead of running on the sample picture. The Settings model weight dtype applies to a `UNETLoader`; a workflow that loads its model another way (a GGUF loader) keeps its own precision, and the job says so.
-
-The older `wan_workflow_local.json` file dropped next to `localm/video_gen/wan_workflow.json` still works for a from-source checkout (it is gitignored) but is superseded by the Workflow card above: on first load, any existing override there is migrated into the new per-plugin store automatically, keeping it selected and preserving your current setup. There is no equivalent path inside a `pip install localm` (no reachable `localm/video_gen/` folder to write into) - use the Workflow card above instead.
-
-## Picking models per slot
-
-The Video page shows a **Models** panel for the active workflow: one dropdown per
-model file the workflow uses, labeled by the role it fills (diffusion model,
-text encoder, VAE) rather than the raw ComfyUI field name. A slot whose file is
-not installed in ComfyUI is called out, and a model of that kind you already have
-registered in localm but ComfyUI is not offering gets a note saying where to move
-it. With ComfyUI unreachable the panel falls back to listing what the workflow
-needs and which of your registered models could fill each slot, instead of going
-blank.
-
-## Privacy
-
-In privacy mode (the default) no `<clip>.mp4.json` sidecar is written. The prompt that ComfyUI embeds in the clip's own metadata is stripped in every mode, so the sidecar is the only file that records it. The clip itself is not kept either, unless `privacy_keep` lists `media`: it can be played, downloaded and moved while localm runs and is then removed ([docs/privacy.md](privacy.md), "Generated images, music and video"). Privacy mode also forces removal of ComfyUI's own on-disk copy of the clip (and any uploaded image-to-video source) - but that removal needs localm to be able to locate ComfyUI's output folder (localm's own ComfyUI's `output` folder when that is the one in use, else the `comfy_output_dir` setting, or a derived `<comfy_workdir>/output`), and it deletes a file only when its content is what the job produced; otherwise the clip is withheld ("Output withheld") and localm keeps no file of it, instead of silently claiming the copy was removed. Outside privacy mode, the same cleanup is opt-in via the `comfy_delete_outputs` setting (default off, so ComfyUI's own gallery keeps its copy). In `log`/`full` modes the sidecar records prompt, seed, and settings so a clip can be reproduced (`seed` is also shown in the success message either way).
-
-## Troubleshooting
-
-**"returned no prompt_id"** - almost always missing model files (check the ComfyUI console) or a ComfyUI older than v0.3.46 (no Wan 2.2 nodes). Make sure the three model files are present in ComfyUI's model directories and readable.
-
-**Washed-out, smeared, unrecognisable output** - the resolution is below native 1280x704 and/or you have too few steps. Render at native with 20+ steps and shorten the clip to save time instead (see [Specifications](#specifications)).
-
-**Out of VRAM during sampling** - shorten the clip (fewer frames) or close other GPU users. Don't drop resolution below native to save memory - quality collapses (see above). If you have a card with 8-12 GB VRAM, consider starting with 3 s clips and 20 steps.
-
-**"Ran out of memory when regular VAE decoding"** in the ComfyUI console - normal on 16 GB at 720p; ComfyUI automatically retries with tiled decoding and the clip comes out fine. If it keeps failing, the clip is too long for your VRAM; shorten it or reduce steps.
-
-**Static output** - add explicit motion verbs to the prompt (see the prompt tip above). Raise CFG slightly (5.0 to 6.0) to make the model follow the prompt harder; at very high CFG (8+) output becomes erratic.
-
-**Job times out** - the default poll timeout is 60 minutes (see the timing section). Generate shorter clips, or in the Python API pass a larger `max_poll_seconds` (e.g. `max_poll_seconds=7200` for 2 hours).
-
-**ComfyUI does not start** - check that `comfy_workdir` points at your ComfyUI folder (localm then runs the launcher script it finds there, or `main.py` with the folder's own `venv/`), or set `comfy_launch_cmd` to a full command line, e.g. `/path/to/ComfyUI/venv/bin/python /path/to/ComfyUI/main.py`. The GUI and CLI both auto-launch when configured. You can also start ComfyUI manually via `python main.py` in the ComfyUI directory; it prints its URL (default http://127.0.0.1:8188). Make sure the URL matches what localm expects in the config. To avoid managing ComfyUI yourself, you can let localm run its own managed instance instead (see [managed-comfyui.md](managed-comfyui.md)).
+| What you see | What to do |
+|---|---|
+| Smeared, washed-out picture | Go back to the model's own resolution and steps |
+| Hardly any movement | Describe the motion, and raise CFG a little |
+| Out of memory | Make the clip shorter, and close other programs that use the graphics card |
+| "Writing the video needs PyAV" | You installed localm with pip. Run `pip install "localm[voice]"`. |
+| A ComfyUI job stops after 60 minutes | That is the limit. Make the clip shorter or use fewer steps. |
+| ComfyUI does not start | See [use your own ComfyUI](flux-setup.md) |

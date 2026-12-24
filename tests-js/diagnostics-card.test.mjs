@@ -61,7 +61,8 @@ test("before any run the card names the five checks instead of showing a bare bu
   win.renderDoctorReport(body());
   assert.match(statusText(win), /Not run yet/);
   assert.deepEqual(rows(win).map((r) => r.querySelector(".job-name").textContent),
-                   COVERS.map((c) => c.label));
+                   ["Files of the runtime", "Version of the runtime", "Background process", "Python environments",
+                    "Models in the Transformers format"]);
 });
 
 test("an unrun check gets the NEUTRAL pill, never a warning colour", () => {
@@ -141,7 +142,7 @@ test("the reassuring half of a failure is not what the row leads with", () => {
   const row = rows(win)[0];
   assert.match(row.querySelector(".sub").textContent, /^rocblas is installed/);
   const hints = [...row.querySelectorAll(".doctor-check-hint")].map((n) => n.textContent);
-  assert.deepEqual(hints, ["llama.dll found in /x"]);
+  assert.deepEqual(hints, ["llama.dll is in /x."]);
 });
 
 test("a finding's hint lines are shown, so an ABI mismatch names the fields", () => {
@@ -170,7 +171,7 @@ test("a running card names the check in flight and counts only what finished", (
     running: true,
     progress: { phase: "Nested venv creation", done: 3, total: 5 },
   }));
-  assert.match(statusText(win), /Running: Nested venv creation \(3 of 5 done\)/);
+  assert.match(statusText(win), /Running: Python environments \(3 of 5 done\)/);
   assert.equal(win.document.getElementById("doctor-run").disabled, true);
 });
 
@@ -206,7 +207,7 @@ test("refreshDiagnosticsCard paints a run that is already in flight elsewhere", 
     },
   });
   await win.refreshDiagnosticsCard();
-  assert.match(statusText(win), /Running: Worker process spawn \(2 of 5 done\)/);
+  assert.match(statusText(win), /Running: Background process \(2 of 5 done\)/);
 });
 
 test("a refresh that cannot reach the server leaves the card as it was", async () => {
@@ -295,7 +296,7 @@ test("before any run each half says it has not run and names what it will check"
   assert.equal(scanStatusText(win), "Not run yet. The scan takes longer with many models.");
   assert.equal(rows(win).length, 5);
   assert.deepEqual(scanRows(win).map((r) => r.querySelector(".job-name").textContent),
-                   ["Model integrity scan"]);
+                   ["Model scan"]);
 });
 
 test("a running model scan leaves the self-check half as it was", () => {
@@ -356,7 +357,7 @@ test("a run that included the scan shows the scan's own row", () => {
   win.renderDoctorReport(body({ running: true, covers, scan_models: true,
     progress: { phase: "Model integrity scan", done: 5, total: 6 } }));
   assert.equal(rows(win).length, 6);
-  assert.match(statusText(win), /Running: Model integrity scan \(5 of 6 done\)/);
+  assert.match(statusText(win), /Running: Model scan \(5 of 6 done\)/);
 });
 
 test("a finding's note is shown with its text, so a model name or a reason is not lost", () => {
@@ -371,7 +372,7 @@ test("a finding's note is shown with its text, so a model name or a reason is no
     ] },
   }));
   const hints = [...rows(win)[0].querySelectorAll(".doctor-check-hint")].map((n) => n.textContent);
-  assert.deepEqual(hints, ["model b: the integrity scan could not check everything (unreadable header)"]);
+  assert.deepEqual(hints, ["model b: The scan could not check everything (unreadable header)"]);
 });
 
 test("each line under the first carries the sign of its own result, a second failure included", () => {
@@ -387,7 +388,7 @@ test("each line under the first carries the sign of its own result, a second fai
   assert.deepEqual(lines, [
     ["doctor-check-hint doctor-line-fail", "model b: hidden data"],
     ["doctor-check-hint doctor-line-warn", "model c: not everything"],
-    ["doctor-check-hint doctor-line-ok", "nothing found in 3 other models."],
+    ["doctor-check-hint doctor-line-ok", "Models in which nothing was found: 3."],
     ["doctor-check-hint doctor-line-info", "checked in part"],
   ]);
 });
@@ -733,7 +734,7 @@ test("a model that is all right after Scan again is said to be, whatever the oth
   s.again().onclick();
   await later(1200);
   assert.equal(scanStatusText(s.win), "bad was scanned again: nothing was found.");
-  assert.match(scanRows(s.win)[0].textContent, /model bad: nothing found/);
+  assert.match(scanRows(s.win)[0].textContent, /model bad: Nothing found/);
   assert.doesNotMatch(scanRows(s.win)[0].textContent, /Scanned again/);
 });
 

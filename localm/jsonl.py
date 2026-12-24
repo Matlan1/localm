@@ -14,9 +14,18 @@ which also keeps the files safe for JavaScript ``JSON.parse`` consumers
 (U+2028/U+2029 break those too).
 """
 import json
+import os
+import re
+from pathlib import Path
 from typing import Any, Iterator
 
-__all__ = ["split_jsonl", "iter_jsonl", "dumps_line", "dumps_lines", "UNSAFE_SEPARATORS"]
+from localm.storekit import atomic_write, retry_refused
+
+__all__ = ["split_jsonl", "iter_jsonl", "dumps_line", "dumps_lines", "UNSAFE_SEPARATORS",
+           "UNDECODED_BYTE", "read_lines", "append_lines", "write_lines"]
+
+#: A byte that was not UTF-8, as ``read_lines`` returns it.
+UNDECODED_BYTE = re.compile("[\udc80-\udcff]")
 
 #: Characters ``str.splitlines()`` treats as line breaks, mapped to their JSON
 #: escapes.
@@ -74,3 +83,46 @@ def dumps_line(obj: Any) -> str:
 def dumps_lines(objs) -> str:
     """Serialize *objs* into a JSONL body (no trailing newline)."""
     return "\n".join(dumps_line(o) for o in objs)
+
+
+def read_lines(path: Path) -> list:
+    """The non-blank lines of the JSONL file *path*, [] without a file. Bytes that
+    are not UTF-8 come back as surrogates (``UNDECODED_BYTE``), which
+    ``append_lines`` and ``write_lines`` turn into the same bytes again. Raises
+    OSError when the file cannot be read."""
+    try:
+        data = retry_refused(lambda: Path(path).read_bytes(), path=Path(path))
+    except FileNotFoundError:
+        return []
+    return [ln for ln in split_jsonl(data.decode("utf-8", errors="surrogateescape"))
+            if ln.strip()]
+
+
+def append_lines(path: Path, lines: list) -> None:
+    """Add *lines* at the end of the JSONL file *path*, creating it when it is
+    missing. The bytes already there are not written again. A last line without
+    its line feed is ended first, so it never runs into a new one. When the write
+    fails part way, the file is cut back to its earlier length and the OSError is
+    raised."""
+    if not lines:
+        return
+    data = "".join(ln + "\n" for ln in lines).encode("utf-8", errors="surrogateescape")
+    with retry_refused(lambda: open(path, "a+b", buffering=0)) as fh:
+        size = fh.seek(0, os.SEEK_END)
+        if size:
+            fh.seek(size - 1)
+            if fh.read(1) != b"\n":
+                data = b"\n" + data
+        try:
+            left = memoryview(data)
+            while left:
+                left = left[fh.write(left) or 0:]
+        except OSError:
+            fh.truncate(size)
+            raise
+
+
+def write_lines(path: Path, lines: list) -> None:
+    """Replace the JSONL file *path* with *lines*, atomically."""
+    body = "".join(ln + "\n" for ln in lines)
+    retry_refused(lambda: atomic_write(path, body, errors="surrogateescape"))

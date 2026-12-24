@@ -909,11 +909,11 @@ def records_for_request(spec: str, name: Optional[str]) -> list[dict]:
 def check_upstream(rec: dict) -> dict:
     """Compare what the source serves now with what the record holds.
 
-    Returns ``{"changed": True|False|None, "detail": str, "refused": bool}``:
+    Returns ``{"changed": True|False|None, "compared": bool, "detail": str, "refused": bool}``:
     True when the partial data cannot be continued safely (a recorded file's
     etag or size, a direct URL's size or etag, or a full repo's commit differs
     now, or a direct URL with no expected digest has neither size nor etag to
-    compare), None when the check could not be made. ``refused`` is True when
+    compare: ``compared`` is False then), None when the check could not be made. ``refused`` is True when
     the network policy refuses the Hugging Face endpoint of a full-repo check,
     so the resumed pull is refused too. Raises ``netpolicy.NetworkPolicyError``
     when the policy refuses a file or URL request."""
@@ -922,6 +922,7 @@ def check_upstream(rec: dict) -> dict:
     changed: list[str] = []
     unchecked: list[str] = []
     refused = False
+    compared = True
     for f in rec.get("files") or []:
         url, etag, size = f.get("check_url") or f.get("url"), f.get("etag"), f.get("size")
         if not url:
@@ -958,6 +959,7 @@ def check_upstream(rec: dict) -> dict:
                 target = changed if not rec.get("sha256") else unchecked
                 target.append(rec["url"] + " cannot be compared (the server reports no "
                               "size or etag)" if target is changed else rec["url"])
+                compared = target is not changed
         except netpolicy.NetworkPolicyError:
             raise
         except Exception as e:
@@ -984,12 +986,12 @@ def check_upstream(rec: dict) -> dict:
                 logger.debug("upstream commit check of %s failed: %s", rec.get("repo"), e)
                 unchecked.append(str(rec.get("repo")))
     if changed:
-        return {"changed": True, "refused": refused,
+        return {"changed": True, "compared": compared, "refused": refused,
                 "detail": "cannot be continued: " + "; ".join(changed)}
     if unchecked:
-        return {"changed": None, "refused": refused,
+        return {"changed": None, "compared": True, "refused": refused,
                 "detail": "could not check the source of: " + ", ".join(unchecked)}
-    return {"changed": False, "detail": "", "refused": False}
+    return {"changed": False, "compared": True, "detail": "", "refused": False}
 
 
 # ------------------------------------------------------------------ #

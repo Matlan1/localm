@@ -147,7 +147,10 @@ def test_every_registry_tool_receives_its_hidden_args_through_the_real_dispatche
     ``git_push`` or ``run_shell`` for all 32 tools is not something a unit test
     should do. Everything up to and including the call is the real code path.
     """
-    agent = _agent(tmp_path, mode=SessionMode.PRIVACY)
+    # schedule_job is offered only with the Jobs plugin on and somebody to turn a job on.
+    from localm.plugins.coder import schedules
+    monkeypatch.setattr(schedules, "jobs_active", lambda: True)
+    agent = _agent(tmp_path, mode=SessionMode.PRIVACY, schedules=schedules.Schedules())
     # Pin the network policy to allow; every fn is a recorder.
     monkeypatch.setattr("localm.netpolicy.network_mode", lambda: "allow")
 

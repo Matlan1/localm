@@ -7,6 +7,7 @@ confirm prompt, scope resolution, and the per-write project map update. Mixed in
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import itertools
 import json
 import os
@@ -15,7 +16,7 @@ import shlex
 import threading
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Iterable, Optional, Sequence
 
 from localm.storekit import ConfigUnreadable, replace_file
 from localm.web_retrieval.consent import choice_needed, keep_choice
@@ -33,19 +34,23 @@ from ..display import (
     search_question,
 )
 from ..diffutil import (
-    compute_multifile_diff, unified_diff_lines,
+    compute_multifile_diff, compute_tool_diff, leading_diffs, line_feeds, unified_diff_lines,
     read_old_content_checked, resolve_new_content,
 )
-from ..confirm import consume_unanswered, invoke_confirm
+from ..confirm import consume_unanswered, current_asker, invoke_confirm
 from .. import data_guard, shell_guard
 from ..providers import in_payers_environment
 from ..parser import ToolCall
-from ..testresults import FAILED, NONE
+from ..run_end import reason
+from ..testresults import FAILED, NONE, UNSURE
 from ..testcalls import (
     PASSED, RunnerCall, cut_off_before, all_skipped, may_run_tests, never_started, not_begun, only_tests,
     runner_call, verdict)
 from ..tools import ToolResult
-from ..tools.base import restricted_write_refusal
+from ..tools.base import (
+    CAPTURED, DECLINED, DONE, FAILED as CALL_FAILED, NOT_RUN, NOTHING, because,
+    restricted_write_refusal,
+)
 from ..tools.diagnostics import DIAGNOSED_TOOLS
 from ..audit import SessionMode
 from .constants import (
@@ -77,8 +82,7 @@ _SESSION_ALLOWED_LOCK = threading.Lock()
 _CALL_CONTEXT = threading.local()
 _CALL_SEQUENCE = itertools.count(1)
 
-# The tool_result summaries the GUI tells apart (coder.js REJECTED_SUMMARY):
-# a user's "no" has its own confirm card, a timed-out card is not a refusal.
+# The tool_result summaries of a question that got no yes.
 REJECTED_SUMMARY = "rejected by user"
 APPROVAL_TIMEOUT_SUMMARY = "approval timed out"
 # User rejections in a row that stop the run (the loop's no-progress breaker).
@@ -98,6 +102,14 @@ def _refusal_signature(output: str) -> str | None:
     match = _SYNTAX_REFUSAL.search(output or "")
     return re.sub(r"\d+", "", match.group(1)).strip().lower() if match else None
 
+
+# The tools that change several files in one call. Their diff stands on the
+# result, not on the call.
+_MULTI_FILE_TOOLS = frozenset({"edit_files", "search_replace"})
+# The most characters of diff and the most file names a tool_result event
+# carries. It says how many files its diff leaves out, and how many changed.
+_EVENT_DIFF_MAX = 100_000
+_EVENT_FILES_MAX = 200
 
 # The most characters of a tool's output a tool_result event carries.
 _EVENT_OUTPUT_MAX = 4000
@@ -133,6 +145,47 @@ def _audit_state() -> dict:
     """The audit bookkeeping of the call the calling thread is executing."""
     state = getattr(_CALL_CONTEXT, "audit", None)
     return state if state is not None else {"called": False, "resulted": False}
+
+
+class _Step:
+    """What the page was told of one call."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._told: set[str] = set()
+
+    def first(self, what: str) -> bool:
+        """True the first time *what* ("called", "ended") is asked for."""
+        with self._lock:
+            new = what not in self._told
+            self._told.add(what)
+            return new
+
+
+def _step_state() -> _Step:
+    """The step the calling thread is executing."""
+    step = getattr(_CALL_CONTEXT, "step", None)
+    return step if step is not None else _Step()
+
+
+@contextlib.contextmanager
+def step_of(call: ToolCall):
+    """Make *call* the step of the calling thread: its id, and what the page was
+    told of it. A step the loop opened before (:func:`open_step`) goes on."""
+    previous = (getattr(_CALL_CONTEXT, "call_id", None), getattr(_CALL_CONTEXT, "step", None))
+    opened = getattr(call, "step", None)
+    if not isinstance(opened, tuple):
+        opened = open_step()
+    _CALL_CONTEXT.call_id, _CALL_CONTEXT.step = opened
+    try:
+        yield
+    finally:
+        _CALL_CONTEXT.call_id, _CALL_CONTEXT.step = previous
+
+
+def open_step() -> tuple[str, _Step]:
+    """The id and the state of a new step."""
+    return f"c{next(_CALL_SEQUENCE)}", _Step()
 
 
 def current_call_id() -> Optional[str]:
@@ -178,13 +231,15 @@ def _shell_test_run(call: RunnerCall, code: str, text: str, cwd) -> Optional[dic
 
 def read_test_run(tool: str, command: str, result, cwd=None) -> Optional[dict]:
     """What one finished call says about the project's tests, as
-    ``{"state": "passed" | "failed" | "did not finish", "detail": str}``, or
+    ``{"state": "passed" | "failed" | "unknown" | "did not finish", "detail": str}``, or
     None when the call is not a test run, its result cannot be read, or no
     test ran (``ToolResult.tests_state``, ``testcalls.never_started``)."""
     if result.tests_state == NONE:
         return None
     if result.tests_state == FAILED:
         return {"state": "failed", "detail": "the project's build lets failing tests pass"}
+    if result.tests_state == UNSURE:
+        return {"state": "unknown", "detail": "the output does not show whether tests passed"}
     if tool == "run_tests":
         output = result.output or ""
         status = _RE_RUN_STATUS.search(output)
@@ -419,6 +474,16 @@ _MAX_CHOICES_PER_REPLY = 8
 _MAX_SETTLED_KEPT = 64
 
 
+def _written_text(args) -> str:
+    """The texts among the arguments of a call that writes a file, without the text it
+    replaces."""
+    if isinstance(args, dict):
+        args = [v for k, v in args.items() if k not in ("old", "old_str", "path")]
+    if isinstance(args, list):
+        return "\n".join(map(_written_text, args))
+    return args if isinstance(args, str) else ""
+
+
 class _ExecutionMixin:
     if TYPE_CHECKING:
         # Set by Agent (core.py), which this class is mixed into.
@@ -427,7 +492,8 @@ class _ExecutionMixin:
         _session_tests: Any
         _last_test_run: Optional[dict]
         _tests_not_begun: str
-        _no_run_order: str
+        _hook_objections: Any
+        _no_run_order: Any
         _refused_tests: dict
         _last_test_run_at: float
         _test_jobs_read: set[str]
@@ -438,6 +504,8 @@ class _ExecutionMixin:
         def _written_files(self, captured: bool = False,
                            keep_gone: bool = False) -> list[dict]: ...
         _undo_stack: list
+        _captured: list[str]
+        scope: Any
         @property
         def stop_pending(self) -> bool: ...
         def _writes_were_tested(self) -> None: ...
@@ -447,6 +515,7 @@ class _ExecutionMixin:
         always_confirm: set
         confirm_handler: Any
         may_choose_search: bool
+        schedules: Any
         _search_lock: Any
         _project_map: Any
         patch_mode: bool
@@ -1016,9 +1085,19 @@ class _ExecutionMixin:
 
     @in_payers_environment
     def _execute_tool(self, call: ToolCall, interactive: bool) -> ToolResult:
-        previous = getattr(_CALL_CONTEXT, "call_id", None)
+        with step_of(call):
+            try:
+                result = self._execute_audited(call, interactive)
+            except BaseException as exc:
+                self._step_ended(call, CALL_FAILED, f"aborted: {type(exc).__name__}",
+                                 because("stopped"))
+                raise
+            self._step_ended(call, result.outcome or (DONE if result.ok else NOT_RUN),
+                             result.summary, result.why, ok=result.ok)
+            return result
+
+    def _execute_audited(self, call: ToolCall, interactive: bool) -> ToolResult:
         previous_audit = getattr(_CALL_CONTEXT, "audit", None)
-        _CALL_CONTEXT.call_id = f"c{next(_CALL_SEQUENCE)}"
         audit_state = _CALL_CONTEXT.audit = {"called": False, "resulted": False}
         from ..toolchains import using_context
         try:
@@ -1033,8 +1112,81 @@ class _ExecutionMixin:
                                         result.summary)
             return result
         finally:
-            _CALL_CONTEXT.call_id = previous
             _CALL_CONTEXT.audit = previous_audit
+
+    def _step_called(self, call: ToolCall, refused: bool = False) -> None:
+        """Tell the page of *call*, once, its arguments under the tool's own names.
+        *refused* is True for a call refused before its arguments were checked."""
+        if _step_state().first("called"):
+            from ..argnorm import normalize_args
+            args = call.args if isinstance(call.args, dict) else {}
+            tool_def = _agent.TOOL_REGISTRY.get(call.name)
+            self._emit("tool_call", tool=call.name,
+                       args=normalize_args(tool_def, args)[0] if tool_def else args,
+                       **({"refused": True} if refused else {}))
+
+    def _step_ended(self, call: ToolCall, outcome: str, summary: str,
+                    why: Optional[dict] = None, *, ok: bool = False, **facts) -> None:
+        """Tell the page how *call* ended: its *outcome* (tools/base.py), the
+        reason *why* and further *facts*. The first end of a step counts; a
+        later one, such as that of a tool the run gave up on, is not sent."""
+        self._step_called(call, refused=True)
+        if _step_state().first("ended"):
+            self._emit("tool_result", tool=call.name, ok=ok, summary=summary,
+                       outcome=outcome, **({"why": why} if why else {}), **facts)
+
+    def _outcome_of(self, call: ToolCall, result: ToolResult,
+                    snapshots: dict[str, bytes | None]) -> tuple[str, dict]:
+        """The outcome of *call*, which ran and gave *result*, and the files it
+        changed, the new ones among them and, for the tools of several files,
+        their diff. *snapshots*
+        maps each path the call named to its bytes before."""
+        outcome = result.outcome or (DONE if result.ok else CALL_FAILED)
+        if self.on_event is None:
+            return outcome, {}
+        if call.name not in _PATCH_MODE_ELIGIBLE_TOOLS:
+            return outcome, {"files": list(result.files)} if result.files else {}
+        changes, created = [], []
+        if call.name == "search_replace":
+            if not call.args.get("dry_run"):
+                changes = list(result.changes or ())
+        else:
+            for path, old in snapshots.items():
+                now = self._bytes_now(path)
+                if now != old:
+                    if old is None:
+                        created.append(path)
+                    changes.append((path, old or b"", (now or b"").decode("utf-8", "replace")))
+        if not result.outcome and result.ok and not changes:
+            outcome = NOTHING
+        facts: dict[str, Any] = {"files": [path for path, _, _ in changes[:_EVENT_FILES_MAX]]}
+        if len(changes) > _EVENT_FILES_MAX:
+            facts["files_total"] = len(changes)
+        if created:
+            facts["created"] = created[:_EVENT_FILES_MAX]
+        diffs = ("".join(unified_diff_lines(
+            line_feeds(old.decode("utf-8", "replace")), line_feeds(new),
+            f"a/{path}", f"b/{path}")) for path, old, new in changes)
+        return outcome, {**facts, **self._shown_diff(call, diffs, len(changes))}
+
+    def _bytes_now(self, path: str) -> bytes | None:
+        """What *path* holds, or None when it is no file or cannot be read."""
+        try:
+            target = (self.cwd / path).resolve()
+            return target.read_bytes() if target.is_file() else None
+        except OSError:
+            return None
+
+    @staticmethod
+    def _shown_diff(call: ToolCall, diffs: Iterable[str], total: int) -> dict:
+        """The diff for the result of a tool of several files, whose call
+        carries none: the first of *diffs*, one for each of *total* files, that
+        fit the event, and the number of files it leaves out."""
+        if call.name not in _MULTI_FILE_TOOLS or not total:
+            return {}
+        diff, shown = leading_diffs(diffs, _EVENT_DIFF_MAX)
+        return {**({"diff": diff} if diff else {}),
+                **({"diff_left_out": total - shown} if shown < total else {})}
 
     def _audit_unanswered_call(self, call: ToolCall, state: dict, ok: bool,
                                summary: str) -> None:
@@ -1077,8 +1229,8 @@ class _ExecutionMixin:
             if interactive:
                 print_tool_error(call.name, result.output)
             self._audit_refused(call, "not run: the run was cancelled")
-            self._emit("tool_result", tool=call.name, ok=False,
-                       summary="not run: the run was cancelled")
+            self._step_ended(call, NOT_RUN, "not run: the run was cancelled",
+                             because("stopped"))
             return result
 
         # A stopped run executes nothing further; the loop ends at its next check.
@@ -1088,8 +1240,8 @@ class _ExecutionMixin:
             if interactive:
                 print_tool_error(call.name, result.output)
             self._audit_refused(call, "not run: the run was stopped")
-            self._emit("tool_result", tool=call.name, ok=False,
-                       summary="not run: the run was stopped")
+            self._step_ended(call, NOT_RUN, "not run: the run was stopped",
+                             because("stopped"))
             return result
 
         # Hard gate: a tool disabled for this session (e.g. run_shell for a
@@ -1102,20 +1254,18 @@ class _ExecutionMixin:
             if interactive:
                 print_tool_error(call.name, result.output)
             self._audit_refused(call, "not run: disabled for this session")
-            self._emit("tool_result", tool=call.name, ok=False,
-                       summary="not run: disabled for this session")
+            self._step_ended(call, NOT_RUN, "not run: disabled for this session",
+                             because("disabled"))
             return result
 
         # Second hard gate: a skill loaded with use_skill restricts this turn to
         # its declared allowed-tools (core._skill_gate_denial). Sited AFTER
         # disabled_tools and never instead of it, so the two compose as an
         # INTERSECTION - a skill can only subtract, never hand back a tool the
-        # operator disabled. No "tool_result" event is emitted here: no
-        # "tool_call" event has been emitted yet (that happens after the registry
-        # lookup), so a result would have no call to attach to.
+        # operator disabled.
         skill_denial = self._skill_gate_denial(call.name)
         if skill_denial is not None:
-            result = ToolResult.error(skill_denial)
+            result = ToolResult.error(skill_denial, why=because("skill"))
             self._audit.notice("skill_tool_denied", skill_denial)
             self._audit_refused(call, result.summary)
             if interactive:
@@ -1129,6 +1279,7 @@ class _ExecutionMixin:
             plan_refusal = plan_mode_refusal(call.name, tool_def)
             if plan_refusal is not None:
                 result = self._track_plan_refusal(call, plan_refusal)
+                result.why = because("plan_mode")
                 self._audit.notice("plan_mode_refused", plan_refusal)
                 self._audit_refused(call, result.summary)
                 if interactive:
@@ -1140,7 +1291,8 @@ class _ExecutionMixin:
             result = ToolResult.error(
                 f"Unknown tool '{call.name[:_MAX_SHOWN_NAME]}': no tool has that name, "
                 "so nothing ran. Call one of the available tools by its exact name: "
-                f"{', '.join(available)}."
+                f"{', '.join(available)}.",
+                why=because("unknown_tool"),
             )
             self._audit_refused(call, result.summary)
             if interactive:
@@ -1166,7 +1318,7 @@ class _ExecutionMixin:
                 self._say_progress(tool_call_text(call.name, call.args))
             else:
                 print_progress_tool_call(call.name, call.args)
-        self._emit("tool_call", tool=call.name, args=call.args)
+        self._step_called(call)
 
         # Refuse a call whose arguments cannot bind to the tool's function.
         bad_args = bad_args_message(call.name, tool_def, call.args,
@@ -1176,8 +1328,8 @@ class _ExecutionMixin:
             result = self._track_tool_failure(call, ToolResult.error(bad_args))
             if interactive:
                 print_tool_error(call.name, result.output)
-            self._emit("tool_result", tool=call.name, ok=False,
-                       summary="not run: wrong arguments")
+            self._step_ended(call, NOT_RUN, "not run: wrong arguments",
+                             because("wrong_arguments"))
             return result
 
         # Refuse a call with text in a whole-number parameter.
@@ -1186,8 +1338,8 @@ class _ExecutionMixin:
             result = self._track_tool_failure(call, ToolResult.error(bad_number))
             if interactive:
                 print_tool_error(call.name, result.output)
-            self._emit("tool_result", tool=call.name, ok=False,
-                       summary="not run: not a whole number")
+            self._step_ended(call, NOT_RUN, "not run: not a whole number",
+                             because("wrong_arguments"))
             return result
 
         # A call whose value only stands for one is answered, whether it would
@@ -1197,8 +1349,8 @@ class _ExecutionMixin:
             result = self._track_tool_failure(call, ToolResult.error(placeholder))
             if interactive:
                 print_tool_error(call.name, result.output)
-            self._emit("tool_result", tool=call.name, ok=False,
-                       summary="not run: the call holds no real values")
+            self._step_ended(call, NOT_RUN, "not run: the call holds no real values",
+                             because("no_real_values"))
             return result
 
         # A call reaching localm's own credentials or settings, decided before
@@ -1221,8 +1373,8 @@ class _ExecutionMixin:
                 "captured as a diff - skipped. Turn patch mode off to run it.")
             if interactive:
                 console.print("    [dim yellow]\\[patch-mode] skipped[/dim yellow]")
-            self._emit("tool_result", tool=call.name, ok=False,
-                       summary=f"[patch-mode] {call.name} skipped")
+            self._step_ended(call, NOT_RUN, f"[patch-mode] {call.name} skipped",
+                             because("patch_mode"))
             return result
 
         # A restricted session cannot create or change anything inside a
@@ -1242,8 +1394,8 @@ class _ExecutionMixin:
                     if interactive:
                         print_tool_error(call.name, result.output)
                     # No duration_s: never reached tool_def.fn.
-                    self._emit("tool_result", tool=call.name, ok=False,
-                               summary="refused: protected .localcoder/.git target")
+                    self._step_ended(call, NOT_RUN, "refused: protected .localcoder/.git target",
+                                     because("protected"))
                     return result
 
         # Scope check - reject file operations that fall outside the active glob.
@@ -1264,8 +1416,8 @@ class _ExecutionMixin:
                 if interactive:
                     print_tool_error(call.name, result.output)
                 # No duration_s: never reached tool_def.fn.
-                self._emit("tool_result", tool=call.name, ok=False,
-                           summary=f"outside scope '{self.scope}'")
+                self._step_ended(call, NOT_RUN, f"outside scope '{self.scope}'",
+                                 because("outside_scope", scope=self.scope))
                 return result
 
         # A write tool's target outside the working folder is refused here, before
@@ -1276,8 +1428,8 @@ class _ExecutionMixin:
                 result = self._track_tool_failure(call, ToolResult.error(outside))
                 if interactive:
                     print_tool_error(call.name, result.output)
-                self._emit("tool_result", tool=call.name, ok=False,
-                           summary="not run: outside the working folder")
+                self._step_ended(call, NOT_RUN, "not run: outside the working folder",
+                                 because("outside_folder"))
                 return result
 
         # A whole-file write that would lose text of the file is not run, and is
@@ -1337,9 +1489,12 @@ class _ExecutionMixin:
             # A real duration: unlike the never-ran paths below,
             # _patch_mode_intercept does the diffing work, so the elapsed time is
             # a fact about this call.
-            self._emit("tool_result", tool=call.name, ok=result.ok,
-                       summary=result.summary, output=_event_output(result.output),
-                       duration_s=duration_s)
+            self._step_ended(call, CAPTURED if result.ok else NOT_RUN, result.summary,
+                             None if result.ok else because("patch_mode"), ok=result.ok,
+                             output="" if result.ok else _event_output(result.output),
+                             duration_s=duration_s,
+                             **(self._shown_diff(call, self._captured, len(self._captured))
+                                if result.ok else {}))
             return result
 
         if getattr(self, "patch_mode", False) is True and call.name in _PATCH_MODE_REFUSED_TOOLS:
@@ -1349,8 +1504,8 @@ class _ExecutionMixin:
             if interactive:
                 console.print("    [dim yellow]\\[patch-mode] skipped[/dim yellow]")
             # No duration_s: never reached tool_def.fn.
-            self._emit("tool_result", tool=call.name, ok=False,
-                       summary=f"[patch-mode] {call.name} skipped")
+            self._step_ended(call, NOT_RUN, f"[patch-mode] {call.name} skipped",
+                             because("patch_mode"))
             return result
 
         # The shell tools are NOT in _SCOPED_TOOLS: a path-arg check cannot confine
@@ -1372,10 +1527,16 @@ class _ExecutionMixin:
                 if interactive:
                     print_tool_error(call.name, result.output)
                 # No duration_s: the command never ran.
-                self._emit("tool_result", tool=call.name, ok=False,
-                           summary=f"blocked by the shell safety gate "
-                                   f"({refusal.rule})")
+                self._step_ended(call, NOT_RUN, f"blocked by the shell safety gate "
+                                  f"({refusal.rule})",
+                                 because("blocked"))
                 return result
+            instead = self.schedules and self.schedules.instead_of(
+                call.args.get("command") if isinstance(call.args, dict) else None)
+            if instead:
+                self._step_ended(call, NOT_RUN, "not run: LocaLM schedules jobs itself",
+                                 because("schedules_itself"))
+                return ToolResult.error(instead)
 
         # A call reaching localm's own data (data_hit) needs an explicit approval
         # of this exact call, under auto_approve too.
@@ -1396,8 +1557,7 @@ class _ExecutionMixin:
             if interactive:
                 console.print("    [dim yellow]\\[dry-run] skipped[/dim yellow]")
             # No duration_s: skipped, never reached tool_def.fn.
-            self._emit("tool_result", tool=call.name, ok=True,
-                       summary=result.summary)
+            self._step_ended(call, NOT_RUN, result.summary, because("dry_run"), ok=True)
             return result
 
         # Network policy: model-initiated network tools are governed by
@@ -1414,8 +1574,8 @@ class _ExecutionMixin:
                 # No duration_s: the tool never ran, which is a different fact from
                 # "ran and took 0.0s". The client renders nothing for an absent
                 # field and a real "0.0s" for a present zero.
-                self._emit("tool_result", tool=call.name, ok=False,
-                           summary="blocked by network policy (net_mode=off)")
+                self._step_ended(call, NOT_RUN, "blocked by network policy (net_mode=off)",
+                                 because("network_off"))
                 return result
 
         # Confirmation for destructive tools (diff preview for write_file), for
@@ -1473,8 +1633,8 @@ class _ExecutionMixin:
                 if interactive:
                     print_tool_error(call.name, result.output)
                 self._audit.notice("code_execution_refused", result.output)
-                self._emit("tool_result", tool=call.name, ok=False,
-                           summary="refused: run_shell is disabled")
+                self._step_ended(call, NOT_RUN, "refused: run_shell is disabled",
+                                 because("disabled"))
                 return result
             if code_gate == "confirm":
                 forced = configured = True
@@ -1559,14 +1719,14 @@ class _ExecutionMixin:
                     return self._deny_unconfirmed(call, result, "unconfirmable")
                 if interactive:
                     print_tool_error(call.name, result.output)
-                self._emit("tool_result", tool=call.name, ok=False,
-                           summary="not run: the call cannot succeed")
+                self._step_ended(call, NOT_RUN, "not run: the call cannot succeed",
+                                 because("cannot_succeed"))
                 return result
         unasked = self._loose_unasked.get(id(call), "")
         if needs_confirm and lenient_call and unasked in _FOREIGN and self._refused_already(call):
             self._loose_refused.add(id(call))
-            self._emit("tool_result", tool=call.name, ok=False,
-                       summary="not run: refused already in this task")
+            self._step_ended(call, NOT_RUN, "not run: refused already in this task",
+                             because("refused_already"))
             return ToolResult.error(
                 f"{call.name} was not run: this call was refused already in this task, "
                 "and it is not asked about again. Go on without it.")
@@ -1742,7 +1902,7 @@ class _ExecutionMixin:
         if call.name in _TODO_TOOLS or call.name in _SKILL_STATE_TOOLS \
                 or call.name in _PROJECT_MAP_TOOLS \
                 or call.name in _BROWSER_TOOLS \
-                or call.name == "search_tools":
+                or call.name in ("search_tools", "schedule_job"):
             args["_session"] = self
         # search_replace, the git reads and the diagnosed file tools are told
         # whether this session is restricted. Injected after the copy, so a model-supplied "_restricted"
@@ -1842,10 +2002,14 @@ class _ExecutionMixin:
         elif (self.verbose and self.report_progress and self.on_event is None
               and self.progress_sink is None):
             print_progress_tool_output(result)
-        self._emit("tool_result", tool=call.name, ok=result.ok,
-                   summary=result.summary, output=_event_output(result.output),
-                   duration_s=duration_s,
-                   **({} if result.notice is None else {"notice": result.notice}))
+        outcome, changed = self._outcome_of(call, result, snapshots)
+        self._step_ended(call, outcome, result.summary, result.why, ok=result.ok,
+                         output=_event_output(result.output if result.shown is None
+                                              else result.shown),
+                         duration_s=duration_s,
+                         **changed,
+                         **({"warnings": list(result.warnings)} if result.warnings else {}),
+                         **({} if result.notice is None else {"notice": result.notice}))
 
         # Incremental map refresh after file-mutating tools
         if result.ok and call.name in _MUTATING_TOOLS:
@@ -1853,6 +2017,11 @@ class _ExecutionMixin:
 
         self._post_tool_success(call, result, snapshots)
 
+        if self.schedules and result.ok and call.name in _MUTATING_TOOLS - {"run_shell"}:
+            hint = self.schedules.beside_file(_written_text(call.args))
+            if hint:
+                self._audit.notice("system_scheduler_in_file", hint)
+                result = dataclasses.replace(result, output=f"{result.output}\n\n{hint}")
         return result
 
     def _file_problem(self, path: Path) -> str:
@@ -1933,7 +2102,8 @@ class _ExecutionMixin:
                 f"whole text is in that earlier result above.{problem} Next step: {step}")
         self._audit.notice("unchanged_read", f"{rel} read again unchanged; a note was "
                            "sent in place of its text")
-        return ToolResult(ok=True, output=note, summary=f"{rel} - unchanged, not resent")
+        return ToolResult(ok=True, output=note, summary=f"{rel} - unchanged, not resent",
+                          shown=f"{span}{rel} is unchanged since it was read {ago} turn(s) ago.{problem}")
 
     def _deny_unconfirmed(self, call: ToolCall, result: ToolResult,
                           reason: str,
@@ -1946,7 +2116,8 @@ class _ExecutionMixin:
         with self._denied_lock:
             self._denied_unconfirmed.append((call.name, _call_key(call), reason))
         self._audit.notice("confirmation_denied", result.output)
-        self._emit("tool_result", tool=call.name, ok=False, summary=summary)
+        self._step_ended(call, NOT_RUN, summary, because(
+            "own_data" if reason.startswith("localm-") else "needs_approval"))
         return result
 
     def _not_approved(self, call: ToolCall, interactive: bool) -> ToolResult:
@@ -1969,6 +2140,7 @@ class _ExecutionMixin:
                 f"{call.name} was not run: {prompt_end_phrase(ended)}, "
                 "so the run is stopping.")
             summary = f"stopped: {ended}"
+            outcome, code = NOT_RUN, "stopped"
             self._audit_result_as(call, prompt_end_audit_summary(ended))
         elif unanswered:
             err_msg = (
@@ -1976,18 +2148,18 @@ class _ExecutionMixin:
                 "request before it timed out. The user did not refuse "
                 "it; do not report that they did.")
             summary = APPROVAL_TIMEOUT_SUMMARY
+            outcome, code = NOT_RUN, "no_answer"
         else:
             err_msg = (f"Rejected by user: {reject_reason}" if reject_reason
                        else "Rejected by user.")
             summary = REJECTED_SUMMARY
+            outcome, code = DECLINED, "declined"
         result = ToolResult.error(err_msg)
         if summary == REJECTED_SUMMARY:
             result = self._track_tool_failure(call, result, rejected=True)
         if interactive:
             print_tool_result(call.name, result, verbose=False)
-        # The GUI matches REJECTED_SUMMARY to drop its duplicate card.
-        # See test_rejection_event_summary_is_the_literal_the_gui_matches.
-        self._emit("tool_result", tool=call.name, ok=False, summary=summary)
+        self._step_ended(call, outcome, summary, because(code))
         return result
 
     def _search_root(self):
@@ -2012,7 +2184,8 @@ class _ExecutionMixin:
         lock = root._search_lock
         while not lock.acquire(timeout=0.1):
             if self._cancel_check():
-                return ToolResult.error("web_search was not run: the run is stopping.")
+                return ToolResult.error("web_search was not run: the run is stopping.",
+                                        why=because("stopped"))
         try:
             if not choice_needed():
                 return False
@@ -2035,8 +2208,8 @@ class _ExecutionMixin:
                         f"could not be saved: {e}")
                     if interactive:
                         print_tool_error(call.name, result.output)
-                    self._emit("tool_result", tool=call.name, ok=False,
-                               summary="not run: the choice could not be saved")
+                    self._step_ended(call, NOT_RUN, "not run: the choice could not be saved",
+                                     because("not_saved"))
                     return result
             return True
         finally:
@@ -2111,8 +2284,8 @@ class _ExecutionMixin:
         self._audit.notice("write_would_lose_text", lost)
         if interactive:
             print_tool_error(call.name, result.output)
-        self._emit("tool_result", tool=call.name, ok=False,
-                   summary="not run: the write would lose text of the file")
+        self._step_ended(call, NOT_RUN, "not run: the write would lose text of the file",
+                         because("would_lose_text"))
         return result
 
     def _overwrite_loss(self, call: ToolCall) -> Optional[str]:
@@ -2217,8 +2390,8 @@ class _ExecutionMixin:
         self._audit.notice("loose_call_example", result.output)
         if interactive:
             print_info(f"  ({call.name} was not run: the model called it an example)")
-        self._emit("tool_result", tool=call.name, ok=False,
-                   summary="not run: an example, not a call")
+        self._step_ended(call, NOT_RUN, "not run: an example, not a call",
+                         because("example"))
         return result
 
     def _drop_unchanged_undo_entries(self, call_id: int) -> None:
@@ -2439,7 +2612,7 @@ class _ExecutionMixin:
                         "approval handler")
             call = ToolCall(name=HOOK_RUN_TOOL,
                             args={"hook": spec.label,
-                                  "command": display_safe(spec.command_text(400)),
+                                  "command": display_safe(spec.command_text(None)),
                                   "note": _HOOK_RUN_NOTE},
                             raw="", start=0, end=0)
             with offering_session_allow(False), requiring_exact_approval(True):
@@ -2466,8 +2639,8 @@ class _ExecutionMixin:
         request to run nothing (``run_end.no_run_order``) refuses each of them, and
         a test run refused in this task refuses ``tests``."""
         from ..project_checks import NoRunOrder, refusal
-        if self._no_run_order and not (check == "lint" and "test" in self._no_run_order.lower()):
-            return NoRunOrder(self._no_run_order)
+        if self._no_run_order and not (check == "lint" and self._no_run_order.tests):
+            return NoRunOrder(self._no_run_order.words)
         if check == "tests" and self._root_agent()._refused_tests:
             return "a test run was refused in this task"
         return refusal(self, check, label, interactive)
@@ -2484,7 +2657,7 @@ class _ExecutionMixin:
                 self.label = "verify"
                 self._text = text
 
-            def command_text(self, limit: int) -> str:
+            def command_text(self, limit: Optional[int]) -> str:
                 return self._text[:limit]
 
         return permit(_VerifySpec(label))
@@ -2540,8 +2713,8 @@ class _ExecutionMixin:
         self._audit.notice("tool_hook_blocked", reason)
         if interactive:
             print_tool_error(call.name, str(result.output))
-        self._emit("tool_result", tool=call.name, ok=False,
-                   summary="blocked by a pre_tool_use hook")
+        self._step_ended(call, NOT_RUN, "blocked by a pre_tool_use hook",
+                         because("hook"))
         return result
 
     def _run_post_tool_hooks(self, call: ToolCall, result: ToolResult,
@@ -2562,6 +2735,11 @@ class _ExecutionMixin:
             _agent.print_warning(w, to_stderr=not interactive)
             self._emit("info", text=w)
             self._audit.notice("tool_hook_failed", w)
+        files = [change[0] for change in result.changes or ()] or _call_target_paths(call.name, call.args)
+        wrote = call.name in _MUTATING_TOOLS and (result.ok or result.changes) and not call.args.get("dry_run")
+        for said in self._hook_objections.take(report, call.name, files, bool(wrote or not files)):
+            self._emit("info", text=said)
+            _agent.print_warning(said, to_stderr=not interactive)
         if not report.feedback:
             return result
         from dataclasses import replace
@@ -2570,12 +2748,8 @@ class _ExecutionMixin:
         for text in report.feedback:
             parts += ["\n\n[post_tool_use hook]\n", untrusted_span(text)]
             self._audit.notice("tool_hook_feedback", text)
-        if interactive:
-            from localm.console import markup_safe
-            for text in report.feedback:
-                console.print(f"    [dim yellow]post_tool_use hook:[/dim yellow] "
-                              f"{markup_safe(text.splitlines()[0][:200])}")
-        return replace(result, output=compose(*parts))
+        shown = [str(result.output) if result.shown is None else result.shown, *report.feedback]
+        return replace(result, output=compose(*parts), shown="\n\n".join(shown).strip())
 
     def _track_tool_failure(self, call: ToolCall, result: ToolResult,
                             rejected: bool = False) -> ToolResult:
@@ -2627,15 +2801,18 @@ class _ExecutionMixin:
                     self._consecutive_errors.pop(call.name, None)
             streak = self._consecutive_errors.get(call.name, 0) + 1
             self._consecutive_errors[call.name] = streak
+            from dataclasses import replace
             from localm.textguard import compose
+            if result.shown is None:
+                result = replace(result, shown=str(result.output))
             if streak == 2:
-                result = ToolResult.error(compose(
+                result = replace(result, output=compose(
                     result.output,
                     "\n\n[Hint: this tool has failed twice in a row. "
                     "Try a different approach - check paths, arguments, or preconditions.]"
                 ))
             elif streak >= 3:
-                result = ToolResult.error(compose(
+                result = replace(result, output=compose(
                     result.output,
                     f"\n\n[Warning: {call.name} has failed {streak} times consecutively. "
                     "Step back and reconsider your strategy. "
@@ -2757,7 +2934,7 @@ class _ExecutionMixin:
                 run["state"] != "failed" or command in [ran.command() for ran in tests.runs.values()]):
             return
         if run["state"] == "passed" and all_skipped(text):
-            self._tests_not_begun = "every test was skipped"
+            self._tests_not_begun = reason("skipped")
             return
         self._last_test_run, self._last_test_run_at = run, time.time()
         if run["state"] == "passed" and call.name != "run_tests" and verdict(text) != PASSED and (
@@ -2877,7 +3054,8 @@ class _ExecutionMixin:
 
     def _capture_changes(self, changes: list) -> Optional[str]:
         """Record ``(path, new_text)`` pairs in the overlay. Returns the diff
-        this call added, or None when no file differs from what a tool sees now."""
+        this call added, or None when no file differs from what a tool sees now.
+        ``_captured`` holds the same diff file by file."""
         overlay = self._patch_overlay
         chunks = []
         for path_arg, new_text in changes:
@@ -2888,6 +3066,7 @@ class _ExecutionMixin:
             chunks.append("".join(unified_diff_lines(
                 current, new_text, f"a/{path_arg}", f"b/{path_arg}")))
             overlay.record(path_arg, new_text)
+        self._captured = chunks
         return "".join(chunks) or None
 
     def current_patch(self) -> str:
@@ -3021,9 +3200,11 @@ class _ExecutionMixin:
         if question is not None and call.name == "web_search":
             question.choice = confirm_search()
             return bool(question.choice)
+        # The folder of the agent that asks: a sub-agent's own, not its parent's.
+        cwd = Path(getattr(current_asker(), "cwd", None) or self.cwd)
         if call.name in ("write_file", "edit_file"):
             path_arg = call.args.get("path", "")
-            old_content, readable = read_old_content_checked(self.cwd, path_arg)
+            old_content, readable = read_old_content_checked(cwd, path_arg)
             if not readable:
                 # A consent surface: old_content is "" because the file could not be
                 # READ, not because it is new, and print_diff_preview renders "" as
@@ -3046,7 +3227,7 @@ class _ExecutionMixin:
         if call.name == "edit_files":
             targets = dict.fromkeys(_call_target_paths(call.name, call.args))
             label = ", ".join(targets) if targets else "files"
-            diff = compute_multifile_diff(self.cwd, call.args.get("edits"))
+            diff = compute_multifile_diff(cwd, call.args.get("edits"))
             if diff:
                 from ..display import console as _con
                 from rich.syntax import Syntax
@@ -3056,8 +3237,11 @@ class _ExecutionMixin:
 
         if call.name == "patch_file":
             path_arg = call.args.get("path", "")
-            patch    = call.args.get("diff", "")
-            # The patch is already a unified diff - display it directly
+            # What the patch does to the file it names in *path*; its own text
+            # when that cannot be worked out.
+            patch = compute_tool_diff(
+                "patch_file", call.args, read_old_content_checked(cwd, path_arg)[0],
+            ) or call.args.get("diff", "")
             from ..display import console as _con
             from rich.syntax import Syntax
             _con.print()

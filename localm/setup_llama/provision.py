@@ -191,8 +191,7 @@ _FLOOR_TAG_DESCRIPTION = "the confirmed build localm ships"
 def _floor_at_pinned_tag(chosen: str, with_cudart: bool, rejected_tag: str,
                          try_fn, detail: str) -> tuple:
     """After our own ABI gate refused *rejected_tag*, fall back to the one build
-    we confirmed for this machine (``machine_release_tag()``: _PINNED_TAG, or
-    _MACOS_X64_TAG on an Intel Mac) - and only from an install that had opted OUT of
+    we ship for *chosen* on this machine (``machine_release_tag(chosen)``) - and only from an install that had opted OUT of
     it. Returns ``(ok, tag)``.
 
     LOUD IN EVERY BRANCH, including the ones that do nothing. That is the point:
@@ -218,7 +217,7 @@ def _floor_at_pinned_tag(chosen: str, with_cudart: bool, rejected_tag: str,
         replace a loud localm bug with a quiet unconfirmed runtime.
       * the pin itself then fails to load - reported with both causes."""
     pin = _sl.pinned_tag()
-    floor = machine_release_tag()
+    floor = machine_release_tag(chosen)
     if pin:
         console.print(
             f"[red]The pinned llama.cpp build {pin} does not load on this "

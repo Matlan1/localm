@@ -114,10 +114,10 @@ function installStubs(win, { fetchImpl } = {}) {
 // The app/<name>.js sections, in load order. They share one global lexical
 // environment, so this order must be preserved.
 const APP_SCRIPTS = [
-  "client-log", "helpers", "i18n-en", "i18n", "icons", "picker", "theme", "logo", "tabs", "interrupted-pulls",
-  "models-sidebar",
+  "client-log", "helpers", "i18n-en", "i18n", "remedies", "icons", "picker", "theme", "logo", "tabs", "interrupted-pulls",
+  "setup-card", "models-sidebar",
   "samplers", "chat", "media-gallery", "native-models", "native-workflows", "image-inputs", "workflow-fields", "bugreport-attachments", "cmdk", "table-fit", "settings-perf", "settings-views", "settings-simple", "search-services",
-  "coder-languages", "coder", "slash", "init",
+  "coder-languages", "coder-steps", "coder", "slash", "init",
 ];
 
 /**
@@ -165,7 +165,7 @@ class GuardedStorage {
  * one specific read (a corrupted entry, a call mid-eviction), as opposed to
  * a store that is blocked outright.
  */
-export function loadApp({ fetchImpl, url, shellToken, seedLocalStorage, breakStorage } = {}) {
+export function loadApp({ fetchImpl, url, shellToken, door, seedLocalStorage, breakStorage } = {}) {
   const html = read("index.html");
   const dom = new JSDOM(html, {
     // Pass url: "https://..." to exercise the HTTPS-only paths.
@@ -179,6 +179,8 @@ export function loadApp({ fetchImpl, url, shellToken, seedLocalStorage, breakSto
   // Seeded before the app scripts run: helpers.js reads
   // window.__LOCALM_SHELL_TOKEN__ into a const at load.
   if (shellToken) win.__LOCALM_SHELL_TOKEN__ = shellToken;
+  // What the server writes into the page of a server without an API key.
+  if (door) win.__LOCALM_DOOR__ = door;
   if (breakStorage) {
     Object.defineProperty(win, "localStorage", {
       value: new GuardedStorage(win, seedLocalStorage, breakStorage), configurable: true,
