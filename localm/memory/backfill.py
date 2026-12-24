@@ -62,6 +62,7 @@ def backfill_all(root: Path, embed_fn: Optional[Callable], *,
 
     from localm.memory.store import MemoryStore
 
+    drop_sidecar_vectors(root)
     embedded = 0
     remaining = 0
     unreadable = 0

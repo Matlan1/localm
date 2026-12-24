@@ -42,14 +42,21 @@ def test_the_fill_takes_only_memories(store, tmp_path):
     assert backfill_all(tmp_path, _embed) == {"namespaces": 1, "embedded": 1, "remaining": 0, "unreadable": 0}
     assert {p: p.read_bytes() for p in beside} == beside
     assert store.forgotten()[0]["forgotten_at"] and len(store.corrections()) == 1
+    _leftovers(store)
+    backfill_all(tmp_path, _embed)
     assert not any(store.path.with_suffix(suffix).exists() for suffix in LEFTOVERS)
 
 
 def test_clearing_everything_deletes_the_leftovers_of_an_older_version(store):
     _leftovers(store)
-    assert "vectors of forgotten facts" in store.remnants()
+    cut_off = store.path.with_name(f"{store.path.name}.123.456.tmp")
+    cut_off.write_text("my PIN is 4711", encoding="utf-8")
+    other = store.path.with_name("0123456789abcdef.jsonl.123.456.tmp")
+    other.write_text("somebody else's", encoding="utf-8")
+    assert "leftover files" in store.remnants()
     store.clear(include_forgotten=True)
     assert MemoryStore("p", "chat", root=store.path.parent.parent).remnants() == []
+    assert not cut_off.exists() and other.exists()
     assert [p.name for p in store.path.parent.iterdir() if ".vec." in p.name] == []
 
 

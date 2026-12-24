@@ -578,8 +578,11 @@ class MemoryStore:
     def _vec_file(self) -> Path:
         return self._file.with_suffix(".vec.json")
 
-    def _sidecar_vec_files(self) -> list[Path]:
-        return [self._file.with_suffix(suffix) for suffix in SIDECAR_VECTORS]
+    def _leftovers(self) -> list[Path]:
+        """Files of this namespace that nothing reads any more: the vectors of the
+        archive and the corrections, and temporary files of a write that was cut off."""
+        vectors = [self._file.with_suffix(suffix) for suffix in SIDECAR_VECTORS]
+        return [*(p for p in vectors if p.is_file()), *self._file.parent.glob(f"{self._file.stem}.*.tmp")]
 
     def _load(self) -> None:
         self._records = []
@@ -849,7 +852,7 @@ class MemoryStore:
             self._vec_fp = {}
             self._dim = None
             self._save()
-            for path in self._sidecar_vec_files():
+            for path in self._leftovers():
                 path.unlink(missing_ok=True)
             if include_forgotten:
                 self._forgotten_file().unlink(missing_ok=True)
@@ -859,8 +862,7 @@ class MemoryStore:
     def remnants(self) -> list[str]:
         """Names of the parts of this namespace that still hold something on
         disk: any of "live records", "unreadable record lines", "forgotten
-        archive", "vectors of forgotten facts", "pending corrections", "dismissed
-        corrections". Empty means
+        archive", "leftover files", "pending corrections", "dismissed corrections". Empty means
         genuinely nothing
         remains.
 
@@ -877,8 +879,8 @@ class MemoryStore:
             out.append("unreadable record lines")
         if self._forgotten_file().is_file():
             out.append("forgotten archive")
-        if any(path.is_file() for path in self._sidecar_vec_files()):
-            out.append("vectors of forgotten facts")
+        if self._leftovers():
+            out.append("leftover files")
         if self._corrections_file().is_file():
             out.append("pending corrections")
         if self._dismissed_file().is_file():
