@@ -384,7 +384,9 @@ def describe(cause: str, text: str, *, again: bool = False, yes: bool = False,
     drive = (f"drive {path[:2]}" if system == "win32" and re.match(r"[A-Za-z]:", path)
              else "the disk")
     script = "report-issue.bat" if system == "win32" else "report-issue.sh"
+    # A step that offers the report says it itself under --yes, so nothing is asked here.
     send = ("please send the report that setup offers next, it helps us fix this." if offer and not yes
+            else "" if offer
             else f"please send a report with {script}, it helps us fix this.")
     go_on = "then run setup again." if yes else "then press Enter to go on."
     package = _package(blob) or "A package"
@@ -397,7 +399,7 @@ def describe(cause: str, text: str, *, again: bool = False, yes: bool = False,
     if cause == "build":
         fix = "fix that and run setup again." if yes else "fix that and answer y."
         return (f"{package} could not be built. If the lines above mention a full disk or a lost "
-                f"connection, {fix} If not, {send}")
+                f"connection, {fix}" + (f" If not, {send}" if send else ""))
     if cause == "cert_unknown_issuer" and not again:
         why = (" (possibly a freshly-installed Windows that has not cached the real certificate yet)"
                if system == "win32" else "")
@@ -434,7 +436,7 @@ def describe(cause: str, text: str, *, again: bool = False, yes: bool = False,
         return f"Setup may not write to {folder}. Give yourself write access, {go_on}"
     if cause == "no_version":
         server = capital(host) if url else "The package server"
-        return f"{server} has no version of {_package(blob) or 'a package'} for this system. {capital(send)}"
+        return f"{server} has no version of {_package(blob) or 'a package'} for this system. {capital(send)}".rstrip()
     if cause == "python":
         why = next((line for line in lines if "nterpreter" in line or "Python" in line), "")
         return f"Python could not be used: {why.split(': ', 1)[-1]}".rstrip()

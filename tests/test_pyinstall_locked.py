@@ -11,6 +11,7 @@ from __future__ import annotations
 import importlib.metadata as md
 import re
 import shutil
+import sys
 from pathlib import Path
 
 import pytest
@@ -168,7 +169,7 @@ def test_plugin_install_with_an_unreadable_lock_installs_nothing(monkeypatch, tm
     shutil.copy(ROOT / "pyproject.toml", tmp_path / "pyproject.toml")
     (tmp_path / "uv.lock").write_text("not a lock\n", encoding="utf-8")
     monkeypatch.setattr(deps.uv_tool, "install_root", lambda: tmp_path)
-    monkeypatch.setattr(deps.uv_tool, "find_uv", lambda root: uv)
+    monkeypatch.setattr(deps.uv_tool, "own_uv", lambda root: uv)
     ok, out = deps._run_pip(["faster-whisper>=1.2.1"], extras=["voice"])
     assert ok is False and "uv.lock" in out
     assert capture["attempts"] is None
@@ -177,7 +178,8 @@ def test_plugin_install_with_an_unreadable_lock_installs_nothing(monkeypatch, tm
 def test_plugin_install_without_a_lock_says_hashes_are_not_checked(monkeypatch, tmp_path,
                                                                     capture):
     monkeypatch.setattr(deps.uv_tool, "install_root", lambda: tmp_path)
-    monkeypatch.setattr(deps.uv_tool, "find_uv", lambda root: "/x/uv")
+    monkeypatch.setattr(deps.uv_tool, "own_uv", lambda root: "/x/uv")
+    monkeypatch.setattr(deps, "_has_pip", lambda: True)
     lines: list = []
     ok, _out = deps._run_pip(["faster-whisper>=1.2.1"], extras=["voice"],
                              on_progress=lines.append)
@@ -227,3 +229,63 @@ def test_managed_comfy_non_install_command_is_not_checked(monkeypatch):
     monkeypatch.setattr(mcp.subprocess, "Popen", lambda cmd, **k: ran.append(cmd) or P())
     ok, _out = mcp._run(["python", "-m", "venv", "x"])
     assert ok and ran
+
+
+_HASH = " --hash=sha256:" + "a" * 64
+
+
+def test_parse_export_leaves_out_an_entry_nothing_here_would_install():
+    elsewhere = "linux" if sys.platform == "win32" else "win32"
+    text = (f"rocm @ https://example.invalid/rocm.tar.gz ; sys_platform == '{elsewhere}'{_HASH}\n"
+            f"six==1.16.0{_HASH}\n")
+    assert [e.name for e in pyinstall.parse_export(text)] == ["six"]
+
+
+@pytest.mark.parametrize("marker", ["sys_platform == '{here}'", "no_such_name == '1'", "sys_platform ==", ""])
+def test_parse_export_still_refuses_an_unpinned_entry_that_applies_or_cannot_be_ruled_out(marker):
+    marker = marker.format(here=sys.platform)
+    line = "rocm @ https://example.invalid/rocm.tar.gz" + (f" ; {marker}" if marker else "") + _HASH
+    with pytest.raises(ValueError, match="not a hashed exact pin"):
+        pyinstall.parse_export(line + "\n")
+
+
+def _as_machine(monkeypatch, system: str) -> None:
+    """Make markers be read as on an x86-64 *system* ("linux" or "win32")."""
+    from packaging import markers
+    real = markers.default_environment()
+    seen = {**real, "sys_platform": system, "platform_machine": "x86_64" if system == "linux" else "AMD64",
+            "platform_system": "Linux" if system == "linux" else "Windows",
+            "os_name": "posix" if system == "linux" else "nt"}
+    monkeypatch.setattr(markers, "default_environment", lambda: dict(seen))
+
+
+def test_the_exllama_plugins_packages_can_be_read_from_the_lock_on_linux(monkeypatch):
+    uv = _uv()
+    _as_machine(monkeypatch, "linux")
+    entries = pyinstall.locked_requirements(uv, ROOT, ["hf", "exllama"])
+    applying = {e.name for e in entries if e.applies()}
+    assert {"exllamav3", "exllamav2", "torch", "transformers"} <= applying
+
+
+def test_a_download_address_that_applies_is_still_refused(monkeypatch):
+    uv = _uv()
+    _as_machine(monkeypatch, "win32")
+    with pytest.raises(RuntimeError, match="rocm @ https://repo.amd.com"):
+        pyinstall.locked_requirements(uv, ROOT, ["hf", "exllama"])
+
+
+def test_plugin_install_uses_the_uv_in_its_own_environment_and_stays_locked(monkeypatch, capture):
+    monkeypatch.setattr(deps.uv_tool, "find_uv", lambda root: None)
+    assert deps.uv_tool.bundled_uv(), "the uv package is a dependency of localm"
+    monkeypatch.setattr(deps, "_unmet_dependencies", lambda names: [])
+    real_version = md.version
+
+    def version(name):
+        if name.lower().replace("_", "-") == "faster-whisper":
+            raise md.PackageNotFoundError(name)
+        return real_version(name)
+    monkeypatch.setattr(md, "version", version)
+    ok, _out = deps._run_pip(["faster-whisper>=1.2.1"], extras=["voice"])
+    assert ok
+    assert capture["attempts"][0][0] == deps.uv_tool.bundled_uv()
+    assert "--require-hashes" in capture["attempts"][0]

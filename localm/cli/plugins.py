@@ -87,6 +87,16 @@ def _console_progress(line: str) -> None:
     console.print(line, markup=False, highlight=False)
 
 
+def _retry_command(name: str) -> str:
+    """The command that installs plugin *name*'s packages again, written for the
+    install folder's own ``.venv`` when localm runs from it, else ``localm``."""
+    from ..uv_tool import install_root
+    program = "localm"
+    if Path(sys.prefix).resolve() == (install_root() / ".venv").resolve():
+        program = r".venv\Scripts\localm" if sys.platform == "win32" else ".venv/bin/localm"
+    return f"{program} plugin install-deps {name}"
+
+
 def _install_deps(mgr, name) -> bool:
     """Install *name*'s declared pip extras on this host. Returns True on success
     (including the no-op case where the plugin declares none / all are present).
@@ -106,8 +116,7 @@ def _install_deps(mgr, name) -> bool:
         return True
     console.print(f"[red]Dependency install failed for {escape(name)}:[/red] "
                   f"{escape(res.error)}")
-    console.print('[dim]Install manually, e.g.:  '
-                  'pip install "localm[<extra>]"[/dim]')
+    console.print(f"[dim]To try again:  {escape(_retry_command(name))}[/dim]")
     return False
 
 

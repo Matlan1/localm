@@ -197,10 +197,12 @@ offer_report() {  # offer_report "summary" "detail"
   # (report-issue.sh), which works even though setup did not finish (it needs no
   # working install). The caller still exits non-zero afterwards - reporting never
   # masks the failure ("we do not hide problems"). Skipped in --yes mode (no prompt).
-  local here ans
-  here="$(cd "$(dirname "$0")" && pwd)"
+  local here="$PWD" ans
   [ -f "$here/report-issue.sh" ] || return 0
-  [ "$YES" = 1 ] && return 0
+  if [ "$YES" = 1 ]; then
+    say "  If running setup again does not help, please send a report:  bash \"$here/report-issue.sh\""
+    return 0
+  fi
   # SETUP-Q: report-problem
   ans="$(ask "  Report this problem to the maintainer (no GitHub account needed)? [Y/n]: " Y)"
   case "$ans" in [Nn]*) return 0 ;; esac
@@ -221,6 +223,8 @@ record_text() {  # record_text STEP CODE TEXT  ->  keeps text captured by this s
 # After a failure scripts/setup_failure.py names the cause; the step is tried
 # again when it says so or when the person answers yes. "offer" means setup offers
 # the report next; "quiet" shows nothing unless it fails.
+GAVE_UP=""   # the uv steps given up, for the closing lines
+gave_up() { GAVE_UP="${GAVE_UP:+$GAVE_UP, }${1#Installing }"; return 1; }
 uv_step() {
   local name="$1" how="$2" flags="" again="" rc retry asked=0
   shift 2
@@ -252,9 +256,9 @@ uv_step() {
       13) exit 130 ;;
       14) unset UV_SYSTEM_CERTS; again="--again"; continue ;;
     esac
-    [ "$YES" = 1 ] && return 1
+    [ "$YES" = 1 ] && { gave_up "$name"; return; }
     asked=$((asked + 1))   # input that has ended reads as Enter: stop at 10
-    [ "$asked" -le 10 ] || return 1
+    [ "$asked" -le 10 ] || { gave_up "$name"; return; }
     if [ "$rc" = 11 ]; then
       # SETUP-Q: step-retry
       retry="$(ask "  Try again? [Y/n]: " Y)"
@@ -262,7 +266,7 @@ uv_step() {
       # SETUP-Q: step-retry-unsure
       retry="$(ask "  Try again? [y/N]: " N)"
     fi
-    case "$retry" in [Yy]*) ;; *) return 1 ;; esac
+    case "$retry" in [Yy]*) ;; *) gave_up "$name"; return ;; esac
   done
 }
 
@@ -797,6 +801,7 @@ create_venv() {
     if [ "$YES" = 1 ]; then
       say "  Setup aborted (--yes mode cannot wait for retry). Please stop processes and try again."
       record_text "Creating .venv" "1" "$errtext"
+      offer_report "localm setup could not create the environment" "uv venv failed during setup."
       exit 1
     fi
     # SETUP-Q: venv-retry
@@ -1422,6 +1427,11 @@ else
   say "    ./localm.sh <args>      will NOT work until it is fixed"
   say "    .venv/bin/localm ...    will NOT work until it is fixed"
   say "  Fix it with:  uv pip install -p .venv -e \".[${EXTRAS}]\" --reinstall"
+fi
+if [ -n "$GAVE_UP" ]; then
+  say ""
+  say "  [!] Setup finished without: $GAVE_UP. To add them, run bash setup.sh again and pick install again / repair."
+  say "      If that fails too, please send a report with report-issue.sh, it helps us fix this."
 fi
 if [ -n "$SHORTCUT" ]; then
   say "    A LocaLM entry was also added to your application menu."

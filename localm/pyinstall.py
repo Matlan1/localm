@@ -230,10 +230,23 @@ class LockedRequirement:
         return bool(Marker(self.marker).evaluate())
 
 
+def _excluded_here(marker: str) -> bool:
+    """Whether *marker* rules this machine out. False for no marker and for one
+    that cannot be read."""
+    if not marker:
+        return False
+    from packaging.markers import Marker
+    try:
+        return not Marker(marker).evaluate()
+    except ValueError:
+        return False
+
+
 def parse_export(text: str) -> list:
     """The :class:`LockedRequirement` entries of ``uv export --format
     requirements-txt`` output. Raises ValueError on an entry that is not an
-    exact pin with at least one hash."""
+    exact pin with at least one hash, unless its marker rules this machine out:
+    such an entry is left out."""
     joined = re.sub(r"\\\s*\n", " ", text)
     out = []
     for raw in joined.splitlines():
@@ -245,6 +258,8 @@ def parse_export(text: str) -> list:
         req, _, marker = body.partition(";")
         m = re.fullmatch(r"([A-Za-z0-9][A-Za-z0-9._-]*)==([^\s;]+)", req.strip())
         if not m or not hashes:
+            if _excluded_here(marker.strip()):
+                continue        # nothing installs it on this machine
             raise ValueError(f"not a hashed exact pin: {line[:120]}")
         out.append(LockedRequirement(m.group(1), m.group(2), marker.strip(), hashes))
     return out

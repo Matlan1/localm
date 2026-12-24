@@ -7,6 +7,8 @@ mocked so nothing is really installed. A synthetic store plugin ``withdeps``
 declares ``requires_extras = ["fakeextra"]``.
 """
 
+import sys
+
 import pytest
 from click.testing import CliRunner
 
@@ -231,6 +233,8 @@ def test_install_deps_failure_is_nonzero(env, monkeypatch):
     r = CliRunner().invoke(env.main, ["plugin", "install-deps", "withdeps"])
     assert r.exit_code == 1
     assert "failed" in r.output.lower() and "boom" in r.output
+    assert "To try again:  localm plugin install-deps withdeps" in r.output
+    assert "pip install" not in r.output
 
 
 # --------------------------------------------------------------------------- #
@@ -383,3 +387,12 @@ def test_setup_interactive_prompt_records_and_installs(env, monkeypatch):
                                install_defaults=False, with_deps=None)
     assert calls == [["fakeextra"]]
     assert load_config().get("auto_install_plugin_deps") is True
+
+
+def test_the_retry_command_names_the_folders_own_environment(env, monkeypatch, tmp_path):
+    from localm import uv_tool
+    from localm.cli import plugins as cli_plugins
+    monkeypatch.setattr(uv_tool, "install_root", lambda: tmp_path)
+    monkeypatch.setattr(sys, "prefix", str(tmp_path / ".venv"))
+    program = r".venv\Scripts\localm" if sys.platform == "win32" else ".venv/bin/localm"
+    assert cli_plugins._retry_command("voice") == f"{program} plugin install-deps voice"

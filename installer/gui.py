@@ -873,6 +873,19 @@ def failure_tools():
 _RECORDED: list = []
 # Whether this run resumes an unfinished setup or repairs an install.
 _REPAIR = {"on": False}
+# The uv steps of this run that were given up.
+_GAVE_UP: list = []
+
+# Shown under the summary when a uv step was given up; {script} is report-issue's file.
+MISSING_HINT = ("To add what is missing, run setup again and pick install again / repair. "
+                "If that fails too, please send a report with {script}, it helps us fix this.")
+
+
+def missing_hint() -> str:
+    """:data:`MISSING_HINT` for this platform when a uv step was given up, else ""."""
+    if not _GAVE_UP:
+        return ""
+    return MISSING_HINT.format(script="report-issue.bat" if IS_WINDOWS else "report-issue.sh")
 
 
 def failure_log() -> Path:
@@ -922,6 +935,7 @@ def run_uv(args: list[str], emit: Callable[[str], None], plan: Plan, *, step: st
                 retry = ask_yes("step-retry-unsure", f"{words}\n\nTry again?")
             if retry:
                 continue
+        _GAVE_UP.append(step)
         if allow_fail:
             return code
         said = tools.describe(cause, text, again=True, yes=True)
@@ -1036,6 +1050,7 @@ def build_steps(plan: Plan, resume: Optional[dict] = None) -> list[Step]:
     journal state of an interrupted earlier run (see begin_journal)."""
     steps: list[Step] = []
     cut_short = set((resume or {}).get("started") or [])
+    _GAVE_UP.clear()
     _REPAIR["on"] = bool((resume or {}).get("exists")
                          or (ROOT / ".localm-install.json").is_file()
                          or (ROOT / ".venv" / ".localm-venv").is_file()
@@ -2488,7 +2503,7 @@ class Wizard:
             self.step_label.configure(
                 text=f"{APP_NAME} is installed, but some optional steps did "
                      "not finish.")
-            self.status.configure(text=detail)
+            self.status.configure(text="\n".join(filter(None, (detail, missing_hint()))))
             self.action.configure(text=f"Start {APP_NAME}", state="normal",
                                   command=self._launch)
         else:

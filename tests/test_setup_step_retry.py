@@ -82,7 +82,12 @@ def _sh_between(source: str, start: str, end: str) -> str:
     return source[i:source.index(end, i)]
 
 
-def _run_sh(tmp_path: Path, plan: list, *, answers: str = "", yes: int = 0, helper: bool = True):
+_SH_ONE_STEP = ('if uv_step "Installing" offer pip install -p .venv thing; then echo WORKED; '
+                'else echo GAVE-UP; fi\n')
+
+
+def _run_sh(tmp_path: Path, plan: list, *, answers: str = "", yes: int = 0, helper: bool = True,
+            body: str = _SH_ONE_STEP):
     clone = _clone(tmp_path, plan)
     python = clone / ".venv" / "bin" / "python"
     python.parent.mkdir(parents=True)
@@ -97,8 +102,7 @@ def _run_sh(tmp_path: Path, plan: list, *, answers: str = "", yes: int = 0, help
               'say() { printf "%s\\n" "$*"; }\n'
               + _sh_between(source, "ask() {", "ask_pick() {")
               + _sh_between(source, "# ---- a step that fails", "# ---- uninstall")
-              + 'if uv_step "Installing" offer pip install -p .venv thing; then echo WORKED; '
-                'else echo GAVE-UP; fi\n')
+              + body)
     env = dict(os.environ)
     env["PATH"] = str(tmp_path / "tools") + os.pathsep + env.get("PATH", "")
     # Bytes, so the answers reach bash with the line ends a terminal gives it.
@@ -241,7 +245,13 @@ def test_sh_without_the_helper_uv_still_runs_and_it_is_said(tmp_path):
 # setup.bat
 # --------------------------------------------------------------------------- #
 
-def _run_bat(tmp_path: Path, plan: list, *, answers: str = ""):
+_BAT_ONE_STEP = ('set "UVNAME=Installing"\nset "UVHOW=offer"\n'
+                 'set "UVARGS=pip install -p .venv thing"\n'
+                 "call :uv_step\n"
+                 'if "!errorlevel!"=="0" (echo WORKED) else (echo GAVE-UP)\n')
+
+
+def _run_bat(tmp_path: Path, plan: list, *, answers: str = "", body: str = _BAT_ONE_STEP):
     clone = _clone(tmp_path, plan)
     subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(clone / ".venv")], check=True,
                    timeout=120)
@@ -254,10 +264,8 @@ def _run_bat(tmp_path: Path, plan: list, *, answers: str = ""):
         ("@echo off\nsetlocal EnableDelayedExpansion\n"
          'set "STMP=stmp"\n'
          'set "FAILLOG=.localm-setup-failure.log"\n'
-         'set "UVNAME=Installing"\nset "UVHOW=offer"\n'
-         'set "UVARGS=pip install -p .venv thing"\n'
-         "call :uv_step\n"
-         'if "!errorlevel!"=="0" (echo WORKED) else (echo GAVE-UP)\n'
+         'set "GAVEUP="\n'
+         + body +
          "exit /b 0\n"
          + routines + "\n" + ask_routine(text).replace("\r\n", "\n")
          + "\n:flush\nexit /b 0\n").replace("\n", "\r\n"), encoding="utf-8")
@@ -607,3 +615,136 @@ def test_setup_llama_writes_nothing_when_it_works_or_no_setup_runs_it(tmp_path, 
     with pytest.raises(SystemExit):
         cli._keeps_failure(failing)(from_dir=None)
     assert not log.exists()
+
+
+# --------------------------------------------------------------------------- #
+# The end of setup, the report under --yes, and where the offer is found
+# --------------------------------------------------------------------------- #
+
+def _two_steps_sh(names=("Installing PyTorch", "Installing transformers")) -> str:
+    source = (ROOT / "setup.sh").read_text(encoding="utf-8")
+    closing = _sh_between(source, 'if [ -n "$GAVE_UP" ]; then', "\nfi\n") + "\nfi\n"
+    steps = "".join(f'uv_step "{name}" no-offer pip install -p .venv thing || true\n' for name in names)
+    return steps + closing + "echo END\n"
+
+
+@needs_bash
+@pytest.mark.parametrize("plan, yes", [([[2, "error: something new\n"], [2, BROKE_OFF], [0, ""]], 0),
+                                       ([[2, "error: something new\n"], [0, ""]], 1)])
+def test_sh_the_end_of_setup_names_only_what_was_given_up(tmp_path, plan, yes):
+    _clone_dir, result = _run_sh(tmp_path, plan, yes=yes, answers="\n", body=_two_steps_sh())
+    assert ("Setup finished without: PyTorch. To add them, run bash setup.sh again and pick "
+            "install again / repair.") in result.stdout, (result.stdout, result.stderr)
+    assert "please send a report with report-issue.sh" in result.stdout
+
+
+@needs_bash
+def test_sh_nothing_given_up_ends_as_before(tmp_path):
+    _clone_dir, result = _run_sh(tmp_path, [[2, BROKE_OFF], [0, ""], [0, ""]], body=_two_steps_sh())
+    assert "finished without" not in result.stdout and result.stdout.rstrip().endswith("END"), result.stdout
+
+
+@windows_only
+@pytest.mark.parametrize("plan, named", [
+    ([[2, "error: something new\n"], [2, BROKE_OFF], [0, ""]], "PyTorch"),
+    ([[2, "error: something new\n"], [2, "error: something new\n"]], "PyTorch, transformers"),
+    ([[0, ""], [0, ""]], None)])
+def test_bat_the_end_of_setup_names_only_what_was_given_up(tmp_path, plan, named):
+    text = (ROOT / "setup.bat").read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n")
+    closing = "\n".join(line for line in text.splitlines() if line.startswith("if defined GAVEUP echo"))
+    body = "".join(f'set "UVNAME=Installing {name}"\nset "UVHOW=no-offer"\n'
+                   'set "UVARGS=pip install -p .venv thing"\ncall :uv_step\n'
+                   for name in ("PyTorch", "transformers")) + closing + "\necho END\n"
+    _clone_dir, result = _run_bat(tmp_path, plan, answers="\n\n", body=body)
+    assert "END" in result.stdout, (result.stdout, result.stderr)
+    if named is None:
+        assert "finished without" not in result.stdout
+    else:
+        assert (f"[!] Setup finished without: {named}. To add them, run setup.bat again and pick "
+                "install again / repair.") in result.stdout, (result.stdout, result.stderr)
+        assert "please send a report with report-issue.bat" in result.stdout
+
+
+def _sh_offer() -> str:
+    source = (ROOT / "setup.sh").read_text(encoding="utf-8")
+    return ('say() { printf "%s\\n" "$*"; }\n' + _sh_between(source, "ask() {", "ask_pick() {")
+            + _sh_between(source, "offer_report() {", "# ---- a step that fails"))
+
+
+def _report_stub(folder: Path) -> None:
+    (folder / "report-issue.sh").write_text('echo "REPORTER $*"\n', encoding="utf-8", newline="\n")
+
+
+@needs_bash
+def test_sh_yes_mode_says_how_to_report_instead_of_nothing(tmp_path):
+    _report_stub(tmp_path)
+    script = "set -euo pipefail\nYES=1\n" + _sh_offer() + 'offer_report "s" "d"\n'
+    result = subprocess.run([find_bash(), "-c", script], cwd=str(tmp_path), env=bash_env(dict(os.environ)),
+                            capture_output=True, text=True, timeout=60)
+    said = result.stdout
+    assert said.count("If running setup again does not help, please send a report:") == 1, (said, result.stderr)
+    assert 'report-issue.sh"' in said and "REPORTER" not in said
+
+
+@needs_bash
+def test_sh_the_offer_is_found_when_setup_was_started_from_outside_its_folder(tmp_path):
+    clone = tmp_path / "myclone"
+    clone.mkdir()
+    _report_stub(clone)
+    (clone / "setup.sh").write_text(
+        'set -euo pipefail\ncd "$(dirname "$0")"\nYES=0\n' + _sh_offer() + 'offer_report "s" "d"\necho END\n',
+        encoding="utf-8", newline="\n")
+    result = subprocess.run([find_bash(), "myclone/setup.sh"], cwd=str(tmp_path),
+                            env=bash_env(dict(os.environ)), input="y\n", capture_output=True, text=True,
+                            timeout=60)
+    assert "REPORTER --summary s --detail d" in result.stdout, (result.stdout, result.stderr)
+    assert result.stdout.rstrip().endswith("END")
+
+
+@needs_bash
+def test_sh_yes_mode_also_says_it_when_the_environment_cannot_be_made():
+    source = (ROOT / "setup.sh").read_text(encoding="utf-8")
+    start = source.index('if [ "$YES" = 1 ]; then\n      say "  Setup aborted')
+    block = source[start:source.index("\n    fi\n", start)] + "\n    fi\n"
+    script = ("YES=1\nerrtext=boom\nsay() { :; }\nrecord_text() { echo RECORDED; }\n"
+              'offer_report() { echo "OFFER $1"; }\n' + block)
+    result = subprocess.run([find_bash(), "-c", script], env=bash_env(dict(os.environ)),
+                            capture_output=True, text=True, timeout=60)
+    assert result.stdout.splitlines() == [
+        "RECORDED", "OFFER localm setup could not create the environment"], (result.stdout, result.stderr)
+    assert result.returncode == 1
+
+
+def test_window_names_nothing_for_a_retry_that_worked_and_adds_the_hint_for_a_given_up_step(
+        tmp_path, monkeypatch):
+    gui, _calls_, _asked, shown = _gui(tmp_path, monkeypatch, [(2, BROKE_OFF), (0, "")], [])
+    gui.run_uv(["pip", "install", "torch"], shown.append, gui.Plan(), step="Installing PyTorch",
+               allow_fail=True)
+    assert gui.missing_hint() == ""
+    gui, _calls_, _asked, shown = _gui(tmp_path, monkeypatch, [(2, "error: something new\n")], [])
+    gui.run_uv(["pip", "install", "torch"], shown.append, gui.Plan(), step="Installing PyTorch",
+               allow_fail=True)
+    hint = gui.missing_hint()
+    assert "install again / repair" in hint and "report-issue." in hint
+    gui.build_steps(gui.Plan(backend="cpu"), None)
+    assert gui.missing_hint() == ""
+
+
+@pytest.mark.parametrize("gave_up", [True, False])
+def test_window_the_summary_of_skipped_steps_carries_the_hint(tmp_path, monkeypatch, gave_up):
+    gui, _calls_, _asked, _shown = _gui(tmp_path, monkeypatch, [], [])
+    monkeypatch.setattr(gui, "_GAVE_UP", ["Installing PyTorch"] if gave_up else [])
+
+    class Widget(dict):
+        text = ""
+
+        def configure(self, **options):
+            self.text = options.get("text", self.text)
+
+    window = type("W", (), {})()
+    window.bar = Widget(maximum=1)
+    window.step_label, window.status, window.data_label, window.action = (Widget() for _ in range(4))
+    window._launch = None
+    gui.Wizard._finish(window, "PARTIAL:PyTorch: did not install")
+    expected = ("PyTorch: did not install\n" + gui.missing_hint()) if gave_up else "PyTorch: did not install"
+    assert window.status.text == expected

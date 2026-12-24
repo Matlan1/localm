@@ -384,3 +384,13 @@ def test_the_program_holding_a_file_is_named(tmp_path):
         assert sf._holders(str(held)), "Restart Manager named no holder"
         assert sf._holders(str(tmp_path)), "no holder found for a folder holding it"
     assert sf._holders(str(held)) == []
+
+
+@pytest.mark.parametrize("cause_text, cause", [
+    ("error: Call to `hatchling.build.build_wheel` failed\n", "build"),
+    ("error: No solution found when resolving dependencies:\n  cause: demo was not found\n", "no_version")])
+def test_a_step_that_offers_the_report_asks_for_none_itself_under_yes(cause_text, cause):
+    assert sf.classify(cause_text, 2) == cause
+    said = sf.describe(cause, cause_text, offer=True, yes=True)
+    assert "report" not in said and not said.endswith(("If not,", " ")), said
+    assert "please send a report with report-issue" in sf.describe(cause, cause_text, offer=False, yes=True)
