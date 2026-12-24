@@ -555,6 +555,10 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
                 embed_fn=embed_fn, model_name=model_name,
                 on_progress=on_progress, batch=batch)
 
+    def detail(self) -> dict:
+        """``stats()`` plus the docs list and ``left_out()``."""
+        return self._detail(self.stats(), self._meta)
+
     def _stored_doc_key(self, source: str) -> Optional[str]:
         """The key under which *source* is indexed, or None. Accepts the stored
         spelling, the path resolved the way ``add_paths`` stores it, or a

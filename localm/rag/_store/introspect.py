@@ -99,10 +99,6 @@ class _CollectionIntrospection:
     def docs(self) -> list[dict]:
         return self._docs_from_meta(self._meta)
 
-    def detail(self) -> dict:
-        """``stats()`` plus the docs list and ``left_out()``."""
-        return self._detail(self.stats(), self._meta)
-
     @classmethod
     def _detail(cls, stats: dict, meta: dict) -> dict:
         return {**stats, "docs": cls._docs_from_meta(meta),
