@@ -195,6 +195,8 @@ _OTHER_LISTS = {
     "testcalls.py _RUNNERS": "how the words of a command are read",
     "testcalls.py _RUNNER_WORD": "how the words of a command are read",
     "testcalls.py _STARTERS": "programs that start the one named after them",
+    "testresults.py _NOT_BUILT": "how a build tool says that the code does not compile",
+    "testresults.py english_env": "programs that may start dotnet",
     "testresults.py _OWN": "test tool to the function that reads its command",
     "testresults.py _READERS": "test tool to the function that reads its output",
     "testrunners.py _PLANS": "test tool to the function that plans its run",
