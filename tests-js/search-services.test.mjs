@@ -52,7 +52,7 @@ async function until(check, what) {
  *  *order* is the saved choice, *keys* maps a service id to its key state. */
 async function app({ order = [], keys = {}, canChange = true, netMode = "allow", netOff = false,
                      ownAddress = "", keyAnswer = () => jsonResp({ ok: true, reason: "" }),
-                     listStatus = 200, rounds = [] } = {}) {
+                     listStatus = 200, webPlugin = null, rounds = [] } = {}) {
   const calls = [];
   const server = { order, keys: { ...keys }, ownAddress, listStatus };
   const answer = () => {
@@ -91,6 +91,7 @@ async function app({ order = [], keys = {}, canChange = true, netMode = "allow",
       return jsonResp({});
     }
     if (path === "/v1/config") return jsonResp({ net_mode: netMode });
+    if (path === "/api/capabilities" && webPlugin) return jsonResp({ plugins: [{ name: "web", ...webPlugin }] });
     if (path === "/api/web/lookups") return lookupsResponse(body, impl);
     if (path === "/api/web/retrieve") return jsonResp(bundleOf(body.query, ROWS));
     return jsonResp({});
@@ -198,6 +199,24 @@ test("Settings: the value is there before the rows, and stays when the list cann
   assert.deepEqual([...ctrl.read()], ["you", "exa"]);
   assert.equal(a.rows(ctrl.node).length, 0);
 });
+
+for (const [plugin, words] of [
+  [{ installed: false, active: false }, /needs the Web plugin, which is not installed/],
+  [{ installed: true, active: false }, /needs the Web plugin, which is turned off/],
+]) {
+  test(`Settings: with the web plugin ${plugin.installed ? "off" : "not installed"} the list names it and opens its page`, async () => {
+    const a = await app({ listStatus: 404, webPlugin: plugin });
+    const ctrl = a.window.buildSettingControl(field([]));
+    a.doc.body.appendChild(ctrl.node);
+    await until(() => words.test(ctrl.node.textContent), "the plugin's name");
+    assert.doesNotMatch(ctrl.node.textContent, /Try again/);
+    const shown = [];
+    a.window.showView = (view) => shown.push(view);
+    const open = [...ctrl.node.querySelectorAll("button")].find((b) => b.textContent === "Open the Plugins page");
+    open.onclick();
+    assert.deepEqual(shown, ["plugins"]);
+  });
+}
 
 test("a service that needs a key is not ticked without one, and its key field opens", async () => {
   const a = await app({ order: ["parallel"] });

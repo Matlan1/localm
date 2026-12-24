@@ -8,6 +8,7 @@ import { onLanguageReload, pluginLabel, t, tn, tOr } from "../app/i18n.js";
 import { emptyState, iconEl } from "../app/icons.js";
 import { fitTable } from "../app/table-fit.js";
 import { refreshPluginCommands } from "../app/settings-perf.js";
+import { pageText } from "../app/remedies.js";
 
 /* ================================================================ */
 /*  Plugins page                                                     */
@@ -90,7 +91,7 @@ export function _catalogRow(p) {
   }
   // The server's reason this first-party plugin cannot run on this machine.
   if (p.not_runnable_reason) {
-    descTd.appendChild(el("div", "sub plugin-not-runnable", p.not_runnable_reason));
+    descTd.appendChild(el("div", "sub plugin-not-runnable", pageText(p.not_runnable_reason)));
   }
   tr.appendChild(descTd);
   const actions = el("td", "actions-cell");
@@ -281,7 +282,7 @@ export async function installPluginDeps(name, opts = {}) {
       await readSSE(stream, (payload) => {
         let ev;
         try { ev = JSON.parse(payload); } catch { return; }
-        if (ev.type === "log") lineEl.textContent = ev.line;
+        if (ev.type === "log") lineEl.textContent = pageText(ev.line);
         if (ev.type === "end") end = ev;
       });
     }

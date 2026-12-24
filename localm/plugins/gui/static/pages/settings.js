@@ -5,7 +5,7 @@
 // --- ES module imports ---
 import { pickDirectory, pickFile } from "../app/picker.js";
 import { pluginActive, signOutSession } from "../app/init.js";
-import { $, applyChatBackground, authHeaders, clearImageProxyCache, confirmDanger, confirmDangerAsync, copyTextWithFeedback, el, fileToAvatarDataUri, fileToBackgroundDataUri, openModal, promptText, refreshCsrf, reloadApp, safeAvatarImageSrc, SHELL_TOKEN, showInlineError, streamJob, toast, whileBusy } from "../app/helpers.js";
+import { $, applyChatBackground, authHeaders, clearImageProxyCache, confirmDanger, confirmDangerAsync, copyTextWithFeedback, el, fileToAvatarDataUri, fileToBackgroundDataUri, openModal, pluginEntry, promptText, refreshCsrf, reloadApp, safeAvatarImageSrc, SHELL_TOKEN, showInlineError, streamJob, toast, whileBusy } from "../app/helpers.js";
 import { chat, refreshCtxLimit } from "../app/chat.js";
 import { buildServicesList } from "../app/search-services.js";
 import { onLanguageReload, t, tn, tOr, tOrFirst } from "../app/i18n.js";
@@ -18,6 +18,7 @@ import { openRemoveWindow } from "./models-remove.js";
 import { nativeModelSelect } from "../app/native-models.js";
 import { applyServerTtsConfig, browserVoiceOverride, caps, capsReady, clearBrowserVoiceOverride, refreshBackendInfo, refreshPerfEstimate, reloadActiveModelAfterSave, syncIndexSpaceHint, syncPerfCtxHelp, ttsProvider } from "../app/settings-perf.js";
 import { adoptSettingsView, applySettingsView, paintSettingsViewFoot, paintSettingsViewNote, revealSettings, settingItemName, settingsViewChanges, shortHelpFor, settingsViewStacked, setupSettingsViews, stackSettings, unstackSettings } from "../app/settings-views.js";
+import { pageText } from "../app/remedies.js";
 
 /* ================================================================ */
 /*  Settings page                                                    */
@@ -1193,6 +1194,12 @@ export function keyLastUsedLabel(ts) {
   return t("settings.lastUsed.recently");
 }
 
+/** What refuses everyone without a key ("setting" or "environment") when the server did
+ *  not remove a key for being the last one, else "". */
+function lastKeyRefusal(response) {
+  return (response.status === 409 && response.headers && response.headers.get("X-Localm-Last-Key")) || "";
+}
+
 // Settings -> API keys: mint named, scope-limited keys, list them, revoke them.
 // Owner-gated (/v1/keys needs keys:admin); the card hides for a non-owner key.
 export async function refreshKeysPanel() {
@@ -1294,7 +1301,7 @@ export async function refreshKeysPanel() {
         t("settings.keys.revokeConfirmBody"), t("settings.keys.revokeButton"), async () => {
           let d;
           try {
-            d = await fetch(`/v1/keys/${encodeURIComponent(k.id)}`,
+            d = await fetch(`/v1/keys/${encodeURIComponent(k.id)}?last_key=ask`,
                             { method: "DELETE", headers: authHeaders() });
           } catch { toast(t("settings.keys.revokeFailedToast"), true); return; }
           if (d.ok) {
@@ -1306,8 +1313,11 @@ export async function refreshKeysPanel() {
             refreshKeysPanel();
             return;
           }
-          const e = await d.json().catch(() => ({}));
-          toast((typeof e.detail === "string" && e.detail) || t("settings.keys.revokeFailedToast"), true);
+          const demands = lastKeyRefusal(d);
+          const e = demands ? {} : await d.json().catch(() => ({}));
+          toast(demands
+            ? t(demands === "setting" ? "settings.keys.lastKey" : "settings.keys.lastKeyEnvironment")
+            : (typeof e.detail === "string" && e.detail) || t("settings.keys.revokeFailedToast"), true);
         });
     };
     row.appendChild(rm);
@@ -1424,7 +1434,7 @@ export async function refreshOwnerKeyPanel() {
     // Independent of is_owner: the downgrade this reports can put the server
     // in OPEN mode, where this caller is no longer recognised as owner - the
     // warning must still reach them, unlike the rotate controls below.
-    setWarnHidden(!data.owner_key_warning, data.owner_key_warning);
+    setWarnHidden(!data.owner_key_warning, pageText(data.owner_key_warning));
     if (!data.is_owner) { setHidden(true); return; }
   } catch { setHidden(true); setWarnHidden(true); return; }
   setHidden(false);
@@ -1489,13 +1499,26 @@ export async function refreshOwnerKeyPanel() {
     // server put into protected mode from here could never be taken back out of it
     // from here. This is a real downgrade, so it goes through confirmDanger like
     // the other destructive key actions rather than a bare click.
-    confirmDanger(t("settings.ownerKey.removeConfirmTitle"),
-      t("settings.ownerKey.removeConfirmBody"), t("settings.ownerKey.removeConfirm"), async () => {
+    // *lastKey* "ask" removes nothing when everyone would then be refused; "open" also
+    // switches off the setting that refuses them.
+    const remove = async (lastKey) => {
         let r;
         try {
           r = await fetch("/api/auth/key/clear",
-                          { method: "POST", headers: authHeaders() });
+                          { method: "POST", headers: authHeaders(),
+                            body: JSON.stringify({ last_key: lastKey }) });
         } catch { toast(t("settings.ownerKey.removeFailedToast"), true); return; }
+        const demands = lastKeyRefusal(r);
+        if (demands === "setting") {
+          confirmDanger(t("settings.ownerKey.lastKeyTitle"), t("settings.ownerKey.lastKeyBody"),
+            t("settings.ownerKey.lastKeyConfirm"), () => remove("open"));
+          return;
+        }
+        if (demands) {
+          box.replaceChildren(el("div", "sub", t("settings.ownerKey.lastKeyEnvironment")));
+          box.style.display = "";
+          return;
+        }
         if (!r.ok) {
           const e = await r.json().catch(() => ({}));
           toast(e.detail || t("settings.ownerKey.removeFailedToast"), true);
@@ -1525,9 +1548,13 @@ export async function refreshOwnerKeyPanel() {
         toast(t("settings.ownerKey.notFullyRemovedToast"), true);
         box.replaceChildren();
         for (const w of out.warnings || []) box.appendChild(el("div", "key-warn", w));
-        box.appendChild(el("div", "sub", t("settings.ownerKey.notFullyRemovedBody")));
+        box.appendChild(el("div", "sub", t(out.still_protected === null
+          ? "settings.ownerKey.leftoverBody" : "settings.ownerKey.notFullyRemovedBody")));
         box.style.display = "";
-      });
+    };
+    confirmDanger(t("settings.ownerKey.removeConfirmTitle"),
+      t("settings.ownerKey.removeConfirmBody"), t("settings.ownerKey.removeConfirm"),
+      () => remove("ask"));
   };
 
   $("owner-key-roll").onclick = () => {
@@ -1946,7 +1973,7 @@ function confirmEmbeddingModelSwitch(model, report) {
       resolve(value);
     };
     openModal(t("settings.embeddingSwitch.title", { model }), (body) => {
-      body.appendChild(el("p", "", report.note));
+      body.appendChild(el("p", "", pageText(report.note)));
       const list = el("ul", "");
       for (const c of report.collections || []) {
         list.appendChild(el("li", "",
@@ -2091,21 +2118,6 @@ export async function saveSettingsSection(secId, within) {
   return false;
 }
 
-/** The browser plugin's entry in /api/capabilities ({installed, enabled,
- *  active, ...}), or null when the list does not name it or could not be read.
- *  On null the caller falls back to the engine check, which reports its own
- *  failure. Never throws. */
-async function browserPluginEntry() {
-  try {
-    const r = await fetch("/api/capabilities", { headers: authHeaders() });
-    if (!r.ok) return null;
-    const data = await r.json();
-    return (data.plugins || []).find((p) => p && p.name === "browser") || null;
-  } catch {
-    return null;
-  }
-}
-
 /** The "Browser setup" box under Settings > Server & network: whether the configured
  *  browser engine can start a browser, the one-time download of the bundled
  *  browser when that is what is missing, and a switch to the bundled browser
@@ -2130,7 +2142,7 @@ export function buildBrowserSetupBox() {
   const refresh = async () => {
     if (downloading) return null;
     actions.replaceChildren();
-    const plugin = await browserPluginEntry();
+    const plugin = await pluginEntry("browser");
     if (plugin && !plugin.active) {
       statusLine.textContent = t(plugin.installed
         ? "browser.setup.pluginDisabled" : "browser.setup.pluginMissing");
@@ -2538,7 +2550,7 @@ export async function refreshSettingsPage() {
             sttStatus.textContent = t("settings.voice.ready", { model: data.model || "Whisper" });
             sttBtn.style.display = "none";
           } else {
-            const why = data.download_blocked || data.reason;
+            const why = pageText(data.download_blocked || data.reason);
             sttStatus.textContent = t("settings.voice.notDownloaded", { model: data.model || "Whisper" }) +
               (why ? " " + why : "");
             sttBtn.textContent = t("settings.voice.downloadNow");
@@ -3766,7 +3778,7 @@ export async function renderManagedComfyPanel(host, toggleFields) {
     update.type = "button";
     if (st.updatable === false) {
       update.disabled = true;
-      update.title = st.update_blocked_reason || t("settings.comfy.cannotUpdate");
+      update.title = pageText(st.update_blocked_reason) || t("settings.comfy.cannotUpdate");
     }
     actions.appendChild(update);
 
@@ -3810,7 +3822,7 @@ export async function renderManagedComfyPanel(host, toggleFields) {
     if (st.updatable === false) {
       // The blocking reason as TEXT, not only a hover title - a disabled button with
       // no visible explanation is exactly the opaque dead end this route exists to fix.
-      host.appendChild(el("div", "sub", st.update_blocked_reason));
+      host.appendChild(el("div", "sub", pageText(st.update_blocked_reason)));
     }
 
     if (st.torch_unfit) {
@@ -4548,10 +4560,10 @@ function renderDoctorCheck(check, may) {
   // Its class gives a line the sign `localm doctor` prints for it (style.css). A check
   // with one line has its result in the pill alone.
   const sign = (f) => " doctor-line-" + (f.info ? "info" : f.status);
-  const words = (f) => (f.page ? f.page.text : f.note ? `${f.text} (${f.note})` : f.text);
+  const words = (f) => (f.page ? f.page.text : pageText(f.note ? `${f.text} (${f.note})` : f.text));
   if (check.summary) {
     box.appendChild(el("div", "sub" + (lead && findings.length > 1 ? sign(lead) : ""),
-      lead && lead.page ? words(lead) : check.summary));
+      lead && lead.page ? words(lead) : pageText(check.summary)));
   }
   // The line in `summary` keeps its hints under it, wherever it stands in the list.
   for (const f of lead ? [lead, ...findings.filter((x) => x !== lead)] : findings) {
@@ -4563,7 +4575,7 @@ function renderDoctorCheck(check, may) {
       // Tells the fold-out of this line apart from the others, in every language.
       if (box.lastChild.tagName === "DETAILS") box.lastChild.dataset.line = f.text;
     }
-    else for (const h of f.hints || []) box.appendChild(el("div", "doctor-check-hint", h));
+    else for (const h of f.hints || []) box.appendChild(el("div", "doctor-check-hint", pageText(h)));
   }
   return box;
 }

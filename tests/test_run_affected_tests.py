@@ -399,7 +399,8 @@ def test_a_passing_selection_passes_and_publishes_the_selection(rat, repo, monke
         _cp(0, "tests/test_a.py  # imports localm.a\ntests/sub/test_b.py  # changed\n",
             "2 of 3 test files affected by 2 changed file(s)"))
     assert status == 0
-    run_pytest.assert_called_once_with(["tests/test_a.py", "tests/sub/test_b.py"], ["-m", "not integration", "-n", "auto"])
+    run_pytest.assert_called_once_with(
+        ["tests/test_a.py", "tests/sub/test_b.py"], ["-m", "not integration", "-n", "auto"])
     assert "**2 test file(s)** selected at `--depth 1`" in text
     assert "tests/test_a.py  # imports localm.a" in text
     assert "tests/sub/test_b.py  # changed" in text

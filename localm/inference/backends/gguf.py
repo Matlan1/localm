@@ -211,9 +211,10 @@ def _runtime_label() -> str:
 def _runtime_in_use() -> str:
     """A sentence naming the llama.cpp runtime in use (:func:`_runtime_label`)
     and the release this localm ships."""
+    from localm.setup_llama.runtime_dir import runtime_in_use
     from localm.setup_llama.versions import machine_release_tag
     return (f"The runtime in use is {_runtime_label()}; this localm ships llama.cpp "
-            f"{machine_release_tag()}")
+            f"{machine_release_tag(runtime_in_use().get('backend'))}")
 
 
 def _load_failure_message(exc: BaseException, hint: str = "") -> str:

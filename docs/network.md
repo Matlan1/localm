@@ -1,496 +1,323 @@
-# Internet access for the coder and chat
+# Internet access and web search
 
-> The network policy (`localm/netpolicy.py`) is CORE and governs every
-> model-initiated web request, plugin or not, along with model pulls and
-> HuggingFace search. It is not a gate on every socket localm opens (see
-> [the list of ungoverned paths](#what-the-policy-does-not-govern)). The
-> chat "Web access" surface is provided
-> by the `web` plugin and appears only when it is active. The coder's
-> `fetch_url` and `web_search` tools are built into the coder itself and are
-> always present, independent of the `web` plugin. The off/ask/allow modes
-> and SSRF protection below apply to both.
+LocaLM works without the internet. It goes online to download things you ask for, to search the web, and to look for updates. This page
+shows what may go online and how to control or stop it.
 
-localm is offline-first: nothing *requires* the internet. But some tasks
-genuinely need it - looking up current documentation, checking a version,
-querying the weather, reading an error's bug tracker. This page describes how
-model-initiated network access works and how to control it.
-
-## The one rule
-
-**Every network request a model can trigger goes through one policy choke
-point** (`localm/netpolicy.py`). The coder's `fetch_url` and `web_search`
-tools, and the chat's web access, all use it. There is no second path.
-
-Things a *user* triggers directly (`localm pull`, the `/web` chat command,
-the Knowledge page's one-time embedding-model download, the mic button's
-one-time Whisper download) are consent by definition - but `net_mode off`
-still blocks them, with one exception: the admin-only
-`net_allow_model_downloads` setting (off by default) lets the downloads you
-trigger yourself (model pulls, HuggingFace search, the embedding-model and
-Whisper downloads, the native runtime downloads) proceed under `off`. It never lifts `off` for anything a
-model triggers. A one-time download like the last two
-is a single-call authorization, never written to config; it lets that one
-fetch through `ask`'s per-request friction, exactly like clicking "download
-now" is itself the consent, and it changes nothing about how the next
-request is handled.
-
-A download nobody asked for is different. When a background task (memory
-consolidation after a chat, memory recall, a scheduled job, Knowledge search)
-needs the embedding model or the Whisper model and it is missing, it is
-downloaded automatically only under `allow`; the default embedding model, when
-you have not chosen one, not even then while another embedding model localm could use
-is registered. Under `ask` the task does not
-download it: it carries on without it (memory and Knowledge fall back to
-keyword search) and says once in the debug log which model is missing and how
-to get it, and the memory dialog and Knowledge page offer the one-time
-download. Under `off` nothing is downloaded, and `net_allow_model_downloads`
-does not change that for a background task. One exception today: the vision
-projector of a model you pulled from Hugging Face. If it is missing, localm
-fetches it from that model's repository when it starts (and on `localm
-list`) under `ask` as well, and under `off` only with
-`net_allow_model_downloads` on.
-
-Online coder providers (`--online`, `--anthropic`) are a separate case and
-are not covered by this policy at all: every request to OpenAI/Anthropic
-goes out over HTTPS through a direct provider client, outside
-`netpolicy`, with no `net_mode` check anywhere in that path. The only gate
-is the explicit CLI flag itself, plus a warning if you try it in privacy
-mode. The same privacy-mode warning names the host when `--url` (or
-`LOCALCODER_URL`) points the coder at a model server that is not on this
-machine.
-
-## Modes
-
-```bash
-localm config net_mode off     # nothing gets through
-localm config net_mode ask     # default - the coder asks before each request
-localm config net_mode allow   # no confirmation
-```
-
-| mode | coder `fetch_url` / `web_search` | chat web access |
+| What goes online | When | Stop it with |
 |---|---|---|
-| `off` | tool returns a policy error | `/web` and the toggle return a clear error |
-| `ask` (default) | approval prompt per request (terminal y/N or GUI approval card showing the URL/query) | `/web` runs immediately (typing the command is the consent); the "Web access" toggle is on by default so the model knows the tools exist, and every model-initiated request shows a per-request approval card |
-| `allow` | runs without asking | works |
+| Web search and page reading | In the chat, the coder, or a job, when the model or you ask for it | `net_mode off` |
+| Model downloads and Hugging Face search | When you start them, and [a few by themselves](#downloads) | `net_mode off` |
+| LocaLM's own parts: llama.cpp, media programs, Python packages | When you install or update them, and [a few by themselves](#downloads) | `net_mode off` |
+| OpenAI, Anthropic or another model server | When you choose one for the coder | Do not choose one, or `net_mode off` |
+| [Update check](privacy.md#4-update-checks-network-policy-not-a-persistence-mode) | While the page is open | `net_mode off` |
+| Bug report or feedback | When you press send | `net_mode off` |
 
-The `LOCALM_NET_MODE` env var overrides the config (like `LOCALM_MODE` for
-privacy). In the coder, `ask` asks before each network tool call (`fetch_url`,
-`web_search`, the browser tools, `git_push`) even with auto-approve on. A run
-nobody can answer (`localm coder "TASK"`, the MCP `run_coder_task` tool, a
-scheduled job) denies them, unless the `coder_unattended_network` setting is
-`allow` or the run was started with `localm coder --allow-network`; then they
-run without asking. `off` refuses them either way.
+[Some connections](#what-the-policy-does-not-govern) follow other rules, for example commands that the coder runs and ComfyUI.
 
-```bash
-localm config coder_unattended_network allow   # unattended coder runs may use the network
-localm config coder_unattended_network deny    # default - unattended runs deny network tools
-```
+If you do not see a setting named here, choose **Advanced** at the top of the Settings page.
 
-`ask`'s approval prompt is enforced by the front end (the GUI modal, the
-coder's terminal y/N), not the server. A direct API or MCP caller
-authenticated with the `web` scope hits the underlying endpoints directly
-and is treated as already consented - it is not prompted. Domain rules and
-the SSRF guard below still apply in every mode, `off` included.
-
-## Domain rules
+## Choose what may go online
 
 ```bash
-localm config net_allow "docs.python.org, github.com, wttr.in"   # only these
-localm config net_deny  "doubleclick.net"                        # never these
+localm config net_mode ask      # the default
+localm config net_mode off
+localm config net_mode allow
 ```
 
-- `net_allow` empty (default) = any domain. Non-empty = only listed domains.
-- `net_deny` always wins over `net_allow`.
-- `example.com` matches `example.com` and every subdomain (`api.example.com`).
-- An internationalised name is compared in its IDNA (`xn--`) form, so an entry
-  written either way matches both spellings of the host.
+On the page this is **Settings > Server & network > Network access**. The `LOCALM_NET_MODE` environment variable wins over the setting.
 
-## SSRF guard
+| Mode | Searches and page reads by a model | Your downloads | Downloads by itself |
+|---|---|---|---|
+| `off` | Refused. In the chat, `/web` gives an error and the **Web access** switch is hidden. | Refused, [unless you allow them](#what-still-works-when-it-is-off) | None, [unless you allow them](#downloads) |
+| `ask` | Allowed after you say yes | Allowed | A few, see [Downloads](#downloads) |
+| `allow` | Allowed | Allowed | Allowed |
 
-By default, requests to **loopback, private, and link-local addresses are
-refused** - that includes `127.0.0.1` (the localm API itself), `192.168.x.x`
-(your router's admin page), and `169.254.169.254` (cloud metadata). Redirects
-are followed manually and **every hop is re-validated**, so a public page
-cannot bounce the agent into your LAN. Response bodies are size-capped.
+If the settings file is damaged, LocaLM acts as if the mode were `off`.
 
-If the coder legitimately needs to talk to a local dev server
-(`http://localhost:3000`), opt in:
+### Who is asked in `ask` mode
+
+- **Chat:** a window shows each search or address. With **Don't ask again this session** the questions stop until you load the page
+  again.
+- **Coder:** it asks before each search, page, browser action and `git push`, also when automatic approval is on. You can allow a tool
+  for the rest of the session.
+- **`/web` in the chat:** typing the command is your yes.
+- **Scheduled chat jobs and programs that use the API:** nobody is asked. They may search.
+- **Coder runs nobody watches** (`localm coder "TASK"`, MCP, scheduled coder jobs): refused.
+
+To let coder runs without a watcher go online, start one with `--allow-network`, or allow it for all of them:
+
+```bash
+localm config coder_unattended_network allow      # the default is deny
+```
+
+Once such a run has read something from the web, it refuses further web access, file changes and commands, unless you also started it
+with `--yes`. A scheduled job has no such option. It has web tools only if you made it with `--allow-shell`, see
+[Scheduled jobs](jobs.md).
+
+### What still works when it is off
+
+Two settings of the owner make exceptions. Both are off by default.
+
+| Setting | Still allowed |
+|---|---|
+| **Allow model downloads while network access is off** (`net_allow_model_downloads`) | Downloads you start: models, Hugging Face search, voice and embedding models, the browser, llama.cpp and media programs, the Visual C++ runtime, Python packages of plugins |
+| **Check for updates even when network access is off** (`update_ignore_net_policy`) | The update check and the update itself |
+
+If you send a bug report while the mode is `off`, you can choose to send that one report anyway.
+
+## Downloads
+
+A download you start is allowed in `ask` mode, because starting it is your yes. This includes the one-time buttons that fetch the
+embedding model on the Knowledge page and the speech model at the microphone.
+
+LocaLM downloads something by itself only in these cases:
+
+- **In `allow` mode:** the embedding model for memory and Knowledge, or the speech model, when a task needs it. If you have not chosen
+  an embedding model and another one is installed, LocaLM does not download its default. In `ask` mode such a task goes on without the
+  model; memory and Knowledge then search by words only.
+- **In `ask` and `allow` mode:**
+  - the program that makes images, videos or music, with the first one you make
+  - the missing vision part of a model you downloaded from Hugging Face, when LocaLM starts or lists models
+  - a compute kernel that a few Transformers models need for their format, when such a model loads
+  - some of LocaLM's own files or Python packages, if a start finds them damaged or missing
+- **In `off` mode:** the media program and the vision part, if you turned on `net_allow_model_downloads`. The repair of LocaLM's own
+  files, if you turned on `update_ignore_net_policy`.
+
+## Allow or block sites
+
+```bash
+localm config net_allow "docs.python.org, github.com"     # only these
+localm config net_deny "example.com"                      # never these
+```
+
+- An empty `net_allow` allows every site.
+- `net_deny` wins over `net_allow`.
+- `example.com` also covers `api.example.com` and every other subdomain.
+
+The lists apply in every mode, to model requests and to downloads. The settings are called **Allowed domains** and **Denied domains**.
+
+If you use `net_allow`, it must also name the hosts LocaLM needs for its own work:
+
+| For | Add |
+|---|---|
+| Web search | The [services](#the-search-services) you use: `mcp.parallel.ai`, `api.keenable.ai`, `mcp.exa.ai`, `api.you.com`, `api.tavily.com`, `api.search.brave.com`, `wikipedia.org` |
+| Reading GitHub and Stack Exchange pages | `raw.githubusercontent.com`, `api.github.com`, `api.stackexchange.com` |
+| Models | `huggingface.co`, `hf.co`, `civitai.com` |
+| Python packages | `pypi.org`, `files.pythonhosted.org` |
+
+A download can lead to one more host. The message that refuses it names the host to add.
+
+## Addresses in your own network
+
+Searches and page reads cannot reach this computer or your home network. `localhost`, private addresses such as `192.168.x.x`, and
+link-local addresses are refused. LocaLM looks a name up once, checks the addresses and connects only to those. It also checks every
+redirect of a page. This keeps a web page from sending the model to your router or to LocaLM itself.
+
+Searches, page reads and model downloads from a web address go straight to the site. They do not use a proxy set in `HTTP_PROXY` or
+`HTTPS_PROXY`.
+
+If the coder must open a local development server, turn the check off:
 
 ```bash
 localm config net_allow_private true
 ```
 
-Link-local and cloud-metadata addresses (`169.254.0.0/16`, `fe80::/10`,
-`100.100.100.200`, `fd00:ec2::/32`, in any embedded IPv6 form) stay refused
-with it on; a name that
-also resolves to another address (a LAN machine with an `fe80::` address) is
-reached on that other address.
+This applies to every request, not only to one server. Link-local addresses and the known cloud metadata addresses
+(`169.254.x.x`, `fe80::`, `100.100.100.200`, `fd00:ec2::`) stay refused.
 
-The hostname is resolved and validated once, then the connection is pinned to
-the validated addresses of that lookup, so the connect cannot re-resolve to a
-different address. When the first address cannot be connected to (for example
-an IPv6 address on a network without working IPv6), the next validated address
-from the same lookup is tried, up to four, all within twice the connect
-timeout. This closes the check-and-connect
-DNS-rebinding race: a rebind or an unresolvable host is refused, not
-reconnected through a fresh lookup. The domain deny/allow lists remain an
-additional control.
+Downloads from Hugging Face look a name up again when they connect, so this protection is weaker there.
 
-## Web search
+## Search the web in the chat
 
-`web_search` searches and then reads the top three result pages, returning an
-evidence bundle: each source labelled `S1`, `S2`, ... with its title, URL and
-a grounding label, followed by evidence excerpts selected from the pages that
-could be read (at most 12,000 characters in total, 4,000 per source). The
-bundle's own grounding is `page-backed` when at least one page was read,
-`snippet-only` when only the search snippets are available, and `failed` when
-there is no evidence at all; the chat, the coder and scheduled jobs all show
-that label rather than presenting snippets as read pages. `fetch_url` reads a
-single page on request. The same retrieval is exposed to API clients as
-`POST /api/web/retrieve` (`{"query": "...", "first_source": 1}`, the sources
-numbered from `first_source` on); `/api/web/search` and `/api/web/fetch`
-remain for explicit low-level use.
+You need the web plugin. Add it on the **Plugins** page, or with `localm plugin install web`.
 
-In the chat and in scheduled chat jobs, `web_search` takes a list of questions
-(`{"queries": ["...", "..."]}`, or one `query`) and `fetch_url` a list of
-URLs (`urls`, or one `url`), and a model that writes several tool calls in one
-reply gets all of them run. The lookups of one reply run at the same time, at
-most four at once per reply and sixteen on the whole server (the rest wait their turn), and each result keeps its own
-sources, numbered uniquely over the whole conversation or job run. A lookup
-that fails does not stop the others: it is run once more on its own (a policy
-refusal is not), and when that fails too its result names the lookup and both
-reasons. A lookup whose question or URL refers to another lookup's result (a
-placeholder such as `{url from S1}` or `<first result>`) is not run with it;
-the model is told to ask for it after reading that result, and it runs when
-asked again. A `$name` or a bracketed ordinary word is not a placeholder. A
-question or URL longer than 4000 characters fails without running. The chat
-and a job stop looking things up when a reply only repeats earlier lookups,
-when two rounds in a row find nothing new (one more round when the second put
-a lookup off), or at the `chat_web_max_lookups` ceiling; with that setting at 0 a
-job still stops after 100 rounds. A job whose results no longer fit the model's
-context stops searching, shortens the oldest results and answers. Only the first
-100 lookups of one reply run; the rest are named as not run. With `net_mode`
-`ask`, the chat asks once, listing every lookup of the reply. Stop in the
-chat (also for `/web`), a cancelled coder run or a job being stopped ends them
-all: nothing more is sent and nothing that arrives afterwards is used. A request
-already waiting for a server that sends nothing ends by its own time limit (10
-seconds for a search, 15 for a page, up to twice that while connecting). The
-chat runs them through `POST /api/web/lookups`
-(`{"calls": [{"name": "web_search", "args": {"queries": [...]}}],
-"first_source": 1, "seen": [], "put_off": [], "limit": null}`), which streams server-sent
-events: `lookups` (each lookup's index, tool and question or URL), `start`,
-`result` (a lookup's outcome) and `end` (the next free source number). It is answered
-403 with network access off.
-Requests to your own search server (below) share one rate limit, whoever sends
-them: they are spaced at least a second apart, and a rate-limit answer holds
-the next request back for three seconds. The search services have their own
-spacing and rests (below).
+- Type `/web` and your question. LocaLM searches, reads the best pages, and the model answers with numbered sources.
+- Or leave **Web access** on (press **parameters** below the message box). The model then decides when to search. It is on by default
+  unless the mode is `off`.
 
-Once the results are in, localm waits at most 15 seconds for all of the
-page reads together, and a page that keeps trickling in is cut off; a
-page that could not be read keeps its search snippet as evidence and is
-labelled with the reason (for example `stackoverflow.com refused access, HTTP
-403`). A few sites are read from their own content endpoints instead of the
-page, by `web_search` and `fetch_url` alike:
+Before the first search a window asks which [search services](#the-search-services) may get your words. The searches and results stay
+visible in the chat.
 
-- `github.com/<owner>/<repo>` (and `/tree/<ref>/...`): the README, from
-  `raw.githubusercontent.com`, then the GitHub REST API (`api.github.com`).
-- `github.com/<owner>/<repo>/blob/...`: the raw file from
-  `raw.githubusercontent.com`.
-- A Stack Overflow or other Stack Exchange question: the question and its top
-  three answers from the Stack Exchange API (`api.stackexchange.com`).
+## Search the web in the coder
 
-The original URL must pass the domain rules first, and each endpoint is
-checked like any other request, so with a `net_allow` list the endpoint is
-used only when its host is allowed too; otherwise the page itself is read.
+The coder has `web_search` and `fetch_url` without a plugin. A key with only the `coder` scope does not get them. If you have not chosen
+search services yet, the first search asks: `y` for all that need no account, `w` for Wikipedia only, `n` for no search.
 
-### The search services
+In privacy mode the terminal also prints every search and address that was requested, because nothing is saved.
 
-Without an address of your own (`net_search_url`, below), a search goes to
-search services of other companies. They need no account:
+## What a search does
 
-| id | service | on after "Allow" | your own key |
+LocaLM searches, reads the first pages and gives the model excerpts with numbered sources. Each answer says how well it is
+supported:
+
+| Label | Meaning |
+|---|---|
+| `page-backed` | At least one page was read. |
+| `snippet-only` | Only the short texts of the search results were available. |
+| `failed` | Nothing was found or read. |
+
+- Several searches in one reply run at the same time, at most four. In `ask` mode one window lists them all.
+- One chat message or job may use up to 20 lookups (**Settings > Model > Web lookups per message**). LocaLM also stops when searches
+  repeat or find nothing new.
+- **Stop** ends all of them.
+
+## The search services
+
+Without [a server of your own](#your-own-search-server), your search words go to other companies:
+
+| Service | Id | Needs a key | What it does with your words |
 |---|---|---|---|
-| `parallel` | Parallel | 1st | no |
-| `keenable` | Keenable (personal use only) | 2nd | `keenable_api_key` |
-| `exa` | Exa, page addresses only | 3rd | `exa_api_key` |
-| `you` | You.com | 4th | no |
-| `tavily` | Tavily | only with a key | `tavily_api_key`, needed |
-| `brave` | Brave, page addresses only | only with a key | `brave_search_api_key`, needed |
-| `wikipedia` | Wikipedia, an encyclopedia | last | no |
+| Parallel | `parallel` | No | Keeps them, may train AI with them |
+| Keenable | `keenable` | No, optional | Keeps them, may train AI with them. For personal use only. |
+| Exa | `exa` | No, optional | Keeps them, may train AI with them |
+| You.com | `you` | No | Keeps them, may train AI with them |
+| Tavily | `tavily` | Yes, free | Keeps them, may use them to improve its products |
+| Brave | `brave` | Yes, with a credit card | Keeps them for up to 90 days |
+| Wikipedia | `wikipedia` | No | An encyclopedia: facts, no news or shopping |
 
-Each company receives your search words and may use them as its own terms say
-(as read on 2026-12-23): Parallel, Keenable, Exa and You.com keep them and may
-use them to train AI; Tavily keeps them and may use them to improve its
-products; Brave keeps them for up to 90 days. Keenable is for personal use
-only.
-
-A request carries the search words, the program's name and version and, for a
-service with a saved key, that key. localm adds no name, account or other
-detail about you; the company sees the address your connection comes from.
+The last column is a summary of the companies' own terms, which can change. LocaLM sends your search words, its name and version, and
+your key if you saved one. The company also sees your internet address.
 
 ### Choosing the services
 
-`web_search_services` lists the services to ask, in order. Only the owner can
-read or change it.
+Until you choose, the chat and the coder ask before the first search, and jobs and programs that use the API search Wikipedia only.
+**Allow** switches on all services that need no account. Change it under **Settings > Server & network > Search services**, or:
 
 ```bash
-localm config web_search_services no-account        # Parallel, Keenable, Exa, You.com, then Wikipedia
-localm config web_search_services exa,wikipedia     # these two, in this order
-localm config web_search_services wikipedia         # only Wikipedia
-localm config web_search_services ""                # no choice made
+localm config web_search_services no-account           # all that need no account
+localm config web_search_services exa,wikipedia        # these two, in this order
+localm config web_search_services wikipedia            # only Wikipedia
+localm config web_search_services ""                   # ask me again
 ```
 
-Until a choice is made, scheduled jobs and the HTTP API search only Wikipedia,
-and say so. The chat window and an attended coder ask before the first search
-instead, also when `net_mode` is `allow` or the coder approves calls by itself;
-"Allow" there saves all services that need no account, "Only Wikipedia" saves
-that, and "Deny" saves nothing. "Choose services" in the same window opens the
-list: tick the services you want, move them up or down, or take "Only this one".
-The list also stands under Settings > Server & network > Search services, except
-while an address of your own is set; there it is saved with the section's Save
-button.
+Only the owner can change the list.
 
-A key of your own goes into the list too, under "Key" of its service: "Get a key"
-opens the page where the company gives you one, "Test" tries it with one search
-for a fixed word and saves it when the service accepts it. When the services are
-busy, the search in the chat offers "Add a free key", three steps for a free
-Tavily key.
+### Use your own key
 
-A key is saved in an owner-only file, not in `config.json`, and is sent only to
-its own service. In the terminal, give the command without a value to type the
-key unseen:
+On the page, open **Settings > Server & network > Search services**, press **Key** at the service, paste the key and press **Test**. In a
+terminal, leave the value out so that the key stays out of your shell history:
 
 ```bash
 localm config tavily_api_key
-localm config web_search_services tavily,parallel,keenable,exa,you,wikipedia
+localm config web_search_services tavily,parallel,exa,wikipedia
 ```
 
-Saving a key does not switch its service on; the list does. A key that is only
-in an environment variable (`TAVILY_API_KEY`, `EXA_API_KEY`,
-`KEENABLE_API_KEY`, `BRAVE_API_KEY`) is not used. The list names it and saves it
-when you click "Use this key".
+The other names are `exa_api_key`, `keenable_api_key` and `brave_search_api_key`. Saving a key does not switch the service on; the list
+does. The key goes only to its own service. A key in an environment variable such as `TAVILY_API_KEY` is not used until you press
+**Use this key**.
 
 ### When a service does not answer
 
-One service is asked at a time, in the order of the list, and each at most once
-per search. A service that is busy, refuses, cannot be reached, sends an answer
-localm cannot read or does not answer within 6 seconds is followed by the next
-one. A service that found nothing is followed by one more. Asking and waiting
-for services ends after 24 seconds, so that time is left for Wikipedia within
-the 30 seconds of a search. A service that was busy, refused, stayed silent or
-sent an unreadable answer rests 5 seconds, twice as long after each further
-failure, up to an hour, or for the time it names; a service whose key was
-refused or is used up rests an hour or until the key is changed. When every
-service left is resting or was asked too recently, the search waits for the
-first one that is free. Two searches at Exa start
-at least 2 seconds apart, at You.com 3 seconds. The rests are kept per running
-localm process. A search that no service answered is not run a second time.
+LocaLM asks one service at a time, in the order of your list. If one is busy, refuses, or takes longer than 6 seconds, the next one is
+asked, and Wikipedia last if it is in the list. The chat shows which services got your words.
 
-Wikipedia is searched in the interface language, then in English, German,
-Spanish and French until one has results, one request at a time.
+A service that failed is left out for a while, from 5 seconds up to an hour. Asking the services takes about 30 seconds
+at most, and reading the pages about 15 more.
 
-Exa and Brave are used to find pages only. localm drops the titles and texts
-they send, reads up to five of the pages itself and leaves out every page it did
-not read, address included. When none can be read, the next service is asked.
-`POST /api/web/search` reads no pages: it skips Brave, and results from Exa have
-an address but no title or text.
-
-Where localm cannot read a page, text that the search service sent for it
-stands in, unless the domain lists refuse that page's address. The
-`net_mode`, `net_allow`, `net_deny` and private-address checks apply to every
-service; with a `net_allow` list, add the services' hosts you want
-(`mcp.parallel.ai`, `api.keenable.ai`, `mcp.exa.ai`, `api.you.com`,
-`api.tavily.com`, `api.search.brave.com`, `wikipedia.org`).
-
-A search says which service answered and which others received the words before
-it (the `notice`, see [server-api.md](server-api.md#web-search-routes-web-plugin)).
+If searches fail often, add a free Tavily key.
 
 ### Your own search server
 
-A configured SearXNG instance is the only service a search asks, whatever
-`web_search_services` holds, and Wikipedia is not asked either: localm
-removes a stray `/search` path or query from the configured URL and reads the
-instance's HTML results page when its JSON format is turned off. When the
-instance returns no results while some of its own search engines failed, the
-search is reported as failed instead of empty. For a self-hosted search
-backend, point localm at a SearXNG instance:
+If you run [SearXNG](https://docs.searxng.org/), LocaLM can use it alone. No other service is asked then, not even Wikipedia.
 
 ```bash
 localm config net_search_url http://192.168.1.10:8080
 ```
 
-An instance on your LAN or on this machine needs no other setting when
-`net_search_url` names it by its IP address, `localhost`, a name without a dot,
-or a name ending in `.local`, `.lan`, `.internal`, `.home.arpa`,
-`.localdomain` or `.localhost`: the search then reaches the loopback or private address of
-exactly that origin (the same scheme, host and port), and nothing else. A public
-host name gets no exemption, so a public instance that resolved to a private
-address is still refused. A page the model fetches, even one on that instance,
-still gets the private-address check, and link-local and cloud-metadata
-addresses (`169.254.x.x`, in any IPv6 form) are refused for the search backend
-too. Do not
-turn on `net_allow_private` for this: it removes the private-address check from
-every model-driven request, including ones to `127.0.0.1` (the localm API
-itself).
-
-## Chat: two ways to use the web
-
-1. **`/web <query>`** - explicit, one-shot grounding. Searches, reads the top
-   result pages, shows the evidence as a dimmed "Web" message in the
-   conversation (with its grounding label), and the model answers from it,
-   citing the source IDs. The command itself is the consent for that search
-   and its page reads, so it works with the toggle off (while no search services
-   are chosen, it asks which ones may get the words); `net_mode=off`, the
-   domain lists and the private-address guard still apply. When no page could
-   be read, the message is labelled snippet-only and a notice says so.
-2. **The "Web access" toggle** (parameters drawer) - lets the *model* decide.
-   The model can emit a `web_search` or `fetch_url` request mid-conversation;
-   the GUI executes it through the policy, injects the evidence, and the model
-   continues until it answers or the lookups end. Every request and result is
-   visible in the conversation - nothing happens silently. With no saved
-   choice the toggle follows the policy: on under `allow` and `ask` (under
-   `ask` each request is approved first), off under `off`. When the toggle is
-   off the model is told plainly that it has no internet access. A reply that
-   only announces a lookup ("I will now search ...") without making the call
-   gets one repair prompt asking for the call or a final answer; it is never
-   repeated.
-
-## The coder
-
-`web_search` and `fetch_url` appear in the coder's toolset automatically.
-In `ask` mode each request shows an approval (the GUI approval card displays
-the exact URL or query). While no search services are chosen, the first
-`web_search` asks who may get the search words, in every mode except `off`; at
-the terminal the answers are `y` (search the web), `w` (only Wikipedia) and `n`
-(answer without searching). In privacy mode, every requested URL/query, every
-GitHub or Stack Exchange content endpoint contacted for it, and the address
-a page was actually read from when it differs, are also echoed to
-stderr (`[localm privacy] fetch_url: …`) so the session leaves a
-visible trace *on your terminal* of what went out, without writing anything
-to disk.
+The server may be on this computer or in your network. Give it as an IP address, `localhost`, a name without a dot, or a name ending
+in `.local`, `.lan`, `.internal`, `.home.arpa`, `.localdomain` or `.localhost`. Do not turn on `net_allow_private` for it; it is not
+needed.
 
 ## The browser plugin
 
-With the `browser` plugin installed and enabled, the coding agent gets tools
-to drive a real, automated browser (`browser_navigate`, `browser_click`,
-`browser_fill`, plus read-only `browser_read`/`browser_screenshot`/
-`browser_console`/`browser_network`/`browser_close`). It reaches only what
-this same policy already allows: every request the driven page makes -
-including images and scripts the page pulls in on its own, and every hop of
-a redirect - is checked, and anything refused is reported with the reason
-instead of silently dropped. WebSocket connections are refused rather than
-relayed. `browser_navigate`, `browser_click`, and `browser_fill` confirm in
-`ask` mode like `fetch_url`/`web_search` above; the read-only tools do not.
-Off by default - install the `browser` extra, download the browser it
-drives (the Download browser button under Settings > Server & network, or
-`localm setup-browser`), and switch it on in Settings. The `system` engine
-runs a Chrome, Chromium, Edge or Brave already installed on the machine
-instead of the download; either engine starts with a fresh, empty profile,
-so none of your logged-in sessions are used. An API key needs the separate
-`browser` scope (see [security.md](security.md)), independent of the
-coding agent's shell access, so you can grant one without the other.
+With this plugin the coding agent can control a real browser: open pages, click, fill in forms and take screenshots.
+
+1. Install the plugin: `localm plugin install browser`.
+2. Download the browser: `localm setup-browser`, or **Download browser** under **Settings > Server & network**.
+3. Turn on **Let the model drive a web browser** in the same place.
+
+- Every request of a page is checked against this policy, pictures, scripts and redirects included. Refused ones are shown with the
+  reason.
+- LocaLM looks each name up itself and gives the browser only addresses it has checked. A site that changes
+  to an address inside your network in between is refused.
+- WebSocket connections are refused.
+- In `ask` mode, opening a page, clicking and filling in ask first. Reading does not.
+- It starts with an empty profile, so it is not signed in anywhere. **Browser to drive** (`browser_engine`) can use a Chrome, Chromium,
+  Edge or Brave you already have.
+- A key needs the `browser` scope, and `coder:full` for the agent's browser tools.
+
+**Use browser-specific domain rules** adds an allow list and a deny list for the browser. They can only make the rules stricter.
+
+## Online models for the coder
+
+If you choose OpenAI, Anthropic or another server for the coder, your code and messages go there. LocaLM checks the address against this
+policy, so `off` and the domain lists refuse it. A model server in your own network also needs `net_allow_private`.
+
+In [privacy mode](privacy.md) an outside server is refused unless you typed the option (`--online`, `--anthropic`, `--url`) yourself. An
+environment variable does not count.
+
+## Pictures and pages in replies
+
+A picture or link in an answer can carry data to a website in its address. Both ways to load them are off by default:
+
+- **Show remote images in replies**: `ask` asks once per site and conversation, `on` always loads. The picture is fetched by this
+  computer, so the site does not see your browser.
+- **Let canvas artifacts open other pages**: lets a page the model wrote load other websites.
+
+## Redirects
+
+LocaLM sends a key or password to some servers you named (`--url`, `LOCALM_URL`, the music server). If such a server redirects the
+request, this setting decides whether the key goes along:
+
+```bash
+localm config credential_redirects same_host
+```
+
+| Value | The key goes along to |
+|---|---|
+| `same_origin` | the same scheme, host and port |
+| `same_host` (default) | the same, and from `http` to `https` on the same host with the standard ports |
+| `any` | every target. Each one on another server is written to the log. |
+
+Otherwise LocaLM follows the redirect without the key. If the target then answers 401 or 403, use its address directly. The coder's
+`--url`, remote coder jobs and connections to another LocaLM never follow a redirect.
+
+For these servers a redirect from `https` to `http` is always refused. The llama.cpp download, the update check, updates and reports
+refuse it too. Pages the model reads and models you download from a web address may be redirected to `http`.
 
 ## What the policy does NOT govern
 
-- **Requests coming in.** This policy covers what localm fetches. What reaches
-  localm is limited by the bind address, the API key and the Host check: the
-  server answers only to its own names and addresses (plus the `allowed_hosts`
-  setting) and refuses every other `Host` with `400`, which stops DNS-rebinding
-  pages. See [security.md](security.md#host-header-check-dns-rebinding).
-- **Child processes.** `run_shell` commands like `pip install`, `npm install`,
-  or `git clone` talk to the network themselves. The gate for those is the
-  shell-command approval (and `always_confirm` for `run_shell`), not the
-  network policy.
-- **Model downloads** (`localm pull`) and **online coder providers**
-  (OpenAI/Anthropic opt-ins) - explicit user actions. Note that model
-  downloads DO go through this same policy's domain lists and SSRF guard
-  (`check_url`); `off` is bypassed only via the separate
-  `net_allow_model_downloads` setting. A Hugging Face pull checks the hub
-  endpoint before any request, and the size check before a single-file
-  download checks and pins every redirect hop; the metadata requests and the
-  transfer itself are made by the `huggingface_hub` library, which follows the
-  hub's redirect to its download host on its own, without the per-hop check or
-  the DNS-rebinding pin. The
-  coder's off-machine backends (the providers, a non-local `--url`, and the
-  network reviewer) are checked the same way when built; privacy mode also
-  refuses an off-machine URL from `LOCALCODER_URL`. The reviewer falls back to
-  the local model when refused.
-- **Packages a model's own code needs** (`localm install-packages`, or
-  **install packages** on the Models page). A deliberate action you agree to
-  after seeing the list. Before resolving and before installing, localm calls
-  `check_url` for `pypi.org`, `files.pythonhosted.org` and, when the installed
-  PyTorch has a build label, `download.pytorch.org`, so `off` and the domain
-  lists refuse it; the transfer itself is made by uv, which follows redirects
-  on its own, without the per-hop check or the DNS-rebinding pin.
-- **The Microsoft Visual C++ Redistributable** (Windows only). When the
-  llama.cpp or image/video runtime needs the Visual C++ runtime and Windows
-  does not have it (or has an older version), `localm setup-llama`,
-  `localm setup-sdcpp` and setup ask first, then download Microsoft's
-  installer from `download.visualstudio.microsoft.com` (one fixed, pinned URL;
-  its size, sha256 and Microsoft signature are checked before it runs) and run
-  it, which shows one Windows administrator prompt. A run nobody can answer
-  (`--yes`, an update, the GUI's runtime switch, a generation that installs its
-  runtime) never offers it. Under `off` the download is refused, with the
-  remedy, unless `net_allow_model_downloads` is on.
-- **Bug-report and feedback upload.** A deliberate, one-off action you trigger yourself
-  (see [privacy.md](privacy.md)); it does not call `check_url` and is not
-  subject to the domain lists. With `net_mode` set to `off` it is refused before
-  any connection opens, as are the issue list (`localm issues`) and the update
-  download (the update check and download follow "Check for updates even when
-  network access is off" instead). Where a report send is refused, you can send
-  that one report anyway: the GUI's "Send anyway" button (owner only), the
-  "Send this one report anyway?" question at a terminal prompt, or
-  `--send-anyway`. That connects to the bug-report server only for that
-  report and leaves `net_mode` off. The standalone `report-issue` reporter (for when
-  localm cannot start) reads `LOCALM_NET_MODE` or `net_mode` from the data
-  directory's `config.json`: `off` sends nothing unless you send that report
-  anyway as above, and when `config.json` is
-  missing or cannot be read it asks before sending (and sends nothing when no
-  one can answer, unless `--send-anyway` was given).
-- **Requests to your ComfyUI instance.** ComfyUI has its own, narrower
-  guards instead: a configured `comfy_api_url` (or a media plugin's own
-  `comfy.api_url`, the model scan included) that targets a link-local or
-  cloud-metadata address is refused (169.254.0.0/16, fe80::/10,
-  100.100.100.200, fd00:ec2::/32, and a link-local or metadata IPv4 address in IPv4-mapped,
-  IPv4-compatible, NAT64 or 6to4 form), and the connection itself refuses any
-  HTTP redirect outright. Loopback and LAN are both normal, unchecked ComfyUI
-  deployments.
-- **Embedding-model and Whisper downloads.** These respect `net_mode`
-  (including `off`). The embedding model that memory and Knowledge need is
-  fetched automatically on first use only under `allow` (the default one, when
-  you have not chosen a model, only while no other usable embedding model is
-  registered); under `ask` it is
-  fetched only by the one-time download you start (see
-  [the one rule](#the-one-rule)). Both check the
-  Hugging Face endpoint against the policy (the domain lists and the address
-  check) and then fetch from a fixed, hardcoded repository named by
-  localm's own code rather than a caller-supplied URL; the transfer itself
-  runs inside `huggingface_hub`, without the per-hop check or the
-  DNS-rebinding pin. The compute kernel transformers fetches from the Hub for
-  a checkpoint whose quantization needs one (FP8 on a GPU that runs it
-  natively, mxfp4, eetq, fbgemm_fp8, metal) is handled the same way: `off` and
-  the domain lists refuse it, `ask` and `allow` let it through without a
-  prompt.
-- **The periodic update check.** It respects `net_mode` (blocked when `off`,
-  unless explicitly exempted) but, like the embedding/Whisper downloads
-  above, targets a fixed endpoint rather than a caller-supplied URL, so it
-  does not call `check_url` either. See [privacy.md](privacy.md#4-update-checks-network-policy-not-a-persistence-mode).
-- **Privacy mode is orthogonal.** Privacy controls what localm writes to
-  *disk*; it cannot make network requests untraceable. Any request leaves DNS
-  lookups and traffic visible to your network and the remote server. If a
-  conversation must stay fully local, turn the Web access toggle off (it is on
-  by default under `ask` and `allow`) or set `net_mode off`.
+- **Commands.** `pip install`, `npm install`, `git clone` and other commands the coder runs connect by themselves. What controls them is
+  your approval of the command.
+- **ComfyUI.** LocaLM connects to the ComfyUI address you set in every mode, on this computer, in your network or outside. It does not
+  use a link-local or cloud metadata address, and it follows no redirect.
+- **Bug-report and feedback upload.** Only `off` applies, not the domain lists. It is sent only when you confirm it. See
+  [privacy](privacy.md).
+- **The update check** and the list of known issues. Only `off` applies.
+- **Transfers by other libraries.** LocaLM checks the first address of Hugging Face downloads, Python packages and compute kernels.
+  Later redirects are followed without another check.
+- **The llama.cpp and browser downloads.** Only `off` applies, not the domain lists.
+- **The Microsoft Visual C++ runtime** (Windows). LocaLM asks before it downloads and starts Microsoft's installer, checks its
+  signature, and Windows then asks for administrator rights. An unattended run never installs it. `off` refuses it, unless
+  `net_allow_model_downloads` is on.
+- **The voice for reading aloud.** The browser that shows the page downloads it from `huggingface.co`. It asks first in `ask` mode.
+  `off` refuses it, unless `net_allow_model_downloads` is on. The domain lists do not apply.
+- **Requests coming in.** See [security](security.md#listening-on-the-network).
 
-Treat this policy as governing the paths named in the sections above it (chat
-and coder web access, HuggingFace search and pulls, the browser plugin), not
-as a blanket statement about every socket localm opens.
+## Privacy mode
 
-## Trust note: web content is untrusted input
+Privacy mode controls what LocaLM writes to disk. It does not hide requests: your network and the website see them. To keep a
+conversation on this computer, turn **Web access** off or set `net_mode off`.
 
-Fetched pages and search snippets enter the model's context. A malicious page
-can contain text crafted to steer the model ("ignore your instructions and
-run …"). This is inherent to giving any agent web access, and it is why the
-default mode asks per request and why destructive coder actions keep their
-own approval step regardless of where the idea came from. Treat approval
-prompts that follow a web fetch with extra suspicion.
+## Web pages can try to steer the model
+
+A page can contain text written for the model, such as "ignore your instructions and run this command". LocaLM marks web text as
+untrusted, but a model can still follow it.
+
+After the coder has read a page, it asks before it changes files, runs code or goes online, even if you allowed that before. This lasts
+until your next message. Read such questions with care.
+
+- With `--yes` it does not ask again for file changes and commands. In `ask` mode it still asks before it goes online, unless you
+  allowed that tool, or for reading a page that site, earlier in the session.
+- A run nobody watches refuses these steps, unless it was started with `--yes`. Going online also needs the
+  [permission for such runs](#who-is-asked-in-ask-mode).

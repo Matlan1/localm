@@ -13,6 +13,7 @@
 
 // --- ES module imports ---
 import { el } from "./helpers.js";
+import { pageText } from "./remedies.js";
 
 // Wrap paths in a 24x24 currentColor-stroked <svg>. The names iconMarkup and
 // APP_ICONS must not collide with picker.js's locals: the app modules share one
@@ -106,7 +107,7 @@ export function emptyState(iconName, text, hint) {
   const box = el("div", "empty-state");
   box.appendChild(iconEl(iconName, "empty-state-ic"));
   box.appendChild(el("div", "empty-state-text", text));
-  if (hint) box.appendChild(el("div", "empty-state-hint", hint));
+  if (hint) box.appendChild(el("div", "empty-state-hint", pageText(hint)));
   return box;
 }
 window.emptyState = emptyState;

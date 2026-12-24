@@ -194,7 +194,7 @@ _FIXTURE_ROOTS = ("localm", "tests")
 # Packages whose callers import and patch the package itself, which re-exports
 # its submodules' names. Each counts as importing every module its own modules
 # import.
-_REEXPORT_FACADES = ("localm.setup_llama", "localm.bugreport")
+_REEXPORT_FACADES = ("localm.setup_llama", "localm.bugreport", "localm.plugins.coder.languages")
 _DEPENDENCY_FILES = ("pyproject.toml", "uv.lock")
 _UNREAD_TOOL_TABLES = ("ruff", "basedpyright")
 _RESOLVER_TOOL_TABLES = ("uv",)
@@ -262,6 +262,9 @@ _TREE_SCANNERS: dict[str, tuple[tuple[str, ...], str]] = {
     "tests/plugins/coder/test_child_environment.py": (
         ("localm/plugins/coder/*.py",),
         "parses every coder module for program starts that pass no environment"),
+    "tests/plugins/coder/test_language_table.py": (
+        ("localm/plugins/coder/*.py",),
+        "searches every module of the coder for a second list of languages"),
     "tests/plugins/coder/test_write_tool_callers.py": (
         _LOCALM_PY, "reads every localm/*.py for callers of the coder's write tools"),
     "tests/test_check_pins.py": (_LOCALM_PY, "greps every tracked localm/*.py for pin-shaped constants"),
@@ -373,6 +376,8 @@ _TREE_SCANNERS: dict[str, tuple[tuple[str, ...], str]] = {
                                             "reads every GUI script and page for native browser dialogs"),
     "tests/test_page_texts_name_no_command.py": ((_GUI_STATIC + "*", "localm/plugins/builtin/*/static/*"),
                                                  "reads every text of the GUI for commands of the terminal"),
+    "tests/test_server_texts_have_a_remedy.py": (("localm/*.py", _GUI_STATIC + "*", "tests/data/server_texts_open.json"),
+                                                 "sends every string of the server through the GUI's list of remedies"),
     "tests/test_static_cache.py": (_GUI_JS, "checks the cache headers of every GUI script"),
     "tests/test_i18n_language_setting.py": ((_GUI_STATIC + "i18n/*",), "lists the GUI translation catalogs"),
     "tests/test_protocol.py": ((_GUI_STATIC + "i18n/*",), "reads every GUI translation catalog"),
@@ -383,6 +388,13 @@ _TREE_SCANNERS: dict[str, tuple[tuple[str, ...], str]] = {
     "tests/test_docs_cli_examples_use_real_flags.py": (("docs/*", "README.md"),
                                                        "checks every command line in the docs"),
     "tests/test_export_openapi.py": (("docs/*",), "lists every docs page against the site navigation"),
+    "tests/test_docs_pages.py": (
+        ("docs/*", "README.md", "localm/*.py", "localm/*.js", "localm/*.json", "localm/*.html", "installer/*",
+         "setup.sh", "setup.bat", "install.sh"),
+        "checks the links and paragraphs of every docs page, and every page the program names"),
+    "tests/test_settings_page.py": (
+        ("docs/settings.md", "localm/*.py", "launcher.pyw", "localm.bat", "docker/*.sh"),
+        "searches the program for every environment variable on the settings page"),
     "tests/test_ci_schedule_split.py": (_WORKFLOWS, "reads every workflow"),
     "tests/test_schedule_gate.py": (_WORKFLOWS, "reads every workflow"),
     "tests/test_supply_chain_workflows.py": (_WORKFLOWS, "checks the action pins of every workflow"),
@@ -437,6 +449,7 @@ _NOT_TREE_SCANNERS: dict[str, str] = {
     "tests/test_acestep_v1_parts.py": "lays the official part files out in a models folder in tmp_path",
     "tests/test_check_hygiene_non_ascii_paths.py": "runs the hygiene file list on a repository in tmp_path",
     "tests/test_check_hygiene_no_child_console_print.py": "reads the fixed module list check_hygiene names",
+    "tests/test_check_hygiene_push.py": "copies scripts/check_hygiene.py into repositories in tmp_path",
     "tests/test_conftest_isolation_guards.py": "runs one named test file",
     "tests/test_config_reading.py": "loads scripts.report_issue, whose log glob reads the data folder, not the checkout",
     "tests/test_report_setup_failure.py":
@@ -465,6 +478,7 @@ _NOT_TREE_SCANNERS: dict[str, str] = {
     "tests/test_report_issue_url.py": "the report script lists home/logs, which is not tracked",
     "tests/test_report_issue_blank_url.py": "the report script lists home/logs, which is not tracked",
     "tests/test_installer_gui_journal.py": "reads the install journal of a root in tmp_path",
+    "tests/test_launcher_console_hold.py": "names scripts/report_issue.py in a command line and starts nothing",
     "tests/test_installer_gui.py": "loads scripts.report_issue to read one constant; it calls nothing that lists a folder",
     "tests/test_docker_image_files.py": "puts the checkout path into an environment mapping",
     "tests/test_update_components.py": "reads named pin and archive files",

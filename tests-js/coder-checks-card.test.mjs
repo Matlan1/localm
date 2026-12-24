@@ -70,7 +70,7 @@ test("no button of the card takes the focus by itself", () => {
   const card = window.buildConfirmCard(s, request());
   window.document.body.appendChild(card);
   window.revealConfirmCard(s, card, true);
-  assert.equal(card.contains(window.document.activeElement), false);
+  assert.equal(window.document.activeElement, card);
 });
 
 test("the page says in its own words when the model is given the project notes", () => {

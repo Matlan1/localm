@@ -2146,6 +2146,21 @@ def _coerce_allowed_hosts(val):
 # Text-widget settings whose value is a host folder path (or a keyword).
 HOST_PATH_KEYS = frozenset({"temp_location"})
 
+# Text settings that take the name of a model or a file.
+NAME_OR_PATH_KEYS = frozenset({
+    "coder_reviewer_model", "comfy_launch_cmd", "embedding_model", "launch_cmd",
+    "native_clip_g", "native_clip_l", "native_clip_vision", "native_dit",
+    "native_high_noise_model", "native_llm", "native_lm", "native_model", "native_t5xxl",
+    "native_text_encoder", "native_vae", "native_vocoder", "spec_draft_model"})
+
+
+def is_path_setting(key: str) -> bool:
+    """True when the setting *key*, or a media plugin's own setting of that name,
+    may hold a file, a folder or a list of them."""
+    return key in HOST_PATH_KEYS or key in NAME_OR_PATH_KEYS or any(
+        f.key == key and f.widget in (Widget.PATH, Widget.FOLDER, Widget.PATHLIST)
+        for f in (*CORE_FIELDS, *MEDIA_PLUGIN_FIELDS))
+
 
 def _refuse_unsafe_path(key: str, path: str) -> None:
     """Raise ValueError naming *key* when *path* is a UNC or device path, by the

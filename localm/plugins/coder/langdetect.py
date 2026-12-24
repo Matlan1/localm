@@ -23,33 +23,17 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
+from . import languages
 from .indexer import _SKIP_DIRS
 
 # Canonical language names and how each is shown.
-DISPLAY_NAMES = {
-    "python": "Python", "java": "Java", "kotlin": "Kotlin", "c": "C", "cpp": "C++",
-    "csharp": "C#", "fsharp": "F#", "javascript": "JavaScript",
-    "typescript": "TypeScript", "go": "Go", "rust": "Rust",
-}
+DISPLAY_NAMES = {lang.name: lang.shown for lang in languages.KNOWN}
 
-_ALIASES = {
-    "py": "python", "python3": "python", "python2": "python",
-    "c++": "cpp", "cxx": "cpp", "cc": "cpp",
-    "c#": "csharp", "cs": "csharp", "dotnet": "csharp", ".net": "csharp",
-    "f#": "fsharp", "fs": "fsharp",
-    "js": "javascript", "node": "javascript", "nodejs": "javascript",
-    "ts": "typescript", "golang": "go", "rs": "rust", "kt": "kotlin",
-}
+_ALIASES = languages.aliases()
 
 # Source file extensions counted to order the languages of a mixed project.
-_EXTENSIONS = {
-    ".py": "python", ".java": "java", ".kt": "kotlin", ".kts": "kotlin",
-    ".c": "c", ".cpp": "cpp", ".cc": "cpp", ".cxx": "cpp", ".hpp": "cpp",
-    ".hh": "cpp", ".hxx": "cpp", ".cs": "csharp", ".fs": "fsharp",
-    ".js": "javascript", ".mjs": "javascript", ".cjs": "javascript",
-    ".jsx": "javascript", ".ts": "typescript", ".tsx": "typescript",
-    ".go": "go", ".rs": "rust",
-}
+_EXTENSIONS = languages.by_ending("counted")
+_FILE_LANGUAGES = languages.by_ending("file")
 
 _COUNT_LIMIT = 2000
 _COUNT_DEPTH = 8
@@ -57,22 +41,10 @@ _READ_LIMIT = 512 * 1024
 
 PROJECT_VENV_NAMES = (".venv", "venv", "env", ".env")
 
-_MANIFESTS = frozenset({
-    "pyproject.toml", ".python-version", "setup.py", "setup.cfg", "requirements.txt",
-    "pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle",
-    "settings.gradle.kts", "CMakeLists.txt", "meson.build", "Makefile", "makefile",
-    "GNUmakefile", "compile_commands.json", "global.json", "package.json",
-    "tsconfig.json", ".nvmrc", ".node-version", "go.mod", "Cargo.toml",
-    "rust-toolchain", "rust-toolchain.toml",
-})
-_MANIFEST_SUFFIXES = (".csproj", ".fsproj", ".sln")
+_MANIFESTS, _MANIFEST_SUFFIXES = languages.build_files()
 # Build files that refine a project's languages but do not make a folder a
 # project of its own when a project file sits above it.
-_AUX_MANIFESTS = frozenset({
-    ".python-version", "requirements.txt", "Makefile", "makefile", "GNUmakefile",
-    "compile_commands.json", "tsconfig.json", ".nvmrc", ".node-version",
-    "rust-toolchain", "rust-toolchain.toml",
-})
+_AUX_MANIFESTS = languages.helping_files()
 
 
 # Most characters kept of each text field of a ProjectLanguage read from the
@@ -624,12 +596,7 @@ def has_build_file(folder: Path) -> bool:
 # that build's root folder: a CMakeLists.txt under a folder with a
 # CMakeLists.txt (add_subdirectory), a Gradle build under a settings.gradle
 # (a subproject), a pom.xml under a pom.xml (a Maven module).
-_MEMBER_ROOTS = {
-    "CMakeLists.txt": ("CMakeLists.txt",),
-    "build.gradle": ("settings.gradle", "settings.gradle.kts"),
-    "build.gradle.kts": ("settings.gradle", "settings.gradle.kts"),
-    "pom.xml": ("pom.xml",),
-}
+_MEMBER_ROOTS = languages.module_roots()
 
 
 def build_root(folder: Path, top: Path, name: str) -> Optional[Path]:
@@ -699,12 +666,7 @@ def manifest_root(folder: Path, top: Path) -> Optional[Path]:
 def extension_language(path) -> Optional[str]:
     """The language of a source file by its extension (``.h`` reads as C),
     or None."""
-    suffix = os.path.splitext(str(path))[1].lower()
-    if suffix in (".mts", ".cts"):
-        return "typescript"
-    if suffix == ".h":
-        return "c"
-    return _EXTENSIONS.get(suffix)
+    return _FILE_LANGUAGES.get(os.path.splitext(str(path))[1].lower())
 
 
 _PARTS_DEPTH = 3

@@ -24,7 +24,7 @@ function router(routes, calls = []) {
       const [m, p] = key.split(" ");
       if (m === method && (path === p || (p.endsWith("*") && path.startsWith(p.slice(0, -1))))) {
         const res = fn(path, opts);
-        return { ok: res.status < 400, status: res.status,
+        return { ok: res.status < 400, status: res.status, headers: res.headers,
                  json: async () => res.body || {}, text: async () => res.text || "" };
       }
     }
@@ -63,7 +63,7 @@ test("a refused revoke shows the server's reason as an error", async () => {
   const { window, toasts } = await open({
     "GET /v1/keys": () => ({ status: 200, body: { keys: [{ id: "k1", name: "phone", scopes: [] }],
                                                   is_owner: true } }),
-    "DELETE /v1/keys/k1": () => ({ status: 409, body: { detail: "This is the last key of a networked server." } }),
+    "DELETE /v1/keys/k1?last_key=ask": () => ({ status: 409, body: { detail: "This is the last key of a networked server." } }),
   });
   await window.refreshKeysPanel();
   const revoke = [...window.document.querySelectorAll("#keys-list button")]
@@ -73,6 +73,24 @@ test("a refused revoke shows the server's reason as an error", async () => {
   assert.ok(await waitFor(() => toasts.length > 0));
   assert.deepEqual(toasts[0], { msg: "This is the last key of a networked server.", isError: true });
 });
+
+for (const [demands, words] of [["setting", /switch that setting off/], ["environment", /LOCALM_REQUIRE_AUTH/]]) {
+  test(`revoking the last key while the ${demands} demands one says why it stays`, async () => {
+    const { window, toasts } = await open({
+      "GET /v1/keys": () => ({ status: 200, body: { keys: [{ id: "k1", name: "phone", scopes: [] }],
+                                                    is_owner: true } }),
+      "DELETE /v1/keys/k1?last_key=ask": () => ({ status: 409, body: { detail: "the last key" },
+        headers: { get: (n) => (n === "X-Localm-Last-Key" ? demands : null) } }),
+    });
+    await window.refreshKeysPanel();
+    [...window.document.querySelectorAll("#keys-list button")].find((x) => x.textContent === "Revoke").onclick();
+    window.document.querySelector("#modal-body .btn-danger").click();
+    assert.ok(await waitFor(() => toasts.length > 0));
+    assert.match(toasts[0].msg, /Not revoked/);
+    assert.match(toasts[0].msg, words);
+    assert.equal(toasts[0].isError, true);
+  });
+}
 
 test("a refused create and a missing name are error toasts", async () => {
   const { window, toasts } = await open({
@@ -219,8 +237,8 @@ test("revoking the key just created removes its secret and QR from the screen", 
       keys.push({ id: "n1", name: "phone", scopes: ["chat"] });
       return { status: 200, body: { id: "n1", name: "phone", scopes: ["chat"], key: "SECRET" } };
     },
-    "DELETE /v1/keys/n1": () => { keys.length = 0; return { status: 200, body: { status: "revoked" } }; },
-    "DELETE /v1/keys/n2": () => ({ status: 200, body: { status: "revoked" } }),
+    "DELETE /v1/keys/n1?last_key=ask": () => { keys.length = 0; return { status: 200, body: { status: "revoked" } }; },
+    "DELETE /v1/keys/n2?last_key=ask": () => ({ status: 200, body: { status: "revoked" } }),
   });
   await window.refreshKeysPanel();
   window.document.getElementById("key-name").value = "phone";
@@ -245,7 +263,7 @@ test("revoking a different key leaves the new key's box alone", async () => {
     "GET /v1/keys": () => ({ status: 200, body: { keys: [{ id: "n2", name: "other", scopes: [] }],
                                                   is_owner: true } }),
     "POST /v1/keys": () => ({ status: 200, body: { id: "n1", name: "phone", scopes: ["chat"], key: "SECRET" } }),
-    "DELETE /v1/keys/n2": () => ({ status: 200, body: { status: "revoked" } }),
+    "DELETE /v1/keys/n2?last_key=ask": () => ({ status: 200, body: { status: "revoked" } }),
   });
   await window.refreshKeysPanel();
   window.document.getElementById("key-name").value = "phone";

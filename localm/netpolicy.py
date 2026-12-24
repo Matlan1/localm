@@ -156,15 +156,16 @@ def automatic_download_allowed() -> bool:
 def _canonical_host(host: str) -> str:
     """*host* lowercased, without a trailing dot, and with a non-ASCII name
     converted to its IDNA A-label form (UTS #46 mapping, the same encoding
-    ``requests`` applies to the host it connects to). An ASCII host is
-    returned unchanged apart from case and the trailing dot. Raises
+    ``requests`` applies to the host it connects to). A dot the mapping leaves
+    at the end (U+3002, or a dot before a soft hyphen) goes too. An ASCII host
+    is returned unchanged apart from case and the trailing dot. Raises
     NetworkPolicyError when a non-ASCII name has no valid A-label form."""
     host = host.lower().rstrip(".")
     if host.isascii():
         return host
     import idna
     try:
-        return idna.encode(host, uts46=True).decode("ascii").lower()
+        return idna.encode(host, uts46=True).decode("ascii").lower().rstrip(".")
     except (idna.IDNAError, UnicodeError) as exc:
         raise NetworkPolicyError(
             f"'{host}' is not a valid internationalised host name; "
@@ -193,9 +194,12 @@ def _domain_list(value) -> list[str]:
 
 
 def _host_matches(host: str, pattern: str) -> bool:
-    """Suffix match: "example.com" covers example.com and api.example.com."""
+    """Suffix match: "example.com" covers example.com and api.example.com. An address
+    matches in every spelling, an IPv4 address also inside an IPv6 one."""
     host = host.lower().rstrip(".")
-    return host == pattern or host.endswith("." + pattern)
+    number = _literal_ip(host)
+    return (host == pattern or host.endswith("." + pattern)
+            or number is not None and number == _literal_ip(pattern))
 
 
 def _config() -> dict:
@@ -621,6 +625,16 @@ def _literal_ipv4(host: str) -> Optional[ipaddress.IPv4Address]:
         return ipaddress.IPv4Address(packed)
     except ValueError:
         return None
+
+
+def _literal_ip(host: str):
+    """The address *host* writes as a number, for an IPv6 address that carries an IPv4
+    one that one. None for a name."""
+    try:
+        ip = _literal_ipv4(host) or ipaddress.ip_address(host.strip("[]"))
+    except ValueError:
+        return None
+    return _embedded_ipv4(ip) or ip
 
 
 def _check_public_address(host: str) -> None:

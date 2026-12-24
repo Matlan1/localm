@@ -4,6 +4,7 @@
 
 // --- ES module imports ---
 import { newConversation } from "./chat.js";
+import { waitingQuestion } from "./coder.js";
 import { $, el } from "./helpers.js";
 import { t } from "./i18n.js";
 import { exportConversation } from "./settings-perf.js";
@@ -22,9 +23,13 @@ function navHidden(v) {
 
 // Built fresh on each open, including runtime-added plugin views. View labels
 // are read from the live nav buttons. A view whose nav button is hidden for
-// this key is not offered.
+// this key is not offered. A question of the coder that waits comes first.
 export function cmdkCommands() {
   const cmds = [];
+  const question = waitingQuestion();
+  if (question) {
+    cmds.push({ label: question.label, run: () => { showView("coder"); question.show(); } });
+  }
   for (const v of VIEWS) {
     if (!$("view-" + v) || navHidden(v)) continue;
     const nav = $("nav-" + v);

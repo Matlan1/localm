@@ -1107,7 +1107,7 @@
               <div class="actions">
                 <button class="btn-secondary" id="owner-key-clear" data-i18n="settings.ownerKey.removeButton">Remove the owner key</button>
               </div>
-              <div class="sub" data-i18n="settings.ownerKey.removeHelp">Removing it also deletes every named device key and signs out every browser. This server then returns to open mode, where anyone who can reach it gets full access with no key needed, unless LOCALM_API_KEY is set (it stays protected) or Require an API key is on (everyone is refused until a key is set).</div>
+              <div class="sub" data-i18n="settings.ownerKey.removeHelp">Removing it also deletes every named device key and signs out every browser. This server then returns to open mode, where anyone who can reach it gets full access with no key needed, unless LOCALM_API_KEY is set (it stays protected). While Require an API key is on, LocaLM asks first.</div>
             </section>
 
             <section class="card settings-section" id="keys-card" data-group="security" data-view-item="c:keys-card" data-sec-label="Keys &amp; devices">
@@ -1704,6 +1704,7 @@
 
 <div id="toast-errors" class="toast-errors" hidden></div>
 <div id="toast" role="status" aria-live="polite"></div>
+<div id="coder-announce" class="visually-hidden" role="status"></div>
 
 <!-- Artifacts canvas: renders a self-contained HTML/SVG block from a reply in a
      hard-sandboxed iframe (no same-origin, CSP blocks all network). Opened by the
@@ -1908,10 +1909,14 @@
     // on a pre-existing controller so a first install does not reload.
     var swHadController = !!navigator.serviceWorker.controller;
     var swRefreshing = false;
+    // The query this page was opened with; app/init.js empties it once it has read it.
+    window.__localmOpenedWith = window.location.search;
     navigator.serviceWorker.addEventListener("controllerchange", function () {
       if (swRefreshing || !swHadController) return;
       swRefreshing = true;
-      window.location.reload();
+      var opened = window.__localmOpenedWith;
+      if (opened && !window.location.search) window.location.replace(window.location.pathname + opened);
+      else window.location.reload();
     });
     window.addEventListener("load", function () {
       navigator.serviceWorker.register("/sw.js")

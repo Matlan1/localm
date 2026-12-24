@@ -5,10 +5,11 @@
 // --- ES module imports ---
 import { buildEmptyHint, chat, lsSetScoped } from "./chat.js";
 import { recordGuiError } from "./client-log.js";
-import { $, GIB, SHELL_TOKEN, askAndConvert, authHeaders, cancelJob, chooseAsync, confirmDangerAsync, el, fmtDuration, instanceCacheTrusted, localizeServerNotes, openModal, readSSE, streamJob, toast } from "./helpers.js";
+import { $, GIB, SHELL_TOKEN, askAndConvert, authHeaders, cancelJob, chooseAsync, confirmDangerAsync, el, fmtDuration, instanceCacheTrusted, openModal, readSSE, streamJob, toast } from "./helpers.js";
 import { applyI18n, onLanguageReload, t, tn } from "./i18n.js";
 import { interruptedCount, loadInterrupted, onInterruptedChange, renderInterrupted } from "./interrupted-pulls.js";
 import { refreshPerfEstimate } from "./settings-perf.js";
+import { pageText } from "./remedies.js";
 
 export const modelSelect = $("model-select");
 export const sidebarUnloadBtn = $("sidebar-unload-btn");
@@ -389,11 +390,11 @@ export function loadNoticeCard(n) {
     if (n.owner) after = n.stale ? "loadNotice.staleNote" : "loadNotice.customCode.afterAllowing";
     card.appendChild(el("p", "sub", t(after)));
   } else if (n.code === "refused" || !_NOTICE_ACTIONS[n.code]) {
-    card.appendChild(el("p", "load-notice-reason", n.reason));
+    card.appendChild(el("p", "load-notice-reason", pageText(n.reason)));
   } else {
     card.appendChild(el("p", "load-notice-reason", t(`loadNotice.text.${n.code}`, n)));
     const detail = n.detail || (_REASON_AS_DETAIL.has(n.code) ? n.reason : "");
-    if (detail) card.appendChild(el("p", "sub load-notice-detail", detail));
+    if (detail) card.appendChild(el("p", "sub load-notice-detail", pageText(detail)));
     if (_NOTICE_ACTIONS[n.code].owner && !n.owner) {
       card.appendChild(el("p", "sub", t("loadNotice.askOwner")));
     }
@@ -695,7 +696,7 @@ function _buildActivityBody(body) {
       head.appendChild(stop);
     }
     row.appendChild(head);
-    if (op.status === "running" && op.detail) row.appendChild(el("div", "sub", op.detail));
+    if (op.status === "running" && op.detail) row.appendChild(el("div", "sub", pageText(op.detail)));
     if (typeof op.pct === "number") {
       const dl = el("div", "dl-progress");
       const bar = el("div", "dl-bar");
@@ -1325,7 +1326,7 @@ function _paintPickNotice(box, raw) {
   box.hidden = !raw;
   if (!raw) { _pickNotices.delete(box); return; }
   _pickNotices.set(box, raw);
-  box.appendChild(el("span", "scan-pick-warn-text", localizeServerNotes(raw)));
+  box.appendChild(el("span", "scan-pick-warn-text", pageText(raw)));
   const close = el("button", "scan-pick-warn-close", "\u00d7");
   close.type = "button";
   close.title = t("models.scanPick.dismiss");

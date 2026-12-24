@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+import os
 import sys
+from glob import glob
 from typing import Any, Optional
 
 from localm import typedtext
@@ -337,6 +339,50 @@ def _own_help_names(cmd: click.Command) -> None:
         _own_help_names(sub)
 
 
+#: Parameters without the type ``click.Path`` whose text may name a file or folder.
+PATH_PARAMETERS = frozenset({
+    "cwd", "draft_model", "mmproj", "model", "model_spec", "out", "path", "paths",
+    "pull_spec", "rag_roots", "target"})
+
+
+def _opened(text, several: bool) -> list:
+    """*text* as a file name typed on Windows: ``~``, ``$NAME`` and ``%NAME%``
+    replaced, then ``*``, ``?`` and ``[...]`` by the files they match: all of them
+    when *several*, otherwise only a single match. Without one, the text stays.
+    The name of something that exists is never taken for a pattern."""
+    if not isinstance(text, str) or os.path.lexists(text):
+        return [text]
+    text = os.path.expandvars(os.path.expanduser(text))
+    matches = [] if os.path.lexists(text) else glob(text, recursive=True)
+    return matches if matches and (several or len(matches) == 1) else [text]
+
+
+def _names_a_file(param, ctx) -> bool:
+    """True when what is typed for *param* names a file or folder: by its type, by
+    ``PATH_PARAMETERS``, or as the value of a setting that is one."""
+    if isinstance(param.type, click.Path) or param.name in PATH_PARAMETERS:
+        return True
+    from localm.settings_schema import is_path_setting
+    return param.name == "value" and is_path_setting(ctx.params.get("key") or "")
+
+
+def _open_file_names(cmd) -> None:
+    """Make every parameter of *cmd* and of the commands inside it that names a file
+    or folder take what is typed on Windows through ``_opened``. The command
+    ``coder`` takes its file names as typed, too."""
+    for name, sub in getattr(cmd, "commands", {}).items():
+        if name != "coder":
+            _open_file_names(sub)
+    for param in cmd.params:
+        def cast(ctx, value, param=param, cast=param.type_cast_value):
+            if value is not None and _names_a_file(param, ctx):
+                many = param.multiple or param.nargs != 1
+                found = [x for v in (value if many else [value]) for x in _opened(v, param.nargs == -1)]
+                value = found if many else found[0]
+            return cast(ctx, value)
+        param.type_cast_value = cast
+
+
 def _hand_typed_arguments(group, ctx, args, chain=()) -> None:
     """Register the typed arguments of the command *args* names under *group*
     (``typedtext.HANDED_FIELDS``, and a job's name) before it runs, and keep
@@ -375,16 +421,12 @@ class _GracefulGroup(click.Group):
 
     def main(self, args=None, prog_name=None, complete_var=None,
              standalone_mode=True, windows_expand_args=True, **extra):
-        """Run as ``click.Group.main`` does, except that ``localm coder`` keeps its
-        arguments as typed: Click would otherwise expand a quoted glob such as
-        ``--scope "src/**/*.py"`` into file names on Windows, from any shell."""
-        argv = sys.argv[1:] if args is None else list(args)
-        first = next((a for a in argv if not a.startswith("-")), "")
-        if first == "coder":
-            windows_expand_args = False
+        """Run as ``click.Group.main`` does, with the arguments as typed whatever
+        *windows_expand_args* says: only a parameter that names a file or folder has
+        ``~``, variables and ``*`` replaced on Windows (``_open_file_names``)."""
         options: dict[str, Any] = dict(
             extra, prog_name=prog_name, complete_var=complete_var,
-            standalone_mode=standalone_mode, windows_expand_args=windows_expand_args)
+            standalone_mode=standalone_mode, windows_expand_args=False)
         return super().main(args, **options)
 
     def parse_args(self, ctx, args):

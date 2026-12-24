@@ -15,6 +15,7 @@ import { fitTable } from "../app/table-fit.js";
 import { refreshModels, scanMarkShown, setScanMarkSettings, showKeyGate, switchModel, toastLoadFailure, toastLoadResult } from "../app/models-sidebar.js";
 import { deleteInterrupted, findInterrupted, interruptedState, loadInterrupted, onInterruptedChange, renderInterrupted, setResumeHandler, startResume } from "../app/interrupted-pulls.js";
 import { PLAIN_RELOAD_KEYS, backendOverrideNote, caps, capsLoaded, refreshBackendInfo, refreshPerfEstimate, reloadWithToasts } from "../app/settings-perf.js";
+import { pageText } from "../app/remedies.js";
 
 /* ================================================================ */
 /*  Models page                                                      */
@@ -961,7 +962,7 @@ export async function installModelPackages(name, btn) {
       await readSSE(stream, (payload) => {
         let ev;
         try { ev = JSON.parse(payload); } catch { return; }
-        if (ev.type === "log" && ev.line) btn.title = ev.line;
+        if (ev.type === "log" && ev.line) btn.title = pageText(ev.line);
         if (ev.type === "end") end = ev;
       });
     }
@@ -2796,7 +2797,7 @@ export async function updateApply() {
     } else if (d.error) {
       showInlineError(out, t("settings.update.failedRolledBack", { error: d.error }));
     } else {
-      if (out) out.textContent = d.reason || t("settings.update.nothingToApply");
+      if (out) out.textContent = pageText(d.reason) || t("settings.update.nothingToApply");
     }
   } catch (e) { showInlineError(out, t("settings.update.applyFailed", { message: e.message })); }
   finally { if (btn) btn.disabled = false; }
@@ -2913,7 +2914,7 @@ async function _postSelectedVersion(rel, extra) {
     } else if (d.error) {
       showInlineError(out, t("settings.update.failedRolledBack", { error: d.error }));
     } else {
-      if (out) out.textContent = d.reason || t("settings.update.nothingToApply");
+      if (out) out.textContent = pageText(d.reason) || t("settings.update.nothingToApply");
     }
   } catch (e) {
     showInlineError(out, t("settings.update.applyFailed", { message: e.message }));
@@ -3999,7 +4000,7 @@ if ($("logs-export")) {
           ? tn("settings.logs.exported", data.copied, { dest: data.dest })
           : t("settings.logs.none");
         // A partial export names which files failed.
-        if (data.warning) out.textContent += `  (${data.warning})`;
+        if (data.warning) out.textContent += `  (${pageText(data.warning)})`;
       }
       if (data.copied) toast(tn("settings.logs.exportedToast", data.copied), !!data.warning);
     } catch (e) {
@@ -4336,22 +4337,6 @@ async function runPull(payload, start = () => postPull(payload)) {
       const code = end.returncode != null ? `, exit ${end.returncode}` : "";
       pct.textContent = t("models.pull.failedStatus", { code });
       toast(t("models.pull.failedToast", { status: end.status, code }), true);
-      // The job's own log is the CLI's console output verbatim (it streams a
-      // spawned `localm pull`), so a net_mode=off refusal in there names a
-      // terminal command a browser cannot run. Never rewritten in place
-      // (the log is a faithful transcript) - append a GUI-native pointer
-      // instead, whenever that state is actually true right now. Silently
-      // skipped without config:read scope; this is a hint, not the failure.
-      try {
-        const cr = await fetch("/v1/config", { headers: authHeaders() });
-        if (cr.ok) {
-          const c = await cr.json();
-          if (c.net_mode === "off" && !c.net_allow_model_downloads) {
-            log.textContent += t("models.pull.netOffHint") + "\n";
-            log.scrollTop = log.scrollHeight;
-          }
-        }
-      } catch { /* best-effort hint only */ }
     }
   } catch (e) {
     activePull = null;
@@ -4781,7 +4766,7 @@ export function openImportComfyModal(initialPath = "") {
         });
         const data = await r.json().catch(() => ({}));
         if (!r.ok) {
-          previewBox.replaceChildren(el("span", "", data.detail || t("models.importComfy.previewFailedFallback")));
+          previewBox.replaceChildren(el("span", "", pageText(data.detail) || t("models.importComfy.previewFailedFallback")));
           return;
         }
         const errMsg = importComfyPreviewMessage(data);
