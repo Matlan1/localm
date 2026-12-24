@@ -36,7 +36,8 @@ from localm.inference.backends.base import ContextCapacityExceededError, PerThre
 # Stop strings supplement llama_vocab_is_eog(); one definition for every backend.
 from localm.inference.backends.base import STOP_STRINGS as _STOP_STRINGS
 from localm.inference.backends.base import filtered_stream as _filtered_stream
-from localm.inference.backends.base import model_stop_strings, split_stop_strings
+from localm.inference.backends.base import (
+    model_stop_strings, reply_opener_of, split_stop_strings, thinking_prompt)
 from localm.kv_cache import (
     apply_kv_cache_type, context_refused_note, ggml_type_id, kv_bytes_for_type,
     refusal_status,
@@ -856,17 +857,6 @@ def _untrusted_prompt_ranges(
 # token in isolation yields U+FFFD at the split (mid-word mojibake); an
 # incremental decoder buffers an incomplete trailing sequence until the next
 # token's bytes complete it.
-
-_THINK_OPEN = "<think>"
-
-
-def reply_opener_of(prompt: str) -> str:
-    """``"<think>"`` when the rendered chat *prompt* ends inside an open
-    ``<think>`` block (only white space after its last ``<think>``), so the
-    reply starts in the reasoning; else ``""``."""
-    _head, sep, tail = prompt.rpartition(_THINK_OPEN)
-    return _THINK_OPEN if sep and not tail.strip() else ""
-
 
 def _after(first: str | Callable[[], str], pieces: Iterator[str],
            logprob_sink: Optional[list] = None) -> Iterator[str]:
@@ -3773,9 +3763,9 @@ class LlamaCpp:
     ) -> Iterator[int]:
         """Yield generated token ids for a chat whose prompt includes image(s)
         or audio clip(s). *thinking* is passed to the chat template renderer
-        (``_apply_model_template``); *opener_box*, when given, gets the
-        rendered prompt's ``reply_opener_of`` appended before the first token
-        is yielded.
+        (``_apply_model_template``) and to ``thinking_prompt``; *opener_box*,
+        when given, gets the rendered prompt's ``reply_opener_of`` appended
+        before the first token is yielded.
 
         The media+text prompt is evaluated into the KV cache by
         :meth:`_prefill_vision`, which keeps the part of the cache an earlier
@@ -3856,6 +3846,8 @@ class LlamaCpp:
                     self._model_ptr, text_messages, thinking)
                 if fallback_reason:
                     self.chat_template_fallback_reason = fallback_reason
+                prompt = thinking_prompt(
+                    prompt, api.llama_model_chat_template(self._model_ptr), thinking)
                 if opener_box is not None:
                     opener_box.append(reply_opener_of(prompt))
                 bos_markers = ("<bos>", "<s>", "﻿")
@@ -6774,8 +6766,7 @@ class LlamaCpp:
 
         With ``stream=False`` returns a single completion dict.
 
-        ``thinking=False`` starts a text-only reply with an empty reasoning
-        block (``no_think_prompt``); an image request is unaffected.
+        ``thinking`` False or True starts the reply as ``thinking_prompt`` says.
 
         An encoder-decoder model generates through
         ``_generate_encoder_decoder``; ``thinking`` does not apply to it and is
@@ -6894,11 +6885,9 @@ class LlamaCpp:
             else:
                 untrusted_ranges = _untrusted_prompt_ranges(
                     self._model_ptr, messages, prompt, fallback_reason, thinking)
-            if thinking is False and not going_to_vision:
-                from localm.inference.backends.base import no_think_prompt
-                prompt = no_think_prompt(
-                    prompt, api.llama_model_chat_template(self._model_ptr))
             if not going_to_vision:
+                prompt = thinking_prompt(
+                    prompt, api.llama_model_chat_template(self._model_ptr), thinking)
                 reply_opener = reply_opener_of(prompt)
             tokens = self._tokenizer.encode(
                 prompt, add_bos=add_bos, untrusted_ranges=untrusted_ranges)

@@ -75,12 +75,13 @@ if not "%LOCALM_MODEL%"=="" (
     set "MODEL=%LOCALM_MODEL%"
     goto :run
 )
-rem Default: the first chat model in the registry, by the rule the launcher and
+rem Default: the model set in Settings to load at the start, else the first chat
+rem model in the registry, by the rule the launcher and
 rem the Models page use (is_llm). usebackq strips the leading quote of the
 rem command, so the interpreter path is relative, unquoted and space-free.
 set "MODEL="
 pushd "%~dp0"
-for /f "usebackq delims=" %%m in (`.venv\Scripts\python.exe -c "from localm.config import load_registry; from localm.model_manager import is_llm; r=load_registry(); n=sorted(k for k, v in r.items() if is_llm(v)); print(n[0] if n else '')"`) do set "MODEL=%%m"
+for /f "usebackq delims=" %%m in (`.venv\Scripts\python.exe -c "from localm.config import load_config, load_registry; from localm.model_manager import is_llm; r=load_registry(); n=sorted(k for k, v in r.items() if is_llm(v)); s=load_config().get('start_model'); print(s if s in n else n[0] if n else '')"`) do set "MODEL=%%m"
 popd
 if "%MODEL%"=="" (
     echo No chat model registered yet. From this window you can run:

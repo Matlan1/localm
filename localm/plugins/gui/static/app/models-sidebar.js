@@ -365,6 +365,9 @@ const _NOTICE_ACTIONS = {
   } },
   no_memory: { label: "contextSize", owner: true, chat: true,
     run: () => window.gotoSetting?.("n_ctx") },
+  start_gone: { label: "startModel", owner: true, run: () => window.gotoSetting?.("start_model") },
+  start_gone_alone: { label: "startModel", owner: true,
+    run: () => window.gotoSetting?.("start_model") },
 };
 
 // Codes whose card shows the server's finding under the translated sentence;
@@ -388,7 +391,7 @@ export function loadNoticeCard(n) {
   } else if (n.code === "refused" || !_NOTICE_ACTIONS[n.code]) {
     card.appendChild(el("p", "load-notice-reason", n.reason));
   } else {
-    card.appendChild(el("p", "load-notice-reason", t(`loadNotice.text.${n.code}`)));
+    card.appendChild(el("p", "load-notice-reason", t(`loadNotice.text.${n.code}`, n)));
     const detail = n.detail || (_REASON_AS_DETAIL.has(n.code) ? n.reason : "");
     if (detail) card.appendChild(el("p", "sub load-notice-detail", detail));
     if (_NOTICE_ACTIONS[n.code].owner && !n.owner) {

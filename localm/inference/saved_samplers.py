@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""The sampler values saved in Settings, and what a chat of localm's own makes of
-them.
+"""The sampler values and the thinking choice saved in Settings, and what a chat of
+localm's own makes of them.
 
 Only a caller that asks gets them: a chat request with ``sampler_options``
 (``use_saved``), ``localm run`` and scheduled chat jobs. ``Engine.chat_stream``
@@ -37,6 +37,20 @@ def saved_values(cfg: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
                 value = default
         out[name] = default if value is None else value
     return out
+
+
+def saved_thinking(cfg: Optional[Mapping[str, Any]] = None) -> Optional[bool]:
+    """The ``thinking`` setting of *cfg* (default: config.json) as ``chat_stream``
+    takes it: True for "on", False for "off", None for "auto". Any other stored value is
+    logged at WARNING and counts as "auto"."""
+    if cfg is None:
+        from localm.config import load_config
+        cfg = load_config()
+    value = cfg.get("thinking") or "auto"
+    if value not in ("auto", "on", "off"):
+        from localm.debuglog import logger
+        logger.warning("thinking in config.json is %r; each model decides by itself", value)
+    return {"on": True, "off": False}.get(value)
 
 
 def choose(engine, requested: Mapping[str, Any], *, temperature: float,
@@ -104,7 +118,8 @@ def reply_options(engine, given: Optional[Mapping[str, Any]] = None, *,
     on, the server adds those of its own Settings, and *found* is None."""
     if not hasattr(engine, "sampler_report"):
         found = own_chat(engine, given, temperature=temperature)
-        return found.options(), found
+        thinking = saved_thinking()
+        return {**found.options(), **({} if thinking is None else {"thinking": thinking})}, found
     given = dict(given or {})
     min_p = given.pop(MIN_P, None)
     return {"sampler_options": {"use_saved": True, "skip_unsupported": True},

@@ -724,6 +724,9 @@ DEFAULT_CONFIG: dict = {
     # than preference, but kept here because LOCALM_HOME outlives the venv the
     # runtime itself is installed into.
     "llama_runtime_history": [],
+    # The chat model a server started without a MODEL loads: a registered name,
+    # START_WITHOUT_MODEL for none, or None for the first one.
+    "start_model": None,
     "n_ctx": 4096,         # initial context window (grows on demand)
     "n_ctx_max": 16384,    # ceiling the window may grow to (0 = unlimited)
     "n_ctx_grow": 4096,    # growth step - window expands in multiples of this
@@ -906,6 +909,9 @@ DEFAULT_CONFIG: dict = {
     # Default system prompt for chat. The GUI's per-chat System prompt field
     # OVERRIDES this when set; a blank field inherits this. Empty by default.
     "chat_system_prompt": "",
+    # Whether a model thinks before it answers in localm's own chats: "auto" (as each
+    # model does by itself), "on" or "off".
+    "thinking": "auto",
     "temperature": 0.8,
     "top_p": 0.95,
     "top_k": 40,

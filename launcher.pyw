@@ -372,6 +372,17 @@ def load_model_scan() -> dict:
         return {}
 
 
+def start_model_setting() -> str:
+    """The "Model at start" of Settings: a model name, model_ids.START_WITHOUT_MODEL, or
+    "" when none is set or the settings cannot be read."""
+    try:
+        sys.path.insert(0, str(REPO_DIR))
+        from localm.config import load_config
+        return load_config().get("start_model") or ""
+    except Exception:
+        return ""
+
+
 def model_display_name(name: str, label: str | None) -> str:
     """The dropdown entry of model *name*: the scan state word *label* in
     brackets before the name, or the bare name when *label* is empty."""
@@ -595,7 +606,14 @@ class Launcher(tk.Tk):
         # The config keys of the privacy boxes the user picked in this window.
         self._privacy_picked: set = set()
         self.mode = tk.StringVar(value=saved.get("mode", "gui"))
-        self.model = tk.StringVar(value=saved.get("model", ""))
+        # The model set in Settings comes before the one remembered here. Until the user
+        # picks another, the Web GUI and the API server are started without a model
+        # name and read the setting themselves.
+        start = start_model_setting()
+        if start.startswith(":"):   # no model: chat and the coder cannot start with that
+            start = NO_MODEL_LABEL if self.mode.get() in ("gui", "serve") else ""
+        self._follows_settings = bool(start)
+        self.model = tk.StringVar(value=start or saved.get("model", ""))
         # The dropdown shows model_display_name() entries; self.model always
         # holds the registered name.
         self.model_display = tk.StringVar(value=self.model.get())
@@ -1004,6 +1022,7 @@ class Launcher(tk.Tk):
         """The user chose a dropdown entry: store the registered name."""
         shown = self.model_display.get()
         self.model.set(self._display_to_name.get(shown, shown))
+        self._follows_settings = False
 
     def _model_changed(self) -> None:
         """Show the selected model's dropdown entry and its scan warning."""
@@ -1143,6 +1162,7 @@ class Launcher(tk.Tk):
         new = sorted(set(current) - before)
         if ok and new:
             self.model.set(new[0])
+            self._follows_settings = False
             self.status_msg(f"Imported {new[0]} ✓")
         elif ok:
             self.status_msg("Imported ✓ (already registered)")
@@ -1293,9 +1313,9 @@ class Launcher(tk.Tk):
 
         if mode == "gui":
             cmd += ["gui"]
-            if no_model:
+            if no_model and not self._follows_settings:
                 cmd += ["--no-model"]
-            else:
+            elif not self._follows_settings:
                 cmd += [model]
             # Expose the GUI on the LAN (phone access). A network bind turns on
             # built-in HTTPS automatically in the CLI - no TLS flag needed here.
@@ -1323,9 +1343,9 @@ class Launcher(tk.Tk):
                 cmd += ["--debug"]
         elif mode == "serve":
             cmd += ["gui", "--api-mode", "--no-browser"]
-            if no_model:
+            if no_model and not self._follows_settings:
                 cmd += ["--no-model"]
-            else:
+            elif not self._follows_settings:
                 cmd += [model]
             if self.host_lan.get():
                 cmd += ["-H", "0.0.0.0"]

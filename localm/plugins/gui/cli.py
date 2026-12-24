@@ -802,6 +802,32 @@ def _sync_models_folder(console) -> None:
         console.print(f"[yellow]{_sync.note}[/yellow]")
 
 
+def _model_from_settings(console, registry) -> str | None:
+    """The model a start that names none loads, from the ``start_model`` setting:
+    ``""`` for a start without a model, else the registered name when chat can load it,
+    else the first of auto_chat_candidates (by name, speech-to-text models last) that
+    get_model_info resolves, or None. A set model that is gone or that chat cannot
+    load is said on the console and kept as a load notice for the page."""
+    from localm.config import load_config
+    from localm.model_ids import START_WITHOUT_MODEL
+    from localm.model_manager import auto_chat_candidates, get_model_info
+    from localm.model_manager.registry import chat_load_refusal
+    wanted = load_config().get("start_model") or ""
+    if wanted == START_WITHOUT_MODEL:
+        return ""
+    if (wanted in registry and get_model_info(wanted)
+            and chat_load_refusal(wanted, registry) is None):
+        return wanted
+    first = next((n for n in auto_chat_candidates(registry) if get_model_info(n)), None)
+    if wanted:
+        from rich.markup import escape
+        from localm.inference import load_notices
+        gone = load_notices.StartModelGone(wanted, first)
+        load_notices.record_now(wanted, gone, kind="start", momentary=False)
+        console.print(f"[yellow]{escape(str(gone))}[/yellow]")
+    return first
+
+
 def _select_startup_model(console, model, *, no_model: bool, pull_spec,
                           api_mode: bool):
     """Choose the model this server starts with. Returns
@@ -809,14 +835,12 @@ def _select_startup_model(console, model, *, no_model: bool, pull_spec,
 
     --no-model: model "" and model_less True. No MODEL argument and an empty
     registry: model unchanged and model_less True. No MODEL argument otherwise:
-    the first of auto_chat_candidates (by name, speech-to-text models last) that
-    get_model_info resolves, or None with model_less True when none does.
+    what _model_from_settings says, with model_less True for "" and None.
     A MODEL argument is returned with model_less False, a ``localm pull``
     shortcut as the name of the model its pull registered
     (registry.operator_model_name). Each model-less outcome prints its console
     hint."""
     from localm.config import load_registry
-    from localm.model_manager import auto_chat_candidates, get_model_info
     registry = load_registry()
     model_less = False
     if no_model:
@@ -828,10 +852,11 @@ def _select_startup_model(console, model, *, no_model: bool, pull_spec,
             model_less = True
             console.print(_empty_registry_hint(api_mode, pull_spec))
         else:
-            model = next((n for n in auto_chat_candidates(registry) if get_model_info(n)), None)
-            if model is None:
+            model = _model_from_settings(console, registry)
+            if not model:
                 model_less = True
-                console.print(_no_loadable_model_hint(api_mode))
+                console.print(_no_model_flag_hint(api_mode) if model == ""
+                              else _no_loadable_model_hint(api_mode))
     else:
         from localm.model_manager.registry import operator_model_name
         model = operator_model_name(model, reg=registry)

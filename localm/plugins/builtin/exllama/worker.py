@@ -219,17 +219,15 @@ class ExllamaWorker:
     def _render(self, template_messages: list[dict], thinking: Optional[bool]):
         """``(text, prompt, template_kwargs)`` for *template_messages*: the
         template's rendering and the prompt to tokenise."""
-        from localm.inference.backends._hf_worker import _require_chat_template
+        from localm.inference.backends._hf_worker import (
+            _chat_template_text, _require_chat_template)
+        from localm.inference.backends.base import thinking_prompt
         tokenizer = self._loaded_tokenizer()
         _require_chat_template(tokenizer)
-        template_kwargs = {"enable_thinking": False} if thinking is False else {}
+        template_kwargs = {} if thinking is None else {"enable_thinking": thinking}
         text = tokenizer.apply_chat_template(
             template_messages, tokenize=False, add_generation_prompt=True, **template_kwargs)
-        prompt = text
-        if thinking is False:
-            from localm.inference.backends.base import no_think_prompt
-            tmpl = getattr(tokenizer, "chat_template", None)
-            prompt = no_think_prompt(text, tmpl if isinstance(tmpl, str) else None)
+        prompt = thinking_prompt(text, _chat_template_text(tokenizer), thinking)
         return text, prompt, template_kwargs
 
     def count_tokens(self, text: str) -> int:
@@ -303,6 +301,7 @@ class ExllamaWorker:
         from localm.inference.backends.base import (
             ContextCapacityExceededError,
             GrammarUnsupportedError,
+            reply_opener_of,
         )
         if grammar:
             raise GrammarUnsupportedError(
@@ -310,6 +309,7 @@ class ExllamaWorker:
         if self._runtime is None:
             raise RuntimeError("Model not loaded - call load() first")
         self.last_finish_reason = "stop"
+        opener = ""   # the open <think> the prompt ends with
         if raw_prompt is not None:
             input_ids = self._loaded_tokenizer()(
                 raw_prompt, return_tensors="pt", add_special_tokens=True)["input_ids"]
@@ -320,6 +320,7 @@ class ExllamaWorker:
         else:
             template_messages = _template_messages(messages)
             text, prompt, kwargs = self._render(template_messages, thinking)
+            opener = reply_opener_of(prompt)
             input_ids = _tokenize_prompt(self._tokenizer, template_messages, text, "cpu",
                                          template_kwargs=kwargs,
                                          prompt=prompt)["input_ids"]
@@ -357,7 +358,8 @@ class ExllamaWorker:
                         continue
                     piece = result.get("text")
                     if piece:
-                        yield piece
+                        yield opener + piece
+                        opener = ""
                     if result.get("eos"):
                         finished = True
                         if result.get("eos_reason") == "max_new_tokens":

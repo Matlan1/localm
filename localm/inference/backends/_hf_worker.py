@@ -1101,17 +1101,24 @@ def _processor_fallback_template(processor, tokenizer) -> Optional[str]:
 
 def _render_processor_prompt(processor, template_messages, *,
                              add_generation_prompt: bool = True,
-                             chat_template: Optional[str] = None) -> str:
+                             chat_template: Optional[str] = None,
+                             thinking: Optional[bool] = None) -> str:
     """The prompt text *processor* renders for *template_messages* (not tokenized),
-    with *chat_template* in place of the processor's own when given.
+    with *chat_template* in place of the processor's own when given. *thinking* goes to
+    a template that names ``enable_thinking``, and to ``thinking_prompt``.
 
     Passes a non-empty ``processor_kwargs`` (unused while ``tokenize`` is False),
     so SmolVLM's ``apply_chat_template`` keeps its default frame-sampling
     arguments out of ``**kwargs``. See test_render_logs_no_kwargs_warning."""
-    extra = {} if chat_template is None else {"chat_template": chat_template}
-    return processor.apply_chat_template(
+    from .base import thinking_prompt
+    extra: dict = {} if chat_template is None else {"chat_template": chat_template}
+    template = chat_template or _chat_template_text(processor)
+    if thinking is not None and "enable_thinking" in (template or ""):
+        extra["enable_thinking"] = thinking
+    text = processor.apply_chat_template(
         template_messages, processor_kwargs={"add_special_tokens": False},
         tokenize=False, add_generation_prompt=add_generation_prompt, **extra)
+    return thinking_prompt(text, template, thinking)
 
 
 def _require_media_placeholders(processor, text: str, n_images: int,
@@ -1346,8 +1353,8 @@ def _reply_stops(tokenizer, processor, eos_ids: set) -> tuple[frozenset, frozens
 def _decode_drops(tokenizer) -> Optional[frozenset]:
     """The special token ids a reply's text leaves out: every special token of
     the vocabulary but the turn openers (``textnorm.TURN_OPENERS``) and the
-    markers of a Kimi tool-call section (``textnorm.KIMI_CALL_MARKERS``), which
-    stay in the text for textnorm, as the GGUF backend's text keeps them. None when
+    markers of a Kimi tool-call section (``textnorm.KIMI_CALL_MARKERS``) and the think
+    tags, which stay in the text for textnorm, as the GGUF backend's text keeps them. None when
     the tokenizer's special tokens cannot be read (logged); the reply then
     leaves every special token out."""
     from localm.textnorm import KIMI_CALL_MARKERS, TURN_OPENERS
@@ -1357,7 +1364,7 @@ def _decode_drops(tokenizer) -> Optional[frozenset]:
             if getattr(token, "special", False):
                 special.add(int(i))
         keep = set()
-        for marker in (*TURN_OPENERS, *KIMI_CALL_MARKERS):
+        for marker in (*TURN_OPENERS, *KIMI_CALL_MARKERS, "<think>", "</think>"):
             ids = list(tokenizer.encode(marker, add_special_tokens=False))
             if len(ids) == 1 and int(ids[0]) in special:
                 keep.add(int(ids[0]))
@@ -2798,6 +2805,8 @@ class HFWorker:
             UnsupportedInputError,
             image_unsupported_message,
             messages_contain_image,
+            reply_opener_of,
+            thinking_prompt,
         )
         if messages_contain_image(messages) and not self._supports_image:
             raise UnsupportedInputError(
@@ -2863,6 +2872,7 @@ class HFWorker:
                 vision_cache.clear()
 
         # --- Tokenize / process ---
+        opener = ""   # the open <think> the prompt ends with
         if raw_prompt is not None:
             inputs = tokenizer(raw_prompt, return_tensors="pt").to(model.device)
             if int(inputs["input_ids"].shape[-1]) == 0:
@@ -2872,12 +2882,14 @@ class HFWorker:
             fallback_template = _processor_fallback_template(self._processor, tokenizer)
             try:
                 text = _render_processor_prompt(self._processor, template_messages,
-                                                chat_template=fallback_template)
+                                                chat_template=fallback_template,
+                                                thinking=thinking)
             except Exception as e:
                 if fallback_template is None:
                     raise
                 raise UnsupportedInputError(
                     TOKENIZER_TEMPLATE_MEDIA_MESSAGE.format(f"{type(e).__name__}: {e}")) from e
+            opener = reply_opener_of(text)
             if fallback_template is not None:
                 _require_media_placeholders(self._processor, text, len(images), len(audios))
             # add_special_tokens=False: the template already emitted the model's
@@ -2930,17 +2942,13 @@ class HFWorker:
         else:
             # Text-only path (even if processor exists, no media was provided)
             _require_chat_template(tokenizer)
-            template_kwargs = {"enable_thinking": False} if thinking is False else {}
+            template_kwargs = {} if thinking is None else {"enable_thinking": thinking}
             text = tokenizer.apply_chat_template(
                 template_messages, tokenize=False, add_generation_prompt=True,
                 **template_kwargs,
             )
-            prompt = text
-            if thinking is False:
-                from .base import no_think_prompt
-                tmpl = getattr(tokenizer, "chat_template", None)
-                prompt = no_think_prompt(
-                    text, tmpl if isinstance(tmpl, str) else None)
+            prompt = thinking_prompt(text, _chat_template_text(tokenizer), thinking)
+            opener = reply_opener_of(prompt)
             # add_special_tokens=False: the chat template already emits the
             # model's BOS (Gemma <bos>, Llama-3 <|begin_of_text|>, Mistral <s>),
             # so re-tokenizing with the tokenizer default would prepend a SECOND
@@ -3093,6 +3101,7 @@ class HFWorker:
                             on_status("Generating response...")
                         except Exception:
                             logger.debug("chat_stream on_status callback raised (ignored)", exc_info=True)
+                    token_text = opener + token_text
                 yield token_text
 
         pieces = _generated()

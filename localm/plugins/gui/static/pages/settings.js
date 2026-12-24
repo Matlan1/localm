@@ -296,7 +296,8 @@ function appendFieldHelp(wrap, field) {
   if (!field.help) return;
   const full = el("div", "sub", fieldCatalogText(field, "help", field.help));
   wrap.appendChild(full);
-  const short = shortHelpFor(full, fieldCatalogText(field, "short", ""));
+  const brief = fieldCatalogText(field, "short", "");
+  const short = shortHelpFor(full, brief === full.textContent ? "" : brief);
   if (short) wrap.appendChild(short);
 }
 
@@ -341,6 +342,25 @@ function offerModelIds(field, input, wrap) {
     }
     if (data.problem) wrap.appendChild(el("div", "sub", data.problem));
   });
+}
+
+/** The names of the installed chat models; empty when they cannot be read. */
+async function chatModelNames() {
+  try {
+    const r = await fetch("/api/models?type=llm", { headers: authHeaders() });
+    const models = r.ok ? (await r.json()).models : null;
+    return Array.isArray(models) ? models.map((m) => m.name) : [];
+  } catch { return []; }
+}
+
+/** The text of option *opt* of the select *field*: its words in the catalog, else the
+ *  option itself. The options of start_model are model names except the first two. */
+function optionText(field, opt) {
+  if (field.key === "start_model") {
+    return opt && !opt.startsWith(":") ? opt
+      : fieldCatalogText(field, opt ? "option.none" : "option.first", opt);
+  }
+  return fieldCatalogText(field, `option.${opt}`, opt === "" ? t("settings.field.inheritOption") : opt);
 }
 
 export function buildSettingControl(field) {
@@ -393,7 +413,7 @@ export function buildSettingControl(field) {
       for (const opt of field.options || []) {
         const o = document.createElement("option");
         o.value = opt;
-        o.textContent = opt === "" ? t("settings.field.inheritOption") : opt;
+        o.textContent = optionText(field, opt);
         input.appendChild(o);
       }
       input.value = value == null ? "" : String(value);
@@ -2389,6 +2409,13 @@ export async function refreshSettingsPage() {
       if (cr.ok) portField.live_port = (await cr.json()).instance_port ?? null;
     } catch { /* live_port stays unset */ }
   }
+  const startField = fields.find((f) => f.key === "start_model");
+  if (startField) {
+    const names = await chatModelNames();
+    const stored = startField.default;
+    startField.widget = "select";
+    startField.options = [...new Set(["", ":none", ...(stored ? [stored] : []), ...names])];
+  }
   if (myToken !== _settingsRenderToken) return;
 
   // Host-path fields (folder/path/pathlist) are hidden from a caller without host
@@ -3004,14 +3031,7 @@ export async function buildAvatarsSection(form, fields) {
   // Real installed model names, for the per-model override picker below.
   // Best-effort exactly like the /v1/config fetch above: an empty list just
   // means every override row falls back to its own preserved current value.
-  let installedModels = [];
-  try {
-    const mr = await fetch("/api/models?type=llm", { headers: authHeaders() });
-    if (mr.ok) {
-      const md = await mr.json();
-      installedModels = Array.isArray(md.models) ? md.models.map((m) => m.name) : [];
-    }
-  } catch { /* ignored - rows fall back to their own current value */ }
+  const installedModels = await chatModelNames();
 
   const panel = el("section", "card settings-section");
   panel.id = "settings-sec-avatars";

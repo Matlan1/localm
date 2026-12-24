@@ -25,7 +25,9 @@ FORMER_KEY = "former_names"
 
 # config.json keys holding one model name.
 CONFIG_NAME_KEYS = ("embedding_model", "rag_rerank_model", "coder_reviewer_model",
-                    "spec_draft_model", "default_model", "model")
+                    "spec_draft_model", "default_model", "model", "start_model")
+# The value of ``start_model`` for a start without a model. No model has this name.
+START_WITHOUT_MODEL = ":none"
 CONFIG_LIST_KEYS = ("pinned_models",)
 CONFIG_MAP_KEYS = ("model_avatar_overrides",)
 # Keys of ``plugins.<media>.native`` holding a model name or a file path. Must
