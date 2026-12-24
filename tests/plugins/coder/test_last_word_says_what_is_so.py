@@ -143,6 +143,8 @@ ORDERS = [
     "Describe how to run the tests, then git_status",
     "Summarise what grep does and then list_dir",
     "Show me how to run the tests - go ahead", "Show me how to run the tests; do it",
+    "Show me how to run it with the output you get", "Show me how often I run the tests",
+    "Show me how to run the tests by running them",
 ]
 
 
