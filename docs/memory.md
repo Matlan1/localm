@@ -169,7 +169,8 @@ Writes are refused with `403` in privacy mode, and with `409` when another
 localm process is mid-write on the same store (nothing is changed - let it
 finish and retry; the terminal commands report the same thing in words). They
 are refused with `413` when an append would pass the 256-record cap, or a bulk
-edit carries more than 256 lines or over 64,000 characters. There is no memory
+edit carries over 64,000 characters or more than 256 lines (a store that is already
+over 256 can be edited, but not made larger). There is no memory
 search or import (`localm memory list --json` dumps the records), and the
 per-item `PATCH` route has no GUI or CLI surface; the `DELETE`, forgotten and
 restore routes have no GUI surface either (the terminal has `forget`,
@@ -285,7 +286,10 @@ A namespace holds at most 256 records, each capped at 500 characters. Low-value
 synthesized memories decay over time and are pruned. User-typed and imported
 facts are never dropped by decay; only the size cap can evict them, weakest
 first, and every eviction is archived to a recoverable `.forgotten.jsonl`
-sidecar next to the store, never silently hard-deleted. `GET
+sidecar next to the store, never silently hard-deleted. When that file cannot be
+written, nothing is removed: the namespace stays over 256 records, and
+consolidation says so and learns nothing new until the file can be written
+again. The archive keeps the newest 1000 records. `GET
 /api/memory/forgotten` lists what is archived and `POST
 /api/memory/forgotten/{id}/restore` recovers one record back into the live
 store.
