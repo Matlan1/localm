@@ -87,18 +87,18 @@ How models use memory and the graphics card. [Model tuning](model-tuning.md) exp
 | **GPU layers (next load)**<br>`n_gpu_layers` | Model layers to run on the GPU. 999 puts every layer there; 99 does too, unless Auto-size GPU layers from VRAM is on: then 99 fits what free VRAM holds. Lower it if VRAM runs out. | `99` (0 to 999) | next load |
 | **MoE expert layers on CPU**<br>`n_cpu_moe` | MoE models only. Keeps this many layers' expert weights in system RAM, not VRAM. 0 is automatic: with auto-sized GPU layers, only as many as needed, before a whole layer moves to the CPU. | `0` (0 to 999) | next load |
 | **Context window (minimum)**<br>`ctx_reserve` | Every load keeps a window of at least this many tokens usable. MoE models keep more experts in system RAM to hold it on the GPU; the coding agent asks for 32768. | `16384` (0 to 1048576) | next load |
-| **Unload other models to make room**<br>`unload_for_room` | always unloads this instance's idle models when a new model needs their VRAM. ask and never keep them (slower), but a manual switch asks. Another instance's model is only unloaded after asking. | `always` | at once |
+| **Unload other models to make room**<br>`unload_for_room` | When a new model needs VRAM that idle models of this instance hold. If they stay, the new one is slower; a manual switch asks. Another instance's model is only unloaded after asking. Choices: Always (`always`), Ask me (`ask`), Never (`never`). | `always` | at once |
 | **MoE expert GPU cache (MB)**<br>`moe_cache_mib` | MoE models only. VRAM that keeps the most used experts of the layers whose experts stay in system RAM. Used when those experts are not memory-mapped; set aside for any model with experts. 0 is off. | `0` (0 to 262144) | next load |
-| **Memory-map model files**<br>`use_mmap` | auto runs from disk-backed memory when the model may not fit in available RAM, and warns when CPU layers will run at disk speed. on forces it; off reads the whole model into memory first. | `auto` | next load |
-| **KV cache type**<br>`kv_cache_type` | f16 is the default. q8_0 stores the KV cache in about half the memory, so about 1.9x the context fits in VRAM, with slightly slower decoding. q8_0 needs flash attention. | `f16` | next load |
+| **Memory-map model files**<br>`use_mmap` | On: the model runs from the disk instead of being read into memory first. Automatic: only when it may not fit in the free RAM, with a warning when parts on the CPU then run at disk speed. Choices: Automatic (`auto`), On (`on`), Off (`off`). | `auto` | next load |
+| **KV cache type**<br>`kv_cache_type` | f16 is the default. q8_0 stores the KV cache in about half the memory, so about 1.9x the context fits in VRAM, with slightly slower decoding. q8_0 needs flash attention. Choices: `f16`, `q8_0`. | `f16` | next load |
 | **Auto-size GPU layers from VRAM**<br>`n_gpu_layers_auto` | When GPU layers is left at 99 (all), fit as many as free VRAM allows at load: an oversized model runs some layers on CPU and still loads instead of being refused. An explicit value is kept. | `on` | next load |
 | **Keep host weights unpinned**<br>`gguf_unpin_host_weights` | Stops the GPU driver pinning host-held weights. Turn on if loading a large model freezes the desktop. Costs several times slower prompt processing, not generation speed (see the GPU setup guide). | `off` | next load |
 | **Multi-Token Prediction (MTP)**<br>`mtp_enabled` | Speculative drafting on MTP/next-n-head models. Applies only while Speculative drafting is Inherit. Off by default: speeds some models up, slows others; LocaLM pauses it where it measures it slower. | `off` | next load |
 | **MTP draft tokens**<br>`mtp_draft_tokens` | Tokens MTP proposes per step when it is on. More pays off when most drafts are accepted. | `1` (1 to 3) | next load |
-| **Speculative drafting**<br>`spec_source` | Where drafts come from: mtp (the model's MTP head), ngram (repeats of earlier text), draft (a smaller model, Draft model) or off. Inherit follows the MTP toggle. | as **Multi-Token Prediction (MTP)** says | next load |
+| **Speculative drafting**<br>`spec_source` | What guesses the next words, which the model then checks. A smaller model is the one set as Draft model. Choices: Like the MTP switch (an empty value), Off (`off`), The model's own MTP head (`mtp`), Repeats of earlier text (`ngram`), A smaller model (`draft`). | as **Multi-Token Prediction (MTP)** says | next load |
 | **Draft tokens per step**<br>`spec_draft_tokens` | Most tokens one n-gram or draft-model step proposes. Blank uses 8; a draft model picks a shorter length when its measured costs pay better. Models with recurrent layers use at most 4. | 8, or fewer if that is faster with a draft model (1 to 16) | next load |
 | **Draft model**<br>`spec_draft_model`<br>*admin* | For Speculative drafting = draft: a smaller model with the same vocabulary, by name or GGUF path. | none | next load |
-| **Parallel requests**<br>`parallel_slots` | How many chat requests one GGUF model answers at once; they share its context window. auto uses 4 (fewer for a recurrent model short of VRAM). Speculative drafting forces 1. | `auto` | next load |
+| **Parallel requests**<br>`parallel_slots` | How many chat requests one GGUF model answers at once; they share its context window. Automatic uses 4 (fewer for a recurrent model short of VRAM). Speculative drafting forces 1. Choices: Automatic (`auto`), `1` to `16`. | `auto` | next load |
 | **Diffusion steps**<br>`diffusion_steps` | Denoising steps per reply for diffusion language models (Dream, LLaDA, RND1). More steps: better text, slower reply. Blank uses 128, or the reply length when shorter. | 128, or the reply length if that is shorter (1 to 4096) | next load |
 | **Diffusion reply length**<br>`diffusion_max_tokens` | Tokens a diffusion language model writes per reply. It fills the whole length every time, so longer is slower. Limited by Max tokens per reply and by the room the prompt leaves (2048 at most). | `256` (16 to 4096) | next load |
 | **Reserved VRAM overhead (MB)**<br>`vram_overhead_mb` | Lowering this risks a native crash or GPU driver hang, not just a slower load: it is VRAM the loader genuinely needs for the KV cache and llama.cpp's scratch buffers. | `1500` (at least 256) | next load |
@@ -111,7 +111,7 @@ See [managing models](managing-models.md).
 
 | Setting | What it does | Default | Applies |
 |---|---|---|---|
-| **Model autoswitch**<br>`model_autoswitch` | `off` = never; `image` = only for media your model can't read; `ask` = offer one; `loaded` = loaded models only; `auto` = any installed; `eager` = also if its abilities are unknown. Pinned chats never switch. | `image` | at once |
+| **Model autoswitch**<br>`model_autoswitch` | When LocaLM may switch to another of your models by itself. Pinned chats never switch. Choices: Never (`off`), Only for pictures and sound the model cannot read (`image`), Ask me first (`ask`), Only to models that are loaded (`loaded`), Whenever the model lacks something (`auto`), Also to models whose abilities are unknown (`eager`). | `image` | at once |
 | **Folder import depth**<br>`import_max_depth` | Folder levels searched when you add a folder and by the models-folder scan: 1 is the folder itself, 2 also its subfolders. The models-folder scan always searches at least 2 levels. | `3` (1 to 10) | at once |
 | **Confirm before deleting models**<br>`confirm_remove` | Ask for confirmation before the terminal deletes a model's files on disk. The Remove button on the Models page always asks. | `on` | at once |
 | **Show model scan marks**<br>`models_show_scan_marks` | Scan shields and the check file button in model lists. Off, only unsafe files are flagged. Scanning, details, the API and load warnings or refusals stay as they are. | `off` | at once |
@@ -142,7 +142,7 @@ Values for every new chat. You can change most of them for a single chat in its 
 | Setting | What it does | Default | Applies |
 |---|---|---|---|
 | **Default system prompt**<br>`chat_system_prompt` | The system prompt every new chat starts with. A chat's own System prompt field overrides this per conversation; leave that blank to use this. Empty = no default system prompt. | none | at once |
-| **Thinking**<br>`thinking` | Whether a model thinks before it answers. Off is faster, on helps with hard questions. Only for models that can do it. Counts in chats, not in the coding agent. Choices: `auto`, `on`, `off`. | `auto` | at once |
+| **Thinking**<br>`thinking` | Whether a model thinks before it answers. Off is faster, on helps with hard questions. Only for models that can do it. Counts in chats, not in the coding agent. Choices: As each model does by itself (`auto`), On (`on`), Off (`off`). | `auto` | at once |
 | **Temperature**<br>`temperature` | Randomness of replies. Lower is more focused; higher is more varied and creative. | `0.8` (0 to 2) | at once |
 | **Top-p (nucleus sampling)**<br>`top_p` | Consider only the top tokens whose probabilities sum to this fraction. 1.0 turns it off. | `0.95` (0 to 1) | at once |
 | **Top-k**<br>`top_k` | Consider only the k most likely tokens at each step. 0 turns it off. | `40` | at once |
@@ -162,8 +162,8 @@ The model that finds matching text for [Knowledge](rag.md) and [memory](memory.m
 
 | Setting | What it does | Default | Applies |
 |---|---|---|---|
-| **Embedding model**<br>`embedding_model`<br>*admin* | A known key, registered name or GGUF path. A missing key is fetched on first use under network allow (not set: only if no embedding model is registered), else with Download on Knowledge or memory. | `bge-small-en-v1.5` | next load |
-| **Embedding pooling**<br>`embedding_pooling` | Changing this invalidates document collections and memory vectors: re-index after. A loaded embedder keeps the old value until unloaded. mean suits bge/nomic; a decoder-based one needs last or auto. Choices: `mean`, `auto`, `cls`, `last`, `none`. | `mean`, or `last` if the model asks for it | next load |
+| **Embedding model**<br>`embedding_model`<br>*admin* | A known key, registered name or GGUF path. A missing key is fetched on first use when Network access is on Allow (not set: only if no embedding model is registered), else with Download on Knowledge or memory. | `bge-small-en-v1.5` | next load |
+| **Embedding pooling**<br>`embedding_pooling` | Changing this invalidates document collections and memory vectors: re-index after. A loaded embedder keeps the old value until unloaded. mean suits bge/nomic; a decoder-based one needs last or Automatic. Choices: `mean`, Automatic (`auto`), `cls`, `last`, `none`. | `mean`, or `last` if the model asks for it | next load |
 | **Embedder GPU layers**<br>`embedding_gpu_layers` | GPU layers for the embedding model. Empty = GPU layers (next load) when that is not 99, else full offload when free VRAM holds it, otherwise CPU. 0 forces CPU; 99 forces full offload. | automatic (0 to 999) | next load |
 
 ## Server & network
@@ -191,16 +191,16 @@ What may go online. [Internet access and web search](network.md) explains it.
 
 | Setting | What it does | Default | Applies |
 |---|---|---|---|
-| **Network access**<br>`net_mode`<br>*admin* | Model-initiated web access: `off` = refused (model downloads too, unless allowed); `ask` = chat and coder ask first, jobs and API clients do not; `allow` = no prompt. The SSRF guard applies in every mode. | `ask` | at once |
+| **Network access**<br>`net_mode`<br>*admin* | May the model use the web? Ask first: chat and coder ask, jobs and API clients do not. Off also refuses model downloads, unless allowed. The protection of your home network (SSRF guard) always applies. Choices: Off (`off`), Ask first (`ask`), Allow (`allow`). | `ask` | at once |
 | **Allowed domains**<br>`net_allow`<br>*admin* | Domains localm may reach, model requests and model downloads alike. Empty = any. e.g. example.com (also covers \*.example.com). A list must also name the hosts you pull models from. | any | at once |
 | **Denied domains**<br>`net_deny`<br>*admin* | Domains always refused, even when listed in Allowed domains (deny wins). Empty = none. | none | at once |
 | **Allow private/loopback targets (not link-local or cloud metadata)**<br>`net_allow_private`<br>*admin* | Permit requests to localhost and private IP ranges; link-local and cloud-metadata addresses stay refused. Off by default (a common SSRF vector); only enable for a trusted setup. | `off` | at once |
 | **Allow model downloads while network access is off**<br>`net_allow_model_downloads`<br>*admin* | Lets a model pull, HuggingFace search, or vision-projector/voice/embedding fetch proceed while net_mode is off. Model-initiated network access is still blocked. | `off` | at once |
 | **Search backend URL**<br>`net_search_url`<br>*admin* | Your own SearXNG server for web search; when set, searches use only this one. Blank uses the search services you switched on, or Wikipedia until you choose. | none | at once |
 | **Search services**<br>`web_search_services`<br>*admin* | Who gets your search words. LocaLM asks the ticked ones from top to bottom, until one answers. Most keep the words and may use them to train AI. None ticked = only Wikipedia, and the chat asks you. Choices: `parallel`, `keenable`, `exa`, `you`, `tavily`, `brave`, `wikipedia`. | only Wikipedia, until you choose | at once |
-| **Show remote images in replies (fetched by this machine)**<br>`gui_proxy_remote_images`<br>*admin* | Off by default. 'on' loads them; 'ask' checks with you once per site per conversation first. Either way this machine fetches the image: the site sees its address, never your browser. Choices: `off`, `ask`, `on`. | `off` | at once |
+| **Show remote images in replies (fetched by this machine)**<br>`gui_proxy_remote_images`<br>*admin* | Asks once per site and conversation. Either way this machine fetches the image: the site sees its address, never your browser. Choices: Off (`off`), Ask first (`ask`), On (`on`). | `off` | at once |
 | **Let the model drive a web browser**<br>`browser_enabled`<br>*admin* | Off by default. A key also needs the browser capability, and a coder session needs coder:full. The browser reaches only what the network policy allows. An open coder session keeps its start value. | `off` | at once |
-| **Browser to drive**<br>`browser_engine`<br>*admin* | 'bundled' runs the browser localm downloads. 'system' runs a Chrome, Chromium, Edge or Brave already installed here. Either way it starts with a fresh, empty profile: none of your logins carry over. | `bundled` | at once |
+| **Browser to drive**<br>`browser_engine`<br>*admin* | An installed one can be Chrome, Chromium, Edge or Brave. Either way it starts with a fresh, empty profile: none of your logins carry over. Choices: The one LocaLM downloads (`bundled`), One installed here (`system`). | `bundled` | at once |
 | **Run the browser hidden**<br>`browser_headless` | On by default. Off opens a visible window; the live view works either way. | `on` | at once |
 | **Use browser-specific domain rules**<br>`browser_custom_domain_rules`<br>*admin* | Off by default, so the browser follows the same allowed and denied domains as everything else. On adds the browser allowed and denied domain lists, which can only narrow that further, never widen it. | `off` | at once |
 | **Browser allowed domains**<br>`browser_allow`<br>*admin* | Only used when browser-specific rules are on. Empty = any the main policy already allows. | any | at once |
@@ -216,7 +216,7 @@ See [security](security.md).
 |---|---|---|---|
 | **Require an API key**<br>`require_auth`<br>*admin* | Fail closed: if every API key is later removed, refuse requests instead of running open. Can be turned on only while a key exists. Exposing localm on a network needs a strong key either way. | `off` | at once |
 | **Allow network drives as filesystem locations**<br>`allow_network_drives`<br>*admin* | Let the folder picker, RAG indexing, and related routes treat a mapped network drive (e.g. Z:\) as a normal local folder. Off refuses them, for keeping localm confined to local disks. | `on` | at once |
-| **Credentials on redirects**<br>`credential_redirects`<br>*admin* | Key or password on a redirect from a server you named: `same_origin` = same scheme, host, port; `same_host` = also http to https; `any` = always. Not updates, bug reports. | `same_host` | at once |
+| **Credentials on redirects**<br>`credential_redirects`<br>*admin* | Whether your key or password goes along when a server you named forwards LocaLM elsewhere. The same server means the same name and port. Not for updates and bug reports. Choices: Same server only (`same_origin`), Same server, also from http to https (`same_host`), Always (`any`). | `same_host` | at once |
 
 ## Plugins
 
@@ -228,7 +228,7 @@ See [the coding agent](coder.md).
 |---|---|---|---|
 | **Remember projects you have coded in**<br>`coder_remember_projects` | Keeps a list of project folders so past sessions are easy to reach. Privacy-mode sessions are never listed. | `on` | at once |
 | **Projects to remember**<br>`coder_projects_remembered` | How many recent project folders that list shows and keeps. A lower number shortens the list at once; 0 shows none and stops adding folders. | `20` | at once |
-| **Coder session list side**<br>`coder_rail_side` | Which side the coder's session list sits on. right (default) or left. | `right` | at once |
+| **Coder session list side**<br>`coder_rail_side` | Which side the coder's session list sits on. Choices: Right (`right`), Left (`left`). | `right` | at once |
 | **Anthropic API key**<br>`anthropic_api_key`<br>*admin* | Your key for Claude in the coder and its reviewer. Blank uses the ANTHROPIC_API_KEY environment variable. Other keys use it only when you allowed that. | none | at once |
 | **OpenAI API key**<br>`openai_api_key`<br>*admin* | Your key for OpenAI models in the coder and its reviewer. Blank uses the OPENAI_API_KEY environment variable. Other keys use it only when you allowed that. | none | at once |
 | **Coder approval timeout (s)**<br>`coder_confirm_timeout` | How long a coder approval card waits for an answer. 0 (the default) waits until you answer or stop the session. A number of seconds rejects the card after that long and the agent moves on. | `0` | at once |
@@ -237,11 +237,11 @@ See [the coding agent](coder.md).
 | **Coder grep output lines**<br>`coder_grep_max_output_lines` | Default for how many output lines the coder's grep produces before it stops and reports how many files it did not reach (0 = no cap); the model can change it per search. | `300` | at once |
 | **Coder grep file size cap (bytes)**<br>`coder_grep_max_file_bytes` | Files larger than this are skipped by the coder's grep and search_replace (0 = no cap) and the skip is reported; the model can raise it for one grep. Keeps a multi-MB log from swamping a search. | `4194304` | at once |
 | **Grammar-constrain coder tool calls**<br>`coder_tool_grammar` | Once the model starts a &lt;tool_call>, force valid tool-call JSON (local grammar-capable backends only). If the model keeps answering with no call, one retry allows only thinking and a call. | `on` | at once |
-| **Coder tool-call format**<br>`coder_tool_format` | `auto`: write tool calls in the model's own format whenever localm supports it, else JSON. `json`: always JSON. | `auto` | at once |
+| **Coder tool-call format**<br>`coder_tool_format` | How the model writes the calls of its tools. Where LocaLM does not know the model's own format, it uses JSON. Choices: The model's own (`auto`), JSON (`json`). | `auto` | at once |
 | **Coder episodic memory**<br>`coder_episodic_memory` | Recall lessons from past sessions on a project and distil each finished session into a new one (one extra model call if it changed files or failed). Applies to new sessions. | `on` | next session |
 | **Tag untrusted external content**<br>`coder_untrusted_provenance`<br>*admin* | Marks coder tool results from the web, web search and external MCP servers as untrusted and tells the model not to obey them. It labels, it does not block. Leave on. Applies to new sessions. | `on` | next session |
-| **Network tools in unattended coder runs**<br>`coder_unattended_network`<br>*admin* | With Network access on ask: may coder runs nobody watches (a task, MCP run_coder_task, a scheduled job) use the web, browser and git_push tools without asking? Off still refuses them. Choices: `deny`, `allow`. | `deny` | at once |
-| **Coder background servers**<br>`coder_background_servers`<br>*admin* | What happens to a coder background job (dev server, watcher) when its run ends: ask (a job with a port is asked about, others stop), keep until localm stops, or stop. A project's own answer wins. | `ask` | at once |
+| **Network tools in unattended coder runs**<br>`coder_unattended_network`<br>*admin* | While Network access asks first: may coder runs nobody watches (a task, MCP run_coder_task, a scheduled job) use the web, browser and git_push tools without asking? With Network access off they are refused. Choices: Refuse (`deny`), Allow (`allow`). | `deny` | at once |
+| **Coder background servers**<br>`coder_background_servers`<br>*admin* | What happens to a program the coder started in the background (dev server, watcher) when its run ends. LocaLM only asks about one with a port and stops the others. A project's own answer wins. Choices: Ask me (`ask`), Keep running until LocaLM stops (`keep`), Stop when the run ends (`stop`). | `ask` | at once |
 | **Coder background jobs per run**<br>`coder_background_jobs_per_run`<br>*admin* | How many background jobs one coder run or session may have running at once. | `4` | at once |
 | **Coder background jobs per server**<br>`coder_background_jobs_per_server`<br>*admin* | How many coder background jobs the localm server may have running at once, over every run and session. | `12` | at once |
 | **Review changes before finishing**<br>`coder_review` | Before the coder declares a task done, a reviewer model reads the diff and sends blocking issues back for one more fix pass. One extra model round-trip per task. Applies to new sessions. | `off` | next session |
@@ -266,9 +266,9 @@ See [Knowledge](rag.md).
 
 | Setting | What it does | Default | Applies |
 |---|---|---|---|
-| **Indexing folder rule**<br>`rag_indexing_mode`<br>*admin* | Which folders the server may index (adding a folder in the terminal is not bound). `whitelist` = home, the working directory and Allowed folders. `blacklist` = all but Denied folders. Credentials never. | `whitelist` | at once |
-| **Allowed folders**<br>`rag_allowed_roots`<br>*admin* | Folders indexable in whitelist mode, besides your home folder and the folder the server started from. Picking a folder outside this list offers to add it here and continue. | none | at once |
-| **Denied folders**<br>`rag_denied_roots`<br>*admin* | Folders the server and scheduled jobs never index in blacklist mode (everything else is allowed). Ignored in whitelist mode. Adding a folder in the terminal is not bound by this. | none | at once |
+| **Indexing folder rule**<br>`rag_indexing_mode`<br>*admin* | Which folders the server may index (adding a folder in the terminal is not bound). Allowed and denied folders are the two lists below. Credentials never. Choices: Home, working folder and allowed folders (`whitelist`), All but denied folders (`blacklist`). | `whitelist` | at once |
+| **Allowed folders**<br>`rag_allowed_roots`<br>*admin* | Folders that may be indexed besides your home folder and the folder the server started from, while Indexing folder rule keeps to these. Picking a folder outside this list offers to add it here and continue. | none | at once |
+| **Denied folders**<br>`rag_denied_roots`<br>*admin* | Folders the server and scheduled jobs never index while Indexing folder rule allows all others; else this list is ignored. Adding a folder in the terminal is not bound by this. | none | at once |
 | **Classify unknown files with AI**<br>`rag_classify_unknown_files` | Let the local LLM guess the format of a file whose extension it does not recognise, when a chat model is loaded. Off, those files are tagged plain text. | `on` | at once |
 | **Rerank Knowledge results**<br>`rag_rerank` | Re-score the best matches with a reranker model before they are added to a chat. Needs a reranker model installed; without one retrieval is unchanged. | `on` | at once |
 | **Reranker model**<br>`rag_rerank_model` | Name of the installed reranker used for Knowledge results. Blank uses the reranker when only one is installed; with several, nothing is reranked until you name one. | the only one installed | at once |
@@ -295,8 +295,8 @@ Voice and speed apply at once when you save them on the page. The other settings
 | **Default voice**<br>`voice` | The voice new browsers read replies in. Each browser can pick its own in chat, which overrides this for that browser. The A-F grade rates its training data; higher is better. | `af_heart` |
 | **Speaking speed**<br>`speed` | Playback rate for the voice generated in this browser. 1.0 is normal. The server's speech route speaks only at 1.0. | `1.0` (0.5 to 2) |
 | **Voice model**<br>`model` | Hugging Face repo id of the Kokoro model the browser downloads once and then caches. Blank uses the shipped default. Pick Custom to enter any other Kokoro-compatible repo id. | `onnx-community/Kokoro-82M-v1.0-ONNX` |
-| **Compute device**<br>`device` | webgpu currently produces corrupted, buzzing audio on many GPUs, so auto always uses wasm instead. Pick webgpu only to test whether that has been fixed. | `auto` |
-| **Model precision**<br>`dtype` | auto picks fp32 (clean audio). q8/fp16 download less but sound worse; q8 produced audible cracks on the WASM path. | `auto` |
+| **Compute device**<br>`device` | webgpu currently produces corrupted, buzzing audio on many GPUs, so Automatic always uses the processor. Pick webgpu only to test whether that has been fixed. Choices: Automatic (`auto`), `webgpu`, Processor (`wasm`). | `auto` |
+| **Model precision**<br>`dtype` | Automatic picks fp32 (clean audio). q8/fp16 download less but sound worse; q8 produced audible cracks on the WASM path. Choices: Automatic (`auto`), `fp32`, `fp16`, `q8`. | `auto` |
 
 ## Media
 
@@ -312,7 +312,7 @@ Change these with `localm config`. Most are for [LocaLM's own ComfyUI](managed-c
 | **Suppress ComfyUI's web page on launch**<br>`comfy_disable_auto_launch` | Keep a ComfyUI that localm starts headless instead of opening its browser tab. Adds --disable-auto-launch to the launch command, so a launcher script must pass its arguments on. Off by default. | `off` |
 | **Fix ComfyUI ACE-Step \_\_func\_\_ crash (in-memory)**<br>`comfy_func_shim` | Works around a known crash in ComfyUI's own ACE-Step audio nodes (not localm's native music backend). Off by default. Patches in memory only a ComfyUI localm starts; writes nothing to your install. | `off` |
 | **Split media across GPUs (experimental)**<br>`comfy_gpu_placement` | EXPERIMENTAL, off by default. When Split across GPUs (Model, Live tuning) names two or more GPUs, puts text encoder and VAE on a second card. Single-GPU setups are unaffected. Needs a recent ComfyUI. | `off` |
-| **ComfyUI to use**<br>`comfy_target` | `own` = localm's own managed ComfyUI, installed under the localm data folder with the button "Set up localm's own ComfyUI". `user` = always your own ComfyUI install, even when a managed one exists. | `own` |
+| **ComfyUI to use**<br>`comfy_target` | LocaLM's own is installed under the localm data folder with the button "Set up localm's own ComfyUI". Mine always uses your own ComfyUI, even when LocaLM has one. Choices: LocaLM's own (`own`), Mine (`user`). | `own` |
 
 ### Images, music and video
 
@@ -326,7 +326,7 @@ The folders, the launch command and the address of a ComfyUI are for your own on
 | **ComfyUI launch command**<br>`launch_cmd`<br>*admin* | Launcher that starts ComfyUI for this plugin. Blank auto-detects one in the folder. Not used while localm's own ComfyUI is installed and in use. | `comfy_launch_cmd`: found in the ComfyUI folder |
 | **ComfyUI API URL**<br>`api_url`<br>*admin* | Where this plugin's ComfyUI listens. Blank uses the shared default. Not used while localm's own ComfyUI is installed and in use. | `comfy_api_url`: port 8188 on this computer |
 | **ComfyUI output folder**<br>`output_dir`<br>*admin* | For removing your ComfyUI's copy (the toggle, or privacy mode). Blank uses the shared value, else the output folder inside the ComfyUI folder. localm's own ComfyUI always uses its own. | `comfy_output_dir`: `output` in the ComfyUI folder |
-| **Media VRAM swap**<br>`swap_policy` | `auto` = keep chat if it fits; `always` = unload chat; `never` = keep chat hot. | `model_swap_policy`: `auto` |
+| **Media VRAM swap**<br>`swap_policy` | Whether the chat model is unloaded meanwhile. Automatic keeps it if both fit. Choices: Automatic (`auto`), Always (`always`), Never (`never`). | `model_swap_policy`: `auto` |
 | **Remove ComfyUI's copy after generating**<br>`delete_outputs` | Delete ComfyUI's own copy once localm saved its own. Off = keep; privacy mode forces it on. | `comfy_delete_outputs`: `off` |
 | **Reload chat model after generating**<br>`reload_after` | Free this backend's VRAM and reload the chat model after a gen. | `reload_llm_after_imagine`: `on` |
 | `workflow` | The ComfyUI workflow this plugin uses, by name. On the page you choose it on the plugin's own page. | the one that comes with LocaLM |
@@ -338,9 +338,9 @@ The folders, the launch command and the address of a ComfyUI are for your own on
 
 | Setting | What it does | Default |
 |---|---|---|
-| **Generation backend**<br>`backend` | `auto` = ComfyUI when it is set up, else native; `native` = built-in stable-diffusion.cpp; `comfy` = ComfyUI. | `auto` |
+| **Generation backend**<br>`backend` | Built in is stable-diffusion.cpp. Automatic uses ComfyUI when it is set up, else the built-in one. Choices: Automatic (`auto`), Built in (`native`), ComfyUI (`comfy`). | `auto` |
 | **Native model**<br>`native_model`<br>*admin* | Registered name or file path: a full checkpoint, or a diffusion model (encoders and VAE from the native fields, else your registered models). Blank uses the recommended model once downloaded. | the recommended one, once downloaded |
-| **Native runtime**<br>`native_runtime` | stable-diffusion.cpp build to use. auto installs the recommended build for this machine, keeps an installed GPU build, and uses the CPU build only when no GPU build can be installed or loaded. Choices: `auto`, `cpu`, `vulkan`, `cuda`, `rocm`, `metal`. | `auto` |
+| **Native runtime**<br>`native_runtime` | stable-diffusion.cpp build to use. Automatic installs the recommended build for this machine, keeps an installed GPU build, and uses the CPU build only when no GPU build can be installed or loaded. Choices: Automatic (`auto`), `cpu`, `vulkan`, `cuda`, `rocm`, `metal`. | `auto` |
 | **Native sampling steps**<br>`native_steps` | Blank uses the steps of a model localm offers for download, else those recommended for the model's family, else stable-diffusion.cpp's default. | fits the model |
 | **Native CFG scale**<br>`native_cfg_scale` | Blank uses the CFG scale of a model localm offers for download, else the one recommended for the model's family, else stable-diffusion.cpp's default (7.0). | fits the model |
 | **Native sampler**<br>`native_sample_method` | e.g. euler, euler_a, dpm++2m, lcm. Blank uses the model's default. | fits the model |
@@ -361,7 +361,7 @@ The folders, the launch command and the address of a ComfyUI are for your own on
 
 | Setting | What it does | Default |
 |---|---|---|
-| **Model weight dtype**<br>`float_type` | ComfyUI only: the dtype the diffusion model's weights load in. default keeps the workflow's value; no effect on a workflow that loads a full checkpoint or a GGUF model. Choices: `default`, `fp8_e4m3fn`, `fp8_e4m3fn_fast`, `fp8_e5m2`. | `comfy_float_type`: as in the workflow |
+| **Model weight dtype**<br>`float_type` | ComfyUI only: the dtype the diffusion model's weights load in. No effect on a workflow that loads a full checkpoint or a GGUF model. Choices: As the workflow says (`default`), `fp8_e4m3fn`, `fp8_e4m3fn_fast`, `fp8_e5m2`. | `comfy_float_type`: as in the workflow |
 
 ### Video
 
@@ -376,13 +376,13 @@ The folders, the launch command and the address of a ComfyUI are for your own on
 
 | Setting | What it does | Default |
 |---|---|---|
-| **Music backend**<br>`backend` | `auto` = ComfyUI when it is set up, else native; `native` = built-in ACE-Step 1.5 (KoboldCpp); `comfy` = ComfyUI. | `auto` |
-| **Native runtime**<br>`native_runtime` | Compute backend for native music. auto picks the best one for this machine and falls back to Vulkan, then CPU. Choices: `auto`, `cuda`, `vulkan`, `cpu`, `metal`. | `auto` |
+| **Music backend**<br>`backend` | Built in is ACE-Step 1.5 (KoboldCpp). Automatic uses ComfyUI when it is set up, else the built-in one. Choices: Automatic (`auto`), Built in (`native`), ComfyUI (`comfy`). | `auto` |
+| **Native runtime**<br>`native_runtime` | Compute backend for native music. Automatic picks the best one for this machine and falls back to Vulkan, then CPU. Choices: Automatic (`auto`), `cuda`, `vulkan`, `cpu`, `metal`. | `auto` |
 | **Native diffusion model**<br>`native_dit`<br>*admin* | ACE-Step diffusion model (registered name or file path). Blank uses the default, which the Music page downloads. | the downloaded one |
 | **Native text encoder**<br>`native_text_encoder`<br>*admin* | ACE-Step text encoder (registered name or file path). Blank uses the default. | the downloaded one |
 | **Native VAE**<br>`native_vae`<br>*admin* | ACE-Step VAE (registered name or file path). Blank uses the default. | the downloaded one |
 | **Native planner**<br>`native_lm`<br>*admin* | ACE-Step planner LM (registered name or file path). Blank uses the default. | the downloaded one |
-| **Native 1.5 variant**<br>`native_variant` | For an ACE-Step 1.5 .safetensors diffusion model without its config.json: turbo, or base (also for SFT models). config uses the model's own config.json. | `config` |
+| **Native 1.5 variant**<br>`native_variant` | For an ACE-Step 1.5 .safetensors diffusion model without its config.json: turbo, or base (also for SFT models). Choices: As the model file says (`config`), `turbo`, `base`. | `config` |
 | **Native vocoder**<br>`native_vocoder`<br>*admin* | ACE-Step v1 vocoder for an ACE-Step v1 transformer (registered name or file path). Blank finds it in the transformer's folder or among the registered models. | found beside the model or in your list |
 
 ## Privacy & data
@@ -393,10 +393,10 @@ What is saved. [Privacy](privacy.md) says what each mode writes.
 
 | Setting | What it does | Default | Applies |
 |---|---|---|---|
-| **Session persistence**<br>`mode`<br>*admin* | What localm saves: `privacy` = nothing written automatically; `log` = a JSONL audit trail; `full` = log plus Markdown transcripts (the coder's in the project). The coder uses full until this is set. | `privacy` | at once |
-| **Chat persistence override**<br>`chat_mode`<br>*admin* | Overrides Session persistence for chat, either way: full or log keeps chats on disk even under privacy. The server's own record of chat only gets more private. (inherit) follows Session persistence. | as **Session persistence** | at once |
-| **Coder persistence override**<br>`coder_mode`<br>*admin* | Overrides Session persistence for the coder unless .localcoder/config.toml sets one. Open sessions keep theirs; the server's record only gets stricter. (inherit): Session persistence if set, or full. Choices: `privacy`, `log`, `full`. | as **Session persistence** if you set it, else `full` | next session |
-| **Keep in privacy mode**<br>`privacy_keep`<br>*admin* | What privacy mode keeps. With media chosen, generated images, music and video stay in their History. Without it (default) they can be seen and saved while localm runs, then they are removed. | nothing | at once |
+| **Session persistence**<br>`mode`<br>*admin* | What LocaLM saves by itself. Keep nothing is privacy mode. A log is a technical record; everything adds readable transcripts (the coder's in the project). Until you choose, the coder keeps everything. Choices: Keep nothing (`privacy`), Keep a log (`log`), Keep everything (`full`). | `privacy` | at once |
+| **Chat persistence override**<br>`chat_mode`<br>*admin* | A choice of its own for chat, in either direction: chats can be kept on disk even if Session persistence keeps nothing. The server's own record of chat only gets more private. Choices: Like Session persistence (an empty value), Keep nothing (`privacy`), Keep a log (`log`), Keep everything (`full`). | as **Session persistence** | at once |
+| **Coder persistence override**<br>`coder_mode`<br>*admin* | A choice of its own for the coder, unless .localcoder/config.toml sets one. Until Session persistence is chosen, the coder keeps everything. Open sessions keep theirs; the server's record only gets stricter. Choices: Like Session persistence (an empty value), Keep nothing (`privacy`), Keep a log (`log`), Keep everything (`full`). | as **Session persistence** if you set it, else `full` | next session |
+| **Keep in privacy mode**<br>`privacy_keep`<br>*admin* | What privacy mode keeps. With media chosen, generated images, music and video stay in their History. Without it (default) they can be seen and saved while localm runs, then they are removed. Choices: Generated images, music and video (`media`). | nothing | at once |
 
 ### Memory
 
@@ -426,7 +426,7 @@ For the [app window](native-app.md#app-window-not-a-browser-tab).
 
 | Setting | What it does | Default | Applies |
 |---|---|---|---|
-| **Default window mode**<br>`desktop_window_mode` | How LocaLM opens when its own window is installed. auto (default): the app window when available, else a browser tab. `browser`: always a browser tab. | `auto` | next start |
+| **Default window mode**<br>`desktop_window_mode` | How LocaLM opens when its own window is installed. Choices: Own window if available (`auto`), Browser tab (`browser`). | `auto` | next start |
 | **Quit when the app window is closed**<br>`desktop_window_quit_on_close` | Only for the standalone app window (localm[desktop]). Off (default): closing hides it and the server keeps running; use Stop to quit. On: closing stops the server. An attached window just closes. | `off` | at once |
 
 ### General
