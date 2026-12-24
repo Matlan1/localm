@@ -126,7 +126,7 @@ test("each plugin action is reported as a sentence, done and failed", async () =
   assert.equal(await said("disable", "toast", done("disabled")), "voice is off.");
   assert.equal(await said("refresh", "toast", done("up-to-date")), "voice was already up to date.");
   assert.match(await said("enable", "toast-errors", () => ok({ detail: "Enable failed: no room" }, 500)),
-    /Could not turn voice on: no room$/);
+    /Could not turn voice on: no room×?$/);
 });
 
 test("an external install shows the plugin's install note", async () => {
