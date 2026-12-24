@@ -193,6 +193,7 @@ _ORDER = re.compile(
     r"(?P<order>(?:do\s?not|don't|never|no\sneed\sto)\s"
     r"(?:(?:ever|actually|also|even|try\sto|attempt\sto|start\sor)\s)?(?:run|execute|test)\b"
     r"(?:\s(?:" + _EVERYTHING + r"|(?P<them>them|it)))?" + _ENDS + ")", re.IGNORECASE)
+_PROGRAM = re.compile(r"\b(?:pytest|jest|vitest|unittest|(?:npm|cargo|go)\s+test)\b", re.IGNORECASE)
 # A sentence that starts so states or asks something or sets a condition.
 _NO_ORDER = re.compile(r"(?:if|when|whenever|while|unless|once|why|how|what|where|who|does|is|are)\b",
                        re.IGNORECASE)
@@ -223,8 +224,9 @@ def no_run_order(request: str) -> str:
     """The words with which *request* says to run nothing or no tests, up to the
     end of their sentence and at most 80 characters, else "". An order about one
     named thing ("do not run the migrations"), a condition, "without ..." and a
-    statement ("the tests don't run on Windows") are none."""
-    for sentence in _own_sentences(request):
+    statement ("the tests don't run on Windows") are none. One that names a
+    test program goes before a general one."""
+    for sentence in sorted(_own_sentences(request), key=lambda words: not named_order(words)):
         if _NO_ORDER.match(sentence):
             continue
         found = _ORDER.search(sentence)
@@ -238,6 +240,9 @@ def no_run_order(request: str) -> str:
             continue
         if found:
             words = sentence[found.start("order"):]
+            named = _PROGRAM.search(words)
+            if named and named.end() > _QUOTE_MAX - 3:
+                words = "..." + words[named.start() - 40:]
             return words if len(words) <= _QUOTE_MAX else words[:_QUOTE_MAX - 3].rstrip() + "..."
     return ""
 
@@ -245,13 +250,14 @@ def no_run_order(request: str) -> str:
 def named_order(order: str) -> str:
     """*order* (:func:`no_run_order`) when it names a test program, else "": a request to
     keep fixing lifts a general one."""
-    return order if re.search(r"\b(?:pytest|jest|vitest|unittest|(?:npm|cargo|go)\s+test)\b", order, re.IGNORECASE) else ""
+    return order if _PROGRAM.search(order) else ""
 
 
 def order_after(message: str, order: str) -> str:
     """The order to run nothing that holds after the person's further *message*:
-    its own, none when it asks to run the tests, else *order*."""
+    its own, none when it asks to run the tests, else *order*. A general one does not
+    replace one that names a test program."""
     own = no_run_order(message)
     if own or not any(_LIFTS.search(sentence) for sentence in _own_sentences(message)):
-        return own or order
+        return named_order(own) or named_order(order) or own or order
     return ""

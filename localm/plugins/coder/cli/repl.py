@@ -392,6 +392,7 @@ def _repl(agent: Agent) -> None:
             raise
         except Exception as e:
             print_error(f"Agent error: {e}")
+            seen = None if fixing else seen
             import traceback
             if agent.verbose:
                 traceback.print_exc()

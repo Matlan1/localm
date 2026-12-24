@@ -1350,7 +1350,8 @@ async def session_message(session_id: str, req: MessageRequest, request: Request
 async def session_keep_fixing(session_id: str, req: KeepFixingRequest, request: Request):
     """Go on with the task of the last run until its tests pass."""
     if not request.state.coder_session.keep_fixing(req.id):
-        raise HTTPException(409, "This offer is no longer open")
+        raise HTTPException(409, "The agent is working" if request.state.coder_session.busy
+                            else "This offer is no longer open")
     return {"status": "started"}
 
 

@@ -9,7 +9,7 @@ import time
 import pytest
 
 import localm.plugins.coder.cli.repl as repl
-from localm.plugins.coder.run_end import named_order
+from localm.plugins.coder.run_end import named_order, no_run_order, order_after
 from localm.plugins.coder.sessions import CoderSession
 from tests.plugins.coder.test_loose_call_format import _agent, _Backend, _xml
 from tests.plugins.coder.test_run_end import _PY, _PYTEST, _RIGHT, _RUN, _TEST, _WRONG, _go, _sh, _write
@@ -101,6 +101,44 @@ def test_a_run_that_was_cut_off_is_not_started_again(tmp_path):
     (tmp_path / "conftest.py").unlink()
     _answer, messages = _click(agent, backend, ["I see."] * 4)
     assert "stopped them before they finished" in messages[0] and _runs(tmp_path) == 0
+
+
+def test_a_cut_run_beside_a_red_one_is_told_and_stays_open(tmp_path):
+    slow = "import time\n\n\ndef test_slow():\n    print('waiting')\n    time.sleep(20)\n"
+    agent, _answer, backend = _go(
+        tmp_path, [_RUN, _sh(f"{_PYTEST} -s slow_test.py", timeout=3), *["Red."] * 4], _ASK,
+        {**_FILES, "slow_test.py": slow})
+    _repair(tmp_path)
+    answer, messages = _click(agent, backend, ["I see."] * 4)
+    assert "stopped them before they finished" in messages[0]
+    assert "[the tests did not finish" in answer and not agent.last_run_ok
+
+
+def test_a_red_test_whose_file_is_gone_is_not_called_cut_off(tmp_path):
+    agent, _answer, backend = _go(tmp_path, [_RUN, *["Red."] * 4], _ASK, _FILES)
+    (tmp_path / "test_calc.py").unlink()
+    asked = len(backend.calls)
+    answer, messages = _click(agent, backend, [])
+    assert len(backend.calls) == asked and "stopped them" not in "".join(messages)
+    assert "test_calc.py" in answer and "is no longer there" in answer
+
+
+def test_the_end_names_the_refusal_of_a_check(tmp_path):
+    agent, _answer, backend = _go(tmp_path, [_OTHER_WRONG, *["Done."] * 4], files=_FILES, verify_cmd=_CHECK)
+    agent._no_run_order = "Do not run pytest."
+    answer, _messages = _click(agent, backend, ["I see."] * 4)
+    assert "not run again: you said no to running it" in answer
+
+
+@pytest.mark.parametrize("task, more, stays", [
+    ("Do not run anything yet. Never run pytest.", "", "Never run pytest."),
+    ("Do not run the tests yet, and never run pytest", "", "Do not run the tests yet, and never run pytest"),
+    ("Do not run anything yet, first look at every file of the old import and its notes, and never run pytest.",
+     "", "...old import and its notes, and never run pytest."),
+    ("Do not run pytest.", "Do not run anything yet.", "Do not run pytest."),
+    ("Do not run pytest.", "Now run the tests.", "")])
+def test_an_order_that_names_a_program_outlasts_a_general_one(task, more, stays):
+    assert named_order(order_after(more, no_run_order(task))) == stays
 
 
 @pytest.mark.parametrize("order, stays", [
@@ -321,3 +359,27 @@ def test_the_question_of_a_terminal_session(tmp_path, monkeypatch, typed, termin
     repl._repl(agent)
     assert done == ran
     assert [s for s in said if "Keep fixing" in s] == ["Tests fail: test_add. Keep fixing? [y/N]"] * asked
+
+
+def test_the_terminal_asks_again_after_a_start_that_failed(tmp_path, monkeypatch):
+    for name, text in {"calc.py": _WRONG, "test_calc.py": _TEST}.items():
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    agent = _agent(tmp_path, _Backend([_RUN, "Red."]))
+    lines, said = [_ASK, "y", "n"], []
+
+    def _read():
+        if not lines:
+            raise EOFError
+        if len(lines) == 2:
+            agent.backend.chat = _gone
+        return lines.pop(0), []
+
+    def _gone(*_args, **_kwargs):
+        raise RuntimeError("no model is loaded")
+    monkeypatch.setattr(repl, "_read_input", _read)
+    monkeypatch.setattr(repl, "_setup_readline", lambda _agent: None)
+    monkeypatch.setattr(repl, "_stdin_has_buffered_data", lambda: False)
+    monkeypatch.setattr(repl, "print_info", lambda text, **_k: said.append(text))
+    monkeypatch.setattr(repl.sys, "stdin", type("Input", (), {"isatty": lambda self: True})())
+    repl._repl(agent)
+    assert len([s for s in said if "Keep fixing" in s]) == 2

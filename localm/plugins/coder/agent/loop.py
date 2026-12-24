@@ -1182,7 +1182,7 @@ class _LoopMixin:
         if not again:
             return None
         from ..failure_report import failing_ids
-        from ..session_tests import SessionRun, keep_fixing_request, tests_feedback, unfinished_feedback
+        from ..session_tests import SessionRun, cut_short, keep_fixing_request, tests_feedback, unfinished_feedback
         from ..verify import command_line
         tests, told = self._session_tests, None
         tests.fixing = True
@@ -1196,14 +1196,18 @@ class _LoopMixin:
                 st.verify_checked_at = -1
                 told = self._run_verify_gate("", interactive, st)
             checked = [] if told is None else [id(red) for red in tests.open_reds() if red.ended is not None]
+            cut = tests.last_run if told is None and cut_short(tests.last_run) else None
+            said_no = self._no_run_order or project_checks.declined(self)
             for red in tests.open_reds():
-                if red.ended is None and self.verify_cmd and red.args.get("command") == command_line(self.verify_cmd):
+                if (red.ended is None and self.verify_cmd and not said_no
+                        and red.args.get("command") == command_line(self.verify_cmd)):
                     red.why = "the check could not run again"
                 elif red.ended is None and red.tool and not self._user_stopped:
                     self._repeat_test_run(red, interactive)
             if self._user_stopped:
                 return told[1] if told and told[0] else self._finish_answer("", interactive, st)[1]
-            if before and told is None and not tests.open_reds():
+            tests.last_run = cut or tests.last_run
+            if told is None and not cut and not tests.open_reds():
                 self._emit("info", text="nothing fails any more")
                 return self._finish_answer("Nothing fails any more.", interactive, st)[1]
             left = [red for red in tests.open_reds() if id(red) not in checked]
@@ -1211,8 +1215,8 @@ class _LoopMixin:
                 runs = [([red.command()], red.detail.removeprefix("exit "), red.text) for red in left]
                 self._add_gate_feedback("", tests_feedback(SessionRun(
                     "failed", [red.command() for red in left], failed_runs=runs)) + tests.old_failures_note())
-            elif not before and tests.last_run:
-                self._add_gate_feedback("", unfinished_feedback(SessionRun("unfinished", ["the last run"], output=tests.last_run[1])))
+            if cut:
+                self._add_gate_feedback("", unfinished_feedback(SessionRun("unfinished", ["the last run"], output=cut[1])))
             if told is None:
                 self._fix_rounds(st, "session_tests_rounds").ask_again(
                     frozenset().union(*(failing_ids(red.text) for red in left)))
