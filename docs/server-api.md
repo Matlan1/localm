@@ -84,9 +84,9 @@ Once a key exists, every route needs it (as a header or the session cookie) exce
   `POST /v1/instances/cooperate-unload`. LocaLM servers on one computer use these between themselves, with credentials of
   their own.
 
-The API description (`/openapi.json`, `/docs`) is open too while LocaLM listens only on this computer. `/docs` lists all calls and
-works without the internet. You can try a call there: press **Authorize** first if LocaLM has a key. Without one, calls that manage
-LocaLM are refused.
+The API description (`/openapi.json`, `/docs`) is open too while LocaLM listens only on this computer. `/docs` lists the
+calls except a few that LocaLM uses itself, such as sign-in, and works without the internet. You can try a call there: press
+**Authorize** first if LocaLM has a key. Without one, calls that manage LocaLM are refused.
 
 Most authenticated routes also need a scope: `chat` for chat, `models:write` to load models, and so on. It is named with each
 route here. The scope `admin` includes all others. In this page, **owner** means the owner key, a key with `admin`, or the

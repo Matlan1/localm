@@ -88,6 +88,9 @@ test("the service worker never intercepts the server-state endpoints", () => {
     "/whoami must stay live: a cached instance_id breaks reconnect detection");
   assert.equal(swHandles(h, "/health"), false, "/health must stay live");
   assert.equal(swHandles(h, "/debug/stacks"), false, "/debug/* must stay live");
+  assert.equal(swHandles(h, "/openapi.json"), false,
+    "the list of API calls must stay live: it changes with the enabled plugins");
+  assert.equal(swHandles(h, "/docs/swagger-ui.js"), false, "/docs/* comes from the server");
 
   // The bypass must not have swallowed the shell. These are the near-miss
   // prefixes: a path that merely STARTS with a bypassed word is still an asset.

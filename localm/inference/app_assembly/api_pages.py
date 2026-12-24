@@ -46,10 +46,7 @@ def add_api_docs(app: FastAPI) -> None:
     headings and the key."""
     generate = app.openapi
 
-    def openapi() -> dict:
-        return app.openapi_schema or _describe(generate())
-
-    app.openapi = openapi
+    app.openapi = lambda: _describe(generate())
 
     async def docs(request: Request) -> HTMLResponse:
         root = request.scope.get("root_path", "").rstrip("/")

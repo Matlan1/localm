@@ -7,6 +7,7 @@ import re
 import pytest
 from fastapi.testclient import TestClient
 
+from localm import __version__
 from localm.inference.app_assembly.api_pages import DOCS_FILES, heading
 from localm.inference.http_server import create_app, mount_gui_surface
 
@@ -106,13 +107,9 @@ def test_the_root_of_a_network_server_is_a_page_and_not_a_dead_link(app):
     assert "LocaLM is running" in page.text
     assert f"<code>{_NETWORK}/v1</code>" in page.text
     assert "<script" not in page.text and "href=" not in page.text
+    assert __version__ not in page.text
     for path in ("/docs", "/openapi.json", *DOCS_FILES):
         assert client.get(path).status_code == 404, path
-
-
-def test_the_network_page_names_no_version(app):
-    from localm import __version__
-    assert __version__ not in _on_the_network(app).get("/").text
 
 
 def test_the_root_is_the_page_once_the_gui_was_added(app):
