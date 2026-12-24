@@ -111,7 +111,7 @@ class TestHostileOffsets:
 class TestLazyBuildsArePinned:
     def test_every_build_this_release_installs_is_a_checked_build(self):
         from localm.setup_llama import pins
-        assert {pins._PINNED_TAG, pins._MACOS_X64_TAG, pins._ROCM_TAG,
+        assert {pins._PINNED_TAG, pins._MACOS_X64_TAG, pins._HIP_LINUX_TAG, pins._ROCM_TAG,
                 pins._ROCM_BUILD} <= gguf_mod.LAZY_CHECKED_BUILDS
 
     def test_the_checked_builds_are_exactly_the_ones_whose_source_was_read(self):

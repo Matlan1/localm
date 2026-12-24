@@ -433,8 +433,9 @@ def test_offline_resolution_names_a_real_pinned_asset_for_every_backend(
     url, sha, tag = sl._resolve_backend_asset(backend)
 
     fname = url.rsplit("/", 1)[-1]
-    want = sl._MACOS_X64_TAG if (plat, arch) == ("darwin", "x64") else sl._PINNED_TAG
-    assert sl.machine_release_tag() == want
+    want = (sl._MACOS_X64_TAG if (plat, arch) == ("darwin", "x64")
+            else sl._HIP_LINUX_TAG if (plat, backend) == ("linux", "hip") else sl._PINNED_TAG)
+    assert sl.machine_release_tag(backend) == want
     assert tag == want
     assert fname in sl._PINNED_FALLBACK_SHA256, (
         f"{plat}/{backend} offline resolved to {fname!r}, which is not an asset "
@@ -450,7 +451,7 @@ def test_every_pinned_asset_belongs_to_a_pinned_tag():
 
     Enforced across every backend, not for ROCm alone, so bumping the pin
     without refreshing the digests fails here."""
-    known = {sl._PINNED_TAG, sl._MACOS_X64_TAG, sl._ROCM_TAG, sl._ROCM_CPU_TAG}
+    known = {sl._PINNED_TAG, sl._MACOS_X64_TAG, sl._HIP_LINUX_TAG, sl._ROCM_TAG, sl._ROCM_CPU_TAG}
     stale = [k for k in sl._PINNED_FALLBACK_SHA256
              # cudart bundles carry no tag in their names: upstream re-uploads
              # the same file every release, so they are legitimately tag-free.
