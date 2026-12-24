@@ -3,6 +3,7 @@
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import textwrap
@@ -61,6 +62,34 @@ def test_our_arguments_keep_kernels_out_while_the_gate_is_open(tiny):
         print(json.dumps(transformers.AutoModelForCausalLM.from_pretrained("tiny", **ours).use_kernels))
     """, tiny))
     assert used is False
+
+
+def test_a_model_with_code_in_its_own_folder_loads_with_our_arguments(tiny, tmp_path):
+    folder = tmp_path / "tiny"
+    shutil.copytree(tiny / "tiny", folder)
+    config = json.loads((folder / "config.json").read_text(encoding="utf-8"))
+    config.update(model_type="own_tiny", architectures=["OwnTiny"],
+                  auto_map={"AutoConfig": "modeling_own.OwnConfig",
+                            "AutoModelForCausalLM": "modeling_own.OwnTiny"})
+    (folder / "config.json").write_text(json.dumps(config), encoding="utf-8")
+    (folder / "modeling_own.py").write_text(textwrap.dedent("""
+        from transformers import LlamaConfig, LlamaForCausalLM
+        class OwnConfig(LlamaConfig):
+            model_type = "own_tiny"
+        class OwnTiny(LlamaForCausalLM):
+            config_class = OwnConfig
+    """), encoding="utf-8")
+    seen = json.loads(_run("""
+        import json
+        from localm.inference.backends import _hf_hub_gate, _hf_worker
+        _hf_hub_gate.close_hub_gate()
+        import torch, transformers
+        ours = _hf_worker._build_load_kwargs(transformers, {"device_map": "cpu"}, torch.float32, True)
+        model = transformers.AutoModelForCausalLM.from_pretrained("tiny", **ours)
+        out = model.generate(torch.tensor([[1, 2, 3]]), max_new_tokens=2, do_sample=False)
+        print(json.dumps([type(model).__name__, type(model).__module__.split(".")[0], out.shape[1] > 3]))
+    """, tmp_path))
+    assert seen == ["OwnTiny", "transformers_modules", True]
 
 
 def test_the_model_scan_builds_a_model_while_kernels_is_installed(tiny):
