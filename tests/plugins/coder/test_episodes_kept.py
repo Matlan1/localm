@@ -40,16 +40,18 @@ def _block(store):
 
 
 @pytest.fixture
-def no_rewrite(monkeypatch, store):
-    """The log can be added to but not replaced, as while another program has it open."""
-    real = ep_mod.write_lines
+def held(monkeypatch):
+    """The files in this set can be added to but not replaced, as while another program
+    has them open."""
+    real, paths = ep_mod.write_lines, set()
 
-    def refused(path, lines):
-        if path == store.path:
+    def write(path, lines):
+        if path in paths:
             raise PermissionError(13, "Access is denied")
         real(path, lines)
 
-    return lambda: monkeypatch.setattr(ep_mod, "write_lines", refused)
+    monkeypatch.setattr(ep_mod, "write_lines", write)
+    return paths
 
 
 def test_a_full_log_keeps_every_lesson_until_a_copy_can_be_written(store, monkeypatch):
@@ -84,27 +86,104 @@ def test_forget_keeps_the_lesson_without_a_copy(store):
     assert _lessons(store) == ["one"] and store.forget("unknown") is False
 
 
-def test_a_lesson_is_not_listed_as_dropped_while_it_is_still_in_the_log(
-        store, no_rewrite, monkeypatch):
+def test_a_lesson_is_not_listed_as_dropped_while_it_is_still_in_the_log(store, held):
     ep = store.add(_ep("one"))
-    with monkeypatch.context():
-        no_rewrite()
-        with pytest.raises(OSError):
-            store.forget(ep.id)
+    held.add(store.path)
+    with pytest.raises(OSError):
+        store.forget(ep.id)
     assert _lessons(store) == ["one"] and store.forgotten() == []
-    monkeypatch.undo()
+    held.clear()
     assert store.forget(ep.id) is True
     assert _lessons(store) == [] and [r["lesson"] for r in store.forgotten()] == ["one"]
 
 
-def test_a_new_lesson_is_saved_while_the_log_cannot_be_replaced(store, no_rewrite,
-                                                                monkeypatch):
+def test_a_new_lesson_is_saved_while_the_log_cannot_be_replaced(store, held, monkeypatch,
+                                                                caplog):
     monkeypatch.setattr(ep_mod, "_MAX_EPISODES", 1)
     store.add(_ep("one"))
-    no_rewrite()
-    store.add(_ep("two"))
+    held.add(store.path)
+    with caplog.at_level("WARNING", logger="localm"):
+        store.add(_ep("two"))
     assert _lessons(store) == ["one", "two"] and store.forgotten() == []
     assert store.last_archive_ok is False and store.last_evicted == []
+    assert "the lesson is saved" in caplog.text
+
+
+def test_a_refused_change_costs_no_dropped_lesson(store, held, monkeypatch):
+    """Also when the file of dropped lessons is full."""
+    monkeypatch.setattr(ep_mod, "_ARCHIVE_MAX", 2)
+    for text in ("a", "b"):
+        store.forget(store.add(_ep(text)).id)
+    kept = [store.add(_ep(text)) for text in ("c", "d")]
+    held.add(store.path)
+    for ep in kept:
+        with pytest.raises(OSError):
+            store.forget(ep.id)
+    assert [r["lesson"] for r in store.forgotten()] == ["a", "b"]
+    held.clear()
+    store.forget(kept[0].id)
+    assert _lessons(store) == ["d"] and "c" in [r["lesson"] for r in store.forgotten()]
+
+
+def test_a_restored_lesson_that_is_still_listed_is_live(store, held):
+    ep = store.add(_ep("one"))
+    store.forget(ep.id)
+    held.add(store.archive_path)
+    assert store.restore(ep.id).lesson == "one" and store.last_restore_archive_ok is False
+    held.clear()
+    store.restore(ep.id)
+    assert _lessons(store) == ["one"] and store.forgotten() == []
+
+
+def test_two_lessons_with_one_id_both_come_back(store):
+    store.path.parent.mkdir(parents=True)
+    jsonl.write_lines(store.path, [json.dumps({"id": "same", "task": "t", "lesson": x,
+                                               "outcome": "ok"}) for x in ("one", "two")])
+    store.forget("same")
+    store.restore("same")
+    store.restore("same")
+    assert sorted(_lessons(store)) == ["one", "two"] and store.forgotten() == []
+
+
+def test_an_unreadable_log_is_not_called_an_unreadable_file_of_dropped_lessons(
+        store, monkeypatch):
+    ep = store.add(_ep("one"))
+    store.forget(ep.id)
+    real = ep_mod.read_lines
+
+    def refused(path):
+        if path == store.path:
+            raise PermissionError(13, "Access is denied")
+        return real(path)
+
+    monkeypatch.setattr(ep_mod, "read_lines", refused)
+    assert [r["lesson"] for r in store.forgotten()] == ["one"] and store.last_forgotten_ok
+    with pytest.raises(OSError):
+        store.restore(ep.id)
+
+
+@pytest.mark.parametrize("field", ["outcome", "summary", "what_worked", "what_failed"])
+def test_lessons_that_differ_in_one_text_only_both_stay(store, field):
+    for value in ("one", "two"):
+        store.add(Episode(**{"task": "t", "lesson": "L", field: value}))
+    assert [getattr(e, field) for e in store.all()] == ["one", "two"]
+
+
+def test_a_rewrite_waits_for_a_file_that_is_refused_for_a_moment(tmp_path, monkeypatch):
+    from localm import storekit
+    file, real, refused = tmp_path / "a.jsonl", Path.replace, []
+
+    def flaky(self, target):
+        if len(refused) < 12:
+            refused.append(1)
+            raise PermissionError(13, "Access is denied")
+        return real(self, target)
+
+    monkeypatch.setattr(storekit, "_is_transient_permission_error", lambda e: True)
+    monkeypatch.setattr(storekit, "_transient_backoff", lambda attempt: None)
+    monkeypatch.setattr(Path, "replace", flaky)
+    jsonl.write_lines(file, ["one"])
+    assert jsonl.read_lines(file) == ["one"] and len(refused) == 12
 
 
 def test_a_merge_changes_nothing_without_a_copy(store):
@@ -174,6 +253,22 @@ def test_a_line_that_cannot_be_read_costs_nothing(store, which, damaged):
     store.restore(dropped.id)
     assert _lessons(store) == ["one", "three", "dropped"]
     assert file.read_bytes().replace(b"\r", b"").split(b"\n").count(damaged) == 1
+
+
+def test_a_line_that_cannot_be_read_survives_the_limit_and_a_merge(store, monkeypatch,
+                                                                  caplog):
+    store.path.parent.mkdir(parents=True)
+    store.path.write_bytes(b"not json at all\n{\"task\": \"t\", \"ts\": \"yesterday\"}\n")
+    monkeypatch.setattr(ep_mod, "_MAX_EPISODES", 2)
+    with caplog.at_level("WARNING", logger="localm"):
+        for text in ("other", "retry with exponential backoff",
+                     "retry using exponential backoff"):
+            store.add(_ep(text))
+    assert len(_lessons(store)) == 2 and "2 line(s)" in caplog.text
+    assert consolidate(store, complete=lambda p: MERGED)["merged"] == 1
+    assert _lessons(store) == ["both"]
+    lines = jsonl.read_lines(store.path)
+    assert "not json at all" in lines and any("yesterday" in ln for ln in lines)
 
 
 def test_fields_of_a_newer_version_survive_every_step(store):

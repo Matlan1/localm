@@ -149,6 +149,7 @@ class Episode:
         known = set(cls.__dataclass_fields__)        # type: ignore[attr-defined]
         ep = cls(**{k: v for k, v in data.items() if k in known})
         ep.extra = {k: v for k, v in data.items() if k not in known}
+        ep.ts, ep.merged = float(ep.ts or 0), int(ep.merged or 0)
         if not ep.id:
             # A record stored before ids existed still needs one. The derivation is
             # pure content, so the same record always resolves to the same id
@@ -179,11 +180,11 @@ def _derive_id(ep: Episode) -> str:
     return hashlib.sha1(raw.encode("utf-8", "surrogatepass")).hexdigest()[:12]
 
 
-def _words(ep: Episode) -> tuple:
-    """What two episodes must have in common to be the same one: every text, word
-    for word. Only the spacing may differ."""
-    return tuple(" ".join(str(v or "").split()) for v in (
-        ep.task, ep.outcome, ep.summary, ep.what_worked, ep.what_failed, ep.lesson))
+def _words(fields: dict) -> tuple:
+    """What two episodes, given as their *fields*, must have in common to be the same
+    one: every text, word for word. Only the spacing may differ."""
+    return tuple(" ".join(str(fields.get(k) or "").split()) for k in (
+        "task", "outcome", "summary", "what_worked", "what_failed", "lesson"))
 
 
 def _whole(text: str) -> str:
@@ -353,9 +354,9 @@ class EpisodeStore:
 
     def _archive(self, episodes: list, reason: str) -> None:
         """Append *episodes* to the ``.forgotten.jsonl`` sidecar BEFORE they leave the
-        live log. One whose copy is already there is not added again. Past
-        ``_ARCHIVE_MAX`` lines the oldest ones go. Raises OSError, with nothing
-        archived, when the copies cannot be written: the episodes have to stay."""
+        live log. One whose copy is already there is not added again. Raises OSError,
+        with nothing archived, when the copies cannot be written: the episodes have to
+        stay."""
         if not episodes:
             return
         af = self.archive_path
@@ -365,16 +366,20 @@ class EpisodeStore:
         now = time.time()
         new = [_line({**e.to_dict(), "forgotten_at": now, "reason": reason})
                for e in episodes if repr((e.id, e.ts)) not in have]
-        af.parent.mkdir(parents=True, exist_ok=True)
         append_lines(af, new)
-        lines += new
-        if len(lines) > _ARCHIVE_MAX:
-            try:
-                write_lines(af, lines[-max(_ARCHIVE_MAX, len(new)):])
-            except OSError as e:
-                from localm.debuglog import logger
-                logger.debug("episodic memory: %s could not be cut to its limit now "
-                             "(%s); the next copy tries again", af.name, e)
+
+    def _rewrite(self, lines: list) -> None:
+        """Replace the log with *lines*. Only then the archive loses its oldest lines
+        past ``_ARCHIVE_MAX``, so a refused change costs no dropped episode."""
+        write_lines(self._file, lines)
+        try:
+            kept = read_lines(self.archive_path)
+            if len(kept) > _ARCHIVE_MAX:
+                write_lines(self.archive_path, kept[-_ARCHIVE_MAX:])
+        except OSError as e:
+            from localm.debuglog import logger
+            logger.debug("episodic memory: %s could not be cut to its limit now (%s); "
+                         "the next change tries again", self.archive_path.name, e)
 
     def forgotten(self) -> list:
         """Everything this store has dropped, oldest first, as raw dicts carrying
@@ -392,7 +397,6 @@ class EpisodeStore:
             return []
         try:
             lines = read_lines(af)
-            live = {repr((e.id, e.ts)) for e in self.all()}
         except OSError as e:
             # ABSENT and UNREADABLE are different: warn and flag rather than
             # returning an empty list as if nothing had been archived.
@@ -406,6 +410,10 @@ class EpisodeStore:
             from localm.debuglog import logger
             logger.warning("episodic memory: %d line(s) of %s cannot be read; they are "
                            "kept as they are", len(lines) - len(rows), af.name)
+        try:
+            live = {repr((e.id, e.ts)) for e in self.all()}
+        except OSError:
+            return rows
         return [r for r in rows if repr((r.get("id"), r.get("ts"))) not in live]
 
     def add(self, ep: Episode, *, dedup: bool = True) -> Episode:
@@ -433,12 +441,12 @@ class EpisodeStore:
         # The caller's object gets the text and the id as they are stored.
         vars(ep).update(vars(Episode.from_dict(_record(_line(ep.to_dict())) or {})))
 
-        words = _words(ep)
+        words = _words(vars(ep))
         merged = [e for _line_, e in rows
-                  if dedup and e is not None and _words(e) == words]
+                  if dedup and e is not None and _words(vars(e)) == words]
         for d in merged:
             ep.files += [p for p in (d.files or []) if p not in ep.files]
-            ep.merged += 1 + max(0, d.merged)
+            ep.merged = max(ep.merged, 1 + d.merged)
 
         taken = {e.id for _line_, e in rows if e is not None}
         if ep.id in taken:                      # same content AND timestamp; keep ids unique
@@ -466,7 +474,7 @@ class EpisodeStore:
             try:
                 self._archive(merged, "merged")
                 self._archive(evicted, "cap")
-                write_lines(self._file, [ln for ln, e in rows if id(e) not in gone])
+                self._rewrite([ln for ln, e in rows if id(e) not in gone])
             except OSError as e:
                 logger.warning("episodic memory: the lesson is saved, but %d older "
                                "episode(s) could not be archived and taken out of the "
@@ -491,8 +499,7 @@ class EpisodeStore:
             if not gone:
                 return False
             self._archive(gone, "forget")
-            write_lines(self._file, [ln for ln, e in rows
-                                     if e is None or e.id != episode_id])
+            self._rewrite([ln for ln, e in rows if e is None or e.id != episode_id])
             return True
 
     def restore(self, episode_id: str) -> Optional[Episode]:
@@ -511,11 +518,9 @@ class EpisodeStore:
             hit = next((r for r in reversed(rows) if r.get("id") == episode_id), None)
             if hit is None:
                 return None
-            # Exactly which archive entries this restore supersedes, pinned by
-            # (id, forgotten_at) rather than by id alone.
-            superseded = {(r.get("id"), r.get("forgotten_at")) for r in rows
-                          if r.get("id") == episode_id}
-            ep = next((e for e in self.all() if e.id == episode_id), None)
+            # An id alone can stand for two different episodes.
+            back = (episode_id, _words(hit))
+            ep = next((e for e in self.all() if (e.id, _words(vars(e))) == back), None)
             if ep is None:
                 ep = Episode.from_dict({k: v for k, v in hit.items()
                                         if k not in ("forgotten_at", "reason")})
@@ -533,11 +538,8 @@ class EpisodeStore:
                     "restore of the same id reconciles it", episode_id, e, episode_id)
                 self.last_restore_archive_ok = False
                 return ep
-            keep = []
-            for ln in lines:
-                r = _record(ln)
-                if r is None or (r.get("id"), r.get("forgotten_at")) not in superseded:
-                    keep.append(ln)
+            keep = [ln for ln in lines if (r := _record(ln)) is None
+                    or (r.get("id"), _words(r)) != back]
             try:
                 write_lines(self.archive_path, keep)
             except OSError as e:
@@ -808,7 +810,7 @@ def consolidate(store: EpisodeStore, *, complete: Callable[[str], str],
             rows.append((_line(m.to_dict()), m))
         # keep the log a timeline
         rows.sort(key=lambda r: (r[1].ts or 0.0) if r[1] is not None else 0.0)
-        write_lines(store._file, [ln for ln, _e in rows])
+        store._rewrite([ln for ln, _e in rows])
         out.update(merged=len(ready), replaced=len(inputs), archived=len(inputs))
     return out
 

@@ -925,7 +925,7 @@ def _run_episode_consolidation(work_dir: Path, backend) -> None:
                "(restore any with --restore-episode)."
                % (rep["groups"], rep["replaced"], rep["merged"], rep["archived"]))
     if rep.get("skipped"):
-        click.echo("%d group(s) left untouched (the model returned no usable merge)."
+        click.echo("%d group(s) left untouched (no usable merge)."
                    % rep["skipped"])
 
 

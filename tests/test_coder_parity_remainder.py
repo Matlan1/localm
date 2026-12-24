@@ -247,6 +247,24 @@ def test_forget_changes_nothing_when_the_copy_cannot_be_written(tmp_path, monkey
         assert [e.id for e in store.all()] == [ep.id]
 
 
+@pytest.mark.parametrize("route, name", [("x/restore", "restore"),
+                                         ("consolidate", "consolidate")])
+def test_restore_and_merge_say_when_nothing_could_be_written(tmp_path, monkeypatch, route,
+                                                             name):
+    app, proj, owner = _owner(tmp_path, monkeypatch)
+    from localm.plugins.coder import episodes as _eps
+
+    def refused(*a, **kw):
+        raise PermissionError(13, "Access is denied")
+
+    monkeypatch.setattr(_eps.EpisodeStore if name == "restore" else _eps, name, refused)
+    app.state.self_url, app.state.active_model = "http://127.0.0.1:9", lambda: "m"
+    with TestClient(app) as client:
+        r = client.post(f"/api/coder/episodes/{route}", headers=owner,
+                        json={"cwd": str(proj)})
+        assert r.status_code == 503 and r.json()["detail"] == _eps.NOT_WRITTEN
+
+
 def test_forget_and_restore_404_on_an_unknown_id(tmp_path, monkeypatch):
     app, proj, owner = _owner(tmp_path, monkeypatch)
     with TestClient(app) as client:
