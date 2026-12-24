@@ -389,7 +389,7 @@ def _said_not_started(call: RunnerCall, code: str, text: str) -> bool:
     return any(re.search(pattern, text, re.MULTILINE) for pattern in (
         rf"^(?!\w*Error\b).*: No module named {program}\s*$",
         rf"^(?:error: )?Failed to spawn: `{program}`", rf"^Command not found: {program}\s*$",
-        rf"^(?:\S+: )?(?:line \d+: )?{named}: (?:command )?not found\s*$",
+        rf"^(?:\S+: )?(?:(?:line )?\d+: )?{named}: (?:command )?not found\s*$",
         rf"^'\"?{named}\"?' is not recognized as an internal or external command",
         rf"^{named} ?: [\s\S]{{0,2000}}?(?:PSSecurityException|CommandNotFoundException)",
         rf"^{named}: (?:The term '{named}' is not recognized|File .* cannot be loaded)",

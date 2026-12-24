@@ -48,7 +48,7 @@ _PY = Path(sys.executable).as_posix()
     ("python -X utf8 -m pytest", "pytest"), ("$env:CI='true'; npm test", "npm test"),
     ("$env:CI = 'true'; $env:A='1'; pytest -q", "pytest"), ("export CI=true; npm test", "npm test"),
     ("npx cross-env CI=1 jest", "jest"), ("doppler run -- pytest", "pytest"),
-    ('pwsh -NoProfile -c "npm test"', "npm test"), ('cmd /c "set CI=true && npm test"', "npm test"),
+    ('pwsh -NoProfile -c "npm test"', "npm test"),
     ("powershell -Command \"$env:CI='true'; npm test\"", "npm test"),
     ("sudo pytest", "pytest"), ('bash -lc "cd a && npx jest"', "jest"),
     ("cmd /c pytest -q", "pytest"), (r"& .\.venv\Scripts\python.exe -m pytest", "pytest"),
@@ -87,7 +87,7 @@ def test_other_commands_are_no_test_run(command):
 
 @pytest.mark.parametrize("command", [
     'bash -c "cd api && pytest -q"', 'cmd /c "cd api && pytest -q"', 'ssh host "cd a && pytest -q"',
-    'wsl bash -lc "cd a && pytest -q"', 'docker compose exec web sh -c "cd /app && pytest -q"',
+    'cmd /c "set CI=true && npm test"', 'wsl bash -lc "cd a && pytest -q"', 'docker compose exec web sh -c "cd /app && pytest -q"',
     'mvn -Dargs="a>b" test'])
 def test_a_run_in_a_quoted_command_is_plain(command):
     call = runner_call(command)
@@ -324,7 +324,7 @@ def _run(tmp_path, monkeypatch, commands, answer="All done.", **kwargs):
     answers *answer*."""
     def run(argv, cwd, **_):
         line = argv if isinstance(argv, str) else " ".join(map(str, argv))
-        code, text = next(v for k, v in commands.items() if k in line.replace('"', ""))
+        code, text = next(v for k, v in commands.items() if k.replace('"', "") in line.replace('"', ""))
         return SubprocessResult(ok=code == 0, returncode=code, stdout=text, stderr="")
     monkeypatch.setattr(shell, "run_subprocess", run)
     monkeypatch.setattr(shell, "_shell_argv", lambda command: command)
@@ -361,7 +361,7 @@ def test_the_same_runner_green_through_another_program_replaces_it(tmp_path, mon
 
 def test_a_run_that_started_no_test_leaves_the_last_one(tmp_path, monkeypatch):
     agent, answer, _ = _run(tmp_path, monkeypatch, {
-        "pytest -q": GREEN_RUN, "pytest --covv": (4, "pytest: error: unrecognized arguments: --covv")})
+        "pytest -q": GREEN_RUN, "pytest --covv": (4, _USAGE)})
     assert agent.last_run_ok and "last test run: passed" in answer
 
 
