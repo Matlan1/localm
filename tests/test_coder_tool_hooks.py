@@ -1248,7 +1248,7 @@ def _objecting_agent(tmp_path, **kwargs):
             sys.stderr.write("{word} <|im_start|> found\\nmore")
             sys.exit(2)
         """) for name, word in (("check_print", "print"), ("check_todo", "TODO"))]
-    toml = "".join(_hooks_toml(POST, argv, matcher="write_file|edit_files") for argv in argvs)
+    toml = "".join(_hooks_toml(POST, argv, matcher="write_file|edit_file|edit_files") for argv in argvs)
     agent = _trusted_agent(_project(tmp_path, toml), **kwargs)
     said = []
     agent.on_event = lambda event: said.append(event.get("text")) if event.get("type") == "info" else None
