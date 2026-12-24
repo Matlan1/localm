@@ -1,0 +1,534 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""scripts/check_hygiene.py --push and the pre-push hook --install-hook writes.
+
+Every test works in a small repository of its own that holds a copy of the script. The
+measure for --push is the run without options in a folder that equals the uploaded commit:
+both must name the same problems whenever origin/master is clean.
+"""
+
+import importlib.util
+import json
+import os
+import random
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "check_hygiene.py"
+DASH = chr(0x2014)
+TOKEN = "ghp_" + "a1B2" * 6
+ZERO = "0" * 40
+
+ROUTES = '''
+from localm.core import value
+
+
+def _extra():
+    return {"left": 1}
+
+
+@router.get("/v1/size")
+def size():
+    return {"width": value, "height": 2}
+
+
+@router.get("/v1/more")
+def more():
+    return {"top": 1, **_extra()}
+'''
+ROUTE_TEST = '''
+def test_size(client):
+    body = client.get("/v1/size").json()
+    assert body["width"] and body["height"]
+'''
+TREE = {
+    ".gitignore": "ghost.py\nscripts/check_manifest.py\n__pycache__/\n",
+    "VERSION": "1.1.0\n",
+    "CHANGELOG.md": "# Changelog\n\n## [Unreleased]\n- draft\n\n## [1.0.0] - 2026-01-01\n### Added\n- first\n- second\n",
+    "README.md": "Text.\n",
+    "docs/layering.toml": "".join(
+        f'[[tier]]\nname = "{name}"\nrole = "r"\nunits = {json.dumps(units)}\n' for name, units in
+        (("top", ["app"]), ("middle", ["core", "plugins", "voice"]), ("low", ["util", "debuglog"]))),
+    ".github/hygiene-import-baseline.json": json.dumps(
+        {"deferred_up_imports": {"util -> core": 1},
+         "builtin_plugin_imports": {"localm/app/start.py -> chat": 1}}),
+    "localm/__init__.py": "name = 1\n",
+    "localm/app/__init__.py": "",
+    "localm/app/start.py": "from localm.core import value\nimport localm.plugins.builtin.chat\n",
+    "localm/app/routes.py": ROUTES,
+    "localm/core/__init__.py": "from localm.util import low\nvalue = 1\n",
+    "localm/util.py": "low = 1\n\n\ndef late():\n    from localm.core import value\n    return value\n",
+    "localm/debuglog.py": "import logging\n",
+    "localm/voice.py": "def say():\n    return 1\n",
+    "localm/plugins/__init__.py": "",
+    "localm/plugins/builtin/chat/__init__.py": "chat = 1\n",
+    "localm/plugins/coder/pycheck.py": 'def run(exe, code):\n    return [exe, "-c", code]\n',
+    "localm/plugins/gui/static/sw.js": 'const CACHE = "x";\nconst SHELL = [ "/app/main.js" ];\n',
+    "localm/plugins/gui/static/app/main.js": "export {};\n",
+    "tests/test_routes.py": ROUTE_TEST,
+    "tests/test_files.py": "def test_small(tmp_path):\n    (tmp_path / 'a').write_bytes(b'x' * 10)\n",
+}
+
+
+class Repo:
+    def __init__(self, path: Path):
+        self.path = path
+        path.mkdir(parents=True)
+        self.git("init", "-q", "-b", "master")
+        for key, value in (("user.email", "t@example.invalid"), ("user.name", "t"),
+                           ("core.autocrlf", "false"), ("commit.gpgsign", "false"),
+                           ("core.hooksPath", str(path / ".git" / "hooks"))):
+            self.git("config", key, value)
+        self.write(TREE)
+        self.write({"scripts/check_hygiene.py": SCRIPT.read_text(encoding="utf-8")})
+        self.publish(self.commit("base"))
+        spec = importlib.util.spec_from_file_location("ch_push", path / "scripts/check_hygiene.py")
+        self.ch = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.ch)
+        self.git("switch", "-qc", "work")
+
+    def git(self, *args: str, ok: bool = True) -> str:
+        r = subprocess.run(["git", *args], cwd=self.path, capture_output=True, encoding="utf-8")
+        assert not ok or r.returncode == 0, r.stderr
+        return r.stdout.strip()
+
+    def write(self, files: dict) -> None:
+        """Write each text; None deletes the file."""
+        for rel, text in files.items():
+            path = self.path / rel
+            if text is None:
+                path.unlink()
+            else:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(text if isinstance(text, bytes) else text.encode())
+
+    def commit(self, message: str = "x") -> str:
+        self.git("add", "-A")
+        self.git("commit", "-q", "--no-verify", "--allow-empty", "-m", message)
+        return self.git("rev-parse", "HEAD")
+
+    def publish(self, commit: str) -> None:
+        self.git("update-ref", "refs/remotes/origin/master", commit)
+
+    def upload(self, capsys, commit: str | None = None) -> tuple[int, list[str], str]:
+        """(exit code, problems, everything on stderr) of --push for *commit*, HEAD without one."""
+        lines = f"refs/heads/work {commit or self.git('rev-parse', 'HEAD')} refs/heads/work {ZERO}\n"
+        return self._problems(capsys, lambda: self.ch._check_upload(lines, 1, False))
+
+    def everything(self, capsys) -> tuple[int, list[str], str]:
+        """The same for a run without options over the folder."""
+        self.ch._BASELINE_REF_CACHE.clear()
+        return self._problems(capsys, lambda: self.ch.main([]))
+
+    @staticmethod
+    def _problems(capsys, run) -> tuple[int, list[str], str]:
+        capsys.readouterr()
+        code = run()
+        err = capsys.readouterr().err
+        _, failed, listed = err.partition("Hygiene check FAILED:\n\n")
+        found = re.split(r"\n(?=  \S)", listed.rpartition("\n\n")[0]) if failed else []
+        return code, sorted(found), err
+
+
+@pytest.fixture
+def repo(tmp_path):
+    return Repo(tmp_path / "r")
+
+
+def edited(rel: str, old: str, new: str) -> dict:
+    assert old in TREE[rel]
+    return {rel: TREE[rel].replace(old, new)}
+
+
+MISTAKES = {
+    "dash": {"README.md": f"a {DASH} b\n"},
+    "dash in a new file": {"docs/new.md": f"a {DASH} b\n"},
+    "secret": {"README.md": f"key {TOKEN}\n"},
+    "absolute path": {"localm/util.py": TREE["localm/util.py"] + 'home = "/home/someone/x"\n'},  # hygiene-ok
+    "internal file": {"AGENTS.md": "x\n"},
+    "published changelog line gone": edited("CHANGELOG.md", "- second\n", ""),
+    "single-resource call": {"localm/core/gpu.py": "from localm.discover import vram_info\nvram_info()\n"},
+    "large test write": {"tests/test_files.py": "def test_big(fh):\n    fh.truncate(9_000_000_000)\n"},
+    "page not precached": {"localm/plugins/gui/static/app/other.js": "export {};\n"},
+    "precached page deleted": {"localm/plugins/gui/static/app/main.js": None},
+    "service worker deleted": {"localm/plugins/gui/static/sw.js": None},
+    "import circle": {"localm/util.py": "import localm.core\n"},
+    "import between peers": {"localm/voice.py": "import localm.core\n"},
+    "unit without a tier": {"localm/fresh.py": "x = 1\n"},
+    "tier without its unit": {"localm/voice.py": None},
+    "map changed": {"docs/layering.toml": TREE["docs/layering.toml"].replace('"voice"', '"voices"')},
+    "late import upwards": edited("localm/util.py", "return value", "import localm.app\n    return value"),
+    "late import gone, count kept": edited("localm/util.py", "    from localm.core import value\n", ""),
+    "count changed alone": edited(".github/hygiene-import-baseline.json", '"util -> core": 1', '"util -> core": 2'),
+    "plugin imported from outside": {"localm/core/more.py": "import localm.plugins.builtin.chat\n"},
+    "print in a child process": {"localm/voice.py": "def say():\n    console.print(1)\n"},
+    "test reads a field that is not there": edited("tests/test_routes.py", '"height"]', '"depth"]'),
+    "field taken from a route": edited("localm/app/routes.py", ', "height": 2', ""),
+    "relative barrier import": {"localm/core/reg.py": "from ..config import load_registry\nload_registry()\n"},
+    "python start without -P": {"localm/core/run.py": 'def go(python):\n    return [python, "-m", "pip"]\n'},
+    "pinned python start gone": {"localm/plugins/coder/pycheck.py": "x = 1\n"},
+    "file that does not parse": {"localm/core/bad.py": "def (:\n"},
+    "imports break off": {"localm/core/__init__.py": "from localm.util import (\n"},
+}
+
+
+@pytest.mark.parametrize("name", MISTAKES)
+def test_a_mistake_is_refused_with_the_line_of_the_full_check(repo, capsys, name):
+    repo.write(MISTAKES[name])
+    repo.commit()
+    code, found, err = repo.upload(capsys)
+    assert code == 1 and found
+    assert "whole tree" not in err
+    assert found == repo.everything(capsys)[1]
+
+
+HARMLESS = [
+    {"README.md": "Other text.\n"},
+    {"localm/core/__init__.py": "from localm.util import late, low\nvalue = 2\n"},
+    {"localm/core/part.py": "from localm.util import low\n"},
+    {"tests/test_files.py": None},
+    {"tests/test_more.py": ROUTE_TEST.replace('"height"', '"width"')},
+    {"localm/app/routes.py": ROUTES.replace('"top": 1', '"top": 1, "new": 2')},
+    {"localm/app/routes.py": ROUTES.replace("value, ", "value,\n            ")},
+    {"CHANGELOG.md": TREE["CHANGELOG.md"].replace("- draft", "- draft\n- another")},
+    {"docs/latin.txt": b"caf\xe9\r\n"},
+    {"docs/caf\u00e9.md": "x\r\ny\r\n"},
+    edited("localm/plugins/gui/static/sw.js", '"/app/main.js"', '"/app/main.js", "/app/two.js"')
+    | {"localm/plugins/gui/static/app/two.js": ""},
+]
+MOVES = [("localm/voice.py", "localm/core/voice.py"), ("localm/app/routes.py", "localm/core/routes.py"),
+         ("tests/test_routes.py", "tests/sub/test_routes.py"), ("README.md", "docs/README.md")]
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_random_changes_get_the_verdict_of_the_full_check(repo, capsys, seed):
+    pick = random.Random(seed)
+    refused = 0
+    for step in range(8):
+        repo.git("switch", "-qC", "work", "origin/master")
+        mistakes = list(MISTAKES.values()) if step % 2 else []
+        for part in range(pick.randint(1, 3)):
+            for change in pick.sample(HARMLESS, 2) + pick.sample(mistakes, min(len(mistakes), 1)):
+                repo.write({rel: text for rel, text in change.items()
+                            if text is not None or (repo.path / rel).exists()})
+            old, new = pick.choice(MOVES)
+            if pick.random() < 0.4 and (repo.path / old).exists():
+                repo.write({new: (repo.path / old).read_bytes(), old: None})
+            repo.commit(f"part {part}")
+        if pick.random() < 0.5:
+            work = repo.git("rev-parse", "HEAD")
+            repo.git("switch", "-qC", "side", "origin/master")
+            repo.write({"docs/side.md": f"{step}\n", "localm/core/side.py": "from localm.util import low\n"})
+            repo.publish(repo.commit("master goes on"))
+            repo.git("switch", "-q", "work")
+            repo.git("merge", "-q", "--no-verify", "-m", "m", "origin/master")
+            assert repo.git("rev-parse", "HEAD") != work
+        code, found, err = repo.upload(capsys)
+        full = repo.everything(capsys)
+        assert "whole tree" not in err
+        assert [f for f in found if not f.startswith("  commit ")] == full[1]
+        assert code == 1 if full[0] else all(f.startswith("  commit ") for f in found)
+        refused += full[0]
+    assert 0 < refused < 8, refused
+
+
+def calls(repo, monkeypatch) -> dict:
+    seen = {}
+    for name in repo.ch._CHECK_ORDER:
+        real = getattr(repo.ch, name)
+        monkeypatch.setattr(repo.ch, name, lambda *a, name=name, real=real: seen.update({name: a}) or real(*a))
+    return seen
+
+
+def test_only_what_changed_is_looked_at(repo, capsys, monkeypatch):
+    seen = calls(repo, monkeypatch)
+    repo.write({"README.md": "Other.\n", "localm/voice.py": "def say():\n    return 2\n"})
+    repo.commit()
+    assert repo.upload(capsys)[0] == 0
+    ran = {name for name in seen if "import_cycle" in name or "import_dir" in name or "baseline" in name
+           or "response" in name}
+    assert not ran
+    assert {p.name for p in seen["_scan_all"][0]} == {"README.md", "voice.py"}
+
+
+def test_a_changed_test_is_judged_alone_while_the_routes_stay(repo, capsys, monkeypatch):
+    repo.write({"tests/test_two.py": ROUTE_TEST})
+    repo.publish(repo.commit("two tests"))
+    seen = calls(repo, monkeypatch)
+    repo.write({"tests/test_two.py": ROUTE_TEST + "\n"})
+    repo.commit()
+    assert repo.upload(capsys)[0] == 0
+    judged = {p.name for p in seen["_response_key_violations"][0]}
+    assert "test_two.py" in judged and "routes.py" in judged and "test_routes.py" not in judged
+
+
+def test_every_check_says_what_it_runs_on_at_an_upload(repo):
+    assert set(repo.ch._AT_UPLOAD) == set(repo.ch._CHECK_ORDER)
+    assert set(repo.ch._AT_UPLOAD.values()) == {"files", "always", "child", "imports", "routes"}
+
+
+def test_an_unchanged_test_is_refused_when_a_route_changes_its_helper(repo, capsys):
+    reader = ('def test_more(client, monkeypatch):\n    monkeypatch.setattr("localm.app.routes._extra", 1)\n'
+              '    assert client.get("/v1/more").json()["right"]\n')
+    repo.write({"tests/test_more.py": reader})
+    repo.publish(repo.commit("reads a key a patched helper gives"))
+    assert repo.everything(capsys)[0] == 0
+    repo.write(edited("localm/app/routes.py", "**_extra()", '"left": 1'))
+    repo.commit()
+    code, found, _ = repo.upload(capsys)
+    assert code == 1 and "'right'" in found[0] and found == repo.everything(capsys)[1]
+
+
+def test_an_unchanged_test_is_refused_when_one_of_two_matching_routes_goes(repo, capsys):
+    second = '\n\n@router.get("/v1/{name}")\ndef named(name):\n    return {"depth": 1}\n'
+    repo.write({"localm/app/named.py": second,
+                "tests/test_named.py": 'def test_n(client):\n    assert client.get("/v1/size").json()["depth"]\n'})
+    repo.publish(repo.commit("two routes for one path"))
+    assert repo.everything(capsys)[0] == 0
+    repo.write({"localm/app/named.py": None})
+    repo.commit()
+    code, found, _ = repo.upload(capsys)
+    assert code == 1 and "'depth'" in found[0] and found == repo.everything(capsys)[1]
+
+
+def test_a_module_that_was_not_added_is_refused_where_it_is_imported(repo, capsys):
+    repo.write({"localm/ghost.py": "x = 1\n", "localm/core/more.py": "from localm import ghost\n"})
+    repo.commit()
+    assert "localm/ghost.py" not in repo.git("ls-files")
+    code, found, _ = repo.upload(capsys)
+    assert code == 1 and "ghost" in found[0] and found == repo.everything(capsys)[1]
+
+
+def test_a_changelog_line_lost_against_a_newer_master_is_refused(repo, capsys):
+    before = repo.git("rev-parse", "HEAD")
+    release = TREE["CHANGELOG.md"].replace("## [1.0.0]", "## [1.0.5] - 2026-02-02\n- fifth\n\n## [1.0.0]")
+    repo.write({"CHANGELOG.md": release})
+    repo.publish(repo.commit("release"))
+    repo.write({"CHANGELOG.md": TREE["CHANGELOG.md"]})
+    repo.commit("the branch's own copy")
+    code, found, _ = repo.upload(capsys)
+    assert code == 1 and "fifth" in found[0]
+    assert repo.upload(capsys, before)[0] == 0
+
+
+def test_a_wrong_count_on_master_does_not_refuse_its_repair(repo, capsys):
+    baseline = ".github/hygiene-import-baseline.json"
+    repo.write(edited(baseline, '"util -> core": 1', '"util -> core": 2'))
+    repo.publish(repo.commit("wrong"))
+    repo.write({baseline: TREE[baseline]})
+    repo.commit("right")
+    assert repo.upload(capsys)[0] == 0
+
+
+@pytest.mark.parametrize("rel,text,named", [
+    ("README.md", f"key {TOKEN}\n", "README.md:1: disclosure"),
+    ("docs/new.md", f"x\nkey {TOKEN}\n", "docs/new.md:2: disclosure"),
+    ("AGENTS.md", "x\n", "AGENTS.md: internal file"),
+    ("scripts/codeql/a.txt", "x\n", "scripts/codeql/a.txt: internal file"),
+])
+def test_what_a_later_commit_takes_out_again_is_refused(repo, capsys, rel, text, named):
+    repo.write({rel: text})
+    bad = repo.commit("in")
+    repo.write({rel: TREE.get(rel)})
+    repo.commit("out")
+    assert repo.everything(capsys)[0] == 0
+    code, found, _ = repo.upload(capsys)
+    assert code == 1 and len(found) == 1 and f"commit {bad[:9]}: {named}" in found[0]
+    repo.git("update-ref", "refs/remotes/origin/work", bad)
+    assert repo.upload(capsys)[0] == 0
+
+
+def test_a_secret_that_only_a_merge_brought_in_is_refused(repo, capsys):
+    repo.write({"README.md": "ours\n"})
+    repo.commit()
+    repo.git("switch", "-qc", "side", "origin/master")
+    repo.write({"README.md": "theirs\n"})
+    repo.commit()
+    repo.git("switch", "-q", "work")
+    repo.git("merge", "side", ok=False)
+    repo.write({"README.md": f"{TOKEN}\n"})
+    merge = repo.commit("solved")
+    repo.write({"README.md": "clean\n"})
+    repo.commit()
+    code, found, _ = repo.upload(capsys)
+    assert code == 1 and len(found) == 1 and f"commit {merge[:9]}: README.md:1: disclosure" in found[0]
+
+
+def test_the_commit_counts_and_not_the_folder(repo, capsys):
+    clean = repo.git("rev-parse", "HEAD")
+    repo.write({"README.md": f"{DASH}\n", "localm/voice.py": "import localm.core\n",
+                "localm/plugins/gui/static/app/loose.js": ""})
+    assert repo.upload(capsys)[0] == 0
+    repo.commit()
+    repo.write({"README.md": "Text.\n", "localm/voice.py": TREE["localm/voice.py"],
+                "localm/plugins/gui/static/app/loose.js": None})
+    assert len(repo.upload(capsys)[1]) == 3
+    repo.git("checkout", "-q", "-f", clean)
+    assert len(repo.upload(capsys, "work")[1]) == 3
+
+
+def test_the_release_manifest_is_judged_by_the_commit(repo, capsys):
+    repo.write({"scripts/check_manifest.py":
+                "tracked_files = _read_member = lambda repo: 1 / 0\n"
+                "def check_manifest():\n"
+                "    read = _read_member(None)\n"
+                "    return [f'{n}: {read(n).strip()}' for n in tracked_files(None) if n.endswith('loose.md')]\n"})
+    repo.write({"loose.md": "committed\n"})
+    repo.commit()
+    repo.write({"loose.md": "folder\n"})
+    sys.modules.pop("check_manifest", None)
+    try:
+        code, found, _ = repo.upload(capsys)
+        assert code == 1 and found == ["  loose.md: committed"]
+        with pytest.raises(ZeroDivisionError):
+            sys.modules["check_manifest"].tracked_files(None)
+    finally:
+        sys.modules.pop("check_manifest", None)
+        sys.path.remove(str(repo.path / "scripts"))
+
+
+@pytest.mark.parametrize("why", ["script changed", "running script is another", "no origin/master"])
+def test_everything_is_checked_when_there_is_nothing_to_compare_with(repo, capsys, why):
+    repo.write({"README.md": f"{DASH}\n"})
+    repo.publish(repo.commit("a mistake that is on master already"))
+    repo.write({"docs/new.md": "x\n"})
+    script = repo.path / "scripts" / "check_hygiene.py"
+    if why == "script changed":
+        script.write_bytes(script.read_bytes() + b"# more\n")
+    repo.commit()
+    if why == "running script is another":
+        script.write_bytes(script.read_bytes() + b"# more\n")
+    if why == "no origin/master":
+        repo.git("update-ref", "-d", "refs/remotes/origin/master")
+    code, found, err = repo.upload(capsys)
+    assert code == 1 and "whole tree" in err and "README.md:1" in found[0]
+
+
+def test_the_whole_tree_of_a_commit_is_checked_in_workers_too(repo, capsys):
+    repo.write({"README.md": f"{DASH}\n"})
+    commit = repo.commit()
+    repo.write({"README.md": "Text.\n"})
+    repo.git("update-ref", "-d", "refs/remotes/origin/master")
+    r = subprocess.run([sys.executable, "scripts/check_hygiene.py", "--push", "--jobs", "2"], cwd=repo.path,
+                       input=f"refs/heads/work {commit} refs/heads/work {ZERO}\n",
+                       capture_output=True, encoding="utf-8")
+    assert r.returncode == 1 and "README.md:1: em-dash" in r.stderr and "1 hygiene issue(s)" in r.stderr
+
+
+def test_other_line_ends_of_the_script_on_disk_change_nothing(repo, capsys):
+    repo.git("config", "core.autocrlf", "true")
+    script = repo.path / "scripts" / "check_hygiene.py"
+    script.write_bytes(script.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+    repo.write({"README.md": "Other.\n"})
+    repo.commit()
+    code, _, err = repo.upload(capsys)
+    assert code == 0 and "whole tree" not in err
+
+
+def test_an_upload_git_cannot_answer_for_is_refused(repo, capsys):
+    code, _, err = repo.upload(capsys, "1" * 40)
+    assert code == 1 and "could not check" in err
+    repo.write({"README.md": "Other.\n"})
+    commit = repo.commit()
+    blob = repo.git("rev-parse", "HEAD:README.md")
+    lost = repo.path / ".git" / "objects" / blob[:2] / blob[2:]
+    lost.chmod(0o600)
+    lost.unlink()
+    code, _, err = repo.upload(capsys, commit)
+    assert code == 1 and "passed" not in err
+
+
+def test_nothing_to_upload_and_deletions_need_no_check(repo, capsys):
+    assert repo.ch._check_upload("", 1, False) == 0
+    assert repo.ch._check_upload(f"(delete) {ZERO} refs/heads/x {'1' * 40}\n", 1, False) == 0
+    assert "passed" not in capsys.readouterr().out
+
+
+# ---- the hook --------------------------------------------------------------
+
+def installed(repo: Repo) -> Path:
+    """The repository with the hook, an interpreter for it and an empty origin."""
+    python = repo.path / ".venv" / "bin" / "python"
+    python.parent.mkdir(parents=True)
+    python.write_text(f'#!/bin/sh\nexec "{Path(sys.executable).as_posix()}" "$@"\n', encoding="utf-8", newline="\n")
+    python.chmod(0o755)
+    (repo.path / ".git" / "info" / "exclude").write_text(".venv\n", encoding="utf-8")
+    origin = repo.path.parent / "origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True)
+    repo.git("remote", "add", "origin", str(origin))
+    assert repo.ch._install_hook() == 0
+    return origin
+
+
+def push(repo: Repo, *args: str, cwd: Path | None = None) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", "push", *args], cwd=cwd or repo.path, capture_output=True, encoding="utf-8")
+
+
+def test_real_uploads_through_the_hook(repo):
+    origin = installed(repo)
+    there = lambda ref: subprocess.run(["git", "rev-parse", "-q", "--verify", ref], cwd=origin,  # noqa: E731
+                                       capture_output=True, encoding="utf-8").stdout.strip()
+    r = push(repo, "origin", "master")
+    assert r.returncode == 0 and "Hygiene check passed." in r.stdout + r.stderr
+    repo.write({"README.md": f"{DASH}\n"})
+    repo.commit()
+    r = push(repo, "origin", "work")
+    assert r.returncode != 0 and "README.md:1: em-dash" in r.stderr and not there("work")
+    repo.write({"README.md": "Other.\n"})
+    repo.commit()
+    assert push(repo, "origin", "work").returncode == 0 and there("work") == repo.git("rev-parse", "HEAD")
+    r = push(repo, "origin", "work")
+    assert r.returncode == 0 and "Hygiene" not in r.stdout + r.stderr
+    repo.git("tag", "-a", "v9", "-m", "x")
+    assert push(repo, "origin", "v9").returncode == 0 and there("v9")
+
+    other = repo.path.parent / "w"
+    repo.git("worktree", "add", "-q", "-b", "other", str(other), "origin/master")
+    (other / "bad.md").write_text(f"{DASH}\n", encoding="utf-8")
+    for args in (("add", "-A"), ("commit", "-qm", "bad")):
+        subprocess.run(["git", *args], cwd=other, check=True)
+    r = push(repo, "origin", "other", cwd=other)
+    assert r.returncode != 0 and "bad.md:1: em-dash" in r.stderr
+    r = push(repo, "origin", "work:again", "other")
+    assert r.returncode != 0 and "bad.md:1: em-dash" in r.stderr and not there("again")
+    r = push(repo, "origin", "--delete", "work")
+    assert r.returncode == 0 and "Hygiene" not in r.stdout + r.stderr and not there("work")
+
+
+def test_the_hook_runs_a_script_that_does_not_know_uploads(repo):
+    origin = installed(repo)
+    for code in (1, 0):
+        repo.write({"scripts/check_hygiene.py": f"import sys\nprint('old', sys.argv[1:])\nsys.exit({code})\n"})
+        repo.commit()
+        r = push(repo, "origin", "work")
+        assert "old ['--jobs', '2', '--push']" in r.stdout + r.stderr
+        assert bool(r.returncode) == bool(code)
+    assert os.listdir(origin / "refs" / "heads") == ["work"]
+
+
+def test_installing_takes_the_old_commit_hook_away(repo, capsys):
+    hooks = repo.path / ".git" / "hooks"
+    hooks.mkdir(exist_ok=True)
+    old = hooks / "pre-commit"
+    old.write_text('exec python "$root/scripts/check_hygiene.py" --jobs 2\n', encoding="utf-8")
+    assert repo.ch._install_hook() == 0
+    assert not old.exists() and (hooks / "pre-push").is_file()
+    old.write_text("make lint\n", encoding="utf-8")
+    assert repo.ch._install_hook() == 0
+    assert old.read_text(encoding="utf-8") == "make lint\n"
+
+
+def test_installing_leaves_another_upload_hook_alone(repo, capsys):
+    hooks = repo.path / ".git" / "hooks"
+    shutil.rmtree(hooks, ignore_errors=True)
+    hooks.mkdir()
+    for name, text in (("pre-push", "git lfs pre-push\n"), ("pre-commit", "check_hygiene.py\n")):
+        (hooks / name).write_text(text, encoding="utf-8")
+    assert repo.ch._install_hook() == 1
+    assert "not this project's" in capsys.readouterr().err
+    assert (hooks / "pre-push").read_text(encoding="utf-8") == "git lfs pre-push\n"
+    assert (hooks / "pre-commit").exists()

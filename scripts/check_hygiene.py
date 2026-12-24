@@ -57,20 +57,30 @@ Scans tracked files and fails on:
 It also runs the release-file manifest gate (scripts/check_manifest.py): every
 tracked file must be classified release-include or release-exclude, nothing
 local-only may be committed, and no manifest pattern may go stale. Folding it in
-here keeps the ONE CI "Hygiene gate" step and the --install-hook pre-commit hook
+here keeps the ONE CI "Hygiene gate" step and the --install-hook pre-push hook
 covering both - WHEN scripts/check_manifest.py is present. That file is itself
 gitignored, so it is absent from a fresh CI checkout and from most external
 contributors' clones; when it cannot be imported this reports a WARNING
 (escalated to a failure only under --strict / LOCALM_HYGIENE_STRICT=1), never a
 silent pass - see _release_manifest_gate().
 
-Run before committing:   python scripts/check_hygiene.py
+Check everything:         python scripts/check_hygiene.py
 Install as a git hook:    python scripts/check_hygiene.py --install-hook
+                          (runs before every git push)
 Warnings as failures:     python scripts/check_hygiene.py --strict
                           (equivalently: set LOCALM_HYGIENE_STRICT=1)
 Worker processes:         python scripts/check_hygiene.py --jobs N
                           (default: half the logical CPUs, at most 8; 1 runs
                           every check in this process, one after another)
+
+At an upload:             the hook passes --push and git's list of commits. Then
+                          only what the uploaded commits change is checked, as
+                          it stands in them, compared with the point of
+                          origin/master the branch starts from; secrets and
+                          internal files in every one of the commits.
+Not seen by --push, but by a run without it: two changes that are clean alone
+and not together on origin/master, and a wrong start on origin/master itself.
+git push --no-verify checks nothing.
 
 A line that genuinely needs an absolute-looking example (help text, a doc
 sample) can carry a trailing  hygiene-ok  marker to be skipped by check 3.
@@ -132,7 +142,118 @@ _BINARY_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".ico", ".pdf", ".zip",
                 ".woff2", ".ttf"}
 
 
+class _GitFailed(Exception):
+    """git did not answer. No OSError, so that no check takes it for a missing file."""
+
+
+class _CommitFiles:
+    """The files of one commit, read from git. ``blobs`` maps each repo-relative
+    POSIX path to (mode, blob id). Raises _GitFailed when git cannot answer. Not
+    thread-safe."""
+
+    def __init__(self, commit: str) -> None:
+        self.commit = commit
+        self.blobs: dict[str, tuple[str, str]] = {}
+        for entry in _git_text("ls-tree", "-r", "-z", commit).split("\0"):
+            if entry:
+                meta, _, rel = entry.partition("\t")
+                mode, _kind, blob = meta.split()
+                self.blobs[rel] = (mode, blob)
+        self._reader: subprocess.Popen | None = None
+        self.imports: dict[Path, tuple[list, list]] = {}
+
+    def read_blob(self, blob: str) -> bytes:
+        """The content of *blob*. Raises _GitFailed when git does not deliver it."""
+        if self._reader is None:
+            self._reader = subprocess.Popen(["git", "cat-file", "--batch"], cwd=REPO,
+                                            stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self._reader.stdin.write(blob.encode() + b"\n")
+        self._reader.stdin.flush()
+        header = self._reader.stdout.readline().split()
+        if len(header) != 3:
+            raise _GitFailed(f"git cat-file did not deliver {blob}")
+        data = self._reader.stdout.read(int(header[2]) + 1)
+        if len(data) != int(header[2]) + 1:
+            raise _GitFailed(f"git cat-file ended while reading {blob}")
+        return data[:-1]
+
+    def read(self, rel: str, errors: str = "strict") -> str:
+        """The text of *rel* with the line ends Path.read_text() gives. Raises OSError
+        when it is not there or a submodule."""
+        mode, blob = self.blobs.get(rel, ("160000", ""))
+        if mode == "160000":
+            raise FileNotFoundError(f"{rel} is no file in {self.commit}")
+        text = self.read_blob(blob).decode("utf-8", errors)
+        return text.replace("\r\n", "\n").replace("\r", "\n")
+
+    def close(self) -> None:
+        if self._reader is not None:
+            self._reader.stdin.close()
+            self._reader.stdout.close()
+            self._reader.wait()
+            self._reader = None
+
+
+def _git_text(*args: str, given: str = "") -> str:
+    """The output of a git command with *given* as its input. Raises _GitFailed."""
+    try:
+        return subprocess.run(["git", *args], cwd=REPO, input=given.encode(), capture_output=True,
+                              check=True).stdout.decode("utf-8", "surrogateescape")
+    except subprocess.CalledProcessError as e:
+        raise _GitFailed(f"git {args[0]}: {e.stderr.decode('utf-8', 'replace').strip()}") from e
+    except OSError as e:
+        raise _GitFailed(f"git {args[0]}: {e}") from e
+
+
+# The commit whose files the checks read; None: the working folder.
+_COMMIT: _CommitFiles | None = None
+
+
+def _read(path: Path, errors: str = "strict") -> str:
+    """The text of *path*, from _COMMIT or the working folder. Raises OSError when
+    it is not there and UnicodeDecodeError when it is not UTF-8 and *errors* is
+    ``strict``."""
+    if _COMMIT is None:
+        return path.read_text(encoding="utf-8", errors=errors)
+    return _COMMIT.read(path.relative_to(REPO).as_posix(), errors)
+
+
+def _is_file(path: Path) -> bool:
+    if _COMMIT is None:
+        return path.is_file()
+    return path.relative_to(REPO).as_posix() in _COMMIT.blobs
+
+
+def _is_dir(path: Path) -> bool:
+    return path.is_dir() if _COMMIT is None else bool(_commit_paths(path))
+
+
+def _commit_paths(root: Path) -> list[Path]:
+    """Every file under *root* in _COMMIT, no folder left out."""
+    prefix = root.relative_to(REPO).as_posix() + "/"
+    return [REPO / rel for rel in _COMMIT.blobs if rel.startswith(prefix)]
+
+
+def _tracked_names() -> list[str] | None:
+    """Every tracked path, from _COMMIT or the index; None when git cannot answer."""
+    if _COMMIT is not None:
+        return list(_COMMIT.blobs)
+    r = _git("ls-files", "-z")
+    if r is None or r.returncode != 0:
+        return None
+    return [p for p in r.stdout.split("\0") if p]
+
+
+def _scannable(rel: str) -> bool:
+    """False for a path in one of _SKIP_DIRS and for a binary file."""
+    p = REPO / rel
+    return (not any(part in _SKIP_DIRS for part in p.parts)
+            and p.suffix.lower() not in _BINARY_EXTS)
+
+
 def _tracked_files() -> list[Path]:
+    if _COMMIT is not None:
+        return [REPO / rel for rel in _COMMIT.blobs if _scannable(rel)]
     try:
         # -z, and decode git's UTF-8 output explicitly rather than by locale
         # codepage. Without -z, core.quotePath renders a non-ASCII path as an
@@ -145,22 +266,17 @@ def _tracked_files() -> list[Path]:
     except (subprocess.CalledProcessError, FileNotFoundError):
         return []
     out = raw.decode("utf-8", "surrogateescape")
-    files = []
-    for rel in out.split("\0"):
-        if not rel:
-            continue
-        p = REPO / rel
-        if any(part in _SKIP_DIRS for part in p.parts):
-            continue
-        if p.suffix.lower() in _BINARY_EXTS:
-            continue
-        files.append(p)
-    return files
+    return [REPO / rel for rel in out.split("\0") if rel and _scannable(rel)]
+
+
+def _disclosed(line: str) -> list[str]:
+    """The patterns of check 2 that *line* matches."""
+    return [rx.pattern for rx in _DISCLOSURE if rx.search(line)]
 
 
 def _scan(path: Path) -> list[str]:
     try:
-        text = path.read_text(encoding="utf-8")
+        text = _read(path)
     except (UnicodeDecodeError, OSError):
         return []   # binary or unreadable: not our concern here
     rel = path.relative_to(REPO).as_posix()
@@ -179,9 +295,7 @@ def _scan(path: Path) -> list[str]:
             if d in line:
                 name = "em-dash" if d == _EM_DASH else "en-dash"
                 problems.append(f"{rel}:{i}: {name} (U+{ord(d):04X}) not allowed")
-        for rx in _DISCLOSURE:
-            if rx.search(line):
-                problems.append(f"{rel}:{i}: disclosure: {rx.pattern}")
+        problems.extend(f"{rel}:{i}: disclosure: {found}" for found in _disclosed(line))
         if is_code and "hygiene-ok" not in line and _ABS_PATH.search(line):
             problems.append(f"{rel}:{i}: absolute/machine path in code "
                             "(use a relative path or user config, or mark "
@@ -229,7 +343,7 @@ def _pending_release_version(version_text: str | None = None) -> str | None:
     tree's (the baseline's VERSION, read from git)."""
     if version_text is None:
         try:
-            version_text = (REPO / "VERSION").read_text(encoding="utf-8")
+            version_text = _read(REPO / "VERSION")
         except OSError:
             return None                 # no VERSION file: freeze every version section
     version = version_text.strip()
@@ -329,8 +443,8 @@ def _git(*args: str) -> subprocess.CompletedProcess | None:
         return None
 
 
-# The baseline sha, resolved at most once per process and per REPO.
-_BASELINE_REF_CACHE: dict[Path, str | None] = {}
+# The baseline sha, resolved at most once per process, per REPO and commit checked.
+_BASELINE_REF_CACHE: dict[tuple[Path, str], str | None] = {}
 
 
 def _changelog_baseline_ref() -> str | None:
@@ -351,17 +465,18 @@ def _changelog_baseline_ref() -> str | None:
     store, so a sibling session's fetch or a merge landing mid-run can advance it
     between two calls), so it is resolved to an immutable sha once and reused,
     making every check in a run agree on one baseline."""
-    if REPO in _BASELINE_REF_CACHE:
-        return _BASELINE_REF_CACHE[REPO]
-    mb = _git("merge-base", "HEAD", "origin/master")
+    checked = "HEAD" if _COMMIT is None else _COMMIT.commit
+    if (REPO, checked) in _BASELINE_REF_CACHE:
+        return _BASELINE_REF_CACHE[REPO, checked]
+    mb = _git("merge-base", checked, "origin/master")
     if mb is None:
         ref = None
     elif mb.returncode == 0 and mb.stdout.strip():
         ref = mb.stdout.strip()
     else:
-        head = _git("rev-parse", "HEAD")        # no origin/master: last commit
+        head = _git("rev-parse", checked)       # no origin/master: last commit
         ref = head.stdout.strip() if head and head.returncode == 0 else None
-    _BASELINE_REF_CACHE[REPO] = ref
+    _BASELINE_REF_CACHE[REPO, checked] = ref
     return ref
 
 
@@ -377,7 +492,7 @@ def _changelog_append_only() -> list[str]:
     if base is None or base.returncode != 0:
         return []                       # CHANGELOG not in the baseline yet: no record
     try:
-        working = (REPO / _CHANGELOG).read_text(encoding="utf-8")
+        working = _read(REPO / _CHANGELOG)
     except OSError:
         working = ""                    # deleted from the tree: every entry is gone
     pending = _pending_release_version()
@@ -499,7 +614,7 @@ def _changelog_baseline_pair() -> tuple[str, str, str] | None:
     if base_text is None:
         return None                     # CHANGELOG not in the baseline yet: no record
     try:
-        working = (REPO / _CHANGELOG).read_text(encoding="utf-8")
+        working = _read(REPO / _CHANGELOG)
     except OSError:
         working = ""                    # deleted from the tree: every draft line is gone
     return ref, base_text, working
@@ -663,7 +778,7 @@ def _big_test_write_violations(files: list[Path]) -> list[str]:
         if not (rel.startswith("tests/") or "/tests/" in rel):
             continue
         try:
-            tree = ast.parse(path.read_text(encoding="utf-8"), filename=rel)
+            tree = ast.parse(_read(path), filename=rel)
         except (UnicodeDecodeError, OSError, SyntaxError) as e:
             problems.append(f"{rel}: could not parse for the big-write guard ({e})")
             continue
@@ -723,7 +838,7 @@ def _raw_accessor_violations(files: list[Path]) -> list[str]:
             if rel.startswith("tests/") or rel in allowed:
                 continue
             try:
-                text = path.read_text(encoding="utf-8")
+                text = _read(path)
                 tree = ast.parse(text, filename=rel)
             except (UnicodeDecodeError, OSError, SyntaxError) as e:
                 # A tracked .py the guard cannot read or parse was not checked, so
@@ -811,12 +926,12 @@ def _sw_cache_derivation_violations() -> list[str]:
     silent `return []`."""
     sw_path = REPO / _SW_JS
     try:
-        working_sw = sw_path.read_text(encoding="utf-8")
+        working_sw = _read(sw_path)
     except FileNotFoundError:
         # A checkout with no GUI service worker has nothing to gate; one where the
         # rest of the static tree is present means sw.js moved, which is an error.
-        still_ships = _git("ls-files", "-z", "--", _SW_STATIC)
-        if still_ships is not None and still_ships.returncode == 0 and still_ships.stdout:
+        names = _tracked_names() or []
+        if any(rel.startswith(_SW_STATIC + "/") for rel in names):
             return [f"{_SW_JS}: missing, but {_SW_STATIC}/ still ships assets - the PWA "
                     "cache-derivation gate is pointed at a file that no longer exists "
                     "and just checked NOTHING. Update _SW_JS in this script to the new "
@@ -855,13 +970,16 @@ def _sw_shell_coverage_problems(shell: set[str], static_root: Path) -> list[str]
     the installed PWA cannot open it offline."""
     problems = []
     for url_path in sorted(shell):
-        if not (static_root / url_path.lstrip("/")).is_file():
+        if not _is_file(static_root / url_path.lstrip("/")):
             problems.append(
                 f"{_SW_JS}: SHELL precaches {url_path!r}, but no such file exists under "
                 f"{_SW_STATIC}/ - install() drops it silently (Promise.allSettled). Fix "
                 "the path or remove the entry.")
     for glob in _SW_SHELL_MODULE_GLOBS:
-        for mod in sorted(static_root.glob(glob)):
+        folder, suffix = (static_root / glob).parent, Path(glob).suffix
+        for mod in sorted(static_root.glob(glob) if _COMMIT is None else
+                          (p for p in _commit_paths(folder)
+                           if p.parent == folder and p.suffix == suffix)):
             url = "/" + mod.relative_to(static_root).as_posix()
             if url not in shell:
                 problems.append(
@@ -888,41 +1006,61 @@ def _install_hook() -> int:
                 base = (REPO / base).resolve()
     except (OSError, subprocess.SubprocessError):
         pass        # fall back to REPO/.git below; the is_dir() check reports it
-    hook = base / "hooks" / "pre-commit"
+    hook = base / "hooks" / "pre-push"
     if not hook.parent.is_dir():
         print(f"No hooks directory found at {hook.parent}.", file=sys.stderr)
+        return 1
+    if hook.exists() and not _is_our_hook(hook):
+        print(f"{hook} is there already and is not this project's; nothing was changed.",
+              file=sys.stderr)
         return 1
     # Run this project's own interpreter, never a bare PATH `python`: on Windows a
     # bare `python` hits the Store app-execution alias.
     #
     # Resolved from the git COMMON dir's parent, not --show-toplevel: in a worktree
     # --show-toplevel is the worktree, which has no .venv of its own. Every path is
-    # derived at hook run time.
+    # derived at hook run time. A script that does not know --push checks everything.
     hook.write_text(
         "#!/bin/sh\n"
+        '# Lines of git: <local ref> <local id> <remote ref> <remote id>\n'
+        'lines=$(cat)\n'
+        '# Nothing to upload, or only deletions.\n'
+        "printf '%s\\n' \"$lines\" | grep -Eqv '^$|^\\(delete\\) ' || exit 0\n"
         'root=$(git rev-parse --show-toplevel)\n'
         'main=$(cd "$(git rev-parse --git-common-dir)/.." 2>/dev/null && pwd) || main=$root\n'
+        'check() {\n'
+        "    printf '%s\\n' \"$lines\" | \"$1\" \"$root/scripts/check_hygiene.py\" --jobs 2 --push\n"
+        '    exit $?\n'
+        '}\n'
         'for py in "$main/.venv/Scripts/python.exe" "$main/.venv/bin/python" \\\n'
         '          "$root/.venv/Scripts/python.exe" "$root/.venv/bin/python"; do\n'
-        '    [ -x "$py" ] && exec "$py" "$root/scripts/check_hygiene.py"\n'
+        '    [ -x "$py" ] && check "$py"\n'
         'done\n'
         '# No venv yet (a fresh clone before setup): fall back to PATH.\n'
         'for py in python3 python; do\n'
-        '    command -v "$py" >/dev/null 2>&1 && exec "$py" "$root/scripts/check_hygiene.py"\n'
+        '    command -v "$py" >/dev/null 2>&1 && check "$py"\n'
         'done\n'
-        'echo "pre-commit: no usable Python found (tried this project\'s .venv, then'
+        'echo "pre-push: no usable Python found (tried this project\'s .venv, then'
         ' python3/python on PATH)." >&2\n'
         'echo "Run setup, or reinstall the hook with:'
         '  <venv-python> scripts/check_hygiene.py --install-hook" >&2\n'
         'exit 1\n',
-        encoding="utf-8",
+        encoding="utf-8", newline="\n",
     )
     try:
         hook.chmod(0o755)
     except OSError:
         pass
-    print(f"Installed pre-commit hook at {hook}")
+    print(f"Installed pre-push hook at {hook}")
+    old = hook.with_name("pre-commit")
+    if old.exists() and _is_our_hook(old):
+        old.unlink()
+        print(f"Removed {old}: the check runs before an upload now, not at every commit.")
     return 0
+
+
+def _is_our_hook(hook: Path) -> bool:
+    return "check_hygiene.py" in hook.read_text(encoding="utf-8", errors="replace")
 
 
 # ---- check 7: no module-level import cycles between packages ---------------
@@ -961,8 +1099,15 @@ def _is_localm_module(name: str) -> bool:
 def _units_on_disk(pkg_root: Path) -> set[str]:
     """Top-level units under *pkg_root*: a top-level module other than
     ``__init__.py``, or a directory with a ``.py`` file anywhere beneath it
-    (with or without ``__init__.py``: a namespace package imports too)."""
-    units = {p.stem for p in pkg_root.glob("*.py") if p.name != "__init__.py"}
+    (with or without ``__init__.py``: a namespace package imports too). With
+    _COMMIT set, its units and those of the working folder, so that an import of a
+    module that was never added is seen as one."""
+    units: set[str] = set()
+    if _COMMIT is not None:
+        units = _layering_units(pkg_root, _commit_paths(pkg_root))
+        if not pkg_root.is_dir():
+            return units
+    units |= {p.stem for p in pkg_root.glob("*.py") if p.name != "__init__.py"}
     units |= {p.name for p in pkg_root.iterdir()
               if p.is_dir() and p.name != "__pycache__" and any(p.rglob("*.py"))}
     return units
@@ -1093,16 +1238,17 @@ def _module_level_import_edges(pkg_root: Path) -> dict[str, dict[str, str]]:
     unreadable file as edge-free would let a cycle hide behind a syntax error."""
     edges: dict[str, dict[str, str]] = {}
     units = _units_on_disk(pkg_root)
-    for path in sorted(pkg_root.rglob("*.py")):
+    for path in sorted(pkg_root.rglob("*.py") if _COMMIT is None else
+                       (p for p in _commit_paths(pkg_root) if p.suffix == ".py")):
         own_module = _module_name(path, pkg_root)
         unit = _import_unit(own_module)
         is_package = path.name == "__init__.py"
         try:
-            tree = ast.parse(path.read_text(encoding="utf-8", errors="replace"))
+            eager, _ = _imports_of(path)
         except SyntaxError as e:
             edges.setdefault(unit, {})["<unparseable>"] = f"{path}: {e}"
             continue
-        for node in _eager_module_statements(tree.body):
+        for node in eager:
             for target in _import_targets(node, own_module, is_package, units):
                 other = _import_unit(target)
                 if other != unit:
@@ -1160,7 +1306,7 @@ def _strongly_connected(edges: dict[str, dict[str, str]]) -> list[list[str]]:
 def _import_cycle_violations() -> list[str]:
     """Module-level import cycles between top-level units under localm/."""
     pkg_root = REPO / "localm"
-    if not pkg_root.is_dir():
+    if not _is_dir(pkg_root):
         return []          # not a localm checkout; other gates report that
     edges = _module_level_import_edges(pkg_root)
     problems = [f"could not parse {detail}"
@@ -1296,11 +1442,11 @@ def _child_process_console_print_violations() -> list[str]:
     problems: list[str] = []
     for rel in _CHILD_PROCESS_MODULES:
         path = REPO / rel
-        if not path.is_file():
+        if not _is_file(path):
             continue   # not a localm checkout, or the module moved; other
                         # gates (or this list going stale) surface that
         try:
-            tree = ast.parse(path.read_text(encoding="utf-8", errors="replace"))
+            tree = ast.parse(_read(path, errors="replace"))
         except SyntaxError as e:
             problems.append(f"could not parse {rel}: {e}")
             continue
@@ -1397,6 +1543,8 @@ def _layering_tiers(text: str) -> tuple[list[tuple[str, list[str]]], list[str]]:
 def _tracked_localm_files(pkg_root: Path) -> list[Path] | None:
     """Every git-tracked file under *pkg_root*, with no directory filtered out.
     None when git cannot answer (no checkout, no git) or tracks nothing there."""
+    if _COMMIT is not None:
+        return _commit_paths(pkg_root) or None
     try:
         out = subprocess.run(["git", "ls-files", "-z", "--", pkg_root.name],
                              cwd=REPO, capture_output=True, check=True).stdout
@@ -1438,13 +1586,13 @@ def _import_direction_violations(tracked: list[Path] | None = None) -> list[str]
     module inside a tracked unit is walked whether tracked or not); a placed
     unit that imports an untracked one is."""
     pkg_root = REPO / "localm"
-    if not pkg_root.is_dir():
+    if not _is_dir(pkg_root):
         return []          # not a localm checkout; other gates report that
     if tracked is None:
         tracked = _tracked_localm_files(pkg_root)
     map_path = REPO / _LAYERING_MAP
     try:
-        text = map_path.read_text(encoding="utf-8")
+        text = _read(map_path)
     except OSError as e:
         return [f"{_LAYERING_MAP} could not be read ({e}); the import-direction "
                 "check did not run"]
@@ -1551,6 +1699,21 @@ def _runtime_import_nodes(body: list[ast.stmt]) -> list[ast.stmt]:
     return out
 
 
+def _imports_of(path: Path, deferred: bool = False) -> tuple[list[ast.stmt], list[ast.stmt]]:
+    """(imports that run when *path* is imported, every import in it that can run),
+    undecodable bytes replaced; the second is empty without *deferred*. With _COMMIT
+    set each file is parsed once and both are filled. Raises SyntaxError and OSError."""
+    if _COMMIT is not None and path in _COMMIT.imports:
+        return _COMMIT.imports[path]
+    body = ast.parse(_read(path, errors="replace")).body
+    imports = ([n for n in _eager_module_statements(body)
+                if isinstance(n, (ast.Import, ast.ImportFrom))],
+               _runtime_import_nodes(body) if deferred or _COMMIT is not None else [])
+    if _COMMIT is not None:
+        _COMMIT.imports[path] = imports
+    return imports
+
+
 def _builtin_plugin_targets(node: ast.stmt, own_module: str, is_package: bool,
                             units: set[str]) -> list[str]:
     """First-party plugin names that import statement *node* reaches:
@@ -1575,12 +1738,12 @@ def _import_counts() -> tuple[dict[str, dict[str, int]], list[str]]:
     counts: dict[str, dict[str, int]] = {k: {} for k in _IMPORT_BASELINE_KEYS}
     problems: list[str] = []
     pkg_root = REPO / "localm"
-    if not pkg_root.is_dir():
+    if not _is_dir(pkg_root):
         return counts, problems
     index: dict[str, int] = {}
     root_index = 0
     try:
-        text = (REPO / _LAYERING_MAP).read_text(encoding="utf-8")
+        text = _read(REPO / _LAYERING_MAP)
     except OSError as e:
         problems.append(f"{_LAYERING_MAP} could not be read ({e}); check 12 "
                         "did not run")
@@ -1602,15 +1765,15 @@ def _import_counts() -> tuple[dict[str, dict[str, int]], list[str]]:
         is_package = path.name == "__init__.py"
         rel = path.relative_to(REPO).as_posix()
         try:
-            tree = ast.parse(path.read_text(encoding="utf-8", errors="replace"))
+            at_import, anywhere = _imports_of(path, deferred=True)
         except (SyntaxError, OSError) as e:
             problems.append(f"could not parse {rel}: {e}")
             continue
-        eager = {id(n) for n in _eager_module_statements(tree.body)}
+        eager = {id(n) for n in at_import}
         own_plugin = None
         if own_module.startswith(_BUILTIN_PLUGINS + "."):
             own_plugin = own_module[len(_BUILTIN_PLUGINS) + 1:].split(".")[0]
-        for node in _runtime_import_nodes(tree.body):
+        for node in anywhere:
             for plugin in _builtin_plugin_targets(node, own_module, is_package, units):
                 if plugin != own_plugin:
                     key = f"{rel} -> {plugin}"
@@ -1636,7 +1799,7 @@ def _read_import_baseline() -> tuple[dict[str, dict[str, int]] | None, str | Non
     """``(baseline, None)`` or ``(None, problem)``."""
     path = REPO / _IMPORT_BASELINE
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(_read(path))
     except OSError as e:
         return None, f"{_IMPORT_BASELINE} could not be read ({e})"
     except ValueError as e:
@@ -1656,7 +1819,7 @@ def _read_import_baseline() -> tuple[dict[str, dict[str, int]] | None, str | Non
 
 def _import_baseline_violations() -> list[str]:
     """Checks 12 and 13: counts above or below the committed baseline."""
-    if not (REPO / "localm").is_dir():
+    if not _is_dir(REPO / "localm"):
         return []
     counts, problems = _import_counts()
     baseline, problem = _read_import_baseline()
@@ -1955,7 +2118,7 @@ def _collect_json_routes(files: list[Path]) -> dict:
     routes: dict = {}
     for py in files:
         try:
-            source = py.read_text(encoding="utf-8")
+            source = _read(py)
             if not _JSON_ROUTE_DECORATOR.search(source):
                 continue
             tree = ast.parse(source, filename=str(py))
@@ -2286,7 +2449,7 @@ def _response_key_violations(tracked: list[Path]) -> list[str]:
     route's closed response shape never produces."""
     pkg_root = REPO / "localm"
     tests_root = REPO / "tests"
-    if not pkg_root.is_dir() or not tests_root.is_dir():
+    if not _is_dir(pkg_root) or not _is_dir(tests_root):
         return []
     def under(root: Path) -> list[Path]:
         return [p for p in tracked if p.suffix == ".py" and root in p.parents]
@@ -2311,7 +2474,7 @@ def _response_key_violations(tracked: list[Path]) -> list[str]:
     problems: list[str] = []
     for py in sorted(under(tests_root)):
         try:
-            source = py.read_text(encoding="utf-8")
+            source = _read(py)
             if ".json(" not in source:
                 continue
             tree = ast.parse(source, filename=str(py))
@@ -2372,13 +2535,12 @@ def _never_tracked_violations() -> list[str]:
     Uses `git ls-files` directly, not the filtered _tracked_files() list, which
     drops binaries and _SKIP_DIRS; the question here is only "is it in the index".
     """
-    r = _git("ls-files", "-z")
-    if r is None or r.returncode != 0:
+    tracked = _tracked_names()
+    if tracked is None:
         # Distinguish "nothing tracked" (benign) from "could not ask": a
         # publication gate that cannot see the index does not pass.
         return ["could not run 'git ls-files' to verify no internal file is "
                 "tracked - this gate cannot be assumed clean, so it fails"]
-    tracked = [p for p in r.stdout.split("\0") if p]
     out = []
     for entry in _NEVER_TRACKED:
         if entry.endswith("/"):
@@ -2391,6 +2553,13 @@ def _never_tracked_violations() -> list[str]:
                 f"GitHub. It is in .gitignore, but .gitignore does not untrack "
                 f"something already in the index. Run: git rm --cached '{h}'")
     return out
+
+
+def _read_or_none(rel: str) -> str | None:
+    try:
+        return _read(REPO / rel)
+    except (OSError, UnicodeDecodeError):
+        return None
 
 
 def _release_manifest_gate() -> tuple[list[str], list[str]]:
@@ -2428,7 +2597,15 @@ def _release_manifest_gate() -> tuple[list[str], list[str]]:
             "the expected gitignored-and-absent case - the checker is there and "
             "broken, so the release-manifest classification is UNCHECKED. Fix the "
             "import before cutting a release."]
-    return list(cm.check_manifest()), []
+    if _COMMIT is None:
+        return list(cm.check_manifest()), []
+    from_disk = cm.tracked_files, cm._read_member
+    cm.tracked_files = lambda repo: _tracked_names()
+    cm._read_member = lambda repo: _read_or_none
+    try:
+        return list(cm.check_manifest()), []
+    finally:
+        cm.tracked_files, cm._read_member = from_disk
 
 
 # ---- check 11: CodeQL barrier accessors are imported absolutely -----------
@@ -2455,7 +2632,7 @@ def _codeql_barrier_import_violations(files: list[Path]) -> list[str]:
             continue
         rel = path.relative_to(REPO).as_posix()
         try:
-            tree = ast.parse(path.read_text(encoding="utf-8"), filename=rel)
+            tree = ast.parse(_read(path), filename=rel)
         except (UnicodeDecodeError, OSError, SyntaxError) as e:
             problems.append(
                 f"{rel}: could not read/parse to check CodeQL barrier imports "
@@ -2580,10 +2757,10 @@ def _child_python_start_violations(tracked: list[Path]) -> list[str]:
             rel.startswith(("localm/", "installer/")) and rel.endswith(".py"))
         shell = rel.endswith(_SHELL_SUFFIXES) and (
             "/" not in rel or rel.startswith(("docker/", "scripts/")))
-        if not (python or shell) or not (REPO / rel).is_file():
+        if not (python or shell) or not _is_file(REPO / rel):
             continue
         scanned.add(rel)
-        text = (REPO / rel).read_text(encoding="utf-8", errors="replace")
+        text = _read(REPO / rel, errors="replace")
         if shell:
             lines = unsafe_shell_launches(text)
         else:
@@ -2668,9 +2845,11 @@ def _captured(fn, args: tuple) -> tuple:
     return buf.getvalue(), result, None, None
 
 
-def _run_check_in_worker(name: str, repo: str, args: tuple) -> tuple:
-    global REPO
+def _run_check_in_worker(name: str, repo: str, args: tuple, commit: str | None = None) -> tuple:
+    global REPO, _COMMIT
     REPO = Path(repo)
+    if commit is not None and (_COMMIT is None or _COMMIT.commit != commit):
+        _COMMIT = _CommitFiles(commit)
     return _captured(globals()[name], args)
 
 
@@ -2701,8 +2880,8 @@ def _run_checks(tracked: list[Path], workers: int) -> dict:
         broken = BrokenProcessPool
         pool = ProcessPoolExecutor(max_workers=workers)
         for name, _ in _TREE_CHECKS:
-            futures[name] = pool.submit(_run_check_in_worker, name, str(REPO),
-                                        tree_args[name])
+            futures[name] = pool.submit(_run_check_in_worker, name, str(REPO), tree_args[name],
+                                        _COMMIT.commit if _COMMIT is not None else None)
     except (OSError, RuntimeError, ImportError, NotImplementedError, ValueError) as e:
         print(f"Hygiene: could not start worker processes ({type(e).__name__}: {e}); "
               "running the remaining checks in this process.", file=sys.stderr)
@@ -2737,6 +2916,170 @@ def _run_checks(tracked: list[Path], workers: int) -> dict:
     return found
 
 
+# ---- --push: only what an upload changes -----------------------------------
+#
+# T is the uploaded commit, M its merge-base with origin/master. What each check
+# runs on at an upload:
+#   files    the files of T that differ from M
+#   always   T as a whole
+#   child    T as a whole, when a file of _CHILD_PROCESS_MODULES differs
+#   imports  T as a whole, when what a file under localm/ imports of localm, a file
+#            there more or less, the layering map or the import baseline differs
+#   routes   all tests of T when the list of routes differs, else the tests that differ
+# When M has no answer, or the running script is not the one in both T and M, every
+# check runs over the whole of T.
+_AT_UPLOAD = {
+    "_never_tracked_violations": "always",
+    "_scan_all": "files",
+    "_changelog_append_only": "always",
+    "_raw_accessor_violations": "files",
+    "_big_test_write_violations": "files",
+    "_sw_cache_derivation_violations": "always",
+    "_import_cycle_violations": "imports",
+    "_import_direction_violations": "imports",
+    "_import_baseline_violations": "imports",
+    "_child_process_console_print_violations": "child",
+    "_response_key_violations": "routes",
+    "_codeql_barrier_import_violations": "files",
+    "_child_python_start_violations": "files",
+    "_release_manifest_gate": "always",
+}
+_SCRIPT = "scripts/check_hygiene.py"
+
+
+def _route_shapes(path: Path) -> list[str]:
+    """The routes in *path* without their line numbers; none when it is not there."""
+    return sorted(repr((route, name, None if keys is None else sorted(keys), sorted(helpers)))
+                  for route, handlers in _collect_json_routes([path]).items()
+                  for _, _, name, keys, helpers in handlers)
+
+
+def _import_reach(path: Path, units: set[str]) -> list[tuple] | None:
+    """What the imports in *path* reach in localm: (runs at import time, units,
+    first-party plugins) for each; None when it is not there or does not parse."""
+    own, package = _module_name(path, REPO / "localm"), path.name == "__init__.py"
+    try:
+        eager, anywhere = _imports_of(path, deferred=True)
+    except (SyntaxError, OSError):
+        return None
+    at_import = {id(n) for n in eager}
+    reach = [(id(n) in at_import,
+              sorted(_import_unit(t) for t in _import_targets(n, own, package, units)),
+              sorted(_builtin_plugin_targets(n, own, package, units))) for n in anywhere]
+    return sorted(r for r in reach if r[1] or r[2])
+
+
+def _in_commit(source: _CommitFiles, fn, *args):
+    """fn(*args) with the files of *source*."""
+    global _COMMIT
+    before, _COMMIT = _COMMIT, source
+    try:
+        return fn(*args)
+    finally:
+        _COMMIT = before
+
+
+def _upload_args(base: _CommitFiles) -> dict[str, tuple | None]:
+    """{check name: its arguments, or None when it has nothing to look at} for
+    _COMMIT compared with *base*."""
+    new, old = _COMMIT.blobs, base.blobs
+    changed = {REPO / rel for rel in new.keys() | old.keys() if new.get(rel) != old.get(rel)}
+    localm, tests = REPO / "localm", REPO / "tests"
+    modules = [p for p in changed if p.suffix == ".py" and localm in p.parents]
+    units = _units_on_disk(localm)
+
+    def reach_differs(path: Path) -> bool:
+        reach = _import_reach(path, units)
+        return reach is None or reach != _in_commit(base, _import_reach, path, units)
+
+    imports = (bool(changed & {REPO / _LAYERING_MAP, REPO / _IMPORT_BASELINE})
+               or any(reach_differs(p) for p in modules))
+    tracked = _tracked_files()
+    files = [p for p in tracked if p in changed]
+    judged = tracked
+    if not any(_route_shapes(p) != _in_commit(base, _route_shapes, p) for p in modules):
+        judged = [p for p in tracked if p in changed or localm in p.parents]
+    args = {"files": (files,) if files else None,
+            "always": (),
+            "child": () if changed & {REPO / rel for rel in _CHILD_PROCESS_MODULES} else None,
+            "imports": () if imports else None,
+            "routes": (judged,) if any(tests in p.parents for p in judged) else None}
+    return {name: args[kind] for name, kind in _AT_UPLOAD.items()}
+
+
+def _published_by_commits(commit: str) -> list[str]:
+    """Checks 2 and the never-tracked list over the files each commit of the upload
+    changes, for commits no branch of origin has yet. A finding that _COMMIT still
+    has is left to the other checks. Raises _GitFailed."""
+    commits = _git_text("rev-list", commit, "--not", "--remotes=origin")
+    entries = iter(_git_text("diff-tree", "--stdin", "-r", "-c", "--root", "--no-renames",
+                             "--no-abbrev", "--raw", "-z", given=commits).split("\0"))
+    problems, where = [], ""
+    for entry in entries:
+        if not entry.startswith(":"):
+            where = entry
+            continue
+        # ":" for each parent, a mode for each and the new one, their blob ids, the status.
+        fields, parents = entry.split(), len(entry) - len(entry.lstrip(":"))
+        mode, blob, rel = fields[parents], fields[-2], next(entries)
+        if not blob.strip("0") or _COMMIT.blobs.get(rel, ("", ""))[1] == blob:
+            continue
+        found = []
+        if any(rel.startswith(n) if n.endswith("/") else rel == n for n in _NEVER_TRACKED):
+            found.append(f"{rel}: internal file")
+        if _scannable(rel) and mode != "160000":
+            try:
+                text = _COMMIT.read_blob(blob).decode("utf-8")
+            except UnicodeDecodeError:
+                text = ""
+            found.extend(f"{rel}:{i}: disclosure: {hit}"
+                         for i, line in enumerate(text.splitlines(), 1) for hit in _disclosed(line))
+        problems.extend(f"commit {where[:9]}: {f} - a later commit does not take it back: "
+                        "make the commits that are not uploaded yet anew without it" for f in found)
+    return problems
+
+
+def _check_upload(lines: str, workers: int, strict: bool) -> int:
+    """Check each commit named in *lines*, the input git gives a pre-push hook
+    (``<local ref> <local id> <remote ref> <remote id>``). A deletion has nothing to
+    check. 1 with a problem or when git cannot answer, else 0."""
+    global _COMMIT
+    result = 0
+    ids = [line.rsplit(" ", 3)[1] for line in lines.splitlines() if line.strip()]
+    for sent in dict.fromkeys(i for i in ids if i.strip("0")):
+        base = None
+        try:
+            _COMMIT = _CommitFiles(_git_text("rev-parse", "--verify", sent + "^{commit}").strip())
+            tracked = _tracked_files()
+            if not tracked:
+                raise _GitFailed("it has no files")
+            also = _published_by_commits(_COMMIT.commit)
+            start = _git("merge-base", _COMMIT.commit, "origin/master")
+            running = _git_text("hash-object", "--path=" + _SCRIPT, str(Path(__file__).resolve()))
+            if start is not None and start.returncode == 0:
+                base = _CommitFiles(start.stdout.strip())
+            if base is None or {c.blobs.get(_SCRIPT, ("", ""))[1]
+                                for c in (base, _COMMIT)} != {running.strip()}:
+                print(f"Hygiene: checking the whole tree of {sent[:9]} (no common start with "
+                      "origin/master, or the check itself is another one).", file=sys.stderr)
+                found = _run_checks(tracked, workers)
+            else:
+                args = _upload_args(base)
+                found = {name: globals()[name](*args[name]) if args[name] is not None else []
+                         for name in _CHECK_ORDER}
+            result |= _verdict(found, strict, also)
+        except _GitFailed as e:
+            print(f"Hygiene check FAILED: could not check {sent[:9]} ({e}); nothing is "
+                  "uploaded.", file=sys.stderr)
+            result = 1
+        finally:
+            for source in (base, _COMMIT):
+                if source is not None:
+                    source.close()
+            _COMMIT = None
+    return result
+
+
 def main(argv: list[str], default_workers: int = 1) -> int:
     """default_workers is the process count for the tree checks when --jobs is not
     given. In-process callers keep 1, so a monkeypatched check is the one that runs;
@@ -2750,6 +3093,8 @@ def main(argv: list[str], default_workers: int = 1) -> int:
         print(f"Hygiene check: {jobs}", file=sys.stderr)
         return 2
     strict = "--strict" in argv or _strict_env()
+    if "--push" in argv:
+        return _check_upload(sys.stdin.read(), jobs or default_workers, strict)
     tracked = _tracked_files()
     if not tracked:
         # `git ls-files` failed or returned nothing, so every scan below would run
@@ -2758,8 +3103,13 @@ def main(argv: list[str], default_workers: int = 1) -> int:
               "- nothing was scanned. Run this from a git checkout.",
               file=sys.stderr)
         return 1
-    found = _run_checks(tracked, jobs or default_workers)
-    problems: list[str] = []
+    return _verdict(_run_checks(tracked, jobs or default_workers), strict)
+
+
+def _verdict(found: dict, strict: bool, also: list[str] | None = None) -> int:
+    """Print the problems in *also* and *found* ({check name: result}) and the
+    changelog warnings; 1 with a problem, else 0."""
+    problems: list[str] = list(also or [])
     for name in _CHECK_ORDER[:-1]:
         problems.extend(found[name])
     manifest_failures, manifest_warnings = found["_release_manifest_gate"]
