@@ -846,7 +846,7 @@ def tool_check_agent_job(cwd: Path, job_id: str) -> ToolResult:
     if st.get("error"):
         return ToolResult.success(
             f"sub-agent '{st['label']}' ({job_id}) FAILED: {st['error']}",
-            summary=f"{job_id}: {state}")
+            summary=f"{job_id}: {state}", why=because("agent_failed"))
 
     body = result.get("summary") or "(no output)"
     warn = ("\nwarnings: " + "; ".join(st["warnings"])) if st.get("warnings") else ""

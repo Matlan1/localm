@@ -78,8 +78,8 @@ class ToolResult:
     # web_search only: who answered and who got the search words
     # (SearchNotice.to_dict), for the session's window.
     notice: dict | None = None
-    # What became of the call where ``ok`` alone does not say it: NOTHING or
-    # INCOMPLETE. "" is DONE when ok, else FAILED.
+    # What became of the call where ``ok`` alone does not say it (the names
+    # above). "" is DONE when ok, else FAILED.
     outcome: str = ""
     # The reason of the outcome (:func:`because`), None when only the output says it.
     why: dict | None = None

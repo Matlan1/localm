@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from .base import ToolResult
+from .base import NOTHING, ToolResult
 
 # How many hits to list before "N more" - grep's tool description uses the
 # same shape ("... shown; raise the cap when a result says it was capped").
@@ -44,7 +44,7 @@ def tool_find_references(cwd: Path, symbol: str = "", _session=None) -> ToolResu
             "The index is best-effort (regex, not a real call graph) and "
             "only covers files the project map has read - grep for the name "
             "directly for an exhaustive search.",
-            summary=f"0 reference(s) to '{name}'",
+            summary=f"0 reference(s) to '{name}'", outcome=NOTHING,
         )
 
     shown = hits[:_MAX_RESULTS]

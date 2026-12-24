@@ -4731,7 +4731,7 @@ class _LoopMixin:
                         batch_spinner.stop()
                     for fut, (i, call) in futures.items():
                         if i not in ordered:
-                            fut.cancel()
+                            begun = not fut.cancel()
                             if not fut.done():
                                 # cancel() cannot stop a RUNNING future, so this
                                 # one is still executing. Remember it: a later
@@ -4744,7 +4744,8 @@ class _LoopMixin:
                                 why=because("time_limit"),
                             )
                             with step_of(call):
-                                self._step_ended(call, FAILED, result.summary, result.why)
+                                self._step_ended(call, FAILED if begun else NOT_RUN,
+                                                 result.summary, result.why)
                             ordered[i] = self._result_block(call, result)
                             if interactive:
                                 print_tool_error(call.name, result.output)

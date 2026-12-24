@@ -1075,7 +1075,8 @@ class _ExecutionMixin:
                 self._step_ended(call, CALL_FAILED, f"aborted: {type(exc).__name__}",
                                  because("stopped"))
                 raise
-            self._step_ended(call, NOT_RUN, result.summary, result.why, ok=result.ok)
+            self._step_ended(call, result.outcome or (DONE if result.ok else NOT_RUN),
+                             result.summary, result.why, ok=result.ok)
             return result
 
     def _execute_audited(self, call: ToolCall, interactive: bool) -> ToolResult:
@@ -1138,7 +1139,8 @@ class _ExecutionMixin:
         diff = ""
         if call.name in _MULTI_FILE_TOOLS:
             diff = "".join("".join(unified_diff_lines(
-                old.decode("utf-8", "replace"), new, f"a/{path}", f"b/{path}"))
+                old.decode("utf-8", "replace").replace("\r\n", "\n"),
+                new.replace("\r\n", "\n"), f"a/{path}", f"b/{path}"))
                 for path, old, new in changes[:_DIFF_FILES_MAX])
         return outcome, {"files": [path for path, _, _ in changes],
                          **self._shown_diff(call, diff)}
@@ -2756,15 +2758,16 @@ class _ExecutionMixin:
                     self._consecutive_errors.pop(call.name, None)
             streak = self._consecutive_errors.get(call.name, 0) + 1
             self._consecutive_errors[call.name] = streak
+            from dataclasses import replace
             from localm.textguard import compose
             if streak == 2:
-                result = ToolResult.error(compose(
+                result = replace(result, output=compose(
                     result.output,
                     "\n\n[Hint: this tool has failed twice in a row. "
                     "Try a different approach - check paths, arguments, or preconditions.]"
                 ))
             elif streak >= 3:
-                result = ToolResult.error(compose(
+                result = replace(result, output=compose(
                     result.output,
                     f"\n\n[Warning: {call.name} has failed {streak} times consecutively. "
                     "Step back and reconsider your strategy. "

@@ -5,6 +5,7 @@ that has to be read out of an English sentence."""
 
 import threading
 import time
+from concurrent.futures import Future
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -13,6 +14,7 @@ import pytest
 import localm.plugins.coder.agent as agent_pkg
 from localm.audit import SessionMode
 from localm.plugins.coder import run_end
+from localm.plugins.coder.confirm import mark_unanswered
 from localm.plugins.coder.parser import ToolCall
 from localm.plugins.coder.tools import ToolResult
 
@@ -48,13 +50,20 @@ def _agent(cwd, events, **kw):
                                **{"auto_approve": True, "on_event": events.append, **kw})
 
 
+def _hook_block(agent):
+    """The agent's own hook step with a project hook that blocks every call."""
+    hooks = SimpleNamespace(trusted=False, untrusted_block_reason=lambda tool: "blocked")
+    agent._hooks_for = lambda event, tool: hooks if event == "pre_tool_use" else None
+    return type(agent)._run_pre_tool_hooks.__get__(agent)
+
+
 def _end(cwd, call, attrs=None, **kw):
     """The one end the page is told of *call*, after checking that the call itself
     was told once, before it and under the same id."""
     events = []
     agent = _agent(cwd, events, **kw)
     for name, value in (attrs or {}).items():
-        setattr(agent, name, value)
+        setattr(agent, name, value or _hook_block(agent))
     agent._execute_tools([call], interactive=False)
     steps = [e for e in events if e["type"] in ("tool_call", "tool_result")]
     assert [e["type"] for e in steps] == ["tool_call", "tool_result"]
@@ -87,7 +96,17 @@ _REFUSAL = SimpleNamespace(rule="stand-in", message=lambda: "refused by a stand-
      {"attrs": {"_skill_gate_denial": lambda name: "not allowed by the skill"}}, "not_run", "skill"),
     (_call("run_shell", command="echo hi"),
      {"attrs": {"_shell_guard_verdict": lambda call: (_REFUSAL, False)}}, "not_run", "blocked"),
+    (_call("run_shell", command="echo hi"),
+     {"attrs": {"_run_pre_tool_hooks": None}}, "not_run", "hook"),
+    (_call("write_file", path="m.py", content="x = 1\n"), {}, "not_run", "would_lose_text"),
+    (_call("write_file", path=".localcoder/config.toml", content="x\n"),
+     {"restricted": True}, "not_run", "protected"),
+    (_call("edit_file", path="a.txt", old="nowhere", new="x"),
+     {"auto_approve": False, "confirm_handler": lambda call: True}, "not_run", "cannot_succeed"),
     (_call("run_shell", command="mkdir new"), {"auto_approve": False}, "not_run", "needs_approval"),
+    (_call("run_shell", command="mkdir new"),
+     {"auto_approve": False, "confirm_handler": lambda call: mark_unanswered() or False},
+     "not_run", "no_answer"),
     (_call("run_shell", command="mkdir new"),
      {"auto_approve": False, "confirm_handler": lambda call: False}, "declined", "declined"),
 ], ids=lambda v: v.name if isinstance(v, ToolCall) else None)
@@ -112,6 +131,58 @@ def test_a_cancelled_run_and_a_call_the_loop_refuses_are_told_with_their_argumen
         ("tool_call", {"command": "x"}), ("tool_result", "not_run"),
         ("tool_call", {"path": "b.txt"}), ("tool_result", "not_run")]
     assert len({e["call_id"] for e in events}) == 2
+
+
+def test_a_call_that_may_not_run_beside_a_hung_one_is_told(tmp_path):
+    events = []
+    agent = _agent(tmp_path, events)
+    agent._abandoned_peers = [(Future(), "read_file")]
+    agent._ABANDONED_PEER_GRACE_S = 0
+    agent._execute_tools([_call("edit_file", **_EDIT)], interactive=False)
+    assert [(e["type"], (e.get("why") or {}).get("code")) for e in events] == [
+        ("tool_call", None), ("tool_result", "peer_running")]
+
+
+@pytest.mark.parametrize("tool, times", [("run_shell", 3), ("run_tests", 2)])
+def test_a_failure_that_repeats_keeps_its_facts(tmp_path, tool, times):
+    events = []
+    agent = _agent(tmp_path, events)
+    call = {"run_shell": lambda: _call("run_shell", command="exit 3"),
+            "run_tests": lambda: _call("run_tests", path="none")}[tool]
+    for _ in range(times):
+        agent._execute_tools([call()], interactive=False)
+    ends = [e for e in events if e["type"] == "tool_result"]
+    assert len(ends) == times and ends[0]["why"]
+    assert {(e["outcome"], str(e["why"]), e["summary"]) for e in ends} == {
+        (ends[0]["outcome"], str(ends[0]["why"]), ends[0]["summary"])}
+
+
+def test_a_change_that_stopped_half_way_names_its_files_and_can_be_undone(tmp_path, monkeypatch):
+    kept = [("b.txt", b"one\n", "1\n")]
+    monkeypatch.setattr(agent_pkg.TOOL_REGISTRY["search_replace"], "fn",
+                        lambda cwd, **kw: ToolResult.error("half way", changes=list(kept)))
+    events = []
+    agent = _agent(tmp_path, events)
+    for _ in range(2):
+        agent._execute_tools([_call("search_replace", pattern="one", replacement="1")],
+                             interactive=False)
+    assert [e["files"] for e in events if e["type"] == "tool_result"] == [["b.txt"]] * 2
+    assert [entry["path"].name for entry in agent._undo_stack] == ["b.txt"] * 2
+
+
+@pytest.mark.parametrize("answer, outcome, code", [
+    (lambda call: False, "declined", "declined"),
+    (lambda call: mark_unanswered() or False, "not_run", "no_answer"),
+    (lambda call: True, "done", None),
+])
+def test_a_plan_the_user_did_not_approve_is_not_done(tmp_path, answer, outcome, code):
+    events = []
+    agent = _agent(tmp_path, events, confirm_handler=answer, interactive_tools=True)
+    agent.set_plan_mode(True)
+    events.clear()
+    agent._execute_tools([_call("exit_plan_mode", plan="1. do it")], interactive=False)
+    [end] = [e for e in events if e["type"] == "tool_result"]
+    assert (end["outcome"], (end.get("why") or {}).get("code")) == (outcome, code)
 
 
 def test_calls_behind_the_plan_are_told(tmp_path):
@@ -146,14 +217,50 @@ def test_the_diff_of_several_files_stands_on_the_result(tmp_path, call, patch_mo
     assert "files" not in end if patch_mode else sorted(end["files"]) == ["a.txt", "b.txt"]
     assert end["diff"].count("-one\n") == 2 and end["diff"].count("+1\n") == 2
     assert "a/a.txt" in end["diff"] and "b/b.txt" in end["diff"]
+    assert "-two" not in end["diff"]
 
 
-def test_a_refused_change_of_several_files_puts_no_file_text_on_the_page(tmp_path):
-    events = []
-    agent = _agent(tmp_path, events, scope="src/**")
-    agent._execute_tools([_call("edit_files", edits=[{"path": "a.txt", "old": "on", "new": "x"}])],
-                         interactive=False)
-    assert events and not any("two" in str(e) for e in events)
+@pytest.fixture
+def session(tmp_path):
+    """A GUI coder session with a stub model, in a folder with the files of _agent."""
+    from localm.plugins.coder.sessions import CoderSession
+    _agent(tmp_path, [])
+    made = []
+
+    def make(**kw):
+        made.append(CoderSession(tmp_path, _Stub(), auto_approve=True, auto_verify=False, **kw))
+        return made[-1]
+
+    yield make
+    for one in made:
+        one.close()
+
+
+@pytest.mark.parametrize("call, kw", [
+    (_call("edit_files", edits=[{"path": "a.txt", "old": "on", "new": "x"}]), {"scope": "src/**"}),
+    (_call("search_replace", pattern="on", replacement="x", glob="*.txt"), {"scope": "src/**"}),
+    (_call("write_file", path="a.txt", content="x\n"), {"disabled_tools": {"write_file"}}),
+], ids=lambda v: v.name if isinstance(v, ToolCall) else None)
+def test_a_refused_change_puts_no_file_text_on_the_page(session, call, kw):
+    s = session(**kw)
+    s.agent._execute_tools([call], interactive=False)
+    steps = [e for e in s.history if e["type"] in ("tool_call", "tool_result")]
+    assert [e.get("outcome") for e in steps] == [None, "not_run"]
+    assert not any("two" in str(e) for e in s.history)
+
+
+def test_a_late_page_gets_the_streamed_text_whole_and_an_open_one_piece_by_piece(session):
+    s = session()
+    s.history.clear()
+    _, early = s.subscribe()
+    s._push({"type": "token", "text": "Hel"})
+    replayed, late = s.subscribe(replay=True)
+    s._push({"type": "token", "text": "lo"})
+    s._push({"type": "info", "text": "x"})
+    assert [e["text"] for e in replayed] == ["Hel"]
+    assert [early.get_nowait()["text"] for _ in range(3)] == ["Hel", "lo", "x"]
+    assert [late.get_nowait()["text"] for _ in range(2)] == ["lo", "x"]
+    assert [e["text"] for e in s.history] == ["Hello", "x"]
 
 
 def test_a_warning_after_a_change_has_a_code(tmp_path):
@@ -237,3 +344,18 @@ def test_streamed_text_is_kept_in_joined_events():
     assert _joined_text({"type": "info", "text": "x"}, {"type": "info", "text": "y"}) is None
     full = {"type": "token", "text": "x" * _JOINED_MAX}
     assert _joined_text(full, b) is None
+
+
+def test_a_queued_call_the_batch_never_began_is_not_run(tmp_path, monkeypatch):
+    release = threading.Event()
+    monkeypatch.setattr(agent_pkg.TOOL_REGISTRY["list_dir"], "fn",
+                        lambda cwd, **kw: release.wait(30) and ToolResult.success("late"))
+    events = []
+    agent = _agent(tmp_path, events)
+    agent._PARALLEL_BATCH_TIMEOUT_S = 0.5
+    try:
+        agent._execute_tools([_call("list_dir", path=".") for _ in range(9)], interactive=False)
+    finally:
+        release.set()
+    ends = [e["outcome"] for e in events if e["type"] == "tool_result"]
+    assert sorted(ends) == ["failed"] * 8 + ["not_run"]

@@ -25,7 +25,7 @@ from typing import Optional
 
 from localm.storekit import replace_file
 
-from .base import ToolResult, _confine
+from .base import NOTHING, ToolResult, _confine
 
 #: Live browser sessions by agent job_owner.
 _OWNED: dict = {}
@@ -274,7 +274,7 @@ def tool_browser_close(cwd: Path, _session=None) -> ToolResult:
         return ToolResult.success("Cancelled the browser that was starting.",
                                   summary="cancelled start")
     return ToolResult.success("No browser session was open.",
-                              summary="nothing to close")
+                              summary="nothing to close", outcome=NOTHING)
 
 
 def _close(owner: str) -> tuple:
