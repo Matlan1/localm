@@ -24,6 +24,7 @@ async function page(s, posted = { status: "started" }) {
     if (String(url) !== "/api/setup-card") return reply({ notices: [] });
     if (init?.method !== "POST") return reply(out.s);
     out.posts.push(JSON.parse(init.body));
+    out.onPost?.();
     return reply(out.answer, out.ok);
   } }).window;
   await out.w.pollSetupCard();
@@ -188,10 +189,9 @@ test("Settings keeps the line and the button after Not now", async () => {
 test("an answer that failed for the card says so and offers the setup", async () => {
   const p = await page(state({ needed: { ...NEEDED, made_for: "RX 6000 cards", effect: "models stop at the first answer" } }));
   const failed = "[inference error: Native inference fault. Your RX 9070 XT is not used: LocaLM was set up for RX 6000 cards and models stop at the first answer. Set it up for this card: localm setup-card Native fault: Aborted.]";
-  p.w.chat.conversations = [{ id: "c1", title: "t", messages: [{ role: "user", content: "hi" },
-    { role: "assistant", content: failed, failed: true }, { role: "assistant", content: "[inference error: other]", failed: true }] }];
-  p.w.chat.activeId = "c1";
-  p.w.renderChat();
+  const messages = [{ role: "user", content: "hi" }, { role: "assistant", content: failed, failed: true },
+    { role: "assistant", content: "[inference error: other]", failed: true }];
+  p.w.eval(`chat.conversations = [${JSON.stringify({ id: "c1", title: "t", messages })}]; chat.activeId = "c1"; renderChat();`);
   const rows = [...p.w.document.querySelectorAll("#chat-messages .msg-row")];
   assert.match(rows[1].textContent, /No answer: your RX 9070 XT is not used\. LocaLM was set up for RX 6000 cards, and models stop at the first answer\./);
   assert.doesNotMatch(rows[1].textContent, /inference error|setup-card/);
@@ -206,8 +206,10 @@ test("the page says once that the setup is done", async () => {
   const done = p.s;
   p.s = state();
   await p.w.pollSetupCard();
+  const running = { running: { part: "comfyui", number: 1, of: 1, log: "" } };
+  p.onPost = () => { p.s = state(running); };
   await p.press("Set up for this card");
-  for (const between of [{ running: { part: "comfyui", number: 1, of: 1, log: "" } }, { ready: ["runtime"] }]) {
+  for (const between of [running, { ready: ["runtime"] }]) {
     p.s = state({ ...between, last: done.last });
     await p.w.pollSetupCard();
     assert.equal(toasts(), 0);
