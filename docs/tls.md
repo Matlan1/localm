@@ -78,7 +78,8 @@ it [stays on this computer](security.md#when-localm-refuses-to-listen-on-the-net
 
 You need this only for a real domain name with a certificate that every browser knows.
 
-1. Set an API key first, before the proxy runs. LocaLM cannot tell that a proxy makes it reachable for others.
+1. Set an API key first, before the proxy runs. Without one, chat and the other model functions answer everybody who reaches the
+   proxy, and the page opens only on the computer LocaLM runs on.
 2. Add the domain name, because LocaLM [answers only to names it knows](security.md#host-header-check-dns-rebinding).
 3. Start LocaLM with `-H 127.0.0.1`, so that the proxy is the only way in, and with a fixed port. `-H` wins over a **Bind address** in
    the settings.

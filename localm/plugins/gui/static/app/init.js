@@ -71,6 +71,8 @@ window.fetch = async function (input, init) {
           else h2["X-CSRF-Token"] = fresh;
           return await _rawFetch(input, { ...init, headers: h2 });
         }
+        // Signed in before, and the server has no key any more: load the page anew.
+        if (!fresh && _shellTokenRejectedBy(res)) onShellTokenRejected();
       }
     }
     // Open-mode counterpart (NEW-RESTART-DEAD-BUTTONS). The self-heal above can
@@ -309,22 +311,57 @@ window.showShellStaleOverlay = showShellStaleOverlay;
 
 window.reloadApp = reloadApp;
 
-// Matches the shell-token snippet the server writes into the page shell.
-const _SHELL_TOKEN_RE = /window\.__LOCALM_SHELL_TOKEN__=("(?:[^"\\]|\\.)*")/;
+// Matches the door the server writes into the page shell (localm/local_door.py).
+const _DOOR_RE = /window\.__LOCALM_DOOR__=(\{[^<]*?\});/;
+// How long the door may take to answer, in ms.
+const _DOOR_WAIT_MS = 3000;
 
-/** Read the open-mode shell token from a fresh copy of the page shell
- *  (GET / with cache "no-store", which the service worker passes to the
- *  network). Resolves the token, or "" when the server did not answer, the
- *  answer was not ok, or it carried no token. Never rejects. */
-async function _readShellToken() {
+/** True when this page's own address is this computer (localhost, *.localhost,
+ *  127.x.x.x, ::1). */
+function _onLoopback() {
+  const h = location.hostname;
+  return h === "localhost" || h.endsWith(".localhost") || h === "[::1]" || /^127(\.\d+){3}$/.test(h);
+}
+
+/** Ask *door* ({port, value}) on this computer for the open-mode shell token.
+ *  Resolves the token, or "" when the page is not on a loopback address (then
+ *  nothing is sent), the door is unknown, refuses or does not answer. Never
+ *  rejects. */
+async function _askDoor(door) {
+  if (!door || !door.port || !_onLoopback()) return "";
   try {
-    const r = await _rawFetch("/", { cache: "no-store", credentials: "same-origin" });
-    if (!r.ok) return "";
-    const m = _SHELL_TOKEN_RE.exec(await r.text());
-    return m ? String(JSON.parse(m[1])) : "";
+    const r = await _rawFetch(`http://127.0.0.1:${door.port}/`, {
+      method: "POST", body: door.value, credentials: "omit", cache: "no-store",
+      signal: AbortSignal.timeout(_DOOR_WAIT_MS),
+    });
+    return r.ok ? await r.text() : "";
   } catch {
     return "";
   }
+}
+
+/** Read the door from a fresh copy of the page shell (GET / with cache
+ *  "no-store", which the service worker passes to the network) and ask it for the
+ *  open-mode shell token. Resolves the token, or "" when the server did not
+ *  answer, named no door, or the door gave none. Never rejects. */
+async function _readShellToken() {
+  if (!_onLoopback()) return "";
+  try {
+    const r = await _rawFetch("/", { cache: "no-store", credentials: "same-origin" });
+    if (!r.ok) return "";
+    const m = _DOOR_RE.exec(await r.text());
+    return m ? await _askDoor(JSON.parse(m[1])) : "";
+  } catch {
+    return "";
+  }
+}
+
+/** Get this page's first shell token on a server without an API key: from the door
+ *  it was served with (window.__LOCALM_DOOR__), else from the one a fresh copy
+ *  names. */
+async function _firstShellToken() {
+  if (SHELL_TOKEN) return;
+  setShellToken(await _askDoor(window.__LOCALM_DOOR__) || await _readShellToken());
 }
 
 // Refused shell token -> the promise of the token read after that refusal.
@@ -363,15 +400,18 @@ export function renewShellToken(sent) {
 }
 window.renewShellToken = renewShellToken;
 
+/** True when this tab already reloaded once for a refused shell token. */
+function _shellResetTried() {
+  try { return sessionStorage.getItem("localm.shellReset") === "1"; }
+  catch { return false; /* sessionStorage unavailable in some private modes */ }
+}
+
 export let _shellRecoveryStarted = false;
 export async function onShellTokenRejected() {
   // A stale token 403s many in-flight calls at once; recover for the first.
   if (_shellRecoveryStarted) return;
   _shellRecoveryStarted = true;
-  let alreadyTried = false;
-  try { alreadyTried = sessionStorage.getItem("localm.shellReset") === "1"; }
-  catch { /* sessionStorage unavailable in some private modes */ }
-  if (alreadyTried) { showShellStaleOverlay(); return; }
+  if (_shellResetTried()) { showShellStaleOverlay(); return; }
   // A 403 proves the server ANSWERED, but during a restart the process that
   // answered may be on its way out. Confirm it is still reachable before
   // reloading, so a reload aimed into the re-exec gap lands on our own
@@ -625,6 +665,8 @@ export async function runPluginProbes(probes = PLUGIN_BOOT_PROBES) {
 // 401 -> key gate, OR a one-shot stale-shell self-heal if a prior login should
 // already have authed; 200 -> unlock.
 export async function bootAuthProbe() {
+  // On every other server the first request goes out at once.
+  if (window.__LOCALM_DOOR__) await _firstShellToken();
   let status;
   let configUnreadable = false;
   try {
@@ -651,6 +693,15 @@ export async function bootAuthProbe() {
   // than being swept into this recovery.
   if (status === 403 && sentShellToken(authHeaders())) {
     await onShellTokenRejected();
+    return false;
+  }
+  // No token on a server without a key. A page on a loopback address reloads once;
+  // after that it offers Reload when the server named no door port. Every other page
+  // is told to set a key.
+  if (status === 403 && window.__LOCALM_DOOR__) {
+    if (_onLoopback() && !(_shellResetTried() && window.__LOCALM_DOOR__.port)) {
+      await onShellTokenRejected();
+    } else lockUI(t("keygate.otherComputer"));
     return false;
   }
   if (status === 401) {
@@ -793,6 +844,7 @@ window.bootAuthProbe = bootAuthProbe;
   const pullToken = params.get("pull_token");  // spec-bound one-time grant, see below
   const viewParam = params.get("view");
   const sharedTo = params.get("shared");    // from the PWA share target (phone)
+  window.__localmOpenedWith = "";           // read: index.html may not open it again
   if (sharedTo) {
     // A phone shared image(s) into localm: land on chat and ingest them.
     history.replaceState(null, "", location.pathname);

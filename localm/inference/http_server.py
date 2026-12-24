@@ -10793,7 +10793,9 @@ def run_advertised(app, host: str, port: int, *, mode: str,
 
     Turns on the Host header guard (``app.state.host_header_guard``,
     ``security.HostHeaderGuard``) and records *ssl_certfile* in
-    ``app.state.tls_certfile`` for it.
+    ``app.state.tls_certfile`` for it. On a loopback bind, also keeps a
+    ``LocalDoor`` in ``app.state.local_door``, which the first request for the page
+    opens and the end of serving closes.
     """
     from localm import instances, portmux
     from localm.config import home_dir
@@ -10804,6 +10806,10 @@ def run_advertised(app, host: str, port: int, *, mode: str,
     remount_gui = os.environ.pop(_GUI_MOUNTED_ENV, None) == "1"
     app.state.host_header_guard = True
     app.state.tls_certfile = ssl_certfile
+    if _is_loopback_host(host):
+        from localm.local_door import LocalDoor, token_for
+        app.state.local_door = LocalDoor(port, token_for(app),
+                                         "https" if ssl_certfile else "http")
     if log_level is None:
         from localm.debuglog import uvicorn_log_level
         log_level = uvicorn_log_level()
@@ -10838,6 +10844,8 @@ def run_advertised(app, host: str, port: int, *, mode: str,
             # process here: the caller's own finally still closes a tray icon
             # and an mDNS advertisement.
             _announce_stopping()
+            if getattr(app.state, "local_door", None) is not None:
+                app.state.local_door.close()
             _stopping_announced.clear()
             _shutdown_teardown(
                 instance_id=getattr(getattr(app, "state", None),

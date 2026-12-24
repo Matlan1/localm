@@ -165,7 +165,7 @@ class GuardedStorage {
  * one specific read (a corrupted entry, a call mid-eviction), as opposed to
  * a store that is blocked outright.
  */
-export function loadApp({ fetchImpl, url, shellToken, seedLocalStorage, breakStorage } = {}) {
+export function loadApp({ fetchImpl, url, shellToken, door, seedLocalStorage, breakStorage } = {}) {
   const html = read("index.html");
   const dom = new JSDOM(html, {
     // Pass url: "https://..." to exercise the HTTPS-only paths.
@@ -179,6 +179,8 @@ export function loadApp({ fetchImpl, url, shellToken, seedLocalStorage, breakSto
   // Seeded before the app scripts run: helpers.js reads
   // window.__LOCALM_SHELL_TOKEN__ into a const at load.
   if (shellToken) win.__LOCALM_SHELL_TOKEN__ = shellToken;
+  // What the server writes into the page of a server without an API key.
+  if (door) win.__LOCALM_DOOR__ = door;
   if (breakStorage) {
     Object.defineProperty(win, "localStorage", {
       value: new GuardedStorage(win, seedLocalStorage, breakStorage), configurable: true,

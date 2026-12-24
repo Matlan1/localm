@@ -29,6 +29,11 @@ With no key set, every program on this computer can use LocaLM.
 - Chat, the other model functions and the list of models are open. A request can name any installed model, and LocaLM then loads it.
 - Changing settings, creating keys, installing plugins, downloading and removing models and using the coding agent need a token
   that the page gets when it opens. Web pages from elsewhere cannot get it, but any program on this computer can.
+- The page opens only on this computer. Through a proxy or a tunnel such as `ssh -L` it only says that a key has to be set first. A
+  forwarder that carries every port, such as a SOCKS proxy, opens everything.
+
+When the page is opened without a key, LocaLM, unless it is open to the network, also listens on a second port on `127.0.0.1`,
+20000 above the main one or a free one. The page gets its token there.
 
 If other programs or users on this computer must not have this access, set a key.
 

@@ -47,6 +47,11 @@ def is_loopback_host(host: str) -> bool:
         return False
 
 
+def is_loopback_name(name: str) -> bool:
+    """True for a loopback host (``is_loopback_host``) or a ``*.localhost`` name."""
+    return is_loopback_host(name) or normalise_host(name).endswith(".localhost")
+
+
 def is_wildcard_host(host: str) -> bool:
     """True for the unspecified address (``0.0.0.0``, ``::``): a bind value
     meaning every interface, never a connectable destination."""

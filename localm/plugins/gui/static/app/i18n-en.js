@@ -2239,6 +2239,7 @@ export const I18N_EN = {
   "keygate.hide": "hide",
   "keygate.revealAria": "Show or hide the key",
   "keygate.required": "This LocaLM server requires an API key.",
+  "keygate.otherComputer": "This LocaLM has no API key, so it opens only on the computer it runs on. To use it from here, set an API key there and sign in with it.",
   "keygate.title": "Connect to LocaLM",
   "keygate.certTitle": "Trust this device's certificate",
   "keygate.certBody": "LocaLM secures the connection with its own certificate. Install it once to remove the browser's \"not secure\" warning and to enable <b>Install app</b>.",

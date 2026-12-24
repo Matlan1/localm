@@ -132,6 +132,7 @@ export function reconcileInstanceId(serverInstanceId) {
 // rides the HttpOnly session cookie (opaque session id, auto-sent same-origin)
 // plus a session-DERIVED CSRF token authHeaders() reads from window.__LOCALM_CSRF__
 // (fetched from GET /api/session).
+// The page gets the token at its start, see _firstShellToken in init.js.
 export let SHELL_TOKEN = window.__LOCALM_SHELL_TOKEN__ || "";
 
 // Shell tokens this page sent before the current one.
