@@ -635,7 +635,8 @@ def test_only_the_named_model_is_read_anew_under_all_its_names(tmp_path, monkeyp
     read = _count_reads(monkeypatch)
     result = diagnostics.check_model_integrity(again="m2")
     assert read == ["m.gguf"]
-    assert [f.text for f in result.findings] == ["model m, m2: nothing found", "nothing found in 2 models. Nothing to do."]
+    assert [f.text for f in result.findings] == [
+        "model m, m2: nothing found", "nothing found in 1 other model. Nothing to do."]
     assert result.findings[0].page["kind"] == "clean" and result.findings[0].page["model"]["again"] is True
     assert {load_registry()[n]["integrity"]["verdict"] for n in ("m", "m2", "other")} == {"clean"}
 
@@ -652,7 +653,7 @@ def test_models_without_a_result_are_named_and_not_read_with_it(tmp_path, monkey
     assert read == ["m.gguf"]
     assert result.findings[0].text.startswith("model flagged: the integrity scan found 1 problem")
     assert [f.text for f in result.findings[1:]] == [
-        "1 other model has not been checked yet: new", "model m: nothing found", "nothing found in 1 other model."]
+        "1 other model has not been checked yet: new", "model m: nothing found"]
     assert "again" not in result.findings[0].page["model"]
     assert "integrity" not in load_registry()["new"]
     assert "outdated" not in load_registry()["flagged"]["integrity"]

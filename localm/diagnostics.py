@@ -1055,7 +1055,7 @@ def check_model_integrity(on_progress: Optional[Callable] = None, again: str = "
     partly: list = []
     unread: list = []
     clean: list = []
-    ok = 0
+    ok = ok_partly = 0
     for names, path, rec in rows:
         if not rec:
             unread.append(names[0])
@@ -1095,8 +1095,10 @@ def check_model_integrity(on_progress: Optional[Callable] = None, again: str = "
                 WARN, f"model {label}: {text}{_why_incomplete(whole)}", hints=(f"details: localm scan {names[0]}",),
                 page=_page("incomplete", model, text + why, shown if why != "; ".join(shown) else [])))
         else:
-            ok += 1
-            if "again" in model:
+            if "again" not in model:
+                ok += 1
+                ok_partly += verdict == "partial"
+            else:
                 text = "nothing found" + (", checked only in part" if verdict == "partial" else "")
                 clean.append(Finding(OK, f"model {label}: {text}", page=_page("clean", model, text, [])))
             if verdict == "partial":
@@ -1107,11 +1109,11 @@ def check_model_integrity(on_progress: Optional[Callable] = None, again: str = "
     if unread:
         text = f"{_count(len(unread), 'other model')} {'has' if len(unread) == 1 else 'have'} not been checked yet"
         warned.append(Finding(WARN, f"{text}: {', '.join(unread)}", page=_page_names("models", text, unread)))
-    others = bool(failed or warned or kept)
+    others = bool(failed or warned or kept or clean)
     warned += _runtime_not_asked(partly)
     findings = failed + warned + kept + clean
     if ok:
-        findings.append(Finding(OK, _nothing_found(ok, len(partly), others)
+        findings.append(Finding(OK, _nothing_found(ok, ok_partly, others)
                                 + ("" if failed or warned or _can_be_helped(partly) else " Nothing to do.")))
     findings += _checks_not_made(partly)
     if uncovered:
