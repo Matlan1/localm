@@ -770,7 +770,7 @@
   "coder.schedule.folder": "Ordner: {path}",
   "coder.schedule.model": "Arbeitet mit dem lokalen Modell, das dann geladen ist.",
   "coder.schedule.open": "Läuft nur, solange LocaLM offen ist. War es zu der Zeit geschlossen, wird der Lauf innerhalb eines Tages nachgeholt.",
-  "coder.schedule.private": "Zeichnet seine Gespräche nicht auf, wie diese Sitzung. Das Ergebnis jedes Laufs wird gespeichert.",
+  "coder.schedule.private": "Zeichnet seine Unterhaltungen nicht auf, wie diese Sitzung. Das Ergebnis jedes Laufs wird gespeichert.",
   "coder.schedule.failed": "Der Job konnte nicht geändert werden: {error}",
   "coder.schedule.unreadable": "Der Job konnte nicht gelesen werden: {error}",
   "coder.session.alreadyOpenBody": "\"{label}\" ist für diesen Ordner bereits geöffnet, und ein Ordner führt jeweils eine Sitzung aus. Diese beenden und stattdessen die ausgewählte fortsetzen? Ihr Gesprächsverlauf ist gespeichert und bleibt in der Liste.",
