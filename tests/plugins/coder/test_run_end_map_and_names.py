@@ -63,14 +63,18 @@ def _cut(path: str) -> tuple[str, str]:
             + '", "content": "x = 1\\ny = 2\\nz = ', "length")
 
 
-def _run(agent, task: str, replies, last="Done.") -> str:
+def _replier(agent, replies, last="Done."):
     left = iter(replies)
 
     def _reply(*_args, **_kwargs):
         reply = next(left, last)
         text, agent._reply_finish = reply if isinstance(reply, tuple) else (reply, "stop")
         return text
-    with patch.object(agent, "_call_llm", side_effect=_reply):
+    return _reply
+
+
+def _run(agent, task: str, replies, last="Done.") -> str:
+    with patch.object(agent, "_call_llm", side_effect=_replier(agent, replies, last)):
         return agent.run_task(task)
 
 
@@ -118,15 +122,37 @@ REST = _call("write_file", path="big.txt", start_line=3, content="z = 3\n")
     ([_cut("big.txt"), OTHER, "Done."], "Done.", False),
     ([_cut("big.txt"), OTHER, "Done.", REST], "Done.", True),
     ([_cut("big.txt"), OTHER, "Done."], "[file not needed] It is all in other.txt.", True),
+    ([_cut("big.txt"), OTHER, "Done."], "<think>\nDone without it.\n</think>\n\n**[file not needed]**\nAll done.", True),
+    ([_cut("big.txt"), OTHER, "Done."], "Understood. [file not needed] It is all in other.txt.", True),
+    ([_cut("big.txt"), OTHER, "Done.", "[file not needed]\n" + _call("read_file", path="other.txt")], "Done.", True),
     ([_cut("big.txt"), OTHER, "Done."], "It is needed, I cannot say [file not needed].", False),
-], ids=["ignored", "written", "not needed", "marker inside the reply"])
+    ([_cut("big.txt"), OTHER, "Done."], "An example:\n```\n[file not needed]\n```\n", False),
+], ids=["ignored", "written", "not needed", "after reasoning", "after a sentence", "with a call",
+        "marker inside a sentence", "marker inside code"])
 def test_a_file_begun_and_never_written_is_asked_about_and_decides_the_end(make, replies, last, ok):
     agent = make()
     answer = _run(agent, "Write big.txt", replies, last=last)
     assert len(_asked(agent)) == 1
     assert agent.last_run_ok is ok, answer
     assert ("[not finished: big.txt was cut off while it was written and does not exist]" in answer) is not ok
-    assert not answer.startswith("[file not needed]")
+    assert ok is False or "[file not needed]" not in answer
+
+
+def test_a_reply_that_is_only_the_marker_gives_the_answer_from_before_the_question(make):
+    answer = _run(make(), "Write big.txt", [_cut("big.txt"), OTHER, "It is all in other.txt."],
+                  last="[file not needed]")
+    assert answer.startswith("It is all in other.txt.")
+
+
+def test_a_dropped_file_belongs_to_its_own_task_of_a_session(make):
+    agent = make()
+    with patch.object(agent, "_call_llm", side_effect=_replier(
+            agent, [_cut("big.txt"), OTHER, "Done.", "[file not needed] It is in other.txt."])):
+        agent.chat("Write big.txt")
+        assert agent.last_run_ok is True and len(_asked(agent)) == 1
+        for later in ("What does calc.py do?", "Thanks, that is all"):
+            agent.chat(later)
+            assert agent.last_run_ok is True and len(_asked(agent)) == 1
 
 
 def test_a_task_with_five_dropped_files_is_asked_once_for_all_of_them(make):

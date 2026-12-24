@@ -77,7 +77,10 @@ _RE_POLITE_VERB = re.compile(
     r"\s+(?=([a-z]+)\b)", re.IGNORECASE)
 _RE_NO_TOOL_NEEDED = re.compile(r"\s*\[no tool needed\][ \t]*", re.IGNORECASE)
 _RUN_WORDS = frozenset({"run", "rerun", "execute"})
-_RE_NOT_NEEDED = re.compile(r"\s*\[file not needed\][ \t]*", re.IGNORECASE)
+# "[file not needed]" at the start of a line or a sentence, outside a code block.
+_RE_NOT_NEEDED = re.compile(r"(?:^[ \t>]*|(?<=[.!?]) )[*_]*\[file not needed\][*_]*[ \t]*",
+                            re.IGNORECASE | re.MULTILINE)
+_RE_REASONING = re.compile(r"\A\s*<think>.*?</think>\s*", re.DOTALL)
 _RUNNING_WORDS = frozenset({"running", "rerunning", "executing"})
 _RUNNING_LEADS = frozenset({"by", "from", "start", "try"})
 _RE_RERUN = re.compile(r"\bre-(?=run)")
@@ -90,6 +93,18 @@ _RE_HARNESS_TAG = re.compile(
     r"\s*\[(?:no tool call|nothing written|code not written|tool-call format"
     r"|unfinished|self-verification|unverified code|plan not submitted"
     r"|not verified|code review)\]", re.IGNORECASE)
+
+
+def without_not_needed(text: str) -> tuple[str, bool]:
+    """*text* without its ``[file not needed]`` marker, and whether it had one. A
+    marker in the model's reasoning, after the first code fence or in the middle of
+    a sentence is none."""
+    start = found.end() if (found := _RE_REASONING.match(text)) else 0
+    fence = text.find("```", start)
+    marker = _RE_NOT_NEEDED.search(text, start, fence if fence >= 0 else len(text))
+    if marker is None:
+        return text, False
+    return (text[:marker.start()] + text[marker.end():]).strip(), True
 
 
 def _echoes_harness_prompt(text: str) -> bool:
@@ -1202,6 +1217,7 @@ class _LoopMixin:
         self._files_at_task_start = {f["path"]: f["writes"]
                                      for f in self._written_files(keep_gone=True)}
         self._refused_tests = {}
+        self._cut_in_run = set()           # see _never_written
         self._session_tests.reset()
 
     @in_payers_environment
@@ -2365,6 +2381,7 @@ class _LoopMixin:
                 logger.warning("coder: the kept lines of %s could not be written to %s; "
                                "they are kept in memory only", path, folder)
         kept_writes[key] = kept
+        self.__dict__.setdefault("_cut_in_run", set()).add(key)
         count = kept.lines
         tail = cut_writes.tail_lines(kept.text)
         self._shorten_cut_call(path, count, tail)
@@ -4155,30 +4172,36 @@ class _LoopMixin:
         return gated
 
     def _never_written(self) -> list[str]:
-        """The files whose ``write_file`` was cut off, was never completed, and that are
-        not there. None where the agent could not write them: plan mode, or no write tool."""
+        """The files whose ``write_file`` was cut off in this run, was never completed,
+        and that are not there. None where the agent could not write them: plan mode, or
+        no write tool."""
         if self.plan_mode or self.dry_run or self.patch_mode or "write_file" in self.disabled_tools:
             return []
         return [key for key, kept in (self.__dict__.get("_kept_writes") or {}).items()
-                if kept.target is not None and not (self.cwd / key).exists()]
+                if key in self.__dict__.get("_cut_in_run", ()) and kept.target is not None
+                and not (self.cwd / key).exists()]
 
     def _run_missing_file_gate(self, response, interactive, st):
         """Asks about all files of :meth:`_never_written` in one message, once per task
-        however many there are. A reply that then begins with ``[file not needed]``
-        settles them; the marker is taken off.
+        however many there are. ``[file not needed]`` in a reply after that settles them
+        (:func:`without_not_needed`); the marker is taken off, and a final answer that
+        was nothing else becomes the answer the question was sent for.
 
         Returns ``(gated, response)``: *gated* as from the other gates, and the reply
         without the marker."""
         missing = self._never_written()
         if missing and getattr(st, "missing_asked", False):
-            if marker := _RE_NOT_NEEDED.match(response):
-                st.not_needed, response = tuple(missing), response[marker.end():]
-            return None, response
+            response, settled = without_not_needed(response)
+            if settled or any(without_not_needed(str(m["content"]))[1]
+                              for m in self._messages[st.missing_asked_at:] if m["role"] == "assistant"):
+                st.not_needed = tuple(missing)
+            return None, response or st.missing_answer
         if not missing or not self._task_turns_left():
             return None, response
-        st.missing_asked = True
+        st.missing_asked, st.missing_answer = True, response
         names = ", ".join(missing)
         self._add_assistant(response)
+        st.missing_asked_at = len(self._messages)
         self._add_user(f"[unfinished] {names}: your write_file was cut off and the file does not exist. Write the "
                        "rest now. If the task is done without it, begin your reply with [file not needed] and give "
                        "your final answer.")
