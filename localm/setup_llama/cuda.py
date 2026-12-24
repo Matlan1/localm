@@ -23,7 +23,8 @@ from localm.setup_llama._common import console
 from localm.setup_llama.download import _extract_archive, _validate_archive, ArtifactError
 import localm.setup_llama as _sl
 from localm.http_ssl import read_bounded
-from localm.setup_llama.pins import _CUDA_BUILDS, _CUDA_LINUX_GLIBC, _CUDA_TOOLKIT
+from localm.setup_llama.pins import (
+    _CUDA_BUILDS, _CUDA_LINUX_GLIBC, _CUDA_TOOLKIT, _CUDA_UPSTREAM)
 
 # --------------------------------------------------------------------------- #
 #  NVIDIA / CUDA preflight + self-assembly                                     #
@@ -75,6 +76,11 @@ def _ver_tuple(v: str) -> Optional[tuple]:
         return None
 
 
+def _ver(v: str) -> tuple:
+    """The version *v* of localm's own tables ("12.4") as a tuple."""
+    return tuple(int(x) for x in v.split("."))
+
+
 def _ver_at_least(parsed: tuple, minimum: tuple) -> bool:
     """*parsed* >= *minimum*, treating a bare-major version (no minor
     component, e.g. "10" -> (10,)) as ".0". Plain tuple comparison would
@@ -90,10 +96,10 @@ def _ver_at_least(parsed: tuple, minimum: tuple) -> bool:
 
 class CudaPick(NamedTuple):
     """A CUDA build for the cards of a machine: its *line*, the CUDA version the driver must
-    support for it there (None: no build has code for the cards), and the chips of the
+    support for it there (empty: no build has code for the cards), and the chips of the
     cards, newest first, for which the driver *compiles* it on this machine at first use."""
     line: str
-    needs: Optional[tuple]
+    needs: tuple
     compiles: tuple = ()
 
 
@@ -105,12 +111,18 @@ def cuda_build_on(line: str, caps: list) -> Optional[CudaPick]:
     build = _CUDA_BUILDS.get((_sl._platform_key(), _sl._machine_arch()), {}).get(line)
     if build is None:
         return None
-    toolkit, code, ptx = _ver_tuple(build[0]), *([_ver_tuple(c) for c in part.split()]
-                                                 for part in build[1:])
+    toolkit, code, ptx = _ver(build[0]), *([_ver(c) for c in part.split()]
+                                           for part in build[1:])
     rest = [cap for cap in caps if cap not in code]
     if rest and min(rest) < min(ptx):
         return None
     return CudaPick(line, toolkit if rest else (toolkit[0], 0), tuple(sorted(rest, reverse=True)))
+
+
+def pypi_libraries(line: Optional[str]) -> bool:
+    """Whether the CUDA libraries of the Linux build *line* come from PyPI and not from
+    upstream's own bundle."""
+    return line != _CUDA_UPSTREAM
 
 
 def served_caps(caps: list) -> list:
@@ -130,7 +142,7 @@ def pick_cuda_build(caps: list, driver: Optional[tuple]) -> CudaPick:
     now = [p for p in fits if driver is None or _ver_at_least(driver, p.needs)]
     if now:
         return min(now, key=lambda p: p.compiles)
-    return min(fits, key=lambda p: p.needs, default=CudaPick(_CUDA_LINE, None))
+    return min(fits, key=lambda p: p.needs, default=CudaPick(_CUDA_LINE, ()))
 
 
 @dataclass
@@ -187,10 +199,10 @@ class NvidiaInfo:
         not known or does not parse is not held to be too old."""
         return self.driver_runs(self.pick.needs)
 
-    def driver_runs(self, needs: Optional[tuple]) -> bool:
-        """Whether the driver supports CUDA *needs* (None: no version is enough)."""
+    def driver_runs(self, needs: tuple) -> bool:
+        """Whether the driver supports CUDA *needs* (empty: no version is enough)."""
         parsed = _ver_tuple(self.cuda_capability)
-        return needs is not None and (parsed is None or _ver_at_least(parsed, needs))
+        return bool(needs) and (parsed is None or _ver_at_least(parsed, needs))
 
 
 def _nvidia_smi(*args: str) -> str:
@@ -597,7 +609,7 @@ def _cuda_setup_dialogue(info: NvidiaInfo, assume_yes: bool, det=None,
             f"this GPU needs the {info.cuda_line} CUDA line, which has no ARM64 build "
             "(only Blackwell-class and newer GPUs do)", assume_yes, explicit)
 
-    if info.present and need is None:
+    if info.present and not need:
         return _keep_choice_and_use_vulkan("no CUDA build has code for this card", assume_yes,
                                            explicit)
 

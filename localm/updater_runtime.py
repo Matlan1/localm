@@ -138,10 +138,11 @@ def _cuda_state(lib: Path, staged_root, installed_root) -> Optional[tuple]:
     the ones the install at *installed_root* pins; the wanted ones those the
     tree at *staged_root* pins. None when the runtime holds no PyPI CUDA
     libraries."""
-    from localm import setup_llama as sl
-    rec = sl.cuda.read_cuda_runtime(lib)
+    from localm.setup_llama import _provisioned_family
+    from localm.setup_llama.cuda import pypi_libraries, read_cuda_runtime
+    rec = read_cuda_runtime(lib)
     line = (rec or {}).get("line") or _cuda_line_of(lib)
-    if not line or sl._provisioned_family(lib) == sl.pins._CUDA_UPSTREAM:
+    if not line or not pypi_libraries(_provisioned_family(lib)):
         return None
     have = (rec or {}).get("packages")
     if have is None:
