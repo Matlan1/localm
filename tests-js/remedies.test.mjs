@@ -172,6 +172,7 @@ const NOTES = [
   ["kept your own uv 0.1 (D:\\a b\\uv.exe); this release pins uv 0.2", "Ihr eigenes uv 0.1 wurde behalten (D:\\a b\\uv.exe). Zu diesem Release gehört uv 0.2."],
   ["the components were not updated: close python.exe (pid 12), then start localm again",
     "Es wurde nichts aktualisiert: Schließen Sie python.exe (pid 12) und starten Sie LocaLM dann neu."],
+  ["a note in words the page does not know", "a note in words the page does not know"],
   ["The update to 0.3.8 failed and was undone: x. localm 0.3.7 runs.", "Die Aktualisierung auf 0.3.8 wurde rückgängig gemacht: x. LocaLM 0.3.7 ist da wie vorher."],
 ];
 

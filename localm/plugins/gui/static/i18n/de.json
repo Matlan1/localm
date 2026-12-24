@@ -4603,6 +4603,7 @@
   "parts.setupEnded": "ihre Installation endete mit dem Code {count}",
   "parts.moved": "Die Laufzeit wurde von {any} auf {backend} umgestellt, weil {any} keine Grafikkarte dieses PCs nutzen kann.",
   "parts.keptComfy": "ComfyUI bleibt bei der Version, die Sie gewählt haben ({any}).",
+  "parts.keptIntel": "ComfyUI behält sein PyTorch {any}. Es ist für Intel-Grafik gemacht und kann Ihre {path} nicht nutzen.",
   "parts.comfyNoRecord": "Die Version von ComfyUI ist nicht bekannt.",
   "parts.keptTorch": "Ihr PyTorch {any} wurde behalten; dieses Release installiert {name} für die Laufzeit {backend}.",
   "parts.keptUv": "Ihr eigenes uv {any} wurde behalten ({path}).",

@@ -16,6 +16,7 @@ import pytest
 from localm import settings_schema
 from localm.config import NET_OFF_DOWNLOAD_REMEDY, NET_OFF_REMEDY, NET_OFF_UPDATE_REMEDY, net_off_lead
 from localm.setup_llama import download
+from localm.updater_components import INTEL_TORCH_KEPT
 from tests.test_page_texts_name_no_command import CATALOGS, COMMANDS, STATIC, command_in
 from tests.test_settings_section_placement import GROUP_PLACEMENT, MEDIA_GROUP
 
@@ -367,7 +368,9 @@ def test_every_line_of_the_installed_parts_has_the_words_of_the_page():
                         left.append(swapped(start).replace("vulkan", ""))
                 if all(re.search(r"[a-z]{4}", said) for said in left):
                     raw.append(f"{name}:{node.lineno}: {min(left, key=len)}")
-    assert seen > 35
+    kept = INTEL_TORCH_KEPT.format(build="2.9.1+xpu", card="AMD Radeon RX 7600").replace("managed ", "")
+    assert any(p.sub("", swapped(kept)).strip() == "" for _, p in PARTS), swapped(kept)
+    assert seen > 45
     assert not raw, f"write these in static/app/remedies.js under parts: {raw}"
 
 

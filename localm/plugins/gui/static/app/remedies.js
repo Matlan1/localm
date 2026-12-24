@@ -598,6 +598,8 @@ export const REMEDIES = {
     { "to": "parts.setupEnded", "says": ["setup-llama exited {count}"] },
     { "to": "parts.moved", "says": ["moves the runtime from {any} to {backend}: the {name} build cannot use a graphics card of this PC"] },
     { "to": "parts.keptComfy", "says": ["kept the ComfyUI on the version you chose ({any})"] },
+    { "to": "parts.keptIntel", "says": [
+      "kept the PyTorch of the ComfyUI ({any}, made for Intel graphics); it cannot use your {path}"] },
     { "to": "parts.comfyNoRecord", "says": ["the ComfyUI has no recorded source commit"] },
     { "to": "parts.keptTorch", "says": ["kept your PyTorch {any}; this release installs the {name} build for the {backend} runtime"] },
     { "to": "parts.keptUv", "says": ["kept your own uv {any} ({path})"] },

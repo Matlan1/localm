@@ -5004,6 +5004,7 @@ export const I18N_EN = {
   "parts.setupEnded": "its installation ended with code {count}",
   "parts.moved": "The runtime was changed from {any} to {backend}, because {any} cannot use a graphics card of this PC.",
   "parts.keptComfy": "ComfyUI stays at the version you chose ({any}).",
+  "parts.keptIntel": "ComfyUI keeps its PyTorch {any}, which is made for Intel graphics and cannot use your {path}.",
   "parts.comfyNoRecord": "The version of ComfyUI is not known.",
   "parts.keptTorch": "Your PyTorch {any} was kept; this release installs {name} for the {backend} runtime.",
   "parts.keptUv": "Your own uv {any} was kept ({path}).",
