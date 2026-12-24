@@ -192,7 +192,7 @@ _ORDER = re.compile(
     r"(?:^|[,;:(-]\s?|\b(?:please|and|but|also|just|then|so|now)\s)"
     r"(?P<order>(?:do\s?not|don't|never|no\sneed\sto)\s"
     r"(?:(?:ever|actually|also|even|try\sto|attempt\sto|start\sor)\s)?(?:run|execute|test)\b"
-    r"(?:\s(?:" + _EVERYTHING + r"|(?P<them>them|it)|(?P<tool>[\w:-]+(?:\s+[\w:-]+)??)(?:\s+run)?))?" + _ENDS + ")", re.IGNORECASE)
+    r"(?:\s(?:" + _EVERYTHING + r"|(?P<them>them|it)|(?P<tool>[\w:-]+(?:\s+[\w:-]+)??)(?:\s+run)?(?!\s+--test)))?" + _ENDS + ")", re.IGNORECASE)
 # A sentence that starts so states or asks something or sets a condition.
 _NO_ORDER = re.compile(r"(?:if|when|whenever|while|unless|once|why|how|what|where|who|does|is|are)\b",
                        re.IGNORECASE)

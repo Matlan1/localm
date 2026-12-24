@@ -246,7 +246,7 @@ def test_a_general_and_a_named_order_hold_together(task, more, holds, tests, sta
 @pytest.mark.parametrize("words, heard", [
     ("pytest", True), ("unittest", True), ("npm test", True), ("cargo nextest", True), ("vitest run", True),
     ("PHPUnit", True), ("rspec", True), ("ctest", True), ("make check", True), ("dotnet test", True),
-    ("node --test", True), ("go", False), ("make", False), ("dotnet", False), ("node", False), ("cargo", False),
+    ("node --test", True), ("pytest -x", True), ("go", False), ("make", False), ("dotnet", False), ("node", False), ("cargo", False),
     ("npm run test", False), ("test_calc.py", False), ("pytest twice", False), ("prettier", False),
     ("go twice", False)])
 def test_every_test_tool_of_the_table_can_be_forbidden_by_name(words, heard):
