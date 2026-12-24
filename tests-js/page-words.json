@@ -391,9 +391,9 @@
 ],
 "quoted": {
   "en": ["(copy)", "continue", "I", "*", "*.example.com", "remember that", "not secure", "Trust this CA to identify websites", "trust for websites", "Trusted Root Certification Authorities", "Privacy & Security", "Install again / repair"],
-  "de": ["(Kopie)", "weiter", "ich", "Datenschutz & Sicherheit", "Install again / repair"],
-  "es": ["(copia)", "yo", "en", "de", "Privacidad y seguridad", "Install again / repair"],
-  "fr": ["(copie)", "continue", "je", "Vie privée et sécurité", "Install again / repair"]
+  "de": ["(Kopie)", "*", "*.example.com", "admin", "coder (full)", "coder:full", "de", "en", "nur Besitzer", "Stop LocaLM", "weiter", "ich", "Datenschutz & Sicherheit", "Install again / repair"],
+  "es": ["(copia)", "*", "*.example.com", "admin", "browser", "coder (full)", "coder:full", "es", "solo propietario", "Stop LocaLM", "yo", "en", "de", "Privacidad y seguridad", "Install again / repair"],
+  "fr": ["(copie)", "*", "*.example.com", "admin", "browser", "coder (full)", "coder:full", "de", "en", "propriétaire uniquement", "Stop LocaLM", "continue", "je", "Vie privée et sécurité", "Install again / repair"]
 },
 "except": {
   "imageInputs.editorHint": "The sheet a mask is painted on is a canvas.",

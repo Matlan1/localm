@@ -846,12 +846,12 @@ CORE_FIELDS: list = [
                  group="Privacy", options=_PRIVACY, tier=Tier.OWNER),
     # Both children name the parent setting rather than pointing at a position:
     # in the two-column grid the parent sits to the LEFT, not above.
-    SettingField("chat_mode", Widget.SELECT, "What is kept from chats",
+    SettingField("chat_mode", Widget.SELECT, "Kept from chats",
                  "A choice of its own for chat, stricter or looser than \"What is kept\". It "
                  "never makes the server record more of the chat, only less.",
                  group="Privacy", owner="chat", options=_PRIVACY_INHERIT,
                  tier=Tier.OWNER),
-    SettingField("coder_mode", Widget.SELECT, "What is kept from the coder",
+    SettingField("coder_mode", Widget.SELECT, "Kept from the coder",
                  "A choice of its own for the coder; .localcoder/config.toml in the project comes "
                  "first. Until \"What is kept\" is chosen, it keeps everything. Open sessions do "
                  "not change.",

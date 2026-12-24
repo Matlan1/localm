@@ -25,10 +25,10 @@ const SCHEMA = {
       help: "how much is saved", group: "Privacy", owner: "core",
       options: ["privacy", "log", "full"], default: "log" },
     // Plugin-owned but group="Privacy" - the case the whole overhaul is about.
-    { key: "chat_mode", widget: "select", label: "What is kept from chats",
+    { key: "chat_mode", widget: "select", label: "Kept from chats",
       help: "Overrides the global persistence for chat only.", group: "Privacy",
       owner: "chat", options: ["", "privacy", "log", "full"], default: "" },
-    { key: "coder_mode", widget: "select", label: "What is kept from the coder",
+    { key: "coder_mode", widget: "select", label: "Kept from the coder",
       help: "Overrides the global persistence for the coder only.", group: "Privacy",
       owner: "coder", options: ["", "privacy", "log", "full"], default: "" },
     // memory-owned, and now grouped as Memory: still under the Privacy & data NAV

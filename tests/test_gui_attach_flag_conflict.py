@@ -80,7 +80,7 @@ def _running_modes(monkeypatch, mode):
 
 @pytest.mark.parametrize("stored, says", [
     ({"mode": "privacy"}, '"what is kept" setting privacy'),
-    ({"coder_mode": "privacy"}, '"what is kept from the coder" setting privacy'),
+    ({"coder_mode": "privacy"}, '"kept from the coder" setting privacy'),
 ])
 def test_a_chosen_mode_the_running_server_does_not_apply_is_refused(
         running, monkeypatch, stored, says):

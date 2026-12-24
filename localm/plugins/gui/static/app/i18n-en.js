@@ -1492,7 +1492,7 @@ export const I18N_EN = {
   "knowledge.rerank.saveFailed": "Could not save the reranking setting: {message}",
   "knowledge.rerank.downloadFailed": "Reranker download failed: {message}",
   "knowledge.rerank.downloadStatus": "Reranker download {status}",
-  "knowledge.rerank.downloaded": "Reranker model downloaded",
+  "knowledge.rerank.downloaded": "Model downloaded",
   "knowledge.rerank.download": "Download the reranker",
   "knowledge.rerank.modelLabel": "Reranker model",
   "knowledge.rerank.choose": "Choose a reranker",
@@ -3123,11 +3123,11 @@ export const I18N_EN = {
   "settings.field.mode.label": "What is kept",
   "settings.field.mode.help": "What LocaLM saves by itself. \"Keep nothing\" is privacy mode. A log holds your messages and the replies; \"Keep everything\" adds readable transcripts. Until you choose, the coder keeps everything.",
   "settings.field.mode.short": "What is saved. Until you choose: chats nothing, coder all.",
-  "settings.field.chatMode.label": "What is kept from chats",
+  "settings.field.chatMode.label": "Kept from chats",
   "settings.field.chatMode.help": "A choice of its own for chat, stricter or looser than \"What is kept\". It never makes the server record more of the chat, only less.",
   "settings.field.chatMode.short": "A different choice for chats alone.",
   "settings.field.chatMode.option.": "Like \"What is kept\"",
-  "settings.field.coderMode.label": "What is kept from the coder",
+  "settings.field.coderMode.label": "Kept from the coder",
   "settings.field.coderMode.help": "A choice of its own for the coder; .localcoder/config.toml in the project comes first. Until \"What is kept\" is chosen, it keeps everything. Open sessions do not change.",
   "settings.field.coderMode.short": "A different choice for the coder alone.",
   "settings.field.coderMode.option.": "Like \"What is kept\"",
@@ -3490,7 +3490,7 @@ export const I18N_EN = {
   "settings.sectionHeading.desktop": "Desktop app",
   "settings.saving": "Saving...",
   "settings.save": "Save",
-  "settings.save.section": "Save {name}",
+  "settings.save.section": "Save \"{name}\"",
   "settings.toast.nothingChanged": "Nothing changed",
   "settings.toast.cancelled": "Cancelled",
   "settings.toast.saved": "Saved",
@@ -3904,7 +3904,7 @@ export const I18N_EN = {
 
   // ---- Settings > Your data ----
   "settings.privacyData.title": "Your data",
-  "settings.privacyData.help": "Erase every saved conversation: in this browser, and on the server too when the server keeps them. This cannot be undone. Memories, generated images, music and video, coder sessions and logs are not touched. In privacy mode, conversations the server kept earlier stay too; to delete those, first set \"What is kept from chats\" to \"Keep a log\" or \"Keep everything\".",
+  "settings.privacyData.help": "Erase every saved conversation: in this browser, and on the server too when the server keeps them. This cannot be undone. Memories, generated images, music and video, coder sessions and logs are not touched. In privacy mode, conversations the server kept earlier stay too; to delete those, first set \"Kept from chats\" to \"Keep a log\" or \"Keep everything\".",
   "settings.privacyData.help.short": "Deletes your saved chats for good.",
 
   // ---- Settings > Diagnostics ----
