@@ -604,13 +604,15 @@ def gate(mp, tmp_path, monkeypatch):
     jobs GitHub lists for it, the shards on the second page. gate(...) runs main()
     and returns (exit status, the lines of the summary)."""
     parts = [_FILES[::2], _FILES[1::2]]
+    named = _load_workflow(_CI)["jobs"]["python-pr-gate-shard"]["name"]
     plan, shards, jobs = tmp_path / "plan.json", tmp_path / "shards", [{"name": f"other {n}"} for n in range(100)]
     plan.write_text(json.dumps({"mode": "selected", "paths": _FILES, "count": 2, "summary": "",
                                 "parts": {"linux": parts, "win32": parts}}), encoding="utf-8")
     for platform, runner in _RUNNERS.items():
         (shards / runner).mkdir(parents=True)
         for i, files in enumerate(parts, 1):
-            jobs.append({"name": f"Python PR gate, tests ({runner}, shard {i}/2)", "conclusion": "success",
+            name = named.replace("${{ matrix.os }}", runner).replace("${{ matrix.shard }}", str(i))
+            jobs.append({"name": re.sub(r"\$\{\{.*?\}\}", "2", name), "conclusion": "success",
                          "html_url": f"{_JOB}{runner}/{i}"})
             nodes = [f"{p}::test_x" for p in files]
             (shards / runner / f"ids-{i}.json").write_text(json.dumps(
@@ -661,7 +663,7 @@ def test_the_first_line_names_the_red_shard_its_failed_tests_and_its_job(gate):
     status, lines = gate("failure", jobs={("windows-latest", 2): "failure"})
     assert status == 1
     assert lines[0] == f"**FAIL**: Windows, shard 2 of 2: {failed[0]} and 1 more ([job]({_JOB}windows-latest/2))"
-    assert "- python-pr-gate-shard: failure" in lines and "- windows-latest: shard 2 ended 'failure'" in lines
+    assert "- python-pr-gate-shard: failure" in lines
 
 
 @pytest.mark.parametrize("earlier", ["red", "green", "none"])
@@ -675,6 +677,7 @@ def test_a_cancelled_shard_says_how_it_ended_last_whatever_an_earlier_attempt_le
     assert status == 1
     assert lines[0] == ("**FAIL**: Windows, shard 2 of 2: ended cancelled, no failed test recorded "
                         f"([job]({_JOB}windows-latest/2))")
+    assert not any("'failure'" in line for line in lines), "the file of the earlier attempt is not quoted"
 
 
 def test_without_an_answer_from_github_the_verdict_is_the_same_and_the_link_goes_to_the_run(mp, gate, monkeypatch):

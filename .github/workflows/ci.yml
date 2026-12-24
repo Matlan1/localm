@@ -1503,7 +1503,7 @@ jobs:
   # finished, whatever their results, and never on push, dispatch or
   # schedule. scripts/merge_policy.py reads those results and the change:
   # mutation-scope must have succeeded; without the `full-ci` label
-  # python-pr-gate must have succeeded and the change must not be a
+  # the plan and every shard it asks for must have succeeded and the change must not be a
   # final release (VERSION unchanged, or a beta); with the label the test matrix and
   # gui-tests must have succeeded; lint, gui-tests, proxy-tests, voice-stack and
   # optional-stacks must have succeeded or been skipped because mutation-scope decided

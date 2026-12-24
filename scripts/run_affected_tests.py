@@ -349,7 +349,7 @@ def render_summary(selection: Selection, args: list[str] | None,
                    pytest_status: int | None = None) -> str:
     """Markdown for the step summary: the mode, the depth, the selection with
     reasons, and the selector's own count lines."""
-    lines = ["### Affected tests (python-pr-gate)", ""]
+    lines = ["### Affected tests", ""]
     if selection.mode == "selected":
         lines.append(f"**{len(selection.paths)} test file(s)** selected at "
                      f"`--depth {selection.depth}`; pytest runs exactly those.")

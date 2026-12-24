@@ -216,11 +216,11 @@ def _text(path: Path) -> str:
     return path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
 
 
-def red_shards(plan: dict, shards: Path) -> list[str]:
-    """One line for each shard of *plan* that did not end in success: its system, its
+def red_shards(plan: dict, shards: Path) -> dict[tuple[str, int], str]:
+    """A line for each shard of *plan* that did not end in success: its system, its
     number, its failed tests and a link. How GitHub says the job ended goes before
     the shard's files, which can be those of an earlier attempt."""
-    env, jobs, lines = os.environ, _shard_jobs(), []
+    env, jobs, lines = os.environ, _shard_jobs(), {}
     run = f"{env.get('GITHUB_SERVER_URL', '')}/{env.get('GITHUB_REPOSITORY', '')}/actions/runs/{env.get('GITHUB_RUN_ID', '')}"
     for system in (runner for runner, _ in run_affected_tests.PLATFORMS.values()):
         for i in range(1, plan["count"] + 1) if run_affected_tests.has_tests(plan, system) else ():
@@ -232,7 +232,7 @@ def red_shards(plan: dict, shards: Path) -> list[str]:
             what = (failed[0] + (f" and {len(failed) - 1} more" if failed[1:] else "") if failed
                     else f"ended {ended}, no failed test recorded")
             name = system.removesuffix("-latest").replace("ubuntu", "Linux").capitalize()
-            lines.append(f"{name}, shard {i} of {plan['count']}: {what} ([job]({job.get('html_url') or run}))")
+            lines[system, i] = f"{name}, shard {i} of {plan['count']}: {what} ([job]({job.get('html_url') or run}))"
     return lines
 
 
@@ -249,7 +249,10 @@ def read_gate(plan_path: Path, shards: Path, shard_result: str) -> Gate:
         gate.notes += [f"{system}: {n}" for n in notes]
         gate.tests = gate.tests or run_affected_tests.has_tests(plan, system)
     if plan["mode"] == "selected" and (gate.problems or shard_result != "success"):
-        gate.problems = red_shards(plan, shards) + gate.problems
+        red = red_shards(plan, shards)
+        # What the status file of a shard named above says is left out.
+        gate.problems = [*red.values(), *(p for p in gate.problems if not any(
+            p.startswith(f"{system}: shard {i} ended ") for system, i in red))]
     return gate
 
 
