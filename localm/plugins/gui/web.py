@@ -910,7 +910,7 @@ def attach_gui(
         if door is not None and _is_same_origin_document_request(request):
             local = getattr(request.app.state, "local_door", None)
             port = await run_in_threadpool(local.open) if local else None
-            if port:
+            if local and port:
                 door = {"port": port, "value": local.value}
         return HTMLResponse(_index_html(door, nonce), headers=headers)
 
