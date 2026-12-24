@@ -347,7 +347,9 @@ def test_what_lies_in_the_project_still_runs(tmp_path, monkeypatch):
         (project / "link").symlink_to(tmp_path / "other")
     (project / "frontend" / "package.json").write_text('{"scripts": {"test": "jest"}}')
     (project / "frontend" / "a.test.js").write_text("")
-    (project / "shared" / "b.test.js").write_text("")
+    (tmp_path / "shared").mkdir()
+    for folder in (project, tmp_path):
+        (folder / "shared" / "b.test.js").write_text("")
     for given, last in (
             ({"runner": "pytest", "path": "link"}, ["link"]),
             ({"runner": "unittest", "path": "link"}, ["discover", "-s", "link"]),
