@@ -6,6 +6,7 @@ texts do not fit only because both hold one."""
 from __future__ import annotations
 
 import re
+from collections import Counter
 from typing import Optional
 
 SMALL_WORDS: dict[str, frozenset[str]] = {
@@ -32,15 +33,14 @@ SMALL_WORDS: dict[str, frozenset[str]] = {
         womit wurde wurden wäre wären würde würden zu zum zur zwar zwischen über""".split()),
     "fr": frozenset("""
         a ai aie as au aucun aucune aussi autre autres aux avais avait avant avec avez avoir avons
-        beaucoup bien c car ce ceci cela celle celles celui ces cet cette ceux chaque chez comme
-        comment d dans de depuis des dois doit donc dont du elle elles en encore entre es est et eu
-        eux faire fais fait faut font ici il ils j jamais je juste l la le les leur leurs lui là m
-        ma mais me mes mieux moi moins mon même n ne ni non nos notre nous on ont ou où par parce
-        pas pendant peu peut peux plus pour pourquoi pourrais pourrait pouvez près puis qu quand que
-        quel quelle quelles quelque quelques quels qui quoi s sa sais sans se sera serait ses si
-        sinon son sont sous suis sur t ta te tes toi ton toujours tous tout toute toutes trop très
-        tu un une va vais vas vers veux voici voilà vont vos votre voudrais vous vu y à ça étais
-        était être""".split()),
+        beaucoup bien car ce ceci cela celle celles celui ces cet cette ceux chaque chez comme
+        comment dans de depuis des dois doit donc dont du elle elles en encore entre es est et eu
+        eux faire fais fait faut font ici il ils jamais je juste la le les leur leurs lui là ma mais
+        me mes mieux moi moins mon même ne ni non nos notre nous on ont ou où par parce pas pendant
+        peu peut peux plus pour pourquoi pourrais pourrait pouvez près puis quand que quel quelle
+        quelles quelque quelques quels qui quoi sa sais sans se sera serait ses si sinon son sont
+        suis sur ta te tes toi ton toujours tous tout toute toutes trop très tu un une va vais vas
+        vers veux voici voilà vont vos votre voudrais vous vu y à ça étais était être""".split()),
     "es": frozenset("""
         a ahora al algo alguien alguna algunas alguno algunos algún allí ante antes aquel aquella
         aquí así aunque aún bien cada casi como con cual cuales cuando cuanto cuál cuáles cuándo
@@ -56,17 +56,19 @@ SMALL_WORDS: dict[str, frozenset[str]] = {
 
 #: Words of one list that are an ordinary word in another of the languages ("die", "car").
 _ELSEWHERE_A_WORD = frozenset("also am bin car den die est fort hat man or pain plus pour sale war".split())
-#: Small word -> the one language it tells, or None, and the languages that have it.
-_LANGS: dict[str, tuple[Optional[str], tuple[str, ...]]] = {}
-for _word in frozenset().union(*SMALL_WORDS.values()):
-    _has = tuple(lang for lang, small in SMALL_WORDS.items() if _word in small)
-    _LANGS[_word] = (_has[0] if len(_has) == 1 and _word not in _ELSEWHERE_A_WORD else None, _has)
-_WORD_RE = re.compile(r"[^\W\d_]+(?:['\u2019][^\W\d_]+)*")
+#: Small word -> the one language it tells, for the words that tell one.
+_TELLS: dict[str, str] = {}
+for _lang, _small in SMALL_WORDS.items():
+    for _word in _small - _ELSEWHERE_A_WORD:
+        if len(_word) > 1 and not any(_word in SMALL_WORDS[other] for other in SMALL_WORDS if other != _lang):
+            _TELLS[_word] = _lang
+_WORD_RE = re.compile(r"\w+(?:['\u2019]\w+)*")
 #: What follows an apostrophe in English ("don't", "I'll") and goes before one in French ("l'eau").
 _ENGLISH_ENDS = frozenset("t re ve ll m".split())
 _FRENCH_BEGINS = frozenset("c d j l m n s t qu".split())
-#: Small words that tell a language together.
-_MIN_SMALL_WORDS = 2
+_TELLS.update({f"'{_end}": "en" for _end in _ENGLISH_ENDS} | {f"{_begin}'": "fr" for _begin in _FRENCH_BEGINS})
+#: Different words that tell a language together.
+_MIN_TELLING = 2
 #: Letters both words need for ``one_in_other``.
 MIN_COMPOUND_CHARS = 6
 #: What is no word of its own in front of another one ("verkaufen", "Ausbildung").
@@ -76,67 +78,33 @@ _PREFIXES = frozenset(
     "sou sous sub sur".split())
 
 
-class Signs:
-    """The small words of one text, counted per language: ``[telling, all]``."""
-
-    __slots__ = ("words", "counts")
-
-    def __init__(self, text: str) -> None:
-        self.words: dict[str, int] = {}
-        self.counts = {lang: [0, 0] for lang in SMALL_WORDS}
-        for word in _WORD_RE.findall((text or "").lower()):
-            if "'" in word or "\u2019" in word:
-                parts = word.replace("\u2019", "'").split("'")
-                if parts[-1] in _ENGLISH_ENDS:
-                    self._add("en")
-                elif parts[0] in _FRENCH_BEGINS:
-                    self._add("fr")
-                parts = [part for part in parts if len(part) > 1]
-            else:
-                parts = [word]
-            for part in parts:
-                if part in _LANGS:
-                    self.words[part] = self.words.get(part, 0) + 1
-                    tells, has = _LANGS[part]
-                    for lang in has:
-                        self.counts[lang][1] += 1
-                    if tells:
-                        self.counts[tells][0] += 1
-
-    def _add(self, lang: str) -> None:
-        self.counts[lang][0] += 1
-        self.counts[lang][1] += 1
+def telling_words(text: str) -> frozenset[str]:
+    """The words of *text* that only one of the languages has as a small word; a short form
+    is one with its apostrophe ("'ll", "qu'")."""
+    found = set()
+    for word in _WORD_RE.findall((text or "").lower()):
+        parts = word.replace("\u2019", "'").split("'")
+        if len(parts) > 1:
+            found.update((f"'{parts[-1]}", f"{parts[0]}'"))
+        found.update(parts)
+    return frozenset(found & _TELLS.keys())
 
 
-def told(*texts: Signs, without: str = "") -> Optional[str]:
-    """The language of *texts* taken together: "en", "de", "fr" or "es" when they have at
-    least _MIN_SMALL_WORDS of its small words and more words that only it has as a small word
-    than any other language, else None. The word *without* does not count."""
-    counts = {lang: [sum(t.counts[lang][n] for t in texts) for n in (0, 1)] for lang in SMALL_WORDS}
-    times = sum(t.words.get(without, 0) for t in texts) if without else 0
-    if times:
-        tells, has = _LANGS[without]
-        for lang in has:
-            counts[lang][1] -= times
-        if tells:
-            counts[tells][0] -= times
-    first, second = sorted(counts, key=lambda lang: counts[lang], reverse=True)[:2]
-    clear = counts[first][0] > counts[second][0] and counts[first][1] >= _MIN_SMALL_WORDS
-    return first if clear else None
+def foreign_language(telling: frozenset[str]) -> Optional[str]:
+    """"de", "fr" or "es" when the words of *telling* (``telling_words`` of one or more texts)
+    hold at least _MIN_TELLING of it and more than of any other language, English
+    included, else None."""
+    counts = Counter(_TELLS[word] for word in telling).most_common(2)
+    if not counts or counts[0][0] == "en" or counts[0][1] < _MIN_TELLING:
+        return None
+    return counts[0][0] if len(counts) == 1 or counts[0][1] > counts[1][1] else None
 
 
-def is_small(word: str, *texts: Signs) -> bool:
-    """Whether *word* is a small word of the language the other words of *texts* tell.
-    False for English, whose small words the callers leave out in every text."""
-    if word not in _LANGS:
-        return False
-    lang = told(*texts, without=word)
-    return lang not in (None, "en") and word in SMALL_WORDS[lang]
-
-
-def not_english(*texts: Signs) -> bool:
-    """Whether *texts* taken together are told to be in another language than English."""
-    return told(*texts) not in (None, "en")
+def is_small(word: str, telling: frozenset[str]) -> bool:
+    """Whether *word* is a small word of the foreign language that the other words of
+    *telling* tell. English small words are left out by the callers in every text."""
+    lang = foreign_language(telling - {word})
+    return lang is not None and word in SMALL_WORDS[lang]
 
 
 def one_in_other(one: str, other: str) -> bool:

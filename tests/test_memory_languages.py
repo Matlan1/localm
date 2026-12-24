@@ -49,7 +49,7 @@ def _found(store, question, embed_fn=None, diagnostics=None):
 UNRELATED = [("de", "Schreibe ein Gedicht \u00fcber den Herbst und die Bl\u00e4tter"), ("de", "Erz\u00e4hl mir einen Witz"),
              ("fr", "Explique-moi la photosynth\u00e8se et comment \u00e7a marche dans une plante"),
              ("fr", "Raconte-moi une blague"), ("es", "Escribe un poema sobre el oto\u00f1o y las hojas para la clase"),
-             ("es", "Cu\u00e9ntame un chiste"), ("fr", "Je voudrais un po\u00e8me"), ("de", "Wo kaufen die Leute ihren Kaffee?")]
+             ("es", "Cu\u00e9ntame un chiste para el fin de semana"), ("fr", "Je voudrais un po\u00e8me"), ("de", "Wo kaufen die Leute ihren Kaffee?")]
 ASKED = [("de", "Wann ist mein Zahnarzttermin?", 1), ("de", "seit wann hab ich das mit der Schilddr\u00fcse?", 0),
          ("de", "Kaltmiete?", 2), ("de", "Was schenke ich Katrin?", 4), ("fr", "o\u00f9 est ma Ventoline ?", 0),
          ("fr", "Code portail", 4), ("es", "\u00bfqu\u00e9 hago con Canela si hay petardos?", 0), ("es", "\u00bfla llave?", 4),

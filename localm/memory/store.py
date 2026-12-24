@@ -40,7 +40,7 @@ from localm.rag.bm25 import tokenize as _tokenize
 from localm.rag.store import _cosine
 from localm.storeformat import StoreFormatTooNew, check_stamp
 from localm.storekit import NamespaceLockRegistry, atomic_write as _storekit_atomic_write
-from localm.textlang import MIN_COMPOUND_CHARS, Signs, is_small, not_english, one_in_other
+from localm.textlang import MIN_COMPOUND_CHARS, foreign_language, is_small, one_in_other, telling_words
 
 from .corrections import PendingCorrection
 from .record import MemoryRecord
@@ -179,11 +179,12 @@ _STOPWORDS = frozenset(
 )
 
 
-def _shares_word(words: set, held: set, asked: Signs, record: Signs) -> bool:
+def _shares_word(words: set, held: set, telling: frozenset) -> bool:
     """Whether *held* has one of *words* that is no small word of the language of the two
-    texts; in a language other than English also as part of a longer word."""
-    return (any(not is_small(w, asked, record) for w in words & held)
-            or (not_english(asked, record) and any(
+    texts, given by their *telling* words; in a language other than English also as part
+    of a longer word."""
+    return (any(not is_small(w, telling) for w in words & held)
+            or (foreign_language(telling) is not None and any(
                 one_in_other(w, h) for w in words if len(w) >= MIN_COMPOUND_CHARS for h in held)))
 
 
@@ -604,6 +605,7 @@ class MemoryStore:
 
     def _load(self) -> None:
         self._records = []
+        self._telling_of: dict[str, frozenset] = {}
         self._carried = []
         if self._file.is_file():
             # split_jsonl, not splitlines(): splitlines() also breaks on
@@ -924,7 +926,7 @@ class MemoryStore:
             return -1, 0.0
         if isinstance(embed_fn, DeferredEmbed):
             embed_fn.ensure()
-        asked = Signs(text) if english_only(embed_fn) else None
+        asked = telling_words(text) if english_only(embed_fn) else None
         try:
             qvec = embed_fn([text])[0]
         except EmbedderUnavailable:
@@ -940,7 +942,7 @@ class MemoryStore:
         for i, r in enumerate(records):
             vec = self._vectors.get(r.id)
             if (not vec or len(vec) != qdim
-                    or (asked is not None and not_english(asked, Signs(r.text)))):
+                    or (asked is not None and foreign_language(asked | self._telling(r)))):
                 continue
             s = _cosine(qvec, vec)
             if s > best_s:
@@ -1083,7 +1085,7 @@ class MemoryStore:
             return False, "low_coverage"
         if len({len(v) for v in self._vectors.values()}) != 1:
             return False, "dim_mismatch"
-        if english_only(embed_fn) and not_english(Signs(query)):
+        if english_only(embed_fn) and foreign_language(telling_words(query)):
             return False, "model_language"
         return True, None
 
@@ -1091,11 +1093,18 @@ class MemoryStore:
         """The cosine of *qvec*, the vector of *query*, to each record; 0.0 for a record
         without a vector and, with an English-only model, for one that is not in English
         together with *query*."""
-        asked = Signs(query) if english_only(embed_fn) else None
+        asked = telling_words(query) if english_only(embed_fn) else None
         return [_cosine(qvec, self._vectors[r.id])
                 if r.id in self._vectors
-                and not (asked is not None and not_english(asked, Signs(r.text))) else 0.0
+                and not (asked is not None and foreign_language(asked | self._telling(r))) else 0.0
                 for r in self._records]
+
+    def _telling(self, record: MemoryRecord) -> frozenset:
+        """``telling_words`` of *record*, kept per text until the next load."""
+        words = self._telling_of.get(record.text)
+        if words is None:
+            words = self._telling_of[record.text] = telling_words(record.text)
+        return words
 
     def _relevance(self, query: str, embed_fn: Optional[EmbedFn],
                    diagnostics: Optional[dict] = None) -> list[float]:
@@ -1174,7 +1183,8 @@ class MemoryStore:
         # does not pull the same summaries into every turn. Trusted facts and
         # semantic records keep the single-word hit.
         rec_tokens = [_content_tokens(r.text) for r in self._records]
-        asked, signs = Signs(query), [Signs(r.text) for r in self._records]
+        asked = telling_words(query)
+        telling = [asked | self._telling(r) for r in self._records]
         is_episode = [r.kind == "episodic" and r.source not in TRUSTED_SOURCES
                       for r in self._records]
         generic = generic_tokens([t for t, e in zip(rec_tokens, is_episode, strict=True) if e])
@@ -1183,10 +1193,10 @@ class MemoryStore:
         # query has no other content word.
         frequent = generic_tokens(rec_tokens)
         fact_tokens = (q_tokens - frequent) or q_tokens
-        lex_hits = [lexical_match({w for w in q_tokens if not is_small(w, asked, signs[i])},
+        lex_hits = [lexical_match({w for w in q_tokens if not is_small(w, telling[i])},
                                   rec_tokens[i], generic) if is_episode[i]
                     else _shares_word(fact_tokens, rec_tokens[i] - (frequent - fact_tokens),
-                                      asked, signs[i])
+                                      telling[i])
                     for i in range(len(self._records))]
         sem_hits = [cos is not None and cos[i] >= REL_COS_MIN
                     for i in range(len(self._records))]

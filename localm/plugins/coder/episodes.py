@@ -54,7 +54,7 @@ from localm.jsonl import (UNDECODED_BYTE, append_lines, dumps_line, read_lines,
 from localm.storekit import NamespaceLockRegistry, atomic_write, store_lock
 
 from localm.textguard import compose, compose_join, untrusted_span
-from localm.textlang import Signs, is_small, not_english
+from localm.textlang import foreign_language, is_small, telling_words
 
 # Cap on the per-project log. At the cap the LEAST VALUABLE episode is dropped,
 # not the oldest (see _episode_value), and it is archived first (see _archive).
@@ -102,9 +102,9 @@ def _content_tokens(text: str) -> str:
     in removed), space-joined, for the lexical relevance gate; an underscore separates
     words. Empty when *text* is all stopwords/punctuation."""
     from localm.rag.bm25 import tokenize
-    signs = Signs(text)
+    telling = telling_words(text)
     return " ".join(t for t in tokenize((text or "").replace("_", " "))
-                    if t not in _STOPWORDS and not is_small(t, signs))
+                    if t not in _STOPWORDS and not is_small(t, telling))
 
 
 def _embed_fn():
@@ -614,14 +614,14 @@ class EpisodeStore:
                 qv = None
             evs = self._vectors(texts, ef) if qv else None
             from localm.memory.store import english_only
-            asked = Signs(task) if english_only(ef) else None
+            asked = telling_words(task) if english_only(ef) else None
             if evs and all(len(v) == len(qv) for v in evs if v):
                 # Reuse the memory library's cosine. Guarded so a missing or
                 # renamed helper degrades recall to lexical-only instead of raising.
                 try:
                     from localm.memory.store import _cosine
                     cos = [(_cosine(qv, v) if v and not (
-                        asked is not None and not_english(asked, Signs(t))) else 0.0)
+                        asked is not None and foreign_language(asked | telling_words(t))) else 0.0)
                            for v, t in zip(evs, texts, strict=True)]
                 except Exception:
                     cos = []

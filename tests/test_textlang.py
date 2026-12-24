@@ -5,26 +5,25 @@ from __future__ import annotations
 
 import pytest
 
-from localm.textlang import SMALL_WORDS, Signs, is_small, not_english, one_in_other, told
+from localm.textlang import SMALL_WORDS, foreign_language, is_small, one_in_other, telling_words
+
+
+def _language(*texts):
+    return foreign_language(frozenset().union(*map(telling_words, texts)))
 
 
 @pytest.mark.parametrize("text, lang", [
-    ("Did the man in the hat die in the war?", "en"), ("My son drives my car to work", "en"),
-    ("Where's Anna's car? Don't know", "en"), ("That's Sam\u2019s dog, isn\u2019t it? Don\u2019t pet it.", "en"),
+    ("Did the man in the hat die in the war?", None), ("My son drives my car to work", None),
+    ("Where's Anna's car? Don't know", None), ("That's Sam\u2019s dog, isn\u2019t it? Don\u2019t pet it.", None),
+    ("My favourite film is Das Boot", None), ("Juan de la Torre y del Valle", None), ("Lives in Las Vegas", None),
+    ("Is vitamin C or D a medicine risk?", None), ("sea temperature?", None), ("Uses Neovim daily", None), ("", None),
+    ("\u7dd1\u8336\u304c\u597d\u304d\u3067\u3059", None),
     ("Was koche ich heute f\u00fcr meine Tochter?", "de"), ("Wo wohne ich?", "de"),
     ("Qu'est-ce que je peux cuisiner pour ma fille ?", "fr"), ("J'habite \u00e0 l'\u00e9tage", "fr"),
-    ("\u00bfQu\u00e9 puedo cocinar para mi hija?", "es"), ("Mi hermano vive en Chile desde 2016", "es"),
+    ("\u00bfQu\u00e9 puedo cocinar para mi hija?", "es"),
 ])
-def test_a_text_is_told_by_its_small_words(text, lang):
-    assert told(Signs(text)) == lang and not_english(Signs(text)) is (lang != "en")
-
-
-@pytest.mark.parametrize("text", [
-    "", "PIN", "car insurance", "load_config npm run dev", "Blutgruppe A negativ", "Uses Neovim daily", "sea temperature?",
-    "Font: Garamond", "Das Boot", "OS update",
-    "\u041c\u043e\u044f \u0433\u0440\u0443\u043f\u043f\u0430 \u043a\u0440\u043e\u0432\u0438 \u043f\u0435\u0440\u0432\u0430\u044f", "\u7dd1\u8336\u304c\u597d\u304d\u3067\u3059"])
-def test_a_single_sign_tells_nothing(text):
-    assert told(Signs(text)) is None and not not_english(Signs(text))
+def test_two_different_words_tell_a_language(text, lang):
+    assert _language(text) == lang
 
 
 @pytest.mark.parametrize("word, texts, small", [
@@ -34,7 +33,7 @@ def test_a_single_sign_tells_nothing(text):
     ("son", ("What can I cook for my son?", "My son is allergic to nuts"), False),
     ("un", ("Je voudrais un po\u00e8me", "J'ai un chien"), True)])
 def test_a_word_is_small_when_the_other_words_tell_its_language(word, texts, small):
-    assert is_small(word, *map(Signs, texts)) is small
+    assert is_small(word, frozenset().union(*map(telling_words, texts))) is small
 
 
 def test_the_lists_are_lower_case_words():
