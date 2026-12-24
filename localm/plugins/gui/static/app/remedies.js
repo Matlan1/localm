@@ -39,6 +39,10 @@ export const REMEDIES = {
       "Install the runtime for your card with: localm setup-llama --backend {backend} --force",
       "Retry with localm setup-llama --backend {backend} --force",
       "localm setup-llama --backend {backend} --force"] },
+    { "to": "said.runtimeCardBack", "may": "settings", "says": [
+      "When the card is back: localm setup-llama --backend {backend} --force"] },
+    { "to": "", "says": [
+      " For the card that is here: localm setup-llama --backend {backend} --force"] },
     { "to": "remedy.newestBuild", "may": "settings", "says": [
       "; update localm for a newer runtime, or try upstream's newest release with localm setup-llama --tag {tag} (which localm has not tested)"] },
     { "to": "remedy.runtimeInstall", "may": "settings", "says": [
@@ -265,6 +269,8 @@ export const REMEDIES = {
   "starts": [
     { "to": "said.latestNotRocm", "says": [
       "Note: '--tag latest' does not apply to the amd-rocm backend - it ships from lemonade-sdk's own release numbering ({any}), a different tag series, fixed by the localm release you are running. The setting stays and applies to every other backend"] },
+    { "to": "said.runtimeCardAway", "says": [
+      "kept the {backend} runtime {name}: no graphics card it can use is in this PC now"] },
     { "to": "said.netNoDownload", "says": [
       "Network access is off (net_mode=off), so {any} was not downloaded",
       "Network access is off (net_mode=off), so the Whisper '{name}' speech model is not downloaded (transcription itself runs fully offline once it is)",
@@ -672,6 +678,9 @@ export function setRights(data) {
   Object.assign(_rights, data.may || {});
   _rights.packages = !!_rights.plugins && data.network_bind !== true;
 }
+
+/** Whether this person has the *right* ("settings", see REMEDIES). */
+export const mayDo = (right) => !!_rights[right];
 
 /** The pattern of the ending *says*: a gap becomes a named group (a gap used twice is
  *  named once), white space any run of it. A full stop behind the ending belongs to it.
