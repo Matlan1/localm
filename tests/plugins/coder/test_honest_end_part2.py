@@ -11,10 +11,8 @@ import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-import pytest
 from rich.console import Console
 
-from localm.plugins.coder.agent.loop import unmade_change_claim
 from localm.plugins.coder.jobctl import LocalJobs
 
 _PY = Path(sys.executable).as_posix()
@@ -45,44 +43,6 @@ def _run(agent, task: str, replies: list[str]) -> str:
 
 def _remove(name: str) -> str:
     return _call("run_shell", command=f'"{_PY}" -c "import os; os.remove(\'{name}\')"')
-
-
-_FINDING_ANSWER = (
-    "I have successfully implemented the DELETE /api/habits/<id>/logs route.\n"
-    "1. **Added database function** in `database.py`\n"
-    "2. **Added the route** in `server.py`\n"
-    "3. **Added unit test** in `tests.py`:\n"
-    "   - Added test cases to verify the functionality works correctly\n"
-    "   - Tests cover attempting to clear logs for a non-existent habit (returns 404)\n")
-
-
-def test_a_bullet_summary_naming_a_file_the_run_did_not_change_is_flagged():
-    reason = unmade_change_claim(_FINDING_ANSWER, {"database.py", "server.py"})
-    assert "tests.py" in reason and "database.py" not in reason
-
-
-def test_a_bullet_summary_whose_files_were_changed_is_not_flagged():
-    changed = {"database.py", "server.py", "tests.py"}
-    assert unmade_change_claim(_FINDING_ANSWER, changed) == ""
-
-
-@pytest.mark.parametrize("answer", [
-    "- Will add tests to tests.py",
-    "- Added test cases to verify the functionality",
-    "- Should add a test to tests.py",
-    "- Did not add tests.py",
-])
-def test_plans_and_bullets_without_a_file_are_not_flagged(answer):
-    assert unmade_change_claim(answer, {"server.py"}) == ""
-
-
-def test_a_bullet_without_a_file_is_not_a_claim_even_when_nothing_changed():
-    assert unmade_change_claim("- Added test cases to verify the behaviour", set()) == ""
-    assert unmade_change_claim("## Added in this release\n- Added a flag", set()) == ""
-
-
-def test_a_first_person_claim_about_a_route_with_no_change_is_flagged():
-    assert unmade_change_claim("I implemented the new route.", set()) != ""
 
 
 def test_a_reply_cut_inside_a_call_reaches_the_model_before_the_verify_nudge(tmp_path):

@@ -19,6 +19,7 @@ from ..display import (
     print_tool_result, print_turn_divider, safe_markup,
 )
 from ..parser import (
+    ToolCall,
     call_head_fragment, call_head_fragment_start, ends_in_call_opener, invented_result_at,
     invented_result_without_call, looks_like_tool_attempt,
     names_a_tool_as_command, split_response, strip_orphan_closers, strip_tool_calls, unfinished_call,
@@ -31,6 +32,7 @@ from .persistence import drop_created_and_deleted
 from . import cut_writes
 from .. import project_checks
 from .. import run_baseline as _run_baseline
+from ..run_end import FINISHED, Facts, RunEnd, decide, no_run_order
 from .constants import (
     _ACTION_VERBS, _IMPERATIVE_LEADS, _IMPERATIVE_ONLY_VERBS, _MAX_NOCALL_ESCALATIONS, _MAX_TOOL_REPAIRS,
     _NON_FILE_SUFFIXES, _STATEMENT_LINKS, _STATEMENT_PARTICIPLES, _STATEMENT_PREDICATES,
@@ -51,6 +53,9 @@ def _str_attr(obj, name: str) -> str:
 _SPAWN_TOOLS = frozenset({"spawn_agent", "spawn_agent_background", "dispatch_parallel"})
 
 # How to write a long file in parts, in the notes to the model.
+# A failed test run that took longer than this many seconds is not repeated.
+_REPEAT_MAX_S = 120
+
 _SPLIT_ADVICE = ("To change an existing file, use edit_file on the parts that change. "
                  "For a new long file, write the first part with write_file, then add "
                  "each next part with edit_file.")
@@ -79,135 +84,6 @@ def _echoes_harness_prompt(text: str) -> bool:
     """True when *text* opens with one of the harness's own re-prompt tags: the
     model has repeated what it was told, which is not an answer."""
     return _RE_HARNESS_TAG.match(text) is not None
-
-
-_RE_NO_RUN_ORDER = re.compile(
-    r"\b(?:do\s+not|don'?t|never|without|no\s+need\s+to)\s+"
-    r"(?:(?:ever|actually|also|even|try\s+to|attempt\s+to)\s+)?"
-    r"(?:run|running|execute|executing|test|testing)\b", re.IGNORECASE)
-
-
-def forbids_running_code(request: str) -> bool:
-    """True when the user's request says not to run or test anything."""
-    return _RE_NO_RUN_ORDER.search(request or "") is not None
-
-
-_RE_NO_FAILURE = re.compile(
-    r"\b(?:no|zero|without|0|not\s+any|never)\s+(?:\w+\s+)?"
-    r"(?:fail\w*|errors?|regressions?)\b|\bfail(?:s|ed|ing)?\s+to\s+reproduce\b",
-    re.IGNORECASE)
-_RE_FAILURE_WORD = re.compile(
-    r"\b(?:fail(?:s|ed|ing|ure|ures)?|not\s+pass(?:ing|es)?|(?:does|do|did)n'?t\s+pass"
-    r"|still\s+(?:broken|red|wrong|open)|broken|unsolved|unresolved|errors?"
-    r"|issues?|problems?|unable|cannot|can't|could\s+not|couldn't|no\s+tests\s+(?:were\s+)?(?:ran|run|found|collected)"
-    r"|not\s+able|doesn'?t\s+work|did\s+not\s+work"
-    r"|not\s+(?:yet\s+)?(?:fixed|resolved|working|complete|finished|done))\b",
-    re.IGNORECASE)
-
-
-def acknowledges_failure(text: str) -> bool:
-    """True when *text* says something failed or is unresolved, after leaving
-    out phrases that deny a failure ("no failures", "0 errors")."""
-    return _RE_FAILURE_WORD.search(_RE_NO_FAILURE.sub(" ", text or "")) is not None
-
-
-_RE_CLAIM_VERB = re.compile(
-    r"\b(?:I(?:'ve|\s+have)?|we(?:'ve|\s+have)?)\s+(?:(?:\w+ly|also|then|just)\s+)*"
-    r"(?:created|wrote|written|added|edited|modified|updated|fixed|changed|"
-    r"implemented|saved|renamed|deleted|removed|rewrote|refactored)\b"
-    r"|\b(?:has|have|was|were)\s+(?:been\s+)?(?:\w+ly\s+)?"
-    r"(?:created|written|added|edited|modified|updated|fixed|changed|"
-    r"implemented|saved|renamed|deleted|removed|rewritten|refactored)\b",
-    re.IGNORECASE)
-_RE_BARE_VERB = re.compile(
-    r"^\s*(?:(?:\w+ly|also|then|just)\s+)*(?:created|wrote|added|edited|modified|"
-    r"updated|fixed|changed|implemented|saved|renamed|deleted|removed|rewrote|"
-    r"refactored)\b", re.IGNORECASE)
-_RE_CLAIM_CLAUSE = re.compile(r"[,;]|\band\b|\bthen\b", re.IGNORECASE)
-_RE_CLAIM_OBJECT = re.compile(
-    r"\b(?:files?|scripts?|modules?|code|functions?|class(?:es)?|methods?|"
-    r"tests?|config(?:uration)?|implementation|bugs?|routes?|endpoints?|"
-    r"handlers?|commands?|migrations?)\b", re.IGNORECASE)
-_RE_LIST_MARK = re.compile(r"^\s*(?:[-*+\u2022]|\d+[.)]|#{1,6})\s+")
-_RE_CLAIM_EXCLUDE = re.compile(
-    r"\b(?:will|would|can|could|should|shall|may|might|if|once|when|unless|"
-    r"need\s+to|going\s+to|let\s+me|let's|please|not|never|no|yet|"
-    r"already\s+(?:exists?|existed))\b|n't|\?\s*$", re.IGNORECASE)
-_RE_NAMED_FILE = re.compile(
-    r"(?<![\w/.\\-])((?:[\w.-]+[/\\])*[\w.-]+\.(?:py|js|ts|tsx|jsx|json|md|"
-    r"txt|toml|ya?ml|html|css|c|cpp|h|java|go|rs|sh|rb|php|cs|sql|cfg|ini))\b")
-_RE_FENCE = re.compile(r"```.*?```", re.DOTALL)
-_RE_DQUOTE = re.compile(r"\"[^\"\n]*\"")
-
-
-def _claim_sentences(text: str) -> list[str]:
-    """The clauses of *text* that say, in the first person or the passive
-    past tense, that something was created or changed. Code blocks, quoted
-    lines and quoted text, plans, conditions, negations and questions are
-    left out. A clause that starts with a past-tense verb after a clause that
-    made such a claim is part of the claim. A list item or heading that starts
-    with a past-tense verb and names a file is a claim too; markdown emphasis
-    marks are ignored."""
-    plain = _RE_DQUOTE.sub(" ", _RE_FENCE.sub(" ", text or ""))
-    found = []
-    for line in plain.splitlines():
-        if line.lstrip().startswith(">"):
-            continue
-        line = line.replace("**", "").replace("__", "")
-        marked = _RE_LIST_MARK.match(line)
-        if marked:
-            item = line[marked.end():]
-            if (_RE_BARE_VERB.match(item) and _RE_NAMED_FILE.search(item)
-                    and not _RE_CLAIM_EXCLUDE.search(item)):
-                found.append(item)
-                continue
-        for sentence in re.split(r"(?<=[.!?])\s+", line):
-            if (not _RE_CLAIM_VERB.search(sentence)
-                    or _RE_CLAIM_EXCLUDE.search(sentence)):
-                continue
-            active = False
-            for clause in _RE_CLAIM_CLAUSE.split(sentence):
-                if _RE_CLAIM_VERB.search(clause) or (
-                        active and _RE_BARE_VERB.match(clause)):
-                    active = True
-                    if (_RE_CLAIM_OBJECT.search(clause)
-                            or _RE_NAMED_FILE.search(clause)):
-                        found.append(clause)
-                else:
-                    active = False
-    return found
-
-
-def _named_files(sentence: str) -> list[str]:
-    return [m.replace("\\", "/") for m in _RE_NAMED_FILE.findall(sentence)]
-
-
-def _was_changed(name: str, changed: set) -> bool:
-    base = name.rsplit("/", 1)[-1]
-    return any(c == name or c.endswith("/" + name) or c.rsplit("/", 1)[-1] == base
-               for c in changed)
-
-
-def unmade_change_claim(text: str, changed: set) -> str:
-    """Why *text* claims a change the run did not make, or ``""``. *changed*
-    holds the paths this run changed. A sentence that names a changed file is
-    never flagged; one that names only untouched files is; one that names no
-    file is flagged only when the run changed nothing."""
-    unchanged = []
-    for sentence in _claim_sentences(text):
-        names = _named_files(sentence)
-        if names:
-            if not any(_was_changed(n, changed) for n in names):
-                unchanged += [n for n in names if n not in unchanged]
-        elif not changed:
-            return ("this answer says files were changed, but no file was "
-                    "changed in this run")
-    if unchanged:
-        return (f"this answer says {', '.join(unchanged)} "
-                f"{'was' if len(unchanged) == 1 else 'were'} changed, but "
-                "no tool changed " + ("it" if len(unchanged) == 1 else "them")
-                + " in this run")
-    return ""
 
 
 def describe_test_run(run: dict) -> str:
@@ -679,14 +555,6 @@ _CACHE_DIRS = frozenset({"__pycache__", ".pytest_cache", ".localcoder",
                          ".mypy_cache", ".ruff_cache", "node_modules"})
 _MAX_RECORD_PATHS = 10
 # A shell command that runs a project's tests.
-_RE_TEST_COMMAND = re.compile(
-    r"^\s*(?:(?:python[\d.]*|py)\s+-m\s+)?(?:pytest|unittest|tox|nox|jest|vitest|mocha)\b"
-    r"|^\s*(?:npm|pnpm|yarn)\s+(?:run\s+)?test\b"
-    r"|^\s*(?:cargo|go|dotnet|mvn|gradle)\s+test\b"
-    r"|^\s*make\s+(?:test|check)\b",
-    re.IGNORECASE)
-
-
 def _may_write_files(call, cwd) -> bool:
     """True for a call that can change files without the write tracker seeing
     it: search_replace, generate_image, a sub-agent that can write, an MCP or
@@ -701,7 +569,8 @@ def _may_write_files(call, cwd) -> bool:
     command = call.args.get("command") if isinstance(call.args, dict) else None
     if not isinstance(command, str):
         return True
-    if _RE_TEST_COMMAND.match(command):
+    from ..testcalls import is_test_command
+    if is_test_command(command):
         return False
     from ..shell_guard import is_read_only
     from ..tools.shell import executed_forms
@@ -1095,6 +964,8 @@ class _LoopMixin:
             self._session_title = task   # resume-listing display title
         # The raw request, before _with_episodes can prepend a lessons preamble.
         self._last_user_request = task
+        self._no_run_order = (no_run_order(task)
+                              or getattr(getattr(self, "parent", None), "_no_run_order", ""))
         if getattr(self, "parent", None) is None:
             self._untrusted_in_context = False
         if record_request and getattr(self, "parent", None) is None:
@@ -1164,6 +1035,7 @@ class _LoopMixin:
         # Recall relevant past lessons on the first turn of a session (the turn
         # that sets the session's task); later turns keep the same context.
         self._last_user_request = user_input   # raw, see run_task
+        self._no_run_order = no_run_order(user_input)
         typed = user_input
         self._untrusted_in_context = False
         if record_request:
@@ -1256,7 +1128,12 @@ class _LoopMixin:
         self._last_run_ok = True           # per-run: an earlier run's failure does not
                                            # label this run failed. _had_any_failure is
                                            # the session-wide flag, set in the finally.
+        self._broke_off = ""               # per-run: see _break_off
+        self._run_end = None               # per-run: see _settle_end
         self._last_test_run = None         # per-run: no test run seen yet
+        self._tests_not_begun = ""
+        self._denied_tests = set()
+        self._checks_refused = False
         self._session_tests.reset()
         self._verify_unproven = ""
         self._last_verify_state = None     # per-run: this run is unverified until
@@ -1282,6 +1159,8 @@ class _LoopMixin:
         asker = self._turn_limit_asker_for(interactive)
         self.checks_unanswered = False
         budget_escalated = False           # uncertainty escalation fires at most once per task
+        self._files_at_task_start = {f["path"]: f["writes"]
+                                     for f in self._written_files(keep_gone=True)}
         # Per-task one-shot flags for the no-tool-calls handler: self-verification
         # and pre-done review fire once each, repair re-prompts are capped. Held on
         # a namespace so the helper can persist them across turns. The verify_*
@@ -1294,11 +1173,10 @@ class _LoopMixin:
                              partial_notice_count=0, partial_notice_cap_announced=False,
                              nocall_escalation=0, nocall_declined=False, tool_calls_made=0,
                              nocall_response="", code_nudged=False, code_forced=False, code_reminded=0,
-                             announce_nudged=False,
+                             announce_nudged=False, verify_answer="",
                              possible_write=False, announced_step="",
                              writes_at_start=self._write_total(),
-                             files_at_start={f["path"]: f["writes"]
-                                             for f in self._written_files(keep_gone=True)},
+                             files_at_start=self._files_at_task_start,
                              files_text_at_start=_run_baseline.snapshot(
                                  self.cwd, dict(self._changed_files)),
                              start_turns=start_turns,
@@ -1316,7 +1194,7 @@ class _LoopMixin:
                 if self.stop_pending:
                     self._stop_requested = False
                     final_response = self._stopped_text()
-                    self._last_run_ok = False
+                    self._break_off("stopped by the user")
                     self._user_stopped = True
                     break
 
@@ -1326,6 +1204,7 @@ class _LoopMixin:
                     self._note_typed_request(queued)
                     self._record_typed_request(queued)
                     self._typed_now = queued
+                    self._no_run_order = no_run_order(queued) or self._no_run_order
                     self._add_user(
                         "[user steering note - read this before continuing, it "
                         f"overrides earlier instructions where they conflict]\n{queued}"
@@ -1414,7 +1293,7 @@ class _LoopMixin:
                             or not self._is_context_overflow(e)):
                         raise
                     final_response = self._context_overflow_end(e, interactive)
-                    self._last_run_ok = False
+                    self._break_off("the context window is full")
                     break
                 self._reply_usage = self._backend_usage()
                 # One-shot: the forcing grammar applies only to the turn the
@@ -1427,7 +1306,7 @@ class _LoopMixin:
                     self._stop_requested = False
                     self._add_assistant(response)
                     final_response = response or self._stopped_text()
-                    self._last_run_ok = False
+                    self._break_off("stopped by the user")
                     self._user_stopped = True
                     break
 
@@ -1600,6 +1479,7 @@ class _LoopMixin:
                     # A cut that grew the limit within a known window does not count toward the cap.
                     if self._kept_stalled:
                         self._kept_stalled = ""
+                        self._break_off("a file was cut off and is not written")
                         stalled_end = result_blocks[-1].replace(
                             "[tool-call format] Your ", "The model's ", 1)
                         st.partial_notice_count = _MAX_TOOL_REPAIRS
@@ -1735,6 +1615,7 @@ class _LoopMixin:
             raise
 
         else:
+            final_response = self._settle_end(final_response, st)
             if not self._last_run_ok:
                 final_response = self._close_unanswered_end(final_response, interactive)
             if not self._last_run_ok and not self._user_stopped:
@@ -2598,7 +2479,7 @@ class _LoopMixin:
         from ..turn_limit import FOR_PARENT, STOP, raise_hint
         print_warning = _agent.print_warning
         limit = self._task_turn_cap or 0
-        self._last_run_ok = False
+        self._break_off("the turn limit was reached")
         if self.stop_pending:
             self._stop_requested = False
             self._user_stopped = True
@@ -2642,6 +2523,9 @@ class _LoopMixin:
         # disabled_tools can differ per agent.
         tool_names = set(_agent.TOOL_REGISTRY) - self.disabled_tools
         response = self._without_lone_reasoning(response)
+        if st.verify_answer and (not response.strip()
+                                 or _RE_NO_TOOL_NEEDED.fullmatch(response.strip())):
+            response = st.verify_answer
         if nudge:
             self._add_assistant(response)
             self._add_user(nudge)
@@ -2692,9 +2576,10 @@ class _LoopMixin:
             and self._unverified_writes
             and not self.plan_mode
             and self._task_turns_left()
-            and not forbids_running_code(request)
+            and not self._no_run_order
         ):
             st.verify_nudged = True
+            st.verify_answer = response
             files = ", ".join(sorted(self._unverified_writes))
             self._add_assistant(response)
             # Name the project's real check when one is known, so the nudge asks
@@ -2734,6 +2619,7 @@ class _LoopMixin:
             note = self._cut_off_note(cut_off, interactive, response)
             if self._kept_stalled:
                 self._kept_stalled = ""
+                self._break_off("a file was cut off and is not written")
                 return (True, note.replace("[tool-call format] Your ", "The model's ", 1))
             self._add_user(note)
             # A cut that grew the limit within a known window does not count toward the cap.
@@ -2814,7 +2700,7 @@ class _LoopMixin:
             if not interactive and self.on_event is None:
                 print_assistant_response(notice, name=self.name)
             self._add_assistant(response)
-            self._last_run_ok = False
+            self._break_off("the last tool call could not be used")
             return (True, notice)
 
         # Zero-attempt escalation: the model produced nothing tool-shaped on a
@@ -2937,7 +2823,7 @@ class _LoopMixin:
                 f"{st.nocall_escalation} more time(s) to call a tool and did not, "
                 f"so nothing was run or written.{why}]")
             if self._tool_demanded(getattr(self, "_last_user_request", "") or "", st):
-                self._last_run_ok = False
+                self._break_off("no tool was used")
             self._audit.notice(
                 "no_tool_call",
                 f"escalation exhausted after {st.nocall_escalation} attempt(s); "
@@ -2946,33 +2832,31 @@ class _LoopMixin:
                 "the model did not call any tool despite being asked again "
                 "- nothing was run or written"))
 
+        return self._finish_answer(response, interactive, st, enforcement, unfinished,
+                                   refused=st.refused_calls if examples else "", where=where)
+
+    def _finish_answer(self, response, interactive, st, enforcement="", unfinished="",
+                       refused="", where="") -> tuple[bool, str]:
+        """End the run with the answer *response*: the notes about it, how the run
+        ended (``_settle_end``) and the session record go behind it. *where* names
+        shown code that is not in the file it names, *refused* the calls of the
+        answer that were not run."""
         unverified = ""
-        if unfounded:
+        if where:
             unverified = f"\n\n[unverified code: {where}]"
             self._emit("info", text=(
                 f"unverified code: {where} - the code in this answer is not "
                 "the content of the file it names"))
-        not_run = (f"\n\n[refused, not run: {st.refused_calls}]"
-                   if examples and st.refused_calls else "")
+        not_run = f"\n\n[refused, not run: {refused}]" if refused else ""
         closing = "".join(getattr(st, "closing_notices", ()))
-        if self._verify_unproven:
-            closing += f"\n\n[not tested: {self._verify_unproven}]"
-        not_run += closing
+        if unfinished:
+            self._break_off("the work is left open")
+        self._repeat_stale_reds(interactive)
+        ended = self._settle_end("", st)
+        not_run += closing + ended
         footer = self._grounding_footer()
         sensitive = self._sensitive_changes_notice()
         response = strip_provenance_tags(response)
-        if unfinished:
-            self._last_run_ok = False
-        elif (run := self._last_test_run) and self._claims_success_over_failed_tests(response):
-            unfinished = ("\n\n[not finished: the last test run failed "
-                          f"({run['detail'] or 'exit code not read'}) and this answer does "
-                          "not say so]")
-            self._last_run_ok = False
-            self._audit.notice("claim_over_failed_tests", unfinished.strip())
-        elif claim := self._unmade_change_claim(response, st):
-            unfinished = f"\n\n[not finished: {claim}]"
-            self._last_run_ok = False
-            self._audit.notice("claim_without_change", unfinished.strip())
         final_text = (response + enforcement + unfinished + not_run + unverified
                       + (footer or "") + sensitive)
         if interactive and self.on_event is None:
@@ -3003,7 +2887,7 @@ class _LoopMixin:
             print_assistant_response(final_text, name=self.name)
             if sensitive.strip():
                 self._note_sensitive_printed(sensitive)
-        self._add_assistant(_with_notices(response, enforcement, unfinished, unverified))
+        self._add_assistant(_with_notices(response, enforcement, unfinished, ended, unverified))
         return (True, final_text)
 
     def _invented_result_nudge(self, kept, interactive, st) -> tuple[bool, str]:
@@ -3031,20 +2915,16 @@ class _LoopMixin:
     def _unfinished_work_gate(self, response, request, interactive, st):
         """Hold back a final answer that leaves the requested work undone.
 
-        Four cases:
+        Three cases:
 
         * in a run nobody answers, a short question while a change is still owed:
           the agent is told once to find out for itself, and a second question
           stands as the answer;
-        * the reply to the self-verification request is empty (or only the
-          ``[no tool needed]`` marker) while changed code files are still
-          unverified: the run ends as not finished, naming those files;
         * a change the request asked for is still owed (see
           :meth:`_change_still_owed`) and the reply is not a short clarifying
           question: the agent is told so once (worded for a
           reply that shows code when it does), unless the no-tool-call ladder
-          already ran this task; a final answer with the change still owed after
-          that ends the run as not finished;
+          already ran this task;
         * the reply's last line announces a next step ("Let me run the tests.")
           after tools were used this task: nudged once, and ending on an
           announcement again ends the run as not finished.
@@ -3091,8 +2971,8 @@ class _LoopMixin:
                     "call via constrained sampling"))
                 return (False, "")
             if st.code_nudged or escalated or not turns_left:
-                return ("\n\n[not finished: nothing was written to any file in this "
-                        "task, so the change the request asked for was not made]")
+                st.change_owed = True
+                return ""
             st.code_nudged = True
             st.nocall_response = response
             if _has_file_code_block(response):
@@ -3119,12 +2999,6 @@ class _LoopMixin:
                 print_info("(nothing written: asking the agent to make the change)")
             self._emit("info", text=info)
             return (False, "")
-        if st.verify_nudged and self._unverified_writes and (
-                not response.strip() or _RE_NO_TOOL_NEEDED.fullmatch(response.strip())):
-            files = ", ".join(sorted(self._unverified_writes))
-            return (f"\n\n[not verified: the reply to the request to verify the "
-                    f"changed code files ({files}) was empty, so they were not "
-                    "checked]")
         announced = _announced_step(response)
         if st.announce_nudged and not announced and (
                 not response.strip() or _RE_NO_TOOL_NEEDED.fullmatch(response.strip())):
@@ -3234,7 +3108,7 @@ class _LoopMixin:
                 "plan mode: the reply was not submitted with exit_plan_mode - "
                 "asking the agent to submit it"))
             return (False, "")
-        self._last_run_ok = False
+        self._break_off("the plan was never submitted")
         self._emit("info", text="plan mode: the plan was never submitted")
         notice = ("\n\n[not finished: plan mode needs the plan submitted with "
                   "exit_plan_mode, and it never was, so you were not asked to approve "
@@ -3374,25 +3248,146 @@ class _LoopMixin:
             "constrained sampling"))
         return (False, "")
 
-    def _claims_success_over_failed_tests(self, response: str) -> bool:
-        """True when the run's last test run failed, no later check passed, and
-        *response* does not say anything failed."""
-        run = self._last_test_run
-        if (not run or run["state"] != "failed" or not run.get("counts", True)
-                or not (response or "").strip()
-                or (self._last_verify_state == "passed" and not self._verify_unproven)):
-            return False
-        return not acknowledges_failure(response)
+    def _written_this_task(self) -> list[str]:
+        """The files this task's tools wrote and the ones commands changed, as far
+        as the git work tree shows them (``_changed_by_commands``)."""
+        before = self._files_at_task_start
+        files = [f["path"] for f in self._written_files()
+                 if f.get("writes", 0) > before.get(f.get("path"), 0)]
+        return files + self._changed_by_commands({f["path"] for f in self._written_files()})
 
-    def _unmade_change_claim(self, response: str, st) -> str:
-        """What is wrong with *response* when it says files were changed that
-        this run did not change, or ``""`` when nothing is. Not checked when
-        a command ran that may have written files, or in plan mode."""
-        if self.plan_mode or self._writing_commands:
+    def _break_off(self, reason: str) -> None:
+        """The run stops before its end for *reason*; the first reason stays."""
+        self._broke_off = self._broke_off or reason
+        self._last_run_ok = False
+
+    def _settle_end(self, text: str, st) -> str:
+        """Decide how the run ended (``run_end.decide``), once, and return *text*
+        with the notes that say so. A second call returns *text* as it is."""
+        if self._run_end is None:
+            self._run_end = decide(self._run_facts(st))
+            self._last_run_ok = self._run_end.ok
+            notes = self._run_end.notes()
+            if notes and not self._run_end.ok:
+                self._emit("info", text=notes.strip())
+                self._audit.notice("run_end", notes.strip())
+            text += notes
+        return text
+
+    def goal_met(self) -> None:
+        """The command that decides this run (``--until``) ended well: the run is
+        finished, whatever else the record holds."""
+        self._run_end = RunEnd(FINISHED, self._run_end.facts if self._run_end else Facts())
+        self._last_run_ok = True
+
+    def _run_facts(self, st) -> Facts:
+        """What the run recorded, for ``run_end.decide``."""
+        from .. import session_tests
+        tests = self._session_tests
+        denied = dict.fromkeys(name for name, key, _r in self._denied_unconfirmed
+                               if key not in self._denied_tests
+                               or not (self._written_this_task() or st.possible_write))
+        stamp, red = tests.code_stamp(), []
+        for run in tests.open_reds():
+            said = run.label()
+            if stamp and (run.names or run.files) and (run.names or run.files) <= tests.failed_before:
+                said += " (was already failing before this task)"
+            if run.stamp != stamp:
+                said += ", last seen failing before the last change"
+                said += f"; not run again: {run.why}" if run.why else ""
+            elif attempts := getattr(st, "fix_attempts", 0):
+                said += f", after {attempts} attempt{'s' if attempts != 1 else ''} to fix it"
+            red.append(said)
+        passed = self._tests_pass()
+        return Facts(self._broke_off, self._user_stopped, ", ".join(denied),
+                     tuple(dict.fromkeys(red)),
+                     ", ".join(sorted(tests.deleted() - set(self.created_and_deleted_files()))),
+                     session_tests.cut_short(tests.last_run), getattr(st, "change_owed", False),
+                     passed, "" if passed else self._why_not_tested())
+
+    def _tests_pass(self) -> bool:
+        """Whether the newest test run passed, came after the last change of code
+        and covers it: it ran everything, or every test file that was changed or
+        covers a changed file (``covering_tests``) passed and each of them has one."""
+        tests = self._session_tests
+        if not tests.last_run or tests.last_run[0] != "passed":
+            return False
+        if not tests.code_stamp():
+            return True
+        if self._untested_code():
+            return False
+        from ..session_tests import covering_tests, test_file_kind
+        written = self._written_this_task()
+        covering, uncovered = covering_tests(self.cwd, written)
+        needed = [*covering, *(p for p in written if test_file_kind(p))]
+        return tests.ran_all or bool(needed) and not uncovered and all(
+            tests.state.get(rel) == "passed" for rel in needed)
+
+    def _untested_code(self) -> list[str]:
+        """The code files changed since the last test run that still exist."""
+        return sorted(p for p in self._unverified_writes | self._checked_untested
+                      if (self.cwd / p).exists())
+
+    def _why_not_tested(self) -> str:
+        """Why no test ran after the last change of code, "" when one did or no
+        code was changed."""
+        if not self._session_tests.code_stamp() or not self._untested_code():
             return ""
-        changed = {f["path"] for f in self._files_changed_this_task(st, keep_gone=True)}
-        changed.update(self._changed_by_commands(changed))
-        return unmade_change_claim(response, changed)
+        if self._no_run_order:
+            return f'your task says "{self._no_run_order}"'
+        if self._denied_tests:
+            return "running tests was not allowed"
+        if self._checks_refused:
+            return "running the project's checks was not allowed"
+        missing = self._session_tests.uncovered
+        return (self._verify_unproven or self._tests_not_begun
+                or (f"no test found for {', '.join(missing[:3])}" if missing else "")
+                or "no test ran after the last change")
+
+    def _repeat_stale_reds(self, interactive: bool) -> None:
+        """Run each failed test run once more when code or a test changed after it:
+        its test files when they are known, else its command when that is one plain
+        run that took at most ``_REPEAT_MAX_S`` seconds. A run that cannot be
+        repeated keeps the reason (``RedRun.why``)."""
+        from ..session_tests import run_session_tests, test_file_kind
+        from ..testcalls import repeatable
+        from ..tools import shell
+        tests = self._session_tests
+        for red in tests.open_reds():
+            if (red.stamp == tests.code_stamp() or red not in tests.reds.values()
+                    or not self._predone_checks_apply()):
+                continue
+            files = sorted(red.files) if all(map(test_file_kind, red.files)) else []
+            command = str(red.args.get("command") or "")
+            if not files and red.tool != "run_tests" and not repeatable(command, self.cwd):
+                continue
+            if not files and red.took > _REPEAT_MAX_S:
+                red.why = f"it takes {round(red.took / 60)} minutes"
+                continue
+            label = ", ".join(files) or command or "run_tests"
+            if self._verify_refusal(f"tests: {label}", interactive, "tests") is not None:
+                continue
+            said = f"running the failed tests again, the code changed after them: {label}"
+            self._emit("info", text=said)
+            if interactive:
+                print_info(f"({said})")
+            if files:
+                outcome = run_session_tests(self.cwd, files, cancel=self._cancel_check)
+                tests.settle(outcome)
+                if outcome.state == "passed":
+                    self._writes_were_tested()
+                continue
+            began = time.monotonic()
+            if red.tool == "run_tests":
+                result = shell.tool_run_tests(self.cwd, **red.args, _cancel=self._cancel_check,
+                                              _changed=self._written_this_task())
+            else:
+                result = shell.tool_run_shell(self.cwd, **red.args, _cancel=self._cancel_check,
+                                              _privacy=self.mode == SessionMode.PRIVACY)
+            self._note_test_run(ToolCall(red.tool, dict(red.args), "", 0, 0), result,
+                                time.monotonic() - began)
+            if self._session_tests.last_run and self._session_tests.last_run[0] == "passed":
+                self._writes_were_tested()
 
     def _grounding_footer(self) -> str:
         """A factual line grounding the final answer in the session's own
@@ -3484,8 +3479,7 @@ class _LoopMixin:
         if (self.verify_cmd is not None and self._last_verify_state
                 and not self._verify_unproven):
             return []
-        return sorted(p for p in self._unverified_writes | self._checked_untested
-                      if (self.cwd / p).exists())
+        return self._untested_code()
 
     def _changed_by_commands(self, known: set) -> list[str]:
         """Paths a shell command of this session changed, from the git work
@@ -3659,6 +3653,9 @@ class _LoopMixin:
         # Nothing written since the last passing check means nothing to verify.
         if self._write_total() <= st.verify_checked_at:
             return None
+        if getattr(st, "asked_at", None) == self._work_done():
+            st.verify_settled = True
+            return self._finish_answer(response, interactive, st, unfinished=st.check_failed)
 
         from .. import verify as _verify
         cmd = self.verify_cmd
@@ -3680,6 +3677,7 @@ class _LoopMixin:
             outcome = _verify.run_verify(cmd, self.cwd)
         code, output = outcome
         self._verify_unproven = ""
+        tests = self._note_check_run(cmd, code, output)
         # Whether the command STARTED is carried on the outcome, never inferred
         # from the exit code.
         did_not_start = _verify.launch_failed(outcome)
@@ -3716,11 +3714,15 @@ class _LoopMixin:
             return None
 
         from ..failure_report import failing_ids
+        st.check_failed = "" if tests else (
+            f"\n\n[not finished: your check \"{label}\" fails (exit {code})]")
         if self._task_turns_left() and self._fix_rounds(st, "verify_rounds").ask_again(
                 failing_ids(output)):
             st.verify_retries += 1
+            st.asked_at, st.fix_attempts = self._work_done(), st.verify_retries
             self._add_assistant(response)
-            self._add_user(_verify.verify_feedback(cmd, code, output))
+            self._add_user(_verify.verify_feedback(cmd, code, output)
+                           + self._session_tests.old_failures_note())
             msg = (f"verification failed (exit {code}); asking for a fix "
                    f"(round {st.verify_retries})")
             self._emit("info", text=msg)
@@ -3728,25 +3730,32 @@ class _LoopMixin:
                 _agent.print_warning(f"({msg})")
             return (False, "")
 
-        # Retries exhausted and the check still fails: surface the answer but
-        # mark it not-ok and state the failure.
+        # The asking is over and the check still fails.
         st.verify_settled = True
-        self._last_run_ok = False
         self._last_verify_state = "failed"
-        notice = (
-            f"\n\n[verification FAILED] `{label}` still exits {code} after "
-            f"{st.verify_retries} fix attempt(s). This task is NOT verified."
-        )
         self._emit("info", text=(
             f"verification FAILED: `{label}` still exits {code} after "
-            f"{st.verify_retries} fix attempt(s) - reporting failure, "
-            "not a false success"))
-        _agent.print_warning(notice.strip())
-        self._add_assistant(_with_notices(response, notice))
-        # The grounding footer is unconditional. _last_verify_state is already
-        # "failed" here, so the same call includes it.
-        return (True, response + notice + self._grounding_footer()
-                + self._sensitive_changes_notice())
+            f"{st.verify_retries} fix attempt(s)"))
+        return self._finish_answer(response, interactive, st, unfinished=st.check_failed)
+
+    def _note_check_run(self, cmd, code: int, output: str) -> bool:
+        """Take the run of the session's check *cmd* into the run's own tests when
+        it runs tests. Returns whether it does."""
+        import shlex
+        from ..testcalls import runner_call
+        call = runner_call(cmd if isinstance(cmd, str) else shlex.join(cmd))
+        if call is None or code == 125:
+            return call is not None
+        state = "passed" if code == 0 else "did not finish" if code == 124 else "failed"
+        self._session_tests.record(
+            "run_shell", {"command": call.part}, {"state": state, "detail": f"exit {code}"},
+            output, runner=call.runner)
+        return True
+
+    def _work_done(self) -> tuple:
+        """Counts that grow when a tool writes a file or a command ran that may
+        have changed one."""
+        return self._write_total(), self._writing_commands
 
     def _report_unproven(self, label: str, state: str, why: str) -> None:
         """Record that the check *label* ended well and proved nothing (*state*
@@ -3763,6 +3772,7 @@ class _LoopMixin:
             said = f"tests failed: {why}"
             self._last_test_run = {"state": "failed", "detail": why}
             self._last_test_run_at = time.time()
+            self._session_tests.record("run_shell", {"command": label}, self._last_test_run, "")
         self._verify_unproven = f"`{label}` exited 0, but {said}"
         self._checked_untested |= self._unverified_writes
         self._unverified_writes.clear()
@@ -3819,9 +3829,10 @@ class _LoopMixin:
     def _run_session_tests_gate(self, response, interactive, st):
         """The pre-done check of a run that has no project check (``verify_cmd``):
         the test files this run wrote, those that cover the files it changed and
-        those whose last run failed run again with the language's own runner. A
-        red result is fed back while the failing tests change or fall in number
-        (``FixRounds``), then ends the answer as not verified.
+        those whose last run failed run again with the language's own runner,
+        when this task changed code or a test. A red result is fed back while the
+        failing tests change or fall in number (``FixRounds``) and until a round
+        changes nothing, then ends the answer.
 
         Returns None to go on, or the ``(should_break, final_response)`` pair
         ``_handle_no_tool_calls`` returns. Not run in plan mode, dry-run or patch
@@ -3832,7 +3843,12 @@ class _LoopMixin:
         tests = self._session_tests
         if getattr(st, "session_tests_settled", False):
             return None
-        files = tests.to_rerun([f["path"] for f in self._written_files()])
+        if not tests.code_stamp():
+            return None
+        if getattr(st, "asked_at", None) == self._work_done():
+            st.session_tests_settled = True
+            return self._finish_answer(response, interactive, st)
+        files = tests.to_rerun(self._written_this_task())
         if not files:
             return None
         from ..session_tests import (SessionRun, run_session_tests, tests_feedback,
@@ -3888,8 +3904,9 @@ class _LoopMixin:
         rounds = self._fix_rounds(st, "session_tests_rounds")
         if self._task_turns_left() and rounds.ask_again(failing):
             st.session_tests_retries = rounds.asked
+            st.asked_at, st.fix_attempts = self._work_done(), rounds.asked
             self._add_assistant(response)
-            self._add_user(tests_feedback(outcome))
+            self._add_user(tests_feedback(outcome) + tests.old_failures_note())
             msg = (f"the tests of this run failed; asking for a fix "
                    f"(round {rounds.asked}, {len(failing)} failing)")
             self._emit("info", text=msg)
@@ -3897,15 +3914,8 @@ class _LoopMixin:
                 _agent.print_warning(f"({msg})")
             return (False, "")
         st.session_tests_settled = True
-        self._last_run_ok = False
-        notice = (f"\n\n[session tests FAILED] {', '.join(outcome.files)} still fail "
-                  f"after {rounds.asked} fix attempt(s). This task is NOT "
-                  "verified.")
         self._emit("info", text=f"the tests of this run still fail: {', '.join(outcome.files)}")
-        _agent.print_warning(notice.strip())
-        self._add_assistant(_with_notices(response, notice))
-        return (True, response + notice + self._grounding_footer()
-                + self._sensitive_changes_notice())
+        return self._finish_answer(response, interactive, st)
 
     def _predone_checks_apply(self) -> bool:
         """True when the pre-done checks that are not the project's own check may
@@ -3927,6 +3937,9 @@ class _LoopMixin:
         """Say that a project check did not run: a project_checks.Refusal says
         its own line, once per task, which also ends the answer where nobody
         watches; any other says *message*."""
+        self._checks_refused = True
+        if isinstance(refusal, project_checks.NoRunOrder):
+            return
         if not isinstance(refusal, project_checks.Refusal):
             self._emit("info", text=message)
             _agent.print_warning(message)
@@ -4139,7 +4152,7 @@ class _LoopMixin:
         if getattr(st, "requirements_settled", False) or not checked:
             return
         st.requirements_settled = True
-        self._last_run_ok = False
+        self._break_off("requirements of the task are not met")
         self._closing_notice(st, "\n\n[requirements not met] " + " | ".join(
             f"{f.requirement[:160]} -> {f.evidence[:200]}" for f in checked[:5]))
 
@@ -4168,7 +4181,7 @@ class _LoopMixin:
         self._audit.notice("breaker_stop", stop[:300])
         _agent.print_warning(stop)
         self._emit("info", text=stop)
-        self._last_run_ok = False
+        self._break_off("a circuit breaker stopped it")
         return True, stop
 
     def _take_breaker_nudges(self, first: str = "") -> list[str]:
@@ -4245,7 +4258,7 @@ class _LoopMixin:
             self._audit.notice("breaker_stop", final_response[:300])
             print_warning(final_response)
             self._emit("info", text=final_response)
-            self._last_run_ok = False
+            self._break_off("plan mode refused the same tool again and again")
             return final_response
 
         # Circuit breaker: a tool that keeps failing identically wastes
@@ -4311,7 +4324,7 @@ class _LoopMixin:
                 self._audit.notice("breaker_stop", final_response[:300])
                 print_warning(final_response)
                 self._emit("info", text=final_response)
-                self._last_run_ok = False
+                self._break_off("the user rejected the last actions")
                 return final_response
             failed = self._global_error_streak
             stops, text = self._breaker_trip(

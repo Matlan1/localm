@@ -294,7 +294,7 @@ def test_code_left_unwritten_after_the_nudge_is_reported_not_finished(tmp_path):
     with _scripted(agent, [_call("read_file", {"path": "calc.py"}),
                            _CODE_REPLY, _CODE_REPLY + "\nDone.", _CODE_REPLY]):
         result = agent.run_task("implement add and sub in calc.py")
-    assert "[not finished: nothing was written to any file" in result
+    assert "[no file changed, although the task asks for a change]" in result
     assert agent.last_run_ok is False
 
 
@@ -311,7 +311,7 @@ def test_the_escape_does_not_answer_a_change_request(tmp_path):
         result = agent.run_task("implement add and sub in calc.py")
     nudges = [t for t in _user_texts(agent) if "[code not written]" in t]
     assert len(nudges) == 1 and "[no tool needed]" not in nudges[0]
-    assert "[not finished: nothing was written to any file" in result
+    assert "[no file changed, although the task asks for a change]" in result
     assert agent.last_run_ok is False
 
 
@@ -371,7 +371,7 @@ def test_a_test_run_is_not_a_write(tmp_path):
     ]):
         result = agent.run_task("implement add and sub in calc.py")
     assert any("[nothing written]" in t for t in _user_texts(agent))
-    assert "[not finished: nothing was written to any file" in result
+    assert "[no file changed, although the task asks for a change]" in result
     assert agent.last_run_ok is False
 
 
@@ -608,7 +608,7 @@ def test_a_change_request_beside_a_negated_one_is_still_sent_back(tmp_path):
                            "Still fine."]):
         result = agent.run_task("Read a.py, then fix b.py; do not touch c.py")
     assert sum("[nothing written]" in t for t in _user_texts(agent)) == 1
-    assert "[not finished: nothing was written to any file" in result
+    assert "[no file changed, although the task asks for a change]" in result
     assert agent.last_run_ok is False
 
 

@@ -655,13 +655,8 @@ class TestGroundingFooter:
         assert agent._last_verify_state == "inconclusive"
 
     def test_a_failed_verify_still_gets_the_footer(self, tmp_path):
-        """_run_verify_gate's exhausted-retries branch (loop.py, the "Retries
-        exhausted" block) returns its own explicit "[verification FAILED] ...
-        NOT verified" notice, bypassing _handle_no_tool_calls's later
-        fall-through, so it must append the footer itself or a verified FAILURE
-        would be the one case with no session record. _last_verify_state is
-        already "failed" by this point, so the SAME _grounding_footer() call
-        includes "verify: failed"."""
+        """A check that still fails ends the answer with the check's name and
+        the session record, which says "verify: failed"."""
         import sys
         agent = _make_agent(tmp_path, auto_approve=True, verify_max_retries=0)
         agent.verify_cmd = [sys.executable, "-c", "import sys; sys.exit(1)"]
@@ -675,7 +670,7 @@ class TestGroundingFooter:
         with patch.object(agent, "_call_llm",
                           side_effect=lambda *a, **k: next(responses)):
             result = agent.run_task("write app.py")
-        assert "[verification FAILED]" in result
+        assert "[not finished: your check " in result and "fails (exit 1)]" in result
         assert result.endswith(
             "[session record: 1 file(s) changed: app.py; 1 file(s) created: app.py; verify: failed]")
         assert agent._last_verify_state == "failed"

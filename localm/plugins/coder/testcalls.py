@@ -337,6 +337,21 @@ def runner_call(command: str) -> Optional[RunnerCall]:
                       lead=parts[0], before=tuple(separators[:at]))
 
 
+def repeatable(command: str, cwd: Path) -> bool:
+    """True when *command* is one test run and nothing else, at most after a
+    ``cd`` into a folder of *cwd*, so running it again does only that."""
+    call = runner_call(command)
+    if call is None or not call.own_exit or call.several or not call.last:
+        return False
+    if not call.before:
+        return True
+    words = _WORD.findall(call.lead)
+    if call.before != ("&&",) or len(words) != 2 or words[0].lower() != "cd":
+        return False
+    folder = (Path(cwd) / words[1].strip("\"'")).resolve()
+    return folder.is_relative_to(Path(cwd).resolve())
+
+
 def is_test_command(command: str) -> bool:
     """True when *command* runs tests and its exit code is the runner's: the
     test run is its last part and no ``||`` stands in it."""
@@ -420,6 +435,8 @@ def _said_not_started(call: RunnerCall, code: str, text: str) -> bool:
     if call.runner == "pytest" and (code == "5" or code == "4" and re.search(
             r"^ERROR: (?:usage: |file or directory not found: )", text, re.MULTILINE)):
         return "INTERNALERROR" not in text
+    if call.runner in ("unittest", "pytest") and code == "5":
+        return True
     program = re.escape(call.runner.split()[0])
     names = {_name(w) for w in re.split(r"[\s\"']+", call.part) if w}
     starters = names & set(_STARTERS)
@@ -432,7 +449,7 @@ def _said_not_started(call: RunnerCall, code: str, text: str) -> bool:
         patterns.append(
             rf"^npm (?:error|ERR!) Missing script: \"?{re.escape(call.runner[4:])}\"?\s*$")
     if "npx" in names or re.search(r"\bnpm\s+(?:exec|x)\b", call.part):
-        patterns.append(r"^npm (?:error|ERR!) could not determine executable to run")
+        patterns.append(r"^npm (?:error|ERR!) (?:could not determine executable to run|npx canceled)")
     if len(_printed_lines(text)) <= _ONLY_A_MESSAGE:
         patterns += [
             rf"^(?!\w*Error\b).*: No module named {program}\s*$",
@@ -473,6 +490,20 @@ def cut_off_before(call: RunnerCall) -> bool:
     """True when a ``;`` stands before the test run *call* and the shell is
     cmd.exe, which takes it and all after it for arguments of the first part."""
     return sys.platform == "win32" and ";" in call.before
+
+
+def not_begun(call: RunnerCall, text: str) -> str:
+    """Why the test run *call*, which began no test (:func:`never_started`) and
+    printed *text*, began none, in a few words."""
+    text = _ANSI.sub("", text or "")
+    if re.search(r"^(?:=*\s*no tests ran in |NO TESTS RAN)", text, re.MULTILINE):
+        return "no test was found"
+    if re.search(r"No module named |not found|not recognized|Failed to spawn|"
+                 r"could not determine executable|npx canceled|CommandNotFoundException", text):
+        return f"{call.runner} is not installed"
+    if re.search(r"Missing script|No rule to make target", text):
+        return f"the project has no {call.runner}"
+    return "the test command could not run as written"
 
 
 def never_started(call: RunnerCall, code: str, text: str, cwd: Optional[Path] = None) -> bool:

@@ -100,8 +100,7 @@ def test_a_red_test_that_is_never_fixed_ends_the_run_not_ok(tmp_path):
         _call("write_file", path="mod.py", content="def value():\n    return 2\n"),
         _call("write_file", path="test_mod.py", content=_COUNTING_TEST),
     ])
-    assert "\n\n[session tests FAILED]" in result
-    assert "test_mod.py" in result
+    assert "\n\n[tests fail: test_value in test_mod.py, after 1 attempt to fix it]" in result
     assert agent._last_run_ok is False
 
 

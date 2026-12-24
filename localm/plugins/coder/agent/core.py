@@ -454,14 +454,20 @@ class Agent(
         # Per-run: the newest test run of this run (run_tests, or a run_shell
         # test command), as {"state", "detail"}; None when none ran.
         self._last_test_run: Optional[dict] = None
-        # What ran it (testcalls.RunnerCall.runner, or run_tests' own label).
-        self._last_test_runner = ""
+        self._tests_not_begun = ""         # why the last test command began no test
+        # Keys of the denied calls that were test runs (_denied_unconfirmed).
+        self._denied_tests: set[str] = set()
+        self._checks_refused = False       # a check of the project was not allowed to run
+        self._no_run_order = ""            # run_end.no_run_order of the request
+        self._broke_off = ""               # why the run stopped before its end
+        self._run_end: Any = None          # run_end.RunEnd once the run has ended
+        self._files_at_task_start: dict[str, int] = {}
         self._last_test_run_at = 0.0       # time.time() when it ended
         # Per-run: which tests failed, which the run wrote, and what a failing
         # test asserted (see session_tests.py).
         from ..session_tests import SessionTests
         self._session_tests = SessionTests(
-            self.cwd, written=lambda: [f["path"] for f in self._written_files()])
+            self.cwd, written=lambda: self._written_this_task())
         # Session-level: True once ANY run this session failed. The close-time
         # episodic reflection (session.py) needs the session-wide answer and
         # reads this one, so _last_run_ok being per-run does not narrow "did this

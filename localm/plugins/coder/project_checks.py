@@ -32,6 +32,10 @@ class Refusal(str):
     """Why a check does not run, as the whole line to show the person."""
 
 
+class NoRunOrder(str):
+    """The words with which the person's own request forbids to run anything."""
+
+
 def check_name(command) -> str:
     """The text of a str *command*, else a name after the program the list starts."""
     from .hooks import display_safe
