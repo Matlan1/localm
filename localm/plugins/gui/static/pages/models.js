@@ -2826,7 +2826,7 @@ function _renderVersionInfo() {
   const lines = [];
   if (rel.published_at) lines.push(t("settings.update.versionPublished", { date: String(rel.published_at).slice(0, 10) }));
   if (!rel.installable) lines.push(t("settings.update.versionNotInstallable", { reason: updateText(rel.reason) }));
-  for (const w of rel.warnings || []) lines.push(w);
+  for (const w of rel.warnings || []) lines.push(updateText(w));
   info.textContent = lines.join(" · ");
 }
 

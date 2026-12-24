@@ -544,7 +544,8 @@ export const REMEDIES = {
       "refusing to apply the update: its signature does not verify"] },
     { "to": "why.sigNone", "says": [
       "refusing to apply an unsigned update: the release includes no signature",
-      "the release has no signature, so nothing shows who built it"] },
+      "the release has no signature, so nothing shows who built it",
+      "the release has no signature"] },
     { "to": "why.sigUnchecked", "says": [
       "the signature could not be checked: the cryptography package is not installed"] },
     { "to": "why.sigMaybe", "says": [
@@ -562,8 +563,22 @@ export const REMEDIES = {
       "refusing to 'update' to {any}: not newer than the installed {any}: anti-rollback blocked a downgrade or a replayed old build"] },
     { "to": "why.updNoServer", "says": [
       "the updater is not configured: set bugreport_upload_url (or update_url) to enable it",
-      "the updater is not configured: no update endpoint"] },
+      "the updater is not configured: no update endpoint",
+      "no proxy endpoint is configured: set the upload/update URL in config"] },
+    { "to": "why.srvError", "says": [
+      "the localm proxy returned an error"] },
+    { "to": "why.srvAway", "says": [
+      "could not reach the localm proxy"] },
+    { "to": "why.verOlder", "says": [
+      "older than the installed {any}: this is a downgrade"] },
+    { "to": "why.verSame", "says": [
+      "this is the installed version: it would be reinstalled"] },
+    { "to": "why.verUnknown", "says": [
+      "its version format is not recognised, so it cannot be ordered against the installed one"] },
+    { "to": "why.verOldFormat", "says": [
+      "released before {any}: its signature is in a format this version does not accept, so it will not verify"] },
     { "to": "why.updOddReply", "says": [
+      "the localm proxy returned a non-JSON response",
       "the update server sent an unexpected reply"] },
     { "to": "why.updNoChoice", "says": [
       "the update server does not offer a choice of versions yet: it needs the proxy version that serves /update/releases"] },

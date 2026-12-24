@@ -278,7 +278,8 @@ RAW_UPDATES = ("no version given", "bad asset id", "refusing to install an unver
 
 def test_every_reason_of_a_failed_update_has_the_words_of_the_page():
     raw, seen = [], 0
-    for name in ("updater.py", "updater_handoff.py", "updater_parts.py", "updater_old_clients.py", "integrity.py"):
+    for name in ("updater.py", "updater_handoff.py", "updater_parts.py", "updater_old_clients.py", "integrity.py",
+                 "_proxy.py"):
         for node in ast.walk(ast.parse((ROOT / "localm" / name).read_text(encoding="utf-8"))):
             if not (isinstance(node, ast.Call) and getattr(node.func, "id", "") in ("LocalmError", "Refused", "RuntimeError")
                     and node.args and re.search(r"[a-z]{3}", text_of(node.args[0], "") or "")):
@@ -290,7 +291,12 @@ def test_every_reason_of_a_failed_update_has_the_words_of_the_page():
             if not versions[0].startswith((*RAW_UPDATES, "uv exited")) and not any(
                     p.match(swapped(v)) for v in versions for _, p in UPDATES):
                 raw.append(f"{name}: {versions[0]}")
-    assert seen > 70
+            # ``warnings`` of updater.list_versions: what the list of versions says beside one.
+        for node in ast.walk(ast.parse((ROOT / "localm" / name).read_text(encoding="utf-8"))):
+            if (isinstance(node, ast.Call) and ast.unparse(node.func) == "warnings.append"
+                    and not any(p.match(text_of(node.args[0], s)) for s in SAMPLES for _, p in UPDATES)):
+                raw.append(f"{name}: {text_of(node.args[0], SAMPLES[0])}")
+    assert seen > 75
     assert not raw, f"write these in static/app/remedies.js under updates: {raw}"
 
 
