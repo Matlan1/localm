@@ -215,7 +215,8 @@ def plan(staged_root, installed_root, *, updating: bool = False,
     to, or the build to change to is not known (``setup_llama.foreign_build``).
     ``card`` is True when the change is made for the graphics card, which only happens
     with *updating*, or when the build is not the release's anyway; *finds_device*: the
-    installed runtime finds a device, so that maker's cards are not in question. ``note`` is a one-line, user-facing
+    installed runtime finds a device, so that maker's cards are not in question. ``card_back``
+    is True for a runtime kept without its card once that card is there. ``note`` is a one-line, user-facing
     sentence for the update summary, or None. Never raises: a failure to read the marker or the
     configuration answers ``reprovision`` False with a note saying so."""
     out = {"reprovision": False, "backend": None, "current": None, "target": None,
@@ -311,6 +312,7 @@ def plan(staged_root, installed_root, *, updating: bool = False,
             why = (NO_CARD_NOTE if kept["why"] == NO_CARD else
                    f"this release's {target} did not work here ({kept['why']}); to try it again")
             out["note"] = f"kept the {backend} runtime {current}: {why}: {_manual_command(backend)}"
+            out["card_back"] = kept["why"] == NO_CARD and _card_is_back(backend, sl)
             return out
         out["reprovision"] = True
         if current == target and cuda is not None:
@@ -349,6 +351,14 @@ def kept_runtime(lib) -> Optional[dict]:
             isinstance(data.get(k), str) for k in ("backend", "kept", "target", "why")):
         return None
     return {k: data[k] for k in ("backend", "kept", "target", "why")}
+
+
+def _card_is_back(backend: str, sl) -> bool:
+    """Whether a separate card the *backend* build has code for is surely in this PC."""
+    from localm import hwdetect
+    det = hwdetect.detect()
+    return (det.probe_ok and not sl.foreign_build(backend, det)
+            and sl.card_family._BACKEND_MAKER.get(backend) in hwdetect.separate_card_vendors(det))
 
 
 def _record_kept(lib: Path, backend: str, kept: str, target: str, why: str) -> None:

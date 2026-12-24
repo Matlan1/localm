@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import ast
 import contextvars
-import dataclasses
 import difflib
 import functools
 import glob as _glob
@@ -608,6 +607,7 @@ def tool_read_file(cwd: Path, path: str, offset: int = 0, limit: int = 0,
                 output=f"<path>{rel}</path>\n<cells>{n}</cells>\n<content>\n{output}\n</content>",
                 summary=f"{rel} - {n} cells",
                 truncated=trunc,
+                shown=text,
             )
         except Exception:
             pass  # fall through to plain-text read if JSON is malformed
@@ -635,6 +635,7 @@ def tool_read_file(cwd: Path, path: str, offset: int = 0, limit: int = 0,
                     + _read_syntax_note(p, raw, rel)),
             summary=f"{rel} - lines {range_label}",
             truncated=trunc,
+            shown=text,
         )
 
     output, trunc = _truncate(raw, budget)
@@ -646,6 +647,7 @@ def tool_read_file(cwd: Path, path: str, offset: int = 0, limit: int = 0,
                 + _read_syntax_note(p, raw, rel)),
         summary=f"{rel} - {total_lines} lines",
         truncated=trunc,
+        shown=raw,
     )
 
 
@@ -694,8 +696,7 @@ def _reports_in_place_writes(tool: Callable) -> Callable:
         finally:
             _write_notes.reset(token)
         if notes and isinstance(result, ToolResult):
-            result = dataclasses.replace(
-                result, output=result.output + "\n[not atomic] " + " ".join(dict.fromkeys(notes)))
+            result = result.noted("\n[not atomic] " + " ".join(dict.fromkeys(notes)))
         return result
     return run
 
@@ -850,14 +851,16 @@ def tool_write_file(cwd: Path, path: str, content: str,
     result = ToolResult.success(
         f"{verb} {rel} ({lines} lines)",
         summary=f"{verb} {rel} ({lines} lines)",
+        shown="",
     )
     warn = _syntax_warning(p, before if existed else None, content, "write", rel)
     if warn:
+        broken = f"[syntax check] ERROR - {rel} was written but does not parse: {warn}"
         result = ToolResult.success(
-            f"[syntax check] ERROR - {rel} was written but does not parse: {warn}\n\n"
-            + result.output,
+            f"{broken}\n\n{result.output}",
             summary=result.summary + " ⚠ syntax error",
             warnings=(because("syntax_error"),),
+            shown=broken,
         )
     else:
         result = _with_diagnostics(result, cwd, [p], _restricted)
@@ -1748,6 +1751,7 @@ def tool_edit_file(cwd: Path, path: str, old: str, new: str,
         f"Replaced 1 occurrence in {rel}{note}{tnote}{inote}\n"
         + _changed_lines_note(rel, text, new_text),
         summary=f"edited {rel}{note}",
+        shown="",
     )
     warn = _syntax_warning(p, text, new_text, "edit", rel)
     if warn:
@@ -2024,7 +2028,7 @@ def tool_edit_files(cwd: Path, edits: list, _restricted: bool = True) -> ToolRes
             _EOL_RE.sub("\n", current[p])))
     summary = f"edited {touched} file(s) ({plan.n_edits} edit(s))"
     output  = "\n".join(lines)
-    result = ToolResult.success(output, summary=summary)
+    result = ToolResult.success(output, summary=summary, shown="")
     if warnings:
         result = result.noted("\n\n[syntax check] " + "\n[syntax check] ".join(warnings),
                               "syntax error", because("syntax_error"))
@@ -2122,6 +2126,7 @@ def tool_patch_file(cwd: Path, path: str, diff: str,
         f"Patched {rel} (+{added} / -{removed} lines)\n"
         + _changed_lines_note(rel, _EOL_RE.sub("\n", original), _EOL_RE.sub("\n", patched)),
         summary=f"patched {rel} (+{added} / -{removed})",
+        shown="",
     )
     warn = _syntax_warning(p, original, patched, "patch", rel)
     if warn:
@@ -2958,12 +2963,13 @@ def tool_search_replace(
     if len(notes) > len(shown_notes):
         shown_notes.append(f"(the changed lines of {len(notes) - len(shown_notes)} "
                            "more file(s) are not shown; read them before editing)")
-    output = (f"Replaced {total} match(es) in {len(changes)} file(s):\n{report}"
-              f"{joins_note}{locked_note}{oversized_note}{unreadable_note}")
+    left_out = f"{joins_note}{locked_note}{oversized_note}{unreadable_note}"
+    output = f"Replaced {total} match(es) in {len(changes)} file(s):\n{report}{left_out}"
     if shown_notes:
         output += "\n" + "\n".join(shown_notes)
     summary = f"search_replace: {total} replacement(s) in {len(changes)} file(s)"
-    result = ToolResult.success(output, summary=summary, changes=applied)
+    result = ToolResult.success(output, summary=summary, changes=applied,
+                                shown=left_out.strip())
     if warnings:
         result = result.noted("\n\n[syntax check] " + "\n[syntax check] ".join(warnings),
                               "syntax error", because("syntax_error"))

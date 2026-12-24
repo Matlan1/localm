@@ -71,6 +71,7 @@ def tool_fetch_url(
         output=f"<url>{final_url}</url>\n<content>\n{output}\n</content>",
         summary=f"fetched {url[:60]} ({len(text):,} chars{', truncated' if trunc else ''})",
         truncated=trunc,
+        shown=text if final_url == url else f"{final_url}\n\n{text}",
     )
 
 

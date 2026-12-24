@@ -364,6 +364,7 @@ def _todo(comfy=False, torch=True, backend="amd-rocm"):
 def test_the_command_answers_as_data(pc, monkeypatch):
     monkeypatch.setattr(setup_card, "needed", lambda cfg, det: _todo())
     monkeypatch.setattr("localm.card_fit.is_later", lambda fit: True)
+    monkeypatch.setattr(update_prepare, "other_runtime_note", lambda: "Your card needs another runtime.")
     _prepare(pc)
     pc.cards = ["RTX 5080"]
     out = CliRunner().invoke(main, ["setup-card", "--state"])
@@ -371,7 +372,7 @@ def test_the_command_answers_as_data(pc, monkeypatch):
     got = json.loads(out.output.strip().splitlines()[-1])
     assert got["card"] == "RX 9070 XT" and got["later"] is True and got["comfy"] is None
     assert [p["part"] for p in got["needed"]["parts"]] == ["runtime", "pytorch"]
-    assert got["needed"]["torch_for"] == "an NVIDIA card"
+    assert got["needed"]["torch_for"] == "an NVIDIA card" and got["needed"]["update_brings"] is True
 
 
 def test_the_commands_first_half_reports_its_parts_and_a_failure(pc, monkeypatch):
@@ -542,6 +543,22 @@ def test_the_page_looks_again_once_a_setup_has_ended(page):
             break
         page.get()
     assert page.get()["needed"] is None and page.get()["running"] is None
+
+
+def test_the_page_looks_again_once_the_runtime_was_changed_by_hand(page, pc, monkeypatch):
+    updating = []
+    monkeypatch.setattr(jobmanager.JobManager, "has_running", lambda self, kind: kind in updating)
+    assert page.judged()["needed"] and page.judged()["needed"]
+    assert len(page.asked) == 1
+    updating.append("runtime-update")
+    (pc.lib / ".localm-backend").write_text("amd-rocm b2", encoding="utf-8")
+    page.answer["needed"] = None
+    assert page.judged()["needed"] and len(page.asked) == 1
+    updating.clear()
+    assert page.judged()["needed"] is None and len(page.asked) == 2
+    monkeypatch.setattr(sl, "pinned_tag", lambda: "b1")
+    page.judged()
+    assert len(page.asked) == 3
 
 
 @pytest.mark.parametrize("kind, status, last", [

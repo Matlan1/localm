@@ -5,6 +5,7 @@ or left, and PyTorch is replaced."""
 
 from __future__ import annotations
 
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -162,6 +163,40 @@ def test_a_start_says_why_the_runtime_was_kept(pc, tmp_path, cfg):  # noqa: F811
     assert updater_runtime.plan(_tree(tmp_path / "s"), inst)["note"] == (
         "kept the cuda runtime b11757: its graphics card was not in the PC at the last update; "
         "once the card is back: localm setup-llama --backend cuda --force")
+
+
+@pytest.mark.parametrize("backend, cards, kw, installed, why, offered", [
+    ("cuda", (RTX,), {}, "b11757", updater_runtime.NO_CARD, True),
+    ("cuda", (UHD,), {}, "b11757", updater_runtime.NO_CARD, False),
+    ("cuda", (RX,), {}, "b11757", updater_runtime.NO_CARD, False),
+    ("cuda", (), {}, "b11757", updater_runtime.NO_CARD, False),
+    ("cuda", (RTX,), {"probe_ok": False}, "b11757", updater_runtime.NO_CARD, False),
+    ("sycl", (UHD, RTX), {}, "b11757", updater_runtime.NO_CARD, False),
+    ("cuda", (RTX,), {}, "b11928", updater_runtime.NO_CARD, False),
+    ("cuda", (RTX,), {}, "b11757", "no device", False)])
+def test_a_kept_runtime_can_be_updated_once_its_card_is_back(pc, tmp_path, cfg, backend, cards,  # noqa: F811
+                                                             kw, installed, why, offered):
+    from localm import updater_parts
+    pc(*cards, **kw)
+    inst = _tree(tmp_path / "inst")
+    _provision(inst, backend, installed)
+    updater_runtime._record_kept(_lib(inst), backend, "b11757", "b11928", why)
+    assert updater_parts.installed_parts(inst)["runtime_to_update"] == (
+        {"backend": backend, "build": "b11757"} if offered else None)
+
+
+def test_the_note_about_a_kept_runtime_goes_with_that_runtime(tmp_path, monkeypatch):
+    from localm import updater, updater_parts
+    note = (f"kept the cuda runtime b1: {updater_runtime.NO_CARD}. When the card is back: "
+            "localm setup-llama --backend cuda --force")
+    monkeypatch.setattr(updater, "last_result", lambda: {
+        "note": "", "notes": [note, "kept your PyTorch"], "at": time.time()})
+    inst = _tree(tmp_path / "inst")
+    _provision(inst, "cuda", "b1")
+    updater_runtime._record_kept(_lib(inst), "cuda", "b1", "b2", updater_runtime.NO_CARD)
+    assert updater_parts._last_steps(None, inst)[0]["note"] == f"{note}\nkept your PyTorch"
+    (_lib(inst) / updater_runtime.KEPT_RECORD).unlink()
+    assert updater_parts._last_steps(None, inst)[0]["note"] == "kept your PyTorch"
 
 
 @pytest.mark.parametrize("why, again", [(updater_runtime.NO_CARD, False), ("no device", True)])
