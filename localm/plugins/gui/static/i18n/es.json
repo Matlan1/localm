@@ -2547,7 +2547,7 @@
   "settings.diagnostics.scanKeep": "Conservar tal cual",
   "settings.diagnostics.scanKept": "Se conserva tal cual.",
   "settings.diagnostics.scanRemoved": "Quitado.",
-  "settings.diagnostics.scanOpenModels": "Ir a la página Modelos",
+  "settings.diagnostics.scanOpenModels": "Mostrar los modelos",
   "settings.diagnostics.scanDetails": "Detalles",
   "settings.diagnostics.scanWhich.one": "Qué modelo ({count})",
   "settings.diagnostics.scanWhich.other": "Qué modelos ({count})",
