@@ -4,9 +4,11 @@
 The playwright driver fetches every request of a session and would look the host
 up itself, after ``netgate`` has decided the URL. ``Lookups`` is a small server on
 127.0.0.1 that the driver asks instead (``driver_lookup.cjs``, loaded into the
-driver's node process): ``netgate.addresses`` decides the host again and returns
-the validated addresses, and the driver connects to one of those. A host that is
-refused, cannot be resolved or gets no answer is "not found" for the driver.
+driver's node process): ``netgate.addresses`` decides the host and returns the
+validated addresses, and the driver connects to one of those. ``learn`` does that
+for a request before it is fetched, and the addresses are kept for a few seconds,
+so the driver is answered at once. A host that is refused, cannot be resolved or
+gets no answer is "not found" for the driver.
 
 ``probe_url`` names a host that exists only here. A request that arrives there
 shows that the driver asks this server.
@@ -33,8 +35,13 @@ logger = logging.getLogger(__name__)
 #: Seconds a client may take to send its question.
 _ASK_SECONDS = 15
 
-#: Seconds the validated addresses of a host are used for further connections.
-_REMEMBER_SECONDS = 10
+#: Seconds after which a new request looks its host up again, and after which the
+#: driver is no longer answered from the look-up before.
+_RENEW_SECONDS, _KEEP_SECONDS = 10, 15
+
+#: What is known of a host nobody looked up: since when, ``net_allow_private`` at that
+#: time, addresses.
+_NOTHING = (float("-inf"), None, [])
 
 _HOOK = Path(__file__).with_name("driver_lookup.cjs")
 
@@ -125,18 +132,30 @@ class Lookups:
         addresses, so that the driver's question for it is answered at once. Returns the
         reason when they are refused. For a worker thread."""
         origin = netpolicy._origin(url)
-        if origin is None or netpolicy._literal_ip(origin[1]) or self._remembered(origin[1]):
+        if origin is None or netpolicy._literal_ip(origin[1]):
+            return None
+        since, private, _found = self._known.get(origin[1], _NOTHING)
+        if time.monotonic() - since < _RENEW_SECONDS and private == self._private():
             return None
         return self._look_up(origin[1])[2]
 
+    @staticmethod
+    def _private() -> bool:
+        return bool(netpolicy._config().get("net_allow_private", False))
+
     def _remembered(self, host: str) -> list:
-        until, found = self._known.get(host, (0, []))
-        return found if time.monotonic() < until else []
+        since, _private, found = self._known.get(host, _NOTHING)
+        return found if time.monotonic() - since < _KEEP_SECONDS else []
 
     def _look_up(self, host: str) -> tuple:
+        private = self._private()
         url, found, reason = netgate.addresses(host, **self._narrowing)
+        now = time.monotonic()
+        for name, (since, _private, _found) in list(self._known.items()):
+            if name == host or now - since >= _KEEP_SECONDS:
+                self._known.pop(name, None)
         if found:
-            self._known[host] = (time.monotonic() + _REMEMBER_SECONDS, found)
+            self._known[host] = (now, private, found)
         return url, found, reason
 
     async def _addresses(self, host: str) -> list:

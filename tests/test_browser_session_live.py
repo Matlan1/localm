@@ -965,7 +965,7 @@ def test_a_form_is_sent_once_and_the_next_page_is_fetched(browser, origin):
 
 def test_a_first_visit_opens_about_as_many_connections_as_a_browser(browser):
     """Forty pictures of a site the session has not visited yet."""
-    lock, now = threading.Lock(), {"open": 0, "most": 0}
+    lock, now, pictures = threading.Lock(), {"open": 0, "most": 0}, []
 
     class Site(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -983,6 +983,8 @@ def test_a_first_visit_opens_about_as_many_connections_as_a_browser(browser):
 
         def do_GET(self):                            # noqa: N802
             page = self.path == "/"
+            if self.path.endswith(".png"):
+                pictures.append(self.path)
             body = b"<body>" + b"".join(b"<img src=/%d.png>" % i for i in range(40))
             body = body if page else b"x" * 4000
             self.send_response(200)
@@ -1001,4 +1003,5 @@ def test_a_first_visit_opens_about_as_many_connections_as_a_browser(browser):
     finally:
         site.shutdown()
         site.server_close()
+    assert len(set(pictures)) == 40
     assert now["most"] <= 20

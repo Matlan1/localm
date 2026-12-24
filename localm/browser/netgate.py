@@ -15,9 +15,10 @@ browser-specific narrowing that can refuse more but never permit more.
 that owns the browser session (see ``decide_async``).
 
 A URL allowed here is fetched by the playwright driver (``route.fetch``), which
-asks the session's ``lookup`` server for the host's addresses. That one asks
-``addresses``, which decides the host again and returns the validated ones, so a
-host that answers differently between the check and the connection is refused.
+asks the session's ``lookup`` server for the host's addresses. That one has them
+from ``addresses``, which decides the host and returns the validated ones, so a
+host that answers differently between the check and the connection never leads to
+an address that was not checked.
 """
 
 from __future__ import annotations

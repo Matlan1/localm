@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""The look-ups of the automated browser's driver are answered by LocaLM: one
-decision and one look-up per connection, and only validated addresses."""
+"""The look-ups of the automated browser's driver are answered by LocaLM, only with
+validated addresses."""
 
 from __future__ import annotations
 
@@ -197,20 +197,62 @@ def test_a_question_does_not_wait_behind_the_checks_of_other_requests(cfg_home, 
     assert asyncio.run(run()) == _PUBLIC
 
 
-def test_addresses_are_remembered_for_a_short_time_only(cfg_home, names, monkeypatch):
+@pytest.fixture
+def counted(cfg_home, names, monkeypatch):
+    """``(clock, looked_up)``: a clock the test moves and the hosts netgate was asked for."""
     names["site.test"] = [[_PUBLIC]]
-    clock = SimpleNamespace(now=1000.0)
+    clock, looked_up, real = SimpleNamespace(now=1000.0), [], netgate.addresses
     monkeypatch.setattr(lookup, "time", SimpleNamespace(monotonic=lambda: clock.now))
-    asked: list = []
-    real = netgate.addresses
     monkeypatch.setattr(netgate, "addresses", lambda host, **kw: (
-        asked.append(host), real(host, **kw))[1])
+        looked_up.append(host), real(host, **kw))[1])
+    return clock, looked_up
+
+
+def test_a_new_request_renews_an_address_before_the_driver_is_refused_it(counted):
+    clock, looked_up = counted
     server = lookup.Lookups(lambda *a: None)
-    for later, looked_up in ((0, 1), (lookup._REMEMBER_SECONDS - 1, 1), (2, 2)):
-        clock.now += later
-        assert server.learn("http://site.test:81/x") is None
-        assert asyncio.run(server._addresses("site.test")) == [_PUBLIC]
-        assert len(asked) == looked_up
+    assert server.learn("http://site.test:81/x") is None
+    clock.now += lookup._RENEW_SECONDS - 1
+    assert server.learn("http://site.test/y") is None and looked_up == ["site.test"]
+    clock.now += 2
+    assert server._remembered("site.test") == [_PUBLIC], "a question just after is answered"
+    assert server.learn("http://site.test/z") is None and looked_up == ["site.test"] * 2
+
+
+def test_an_address_is_forgotten_after_a_short_time(counted, names):
+    clock, looked_up = counted
+    names["other.test"] = [[_PUBLIC]]
+    server = lookup.Lookups(lambda *a: None)
+    server.learn("http://site.test/")
+    clock.now += lookup._KEEP_SECONDS
+    assert server._remembered("site.test") == []
+    server.learn("http://other.test/")
+    assert list(server._known) == ["other.test"]
+    assert asyncio.run(server._addresses("site.test")) == [_PUBLIC]
+    assert looked_up == ["site.test", "other.test", "site.test"]
+
+
+def test_an_address_from_before_a_change_of_the_setting_is_not_used(cfg_home, names):
+    import localm.config as cfg
+    names["turns.test"] = [["192.168.1.1"], [_PUBLIC]]
+    cfg.save_config({**cfg.load_config(), "net_allow_private": True})
+    server = lookup.Lookups(lambda *a: None)
+    assert server.learn("http://turns.test/") is None
+    assert server._remembered("turns.test") == ["192.168.1.1"]
+    cfg.save_config({**cfg.load_config(), "net_allow_private": False})
+    assert server.learn("http://turns.test/") is None
+    assert server._remembered("turns.test") == [_PUBLIC]
+
+
+def test_a_refused_host_is_no_longer_known(cfg_home, names):
+    import localm.config as cfg
+    names["inner.test"] = [["192.168.1.1"]]
+    cfg.save_config({**cfg.load_config(), "net_allow_private": True})
+    server = lookup.Lookups(lambda *a: None)
+    server.learn("http://inner.test/")
+    cfg.save_config({**cfg.load_config(), "net_allow_private": False})
+    assert "non-public" in (server.learn("http://inner.test/") or "")
+    assert server._known == {}
 
 
 def test_a_checked_request_is_refused_when_its_address_turned_private(cfg_home, names):
