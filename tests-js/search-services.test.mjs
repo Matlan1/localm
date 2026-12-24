@@ -674,6 +674,8 @@ test("coder: the list from the question is saved and the search approved", async
     type: "confirm_request", confirm_id: "c1", tool: "web_search", args: { query: "q" }, diff: null, exact: true,
     search_offer: { choice_needed: true, wikipedia: true, services: ALL().slice(0, 4) },
   });
+  const feed = a.window.document.createElement("div");
+  feed.append(card);
   a.press("Choose services", card);
   await a.listShown();
   a.part("parallel", "tick").click();
@@ -686,7 +688,7 @@ test("coder: the list from the question is saved and the search approved", async
   await until(() => posted.length, "the answer");
   assert.deepEqual(a.patches(), [{ web_search_services: ["keenable", "exa", "you", "wikipedia"] }]);
   assert.deepEqual(posted, [{ confirm_id: "c1", approved: true, always_allow: false, search_choice: "all" }]);
-  assert.match(a.said(card)[0], /go to Keenable\. If it does not answer: Exa or You\.com, last Wikipedia\./);
+  assert.match(a.said(feed.querySelector(".answer"))[0], /go to Keenable\. If it does not answer: Exa or You\.com, last Wikipedia\./);
 });
 
 test("coder: the list closed while it is being saved approves nothing", async () => {
