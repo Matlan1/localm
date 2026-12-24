@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hmac
+import ipaddress
 import json
 import logging
 import secrets
@@ -39,9 +40,9 @@ _ASK_SECONDS = 15
 #: driver is no longer answered from the look-up before.
 _RENEW_SECONDS, _KEEP_SECONDS = 10, 15
 
-#: What is known of a host nobody looked up: since when, ``net_allow_private`` at that
-#: time, addresses.
-_NOTHING = (float("-inf"), None, [])
+#: What is known of a host nobody looked up: since when, whether an address is one only
+#: ``net_allow_private`` allows, addresses.
+_NOTHING = (float("-inf"), False, [])
 
 _HOOK = Path(__file__).with_name("driver_lookup.cjs")
 
@@ -134,28 +135,25 @@ class Lookups:
         origin = netpolicy._origin(url)
         if origin is None or netpolicy._literal_ip(origin[1]):
             return None
-        since, private, _found = self._known.get(origin[1], _NOTHING)
-        if time.monotonic() - since < _RENEW_SECONDS and private == self._private():
+        since, inner, _found = self._known.get(origin[1], _NOTHING)
+        if time.monotonic() - since < _RENEW_SECONDS and (
+                not inner or netpolicy._config().get("net_allow_private", False)):
             return None
         return self._look_up(origin[1])[2]
 
-    @staticmethod
-    def _private() -> bool:
-        return bool(netpolicy._config().get("net_allow_private", False))
-
     def _remembered(self, host: str) -> list:
-        since, _private, found = self._known.get(host, _NOTHING)
+        since, _inner, found = self._known.get(host, _NOTHING)
         return found if time.monotonic() - since < _KEEP_SECONDS else []
 
     def _look_up(self, host: str) -> tuple:
-        private = self._private()
         url, found, reason = netgate.addresses(host, **self._narrowing)
         now = time.monotonic()
-        for name, (since, _private, _found) in list(self._known.items()):
+        for name, (since, _inner, _found) in list(self._known.items()):
             if name == host or now - since >= _KEEP_SECONDS:
                 self._known.pop(name, None)
         if found:
-            self._known[host] = (now, private, found)
+            inner = any(netpolicy._is_blocked_ip(ipaddress.ip_address(a)) for a in found)
+            self._known[host] = (now, inner, found)
         return url, found, reason
 
     async def _addresses(self, host: str) -> list:

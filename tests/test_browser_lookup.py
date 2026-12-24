@@ -12,6 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from localm import netpolicy
 from localm.browser import launch_errors, lookup, netgate
 from localm.browser import session as bsession
 
@@ -242,6 +243,22 @@ def test_an_address_from_before_a_change_of_the_setting_is_not_used(cfg_home, na
     cfg.save_config({**cfg.load_config(), "net_allow_private": False})
     assert server.learn("http://turns.test/") is None
     assert server._remembered("turns.test") == [_PUBLIC]
+
+
+def test_the_settings_are_read_again_only_for_an_address_inside_the_network(
+        cfg_home, names, monkeypatch):
+    import localm.config as cfg
+    names["inner.test"], names["site.test"] = [["192.168.1.1"]], [[_PUBLIC]]
+    cfg.save_config({**cfg.load_config(), "net_allow_private": True})
+    server = lookup.Lookups(lambda *a: None)
+    server.learn("http://inner.test/")
+    server.learn("http://site.test/")
+    read, real = [], netpolicy._config
+    monkeypatch.setattr(netpolicy, "_config", lambda: (read.append(1), real())[1])
+    server.learn("http://site.test/a")
+    assert read == []
+    server.learn("http://inner.test/a")
+    assert read == [1]
 
 
 def test_a_refused_host_is_no_longer_known(cfg_home, names):
