@@ -741,7 +741,7 @@ test("a pinned chat's image refusal never offers another model", async () => {
   assert.equal(doc.querySelector(".media-offer"), null);
 });
 
-const IMAGES_KEPT = /images stay in this conversation but are not sent to plain again/;
+const IMAGES_KEPT = /images stay in this c(?:onversation|hat) but are not sent to plain again/;
 
 for (const [name, opts] of [
   ["suggested model", { routing: ASK_ROUTING }],

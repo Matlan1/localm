@@ -135,7 +135,7 @@ test("length: a cut-off reply is persisted as truncated, not failed", async () =
   const reply = d.conv.messages[1];
   assert.equal(reply.truncated, true);
   assert.equal(reply.failed, undefined);
-  assert.match(d.window.document.getElementById("chat-messages").textContent, /max-tokens limit/);
+  assert.match(d.window.document.getElementById("chat-messages").textContent, /length limit/);
 });
 
 test("abort: a stopped reply is persisted as stopped, not failed", async () => {

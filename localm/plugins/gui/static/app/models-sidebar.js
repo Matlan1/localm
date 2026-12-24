@@ -644,9 +644,12 @@ function activityAge(op) {
   // states, so a two-hour pull that finished 5s ago read as "2h 00m ago").
   const stamp = op.status !== "running" && typeof op.finished_at === "number"
     ? op.finished_at : op.created_at;
-  const d = fmtDuration(_activityServerNow - stamp);
-  if (!d) return "";
-  return op.status === "running" ? d : t("activity.ago", { time: d });
+  const seconds = Math.round(_activityServerNow - stamp);
+  if (op.status === "running") return fmtDuration(seconds);
+  if (!(seconds >= 0)) return "";
+  if (seconds < 60) return t("activity.agoSeconds", { count: seconds });
+  if (seconds < 3600) return t("activity.agoMinutes", { count: Math.floor(seconds / 60) });
+  return t("activity.agoHours", { count: Math.floor(seconds / 3600) });
 }
 
 // "2 running", "1 running, 1 queued" or "2 queued" for the running-status
