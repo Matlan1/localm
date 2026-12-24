@@ -174,7 +174,7 @@ def test_the_coder_changes_no_job_unasked(started_by_the_coder, monkeypatch, ver
 
 @pytest.mark.parametrize("kind, schedule, words, stored", [
     ("cron", "0 9 * * *", "Every day at 09:00", "  (cron '0 9 * * *')"),
-    ("cron", "30 18 * * 1,3,5", "Mondays, Wednesdays and Fridays at 18:30", "  (cron '30 18 * * 1,3,5')"),
+    ("cron", "30 18 * * 1,3,5", "Mondays, Wednesdays, and Fridays at 18:30", "  (cron '30 18 * * 1,3,5')"),
     ("cron", "45 7 * * 1-5", "Monday to Friday at 07:45", "  (cron '45 7 * * 1-5')"),
     ("cron", "0 9 1-7 * 1", "cron '0 9 1-7 * 1'", ""), ("interval", 172800, "Every 2 days", "  (172800 s)"),
     ("interval", 90, "Every 90 seconds", "  (90 s)"),

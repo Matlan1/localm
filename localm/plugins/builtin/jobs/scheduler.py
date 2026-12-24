@@ -219,7 +219,7 @@ def time_text(when: dict) -> str:
     if kind == "daily":
         return f"Every day at {when['time']}."
     *first, last = [_WEEKDAYS[d] for d in when["days"]]
-    days = f"{', '.join(first)} and {last}" if first else last
+    days = f"{', '.join(first)}{',' * (len(first) > 1)} and {last}" if first else last
     return f"{'Monday to Friday' if when['days'] == [0, 1, 2, 3, 4] else days} at {when['time']}."
 
 
