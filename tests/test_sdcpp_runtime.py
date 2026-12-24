@@ -259,42 +259,6 @@ def test_rocm_library_dirs_needs_hipblas(tmp_path, monkeypatch):
     assert without not in found
 
 
-@pytest.mark.parametrize("sdk, there, uses", [(False, True, True), (True, True, False),
-                                              (False, False, False)])
-def test_the_rocm_libraries_of_the_llama_runtime_serve_without_the_sdk(
-        tmp_path, monkeypatch, sdk, there, uses):
-    from localm import runtime_location
-    lib = tmp_path / "lib"
-    lib.mkdir()
-    name = "hipblas.dll" if os.name == "nt" else "libhipblas.so.3"
-    if there:
-        (lib / name).write_bytes(b"x")
-    own = tmp_path / "site" / "_rocm_sdk_libraries" / ("bin" if os.name == "nt" else "lib")
-    own.mkdir(parents=True)
-    if sdk:
-        (own / name).write_bytes(b"x")
-    import site
-    monkeypatch.setattr(site, "getsitepackages", lambda: [str(tmp_path / "site")])
-    monkeypatch.setattr(runtime.sys, "prefix", str(tmp_path))
-    monkeypatch.setattr(runtime.sys, "platform", "win32" if os.name == "nt" else "other")
-    monkeypatch.setattr(runtime_location, "runtime_lib_dir", lambda: lib)
-    assert (lib in runtime.rocm_library_dirs()) is uses
-    assert (own in runtime.rocm_library_dirs()) is sdk
-
-
-def test_no_llama_runtime_folder_is_no_error(tmp_path, monkeypatch):
-    from localm import runtime_location
-    import site
-
-    def none():
-        raise ImportError("localm_llama_runtime")
-    monkeypatch.setattr(site, "getsitepackages", lambda: [str(tmp_path)])
-    monkeypatch.setattr(runtime.sys, "prefix", str(tmp_path))
-    monkeypatch.setattr(runtime.sys, "platform", "win32" if os.name == "nt" else "other")
-    monkeypatch.setattr(runtime_location, "runtime_lib_dir", none)
-    assert runtime.rocm_library_dirs() == []
-
-
 def test_setup_sdcpp_status_lists_every_backend(cli_runner, monkeypatch):
     monkeypatch.setattr(runtime, "platform_key", lambda: "windows")
     monkeypatch.setattr(runtime, "recommended_backend", lambda det=None: "vulkan")

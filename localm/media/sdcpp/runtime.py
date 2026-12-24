@@ -113,9 +113,8 @@ def _hipblas_name() -> str:
 
 def rocm_library_dirs() -> list[Path]:
     """Directories holding hipBLAS (and rocBLAS beside it) for the ROCm build:
-    the rocm-sdk wheels in this venv, then ``/opt/rocm`` on Linux, then the
-    folder of the llama.cpp runtime, whose AMD builds bring them on Windows for
-    every card they have code for. Empty when none is installed."""
+    the rocm-sdk wheels in this venv, then ``/opt/rocm`` on Linux. Empty when
+    none is installed."""
     roots: set[Path] = set()
     try:
         for p in site.getsitepackages():
@@ -140,14 +139,6 @@ def rocm_library_dirs() -> list[Path]:
                     found.append(d)
             except OSError:
                 continue
-    if not found:
-        from localm import runtime_location
-        try:
-            d = runtime_location.runtime_lib_dir()
-            if any(d.glob(name + "*")):
-                found.append(d)
-        except (OSError, ImportError, AttributeError, TypeError):
-            pass
     return found
 
 
