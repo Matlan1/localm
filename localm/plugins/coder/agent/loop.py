@@ -895,6 +895,10 @@ class _LoopMixin:
         def _verify_refusal(self, label: str, interactive: bool,
                             check: str = "verify") -> str | None: ...
 
+        def _drain_queued(self) -> list: ...
+
+        def _note_test_run(self, call: ToolCall, result: ToolResult, took: float = 0.0) -> None: ...
+
         checks_asker: Any
 
         # Set by Agent (core.py) through _ContextMixin.
@@ -1100,6 +1104,39 @@ class _LoopMixin:
             from localm.debuglog import logger
             logger.debug("episodic recall surfacing skipped: %s", e)
 
+    def _take_steering_notes(self, interactive: bool) -> None:
+        """Give the model the messages the person queued while the run works."""
+        for queued in self._drain_queued():
+            self._note_typed_request(queued)
+            self._record_typed_request(queued)
+            self._typed_now = queued
+            self._no_run_order = order_after(queued, self._no_run_order)
+            self._add_user(
+                "[user steering note - read this before continuing, it "
+                f"overrides earlier instructions where they conflict]\n{queued}"
+            )
+            self._emit("info", text="steering note delivered to the agent")
+            if interactive:
+                print_info("(steering note delivered)")
+
+    def _private(self) -> bool:
+        """Whether this session runs in privacy mode."""
+        return self.mode == SessionMode.PRIVACY
+
+    def _start_run_record(self) -> None:
+        """Start the record of a new run: how it ends, its test runs and what the
+        files were like before it."""
+        self._broke_off = ""               # see _break_off
+        self._run_end = None               # see _settle_end
+        self._last_test_run = None         # no test run seen yet
+        self._tests_not_begun = ""
+        self._checks_refused = False
+        self._files_at_task_start = {f["path"]: f["writes"]
+                                     for f in self._written_files(keep_gone=True)}
+        self._changed_at_task_start = {
+            p: self._session_tests.digest(p) for p in self._changed_by_commands(set())}
+        self._session_tests.reset()
+
     def _loop(self, interactive: bool) -> str:
         """
         Agentic loop: call LLM → parse tool calls → execute → repeat.
@@ -1129,14 +1166,7 @@ class _LoopMixin:
         self._last_run_ok = True           # per-run: an earlier run's failure does not
                                            # label this run failed. _had_any_failure is
                                            # the session-wide flag, set in the finally.
-        self._broke_off = ""               # per-run: see _break_off
-        self._run_end = None               # per-run: see _settle_end
-        self._last_test_run = None         # per-run: no test run seen yet
-        self._tests_not_begun = ""
-        self._checks_refused = False
-        self._changed_at_task_start = {
-            p: self._session_tests.digest(p) for p in self._changed_by_commands(set())}
-        self._session_tests.reset()
+        self._start_run_record()
         self._verify_unproven = ""
         self._last_verify_state = None     # per-run: this run is unverified until
                                            # its own gate says otherwise
@@ -1161,8 +1191,6 @@ class _LoopMixin:
         asker = self._turn_limit_asker_for(interactive)
         self.checks_unanswered = False
         budget_escalated = False           # uncertainty escalation fires at most once per task
-        self._files_at_task_start = {f["path"]: f["writes"]
-                                     for f in self._written_files(keep_gone=True)}
         # Per-task one-shot flags for the no-tool-calls handler: self-verification
         # and pre-done review fire once each, repair re-prompts are capped. Held on
         # a namespace so the helper can persist them across turns. The verify_*
@@ -1202,18 +1230,7 @@ class _LoopMixin:
 
                 # Mid-task steering: deliver queued user messages before the
                 # next LLM call so the agent reads them this turn.
-                for queued in self._drain_queued():
-                    self._note_typed_request(queued)
-                    self._record_typed_request(queued)
-                    self._typed_now = queued
-                    self._no_run_order = order_after(queued, self._no_run_order)
-                    self._add_user(
-                        "[user steering note - read this before continuing, it "
-                        f"overrides earlier instructions where they conflict]\n{queued}"
-                    )
-                    self._emit("info", text="steering note delivered to the agent")
-                    if interactive:
-                        print_info("(steering note delivered)")
+                self._take_steering_notes(interactive)
 
                 # Absorb background sub-agents that finished since the last turn,
                 # on this thread only, at the same point as steering notes so the
@@ -1589,7 +1606,7 @@ class _LoopMixin:
 
         except KeyboardInterrupt:
             if interactive and self._messages:
-                if self.mode == SessionMode.PRIVACY:
+                if self._private():
                     if os.path.isfile(self._checkpoint_path):
                         print_info(
                             "(interrupted - privacy mode, this turn was not saved; "
@@ -3404,7 +3421,7 @@ class _LoopMixin:
                                               _changed=self._written_this_task())
             else:
                 result = shell.tool_run_shell(self.cwd, **red.args, _cancel=self._cancel_check,
-                                              _privacy=self.mode == SessionMode.PRIVACY)
+                                              _privacy=self._private())
             self._note_test_run(ToolCall(red.tool, dict(red.args), "", 0, 0), result,
                                 time.monotonic() - began)
             if tests.last_run and tests.last_run[0] == "passed":

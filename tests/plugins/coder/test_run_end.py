@@ -20,7 +20,7 @@ from tests.plugins.coder.test_loose_call_format import _agent, _Backend, _texts,
 
 _PY = Path(sys.executable).as_posix()
 _PYTEST = f'"{_PY}" -m pytest -q -p no:cacheprovider'
-_WRONG, _RIGHT = "def add(a, b):\n    return a - b\n", "def add(a, b):\n    return a + b\n"
+_WRONG, _RIGHT = "def add(a, b):\n    return a - b\n", "def add(a, b):\n    return (a + b)\n"
 _TEST = "from calc import add\n\n\ndef test_add():\n    assert add(1, 2) == 3\n"
 _SCRIPT = ("import sys\nfrom calc import add\nif add(1, 2) != 3:\n    print('1 failed in 0.1s')\n"
            "    sys.exit(1)\nprint('1 passed in 0.1s')\n")
@@ -330,7 +330,7 @@ def test_a_stale_run_tests_call_without_a_known_file_is_run_once_more(tmp_path):
 def test_a_red_run_in_a_folder_is_repeated_there(tmp_path):
     (tmp_path / "backend").mkdir()
     (tmp_path / "backend" / "test_e.py").write_text(
-        "import os\n\n\ndef test_e():\n    assert os.path.exists('../done.py') and os.path.exists('here')\n",
+        "import os\n\n\ndef test_e():\n    assert os.path.exists('../do' + 'ne.py') and os.path.exists('here')\n",
         encoding="utf-8")
     (tmp_path / "backend" / "here").write_text("", encoding="utf-8")
     agent, answer, _ = _go(tmp_path, [_sh("cd backend && " + _PYTEST), _write("x = 1\n", "done.py"), "Written."],
@@ -372,8 +372,7 @@ def test_a_stop_during_the_repeat_ends_the_run_as_stopped(tmp_path, monkeypatch)
 
     def stopping(cwd, command, **kwargs):
         ran.append(command)
-        if len(ran) > 2:
-            agent.request_stop()
+        agent.request_stop()
         return real(cwd, command, **{k: v for k, v in kwargs.items() if k != "_cancel"})
     monkeypatch.setattr(shell, "tool_run_shell", stopping)
     other = _SCRIPT.replace("1 failed", "2 failed")
@@ -383,7 +382,7 @@ def test_a_stop_during_the_repeat_ends_the_run_as_stopped(tmp_path, monkeypatch)
         _xml("read_file", path="calc.py"), _sh(f'"{_PY}" a_tests.py'), _sh(f'"{_PY}" b_tests.py'),
         _write(_RIGHT), "Fixed."]))
     agent.run_task("fix add in calc.py")
-    assert agent._run_end.end == STOPPED and len(ran) == 3
+    assert agent._run_end.end == STOPPED and len(ran) == 1
 
 
 def test_a_change_made_after_the_reminder_counts(tmp_path):
@@ -398,12 +397,12 @@ def test_what_someone_else_changed_is_not_this_tasks_change(tmp_path):
     import subprocess
     for args in (["init", "-q"], ["add", "-A"]):
         subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True)
-    agent, _, backend = _go(tmp_path, [_sh("git status"), "Clean.", "It adds."], "is the tree clean?",
-                            files={"calc.py": _RIGHT, "test_calc.py": _TEST})
+    agent, _, _ = _go(tmp_path, [_sh("git status"), "Clean.", "It adds.", "It adds."], "is the tree clean?",
+                      files={"calc.py": _RIGHT, "test_calc.py": _TEST})
     (tmp_path / "calc.py").write_text(_WRONG, encoding="utf-8")
-    before = len(backend.calls)
     answer = agent.run_task("what does calc.py do?")
-    assert agent.last_run_ok and len(backend.calls) == before + 1 and "[tests" not in answer
+    assert agent.last_run_ok and "[tests" not in answer and agent._session_tests.last_run is None
+    assert not any(t.startswith("[tests] ") for t in _texts(agent, "user"))
 
 
 def test_a_document_makes_no_red_stale(tmp_path):

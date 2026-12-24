@@ -361,7 +361,7 @@ _PICKS_WORD = frozenset({"-k", "-t", "-run", "--testNamePattern", "--test-name-p
                          "--filter", "--deselect", "--ignore", "--tests"})
 # Words that may stand before the runner, and variables, that leave the tests the same.
 _BEFORE_RUNNER = re.compile(
-    r"(?:python|pypy)[\d.]*|py|-[mBu]|uv|uvx|poetry|pdm|pipenv|hatch|rye|npx|bunx|pnpx|npm|pnpm|yarn"
+    r"(?:python|pypy)[\d.]*|py|-[mBuy]|--(?:yes|no-install)|uv|uvx|poetry|pdm|pipenv|hatch|rye|npx|bunx|pnpx|npm|pnpm|yarn"
     r"|bun|run|exec|go|cargo|dotnet|mvn|mvnw|gradle|gradlew|make|just|node|clean|winpty|manage\.py")
 _SAME_VARIABLES = re.compile(r"(?:CI|PYTHONPATH|PYTHONDONTWRITEBYTECODE|NO_COLOR|FORCE_COLOR)=.*")
 _BUILDS = _MAKES | {"mvn", "mvnw", "gradle", "gradlew"}

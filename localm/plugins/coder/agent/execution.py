@@ -277,7 +277,7 @@ def denied_test(name: str, key: str) -> bool:
         return True
     try:
         args = json.loads(key[key.index("{"):])
-    except ValueError:
+    except (ValueError, RecursionError):
         return False
     return runner_call(str(args.get("command", ""))) is not None
 
