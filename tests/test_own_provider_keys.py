@@ -378,7 +378,7 @@ def test_a_start_does_not_wait_for_the_model_check(home, tmp_path, monkeypatch):
     def silent(self, model):
         asked.set()
         answer.wait(20)
-        return model_catalog.ModelCheck(None, "no answer")
+        return model_catalog.ModelCheck(False)
 
     monkeypatch.setattr(HTTPBackend, "provider_model_check", silent)
     with serving() as server, TestClient(app) as client:

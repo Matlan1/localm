@@ -1174,7 +1174,7 @@ def test_session_set_model_remote_backend(tmp_path, monkeypatch):
     from localm.plugins.coder import model_catalog
     from localm.plugins.coder.backends.http import HTTPBackend
     monkeypatch.setattr(HTTPBackend, "provider_model_check",
-                        lambda self, model: model_catalog.ModelCheck(None, ""))
+                        lambda self, model: model_catalog.ModelCheck(False))
     app, proj, owner = _owner(tmp_path, monkeypatch)
     with TestClient(app) as client:
         sid = _start(client, owner, proj, backend="openai", backend_model="gpt-4o",

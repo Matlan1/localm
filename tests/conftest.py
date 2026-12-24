@@ -60,6 +60,13 @@ from tests._require_optional import (  # noqa: E402, F401
     pytest_runtest_makereport,
 )
 
+# The managed ComfyUI modules copy ``load_config`` at import, so they are
+# imported here, before any test can replace it.
+import localm.media.managed_comfy  # noqa: E402, F401
+import localm.media.managed_comfy_fresh  # noqa: E402, F401
+import localm.media.managed_comfy_provision  # noqa: E402, F401
+import localm.media.managed_comfy_update  # noqa: E402, F401
+
 
 # --------------------------------------------------------------------------- #
 #  The import-time temp home is cleaned up at PROCESS EXIT, unless it landed    #
