@@ -206,11 +206,12 @@ test("what the scan says of one model is in the page's language, and a quote fro
       "Die Datei ist um 16 Bytes zu kurz für ihre Tensoren (ein unvollständiger Download oder eine beschädigte Datei)"],
   ];
   for (const [kind, written, said] of lines) assert.equal(p.scanText(written, kind), said);
-  const integrity = { state: "fresh", verdict: "findings", severity: "high", findings: [lines[0][1]], finding_codes: [lines[0][0]] };
+  const integrity = { state: "fresh", verdict: "findings", severity: "high", findings: [lines[0][1]], finding_codes: [lines[0][0]], finding_count: 8 };
   window.fetch = async () => ({ ok: true, status: 200, json: async () => ({ name: "m", aliases: [], integrity }) });
   await window.showModelDetail("m");
   const shown = [...window.document.querySelectorAll("#modal .sub")].map((line) => line.textContent);
   assert.equal(shown[0], lines[0][2]);
+  assert.equal(shown[1], "und 7 weitere");
 });
 
 test("a name in a model cannot turn a finding into another sentence", async () => {

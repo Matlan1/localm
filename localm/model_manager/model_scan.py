@@ -654,6 +654,7 @@ def integrity_summary(entry: Optional[dict], path: Path) -> Optional[dict]:
             "severity": rec.get("severity"),
             "findings": [f["message"] for f in rec["findings"]],
             "finding_codes": [f["code"] for f in rec["findings"]],
+            "finding_count": rec.get("finding_count", len(rec["findings"])),
             "incomplete": [without_quoted_commands(line, path.name) for line in rec["incomplete"]],
             "not_judged": [without_quoted_commands(str(line), path.name) for line in rec.get("not_judged") or []],
             "scanned_at": rec.get("scanned_at"),
