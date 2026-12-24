@@ -173,8 +173,9 @@ def note_end(when: str, part: str, why: str) -> None:
     """Record that a program of the setup ended at *part* in *when* (:meth:`Failed.last`),
     unless it recorded that itself."""
     data = read()
-    if (data.get("last") or {}).get("status") != "failed":
-        _write({**data, "last": Failed(part, why).last(when)})
+    last = data.get("last") or {}
+    if last.get("status") != "failed":
+        _write({**data, "last": {**last, **Failed(part, why).last(when)}})
 
 
 # ------------------------------------------------------------------ first half
@@ -272,7 +273,7 @@ def finish() -> None:
                 _exchange_pytorch(data["torch"])
         except Exception as e:
             failed = e if isinstance(e, Failed) else Failed(part, str(e))
-            last = failed.last("exchange")
+            last = {**failed.last("exchange"), "backend": data.get("backend")}
             logger.warning("setup for the graphics card: %s not exchanged (%s)", failed.part,
                            failed.code, exc_info=True)
             if failed.code == "held":

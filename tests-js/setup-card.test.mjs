@@ -113,9 +113,12 @@ test("a failure says what was changed, the reason and offers another try", async
   const p = await page(state({ last }));
   assert.match(p.box().textContent, /PyTorch for HuggingFace models could not be downloaded\. Nothing was changed.*No connection to repo\.amd\.com\./);
   assert.deepEqual(buttons(p.box()), ["Try again", "Not now"]);
-  p.s = state({ last: { ...last, when: "exchange" } });
+  p.s = state({ last: { ...last, when: "exchange", backend: "amd-rocm" } });
   await p.w.pollSetupCard();
   assert.match(p.box().textContent, /could not be exchanged\. The runtime for models is done/);
+  p.s = state({ last: { ...last, when: "exchange", backend: "" } });
+  await p.w.pollSetupCard();
+  assert.match(p.box().textContent, /PyTorch for HuggingFace models could not be exchanged\. Everything is as it was/);
   p.s = state({ last: { ...last, when: "exchange", part: "runtime" } });
   await p.w.pollSetupCard();
   assert.match(p.box().textContent, /The runtime for models could not be exchanged\. Everything is as it was/);

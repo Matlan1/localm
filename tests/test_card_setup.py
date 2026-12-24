@@ -272,13 +272,15 @@ def test_a_runtime_used_by_another_program_stays(pc, monkeypatch):
     assert card_setup.read()["last"]["code"] == "held" and card_setup.ready() == ["runtime"]
 
 
-def test_a_failed_exchange_of_pytorch_says_why(pc):
-    _prepare(pc)
+@pytest.mark.parametrize("backend", ["amd-rocm", ""])
+def test_a_failed_exchange_of_pytorch_says_why(pc, backend):
+    _prepare(pc, backend)
     pc.why = "the new PyTorch does not load"
     card_setup.finish()
     last = card_setup.read()["last"]
+    assert (last["backend"] or "") == backend
     assert (last["when"], last["part"], last["detail"]) == ("exchange", "pytorch", pc.why)
-    assert pc.marker() == NEW and card_setup.ready() == []
+    assert pc.marker() == (NEW if backend else OLD) and card_setup.ready() == []
 
 
 @pytest.mark.parametrize("exit_code, code", [(VC_RUNTIME_ABSENT_EXIT, "vc"), (1, "other")])

@@ -130,7 +130,7 @@ function _words(kind) {
     return [t("setupCard.title.ready"), t(ready.includes("pytorch") ? "setupCard.ready.minutes"
       : "setupCard.ready.seconds", { card: _card() }), ""];
   }
-  const key = last.when === "prepare" ? "prepare" : ["", "runtime"].includes(last.part) ? "exchange" : "exchangeRest";
+  const key = last.when === "prepare" ? "prepare" : last.backend && last.part !== "runtime" ? "exchangeRest" : "exchange";
   return [t("setupCard.title.failed", { card: _card() }), t(`setupCard.failed.${key}`,
     { part: _upper(last.part ? _part(last.part) : t("setupCard.part.runtime")) }), pageText(last.detail)];
 }
