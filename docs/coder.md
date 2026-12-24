@@ -35,7 +35,8 @@ before you let the agent change a project, because its undo covers file edits on
 3. Press **Start session**.
 4. Type a task in the box at the bottom, for example "The date filter ignores the time zone. Find out why and fix it."
 
-Every step appears in the session as it happens. A card asks you before the agent changes a file or runs a command.
+Every step appears in the session as it happens. Finished steps fold into one line, which still names what failed. Click a line to
+see its steps, and a step to see the change and the output. A card asks you before the agent changes a file or runs a command.
 
 ### In a terminal
 

@@ -343,6 +343,22 @@ def test_a_late_page_gets_the_streamed_text_whole_and_an_open_one_piece_by_piece
     assert [e["text"] for e in s.history] == ["Hello", "x"]
 
 
+def test_a_refused_call_names_its_arguments_as_the_tool_does(tmp_path):
+    events = []
+    agent = _agent(tmp_path, events, disabled_tools=["write_file"])
+    agent._execute_tools([_call("write_file", file_path="new.md", content="x")], interactive=False)
+    [call] = [e for e in events if e["type"] == "tool_call"]
+    assert call["refused"] and call["args"] == {"path": "new.md", "content": "x"}
+
+
+def test_a_file_that_was_not_there_is_told_as_created(tmp_path):
+    (tmp_path / "empty.md").write_bytes(b"")
+    new = _end(tmp_path, _call("write_file", path="new.md", content="x\n"))
+    assert (new["files"], new["created"]) == (["new.md"], ["new.md"])
+    old = _end(tmp_path, _call("write_file", path="empty.md", content="x\n"))
+    assert old["files"] == ["empty.md"] and "created" not in old
+
+
 def test_a_change_tool_that_reports_success_without_a_change_changed_nothing(tmp_path, monkeypatch):
     monkeypatch.setattr(agent_pkg.TOOL_REGISTRY["write_file"], "fn",
                         lambda cwd, path, content, **kw: ToolResult.success("Wrote a.txt"))

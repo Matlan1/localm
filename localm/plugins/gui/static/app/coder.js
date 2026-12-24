@@ -10,10 +10,11 @@ import { addMessageRow, isWarnStatus, lsSetScoped, statusLabel } from "./chat.js
 import { initCoderLanguages, languageRequestFields, refreshLanguages } from "./coder-languages.js";
 import { $, authHeaders, autoGrow, chooseAsync, closeModal, confirmDanger, confirmDangerAsync, el, liveThinkText, nearBottom, openModal, readSSE, renderMarkdown, toast } from "./helpers.js";
 import { currentLanguage, hasKey, t, tn } from "./i18n.js";
+import { drawStep, foldSteps, newStep, newSteps, renderDiff, slimArgs } from "./coder-steps.js";
 import { emptyState, iconEl } from "./icons.js";
 import { confirmLoadLoop, confirmLoadText, maybeRoutePeer, modelCache, modelOptionText, refreshModels, warnOnModelPick } from "./models-sidebar.js";
 import { pickDirectory } from "./picker.js";
-import { appendSearchOffer, openServicesWindow, searchWordsLines } from "./search-services.js";
+import { appendSearchOffer, openServicesWindow, searchTrouble, searchWordsLines } from "./search-services.js";
 import { composerEnterToSend, saveTextFile, webServicesKnown } from "./settings-perf.js";
 import { execCoderCommand, handleSlashSubmit } from "./slash.js";
 
@@ -57,10 +58,6 @@ function setCoderState(stateKey) {
 }
 
 const CODER_STALL_SECS = 30;
-// The tool_result summary of a call the user refused: its confirm card already
-// narrates it, so the tool card is dropped. Same literal as REJECTED_SUMMARY in
-// agent/execution.py; a timed-out approval has its own summary and keeps its card.
-const REJECTED_SUMMARY = "rejected by user";
 
 export function formatCoderElapsed(totalSecs) {
   const n = Math.max(0, Math.floor(totalSecs));
@@ -191,10 +188,10 @@ export function revealConfirmCard(s, card, force = false) {
   if (force || free) card.focus({ preventScroll: true });
 }
 
-/** Say in the page's hidden status line that a question waits; "" empties it. */
-function announceQuestion(title) {
+/** Say *text* in the page's hidden status line; "" empties it. */
+function announce(text) {
   const line = $("coder-announce");
-  if (line) line.replaceChildren(...(title ? [el("span", "", questionLabel(title))] : []));
+  if (line) line.replaceChildren(...(text ? [el("span", "", text)] : []));
 }
 
 function questionLabel(title) {
@@ -567,6 +564,7 @@ export function activateSession(id) {
     s.feedEl.classList.toggle("active", sid === id);
   }
   rebalanceStreams();
+  foldShownRuns();
   // The inline browser mirror only streams for the session on screen: a
   // session with several coder sessions open must not hold N live
   // screencasts running for the N-1 nobody is looking at.
@@ -645,13 +643,17 @@ export function registerSession(info, { replay }) {
     liveBody: null,
     liveText: "",
     liveReasoning: "",   // H4: thinking model's reasoning, streamed via "reasoning" events
-    pendingCards: [],
+    pendingCards: [],          // steps without a result yet, oldest first
+    steps: null,               // the run of steps the next step belongs to
+    runs: [],                  // runs of steps not folded yet
+    follows: true,             // whether the feed stood at its end when last scrolled
     confirmCards: new Map(),   // confirm_id → {card, title, buttons, tool}
     closed: false,
     inlineBrowserAttempted: false,
     inlineBrowser: null,       // {mod, img, status, abort, jobId} once attached
   };
   s.streamReplay = !!replay;
+  feedEl.addEventListener("scroll", () => { if (feedEl.clientHeight) s.follows = nearBottom(feedEl); });
   coder.sessions.set(info.id, s);
   if (!_deferRebalance) rebalanceStreams();
   if (coder.sessions.size > MAX_LIVE_STREAMS) ensureStreamTick();
@@ -660,16 +662,72 @@ export function registerSession(info, { replay }) {
 
 /* per-session feed helpers */
 
-/** Whether the feed of *s* follows its newest line. It stands still while a
- *  question waits. */
+/** Whether the feed of *s* follows its newest line: it stands at its end, or a
+ *  session is being played back. It stands still while a question waits. */
 function feedFollows(s) {
-  return nearBottom(s.feedEl) && pendingConfirms(s).length === 0;
+  return (s.replaying || nearBottom(s.feedEl)) && pendingConfirms(s).length === 0;
 }
 
+/** Append *node* to the feed. It ends the current run of steps. */
 export function feedAppend(s, node) {
+  s.steps = null;
+  _appendTo(s, s.feedEl, node);
+}
+
+function _appendTo(s, parent, node) {
   const stick = feedFollows(s);
-  s.feedEl.appendChild(node);
+  parent.appendChild(node);
   if (stick) s.feedEl.scrollTop = s.feedEl.scrollHeight;
+}
+
+/** Put *node* into the current run of steps, a new one when none is open. */
+function runAppend(s, node) {
+  if (!s.steps) {
+    const run = newSteps();
+    feedAppend(s, run);
+    s.steps = run;
+    (s.runs = s.runs || []).push(run);
+    foldRuns(s);
+  }
+  _appendTo(s, s.steps.lastChild, node);
+}
+
+/** Fold the runs of steps of *s* that are over: all but the current one, or
+ *  with *over*, when the task has ended, that one too. What the user reads
+ *  keeps its place: a run above it folds and the feed moves up by as much
+ *  (less what the browser has moved it already), one
+ *  in sight stays as it is, and so do all while the feed is not on screen and
+ *  was left somewhere above its end. The next call takes up what stayed. */
+export function foldRuns(s, over = false) {
+  const feed = s.feedEl;
+  const shown = feed.clientHeight > 0;
+  const atEnd = shown ? feedFollows(s) : s.follows && !pendingConfirms(s).length;
+  if (over) s.steps = null;
+  s.runs = (s.runs || []).filter((run) => {
+    if (run === s.steps) return true;
+    if (!atEnd && (!shown || run.getBoundingClientRect().bottom > feed.getBoundingClientRect().top)) return true;
+    const last = feed.lastElementChild;
+    const before = last.getBoundingClientRect().bottom;
+    foldSteps(run);
+    if (shown && !atEnd) feed.scrollTop += last.getBoundingClientRect().bottom - before;
+    return run.classList.contains("running") && run.lastChild.children.length > 1;
+  });
+  if (shown && atEnd) feed.scrollTop = feed.scrollHeight;
+}
+
+/** The task of *s* is over: a step without a result says so, and every run of
+ *  steps folds. */
+function endRuns(s) {
+  for (const step of (s.pendingCards || []).splice(0)) drawStep(step, null, true);
+  foldRuns(s, true);
+}
+
+/** Fold what stayed open while the coder was not on screen. */
+export function foldShownRuns() {
+  const s = activeSession();
+  if (!s) return;
+  if (s.follows && !pendingConfirms(s).length) s.feedEl.scrollTop = s.feedEl.scrollHeight;
+  foldRuns(s);
 }
 
 /* -------------------------------------------------------------------- */
@@ -693,6 +751,9 @@ export let loadBrowserPluginModule = () => import(BROWSER_PLUGIN_URL);
  *  checks s.inlineBrowser itself so two overlapping calls cannot build two
  *  panels. */
 export async function maybeAttachInlineBrowser(s) {
+  // Its place is below the current run of steps, whenever the picture comes.
+  const place = el("div");
+  _appendTo(s, s.feedEl, place);
   let enabled = false;
   try {
     const r = await fetch("/api/browser/state", { headers: authHeaders() });
@@ -714,7 +775,7 @@ export async function maybeAttachInlineBrowser(s) {
   img.hidden = true;
   const status = el("div", "inline-browser-status", "");
   panel.append(img, status);
-  feedAppend(s, panel);
+  place.replaceWith(panel);
   s.inlineBrowser = { mod, img, status, abort: null, jobId: null };
   if (coder.activeId === s.info.id) startInlineBrowserStream(s);
 }
@@ -767,7 +828,7 @@ export function stopInlineBrowserStream(s) {
 
 export function startAssistantBlock(s) {
   if (s.liveBody) return;
-  const { body } = addMessageRow(s.feedEl, "assistant", "");
+  const { body } = addMessageRow(s.feedEl, "assistant", "", { label: t("coder.step.speaker") });
   s.liveBody = body;
   s.liveText = "";
   s.liveReasoning = "";
@@ -882,57 +943,22 @@ export function flushAssistantBlock(s) {
   // CODER-EMPTY-MODEL: when the assistant turn produced no VISIBLE text (it emitted
   // only a tool call, or its text scrubbed to nothing), drop the empty "Model" row
   // instead of leaving a blank bubble stacked above the tool card.
-  if (s.liveBody && !s.liveBody.textContent.trim()) {
-    const row = s.liveBody.closest(".msg-row");
-    if (row) row.remove();
-  }
+  const row = s.liveBody && s.liveBody.closest(".msg-row");
+  if (row && !s.liveBody.textContent.trim()) row.remove();
   if (s.liveText && s.liveText.trim()) s.lastAssistantText = s.liveText;
   // A turn that reasoned and then went straight to a tool call or another event
   // never got answer text, so its reasoning block was never closed and would
   // read "Thinking..." for good. Closing it here is what a finished turn is.
-  if (s.liveBody && s.liveReasoning && !s.liveText) {
-    renderMarkdown(s.liveBody, liveThinkText(s.liveReasoning, s.liveText, true),
+  if (s.liveBody && s.liveReasoning && !(s.liveText || "").trim()) {
+    renderMarkdown(s.liveBody, liveThinkText(s.liveReasoning, "", true),
                    { imageScope: "coder:" + s.info.id });
-  }
+    // Thoughts without a text belong to the steps around them.
+    const thoughts = s.liveBody.querySelector("details.think-block");
+    if (row && thoughts) { row.remove(); runAppend(s, thoughts); }
+  } else if (row && row.isConnected) s.steps = null;
   s.liveBody = null;
   s.liveText = "";
   s.liveReasoning = "";
-}
-
-export function renderDiff(text) {
-  const pre = el("pre", "diff");
-  for (const line of (text || "").split("\n")) {
-    let cls = "";
-    if (line.startsWith("+") && !line.startsWith("+++")) cls = "add";
-    else if (line.startsWith("-") && !line.startsWith("---")) cls = "del";
-    else if (line.startsWith("@@")) cls = "hunk";
-    pre.appendChild(el("span", cls, line + "\n"));
-  }
-  return pre;
-}
-
-/** Args worth showing next to a diff - the bulky text fields ARE the diff. */
-export function slimArgs(args) {
-  const slim = {};
-  for (const [k, v] of Object.entries(args || {})) {
-    if (k === "content" || k === "old" || k === "new" || k === "diff") continue;
-    slim[k] = v;
-  }
-  return slim;
-}
-
-/** Head-line hint for a set_todos call: progress plus the item being worked on,
- *  so the user sees the model's plan move without opening the card. Mirrors
- *  todos_summary() in coder/tools/tasks.py; "" for anything that is not a todo
- *  list. Markers: [x] done, [>] in progress, anything else pending. */
-export function todoHint(items) {
-  if (!Array.isArray(items) || !items.length) return "";
-  const lines = items.map((t) =>
-    String(t && typeof t === "object" ? (t.text ?? "") : (t ?? "")).trim());
-  const done = lines.filter((l) => /^\[[xXvV✓✔]\]/.test(l)).length;
-  const active = lines.find((l) => /^\[[>*~@]\]/.test(l)) || "";
-  const label = t("coder.todo.progress", { done, total: lines.length });
-  return active ? `${label} · ${active.replace(/^\[.\]\s*/, "")}` : label;
 }
 
 /** Remove and return the pending tool card a result belongs to: the card with
@@ -944,34 +970,6 @@ export function takePendingCard(s, callId) {
     return at >= 0 ? s.pendingCards.splice(at, 1)[0] : undefined;
   }
   return s.pendingCards.shift();
-}
-
-export function buildToolCard(ev) {
-  const card = el("div", "tool-card");
-  const inner = el("div", "inner");
-  const head = el("div", "head");
-  head.appendChild(el("span", "name", ev.tool));
-  const hintVal = ev.args?.path || ev.args?.command || ev.args?.pattern
-    || ev.args?.url || todoHint(ev.args?.items) || "";
-  head.appendChild(el("span", "hint", String(hintVal).slice(0, 120)));
-  // docs/gui-design.md rule 6: state renders as a .job-state pill. A just-created
-  // card is actively executing (result not back yet), so st-running until it lands.
-  head.appendChild(el("span", "state job-state st-running", "…"));
-  const body = el("div", "body");
-  if (ev.diff) {
-    const rest = slimArgs(ev.args);
-    if (Object.keys(rest).length) {
-      body.appendChild(el("pre", "args", JSON.stringify(rest, null, 2)));
-    }
-    body.appendChild(renderDiff(ev.diff));
-  } else {
-    body.textContent = JSON.stringify(ev.args, null, 2);
-  }
-  head.onclick = () => card.classList.toggle("open");
-  inner.appendChild(head);
-  inner.appendChild(body);
-  card.appendChild(inner);
-  return card;
 }
 
 /** Mark a confirm card as resolved. Idempotent - fed both by the local
@@ -988,7 +986,7 @@ export function resolveConfirmCard(s, confirmId, approved, timedOut, verdict, ex
     holdCards(s);
     if (s.info.id === coder.activeId) revealConfirmCard(s, next.card, hadKeyboard);
   } else {
-    announceQuestion("");
+    announce("");
     // The feed follows again, unless the user moved it while the question waited.
     if (s.feedFollowed && s.feedEl.scrollTop === s.feedShownAt) {
       s.feedEl.scrollTop = s.feedEl.scrollHeight;
@@ -1371,10 +1369,10 @@ export function handleCoderEvent(s, ev) {
     }
     case "tool_call": {
       flushAssistantBlock(s);
-      const card = buildToolCard(ev);
-      feedAppend(s, card);
-      s.pendingCards.push(card);
-      if (ev.call_id) card.dataset.callId = ev.call_id;
+      const step = newStep({ ...ev, cwd: s.info.cwd });
+      runAppend(s, step);
+      s.pendingCards.push(step);
+      if (ev.call_id) step.dataset.callId = ev.call_id;
       if (!s.inlineBrowserAttempted && String(ev.tool || "").startsWith("browser_")) {
         s.inlineBrowserAttempted = true;
         maybeAttachInlineBrowser(s);
@@ -1382,40 +1380,22 @@ export function handleCoderEvent(s, ev) {
       break;
     }
     case "tool_result": {
-      const card = takePendingCard(s, ev.call_id);
-      if (card) {
-        // A user rejection already has its own confirm card narrating
-        // "Rejected <tool>" (confirm_resolved, resolveConfirmCard) - this
-        // tool_call card has no output and nothing left to add, so showing
-        // both reads as the same rejection reported twice for one click.
-        if (ev.summary === REJECTED_SUMMARY) {
-          card.remove();
-          break;
-        }
-        const state = card.querySelector(".state");
-        // Real server-side timing (execution.py) around the tool invocation
-        // itself - not a client-side guess between two render events, which
-        // read ~0.0s whenever both arrived in the same tick. Absent on events
-        // replayed from a session recorded before this field existed; show
-        // nothing rather than a fabricated number.
-        const took = typeof ev.duration_s === "number"
-          ? t("coder.tool.duration", { duration: ev.duration_s.toFixed(1) }) : "";
-        state.textContent = (ev.summary || t(ev.ok ? "coder.tool.ok" : "coder.tool.failed")) + took;
-        state.className = "state job-state " + (ev.ok ? "st-ok" : "st-error");
-        const body = card.querySelector(".body");
-        if (ev.output && !body.querySelector(".diff")) {
-          body.textContent = ev.output;
-        } else if (ev.output) {
-          body.appendChild(el("pre", "tool-output", ev.output));
-        }
-        if (ev.tool === "web_search") {
-          appendSearchOffer(card, { tool: "search", status: ev.ok ? "done" : "failed", notice: ev.notice });
-        }
-      } else if (ev.call_id && ev.summary !== REJECTED_SUMMARY) {
-        // A result for a call that never got a card (stopped or cancelled
-        // before it ran): a line of its own, never another tool's card.
+      let step = takePendingCard(s, ev.call_id);
+      if (!step) {
         flushAssistantBlock(s);
-        feedAppend(s, el("div", "feed-info", `${ev.tool}: ${ev.summary || ""}`));
+        step = newStep({ tool: ev.tool, args: {} });
+        runAppend(s, step);
+      }
+      drawStep(step, ev);
+      if (ev.tool === "web_search") {
+        const trouble = !!searchTrouble(ev.notice || {});
+        const ran = !["declined", "not_run"].includes(ev.outcome);
+        if (!ran && !trouble) break;
+        // Help with a search that had trouble stands below the run of steps
+        // without ending it; who answered a good one stands in the opened step.
+        const offer = el("div", "feed-offer");
+        appendSearchOffer(offer, { tool: "search", status: ev.ok ? "done" : "failed", notice: ev.notice });
+        _appendTo(s, !ev.ok || trouble ? s.feedEl : step.lastChild, offer);
       }
       break;
     }
@@ -1423,13 +1403,16 @@ export function handleCoderEvent(s, ev) {
       flushAssistantBlock(s);
       const first = pendingConfirms(s).length === 0;
       if (first) s.feedFollowed = s.feedEl.clientHeight > 0 && nearBottom(s.feedEl);
+      if (!s.steps) foldRuns(s);
       const card = buildConfirmCard(s, ev);
-      feedAppend(s, card);
+      // A question stands in the run of steps it interrupts, and does not end it.
+      if (s.steps) _appendTo(s, s.steps.lastChild, card);
+      else feedAppend(s, card);
       holdCard(card);
       tickCoderBusyIndicator();
       setTimeout(() => {
         if (card.classList.contains("answered")) return;
-        announceQuestion(card.querySelector(".title").textContent);
+        announce(questionLabel(card.querySelector(".title").textContent));
         if (first && s.info.id === coder.activeId) revealConfirmCard(s, card);
       }, 0);
       break;
@@ -1460,6 +1443,7 @@ export function handleCoderEvent(s, ev) {
       // replayed user message (emitted client-side on send; replay rebuilds it)
       flushAssistantBlock(s);
       s.shownInfo = new Set();
+      s.steps = null;
       addMessageRow(s.feedEl, "user", ev.text,
         ev.queued ? { cls: "web-note", label: t("coder.task.queuedLabel") } : {});
       break;
@@ -1504,12 +1488,14 @@ export function handleCoderEvent(s, ev) {
       // A recap row replayed when a past session is resumed (CODER-2): plain,
       // role-styled text, no streaming.
       flushAssistantBlock(s);
-      addMessageRow(s.feedEl, ev.role === "assistant" ? "assistant" : "user",
-                    ev.text || "");
+      s.steps = null;
+      if (ev.role === "assistant") addMessageRow(s.feedEl, "assistant", ev.text || "", { label: t("coder.step.speaker") });
+      else addMessageRow(s.feedEl, "user", ev.text || "");
       break;
     }
     case "replay_done": {
       flushAssistantBlock(s);
+      s.replaying = false;
       const [waiting] = pendingConfirms(s);
       if (!waiting) s.feedEl.scrollTop = s.feedEl.scrollHeight;
       else if (s.info.id === coder.activeId) revealConfirmCard(s, waiting.card);
@@ -1517,6 +1503,7 @@ export function handleCoderEvent(s, ev) {
     }
     case "final": {
       flushAssistantBlock(s);
+      endRuns(s);
       s.busy = false;
       _applyPendingModel(s);
       s.info.turns = ev.turns;
@@ -1537,6 +1524,7 @@ export function handleCoderEvent(s, ev) {
         }
       }
       feedAppend(s, el("div", "feed-final", finalLineText(ev)));
+      if (!s.replaying && s.info.id === coder.activeId) announce(finalLineText(ev));
       break;
     }
     case "error": {
@@ -1544,10 +1532,14 @@ export function handleCoderEvent(s, ev) {
       s.busy = false;
       _applyPendingModel(s);
       if (s.info.id === coder.activeId) setCoderState("error");
+      endRuns(s);
+      feedAppend(s, el("div", "feed-final feed-error", t("coder.event.agentError") + ev.text));
       toast(t("coder.event.agentError") + ev.text, true);
       break;
     }
     case "closed": {
+      flushAssistantBlock(s);
+      endRuns(s);
       s.busy = false;
       stopInlineBrowserStream(s);
       s.closed = true;
@@ -1581,6 +1573,7 @@ async function _streamSessionLoop(s, replay, ctl) {
         break;
       }
       if (!r.ok) throw new Error(r.statusText);
+      s.replaying = !!replay;
       replay = false;   // only the first connection replays
       await readSSE(r, (payload) => {
         let ev;
@@ -1624,6 +1617,10 @@ function _resetSessionView(s) {
   s.liveText = "";
   s.liveReasoning = "";
   s.pendingCards = [];
+  s.steps = null;
+  s.runs = [];
+  s.follows = true;
+  s.eventLog = [];
   s.confirmCards.clear();
   s.phaseKey = "";
   s.inlineBrowser = null;
@@ -2700,6 +2697,8 @@ export function coderLogToMarkdown(log, header) {
       if (paired) lines.push(resultLine(paired));
     } else if (ev.type === "tool_result") {
       if (!ev.call_id || !calledIds.has(ev.call_id)) lines.push(resultLine(ev));
+    } else if (ev.type === "assistant_text") {
+      if ((ev.text || "").trim()) lines.push("", ev.text.trim(), "");
     } else if (ev.type === "info") {
       lines.push(`> ${ev.text}`, "");
     } else if (ev.type === "estimate") {

@@ -657,6 +657,7 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
    assistant column - a dashed, collapsed card that expands to its sources */
 .msg-row.tool-event .msg-role { color: var(--yellow); margin-bottom: 4px; }
 .tool-card {
+  margin: 0 0 10px;
   border: 1px dashed var(--border);
   border-radius: 10px;
   background: color-mix(in srgb, var(--bg-raised) 70%, transparent);
@@ -1167,52 +1168,85 @@ pre:hover .canvas-btn { opacity: 1; }
 #coder-bar .cwd { font-family: var(--mono); font-size: 12.5px; color: var(--text); }
 #coder-bar .spacer { flex: 1; }
 
-/* coder event cards */
+/* the coder's steps: lines of text that unfold, and runs of them that fold */
 
-.tool-card {
+.steps, .feed-offer {
   max-width: var(--thread-max);
   margin: 0 auto 10px;
   padding: 0 24px;
-}
-.tool-card .inner {
-  background: var(--bg-raised);
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  overflow: hidden;
-}
-.tool-card .head {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 8px 12px;
-  cursor: pointer;
   font-size: 13px;
-  user-select: none;
-}
-.tool-card .head .name { font-family: var(--mono); color: var(--accent); }
-.tool-card .head .hint {
-  font-family: var(--mono);
-  font-size: 12px;
   color: var(--text-dim);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  flex: 1;
 }
-.tool-card .head .state { flex-shrink: 0; }
-.tool-card .body {
-  display: none;
-  border-top: 1px solid var(--border);
-  padding: 10px 12px;
-  font-family: var(--mono);
-  font-size: 12px;
-  white-space: pre-wrap;
-  word-break: break-word;
+.steps > summary, .step > summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 6px;
+  min-height: 24px;
+  line-height: 20px;
+  border-radius: 6px;
+  cursor: pointer;
+  list-style: none;
+}
+.steps > summary::-webkit-details-marker, .step > summary::-webkit-details-marker { display: none; }
+.steps > summary:hover, .step > summary:hover { color: var(--text); }
+.steps > summary:focus-visible, .step > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.steps.running > summary { display: none; }
+.step-line { max-width: calc(100% - 18px); overflow-wrap: anywhere; }
+.step-line code { font: 12.5px/18px var(--mono); background: none; padding: 0; color: inherit; overflow-wrap: anywhere; }
+.steps .note { font-size: 12px; min-width: 0; overflow-wrap: anywhere; }
+.feed-offer:empty { display: none; }
+.steps .note.add { color: var(--green); }
+.steps .note.del, .steps .note.bad { color: var(--red); }
+.steps .note.warn { color: var(--yellow); }
+.step-open { display: inline-flex; opacity: 0.6; }
+.step-open svg { width: 12px; height: 12px; }
+details[open] > summary > .step-open svg { transform: rotate(90deg); }
+.steps:not(.running) > .steps-in, .step-body {
+  margin: 2px 0 8px 2px;
+  padding-left: 12px;
+  border-left: 1px solid var(--border);
+}
+.steps-in > .think-block { margin: 2px 0; }
+.steps-in > .confirm-card { margin: 6px 0; padding: 0; max-width: none; font-size: 14.5px; color: var(--text); }
+.step-body { font-size: 12px; line-height: 18px; }
+.step-body dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 10px; margin: 4px 0; }
+.step-body dd { margin: 0; font-family: var(--mono); color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }
+.step-body pre {
+  margin: 6px 0;
   max-height: 320px;
-  overflow-y: auto;
-  color: var(--text-dim);
+  overflow: auto;
+  padding: 8px 10px;
+  background: var(--code-bg);
+  border: 0;
+  border-radius: 8px;
+  font: 12px/18px var(--mono);
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
-.tool-card.open .body { display: block; }
+
+/* The coder's texts: no name above them (read out only), copy at the side. */
+.coder-feed .msg-row.assistant { position: relative; margin-bottom: 10px; }
+.coder-feed .msg-row.assistant .msg-avatar { display: none; }
+.coder-feed .msg-row.assistant .msg-role {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.coder-feed .msg-row.assistant .msg-body { padding-right: 56px; }
+.coder-feed .msg-row.assistant .msg-meta { position: absolute; top: 0; right: 24px; margin: 0; opacity: 0; }
+.coder-feed .msg-row.assistant:hover .msg-meta,
+.coder-feed .msg-row.assistant .msg-meta:focus-within { opacity: 1; }
+.feed-error { color: var(--red); }
+
+@media (pointer: coarse) {
+  .steps > summary, .step > summary, .steps .think-block summary { min-height: 36px; }
+  .coder-feed .msg-row.assistant .msg-meta { opacity: 1; }
+}
 
 /* inline browser mirror (browser_inline_live_view opt-in) */
 
@@ -1314,18 +1348,6 @@ pre:hover .canvas-btn { opacity: 1; }
   display: flex; align-items: center; gap: 6px;
   font-size: 12.5px; color: var(--text-dim); cursor: pointer;
   margin-left: auto;
-}
-
-/* tool-card args shown alongside a diff */
-.tool-card .body pre.args {
-  background: var(--code-bg);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 6px 10px;
-  margin: 0 0 8px;
-  font-size: 12px;
-  font-family: var(--mono);
-  color: var(--text-dim);
 }
 
 /* audit-log filter + files modal diff pane */
@@ -3403,6 +3425,8 @@ input.auto-detected, select.auto-detected { color: var(--text-dim); font-style: 
   /* Tighter gutters so content is not squeezed. */
   .page { padding: 18px 14px 48px; }
   .msg-row { padding: 0 14px; margin-bottom: 14px; }
+  .steps, .feed-offer, .feed-info, .feed-final, .inline-browser-panel, .confirm-card { padding: 0 14px; }
+  .coder-feed .msg-row.assistant .msg-meta { right: 14px; }
   /* Phone bubbles can use a touch more width than the desktop 80%. */
   .msg-row.user .msg-body { max-width: 88%; }
 
