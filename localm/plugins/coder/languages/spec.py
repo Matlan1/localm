@@ -47,6 +47,55 @@ class Lexer:
 
 
 @dataclass(frozen=True)
+class TestTool:
+    """One program that runs tests.
+
+    ``name`` is the kind it is asked for by, ``runner`` how its plan and its
+    output are called where that differs. ``programs`` maps the file name of a
+    program that starts it to the one shown. ``asks`` says how a command shows
+    that it runs tests: ``name`` by the program alone, ``word`` by a first word
+    ``test``, ``own`` by a rule of its own in ``testresults.py``. ``labels``
+    matches the start of the names its runs carry, ``covers`` holds the endings
+    of the code such a run tests. ``project_files`` show that a folder uses it,
+    ``module_files`` that a folder below is a part of the same build. ``hint``
+    tells the model how to pick one test. ``picks`` matches an option that
+    limits a run, ``value_options`` are those whose next word is a value, None
+    when the tool takes no test's name as a bare word. ``without`` gives the
+    reason for each point the entry leaves empty."""
+    __test__ = False
+    name: str
+    labels: str
+    covers: tuple[str, ...]
+    runner: str = ""
+    programs: Mapping[str, str] = field(default_factory=dict)
+    asks: str = ""
+    project_files: tuple[str, ...] = ()
+    module_files: tuple[str, ...] = ()
+    hint: str = ""
+    picks: str = ""
+    value_options: Optional[frozenset[str]] = None
+    without: Mapping[str, str] = field(default_factory=dict)
+
+    @property
+    def called(self) -> str:
+        """How its plan and its output are called."""
+        return self.runner or self.name
+
+
+@dataclass(frozen=True)
+class Linter:
+    """One linter. A project uses it when one of its *files* is there, a file
+    has the section named in *sections*, or a JSON file the key named in *keys*.
+    ``family`` is the test family (``Language.test_family``) whose files it
+    reads."""
+    name: str
+    family: str
+    files: tuple[str, ...]
+    sections: Mapping[str, str] = field(default_factory=dict)
+    keys: Mapping[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
 class Language:
     """One programming language.
 
@@ -61,7 +110,8 @@ class Language:
     ``(kind, pattern)`` pairs: group 1 is the indentation, group 2 the name.
     ``definition_line`` matches a line that defines something. ``folders`` hold
     installed packages or build output. ``test_family`` groups the languages
-    one test runner takes. ``partly`` marks a language only some parts of the
+    one test runner takes, ``test_tools`` names those that run its tests
+    (:class:`TestTool`), the one asked first in front. ``partly`` marks a language only some parts of the
     coder know: it is no language of a project and cannot be set.
     ``without`` gives the reason for each point the entry leaves empty."""
     name: str
@@ -83,6 +133,7 @@ class Language:
     definition_line: str = ""
     folders: tuple[str, ...] = ()
     test_family: str = ""
+    test_tools: tuple[str, ...] = ()
     partly: bool = False
     without: Mapping[str, str] = field(default_factory=dict)
 

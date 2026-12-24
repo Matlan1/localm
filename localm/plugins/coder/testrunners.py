@@ -23,32 +23,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional, Union
 
+from . import languages
 from .testcalls import is_test_command, runs_tests  # noqa: F401
 from .toolchains import LanguageContext, active_context
 
 BUILD_TIMEOUT_S = 600
 
-# The runner kinds, in auto-detection order after the user's language.
-BUILD_KINDS = ("maven", "gradle", "dotnet", "cmake", "meson", "make")
-
-# Which kinds serve which language, for an explicit language choice.
-LANGUAGE_KINDS = {
-    "java": ("maven", "gradle"), "kotlin": ("gradle", "maven"),
-    "csharp": ("dotnet",), "fsharp": ("dotnet",),
-    "cpp": ("cmake", "meson", "make"), "c": ("cmake", "meson", "make"),
-    "rust": ("cargo",), "go": ("go",), "javascript": ("js",), "typescript": ("js",),
-    "python": ("python",),
-}
-
 # How to pick one test with extra_args, per runner.
-FILTER_HINTS = {
-    "maven": "extra_args=\"-Dtest=ClassName#method\"",
-    "gradle": "extra_args=\"--tests ClassName\"",
-    "dotnet": "extra_args=\"--filter FullyQualifiedName~Name\"",
-    "ctest": "extra_args=\"-R <regex>\"",
-    "meson": "extra_args=\"<test name>\"",
-    "make": "a target of the Makefile",
-}
+FILTER_HINTS = {tool.called: tool.hint for tool in languages.STARTED if tool.hint}
 
 
 @dataclass(frozen=True)
@@ -135,22 +117,15 @@ def _has_dotnet_project(cwd: Path) -> bool:
 
 
 def present_kinds(cwd: Path) -> list[str]:
-    """The build-tool kinds whose project files are in *cwd*, in
-    :data:`BUILD_KINDS` order."""
-    found = []
-    if (cwd / "pom.xml").is_file():
-        found.append("maven")
-    if (cwd / "build.gradle").is_file() or (cwd / "build.gradle.kts").is_file():
-        found.append("gradle")
-    if _has_dotnet_project(cwd):
-        found.append("dotnet")
-    if (cwd / "CMakeLists.txt").is_file():
-        found.append("cmake")
-    if (cwd / "meson.build").is_file():
-        found.append("meson")
-    if _makefile_target(cwd):
-        found.append("make")
-    return found
+    """The build-tool kinds whose project files are in *cwd*, in the order of
+    ``languages.STARTED``."""
+    def there(tool) -> bool:
+        if tool.name == "dotnet":
+            return _has_dotnet_project(cwd)
+        if tool.name == "make":
+            return _makefile_target(cwd) is not None
+        return any((cwd / name).is_file() for name in tool.project_files)
+    return [tool.name for tool in languages.STARTED if there(tool)]
 
 
 # --------------------------------------------------------------------------- #
@@ -308,7 +283,7 @@ def _cmake_plan(cwd: Path, ctx: Optional[LanguageContext], subdir: str = "") -> 
                     fresh=True)
 
 
-def _meson_plan(cwd: Path) -> TestPlan:
+def _meson_plan(cwd: Path, ctx: Optional[LanguageContext], subdir: str) -> TestPlan:
     meson = _which("meson", cwd)
     if not meson:
         raise NotRunnable("meson is not installed (not on PATH).")
@@ -332,8 +307,7 @@ def _meson_plan(cwd: Path) -> TestPlan:
 # --------------------------------------------------------------------------- #
 
 # The kinds whose tests can be limited to one module folder of the build.
-MODULE_KINDS = {"maven": ("pom.xml",), "gradle": ("build.gradle", "build.gradle.kts"),
-                "cmake": ("CMakeLists.txt",)}
+MODULE_KINDS = {tool.name: tool.module_files for tool in languages.STARTED if tool.module_files}
 
 
 def module_of(cwd: Path, kind: str, path: str) -> Optional[str]:
@@ -564,6 +538,59 @@ def _not_a_module(cwd: Path, kind: str, subdir: str) -> Optional[str]:
             "add it to the root build.")
 
 
+def _maven_plan(cwd: Path, ctx: Optional[LanguageContext], subdir: str) -> TestPlan:
+    exe = _wrapper(cwd, "mvnw") or _which("mvn", cwd)
+    if not exe:
+        raise NotRunnable("Maven is not installed (mvn is not on PATH) and the "
+                          "project has no mvnw wrapper.")
+    if subdir:
+        return TestPlan("maven", (("test", (exe, "-B", "-ntp", "-pl", subdir, "-am",
+                                            "-Dsurefire.failIfNoSpecifiedTests=false",
+                                            "test")),),
+                        note=f"Ran module {subdir} from the root pom.xml (-pl {subdir} -am, "
+                             "which also builds and tests the modules it depends on).",
+                        env=_java_env(ctx, cwd))
+    return TestPlan("maven", (("test", (exe, "-B", "-ntp", "test")),),
+                    env=_java_env(ctx, cwd))
+
+
+def _gradle_plan(cwd: Path, ctx: Optional[LanguageContext], subdir: str) -> TestPlan:
+    exe = _wrapper(cwd, "gradlew") or _which("gradle", cwd)
+    if not exe:
+        raise NotRunnable("Gradle is not installed (gradle is not on PATH) and "
+                          "the project has no gradlew wrapper.")
+    if subdir:
+        project = ((gradle_projects(cwd.resolve()) or {}).get(subdir)
+                   or ":" + ":".join(subdir.split("/")))
+        task = project + ":test"
+        return TestPlan("gradle", (("test", (exe, task, "--console=plain")),),
+                        note=f"Ran subproject {subdir} from the root build ({task}).",
+                        env=_java_env(ctx, cwd))
+    return TestPlan("gradle", (("test", (exe, "test", "--console=plain")),),
+                    env=_java_env(ctx, cwd))
+
+
+def _dotnet_plan(cwd: Path, ctx: Optional[LanguageContext], subdir: str) -> TestPlan:
+    exe = (ctx.tool("csharp", "dotnet", cwd) if ctx is not None else None) or _which("dotnet", cwd)
+    if not exe:
+        raise NotRunnable(".NET is not installed (dotnet is not on PATH).")
+    return TestPlan("dotnet", (("test", (exe, "test")),))
+
+
+def _make_plan(cwd: Path, ctx: Optional[LanguageContext], subdir: str) -> TestPlan:
+    target = _makefile_target(cwd)
+    exe = _which("make", cwd) or (_which("mingw32-make", cwd) if sys.platform == "win32" else None)
+    if not target:
+        raise NotRunnable("The Makefile has no test or check target.")
+    if not exe:
+        raise NotRunnable("make is not installed (not on PATH).")
+    return TestPlan("make", (("test", (exe, target)),))
+
+
+_PLANS = {"maven": _maven_plan, "gradle": _gradle_plan, "dotnet": _dotnet_plan,
+          "cmake": _cmake_plan, "meson": _meson_plan, "make": _make_plan}
+
+
 def build_plan(kind: str, cwd: Path, ctx: Optional[LanguageContext] = None,
                subdir: str = "") -> TestPlan:
     """The :class:`TestPlan` for the build-tool *kind* in *cwd*; with *subdir*
@@ -580,51 +607,8 @@ def build_plan(kind: str, cwd: Path, ctx: Optional[LanguageContext] = None,
         reason = _not_a_module(cwd, kind, subdir)
         if reason:
             raise NotRunnable(reason)
-    if kind == "maven":
-        exe = _wrapper(cwd, "mvnw") or _which("mvn", cwd)
-        if not exe:
-            raise NotRunnable("Maven is not installed (mvn is not on PATH) and the "
-                              "project has no mvnw wrapper.")
-        if subdir:
-            return TestPlan("maven", (("test", (exe, "-B", "-ntp", "-pl", subdir, "-am",
-                                                "-Dsurefire.failIfNoSpecifiedTests=false",
-                                                "test")),),
-                            note=f"Ran module {subdir} from the root pom.xml (-pl {subdir} -am, "
-                                 "which also builds and tests the modules it depends on).",
-                            env=_java_env(ctx, cwd))
-        return TestPlan("maven", (("test", (exe, "-B", "-ntp", "test")),),
-                        env=_java_env(ctx, cwd))
-    if kind == "gradle":
-        exe = _wrapper(cwd, "gradlew") or _which("gradle", cwd)
-        if not exe:
-            raise NotRunnable("Gradle is not installed (gradle is not on PATH) and "
-                              "the project has no gradlew wrapper.")
-        if subdir:
-            project = ((gradle_projects(cwd.resolve()) or {}).get(subdir)
-                       or ":" + ":".join(subdir.split("/")))
-            task = project + ":test"
-            return TestPlan("gradle", (("test", (exe, task, "--console=plain")),),
-                            note=f"Ran subproject {subdir} from the root build ({task}).",
-                            env=_java_env(ctx, cwd))
-        return TestPlan("gradle", (("test", (exe, "test", "--console=plain")),),
-                        env=_java_env(ctx, cwd))
-    if kind == "dotnet":
-        exe = (ctx.tool("csharp", "dotnet", cwd) if ctx is not None else None) or _which("dotnet", cwd)
-        if not exe:
-            raise NotRunnable(".NET is not installed (dotnet is not on PATH).")
-        return TestPlan("dotnet", (("test", (exe, "test")),))
-    if kind == "cmake":
-        return _cmake_plan(cwd, ctx, subdir)
-    if kind == "meson":
-        return _meson_plan(cwd)
-    if kind == "make":
-        target = _makefile_target(cwd)
-        exe = _which("make", cwd) or (_which("mingw32-make", cwd) if sys.platform == "win32" else None)
-        if not target:
-            raise NotRunnable("The Makefile has no test or check target.")
-        if not exe:
-            raise NotRunnable("make is not installed (not on PATH).")
-        return TestPlan("make", (("test", (exe, target)),))
+    if kind in _PLANS:
+        return _PLANS[kind](cwd, ctx, subdir)
     raise ValueError(f"unknown build kind {kind!r}")
 
 
@@ -641,7 +625,7 @@ def chosen_kinds(cwd: Path, ctx: Optional[LanguageContext] = None) -> list[str]:
     entries = [e for e in entries if e[0] == "" or rel == e[0] or rel.startswith(e[0] + "/")]
     entries.sort(key=lambda e: -len(e[0]))
     for _, name, _ in entries:
-        for kind in LANGUAGE_KINDS.get(name, ()):
+        for kind in languages.tools_of(name):
             if kind not in first:
                 first.append(kind)
     return first
@@ -649,13 +633,9 @@ def chosen_kinds(cwd: Path, ctx: Optional[LanguageContext] = None) -> list[str]:
 
 def preferred_order(cwd: Path, ctx: Optional[LanguageContext] = None) -> list[str]:
     """Every runner kind, the user's chosen language's kinds first
-    (:func:`chosen_kinds`), then the rest in the default order: cargo, go, js,
-    maven, gradle, dotnet, python, then the generic build tools cmake, meson
-    and make."""
+    (:func:`chosen_kinds`), then the rest in the order of ``languages.STARTED``."""
     first = chosen_kinds(cwd, ctx)
-    default = ["cargo", "go", "js", "maven", "gradle", "dotnet", "python",
-               "cmake", "meson", "make"]
-    return first + [k for k in default if k not in first]
+    return first + [tool.name for tool in languages.STARTED if tool.name not in first]
 
 
 def shell_join(argv) -> str:
