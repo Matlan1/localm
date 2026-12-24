@@ -18,7 +18,9 @@ TRAIN = "My train:\n- 7:12\n\n- platform 3"
 def store(tmp_path, monkeypatch):
     monkeypatch.setattr("localm.plugins.lookup.is_available", lambda name: True)
     monkeypatch.setenv("LOCALM_MODE", "log")
-    monkeypatch.setattr("localm.config.HOME_DIR", tmp_path)
+    monkeypatch.setattr(plug, "_home", lambda: tmp_path)
+    monkeypatch.setattr(plug, "_memory_root", lambda: tmp_path / "memory")
+    monkeypatch.setattr(plug, "_embed_fn", lambda: None)
     monkeypatch.setattr(plug, "_fill_vectors_later", lambda store: None)
     return plug._request_store(None)
 
