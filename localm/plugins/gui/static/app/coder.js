@@ -723,9 +723,9 @@ export function splitFinalNotes(text) {
   return { body, notes };
 }
 
-/** Up to three *names*, each at most 80 characters, and how many more there are. */
-function fewNames(names) {
-  const shown = names.slice(0, 3).map((n) => (n.length > 80 ? n.slice(0, 79) + "…" : n)).join(", ");
+/** Up to three *names*, each at most 80 characters with its mark behind it, and how many more there are. */
+function fewNames(names, marks = []) {
+  const shown = names.slice(0, 3).map((n, i) => (n.length > 80 ? n.slice(0, 79) + "…" : n) + (marks[i] || "")).join(", ");
   return names.length > 3 ? t("coder.final.more", { names: shown, count: names.length - 3 }) : shown;
 }
 
@@ -734,10 +734,11 @@ export function finalLineText(ev) {
   const { red = [], cut, gone = [], weaker = [], passed, why } = ev.tests || {};
   const parts = [];
   if (red.length) {
-    parts.push(t("coder.final.testsFail", { tests: fewNames(red.flatMap((r) => {
+    const marks = red.flatMap((r) => {
       const mark = [r.old && t("coder.final.old"), r.stale && t("coder.final.stale")].filter(Boolean).join(", ");
-      return r.tests.map((name) => fewNames([name]) + (mark ? ` (${mark})` : ""));
-    })) }));
+      return r.tests.map(() => (mark ? ` (${mark})` : ""));
+    });
+    parts.push(t("coder.final.testsFail", { tests: fewNames(red.flatMap((r) => r.tests), marks) }));
   }
   if (cut) parts.push(t("coder.final.cut"));
   if (gone.length) parts.push(t("coder.final.gone", { files: fewNames(gone) }));

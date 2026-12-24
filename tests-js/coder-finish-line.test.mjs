@@ -54,9 +54,10 @@ test("the finish line of a question names no file", () => {
 
 test("three names stand in the line, a long one is cut, markup stays text", () => {
   const long = "test_" + "x".repeat(300);
-  const said = line("tests fail", { red: [red([long, "<b>b</b>"]), red(["c", "d", "e"], { old: true })] },
+  const said = line("tests fail", { red: [red([long], { old: true, stale: true }), red(["<b>b</b>"]), red(["c", "d", "e"], { old: true })] },
     ["a.py", "b.py", "c.py", "d.py"]);
-  assert.equal(said, `Tests fail: ${long.slice(0, 79)}…, <b>b</b>, c (already before this task) and 2 more`
+  assert.equal(said, `Tests fail: ${long.slice(0, 79)}… (already before this task, not run again since the last change), `
+    + `<b>b</b>, c (already before this task) and 2 more`
     + ` · changed: a.py, b.py, c.py and 1 more${END}`);
   const s = { info: { id: "s", cwd: "Z:/p" }, feedEl: page.document.createElement("div"), pendingCards: [],
               eventLog: [], confirmCards: new Map(), inlineBrowserAttempted: true };
@@ -67,15 +68,15 @@ test("three names stand in the line, a long one is cut, markup stays text", () =
 });
 
 for (const [code, expected] of [
-  ["de", "Tests schlagen fehl: test_add (seit der letzten Änderung nicht noch einmal gelaufen) · geändert: calc.py"],
-  ["es", "Fallan estas pruebas: test_add (sin repetir desde el último cambio) · modificado: calc.py"],
-  ["fr", "Des tests échouent : test_add (pas relancé depuis la dernière modification) · modifié : calc.py"],
+  ["de", "Tests schlagen fehl: test_add (schon vor dieser Aufgabe, seit der letzten Änderung nicht noch einmal gelaufen) · geändert: calc.py"],
+  ["es", "Fallan estas pruebas: test_add (ya antes de esta tarea, sin repetir desde el último cambio) · modificado: calc.py"],
+  ["fr", "Des tests échouent : test_add (déjà avant cette tâche, pas relancé depuis la dernière modification) · modifié : calc.py"],
 ]) {
   test(`the finish line in ${code}`, () => {
     const { window: win } = loadApp();
     const words = readFileSync(new URL(`../localm/plugins/gui/static/i18n/${code}.json`, import.meta.url), "utf-8");
     runScript(win, `_catalog = ${words};`);
-    assert.ok(line("tests fail", { red: [red(["test_add"], { stale: true })] }, ["calc.py"], win).startsWith(expected));
+    assert.ok(line("tests fail", { red: [red(["test_add"], { old: true, stale: true })] }, ["calc.py"], win).startsWith(expected));
   });
 }
 
