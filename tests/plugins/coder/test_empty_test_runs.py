@@ -250,7 +250,7 @@ def _output(program: str, state: str, nth: int = 0) -> str:
 def test_the_output_tells_whether_a_test_ran(program, state, output):
     found, why = read_tests(program, output)
     assert found == state
-    assert bool(why) == (state in (NONE, FAILED))
+    assert bool(why) == (state in (NONE, FAILED, UNSURE))
 
 
 @pytest.mark.parametrize("program", sorted(testresults._READERS))
