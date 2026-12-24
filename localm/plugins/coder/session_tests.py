@@ -64,6 +64,11 @@ _MAX_ENTRIES = 200_000
 # A flag that ends a run at its first failures.
 _STOPS_EARLY = re.compile(r"(?:^|\s)(?:-x|--exitfirst|--maxfail|--bail|-f|--failfast|--fail-fast)(?:[\s=]|$)")
 _NAMES_SHOWN = 3
+# The name of a test that begins with its file ("tests/test_a.py::test_x"), unlike "module::test".
+_IN_FILE = re.compile(r"[^:]*\.\w+::")
+# The class unittest adds to the name of a test: "test_x (test_a.TestX.test_x)", also before
+# the values of a subtest: "test_x (test_a.TestX.test_x) (i=1)".
+_CLASS = re.compile(r" \((?:\w+\.)+\w+\)(?=$| [\[(])")
 # Options of make that change neither what it runs nor whether it fails.
 _MAKE_SAME = re.compile(r"-[jl]\d*|--jobs(?:=\d+)?|-[bBdkrRsSw]+|-O\w*"
                         r"|--(?:keep-going|silent|quiet|always-make|no-print-directory|output-sync(?:=\w+)?)")
@@ -114,17 +119,18 @@ class TestRun:
     def label(self) -> str:
         """The failing tests by name, at most three, else the files or the
         command."""
-        shown = [" in ".join(reversed(n.split(" (")[0].split("::", 1)))
+        shown = [" in ".join(reversed(n.split("::", 1))) if _IN_FILE.match(n) else _CLASS.sub("", n)
                  for n in sorted(self.names)]
         if not shown:
-            what = self.command()[:80] or ", ".join(sorted(self.failing))
+            what = self.command()[:80]
             return f"{what} ({self.detail})" if self.detail else what
         more = len(shown) - _NAMES_SHOWN
         return ", ".join(shown[:_NAMES_SHOWN]) + (f" and {more} more" if more > 0 else "")
 
     def command(self) -> str:
-        """The command line that ran it, else its runner."""
-        return " ".join(str(self.args.get("command") or self.runner or self.tool).split())
+        """The command line that ran it, else its runner, else the files that failed."""
+        return " ".join(str(self.args.get("command") or self.runner or self.tool
+                            or ", ".join(sorted(self.failing or self.files))).split())
 
 
 def _without_neutral(command: str) -> list[str]:
@@ -292,9 +298,12 @@ class SessionTests:
         self.unproven: list[str] = []      # what the green runs are not known to cover
         self.last_run: Optional[tuple[str, str, Optional[str]]] = None
         self.last_began: Optional[dict] = None
+        self.cut: Optional[TestRun] = None     # the newest run that was stopped, until its tests ran to an end
+        self.cut_told = False              # the model was asked to run a smaller part of it
         # The tests (or test files) that failed before the run changed any code.
         self.failed_before: set[str] = set()
         self.lost: set[str] = set()        # files of failed tests that were gone at a later run
+        self.fixing = False                # the person asked to fix the failing tests
 
     def reset(self) -> None:
         """Start the record of a new task."""
@@ -335,7 +344,7 @@ class SessionTests:
     def old_failures_note(self) -> str:
         """What a request to fix failing tests adds: the tests that failed before
         the run changed any code, and what to do when one is meant to fail."""
-        old = ", ".join(sorted(self.failed_before)[:_MAX_SHOWN])
+        old = "" if self.fixing else ", ".join(sorted(self.failed_before)[:_MAX_SHOWN])
         return ((f"\n\nAlready failing before you changed anything: {old}. Leave these alone "
                  "unless the task is about them; do not edit, skip or delete them."
                  if old else "")
@@ -408,7 +417,7 @@ class SessionTests:
         ended = self.look()
         began = ended if began is _NOW else began
         self.last_run, self.last_began = (run["state"], text, tool), began
-        if run["state"] not in ("passed", "failed"):
+        if run["state"] not in ("passed", "failed", "did not finish"):
             return
         command, label = str(args.get("command") or ""), re.search(r"<runner>([^<]*)</runner>", printed)
         if tool == "run_tests":
@@ -447,6 +456,9 @@ class SessionTests:
             new.part = new.part or "::" in word or not named
             new.own_way = new.own_way or not (named or picks or _PICKS.fullmatch(word))
             picks = bool(_PICKS.fullmatch(word)) and "=" not in word
+        if new.state == "did not finish":
+            self.cut = new
+            return
         early = new.state == "failed" and (_STOPS_EARLY.search(command) or re.search(
             r"!+ (?:Interrupted|stopping after)|INTERNALERROR", text))
         new.exact = bool(early) or words is None or any(w.startswith("-") or _ASSIGNMENT.match(w) for w in kept)
@@ -454,8 +466,8 @@ class SessionTests:
             shown = self._test_files_in("\n".join(
                 ln for ln in printed.splitlines() if _FAILURE_LINE.search(ln) and "PASSED" not in ln), base)
             within = base.resolve().relative_to(self.cwd.resolve())
-            new.names = {(within / n).as_posix() if "::" in n else n for n in failing_ids(text)}
-            in_names = {n.split("::", 1)[0] for n in new.names if "::" in n}
+            new.names = {(within / n).as_posix() if _IN_FILE.match(n) else n for n in failing_ids(text)}
+            in_names = {n.split("::", 1)[0] for n in new.names if _IN_FILE.match(n)}
             new.failing = {f for f in in_names if (self.cwd / f).is_file()} or shown or set(new.files)
             if not any(map(is_code, self.changed())):
                 self.failed_before |= new.names or new.failing
@@ -471,7 +483,13 @@ class SessionTests:
         the same command, and, unless it stopped *early*, of the test files it is known
         to have run whole when their failure is not bound to another command."""
         self.lost = self.deleted()
-        self.runs.pop(new.key, None)
+        known, cut = self.runs.pop(new.key, None), self.cut
+        if cut and (cut.key == new.key or not early and (
+                all(self._covers(new, f) for f in cut.files) if cut.files
+                else self.cut_told and new.tool and not known
+                or not (cut.part or cut.folders or new.part or new.files or new.folders)
+                and (cut.runner, cut.base) == (new.runner, new.base))):
+            self.cut = None
         for key, red in list(self.runs.items()) if not (new.part or early) else ():
             gone = {f for f in red.failing if not red.exact and self._covers(new, f)}
             red.failing -= gone
@@ -527,6 +545,8 @@ class SessionTests:
             if not sure and not any(run.own_way and run.base.resolve() in (self.cwd / rel).resolve().parents
                                     for run in ran):
                 files.append(rel)
+        files += sorted({f for red in self.open_reds() if not red.tool and self.moved(red.ended) for f in red.failing
+                         if f not in files and (self.cwd / f).is_file() and not any(self._covers(run, f) for run in runs)})
         return [run for run in runs if self.moved(run.ended) and not run.why], files
 
     def passes(self) -> bool:
@@ -575,6 +595,9 @@ class SessionTests:
             failed = "\n\n".join(text for _members, _code, text in outcome.failed_runs)
             self.last_run = (outcome.state, failed or outcome.output or "", None)
             self.last_began = began
+        if outcome.state == "unfinished":
+            self.cut = TestRun("", {}, "", outcome.state, f"own {outcome.files}", self.cwd, set(outcome.files),
+                               text=outcome.output or "")
         from .failure_report import failing_ids
         runs = outcome.failed_runs if outcome.state == "failed" else [
             (sorted(ran), 0, "")] if outcome.state == "passed" else []
@@ -857,6 +880,17 @@ def unfinished_feedback(outcome: SessionRun) -> str:
         "This is a limit of the tool and not a test failure: the run did not finish and "
         "says nothing about your change. Run the tests yourself with a smaller selection "
         "and answer from their result.")
+
+
+KEEP_FIXING = "[keep fixing]"      # how the message of keep_fixing_request starts
+
+
+def keep_fixing_request(task: str) -> str:
+    """The message of a person who asks to go on with *task* until its tests pass."""
+    return (f"{KEEP_FIXING} The person asks you to go on with this task until the tests that fail pass. If the task "
+            "said to wait, or only to run or report something, that is over now. What it told you to leave alone or "
+            "not to use, by name (a file, a folder, a test, a package, a command), still holds. If the tests cannot "
+            f"pass without that, say so and change nothing. The task was:\n{task}")
 
 
 def tests_feedback(outcome: SessionRun) -> str:

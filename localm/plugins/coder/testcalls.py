@@ -452,13 +452,21 @@ def only_tests(command: str, cwd: Path) -> bool:
         not _BUILDS & set(names) or set(names) <= _BUILDS | {"test", "tests", "check"})
 
 
+# A run of unittest in which not every test was skipped, and the words of others for a test that ran.
+_UNITTEST_SOME_RAN = re.compile(r"^Ran ([1-9]\d*) tests? in .*\n+(?!\n|OK \(skipped=\1\))", re.MULTILINE)
+_SOME_RAN = re.compile(
+    r"\b[1-9]\d* (?:passed|passing|failed|failing|errors?|xfailed|xpassed)\b|\b(?:pass|fail) [1-9]")
+
+
 def all_skipped(text: str) -> bool:
     """Whether the result lines in *text* tell of skipped tests and of none that ran."""
+    from .testresults import RAN, _READERS
     lines = [ln for ln in _ANSI.sub("", text or "").splitlines() if len(ln) <= _LINE_MAX]
-    return any(re.search(r"\b[1-9]\d* skipped\b|\bskipped [1-9]|\(skipped=[1-9]", ln) for ln in lines) and not any(
-        re.search(r"\b[1-9]\d* (?:passed|passing|failed|failing|errors?)\b|\b(?:pass|fail) [1-9]", ln) or (
-            (ran := re.match(r"Ran (\d+) tests?", ln)) and f"(skipped={ran.group(1)})" not in (text or ""))
-        for ln in lines)
+    if not any(re.search(r"\b[1-9]\d* skipped\b|\bskipped [1-9]|\(skipped=[1-9]", ln) for ln in lines):
+        return False
+    printed = "\n".join(lines) + "\n"
+    return not (any(map(_SOME_RAN.search, lines)) or _UNITTEST_SOME_RAN.search(printed) or any(
+        reader(printed)[0] == RAN for name, reader in _READERS.items() if name not in ("js", "make")))
 
 
 def is_test_command(command: str) -> bool:

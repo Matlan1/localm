@@ -7,7 +7,8 @@ name: requirements currency
 #                    commands in .github/requirements/README.md and FAILS when a
 #                    regenerated file differs from the committed one, or when the
 #                    OSV database (which includes the GitHub advisory database)
-#                    lists an advisory against any pinned version. On a push and a
+#                    lists an advisory against any pinned version that the script
+#                    does not name as accepted. On a push and a
 #                    pull_request the committed versions are kept where they still
 #                    satisfy the inputs (--keep-pins); the weekly run and
 #                    workflow_dispatch compare with the newest versions.

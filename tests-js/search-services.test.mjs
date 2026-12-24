@@ -744,7 +744,7 @@ async function jobsPage(a, results = []) {
     const path = String(url);
     if (path === "/api/jobs" && opts.method === "POST") { made.push(JSON.parse(opts.body)); return jsonResp({}); }
     if (path === "/api/jobs") return jsonResp({ jobs: [{ id: "j1", name: "News", task_kind: "chat",
-      schedule_kind: "interval", schedule: 3600, enabled: true, prompt: "p" }] });
+      schedule_kind: "interval", schedule: 3600, when: { kind: "minutes", minutes: 60 }, enabled: true, prompt: "p" }] });
     if (path.endsWith("/run")) { ran.push(path); return jsonResp({ status: "ok" }); }
     if (path.endsWith("/results")) return jsonResp({ results });
     return real(url, opts);

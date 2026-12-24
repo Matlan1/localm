@@ -12,7 +12,7 @@ from click.testing import CliRunner
 import localm.config as cfg
 from localm.audit import SessionMode
 from localm.plugins.builtin.jobs import runner, store as store_mod
-from localm.plugins.builtin.jobs.scheduler import JobScheduler, next_run
+from localm.plugins.builtin.jobs.scheduler import JobScheduler, next_run, time_of
 from localm.plugins.builtin.jobs.store import Job, JobStore, ran_at
 
 
@@ -170,6 +170,22 @@ def test_the_coder_changes_no_job_unasked(started_by_the_coder, monkeypatch, ver
     assert result.exit_code == 1 and said in result.output, result.output
     assert "LocaLM's scheduled jobs" in result.output
     assert [j.to_dict() for j in JobStore().list()] == [before]
+
+
+@pytest.mark.parametrize("kind, schedule, words, stored", [
+    ("cron", "0 9 * * *", "Every day at 09:00", "  (cron '0 9 * * *')"),
+    ("cron", "30 18 * * 1,3,5", "Mondays, Wednesdays, and Fridays at 18:30", "  (cron '30 18 * * 1,3,5')"),
+    ("cron", "45 7 * * 1-5", "Monday to Friday at 07:45", "  (cron '45 7 * * 1-5')"),
+    ("cron", "0 9 1-7 * 1", "cron '0 9 1-7 * 1'", ""), ("interval", 172800, "Every 2 days", "  (172800 s)"),
+    ("interval", 90, "Every 90 seconds", "  (90 s)"), ("cron", "*/1 * * * *", "Every minute", "  (cron '*/1 * * * *')"),
+    ("cron", "0 9 31 * *", "On day 31 at 09:00, only in months that have it", "  (cron '0 9 31 * *')"),
+])
+def test_the_terminal_says_the_time_in_words(kind, schedule, words, stored):
+    from localm.plugins.builtin.jobs.plug import _job_dict
+    job = JobStore().add(_job(schedule_kind=kind, schedule=schedule))
+    assert f"[coder, {words}, " in _job_command("list").output
+    assert _job_dict(job)["when"] == time_of(job), "what the Jobs page reads"
+    assert f"  schedule:    {words}{stored}\n" in _job_command("show", job.id).output
 
 
 def test_it_may_look_and_a_person_in_its_window_is_asked(started_by_the_coder, monkeypatch):
