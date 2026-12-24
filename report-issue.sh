@@ -311,39 +311,54 @@ if [ -z "$url" ]; then
   exit 1
 fi
 
+# ri_not_sent saves the report in home/bug-reports, says where, and ends.
+ri_not_sent() {
+  local file
+  file="home/bug-reports/bug-$(date +%Y%m%d-%H%M%S).md"
+  if (umask 077; mkdir -p home/bug-reports \
+      && printf '# localm bug report: %s\n\n%s\n\n%s\n' "$summary" "$body" "$log_section" > "$file") 2>/dev/null; then
+    echo "  Not sent. Saved at $PWD/$file - email it to ${email} if you change your mind."
+  else
+    echo "  Not sent, and the report could not be saved. Copy it from above and email it to ${email} if you change your mind."
+  fi
+  exit 0
+}
+
+public="It will be public: anyone can read it on GitHub."
 send_anyway_effect="Sending anyway makes one connection to the bug-report server to send this report only. Network access stays off."
 if [ -n "$url" ] && [ "$net_mode" = "off" ] && [ -n "$ri_anyway" ]; then
   echo "  Network access is off; sending this report anyway (--send-anyway). ${send_anyway_effect}"
 elif [ -n "$url" ] && [ "$net_mode" = "off" ]; then
   echo "  Network access is off (net_mode=off), so the report was not sent. ${net_off_remedy}."
-  echo "  ${send_anyway_effect}"
+  echo "  ${send_anyway_effect} ${public}"
   printf '  Send this one report anyway? [y/N]: '
   if ! IFS= read -r ans; then ans=""; echo ""; fi
   ans="$(printf '%s' "$ans" | tr -d '\r[:space:]')"
   case "$ans" in
     [Yy]|[Yy][Ee][Ss]) ri_anyway=1 ;;
-    *) echo "  Not sent. Email ${email} if you change your mind."; exit 0 ;;
+    *) ri_not_sent ;;
   esac
 fi
 if [ -n "$ri_anyway" ]; then
   :
 elif [ -n "$url" ] && [ "$net_mode" = "unknown" ]; then
   echo "  localm's Network access setting could not be read: ${net_why}. Sending connects to the bug-report server."
+  echo "  ${public}"
   printf '  Send it anyway? [y/N]: '
   if ! IFS= read -r ans; then ans=""; echo ""; fi
   ans="$(printf '%s' "$ans" | tr -d '\r[:space:]')"
   case "$ans" in
     [Yy]|[Yy][Ee][Ss]) ;;
-    *) echo "  Not sent. Email ${email} if you change your mind."; exit 0 ;;
+    *) ri_not_sent ;;
   esac
 else
-  printf '  Send this to the maintainer now? [Y/n]: '
-  if ! IFS= read -r ans; then
-    echo ""
-    echo "  Not sent. Email ${email} if you change your mind."
-    exit 0
-  fi
-  case "$ans" in [Nn]*) echo "  Not sent. Email ${email} if you change your mind."; exit 0 ;; esac
+  echo "  Send this report so the problem can be fixed? ${public}"
+  printf '  Type y to send, or press Enter to only save it. [y/N]: '
+  if ! IFS= read -r ans; then ans=""; echo ""; fi
+  case "$(printf '%s' "$ans" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')" in
+    [Yy]|[Yy][Ee][Ss]) ;;
+    *) ri_not_sent ;;
+  esac
 fi
 
 if [ -z "$url" ]; then

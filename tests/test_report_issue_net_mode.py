@@ -409,7 +409,8 @@ def test_an_unreadable_setting_asks_once_and_defaults_to_no(home, monkeypatch, c
     assert rc == 0
     assert "does not exist" in out
     assert [a for a in asked if "anyway" in a] == ["  Send it anyway? [y/N]: "]
-    assert not [a for a in asked if "Send this to the maintainer" in a]
+    assert PUBLIC in out
+    assert not [a for a in asked if "Type y to send" in a]
 
 
 # ------------------------ the PowerShell and bash reporters ---------------- #
@@ -452,21 +453,30 @@ def _clean_env(tmp_path, url, data):
     return env
 
 
-def _ps1_case(tmp_path, recorder, config_text, *args):
+def _ps1_case(tmp_path, recorder, config_text, *args, answers=None):
+    """Run report_issue.ps1. With *answers* it takes them from the pipe as if they were
+    typed at a terminal."""
     pwsh = shutil.which("pwsh") or shutil.which("powershell")
     if not pwsh:
         pytest.skip("no PowerShell interpreter on PATH")
     url, hits = recorder
     (tmp_path / "scripts").mkdir(exist_ok=True)
-    shutil.copy(_REPO / "scripts" / "report_issue.ps1", tmp_path / "scripts")
+    script = tmp_path / "scripts" / "report_issue.ps1"
+    shutil.copy(_REPO / "scripts" / "report_issue.ps1", script)
+    if answers is not None:
+        raw = script.read_bytes()
+        gate = b"$interactive = -not [Console]::IsInputRedirected"
+        assert raw.count(gate) == 1
+        script.write_bytes(raw.replace(gate, b"$interactive = $true"))
     data = tmp_path / "data"
     data.mkdir(exist_ok=True)
     if config_text is not None:
         (data / "config.json").write_text(config_text, encoding="utf-8")
     proc = subprocess.run(
-        [pwsh, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
-         str(tmp_path / "scripts" / "report_issue.ps1"), "--summary", "x", *args],
-        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=180,
+        [pwsh, "-NoProfile", *([] if answers else ["-NonInteractive"]), "-ExecutionPolicy",
+         "Bypass", "-File", str(script), "--summary", "x", *args],
+        **({"input": "".join(a + "\n" for a in answers)} if answers
+           else {"stdin": subprocess.DEVNULL}), capture_output=True, text=True, timeout=180,
         env=_clean_env(tmp_path, url, data))
     return proc.returncode, " ".join((proc.stdout + proc.stderr).split()), hits
 
@@ -548,8 +558,8 @@ def test_bash_fallback_off_asks_to_send_anyway_and_defaults_to_no(tmp_path, answ
     assert sent is sends, out
     assert rc == 0, out
     assert REFUSAL in out
-    assert "Send this one report anyway? [y/N]" in out
-    assert "Send this to the maintainer now?" not in out
+    assert f"{PUBLIC} Send this one report anyway? [y/N]" in out
+    assert "Type y to send" not in out
 
 
 def test_bash_fallback_off_with_send_anyway_sends_without_asking(tmp_path):
@@ -557,7 +567,7 @@ def test_bash_fallback_off_with_send_anyway_sends_without_asking(tmp_path):
     assert sent, out
     assert rc == 0, out
     assert "Send this one report anyway?" not in out
-    assert "Send this to the maintainer now?" not in out
+    assert "Type y to send" not in out
 
 
 @pytest.mark.parametrize("config_text", [None, "{not json"])
@@ -567,14 +577,79 @@ def test_bash_fallback_unreadable_setting_asks_and_defaults_to_no(tmp_path, conf
     rc, out, sent = _sh_case(tmp_path, config_text, ["x", answer])
     assert sent is sends, out
     assert "Network access setting could not be read" in out
-    assert "Send it anyway? [y/N]" in out
-    assert "Send this to the maintainer now?" not in out
+    assert f"{PUBLIC} Send it anyway? [y/N]" in out
+    assert "Type y to send" not in out
 
 
 @pytest.mark.parametrize("mode", ["ask", "allow"])
 def test_bash_fallback_ask_and_allow_send_after_the_usual_confirm(tmp_path, mode):
-    rc, out, sent = _sh_case(tmp_path, json.dumps({"net_mode": mode}), ["x", ""])
+    rc, out, sent = _sh_case(tmp_path, json.dumps({"net_mode": mode}), ["x", "y"])
     assert sent, out
     assert rc == 0, out
-    assert "Send this to the maintainer now? [Y/n]" in out
+    assert QUESTION in out
     assert "Sent to the maintainer" in out
+
+
+# ------------------------ only a yes sends --------------------------------- #
+
+PUBLIC = "It will be public: anyone can read it on GitHub."
+QUESTION = ("Send this report so the problem can be fixed? " + PUBLIC
+            + " Type y to send, or press Enter to only save it. [y/N]")
+_ANSWERS = [("y", True), ("Y", True), ("yes", True), (" y ", True),
+            ("", False), ("n", False), (" n", False), ("cancel", False), ("quit", False),
+            ("yes please", False), ("ja", False)]
+
+
+@pytest.mark.parametrize("answer, sends", _ANSWERS)
+def test_only_a_yes_sends(home, monkeypatch, capsys, answer, sends):
+    (home / "config.json").write_text('{"net_mode": "ask"}', encoding="utf-8")
+    asked = _tty(monkeypatch, True, ["x", "", answer])
+    sent = _sends(monkeypatch)
+    assert ri.main([]) == 0
+    out = capsys.readouterr().out
+    assert len(sent) == (1 if sends else 0)
+    assert " ".join(out.split()).endswith(QUESTION) is False
+    assert PUBLIC in out and asked[-1].startswith("  Type y to send")
+    assert ("Not sent. Saved at" in out) is not sends
+
+
+@pytest.mark.parametrize("answer, sends", _ANSWERS)
+def test_only_a_yes_sends_from_the_bash_fallback(tmp_path, answer, sends):
+    rc, out, sent = _sh_case(tmp_path, '{"net_mode": "ask"}', ["it broke", answer])
+    assert sent is sends, out
+    assert rc == 0, out
+    assert QUESTION in out
+    saved = list((tmp_path / "clone" / "home" / "bug-reports").glob("bug-*.md"))
+    assert len(saved) == (0 if sends else 1), out
+    if saved:
+        assert "it broke" in saved[0].read_text(encoding="utf-8")
+        assert "Not sent. Saved at" in out and saved[0].name in out
+
+
+def test_the_bash_fallback_says_when_it_could_not_save(tmp_path):
+    (tmp_path / "clone").mkdir()
+    (tmp_path / "clone" / "home").write_text("a file, not a folder", encoding="utf-8")
+    rc, out, sent = _sh_case(tmp_path, '{"net_mode": "ask"}', ["it broke", ""])
+    assert not sent and rc == 0, out
+    assert "the report could not be saved" in out and "Saved at" not in out
+
+
+@pytest.mark.parametrize("answer, sends", _ANSWERS)
+def test_only_a_yes_sends_from_powershell(tmp_path, recorder, answer, sends):
+    rc, out, hits = _ps1_case(tmp_path, recorder, '{"net_mode": "ask"}', "--detail", "d",
+                              answers=[answer])
+    assert hits == (["/report"] if sends else []), out
+    assert rc == 0, out
+    assert QUESTION in out
+    assert ("Not sent. Saved at" in out) is not sends
+
+
+def test_every_place_that_can_send_says_it_is_public_and_defaults_to_no():
+    for name in ("scripts/report_issue.py", "scripts/report_issue.ps1", "report-issue.sh"):
+        text = (_REPO / name).read_text(encoding="utf-8")
+        assert text.count(PUBLIC) == 1, name
+        assert "[Y/n]" not in text, name
+        assert text.count("[y/N]") == 3, name
+    window = " ".join((_REPO / "installer" / "gui.py").read_text(encoding="utf-8").split())
+    assert ('"Send this report so the problem can be fixed? It will be public: " '
+            '"anyone can read it on GitHub.", False, ("Send", "Only save")') in window

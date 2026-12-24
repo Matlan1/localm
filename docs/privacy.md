@@ -348,7 +348,7 @@ A report you send becomes a **public GitHub issue**. What is removed from it is 
 
 - **On the page:** you see the whole report and can change or empty each part. Nothing is sent before you press **Send this report**.
 - **`localm bug-report`:** saves the report, prints its path so that you can edit it, and asks. `--send` sends at once without asking.
-- **`report-issue`:** shows the report and asks. Enter means yes; type `n` to keep it on your computer. `--yes` sends without asking.
+- **`report-issue`:** shows the report and asks. Only `y` sends it; with Enter it stays on your computer. `--yes` sends without asking.
   Without a terminal and without `--yes`, nothing is sent. On Linux and macOS without Python it also needs `perl` to clean the
   report, and sends nothing without it.
 

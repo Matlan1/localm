@@ -1084,6 +1084,10 @@ def _timestamp() -> str:
     return time.strftime("%Y%m%d-%H%M%S")
 
 
+#: Said with every question that can send a report. report_issue.ps1,
+#: report-issue.sh and installer/gui.py say the same.
+PUBLIC = "It will be public: anyone can read it on GitHub."
+
 #: The start of the line ``--save-only`` ends with, followed by the saved path.
 SAVED_REPORT_PREFIX = "SAVED_REPORT="
 
@@ -1141,7 +1145,8 @@ def main(argv=None) -> int:
     ap.add_argument("--summary", default="")
     ap.add_argument("--detail", default="")
     ap.add_argument("--log", default="")
-    ap.add_argument("--yes", action="store_true")
+    ap.add_argument("--yes", action="store_true",
+                    help="send the report without asking; it becomes public on GitHub")
     ap.add_argument("--save-only", action="store_true",
                     help="save the report and send nothing; the last line of the "
                          f"output is {SAVED_REPORT_PREFIX}<path>")
@@ -1237,7 +1242,7 @@ def main(argv=None) -> int:
               f"{SEND_ANYWAY_EFFECT}")
     elif mode == "off" and interactive and not args.yes:
         print(f"  {NET_OFF_REFUSAL}")
-        print(f"  {SEND_ANYWAY_EFFECT}")
+        print(f"  {SEND_ANYWAY_EFFECT} {PUBLIC}")
         try:
             ans = input("  Send this one report anyway? [y/N]: ").strip().lower()
         except (EOFError, KeyboardInterrupt):
@@ -1266,6 +1271,7 @@ def main(argv=None) -> int:
             print(f"  No one can confirm that here, so nothing was sent. The report is "
                   f"saved at {where}; email it to {MAINTAINER_EMAIL}.")
             return 1
+        print(f"  {PUBLIC}")
         try:
             ans = input("  Send it anyway? [y/N]: ").strip().lower()
         except (EOFError, KeyboardInterrupt):
@@ -1289,10 +1295,11 @@ def main(argv=None) -> int:
             print(f"  Send it by running report-issue again, or email {MAINTAINER_EMAIL}.")
             return 0
         try:
-            ans = input("  Send this to the maintainer now? [Y/n]: ").strip().lower()
+            print(f"  Send this report so the problem can be fixed? {PUBLIC}")
+            ans = input("  Type y to send, or press Enter to only save it. [y/N]: ").strip().lower()
         except (EOFError, KeyboardInterrupt):
-            ans = "n"
-        do_send = not ans.startswith("n")
+            ans = ""
+        do_send = ans in ("y", "yes")
 
     if not do_send:
         path = save_report(body, when)

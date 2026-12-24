@@ -114,3 +114,32 @@ def test_the_dialog_offers_every_choice_and_the_text(wizard):
     wizard.root.after(50, look)
     wizard._choose_dialog("Pick one", _CHOICES, "a")
     assert seen["labels"] == sorted(["Pick one", "First", "Second", "Third", "OK"])
+
+
+_BUTTONS = ("Send", "Only save")
+
+
+def _ask_with_buttons(wizard, act):
+    wizard.messagebox = object()
+    wizard.root.after(0, lambda: act(_dialog(wizard.root)))
+    return wizard._show_question({"kind": "yesno", "text": "Send it?", "default": "n",
+                                  "buttons": _BUTTONS})
+
+
+@pytest.mark.parametrize("label, answer", [("Send", "y"), ("Only save", "n")])
+def test_a_button_of_its_own_answers_the_question(wizard, label, answer):
+    assert _ask_with_buttons(wizard, lambda top: _button(top, label).invoke()) == answer
+
+
+def test_closing_the_question_is_a_no(wizard):
+    assert _ask_with_buttons(wizard, lambda top: top.destroy()) == "n"
+
+
+def test_only_save_is_preselected(wizard):
+    focused = []
+
+    def look(top):
+        focused.append(str(top.focus_lastfor().cget("text")))
+        top.destroy()
+    _ask_with_buttons(wizard, look)
+    assert focused == ["Only save"]

@@ -242,12 +242,8 @@ Write-Host ''
 Write-Host '  LocaLM - report a problem (PowerShell fallback; no Python found)'
 Write-Host ''
 
-# Mirrors report_issue.py's `interactive = sys.stdin.isatty()` gate. Against
-# redirected/closed stdin, Read-Host either throws (-NonInteractive) or
-# returns an empty string that is indistinguishable from a real Enter
-# keypress - and an empty confirm answer means "yes" for a real user at the
-# console. So an unattended run must never reach Read-Host at all, or it
-# sends the report with no one having reviewed or confirmed it.
+# False when standard input is redirected or closed, as report_issue.py's
+# stdin_is_interactive: then nothing is asked, and only --yes or --send-anyway sends.
 $interactive = -not [Console]::IsInputRedirected
 
 if (-not $summary -and $interactive) {
@@ -491,6 +487,7 @@ function Save-Local {
 }
 
 $pair = Read-Proxy; $url = $pair[0]; $tok = $pair[1]
+$public = 'It will be public: anyone can read it on GitHub.'
 $netMode = 'ask'; $netWhy = ''
 if ($url) { $r = Get-NetMode; $netMode = $r[0]; $netWhy = $r[1] }
 $sendAnywayEffect = 'Sending anyway makes one connection to the bug-report server to send this report only. Network access stays off.'
@@ -498,7 +495,7 @@ if ($netMode -eq 'off' -and $anyway) {
   Write-Host "  Network access is off; sending this report anyway (--send-anyway). $sendAnywayEffect"
 } elseif ($netMode -eq 'off' -and $interactive -and -not $yes) {
   Write-Host "  Network access is off (net_mode=off), so the report was not sent. $netOffRemedy."
-  Write-Host "  $sendAnywayEffect"
+  Write-Host "  $sendAnywayEffect $public"
   try { $ans = Read-Host '  Send this one report anyway? [y/N]' } catch { $ans = '' }
   if ($ans -notmatch '^\s*(y|yes)\s*$') {
     $p = Save-Local
@@ -521,6 +518,7 @@ if ($netMode -eq 'unknown' -and -not $anyway) {
     Write-Host "  No one can confirm that here, so nothing was sent. The report is saved at $p; email it to $email."
     exit 1
   }
+  Write-Host "  $public"
   try { $ans = Read-Host '  Send it anyway? [y/N]' } catch { $ans = '' }
   if ($ans -notmatch '^\s*(y|yes)\s*$') {
     $p = Save-Local
@@ -539,8 +537,9 @@ if (-not $send) {
     exit 0
   }
   try {
-    $ans = Read-Host '  Send this to the maintainer now? [Y/n]'
-    $send = -not ($ans -match '^[Nn]')
+    Write-Host "  Send this report so the problem can be fixed? $public"
+    $ans = Read-Host '  Type y to send, or press Enter to only save it. [y/N]'
+    $send = $ans -match '^\s*(y|yes)\s*$'
   } catch {
     $send = $false
   }
