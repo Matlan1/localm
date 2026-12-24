@@ -177,6 +177,8 @@ CASES = [
     ("make", FAILED, "67% tests passed, 1 tests failed out of 3\n"),
     ("make", UNSURE, "npx jest --passWithNoTests\nNo tests found, exiting with code 0\n./t\n"),
     ("make", UNSURE, "No tests yet\n"),
+    ("make", NONE, "make.EXE: Nothing to be done for 'test'.\n"),
+    ("make", UNSURE, "./t\nC:/m/mingw32-make.EXE: [Makefile:2: test] Error 1 (ignored)\n"),
     ("make", NONE, "make: 'test' is up to date.\n"),
     ("make", NONE, "make[1]: Entering directory '/x'\nmake[1]: Nothing to be done for 'test'.\n"
      "make[1]: Leaving directory '/x'\n"),

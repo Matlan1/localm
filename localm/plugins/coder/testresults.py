@@ -287,14 +287,14 @@ def _js(text: str) -> tuple[str, str]:
 
 
 # make's line for a command that failed and is allowed to, and words of a failure without a 0 beside them.
-_MAKE_IGNORED = re.compile(r"^\S*make(?:\[\d+\])?: .*\(ignored\)[ \t]*$", re.M)
+_MAKE_IGNORED = re.compile(r"^\S*make(?:\.exe)?(?:\[\d+\])?: .*\(ignored\)[ \t]*$", re.M | re.IGNORECASE)
 _TELLS_OF_FAILURE = re.compile(
     r"(?<!\b0 )(?<!\b0 tests )\b(?:fail(?:ed|ures?|s)?|assertion)\b(?!:?[ \t]*0\b)", re.IGNORECASE)
 _MAKE_IDLE = re.compile(
-    r"\S*make(?:\[\d+\])?: (?:Nothing to be done for [`']|[`'][^'\n]*' is up to date\.)")
+    r"\S*make(?:\.exe)?(?:\[\d+\])?: (?:Nothing to be done for [`']|[`'][^'\n]*' is up to date\.)", re.IGNORECASE)
 # Lines of make about itself: the folder it is in, and another make it starts.
 _MAKE_ITSELF = re.compile(
-    r"\S*make(?:\[\d+\])?: (?:Entering|Leaving) directory |(?:cd \S+ && )?\S*make(?:\.exe)?(?: |$)")
+    r"\S*make(?:\.exe)?(?:\[\d+\])?: (?:Entering|Leaving) directory |(?:cd \S+ && )?\S*make(?:\.exe)?(?: |$)", re.IGNORECASE)
 
 
 def _make(text: str) -> tuple[str, str]:
