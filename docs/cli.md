@@ -1526,8 +1526,9 @@ exit 2 blocks it and its stderr is the reason the agent is given. Any other resu
 exit code, a timeout, a command that cannot start) also blocks the call, and so does an
 invalid `pre_tool_use` entry or an unknown event name under `[hooks]`, until it is fixed. A
 `post_tool_use` hook that exits 2 adds
-its stderr to the tool result the agent sees (a linter's complaints, for example); any
-other failure is shown to you as a warning. Pre hooks run before the confirmation prompt,
+its stderr to the tool result the agent sees (a linter's complaints, for example), and its
+first line is shown to you, also at the end of the answer unless the same hook has accepted
+the file since; any other failure is shown to you as a warning. Pre hooks run before the confirmation prompt,
 so a call a hook blocks is never offered for approval, and they do not run for a call
 `--dry-run` or `--patch-mode` skips. The JSON is ASCII-only (other characters arrive as
 `\uXXXX` escapes), so a hook can read it whatever its console encoding.

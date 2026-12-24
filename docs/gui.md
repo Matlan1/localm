@@ -92,6 +92,7 @@ Pair with an AI agent on code tasks. Point it at a project directory and give it
 - Every tool call shows its arguments and result (diffs for file writes). Click to expand; the result line shows the outcome and execution time.
 - Destructive actions (file writes, shell commands) pause and show an approval card with a unified diff. Approve, reject, or tick **always allow <tool> this session**. An approval waits until you answer it, however long you are away; stopping or closing the session rejects it. To have unanswered approvals rejected after a while instead, set `localm config coder_confirm_timeout <seconds>` (0, the default, waits). Enable **auto-approve** at session start if you trust the task, or use **dry run** to preview without touching anything.
 - You can type while the agent works: a message sent mid-task is queued and shown as *Queued*, injected at the next turn boundary as a steering note ("skip the tests", "add logging").
+- The last line of a task says how it ended and what the tests say: `Task finished · tests pass · changed: calc.py`, `Tests fail: test_add, test_sub`, or `Task finished · not tested: pytest is not installed`. It goes by the test runs of the task, not by the words of the answer.
 - Usage line shows tokens, turn number, and how full the model's context window is.
 
 **Session management:**
