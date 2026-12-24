@@ -776,6 +776,28 @@ def _store_or_warn(names: list, record: dict) -> None:
         logger.warning("could not store the integrity result for %s", names[0], exc_info=True)
 
 
+def _store_instead(names: list, path: Path, old: dict, record: dict) -> dict:
+    """Store *record* on the entries *names* of the model at *path* that still hold *old*, the
+    record it was made from. Returns the current result with findings or an unfinished check that
+    another scan stored on one of them in the meantime, else *record*. A failure to store is logged at WARNING."""
+    from localm.config import update_registry
+    others: list = []
+
+    def _apply(reg: dict) -> None:
+        for name in names:
+            entry = reg.get(name)
+            if isinstance(entry, dict) and entry.get(INTEGRITY_KEY) == old:
+                entry[INTEGRITY_KEY] = record
+            else:
+                others.append(entry)
+    try:
+        update_registry(_apply)
+    except Exception:  # noqa: BLE001 - the result is still shown; the store failure is logged.
+        logger.warning("could not store the integrity result for %s", names[0], exc_info=True)
+    newer = [r for r in (stored_result(entry, path) for entry in others) if r is not None and not r.get("outdated")]
+    return next((r for v in (VERDICT_FINDINGS, VERDICT_INCOMPLETE) for r in newer if r["verdict"] == v), record)
+
+
 def not_found() -> list[str]:
     """The registered models with no usable path, or whose file or folder is not there."""
     from . import _entry_path
@@ -880,11 +902,8 @@ def scan_registered(names: Optional[Iterable[str]] = None, *,
                     break
                 rec = None
         if rec is not None and _ask_loader_again(rec, p):
-            rec = _with_loader_asked(rec, p)
-            if stamp_current(p, rec["stamp"]):
-                _store_or_warn(entry_names, rec)
-            else:
-                rec = None
+            old, rec = rec, _with_loader_asked(rec, p)
+            rec = _store_instead(entry_names, p, old, rec) if stamp_current(p, rec["stamp"]) else None
         if rec is None:
             before = file_stamp(p)
             try:

@@ -2307,7 +2307,7 @@
   "settings.diagnostics.startingChecks": "Iniciando las comprobaciones...",
   "settings.diagnostics.title": "Diagnósticos",
   "settings.diagnostics.wordError": "error",
-  "settings.diagnostics.scanWhichModels": "Cuáles: en la página Modelos, con «{setting}» activado (Ajustes > {group}). Más sobre uno: su botón «{info}» allí.",
+  "settings.diagnostics.scanWhichModels": "Cuáles: en la página Modelos, con «{setting}» activado (Ajustes > Modelo). Más sobre uno: su botón «{info}» allí.",
   "settings.diagnostics.wordFail": "falló",
   "settings.diagnostics.wordOk": "ok",
   "settings.diagnostics.wordSkipped": "no ejecutado",

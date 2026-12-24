@@ -14,7 +14,7 @@ from localm.config import load_registry, update_registry
 from localm.model_manager import gguf_dead_bytes, model_scan, unread_tensors
 from localm.model_manager.template_lint import (
     SKIP_BAD_LLAMA, SKIP_FORMAT, SKIP_NO_LLAMA, SKIP_NO_TRANSFORMERS, SKIP_OLD_LLAMA, SKIP_OLD_TRANSFORMERS,
-    SKIP_UNUSED)
+    SKIP_UNUSED, Finding, ScanReport)
 from tests.conftest import make_console_wide_and_plain
 from tests.test_gguf_integrity_scan import _STR, _register, _s, basic_tensors, write_gguf
 from tests.test_weight_integrity_scan import TENSORS, write_ckpt, write_st
@@ -98,7 +98,7 @@ def test_a_model_that_lacks_two_checks_is_counted_once_and_named_for_both(monkey
     result = _overview(monkeypatch, a=_partly(SKIP_FORMAT + "PQ2_0", SKIP_UNUSED),
                        b=_partly(SKIP_FORMAT + "Q8_K", SKIP_FORMAT + "PQ2_0"), c=_partly(SKIP_NO_TRANSFORMERS))
     assert [f.text for f in result.findings] == [
-        "nothing found in 3 models, 3 of them checked only in part. Nothing to do.", UNTOLD,
+        "nothing found in 3 models, 3 of them checked only in part.", UNTOLD,
         "1 model was not checked for weights that nothing uses, because transformers is not installed or "
         "could not be used.",
         "some weights of 2 models were not searched for hidden data: localm has no check for their format "
@@ -114,6 +114,7 @@ def test_a_model_too_new_for_its_loader_is_named_with_what_helps(monkeypatch, co
     def _line(count):
         result = _overview(monkeypatch, **{f"m{i}": _partly(code) for i in range(count)})
         assert result.status == "ok" and result.findings[1].info and len(result.findings) == 2
+        assert ("Nothing to do." in result.findings[0].text) is not bool(helps)
         assert bool(result.findings[1].hints) is bool(result.findings[1].page_hint) is (count > 3)
         return result.findings[1].text
     uses = f"not checked for weights that nothing uses, because the installed {loader} does not support"
@@ -341,6 +342,26 @@ def test_a_folder_transformers_could_not_be_asked_about_is_asked_again(tmp_path,
     assert model_scan.scan_registered()[0][2]["skipped"] == [SKIP_NO_TRANSFORMERS]
     _no_reading(monkeypatch)
     assert model_scan.scan_registered()[0][2]["verdict"] == "clean" and answers == []
+
+
+@pytest.mark.parametrize("newer, shown", [("findings", "findings"), ("incomplete", "incomplete"), ("pending", "partial")])
+def test_a_result_another_scan_stored_meanwhile_is_not_overwritten(tmp_path, monkeypatch, newer, shown):
+    path = write_st(tmp_path / "ae.safetensors", TENSORS)
+    _store_old("ae", path, verdict="clean", not_judged=[])
+    stamp = model_scan.file_stamp(path)
+    record = {
+        "findings": model_scan.result_record(ScanReport(path="x", findings=[Finding("c", "high", "hidden")]), stamp),
+        "incomplete": model_scan.result_record(ScanReport(path="x", incomplete=["stopped"]), stamp),
+        "pending": model_scan.pending_record(stamp),
+    }[newer]
+    real = model_scan._with_loader_asked
+
+    def _meanwhile(rec, p):
+        model_scan._store(["ae"], record)
+        return real(rec, p)
+    monkeypatch.setattr(model_scan, "_with_loader_asked", _meanwhile)
+    assert model_scan.scan_registered()[0][2]["verdict"] == shown
+    assert load_registry()["ae"][model_scan.INTEGRITY_KEY] == record
 
 
 def test_a_file_replaced_while_its_old_result_is_renewed_is_scanned_in_full(tmp_path, monkeypatch):

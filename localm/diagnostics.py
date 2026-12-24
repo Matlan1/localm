@@ -1077,7 +1077,7 @@ def check_model_integrity(on_progress: Optional[Callable] = None) -> CheckResult
     findings = failed + warned + kept
     if ok:
         findings.append(Finding(OK, _nothing_found(ok, len(partly), others)
-                                + ("" if failed or warned else " Nothing to do.")))
+                                + ("" if failed or warned or _can_be_helped(partly) else " Nothing to do.")))
     findings += _checks_not_made(partly)
     if uncovered:
         findings.append(Finding(
@@ -1154,6 +1154,12 @@ def _runtime_not_asked(partly: list) -> list:
                 WARN, f"{_models(count)} not checked for weights that nothing uses, because the "
                       f"llama.cpp runtime {why}", hints=(hint,)))
     return out
+
+
+def _can_be_helped(partly: list) -> bool:
+    """Whether :func:`_checks_not_made` says of some of *partly* what the person can do about it."""
+    from localm.model_manager import template_lint as codes
+    return any(codes.SKIP_OLD_LLAMA in skipped or codes.SKIP_NO_TRANSFORMERS in skipped for _name, skipped in partly)
 
 
 def _checks_not_made(partly: list) -> list:

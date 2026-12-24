@@ -4334,8 +4334,7 @@ let _doctorPolling = false;
 // Finding.page_hint (localm/diagnostics.py) -> the text shown instead of its hints.
 const _DOCTOR_PAGE_HINTS = {
   "which-models": () => t("settings.diagnostics.scanWhichModels", {
-    setting: t("settings.field.modelsShowScanMarks.label"), group: t("settings.group.model"),
-    info: t("models.action.info") }),
+    setting: t("settings.field.modelsShowScanMarks.label"), info: t("models.action.info") }),
 };
 
 /** One check as a row: name + status pill, its sentence, and any extra lines

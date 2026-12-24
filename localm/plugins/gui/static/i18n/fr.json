@@ -2307,7 +2307,7 @@
   "settings.diagnostics.startingChecks": "Lancement des vérifications...",
   "settings.diagnostics.title": "Diagnostics",
   "settings.diagnostics.wordError": "erreur",
-  "settings.diagnostics.scanWhichModels": "Lesquels : sur la page Modèles, avec « {setting} » activé (Paramètres > {group}). Pour en savoir plus sur un modèle : son bouton « {info} ».",
+  "settings.diagnostics.scanWhichModels": "Lesquels : sur la page Modèles, avec « {setting} » activé (Paramètres > Modèle). Pour en savoir plus sur un modèle : son bouton « {info} ».",
   "settings.diagnostics.wordFail": "échec",
   "settings.diagnostics.wordOk": "ok",
   "settings.diagnostics.wordSkipped": "non exécuté",
