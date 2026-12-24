@@ -1,0 +1,150 @@
+name: Trial of the Hugging Face packages
+
+# Installs the last release, moves it to this branch the way an update does and lets
+# small models answer. Temporary, removed before the merge.
+on:
+  pull_request:
+    paths: [".github/workflows/trial-hf.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: trial-hf-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  update:
+    name: update and answer (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install the last release
+        run: |
+          pip install -q uv==0.13.17
+          git worktree add --detach ../app v0.3.6
+          cd ../app
+          uv venv -q --python 3.12 .venv
+          uv sync -q --frozen --inexact --no-config --extra coder --extra voice --extra monitor
+          B=.venv/bin; [ -d "$B" ] || B=.venv/Scripts
+          H="$(python -c 'import os; print(os.path.abspath("../trial-home").replace(os.sep, "/"))')"
+          mkdir -p "$H"
+          echo '{"mode": "full", "keep_diagnostics": true, "update_url": "", "bugreport_upload_url": ""}' > "$H/config.json"
+          echo "B=$B" >> "$GITHUB_ENV"
+          echo "LOCALM_HOME=$H" >> "$GITHUB_ENV"
+          uv pip install -q -p .venv torch torchvision --torch-backend=cpu
+          $B/python -m localm.hwdetect torch-pins --out .venv/localm-torch-pins.txt
+          uv pip install -q -p .venv -e ".[hf,audio]" transformers==5.22.2 -c .venv/localm-torch-pins.txt
+          uv pip list -p .venv 2>/dev/null | grep -iE "^(torch|torchvision|transformers|huggingface-hub|kernels|hf-xet|tokenizers|urllib3) " | tee ../before.txt
+      - name: The last release answers
+        run: |
+          cd ../app
+          $B/localm pull HuggingFaceTB/SmolLM2-135M-Instruct --name smol 2>&1 | tail -5
+          $B/localm run smol --no-server --device cpu -t 0 -m 30 -p "What is the capital of France?" 2>&1 | tee ../answer-old.txt | tail -5
+      - name: Move the install to this branch
+        run: |
+          cd ../app
+          git checkout -q --detach "$GITHUB_SHA"
+          uv sync --frozen --inexact --no-config --extra coder --extra voice --extra monitor 2>&1 | tail -30
+          cat > ../steps.py <<'PY'
+          import shlex
+          from pathlib import Path
+          from localm.updater_components import torch_step
+          _, commands, _ = torch_step(Path("."), "torch torchvision --torch-backend=cpu")
+          print("\n".join(shlex.join(c) for c in commands))
+          PY
+          $B/python ../steps.py > ../steps.txt
+          $B/python -m localm.hwdetect torch-pins --out .venv/localm-torch-pins.txt
+          while read -r step; do echo "> uv $step"; eval "uv $step" 2>&1 | tail -20; done < ../steps.txt
+          uv pip list -p .venv 2>/dev/null | grep -iE "^(torch|torchvision|transformers|huggingface-hub|kernels|hf-xet|tokenizers|urllib3) " | tee ../after.txt
+          uv pip check -p .venv
+          grep -qE "^transformers +5\.27\." ../after.txt
+          grep -qE "^huggingface-hub +2\." ../after.txt
+          grep -qE "^kernels +0\.19\." ../after.txt
+          diff <(grep -E "^torch(vision)? " ../before.txt) <(grep -E "^torch(vision)? " ../after.txt)
+      - name: The updated install answers
+        run: |
+          cd ../app
+          $B/localm run smol --no-server --device cpu -t 0 -m 30 --debug -p "What is the capital of France?" 2>&1 | tee ../answer-new.txt | tail -5
+          grep -q Paris ../answer-new.txt
+      - name: With network access off
+        run: |
+          cd ../app
+          LOCALM_NET_MODE=off $B/localm run smol --no-server --device cpu -t 0 -m 30 -p "What is the capital of France?" 2>&1 | tee ../answer-off.txt | tail -5
+          grep -q Paris ../answer-off.txt
+      - name: A model that sees pictures
+        run: |
+          cd ../app
+          $B/python -c "from PIL import Image, ImageDraw; i=Image.new('RGB',(384,384),'white'); ImageDraw.Draw(i).ellipse((80,80,300,300),fill='red'); i.save('../red.png')"
+          $B/localm pull HuggingFaceTB/SmolVLM-256M-Instruct --name smolvlm 2>&1 | tail -3
+          $B/localm run smolvlm --no-server --device cpu -t 0 -m 40 --image ../red.png -p "What color is the circle?" 2>&1 | tee ../answer-vlm.txt | tail -5
+          grep -qi red ../answer-vlm.txt
+      - name: A model with experts
+        if: always() && matrix.os == 'ubuntu-latest'
+        run: |
+          cd ../app
+          $B/localm pull ibm-granite/granite-3.1-1b-a400m-instruct --name granite 2>&1 | tail -3
+          $B/localm run granite --no-server --device cpu -t 0 -m 30 -p "What is the capital of France?" 2>&1 | tee ../answer-moe.txt | tail -5
+          grep -q Paris ../answer-moe.txt
+      - name: A download that is killed goes on where it stopped
+        if: always() && matrix.os == 'ubuntu-latest'
+        run: |
+          cd ../app
+          received() { awk '/eth0|ens|enp/ {s+=$2} END {print s}' /proc/net/dev; }
+          partial() { find "$LOCALM_HOME" -name "*.incomplete" -printf "%s\n" 2>/dev/null | sort -n | tail -1; }
+          setsid $B/localm pull HuggingFaceTB/SmolLM2-360M-Instruct --name smol2 > ../kill.log 2>&1 &
+          P=$!
+          for i in $(seq 1 600); do
+            S=$(partial); [ "${S:-0}" -gt 150000000 ] && break; sleep 0.1
+          done
+          kill -KILL -- -$P; wait $P 2>/dev/null || true
+          HAVE=$(partial); A=$(received)
+          $B/localm pull HuggingFaceTB/SmolLM2-360M-Instruct --name smol2 2>&1 | tail -4
+          Z=$(received)
+          FULL=$(find "$LOCALM_HOME" -path "*360M*" -name "model.safetensors" -printf "%s\n" | head -1)
+          echo "whole file $FULL, on disk after the kill $HAVE, fetched afterwards $((Z-A))"
+          [ $((Z-A)) -lt $((FULL - HAVE / 2)) ]
+          $B/localm run smol2 --no-server --device cpu -t 0 -m 30 -p "What is the capital of France?" 2>&1 | tail -3
+      - name: Logs
+        if: always()
+        run: |
+          find "$LOCALM_HOME/logs" -type f 2>/dev/null | head
+          grep -rhiE "error|traceback" "$LOCALM_HOME/logs" 2>/dev/null | sort | uniq -c | sort -rn | head -20
+
+  long-word:
+    name: one long word on the page
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: |
+          git show v0.3.6:localm/plugins/gui/static/vendor/marked.min.js > old.js
+          cp localm/plugins/gui/static/vendor/marked.min.js new.js
+          cat > run.cjs <<'JS'
+          const v = {old: require('./old.js'), new: require('./new.js')};
+          for (const n of [10000, 20000, 40000]) for (const [name, m] of Object.entries(v)) {
+            const t = 'a'.repeat(n) + '@', r = [];
+            for (let i = 0; i < 3; i++) { const s = process.hrtime.bigint(); (m.parse || m.marked.parse)(t); r.push(Number(process.hrtime.bigint() - s) / 1e6); }
+            console.log(n, name, r.map(x => x.toFixed(1)).join(' '), 'ms');
+          }
+          JS
+          node run.cjs
