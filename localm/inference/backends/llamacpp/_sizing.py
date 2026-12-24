@@ -2882,9 +2882,10 @@ class VramSizingMixin:
         """Bytes the compute buffer of a context of *n_ctx* tokens adds to the
         live context's: the buffer llama.cpp reserves for *n_ctx* cells,
         measured before the context is created (``LlamaCpp.measure_compute_buffer``),
-        less the live context's logged one (all of it when that was not logged),
-        never below 0. With *measure* False it creates no measuring context
-        when the sizes measured so far give an estimate
+        less the one measured the same way for the live context's cells while its
+        KV cache is in VRAM, else less the live context's logged one (all of the
+        target when that was not logged), never below 0. With *measure* False it
+        creates no measuring context when the sizes measured so far give an estimate
         (``LlamaCpp.compute_buffer_estimate``). 0 when the target cannot be
         measured, with one WARNING per load: the charge is then the KV cache
         alone. Never raises."""
@@ -2896,12 +2897,19 @@ class VramSizingMixin:
         live: Optional[int]
         try:
             estimate = getattr(llm, "compute_buffer_estimate", None)
-            found = estimate(int(n_ctx)) if not measure and callable(estimate) else None
-            if found is None:
-                found = measure_fn(int(n_ctx))
-            logged = getattr(llm, "compute_buffer_bytes", lambda: None)()
+
+            def size(cells: int):
+                found = estimate(cells) if not measure and callable(estimate) else None
+                return measure_fn(cells) if found is None else found
+
+            found = size(int(n_ctx))
             target = found if isinstance(found, int) else None
-            live = logged if isinstance(logged, int) else None
+            cells = getattr(llm, "_ctx_capacity", None)
+            now = (size(cells) if target is not None and isinstance(cells, int) and cells > 0
+                   and getattr(llm, "_offload_kqv", True) is not False else None)
+            if not isinstance(now, int):
+                now = getattr(llm, "compute_buffer_bytes", lambda: None)()
+            live = now if isinstance(now, int) else None
         except Exception as exc:
             from localm.debuglog import logger as _dbg
             _dbg.debug("compute buffer of the %d-token context not measured (%s)",
