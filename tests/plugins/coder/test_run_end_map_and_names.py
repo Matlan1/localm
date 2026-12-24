@@ -279,6 +279,11 @@ def _write(folder, name: bytes, text: str = "y = 1\n") -> None:
         handle.write(text)
 
 
+def _rename_command(refused) -> str:
+    assert not refused.ok and "is not valid Unicode" in refused.output
+    return next(line for line in refused.output.splitlines() if line.startswith("old="))
+
+
 @any_bytes
 def test_a_name_in_an_old_encoding_is_listed_and_the_session_is_saved(make):
     agent = make(mode=SessionMode.LOG)
@@ -303,9 +308,7 @@ def test_a_name_in_an_old_encoding_is_listed_and_the_session_is_saved(make):
 ], ids=["plain", "space, quote, percent, dollar", "dash, no ending"])
 def test_the_command_in_the_refusal_renames_the_file(tmp_path, name, shown, new):
     _write(tmp_path, name)
-    with pytest.raises(PermissionError, match="not valid Unicode") as refused:
-        tool_read_file(path=shown, cwd=tmp_path)
-    command = next(line for line in str(refused.value).splitlines() if line.startswith("old="))
+    command = _rename_command(tool_read_file(path=shown, cwd=tmp_path))
     result = tool_run_shell(command=command, cwd=tmp_path)
     assert result.ok, result.output
     assert os.listdir(tmp_path) == [new] and "y = 1" in tool_read_file(path=new, cwd=tmp_path).output
@@ -315,9 +318,7 @@ def test_the_command_in_the_refusal_renames_the_file(tmp_path, name, shown, new)
 def test_the_command_in_the_refusal_overwrites_nothing(tmp_path):
     _write(tmp_path, b"caf\xe9.py")
     _write(tmp_path, b"caf_.py", "keep\n")
-    with pytest.raises(PermissionError) as refused:
-        tool_read_file(path="caf\\xe9.py", cwd=tmp_path)
-    command = next(line for line in str(refused.value).splitlines() if line.startswith("old="))
+    command = _rename_command(tool_read_file(path="caf\\xe9.py", cwd=tmp_path))
     assert command.endswith(" caf_2.py")
     _write(tmp_path, b"caf_2.py", "came later\n")
     tool_run_shell(command=command, cwd=tmp_path)
@@ -328,8 +329,7 @@ def test_the_command_in_the_refusal_overwrites_nothing(tmp_path):
 @any_bytes
 def test_a_new_file_in_a_folder_with_such_a_name_makes_no_second_folder(tmp_path):
     os.mkdir(os.path.join(os.fsencode(tmp_path), b"d\xe9"))
-    with pytest.raises(PermissionError, match="not valid Unicode"):
-        tool_write_file(path="d\\xe9/new.py", content="x\n", cwd=tmp_path)
+    _rename_command(tool_write_file(path="d\\xe9/new.py", content="x\n", cwd=tmp_path))
     assert os.listdir(os.fsencode(tmp_path)) == [b"d\xe9"]
 
 
