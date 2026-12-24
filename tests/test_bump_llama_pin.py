@@ -390,6 +390,22 @@ def tree(bump, tmp_path, monkeypatch):
     return setup, api
 
 
+def test_a_write_stops_at_a_wrong_table_of_cuda_builds_and_a_dry_run_does_not_ask(
+        bump, tree, tmp_path, monkeypatch, capsys):
+    asked = []
+
+    def wrong(tag, names):
+        asked.append((tag, set(names)))
+        raise bump.Refused("the table is wrong")
+    monkeypatch.setattr(bump, "check_cuda_builds", wrong)
+    receipt = _receipt(tmp_path, "b200", {"cpu": "PASS", "vulkan": "PASS"})
+    before = tree[0].read_text(encoding="utf-8")
+    assert bump.main(["--tag", "b200"]) == 0 and not asked
+    assert bump.main(["--tag", "b200", "--receipt", str(receipt), "--write"]) == 1
+    assert asked == [("b200", set(NEW_DIGESTS))] and "the table is wrong" in capsys.readouterr().out
+    assert tree[0].read_text(encoding="utf-8") == before
+
+
 def test_dry_run_writes_nothing_and_write_needs_a_receipt(bump, tree, capsys):
     setup, api = tree
     assert bump.main(["--tag", "b200"]) == 0

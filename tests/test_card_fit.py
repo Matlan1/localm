@@ -227,7 +227,7 @@ def test_a_pytorch_without_code_for_a_card_of_its_maker(install, monkeypatch, ca
                                                         speaks):
     monkeypatch.setattr(hwdetect, "_cuda_compute_capabilities", lambda: [cap])
     vars(install.set(f"cuda b1 for={runtime}", RTX, cap=".".join(map(str, cap)),
-                     line="cuda-13" if cap >= (12, 0) else "cuda-12")).update(torch=torch)
+                     line="cuda-12-upstream" if cap >= (12, 0) else "cuda-12")).update(torch=torch)
     fit = card_fit.misfit()
     assert bool(fit) == speaks
     if speaks:
