@@ -18,24 +18,70 @@ TESTS_FAIL = "tests fail"
 NO_CHANGE = "no file changed"
 
 
+class Said(str):
+    """A sentence with the *parts* it was made from, for a page that says it in its own words."""
+
+    def __new__(cls, sentence: str, **parts):
+        self = super().__new__(cls, sentence)
+        self.__dict__.update(parts)
+        return self
+
+
+# Every reason: its group and its sentence, which names at most three names.
+REASONS = {
+    "order": ("order", 'your task says "{}"'),
+    "denied": ("denied", "running tests was not allowed"),
+    "checks": ("denied", "running the project's checks was not allowed"),
+    "missing": ("missing", "{} is not installed"),
+    "script": ("broken", "the project has no {}"),
+    "command": ("broken", "the test command could not run as written"),
+    "skipped": ("skipped", "every test was skipped"),
+    "none": ("none", "no test was found"),
+    "proved nothing": ("none", "{}"),
+    "uncovered": ("uncovered", "no test found for {}"),
+    "changed": ("changed", "{} changed after the last test run began"),
+    "late": ("late", "no test ran after the last change"),
+    "partial": ("unsure", "the last test run is not known to cover {}"),
+    "unread": ("unsure", "the result of the last test run could not be read"),
+    "unknown change": ("unsure", "it is not known whether a file changed since the last test run began"),
+    "large": ("unsure", "the folder is too large to see whether a file changed since the last test run"),
+}
+
+
+def changed_after_failing(files) -> str:
+    """The sentence about the test *files* that failed and lost or changed an assertion since."""
+    shown = ", ".join([*files[:3], *([f"{len(files) - 3} more"] if len(files) > 3 else [])]).rsplit(", ", 1)
+    return f"{' and '.join(shown)} {'was changed after it' if len(files) == 1 else 'were changed after they'} failed"
+
+
+def reason(kind: str, *names: str) -> Said:
+    """The reason *kind* of :data:`REASONS` about *names*, with its parts *group* and *names*."""
+    group, sentence = REASONS[kind]
+    return Said(sentence.format(", ".join(names[:3])), group=group, names=names)
+
+
 @dataclass(frozen=True)
 class Facts:
     """What a run recorded. *broke_off* says why it stopped before its end, ""
     when it did not, and *denied* names the calls nobody could allow. *red* holds a phrase for every test run that failed and was
-    not green since, *deleted* the test files that failed and are gone. *cut* says how the last test run was stopped before its end.
+    not green since (parts: the *tests* by name, *old* when they failed before the task, *stale* when a file changed
+    since), *deleted* the test files that failed and are gone, *weaker* those that lost or changed an assertion since.
+    *cut* says how the last test run was stopped before its end.
     *change_owed* is True when the task asks for a change and nothing that can
     make one ran. *tests_pass* and *not_tested* (a reason) describe the state of
-    the changed code."""
+    the changed code. *never_written* names the files whose writing was cut off and
+    that are not there."""
     broke_off: str = ""
     stopped: bool = False
     denied: str = ""
-    red: tuple[str, ...] = ()
-    deleted: str = ""
+    red: tuple[Said, ...] = ()
+    deleted: tuple[str, ...] = ()
     cut: str = ""
     change_owed: bool = False
     tests_pass: bool = False
     not_tested: str = ""
-    never_written: str = ""
+    weaker: tuple[str, ...] = ()
+    never_written: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -56,13 +102,14 @@ class RunEnd:
         if facts.denied and self.end == NOT_FINISHED:
             said.append(f"not finished: {facts.denied} needed a yes and nobody could give it")
         if facts.never_written and self.end == NOT_FINISHED:
-            said.append(f"not finished: {facts.never_written} was cut off while it was written and does not exist")
+            said.append(f"not finished: {', '.join(facts.never_written)} was cut off while it was written "
+                        "and does not exist")
         if facts.red:
             said.append(f"tests fail: {'; '.join(facts.red)}")
         if facts.cut:
             said.append(f"the tests did not finish: {facts.cut}")
         if facts.deleted:
-            said.append(f"failed and is no longer there: {facts.deleted}")
+            said.append(f"failed and is no longer there: {', '.join(facts.deleted)}")
         if self.end == NO_CHANGE:
             said.append("no file changed, although the task asks for a change")
         if self.end == FINISHED and not said:
@@ -70,7 +117,20 @@ class RunEnd:
                 said.append("tests pass")
             elif facts.not_tested:
                 said.append(f"not tested: {facts.not_tested}")
+        if self.end == FINISHED and said and facts.weaker:
+            said[-1] += ", but " + changed_after_failing(facts.weaker)
         return "".join(f"\n\n[{line}]" for line in said)
+
+    def tests(self) -> dict:
+        """What the run knows about its tests, for a page: *red* (the parts of each), *cut*, *gone*
+        and *weaker* (files), *passed*, and *why* it is not tested (its parts and its *text*)."""
+        facts, why = self.facts, self.facts.not_tested
+        short = [name.split("::", 1)[-1] for red in facts.red for name in vars(red)["tests"]]
+        red = [{**vars(red), "tests": [tail if short.count(tail := name.split("::", 1)[-1]) == 1 else name
+                                       for name in vars(red)["tests"]]} for red in facts.red]
+        return {"red": red, "cut": bool(facts.cut),
+                "gone": list(facts.deleted), "weaker": list(facts.weaker), "passed": facts.tests_pass,
+                "why": {"text": str(why), **getattr(why, "__dict__", {})} if why else None}
 
 
 def end_of(agent) -> str:

@@ -536,6 +536,13 @@ jobs:
             libxdamage1 libxrandr2 libxtst6 libxi6
           python -m pytest tests/test_appface_qt_downloads_window.py tests/test_gui_ctrl_c_window.py -q -rs -m "not integration"
 
+      # The browser plugin's address check in the real playwright driver, which the
+      # browser extra installed above carries. No browser is started.
+      - name: Browser driver asks LocaLM for addresses (real playwright driver)
+        env:
+          LOCALM_REQUIRE_OPTIONAL: "*"
+        run: python -m pytest tests/test_browser_lookup.py -q -rs -m "not integration"
+
       # Static analysis of the workflow files themselves. --offline keeps it
       # free of network and of any token. It exits non-zero rather than
       # reporting success when it cannot analyze an input.

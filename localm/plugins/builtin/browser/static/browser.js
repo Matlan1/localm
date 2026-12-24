@@ -355,6 +355,7 @@ export function register(ctx) {
       setupButton("browser.setup.useBundled", useBundled);
     } else if (st.problem === "playwright_missing") {
       setupText("browser.setup.playwrightMissing");
+      setupButton("browser.setup.openPlugins", () => window.showView("plugins"));
     }
     setup.hidden = setup.childElementCount === 0;
   }
@@ -455,10 +456,20 @@ export function register(ctx) {
         setMode("idle");
         const failed = ev.status && ev.status !== "done" && ev.status !== "cancelled";
         if (failed) {
-          say(() => lastLine.replace(/^job error:\s*/i, "")
-            || tr("browser.stoppedStatus", { status: ev.status }));
-          toast(status.textContent, true);
-          refreshEngine();
+          status.textContent = "";
+          refreshEngine().then((st) => {
+            // The setup area says what is missing and has the button for it.
+            if (st && !st.ready && st.problem) {
+              const button = setup.querySelector("button");
+              if (button) button.focus();
+              if (setup.animate) setup.animate([{ opacity: 0.3 }, { opacity: 1 }], 500);
+              say(() => "");
+              return;
+            }
+            say(() => lastLine.replace(/^job error:\s*/i, "")
+              || tr("browser.stoppedStatus", { status: ev.status }));
+            toast(status.textContent, true);
+          });
         } else {
           say(() => tr("browser.closed"));
         }
