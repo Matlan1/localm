@@ -321,6 +321,15 @@ def test_a_module_of_rust_is_no_file(tmp_path, monkeypatch):
     assert "db::refused" in red.label()
 
 
+@pytest.mark.parametrize("name, label", [
+    ("test_a (__main__.T.test_a)", "test_a"), ("tests/test_a.py::test_x", "test_x in tests/test_a.py"),
+    ("Sum adds (fast)", "Sum adds (fast)"), ("src/lib.rs - m::g (line 9)", "src/lib.rs - m::g (line 9)"),
+    ("db::refused", "db::refused"), ("A.Adds(x: 1, y: 2)", "A.Adds(x: 1, y: 2)")])
+def test_a_failed_test_is_shown_by_a_readable_name(tmp_path, name, label):
+    from localm.plugins.coder.session_tests import TestRun
+    assert TestRun("run_shell", {}, "", "failed", "key", tmp_path, names={name}).label() == label
+
+
 def test_two_tests_that_fail_in_turn_end_the_fix_rounds():
     rounds, asked = FixRounds(), 0
     outputs = [f"test {name} ... FAILED\ntest result: FAILED. 1 passed; 1 failed\n" for name in ("a::one", "b::two")]
