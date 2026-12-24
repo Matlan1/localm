@@ -32,6 +32,8 @@ PENDING_FILE = "pending-runtime.json"
 STATUS_FILE = "runtime-update.json"
 
 KEPT_RECORD = au.RUNTIME_KEPT_RECORD
+#: The ``why`` of a record made because the card of the runtime was not in the machine.
+NO_CARD = "no graphics card it can use is in this PC now"
 
 # Files that carried the runtime pins, newest layout first.
 _RELEASE_TREE_FILES = ("localm/setup_llama/pins.py", "localm/setup_llama/__init__.py",
@@ -204,7 +206,7 @@ def plan(staged_root, installed_root, *, updating: bool = False) -> dict:
     ``setup_llama.kernel_packs_missing``). With *updating* (an update the user started)
     it is also True for a build no graphics card of this machine can use: ``backend`` is
     then the fitting one, ``replaces`` the installed one and ``foreign`` its target.
-    ``away`` True says that there is no other card to change to
+    ``away`` True says that there is no other card or build to change to
     (``setup_llama.foreign_build``).
     ``note`` is a one-line, user-facing
     sentence for the update summary, or None. Never raises: a failure to read the marker or the
@@ -249,10 +251,10 @@ def plan(staged_root, installed_root, *, updating: bool = False) -> dict:
                              f"{installed} build has no kernels for this GPU"))
             return out
         foreign = sl.foreign_build(backend) if updating and source == "release" else ""
-        if foreign == sl.CARD_AWAY:
+        if foreign and foreign != sl.CARD_AWAY and _exchange(out, foreign, sl, runtime_target):
+            return out
+        if foreign:
             out["away"] = True
-        elif foreign:
-            return _exchange(out, foreign, sl, runtime_target)
         moved = sl.moved_card(lib, backend)
         if moved and source == "release" and target:
             out["reprovision"] = True
@@ -284,7 +286,7 @@ def plan(staged_root, installed_root, *, updating: bool = False) -> dict:
             return out
         kept = kept_runtime(lib)
         if (kept is not None and kept["backend"] == backend and kept["target"] == target
-                and kept["kept"] == current and current != target):
+                and kept["kept"] == current and (current != target or kept["why"] == NO_CARD)):
             out["note"] = (f"kept the {backend} runtime {current}: this release's {target} did "
                            f"not work here ({kept['why']}); to try it again: "
                            f"{_manual_command(backend)}")
@@ -865,23 +867,23 @@ def replacing_runtime_now(root=None) -> bool:
         return False
 
 
-def _exchange(out: dict, backend: str, sl, runtime_target: Callable) -> dict:
-    """The plan *out* of an install whose build no graphics card of this machine can
-    use, changed to install the *backend* build instead (*sl* is ``localm.setup_llama``,
-    *runtime_target* its ``versions.runtime_target``). Unchanged when the user follows
-    upstream's newest build for *backend*, whose tag is not known here."""
+def _exchange(out: dict, backend: str, sl, runtime_target: Callable) -> bool:
+    """Change the plan *out* of an install whose build no graphics card of this machine
+    can use to install the *backend* build instead (*sl* is ``localm.setup_llama``,
+    *runtime_target* its ``versions.runtime_target``). False, with *out* unchanged, when
+    the user follows upstream's newest build for *backend*, whose tag is not known here."""
     pins = out["pins"]
     target, source = runtime_target(backend, pin=sl.pinned_tag(), tracking=sl.tracks_latest(),
                                     release_tag=release_tag_here(pins, sl),
                                     rocm_build_id=pins["rocm_build"])
     if not target:
-        return out
+        return False
     replaced = out["backend"]
     out.update(reprovision=True, backend=backend, target=target, source=source,
                replaces=replaced, foreign=out["target"],
                note=(f"moves the runtime from {replaced} to {backend}: the {replaced} build "
                      "cannot use a graphics card of this PC"))
-    return out
+    return True
 
 
 def catch_up(root=None, *, repair: bool = False) -> Optional[dict]:

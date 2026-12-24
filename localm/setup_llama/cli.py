@@ -573,11 +573,11 @@ def _keeps_existing_install(target: Path, lib_name: str, backend: str, force: bo
         if replaced:
             console.print(f"[yellow]Not keeping it: the {have} build has no kernels for this "
                           f"GPU. Installing the {replaced} build.[/yellow]")
-        foreign = foreign_build(have) if want == "auto" and not moved and not replaced else ""
-        if foreign and foreign != CARD_AWAY:
-            replaced = foreign
-            console.print(f"[yellow]Not keeping it: the {have} build cannot use a graphics card "
-                          f"of this PC. Installing the {foreign} build.[/yellow]")
+        if want == "auto" and not moved and not replaced:
+            replaced = _fitting_build(have)
+            if replaced:
+                console.print(f"[yellow]Not keeping it: the {have} build cannot use a graphics "
+                              f"card of this PC. Installing the {replaced} build.[/yellow]")
         if not moved and not replaced and (want == "auto" or (have is not None and have == want)):
             # Name the BUILD as well as the backend when it is recorded, so
             # "which llama.cpp is on this box" is answerable without inspecting
@@ -650,6 +650,19 @@ def _keeps_existing_install(target: Path, lib_name: str, backend: str, force: bo
         else:
             console.print(f"[yellow]Replacing {have} build with {want}.[/yellow]")
     return False
+
+
+def _fitting_build(have: Optional[str]) -> str:
+    """The backend that replaces the installed *have* build, which finds no device here
+    and can use no graphics card of this machine (:func:`foreign_build`), when automatic
+    setup picks the same one; else ""."""
+    fitting = foreign_build(have)
+    if not fitting or fitting == CARD_AWAY or fitting != _sl._auto_backend():
+        return ""
+    try:
+        return "" if _sl._native_gpu_loads_ok()[0] else fitting
+    except _sl.LoadTestNotRun:
+        return ""
 
 
 def _prove_own_build() -> None:

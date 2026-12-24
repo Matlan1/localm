@@ -60,6 +60,7 @@ def pc(monkeypatch):
     ("hip", (RTX, UHD), {}, "cuda"),
     ("sycl", (RTX,), {}, "cuda"),
     ("amd-rocm", ("AMD Radeon RX 580",), {}, "vulkan"),
+    ("hip", ("NVIDIA Corporation Device 2c02",), {}, "cuda"),
     ("cuda", (UHD,), {}, "away"),
     ("cuda", ("Intel Arc B390",), {}, "away"),
     ("cuda", ("AMD Radeon 780M Graphics",), {"archs": ["gfx1103"]}, "away"),
@@ -118,8 +119,32 @@ def test_who_follows_the_newest_build_keeps_the_runtime_in_an_update(pc, tmp_pat
     monkeypatch.setattr(sl, "tracks_latest", lambda: True)
     inst = _tree(tmp_path / "inst")
     _provision(inst, "amd-rocm", "b1349-cpu-b11719")
-    update = updater_runtime.plan(_tree(tmp_path / "s"), inst, updating=True)
-    assert update["reprovision"] is False
+    staged = _tree(tmp_path / "s")
+    update = updater_runtime.plan(staged, inst, updating=True)
+    assert (update["backend"], update["away"], "replaces" in update) == ("amd-rocm", True, False)
+    updater_runtime._record_kept(_lib(inst), "amd-rocm", update["current"], update["target"],
+                                 updater_runtime.NO_CARD)
+    assert updater_runtime.plan(staged, inst)["reprovision"] is False
+
+
+@pytest.mark.parametrize("why, again", [(updater_runtime.NO_CARD, False), ("no device", True)])
+def test_a_start_leaves_what_an_update_kept_for_a_card_that_was_away(pc, tmp_path, cfg,  # noqa: F811
+                                                                     monkeypatch, why, again):
+    pc(UHD)
+    inst = _tree(tmp_path / "inst")
+    _provision(inst, "cuda", "b11928")
+    monkeypatch.setattr(updater_runtime, "_is_current", lambda *a, **kw: False)
+    updater_runtime._record_kept(_lib(inst), "cuda", "b11928", "b11928", why)
+    assert updater_runtime.plan(_tree(tmp_path / "s"), inst)["reprovision"] is again
+
+
+def test_no_load_test_is_made_when_the_update_brings_no_runtime(pc, tmp_path, cfg,  # noqa: F811
+                                                                monkeypatch):
+    pc(UHD)
+    inst = _tree(tmp_path / "inst")
+    _provision(inst, "cuda", "b11928")
+    monkeypatch.setattr(updater_runtime, "_runtime_loads", lambda *a: pytest.fail("not asked"))
+    assert update_prepare._runtime_plan(_tree(tmp_path / "s"), inst)["reprovision"] is False
 
 
 @pytest.mark.parametrize("finds_a_device", [True, False])
@@ -198,11 +223,17 @@ def test_a_fitting_build_that_does_not_work_leaves_the_installed_one(prepare):
                             "here (no device)"]
 
 
-@pytest.mark.parametrize("names, archs, kept", [((RTX,), (), False), ((RX,), ("gfx1201",), True),
-                                                ((UHD,), (), True)])
-def test_setup_llama_without_a_backend_exchanges_a_foreign_build(pc, monkeypatch, tmp_path,
-                                                                 capsys, names, archs, kept):
+@pytest.mark.parametrize("names, archs, device, picks, kept", [
+    ((RTX,), (), False, "cuda", False),
+    ((RTX,), (), True, "cuda", True),
+    ((RTX,), (), False, "vulkan", True),
+    ((RX,), ("gfx1201",), False, "amd-rocm", True),
+    ((UHD,), (), False, "sycl", True)])
+def test_setup_llama_without_a_backend_exchanges_a_foreign_build(
+        pc, monkeypatch, tmp_path, capsys, names, archs, device, picks, kept):
     pc(*names, archs=archs)
+    monkeypatch.setattr(sl, "_native_gpu_loads_ok", lambda: (device, ""))
+    monkeypatch.setattr(sl, "_auto_backend", lambda: picks)
     (tmp_path / ".localm-backend").write_text("amd-rocm b1 for=gfx120x", encoding="utf-8")
     (tmp_path / "llama.dll").write_bytes(b"x")
     monkeypatch.setattr(cli, "_refuse_when_net_off", lambda: None)
@@ -220,28 +251,39 @@ AGAIN = "--reinstall-package=torch --reinstall-package=torchvision"
 
 
 @pytest.mark.parametrize("backend, names, caps, installed, replaced", [
-    ("cuda", RTX, [(8, 9)], "rocm7.13.0", True),
-    ("cuda", RTX, [(8, 9)], "cpu", True),
-    ("cuda", RTX, [(12, 0)], "cu126", True),
-    ("sycl", UHD, [], "cu126", True),
-    ("cuda", RTX, [(8, 9)], "cu126", False),
-    ("cuda", RTX, [(8, 9)], "cu128", False),
-    ("cuda", RTX, [(12, 0)], "cu130", False),
-    ("cuda", RTX, [(8, 9)], "", False),
+    ("cuda", [RTX], [(8, 9)], "rocm7.13.0", True),
+    ("cuda", [RTX], [(8, 9)], "cpu", True),
+    ("cuda", [RTX], [(12, 0)], "cu126", True),
+    ("vulkan", [RTX], [(8, 9)], "rocm7.13.0", True),
+    ("sycl", [UHD], [], "cu126", True),
+    ("vulkan", [RX, UHD], [], "rocm7.13.0", False),
+    ("vulkan", [RX, UHD], [], "cpu", False),
+    ("cuda", [RTX, RX], [(8, 9)], "rocm7.13.0", False),
+    ("cuda", [RTX], [(12, 0)], "cu128", False),
+    ("cuda", [RTX], [(12, 0)], "cu132", False),
+    ("cuda", [RTX], [(8, 9)], "cu126", False),
+    ("cuda", [RTX], [(8, 9)], "cu130", False),
+    ("cuda", [RTX], [(8, 9)], "", False),
+    ("cuda", [RTX], [(8, 9)], None, False),
 ])
-def test_setup_replaces_a_pytorch_made_for_another_card(monkeypatch, backend, names, caps,
-                                                        installed, replaced):
+def test_setup_replaces_only_a_pytorch_no_card_here_can_use(monkeypatch, backend, names, caps,
+                                                            installed, replaced):
     monkeypatch.setattr(hwdetect, "_cuda_compute_capabilities", lambda: caps)
-    args = hwdetect.torch_pip_args(backend, _pc(names), installed)
-    assert args.startswith("torch torchvision") and args.endswith(AGAIN) is replaced
+    there = {} if installed is None else {"torch": installed, "torchvision": installed}
+    args = hwdetect.torch_pip_args(backend, _pc(*names), there)
+    assert args.startswith("torch torchvision")
+    assert args.endswith(AGAIN) is replaced and ("--reinstall" in args) is replaced
 
 
 @pytest.mark.parametrize("folder", ["Lib/site-packages", "lib/python3.12/site-packages"])
 def test_the_command_reads_the_environment_it_is_told(monkeypatch, tmp_path, capsys, folder):
     monkeypatch.setattr(hwdetect, "detect", lambda: _pc(RTX))
     monkeypatch.setattr(hwdetect, "_cuda_compute_capabilities", lambda: [])
-    for name in ("torch-2.11.0+rocm7.13.0", "torchvision-0.26.0+cu126"):
+    for name in ("torch-2.11.0+rocm7.13.0", "torchvision-0.26.0", "torchaudio-2.11.0+rocm7.13.0"):
         (tmp_path / folder / f"{name}.dist-info").mkdir(parents=True)
-    assert hwdetect.installed_torch_label(tmp_path) == "rocm7.13.0"
+    assert hwdetect.installed_torch(tmp_path) == {
+        "torch": "rocm7.13.0", "torchvision": "", "torchaudio": "rocm7.13.0"}
     assert hwdetect.main(["torch-args", "cuda", str(tmp_path)]) == 0
-    assert capsys.readouterr().out.strip().endswith(AGAIN)
+    said = capsys.readouterr().out.strip()
+    assert said.startswith("torch torchvision torchaudio ")
+    assert said.endswith(f"{AGAIN} --reinstall-package=torchaudio")

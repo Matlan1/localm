@@ -123,6 +123,7 @@ def foreign_build(backend: Optional[str]) -> str:
         if maker in det.vendors and not (maker == "amd" and _no_amd_build(det)):
             return ""
         if not (any(not hwdetect.in_processor(n) for n in det.gpu_labels)
+                or "nvidia" in det.vendors
                 or ("amd" in det.vendors and hwdetect.amd_card_is_discrete(det))):
             return CARD_AWAY
         best = hwdetect.recommended_install_backend(det)

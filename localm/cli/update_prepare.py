@@ -77,7 +77,7 @@ def _runtime_plan(tree: Path, root: Path) -> dict:
     counts only while the installed runtime finds no device itself."""
     from localm import setup_llama as sl, updater_runtime as ur
     plan = ur.plan(tree, root, updating=True)
-    if not (plan.get("away") or plan.get("foreign")):
+    if not (plan["reprovision"] and (plan.get("away") or plan.get("foreign"))):
         return plan
     installed = plan.get("replaces") or plan["backend"]
     works, _why = ur._runtime_loads(ur.runtime_lib(root), installed, sl)
@@ -118,11 +118,10 @@ def _prepare_runtime(root: Path, update_id: str, plan: dict, out: dict, say: Say
     live = Path(os.path.realpath(ur.runtime_lib(root)))
     folder, backend = live.parent, plan["backend"]
     if plan.get("away") and ur._runtime_loads(live, "cpu", sl)[0]:
-        why = "no graphics card it can use is in this PC now"
-        out["notes"].append(f"kept the {backend} runtime {plan['current']}: {why}. When the "
+        out["notes"].append(f"kept the {backend} runtime {plan['current']}: {ur.NO_CARD}. When the "
                             f"card is back: {ur._manual_command(backend)}")
         out["kept"].append({"backend": backend, "kept": plan["current"] or "",
-                            "target": plan["target"], "why": why})
+                            "target": plan["target"], "why": ur.NO_CARD})
         return None
     why = steps.unsettled(folder, wait_s=steps.SETTLE_WAIT_S)
     if why:
