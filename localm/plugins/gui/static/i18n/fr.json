@@ -3231,7 +3231,7 @@
   "settings.field.ctxAuto.help": "Activé : le contexte maximal dépend de la mémoire graphique et de la mémoire vive libres, revues quand la fenêtre grandit. « Fenêtre de contexte (max) » est alors ignorée.",
   "settings.field.ctxAuto.short": "Adapte la fenêtre de contexte à la mémoire libre.",
   "settings.field.ctxAuto.label": "Adapter le contexte à la mémoire graphique",
-  "settings.field.ctxReserve.help": "Nombre minimal de tokens que contient la fenêtre après un chargement, si le modèle et le maximum le permettent. Les modèles MoE gardent pour cela plus d'experts en mémoire vive. Le Coder en veut 32768.",
+  "settings.field.ctxReserve.help": "Nombre minimal de tokens que contient la fenêtre après un chargement, si le modèle et le maximum le permettent. Les modèles MoE gardent pour cela plus d'experts en mémoire vive. Pour le Coder : 32768.",
   "settings.field.ctxReserve.short": "Chaque modèle garde au moins ce contexte, en tokens.",
   "settings.field.ctxReserve.label": "Fenêtre de contexte (minimum)",
   "settings.field.defaultPlaceholder": "par défaut ({value})",
