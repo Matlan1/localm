@@ -75,10 +75,22 @@ def test_a_host_nobody_knows_has_no_address_and_no_reason(cfg_home, names):
 @pytest.mark.parametrize("private", [False, True])
 @pytest.mark.parametrize("host", ["%31%32%37.0.0.1", "127.0.0.1%2e", "0x7f.0x.0x.1", "0x",
                                   "%31%36%39.254.169.254", "l%6fcalhost", "site.0x", "127.0.0.08"])
-def test_an_address_only_the_browser_would_recognise_is_refused(cfg_home, host, private):
+def test_an_address_only_the_browser_would_recognise_is_refused(cfg_home, monkeypatch, host,
+                                                                private):
     import localm.config as cfg
+
+    def unknown(*args, **kw):
+        raise socket.gaierror(socket.EAI_NONAME, "unknown")
+    monkeypatch.setattr(socket, "getaddrinfo", unknown)
     cfg.save_config({**cfg.load_config(), "net_allow_private": private})
     assert "unusual way to write an address" in netgate.decide(f"http://{host}:81/")
+
+
+@pytest.mark.parametrize("number", ["127.0.0.1", "127.1", "0177.0.0.1", "0x7f000001", "2130706433"])
+@pytest.mark.parametrize("end", ["\u3002", "\uff0e", "\uff61", ".\u00ad", ".\u200b", "\u3002\u200b"])
+def test_a_number_address_with_a_special_last_dot_is_refused(cfg_home, number, end):
+    for url in (f"http://{number}{end}/", f"http://{number}{end}:81/"):
+        assert "non-public address 127.0.0.1" in netgate.decide(url)
 
 
 @pytest.mark.parametrize("host", ["93.184.215.14", "1572394766", "[2606:2800:21f:cb07::1]",

@@ -936,7 +936,8 @@ def test_an_address_that_changes_after_the_check_is_refused_with_its_reason(
     assert _Recorder.seen == []
 
 
-@pytest.mark.parametrize("host", ["127.0.0.1", "%31%32%37.0.0.1", "127.0.0.1%2e", "0x7f.0x.0x.1"])
+@pytest.mark.parametrize("host", ["127.0.0.1", "%31%32%37.0.0.1", "127.0.0.1%2e", "0x7f.0x.0x.1",
+                                  "127.0.0.1.\xad"])
 def test_a_redirect_to_this_computer_is_refused_however_it_is_written(
         browser, origin, monkeypatch, host):
     """The first page has a public name; only its connection leads to the test's server."""

@@ -156,15 +156,16 @@ def automatic_download_allowed() -> bool:
 def _canonical_host(host: str) -> str:
     """*host* lowercased, without a trailing dot, and with a non-ASCII name
     converted to its IDNA A-label form (UTS #46 mapping, the same encoding
-    ``requests`` applies to the host it connects to). An ASCII host is
-    returned unchanged apart from case and the trailing dot. Raises
+    ``requests`` applies to the host it connects to). A dot the mapping leaves
+    at the end (U+3002, or a dot before a soft hyphen) goes too. An ASCII host
+    is returned unchanged apart from case and the trailing dot. Raises
     NetworkPolicyError when a non-ASCII name has no valid A-label form."""
     host = host.lower().rstrip(".")
     if host.isascii():
         return host
     import idna
     try:
-        return idna.encode(host, uts46=True).decode("ascii").lower()
+        return idna.encode(host, uts46=True).decode("ascii").lower().rstrip(".")
     except (idna.IDNAError, UnicodeError) as exc:
         raise NetworkPolicyError(
             f"'{host}' is not a valid internationalised host name; "
