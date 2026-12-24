@@ -847,7 +847,7 @@ function finalLineEl(ev) {
   const { icon, title, details } = finalLine(ev);
   const line = el("div", "feed-final");
   if (icon) line.appendChild(iconEl(icon)).setAttribute("aria-hidden", "true");
-  line.append(el("b", "", title), " ", el("span", "", details), " ");
+  line.append(el("b", "", title), " ", el("span", "", details));
   return line;
 }
 

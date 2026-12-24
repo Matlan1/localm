@@ -1168,10 +1168,19 @@ class _LoopMixin:
             self._run_end, self._broke_off = last
             raise
 
-    def _start_fixing(self, interactive: bool, st) -> Optional[str]:
-        """The first step of :meth:`keep_fixing`: the failing tests run again and the
-        model is told what fails. Returns the answer of a run that ends here (stopped,
-        or nothing fails any more), else None."""
+    def _go_on_from_last_run(self, st, again: bool) -> None:
+        """Keep *st*, what the running task has done so far; with *again* it starts with
+        what the last run did."""
+        for name in ("writes_at_start", "files_text_at_start", "possible_write", "tool_calls_made") if again else ():
+            setattr(st, name, getattr(self._run_state, name))
+        self._run_state = st
+
+    def _start_fixing(self, interactive: bool, st, again: bool = True) -> Optional[str]:
+        """The first step of :meth:`keep_fixing`, none without *again*: the failing tests
+        run again and the model is told what fails. Returns the answer of a run that ends
+        here (stopped, or nothing fails any more), else None."""
+        if not again:
+            return None
         from ..failure_report import failing_ids
         from ..session_tests import SessionRun, keep_fixing_request, tests_feedback, unfinished_feedback
         from ..verify import command_line
@@ -1416,14 +1425,11 @@ class _LoopMixin:
                              unfounded_checked=False,
                              plan_submitted=False, plan_nudges=0,
                              declines_at_start=self._user_declines)
-        if again:
-            for name in ("writes_at_start", "files_text_at_start", "possible_write", "tool_calls_made", "change_owed"):
-                setattr(st, name, getattr(self._run_state, name, getattr(st, name, False)))
-        self._run_state = st
+        self._go_on_from_last_run(st, again)
 
         try:
-            ended = self._start_fixing(interactive, st) if again else None
-            while ended is None and (self._task_turns_left() or self._more_turns(asker)):
+            ended = self._start_fixing(interactive, st, again)
+            while self._goes_on(ended, asker):
                 if self.stop_pending:
                     self._stop_requested = False
                     final_response = self._stopped_text()
@@ -1805,7 +1811,7 @@ class _LoopMixin:
                     break
 
             else:
-                final_response = self._end_at_turn_limit(interactive, st) if ended is None else ended
+                final_response = self._end_at_turn_limit(interactive, st, ended)
 
         except KeyboardInterrupt:
             if interactive and self._messages:
@@ -2673,6 +2679,10 @@ class _LoopMixin:
             return ask_on_terminal
         return self.turn_limit_asker
 
+    def _goes_on(self, ended: Optional[str], asker) -> bool:
+        """Whether the run takes another turn: it has not *ended* and has turns left."""
+        return ended is None and (self._task_turns_left() or self._more_turns(asker))
+
     def _more_turns(self, asker) -> bool:
         """At the turn limit: ask *asker* for more turns. True when the user
         gave the task more turns (the limit is raised, or lifted by an answer
@@ -2705,12 +2715,15 @@ class _LoopMixin:
             print_info(f"({note})")
         return True
 
-    def _end_at_turn_limit(self, interactive: bool, st) -> str:
-        """The final response of a task that stopped at its turn limit: the
+    def _end_at_turn_limit(self, interactive: bool, st, ended: Optional[str] = None) -> str:
+        """*ended* when the run has ended already, else the
+        final response of a task that stopped at its turn limit: the
         model's closing account (``_closing_summary``), then a user stop when
         the user stopped it there, a stop already pending, or else the
         ``[max_turns=N reached]`` failure with how to raise the limit."""
         from ..turn_limit import FOR_PARENT, STOP, raise_hint
+        if ended is not None:
+            return ended
         print_warning = _agent.print_warning
         limit = self._task_turn_cap or 0
         self._break_off(_TURN_LIMIT)
