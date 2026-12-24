@@ -68,7 +68,11 @@ def install(pc, tmp_path, monkeypatch):  # noqa: F811
         (lib / ".localm-backend").write_text(marker, encoding="utf-8")
         det = pc(*names, **kw)
         monkeypatch.setattr(sl, "nvidia_preflight", lambda: SimpleNamespace(
-            present="nvidia" in det.vendors, cuda_line=line, compute_capability=cap))
+            present="nvidia" in det.vendors, cuda_line=line, compute_capability=cap,
+            caps=[tuple(map(int, cap.split(".")))] if cap else [],
+            driver_runs=lambda needs: True))
+        monkeypatch.setattr(hwdetect, "_cuda_compute_capabilities",
+                            lambda: [tuple(map(int, cap.split(".")))] if cap else [])
         return out
     out.set = set_
     return out
@@ -98,8 +102,6 @@ CHIP = {"archs": ["gfx1201"]}
      "Your RTX 4070 is not used: LocaLM was set up for an AMD card and runs on the processor."),
     ("amd-rocm b1 for=gfx120x", (ARC,), {}, None,
      "Your Arc B580 is not used: LocaLM was set up for an AMD card and runs on the processor."),
-    ("cuda b1 for=cuda-12", ("NVIDIA GeForce RTX 5090",), {"cap": "12.0", "line": "cuda-13"}, None,
-     "Your RTX 5090 is not used: LocaLM was set up for another NVIDIA card."),
     ("cuda b1 for=cuda-13", ("NVIDIA GeForce GTX 1080",), {"cap": "6.1"}, None,
      "Your GTX 1080 is not used: LocaLM was set up for another NVIDIA card."),
     ("cpu b1", (RTX,), {}, [], "Your RTX 4070 is not used: LocaLM was set up for the processor."),
@@ -107,7 +109,7 @@ CHIP = {"archs": ["gfx1201"]}
      "Your RTX 4070 is not used: LocaLM was set up for the graphics inside the processor."),
     ("amd-rocm b1 for=gfx103x", (RX, "AMD Radeon RX 6800"), {"archs": ["gfx1201", "gfx1030"]}, None,
      f"Your RX 9070 XT {RX6000}"),
-    ("cuda b1 for=cuda-12", (RTX, "NVIDIA GeForce RTX 5090"), {"cap": "12.0", "line": "cuda-13"},
+    ("cuda b1 for=cuda-13", ("NVIDIA GeForce GTX 1080", "NVIDIA GeForce GTX 1070"), {"cap": "6.1"},
      None, "Your graphics card is not used: LocaLM was set up for another NVIDIA card."),
     ("amd-rocm b1 for=gfx120x", (RTX, RYZEN), {"archs": ["gfx1036"]}, None,
      "Your RTX 4070 is not used: LocaLM was set up for an AMD card and models stop at the first "
@@ -120,6 +122,8 @@ CHIP = {"archs": ["gfx1201"]}
     ("amd-rocm b1 for=gfx110x", (RTX, "AMD Radeon 780M Graphics"), {"archs": ["gfx1103"]}, ["amd"],
      "Your RTX 4070 is not used: LocaLM was set up for an AMD card."),
     # Quiet.
+    ("cuda b1 for=cuda-12", ("NVIDIA GeForce RTX 5090",), {"cap": "12.0", "line": "cuda-13"}, None,
+     ""),
     ("sycl b1", (RTX, UHD), {}, ["nvidia"], ""),
     ("amd-rocm b1 for=gfx110x", (RTX, "AMD Radeon 780M Graphics"), {"archs": ["gfx1103"]}, None, ""),
     ("cuda b1 for=cuda-13", ("NVIDIA GeForce RTX 5090",), {"cap": ""}, None, ""),
@@ -890,7 +894,8 @@ def test_which_cuda_13_builds_run_on(monkeypatch, tmp_path):
     (tmp_path / ".localm-backend").write_text("cuda b1 for=cuda-13", encoding="utf-8")
     for cap, moved in (("7.5", None), ("8.9", None), ("6.1", ("cuda-13", "cuda-12")), ("", None)):
         monkeypatch.setattr(sl, "nvidia_preflight", lambda c=cap: SimpleNamespace(
-            present=True, cuda_line="cuda-12", compute_capability=c))
+            present=True, cuda_line="cuda-12", compute_capability=c,
+            caps=[tuple(map(int, c.split(".")))] if c else [], driver_runs=lambda needs: True))
         assert card_family.moved_card(tmp_path, "cuda") == moved
 
 

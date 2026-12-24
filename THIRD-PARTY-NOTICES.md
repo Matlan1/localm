@@ -103,7 +103,7 @@ NVIDIA's CUDA license terms apply to them. They are downloaded only when the use
 - On Linux from NVIDIA's own PyPI packages: `nvidia-cuda-runtime`, `nvidia-cublas` and their `-cu12` variants, which declare
   `LicenseRef-NVIDIA-Proprietary`. Each package's license file stays beside the libraries as `LICENSE.<package>`, for example
   `LICENSE.nvidia-cublas-cu12`.
-- On Windows, and for llama.cpp on Linux ARM64, from the `cudart` bundle of the upstream llama.cpp or stable-diffusion.cpp release.
+- On Windows, and for llama.cpp on Linux ARM64 and for some cards on Linux x64, from the `cudart` bundle of the upstream llama.cpp or stable-diffusion.cpp release.
   These bundles carry no license file, so localm writes `LICENSE.nvidia-cuda` beside the libraries. It names
   [NVIDIA's CUDA license](https://docs.nvidia.com/cuda/eula/index.html).
 

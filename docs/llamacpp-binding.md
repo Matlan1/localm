@@ -173,7 +173,8 @@ Most builds come from `ggml-org/llama.cpp`. The AMD build for Windows comes from
 builds. Its numbers also exist upstream, for other builds, so always name the project with a number. The numbers in the tables above
 are upstream ones.
 
-The CUDA builds for Linux on x86_64 come from `hybridgroup/llama-cpp-builder` and use the upstream numbers.
+On x86_64 Linux, the CUDA build for the RTX 20, 30 and 40 series comes from `hybridgroup/llama-cpp-builder`, which uses the upstream
+numbers. The one for the other NVIDIA cards comes from upstream.
 
 The pinned builds are `_PINNED_TAG` and `_ROCM_TAG` in `localm/setup_llama/pins.py`.
 

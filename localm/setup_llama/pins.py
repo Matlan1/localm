@@ -293,8 +293,8 @@ _CUDA_LINUX_GLIBC = (2, 38)
 # made with, the GPU chips (compute capability) it has machine code for, and those it has
 # PTX for, which the driver compiles on the user's PC for any chip as new or newer.
 # cuda.pick_cuda_build takes the first one listed that fits. "cuda-13" on Linux x64 is the
-# one of the cuda13 container image. scripts/bump_llama_pin.py reads the chips out of the
-# new files and refuses a table that differs.
+# one of the cuda13 container image. scripts/cuda_builds.py reads chips and glibc out of
+# the files; scripts/bump_llama_pin.py refuses a table that differs.
 _CUDA_BUILDS = {
     ("win32", "x64"): {
         "cuda-12": (_CUDA_TOOLKIT["win"]["cuda-12"], "8.6 8.9", "5.0 6.1 7.0 7.5 8.0 9.0"),

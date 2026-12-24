@@ -649,9 +649,8 @@ def _cuda_setup_dialogue(info: NvidiaInfo, assume_yes: bool, det=None,
     # Driver OK (or capability unknown but a GPU is present): offer the fetch.
     console.print("  [yellow]i[/yellow] Fetching self-contained CUDA runtime bundle. [bold]No Toolkit needed[/bold].")
     if info.pick.compiles:
-        console.print("  [yellow]i[/yellow] The NVIDIA driver finishes this build for your card when "
-                      "it runs for the first time, and again after a driver update. That can take "
-                      "a minute or more.")
+        console.print("  [yellow]i[/yellow] The first start with this card takes longer: the NVIDIA "
+                      "driver prepares the engine for it, and once more after a driver update.")
     _sl._flush_stdin()
     if assume_yes or _sl._confirm("  Download the CUDA build + runtime now?", default=True):
         return "cuda", True, None

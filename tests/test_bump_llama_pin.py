@@ -386,6 +386,7 @@ def tree(bump, tmp_path, monkeypatch):
     monkeypatch.setattr(bump, "fetch_release_assets", lambda tag, opener=None: NEW_DIGESTS)
     monkeypatch.setattr(bump, "derive_mtp_architectures", lambda tag: {"qwen35", "glm4moe"})
     monkeypatch.setattr(bump, "check_pretokenizer_names", lambda tag: None)
+    monkeypatch.setattr(bump, "check_cuda_builds", lambda tag, names: None)
     return setup, api
 
 
