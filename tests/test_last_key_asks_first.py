@@ -2,10 +2,12 @@
 """Removing the last API key while a key is required: with ``last_key`` in the request
 nothing is removed before the person agrees to switch the requirement off as well."""
 
+from pathlib import Path
+
 import pytest
 from fastapi.testclient import TestClient
 
-from localm import auth, scopes
+from localm import auth, model_source_credentials, scopes
 from localm.config import load_config, update_config
 from localm.inference.http_server import LAST_KEY_HEADER, create_app
 
@@ -38,12 +40,47 @@ def test_open_switches_the_setting_off_and_removes_the_key(owner):
     assert load_config()["require_auth"] is False
 
 
+def _held_open(monkeypatch, held):
+    """Make every attempt to delete the file *held* fail, as while another program has it open."""
+    delete = Path.unlink
+
+    def unlink(self, *args, **kwargs):
+        if self == held:
+            raise PermissionError(13, "in use by another program")
+        return delete(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+
+
 def test_a_key_that_cannot_be_deleted_leaves_the_setting_on(owner, monkeypatch):
     update_config(lambda cfg: cfg.update(require_auth=True))
-    monkeypatch.setattr(auth, "clear_api_key", lambda: [{"what": "owner key file", "path": "p", "error": "e"}])
+    _held_open(monkeypatch, auth.key_file())
     r = owner.post(CLEAR, json={"last_key": "open"})
-    assert r.json()["cleared"] is False
+    assert r.json() == {"cleared": False, "warnings": ["the API key file"]}
     assert load_config()["require_auth"] is True
+    assert owner.get("/v1/config").status_code == 200, "the key still works"
+
+
+def _derivation_records_stay(monkeypatch):
+    _held_open(monkeypatch, auth.owner_kdf_file())
+    return "the owner key derivation records"
+
+
+def _saved_keys_stay(_monkeypatch):
+    path = model_source_credentials.credentials_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{ damaged", encoding="utf-8")
+    return "the Claude and OpenAI keys saved by key holders"
+
+
+@pytest.mark.parametrize("leftover", [_derivation_records_stay, _saved_keys_stay])
+def test_a_leftover_that_lets_nobody_in_keeps_the_setting_off(owner, monkeypatch, leftover):
+    update_config(lambda cfg: cfg.update(require_auth=True))
+    what = leftover(monkeypatch)
+    r = owner.post(CLEAR, json={"last_key": "open"})
+    assert r.json() == {"cleared": False, "warnings": [what]}
+    assert not auth.any_key_configured()
+    assert load_config()["require_auth"] is False, "nobody would get in any more"
 
 
 @pytest.mark.parametrize("last_key", ["ask", "open"])
