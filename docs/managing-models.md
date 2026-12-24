@@ -89,7 +89,7 @@ localm config net_allow_model_downloads true
 On the page, use **Find models**. An empty search shows the most downloaded ones. **Types** and **Format** narrow the results.
 
 - For a GGUF repository, press **files**, then **choose** next to the file you want.
-- For a Safetensors repository, press **add full repo**.
+- For a Safetensors repository, press **choose all**.
 
 Both fill in the **Add a model** card. Press **Add** there to start the download.
 
@@ -108,8 +108,8 @@ A mark tells you how a file fits your graphics card. It is an estimate from the 
 |---|---|
 | fits your VRAM (in a terminal `fits`) | The model runs on the graphics card. |
 | tight fit (in a terminal `tight`) | It should fit, with little video memory left. |
-| needs partial CPU offload | It runs, but slower, because the processor does part of the work. |
-| some experts in system RAM | The same for a mixture-of-experts model. It loses less speed. |
+| runs partly on the processor (in a terminal `needs partial CPU offload`) | It runs, but slower, because the processor does part of the work. |
+| partly in system RAM (in a terminal `some experts in system RAM`) | The same for a mixture-of-experts model. It loses less speed. |
 
 A model larger than your video memory and RAM together is read from disk while it runs, which is very slow.
 [Model tuning](model-tuning.md) shows how to run models that do not fit.
@@ -284,7 +284,7 @@ If both files are on your disk in the same folder, LocaLM usually pairs them by 
 localm attach-mmproj MODEL PATH_TO_MMPROJ
 ```
 
-A model that can read pictures has the mark **vision** on the **Models** page.
+A model that can read pictures has the mark **reads images** on the **Models** page.
 
 ## Rerankers
 

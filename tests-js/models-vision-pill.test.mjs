@@ -136,6 +136,6 @@ test("vision-pill detail: the key ABSENT renders no pill AND no negative text", 
   assert.equal(body.querySelector(".cap-badge"), null, "unknown renders no pill");
   assert.ok(!/vision/i.test(body.innerHTML),
     "unknown emits no vision markup or text at all in the modal either");
-  assert.ok(/Aliases/.test(body.textContent),
+  assert.ok(/Other names/.test(body.textContent),
     "the modal itself still renders fully - the pill is purely additive");
 });
