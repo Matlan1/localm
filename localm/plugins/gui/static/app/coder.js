@@ -161,13 +161,15 @@ document.addEventListener("pointerdown", (e) => {
     || (!!before && _lastPress.at - before.at < CARD_HOLD_MS
         && Math.hypot(e.clientX - before.x, e.clientY - before.y) <= SAME_SPOT_PX);
 }, true);
-document.addEventListener("click", (e) => {
-  if (!e.detail || !_strayPress || !e.target.closest) return;
-  const pressed = e.target.closest("button, label, input");
-  if (!pressed || !pressed.closest(".confirm-card .buttons")) return;
-  e.preventDefault();
-  e.stopImmediatePropagation();
-}, true);
+// A stray press does not leave the keyboard on the button either.
+for (const type of ["mousedown", "click"]) {
+  document.addEventListener(type, (e) => {
+    if (!e.detail || !_strayPress || !e.target.closest) return;
+    if (!e.target.closest(".confirm-card .buttons :is(button, .always-allow)")) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  }, true);
+}
 
 /** Scroll a pending card into view. The keyboard goes to the card itself, never
  *  to a button, and only when nothing else on the page has it or with `force`
