@@ -297,13 +297,13 @@ test("a run with a question that waits after its steps does not fold", () => {
   assert.ok(run.open && run.classList.contains("running"));
 });
 
-test("a run folds after its question was answered by a click that left the keyboard on the card", () => {
+test("a run folds after its question was answered with the keyboard on it", () => {
   const a = app();
   const done = a.call("run_shell", { command: "ls" });
-  a.tell({ type: "confirm_request", confirm_id: "q", tool: "run_shell", args: {} });
+  a.tell({ type: "confirm_request", confirm_id: "q", tool: "run_shell", args: {}, call_id: "c1" });
   a.feedEl.querySelector(".confirm-card").focus();
   a.tell({ type: "confirm_resolved", confirm_id: "q", approved: true });
-  assert.ok(a.feedEl.querySelector(".confirm-card.answered").contains(a.w.document.activeElement));
+  assert.equal(a.w.document.activeElement, a.feedEl.querySelector(".step > summary"));
   done();
   a.call("read_file", { path: "a" })();
   a.end();

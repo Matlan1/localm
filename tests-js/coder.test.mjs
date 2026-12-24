@@ -172,10 +172,10 @@ test("CODER-EPISODES: an empty recall renders nothing (silence when irrelevant)"
 });
 
 function _rejectionSequence(window, s) {
-  window.handleCoderEvent(s, { type: "tool_call", tool: "run_shell", args: { command: "rm -rf /" } });
-  window.handleCoderEvent(s, { type: "confirm_request", confirm_id: "c1", tool: "run_shell", args: {} });
+  window.handleCoderEvent(s, { type: "tool_call", tool: "run_shell", args: { command: "rm -rf /" }, call_id: "k" });
+  window.handleCoderEvent(s, { type: "confirm_request", confirm_id: "c1", tool: "run_shell", args: {}, call_id: "k" });
   window.handleCoderEvent(s, { type: "confirm_resolved", confirm_id: "c1", approved: false, timed_out: false });
-  window.handleCoderEvent(s, { type: "tool_result", tool: "run_shell", ok: false, summary: "rejected by user",
+  window.handleCoderEvent(s, { type: "tool_result", tool: "run_shell", call_id: "k", ok: false, summary: "rejected by user",
     outcome: "declined", why: { code: "declined" } });
 }
 
@@ -187,9 +187,7 @@ test("a call the user said no to stays as a step that says so", () => {
   _rejectionSequence(window, s);
 
   assert.equal(feedEl.querySelector(".step > summary").textContent, "Run rm -rf /you said no");
-  const confirmCards = feedEl.querySelectorAll(".confirm-card");
-  assert.equal(confirmCards.length, 1, "the confirm card stays - it is the one useful record");
-  assert.match(confirmCards[0].textContent, /Rejected run_shell/);
+  assert.equal(feedEl.querySelector(".confirm-card, .answer"), null, "the step alone tells of it");
 });
 
 test("an approved call keeps its step with the output", () => {
@@ -197,16 +195,15 @@ test("an approved call keeps its step with the output", () => {
   const feedEl = window.document.createElement("div");
   const s = { info: { id: "z" }, feedEl, liveBody: null, liveText: "",
              pendingCards: [], confirmCards: new Map() };
-  window.handleCoderEvent(s, { type: "tool_call", tool: "run_shell", args: { command: "ls" } });
-  window.handleCoderEvent(s, { type: "confirm_request", confirm_id: "c2", tool: "run_shell", args: {} });
+  window.handleCoderEvent(s, { type: "tool_call", tool: "run_shell", args: { command: "ls" }, call_id: "k" });
+  window.handleCoderEvent(s, { type: "confirm_request", confirm_id: "c2", tool: "run_shell", args: {}, call_id: "k" });
   window.handleCoderEvent(s, { type: "confirm_resolved", confirm_id: "c2", approved: true, timed_out: false });
-  window.handleCoderEvent(s, { type: "tool_result", tool: "run_shell", ok: true, summary: "ok",
+  window.handleCoderEvent(s, { type: "tool_result", tool: "run_shell", call_id: "k", ok: true, summary: "ok",
                               output: "file1.txt\nfile2.txt" });
 
   assert.equal(feedEl.querySelectorAll(".step").length, 1);
   assert.match(feedEl.querySelector(".step .tool-output").textContent, /file1\.txt/);
-  assert.equal(feedEl.querySelectorAll(".confirm-card").length, 1);
-  assert.match(feedEl.querySelector(".confirm-card").textContent, /Approved run_shell/);
+  assert.equal(feedEl.querySelector(".confirm-card, .answer"), null, "the step alone tells of it");
 });
 
 test("a question nobody answered in time leaves a step that says so", () => {
@@ -214,10 +211,10 @@ test("a question nobody answered in time leaves a step that says so", () => {
   const feedEl = window.document.createElement("div");
   const s = { info: { id: "z" }, feedEl, liveBody: null, liveText: "",
              pendingCards: [], confirmCards: new Map() };
-  window.handleCoderEvent(s, { type: "tool_call", tool: "run_shell", args: { command: "ls" } });
-  window.handleCoderEvent(s, { type: "confirm_request", confirm_id: "c3", tool: "run_shell", args: {} });
+  window.handleCoderEvent(s, { type: "tool_call", tool: "run_shell", args: { command: "ls" }, call_id: "k" });
+  window.handleCoderEvent(s, { type: "confirm_request", confirm_id: "c3", tool: "run_shell", args: {}, call_id: "k" });
   window.handleCoderEvent(s, { type: "confirm_resolved", confirm_id: "c3", approved: false, timed_out: true });
-  window.handleCoderEvent(s, { type: "tool_result", tool: "run_shell", ok: false,
+  window.handleCoderEvent(s, { type: "tool_result", tool: "run_shell", call_id: "k", ok: false,
                               summary: "approval timed out", outcome: "not_run", why: { code: "no_answer" } });
 
   assert.equal(feedEl.querySelector(".step > summary").textContent, "Run lsnot run: no answer");
