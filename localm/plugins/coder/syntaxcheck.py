@@ -31,6 +31,7 @@ from typing import Any, Optional
 from localm.config import user_command_env
 from localm.debuglog import logger
 
+from . import languages
 from .toolchains import LanguageContext, PythonJudge, active_context
 
 TOOL_TIMEOUT_S = 10.0
@@ -40,30 +41,12 @@ _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _OWN = f"{sys.version_info[0]}.{sys.version_info[1]}"
 
 # Extension -> (tree-sitter grammar key, language name).
-_GRAMMARS = {
-    ".java": ("java", "java"), ".c": ("c", "c"), ".h": ("c", "c"),
-    ".cpp": ("cpp", "cpp"), ".cc": ("cpp", "cpp"), ".cxx": ("cpp", "cpp"),
-    ".hpp": ("cpp", "cpp"), ".hh": ("cpp", "cpp"), ".hxx": ("cpp", "cpp"),
-    ".cs": ("csharp", "csharp"), ".ts": ("typescript", "typescript"),
-    ".mts": ("typescript", "typescript"), ".cts": ("typescript", "typescript"),
-    ".tsx": ("tsx", "typescript"), ".js": ("javascript", "javascript"),
-    ".mjs": ("javascript", "javascript"), ".cjs": ("javascript", "javascript"),
-    ".jsx": ("javascript", "javascript"), ".go": ("go", "go"), ".rs": ("rust", "rust"),
-    ".py": ("python", "python"),
-    ".kt": ("kotlin", "kotlin"), ".kts": ("kotlin", "kotlin"),
-    ".php": ("php", "php"), ".rb": ("ruby", "ruby"), ".rake": ("ruby", "ruby"),
-    ".gemspec": ("ruby", "ruby"), ".swift": ("swift", "swift"),
-    ".scala": ("scala", "scala"),
-}
+_GRAMMARS = languages.grammars()
 
 # The extensions :func:`other_syntax_note` and the Python checks look at.
 CHECKED_SUFFIXES = frozenset(_GRAMMARS)
 
-_DISPLAY = {"java": "Java", "c": "C", "cpp": "C++", "csharp": "C#",
-            "typescript": "TypeScript", "tsx": "TypeScript (TSX)",
-            "javascript": "JavaScript", "go": "Go", "rust": "Rust", "python": "Python",
-            "kotlin": "Kotlin", "php": "PHP", "ruby": "Ruby", "swift": "Swift",
-            "scala": "Scala"}
+_DISPLAY = languages.grammar_names()
 
 
 # --------------------------------------------------------------------------- #

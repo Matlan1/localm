@@ -545,6 +545,13 @@ def _consolidate(store: MemoryStore, session_text: str, complete: Complete,
     require_writes()
     from localm.debuglog import logger
     now = time.time() if now is None else now
+    if len(store) > N_MAX:
+        store.prune(now=now)
+        counts = _with_eviction_note(counts, store)
+        if counts.get("warning"):
+            logger.warning("memory consolidation: %s", counts["warning"])
+        if counts.get("archive_failed"):
+            return {**counts, "status": "skipped", "reason": "archive"}
     logger.info("memory consolidation: extracting candidate facts from session history (%d chars)...", len(session_text))
     try:
         candidates = extract(gated, session_text, max_candidates=max_candidates)
@@ -624,10 +631,10 @@ def _consolidate(store: MemoryStore, session_text: str, complete: Complete,
 
 def _model_failed(counts: dict, err: ConsolidationModelError) -> dict:
     """The run_consolidation result for a model call that raised: nothing was
-    written."""
+    learned."""
     from localm.debuglog import logger
     logger.warning("memory consolidation: the model call failed (%s); nothing was "
-                   "changed", err)
+                   "learned", err)
     reason = "unreadable_reply" if isinstance(err, ConsolidationReplyError) else "model_failed"
     return {**counts, "status": "error", "reason": reason, "error": str(err)}
 
@@ -763,15 +770,26 @@ def _merge_changeset(fresh: list, working: list, snapshot_ids: set,
     return merged, invalidate
 
 
+#: ``warning`` of a pass that could not bring the store down to its cap.
+ARCHIVE_FAILED_WARNING = (
+    "The memory is over its limit, but nothing was removed: the file for removed "
+    "facts could not be written. Until that works again, LocaLM learns nothing new.")
+
+
 def _with_eviction_note(counts: dict, store: MemoryStore) -> dict:
     """Fold any user-typed facts the last prune evicted (size cap) into the
-    result. They are archived to .forgotten.jsonl and reported here rather than
-    hard-deleted silently. Runs for BOTH the fact-producing and the no-fact prune
-    paths."""
-    evicted_user = getattr(store, "last_evicted_user", [])
-    if evicted_user:
-        counts["evicted_user"] = len(evicted_user)
+    result, added to those of an earlier prune of the same pass. They are archived
+    to .forgotten.jsonl and reported here rather than hard-deleted silently. When
+    the archive could not be written and the store is over the cap, sets
+    ``archive_failed`` and says so in ``warning`` instead. Runs for BOTH the
+    fact-producing and the no-fact prune paths."""
+    evicted = counts.get("evicted_user", 0) + len(store.last_evicted_user)
+    if evicted:
+        counts["evicted_user"] = evicted
         counts["warning"] = (
-            "%d user-typed memory record(s) were evicted at the %d-record cap "
-            "and archived to the forgotten sidecar" % (len(evicted_user), N_MAX))
+            "The memory is full (%d facts): %d of the facts you entered moved to the "
+            "archive of removed facts." % (N_MAX, evicted))
+    if store.last_prune_kept and len(store) > N_MAX:
+        counts["archive_failed"] = True
+        counts["warning"] = ARCHIVE_FAILED_WARNING
     return counts

@@ -5,7 +5,7 @@
 // --- ES module imports ---
 import { pickDirectory, pickFile } from "../app/picker.js";
 import { pluginActive, signOutSession } from "../app/init.js";
-import { $, applyChatBackground, authHeaders, clearImageProxyCache, confirmDanger, confirmDangerAsync, copyTextWithFeedback, el, fileToAvatarDataUri, fileToBackgroundDataUri, openModal, promptText, refreshCsrf, reloadApp, safeAvatarImageSrc, SHELL_TOKEN, showInlineError, streamJob, toast, whileBusy } from "../app/helpers.js";
+import { $, applyChatBackground, authHeaders, clearImageProxyCache, confirmDanger, confirmDangerAsync, copyTextWithFeedback, el, fileToAvatarDataUri, fileToBackgroundDataUri, openModal, pluginEntry, promptText, refreshCsrf, reloadApp, safeAvatarImageSrc, SHELL_TOKEN, showInlineError, streamJob, toast, whileBusy } from "../app/helpers.js";
 import { chat, refreshCtxLimit } from "../app/chat.js";
 import { buildServicesList } from "../app/search-services.js";
 import { onLanguageReload, t, tn, tOr, tOrFirst } from "../app/i18n.js";
@@ -1193,6 +1193,12 @@ export function keyLastUsedLabel(ts) {
   return t("settings.lastUsed.recently");
 }
 
+/** What refuses everyone without a key ("setting" or "environment") when the server did
+ *  not remove a key for being the last one, else "". */
+function lastKeyRefusal(response) {
+  return (response.status === 409 && response.headers && response.headers.get("X-Localm-Last-Key")) || "";
+}
+
 // Settings -> API keys: mint named, scope-limited keys, list them, revoke them.
 // Owner-gated (/v1/keys needs keys:admin); the card hides for a non-owner key.
 export async function refreshKeysPanel() {
@@ -1294,7 +1300,7 @@ export async function refreshKeysPanel() {
         t("settings.keys.revokeConfirmBody"), t("settings.keys.revokeButton"), async () => {
           let d;
           try {
-            d = await fetch(`/v1/keys/${encodeURIComponent(k.id)}`,
+            d = await fetch(`/v1/keys/${encodeURIComponent(k.id)}?last_key=ask`,
                             { method: "DELETE", headers: authHeaders() });
           } catch { toast(t("settings.keys.revokeFailedToast"), true); return; }
           if (d.ok) {
@@ -1306,8 +1312,11 @@ export async function refreshKeysPanel() {
             refreshKeysPanel();
             return;
           }
-          const e = await d.json().catch(() => ({}));
-          toast((typeof e.detail === "string" && e.detail) || t("settings.keys.revokeFailedToast"), true);
+          const demands = lastKeyRefusal(d);
+          const e = demands ? {} : await d.json().catch(() => ({}));
+          toast(demands
+            ? t(demands === "setting" ? "settings.keys.lastKey" : "settings.keys.lastKeyEnvironment")
+            : (typeof e.detail === "string" && e.detail) || t("settings.keys.revokeFailedToast"), true);
         });
     };
     row.appendChild(rm);
@@ -1489,13 +1498,26 @@ export async function refreshOwnerKeyPanel() {
     // server put into protected mode from here could never be taken back out of it
     // from here. This is a real downgrade, so it goes through confirmDanger like
     // the other destructive key actions rather than a bare click.
-    confirmDanger(t("settings.ownerKey.removeConfirmTitle"),
-      t("settings.ownerKey.removeConfirmBody"), t("settings.ownerKey.removeConfirm"), async () => {
+    // *lastKey* "ask" removes nothing when everyone would then be refused; "open" also
+    // switches off the setting that refuses them.
+    const remove = async (lastKey) => {
         let r;
         try {
           r = await fetch("/api/auth/key/clear",
-                          { method: "POST", headers: authHeaders() });
+                          { method: "POST", headers: authHeaders(),
+                            body: JSON.stringify({ last_key: lastKey }) });
         } catch { toast(t("settings.ownerKey.removeFailedToast"), true); return; }
+        const demands = lastKeyRefusal(r);
+        if (demands === "setting") {
+          confirmDanger(t("settings.ownerKey.lastKeyTitle"), t("settings.ownerKey.lastKeyBody"),
+            t("settings.ownerKey.lastKeyConfirm"), () => remove("open"));
+          return;
+        }
+        if (demands) {
+          box.replaceChildren(el("div", "sub", t("settings.ownerKey.lastKeyEnvironment")));
+          box.style.display = "";
+          return;
+        }
         if (!r.ok) {
           const e = await r.json().catch(() => ({}));
           toast(e.detail || t("settings.ownerKey.removeFailedToast"), true);
@@ -1527,7 +1549,10 @@ export async function refreshOwnerKeyPanel() {
         for (const w of out.warnings || []) box.appendChild(el("div", "key-warn", w));
         box.appendChild(el("div", "sub", t("settings.ownerKey.notFullyRemovedBody")));
         box.style.display = "";
-      });
+    };
+    confirmDanger(t("settings.ownerKey.removeConfirmTitle"),
+      t("settings.ownerKey.removeConfirmBody"), t("settings.ownerKey.removeConfirm"),
+      () => remove("ask"));
   };
 
   $("owner-key-roll").onclick = () => {
@@ -2091,21 +2116,6 @@ export async function saveSettingsSection(secId, within) {
   return false;
 }
 
-/** The browser plugin's entry in /api/capabilities ({installed, enabled,
- *  active, ...}), or null when the list does not name it or could not be read.
- *  On null the caller falls back to the engine check, which reports its own
- *  failure. Never throws. */
-async function browserPluginEntry() {
-  try {
-    const r = await fetch("/api/capabilities", { headers: authHeaders() });
-    if (!r.ok) return null;
-    const data = await r.json();
-    return (data.plugins || []).find((p) => p && p.name === "browser") || null;
-  } catch {
-    return null;
-  }
-}
-
 /** The "Browser setup" box under Settings > Server & network: whether the configured
  *  browser engine can start a browser, the one-time download of the bundled
  *  browser when that is what is missing, and a switch to the bundled browser
@@ -2130,7 +2140,7 @@ export function buildBrowserSetupBox() {
   const refresh = async () => {
     if (downloading) return null;
     actions.replaceChildren();
-    const plugin = await browserPluginEntry();
+    const plugin = await pluginEntry("browser");
     if (plugin && !plugin.active) {
       statusLine.textContent = t(plugin.installed
         ? "browser.setup.pluginDisabled" : "browser.setup.pluginMissing");

@@ -146,7 +146,7 @@ class Job:
     id: str = ""
     created: Optional[float] = None
     last_run: Optional[float] = None
-    last_status: Optional[str] = None      # "ok" | "error" | None (never run)
+    last_status: Optional[str] = None      # runner.run_job's status | None (never run)
     last_result_id: Optional[str] = None   # iso-ts stem of the last result file
     # Principal id (keystore hash of the creating key, or None for a tokenless /
     # open-mode creation) that OWNS this job. Per-job routes accept only the owner or

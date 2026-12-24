@@ -70,6 +70,35 @@ class RunEnd:
         return "".join(f"\n\n[{line}]" for line in said)
 
 
+def end_of(agent) -> str:
+    """How the last run of *agent* ended, in the word every surface gives a program:
+    ``finished``, ``tests fail``, ``not finished`` or ``stopped``. A run that changed
+    no file although it had to is ``not finished``."""
+    end = getattr(getattr(agent, "_run_end", None), "end", None)
+    if not isinstance(end, str):
+        return FINISHED if getattr(agent, "last_run_ok", True) else NOT_FINISHED
+    return NOT_FINISHED if end == NO_CHANGE else end
+
+
+def end_in(result: dict, child=None) -> str:
+    """:func:`end_of` for a background sub-agent's recorded *result*; one that names
+    no end goes by its ``ok``, then by the *child* itself. A child that raised did
+    not finish."""
+    if result.get("error"):
+        return NOT_FINISHED
+    return result.get("end") or (
+        end_of(child) if result.get("ok") is None
+        else FINISHED if result["ok"] else NOT_FINISHED)
+
+
+def verdict(end: str) -> str:
+    """What the model that sent off a sub-agent reads about its *end*, followed by
+    the turns it took."""
+    return {FINISHED: "finished in", STOPPED: "was stopped after",
+            TESTS_FAIL: "finished its work, but tests fail, in"}.get(
+                end, "DID NOT COMPLETE its task, stopping after")
+
+
 def decide(facts: Facts) -> RunEnd:
     """The end of a run with *facts*. The first that holds wins: stopped by the
     person, broken off, a red or unfinished test run, a change that is owed; any

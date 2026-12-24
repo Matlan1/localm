@@ -8,6 +8,8 @@ find them there.
 
 from __future__ import annotations
 
+import json
+
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.concurrency import run_in_threadpool
 
@@ -31,7 +33,9 @@ def register(app: FastAPI, ctx) -> None:
         session id). The response body returns the ``csrf`` token (an HMAC of the
         session, NOT a cookie) for the client to send as ``X-CSRF-Token`` on writes.
         401 on a bad key; 400 in open mode (nothing to log into)."""
+        from localm import portmux
         from localm.auth import any_key_configured, key_grant
+        visitor = portmux.visitor_address(request)
         presented = None
         try:
             body = await request.json()
@@ -53,9 +57,9 @@ def register(app: FastAPI, ctx) -> None:
         # (last-used stamping, legacy-row marking), so it runs off the event loop.
         def _record_failed():
             from localm import config, mgmt_events
-            host = request.client.host if request.client else ""
+            from localm.bindhost import is_own_address
             mgmt_events.record("login_failed", home=config.HOME_DIR,
-                               loopback=_is_loopback(host))
+                               loopback=is_own_address(visitor))
 
         if not presented:
             await run_in_threadpool(_record_failed)
@@ -141,6 +145,14 @@ def register(app: FastAPI, ctx) -> None:
 
         Refused with 409 on a server that must hold a key
         (``network_bind_needs_key``) when the clear would leave none.
+
+        The optional JSON body ``{"last_key": ...}`` says what happens when no key
+        is left while ``require_auth`` is on, so that everyone would be refused:
+        "ask" removes nothing and answers 409 with ``LAST_KEY_HEADER``; "open"
+        switches the ``require_auth`` setting off first (on again while a key that
+        could not be removed is left), and answers that same 409 when the environment variable
+        sets it. Without the body the key is removed
+        and ``still_protected`` is "require_auth".
         """
         _, source = _request_token(request)
         if source == "cookie" and not _csrf_ok(request):
@@ -148,12 +160,34 @@ def register(app: FastAPI, ctx) -> None:
                 403,
                 "Missing or invalid CSRF token. Send the session's csrf token "
                 "(from GET /api/session) in the X-CSRF-Token header.")
-        from localm.auth import clear_api_key, removal_leaves_no_key
+        from localm.auth import any_key_configured, clear_api_key, removal_leaves_no_key, require_auth_source
+        from localm.config import ConfigUnreadable, update_config
         if (_hs.network_bind_needs_key(request.app)
                 and removal_leaves_no_key(clear_all=True)):
             raise HTTPException(409, _hs.LAST_KEY_NETWORK_DETAIL)
         from fastapi.concurrency import run_in_threadpool
+        raw = await request.body()
+        try:
+            last_key = json.loads(raw).get("last_key") if raw.strip() else None
+        except (ValueError, RecursionError, AttributeError):
+            raise HTTPException(400, "The body must be a JSON object.") from None
+        if last_key not in (None, "ask", "open"):
+            raise HTTPException(400, "'last_key' must be \"ask\" or \"open\".")
+        demands = None
+        if last_key and removal_leaves_no_key(clear_all=True):
+            demands = await run_in_threadpool(require_auth_source)
+            if demands and (last_key == "ask" or demands == "environment"):
+                raise _hs.last_key_refusal(demands)
+            if demands:
+                try:
+                    await run_in_threadpool(
+                        update_config, lambda cfg: cfg.update(require_auth=False))
+                except ConfigUnreadable as e:
+                    raise HTTPException(409, str(e)) from e
         failed = await run_in_threadpool(clear_api_key)
+        if failed and demands and any_key_configured():
+            await run_in_threadpool(
+                update_config, lambda cfg: cfg.update(require_auth=True))
         # The key that minted every current session is gone; those sessions carry
         # their own ADMIN scope snapshot, so they MUST be revoked or a leftover
         # cookie would keep full access after the key was cleared. Sign out
@@ -187,7 +221,7 @@ def register(app: FastAPI, ctx) -> None:
         if warnings:
             return {"cleared": False, "warnings": warnings}
         _dbg.info("owner API key cleared via /api/auth/key/clear; session invalidated")
-        from localm.auth import any_key_configured, require_auth_enabled
+        from localm.auth import require_auth_enabled
         from localm.config import ConfigReadSlow
         try:
             auth_required = require_auth_enabled()

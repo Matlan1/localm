@@ -423,7 +423,7 @@ def test_load_reconcile_returns_none_for_wrong_shape(tmp_path):
     back to a full build(), never raise and never be trusted."""
     cache = tmp_path / ".cache" / "cache.json"
     cache.parent.mkdir(parents=True)
-    cache.write_text('{"version": 2, "files": []}', encoding="utf-8")
+    cache.write_text('{"version": 99, "files": []}', encoding="utf-8")
     assert ProjectMap.load_cached_and_reconcile(tmp_path, cache) is None
 
 

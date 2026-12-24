@@ -251,8 +251,7 @@
         <div class="card-head"><span class="ic cat-ic cat-green" data-icon="coder"></span>
           <div class="card-head-text"><h2 data-i18n="coder.setup.title">Coder session</h2></div></div>
         <div class="sub" data-i18n="coder.setup.intro">Destructive actions ask for your approval below, unless you enable
-        auto-approve. Runs the localcoder agent against a project directory; it can read,
-        write, and run code.</div>
+        auto-approve. The coder works in one project folder; it can read, write, and run code.</div>
         <label for="setup-cwd" data-i18n="coder.setup.cwdLabel">Project directory</label>
         <div class="row">
           <input type="text" id="setup-cwd" placeholder="path to your project" spellcheck="false" data-i18n-placeholder="coder.setup.cwdPlaceholder">
@@ -1108,7 +1107,7 @@
               <div class="actions">
                 <button class="btn-secondary" id="owner-key-clear" data-i18n="settings.ownerKey.removeButton">Remove the owner key</button>
               </div>
-              <div class="sub" data-i18n="settings.ownerKey.removeHelp">Removing it also deletes every named device key and signs out every browser. This server then returns to open mode, where anyone who can reach it gets full access with no key needed, unless LOCALM_API_KEY is set (it stays protected) or Require an API key is on (everyone is refused until a key is set).</div>
+              <div class="sub" data-i18n="settings.ownerKey.removeHelp">Removing it also deletes every named device key and signs out every browser. This server then returns to open mode, where anyone who can reach it gets full access with no key needed, unless LOCALM_API_KEY is set (it stays protected). While Require an API key is on, LocaLM asks first.</div>
             </section>
 
             <section class="card settings-section" id="keys-card" data-group="security" data-view-item="c:keys-card" data-sec-label="Keys &amp; devices">
@@ -1187,10 +1186,10 @@
             <section class="card settings-section" id="sec-server" data-group="server" data-view-item="c:sec-server" data-sec-label="Server controls">
               <div class="card-head"><span class="ic cat-ic cat-cyan" data-icon="refresh"></span>
                 <div class="card-head-text"><h3 data-i18n="settings.server.title">Server controls</h3></div></div>
-              <div class="sub" data-i18n="settings.server.help">Control this LocaLM server from here instead of force-closing
-              the window (which can crash without a clean unload). The model is unloaded first
-              either way. Restart brings the server back automatically; Shut down stops it (start
-              it again from your launcher or terminal).</div>
+              <div class="sub" data-i18n="settings.server.help">Control this LocaLM server from here instead of force-closing the window (which can
+              crash without a clean unload). The model is unloaded first either way. Restart
+              brings the server back automatically; Shut down stops it (start it again the way you
+              started it before).</div>
               <div class="actions">
                 <button class="btn-secondary" id="server-restart" data-i18n="settings.server.restartButton">Restart server</button>
                 <!-- btn-danger: gui-design.md rule 3 reserves it for destructive
@@ -1204,13 +1203,12 @@
             <section class="card settings-section" id="sec-instances" data-group="server" data-view-item="c:sec-instances" data-sec-label="Other running instances">
               <div class="card-head"><span class="ic cat-ic cat-cyan" data-icon="folder"></span>
                 <div class="card-head-text"><h3 data-i18n="settings.instances.title">Other running instances</h3></div></div>
-              <div class="sub" data-i18n-rich="settings.instances.help">Each <code>localm gui</code>/<code>localm serve</code> you start
-              advertises itself, so other launches can find it instead of double-loading a model.
-              This lists every one running on this machine right now (the server behind this page
-              is not shown here - use Server controls above for that). A server started from a
-              different LocaLM install keeps its own data folder, so it is listed as
-              <b>other install</b> and has to be stopped from that install. A server of another
-              install is found only on localm's usual ports (8642 to 8741, and 11434).</div>
+              <div class="sub" data-i18n-rich="settings.instances.help">Every LocaLM you start advertises itself, so other launches can find it instead of
+              double-loading a model. This lists every one running on this machine right now (the
+              server behind this page is not shown here - use Server controls above for that). A
+              server started from a different LocaLM install keeps its own data folder, so it is
+              listed as <b>other install</b> and has to be stopped from that install. A server of
+              another install is found only on localm's usual ports (8642 to 8741, and 11434).</div>
               <div id="instances-list"></div>
             </section>
 
@@ -1628,11 +1626,10 @@
             <section class="card settings-section" id="sec-diagnostics" data-group="system" data-view-item="c:sec-diagnostics" data-sec-label="Diagnostics">
               <div class="card-head"><span class="ic cat-ic cat-slate" data-icon="check"></span>
                 <div class="card-head-text"><h3 data-i18n="settings.diagnostics.title">Diagnostics</h3></div></div>
-              <div class="sub" data-i18n-rich="settings.diagnostics.help">Run localm's active self-checks - the same ones
-              <code>localm doctor</code> performs in a terminal. They try the things that
-              silently break an install: loading the runtime, spawning the worker process
-              every model load needs, and creating a nested venv. Nothing is installed or
-              changed, and a run takes about half a minute.</div>
+              <div class="sub" data-i18n-rich="settings.diagnostics.help">Run localm's active self-checks. They try the things that silently break an install:
+              loading the runtime, spawning the worker process every model load needs, and
+              creating a nested venv. Nothing is installed or changed, and a run takes about half
+              a minute.</div>
               <div class="actions">
                 <button class="btn-secondary" id="doctor-run" data-i18n="settings.diagnostics.runButton">Run diagnostics</button>
               </div>
@@ -1911,10 +1908,14 @@
     // on a pre-existing controller so a first install does not reload.
     var swHadController = !!navigator.serviceWorker.controller;
     var swRefreshing = false;
+    // The query this page was opened with; app/init.js empties it once it has read it.
+    window.__localmOpenedWith = window.location.search;
     navigator.serviceWorker.addEventListener("controllerchange", function () {
       if (swRefreshing || !swHadController) return;
       swRefreshing = true;
-      window.location.reload();
+      var opened = window.__localmOpenedWith;
+      if (opened && !window.location.search) window.location.replace(window.location.pathname + opened);
+      else window.location.reload();
     });
     window.addEventListener("load", function () {
       navigator.serviceWorker.register("/sw.js")

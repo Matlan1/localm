@@ -73,7 +73,7 @@ def test_consolidation_surfaces_user_eviction(tmp_path, monkeypatch):
 
     res = run_consolidation(s, "User: I have a brand new distinct synthesized fact", complete, now=NOW)
     assert res.get("evicted_user", 0) >= 1
-    assert "warning" in res and "evicted" in res["warning"]
+    assert "facts you entered moved to the archive" in res["warning"]
 
 
 # ------------------------------------------------- GUI bulk PUT: provenance #

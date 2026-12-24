@@ -7,6 +7,8 @@ the result."""
 
 from __future__ import annotations
 
+import sys
+from pathlib import Path
 from unittest.mock import MagicMock
 
 
@@ -306,6 +308,86 @@ def test_a_go_path_runs_what_it_names(tmp_path, monkeypatch):
     assert argv is None and "outside the project folder" in outside.output
     argv, refused = _started(tmp_path, monkeypatch, path="pkg/a.go")
     assert argv is None and not refused.ok and "holds no Go test" in refused.output
+
+
+def _beside(tmp_path):
+    """A Go project with Python tests in the folder above it and in one beside it."""
+    project = tmp_path / "project"
+    for folder in (project / "frontend", project / "shared", tmp_path / "other"):
+        folder.mkdir(parents=True)
+    (project / "go.mod").write_text("module x\n")
+    for file in (tmp_path / "test_above.py", tmp_path / "other" / "test_other.py"):
+        file.write_text("def test_a():\n    assert True\n")
+    (tmp_path / "pytest.ini").write_text("[pytest]\n")
+    return project
+
+
+def _link(link, target):
+    """A folder link: a junction on Windows, which needs no special right."""
+    if sys.platform == "win32":
+        import _winapi
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        link.symlink_to(target)
+
+
+@pytest.mark.parametrize("runner", ["auto", "pytest", "unittest", "cargo", "go", "npm", "yarn", "maven",
+                                    "gradle", "dotnet", "ctest", "meson", "make"])
+def test_no_runner_runs_tests_outside_the_project(tmp_path, monkeypatch, runner):
+    project, looked_up, resolve = _beside(tmp_path), [], Path.resolve
+    monkeypatch.setattr(Path, "resolve", lambda self, *a, **k: looked_up.append(str(self)) or resolve(self, *a, **k))
+    for given in ({"path": ".."}, {"path": "../other"}, {"path": "../test_above.py::test_a"},
+                  {"path": str(tmp_path)}, {"path": "../missing"}, {"path": "../..."},
+                  {"path": "//host.invalid/share/test_a.py"}, {"extra_args": "-x ../other"},
+                  {"extra_args": "-k a ../test_above.py::test_a"}, {"extra_args": "//host.invalid/share"},
+                  {"extra_args": "--tb=short ../other"}, {"extra_args": "--coverage ../other"},
+                  {"extra_args": "--test-dir=../other"}):
+        argv, refused = _started(project, monkeypatch, runner=runner, **given)
+        assert argv is None and not refused.ok, given
+        assert ("is outside the project folder. To run those tests, use run_shell with the test command."
+                in refused.output), (given, refused.output)
+    assert looked_up and not [name for name in looked_up if "host.invalid" in name]
+
+
+def test_what_lies_in_the_project_still_runs(tmp_path, monkeypatch):
+    project = _beside(tmp_path)
+    _link(project / "link", tmp_path / "other")
+    (project / "frontend" / "package.json").write_text('{"scripts": {"test": "jest"}}')
+    (project / "frontend" / "a.test.js").write_text("")
+    (tmp_path / "shared").mkdir()
+    for folder in (project, tmp_path):
+        (folder / "shared" / "b.test.js").write_text("")
+    for given, last in (
+            ({"runner": "pytest", "path": "link"}, ["link"]),
+            ({"runner": "unittest", "path": "link"}, ["discover", "-s", "link"]),
+            ({"runner": "go", "path": "link"}, ["./link/..."]),
+            ({"runner": "pytest", "path": "link/test_other.py::test_a"}, ["link/test_other.py::test_a"]),
+            ({"runner": "pytest", "path": str(project / "shared")}, [str(project / "shared")]),
+            ({"runner": "pytest", "extra_args": "-c ../pytest.ini"}, ["-c", "../pytest.ini"]),
+            ({"runner": "pytest", "extra_args": "--rootdir .."}, ["--rootdir", ".."]),
+            ({"runner": "pytest", "extra_args": "--junitxml=../other"}, ["--junitxml=../other"]),
+            ({"runner": "npm", "path": "frontend/a.test.js", "extra_args": "../shared/b.test.js"},
+             ["a.test.js", "../shared/b.test.js"]),
+            *(({"runner": "npm", "path": name}, [name]) for name in ("src/.*spec", r"\.test\.js$", "/components/"))):
+        argv, result = _started(project, monkeypatch, **given)
+        assert argv is not None and argv[-len(last):] == last, (given, argv, result.output)
+
+
+def test_a_project_opened_through_a_link_runs_its_tests(tmp_path, monkeypatch):
+    project = _beside(tmp_path)
+    for link, target in ((tmp_path / "alias", project), (project / "link", tmp_path / "other")):
+        _link(link, target)
+    alias = tmp_path / "alias"
+    for path in (alias / "shared", alias / "link", project / "link"):
+        assert _started(alias, monkeypatch, runner="pytest", path=str(path))[0][-1] == str(path)
+    assert _started(alias, monkeypatch, runner="go", path=str(alias / "shared"))[0] == ["test", "./shared/..."]
+    assert _started(alias, monkeypatch, runner="pytest", path=str(tmp_path / "other"))[0] is None
+
+
+def test_no_argument_of_a_call_turns_the_check_off():
+    import inspect
+    assert set(inspect.signature(shell.tool_run_tests).parameters) == {
+        "cwd", "runner", "path", "extra_args", "_cancel", "_changed"}
 
 
 def test_a_cargo_path_runs_what_it_names(tmp_path, monkeypatch):

@@ -12,6 +12,7 @@ from typing import Any
 import localm.plugins.coder.cli as _cli
 from ..agent import Agent
 from ..display import print_error, print_info, print_success, print_warning
+from ..testcalls import runs_tests
 from ..verify import (
     command_text,
     inconclusive_reason as _inconclusive_reason,
@@ -98,13 +99,17 @@ def _run_goal_loop(agent: Agent, task: str, until_cmd: str, max_iters: int,
                 f"(exit {code}) after {attempt} iteration(s). Nothing was "
                 "actually checked, so this is reported as unverified rather "
                 "than as a pass or as a code failure to fix.")
-            return False, response
+            return False, agent.goal_missed(
+                response, f"{shown} {_inconclusive_reason(until_cmd, code, did_not_start)} (exit {code})",
+                tests=False)
         if attempt == max_iters:
             print_error(
                 f"Goal NOT met: `{shown}` still failing (exit {code}) after "
                 f"{max_iters} iteration(s). Reporting failure rather than a false "
                 "success.")
-            return False, response
+            tests = runs_tests(shown)
+            return False, agent.goal_missed(
+                response, f"{shown} (exit {code})" if tests else f"{shown} fails (exit {code})", tests)
         print_warning(
             f"Verification failed (exit {code}); fixing and retrying "
             f"({attempt}/{max_iters})...")

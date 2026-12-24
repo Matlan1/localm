@@ -133,7 +133,7 @@ ANNOTATED = frozenset(name for name, (_, _, ann) in CONTRACTS.items()
 # Behavioural promises a client reads out of the description and relies on.
 DESCRIPTION_PROMISES = {
     "pull_model": ("blocks until ready",),
-    "run_coder_task": ("denied", "success=False"),
+    "run_coder_task": ("denied", "success=False", "end=tests fail", "end=not finished"),
     "memory_recall": ("Read-only",),
     "memory_append": ("UNVERIFIED", "never overwrites"),
     "server_activity": ("no server is running", "could not reach it"),

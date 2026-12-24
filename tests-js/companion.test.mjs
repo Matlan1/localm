@@ -45,13 +45,13 @@ test("companionView: no Tailscale -> only the LAN address is listed", () => {
   assert.equal(view.hint, "");
 });
 
-test("companionView: loopback bind shows the -H 0.0.0.0 hint and no address", () => {
+test("companionView: loopback bind names the Bind address setting and no address", () => {
   const { window } = loadAppWithPages({});
   const view = window.companionView(
     { network_bind: false, lan: "", tailscale: "" },
     { protocol: "http:", port: "8642" });
   assert.equal(view.urls.length, 0);
-  assert.match(view.hint, /-H 0\.0\.0\.0/);
+  assert.match(view.hint, /Bind address to 0\.0\.0\.0, then Restart server/);
 });
 
 test("companionView: loopback hint names the GUI path (Bind address + Restart)", () => {
@@ -108,5 +108,5 @@ test("refreshCompanion: loopback bind hides addresses, shows the bind hint", asy
   const hint = window.document.getElementById("companion-hint");
   assert.equal(list.style.display, "none");
   assert.equal(hint.style.display, "block");
-  assert.match(hint.textContent, /-H 0\.0\.0\.0/);
+  assert.match(hint.textContent, /Bind address to 0\.0\.0\.0, then Restart server/);
 });

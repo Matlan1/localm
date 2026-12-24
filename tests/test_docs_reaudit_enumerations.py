@@ -114,11 +114,11 @@ def test_ollama_api_auth_table_names_only_mounted_paths_and_every_constant_path(
 
 
 # --------------------------------------------------------------------------- #
-#  docs/cli.md                                                                 #
+#  docs/coder.md and docs/cli.md                                               #
 # --------------------------------------------------------------------------- #
 
 def _tool_table_rows() -> dict[str, tuple[str, str]]:
-    doc = _text("docs/cli.md")
+    doc = _text("docs/coder.md")
     section = doc[doc.index("### Built-in tools"):]
     section = section[:section.index("\n## ")] if "\n## " in section else section
     rows = {}
@@ -129,12 +129,12 @@ def _tool_table_rows() -> dict[str, tuple[str, str]]:
     return rows
 
 
-def test_cli_md_builtin_tool_table_matches_the_tool_registry():
+def test_coder_md_builtin_tool_table_matches_the_tool_registry():
     from localm.plugins.coder.tools.registry import SAFE_RESTRICTED_TOOLS, TOOL_REGISTRY
 
     rows = _tool_table_rows()
     assert set(rows) == set(TOOL_REGISTRY)
-    assert f"The agent ships {len(TOOL_REGISTRY)} built-in tools" in _collapsed("docs/cli.md")
+    assert f"The agent ships {len(TOOL_REGISTRY)} built-in tools" in _collapsed("docs/coder.md")
     for name, (confirms, restricted) in rows.items():
         tool = TOOL_REGISTRY[name]
         assert (confirms == "yes") == bool(tool.destructive or tool.ask_by_default
@@ -166,8 +166,8 @@ def test_gpu_setup_backend_commands_cover_every_selectable_backend():
     from localm.setup_llama.cli import BACKENDS
 
     doc = _text("docs/gpu-setup.md")
-    block = _between(doc, "## Choosing a backend", "\n| ")
-    documented = set(re.findall(r"setup-llama --backend (\S+)", block))
+    block = _between(doc, "## The builds", "## Choose another build")
+    documented = set(re.findall(r"^\| `([a-z-]+)` \|", block, re.M))
     assert documented == set(BACKENDS) - {"auto"}
 
 

@@ -1,41 +1,30 @@
 # localm-llama-runtime
 
-The native llama.cpp inference binaries, packaged as a wheel so **localm carries
-its own runtime inside its venv** instead of depending on a folder elsewhere on
-disk.
+This small package holds the llama.cpp libraries that LocaLM loads to run GGUF models. It keeps them inside LocaLM's own Python
+environment.
 
-`localm_llama_runtime/lib/` holds `llama.dll` + `ggml-*.dll` (and, for a GPU
-prebuilt, the matched ROCm/CUDA runtime DLLs). Libraries only, never the
-upstream `llama-cli`/`llama-server`/`llama-bench` executables or the RPC
-server daemon - localm loads the runtime in-process and never shells out to
-them, so they are not copied in. These binaries are **never committed** -
-they are large, GPU/platform-specific, and license-encumbered - so the
-directory ships empty.
+In the repository, `localm_llama_runtime/lib/` is empty. The libraries depend on your system and graphics card, so `localm setup-llama`
+puts them there:
 
-## Provisioning
-
-```
-localm setup-llama                         # detect the GPU, download the matching prebuilt
-localm setup-llama --from <build-dir>      # copy from your own llama.cpp build
-localm setup-llama --url <zip-url>         # a different prebuilt
+```bash
+localm setup-llama                       # find the card and download the matching build
+localm setup-llama --from BUILD_DIR      # copy the libraries of your own llama.cpp build
+localm setup-llama --url ARCHIVE_URL     # download a certain build
 ```
 
-`setup-llama` extracts the binaries here and installs this wheel editable, so
-adding or replacing binaries later needs no rebuild - just drop files in `lib/`.
+After that, `lib/` holds `llama.dll` and `ggml-*.dll` on Windows, or the `.so` files on Linux and the `.dylib` files on macOS. A
+GPU build can add the libraries of its vendor. The llama.cpp programs, such as `llama-server`, are not copied.
 
-## How localm finds it
+Never commit these files. They are large, fit only one kind of computer, and have their own licenses.
 
-`localm.inference.backends.llamacpp._loader` resolves the binary directory in
-order: `LLAMA_CPP_LIB` env -> `binary_dir` config -> **this wheel**. No absolute
-path is ever assumed as a default. It also adds the venv's `_rocm_sdk_*/bin`
-directories to the DLL search path, so a build that bundles only `llama.dll` +
-`ggml-*.dll` still finds its ROCm runtime (`amdhip64`, `rocm_kpack`, `rocblas`,
-...) from the `rocm-sdk` wheels already in the venv.
+## Which libraries LocaLM loads
 
-## Where the gfx1030 binaries come from
+LocaLM takes the first of these that contains the library:
 
-The `amd-rocm` backend (what auto-detection picks for an RX 6000 on Windows) is
-the lemonade-sdk gfx103X (RDNA2) Windows ROCm build.
-For a from-source build see `rocm-canary-forge/windows-native`
-(`build_llamacpp_gfx1030.bat`, Ninja + AMD clang-cl, `-DGGML_HIP=ON
--DGPU_TARGETS=gfx1030`, compiled against the venv's rocm-sdk).
+1. The environment variable `LLAMA_CPP_LIB`
+2. The setting `binary_dir`
+3. This package
+
+For AMD it also looks for ROCm libraries in the `rocm-sdk` packages of the environment, and on Linux in `/opt/rocm`.
+
+More: [graphics cards](../docs/gpu-setup.md) and [the llama.cpp binding](https://github.com/Matlan1/localm/blob/master/docs/llamacpp-binding.md).

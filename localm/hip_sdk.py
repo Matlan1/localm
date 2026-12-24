@@ -7,7 +7,7 @@ Also the GPU chips the upstream Linux ``hip`` build carries code for."""
 
 # llama.cpp release tag -> the GPU architectures in libggml-hip.so of its Linux
 # ROCm archive, as localm.setup_llama.card_family.runtime_kernel_targets reads
-# them from the unpacked archive. The one entry is the pinned tag.
+# them from the unpacked archive. The one entry is pins._HIP_LINUX_TAG.
 HIP_LINUX_CHIPS = {
     "b13361": frozenset({
         "gfx908", "gfx90a", "gfx942", "gfx950",

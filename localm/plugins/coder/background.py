@@ -79,6 +79,8 @@ from typing import Any, Callable, Optional
 
 from localm import instances, procs
 
+from .run_end import TESTS_FAIL, end_in, end_of
+
 # The defaults of the coder_background_jobs_per_run and
 # coder_background_jobs_per_server settings: running shell jobs one run (a CLI
 # run or a GUI session, one job owner) may hold, and the whole process may hold.
@@ -828,7 +830,8 @@ class AgentJob(BackgroundJob):
             # run_task RETURNS its failure message rather than raising, so record
             # the child's own verdict.
             outcome = {"summary": text, "turns": getattr(self._child, "turns", 0),
-                       "ok": bool(getattr(self._child, "last_run_ok", True))}
+                       "ok": bool(getattr(self._child, "last_run_ok", True)),
+                       "end": end_of(self._child)}
         except Exception as exc:                      # noqa: BLE001 - recorded
             # Becomes the job's terminal error.
             outcome = {"error": f"{type(exc).__name__}: {exc}"}
@@ -855,6 +858,7 @@ class AgentJob(BackgroundJob):
             "summary": compose(untrusted_span(poll_value.get("summary") or "")),
             "turns": poll_value.get("turns", 0),
             "ok": poll_value.get("ok", True),
+            "end": end_in(poll_value),
         }
         if poll_value.get("error"):
             payload["error"] = poll_value["error"]
@@ -914,7 +918,8 @@ class AgentJob(BackgroundJob):
             error, state = result["error"], "failed"
         # A child that returned its failure (max_turns, circuit breaker) did not
         # complete its task: the job is "failed", with no error text.
-        elif state == "done" and result and result.get("ok") is False:
+        elif (state == "done" and result and result.get("ok") is False
+                and result.get("end") != TESTS_FAIL):
             state = "failed"
         try:
             super()._finish(state, result, error)

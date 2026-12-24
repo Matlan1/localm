@@ -132,6 +132,7 @@ export function reconcileInstanceId(serverInstanceId) {
 // rides the HttpOnly session cookie (opaque session id, auto-sent same-origin)
 // plus a session-DERIVED CSRF token authHeaders() reads from window.__LOCALM_CSRF__
 // (fetched from GET /api/session).
+// The page gets the token at its start, see _firstShellToken in init.js.
 export let SHELL_TOKEN = window.__LOCALM_SHELL_TOKEN__ || "";
 
 // Shell tokens this page sent before the current one.
@@ -239,6 +240,19 @@ export function setBusy(btn, busy) {
   btn.disabled = !!busy;
   if (busy) btn.setAttribute("aria-busy", "true");
   else btn.removeAttribute("aria-busy");
+}
+
+/** The entry of the plugin *name* in /api/capabilities ({installed, enabled, active,
+ *  ...}), or null when the list does not name it or could not be read. Never throws. */
+export async function pluginEntry(name) {
+  try {
+    const r = await fetch("/api/capabilities", { headers: authHeaders() });
+    if (!r.ok) return null;
+    const data = await r.json();
+    return (data.plugins || []).find((p) => p && p.name === name) || null;
+  } catch {
+    return null;
+  }
 }
 
 /** Run the async *work* with *btn* disabled and showing *label*; the button's

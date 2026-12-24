@@ -113,14 +113,14 @@ test("Update now that restarts the server raises the reconnect overlay for the n
 test("Update now that does not restart raises no overlay", async () => {
   const { window: win } = setup({
     "/whoami": () => ok({ instance_id: "old-proc" }),
-    "/api/update/apply": () => ok({ applied: true, restarting: false, klass: "setup", version: "9.9.9" }),
+    "/api/update/apply": () => ok({ applied: true, restarting: false, version: "9.9.9" }),
   });
   let raised = 0;
   win.onServerUnreachable = () => { raised += 1; };
   await win.updateApply();
   await new Promise((r) => setTimeout(r, 1000));
   assert.equal(raised, 0);
-  assert.match(win.document.getElementById("update-status").textContent, /setup\.sh on Linux and macOS/);
+  assert.match(win.document.getElementById("update-status").textContent, /^Updated to 9\.9\.9\./);
 });
 
 test("a LoRA is offered every chat model the attach route accepts by architecture", () => {

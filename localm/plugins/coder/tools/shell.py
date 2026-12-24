@@ -4,12 +4,15 @@ privacy-env hook) and ``run_tests`` (test-runner autodetection)."""
 
 from __future__ import annotations
 
+import os
 import re
 import sys
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Optional, Union
 
+from localm.pathsafe import is_unc_or_device_path
+from .. import languages
 from ..pyenv import find_any_python, find_project_python
 from .base import (
     ToolResult,
@@ -1047,7 +1050,7 @@ def _append_caller_args(cmd: list[str], args: list[str]) -> list[str]:
 
 _PYTHON_PROJECT_FILES = ("pyproject.toml", "setup.py", "setup.cfg", "tox.ini",
                          "pytest.ini", "conftest.py", "Pipfile")
-_PY_SCAN_SKIP = {"node_modules", "venv", "env", "build", "dist", "target", "__pycache__"}
+_PY_SCAN_SKIP = languages.folders("python_files")
 
 
 def _has_py_file(folder: Path, depth: int) -> bool:
@@ -1205,7 +1208,7 @@ def _detect_test(cwd: Path) -> tuple[str, Any]:
     return "none", _no_runner_message(cwd)
 
 
-_JS_TEST_SUFFIXES = (".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx")
+_JS_TEST_SUFFIXES = languages.endings("tests", "js")
 
 
 def _file_language(name: str) -> Optional[str]:
@@ -1371,13 +1374,8 @@ def _unittest_target(cwd: Path, path: str) -> list[str]:
     against the project folder first; a path outside it raises ``ValueError``."""
     if not path or path == ".":
         return ["discover"]
-    root = cwd.resolve()
-    target = (root / path).resolve()
-    try:
-        rel = target.relative_to(root)
-    except ValueError:
-        raise ValueError(
-            f"The test path '{path}' is outside the project folder.") from None
+    rel = Path(_project_path(cwd, path))
+    target = cwd.resolve() / rel
     if rel == Path("."):
         return ["discover"]
     if target.is_file() and target.suffix == ".py":
@@ -1522,14 +1520,40 @@ def _no_test_ran_note(why: str, narrowed: str) -> str:
 _RE_GO_TEST = re.compile(r"^func\s+((?:Test|Example|Fuzz)\w*)\s*\(", re.MULTILINE)
 
 
-def _project_path(cwd: Path, path: str) -> str:
-    """*path* relative to the project folder *cwd* with ``/``, "." for the
-    folder itself. Raises ``ValueError`` for a path outside it."""
-    base = cwd.resolve()
-    try:
-        return (base / path).resolve().relative_to(base).as_posix()
-    except ValueError:
-        raise ValueError(f"The test path '{path}' is outside the project folder.") from None
+def _project_path(cwd: Path, path: str, shown: str = "") -> str:
+    """*path* relative to the project folder *cwd* with ``/``; a link that leads out of it is inside.
+    Raises ``ValueError`` naming *shown* for a path outside it. A network path is not looked up."""
+    base, top = cwd.resolve(), Path(os.path.abspath(cwd))
+    spelled = Path(os.path.abspath(top / path))
+    for target in ((spelled,) if is_unc_or_device_path(path) else ((base / path).resolve(), spelled)):
+        for root in (base, top):
+            if target.is_relative_to(root):
+                return target.relative_to(root).as_posix()
+    raise ValueError(f"The test path '{shown or path}' is outside the project folder. To run "
+                     "those tests, use run_shell with the test command.")
+
+
+# Options of test programs that name settings or a place for results.
+_TEST_SETTINGS = re.compile(
+    r"-[co]|-D.*|--?(?:rootdir|confcutdir|basetemp|config\S*|cov|cov-\S+|coverprofile|coverage[A-Z.]\S*"
+    r"|junit-?xml|log-?file|outputFile|results-directory|settings|ignore\S*|deselect|exclude\S*)")
+
+
+def _check_test_paths(cwd: Path, path: str, extra_args: str) -> None:
+    """Raise ``ValueError`` when *path* or a word of *extra_args*, but none after a settings
+    option, names a file or folder outside the project *cwd* or leads there with ``..``."""
+    def check(folder: Path, word: str) -> None:
+        place = re.sub(r"[/\\]?\.\.\.$", "", word.split("::")[0]) or "."
+        named = os.path.abspath(folder / place)
+        if place.startswith("..") or is_unc_or_device_path(word) or os.path.exists(named):
+            _project_path(cwd, named, word)
+
+    check(cwd, path or ".")
+    part, before = _part_of(cwd, path), ""
+    for word in (extra_args or "").replace("=", " ").split():
+        if not word.startswith("-") and not _TEST_SETTINGS.fullmatch(before):
+            check(part[0] if part else cwd, word)
+        before = word
 
 
 def _go_path_args(cwd: Path, path: str, extra_args: str) -> list[str]:
@@ -1624,11 +1648,19 @@ def tool_run_tests(
     build.gradle or CMakeLists.txt under the root's) runs that module's tests
     from the root build.
     """
+    try:
+        _check_test_paths(cwd, path, extra_args)
+    except ValueError as e:
+        return ToolResult.error(str(e))
+    return _run_tests(cwd, runner, path, extra_args, _cancel, _changed)
+
+
+def _run_tests(cwd: Path, runner: str, path: str, extra_args: str, _cancel, _changed=None) -> ToolResult:
+    """:func:`tool_run_tests` for a *path* and *extra_args* that lie in the project."""
     part = _part_of(cwd, path)
     if part is not None:
         root, rel = part
-        inner = tool_run_tests(root, runner=runner, path=rel, extra_args=extra_args,
-                               _cancel=_cancel)
+        inner = _run_tests(root, runner, rel, extra_args, _cancel)
         folder = root.relative_to(cwd.resolve()).as_posix()
         return replace(inner, output=f"<folder>{folder}/</folder>\n{inner.output}")
     if runner in _BUILD_RUNNERS:
