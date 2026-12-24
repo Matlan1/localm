@@ -7,6 +7,7 @@ confirm prompt, scope resolution, and the per-write project map update. Mixed in
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import itertools
 import json
 import os
@@ -419,6 +420,16 @@ _MAX_CHOICES_PER_REPLY = 8
 _MAX_SETTLED_KEPT = 64
 
 
+def _written_text(args) -> str:
+    """The texts among the arguments of a call that writes a file, without the text it
+    replaces."""
+    if isinstance(args, dict):
+        args = [v for k, v in args.items() if k not in ("old", "old_str", "path")]
+    if isinstance(args, list):
+        return "\n".join(map(_written_text, args))
+    return args if isinstance(args, str) else ""
+
+
 class _ExecutionMixin:
     if TYPE_CHECKING:
         # Set by Agent (core.py), which this class is mixed into.
@@ -448,6 +459,7 @@ class _ExecutionMixin:
         confirm_handler: Any
         may_choose_search: bool
         schedules: Any
+        def _created_files(self) -> list[str]: ...
         _search_lock: Any
         _project_map: Any
         patch_mode: bool
@@ -1378,7 +1390,8 @@ class _ExecutionMixin:
                                    f"({refusal.rule})")
                 return result
             instead = self.schedules and self.schedules.instead_of(
-                call.args.get("command") if isinstance(call.args, dict) else None)
+                call.args.get("command") if isinstance(call.args, dict) else None,
+                self._created_files())
             if instead:
                 self._emit("tool_result", tool=call.name, ok=False,
                            summary="not run: LocaLM schedules jobs itself")
@@ -1831,6 +1844,10 @@ class _ExecutionMixin:
 
         if call.name in _LANGUAGE_NOTE_TOOLS and result.ok:
             result = self._with_language_note(call, result)
+        if self.schedules and result.ok and call.name in _MUTATING_TOOLS - {"run_shell"}:
+            hint = self.schedules.beside_file(_written_text(call.args), self._created_files())
+            if hint:
+                result = dataclasses.replace(result, output=f"{result.output}\n\n{hint}")
         result = self._run_post_tool_hooks(call, result, interactive)
         result = self._track_tool_failure(call, result)
         if self._denied_unconfirmed:

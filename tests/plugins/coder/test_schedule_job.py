@@ -452,3 +452,78 @@ def test_a_job_that_was_set_up_is_the_work_asked_for(proj, when_, second, pushed
     texts = [str(m.get("content", "")) for m in agent._messages if m["role"] == "user"]
     assert any("[nothing written]" in t for t in texts) is pushed
     assert ("no file changed" in result) is pushed and agent.last_run_ok is not pushed
+
+
+_PS1 = "$a = New-ScheduledTaskAction -Execute x\nRegister-ScheduledTask -TaskName T -Action $a\n"
+_CRON = "0 9 * * * cd /srv && ./run.sh\n"
+_TIMER = "[Timer]\nOnCalendar=*-*-* 09:00:00\n"
+_SENDS = "Open the Windows Task Scheduler and create a task there."
+
+
+def _run(proj, wish, replies):
+    """The run of *wish* with the model's *replies* (the last one again and again), the agent
+    and what the model read after each."""
+    agent = _agent(proj, Schedules(), auto_approve=True, max_turns=len(replies) + 3)
+    left = iter(replies)
+    with patch.object(agent, "_call_llm", side_effect=lambda *a, **k: next(left, replies[-1])):
+        result = agent.run_task(wish)
+    return result, agent, "\n".join(str(m.get("content", "")) for m in agent._messages if m["role"] != "assistant")
+
+
+def _write(name, text):
+    return "<tool_call>\n" + json.dumps({"name": "write_file", "args": {"path": name, "content": text}}) + "\n</tool_call>"
+
+
+@pytest.mark.parametrize("wish", [
+    "Every morning at 9, run the tests and write the result to a file. Please set that up.",
+    "Jeden Freitag um 18 Uhr sollen alle TODO-Kommentare in TODO.md gesammelt werden.",
+    "Lance les tests tous les matins à 9 h.", "Ejecuta las pruebas cada día a las 9."])
+@pytest.mark.parametrize("text", [_PS1, _CRON, _TIMER])
+def test_a_file_for_the_systems_scheduler_brings_one_hint(proj, wish, text):
+    _result, agent, read = _run(proj, wish, [_write("a.bat", "echo x\n"), _write("set_up.txt", text),
+                                             _write("again.txt", text), "Done."])
+    assert read.count("Call schedule_job") == 1 and read.count("Not needed then: a.bat, set_up.txt.") == 1
+    assert [(proj / name).read_text(encoding="utf-8") for name in ("set_up.txt", "again.txt")] == [text] * 2
+
+
+@pytest.mark.parametrize("replies, hints", [
+    ([_write("a.bat", "echo x\n"), _SENDS, "Set up."], 1), ([_SENDS, _SENDS], 1), (["All done."], 0)])
+def test_an_answer_that_sends_the_user_to_the_systems_scheduler_brings_one_hint(proj, replies, hints):
+    _result, _agent_, read = _run(proj, "Jeden Freitag um 18 Uhr die TODO-Kommentare sammeln.", replies)
+    assert read.count("[not scheduled] Nothing is set up yet.") == hints
+
+
+@pytest.mark.parametrize("wish, name, text", [
+    ("Write a script that registers a Windows scheduled task for the tests every morning.", "set_up.ps1", _PS1),
+    ("Put a cron line into cron.txt that runs run.sh every day at 9.", "cron.txt", _CRON),
+    ("Write a systemd timer that runs the tests every morning at 9.", "tests.timer", _TIMER)])
+def test_who_asks_for_the_systems_scheduler_gets_it(proj, monkeypatch, wish, name, text):
+    from localm.plugins.coder.tools import TOOL_REGISTRY, ToolResult
+    ran = []
+    monkeypatch.setattr(TOOL_REGISTRY["run_shell"], "fn",
+                        lambda cwd, command, **_kw: ran.append(command) or ToolResult.success("ran"))
+    shell = {"name": "run_shell", "args": {"command": "schtasks /create /tn T /tr x /sc daily"}}
+    result, _agent_, read = _run(proj, wish, [
+        _write(name, text), "<tool_call>\n" + json.dumps(shell) + "\n</tool_call>",
+        "Done: start it with the Task Scheduler, crontab or systemctl."])
+    assert "schedule_job" not in read and "Done: start it" in result
+    assert (proj / name).read_text(encoding="utf-8") == text and len(ran) == 1
+
+
+@pytest.mark.parametrize("wish", [
+    "Explain what a cron line is.", "Every morning the build fails, why?", "How do I run the tests every day?"])
+def test_an_explanation_stays_one(proj, wish):
+    result, _agent_, read = _run(proj, wish, [_SENDS])
+    assert "schedule_job" not in read and _SENDS in result
+
+
+def test_a_new_task_and_a_job_count(proj):
+    schedules = Schedules()
+    schedules.new_task("Run the tests every day.", ["old.txt"])
+    said = schedules.after_answer(_SENDS, ["old.txt", "b.ps1"])
+    assert "Not needed then: b.ps1." in said and schedules.after_answer(_SENDS) is None
+    schedules.new_task("Run the tests every day.")
+    schedules.set_up.append("Run the tests")
+    assert schedules.after_answer(_SENDS) is None and schedules.beside_file(_PS1) is None
+    schedules.new_task("Now the docs, every Friday.")
+    assert schedules.after_answer(_SENDS)

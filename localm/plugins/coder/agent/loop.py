@@ -884,6 +884,8 @@ class _LoopMixin:
 
         def changed_files(self) -> list[dict]: ...
         def created_and_deleted_files(self) -> list[str]: ...
+        def _created_files(self) -> list[str]: ...
+        schedules: Any
 
         def _call_llm(self, messages: list[dict], interactive: bool) -> str: ...
         def _is_context_overflow(self, error: Exception) -> bool: ...
@@ -1265,6 +1267,8 @@ class _LoopMixin:
         asker = self._turn_limit_asker_for(interactive)
         self.checks_unanswered = False
         budget_escalated = False           # uncertainty escalation fires at most once per task
+        if getattr(self, "schedules", None) is not None:
+            self.schedules.new_task(getattr(self, "_last_user_request", ""), self._created_files())
         # Per-task one-shot flags for the no-tool-calls handler: self-verification
         # and pre-done review fire once each, repair re-prompts are capped. Held on
         # a namespace so the helper can persist them across turns. The verify_*
@@ -3026,8 +3030,10 @@ class _LoopMixin:
     def _unfinished_work_gate(self, response, request, interactive, st):
         """Hold back a final answer that leaves the requested work undone.
 
-        Three cases:
+        Four cases:
 
+        * the request asks for something regular, no job was set up, and the reply sends
+          the user to the system's own scheduler: the agent is told once which tool does it;
         * in a run nobody answers, a short question while a change is still owed:
           the agent is told once to find out for itself, and a second question
           stands as the answer;
@@ -3044,6 +3050,16 @@ class _LoopMixin:
         the final answer when the run ends with the case still open (it is then
         reported as not finished), or ``""``."""
         turns_left = self._task_turns_left() and not self.plan_mode
+        hint = (self.schedules.after_answer(response, self._created_files())
+                if turns_left and getattr(self, "schedules", None) is not None
+                and not _is_question(request) else None)
+        if hint:
+            self._audit.notice("system_scheduler_named",
+                               "the answer sends the user to the system's scheduler")
+            self._add_assistant(response)
+            self._add_user(hint)
+            self._emit("info", text="LocaLM schedules jobs itself - asking the agent to set one up")
+            return (False, "")
         if (self._change_still_owed(request, st) and _asks_a_question(response)
                 and turns_left and not interactive and self.confirm_handler is None
                 and not st.question_answered):

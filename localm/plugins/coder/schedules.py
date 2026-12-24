@@ -42,6 +42,31 @@ _SYSTEMS_SCHEDULER = re.compile(
     r"|(?:powershell|pwsh)\b(?!.*Get-Help).*\bRegister-ScheduledTask\s+-)")
 
 
+# The same in the text of a file, a cron line or a systemd timer included.
+_SCHEDULING_FILE = re.compile(
+    r"(?im)Register-ScheduledTask\b|\bschtasks(?:\.exe)?\b.*/create\b|\bcrontab\b|^OnCalendar\s*="
+    r"|StartCalendarInterval|^(?=[^\n]*\*)[\d*/,-]+(?:[ \t]+[\d*/,-]+){4}[ \t]+\S")
+# The system's schedulers by name, in the page's four languages.
+_SCHEDULER_NAMES = re.compile(
+    r"(?i)schtasks|\bcron(?:tab|jobs?|s)?\b|ScheduledTask|task scheduler|task-?planer|aufgabenplanung"
+    r"|planificateur de t|programador de tareas|windows[ -](?:scheduled )?(?:tasks?|aufgaben?)\b"
+    r"|regist\w+ (?:an? )?(?:new )?scheduled task|systemd[ -]timer|\.timer\b|OnCalendar|launchd")
+# Words that say something is to happen again and again, in the same languages.
+_AGAIN = re.compile(
+    r"(?i)\b(?:(?:every|each) (?:\w+ )?(?:minute|hour|day|night|morning|afternoon|evening|week|month"
+    r"|(?:mon|tues|wednes|thurs|fri|satur|sun)day)s?|daily|hourly|nightly|weekly|monthly|(?:on )?weekdays"
+    r"|jede[nrsm]? (?:\w+ )?(?:minute|stunde|tag|nacht|morgen|nachmittag|abend|woche|monat|\w+tag|mittwoch)"
+    r"|alle (?:\w+ )?(?:minuten|stunden|tage|wochen|monate)|täglich|stündlich|wöchentlich|monatlich|werktags"
+    r"|chaque (?:minute|heure|jour|nuit|matin|soir|semaine|mois|\w+di|dimanche)"
+    r"|tou(?:s|tes) les (?:\w+ )?(?:minutes|heures|jours|nuits|matins|soirs|semaines|mois|\w+dis|dimanches)"
+    r"|quotidien\w*|mensuel\w*|cada (?:\w+ )?(?:minutos?|horas?|días?|noche|mañana|tarde|semanas?|mes|meses"
+    r"|lunes|martes|miércoles|jueves|viernes|sábado|domingo)"
+    r"|tod[oa]s l[oa]s (?:horas|días|noches|mañanas|tardes|semanas|meses|lunes|martes|miércoles|jueves"
+    r"|viernes|sábados|domingos)|diariamente|mensualmente)\b")
+_HINT = ("LocaLM does regular work itself. Call schedule_job with when, and with the whole task in "
+         "words: a coder does it each time, so it needs no script. The user sees it on a card. ")
+
+
 class Refused(ValueError):
     """Why nothing was set up, in words for the model."""
 
@@ -245,8 +270,8 @@ class Schedules:
         self.to_ask: list = []
         self.show = show or self.to_ask.append
         self._made: list[str] = []
-        self._told = False
         self.set_up: list[str] = []
+        self.new_task("")
         self._unsaved: dict = {}
         self._lock = threading.RLock()
 
@@ -329,15 +354,47 @@ class Schedules:
             logger.warning("coder: a scheduled job that was replaced could not be "
                            "removed: %s", e)
 
-    def instead_of(self, command) -> Optional[str]:
-        """What to do instead of *command* when it uses the system's own scheduler, once
-        for this session; else None."""
-        if self._told or not isinstance(command, str) or not _SYSTEMS_SCHEDULER.search(command):
+    def new_task(self, request: str, created=()) -> None:
+        """A task with the user's words *request* begins; *created* are the files the
+        session created before it. Hints for it are given once."""
+        self._told = False
+        self._request, self._before = request or "", frozenset(created)
+        self._set_up_before = len(self.set_up)
+
+    def _hint(self, found, created) -> Optional[str]:
+        """The hint to use schedule_job, once for a task and never when the user named the
+        system's scheduler. *created* are the files the session created so far."""
+        if self._told or not found or _SCHEDULER_NAMES.search(self._request):
             return None
         self._told = True
-        return ("Not run: LocaLM does regular work itself. Call schedule_job with what to do "
-                "each time and when; the user sees it on a card. Only if the user asked for the "
-                "system's own scheduler, run this command again.")
+        made = sorted(set(created) - self._before)
+        return _HINT + (f"Not needed then: {', '.join(made)}. Delete what you wrote only for this. "
+                        if made else "")
+
+    def _wished(self) -> bool:
+        """Whether this task asks for something regular and has no job yet."""
+        return bool(_AGAIN.search(self._request)) and len(self.set_up) == self._set_up_before
+
+    def instead_of(self, command, created=()) -> Optional[str]:
+        """What the model reads before *command* sets something up with the system's own
+        scheduler, or None. The same command given again runs the ordinary way."""
+        hint = self._hint(isinstance(command, str) and _SYSTEMS_SCHEDULER.search(command), created)
+        return hint and ("Not run yet: " + hint + "Only if the user asked for the system's own "
+                         "scheduler, run this command again.")
+
+    def beside_file(self, text: str, created=()) -> Optional[str]:
+        """What the model reads after it wrote *text*, which sets something up with the
+        system's own scheduler, into a file, or None."""
+        hint = self._hint(self._wished() and _SCHEDULING_FILE.search(text), created)
+        return hint and ("[hint] The file is written. " + hint + "Only if the user asked for the "
+                         "system's own scheduler, go on as you were.")
+
+    def after_answer(self, text: str, created=()) -> Optional[str]:
+        """What the model reads after an answer that sends the user to the system's own
+        scheduler, or None."""
+        hint = self._hint(self._wished() and _SCHEDULER_NAMES.search(text), created)
+        return hint and ("[not scheduled] Nothing is set up yet. " + hint + "Only if the user asked "
+                         "for the system's own scheduler, give your answer again.")
 
     def get(self, job_id: str) -> Optional[dict]:
         """:func:`facts` of a job of this session, or None when it is gone."""
