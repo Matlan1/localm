@@ -23,7 +23,7 @@ async function page(lang = "en", may = ALL, network_bind = false) {
   const { window } = loadApp();
   window.fetch = (url) => Promise.resolve({ ok: true, status: 200, text: async () => "",
     json: async () => LANGS[(/i18n\/(\w+)\.json/.exec(String(url)) || [])[1]] || {} });
-  await runScript(window, `window.__p = { applyLanguage, checkText, jobStatusWord, keepReason, pageText, reasonText, REMEDIES, setRights, toast, showInlineError,
+  await runScript(window, `window.__p = { applyLanguage, checkText, jobStatusWord, keepReason, pageText, failureText, REMEDIES, setRights, toast, showInlineError,
     streamJob, pageInferenceError, t };`);
   if (lang !== "en") await window.__p.applyLanguage(lang);
   window.__p.setRights({ may, network_bind });
@@ -87,13 +87,13 @@ for (const lang of Object.keys(LANGS)) {
     for (const { to, says } of p.REMEDIES.reasons) {
       for (const reason of says) {
         const written = reason.replace(/\{(\w+)\}/g, (_w, gap) => ({ ...SAMPLE, tag: "b10355", why: "[Errno 1] z", path: "D:\\a b\\c" })[gap]);
-        const said = p.reasonText([`${written}: pip exited 1`, "[WinError 5] x"]);
+        const said = p.failureText([`${written}: pip exited 1`, "[WinError 5] x"]);
         assert.ok(!said.includes(written) && !/[{}]|undefined/.test(said), `${to}: ${said}`);
         assert.ok(said.endsWith(": pip exited 1. [WinError 5] x."), said);
       }
     }
-    assert.equal(p.reasonText(["pip exited 1"]), p.t("why.other", { any: "pip exited 1." }));
-    assert.equal(p.reasonText([]), "");
+    assert.equal(p.failureText(["pip exited 1"]), p.t("why.other", { any: "pip exited 1." }));
+    assert.equal(p.failureText([]), "");
     for (const word of ["failed", "cancelled"]) assert.equal(p.jobStatusWord(word), p.t(`jobLog.status.${word}`));
   });
 }
@@ -116,13 +116,13 @@ test("the reason of a failed runtime begins at the failure, not at the lines bef
   const tail = [];
   for (const line of BUILD_MISSING) p.keepReason(tail, line);
   assert.deepEqual(tail, BUILD_MISSING.slice(-3));
-  const said = p.reasonText(tail), [first, gone] = [p.t("why.notInstalled"), p.t("why.noFile", { any: "https://a.b/x.zip" })].map((s) => s.replace(/\.$/, ""));
+  const said = p.failureText(tail), [first, gone] = [p.t("why.notInstalled"), p.t("why.noFile", { any: "https://a.b/x.zip" })].map((s) => s.replace(/\.$/, ""));
   assert.ok(said.startsWith(`${first}: ${gone}: ${p.t("why.noSuchBuild")}`), said);
   assert.ok(said.endsWith(p.t("why.pinBack")) && !/--|localm |HTTP/.test(said), said);
   const network = p.t("remedy.runtimeNetwork", { backend: "vulkan" });
   assert.ok(!said.includes(network), "the server answered, so the network is not to blame");
   const blocked = "Provisioning vulkan failed: the server, or a proxy on the way, refused the download of https://a.b/x.zip (HTTP 403: Forbidden): access is denied, which a corporate network filter often causes, so retrying will not help until that changes.";
-  assert.ok(p.reasonText([blocked, BUILD_MISSING.at(-2)]).endsWith(network));
+  assert.ok(p.failureText([blocked, BUILD_MISSING.at(-2)]).endsWith(network));
   for (const line of BUILD_MISSING) assert.ok(!/--[a-z]/.test(p.pageText(line)), p.pageText(line));
 });
 

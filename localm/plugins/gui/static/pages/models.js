@@ -15,7 +15,7 @@ import { fitTable } from "../app/table-fit.js";
 import { refreshModels, scanMarkShown, setScanMarkSettings, showKeyGate, switchModel, toastLoadFailure, toastLoadResult } from "../app/models-sidebar.js";
 import { deleteInterrupted, findInterrupted, interruptedState, loadInterrupted, onInterruptedChange, renderInterrupted, setResumeHandler, startResume } from "../app/interrupted-pulls.js";
 import { PLAIN_RELOAD_KEYS, backendOverrideNote, caps, capsLoaded, refreshBackendInfo, refreshPerfEstimate, reloadWithToasts } from "../app/settings-perf.js";
-import { pageText, reasonText } from "../app/remedies.js";
+import { pageText, failureText } from "../app/remedies.js";
 
 /* ================================================================ */
 /*  Models page                                                      */
@@ -3644,7 +3644,7 @@ export async function runtimeProvision(backend, tag, rollback) {
   if (out) {
     out.textContent = ok
       ? (rollback ? t("settings.runtime.rolledBack") : t("settings.runtime.provisioned"))
-      : (reasonText(tail) || t("settings.runtime.didNotFinish"));
+      : (failureText(tail) || t("settings.runtime.didNotFinish"));
   }
   setBusy(btn, false);
   setBusy(rbBtn, false);

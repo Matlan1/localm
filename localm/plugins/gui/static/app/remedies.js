@@ -741,7 +741,7 @@ export function isProgress(line) {
  *  them, as one text in the page's language. What comes from outside (Windows, GitHub, pip) stays
  *  as it is; a sentence of the page stands before a text that has no words here at all. The advice
  *  for a blocked network is left out when the server answered with something else than a refusal. */
-export function reasonText(output) {
+export function failureText(output) {
   const answered = output.some((line) => /HTTP (?!40[137]|451)\d{3}\b/.test(line));
   const lines = output.filter((line) => !answered || !line.startsWith("If your network blocks"));
   const text = lines.map((line) => _swap(pageText(line), _REASONS).trim()).filter(Boolean)
