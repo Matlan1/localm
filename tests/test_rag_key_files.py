@@ -590,6 +590,18 @@ class TestLocalmsOwnFiles:
         assert "OWNSECRET sessions" not in str(coll.open_view().query("printer", k=20))
         assert "a project" in str(coll.open_view().query("printer", k=20))
 
+    def test_one_an_older_version_indexed_is_only_the_owners(self, coll, docs, home):
+        coll.add_paths([docs, home / "sessions.json"])
+        meta = coll.dir / "meta.json"
+        data = json.loads(meta.read_text(encoding="utf-8"))
+        marked = [d for d in data["docs"].values() if d.pop("key_file", None)]
+        assert len(marked) == 1
+        meta.write_text(json.dumps(data), encoding="utf-8")
+        old = Collection("kb", base=coll.dir.parent)
+        assert "OWNSECRET sessions" in str(old.query("printer", k=20))
+        found = str(old.open_view().query("printer", k=20))
+        assert "OWNSECRET sessions" not in found and "a project" in found
+
     def test_another_key_gets_none(self, coll, docs, home, other):
         coll.add_paths([docs], policy=other)
         assert not [n for n in self.OWN if f"OWNSECRET {n}" in _text(coll)]
