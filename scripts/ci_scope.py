@@ -79,7 +79,7 @@ JOBS: dict[str, Job] = {
     "gui-tests": Job(
         "GUI tests (jsdom, {os})", "GUI tests (jsdom)",
         re.compile(r"localm/plugins/gui/static/|localm/plugins/builtin/[^/]+/static/"
-                   r"|localm/plugins/builtin/[^/]+/[^/]+\.(toml|json)$|localm/settings_schema\.py$"
+                   r"|localm/plugins/builtin/[^/]+/[^/]+\.(toml|json)$|localm/(card_fit|settings_schema)\.py$"
                    r"|tests-js/|package\.json|package-lock\.json|\.github/workflows/ci\.yml|scripts/ci_scope\.py"),
         systems=(WINDOWS, LINUX), linux_files=re.compile(r"CHANGELOG\.md$"),
         also=re.compile(r"tools/bugreport-proxy/"), labelled=True),

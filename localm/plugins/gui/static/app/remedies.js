@@ -15,7 +15,8 @@ import { hasKey, t } from "./i18n.js";
  *  needs (see setRights); `key` is a setting and `group` its place in Settings.
  *  A gap in braces takes only what GAPS allows, a space any run of white space.
  *  `starts` are the sentences in front of an ending that always say the same, as
- *  they stand once the endings are replaced. The object is plain JSON. */
+ *  they stand once the endings are replaced; `checks` are the lines of the self-checks
+ *  and of the model scan. The object is plain JSON. */
 export const REMEDIES = {
   "gaps": {
     "backend": "(?:amd-rocm|vulkan|cuda|hip|sycl|metal|cpu|auto)",
@@ -27,13 +28,16 @@ export const REMEDIES = {
     "any": "[^\\n]{1,300}?",
     "count": "\\d+",
     "key": "[a-z][a-z0-9_]*",
+    "why": "[^\\n]{0,300}?",
     "rest": "[^\\n]{1,300}?"
   },
   "list": [
     { "to": "remedy.runtimeChoose", "may": "settings", "says": [
       "Re-provision a backend that fits: localm setup-llama --backend vulkan --force (any GPU, no vendor toolkit) localm setup-llama --backend cpu --force (no GPU) localm setup-llama --backend cuda --force (NVIDIA) localm setup-llama --backend amd-rocm --force (AMD gfx103X, Windows)"] },
     { "to": "remedy.runtimeBackend", "may": "settings", "says": [
-      "Install the runtime for your card with: localm setup-llama --backend {backend} --force"] },
+      "Install the runtime for your card with: localm setup-llama --backend {backend} --force",
+      "Retry with localm setup-llama --backend {backend} --force",
+      "localm setup-llama --backend {backend} --force"] },
     { "to": "remedy.newestBuild", "may": "settings", "says": [
       "; update localm for a newer runtime, or try upstream's newest release with localm setup-llama --tag {tag} (which localm has not tested)"] },
     { "to": "remedy.runtimeInstall", "may": "settings", "says": [
@@ -53,6 +57,7 @@ export const REMEDIES = {
       "Run 'localm setup-llama --force' to install one that has {any}, or leave {any} out"] },
     { "to": "remedy.runtimeReinstall", "may": "settings", "says": [
       "Repair it with: localm setup-llama --force",
+      "localm setup-llama --force",
       "Install it again: localm setup-llama",
       "Fix it by re-provisioning a matching prebuilt: localm setup-llama --force or point LLAMA_CPP_LIB at a compatible build",
       "Run 'localm setup-llama --force' to reprovision the GPU runtime and restore GPU-accelerated embedding",
@@ -74,16 +79,18 @@ export const REMEDIES = {
       " - pull it whole with: localm pull {spec}",
       "download it with 'localm pull {spec} --type {any}'",
       "Download it with 'localm pull {spec}{any}'",
-      "Pull a GGUF model whose projector has an audio encoder, for example `localm pull {spec}`",
-      "Pull one, for example 'localm pull {spec}'",
       "Or pull a model that hears audio, for example 'localm pull {spec}', and this route will use it"] },
+    { "to": "remedy.addAbleExample", "may": "models", "says": [
+      "Pull a GGUF model whose projector has an audio encoder, for example `localm pull {spec}`",
+      "Pull one, for example 'localm pull {spec}'"] },
     { "to": "remedy.addImageModel", "may": "models", "says": [
       "Download the recommended one ({any}) with 'localm pull {spec} --type diffusion-unet --sha256 {any}', or set Settings > Media > Image > Native model to a model you have"] },
+    { "to": "remedy.addAbleModel", "may": "models", "says": [
+      " - pull a vision-capable GGUF model with its projector, e.g. `localm pull <repo> --mmproj <repo>:<file>`. Or install the HuggingFace stack (see docs/gpu-setup.md) and load a vision-capable model (Gemma 3 vision / Qwen2.5-VL) instead",
+      " - pull a vision-capable HuggingFace model such as a Gemma 3 vision or Qwen2.5-VL checkpoint (`localm pull <repo>`), then run it with --image"] },
     { "to": "remedy.addAnyModel", "may": "models", "says": [
       "Re-run 'localm pull' to download all parts",
       "Use 'localm pull' to add a new model",
-      " - pull a vision-capable GGUF model with its projector, e.g. `localm pull <repo> --mmproj <repo>:<file>`. Or install the HuggingFace stack (see docs/gpu-setup.md) and load a vision-capable model (Gemma 3 vision / Qwen2.5-VL) instead",
-      " - pull a vision-capable HuggingFace model such as a Gemma 3 vision or Qwen2.5-VL checkpoint (`localm pull <repo>`), then run it with --image",
       "Run 'localm list' to see the registered models, add one with 'localm pull <spec>', or register a local file with 'localm add <path>'. A filesystem path is not accepted here: only a command-line run may name a model by path",
       "Register the file once with 'localm add <path>', then use its name ('localm list' shows the registered names)",
       ", or register it (localm add <path>)"] },
@@ -106,12 +113,107 @@ export const REMEDIES = {
       "Turn it on in Settings > Server & network > Network access, or turn on \"Check for updates even when network access is off\" in Settings > System > Updates; or run: localm config net_mode ask (or: localm config update_ignore_net_policy true)"] },
     { "to": "remedy.gatedRepo", "may": "owner", "says": [
       "; for a private or gated repo set a token with `localm config hf_token hf_xxx` and accept the repo's terms on huggingface.co"] },
+    { "to": "remedy.runtimeKeepOrRetry", "may": "settings", "says": [
+      "'localm doctor' and Settings show this until it changes. Retry your choice: localm setup-llama --backend {backend} --force - or keep {backend}: localm setup-llama --backend {backend}"] },
+    { "to": "remedy.runtimeNetwork", "may": "settings", "says": [
+      "If your network blocks or filters this download (common on a corporate network), download the archive yourself through a browser and use --from <extracted-dir>, or point --url at a mirror your network allows. Retry the same command once the cause is fixed: localm setup-llama --backend {backend}"] },
+    { "to": "remedy.runtimeAgain", "may": "settings", "says": [
+      "Fix the cause and retry with: localm setup-llama --backend {backend} --force - or provide your own build with --from <build dir>. See docs/gpu-setup.md",
+      "Fix the cause, then run: localm setup-llama --backend {backend} --force"] },
+    { "to": "remedy.runtimeLater", "may": "settings", "says": [
+      "To retry later: localm setup-llama --backend {backend} --force",
+      "Retry later: localm setup-llama --backend {backend} --force"] },
+    { "to": "remedy.runtimeOrVulkan", "may": "settings", "says": [
+      "Retry with localm setup-llama --backend {backend} --force, or use --backend vulkan"] },
+    { "to": "remedy.runtimeMove", "may": "settings", "says": [
+      "Move it with: localm setup-llama --rollback (previous build), localm setup-llama --tag default (the build localm ships and confirmed), or localm setup-llama --tag latest (track upstream)"] },
+    { "to": "remedy.runtimeOther", "may": "settings", "says": [
+      "Please report it. To try another build meanwhile: localm setup-llama --tag <release> (for example --tag {tag})"] },
+    { "to": "remedy.runtimeTested", "may": "settings", "says": [
+      ", or run 'localm setup-llama --tag default' for localm's confirmed build",
+      "; the build localm pins is installed by localm setup-llama --backend hip --tag default",
+      "Go back with: localm setup-llama --tag {any} ({any})"] },
+    { "to": "remedy.runtimeSetBuild", "may": "settings", "says": [
+      "Set one with localm setup-llama --tag <tag>",
+      ": to choose again, run 'localm setup-llama --tag {any}'"] },
+    { "to": "remedy.runtimeClose", "may": "settings", "says": [
+      "Close anything using the runtime (a running `localm serve` or `localm gui`, a Python session that imported localm, another setup-llama) and run the same command again"] },
+    { "to": "remedy.diagnostics", "may": "settings", "says": [
+      " - run 'localm doctor' to check hardware detection if you do have a supported GPU",
+      "Run 'localm doctor' to check whether venv creation is broken on this machine",
+      "Check with: localm doctor",
+      "Run localm doctor to check"] },
+    { "to": "remedy.report", "says": [
+      "Please report it with 'localm bug-report'",
+      "localm bug-report sends the details to the maintainer"] },
+    { "to": "remedy.redistributable", "says": [
+      ": run 'localm setup-llama', which offers to install it",
+      "; run 'localm setup-llama', which offers to install it"] },
+    { "to": "remedy.repairAfter", "may": "settings", "says": [
+      "once the update has finished, run: localm integrity --repair",
+      "once it has finished, run: localm integrity --repair"] },
+    { "to": "remedy.repairFiles", "may": "settings", "says": [
+      ", then run: localm integrity --repair",
+      "; then run: localm integrity --repair",
+      "localm integrity --repair",
+      "; run localm update --repair to bring every part to the installed version",
+      "; run `localm update --repair` again",
+      "To repair the packages: localm update --repair"] },
+    { "to": "remedy.launcher", "may": "settings", "says": [
+      "Close every LocaLM window and run `localm make-launcher --force` again",
+      ": close every LocaLM window and run `localm make-launcher --force` again"] },
+    { "to": "remedy.versions", "may": "settings", "says": [
+      " (Settings > System > Updates > Choose a version, or 'localm update --to <version>')",
+      "localm update --list shows the releases you can install"] },
+    { "to": "remedy.comfySetup", "may": "settings", "says": [
+      "Run 'localm comfy setup' first",
+      "To set it up: localm comfy setup"] },
+    { "to": "remedy.comfyAgain", "may": "settings", "says": [
+      "Reinstall it: 'localm comfy remove' then 'localm comfy setup'",
+      "Remove it first (localm comfy remove), then run setup again",
+      " (to install it: localm comfy remove, then localm comfy setup)"] },
+    { "to": "remedy.comfyFresh", "may": "settings", "says": [
+      " - clear your ComfyUI folder setting (Settings -> Media, or comfy_workdir in config) and run 'localm comfy setup' again to install a fresh, hardware-matched ComfyUI instead"] },
+    { "to": "remedy.comfyPackages", "may": "settings", "says": [
+      "To switch: localm comfy update --reinstall-requirements (downloads several GB)"] },
+    { "to": "remedy.comfyRestart", "may": "settings", "says": [
+      " (run: localm comfy restart)"] },
+    { "to": "remedy.comfyStop", "may": "settings", "says": [
+      "Stop it with: localm comfy stop, then try again"] },
+    { "to": "remedy.adapterAttach", "may": "models", "says": [
+      "Attach it with 'localm adapter attach'",
+      "Attach it to its base model with 'localm adapter attach <adapter> <base>' and run the base model"] },
+    { "to": "remedy.adapterDetach", "may": "models", "says": [
+      "Detach it with 'localm adapter detach' or restore the file"] },
+    { "to": "remedy.roleLater", "may": "models", "says": [
+      " - registering it as 'unknown'. Run it by name, or set its type later: localm set-type <name> <type>"] },
+    { "to": "remedy.otherName", "may": "models", "says": [
+      "Pull with another name (--name), or remove the registration first (localm rm {name}, which keeps that file)",
+      "Retry with a different -n name, or 'localm alias' it in"] },
+    { "to": "remedy.interrupted", "may": "models", "says": [
+      "Delete its saved data with localm pull --delete-interrupted {any} and pull the model again to download the current version"] },
+    { "to": "remedy.tryChat", "says": [
+      "Try it: localm run <model>"] },
+    { "to": "remedy.noRollback", "may": "settings", "says": [
+      "localm setup-llama --rollback will not offer this build later"] },
+    { "to": "remedy.runtimePinned", "may": "settings", "says": [
+      " - setup-llama and localm update will keep this build until you run localm setup-llama --tag {tag} (back to localm's confirmed {tag})"] },
+    { "to": "remedy.updateThenRuntime", "may": "settings", "says": [
+      "Update localm and re-run 'localm setup-llama --force' to move forward again"] },
+    { "to": "remedy.repairLater", "may": "settings", "says": [
+      "; keep both and run `localm update --repair` again once the programs that use the files are closed"] },
+    { "to": "remedy.integrityShows", "may": "settings", "says": [
+      "localm doctor shows which parts disagree"] },
     { "to": "remedy.setting", "key": "net_allow", "group": "server", "may": "owner", "says": [
       "Add it in Settings > Server & network > Allowed domains, or run: localm config net_allow \"{any}\""] },
     { "to": "remedy.setting", "key": "civitai_api_key", "group": "model", "may": "owner", "says": [
       "Set one with `localm config civitai_api_key <key>`"] },
     { "to": "remedy.searchServices", "key": "web_search_services", "group": "server", "may": "owner", "says": [
       "The owner can switch them on: localm config web_search_services no-account (your search words then go to Parallel, Keenable, Exa and You.com, which keep them and may use them to train AI; Keenable is for personal use only)"] },
+    { "to": "remedy.keepChats", "says": [
+      "Set mode/chat_mode to 'log' or 'full' to enable it",
+      "Set mode/chat_mode to 'log' or 'full' to enable them",
+      "Set mode/coder_mode to 'log' or 'full' to enable them"] },
     { "to": "remedy.setting", "key": "voice_stt_model", "group": "plugins", "may": "settings", "says": [
       ", or set a different model: localm config voice_stt_model tiny",
       ", or use a smaller model (localm config voice_stt_model tiny)"] },
@@ -128,6 +230,7 @@ export const REMEDIES = {
     { "to": "models.bundledCodeAlwaysNote", "says": [
       "This model ships its own code, which localm does not run for this kind of model; it uses localm's or transformers' own support for it instead. That may be why this failed"] },
     { "to": "", "says": [
+      " Set it up for this card: localm setup-card",
       ", or localm config keep_diagnostics true",
       " Or run: localm config hf_token <token>",
       " (or run: localm config comfy_fast_dequant false)",
@@ -143,7 +246,16 @@ export const REMEDIES = {
       " with `localm config {key} <value>` or",
       " (or: localm plugin install {plugin}, then localm plugin enable {plugin})",
       " (e.g. `localm run {name}`, or pick it in the GUI)",
-      " (localm plugin install {plugin})"] }
+      " (localm plugin install {plugin})",
+      " Or provision from a local build: localm setup-llama --from <build-dir>",
+      " To install without this download, provision from a local build with 'localm setup-llama --from <build-dir>' or '--url <archive-url>'",
+      ", or provision from a local build with 'localm setup-llama --from <build-dir>' / '--url <archive-url>'",
+      ", or provision from a local build with 'localm setup-llama --from <build-dir>'",
+      " You can provide a local build with: localm setup-llama --from <build dir>, or see docs/gpu-setup.md",
+      ", or run `localm setup-llama --from <dir>` (or `--url <archive>`) again with the newer build",
+      " Run localm models for GGUF shortcuts",
+      " `localm gui` still works (Task Manager may then show python.exe)",
+      "; run 'localm gui' directly"] }
   ],
   "starts": [
     { "to": "said.netNoDownload", "says": [
@@ -252,6 +364,149 @@ export const REMEDIES = {
       "Failed to load '{name}'"] },
     { "to": "said.onlyTrusted", "says": [
       "Only do that for a model you obtained from a source you trust"] }
+  ],
+  "checks": [
+    { "to": "check.nameLibrary", "says": [
+      "llama.cpp library"] },
+    { "to": "check.nameKernels", "says": [
+      "GPU kernels"] },
+    { "to": "check.nameAbi", "says": [
+      "Native ABI"] },
+    { "to": "check.nameSpawn", "says": [
+      "Worker process spawn"] },
+    { "to": "check.nameVenv", "says": [
+      "Nested venv creation"] },
+    { "to": "check.nameHf", "says": [
+      "HF (transformers) backend"] },
+    { "to": "check.nameScan", "says": [
+      "Model integrity scan"] },
+    { "to": "check.libFound", "says": [
+      "{name} found in {any}"] },
+    { "to": "check.libMissing", "says": [
+      "llama binary dir not found - GGUF backend unavailable"] },
+    { "to": "check.libNone", "says": [
+      "binary dir found ({any}) but no llama .dll/.so/.dylib - contents: [{why}]"] },
+    { "to": "check.libUnread", "says": [
+      "{name} in {any} cannot be read (corrupt?)"] },
+    { "to": "check.libEmpty", "says": [
+      "{name} in {any} is empty (0 bytes) - corrupt"] },
+    { "to": "check.libSmall", "says": [
+      "{name} found in {any} but is suspiciously small ({count} bytes, expected multiple MB) - it may be truncated/corrupt"] },
+    { "to": "check.blas", "says": [
+      "{any} - GPU matrix ops will crash the native process"] },
+    { "to": "check.envIgnored", "says": [
+      "LLAMA_CPP_LIB={any} does not hold the llama library; it is ignored and the runtime below is used"] },
+    { "to": "check.kernelsOk", "says": [
+      "the ROCm runtime has kernels for your GPU ({any})"] },
+    { "to": "check.kernelsBad", "says": [
+      "the ROCm runtime has no GPU kernels for your GPU ({any}); it was built for {any}, so a model load on this GPU aborts"] },
+    { "to": "check.kernelsUnknown", "says": [
+      "could not check that the ROCm runtime has kernels for your GPU"] },
+    { "to": "check.kernelsUnused", "says": [
+      "{name}: no kernels in this runtime; an integrated GPU, not used for models while a discrete GPU is present"] },
+    { "to": "check.kernelsGuessed", "says": [
+      "the HIP runtime did not report which GPUs are integrated; taken from the architecture name: {any}"] },
+    { "to": "check.abiOk", "says": [
+      "native ABI: struct layout matches this build"] },
+    { "to": "check.abiBad", "says": [
+      "native ABI MISMATCH - the runtime's struct layout differs from this build; loading is refused to avoid memory corruption"] },
+    { "to": "check.abiSkipped", "says": [
+      "native ABI check skipped (LOCALM_SKIP_ABI_CHECK set)"] },
+    { "to": "check.abiUnknown", "says": [
+      "native ABI not verified"] },
+    { "to": "check.abiNoRuntime", "says": [
+      "not checked - there is no healthy llama.cpp library to check against"] },
+    { "to": "check.spawnOk", "says": [
+      "background worker spawn: OK (model loads and voice transcription use this)"] },
+    { "to": "check.spawnBad", "says": [
+      "background worker spawn FAILED{why} - GGUF model loads and voice transcription will fail even though the runtime above checks out"] },
+    { "to": "check.checkFailed", "says": [
+      "background worker spawn check errored: {any}",
+      "venv-creation check errored: {any}"] },
+    { "to": "check.venvOk", "says": [
+      "venv creation: OK (the managed-ComfyUI installer uses this)"] },
+    { "to": "check.venvBad", "says": [
+      "venv creation FAILED{why} - managed ComfyUI setup ('localm comfy setup') will fail even though the runtime above checks out",
+      "venv creation FAILED{why} - the venv was created but has no working pip; managed ComfyUI setup ('localm comfy setup') will fail even though the runtime above checks out"] },
+    { "to": "check.hfOk", "says": [
+      "HF backend (transformers): AutoTokenizer / AutoProcessor / AutoModelForCausalLM load OK"] },
+    { "to": "check.hfAbsent", "says": [
+      "not installed - the HF backend is optional (torch + transformers)",
+      "{name} is not installed - the HF backend is optional (torch + transformers)"] },
+    { "to": "check.hfBad", "says": [
+      "HF backend (transformers) is installed but UNUSABLE - every HF model load will fail: {any}"] },
+    { "to": "check.hfSlow", "says": [
+      "HF backend (transformers) not verified - a spawned model worker did not {any} within {count}s and was stopped"] },
+    { "to": "check.hfUnknown", "says": [
+      "HF backend (transformers) not verified - the check itself errored"] },
+    { "to": "check.hfNote", "says": [
+      "in a spawned model worker"] },
+    { "to": "check.hfMayHang", "says": [
+      "an HF model load may hang at the same point"] },
+    { "to": "check.hfOwnProcess", "says": [
+      "HF models load in a separate worker process, so this can fail even where `{any}` works in a terminal"] },
+    { "to": "check.scanMissing", "says": [
+      "{count} model was not checked, because the files were not found",
+      "{count} models were not checked, because the files were not found"] },
+    { "to": "check.scanUnread", "says": [
+      "{count} other model has not been checked yet",
+      "{count} other models have not been checked yet"] },
+    { "to": "check.scanOtherKind", "says": [
+      "{count} model is of a kind the scan does not check",
+      "{count} models are of a kind the scan does not check"] },
+    { "to": "check.scanClean", "says": [
+      "nothing found in {count} model",
+      "nothing found in {count} models",
+      "nothing found in {count} other model",
+      "nothing found in {count} other models"] },
+    { "to": "check.scanPartly", "says": [
+      "nothing found in {count} model, checked only in part",
+      "nothing found in {count} models, {count} of them checked only in part",
+      "nothing found in {count} other model, checked only in part",
+      "nothing found in {count} other models, {count} of them checked only in part"] },
+    { "to": "check.scanNothingPartly", "says": [
+      "nothing found, checked only in part"] },
+    { "to": "check.scanNoWork", "says": [
+      "Nothing to do"] },
+    { "to": "check.scanNothing", "says": [
+      "nothing found"] },
+    { "to": "check.scanNoModels", "says": [
+      "model integrity: no registered model has files to scan"] },
+    { "to": "check.scanFailed", "says": [
+      "could not scan the registered models for hidden data"] },
+    { "to": "check.scanFailedWhy", "says": [
+      "could not scan the registered models for hidden data ({any})"] },
+    { "to": "check.scanUnfinished", "says": [
+      "the integrity scan could not check everything"] },
+    { "to": "check.scanNotAll", "says": [
+      "not everything could be checked"] },
+    { "to": "check.scanToCheck", "says": [
+      "the integrity scan found {count} thing to check",
+      "the integrity scan found {count} things to check"] },
+    { "to": "check.scanProblems", "says": [
+      "the integrity scan found {count} problem",
+      "the integrity scan found {count} problems"] },
+    { "to": "check.scanUnusedKinds", "says": [
+      "checked in part: for image, video and music models, projectors and a few other kinds localm cannot tell whether a file holds weights that nothing uses"] },
+    { "to": "check.scanNoRuntime", "says": [
+      "{count} model was not checked for weights that nothing uses, because the llama.cpp runtime is not installed",
+      "{count} models were not checked for weights that nothing uses, because the llama.cpp runtime is not installed"] },
+    { "to": "check.scanBadRuntime", "says": [
+      "{count} model was not checked for weights that nothing uses, because the llama.cpp runtime could not be used",
+      "{count} models were not checked for weights that nothing uses, because the llama.cpp runtime could not be used"] },
+    { "to": "check.scanNoTransformers", "says": [
+      "{count} model was not checked for weights that nothing uses, because transformers is not installed or could not be used",
+      "{count} models were not checked for weights that nothing uses, because transformers is not installed or could not be used"] },
+    { "to": "check.scanTooOld", "says": [
+      "{any} was not checked for weights that nothing uses, because the installed llama.cpp does not support it yet",
+      "{any} were not checked for weights that nothing uses, because the installed llama.cpp does not support them yet",
+      "{any} was not checked for weights that nothing uses, because the installed transformers does not support it yet",
+      "{any} were not checked for weights that nothing uses, because the installed transformers does not support them yet"] },
+    { "to": "check.scanUpdateHelps", "says": [
+      "An update of localm can bring a newer llama.cpp"] },
+    { "to": "check.scanFormats", "says": [
+      "some weights of {count} model were not searched for hidden data: localm has no check for their format ({any})",
+      "some weights of {count} models were not searched for hidden data: localm has no check for their format ({any})"] }
   ]
 };
 
@@ -276,7 +531,7 @@ export function remedyPattern(says, to) {
       const name = seen.has(gap) ? "?:" : `?<${gap}>`;
       seen.add(gap);
       return `(${name}${REMEDIES.gaps[gap]})`;
-    }).replace(/\s+/g, "\\s+");
+    }).replace(/\s+/g, "\\s+").replace(/^\\s\+/, to ? "\\s+" : "\\s*");
   return new RegExp(src + (to ? "(?:\\.(?!\\w)|(?=[,;:)\\]]|\\s*(?:\\n|$)))" : "\\.?(?!\\w)"), "g");
 }
 
@@ -285,6 +540,7 @@ const _patterns = (list) => list.flatMap((remedy) =>
   // An ending goes before the ones it contains.
   .sort((a, b) => b.says.length - a.says.length);
 const _PATTERNS = [..._patterns(REMEDIES.list), ..._patterns(REMEDIES.starts)];
+const _CHECKS = _patterns(REMEDIES.checks);
 
 const _camel = (key) => key.replace(/_(\w)/g, (_whole, c) => c.toUpperCase());
 
@@ -306,15 +562,25 @@ function _sentence(remedy, gaps) {
  *  by the page's sentence, everything else as it is. Never for a model's answer, a file's
  *  content or what a person typed. */
 export function pageText(text) {
-  let out = String(text ?? "");
-  if (!/localm|pip install/.test(out)) return out;
-  for (const { remedy, says, pattern } of _PATTERNS) {
+  const out = String(text ?? "");
+  return /localm|pip install|_mode to /.test(out) ? _swap(out, _PATTERNS) : out;
+}
+
+/** A line of the self-checks or of the model scan as the page says it. */
+export function checkText(text) {
+  return _swap(pageText(text), _CHECKS);
+}
+
+function _swap(text, patterns) {
+  let out = text;
+  for (const { remedy, says, pattern } of patterns) {
     out = out.replace(pattern, (...found) => {
       const gaps = typeof found.at(-1) === "object" ? found.pop() : {};
       const rest = gaps.rest || "";
       const after = found.at(-1)[found.at(-2) + found[0].length] || "";
       const stop = found[0].endsWith(".") ? "." : "";
-      if (!remedy.to) return stop;
+      // Nothing is left of a sentence of its own; of the end of another one, its full stop.
+      if (!remedy.to) return /(^|[.!?\n])\s*$/.test(found.at(-1).slice(0, found.at(-2))) ? "" : stop;
       const said = (/^[^\w'{]/.test(says) ? ". " : "") + _sentence(remedy, gaps)
         + (rest && ` ${rest[0].toUpperCase()}${rest.slice(1)}.`);
       return !stop && /[,;:)]/.test(after) ? said.replace(/\.$/, "") : said;

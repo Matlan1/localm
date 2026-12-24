@@ -145,8 +145,8 @@ replies**, under **Settings > Server & network**. Formulas in LaTeX are shown as
 
 Not by default. In privacy mode, a chat exists only in the open page and is gone after a reload. Use `/export` to keep one.
 
-To save chats on this computer, set **Settings > Privacy & data > Session persistence** to `log` or `full`. The chat list then
-survives restarts, and other browsers that use the same key show it too. [Privacy](privacy.md) lists what each mode stores.
+To save chats on this computer, set **Settings > Privacy & data > Session persistence** to **Keep a log** or **Keep everything**. The chat
+list then survives restarts, and other browsers that use the same key show it too. [Privacy](privacy.md) lists what each mode stores.
 
 Chats saved earlier stay on disk when you switch back to privacy mode. The sidebar says how many there are.
 

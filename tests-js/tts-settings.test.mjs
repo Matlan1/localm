@@ -269,7 +269,7 @@ test("saving another field never wipes a value the dropdown cannot show", async 
   assert.deepEqual(posts2, [{ speed: 1.5 }], "the voice must not be cleared");
 });
 
-test("an overridden field offers (inherit) so a dropdown override is clearable", async () => {
+test("an overridden field offers no choice of its own so a dropdown override is clearable", async () => {
   const overridden = ttsPayload({ voice: "am_onyx" });      // is_override: true
   const posts = [];
   const { window: win } = loadAppWithPages({
@@ -279,7 +279,7 @@ test("an overridden field offers (inherit) so a dropdown override is clearable",
   const sel = sec.querySelector('[data-field-key="voice"] select');
   const inherit = [...sel.options].find((o) => o.value === "");
   assert.ok(inherit, "an overridden select must offer a way back to the default");
-  assert.equal(inherit.textContent, "(inherit)");
+  assert.equal(inherit.textContent, "No choice of its own");
   sel.value = "";
   sec.querySelector(".settings-section-save").click();
   for (let i = 0; i < 16; i++) await new Promise((r) => setTimeout(r, 0));

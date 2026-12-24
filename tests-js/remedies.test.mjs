@@ -23,7 +23,7 @@ async function page(lang = "en", may = ALL, network_bind = false) {
   const { window } = loadApp();
   window.fetch = (url) => Promise.resolve({ ok: true, status: 200, text: async () => "",
     json: async () => LANGS[(/i18n\/(\w+)\.json/.exec(String(url)) || [])[1]] || {} });
-  await runScript(window, `window.__p = { applyLanguage, pageText, REMEDIES, setRights, toast, showInlineError,
+  await runScript(window, `window.__p = { applyLanguage, checkText, pageText, REMEDIES, setRights, toast, showInlineError,
     streamJob, pageInferenceError, t };`);
   if (lang !== "en") await window.__p.applyLanguage(lang);
   window.__p.setRights({ may, network_bind });
@@ -66,7 +66,35 @@ for (const lang of Object.keys(LANGS)) {
   });
 }
 
+for (const lang of Object.keys(LANGS)) {
+  test(`${lang}: the lines of the self-checks and of the model scan have words`, async () => {
+    const { __p: p } = await page(lang);
+    for (const { to, says } of p.REMEDIES.checks) {
+      for (const line of says) {
+        const written = line.replace(/\{(\w+)\}/g, (_w, gap) => ({ ...SAMPLE, why: " (x)" })[gap]);
+        const said = p.checkText(written);
+        assert.ok(said !== written || said === p.t(to), said);
+        assert.ok(!COMMAND.test(said) && !/[{}]|\.\.|undefined/.test(said), said);
+      }
+    }
+    assert.equal(p.checkText("nothing found in 12 models. Nothing to do."), `${p.t("check.scanClean", { count: 12 })} ${p.t("check.scanNoWork")}`);
+  });
+}
+
 const SAID = [
+  ["CUDA did not load here. Fix the cause and retry with: localm setup-llama --backend cuda --force - or provide your own build with --from <build dir>. See docs/gpu-setup.md.",
+    "CUDA did not load here. Once the cause is gone, choose cuda in Settings > System > Updates, under \"Inference runtime\", and install it again."],
+  ["No backend loaded. You can provide a local build with: localm setup-llama --from <build dir>, or see docs/gpu-setup.md.",
+    "No backend loaded."],
+  ["Run localm models for GGUF shortcuts.", ""],
+  ["the native runtime is in use (x). To repair it: close the program that uses it, then run: localm integrity --repair",
+    "the native runtime is in use (x). To repair it: close the program that uses it. Then press \"Repair\" in Settings > System > Updates, under \"Integrity\"."],
+  ["No managed ComfyUI is installed. Run 'localm comfy setup' first.",
+    "No managed ComfyUI is installed. Press \"Set up localm's own ComfyUI\" in Settings > Media."],
+  ["Chat persistence is off (privacy mode). Set mode/chat_mode to 'log' or 'full' to enable it.",
+    "Chat persistence is off (privacy mode). The person who runs LocaLM can choose \"Keep a log\" or \"Keep everything\" for Session persistence in Settings > Privacy & data."],
+  ["No installed model can. Pull one, for example 'localm pull owner/repo'.",
+    "LocaLM found no model among yours that can listen to audio. Add one that can on the Models page, under \"Add a model\", for example owner/repo."],
   ["This model cannot accept image input (it is text-only), so the attached image would be ignored. A vision-capable model is already in your library: a-1.5, b. Switch to it (e.g. `localm run a-1.5`, or pick it in the GUI) and attach the image again.",
     "This model cannot look at pictures. You have one that can: a-1.5, b. Switch to it and attach the picture again."],
   ["LLAMA_CPP_LIB=x does not contain llama.dll; ignoring it and falling back to no runtime (none found - run 'localm setup-llama').",
