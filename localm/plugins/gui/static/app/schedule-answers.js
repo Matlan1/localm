@@ -21,6 +21,12 @@ async function scheduleRequest(url, method = "GET", body = undefined) {
 const keepScheduleAnswer = (choice, folder) => (folder ? scheduleRequest(SCHEDULES_URL, "PUT", { folder, choice })
   : scheduleRequest("/v1/config", "PATCH", { coder_schedules: choice }));
 
+const answerFor = (folder) => scheduleRequest(`${SCHEDULES_URL}?folder=${encodeURIComponent(folder)}`);
+
+/** What an answer is for: this folder, all folders, or the folder above that is stricter. */
+const answerPlace = ({ of }) => (of === "all" ? t("coder.schedule.placeAll")
+  : of === "folder" ? t("coder.schedule.placeFolder") : of);
+
 function scheduleSelect(first = "") {
   const select = el("select");
   for (const choice of first ? ["", ...SCHEDULE_CHOICES] : SCHEDULE_CHOICES) {
@@ -62,9 +68,15 @@ export function scheduleQuestion(id, folder, saved) {
   save.onclick = async () => {
     save.disabled = true;
     try {
-      await keepScheduleAnswer(form.querySelector("input:checked").value, where.value === "folder" ? folder() : "");
+      const all = where.value === "all";
+      await keepScheduleAnswer(form.querySelector("input:checked").value, all ? "" : folder());
       touched = false;
       said.textContent = t("coder.schedule.saved");
+      const { answer } = all ? await answerFor(folder()) : {};
+      if (answer && answer.of !== "all") {
+        said.textContent = t("coder.schedule.savedOther",
+          { answer: scheduleAnswerText(answer.choice), place: answerPlace(answer) });
+      }
       saved();
     } catch (e) {
       said.textContent = t("coder.schedule.saveFailed", { error: e.message });
@@ -78,10 +90,9 @@ export function scheduleQuestion(id, folder, saved) {
   return { box, show(answer) {
     box.hidden = !answer;
     if (!answer) return;
-    const place = answer.of === "all" ? t("coder.schedule.placeAll")
-      : answer.of === "folder" ? t("coder.schedule.placeFolder") : answer.of;
     summary.textContent = answer.chosen && answer.choice
-      ? t("coder.schedule.now", { answer: scheduleAnswerText(answer.choice), place }) : t("coder.schedule.question");
+      ? t("coder.schedule.now", { answer: scheduleAnswerText(answer.choice), place: answerPlace(answer) })
+      : t("coder.schedule.question");
     if (first) box.open = !answer.chosen;
     first = false;
     if (touched) return;
@@ -93,7 +104,7 @@ export function scheduleQuestion(id, folder, saved) {
 let scheduleOfferOff = false;
 
 /** Settings kept "Ask me first": the box below the field offers to turn off what is on. */
-export function noteGeneralAnswer(choice) { scheduleOfferOff = choice === "ask"; }
+export function noteGeneralAnswer(choice) { if (choice) scheduleOfferOff = choice === "ask"; }
 
 /** What Settings shows below the general answer: the jobs of the coder that are on, right
  *  after "Ask me first" was chosen, and the folders with their own answer. */
@@ -160,13 +171,15 @@ export async function showFolderAnswer(cwd) {
   scheduleShownFor = cwd;
   let data = null;
   try {
-    data = cwd ? await scheduleRequest(`${SCHEDULES_URL}?folder=${encodeURIComponent(cwd)}`) : null;
+    data = cwd ? await answerFor(cwd) : null;
   } catch { /* not the owner, or no such folder: nothing to choose */ }
   if (scheduleShownFor !== cwd) return;
   box.textContent = "";
-  box.hidden = !(data && data.jobs && data.general);
+  box.hidden = !(data && data.jobs && data.without.choice);
   if (box.hidden) return;
-  const select = scheduleSelect(t("coder.schedule.generalNow", { answer: scheduleAnswerText(data.general) }));
+  const { choice, of } = data.without;
+  const select = scheduleSelect(t(of === "all" ? "coder.schedule.generalNow" : "coder.schedule.aboveNow",
+    { answer: scheduleAnswerText(choice), place: of }));
   select.id = "setup-schedules-answer";
   select.value = data.answer.of === "folder" ? data.answer.choice : "";
   select.dataset.shown = select.value;

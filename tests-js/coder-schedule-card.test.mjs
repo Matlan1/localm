@@ -35,7 +35,7 @@ async function cardFor(answer) {
   return { window, card, calls };
 }
 const seen = (card, cls) => card.querySelector(cls).textContent;
-const buttons = (card) => [...card.querySelectorAll(".buttons button")].map((b) => b.dataset.action);
+const buttons = (card) => [...card.querySelectorAll(".buttons button[data-action]")].map((b) => b.dataset.action);
 const click = async (card, action) => {
   card.querySelector(`button[data-action="${action}"]`).click();
   await settle();
@@ -59,6 +59,7 @@ for (const [name, change, state, actions] of STATES) {
     assert.match(seen(card, ".sched-what"), /^Every day at 0?9:00.*\. Can run programs\.$/);
     assert.match(seen(card, ".sched-state"), state);
     assert.deepEqual(buttons(card), actions);
+    assert.equal(seen(card, ".sched-next summary"), "When the coder schedules work: Ask me first (all folders)");
     const details = seen(card, "details div");
     for (const part of ["Task: Run the tests", "Folder: D:\\shop", "local model", "only while LocaLM is open"]) {
       assert.ok(details.includes(part), part);

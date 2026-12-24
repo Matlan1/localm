@@ -4792,13 +4792,18 @@ class _LoopMixin:
         unaffected. When the feature is off, every result uses the plain frame.
         """
         TOOL_REGISTRY = _agent.TOOL_REGISTRY  # live: honour a patched agent.TOOL_REGISTRY
-        from ..provenance import build_result_block, is_untrusted_tool, taints_session
+        from ..provenance import build_result_block, is_untrusted_tool, reads_network, taints_session
         if id(call) not in self._answered_with_example:
             self._note_foreign_text(result.output)
         if taints_session(call.name, TOOL_REGISTRY.get(call.name), result):
             agent = self
             while agent is not None:
                 agent._untrusted_in_context = agent._read_outside = True
+                agent = getattr(agent, "parent", None)
+        elif reads_network(call.name, call.args):
+            agent = self
+            while agent is not None:
+                agent._read_outside = True
                 agent = getattr(agent, "parent", None)
         if not getattr(self, "_untrusted_provenance", True):
             block = result.to_xml(call.name)

@@ -2169,11 +2169,13 @@ async def coder_schedule_choices(folder: str = ""):
     """Whether the coder's jobs wait: ``general`` (the setting) and ``folders`` with
     their own answer, each None when it cannot be read; ``on``: how many of the
     owner's jobs that the coder set up are on; ``jobs``: whether the Jobs plugin is.
-    With *folder* also ``answer``, the one that counts for it."""
+    With *folder* also ``answer``, the one that counts for it, and ``without``, the one
+    that would without its own."""
     from localm.plugins.coder import schedule_choices
     path = _local_path(folder, "folder") if folder else None
     return await _saved_session_op(lambda: {
-        **_schedule_choices(), **({"answer": schedule_choices.answer(path)} if path else {})},
+        **_schedule_choices(), **({"answer": schedule_choices.answer(path),
+            "without": schedule_choices.answer(path, own=False)} if path else {})},
         "Could not read the answers")
 
 

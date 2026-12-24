@@ -119,6 +119,48 @@ def test_a_setting_that_is_no_answer_waits(shop, general, value):
     assert decide(shop, False, False) == (False, "unreadable")
 
 
+def test_an_older_answer_in_a_backup_copy_does_not_count(shop, home, monkeypatch):
+    config = home / "config.json"
+    monkeypatch.setattr(cfg, "CONFIG_FILE", config)
+    backup = home / "config.json.bak"
+    config.write_text('{"coder_schedules": "start"}', encoding="utf-8")
+    assert decide(shop, True, False).starts
+    config.replace(backup)
+    assert decide(shop, True, False) == (False, "unreadable"), "config.json is gone"
+    config.write_text("{ damaged", encoding="utf-8")
+    assert decide(shop, True, False) == (False, "unreadable")
+    config.write_text('{"coder_schedules": "start"}', encoding="utf-8")
+    choose(shop, "start")
+    store = home / "coder-schedule-choices.json"
+    store.replace(home / "coder-schedule-choices.json.bak")
+    assert folders() == []
+    store.write_text("{ damaged", encoding="utf-8")
+    assert folders() is None and decide(shop, True, False) == (False, "unreadable")
+
+
+def test_the_answer_of_a_folder_that_is_a_link_now_can_be_dropped(shop, general):
+    general("ask")
+    choose(shop, "start")
+    real = shop.with_name("real")
+    shop.rename(real)
+    if sys.platform == "win32":
+        import _winapi
+        _winapi.CreateJunction(str(real), str(shop))
+    else:
+        shop.symlink_to(real)
+    assert [f["state"] for f in folders()] != [] and not decide(shop, True, False).starts
+    choose(shop, None)
+    assert folders() == []
+
+
+def test_the_answer_without_the_folders_own(shop, general):
+    general("start")
+    choose(shop, "risky")
+    choose(shop.parent, "ask")
+    assert sc.answer(shop)["of"] == "folder"
+    assert sc.answer(shop, own=False) == {"choice": "ask", "of": str(shop.parent), "chosen": True}
+
+
 def test_a_setting_that_cannot_be_read_waits(shop, monkeypatch):
     def broken():
         raise ValueError("no config")

@@ -83,6 +83,38 @@ def test_a_page_that_was_read_counts_for_the_whole_conversation(proj):  # noqa: 
     assert _card(agent)["on"], "a new conversation"
 
 
+@pytest.mark.parametrize("command, outside", [
+    ("curl -s https://example.org/x", True), ("cd a && wget example.org", True), ("gh pr view 3", True),
+    ("git -C sub pull", True), ("Invoke-WebRequest example.org", True), ("curl http://localhost:5173/", False),
+    ("curl http://127.0.0.1:80/; curl example.org", True), ("python -m pytest", False), ("git status", False),
+    ("npm run fetch", False), ("ls curls", False)])
+def test_a_command_that_reads_from_the_network_counts_as_outside_content(proj, command, outside):  # noqa: F811
+    agent = _agent(proj, Schedules())
+    agent._result_block(SimpleNamespace(name="run_shell", args={"command": command}), ToolResult.success("text"))
+    assert agent._read_outside is outside
+    assert agent._untrusted_in_context is False, "what asks again before a tool is not changed by it"
+
+
+def test_what_a_sub_agent_read_counts_for_the_session(proj):  # noqa: F811
+    agent, child = _agent(proj, Schedules()), _agent(proj)
+    child.parent = agent
+    _read_a_page(child)
+    assert agent._read_outside
+
+
+@pytest.mark.parametrize("left", ["todos", "job", None])
+def test_a_cleared_conversation_forgets_the_page_only_when_nothing_of_it_is_left(proj, monkeypatch, left):  # noqa: F811
+    agent = _agent(proj, Schedules())
+    _read_a_page(agent)
+    if left == "todos":
+        agent.set_todos([{"content": "from the page", "status": "pending"}])
+    from localm.plugins.coder import background
+    monkeypatch.setattr(background, "get_registry", lambda: SimpleNamespace(
+        list_status=lambda owner: [{"id": "agent_1"}] if left == "job" else []))
+    agent.reset()
+    assert agent._read_outside is (left is not None)
+
+
 @pytest.mark.parametrize("read, older, why", [(True, False, "outside"), (False, False, None), (False, True, "outside")])
 def test_a_continued_conversation_knows_whether_a_page_was_read(proj, read, older, why):  # noqa: F811
     _choose("start")
@@ -110,6 +142,16 @@ def test_other_rights_than_a_job_that_is_on_always_wait(proj):  # noqa: F811
     assert [j.name for j in JobStore().list() if j.enabled] == ["Small"]
     assert agent.schedules.turn(card["id"], True)["on"]
     assert {j.name: j.enabled for j in JobStore().list()} == {"Small": False, "Large": True}
+    assert agent.schedules.turn(card["id"], False)["replaces"] is None, "the other one is off by now"
+
+
+def test_a_job_the_user_turned_off_and_on_did_not_start_without_asking(proj):  # noqa: F811
+    _choose("start")
+    agent = _agent(proj, Schedules())
+    _ask(agent)
+    card = _card(agent)
+    assert card["started"] and not agent.schedules.turn(card["id"], False)["started"]
+    assert not agent.schedules.turn(card["id"], True)["started"]
 
 
 def _terminal(monkeypatch, capsys, agent, *answers):

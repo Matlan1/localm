@@ -41,11 +41,18 @@ class Decision(NamedTuple):
 
 def general() -> Optional[str]:
     """The answer for everything, or None when the setting cannot be read or holds
-    something else."""
-    from localm.config import load_config
+    something else. The settings' backup copy does not count: it can hold an answer that
+    was changed since."""
+    from localm import config
     from localm.debuglog import logger
+    from localm.storekit import READ_CURRENT, read_json_state
     try:
-        value = load_config().get(SETTING, CHOICES[0])
+        file = Path(config.CONFIG_FILE)
+        backup = file.with_name(file.name + ".bak")
+        if file.is_file() and read_json_state(file, {})[1] != READ_CURRENT or (
+                backup.is_file() and not file.is_file()):
+            raise ValueError("config.json is damaged or missing")
+        value = config.load_config().get(SETTING, CHOICES[0])
     except Exception as e:                                  # noqa: BLE001
         logger.warning("coder: %s could not be read (%s); every scheduled job waits", SETTING, e)
         return None
@@ -76,8 +83,9 @@ def _entries() -> Optional[dict]:
     """The answers of the folders by :func:`project_key`, or None when they cannot be
     read. A backup copy does not count: it can hold an answer that was changed since."""
     from localm.storekit import READ_ABSENT, READ_CURRENT, read_json_state
-    value, state = read_json_state(_store(), {})
-    if state == READ_ABSENT:
+    store = _store()
+    value, state = read_json_state(store, {})
+    if state == READ_ABSENT or not store.is_file():
         return {}
     if state != READ_CURRENT or not isinstance(value, dict) or not all(
             isinstance(e, dict) and e.get("choice") in CHOICES for e in value.values()):
@@ -99,8 +107,8 @@ def folders() -> Optional[list]:
     return said
 
 
-def answer(folder) -> dict:
-    """The answer that counts for *folder*: ``choice``, None when it cannot be read; ``of``:
+def answer(folder, own: bool = True) -> dict:
+    """The answer that counts for *folder*, with *own* False the one without its own: ``choice``, None when it cannot be read; ``of``:
     ``folder``, ``all`` or the path of the folder above that makes it stricter; and
     ``chosen``: whether the user has answered yet."""
     from localm.config import config_key_stored
@@ -108,7 +116,7 @@ def answer(folder) -> dict:
     if entries is None or everything is None:
         return {"choice": None, "of": "all", "chosen": True}
     key = project_key(folder)
-    if key in entries:
+    if own and key in entries:
         return {"choice": entries[key]["choice"], "of": "folder", "chosen": True}
     above = [entries[str(p)] for p in Path(key).parents if str(p) in entries]
     strictest = min([{"choice": everything}, *above], key=lambda e: CHOICES.index(e["choice"]))
@@ -130,7 +138,9 @@ def choose(folder, choice: Optional[str]) -> None:
             raise OSError(f"{_FILENAME} could not be read, so it was not changed")
         key = project_key(folder)
         if choice is None:
-            entries.pop(key, None)
+            # The folder can be a link to another one by now.
+            for name in (key, os.path.normcase(os.path.abspath(folder))):
+                entries.pop(name, None)
         else:
             now = _folder_id(key)
             if now is None or not os.path.isdir(key):

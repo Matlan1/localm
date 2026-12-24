@@ -382,15 +382,14 @@ class Schedules:
         return saved, saved is job
 
     def _decide(self, agent, job) -> dict:
-        """Whether *job* is turned on without asking (``started``), ``why`` it waits although
-        the user chose otherwise, and the name of the job that is on whose place it takes."""
-        same = self._on_with_other_rights(job)
+        """Whether *job* is turned on without asking (``started``), and ``why`` it waits
+        although the user chose otherwise."""
         decided = schedule_choices.Decision(False)
-        if self.owner is None and mode_writes(agent.mode) and not same:
+        if self.owner is None and mode_writes(agent.mode) and not self._on_with_other_rights(job):
             decided = schedule_choices.decide(
                 job.cwd, risky=job.allow_shell or _paid_by(job) is not None,
                 outside=getattr(agent, "_read_outside", True))
-        return {"started": decided.starts, "why": decided.why, "replaces": same[0].name if same else None}
+        return {"started": decided.starts, "why": decided.why}
 
     def _on_with_other_rights(self, job) -> list:
         return [j for j in _store().list() if j.enabled and j.id != job.id and _same(job, j, rights=False)]
@@ -521,9 +520,10 @@ class Schedules:
             job = unsaved or (_store().get(job_id) if job_id in self._made else None)
         if job is None:
             return None
-        said = self._decided.get(job_id) or {"started": False, "why": None, "replaces": None}
+        said = self._decided.get(job_id) or {"started": False, "why": None}
         may_choose = self.owner is None and mode_writes(job.session_mode)
-        return {**facts(job, stored=unsaved is None), **said,
+        same = [] if job.enabled else self._on_with_other_rights(job)
+        return {**facts(job, stored=unsaved is None), **said, "replaces": same[0].name if same else None,
                 "answer": schedule_choices.answer(job.cwd) if may_choose else None}
 
     def turn(self, job_id: str, on: bool) -> Optional[dict]:
@@ -548,6 +548,7 @@ class Schedules:
 
                 _store().add(replace(job, enabled=True), check)
                 del self._unsaved[job_id]
+            self._decided.pop(job_id, None)
             if on:
                 for other in self._on_with_other_rights(job):
                     _store().update(other.id, enabled=False)

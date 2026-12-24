@@ -155,13 +155,16 @@ Plugins > Coder**. The answer counts for one folder or for all folders:
 - A folder's own answer wins.
 - A folder without one follows the general answer. When a folder above it is stricter, it follows that one. "Start without asking"
   does not reach the folders inside a folder.
-- An answer counts for jobs set up from then on. After **Ask me first**, Settings offers to turn off the jobs that are on.
+- An answer counts for jobs set up from then on. When you choose **Ask me first** in Settings, LocaLM
+  offers to turn off the jobs that are on.
 
 A job that starts without a question still shows its card, with **Turn off** and **Remove**, and its first run is a later one.
 
 Whatever you chose, a job waits when:
 
-- the agent may have read a web page or other outside content in this conversation, also before you continued it later;
+- the agent may have read a web page or other outside content in this conversation, also before you continued it later. That
+  includes a command that names an address or a program such as `curl`, `gh` or `git pull`; what a program or script fetches by
+  itself, LocaLM cannot see;
 - it would work in your home folder, on a whole drive, or in the folder with LocaLM's data;
 - the folder was replaced by another one since you answered;
 - it has other rights than the same job that is on already. If you turn it on, the other one is turned off;
