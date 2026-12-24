@@ -290,6 +290,7 @@ test("one event more for the same job makes no second card", async () => {
   const s = { info: { id: "sid1" }, feedEl: window.document.createElement("div"), confirmCards: new Map(), log: [] };
   window.document.body.appendChild(s.feedEl);
   for (let i = 0; i < 2; i++) window.handleCoderEvent(s, { type: "coder_schedule", job_id: "j1", name: "n" });
+  assert.ok(s.feedEl.querySelector(".schedule-card").classList.contains("held"), "a stray click must not answer it");
   await settle();
   assert.equal(s.feedEl.querySelectorAll(".schedule-card").length, 1);
 });

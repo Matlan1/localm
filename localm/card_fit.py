@@ -57,6 +57,12 @@ def not_now(fit: Misfit) -> None:
     card_family.write_cards(lib, {**record, "later": [*record["later"], fit.key]})
 
 
+def is_later(fit: Misfit) -> bool:
+    """Whether :func:`not_now` was called for *fit*."""
+    from localm import setup_llama as sl
+    return fit.key in card_family.read_cards(sl._repo_runtime_lib())["later"]
+
+
 # ------------------------------------------------------------------ the answer
 
 def _name(det, maker: str, family: str = "") -> str:

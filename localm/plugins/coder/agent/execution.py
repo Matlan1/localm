@@ -34,13 +34,14 @@ from ..display import (
     search_question,
 )
 from ..diffutil import (
-    compute_multifile_diff, unified_diff_lines,
+    compute_multifile_diff, compute_tool_diff, unified_diff_lines,
     read_old_content_checked, resolve_new_content,
 )
-from ..confirm import consume_unanswered, invoke_confirm
+from ..confirm import consume_unanswered, current_asker, invoke_confirm
 from .. import data_guard, shell_guard
 from ..providers import in_payers_environment
 from ..parser import ToolCall
+from ..run_end import reason
 from ..testresults import FAILED, NONE
 from ..testcalls import (
     PASSED, RunnerCall, cut_off_before, all_skipped, may_run_tests, never_started, not_begun, only_tests,
@@ -438,6 +439,7 @@ class _ExecutionMixin:
         _session_tests: Any
         _last_test_run: Optional[dict]
         _tests_not_begun: str
+        _hook_objections: Any
         _no_run_order: str
         _refused_tests: dict
         _last_test_run_at: float
@@ -2587,6 +2589,11 @@ class _ExecutionMixin:
             _agent.print_warning(w, to_stderr=not interactive)
             self._emit("info", text=w)
             self._audit.notice("tool_hook_failed", w)
+        files = [change[0] for change in result.changes or ()] or _call_target_paths(call.name, call.args)
+        wrote = call.name in _MUTATING_TOOLS and (result.ok or result.changes) and not call.args.get("dry_run")
+        for said in self._hook_objections.take(report, call.name, files, bool(wrote or not files)):
+            self._emit("info", text=said)
+            _agent.print_warning(said, to_stderr=not interactive)
         if not report.feedback:
             return result
         from dataclasses import replace
@@ -2595,11 +2602,6 @@ class _ExecutionMixin:
         for text in report.feedback:
             parts += ["\n\n[post_tool_use hook]\n", untrusted_span(text)]
             self._audit.notice("tool_hook_feedback", text)
-        if interactive:
-            from localm.console import markup_safe
-            for text in report.feedback:
-                console.print(f"    [dim yellow]post_tool_use hook:[/dim yellow] "
-                              f"{markup_safe(text.splitlines()[0][:200])}")
         return replace(result, output=compose(*parts))
 
     def _track_tool_failure(self, call: ToolCall, result: ToolResult,
@@ -2782,7 +2784,7 @@ class _ExecutionMixin:
                 run["state"] != "failed" or command in [ran.command() for ran in tests.runs.values()]):
             return
         if run["state"] == "passed" and all_skipped(text):
-            self._tests_not_begun = "every test was skipped"
+            self._tests_not_begun = reason("skipped")
             return
         self._last_test_run, self._last_test_run_at = run, time.time()
         if run["state"] == "passed" and call.name != "run_tests" and verdict(text) != PASSED and (
@@ -3046,9 +3048,11 @@ class _ExecutionMixin:
         if question is not None and call.name == "web_search":
             question.choice = confirm_search()
             return bool(question.choice)
+        # The folder of the agent that asks: a sub-agent's own, not its parent's.
+        cwd = Path(getattr(current_asker(), "cwd", None) or self.cwd)
         if call.name in ("write_file", "edit_file"):
             path_arg = call.args.get("path", "")
-            old_content, readable = read_old_content_checked(self.cwd, path_arg)
+            old_content, readable = read_old_content_checked(cwd, path_arg)
             if not readable:
                 # A consent surface: old_content is "" because the file could not be
                 # READ, not because it is new, and print_diff_preview renders "" as
@@ -3071,7 +3075,7 @@ class _ExecutionMixin:
         if call.name == "edit_files":
             targets = dict.fromkeys(_call_target_paths(call.name, call.args))
             label = ", ".join(targets) if targets else "files"
-            diff = compute_multifile_diff(self.cwd, call.args.get("edits"))
+            diff = compute_multifile_diff(cwd, call.args.get("edits"))
             if diff:
                 from ..display import console as _con
                 from rich.syntax import Syntax
@@ -3081,8 +3085,11 @@ class _ExecutionMixin:
 
         if call.name == "patch_file":
             path_arg = call.args.get("path", "")
-            patch    = call.args.get("diff", "")
-            # The patch is already a unified diff - display it directly
+            # What the patch does to the file it names in *path*; its own text
+            # when that cannot be worked out.
+            patch = compute_tool_diff(
+                "patch_file", call.args, read_old_content_checked(cwd, path_arg)[0],
+            ) or call.args.get("diff", "")
             from ..display import console as _con
             from rich.syntax import Syntax
             _con.print()

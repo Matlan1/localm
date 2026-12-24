@@ -231,3 +231,56 @@ def test_a_stop_just_before_the_turn_limit_card_is_registered_ends_the_wait(
         assert fired, "the stop was not injected"
         assert not t.is_alive(), "the turn-limit card registered after the stop waits"
         assert box["answer"] == STOP
+
+
+@pytest.mark.parametrize("first", [True, False], ids=["yes", "no"])
+def test_the_first_answer_stays(tmp_path, monkeypatch, default_config, first):
+    from localm.plugins.coder.sessions import _PendingConfirm
+    app, proj, owner = _owner(tmp_path, monkeypatch)
+    with TestClient(app) as client:
+        s = _session(app, client, owner, proj)
+        pending = s._pending["c1"] = _PendingConfirm(id="c1", tool="run_shell", args={}, diff=None)
+        assert s.answer_confirm("c1", first)
+        r = client.post(f"/api/coder/sessions/{s.id}/confirm", headers=owner,
+                        json={"confirm_id": "c1", "approved": not first, "always_allow": True})
+        assert r.status_code == 409
+        assert pending.approved is first
+        assert s.allowed_tools == set()
+
+
+def test_a_stop_wins_over_an_answer_not_yet_read(tmp_path, monkeypatch, default_config):
+    from localm.plugins.coder.sessions import _PendingConfirm
+    app, proj, owner = _owner(tmp_path, monkeypatch)
+    with TestClient(app) as client:
+        s = _session(app, client, owner, proj)
+        plan = s._pending["p"] = _PendingConfirm(id="p", tool="exit_plan_mode", args={}, diff=None)
+        checks = s._pending["c"] = _PendingConfirm(id="c", tool="project_checks", args={}, diff=None)
+        assert s.answer_confirm("p", True, verdict="autorun")
+        assert s.answer_confirm("c", True)
+        s.stop()
+        assert (plan.approved, plan.verdict) == (False, None)
+        s.closed = True
+        late = s._pending["l"] = _PendingConfirm(id="l", tool="project_checks", args={}, diff=None)
+        assert s.answer_confirm("l", True)
+        assert s._await_answer(late, own=True) is True
+        assert (late.approved, late.run_checks) == (False, None)
+        s.closed = False
+        assert (checks.approved, checks.run_checks) == (False, None)
+        assert not s.answer_confirm("p", True)
+
+
+def test_an_answer_in_the_moment_the_time_runs_out_counts_whole(
+        tmp_path, monkeypatch, default_config):
+    from localm.plugins.coder.sessions import _PendingConfirm
+    app, proj, owner = _owner(tmp_path, monkeypatch)
+    with TestClient(app) as client:
+        s = _session(app, client, owner, proj)
+        pending = s._pending["c1"] = _PendingConfirm(id="c1", tool="run_shell", args={}, diff=None)
+
+        def ran_out(timeout=None):
+            assert s.answer_confirm("c1", True, always_allow=True)
+            return False
+
+        monkeypatch.setattr(pending.answered, "wait", ran_out)
+        assert s._await_answer(pending, own=True) is True
+        assert pending.approved is True and s.allowed_tools == {"run_shell"}

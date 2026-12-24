@@ -48,11 +48,31 @@ for (const lang of Object.keys(LANGS)) {
   });
 }
 
+for (const lang of Object.keys(LANGS)) {
+  test(`${lang}: a sentence that always says the same is said whole`, async () => {
+    const { __p: p } = await page(lang);
+    const remedy = "Repair it with: localm setup-llama --force";
+    for (const { to, says } of p.REMEDIES.starts) {
+      for (const start of says) {
+        const written = start.replace(/\{(\w+)\}/g, (_w, gap) => SAMPLE[gap]);
+        const said = p.pageText(`${written}. ${remedy}`);
+        assert.ok(said.endsWith(` ${p.t("remedy.runtimeReinstall")}`), said);
+        assert.ok(!said.includes(written) || p.t(to) === `${start}.`, said);
+        assert.ok(!/[{}]|\.\.|^\W|undefined/.test(said), said);
+      }
+    }
+    assert.equal(p.pageText(`Failed to load 'm': The llama.cpp runtime is not installed, so no model can run. ${remedy}`),
+      `${p.t("said.notLoaded", { name: "m" }).slice(0, -1)}: ${p.t("said.noRuntime")} ${p.t("remedy.runtimeReinstall")}`);
+  });
+}
+
 const SAID = [
+  ["This model cannot accept image input (it is text-only), so the attached image would be ignored. A vision-capable model is already in your library: a-1.5, b. Switch to it (e.g. `localm run a-1.5`, or pick it in the GUI) and attach the image again.",
+    "This model cannot look at pictures. You have one that can: a-1.5, b. Switch to it and attach the picture again."],
   ["LLAMA_CPP_LIB=x does not contain llama.dll; ignoring it and falling back to no runtime (none found - run 'localm setup-llama').",
     "LLAMA_CPP_LIB=x does not contain llama.dll; ignoring it. Install the runtime in Settings > System > Updates, under \"Inference runtime\"."],
   ["The llama.cpp runtime is not installed, so no model can run.\nInstall it with:  localm setup-llama",
-    "The llama.cpp runtime is not installed, so no model can run.\nInstall the runtime in Settings > System > Updates, under \"Inference runtime\"."],
+    "The runtime is not installed, so no model can run.\nInstall the runtime in Settings > System > Updates, under \"Inference runtime\"."],
   ["this llama.cpp runtime exports neither; update it with  localm setup-llama",
     "this llama.cpp runtime exports neither. Update the runtime in Settings > System > Updates, under \"Inference runtime\"."],
   ["Install the runtime for your card with: localm setup-llama --backend hip --force.",
@@ -66,11 +86,11 @@ const SAID = [
   ["Install it with: pip install \"localm[rag]\" (or: pip install pypdf)",
     "Press \"Install dependencies\" beside Knowledge on the Plugins page."],
   ["reading it needs the voice extra (pip install 'localm[voice]'). Send the clip as WAV, or install the extra.",
-    "reading it needs the voice extra. Press \"Install dependencies\" beside voice on the Plugins page. Send the clip as WAV."],
+    "reading it needs the voice extra. Press \"Install dependencies\" beside voice on the Plugins page. Or attach the audio as a WAV file."],
   ["Speech-to-text needs a package. Install it with: pip install \"localm[voice]\" (worker import failed: no module)",
     "Speech-to-text needs a package. Press \"Install dependencies\" beside voice on the Plugins page. No module."],
   ["'m' is a model of unknown type that no chat backend can load. Set its type with 'localm set-type m <type>'.",
-    "'m' is a model of unknown type that no chat backend can load. Choose its role in the Role column of m on the Models page."],
+    "LocaLM does not know what kind of model m is, so it cannot chat with it. Choose its role in the Role column of m on the Models page."],
   ["  - Keep MoE experts in system RAM:  localm config n_cpu_moe 12\n  - Run on the CPU",
     "  - Keep MoE experts in system RAM. Set \"MoE expert layers on CPU\" to 12 in Settings > Model.\n  - Run on the CPU"],
 ];

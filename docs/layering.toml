@@ -51,6 +51,11 @@ role = "Model inference (engine, backends, the HTTP server and its routes) and G
 units = ["inference", "discover"]
 
 [[tier]]
+name = "card-setup"
+role = "The setup for another graphics card in two halves: the parts made ready beside the installed ones, and their exchange during a restart. Above the updater and the runtime setup whose steps it uses, below the engine, whose restart calls it."
+units = ["card_setup"]
+
+[[tier]]
 name = "card-fit"
 role = "Whether the installed runtimes and PyTorch builds use the graphics card of this machine, and the sentences that say so. Above everything it judges, below the engine, whose crash report names the card."
 units = ["card_fit"]

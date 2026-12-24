@@ -26,6 +26,7 @@ from localm.config import withheld_owner_keys
 from localm.textguard import GuardedText, compose, compose_join, untrusted_span
 from ..backends.base import BaseLLMBackend
 from ..display import print_info
+from ..hooks import Objections
 from ..indexer import ProjectMap
 from ..patch_overlay import PatchOverlay
 from ..providers import Payer, in_payers_environment
@@ -476,6 +477,8 @@ class Agent(
         self._checks_refused = False       # a check of the project was not allowed to run
         self._no_run_order = ""            # run_end.no_run_order of the request
         self._broke_off = ""               # why the run stopped before its end
+        self._review_partial = ""          # what the newest review did not read
+        self._hook_objections = Objections(self.cwd)
         self._run_end: Any = None          # run_end.RunEnd once the run has ended
         self._files_at_task_start: dict[str, int] = {}
         self._refused_tests: dict = {}     # test runs that got no yes in this task: why

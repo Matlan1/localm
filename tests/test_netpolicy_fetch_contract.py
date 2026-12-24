@@ -645,6 +645,8 @@ class TestCheckUrlMessages:
 class TestCanonicalHost:
     def test_every_trailing_dot_is_removed_and_a_leading_dot_is_kept(self):
         assert netpolicy._canonical_host("Example.COM..") == "example.com"
+        for end in ("\u3002", "\uff0e", "\uff61", ".\u00ad", "\u3002\u200b"):
+            assert netpolicy._canonical_host("example.com" + end) == "example.com"
         assert netpolicy._canonical_host(".Example.com") == ".example.com"
 
     def test_a_trailing_dot_is_removed_not_only_whitespace(self):
