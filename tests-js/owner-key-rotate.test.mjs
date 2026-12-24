@@ -445,6 +445,23 @@ test("owner key: cleared:false is NOT reported as a completed removal", async ()
   assert.ok(msgs.some((x) => x.isErr), "and it is surfaced as a problem, not a success");
 });
 
+test("owner key: after a leftover that is no key the page asks for none", async () => {
+  const win = await ownerPanel({
+    "POST /api/auth/key/clear": () => ({
+      status: 200,
+      body: { cleared: false, warnings: ["the owner key derivation records"], still_protected: null },
+    }),
+  });
+  await win.refreshOwnerKeyPanel();
+  autoConfirm(win);
+  win.document.getElementById("owner-key-clear").onclick();
+  await tick();
+  const card = win.document.getElementById("owner-key-card").textContent;
+  assert.match(card, /the owner key derivation records/);
+  assert.match(card, /No key works any more, and LocaLM asks for none\./);
+  assert.ok(!/sign in again/.test(card), "there is no key to sign in with");
+});
+
 test("owner key: an unparseable clear response is NOT reported as success", async () => {
   const win = await ownerPanel({
     "POST /api/auth/key/clear": () => ({
