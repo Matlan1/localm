@@ -134,7 +134,7 @@ def test_an_update_does_not_move_to_the_graphics_of_the_processor_beside_a_card(
     _provision(inst, "amd-rocm", "b1355-cpu-b11908")
     pc(RTX, RYZEN, archs=["gfx1036"])
     assert updater_runtime.plan(staged, inst, updating=True)["backend"] == "cuda"
-    assert updater_runtime.plan(staged, inst)["backend"] == "hip"
+    assert not updater_runtime.plan(staged, inst)["reprovision"]
     pc(RYZEN, archs=["gfx1036"])
     assert updater_runtime.plan(staged, inst, updating=True)["backend"] == "hip"
 

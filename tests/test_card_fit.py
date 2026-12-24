@@ -489,7 +489,7 @@ def test_the_failed_first_answer_names_the_card(unused, tmp_path, monkeypatch):
 @pytest.fixture
 def setup(monkeypatch, unused):
     """``localm setup-card`` with every step recorded; ``.fail`` names one that fails."""
-    out = SimpleNamespace(steps=[], fail="", code=3, settings={"n_gpu_layers": 99},
+    out = SimpleNamespace(steps=[], fail="", code=5, settings={"n_gpu_layers": 99},
                           pictures=False, held=[], state="updated", fit=unused, marker={},
                           replaces=True)
 
@@ -524,7 +524,10 @@ def setup(monkeypatch, unused):
                         lambda plans, **kw: out.steps.append(("pending", kw["repair"], kw["new_maker"])))
     monkeypatch.setattr(updater_components, "finish_pending", lambda **kw: (
         out.steps.append("pytorch"), {"state": out.state, "note": "WHY"})[1])
-    out.call = lambda *args, **kw: CliRunner().invoke(main, ["setup-card", *args], **kw)
+    def call(*args, **kw):
+        done = CliRunner().invoke(main, ["setup-card", *args], **kw)
+        return SimpleNamespace(exit_code=done.exit_code, output=done.output)
+    out.call = call
     return out
 
 
@@ -555,8 +558,8 @@ def test_a_step_that_fails_ends_it(setup):
     setup.fit.torch, setup.fail = "nvidia", "setup-llama"
     setup.settings["main_gpu_index"] = 1
     done = setup.call("--yes")
-    assert (done.exit_code, len(setup.steps), setup.settings["main_gpu_index"]) == (3, 1, 1)
-    assert "Not finished: The runtime for models failed" in " ".join(done.output.split())
+    assert (done.exit_code, len(setup.steps), setup.settings["main_gpu_index"]) == (5, 1, 1)
+    assert "Not finished: The runtime for models failed" in done.output
 
 
 def test_a_runtime_that_only_lacks_the_visual_c_runtime_is_in_place(setup):
@@ -564,7 +567,7 @@ def test_a_runtime_that_only_lacks_the_visual_c_runtime_is_in_place(setup):
     setup.fail, setup.code, setup.settings["main_gpu_index"] = "setup-llama", VC_RUNTIME_ABSENT_EXIT, 1
     done = setup.call("--yes")
     assert (done.exit_code, setup.settings["main_gpu_index"]) == (VC_RUNTIME_ABSENT_EXIT, None)
-    assert "the runtime is in place" in " ".join(done.output.split())
+    assert "the runtime is in place" in done.output
 
 
 def test_the_picture_engine_alone_is_set_up(setup):
@@ -688,7 +691,7 @@ def test_comfyuis_pytorch_of_another_maker_is_exchanged_on_request_only(monkeypa
     monkeypatch.setattr(hwdetect, "detect", lambda *a: _pc(RTX))
     have = {"torch": {"version": "2.16.0+xpu"}, "torchvision": {"version": "0.29.2+xpu"},
             "torchaudio": {"version": "2.16.0+xpu"}, "numpy": {"version": "2.5.5"}}
-    monkeypatch.setattr(updater_components, "dists", lambda site: have)
+    monkeypatch.setattr(mcp.shared.updater_components, "dists", lambda site: have)
     index = comfy_torch_spec(_pc(RTX)).index_url
     assert mcp.torch_args(tmp_path) == ["torch!=2.16.0+xpu", "torchvision!=0.29.2+xpu",
                                         "torchaudio!=2.16.0+xpu", "--index-url", index]
@@ -707,7 +710,7 @@ def test_comfyuis_older_cuda_line_goes_for_a_card_that_needs_the_newer(monkeypat
                                                                       index, replaced):
     monkeypatch.setattr(hwdetect, "detect", lambda *a: _pc("NVIDIA GeForce RTX 5090"))
     monkeypatch.setattr(hwdetect, "pytorch_index_url", lambda which: f"https://x/whl/{index}")
-    monkeypatch.setattr(updater_components, "dists",
+    monkeypatch.setattr(managed_comfy_packages.shared.updater_components, "dists",
                         lambda site: {"torch": {"version": f"2.9.1+{have}"}})
     args = managed_comfy_packages.torch_args(tmp_path)
     assert args == ([f"torch!=2.9.1+{have}", "--index-url", f"https://x/whl/{index}"]
