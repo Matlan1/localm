@@ -172,6 +172,21 @@ class TestTheComputeBufferIsCharged:
         b = self._with(tmp_path, live=1_600_000, measured={8192: 1_600_000})
         assert b._compute_growth_bytes(8192) == 0
 
+    @pytest.mark.parametrize("live", [1_300_000, 1_940_000])
+    def test_a_live_buffer_that_differs_from_its_measured_size_changes_nothing(
+            self, tmp_path, live):
+        """llama.cpp's real context can hold more or less than the measured one of the
+        same size; the larger context then differs by as much."""
+        b = self._with(tmp_path, live=live, measured={4096: 1_780_000, 8192: 1_796_000})
+        b._llm._ctx_capacity = 4096
+        assert b._compute_growth_bytes(8192) == 16_000
+
+    def test_with_the_kv_in_system_ram_the_logged_live_buffer_counts(self, tmp_path):
+        b = self._with(tmp_path, live=1_000_000, measured={4096: 1_500_000, 8192: 1_600_000})
+        b._llm._ctx_capacity = 4096
+        b._llm._offload_kqv = False
+        assert b._compute_growth_bytes(8192) == 600_000
+
     def test_an_unlogged_live_buffer_charges_the_target_whole(self, tmp_path):
         b = self._with(tmp_path, live=None, measured={8192: 1_600_000})
         assert b._compute_growth_bytes(8192) == 1_600_000
