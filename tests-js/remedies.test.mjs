@@ -23,7 +23,7 @@ async function page(lang = "en", may = ALL, network_bind = false) {
   const { window } = loadApp();
   window.fetch = (url) => Promise.resolve({ ok: true, status: 200, text: async () => "",
     json: async () => LANGS[(/i18n\/(\w+)\.json/.exec(String(url)) || [])[1]] || {} });
-  await runScript(window, `window.__p = { applyLanguage, checkText, jobStatusWord, keepReason, pageText, failureText, REMEDIES, setRights, toast, showInlineError,
+  await runScript(window, `window.__p = { applyLanguage, checkText, jobStatusWord, keepReason, pageText, failureText, updateText, REMEDIES, setRights, toast, showInlineError,
     streamJob, pageInferenceError, t };`);
   if (lang !== "en") await window.__p.applyLanguage(lang);
   window.__p.setRights({ may, network_bind });
@@ -141,6 +141,23 @@ test("an error that ends the command gives its own message, without the program'
   assert.ok(said.startsWith(p.t("why.noneWorks")) && said.endsWith(p.t("why.noSuchBuild")), said);
   assert.ok(said.includes(`hip: ${p.t("why.notDone")}; vulkan: `) && !/LocalmError|Sorry|Reason|bug|\.[;.]/.test(said), said);
 });
+
+for (const lang of Object.keys(LANGS)) {
+  test(`${lang}: the reasons of a failed update have words, and a roll back that failed says what is left`, async () => {
+    const { __p: p } = await page(lang);
+    for (const { to, says } of p.REMEDIES.updates) {
+      for (const reason of says) {
+        const written = reason.replace(/\{(\w+)\}/g, (_w, gap) => ({ ...SAMPLE, why: "was not found", path: "D:\\a b", folder: "D:\\c d" })[gap]);
+        const said = p.updateText(`It broke${/^\W/.test(written) ? "" : ". "}${written}`);
+        assert.ok(!said.includes(written) && !/[{}]|\.\.|undefined/.test(said), `${to}: ${said}`);
+      }
+    }
+    const said = p.updateText("the rollback did not finish, so the install may be half-restored: rollback incomplete: "
+      + "the native runtime could not be restored nor put back: [WinError 5] x; the backup is kept at D:\\a b\\backup");
+    const half = [p.t("why.backHalf"), p.t("why.backNeither")].map((s) => s.replace(/\.$/, ""));
+    assert.equal(said, `${half[0]}: ${half[1]}: [WinError 5] x. ${p.t("why.backKept", { folder: "D:\\a b\\backup" })}`);
+  });
+}
 
 const SAID = [
   ["CUDA did not load here. Fix the cause and retry with: localm setup-llama --backend cuda --force - or provide your own build with --from <build dir>. See docs/gpu-setup.md.",

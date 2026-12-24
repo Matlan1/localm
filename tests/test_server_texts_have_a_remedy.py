@@ -70,6 +70,7 @@ PATTERNS = sorted(((says, pattern(says, remedy["to"])) for remedy in REMEDIES["l
                   key=lambda entry: -len(entry[0]))
 STARTS = [(says, pattern(says)) for start in REMEDIES["starts"] for says in start["says"]]
 CHECKS = [(says, pattern(says)) for check in REMEDIES["checks"] for says in check["says"]]
+UPDATES = [(says, pattern(says)) for reason in REMEDIES["updates"] for says in reason["says"]]
 REASONS = [(says, pattern(says)) for reason in REMEDIES["reasons"] for says in reason["says"]]
 
 
@@ -271,10 +272,32 @@ def test_every_line_of_progress_is_one_the_installer_prints():
     assert not unused, f"no line begins with: {unused}"
 
 
+#: What only a caller of the API gets, not the page.
+RAW_UPDATES = ("no version given", "bad asset id", "refusing to install an unverified build without its sha256")
+
+
+def test_every_reason_of_a_failed_update_has_the_words_of_the_page():
+    raw, seen = [], 0
+    for name in ("updater.py", "updater_handoff.py", "updater_parts.py", "updater_old_clients.py", "integrity.py"):
+        for node in ast.walk(ast.parse((ROOT / "localm" / name).read_text(encoding="utf-8"))):
+            if not (isinstance(node, ast.Call) and getattr(node.func, "id", "") in ("LocalmError", "Refused", "RuntimeError")
+                    and node.args and re.search(r"[a-z]{3}", text_of(node.args[0], "") or "")):
+                continue
+            reason = next((k.value for k in node.keywords if k.arg == "reason"), None)
+            versions = [text_of(node.args[0], s) + ": " + ((text_of(reason, s) or s) if reason else "x") for s in SAMPLES]
+            seen += 1
+            # Its first words are the page's, in the summary; what follows can come from outside.
+            if not versions[0].startswith((*RAW_UPDATES, "uv exited")) and not any(
+                    p.match(swapped(v)) for v in versions for _, p in UPDATES):
+                raw.append(f"{name}: {versions[0]}")
+    assert seen > 70
+    assert not raw, f"write these in static/app/remedies.js under updates: {raw}"
+
+
 @pytest.mark.parametrize("lang", sorted(CATALOGS))
 def test_every_remedy_has_its_words(lang):
     keys = {r["to"] for r in REMEDIES["list"] if r["to"]} | {"remedy.packagesElsewhere", "loadNotice.askOwner", "why.other"}
-    keys |= {start["to"] for start in REMEDIES["starts"] + REMEDIES["checks"] + REMEDIES["reasons"]}
+    keys |= {start["to"] for start in REMEDIES["starts"] + REMEDIES["checks"] + REMEDIES["reasons"] + REMEDIES["updates"]}
     keys |= {"settings.field." + re.sub(r"_(\w)", lambda m: m.group(1).upper(), r["key"]) + ".label"
              for r in REMEDIES["list"] + REMEDIES["starts"] if "key" in r}
     for key in keys:
@@ -373,7 +396,7 @@ def raw_places(script):
     found = []
     for drawn in _DRAWS.finditer(re.sub(r"^\s*(?://|\*|/\*).*$", "", script, flags=re.M)):
         # Without the gaps of a translated sentence, what goes through the swap and what is only asked for.
-        rest = re.sub(r"(?<!\$)\{ [^{}]*\}|(?:page|check|reason)Text\((?:[^()]|\([^()]*\))*\)|\w[\w.]* \? |\"[^\"]*\"", "", drawn.group(1))
+        rest = re.sub(r"(?<!\$)\{ [^{}]*\}|(?:page|check|reason|update)Text\((?:[^()]|\([^()]*\))*\)|\w[\w.]* \? |\"[^\"]*\"", "", drawn.group(1))
         if _SERVER_TEXT.search(rest):
             found.append(" ".join(drawn.group(0).split()))
     return found

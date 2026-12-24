@@ -15,7 +15,7 @@ import { fitTable } from "../app/table-fit.js";
 import { refreshModels, scanMarkShown, setScanMarkSettings, showKeyGate, switchModel, toastLoadFailure, toastLoadResult } from "../app/models-sidebar.js";
 import { deleteInterrupted, findInterrupted, interruptedState, loadInterrupted, onInterruptedChange, renderInterrupted, setResumeHandler, startResume } from "../app/interrupted-pulls.js";
 import { PLAIN_RELOAD_KEYS, backendOverrideNote, caps, capsLoaded, refreshBackendInfo, refreshPerfEstimate, reloadWithToasts } from "../app/settings-perf.js";
-import { pageText, failureText } from "../app/remedies.js";
+import { pageText, failureText, updateText } from "../app/remedies.js";
 
 /* ================================================================ */
 /*  Models page                                                      */
@@ -2708,7 +2708,7 @@ export async function updateCheck() {
     const d = await r.json().catch(() => ({}));
     if (out) out.hidden = false;
     if (!r.ok) throw new Error(d.detail || r.statusText);
-    if (d.error) { showInlineError(out, t("settings.update.checkFailed", { message: d.error })); return; }
+    if (d.error) { showInlineError(out, t("settings.update.checkFailed", { message: updateText(d.error) })); return; }
     if (!d.available) { if (out) out.textContent = t("settings.update.notConfigured"); return; }
     if (d.newer && d.asset && d.asset.id) {
       if (out) out.textContent = t("settings.update.available",
@@ -2733,7 +2733,7 @@ export async function updateCheck() {
     }
   } catch (e) {
     if (out) out.hidden = false;
-    showInlineError(out, t("settings.update.checkFailed", { message: e.message }));
+    showInlineError(out, t("settings.update.checkFailed", { message: updateText(e.message) }));
   } finally {
     setBusy(checkBtn, false);
   }
@@ -2795,11 +2795,11 @@ export async function updateApply() {
       if (btn) btn.hidden = true;
       _overlayAfterUpdate(d, before);
     } else if (d.error) {
-      showInlineError(out, t("settings.update.failedRolledBack", { error: d.error }));
+      showInlineError(out, t("settings.update.failedRolledBack", { error: updateText(d.error) }));
     } else {
       if (out) out.textContent = pageText(d.reason) || t("settings.update.nothingToApply");
     }
-  } catch (e) { showInlineError(out, t("settings.update.applyFailed", { message: e.message })); }
+  } catch (e) { showInlineError(out, t("settings.update.applyFailed", { message: updateText(e.message) })); }
   finally { if (btn) btn.disabled = false; }
 }
 if ($("update-check")) $("update-check").onclick = updateCheck;
@@ -2825,7 +2825,7 @@ function _renderVersionInfo() {
   if (!rel) { info.textContent = ""; return; }
   const lines = [];
   if (rel.published_at) lines.push(t("settings.update.versionPublished", { date: String(rel.published_at).slice(0, 10) }));
-  if (!rel.installable) lines.push(t("settings.update.versionNotInstallable", { reason: rel.reason || "" }));
+  if (!rel.installable) lines.push(t("settings.update.versionNotInstallable", { reason: updateText(rel.reason) }));
   for (const w of rel.warnings || []) lines.push(w);
   info.textContent = lines.join(" · ");
 }
@@ -2840,7 +2840,7 @@ export async function updateListVersions() {
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(d.detail || r.statusText);
     if (!d.available) { if (out) out.textContent = t("settings.update.notConfigured"); return; }
-    if (d.error) { showInlineError(out, t("settings.update.versionsFailed", { message: d.error })); return; }
+    if (d.error) { showInlineError(out, t("settings.update.versionsFailed", { message: updateText(d.error) })); return; }
     _updateReleases = Array.isArray(d.releases) ? d.releases : [];
     _updateCurrent = d.current || "";
     if (!_updateReleases.length) {
@@ -2867,7 +2867,7 @@ export async function updateListVersions() {
     _renderVersionInfo();
   } catch (e) {
     if (out) out.hidden = false;
-    showInlineError(out, t("settings.update.versionsFailed", { message: e.message }));
+    showInlineError(out, t("settings.update.versionsFailed", { message: updateText(e.message) }));
   } finally {
     if (btn) btn.disabled = false;
   }
@@ -2888,10 +2888,10 @@ async function _postSelectedVersion(rel, extra) {
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(d.detail || r.statusText);
     if (d.needs_confirmation === "unverified" && !extra.allow_unverified) {
-      if (out) out.textContent = t("settings.update.unverifiedStatus", { version: rel.version, reason: d.reason || "" });
+      if (out) out.textContent = t("settings.update.unverifiedStatus", { version: rel.version, reason: updateText(d.reason) });
       const ok = await confirmDangerAsync(
         t("settings.update.unverifiedTitle", { version: rel.version }),
-        t("settings.update.unverifiedBody", { reason: d.reason || "" }),
+        t("settings.update.unverifiedBody", { reason: updateText(d.reason) }),
         t("settings.update.unverifiedConfirm"));
       if (!ok) { if (out) out.textContent = t("settings.update.notInstalled"); return; }
       return await _postSelectedVersion(rel, { allow_unverified: true, sha256: d.sha256 });
@@ -2912,12 +2912,12 @@ async function _postSelectedVersion(rel, extra) {
       if (btn) btn.hidden = true;
       _overlayAfterUpdate(d, before);
     } else if (d.error) {
-      showInlineError(out, t("settings.update.failedRolledBack", { error: d.error }));
+      showInlineError(out, t("settings.update.failedRolledBack", { error: updateText(d.error) }));
     } else {
       if (out) out.textContent = pageText(d.reason) || t("settings.update.nothingToApply");
     }
   } catch (e) {
-    showInlineError(out, t("settings.update.applyFailed", { message: e.message }));
+    showInlineError(out, t("settings.update.applyFailed", { message: updateText(e.message) }));
   } finally {
     if (btn) btn.disabled = false;
   }
@@ -2980,10 +2980,10 @@ async function _postRollback(out, extra) {
   if (!r.ok) throw new Error(d.detail || r.statusText);
   if (d.needs_confirmation === "unverified" && !extra.allow_unverified) {
     const version = d.version || "";
-    if (out) out.textContent = t("settings.update.unverifiedStatus", { version, reason: d.reason || "" });
+    if (out) out.textContent = t("settings.update.unverifiedStatus", { version, reason: updateText(d.reason) });
     const ok = await confirmDangerAsync(
       t("settings.update.unverifiedTitle", { version }),
-      t("settings.update.unverifiedBody", { reason: d.reason || "" }),
+      t("settings.update.unverifiedBody", { reason: updateText(d.reason) }),
       t("settings.update.unverifiedConfirm"));
     if (!ok) { if (out) out.textContent = t("settings.update.notInstalled"); return null; }
     return await _postRollback(out, { allow_unverified: true, sha256: d.sha256 });
@@ -3017,7 +3017,7 @@ export async function updateRollback() {
         if (btn) btn.hidden = true;
         if (window.onServerUnreachable) setTimeout(() => onServerUnreachable(), 800);
       } catch (e) {
-        showInlineError(out, t("settings.rollback.failed", { message: e.message }));
+        showInlineError(out, t("settings.rollback.failed", { message: updateText(e.message) }));
         if (btn) btn.disabled = false;
       }
     });
@@ -3119,7 +3119,7 @@ export async function updateRepair() {
       await updatePartsCheck();
     }
   } catch (e) {
-    showInlineError(out, t("settings.parts.failed", { message: e.message }));
+    showInlineError(out, t("settings.parts.failed", { message: updateText(e.message) }));
     if (btn) btn.disabled = false;
   }
 }
@@ -3143,7 +3143,7 @@ export function renderIntegrity(state) {
   } else if (!r) {
     status.textContent = t(state && state.pending ? "settings.integrity.pending" : "settings.integrity.notChecked");
   } else if (!r.available) {
-    status.textContent = t("settings.integrity.unavailable", { reason: r.reason || "" });
+    status.textContent = t("settings.integrity.unavailable", { reason: updateText(r.reason) });
   } else {
     const rt = r.runtime || {};
     differs = r.count > 0;
@@ -3240,7 +3240,7 @@ export async function integrityRun(full) {
     renderIntegrity({ result });
     if (out) out.hidden = true;
   } catch (e) {
-    showInlineError(out, t("settings.integrity.failed", { message: e.message }));
+    showInlineError(out, t("settings.integrity.failed", { message: updateText(e.message) }));
   } finally {
     buttons.forEach((b) => (b.disabled = false));
   }
@@ -3257,11 +3257,11 @@ export async function integrityRepair() {
     const lines = [];
     if (!d.repaired) {
       if (!(rt && rt.needed)) throw new Error(d.error || t("settings.integrity.notRepairedAny"));
-      lines.push(t("settings.integrity.failed", { message: d.error || t("settings.integrity.notRepairedAny") }));
+      lines.push(t("settings.integrity.failed", { message: updateText(d.error) || t("settings.integrity.notRepairedAny") }));
     } else if ((d.files || []).length || (d.failed || []).length || !(rt && rt.needed)) {
       lines.push(t("settings.integrity.repaired", { count: (d.files || []).length }));
     }
-    for (const f of d.failed || []) lines.push(t("settings.integrity.notRepaired", { path: f.path, reason: f.reason }));
+    for (const f of d.failed || []) lines.push(t("settings.integrity.notRepaired", { path: f.path, reason: updateText(f.reason) }));
     if (rt && rt.needed && rt.repaired) {
       lines.push(t("settings.integrity.runtimeRepaired",
         { backend: rt.backend || "", build: rt.build || "", count: (rt.files || []).length }));
@@ -3272,7 +3272,7 @@ export async function integrityRepair() {
     if (out) out.textContent = pageText(lines.join(" "));
     if (d.result) renderIntegrity({ result: d.result });
   } catch (e) {
-    showInlineError(out, t("settings.integrity.failed", { message: e.message }));
+    showInlineError(out, t("settings.integrity.failed", { message: updateText(e.message) }));
   } finally {
     if (btn) btn.disabled = false;
   }
@@ -3287,7 +3287,7 @@ export async function integrityKeep() {
     if (out) out.textContent = t("settings.integrity.kept", { count: (d.kept || []).length });
     renderIntegrity({ result: d.result });
   } catch (e) {
-    showInlineError(out, t("settings.integrity.failed", { message: e.message }));
+    showInlineError(out, t("settings.integrity.failed", { message: updateText(e.message) }));
   } finally {
     if (btn) btn.disabled = false;
   }
