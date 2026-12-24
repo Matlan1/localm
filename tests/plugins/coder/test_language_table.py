@@ -170,6 +170,7 @@ _OTHER_LISTS = {
     "predone_checks.py _SCRATCH_SUFFIXES": "files a task may leave behind by mistake",
     "predone_checks.py names": "names of eslint's settings files",
     "requirements.py _FILE_SUFFIXES": "how a file name looks in a request",
+    "schedules.py _COMMAND": "how a command line looks, scripts by their ending",
     "session_tests.py _COUNTED": "files whose change outdates a test run",
     "session_tests.py _FAILURE_LINE": "how a runner names the place of a failure",
     "session_tests.py _FILE_NAME": "how a file name looks in a runner's output",

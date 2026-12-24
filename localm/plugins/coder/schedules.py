@@ -16,6 +16,8 @@ from typing import Callable, Optional
 
 from localm.audit import mode_writes
 
+from .shell_guard import _INTERPRETERS
+
 MIN_MINUTES = 15
 PER_SESSION = 5
 IN_ALL = 20
@@ -27,7 +29,7 @@ _DAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "su
 # A task that is a command line and not words for a coder: a program with a file or an
 # option, a script by its name, or a shell command that is chained or redirected.
 _COMMAND = re.compile(
-    r"(?:python\d?|py|node|bash|sh|cmd|powershell|pwsh)(?:\.exe)? (?:[-/]\w|\S+\.\w{1,4}\b)"
+    rf"(?:py|{'|'.join(map(re.escape, sorted(_INTERPRETERS)))})(?:\.exe)? (?:[-/]\w|\S+\.\w{{1,4}}\b)"
     r"|(?:npm|npx|cargo) (?:run|test|install|ci|start|build)\b|git (?:add|commit|pull|push|fetch)\b"
     r"|make(?: [\w-]+)?$|pytest(?: |$)"
     r"|\S+\.(?:bat|cmd|sh|ps1|py|exe)(?: -|$)"
