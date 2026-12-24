@@ -1006,3 +1006,44 @@ def test_the_notice_names_the_cards_amds_pytorch_was_made_for(install, monkeypat
     monkeypatch.setattr("localm.card_setup.drop_misfit", lambda: None)
     monkeypatch.setattr(update_prepare, "other_runtime_note", lambda: "")
     assert setup_card._state(todo)["needed"]["torch_for"] == "RX 6000 cards"
+
+
+# ------------------------------------------------ PyTorch after a setup for the processor
+
+@pytest.fixture
+def without_torch(monkeypatch, tmp_path):
+    """An install without PyTorch, as a setup for the processor makes it, with a card in the
+    PC whose runtime takes the NVIDIA one."""
+    root = tmp_path / "inst"
+    (root / ".venv" / "Lib" / "site-packages").mkdir(parents=True)
+    (root / "VERSION").write_text("0.3.7", encoding="utf-8")
+    monkeypatch.setattr(updater, "repo_root", lambda: root)
+    monkeypatch.setattr(updater_components, "_updates_dir", lambda create=True: tmp_path)
+    monkeypatch.setattr(updater_components, "_llama_backend", lambda r: "cuda")
+    monkeypatch.setattr(updater_components, "torch_args",
+                        lambda *a: "torch torchvision --torch-backend=cu126")
+    monkeypatch.setattr(updater_components, "_extras", lambda tree, extras: ["transformers>=5"])
+    monkeypatch.setattr(updater_components, "comfy_info", lambda tree: None)
+    return root
+
+
+def test_the_setup_for_a_new_card_brings_a_missing_pytorch(without_torch):
+    plan = updater_components.plan_torch_for_card(without_torch, "cuda", new_maker=True)
+    assert plan["update"] and plan["installed"] is False and plan["wanted"] == "cu126"
+    assert "torch missing" in plan["note"] and "transformers missing" in plan["note"]
+    assert len(plan["items"]) == 2
+
+
+@pytest.mark.parametrize("backend", ["cpu", "vulkan"])
+def test_a_runtime_without_a_card_of_its_own_brings_none(without_torch, monkeypatch, backend):
+    monkeypatch.setattr(updater_components, "torch_args", lambda *a: hwdetect.torch_pip_args(backend, _pc(RTX)))
+    assert updater_components.plan_torch_for_card(without_torch, backend)["update"] is False
+
+
+def test_no_update_installs_a_missing_pytorch(without_torch):
+    """Neither one the person starts nor the check at a start."""
+    plans = {p["name"]: p for p in updater_components.plan(without_torch, without_torch, deep=True)}
+    assert plans["pytorch"]["update"] is False and plans["pytorch"]["installed"] is False
+    updater_components.catch_up(without_torch)
+    pending = updater_components.read_pending() or {}
+    assert not [p for p in pending.get("components", []) if p.get("name") == "pytorch" and p.get("update")]

@@ -268,6 +268,24 @@ def _requirements(root, wanted: Iterable) -> tuple:
     return lines, indexes, other, places
 
 
+def _amd_builds(root, venv: Path, wanted: list) -> tuple:
+    """``(index, packages)``: those of *wanted* that AMD builds for each family of cards
+    under one version, and the index of the family that PyTorch in *venv* is for, which its
+    package ``rocm`` or else its library package names. ``("", [])`` when neither does. One
+    the lock of the install at *root* has from that index is left to the lock."""
+    from localm import hwdetect
+    uc = shared.updater_components
+    site = uc.site_packages(venv) or venv
+    names = [uc._canon(n) for n, _v in wanted]
+    index = hwdetect.amd_rocm_index(hwdetect.amd_torch_built_for(site) or next(
+        (family for family in hwdetect.AMD_ROCM_FAMILIES for n in [*names, *uc.dists(site)]
+         if n.startswith(uc._AMD_LIBRARIES) and not uc.amd_libraries_left([n], family)
+         and hwdetect.amd_rocm_index(family)), ""))
+    locked = {k: str(((e.get("source") or {}).get("url")) or "") for k, e in _locked(root).items()}
+    return index, [w for n, w in zip(names, wanted, strict=True) if index and (n.startswith("rocm") or (
+        n in hwdetect.TORCH_PIN_PACKAGES and "+rocm" in w[1])) and not locked.get((n, w[1]), "").startswith(index)]
+
+
 def index_args(argvs: Iterable) -> list:
     """The index options of the ``pip install`` command lines *argvs*."""
     out: list = []
@@ -327,11 +345,13 @@ def reinstall(root, update_id: str, step: str, wanted: Iterable, uv, *, env: Map
                 str(uv), "pip", "install", "--no-config", "--no-deps", "--reinstall", *offline,
                 "--python", disk.short_path(python_in(venv)), "-e", disk.short_path(
                     disk.real_folder(root))])
+        amd_index, amd = _amd_builds(root, venv, wanted)
         lines, registries, other, places = _requirements(
-            root, [w for w in wanted if canon(w[0]) != packages._OWN])
+            root, [w for w in wanted if canon(w[0]) != packages._OWN and w not in amd])
         first = [a for n, r in enumerate(registries)
                  for a in ("--extra-index-url" if n else "--index-url", r)]
-        for name, text, options in (("locked.txt", lines, ["--require-hashes", *first]),
+        for name, text, options in (("amd.txt", [f"{n}==={v}" for n, v in amd], ["--index-url", amd_index]),
+                                    ("locked.txt", lines, ["--require-hashes", *first]),
                                     ("other.txt", other, [
                                         *indexes, *_own_indexes(other),
                                         *(a for r in places for a in ("--extra-index-url", r))])):

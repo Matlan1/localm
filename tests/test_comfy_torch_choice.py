@@ -412,3 +412,50 @@ def test_the_settings_panel_is_told(tmp_path, monkeypatch, answer):
         r = client.get("/api/comfy/managed-status")
     assert r.status_code == 200, r.text
     assert r.json()["torch_unfit"] == (answer if isinstance(answer, dict) else None)
+
+
+AMD_INDEX = "https://repo.amd.com/rocm/whl/{}-all/"
+NAMES = ["torch", "torchvision", "rocm", "rocm-sdk-core"]
+
+
+@pytest.mark.parametrize("family,rocm,library,taken", [
+    ("gfx120X", True, None, [*NAMES, GFX120]),       # rocm names the family
+    ("gfx120X", False, "wanted", [*NAMES, GFX120]),  # rocm is broken too, the library names it
+    ("gfx120X", False, "there", NAMES),
+    ("gfx103X", True, None, []),                     # the lock has these, with checksums
+    ("", False, None, [])])
+def test_a_broken_amd_package_is_fetched_for_the_family_it_was(tmp_path, monkeypatch, family, rocm, library, taken):
+    """After an exchange that was put back; both families have the same versions."""
+    from localm.update_mechanism import mover, steps_packages
+    monkeypatch.setattr(hwdetect.sys, "platform", "win32")
+    venv = tmp_path / ".venv"
+    site = venv / "Lib" / "site-packages"
+    site.mkdir(parents=True)
+    (venv / "pyvenv.cfg").write_text("home = x\n", encoding="utf-8")
+    (tmp_path / "uv.lock").write_bytes((REPO / "uv.lock").read_bytes())
+    has = {"rocm": f'Requires-Dist: rocm-sdk-libraries-{family}-all==7.13.0; extra == "libraries"\n'} if rocm else {}
+    if library == "there":
+        has[GFX120] = ""
+    for name, more in has.items():
+        info = site / f"{name.replace('-', '_')}-7.13.0.dist-info"
+        info.mkdir()
+        (info / "METADATA").write_text(f"Name: {name}\nVersion: 7.13.0\n{more}", encoding="utf-8")
+    wanted = [("torch", ROCM.replace("2.9.1", "2.11.0")), ("torchvision", "0.26.0+rocm7.13.0"),
+              ("rocm", "7.13.0"), ("rocm-sdk-core", "7.13.0"), ("timm", "1.0.30")]
+    if GFX120 in taken:
+        wanted.append((GFX120, "7.13.0"))
+    ran = []
+
+    def run(argv, cwd, env):
+        listing = argv[argv.index("-r") + 1]
+        with open(listing, encoding="utf-8") as fh:
+            ran.append((argv, [line.split(" ")[0].split("===")[0] for line in fh]))
+        return 0, ""
+    monkeypatch.setattr(mover, "work_folder", lambda root, update_id: tmp_path)
+    monkeypatch.setattr(steps_packages, "_until_free", lambda *a: None)
+    monkeypatch.setattr(steps_packages, "_keep_edits", lambda *a: None)
+    steps_packages.reinstall(tmp_path, "x", mover.PACKAGES, wanted, "uv", env={}, run=run)
+    amd = [(argv, names) for argv, names in ran if AMD_INDEX.format(family) in argv]
+    assert [n for _argv, names in amd for n in names] == taken
+    rest = [n for argv, names in ran if (argv, names) not in amd for n in names]
+    assert sorted(rest) == sorted(n for n, _v in wanted if n not in taken)
