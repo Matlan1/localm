@@ -600,7 +600,8 @@ def test_a_narrow_plan_runs_one_shard_and_no_pytest(rat, repo, monkeypatch):
             "2 of 3 test files affected by 2 changed file(s)"))
     assert status == 0
     run_pytest.assert_not_called()
-    assert outputs == {"run": "true", "count": "1", "shards": "[1]"}
+    assert outputs == {"run": "true", "count": "1", "shards": "[1]",
+                       "systems": '["ubuntu-latest", "windows-latest"]'}
     assert (plan["mode"], plan["depth"], plan["count"]) == ("selected", 1, 1)
     assert plan["paths"] == ["tests/test_a.py", "tests/sub/test_b.py"]
     assert "**2 test file(s)** selected at `--depth 1`" in text
@@ -623,7 +624,8 @@ def test_a_wide_plan_runs_five_shards(rat, repo, monkeypatch):
     status, run_pytest, text, plan, outputs = _plan(rat, monkeypatch, repo, selector)
     assert status == 0
     run_pytest.assert_not_called()
-    assert outputs == {"run": "true", "count": "5", "shards": "[1, 2, 3, 4, 5]"}
+    assert outputs == {"run": "true", "count": "5", "shards": "[1, 2, 3, 4, 5]",
+                       "systems": '["ubuntu-latest", "windows-latest"]'}
     assert (plan["mode"], plan["depth"], plan["count"], len(plan["paths"])) == ("selected", 0, 5, 400)
     assert set(plan["parts"]) == {"linux", "win32"}
     for parts in plan["parts"].values():
@@ -638,7 +640,7 @@ def test_a_selection_of_every_test_file_fails_the_plan_with_no_shard_to_run(rat,
         _cp(3, "tests/SELECTION_TOO_WIDE_FOR_A_TARGETED_RUN_SEE_STDERR\n", "WIDE: 100% ..."))
     assert status == 1
     run_pytest.assert_not_called()
-    assert outputs == {"run": "false", "count": "1", "shards": "[1]"}
+    assert outputs == {"run": "false", "count": "1", "shards": "[1]", "systems": "[]"}
     assert (plan["mode"], plan["paths"]) == ("wide", [])
     assert "needs the full suite" in text and "Split into" not in text
 
@@ -657,7 +659,7 @@ def test_nothing_affected_passes_the_plan_with_no_shard_to_run(rat, repo, monkey
         rat, monkeypatch, repo, _cp(0, "tests/NO_TEST_FILE_IS_AFFECTED\n", "0 of 3 ..."))
     assert status == 0
     run_pytest.assert_not_called()
-    assert outputs == {"run": "false", "count": "1", "shards": "[1]"}
+    assert outputs == {"run": "false", "count": "1", "shards": "[1]", "systems": "[]"}
     assert (plan["mode"], plan["paths"], plan["count"]) == ("nothing", [], 1)
     assert "No test file is affected" in text
 
@@ -907,6 +909,49 @@ def test_the_gate_accepts_what_pytest_really_ran_for_a_plan_with_scans(rat, repo
     (out / "status-1.txt").write_text("success\n", encoding="utf-8")
     verdict = rat.main(["--collect", str(out), "--plan", str(plan), "--plan-result", "success"])
     assert verdict == 0, capsys.readouterr().out
+
+
+def test_a_tool_change_runs_on_linux_only_and_starts_no_windows_shard(rat, repo, monkeypatch, scans, capsys):
+    lines = _why("tests/test_a.py  # [linux] names tool.py", "tests/test_scan.py  # [linux] [scan] walks scripts/*.py")
+    status, _, text, plan, outputs = _plan(rat, monkeypatch, repo, _cp(0, lines, "2 of 9"))
+    assert status == 0 and outputs["systems"] == '["ubuntu-latest"]' and outputs["shards"] == "[1]"
+    assert plan["scans"] == {"tests/test_a.py": {"tests": [], "linux_only": True},
+                             "tests/test_scan.py": {"tests": ["test_reads"], "linux_only": True}}
+    assert plan["parts"] == {"linux": [["tests/test_a.py", "tests/test_scan.py"]], "win32": [[]]}
+    assert "it runs on Linux only" in text and "1 of them run only their tests that read the source" in text
+    path, none = repo / "plan" / "plan.json", repo / "none"
+    none.mkdir()
+
+    def verdict(system):
+        return rat.main(["--collect", str(none), "--plan", str(path), "--plan-result", "success", "--system", system])
+    assert verdict("windows-latest") == 0
+    assert verdict("ubuntu-latest") == 1, capsys.readouterr().out
+    (none / "status-1.txt").write_text("success\n", encoding="utf-8")
+    assert verdict("windows-latest") == 1
+
+
+def test_every_selection_of_one_plan_uses_one_graph(rat, monkeypatch):
+    built, asked = [], []
+    monkeypatch.setattr(rat.affected_tests, "Graph", lambda: built.append(1) or "the graph")
+
+    def main(argv, graph):
+        asked.append((graph(), argv[argv.index("--depth") + 1]))
+        print("tests/x.py  # ä")
+        print("a note", file=sys.stderr)
+        return rat.WIDE_EXIT
+    monkeypatch.setattr(rat.affected_tests, "main", main)
+    first = rat._run_selector(1, "HEAD", ["a.py"])
+    assert (first.returncode, first.stdout, first.stderr) == (rat.WIDE_EXIT, "tests/x.py  # ä\n", "a note\n")
+    rat._run_selector(0, "HEAD", ["a.py"])
+    assert asked == [("the graph", "1"), ("the graph", "0")] and built == [1]
+
+
+def test_a_selection_that_cannot_read_the_tree_is_failed(rat, monkeypatch):
+    def broken():
+        raise OSError("no tree")
+    monkeypatch.setattr(rat.affected_tests, "Graph", broken)
+    selection = rat.select(1, "HEAD", ["localm/a.py"])
+    assert selection.mode == "failed" and "no tree" in selection.detail
 
 
 def test_a_file_selected_otherwise_or_failed_before_runs_whole(rat, repo, scans):
@@ -1252,7 +1297,7 @@ def test_every_shard_runs_its_slice_of_the_one_plan():
 def test_the_gate_verdict_cannot_pass_over_a_missing_or_failed_shard():
     ci = _load_workflow(_CI)
     upload = _by_name(ci["jobs"]["python-pr-gate-shard"], "Upload this shard's results")
-    oses = ci["jobs"]["python-pr-gate-shard"]["strategy"]["matrix"]["os"]
+    oses = [runner for runner, _ in _load().PLATFORMS.values()]
     assert sorted(oses) == sorted(os_ for _, os_ in _VERDICTS), "one verdict per shard OS"
     steps_without_pattern = []
     for name, os_ in _VERDICTS:
@@ -1279,9 +1324,10 @@ def test_the_gate_verdict_cannot_pass_over_a_missing_or_failed_shard():
         assert verify["env"] == {"PLAN_RESULT": "${{ needs.python-pr-gate-plan.result }}"}
         assert _norm(verify["run"]) == (
             'python scripts/run_affected_tests.py --collect shard-out '
-            '--plan "$RUNNER_TEMP/pr-gate-plan/plan.json" --plan-result "$PLAN_RESULT"')
+            f'--plan "$RUNNER_TEMP/pr-gate-plan/plan.json" --plan-result "$PLAN_RESULT" --system {os_}')
         steps_without_pattern.append([{**s, "with": {**s.get("with", {}), "pattern": None}}
-                                      if s is download else s for s in job["steps"]])
+                                      if s is download else {**s, "run": s["run"].replace(os_, "OS")}
+                                      if s is verify else s for s in job["steps"]])
     assert steps_without_pattern[0] == steps_without_pattern[1], (
         "the two verdicts differ only in the platform whose shards they read")
 
@@ -1292,7 +1338,8 @@ def test_the_windows_gate_runs_the_linux_gate_selection_on_windows():
     shard = ci["jobs"]["python-pr-gate-shard"]
     test_shard = ci["jobs"]["test-shard"]
     assert plan["runs-on"] == "ubuntu-latest", "the selection is computed once, on Linux"
-    assert shard["strategy"]["matrix"]["os"] == ["ubuntu-latest", "windows-latest"]
+    assert shard["strategy"]["matrix"]["os"] == "${{ fromJSON(needs.python-pr-gate-plan.outputs.systems) }}"
+    assert plan["outputs"]["systems"] == "${{ steps.plan.outputs.systems }}"
     assert shard["runs-on"] == "${{ matrix.os }}"
     assert ci["jobs"]["python-pr-gate-windows"]["name"] == "Python PR gate, Windows (affected tests)"
     for name in ("Create the project venv", "Install", "Download the plan", "Affected tests (this shard)"):
