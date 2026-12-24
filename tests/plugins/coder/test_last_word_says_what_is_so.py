@@ -147,6 +147,78 @@ ORDERS = [
     "Show me how to run the tests by running them",
 ]
 
+# A request that does not open with its verb and ends in an order to run something.
+RUN_AT_THE_END = [
+    "Explain what it does and run it", "Explain the example in README.md and execute it",
+    "Tell me the way the script fails, execute it", "Do run the tests", "When done run pytest",
+    "Once you are done, run the tests.", "Explain what it does and then please run it",
+    "Explain what it does, and after that run it", "Explain what it does; run it too",
+    "Explain what it does and run `main.py`", "Explain main.py. Run it afterwards.",
+]
+
+# Requests in which a run is only spoken about.
+SPEAKS_OF_A_RUN = [
+    "Explain this README section:\n1. Install the deps\n2. Run the server",
+    "What does this mean?\n```\ncd app\nrun the migrations\n```\nI only want to understand it.",
+    "What does the Makefile comment 'clean, then run the tests' mean",
+    "Explain the log line: error: execute the command again",
+    "Why does the CI log say:\nstep 3: run all tests\nstep 4 failed",
+    "Explain the docs. They say: run it with sudo.",
+    "Why does the installer print \"Done. Run the app from the start menu\"",
+    "What did the teacher mean by build, test and run the loop",
+    "Is it a good idea to build the image and run it as root",
+    "Should I delete node_modules and run the install again",
+    "Tell me whether I should fix it myself or wait and run the job tonight",
+    "Explain the difference between `make build` and run the binary directly",
+    "Explain why one would never run the tests as root", "Explain why nobody should run it on prod",
+    "Explain main.py. Do not run it.", "Explain main.py, and don't run it",
+    "Explain main.py but never, ever run it", "Tell me what deploy.sh does, do not execute it",
+    "Tell me what deploy.sh does without running it, I will run it myself",
+    "Explain what it does so that Bob can then run it", "Explain what it does before I run it",
+    "Tell me the steps: clone, build and run the app",
+    "Tell me the steps: clone the repo, run the setup, execute the tests",
+    "Explain how to set up: create a venv, activate it, and run the tests",
+    "How should a new hire work here: read the docs, then run the examples",
+    "How do I deploy. First build, then run the smoke tests",
+    "How do I deploy? First I build, then run the smoke tests",
+    "What happens if the cron job wakes up and runs the backup and the server, say, run the same file",
+    "Explain the CI pipeline, which checks out, builds and then runs; does it, say, run the linter",
+    "Explain the pipeline: checkout, run the linter, run the tests",
+    "Explain the sentence 'stop the service and run the script'",
+    "What is the meaning of 'lather, rinse and run the loop again'",
+    "Why is the advice to reboot and run the tool so common", "Does the script open the db and run the query",
+    "Is the order important: load config, run the server",
+    "What would happen if someone checked out v1, run the migration",
+    "Explain what the manual means with: press F5 and execute the macro",
+    "Tell me about the function that will parse args and execute the command",
+    "Explain the function run_all, it should loop and execute each step",
+    "Explain why the app should start and run the worker",
+    "Explain why the scheduler must wake and run the task",
+    "Explain what cron does: it sleeps, wakes and executes the job",
+    "Explain the code:\nfor t in tasks:\n    run(t)\nexecute the plan",
+    "What is wrong with this traceback?\nTraceback:\n  File x.py\nRuntimeError: cannot run all threads, run the loop first",
+    "Tell me if it's safe to run; my colleague said: just run it",
+    "When I'm done editing and run the tests, why do they hang",
+    "Whenever done, the hook should run the linter - explain why it does not",
+    "When done, the script will run the cleanup. Explain how",
+    "Once ready the server can run the job, is that right", "Do build systems run the tests in parallel",
+    "Do run configurations matter in this IDE", "Do test files run the setup twice",
+    "Do check marks mean the run passed", "Do you think I should run it",
+    "Tell me the plan for tomorrow: we meet at nine, run the demo and leave",
+    "Explain my list:\n- buy milk\n- run the dishwasher", "Explain how to build and run it",
+    "Tell me how to install and run the tests", "Explain what happens when I edit and run it",
+    "How do I build and run this", "Explain why the tests fail and print nothing", "What does run do",
+    "Do tests pass", "Does it build and run", "Explain the difference between build and run",
+    "Explain what happens when you save the file, run main.py and wait", "Tell me why the run failed",
+    "Is it slow and run by cron", "When I start it and run the tests it hangs", "Explain it",
+    "When done it hangs", "Why does build and run fail", "Tell me how the scripts work and run daily",
+    "Explain what it does and run it?", "Is it safe to delete the file and run the tests",
+    "Explain how you build the app, run it and stop it",
+    "What is the best way to build, run the tests and ship",
+    "Tell me what the script does when I open it and run the tests",
+    "How do people test, run the server and deploy",
+]
+
 
 @pytest.mark.parametrize("request_text", EXPLAIN)
 @pytest.mark.parametrize("second", ["It works like this.", "[no tool needed] It works like this."])
@@ -170,11 +242,27 @@ def test_an_order_answered_in_words_is_not_finished(make, request_text):
     assert "tool use not achieved" in answer
 
 
+@pytest.mark.parametrize("request_text", RUN_AT_THE_END)
+def test_an_order_at_the_end_of_an_explanation_wants_a_tool(make, request_text):
+    agent = make()
+    answer, made = _run(agent, request_text, ["Here you are."],
+                        last="[no tool needed] Here you are.")
+    assert made > 1 and agent.last_run_ok is False, answer
+    assert "tool use not achieved" in answer
+
+
+@pytest.mark.parametrize("request_text", SPEAKS_OF_A_RUN)
+def test_a_run_that_is_only_spoken_about_is_no_order(request_text):
+    assert not demands_action(request_text)
+
+
 @pytest.mark.parametrize("text", ["." * 200_000, "and " * 50_000, "how to run " * 20_000,
                                   "how to run the " * 20_000, "re-" * 70_000 + "run", '"' * 200_000])
 def test_reading_a_long_request_stays_fast(text):
     start = time.perf_counter()
     orders_a_tool(text, {"grep"})
+    demands_action("explain " + text + "x")
+    demands_action("fix " + text + "x")
     assert time.perf_counter() - start < 1
 
 

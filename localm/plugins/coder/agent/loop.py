@@ -64,7 +64,8 @@ _SPLIT_ADVICE = ("To change an existing file, use edit_file on the parts that ch
                  "For a new long file, write the first part with write_file, then add "
                  "each next part with edit_file.")
 
-_RE_CLAUSE_SPLIT = re.compile(r"[,!?:;\n]+|\.+(?=\s|$)")
+# The look-behind keeps a long row of dots linear. See test_reading_a_long_request_stays_fast.
+_RE_CLAUSE_SPLIT = re.compile(r"[,!?:;\n]+|(?<!\.)\.+(?=\s|$)")
 _RE_WORD = re.compile(r"[a-z']+")
 _RE_POLITE_VERB = re.compile(
     r"\b(?:(?:can|could|would|will)\s+you(?:\s+mind)?"
@@ -83,6 +84,24 @@ _RE_ORDER_WORD = re.compile(r"[a-z][a-z_]*")
 _RE_ORDER_SPLIT = re.compile(r"[,!?:;\n]|\.(?=\s|$)|\b(?:and|then)\b")
 _RE_BETWEEN = re.compile(r"\bbetween (?:the )?[`'\"]?([a-z][a-z_]*)[`'\"]? and (?=(?:the )?[`'\"]?([a-z][a-z_]*))")
 _RE_DO_IT = re.compile(r"(?<!to )(?<!you )(?<!i )\b(?:go ahead|do (?:it|so|that|this))\b")
+# An order to run a named thing as the last words of a request, and the two openings
+# it may stand behind although the request does not open with its verb.
+_RUN_ORDER = (r"(?:please\s+)?(?:run|rerun|execute)\s+"
+              r"(?:(?:it|them|this|that)|(?:the|my|our|all|these|this|that)(?:\s+[\w./-]+){1,3}"
+              r"|`?[\w./-]*\w\.\w+`?|`?(?:pytest|tests)`?)"
+              r"(?:\s+(?:now|too|also|afterwards|again|please|yourself|for\s+me))*\s*[.!]*")
+_RE_RUN_AFTER_EXPLAIN = re.compile(
+    r"(?:please\s+)?(?:explain|tell\s+me|clarify)\b(?P<asked>[^\n:?`\"'\u201c\u201d]*?)"
+    r"(?:[,;]|\.\s|\b(?:and|then)\b)\s*(?:(?:and|then|also|after\s+that|afterwards)\b,?\s*)*" + _RUN_ORDER,
+    re.IGNORECASE)
+_RE_DO_RUN = re.compile(
+    r"(?:(?:when|once|after)\s+(?:you(?:'re|\s+are|\s+have)\s+)?(?:done|finished|ready)\s*,?\s*(?:then\s+)?"
+    r"|(?:please\s+)?do\s+)" + _RUN_ORDER, re.IGNORECASE)
+# Words with which what is to be explained speaks about a run, a rule or a condition.
+_RE_SPOKEN_ABOUT = re.compile(
+    r"\b(?:how|whether|if|when|before|after|without|so|that|which|who|should|would|could|must|can|will|may|might"
+    r"|never|not|says?|means?|meant|wants?|between|to\s+(?!me\b))\b|n't\b", re.IGNORECASE)
+_MAX_RUN_REQUEST = 400
 # A tag this harness puts at the start of its own re-prompts.
 _RE_HARNESS_TAG = re.compile(
     r"\s*\[(?:no tool call|nothing written|code not written|tool-call format"
@@ -149,6 +168,20 @@ def _is_question(text: str) -> bool:
     return bool(words) and words[0] in _QUESTION_OPENERS
 
 
+def _orders_a_run_at_the_end(text: str) -> bool:
+    """True for a request of at most ``_MAX_RUN_REQUEST`` characters that is, as a
+    whole, "do run ...", "when done run ..." or "explain ... and run ...", with what is
+    to be run as its last words. False when a quote, code, a colon or a second line
+    stands before the order, or a word of ``_RE_SPOKEN_ABOUT``."""
+    text = text.strip()
+    if len(text) > _MAX_RUN_REQUEST:
+        return False
+    if _RE_DO_RUN.fullmatch(text):
+        return True
+    found = _RE_RUN_AFTER_EXPLAIN.fullmatch(text)
+    return found is not None and not _RE_SPOKEN_ABOUT.search(found["asked"])
+
+
 def _is_action_verb(word: str) -> bool:
     return word in _ACTION_VERBS or word in _IMPERATIVE_ONLY_VERBS
 
@@ -177,7 +210,8 @@ def demands_action(text: str) -> bool:
     fails with a 500") is not an imperative. A text that is a question
     (ends with a question mark or opens with an interrogative) demands an action
     only through such a request prefix, so "search fails with a 500, why?" does
-    not.
+    not, or when it ends in an order to run something ("explain it and run it",
+    :func:`_orders_a_run_at_the_end`).
 
     Pure and module-level, so it can be tested directly on request strings."""
     lowered = (text or "").lower()
@@ -189,6 +223,8 @@ def demands_action(text: str) -> bool:
                 word.endswith("ing") and (_is_action_verb(word[:-3])
                                           or _is_action_verb(word[:-3] + "e"))):
             return True
+    if _orders_a_run_at_the_end(text):
+        return True
     if _is_question(text):
         return False
     for clause in _RE_CLAUSE_SPLIT.split(lowered):
