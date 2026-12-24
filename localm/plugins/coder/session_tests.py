@@ -42,6 +42,10 @@ _DISABLER = re.compile(
 _FILTER_FLAG = re.compile(
     r"(?:^|\s)(?:-k|-m|--lf|--last-failed|--ff|--failed-first|--sw|--stepwise"
     r"|--deselect|-t|--testNamePattern|--test-name-pattern|--grep|--filter)(?:\s|=|$)")
+# The word "test" that names what a program does, not a folder.
+_TEST_TASK_WORD = re.compile(
+    r"\b(npm|pnpm|yarn|bun|deno|go|cargo|dotnet|mvnw?|gradlew?|g?make|just|run|manage\.py)"
+    r"\s+(?:tests?|check)(?=\s|$)")
 _PYTHON_RUNNER = re.compile(r"\b(?:pytest|py\.test|unittest|tox|nox)\b")
 _JS_RUNNER = re.compile(
     r"\b(?:npm|pnpm|yarn|bun|npx|jest|vitest|mocha|ava)\b|\bnode\s+--test\b")
@@ -67,8 +71,8 @@ _NAMES_SHOWN = 3
 class RedRun:
     """A test run that failed: the *tool* and *args* that ran it and its
     *runner*, the failing tests by *names* and the test *files* they are in
-    (both may be empty), the state of the code it saw (*stamp*, "" when not
-    known), how long it *took* in seconds and *why* it was not run again. *usual*
+    (both may be empty), the state of the code it saw (*stamp*, "?" when it
+    is to run again whatever changed), how long it *took* in seconds and *why* it was not run again. *usual*
     is True when its runner called alone runs these tests too (``odd_words``)."""
     tool: str
     args: dict
@@ -251,7 +255,7 @@ class SessionTests:
             given = f"{args.get('path') or ''} {args.get('extra_args') or ''}"
         else:
             base, given = entered_folder(str(args.get("command") or ""), self.cwd)
-            base = base or self.cwd
+            base, given = base or self.cwd, _TEST_TASK_WORD.sub(r"\1", given)
         within = base.resolve().relative_to(self.cwd.resolve())
         files, folders = set(), []
         for token in re.split(r"\s+", given.replace("::", " ")):
@@ -315,6 +319,8 @@ class SessionTests:
             base, command = entered_folder(str(args.get("command") or ""), self.cwd)
         return base is None or any(
             "::" in word or word.startswith("-") or not (base / word).exists()
+            or not picks and (base / word).is_file() and (
+                not test_file_kind(word) or Path(word).is_absolute())
             for word in odd_words(command, picks))
 
     def _covers(self, rel: str, files: set, folders: list, languages: set) -> bool:
@@ -351,12 +357,15 @@ class SessionTests:
         unusual, languages = self._unusual(tool, args), self._languages(tool, args, output)
         from .testcalls import without_display
         given = " ".join(str(args.get(k) or "") for k in ("command", "path", "extra_args")).split()
-        key = f"{tool} {without_display(' '.join(given))}"
+        key = f"{tool} {runner if tool == 'run_tests' else ''} {without_display(' '.join(given))}"
         passed = run["state"] == "passed"
         self._settle_reds(key, runner, files, folders, languages,
                           unusual or (not passed and bool(_STOPS_EARLY.search(" ".join(given)))),
                           {w.strip("\"'") for w in given if "::" in w} if passed else set())
         self.ran_all = passed and not (unusual or files or folders)
+        for red in self.reds.values():
+            if passed and unusual and red.runner == runner:
+                red.stamp = "?"
         if not passed:
             from .failure_report import failing_ids
             names = {(self._within / n).as_posix() if "::" in n else n
@@ -379,7 +388,7 @@ class SessionTests:
                     if not self._removed(rel):
                         self.baseline.pop(rel, None)
             return
-        for rel in sorted(files | mentioned):
+        for rel in sorted(files | mentioned) if not self._within.parts else ():
             self.state[rel] = "failed"
             self.baseline.setdefault(rel, self._text(rel))
 

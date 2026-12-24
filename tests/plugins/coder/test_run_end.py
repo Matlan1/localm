@@ -80,6 +80,11 @@ def test_every_place_that_fails_a_run_names_its_reason():
     ("If the input is empty, do not run.", ""),
     ("Fix a.py\n```\n# safe, do not execute\n```", ""), ("npm ERR! Please do not run this.", ""),
     ('Print "do not run the tests" when x is set.', ""),
+    ("Fix add. There is also a deploy.sh, do not run it.", ""),
+    ("Fix add. Do not run all tests, only test_calc.py.", ""),
+    ("Do not run the tests until you have fixed add.", ""),
+    ("The suite is slow, do not run it.", "do not run it."),
+    ("Do not run anything, only edit calc.py.", "Do not run anything, only edit calc.py."),
 ])
 def test_an_order_to_run_nothing(request_text, words):
     said = no_run_order(request_text)
@@ -88,7 +93,8 @@ def test_an_order_to_run_nothing(request_text, words):
 
 @pytest.mark.parametrize("message, order", [
     ("ok, now run the tests and fix what fails", ""), ("also rename b", "Do not run it."),
-    ("the tests do not run here", "Do not run it."), ("do not run anything", "do not run anything")])
+    ("the tests do not run here", "Do not run it."),
+    ("please run prettier over the tests folder", "Do not run it."), ("do not run anything", "do not run anything")])
 def test_a_further_message_can_lift_the_order(message, order):
     assert order_after(message, "Do not run it.") == order
 
@@ -151,6 +157,9 @@ def test_a_green_run_of_another_runner_clears_nothing(tmp_path):
     ("mvn test", "mvn test -Dtest=X", "mvn", False), ("npm test", "npm test -- calc", "npm test", False),
     ("go test -run TestB ./...", "go test ./...", "go", True), ("cargo test", "cargo test --all", "cargo", True),
     ("pytest --runslow", "pytest", "pytest", False), ("pytest -m slow", "pytest", "pytest", False),
+    ("cargo test", "cargo test -p b", "cargo", False), ("node --test", "node --test bar.js", "node --test", False),
+    ("cargo test 2>&1 | tail -50", "cargo test 2>&1 | tail -20", "cargo", True),
+    ("pytest", "pytest > out.txt 2>&1", "pytest", True),
     ("pytest -m slow -v", "pytest -m slow", "pytest", True), ("CI=true npm test", "npm test", "npm test", True)])
 def test_a_part_of_the_tests_clears_no_other_part(tmp_path, red, green, runner, cleared):
     store, ran = _store(tmp_path)
@@ -173,6 +182,27 @@ def test_a_green_run_with_an_option_of_the_project_counts_for_its_files(tmp_path
     ran("pytest test_a.py", "failed", "FAILED test_a.py::test_x - x")
     ran(command, "passed")
     assert store.to_rerun([]) == []
+
+
+def test_a_folder_named_like_the_task_does_not_make_a_run_partial(tmp_path):
+    store, ran = _store(tmp_path)
+    (tmp_path / "test").mkdir()
+    ran("cargo test", "failed", "no names", runner="cargo")
+    assert ran("pytest test", "passed") != [] and ran("cargo test", "passed", runner="cargo") == []
+
+
+def test_a_green_run_with_an_unknown_option_has_the_red_one_run_again(tmp_path):
+    store, ran = _store(tmp_path)
+    ran("pytest", "failed", "FAILED test_a.py::test_x - x")
+    ran("pytest --strict-markers", "passed")
+    assert [red.stamp for red in store.open_reds()] == ["?"]
+
+
+def test_the_runner_is_part_of_what_run_tests_ran(tmp_path):
+    store, _ = _store(tmp_path)
+    for runner, state in (("pytest", "failed"), ("npm test", "passed")):
+        store.record("run_tests", {}, {"state": state, "detail": ""}, "", runner=runner)
+    assert [red.runner for red in store.open_reds()] == ["pytest"]
 
 
 def test_the_own_run_clears_only_what_it_ran(tmp_path):
@@ -200,7 +230,7 @@ def test_a_red_test_whose_file_is_gone_is_no_open_red(tmp_path):
     ("pytest -q", True), ("cd sub && pytest", True), ("uv run pytest", True),
     ("git stash && pytest", False), ("cd .. && pytest", False), ("pytest | tail", False),
     ("pytest a.py && pytest b.py", False), ("python app.py", False), ("make test", True),
-    ("make deploy check", False), ("mvn clean deploy test", False), ('bash -c "rm x && pytest"', False)])
+    ("npx jest -u", False), ("pytest --snapshot-update", False), ("make deploy check", False), ("mvn clean deploy test", False), ('bash -c "rm x && pytest"', False)])
 def test_only_one_plain_run_is_repeated(tmp_path, command, once_more):
     assert repeatable(command, tmp_path) is once_more
 
@@ -295,6 +325,18 @@ def test_a_stale_run_tests_call_without_a_known_file_is_run_once_more(tmp_path):
     agent, answer, _ = _go(tmp_path, [_xml("run_tests", runner="unittest"), _write(_RIGHT), "Fixed."],
                            files={"calc.py": _WRONG, "test_u.py": _UNIT})
     assert agent.last_run_ok and "[tests pass]" in answer
+
+
+def test_a_red_run_in_a_folder_is_repeated_there(tmp_path):
+    (tmp_path / "backend").mkdir()
+    (tmp_path / "backend" / "test_e.py").write_text(
+        "import os\n\n\ndef test_e():\n    assert os.path.exists('../done.py') and os.path.exists('here')\n",
+        encoding="utf-8")
+    (tmp_path / "backend" / "here").write_text("", encoding="utf-8")
+    agent, answer, _ = _go(tmp_path, [_sh("cd backend && " + _PYTEST), _write("x = 1\n", "done.py"), "Written."],
+                           "write done.py", files={"calc.py": _RIGHT})
+    assert agent.last_run_ok and "[tests fail" not in answer
+    assert "backend/test_e.py" not in agent._session_tests.to_rerun([])
 
 
 def test_a_red_background_run_is_run_once_more(tmp_path):

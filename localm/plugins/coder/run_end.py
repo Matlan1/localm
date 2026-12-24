@@ -90,15 +90,15 @@ def decide(facts: Facts) -> RunEnd:
 _QUOTE_MAX = 80
 _TESTS = (r"(?:(?:any|all|some)\s+(?:of\s+)?)?(?:(?:the|your|my|our|these|those)\s+)?(?:unit\s+)?"
           r"(?:tests?|test\s+suite|suite)|pytest|jest|vitest|unittest|(?:npm|cargo|go)\s+test")
-_EVERYTHING = (r"anything|(?:any|all)\s+(?:code|commands?|programs?|scripts?)|(?:the\s+)?code|commands|it"
+_EVERYTHING = (r"anything|(?:any|all)\s+(?:code|commands?|programs?|scripts?)|(?:the\s+)?code|commands"
                r"|" + _TESTS)
-_ENDS = (r"(?=\s*(?:$|[.!?;:,)-]|\b(?:and|or|else|yet|now|again|until|here|at\s+all|because|as|since"
+_ENDS = (r"(?=\s*(?:$|[.!?;:,)-]|\b(?:and|or|else|yet|now|again|until\s+I|here|at\s+all|because|as|since"
          r"|for\s+(?:now|me)|before\s+I)\b))")
 _ORDER = re.compile(
     r"(?:^|[,;:(-]\s?|\b(?:please|and|but|also|just|then|so|now)\s)"
     r"(?P<order>(?:do\s?not|don't|never|no\sneed\sto)\s"
     r"(?:(?:ever|actually|also|even|try\sto|attempt\sto|start\sor)\s)?(?:run|execute|test)\b"
-    r"(?:\s(?:" + _EVERYTHING + r"|(?P<them>them)))?" + _ENDS + ")", re.IGNORECASE)
+    r"(?:\s(?:" + _EVERYTHING + r"|(?P<them>them|it)))?" + _ENDS + ")", re.IGNORECASE)
 _WITHOUT = re.compile(r"\bwithout\s(?:running|executing|testing)(?:\s(?:" + _EVERYTHING + r"))?" + _ENDS,
                       re.IGNORECASE)
 # A sentence that starts so states or asks something or sets a condition.
@@ -112,7 +112,8 @@ _DESCRIBES = re.compile(
 _LOG_LINE = re.compile(r"(?:[>|#$]|\d{4}-\d\d|\[|(?:\w+\s)?(?:ERR!|error|warning|warn|info|debug)\b)",
                        re.IGNORECASE)
 _LIFTS = re.compile(
-    r"(?:^|[,.;:!]\s?|\b(?:now|please|and|then|ok|okay|can)\s)(?:re-?)?run\s(?:\S+\s){0,3}?"
+    r"(?:^|[,.;:!]\s?|\b(?:now|please|and|then|ok|okay|can)\s)(?:re-?)?run\s"
+    r"(?:(?:all|of|the|my|your|our|these|unit|full|whole)\s){0,4}"
     r"(?:tests?|suite|pytest|it|them|everything)\b", re.IGNORECASE)
 
 
@@ -140,8 +141,11 @@ def no_run_order(request: str) -> str:
         if _NO_ORDER.match(sentence):
             continue
         found = _ORDER.search(sentence)
-        if found and found["them"] and not re.search(r"\btests?\b", sentence[:found.start()]):
+        if found and found["them"] and not re.search(
+                r"\b(?:tests?|suite)\b", sentence[:found.end()], re.IGNORECASE):
             found = None
+        if found and re.search(r"\bonly\b.*test", sentence[found.end():], re.IGNORECASE):
+            continue
         start = found.start("order") if found else -1
         if found is None and (found := _WITHOUT.search(sentence)):
             lead = sentence[:found.start()]

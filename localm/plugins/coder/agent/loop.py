@@ -3303,7 +3303,8 @@ class _LoopMixin:
             if stamp and (run.names or run.files) and (run.names or run.files) <= tests.failed_before:
                 said += " (was already failing before this task)"
             if run.stamp != stamp:
-                said += ", last seen failing before the last change"
+                said += (", last seen failing in an earlier run" if run.stamp == "?"
+                         else ", last seen failing before the last change")
                 said += f"; not run again: {run.why}" if run.why else ""
             elif attempts := getattr(st, "fix_attempts", 0):
                 said += f", after {attempts} attempt{'s' if attempts != 1 else ''} to fix it"
@@ -3363,7 +3364,7 @@ class _LoopMixin:
         that cannot be repeated keeps the reason (``RedRun.why``). Returns whether
         the person stopped the run meanwhile."""
         from ..session_tests import run_session_tests, test_file_kind
-        from ..testcalls import repeatable
+        from ..testcalls import entered_folder, repeatable
         from ..tools import shell
         tests, ran = self._session_tests, False
         for red in tests.open_reds():
@@ -3372,8 +3373,10 @@ class _LoopMixin:
             if (red.stamp == tests.code_stamp() or red not in tests.reds.values()
                     or not self._predone_checks_apply()):
                 continue
-            files = sorted(red.files) if red.usual and all(map(test_file_kind, red.files)) else []
             command = str(red.args.get("command") or "")
+            by_file = red.usual and all(map(test_file_kind, red.files)) and entered_folder(
+                command, self.cwd)[0] in (self.cwd, self.cwd.resolve())
+            files = sorted(red.files) if by_file else []
             once_more = red.tool == "run_tests" or repeatable(command, self.cwd)
             if once_more and not files and red.took > _REPEAT_MAX_S:
                 red.why = f"it takes {round(red.took / 60)} minutes"

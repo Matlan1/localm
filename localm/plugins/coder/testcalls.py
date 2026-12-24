@@ -278,12 +278,16 @@ class _Found(NamedTuple):
     asks_only: bool = False
 
 
+def _without_redirect(part: str) -> str:
+    """*part* of a command line up to the redirection of its output."""
+    return re.sub(rf"({_QUOTED})|\s*(?:\d|&)?>.*$", lambda m: m.group(1) or "", part)
+
+
 def _part_call(part: str) -> Optional[_Found]:
     """The test run in one part of a command line, also one inside the command a
     shell is given there."""
     bare = re.sub(r"^(?:&\s*|[({]\s*)+|\s*[)}]\s*$", "", part)
-    bare = re.sub(rf"({_QUOTED})|\s*(?:\d|&)?>.*$", lambda m: m.group(1) or "", bare)
-    words: Optional[list[str]] = _WORD.findall(bare)
+    words: Optional[list[str]] = _WORD.findall(_without_redirect(bare))
     while words:
         if _ASSIGNMENT.match(words[0]):
             words = words[1:]
@@ -345,6 +349,8 @@ _SAME_TESTS = re.compile(
     r"|runInBand|no-cache|no-cov|passWithNoTests|B|batch-mode)|--"
     r"|--?(?:maxfail|timeout|cov|cov-report|basetemp|dist|count|numprocesses|bail"
     r"|watch|watchAll)(?:=.*)?|-[npW]\S*")
+# Options with which a run rewrites the results it compares with.
+_UPDATES = re.compile(r"-u|--(?:\w+-)?update(?:-\w+)?|--updateSnapshot")
 _TAKES_WORD = frozenset({"--tb", "--color", "--durations", "--capture", "--reporter", "--maxfail",
                          "--timeout", "--cov-report", "--basetemp", "--dist", "-n", "-p", "-W",
                          "--numprocesses"})
@@ -380,7 +386,7 @@ def odd_words(command: str, picks: bool = False) -> list[str]:
     call = runner_call(command)
     if call is None:
         return [command]
-    words = _WORD.findall(call.part)
+    words = _WORD.findall(_without_redirect(call.part))
     before, after = _split_at_runner(words)
     if before == words:
         return words
@@ -389,7 +395,8 @@ def odd_words(command: str, picks: bool = False) -> list[str]:
     for word in after:
         if skip:
             skip = False
-        elif _SHOWS_ONLY.fullmatch(word) or _SAME_TESTS.fullmatch(word):
+        elif (_SHOWS_ONLY.fullmatch(word) or _SAME_TESTS.fullmatch(word) or _UPDATES.fullmatch(word)) \
+                and (word != "-p" or call.runner == "pytest"):
             skip = word in _TAKES_WORD
         elif _PICKS.fullmatch(word):
             skip = word in _PICKS_WORD
@@ -419,14 +426,16 @@ def entered_folder(command: str, cwd: Path) -> tuple[Optional[Path], str]:
 def repeatable(command: str, cwd: Path) -> bool:
     """True when *command* is one test run and nothing else, at most after a
     ``cd`` into a folder of *cwd*, so running it again does only that. A command
-    line given to a shell and a build with another target than its tests are not."""
+    line given to a shell, a build with another target than its tests and a run that
+    updates its snapshots are not."""
     folder, rest = entered_folder(command, cwd)
     call = runner_call(rest)
     if folder is None or call is None or not call.own_exit or call.several or call.before \
             or not call.last:
         return False
-    names = [_name(w) for w in _WORD.findall(call.part) if not w.startswith("-")]
-    if _SHELLS.keys() & set(names):
+    words = _WORD.findall(call.part)
+    names = [_name(w) for w in words if not w.startswith("-")]
+    if _SHELLS.keys() & set(names) or any(map(_UPDATES.fullmatch, words)):
         return False
     return not _BUILDS & set(names) or {n for n in names if "=" not in n} <= (
         _BUILDS | {"test", "tests", "check"})
