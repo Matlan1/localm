@@ -27,6 +27,12 @@ def comfy(monkeypatch):
         def _answer(self):
             self.rfile.read(int(self.headers.get("Content-Length") or 0))
             srv.asked.append(self.path)
+            if self.path in srv.odd:
+                self.send_response(srv.odd[self.path])
+                self.send_header("Location", "http://127.0.0.1:9/")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
             known = self.path in {srv.prefix + r for r in _ROUTES}
             body = json.dumps({"cancelled": True, "queue_running": [], "queue_pending": []}
                               if known else {}).encode()
@@ -41,7 +47,7 @@ def comfy(monkeypatch):
             pass
 
     srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    srv.prefix, srv.asked = "/api", []
+    srv.prefix, srv.asked, srv.odd = "/api", [], {}
     srv.url = f"http://127.0.0.1:{srv.server_address[1]}"
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     yield srv
@@ -71,9 +77,9 @@ def test_a_comfyui_without_api_routes_is_used_without_the_prefix(comfy):
     assert comfy.asked == ["/api/system_stats", *_ROUTES]
 
 
-def test_a_comfyui_that_loses_its_old_routes_is_asked_under_api_again(comfy):
+def test_an_updated_comfyui_at_the_same_address_is_asked_under_api_again(comfy):
     comfy.prefix = ""
-    assert c._comfy_alive(comfy.url)
+    assert c._comfy_alive(comfy.url) and c._unprefixed_urls
     comfy.prefix = "/api"
     assert c._comfy_alive(comfy.url)
     comfy.asked.clear()
@@ -86,6 +92,15 @@ def test_a_server_that_is_no_comfyui_is_not_reachable(comfy):
     assert c._comfy_alive(comfy.url) is False
     assert c.comfy_failure_detail(comfy.url) == "it answers HTTP 404"
     assert c._unprefixed_urls == set()
+
+
+@pytest.mark.parametrize("status, says", [
+    (500, "it answers HTTP 500"), (302, "it answers with a redirect, which localm refuses")])
+def test_what_the_old_route_answers_is_the_reason_given(comfy, status, says):
+    comfy.prefix, comfy.odd = "/elsewhere", {"/system_stats": status}
+    assert c._comfy_alive(comfy.url) is False
+    assert c.comfy_failure_detail(comfy.url).startswith(says)
+    assert (c._redirect_detail(comfy.url) is not None) == (status == 302)
 
 
 def test_no_request_is_built_past_the_route_function():

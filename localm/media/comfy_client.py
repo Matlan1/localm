@@ -808,27 +808,25 @@ def _comfy_route(api_url: str, path: str) -> str:
 
 
 def _open_system_stats(api_url: str, timeout: float):
-    """The open response of ``GET /system_stats`` at *api_url*. A 404 is asked again
-    with the ``/api`` prefix left out, or put back, and the form that answers is used
-    for every later request to *api_url*. Raises what ``_comfy_urlopen`` raises."""
+    """The open response of ``GET /system_stats`` at *api_url*, asked under ``/api``
+    and, when that is a 404, without it. The form that answers is used for the later
+    requests to *api_url*. Raises what ``_comfy_urlopen`` raises for the last form
+    asked."""
     base = api_url.rstrip("/")
+    if base.endswith("/api"):
+        return _comfy_urlopen(f"{base}/system_stats", timeout=timeout)
     try:
-        return _comfy_urlopen(_comfy_route(base, "/system_stats"), timeout=timeout)
-    except urllib.error.HTTPError as e:
-        if e.code != 404 or base.endswith("/api"):
-            raise
-        prefixed = base not in _unprefixed_urls
-        try:
-            response = _comfy_urlopen(
-                f"{base}{'' if prefixed else '/api'}/system_stats", timeout=timeout)
-        except Exception:
-            raise e from None
-    from localm.debuglog import logger
-    if prefixed:
-        _unprefixed_urls.add(base)
-        logger.info("the ComfyUI at %s has no /api routes; using the ones without it", base)
-    else:
+        response = _comfy_urlopen(f"{base}/api/system_stats", timeout=timeout)
         _unprefixed_urls.discard(base)
+        return response
+    except urllib.error.HTTPError as e:
+        if e.code != 404:
+            raise
+    response = _comfy_urlopen(f"{base}/system_stats", timeout=timeout)
+    if base not in _unprefixed_urls:
+        from localm.debuglog import logger
+        logger.info("the ComfyUI at %s has no /api routes; using the ones without it", base)
+        _unprefixed_urls.add(base)
     return response
 
 
