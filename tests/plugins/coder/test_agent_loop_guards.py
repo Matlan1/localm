@@ -149,19 +149,18 @@ class TestSelfVerificationNudge:
         assert "src/app.py" in str(nudges[0]["content"])
 
     @pytest.mark.parametrize("reply", ["", "   ", "[no tool needed]"])
-    def test_an_empty_reply_to_the_nudge_is_not_verified(self, tmp_path, reply):
-        """An empty answer to the self-verification request ends the run as not
-        finished, naming the unverified files, instead of a silent success."""
-        agent = _make_agent(tmp_path)
-        agent._unverified_writes = {"a.py"}
-        responses = iter(["Now let me run the tests.", reply])
-        with patch.object(agent, "_call_llm", side_effect=lambda *a, **k: next(responses)), \
-             patch("localm.plugins.coder.agent.parse_tool_calls", return_value=[]):
-            result = agent.run_task("change something")
+    def test_an_empty_reply_to_the_nudge_keeps_the_answer_before_it(self, tmp_path, reply):
+        """An empty answer to the self-verification request does not replace the
+        answer; the end says that nothing was tested."""
+        agent = _make_agent(tmp_path, auto_approve=True)
+        responses = iter(['<tool_call>\n{"name": "write_file", "args": '
+                          '{"path": "a.py", "content": "x = 1\\n"}}\n</tool_call>\n',
+                          "All done!", reply])
+        with patch.object(agent, "_call_llm", side_effect=lambda *a, **k: next(responses)):
+            result = agent.run_task("write a.py")
 
-        assert "[not verified:" in result, result
-        assert "a.py" in result
-        assert agent.last_run_ok is False
+        assert result.startswith("All done!\n\n[not tested: no test found for a.py]"), result
+        assert agent.last_run_ok is True
 
     def test_a_real_reply_to_the_nudge_is_still_accepted(self, tmp_path):
         agent = _make_agent(tmp_path)
@@ -530,7 +529,8 @@ class TestGroundingFooter:
                           side_effect=lambda *a, **k: next(responses)):
             result = agent.run_task("write app.py")
         assert result == (
-            "Done.\n\n[session record: 1 file(s) changed: app.py; 1 file(s) created: app.py; "
+            "Done.\n\n[not tested: no test found for app.py]"
+            "\n\n[session record: 1 file(s) changed: app.py; 1 file(s) created: app.py; "
             "no test found for: app.py; not tested since they were last changed: app.py]")
         assert (tmp_path / "app.py").read_text(encoding="utf-8") == "x = 1\n"
 
@@ -554,7 +554,8 @@ class TestGroundingFooter:
                           side_effect=lambda *a, **k: next(responses)):
             result = agent.run_task("bump the constant")
         assert result == (
-            "Done.\n\n[session record: 1 file(s) changed: app.py; "
+            "Done.\n\n[not tested: no test found for app.py]"
+            "\n\n[session record: 1 file(s) changed: app.py; "
             "no test found for: app.py; not tested since they were last changed: app.py]")
         assert (tmp_path / "app.py").read_text(encoding="utf-8") == "x = 2\n"
 
@@ -576,7 +577,7 @@ class TestGroundingFooter:
                           side_effect=lambda *a, **k: next(responses)):
             result = agent.run_task("write two files")
         assert result == (
-            "Done.\n\n[session record: 2 file(s) changed: a.py, b.py; 2 file(s) created: a.py, b.py; "
+            "Done.\n\n[not tested: no test found for a.py, b.py]\n\n[session record: 2 file(s) changed: a.py, b.py; 2 file(s) created: a.py, b.py; "
             "no test found for: a.py, b.py; not tested since they were last changed: a.py, b.py]")
 
     def test_footer_not_stored_in_assistant_history(self, tmp_path):
@@ -650,18 +651,14 @@ class TestGroundingFooter:
                           side_effect=lambda *a, **k: next(responses)):
             result = agent.run_task("write app.py")
         assert result == (
-            "Done.\n\n[session record: 1 file(s) changed: app.py; 1 file(s) created: app.py; "
+            "Done.\n\n[not tested: no test ran after the last change]"
+            "\n\n[session record: 1 file(s) changed: app.py; 1 file(s) created: app.py; "
             "verify: inconclusive]")
         assert agent._last_verify_state == "inconclusive"
 
     def test_a_failed_verify_still_gets_the_footer(self, tmp_path):
-        """_run_verify_gate's exhausted-retries branch (loop.py, the "Retries
-        exhausted" block) returns its own explicit "[verification FAILED] ...
-        NOT verified" notice, bypassing _handle_no_tool_calls's later
-        fall-through, so it must append the footer itself or a verified FAILURE
-        would be the one case with no session record. _last_verify_state is
-        already "failed" by this point, so the SAME _grounding_footer() call
-        includes "verify: failed"."""
+        """A check that still fails ends the answer with the check's name and
+        the session record, which says "verify: failed"."""
         import sys
         agent = _make_agent(tmp_path, auto_approve=True, verify_max_retries=0)
         agent.verify_cmd = [sys.executable, "-c", "import sys; sys.exit(1)"]
@@ -675,7 +672,7 @@ class TestGroundingFooter:
         with patch.object(agent, "_call_llm",
                           side_effect=lambda *a, **k: next(responses)):
             result = agent.run_task("write app.py")
-        assert "[verification FAILED]" in result
+        assert "[not finished: your check " in result and "fails (exit 1)]" in result
         assert result.endswith(
             "[session record: 1 file(s) changed: app.py; 1 file(s) created: app.py; verify: failed]")
         assert agent._last_verify_state == "failed"

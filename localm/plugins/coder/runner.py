@@ -409,7 +409,7 @@ def run_single_task(agent: Agent, task: str) -> TaskResult:
     cancelled."""
     response = agent.run_task(task)
     denied = tuple(agent.denied_unconfirmed)
-    success = agent.last_run_ok and not denied
+    success = agent.last_run_ok
     warn_unfinished_background(agent)
     stop_unfinished_background(agent)
     return TaskResult(success=success, response=response, turns=agent.turns,

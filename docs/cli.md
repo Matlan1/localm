@@ -1240,7 +1240,8 @@ normal, including when it fails because something it calls is missing. Override 
 `--verify COMMAND`, a `verify = "..."` key in `.localcoder/config.toml`, or `/verify`
 mid-session; turn it off with `--no-verify` or `/verify off`. When the check keeps
 failing, the agent is told (and told not to edit the check to force a pass); when the
-attempts run out, the turn is reported as NOT verified rather than as done. Sessions
+attempts run out or change nothing, the answer names the check that fails and the task
+does not count as finished. Sessions
 opened with a shared, scoped key never run a verify command - those sessions have no
 process execution at all. In the GUI the same three controls sit in the coder setup
 form: a verification command, a fix-attempt cap, and a skip-verification toggle.

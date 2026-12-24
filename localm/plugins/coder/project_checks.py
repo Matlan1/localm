@@ -32,6 +32,10 @@ class Refusal(str):
     """Why a check does not run, as the whole line to show the person."""
 
 
+class NoRunOrder(str):
+    """The words with which the person's own request forbids to run anything."""
+
+
 def check_name(command) -> str:
     """The text of a str *command*, else a name after the program the list starts."""
     from .hooks import display_safe
@@ -219,8 +223,9 @@ def status_line(agent) -> str:
 
 def ask_early(agent, due: bool) -> None:
     """With *due*, ask before the first check runs: only when the folder has checks
-    that need an answer and there is none."""
-    if not due or agent.checks_asker is None or not agent._predone_checks_apply():
+    that need an answer and there is none, and the request does not forbid to run
+    anything."""
+    if not due or agent._no_run_order or agent.checks_asker is None or not agent._predone_checks_apply():
         return
     if stand(agent, "tests")[0] == "open" and names(agent, agent.verify_cmd):
         stand(agent, "tests", agent.verify_cmd, may_ask=True)

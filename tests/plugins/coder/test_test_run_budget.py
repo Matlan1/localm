@@ -237,7 +237,7 @@ def test_a_cut_pre_done_run_tells_the_model_it_is_a_tool_limit(tmp_path, monkeyp
         "Done.",
     ], then="I could not verify it.")
     assert used == 3
-    assert "[session tests FAILED]" not in result
-    assert agent._last_run_ok is not False
+    assert "[the tests did not finish: stopped after " in result and "[tests fail" not in result
+    assert agent._last_run_ok is False
     assert "session tests did not finish" in result
     assert "limit of the tool and not a test failure" in str(agent._messages)

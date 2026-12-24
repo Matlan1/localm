@@ -418,7 +418,7 @@ def test_an_example_does_not_skip_the_verify_command(tmp_path):
                    verify_max_retries=1)
     result = agent.run_task("create a.txt and explain with an example how a call looks")
     assert agent.last_run_ok is False
-    assert "NOT verified" in result
+    assert "[not finished: your check " in result
 
 
 # --- [run] never waives another reason to confirm -------------------------
@@ -1714,10 +1714,11 @@ def test_failed_verification_stands_in_the_saved_transcript(tmp_path):
     agent.verify_max_retries = 1
     with patch.object(agent, "_verify_refusal", return_value=None):
         result = agent.run_task("write a.txt")
-    assert "[verification FAILED]" in result
-    assert _texts(agent, "assistant")[-1].startswith("[verification FAILED]")
+    said = '[not finished: your check "exit 3" fails (exit 3)]'
+    assert said in result
+    assert _texts(agent, "assistant")[-1].startswith(said)
     md = agent._write_session_markdown().read_text(encoding="utf-8")
-    assert "[verification FAILED]" in md
+    assert said in md
 
 
 def test_a_circuit_breaker_stands_at_the_end_of_the_conversation(tmp_path):

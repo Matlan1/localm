@@ -112,7 +112,7 @@ def test_make_without_a_test_target_is_no_test_run(command):
     ("pip install -e . & pytest -q", True, True), ("git pull & npm test", True, True),
     ("npx jest & echo done", True, False), ("pytest -q 2>&1", True, True),
     ("uv run pytest > o.txt 2>&1", True, True), ("npx jest &> o.txt", True, True),
-    ("mvn test & echo done", True, True), ("pytest -q <&-", True, True),
+    ("mvn test & echo done", True, False), ("pytest -q <&-", True, True),
     ("echo it's && pytest -k 'a'", True, True),
     ("nohup pytest -q > log 2>&1 &", True, False), ("git pull & git status", False, False)])
 def test_commands_joined_by_one_ampersand(command, seen, own_exit):
@@ -304,13 +304,13 @@ def test_of_several_runs_only_a_failure_is_known(tmp_path, monkeypatch):
         ok=True, returncode=0, stdout=said["text"], stderr=""))
     command = "pytest a.py; pytest b.py"
     run = read_test_run("run_shell", command, shell.tool_run_shell(tmp_path, command))
-    assert run == {"state": "failed", "detail": "", "counts": False}
+    assert run == {"state": "failed", "detail": ""}
     said["text"] = "1 passed in 0.1s"
     assert read_test_run("run_shell", command, shell.tool_run_shell(tmp_path, command)) is None
 
 
 @pytest.mark.parametrize("command, text, state", [
-    ("pytest -q 2>&1", "", "passed"), ("mvn test & echo done", "[INFO] BUILD SUCCESS", "passed"),
+    ("pytest -q 2>&1", "", "passed"), ("mvn test & echo done", "[INFO] BUILD SUCCESS", None),
     ("pytest -q & echo done", "1 failed in 0.10s", "failed"), ("nohup pytest -q > log 2>&1 &", "", None)])
 def test_a_green_exit_with_an_ampersand_in_the_command(tmp_path, monkeypatch, command, text, state):
     monkeypatch.setattr("localm.plugins.coder.testcalls.sys.platform", "linux")
@@ -328,7 +328,7 @@ def test_a_piped_run_is_read_from_its_result_line(tmp_path, monkeypatch):
     def run():
         return read_test_run("run_shell", "pytest | tail -1",
                              shell.tool_run_shell(tmp_path, "pytest | tail -1"))
-    assert run() == {"state": "failed", "detail": "", "counts": False}
+    assert run() == {"state": "failed", "detail": ""}
     said["text"] = "2 passed in 0.10s"
     assert run() == {"state": "passed", "detail": ""}
     said["text"] = "collected 2 items"
@@ -398,19 +398,18 @@ def _run(tmp_path, monkeypatch, commands, answer="All done.", **kwargs):
 RED_RUN, GREEN_RUN = (1, "1 failed in 0.10s"), (0, "2 passed in 0.10s")
 
 
-def test_a_red_run_through_another_program_is_recorded_and_fails_no_task(tmp_path, monkeypatch):
+def test_a_red_run_through_another_program_ends_as_tests_fail(tmp_path, monkeypatch):
     agent, answer, _ = _run(tmp_path, monkeypatch, {"uv run pytest": RED_RUN},
                             "Der Test schlaegt weiterhin fehl.")
-    assert "last test run: FAILED (exit 1)" in answer
-    assert agent.last_run_ok and "[not finished" not in answer
+    assert not agent.last_run_ok and "[tests fail: uv run pytest (exit 1)]" in answer
 
 
-def test_it_does_not_hide_a_red_run_that_counts(tmp_path, monkeypatch):
+def test_another_run_does_not_hide_a_red_one(tmp_path, monkeypatch):
     for name, second in (("a", {"npx jest": GREEN_RUN}), ("b", {"uv run pytest": RED_RUN})):
         folder = tmp_path / name
         folder.mkdir()
         agent, answer, _ = _run(folder, monkeypatch, {"pytest -q": RED_RUN, **second})
-        assert not agent.last_run_ok and "[not finished: the last test run failed" in answer
+        assert not agent.last_run_ok and "[tests fail: " in answer
 
 
 def test_the_same_runner_green_through_another_program_replaces_it(tmp_path, monkeypatch):
@@ -425,16 +424,11 @@ def test_a_run_that_started_no_test_leaves_the_last_one(tmp_path, monkeypatch):
     assert agent.last_run_ok and "last test run: passed" in answer
 
 
-def test_a_red_run_with_a_quoted_pipe_fails_no_task(tmp_path, monkeypatch):
-    agent, answer, _ = _run(tmp_path, monkeypatch, {'pytest -k "a|b"': RED_RUN}, "Fehlt noch.")
-    assert agent.last_run_ok and "last test run: FAILED (exit 1)" in answer
-
-
 @pytest.mark.parametrize("command, text, replaces", [
     ("npx --yes pytest", "2 passed in 0.10s", True), ("uv run pytest", "all went well", False),
     ("uv run pytest --version", "pytest 9.0", False),
     ('bash -c "pytest -q | tail -5"', "1 failed in 0.10s", False)])
-def test_what_clears_a_red_run_that_counts(tmp_path, monkeypatch, command, text, replaces):
+def test_what_clears_a_red_run(tmp_path, monkeypatch, command, text, replaces):
     from localm.plugins.coder.parser import ToolCall
     agent = _agent(tmp_path, _Backend(["Done."]))
     (tmp_path / "test_a.py").write_text("def test_a(): pass\n", encoding="utf-8")
@@ -444,29 +438,28 @@ def test_what_clears_a_red_run_that_counts(tmp_path, monkeypatch, command, text,
             ok=code == 0, returncode=code, stdout=output, stderr=""))
         agent._note_test_run(ToolCall(name="run_shell", args={"command": line}, raw="", start=0, end=0),
                              shell.tool_run_shell(tmp_path, line))
-        return agent._last_test_run["state"], agent._session_tests.state.get("test_a.py")
-    assert ran("pytest -q", 1, "FAILED test_a.py::test_a - x\n1 failed in 0.1s") == ("failed", "failed")
-    assert ran(command, 0, text) == (("passed", "passed") if replaces else ("failed", "failed"))
+        return bool(agent._session_tests.open_reds())
+    assert ran("pytest -q", 1, "FAILED test_a.py::test_a - x\n1 failed in 0.1s") is True
+    assert ran(command, 0, text) is not replaces
 
 
-@pytest.mark.parametrize("command, text, record", [
-    ("pytest -q & echo done", "1 failed in 0.10s", "last test run: FAILED"),
-    ("mvn test && pytest -q & echo %ERRORLEVEL%", "1 failed in 0.10s\n1", "last test run: FAILED"),
-    ("pytest -rA & echo done", "1 failed in 0.02s\n5 passed in 0.10s\ndone", "last test run: passed")])
-def test_a_result_read_from_the_output_fails_no_task(tmp_path, monkeypatch, command, text, record):
+@pytest.mark.parametrize("command, text, ok", [
+    ("pytest -q & echo done", "1 failed in 0.10s", False),
+    ("mvn test && pytest -q & echo %ERRORLEVEL%", "1 failed in 0.10s\n1", False),
+    ("pytest -rA & echo done", "1 failed in 0.02s\n5 passed in 0.10s\ndone", True)])
+def test_a_result_read_from_the_output_counts(tmp_path, monkeypatch, command, text, ok):
     agent, answer, _ = _run(tmp_path, monkeypatch, {command: (0, text)}, "Fehlt noch.")
-    assert agent.last_run_ok and "[not finished" not in answer and record in answer
+    assert agent.last_run_ok is ok and ("[tests fail: " in answer) is not ok
 
 
-def test_a_failure_the_model_was_not_shown_marks_no_test_file(tmp_path, monkeypatch):
+def test_a_failure_the_model_was_not_shown_is_named(tmp_path, monkeypatch):
     (tmp_path / "test_old.py").write_text("def test_old(): assert 0\n", encoding="utf-8")
     lines = [f"line {i} of a long run" for i in range(3000)]
     lines[1500] = "FAILED test_old.py::test_old - assert 0"
     agent, answer, backend = _run(
         tmp_path, monkeypatch, {"pytest -q": (1, "\n".join([*lines, "1 failed, 9 passed in 9.0s"]))},
         "One test still fails, it failed before my change too.")
-    assert agent._session_tests.state == {} and agent.last_run_ok and len(backend.calls) == 3
-    assert "test_old.py::test_old" in failing_ids(agent._session_tests.last_run[1])
+    assert "[tests fail: test_old in test_old.py" in answer
 
 
 def test_a_green_run_tests_clears_the_red_one_before(tmp_path, monkeypatch):
@@ -483,7 +476,7 @@ def test_a_green_run_tests_clears_the_red_one_before(tmp_path, monkeypatch):
                         _xml("run_tests", runner="pytest"), "All done."])
     agent = _agent(tmp_path, backend)
     answer = agent.run_task("write a.py")
-    assert agent._session_tests.state.get("test_a.py") == "passed"
+    assert agent._session_tests.open_reds() == []
     assert agent.last_run_ok and not outcomes and "last test run: passed" in answer
 
 
@@ -515,8 +508,8 @@ def test_a_finished_background_run_is_read_once(tmp_path):
     call = ToolCall(name="check_shell_job", args={"job_id": job.id}, raw="", start=0, end=0)
     result = shell.tool_check_shell_job(tmp_path, job.id, _owner=agent.job_owner)
     agent._note_test_run(call, result)
-    assert agent._last_test_run == {"state": "failed", "detail": "exit 1", "counts": False}
-    assert agent._session_tests.state == {}
+    assert agent._last_test_run == {"state": "failed", "detail": "exit 1"}
+    assert len(agent._session_tests.open_reds()[0].names) == 60
     agent._last_test_run = None
     agent._note_test_run(call, result)
     assert agent._last_test_run is None
@@ -534,10 +527,13 @@ def test_which_background_run_becomes_the_last_run(tmp_path):
                                       start=0, end=0), result)
         return agent._last_test_run
     red = {"state": "failed", "detail": "exit 1"}
-    agent._last_test_run, agent._last_test_runner = dict(red), "pytest"
-    assert finished("j1", *GREEN_RUN) == red
-    assert finished("j2", *RED_RUN) == red
     green = {"state": "passed", "detail": ""}
-    agent._last_test_run, agent._last_test_run_at = green, 5.0
-    assert finished("j3", *RED_RUN, started=4.0) == green
-    assert finished("j4", *RED_RUN, started=6.0) == {**red, "counts": False}
+    agent._last_test_run, agent._last_test_run_at = dict(red), 3.0
+    assert finished("j1", *GREEN_RUN) == red
+    assert finished("j2", *GREEN_RUN, started=4.0) == green
+    agent._last_test_run_at = 5.0
+    assert finished("j3", *RED_RUN, started=4.5) == green
+    assert finished("j4", *RED_RUN, started=6.0) == red
+    agent._last_test_run, agent._last_test_run_at = green, 8.0
+    agent._session_tests.runs.clear()
+    assert finished("j5", *RED_RUN, started=7.0) == red

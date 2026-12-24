@@ -463,8 +463,13 @@ class Agent(
         # Per-run: the newest test run of this run (run_tests, or a run_shell
         # test command), as {"state", "detail"}; None when none ran.
         self._last_test_run: Optional[dict] = None
-        # What ran it (testcalls.RunnerCall.runner, or run_tests' own label).
-        self._last_test_runner = ""
+        self._tests_not_begun = ""         # why the last test command began no test
+        self._checks_refused = False       # a check of the project was not allowed to run
+        self._no_run_order = ""            # run_end.no_run_order of the request
+        self._broke_off = ""               # why the run stopped before its end
+        self._run_end: Any = None          # run_end.RunEnd once the run has ended
+        self._files_at_task_start: dict[str, int] = {}
+        self._refused_tests: dict = {}     # test runs that got no yes in this task: why
         self._last_test_run_at = 0.0       # time.time() when it ended
         # Per-run: which tests failed, which the run wrote, and what a failing
         # test asserted (see session_tests.py).

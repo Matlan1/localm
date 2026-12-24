@@ -526,8 +526,7 @@ _REAL_NOT_OK_VERDICTS = [
         "conversation is intact; adjust the approach and continue.]",
         id="circuit_breaker"),
     pytest.param(
-        "some final answer\n\n[verification FAILED] `pytest` still exits 1 "
-        "after 2 fix attempt(s). This task is NOT verified.",
+        "some final answer\n\n[tests fail: test_a in test_x.py, after 2 attempts to fix it]",
         id="verification_failure"),
     pytest.param(
         "[stopped by user after 12 turns - task exceeded its turn budget]",

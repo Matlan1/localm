@@ -34,6 +34,10 @@ class _FakeAgent:
         self.run_task_calls: list = []
         self.continue_calls: list = []
         self.typed: list = []
+        self.met = 0
+
+    def goal_met(self) -> None:
+        self.met += 1
 
     def _note_typed_request(self, text):
         self.typed.append(text)
@@ -54,6 +58,7 @@ def test_goal_loop_passes_on_first_verify(tmp_path, monkeypatch):
     assert success is True
     assert len(agent.run_task_calls) == 1
     assert agent.continue_calls == []           # passed first try -> no fix turn
+    assert agent.met == 1
 
 
 def test_goal_loop_fixes_then_passes(tmp_path, monkeypatch):

@@ -1334,7 +1334,7 @@ def _run_coder(job: Job, *, engine=None) -> str:
         if live is not None and live.stopped:
             raise RunStopped(out)
         denied = tuple(getattr(agent, "denied_unconfirmed", ()))
-        if denied or getattr(agent, "last_run_ok", True) is False:
+        if getattr(agent, "last_run_ok", True) is False:
             from localm.plugins.coder.runner import describe_denied
             raise JobError("The coder run did not finish its task.\n\n" + "\n\n".join(
                 part for part in (out, describe_denied(denied)) if part))
