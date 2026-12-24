@@ -99,12 +99,12 @@ def test_a_doubtful_run_is_called_passed_nowhere(c_project, args):
     result = c_project.run("./t\nmake: [Makefile:2: test] Error 1 (ignored)\n", **args)
     assert result.ok and result.tests_state == "unsure" and not result.tests_ran
     assert result.why == {"code": "tests_unclear"} and not result.outcome
-    assert "does not show that the tests passed" in result.output and "<status>passed" not in result.output
+    assert "does not show that all tests passed" in result.output and "<status>passed" not in result.output
     assert c_project.agent._last_test_run["state"] == c_project.tests.last_run[0] == "unknown"
 
 
 @pytest.mark.parametrize("command", [
-    'make test ARGS="-q -v -s"', 'make test CFLAGS="-O2 -pipe -g"', "make test TESTS='-n -i'"])
+    "just test -v", "just -v test", 'make test ARGS="-q -v -s"', 'make test CFLAGS="-O2 -pipe -g"', "make test TESTS='-n -i'"])
 def test_words_inside_a_quoted_value_are_no_options_of_make(c_project, command):
     c_project.run(_DONE, command=command)
     assert c_project.tests.last_run[0] == "passed"
@@ -121,6 +121,8 @@ def test_a_failure_behind_the_test_script_fails_run_tests(tmp_path, monkeypatch)
     ('make -C "my app" test', 'make -C "my lib" test'), ("make test e2e", "make test"),
     ("docker exec app make test", "make test"), ("make test V=1", "make test"),
     ("export SUITE=integration && make test", "make test"), ("set X=1&& make test", "make test"),
+    ("mkdir -p b && cd b && make test", "make test"), ("make deps && pushd b && make test", "make test"),
+    ('export S="a" && make test', "make test"), ('export S="a" && make test', 'export S="b" && make test'),
     ("export S=a && make test", "export S=b && make test"), ('make test ARGS="-s a"', 'make test ARGS="a"')])
 def test_another_target_or_folder_takes_no_red_run_back(c_project, red, green):
     c_project.run("t: failed\nmake: *** [test] Error 1\n", code=2, command=red)
@@ -199,3 +201,15 @@ def test_every_settings_file_of_eslint_is_known(tmp_path, monkeypatch, name):
     (["make", "test"], "make test"), (["/x/mvnw", "test"], "mvn test"), (["yarn.cmd", "test"], "yarn test")])
 def test_the_question_names_the_command(command, name):
     assert project_checks.check_name(command) == name
+
+
+@pytest.mark.parametrize("command", ["make test", ["make", "test"], "make -i test"])
+def test_the_check_of_a_session_sees_the_doubt_too(c_project, command):
+    agent = c_project.agent
+    began, shown = c_project.tests.look(), "./t\nmake: [Makefile:2: test] Error 1 (ignored)\n"
+    assert agent._note_check_run(command, (0, shown), began)
+    assert c_project.tests.last_run[0] == "unknown" and not c_project.tests.passes()
+    state, why = verify.unproven(command, 0, shown)
+    agent.verify_cmd = command
+    agent._report_unproven("make test", state, why)
+    assert "does not show that all tests passed: make" in str(agent._verify_unproven)

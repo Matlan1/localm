@@ -516,7 +516,7 @@ def tool_run_shell(
         state, why = read_run(command, combined)
     said = {NONE: f"<note>No test ran: {why}.</note>\n",
             FAILED: f"<note>Tests failed: {why}.</note>\n",
-            UNSURE: f"<note>{_UNCLEAR_NOTE}</note>\n"}.get(state, "")
+            UNSURE: f"<note>{_UNCLEAR_NOTE.format(why)}</note>\n"}.get(state, "")
     facts: dict = {"why": because("exit", n=rc)} if rc else {}
     if said or (rc and runs_tests(command)):
         facts = _test_facts({NONE: "no tests found", UNSURE: _UNCLEAR}.get(state, "failed"), combined, rc)
@@ -1511,7 +1511,7 @@ def _run_plan(cwd: Path, plan, path: str, extra_args: str, cancel) -> ToolResult
     if state == NONE:
         note += _no_test_ran_note(why, narrowed)
     elif state == UNSURE:
-        note += f"\n<note>{_UNCLEAR_NOTE}</note>"
+        note += f"\n<note>{_UNCLEAR_NOTE.format(why)}</note>"
     return ToolResult(
         ok=ok,
         output=f"<runner>{plan.runner}</runner>\n<status>{status}</status>{note}\n"
@@ -1526,8 +1526,8 @@ def _run_plan(cwd: Path, plan, path: str, extra_args: str, cancel) -> ToolResult
 
 
 _UNCLEAR = "finished, result unclear"
-_UNCLEAR_NOTE = ("The exit code is 0, but the output does not show that the tests passed. "
-                 "Read it, and run the tests another way.")
+_UNCLEAR_NOTE = ("The exit code is 0, but that does not show that all tests passed: {}. "
+                 "Read the output, and run the tests another way.")
 
 
 def _test_facts(status: str, printed: str, code: Optional[int]) -> dict:
@@ -1830,7 +1830,7 @@ def _run_tests(cwd: Path, runner: str, path: str, extra_args: str, _cancel, _cha
         elif state == FAILED:
             status, ok = f"failed ({why})", False
         elif state == UNSURE:
-            status, note = _UNCLEAR, f"\n<note>{_UNCLEAR_NOTE}</note>"
+            status, note = _UNCLEAR, f"\n<note>{_UNCLEAR_NOTE.format(why)}</note>"
     else:
         status = f"failed (exit {result.returncode})"
     return ToolResult(

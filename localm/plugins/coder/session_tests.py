@@ -68,6 +68,9 @@ _NAMES_SHOWN = 3
 _MAKE_SAME = re.compile(r"-[jl]\d*|--jobs(?:=\d+)?|-[bBdkrRsSw]+|-O\w*"
                         r"|--(?:keep-going|silent|quiet|always-make|no-print-directory|output-sync(?:=\w+)?)")
 
+# A part of a command line after which the next one runs in another folder or environment.
+_MOVES = re.compile(r"[\s(]*(?:cd|pushd|source|\.|export|set)\s")
+
 
 @dataclass
 class TestRun:
@@ -399,7 +402,7 @@ class SessionTests:
         *runner* names what ran the tests, *took* is its time in seconds and
         *began* the files (``look``) before it, None when not known."""
         from .failure_report import failing_ids
-        from .testcalls import _ASSIGNMENT, entered_folder, run_words, runner_call
+        from .testcalls import _ASSIGNMENT, _split, entered_folder, run_words, runner_call
         from .testrunners import _makefile_target
         text, printed = complete or output or "", f"{output or ''}\n{complete}"
         ended = self.look()
@@ -414,6 +417,7 @@ class SessionTests:
             command = f"pytest {args.get('path') or everything} {args.get('extra_args') or ''}"
         base, command = entered_folder(command, self.cwd)
         call = runner_call(command)
+        moved = [part.strip() for part in _split(command)[0] if _MOVES.match(part)]
         runner, base = runner or (call.runner if call else ""), base or self.cwd
         by_make = re.fullmatch(r"make|(?:g?make|mingw32-make) test", runner)
         if by_make:
@@ -422,7 +426,7 @@ class SessionTests:
         what = " ".join(words[0]) if words else str(args)
         if by_make and words:
             folder = args.get("path") or "."
-            what = _make_key(call.part if call and tool != "run_tests" else f"make {_makefile_target(self.cwd / folder) or 'test'} "
+            what = " ".join(moved) + _make_key(call.part if call and tool != "run_tests" else f"make {_makefile_target(self.cwd / folder) or 'test'} "
                              + (f'-C "{folder}" ' if os.path.normpath(folder) != "." else "")
                              + str(args.get("extra_args") or ""))
         new = TestRun(tool, dict(args), runner, run["state"], f"{runner} {base} {what}", base,

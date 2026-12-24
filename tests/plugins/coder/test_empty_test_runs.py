@@ -153,7 +153,44 @@ CASES = [
     ("make", RAN, "rm old.log\nmake: [Makefile:2: test] Error 1 (ignored)\n"
      "100% tests passed, 0 tests failed out of 5\n"),
     ("make", RAN, "?   \tx/cmd\t[no test files]\n[==========] 3 tests ran.\n[  PASSED  ] 3 tests.\n"),
-    ("make", UNSURE, "  Determining projects to restore...\n./t\nall good\n"),
+    ("make", UNREAD, "dotnet build\n  Determining projects to restore...\n./check.sh\nall good\n"),
+    ("make", UNSURE, "dotnet test\n  Determining projects to restore...\n"),
+    ("make", NONE, "cc -o app a.c\nmake: 'test' is up to date.\n"),
+    ("make", NONE, "rm -rf build\nmake: Nothing to be done for 'test'.\n"),
+    ("make", UNREAD, "make -C lib all\nmake[1]: Entering directory '/x/lib'\nmake[1]: Nothing to be done for 'all'.\n"
+     "make[1]: Leaving directory '/x/lib'\n"),
+    ("make", UNREAD, "make[1]: 'libfoo.a' is up to date.\nchecks that we make progress\n"),
+    ("make", UNREAD, "rm *.o\nmake: [Makefile:9: clean] Error 1 (ignored)\n./t\nall good\n"),
+    ("make", RAN, "mkdir out\nmake: [Makefile:2: test] Error 1 (ignored)\nok: locks after 3 failed logins\n"
+     "3 tests passed\n"),
+    ("make", UNSURE, "==== 3 passed in 0.10s ====\n./e2e.sh\nFAIL: login\nmake: [Makefile:3: test] Error 1 (ignored)\n"),
+    ("make", RAN, "go test ./...\n?   \tx/cmd\t[no test files]\nbats test\n1..2\nok 1 add works\nok 2 remove works\n"),
+    ("js", RAN, "No tests found, exiting with code 0\n1..2\nok 1 starts\nok 2 stops\n"),
+    ("js", RAN, "> mocha\n\n  not ok responses\n    \u2714 throws on 404\n\n  2 passing (8ms)\n"),
+    ("make", RAN, "running 3 tests\nERROR my_crate::db: connection refused\ntest db::refused ... ok\n"
+     "test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n"),
+    ("make", FAILED, "ERROR tests/test_a.py::test_x - KeyError\n"),
+    ("make", UNSURE, "./t\nassertion failed: 1 == 2\nmake: [Makefile:2: test] Error 1 (ignored)\n"),
+    ("phpunit", FAILED, "FAILURES!\nTests: 3, Assertions: 3, Failures: 1.\n"),
+    *[("make", FAILED, line) for line in (
+        "[  PASSED  ] 2 tests.\n[  FAILED  ] 1 test, listed below:\n", "Tests: 3, Assertions: 3, Failures: 1.\n",
+        "test cases: 3 | 2 passed | 1 failed\n", "[doctest] test cases: 3 | 2 passed | 1 failed |\n",
+        "66%: Checks: 3, Failures: 1, Errors: 0\n", "Ok:                 2\nFail:               1\n",
+        "Failed!  - Failed:     1, Passed:     2, Skipped:     0, Total:     3\n", "# PASS:  2\n# FAIL:  1\n",
+        "5 Tests 1 Failures 0 Ignored\nFAIL\n")],
+    *[("js", FAILED, line) for line in (
+        "  1 failed\n    a.spec.ts\n  2 passed (3.1s)\n", "3 specs, 1 failure\n",
+        "Chrome 120: Executed 3 of 3 (1 FAILED) (0.1 secs)\n", "  1 test failed\n",
+        "Test Suites: 1 failed, 1 passed, 2 total\nTests:       3 passed, 3 total\n",
+        " Test Files  1 failed | 1 passed (2)\n", "# tests 3\n# pass  2\n# fail  1\n")],
+    *[("make", RAN, line) for line in (
+        "test cases: 3 | 3 passed | 0 failed\n", "100%: Checks: 3, Failures: 0, Errors: 0\n3 tests passed\n",
+        "Ok:                 2\nFail:               0\n", "# PASS:  2\n# FAIL:  0\n",
+        "Failed:     0, Passed:     2, Skipped:     0, Total:     2\n", "3 specs, 0 failures\n")],
+    *[("make", UNSURE, line) for line in (
+        "[==========] 0 tests from 0 test suites ran. (0 ms total)\n[  PASSED  ] 0 tests.\n",
+        "==== no tests ran in 0.01s ====\n", "0 Tests 0 Failures 0 Ignored\nOK\n")],
+    ("js", UNSURE, "1..0\n# tests 0\n# pass  0\n"),
     ("make", NONE, "for d in a b; do make -C $d test; done\nmake[1]: Nothing to be done for 'test'.\n"),
     ("make", UNSURE, "Making check in src\n# TOTAL: 1\n# PASS:  0\n# SKIP:  1\n"),
     ("make", RAN, "# TOTAL: 1\n# PASS:  1\n# SKIP:  0\n"),

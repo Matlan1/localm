@@ -163,16 +163,16 @@ def run_verify(command: VerifyCommand, work_dir: Path,
 def unproven(command: VerifyCommand, code: int, output: str) -> tuple[str, str]:
     """``(state, reason)`` for a check that ended with exit code 0 and proves
     nothing: ``testresults.NONE`` when no test ran, ``testresults.FAILED`` when
-    tests failed and the project's build lets that pass. ``("", "")`` for any
-    other result."""
+    tests failed and the project's build lets that pass, ``testresults.UNSURE``
+    when the output casts doubt on it. ``("", "")`` for any other result."""
     from .testcalls import all_skipped, runner_call
-    from .testresults import FAILED, NONE, read_tests, test_program
+    from .testresults import FAILED, NONE, UNSURE, read_run
     if code != 0:
         return "", ""
-    state, why = read_tests(test_program(command), output)
+    state, why = read_run(command, output)
     if all_skipped(output) and runner_call(command if isinstance(command, str) else shlex.join(command)):
         return NONE, reason("skipped")
-    return (state, why) if state in (NONE, FAILED) else ("", "")
+    return (state, why) if state in (NONE, FAILED, UNSURE) else ("", "")
 
 
 def command_text(command: VerifyCommand) -> str:
