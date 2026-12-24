@@ -15,7 +15,8 @@ its own network stack resolve no host, IP literals included, so a WebSocket
 opened from a worker and a SharedWorker's requests, which the routes never see,
 fail without connecting anywhere, and with a WebRTC policy that sends no UDP
 from a page's peer connections. Routed requests are fetched by the playwright
-driver, not by the browser, so they are unaffected.
+driver, not by the browser, and the driver asks the session's ``lookup`` server
+for every address. A session whose driver does not ask it does not start.
 
 A session keeps exactly one page open. A new window that a click opened becomes
 the page every call drives and the live view shows, and the page before it is
@@ -38,7 +39,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 from urllib.parse import urljoin, urlsplit
 
-from localm.browser import discovery, launch_errors, netgate, provision
+from localm.browser import discovery, launch_errors, lookup, netgate, provision
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +73,9 @@ _OPENED_WINDOW_TTL = 120.0
 #: Milliseconds allowed for attaching a DevTools session to a page, for the
 #: window watch and for the screencast.
 _PAGE_SETUP_MS = 10000
+
+#: Milliseconds each step of the look-up check at the start may take.
+_PROBE_MS = 15000
 
 #: Milliseconds a blank window a click opened is given to start loading a URL
 #: before it is shown as it is.
@@ -222,6 +226,10 @@ class BrowserSession:
         self._browser = None
         self._ctx = None
         self._profile_dir: Optional[str] = None
+        self._lookups = lookup.Lookups(self._refuse, extra_deny=self.extra_deny,
+                                       extra_allow=self.extra_allow)
+        #: The one URL that is fetched undecided, while the session starts.
+        self._probe_url: Optional[str] = None
         self._page = None
         self._closed = False
         self._tearing_down = False
@@ -312,7 +320,14 @@ class BrowserSession:
 
     async def _launch(self) -> None:
         async_playwright = _require_playwright()
-        self._pw = await async_playwright().start()
+        await self._lookups.start()
+        try:
+            with self._lookups.driver():
+                self._pw = await async_playwright().start()
+        except (ImportError, AttributeError) as exc:
+            logger.warning("this playwright cannot be made to ask LocaLM for "
+                           "addresses: %s", exc)
+            raise BrowserUnavailableError(launch_errors.UNCHECKED_ADDRESSES) from exc
         if self.engine == "system":
             self._ctx = await self._launch_system()
         else:
@@ -325,6 +340,7 @@ class BrowserSession:
         # a routed WebSocket does not reach the server unless connect_to_server()
         # is called, so an unhandled one fails closed.
         await self._ctx.route_web_socket("**/*", self._on_ws_route)
+        await self._check_lookups()
         initial = list(self._ctx.pages)
         page = await self._ctx.new_page()
         for old in initial:
@@ -335,6 +351,23 @@ class BrowserSession:
         self._ctx.on("page", self._on_new_page)
         if self._on_frame is not None:
             await self._ensure_screencast()
+
+    async def _check_lookups(self) -> None:
+        """Raise BrowserUnavailableError unless a page's request reaches the look-up
+        server under the name only that server knows."""
+        page = await self._ctx.new_page()
+        self._probe_url = self._lookups.probe_url
+        try:
+            await page.goto(self._probe_url, timeout=_PROBE_MS)
+            asked = await page.inner_text("body", timeout=_PROBE_MS) == self._lookups.probe_text
+        except Exception as exc:                     # noqa: BLE001
+            logger.debug("browser %s look-up check failed: %s", self.session_id, exc)
+            asked = False
+        finally:
+            self._probe_url = None
+            await self._close_quietly(page)
+        if not asked:
+            raise BrowserUnavailableError(launch_errors.UNCHECKED_ADDRESSES)
 
     async def _launch_bundled(self):
         """Launch the Chromium build localm downloads, in a fresh profile."""
@@ -676,6 +709,7 @@ class BrowserSession:
                 await self._pw.stop()
         except Exception:
             pass
+        await self._lookups.close()
         if self._profile_dir is not None:
             await self._remove_profile(self._profile_dir)
             self._profile_dir = None
@@ -767,6 +801,9 @@ class BrowserSession:
 
     async def _route(self, route, request) -> None:
         url = request.url
+        if url == self._probe_url:
+            await route.fulfill(response=await route.fetch(max_redirects=0))
+            return
         reason = await netgate.decide_async(
             url, extra_deny=self.extra_deny, extra_allow=self.extra_allow)
         if reason is not None:
@@ -786,9 +823,10 @@ class BrowserSession:
         # itself: a browser-followed redirect is auto-continued without creating
         # a route, so its target would never be decided.
         current = url
+        changed: dict = {}
         for _ in range(_MAX_REDIRECTS):
             try:
-                response = await route.fetch(url=current, max_redirects=0)
+                response = await route.fetch(url=current, max_redirects=0, **changed)
             except Exception as exc:                 # noqa: BLE001
                 _log(logging.DEBUG, "browser %s fetch failed for %s: %s",
                      self.session_id, current, exc, urls=(current, url))
@@ -809,9 +847,19 @@ class BrowserSession:
                 return
             if len(self.state.requests) < _LOG_CAP:
                 self.state.requests.append(target)
+            if self._becomes_get(response.status, changed.get("method", request.method)):
+                changed = {"method": "GET", "post_data": b"", "headers": {
+                    k: v for k, v in request.headers.items() if not k.startswith("content-")}}
             current = target
         self._refuse(current, "too many redirects")
         await route.abort()
+
+    @staticmethod
+    def _becomes_get(status: int, method: str) -> bool:
+        """Whether a browser follows a redirect of *status* after *method* with a GET
+        without a body. 307 and 308 keep both."""
+        return (status == 303 and method != "HEAD"
+                or status in (301, 302) and method == "POST")
 
     @staticmethod
     def _redirect_target(url: str, response) -> Optional[str]:

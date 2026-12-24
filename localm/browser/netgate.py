@@ -14,11 +14,10 @@ browser-specific narrowing that can refuse more but never permit more.
 ``check_url`` resolves DNS, so ``decide()`` blocks. Call it off the event loop
 that owns the browser session (see ``decide_async``).
 
-LIMIT: a URL allowed here is fetched by the playwright driver (``route.fetch``),
-which resolves the host again before it connects. So this path does NOT pin the
-resolved address the way ``netpolicy.pinned_request`` does for localm's own HTTP
-client, and a host that answers differently between the check and the
-connection is not caught.
+A URL allowed here is fetched by the playwright driver (``route.fetch``), which
+asks the session's ``lookup`` server for the host's addresses. That one asks
+``addresses``, which decides the host again and returns the validated ones, so a
+host that answers differently between the check and the connection is refused.
 """
 
 from __future__ import annotations
@@ -117,6 +116,22 @@ def decide(url: str, *, extra_deny: Iterable[str] = (),
     except Exception as exc:                       # noqa: BLE001
         return f"network policy could not be evaluated: {exc}"
     return None
+
+
+def addresses(host: str, *, extra_deny: Iterable[str] = (),
+              extra_allow: Iterable[str] = ()) -> tuple:
+    """``(url, addresses, reason)`` for a connection to *host*: the addresses it
+    may be made to, each one validated, or a string *reason* to refuse it. A host
+    that cannot be resolved has no addresses and no reason. *url* names the
+    destination in a message."""
+    url = f"http://[{host}]/" if ":" in host else f"http://{host}/"
+    reason = decide(url, extra_deny=extra_deny, extra_allow=extra_allow)
+    if reason is not None:
+        return url, [], reason
+    try:
+        return url, netpolicy._resolve_pinned_all(netpolicy.check_url_shape(url)), None
+    except netpolicy.NetworkPolicyError as exc:
+        return url, [], str(exc)
 
 
 async def decide_async(url: str, *, extra_deny: Iterable[str] = (),

@@ -125,8 +125,7 @@ localm config net_allow_private true
 This applies to every request, not only to one server. Link-local addresses and the known cloud metadata addresses
 (`169.254.x.x`, `fe80::`, `100.100.100.200`, `fd00:ec2::`) stay refused.
 
-The [browser plugin](#the-browser-plugin) and downloads from Hugging Face look a name up again when they connect, so this protection is
-weaker there.
+Downloads from Hugging Face look a name up again when they connect, so this protection is weaker there.
 
 ## Search the web in the chat
 
@@ -239,7 +238,8 @@ With this plugin the coding agent can control a real browser: open pages, click,
 
 - Every request of a page is checked against this policy, pictures, scripts and redirects included. Refused ones are shown with the
   reason.
-- The browser looks a name up again when it connects. A site that changes its address between the check and the connection is not caught.
+- LocaLM looks each name up itself and gives the browser only addresses it has checked. A site that changes its address in between
+  is refused.
 - WebSocket connections are refused.
 - In `ask` mode, opening a page, clicking and filling in ask first. Reading does not.
 - It starts with an empty profile, so it is not signed in anywhere. **Browser to drive** (`browser_engine`) can use a Chrome, Chromium,
