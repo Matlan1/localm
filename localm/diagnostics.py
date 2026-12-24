@@ -1067,7 +1067,7 @@ def check_model_integrity(on_progress: Optional[Callable] = None) -> CheckResult
         else:
             ok += 1
             if verdict == "partial":
-                partly.append(rec.get("skipped") or [])
+                partly.append((label, rec.get("skipped") or []))
     if missing:
         warned.append(Finding(
             WARN, f"{_models(len(missing))} not checked, because the files were not found: "
@@ -1106,6 +1106,8 @@ def _nothing_found(count: int, partly: int, others: bool) -> str:
 # The longest reason of an unfinished scan the overview shows whole, and how many reasons it names.
 _WHY_CHARS = 120
 _WHY_SHOWN = 3
+# The most models a line on a check that was not made names; more are counted.
+_NAMED = 3
 
 
 def _why_incomplete(names: list, path, notes: list) -> str:
@@ -1135,13 +1137,14 @@ def _without_last_parentheses(text: str) -> str:
 
 def _runtime_not_asked(partly: list) -> list:
     """A warning when some models did not get a check because this install's llama.cpp runtime is
-    missing or could not be used. *partly* has the ``skipped`` codes of each partly checked model."""
+    missing or could not be used. *partly* has the name and the ``skipped`` codes of each
+    partly checked model."""
     from localm.model_manager import template_lint as codes
     out = []
     for code, why, hint in (
             (codes.SKIP_NO_LLAMA, "is not installed", "install it: localm setup-llama; then run the scan again"),
             (codes.SKIP_BAD_LLAMA, "could not be used", "what is wrong with it: localm doctor")):
-        count = sum(code in skipped for skipped in partly)
+        count = sum(code in skipped for _name, skipped in partly)
         if count:
             out.append(Finding(
                 WARN, f"{_models(count)} not checked for weights that nothing uses, because the "
@@ -1151,19 +1154,25 @@ def _runtime_not_asked(partly: list) -> list:
 
 def _checks_not_made(partly: list) -> list:
     """The information lines on checks the partly checked models did not get because localm
-    cannot make them. *partly* has the ``skipped`` codes of each."""
+    cannot make them. *partly* has the name and the ``skipped`` codes of each."""
     from localm.model_manager import template_lint as codes
     out = []
-    if any(codes.SKIP_UNUSED in skipped or not skipped for skipped in partly):
+    if any(codes.SKIP_UNUSED in skipped or not skipped for _name, skipped in partly):
         out.append("checked in part: for image, video and music models, projectors and a few other kinds "
                    "localm cannot tell whether a file holds weights that nothing uses.")
-    for code, why in ((codes.SKIP_NEW_TYPE, "the installed llama.cpp or transformers does not know the type yet"),
-                      (codes.SKIP_NO_TRANSFORMERS, "transformers is not installed or could not be used")):
-        count = sum(code in skipped for skipped in partly)
-        if count:
-            out.append(f"{_models(count)} not checked for weights that nothing uses, because {why}.")
+    for code, loader in ((codes.SKIP_OLD_LLAMA, "llama.cpp"), (codes.SKIP_OLD_TRANSFORMERS, "transformers")):
+        names = [name for name, skipped in partly if code in skipped]
+        if names:
+            one = len(names) == 1
+            who = f"{', '.join(names)} {'was' if one else 'were'}" if len(names) <= _NAMED else _models(len(names))
+            out.append(f"{who} not checked for weights that nothing uses, because the installed {loader} does not "
+                       f"know {'its' if one else 'their'} type yet. An update of localm can bring a newer {loader}.")
+    count = sum(codes.SKIP_NO_TRANSFORMERS in skipped for _name, skipped in partly)
+    if count:
+        out.append(f"{_models(count)} not checked for weights that nothing uses, because transformers "
+                   "is not installed or could not be used.")
     formats = [{c[len(codes.SKIP_FORMAT):] for c in skipped if c.startswith(codes.SKIP_FORMAT)}
-               for skipped in partly]
+               for _name, skipped in partly]
     count = sum(1 for f in formats if f)
     if count:
         out.append(f"some weights of {count} model{'' if count == 1 else 's'} were not searched for hidden data: localm has no check for "

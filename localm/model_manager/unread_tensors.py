@@ -18,7 +18,8 @@ from typing import NamedTuple, Optional, Sequence
 from ..debuglog import logger
 from . import media_parts
 from .gguf import _fmt_bytes, newer_runtime_need
-from .template_lint import SKIP_BAD_LLAMA, SKIP_NEW_TYPE, SKIP_NO_LLAMA, SKIP_NO_TRANSFORMERS, SKIP_UNUSED
+from .template_lint import (SKIP_BAD_LLAMA, SKIP_NO_LLAMA, SKIP_NO_TRANSFORMERS, SKIP_OLD_LLAMA,
+                            SKIP_OLD_TRANSFORMERS, SKIP_UNUSED)
 
 # Seconds a metadata-only load of a GGUF file may take before it is abandoned.
 DRY_LOAD_TIMEOUT = 120
@@ -261,7 +262,7 @@ def check_gguf(path, names: Sequence[str], architecture: Optional[str], report, 
             f"not use, so llama.cpp refuses it (the file lists {answer.expected} tensors, the loader builds "
             f"{answer.built}){hint}"))
     elif answer.status == "unknown_model":
-        report.skip(SKIP_NEW_TYPE, f"{label}: the installed llama.cpp does not know this model type yet "
+        report.skip(SKIP_OLD_LLAMA, f"{label}: the installed llama.cpp does not know this model type yet "
                     f"({answer.reason}), so which tensors it uses could not be compared; this says "
                     "nothing about the file")
     elif answer.status == "scale" and answer.scale is not None:
@@ -385,7 +386,7 @@ def check_hf_folder(folder, runs_folder_code: bool, report, Finding, severity: s
             report.skip(SKIP_UNUSED,
                         f"{name} is {media_parts.part_words(part.model_type, part.part_of)}; {CANNOT_TELL}")
         else:
-            report.skip(SKIP_NEW_TYPE, f"{name}: the installed transformers does not know this model type yet "
+            report.skip(SKIP_OLD_TRANSFORMERS, f"{name}: the installed transformers does not know this model type yet "
                         f"({answer.reason}), so which weights it uses could not be compared; this says "
                         "nothing about the files")
     elif answer.status == "failed" and (method := _quantization_method(folder)):

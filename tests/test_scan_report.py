@@ -13,7 +13,8 @@ from localm import diagnostics
 from localm.config import load_registry, update_registry
 from localm.model_manager import gguf_dead_bytes, model_scan, unread_tensors
 from localm.model_manager.template_lint import (
-    SKIP_BAD_LLAMA, SKIP_FORMAT, SKIP_NEW_TYPE, SKIP_NO_LLAMA, SKIP_NO_TRANSFORMERS, SKIP_UNUSED)
+    SKIP_BAD_LLAMA, SKIP_FORMAT, SKIP_NO_LLAMA, SKIP_NO_TRANSFORMERS, SKIP_OLD_LLAMA, SKIP_OLD_TRANSFORMERS,
+    SKIP_UNUSED)
 from tests.conftest import make_console_wide_and_plain
 from tests.test_gguf_integrity_scan import _STR, _register, _s, basic_tensors, write_gguf
 from tests.test_weight_integrity_scan import TENSORS, write_ckpt, write_st
@@ -93,16 +94,33 @@ def test_a_runtime_that_could_not_be_asked_is_one_warning_with_a_command(monkeyp
 
 def test_a_model_that_lacks_two_checks_is_counted_once_and_named_for_both(monkeypatch):
     result = _overview(monkeypatch, a=_partly(SKIP_FORMAT + "PQ2_0", SKIP_UNUSED),
-                       b=_partly(SKIP_FORMAT + "Q8_K", SKIP_FORMAT + "PQ2_0"), c=_partly(SKIP_NO_TRANSFORMERS), d=_partly(SKIP_NEW_TYPE))
+                       b=_partly(SKIP_FORMAT + "Q8_K", SKIP_FORMAT + "PQ2_0"), c=_partly(SKIP_NO_TRANSFORMERS))
     assert [f.text for f in result.findings] == [
-        "nothing found in 4 models, 4 of them checked only in part. Nothing to do.", UNTOLD,
-        "1 model was not checked for weights that nothing uses, because the installed llama.cpp or transformers "
-        "does not know the type yet.",
+        "nothing found in 3 models, 3 of them checked only in part. Nothing to do.", UNTOLD,
         "1 model was not checked for weights that nothing uses, because transformers is not installed or "
         "could not be used.",
         "some weights of 2 models were not searched for hidden data: localm has no check for their format "
         "(PQ2_0, Q8_K)."]
-    assert [bool(f.hints) for f in result.findings] == [False, False, False, False, True]
+    assert [bool(f.hints) for f in result.findings] == [False, False, False, True]
+
+
+@pytest.mark.parametrize("code, loader", [(SKIP_OLD_LLAMA, "llama.cpp"), (SKIP_OLD_TRANSFORMERS, "transformers")])
+def test_a_model_too_new_for_its_loader_is_named_with_what_helps(monkeypatch, code, loader):
+    def _line(count):
+        result = _overview(monkeypatch, **{f"m{i}": _partly(code) for i in range(count)})
+        assert result.status == "ok" and result.findings[1].info and len(result.findings) == 2
+        return result.findings[1].text
+    helps = f"type yet. An update of localm can bring a newer {loader}."
+    uses = f"not checked for weights that nothing uses, because the installed {loader} does not know"
+    assert _line(1) == f"m0 was {uses} its {helps}"
+    assert _line(3) == f"m0, m1, m2 were {uses} their {helps}"
+    assert _line(4) == f"4 models were {uses} their {helps}"
+
+
+def test_a_gguf_llama_cpp_does_not_know_yet_is_told_apart(tmp_path, monkeypatch):
+    monkeypatch.setattr(unread_tensors, "ask_loader", lambda path: unread_tensors.LoaderAnswer("unknown_model", reason="r"))
+    report = model_scan.scan_model_path(write_gguf(tmp_path / "m.gguf", basic_tensors()))
+    assert report.skipped == [SKIP_OLD_LLAMA]
 
 
 def test_a_long_reason_becomes_one_sentence_and_a_short_one_stays_whole(monkeypatch):
@@ -192,7 +210,7 @@ def test_a_class_name_localm_does_not_know_earns_no_explanation(tmp_path, monkey
     write_st(tmp_path / "x" / "model.safetensors", TENSORS)
     (tmp_path / "x" / "config.json").write_text('{"_class_name": "Whatever"}')
     report = model_scan.scan_model_path(tmp_path / "x")
-    assert "does not know this model type yet" in report.not_judged[0] and report.skipped == [SKIP_NEW_TYPE]
+    assert "does not know this model type yet" in report.not_judged[0] and report.skipped == [SKIP_OLD_TRANSFORMERS]
 
 
 def test_a_folder_that_calls_itself_a_media_part_does_not_hide_a_finding(tmp_path):
