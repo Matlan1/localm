@@ -63,6 +63,13 @@ def _ends(jobs, own) -> dict:
                         for r in jobs.snapshot(visible=lambda _owner: True))}
 
 
+def _log(job) -> str:
+    """The last two lines *job* printed."""
+    with job._sub_lock:
+        lines = [e.get("text", "") for e in job._history if e.get("type") == "line"]
+    return "\n".join(lines[-2:])
+
+
 def _comfyui(jobs, command: list, owner):
     return jobs.start_cli("comfy-update", command, host_label="ComfyUI update", owner=owner)
 
@@ -82,7 +89,7 @@ def after_start(app: FastAPI) -> None:
 
 def register(app: FastAPI, ctx) -> None:
     jobs, lock = ctx.jobs, threading.Lock()
-    state: dict = {"look": None, "looking": False, "job": None}
+    state: dict = {"look": None, "looking": False, "job": None, "later": False}
     app.state.card_setup = state
 
     def going():
@@ -119,13 +126,14 @@ def register(app: FastAPI, ctx) -> None:
             look_soon()
             seen, job = state["look"] or {}, going()
             progress = (job._last_progress or {}) if job else {}
-            last = card_setup.read().get("last")
+            show, last = hs.path_formatter(request), card_setup.read().get("last")
             if last and last.get("detail"):
-                last = {**last, "detail": hs.path_formatter(request)(last["detail"])}
+                last = {**last, "detail": show(last["detail"])}
             needed, owner = seen.get("needed"), hs.caller_is_operator(request)
             return {"owner": owner, "judged": state["look"] is not None,
-                    "card": seen.get("card"), "later": seen.get("later", False), "needed": needed,
-                    "running": {k: progress.get(k) for k in ("part", "number", "of")} if job else None,
+                    "card": seen.get("card"), "later": state["later"] or seen.get("later", False), "needed": needed,
+                    "running": {**{k: progress.get(k) for k in ("part", "number", "of")},
+                                "log": show(_log(job)) if owner else ""} if job else None,
                     "ready": card_setup.ready() if needed and not job else [],
                     "exchanging": hs.card_restart.is_set(),
                     "ends": _ends(jobs, job.id if job else None) if owner else None, "last": last}
@@ -141,9 +149,11 @@ def register(app: FastAPI, ctx) -> None:
         owner = hs.principal_id(request)
 
         def go() -> dict:
+            state["later"] = body.later
             if body.later:
-                _command("--later")
-                state["look"] = None
+                if not card_setup.ready():
+                    _command("--later")
+                    state["look"] = None
                 return {"status": "later"}
             seen = state["look"]
             if not (seen or body.restart or going()):

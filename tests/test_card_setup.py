@@ -353,7 +353,8 @@ def test_the_restart_is_marked_until_it_ends(monkeypatch):
 # --------------------------------------------------------------------- the command
 
 def _todo(comfy=False, torch=True, backend="amd-rocm"):
-    fit = setup_card.Misfit("RX 9070 XT", backend=backend, made_for="cuda", effect="cpu")
+    fit = setup_card.Misfit("RX 9070 XT", backend=backend, made_for="cuda", effect="cpu",
+                            torch="nvidia")
     return setup_card.Needed("RX 9070 XT", fit, torch, comfy, False, {})
 
 
@@ -367,6 +368,7 @@ def test_the_command_answers_as_data(pc, monkeypatch):
     got = json.loads(out.output.strip().splitlines()[-1])
     assert got["card"] == "RX 9070 XT" and got["later"] is True and got["comfy"] is None
     assert [p["part"] for p in got["needed"]["parts"]] == ["runtime", "pytorch"]
+    assert got["needed"]["torch_for"] == "an NVIDIA card"
 
 
 def test_the_commands_first_half_reports_its_parts_and_a_failure(pc, monkeypatch):
@@ -389,6 +391,8 @@ def test_the_commands_first_half_reports_its_parts_and_a_failure(pc, monkeypatch
 class _Job:
     def __init__(self, number):
         self.id, self.finished_at, self._last_progress = f"job{number}", None, None
+        self._sub_lock = threading.Lock()
+        self._history = [{"type": "line", "text": t} for t in ("one", "two", "three")]
 
 
 @pytest.fixture
@@ -439,7 +443,10 @@ def test_two_clicks_at_once_start_one_setup(page):
     assert sorted(g["status"] for g in got) == ["running", "started"]
     assert {g["job_id"] for g in got} == {"job1"} and len(page.started) == 1
     page.job._last_progress = {"part": "runtime", "number": 1, "of": 2, "other": 3}
-    assert page.judged()["running"] == {"part": "runtime", "number": 1, "of": 2}
+    assert page.judged()["running"] == {"part": "runtime", "number": 1, "of": 2,
+                                        "log": "two\nthree"}
+    page.owner = False
+    assert page.get()["running"]["log"] == ""
 
 
 def test_only_the_owner_starts_a_setup_and_only_with_a_known_body(page):
@@ -495,6 +502,15 @@ def test_nothing_to_set_up_starts_nothing(page):
 def test_not_now_goes_to_the_command(page):
     assert page.post({"later": True}).json() == {"status": "later"}
     assert page.asked == [("--later",)] and page.started == []
+    assert page.judged()["later"] is True
+
+
+def test_later_leaves_what_is_ready_and_holds_until_the_next_start(page, pc):
+    _prepare(pc, torch=False)
+    assert page.post({"later": True}).json() == {"status": "later"} and page.asked == []
+    state = page.judged()
+    assert state["later"] is True and state["ready"] == ["runtime"]
+    assert page.post().json() == {"status": "ready"} and page.get()["later"] is False
 
 
 def test_the_page_looks_again_once_a_setup_has_ended(page):
