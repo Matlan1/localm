@@ -1251,7 +1251,7 @@ pre:hover .canvas-btn { opacity: 1; }
 .confirm-card:focus { outline: none; }
 .confirm-card:focus-visible .inner { outline: 2px solid var(--accent); outline-offset: 2px; }
 /* The buttons of a card that just came or moved (holdCard in app/coder.js). */
-.confirm-card.held .buttons button { opacity: 0.5; cursor: default; }
+.confirm-card.held :is(.buttons, .actions) button { opacity: 0.5; cursor: default; }
 .confirm-card .title { font-weight: 600; margin-bottom: 8px; }
 .confirm-card .title .name { font-family: var(--mono); color: var(--yellow); }
 /* Which sub-agent is asking (parallel dispatch). Only rendered when a child is

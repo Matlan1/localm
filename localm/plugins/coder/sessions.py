@@ -161,6 +161,13 @@ class _PendingConfirm:
     run_checks: Optional[bool] = None
     remember: bool = False
 
+    def stop(self) -> None:
+        """End the question as rejected, also when an answer to it has not been
+        read yet. Caller must hold the session's ``_lock``."""
+        self.approved = False
+        self.verdict = self.run_checks = None
+        self.answered.set()
+
 
 def _search_offer() -> dict:
     """What the first-time question about web search offers, for its card: the
@@ -506,9 +513,11 @@ class CoderSession:
             call = SimpleNamespace(name=event["tool"], args=event.get("args", {}))
             diff = self._diff_preview(call)
             if not diff and call.name == "patch_file":
-                # Nothing is approved on a tool row: a patch that does not apply
-                # is shown as the model wrote it.
-                diff = str(call.args.get("diff") or "")
+                # The hunks as the model wrote them, headed with the file of the
+                # call.
+                hunks = str(call.args.get("diff") or "")
+                path = call.args.get("path", "")
+                diff = f"--- a/{path}\n+++ b/{path}\n" + hunks[max(hunks.find("@@"), 0):]
             if diff:
                 event = {**event, "diff": diff}
         self._push(event)
@@ -568,8 +577,8 @@ class CoderSession:
         from .confirm import current_asker
         asker = current_asker() or (self.agent if own else None)
         if self.closed or bool(getattr(asker, "stop_pending", False)):
-            pending.approved = False
-            pending.answered.set()
+            with self._lock:
+                pending.stop()
         pending.answered.wait(timeout=_confirm_timeout())
         with self._lock:
             self._pending.pop(pending.id, None)
@@ -1408,9 +1417,7 @@ class CoderSession:
         self.agent.request_stop()
         with self._lock:
             for pending in self._pending.values():
-                pending.approved = False
-                pending.verdict = pending.run_checks = None
-                pending.answered.set()
+                pending.stop()
 
     def hold_for_job_card(self, job_id: str) -> None:
         """Keep this session open for the card that asks what to do with the

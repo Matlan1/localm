@@ -3021,8 +3021,7 @@ class _ExecutionMixin:
         if question is not None and call.name == "web_search":
             question.choice = confirm_search()
             return bool(question.choice)
-        # A sub-agent asks through its parent's terminal and may work in a
-        # folder of its own.
+        # The folder of the agent that asks: a sub-agent's own, not its parent's.
         cwd = Path(getattr(current_asker(), "cwd", None) or self.cwd)
         if call.name in ("write_file", "edit_file"):
             path_arg = call.args.get("path", "")

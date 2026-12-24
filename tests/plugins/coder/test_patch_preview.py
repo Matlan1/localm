@@ -88,10 +88,11 @@ def test_the_preview_is_what_the_tool_writes(live, diff, eol):
 
 def test_a_patch_that_does_not_apply_is_shown_on_its_row_only(live):
     s, _ = live
-    args = {"path": "release.sh", "diff": "@@ -1 +1 @@\n-gone\n+x\n"}
+    hunk = "@@ -1 +1 @@\n-gone\n+x\n"
+    args = {"path": "release.sh", "diff": "--- a/README.md\n+++ b/README.md\n" + hunk}
     assert s._diff_preview(_call("patch_file", **args)) is None
     s._on_agent_event({"type": "tool_call", "tool": "patch_file", "args": args})
-    assert s.history[-1]["diff"] == args["diff"]
+    assert s.history[-1]["diff"] == HEAD + hunk
 
 
 def test_patch_mode_starts_from_the_captured_text(live):

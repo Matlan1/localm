@@ -259,6 +259,12 @@ def test_a_stop_wins_over_an_answer_not_yet_read(tmp_path, monkeypatch, default_
         assert s.answer_confirm("c", True)
         s.stop()
         assert (plan.approved, plan.verdict) == (False, None)
+        s.closed = True
+        late = s._pending["l"] = _PendingConfirm(id="l", tool="project_checks", args={}, diff=None)
+        assert s.answer_confirm("l", True)
+        assert s._await_answer(late, own=True) is True
+        assert (late.approved, late.run_checks) == (False, None)
+        s.closed = False
         assert (checks.approved, checks.run_checks) == (False, None)
         assert not s.answer_confirm("p", True)
 

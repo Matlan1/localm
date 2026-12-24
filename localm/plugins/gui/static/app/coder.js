@@ -132,7 +132,7 @@ export function syncCoderTitle() {
 const CARD_HOLD_MS = 500;
 const SAME_SPOT_PX = 40;
 
-/** Switch the buttons of a pending *card* off for CARD_HOLD_MS. */
+/** Switch the buttons of *card* off for CARD_HOLD_MS. */
 function holdCard(card) {
   card.classList.add("held");
   clearTimeout(card.holdTimer);
@@ -147,6 +147,9 @@ window.addEventListener("focus", () => {
   const s = activeSession();
   if (s) holdCards(s);
 });
+
+// What answers on a card.
+const CARD_BUTTONS = ".confirm-card :is(.buttons, .actions) :is(button, .always-allow)";
 
 // A press by mouse or finger on a button of a card counts only when it began on
 // a card that is not held, in a window that had the keyboard, and not as the rest
@@ -165,7 +168,7 @@ document.addEventListener("pointerdown", (e) => {
 for (const type of ["mousedown", "click"]) {
   document.addEventListener(type, (e) => {
     if (!e.detail || !_strayPress || !e.target.closest) return;
-    if (!e.target.closest(".confirm-card .buttons :is(button, .always-allow)")) return;
+    if (!e.target.closest(CARD_BUTTONS)) return;
     e.preventDefault();
     e.stopImmediatePropagation();
   }, true);
@@ -178,11 +181,12 @@ for (const type of ["mousedown", "click"]) {
 export function revealConfirmCard(s, card, force = false) {
   if (!card || card.classList.contains("answered")) return;
   const at = document.activeElement;
-  const free = !at || at === document.body;
+  const free = !at || at === document.body || !!at.closest(".confirm-card.answered");
   if (!force && !free && s.feedEl.contains(at) && /^(TEXTAREA|INPUT)$/.test(at.tagName)) return;
   if (typeof card.scrollIntoView === "function") {
     card.scrollIntoView({ block: "nearest" });
   }
+  s.feedShownAt = s.feedEl.scrollTop;
   holdCards(s);
   if (force || free) card.focus({ preventScroll: true });
 }
@@ -215,10 +219,12 @@ export function waitingQuestion() {
   };
 }
 
-function revealOldestPending() {
+/** Bring the oldest waiting question of the session on screen into view, with
+ *  the keyboard on its card when `force` is set or nothing else has it. */
+export function revealOldestPending(force = true) {
   const s = activeSession();
   const waiting = s ? pendingConfirms(s) : [];
-  if (waiting.length > 0) revealConfirmCard(s, waiting[0].card, true);
+  if (waiting.length > 0) revealConfirmCard(s, waiting[0].card, force);
 }
 
 document.addEventListener("click", (e) => {
@@ -950,7 +956,10 @@ export function resolveConfirmCard(s, confirmId, approved, timedOut, verdict, ex
     if (s.info.id === coder.activeId) revealConfirmCard(s, next.card, hadKeyboard);
   } else {
     announceQuestion("");
-    if (s.feedFollowed) s.feedEl.scrollTop = s.feedEl.scrollHeight;
+    // The feed follows again, unless the user moved it while the question waited.
+    if (s.feedFollowed && s.feedEl.scrollTop === s.feedShownAt) {
+      s.feedEl.scrollTop = s.feedEl.scrollHeight;
+    }
   }
   entry.title.replaceChildren();
   entry.title.appendChild(iconEl(!timedOut && approved ? "check" : "close", "btn-ic"));
@@ -1380,7 +1389,7 @@ export function handleCoderEvent(s, ev) {
     case "confirm_request": {
       flushAssistantBlock(s);
       const first = pendingConfirms(s).length === 0;
-      if (first) s.feedFollowed = nearBottom(s.feedEl);
+      if (first) s.feedFollowed = s.feedEl.clientHeight > 0 && nearBottom(s.feedEl);
       const card = buildConfirmCard(s, ev);
       feedAppend(s, card);
       holdCard(card);
@@ -1404,7 +1413,9 @@ export function handleCoderEvent(s, ev) {
       if (s.jobPortCards.has(ev.job_id)) break;
       s.jobPortCards.add(ev.job_id);
       flushAssistantBlock(s);
-      feedAppend(s, buildJobPortCard(s, ev));
+      const card = buildJobPortCard(s, ev);
+      feedAppend(s, card);
+      holdCard(card);
       break;
     }
     case "plan_mode": {

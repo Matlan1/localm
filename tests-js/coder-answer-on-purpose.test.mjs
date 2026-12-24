@@ -205,21 +205,69 @@ test("live text does not move the feed while a question waits, and the feed foll
   const a = setup();
   a.s.feedEl.scrollTop = a.s.feedEl.scrollHeight - 300;
   const card = a.ask("c1");
-  const before = a.top();
-  a.w.handleCoderEvent(a.s, { type: "token", text: "still thinking" });
-  a.w.handleCoderEvent(a.s, { type: "info", text: "a line" });
-  assert.equal(a.top(), before);
+  await settle();
+  for (const event of [{ type: "token", text: "still thinking" }, { type: "info", text: "a line" }]) {
+    a.s.feedEl.scrollTop = a.s.feedEl.scrollHeight - 300;
+    a.s.feedShownAt = a.top();
+    a.w.handleCoderEvent(a.s, event);
+    assert.equal(a.top(), a.s.feedShownAt, event.type);
+  }
   main(card).click();
   await settle();
   assert.equal(a.top(), a.s.feedEl.scrollHeight);
 });
 
-test("a feed the user had scrolled up is left there after the answer", async () => {
-  const a = setup();
-  a.s.feedEl.scrollTop = 100;
-  main(a.ask("c1")).click();
+test("a feed the user scrolled up, before the question or while it waited, is left there", async () => {
+  const before = setup();
+  before.s.feedEl.scrollTop = 100;
+  before.ask("c1");
   await settle();
-  assert.equal(a.top(), 100);
+  before.w.handleCoderEvent(before.s, { type: "confirm_resolved", confirm_id: "c1", timed_out: true });
+  assert.equal(before.top(), 100);
+  const meanwhile = setup();
+  meanwhile.ask("c1");
+  await settle();
+  meanwhile.s.feedEl.scrollTop = 100;
+  meanwhile.w.handleCoderEvent(meanwhile.s, { type: "confirm_resolved", confirm_id: "c1", timed_out: true });
+  assert.equal(meanwhile.top(), 100);
+});
+
+test("a question that came while another page was open is shown, and held, when the coder is opened", async () => {
+  const a = setup();
+  const card = a.ask("c1");
+  await settle();
+  a.pass(5000);
+  a.w.__shown.length = 0;
+  a.w.revealOldestPending(false);
+  assert.deepEqual([...a.w.__shown], [card]);
+  assert.ok(card.classList.contains("held"));
+});
+
+test("the next question gets the keyboard from the card answered before it", async () => {
+  const a = setup();
+  const first = a.ask("c1");
+  await settle();
+  main(first).focus();
+  main(first).click();
+  await settle();
+  assert.equal(a.w.document.activeElement, first, "control: it stays on the answered card");
+  const second = a.ask("c2");
+  await settle();
+  assert.equal(a.w.document.activeElement, second);
+});
+
+test("the buttons of the card for a running server are held as well", async () => {
+  const a = setup();
+  const calls = [];
+  const real = a.w.fetch;
+  a.w.fetch = async (url, opts) => { calls.push(String(url)); return real(url, opts); };
+  a.w.handleCoderEvent(a.s, { type: "job_port", job_id: "job_a", open: true, url: "http://127.0.0.1:8080" });
+  const stop = () => a.s.feedEl.querySelector("button[data-action=stop]");
+  press(a.w, stop());
+  assert.ok(!calls.some((u) => u.endsWith("/stop")));
+  a.pass(500);
+  press(a.w, stop(), 300, 300);
+  assert.ok(calls.some((u) => u.endsWith("/stop")));
 });
 
 test("a played back session shows its oldest open question, not its end", async () => {
