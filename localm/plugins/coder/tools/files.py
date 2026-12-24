@@ -27,7 +27,8 @@ from localm.storekit import IncompleteWrite
 from localm.textguard import neutralise
 
 from .base import (
-    RESTRICTED_UNWRITABLE_MESSAGE, ToolResult, _confine, _read_budget, _truncate,
+    DONE, NOTHING, RESTRICTED_UNWRITABLE_MESSAGE, ToolResult, _confine, _read_budget, _truncate,
+    because,
     has_other_hard_link, inside_unwritable_dir, unwritable_component,
     unwritable_file_name, unwritable_redirects,
 )
@@ -471,9 +472,8 @@ def _with_test_shrink(result: ToolResult, changes: list) -> ToolResult:
     lines = [f"[test count] {p.name}: removed {n} of {had} test functions. "
              "Check the removal is intended and the tests still cover the code."
              for p, n, had in notes]
-    return ToolResult.success(result.output + "\n\n" + "\n".join(lines),
-                              summary=result.summary + " ⚠ " + "; ".join(marks),
-                              changes=result.changes)
+    return result.noted("\n\n" + "\n".join(lines), "; ".join(marks),
+                        because("tests_removed", n=sum(n for _, n, _ in notes)))
 
 
 def _with_removed_definitions(result: ToolResult, cwd: Path, changes: list) -> ToolResult:
@@ -504,9 +504,8 @@ def _with_removed_definitions(result: ToolResult, cwd: Path, changes: list) -> T
                          f"({had[name]}) from {Path(path).name}. {where}")
     if not lines:
         return result
-    return ToolResult.success(result.output + "\n\n" + "\n".join(lines),
-                              summary=result.summary + " ⚠ a definition is gone",
-                              changes=result.changes)
+    return result.noted("\n\n" + "\n".join(lines), "a definition is gone",
+                        because("definition_gone"))
 
 
 def _with_diagnostics(result: ToolResult, cwd: Path, paths: list[Path],
@@ -518,18 +517,15 @@ def _with_diagnostics(result: ToolResult, cwd: Path, paths: list[Path],
     spawned). Unchanged when there is nothing to report."""
     notes = _syntax_notes(paths)
     if notes:
-        result = ToolResult.success(result.output + "\n\n" + "\n".join(notes),
-                                    summary=result.summary + " ⚠ syntax note",
-                                    changes=result.changes)
+        result = result.noted("\n\n" + "\n".join(notes), "syntax note", because("syntax_note"))
     if restricted:
         return result
     block = run_diagnostics(cwd, paths)
     if not block:
         return result
-    flag = " ⚠ ruff" if "issue(s):" in block else ""
-    return ToolResult.success(result.output + "\n\n" + block,
-                              summary=result.summary + flag,
-                              changes=result.changes)
+    if "issue(s):" not in block:
+        return result.noted("\n\n" + block)
+    return result.noted("\n\n" + block, "ruff", because("ruff"))
 
 
 def _syntax_notes(paths: list[Path]) -> list[str]:
@@ -861,6 +857,7 @@ def tool_write_file(cwd: Path, path: str, content: str,
             f"[syntax check] ERROR - {rel} was written but does not parse: {warn}\n\n"
             + result.output,
             summary=result.summary + " ⚠ syntax error",
+            warnings=(because("syntax_error"),),
         )
     else:
         result = _with_diagnostics(result, cwd, [p], _restricted)
@@ -1217,9 +1214,8 @@ def _with_cut_notes(result: ToolResult, changes: list) -> ToolResult:
                          f"change ({cut}), so the change was not refused.")
     if not notes:
         return result
-    return ToolResult.success(result.output + "\n\n" + "\n".join(notes),
-                              summary=result.summary + " ⚠ file was already cut off",
-                              changes=result.changes)
+    return result.noted("\n\n" + "\n".join(notes), "file was already cut off",
+                        because("cut_off"))
 
 
 _INDENT_ERROR_MARKERS = ("unexpected indent", "expected an indented block",
@@ -1755,10 +1751,8 @@ def tool_edit_file(cwd: Path, path: str, old: str, new: str,
     )
     warn = _syntax_warning(p, text, new_text, "edit", rel)
     if warn:
-        result = ToolResult.success(
-            result.output + f"\n\n[syntax check] {warn}",
-            summary=result.summary + " ⚠ syntax error",
-        )
+        result = result.noted(f"\n\n[syntax check] {warn}", "syntax error",
+                              because("syntax_error"))
     else:
         result = _with_diagnostics(result, cwd, [p], _restricted)
     changes = [(p, text, new_text)]
@@ -2030,11 +2024,11 @@ def tool_edit_files(cwd: Path, edits: list, _restricted: bool = True) -> ToolRes
             _EOL_RE.sub("\n", current[p])))
     summary = f"edited {touched} file(s) ({plan.n_edits} edit(s))"
     output  = "\n".join(lines)
+    result = ToolResult.success(output, summary=summary)
     if warnings:
-        output += "\n\n[syntax check] " + "\n[syntax check] ".join(warnings)
-        summary += " ⚠ syntax error"
-    result = _with_diagnostics(ToolResult.success(output, summary=summary),
-                               cwd, syntax_ok, _restricted)
+        result = result.noted("\n\n[syntax check] " + "\n[syntax check] ".join(warnings),
+                              "syntax error", because("syntax_error"))
+    result = _with_diagnostics(result, cwd, syntax_ok, _restricted)
     changes = [(p, snapshots[p].decode("utf-8", "replace"), current[p])
                for p in targets]
     return _with_removed_definitions(
@@ -2131,10 +2125,8 @@ def tool_patch_file(cwd: Path, path: str, diff: str,
     )
     warn = _syntax_warning(p, original, patched, "patch", rel)
     if warn:
-        result = ToolResult.success(
-            result.output + f"\n\n[syntax check] {warn}",
-            summary=result.summary + " ⚠ syntax error",
-        )
+        result = result.noted(f"\n\n[syntax check] {warn}", "syntax error",
+                              because("syntax_error"))
     else:
         result = _with_diagnostics(result, cwd, [p], _restricted)
     changes = [(p, original, patched)]
@@ -2350,7 +2342,7 @@ def tool_search_files(cwd: Path, pattern: str, path: str = ".") -> ToolResult:
     matches = [m for m in matches if Path(m).resolve().is_relative_to(cwd_resolved)]
 
     if not matches:
-        return ToolResult.success("No files matched.", summary="0 matches")
+        return ToolResult.success("No files matched.", summary="0 matches", outcome=NOTHING)
 
     rel_matches = []
     for m in matches[:200]:
@@ -2674,7 +2666,7 @@ def tool_grep(cwd: Path, pattern: str, path: str = ".", glob: str = "",
             msg += skipped_note
         if unreadable_note:
             msg += unreadable_note
-        return ToolResult.success(msg, summary="0 matches")
+        return ToolResult.success(msg, summary="0 matches", outcome=NOTHING)
     if capped_note:
         results.append(capped_note)
     if skipped_note:
@@ -2886,7 +2878,7 @@ def tool_search_replace(
                 f"{oversized_note}{unreadable_note}")
         return ToolResult.success(
             f"No matches for pattern '{pattern}'.{oversized_note}{unreadable_note}",
-            summary="search_replace - 0 matches",
+            summary="search_replace - 0 matches", outcome=NOTHING,
         )
 
     total = sum(n for _, _, _, n, _ in changes)
@@ -2907,6 +2899,7 @@ def tool_search_replace(
         return ToolResult.success(
             f"[dry-run] Would replace {total} match(es) in {len(changes)} file(s):\n{report}{joins_note}{locked_note}{oversized_note}{unreadable_note}",
             summary=f"[dry-run] {total} replacement(s) in {len(changes)} file(s)",
+            outcome=DONE, why=because("would_change", n=total, files=len(changes)),
             changes=[(str(rel), old_bytes, new_text)
                     for _, rel, new_text, _, old_bytes in changes],
         )
@@ -2970,11 +2963,10 @@ def tool_search_replace(
     if shown_notes:
         output += "\n" + "\n".join(shown_notes)
     summary = f"search_replace: {total} replacement(s) in {len(changes)} file(s)"
+    result = ToolResult.success(output, summary=summary, changes=applied)
     if warnings:
-        output += "\n\n[syntax check] " + "\n[syntax check] ".join(warnings)
-        summary += " ⚠ syntax error"
-    result = _with_diagnostics(
-        ToolResult.success(output, summary=summary, changes=applied),
-        cwd, syntax_ok, _restricted)
+        result = result.noted("\n\n[syntax check] " + "\n[syntax check] ".join(warnings),
+                              "syntax error", because("syntax_error"))
+    result = _with_diagnostics(result, cwd, syntax_ok, _restricted)
     return _with_removed_definitions(
         _with_test_shrink(_with_cut_notes(result, edits), edits), cwd, edits)

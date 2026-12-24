@@ -7,6 +7,7 @@ Every surface asks :func:`misfit`; ``localm setup-card`` sets the parts up again
 
 from __future__ import annotations
 
+import re
 import sys
 import threading
 from dataclasses import dataclass, field
@@ -19,7 +20,8 @@ from localm.setup_llama import card_family
 
 COMMAND = "localm setup-card"
 _STOPS, _SLOW = "models stop at the first answer", "runs on the processor"
-MADE_FOR = {"nvidia": "an NVIDIA card", "amd": "an AMD card", "intel": "Intel graphics"}
+MADE_FOR = {"nvidia": "an NVIDIA card", "amd": "an AMD card", "intel": "Intel graphics",
+            "other nvidia": "another NVIDIA card"}
 #: Seconds the end of a command waits for :data:`_trying`.
 _WAIT_S = 10.0
 #: Set once the installed runtime is tried, which takes seconds.
@@ -55,6 +57,12 @@ def not_now(fit: Misfit) -> None:
     lib = sl._repo_runtime_lib()
     record = card_family.read_cards(lib)
     card_family.write_cards(lib, {**record, "later": [*record["later"], fit.key]})
+
+
+def is_later(fit: Misfit) -> bool:
+    """Whether :func:`not_now` was called for *fit*."""
+    from localm import setup_llama as sl
+    return fit.key in card_family.read_cards(sl._repo_runtime_lib())["later"]
 
 
 # ------------------------------------------------------------------ the answer
@@ -108,6 +116,13 @@ def _runtime(lib: Path, backend: str, det, cards: list, record: dict, key: list)
                              "the graphics inside the processor", "", best)
 
 
+def _lacks_code(torch: str) -> bool:
+    """Whether *torch* ("cu126") is a CUDA build without code for the NVIDIA cards of this PC."""
+    line = re.fullmatch(r"cu(\d+)", torch)
+    wanted = hwdetect._CUDA_BLACKWELL_FIRST_LINE * (card_family.current_family("cuda") == "cuda-13")
+    return bool(line) and hwdetect.cuda_line_unfit(int(line[1]), wanted)
+
+
 def misfit(*, asked: bool = False) -> Optional[Misfit]:
     """What leaves a separate graphics card of this PC unused, or stops models on AMD
     graphics inside the processor. None when all is well, and when the cards could not be
@@ -135,8 +150,9 @@ def misfit(*, asked: bool = False) -> Optional[Misfit]:
             return None
         torch = comfy = ""
         if not inside:
-            torch = "" if backend == "own" else hwdetect.torch_maker(
-                "+" + (hwdetect.installed_torch().get("torch") or ""), cards)
+            version = "" if backend == "own" else hwdetect.installed_torch().get("torch") or ""
+            torch = hwdetect.torch_maker("+" + version, cards) or (
+                "other nvidia" if "nvidia" in cards and _lacks_code(version) else "")
             comfy = managed_comfy_packages.torch_of_another_maker(
                 managed_comfy.managed_comfy_paths().root, det)
         names = [n for n in det.gpu_labels if inside or not hwdetect.in_processor(n)]

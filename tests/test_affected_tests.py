@@ -224,6 +224,75 @@ def test_a_file_only_the_scanner_rule_selects_is_marked(repo, monkeypatch):
     assert scanned == {"tests/test_none.py"}
 
 
+@pytest.mark.parametrize(("changed", "tool"), [
+    (["scripts/tool.py"], True), (["scripts/tool.py", "docs/a.md", "README.md", "CHANGELOG.md"], True),
+    (["docs/a.md"], True), ([".github/workflows/ci.yml", "tests/shard_durations_linux.json"], True),
+    (["scripts/tool.py", "tests/test_tool.py"], True), (["tests/test_tool.py"], True), (["tests/_shard.py"], True),
+    (["scripts/tool.py", "tests/test_mixed.py"], True), (["tests/test_mixed.py"], False),
+    (["scripts/tool.py", "localm/a.py"], False), (["docs/a.md", "localm/a.py"], False),
+    (["scripts/report_issue.py"], False), (["scripts/report_issue.ps1"], False), (["scripts/update_gate.sh"], False),
+    (["tests/test_none.py"], False), (["tests/test_a.py"], False), (["tests/_helper.py"], False),
+    (["tests/conftest.py"], False), (["scripts/tool.py", "pyproject.toml"], False), (["setup.bat"], False),
+    (["localm/README.md"], False), (["tools/bugreport-proxy/worker.js"], False), ([], False),
+])
+def test_what_counts_as_a_change_of_internal_tools(repo, changed, tool):
+    mod, root = repo
+    (root / "tests" / "test_mixed.py").write_text(
+        "import localm.a\n\n\ndef test_m():\n    assert 'scripts/tool.py'\n", encoding="utf-8")
+    assert mod.tool_change(changed, mod.Graph()) is tool
+
+
+def test_the_shipped_scripts_exist():
+    mod = _load()
+    assert sorted(rel for rel in mod.SHIPPED_SCRIPTS if not (REPO_ROOT / rel).is_file()) == []
+    assert sorted(rel for rel in mod._TOOL_HELPERS if not (REPO_ROOT / rel).is_file()) == []
+
+
+def test_the_scans_a_tool_change_keeps_read_the_scripts():
+    mod = _load()
+    assert "tests/test_tree_scanners_registered.py" in mod._TOOL_SCANS
+    for test in mod._TOOL_SCANS:
+        assert any(pattern.startswith("scripts/") for pattern in mod._TREE_SCANNERS[test][0]), test
+
+
+def test_a_tool_change_selects_its_own_tests_and_runs_them_on_linux_only(repo, monkeypatch, capsys):
+    """Of the scans stay the one of the scripts themselves and those of the folder of a changed page."""
+    mod, _ = repo
+    monkeypatch.setattr(mod, "_TREE_SCANNERS", {
+        "tests/test_none.py": (("scripts/*.py", "localm/*.py"), "reads all"), "tests/test_b.py": (("*",), "greps all"),
+        "tests/test_html.py": (("docs/*",), "reads the pages")})
+    monkeypatch.setattr(mod, "_TOOL_SCANS", frozenset())
+
+    def chosen(*files):
+        assert mod.main(["--files", *files, "--why", "--max-share", "1"]) == 0
+        return dict(line.split("  # ", 1) for line in capsys.readouterr().out.splitlines() if "  # " in line)
+    assert chosen("scripts/tool.py") == {"tests/test_tool.py": "[linux] names tool.py"}
+    assert chosen("docs/a.md") == {
+        "tests/test_html.py": "[linux] [scan] reads the pages under docs/*: docs/a.md changed"}
+    monkeypatch.setattr(mod, "_TOOL_SCANS", frozenset({"tests/test_none.py"}))
+    assert sorted(chosen("scripts/tool.py")) == ["tests/test_none.py", "tests/test_tool.py"]
+    wide = chosen("scripts/tool.py", "localm/b.py")
+    assert {"tests/test_none.py", "tests/test_b.py", "tests/test_tool.py"} <= set(wide)
+    assert not any(why.startswith(mod.LINUX_ONLY) for why in wide.values())
+
+
+@pytest.mark.parametrize("source", [
+    "import a\nif x:\n    import b\nelse:\n    from c import d\n",
+    "try:\n    import a\nexcept ImportError:\n    import b\nelse:\n    import c\nfinally:\n    import d\n",
+    "def f():\n    with x:\n        import a\n    for i in y:\n        import b\n    while z:\n        from . import c\n",
+    "class C:\n    async def f(self):\n        async with x:\n            import a\n        async for i in y:\n            import b\n",
+    "match x:\n    case 1:\n        import a\n    case _:\n        import b\n",
+    "try:\n    import a\nexcept* ValueError:\n    import b\n",
+])
+def test_every_place_of_an_import_statement_is_read(source):
+    import ast
+    mod = _load()
+    every = {n for node in ast.walk(ast.parse(source)) if isinstance(node, (ast.Import, ast.ImportFrom))
+             for n in ([a.name for a in node.names] if isinstance(node, ast.Import)
+                       else [f"{node.module or 'localm.p'}.{a.name}" for a in node.names])}
+    assert every and every <= mod.imported_names(source, "localm.p.m", False)
+
+
 @pytest.mark.parametrize(("spelled", "named"), [
     ("'index.html'", True), ("'static/index.html'", True), (r"'static\\index.html'", True),
     (r"'a\nindex.html'", True), (r"'a\tindex.html'", True), ("f'{folder}index.html'", True),

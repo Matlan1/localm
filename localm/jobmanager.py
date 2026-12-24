@@ -979,7 +979,7 @@ _MANAGERS: weakref.WeakSet = weakref.WeakSet()
 _KEY_WATCH_SECONDS = 5.0
 
 # Kinds of job a revoked key does not stop once their command runs.
-_FINISHES_AFTER_REVOKE = frozenset({"comfy-update", "runtime-update", "remove"})
+_FINISHES_AFTER_REVOKE = frozenset({"comfy-update", "runtime-update", "setup-card", "remove"})
 
 # The sha256 hashes of the keystore keys revoked in this process.
 _revoked_hashes: set[str] = set()

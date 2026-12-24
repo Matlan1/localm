@@ -15,7 +15,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Optional
 
-from .base import ToolResult
+from .base import DECLINED, NOT_RUN, NOTHING, ToolResult, because
 
 MAX_QUESTION = 2000
 MAX_OPTIONS = 9
@@ -144,7 +144,7 @@ def tool_ask_user(cwd: Path, question=None, options=None,
     if not answer:
         return ToolResult.success(
             "The user gave no answer. Decide yourself and state the "
-            "assumption.", summary="no answer")
+            "assumption.", summary="no answer", outcome=NOTHING, why=because("no_answer"))
     if opts and answer.isdigit() and 1 <= int(answer) <= len(opts):
         answer = opts[int(answer) - 1]
     return ToolResult.success(f"The user answered: {answer}",
@@ -249,6 +249,7 @@ def tool_exit_plan_mode(cwd: Path, plan=None,
                 "Nobody answered the plan approval before it timed out; the "
                 "user did not reject it. Plan mode stays on. Give the plan in "
                 "your reply, or call exit_plan_mode again later.",
+                outcome=NOT_RUN, why=because("no_answer"),
                 summary="plan approval timed out")
         if approved:
             verdict, feedback = "approve", ""
@@ -270,7 +271,8 @@ def tool_exit_plan_mode(cwd: Path, plan=None,
         return ToolResult.success(
             "The user did not approve the plan. Plan mode stays on." + why +
             " Revise the plan (investigate more if needed) and call "
-            "exit_plan_mode again.", summary="plan not approved")
+            "exit_plan_mode again.", summary="plan not approved", outcome=DECLINED,
+            why=because("declined"))
 
     _session.set_plan_mode(False)
     if verdict == "autorun":

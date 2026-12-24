@@ -34,6 +34,7 @@ from .agent.checkpoint import STATE_FINISHED, checkpoint_state, register_live_ch
 from .agent.persistence import drop_created_and_deleted
 from .providers import in_payers_environment
 from .run_end import end_of
+from .turn_limit import FOR_PAGE
 from .parser import results_follow, strip_calls_made
 from .verify import VerifyCommand as _VerifyCommand, command_text as _verify_text
 
@@ -67,6 +68,21 @@ def _confirm_timeout() -> Optional[float]:
 # without limit. When full, oldest events are dropped (tokens are recoverable -
 # the final event always carries the full text).
 _QUEUE_MAX = 10_000
+
+# The most characters one kept event of streamed text holds.
+_JOINED_MAX = 2_000
+
+
+def _joined_text(last: dict, event: dict) -> Optional[dict]:
+    """A new event with the text of *last* and *event*, two pieces of the same
+    stream, or None when they are not that or would grow past ``_JOINED_MAX``.
+    Neither is changed: open streams and replays hold the same objects."""
+    if event.get("type") not in ("token", "reasoning"):
+        return None
+    if {**last, "text": ""} != {**event, "text": ""}:
+        return None
+    text = f"{last['text']}{event['text']}"
+    return {**event, "text": text} if len(text) <= _JOINED_MAX else None
 
 
 def _put_dropping_oldest(q: queue.Queue, event: dict) -> None:
@@ -458,6 +474,7 @@ class CoderSession:
             **gen_kwargs,
         )
         self.agent.turn_limit_asker = self._ask_turn_limit
+        self.agent.turn_limit_reader = FOR_PAGE
         self.agent.checks_asker = self._ask_project_checks
         self.agent.verify_off = self.verify_off
         self.agent.typed_verify = None if restricted else verify
@@ -506,8 +523,9 @@ class CoderSession:
 
     def _on_agent_event(self, event: dict) -> None:
         """Agent event hook: enrich write/edit/patch tool calls with a diff
-        preview so the GUI can render them even under auto-approve."""
-        if event.get("type") == "tool_call" and \
+        preview so the GUI can render them even under auto-approve. A call
+        refused unread gets none."""
+        if event.get("type") == "tool_call" and not event.get("refused") and \
                 event.get("tool") in ("write_file", "edit_file", "patch_file"):
             from types import SimpleNamespace
             call = SimpleNamespace(name=event["tool"], args=event.get("args", {}))
@@ -525,10 +543,15 @@ class CoderSession:
     def _push(self, event: dict) -> None:
         """Record *event* in the history and put it on every open stream's
         queue, or on ``events`` when no stream is open, dropping a queue's
-        oldest event when it is full."""
+        oldest event when it is full. The history holds text that streams in
+        piece by piece in events of up to ``_JOINED_MAX`` characters."""
         self.last_activity_at = time.time()
         with self._events_lock:
-            self.history.append(event)
+            joined = _joined_text(self.history[-1], event) if self.history else None
+            if joined is not None:
+                self.history[-1] = joined
+            else:
+                self.history.append(event)
             if len(self.history) > _QUEUE_MAX:
                 del self.history[: _QUEUE_MAX // 10]
             for q in (self._subscribers or [self.events]):
@@ -802,6 +825,7 @@ class CoderSession:
                     "text": final,
                     "ok": self.agent.last_run_ok,
                     "end": end_of(self.agent),
+                    "tests": self.agent._run_end.tests() if self.agent._run_end else {},
                     # "passed"/"failed"/"inconclusive"/null. Separate from
                     # "ok": a check that could not run is neither.
                     "verify_state": self.agent.last_verify_state,

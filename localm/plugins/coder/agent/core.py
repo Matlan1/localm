@@ -23,9 +23,10 @@ from typing import Any, Callable, Optional
 
 import localm.plugins.coder.agent as _agent
 from localm.config import withheld_owner_keys
-from localm.textguard import GuardedText, compose, compose_join, untrusted_span
+from localm.textguard import GuardedText, compose, compose_join, untrusted_span, written_out
 from ..backends.base import BaseLLMBackend
 from ..display import print_info
+from ..hooks import Objections
 from ..indexer import ProjectMap
 from ..patch_overlay import PatchOverlay
 from ..providers import Payer, in_payers_environment
@@ -467,6 +468,8 @@ class Agent(
         self._checks_refused = False       # a check of the project was not allowed to run
         self._no_run_order = ""            # run_end.no_run_order of the request
         self._broke_off = ""               # why the run stopped before its end
+        self._review_partial = ""          # what the newest review did not read
+        self._hook_objections = Objections(self.cwd)
         self._run_end: Any = None          # run_end.RunEnd once the run has ended
         self._files_at_task_start: dict[str, int] = {}
         self._refused_tests: dict = {}     # test runs that got no yes in this task: why
@@ -522,6 +525,8 @@ class Agent(
         self._spill_store = (inherited if inherited is not None
                              else SpillStore(ctx_window=self._known_ctx_window))
         self._undo_stack: list[dict] = []
+        # The diffs of the newest captured change (patch mode), one per file.
+        self._captured: list[str] = []
         self._unverified_writes: set[str] = set()  # code files changed since last test run
         # Ids of the finished background jobs whose test run was taken in.
         self._test_jobs_read: set[str] = set()
@@ -1418,7 +1423,7 @@ class Agent(
             if call_id is not None:
                 data["call_id"] = call_id
         try:
-            self.on_event({"type": event_type, **data})
+            self.on_event({"type": event_type, **written_out(data)})
         except Exception as e:
             # A broken sink must not kill the agent loop, but dropping the event
             # in total silence hides the breakage: a consumer wired before it is

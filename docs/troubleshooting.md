@@ -64,7 +64,7 @@ graphics card, `CPU mode only` is right.
 
 | What you see | What to do |
 |---|---|
-| `Your ... is not used: LocaLM was set up for ...` | You changed the card. Run `localm setup-card`. |
+| `Your ... is not used: LocaLM was set up for ...` | You changed the card. Press **Set up for this card** in Chat or Models, or run `localm setup-card`. |
 | `GPU: none in the loaded runtime (cpu)` or `GPU: 'cpu' backend provisioned` | The build for the processor is installed. Run `localm setup-llama --force`. |
 | `GPU: none in the loaded runtime` with another name in the brackets | Update the graphics driver, then run `localm setup-llama --force`. |
 | `GPU: not used for GGUF models` | The line above or below it names the cause and the command. |

@@ -9,7 +9,7 @@
 import { recordGuiError, setGuiErrorAuth } from "./client-log.js";
 import { t, tOr } from "./i18n.js";
 import { I18N_EN } from "./i18n-en.js";
-import { pageText } from "./remedies.js";
+import { isProgress, pageText } from "./remedies.js";
 
 export const $ = (id) => document.getElementById(id);
 
@@ -2102,7 +2102,8 @@ export async function readSSE(response, onData, onAnyFrame) {
   }
 }
 
-/** Stream a background job's events. onLine gets text lines; the optional
+/** Stream a background job's events. onLine gets text lines, and as its
+ *  second value each line as the server wrote it; the optional
  *  onProgress gets {downloaded,total,pct,phase} events and the optional
  *  onFrame gets live-preview frames ({data, mime, step, steps}). Resolves with
  *  end. */
@@ -2221,7 +2222,7 @@ export async function streamJob(jobId, onLine, onProgress, onFrame, onEvent) {
           if (missed > 0 && onLine) onLine(t("jobLog.missed", { count: missed }));
           lastSeq = Math.max(lastSeq, ev.seq);
         }
-        if (ev.type === "line" && onLine) onLine(pageText(ev.text));
+        if (ev.type === "line" && onLine) onLine(pageText(ev.text), ev.text);
         if (ev.type === "progress" && onProgress) onProgress(ev);
         if (ev.type !== "line" && ev.type !== "progress" && ev.type !== "end" && onEvent) onEvent(ev);
         if (ev.type === "end") endEvent = ev;
@@ -2273,6 +2274,16 @@ export function createJobPreview(mountId) {
   };
 }
 
+/** Add *line* of a job's output to *tail*, its last six lines, which stand as the reason when
+ *  the job fails. Left out: blank lines, the records of localm's own log and lines that only tell how far it is.
+ *  "Sorry - " begins the message of an error that ends the command: what came before it goes. */
+export function keepReason(tail, line) {
+  if (!line || !line.trim() || /^(?:DEBUG|INFO|WARNING|ERROR|CRITICAL)\s+localm\b/.test(line) || isProgress(line)) return;
+  if (line.startsWith("Sorry - ")) tail.length = 0;
+  tail.push(line.trim());
+  if (tail.length > 6) tail.shift();
+}
+
 /** A streamJob() end status, worded for dropping into a "<Operation> " +
  *  jobStatusWord(status) style message (images.js/music.js/video.js/
  *  knowledge.js/slash.js all build their non-"done" message this way).
@@ -2283,8 +2294,8 @@ export function createJobPreview(mountId) {
  *  trying to avoid. "interrupted" drops into the same sentence shapes
  *  without claiming an outcome that was never observed. */
 export function jobStatusWord(status) {
-  if (status === "disconnected") return "interrupted";
-  return status;
+  const word = status === "disconnected" ? "interrupted" : status;
+  return tOr(`jobLog.status.${word}`, word);
 }
 
 // Sizes are shown in binary units (GiB/MiB/KiB) but labelled GB/MB/KB - the

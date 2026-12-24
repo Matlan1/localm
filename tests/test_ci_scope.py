@@ -1,0 +1,276 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""scripts/ci_scope.py: which jobs a pull request needs, and which earlier greens still hold."""
+from __future__ import annotations
+
+import importlib.util
+import json
+import re
+import subprocess
+import sys
+import urllib.error
+from pathlib import Path
+
+import pytest
+import yaml
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+_SCRIPT = REPO_ROOT / "scripts" / "ci_scope.py"
+WINDOWS, LINUX = "windows-latest", "ubuntu-latest"
+GUI = "localm/plugins/gui/static/app/chat.js"
+GGUF = "localm/inference/backends/gguf.py"
+EVENT = {"pull_request": {"head": {"sha": "h" * 40, "ref": "topic"}, "labels": []}}
+
+
+@pytest.fixture
+def cs():
+    spec = importlib.util.spec_from_file_location("ci_scope_under_test", _SCRIPT)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _never(wanted):
+    raise AssertionError(f"earlier runs asked for {wanted}")
+
+
+def _systems(decisions, answer="run"):
+    return {(key, system) for key, systems in decisions.items() for system, a in systems.items() if a == answer}
+
+
+@pytest.mark.parametrize("changed,expected", [
+    ([GUI], {("gui-tests", WINDOWS), ("gui-tests", LINUX)}),
+    (["tests-js/chat.test.mjs"], {("gui-tests", WINDOWS), ("gui-tests", LINUX)}),
+    (["localm/plugins/builtin/jobs/plugin.toml"], {("gui-tests", WINDOWS), ("gui-tests", LINUX)}),
+    (["CHANGELOG.md"], {("gui-tests", LINUX)}),
+    (["CHANGELOG.md", "localm/config.py"], {("gui-tests", LINUX)}),
+    (["CHANGELOG.md", GUI], {("gui-tests", WINDOWS), ("gui-tests", LINUX)}),
+    (["localm/config.py"], set()), (["docs/jobs.md"], set()), ([], set()), (["x/package.json"], set()),
+    ([GGUF], {("native-decode", WINDOWS), ("native-decode", LINUX)}),
+    (["tests/test_abort_callback_real_gguf.py"], {("native-decode", WINDOWS), ("native-decode", LINUX)}),
+    (["localm/voice.py"], {("voice-stack", LINUX)}), (["localm/plugins/builtin/voice/a.py"], {("voice-stack", LINUX)}),
+    ([".github/requirements/torch-cpu.txt"], {("optional-stacks", LINUX)}),
+    (["localm/bugreport/assembly.py"], {("proxy-tests", LINUX)}), (["scripts/report_issue.ps1"], {("proxy-tests", LINUX)}),
+    (["tests/fixtures/bugreport_contract/a.json"], {("proxy-tests", LINUX)}),
+    (["uv.lock"], {("native-decode", WINDOWS), ("native-decode", LINUX), ("voice-stack", LINUX),
+                   ("optional-stacks", LINUX)}),
+])
+def test_a_job_is_needed_for_the_files_it_looks_at(cs, changed, expected):
+    decisions = cs.decide(changed, False, lambda wanted: {})
+    assert _systems(decisions) == expected | {("lint", LINUX)}
+    assert _systems(decisions, "not needed") == {
+        (key, system) for key, job in cs.JOBS.items() for system in job.systems} - expected - {("lint", LINUX)}
+
+
+@pytest.mark.parametrize("path", [".github/workflows/ci.yml", "scripts/ci_scope.py"])
+def test_the_workflow_and_this_script_need_every_job_and_end_every_green(cs, path):
+    decisions = cs.decide([path], False, lambda wanted: {})
+    assert _systems(decisions, "not needed") == set()
+    assert all(job.ends_a_green(path, system) for job in cs.JOBS.values() for system in job.systems)
+
+
+def test_the_label_needs_the_gui_tests_and_the_optional_stacks_and_counts_no_earlier_green(cs):
+    decisions = cs.decide(["localm/config.py"], True, _never)
+    assert _systems(decisions) == {("gui-tests", WINDOWS), ("gui-tests", LINUX), ("optional-stacks", LINUX), ("lint", LINUX)}
+
+
+def _job(name, step, conclusion="success", step_conclusion="success"):
+    return {"name": name, "conclusion": conclusion, "steps": [{"name": step, "conclusion": step_conclusion}]}
+
+
+_GUI_LINUX = _job("GUI tests (jsdom, ubuntu-latest)", "GUI tests (jsdom)")
+_GUI_WINDOWS = _job("GUI tests (jsdom, windows-latest)", "GUI tests (jsdom)")
+_LINT = _job("Lint (ruff)", "Type check (basedpyright, baseline ratchet)")
+
+
+def _green(cs, runs, changed_since, changed=(GUI,)):
+    """decide() over *runs*, ``{commit: [the jobs of each run, the newest run first]}``, the newest
+    commit first; *changed_since* maps a commit to the files that differ to the head."""
+    listed = {"workflow_runs": [
+        {"id": f"{sha}-{i}", "head_sha": sha * 40, "head_branch": "topic", "event": "pull_request",
+         "head_repository": {"full_name": "o/r"}, "run_number": 1000 * (len(runs) - at) - i}
+        for at, (sha, found) in enumerate(runs.items()) for i in range(len(found))]}
+    listed["workflow_runs"].reverse()
+    asked = []
+
+    def api(path):
+        if "/jobs" not in path:
+            return listed
+        asked.append(path)
+        sha, i = re.search(r"/runs/(\w)-(\d+)/", path).groups()
+        return {"jobs": runs[sha][int(i)]}
+
+    def earlier(wanted):
+        return cs.still_green(wanted, EVENT, "o/r", api, commits=lambda head: [sha * 40 for sha in runs],
+                              differ=lambda sha, head: changed_since[sha[0]])
+    return cs.decide(list(changed), False, earlier), asked
+
+
+def test_a_green_holds_until_a_file_the_job_looks_at_changes(cs):
+    runs = {"b": [[_GUI_LINUX, _GUI_WINDOWS, _LINT]]}
+    held, _ = _green(cs, runs, {"b": ["tests/test_a.py"]})
+    assert _systems(held) == set()
+    assert held["gui-tests"] == dict.fromkeys((WINDOWS, LINUX), "green at " + "b" * 40)
+    assert held["lint"] == {LINUX: "green at " + "b" * 40}
+    assert _systems(_green(cs, runs, {"b": [GUI]})[0]) == {("gui-tests", WINDOWS), ("gui-tests", LINUX), ("lint", LINUX)}
+    assert _systems(_green(cs, runs, {"b": ["CHANGELOG.md"]})[0]) == {("gui-tests", LINUX)}
+    assert _systems(_green(cs, runs, {"b": ["localm/config.py"]})[0]) == {("lint", LINUX)}
+
+
+@pytest.mark.parametrize("jobs", [
+    [], [{**_LINT, "conclusion": "cancelled"}], [{**_LINT, "conclusion": None}],
+    [{**_LINT, "conclusion": "skipped", "steps": []}], [{**_LINT, "steps": []}], [{**_LINT, "steps": None}],
+    [_job("Lint (ruff)", "Type check (basedpyright, baseline ratchet)", step_conclusion="skipped")],
+    [_job("Lint", "Type check (basedpyright, baseline ratchet)")],
+])
+def test_only_a_job_that_did_its_work_and_ended_green_counts(cs, jobs):
+    decisions, _ = _green(cs, {"b": [jobs]}, {"b": []}, changed=["docs/a.md"])
+    assert _systems(decisions) == {("lint", LINUX)}
+
+
+def test_an_older_green_holds_when_the_newer_runs_skipped_the_job(cs):
+    """The change is taken from the commit of the green, not from the newest one."""
+    runs = {"c": [[{**_LINT, "conclusion": "skipped", "steps": []}]], "b": [[], [_LINT]]}
+    assert _green(cs, runs, {"c": [], "b": ["tests/test_a.py"]}, ["docs/a.md"])[0]["lint"] == {LINUX: "green at " + "b" * 40}
+    assert _systems(_green(cs, runs, {"c": [], "b": ["localm/a.py"]}, ["docs/a.md"])[0]) == {("lint", LINUX)}
+
+
+@pytest.mark.parametrize("conclusion", ["failure", "timed_out", "startup_failure"])
+@pytest.mark.parametrize("runs,since", [
+    ({"b": [["red"], ["green"]]}, {"b": []}), ({"h": [["red"], ["green"]]}, {}),
+    ({"c": [["red"]], "b": [["green"]]}, {"c": ["docs/a.md"], "b": ["docs/a.md"]}),
+    ({"c": [["red"]], "b": [[], ["green"]], "a": [["green"]]}, {"c": [], "b": [], "a": []})])
+def test_a_later_red_of_the_same_files_outweighs_every_earlier_green(cs, runs, since, conclusion):
+    jobs = {"green": _LINT, "red": {**_LINT, "conclusion": conclusion}}
+    runs = {sha: [[jobs[j] for j in found] for found in all_] for sha, all_ in runs.items()}
+    assert _systems(_green(cs, runs, since, ["docs/a.md"])[0]) == {("lint", LINUX)}
+
+
+def test_a_green_after_a_red_counts_and_so_does_one_whose_files_are_back(cs):
+    red = {**_LINT, "conclusion": "failure"}
+    assert _systems(_green(cs, {"b": [[_LINT], [red]]}, {"b": []}, ["docs/a.md"])[0]) == set()
+    back = _green(cs, {"c": [[red]], "b": [[_LINT]]}, {"c": ["localm/a.py"], "b": []}, ["docs/a.md"])[0]
+    assert back["lint"] == {LINUX: "green at " + "b" * 40}
+
+
+def test_one_system_red_does_not_cost_the_other_its_green(cs):
+    runs = {"b": [[{**_GUI_WINDOWS, "conclusion": "failure"}, _GUI_LINUX, _LINT]]}
+    assert _systems(_green(cs, runs, {"b": []})[0]) == {("gui-tests", WINDOWS)}
+
+
+@pytest.mark.parametrize("path", [
+    "localm/a.py", "localm/plugins/gui/static/app/chat.js", ".github/basedpyright-baseline.json",
+    ".github/requirements/torch-cpu.txt", ".github/workflows/docs.yml", "pyproject.toml", "uv.lock",
+    "tests/conftest.py", "tests/_real_gguf.py"])
+def test_what_the_lint_job_reads_ends_its_green(cs, path):
+    assert cs.JOBS["lint"].ends_a_green(path, LINUX)
+
+
+def _steps(key):
+    jobs = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))["jobs"]
+    return "\n".join(str(step.get("run", "")) for step in jobs[key]["steps"])
+
+
+def test_every_test_file_a_job_names_ends_its_green(cs):
+    named = {key: re.findall(r"(?:tests|tests-js|tools)/[\w./-]+\.(?:py|mjs)", _steps(key)) for key in cs.JOBS}
+    assert len(named["lint"]) >= 3 and len(named["proxy-tests"]) == 5 and len(named["voice-stack"]) == 4
+    # The optional stacks run whatever test file needs a package; they are needed for the packages alone.
+    missed = [(key, path) for key, paths in named.items() for path in paths
+              if not cs.JOBS[key].ends_a_green(path, LINUX)]
+    assert missed == []
+
+
+def test_what_npm_test_runs_ends_the_green_of_the_gui_tests(cs):
+    script = json.loads((REPO_ROOT / "package.json").read_text(encoding="utf-8"))["scripts"]["test"]
+    folders = set(re.findall(r"([\w./-]+/)[\w*.-]*\.mjs", script))
+    assert "tools/bugreport-proxy/" in folders
+    assert all(cs.JOBS["gui-tests"].ends_a_green(f"{folder}x.test.mjs", WINDOWS) for folder in folders)
+    assert not cs.JOBS["gui-tests"].looks_at("tools/bugreport-proxy/worker.js", WINDOWS)
+
+
+def test_the_head_itself_counts_and_the_search_ends_when_every_job_is_found(cs):
+    decisions, asked = _green(cs, {"h": [[_LINT]], "b": [[_LINT]]}, {"b": []}, ["docs/a.md"])
+    assert decisions["lint"] == {LINUX: "green at " + "h" * 40} and len(asked) == 1
+
+
+def test_no_more_than_a_dozen_runs_are_read(cs):
+    decisions, asked = _green(cs, {"b": [[]] * 40}, {"b": []}, ["docs/a.md"])
+    assert len(asked) == cs._RUNS and _systems(decisions) == {("lint", LINUX)}
+
+
+def _main(cs, monkeypatch, tmp_path, event=EVENT, changed="docs/a.md\0", api=None):
+    event_file, out = tmp_path / "event.json", tmp_path / "out"
+    event_file.write_text(json.dumps(event), encoding="utf-8")
+    for name, value in {"GITHUB_EVENT_PATH": event_file, "GITHUB_OUTPUT": out, "GITHUB_REPOSITORY": "o/r"}.items():
+        monkeypatch.setenv(name, str(value))
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+
+    def git(*args):
+        if isinstance(changed, Exception):
+            raise changed
+        assert args == ("diff", "--name-only", "--no-renames", "-z", "HEAD^1", "HEAD")
+        return changed
+    monkeypatch.setattr(cs.tests_since, "_git", git)
+    monkeypatch.setattr(cs, "still_green", api or (lambda *a: {}))
+    status = cs.main(["--github-output"])
+    return status, dict(line.split("=", 1) for line in out.read_text(encoding="utf-8").splitlines()) if out.exists() else {}
+
+
+def test_the_outputs_name_the_systems_of_every_job_and_the_decisions(cs, monkeypatch, tmp_path):
+    status, out = _main(cs, monkeypatch, tmp_path, changed=f"{GUI}\0docs/a.md\0")
+    assert status == 0
+    decisions = json.loads(out.pop("decisions"))
+    assert {k: json.loads(v) for k, v in out.items()} == {
+        "gui_tests": [WINDOWS, LINUX], "lint": [LINUX], "native_decode": [], "optional_stacks": [],
+        "proxy_tests": [], "voice_stack": []}
+    assert decisions["gui-tests"] == {WINDOWS: "run", LINUX: "run"} and decisions["voice-stack"] == {LINUX: "not needed"}
+
+
+@pytest.mark.parametrize("error", [urllib.error.URLError("down"), OSError("x"), ValueError("no json"), KeyError("head"),
+                                   subprocess.CalledProcessError(128, "git")])
+def test_when_the_earlier_runs_cannot_be_read_every_needed_job_runs(cs, monkeypatch, tmp_path, capsys, error):
+    def api(*args):
+        raise error
+    status, out = _main(cs, monkeypatch, tmp_path, api=api)
+    assert status == 0 and out["lint"] == '["ubuntu-latest"]'
+    assert "::warning::the earlier runs cannot be read" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("event,changed", [({}, ""), (EVENT, subprocess.CalledProcessError(128, "git"))])
+def test_a_change_that_cannot_be_read_fails_the_job(cs, monkeypatch, tmp_path, event, changed):
+    assert _main(cs, monkeypatch, tmp_path, event=event, changed=changed) == (1, {})
+
+
+def test_the_label_is_read_from_the_pull_request(cs, monkeypatch, tmp_path):
+    event = {"pull_request": {**EVENT["pull_request"], "labels": [{"name": "codeql"}, {"name": "full-ci"}]}}
+    assert _main(cs, monkeypatch, tmp_path, event=event)[1]["gui_tests"] == json.dumps([WINDOWS, LINUX])
+    event["pull_request"]["labels"].pop()
+    assert _main(cs, monkeypatch, tmp_path, event=event)[1]["gui_tests"] == "[]"
+
+
+def test_every_job_in_the_table_is_the_one_in_the_workflow(cs):
+    jobs = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))["jobs"]
+    scope = jobs["mutation-scope"]
+    step = next(s for s in scope["steps"] if s.get("id") == "jobs")
+    assert step["run"] == "python scripts/ci_scope.py --github-output" and step["if"] == "github.event_name == 'pull_request'"
+    assert scope["permissions"] == {"contents": "read", "actions": "read"}
+    assert scope["steps"][0]["with"]["fetch-depth"] == 0
+    assert scope["outputs"]["decisions"] == "${{ steps.jobs.outputs.decisions }}"
+    behind = {name for name, job in jobs.items() if "mutation-scope" in job.get("needs", [])}
+    assert behind == set(cs.JOBS) | {"mutation-run", "mutation-test", "merge-policy"}
+    for key, entry in cs.JOBS.items():
+        job, output = jobs[key], key.replace("-", "_")
+        assert job["name"] == entry.name.replace("{os}", "${{ matrix.os }}")
+        assert [s.get("name") for s in job["steps"]].count(entry.step) == 1
+        assert scope["outputs"][output] == f"${{{{ steps.jobs.outputs.{output} }}}}"
+        assert job["needs"] == ["changes", "mutation-scope"]
+        assert " ".join(job["if"].split()).endswith(
+            "(github.event_name != 'pull_request' || (needs.mutation-scope.result == 'success' && "
+            f"needs.mutation-scope.outputs.{output} != '[]'))")
+        if len(entry.systems) > 1:
+            assert job["strategy"]["matrix"]["os"] == (
+                f"${{{{ fromJSON(github.event_name == 'pull_request' && needs.mutation-scope.outputs.{output} || "
+                f"'{json.dumps(list(entry.systems))}') }}}}")
+        else:
+            assert job["runs-on"] == LINUX
+        assert not any("scope" in str(s.get("if", "")) for s in job["steps"])

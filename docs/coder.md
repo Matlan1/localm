@@ -241,6 +241,14 @@ LocaLM looks for the project's test command and runs it after each task that cha
 and fixes the problem. It tries up to 8 rounds or 20 minutes, and gives up earlier if the same tests keep failing. The answer then
 says that the check fails.
 
+On the page, the last line of a task says what the tests say:
+
+- `Task finished · tests pass · changed: calc.py`
+- `Tests fail: test_add, test_sub · changed: calc.py`
+- `Task finished · not tested: pytest is not installed · changed: calc.py`
+
+It goes by the test runs of the task, not by the words of the answer.
+
 The first time, LocaLM asks whether it may run the project's own checks, because they are programs that can do anything you can.
 Your answer covers checks added to the project later. `/verify ask` on the terminal, or **controls** on the page, lets you change it.
 
@@ -284,7 +292,7 @@ usually refused. If `ruff` is on your `PATH`, unused imports and undefined names
 ### A second opinion
 
 `/review` lets a model read the changes of the session and name serious problems. If they are longer than 12,000 characters, it sees
-only the start and the end. To do this before the end of every task, turn on **Review changes before finishing** in
+only the start and the end, and the answer says so. To do this before the end of every task, turn on **Review changes before finishing** in
 Settings > Plugins > Coder.
 
 By default the agent's own model reviews. **Reviewer model target** can name another one: `local` with a model name (runs on the
@@ -380,9 +388,11 @@ tool it also gets `ok`, `output` and `output_truncated`. The variables `LOCALM_C
 | Exit code | Before the tool | After the tool |
 |---|---|---|
 | 0 | The tool runs | Nothing happens |
-| 2 | The tool is blocked; the agent reads the hook's error output | The agent reads the hook's error output |
+| 2 | The tool is blocked; the agent reads the hook's error output | The agent reads the hook's error output, and you see its first line |
 | Other, or a timeout | The tool is blocked | You get a warning |
 
+- A complaint of a `post_tool_use` hook is repeated at the end of the answer, unless the same hook has accepted the file since or the
+  file is gone.
 - If a project has a `pre_tool_use` hook you did not trust, the tools it matches are refused.
 - If file edits run without asking and commands do not, each hook run needs an approval. A single task without `--yes` has nobody to
   give it, so the hook is refused.
@@ -516,7 +526,7 @@ Web tools and `git push` are denied in such a run while network access is on `as
 | Code | Meaning |
 |---|---|
 | 0 | Finished. Also a run you stopped yourself, unless you used `--ci` or `--until`. |
-| 1 | Not finished: turn limit, a denied tool, stuck, or a failed `--until` command that is not a test run. Without `--ci`, also when it could not start. |
+| 1 | Not finished: turn limit, a denied tool, stuck, a file it began and never wrote, or a failed `--until` command that is not a test run. Without `--ci`, also when it could not start. |
 | 2 | Could not start, with `--ci`. Also wrong options. |
 | 3 | The work is done but tests fail |
 

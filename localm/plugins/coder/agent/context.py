@@ -988,6 +988,7 @@ class _ContextMixin:
         _typed_now: str
 
         def _rebuild_system_prompt(self) -> None: ...
+        def _note_not_needed(self, reply) -> None: ...
         _notes_marked: bool
 
         def _emit(self, event_type: str, **data) -> None: ...
@@ -3753,6 +3754,7 @@ ws     ::= [ \t\n\r]*
     def _add_assistant(self, content: str) -> None:
         content = self._without_lone_reasoning(content)
         self._messages.append({"role": "assistant", "content": content})
+        self._note_not_needed(content)
 
     # True while a pre-done gate adds its findings to the feedback an earlier
     # gate of the same round already sent (``_add_gate_feedback``).

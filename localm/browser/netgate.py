@@ -15,16 +15,17 @@ browser-specific narrowing that can refuse more but never permit more.
 that owns the browser session (see ``decide_async``).
 
 A URL allowed here is fetched by the playwright driver (``route.fetch``), which
-asks the session's ``lookup`` server for the host's addresses. That one asks
-``addresses``, which decides the host again and returns the validated ones, so a
-host that answers differently between the check and the connection is refused.
+asks the session's ``lookup`` server for the host's addresses. That one has them
+from ``addresses``, which decides the host and returns the validated ones, so a
+host that answers differently between the check and the connection never leads to
+an address that was not checked.
 """
 
 from __future__ import annotations
 
 import asyncio
 import re
-from typing import Iterable, Optional
+from typing import Callable, Iterable, Optional
 
 from localm import netpolicy
 
@@ -151,10 +152,12 @@ def addresses(host: str, *, extra_deny: Iterable[str] = (),
 
 
 async def decide_async(url: str, *, extra_deny: Iterable[str] = (),
-                       extra_allow: Iterable[str] = ()) -> Optional[str]:
+                       extra_allow: Iterable[str] = (),
+                       learn: Optional[Callable[[str], Optional[str]]] = None) -> Optional[str]:
     """``decide`` on a worker thread, so its DNS lookup never stalls the event
-    loop driving the browser."""
-    loop = asyncio.get_running_loop()
-    return await loop.run_in_executor(
-        None, lambda: decide(url, extra_deny=tuple(extra_deny),
-                             extra_allow=tuple(extra_allow)))
+    loop driving the browser. An allowed *url* is passed to *learn* on the same
+    thread, which may refuse it too."""
+    def work() -> Optional[str]:
+        reason = decide(url, extra_deny=tuple(extra_deny), extra_allow=tuple(extra_allow))
+        return learn(url) if reason is None and learn is not None else reason
+    return await asyncio.get_running_loop().run_in_executor(None, work)

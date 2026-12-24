@@ -1375,7 +1375,7 @@ pre:hover .canvas-btn { opacity: 1; }
   max-width: var(--thread-max);
   margin: 4px auto 14px;
   padding: 0 24px;
-  font-size: 12px;
+  font-size: 13px;
   color: var(--text-dim);
 }
 
@@ -2017,6 +2017,7 @@ input.auto-detected, select.auto-detected { color: var(--text-dim); font-style: 
 .comfy-status-badge { margin-left: 12px; }
 .comfy-managed-log {
   margin-top: 8px; max-height: 220px; overflow: auto;
+  white-space: pre-wrap; overflow-wrap: anywhere;
 }
 /* "Still working" indicator for a long-running Set-up/Update/Repair job (or a
    reattached one after a reload): a spinner next to the button/pill label

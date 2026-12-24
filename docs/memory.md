@@ -16,7 +16,7 @@ If you do not see a setting named here, choose **Advanced** at the top of the Se
    localm plugin install memory
    ```
 
-2. Set **Settings > Privacy & data > Session persistence** to `log` or `full`. Or in a terminal:
+2. Set **Settings > Privacy & data > Session persistence** to **Keep a log** or **Keep everything**. Or in a terminal:
 
    ```bash
    localm config mode full
@@ -43,8 +43,8 @@ The same fact is not stored twice.
 
 ## See and change what it knows
 
-Type `/memory` in the chat. A window shows all facts, one per line. Edit them and press **Save**; a line you remove is deleted. In
-privacy mode the window is read-only.
+Type `/memory` in the chat. A window shows all facts, one per line. Edit them and press **Save**; a line you remove is deleted. If a
+fact has several lines, the further ones begin with two spaces. In privacy mode the window is read-only.
 
 A reply that used remembered facts shows how many. Point at the mark to read them, or click it to open the window.
 
@@ -131,8 +131,8 @@ Facts you stored earlier are prepared for the new model in the background.
 
 | Session mode | Uses facts | Learns facts |
 |---|---|---|
-| `privacy` (default) | No, unless you turn on **Allow memory recall in privacy mode** | No |
-| `log`, `full` | Yes, while **Memory** is on | Yes, while **Memory** and **Grow memory automatically** are on. From chats on the page only if **Session persistence** is `log` or `full`. |
+| **Keep nothing** (`privacy`, default) | No, unless you turn on **Allow memory recall in privacy mode** | No |
+| **Keep a log** (`log`), **Keep everything** (`full`) | Yes, while **Memory** is on | Yes, while **Memory** and **Grow memory automatically** are on. From chats on the page only if **Session persistence** keeps a log or everything. |
 
 With **Allow memory recall in privacy mode**, facts are only read. Nothing is stored or updated. The setting covers your chats and
 the coding agent's lessons. Turn off **Privacy-mode recall: chat** or **Privacy-mode recall: coder** to leave one out.

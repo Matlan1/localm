@@ -23,7 +23,7 @@ async function page(lang = "en", may = ALL, network_bind = false) {
   const { window } = loadApp();
   window.fetch = (url) => Promise.resolve({ ok: true, status: 200, text: async () => "",
     json: async () => LANGS[(/i18n\/(\w+)\.json/.exec(String(url)) || [])[1]] || {} });
-  await runScript(window, `window.__p = { applyLanguage, pageText, REMEDIES, setRights, toast, showInlineError,
+  await runScript(window, `window.__p = { applyLanguage, checkText, jobStatusWord, keepReason, pageText, failureText, REMEDIES, setRights, toast, showInlineError,
     streamJob, pageInferenceError, t };`);
   if (lang !== "en") await window.__p.applyLanguage(lang);
   window.__p.setRights({ may, network_bind });
@@ -66,7 +66,96 @@ for (const lang of Object.keys(LANGS)) {
   });
 }
 
+for (const lang of Object.keys(LANGS)) {
+  test(`${lang}: the lines of the self-checks and of the model scan have words`, async () => {
+    const { __p: p } = await page(lang);
+    for (const { to, says } of p.REMEDIES.checks) {
+      for (const line of says) {
+        const written = line.replace(/\{(\w+)\}/g, (_w, gap) => ({ ...SAMPLE, why: " (x)" })[gap]);
+        const said = p.checkText(written);
+        assert.ok(said !== written || said === p.t(to), said);
+        assert.ok(!COMMAND.test(said) && !/[{}]|\.\.|undefined/.test(said), said);
+      }
+    }
+    assert.equal(p.checkText("nothing found in 12 models. Nothing to do."), `${p.t("check.scanClean", { count: 12 })} ${p.t("check.scanNoWork")}`);
+  });
+}
+
+for (const lang of Object.keys(LANGS)) {
+  test(`${lang}: the reasons of a failed installation have words, and what comes from outside stays`, async () => {
+    const { __p: p } = await page(lang);
+    for (const { to, says } of p.REMEDIES.reasons) {
+      for (const reason of says) {
+        const written = reason.replace(/\{(\w+)\}/g, (_w, gap) => ({ ...SAMPLE, tag: "b10355", why: "[Errno 1] z", path: "D:\\a b\\c" })[gap]);
+        const said = p.failureText([`${written}: pip exited 1`, "[WinError 5] x"]);
+        assert.ok(!said.includes(written) && !/[{}]|undefined/.test(said), `${to}: ${said}`);
+        // Which build is set stands last, whatever comes after it.
+        assert.ok(said.endsWith(to === "why.pinBack" ? ": pip exited 1." : ": pip exited 1. [WinError 5] x."), said);
+      }
+    }
+    assert.equal(p.failureText(["pip exited 1"]), p.t("why.other", { any: "pip exited 1." }));
+    assert.equal(p.failureText([]), "");
+    for (const word of ["failed", "cancelled"]) assert.equal(p.jobStatusWord(word), p.t(`jobLog.status.${word}`));
+  });
+}
+
+const BUILD_MISSING = [
+  "Pinned llama.cpp b1 - setup-llama and localm update will keep this build until you run localm setup-llama --tag default (back to localm's confirmed b13361).",
+  "Backend: vulkan  (universal GPU build (AMD/NVIDIA/Intel via the display driver))",
+  "Could not verify release asset list; using unverified URL: https://a.b/x.zip",
+  "If download fails, pass --from <build dir> or --url <archive>.",
+  "Warning: this release asset publishes no checksum, so the download's integrity is not cryptographically verified. Pass --sha256 <hex> to pin one.",
+  "Downloading https://a.b/x.zip",
+  "  12%  (3 MB)",
+  "Provisioning vulkan failed: the server has no file at https://a.b/x.zip (HTTP 404: Not Found): the release tag or the archive named in it does not exist. Retrying will not help: check the tag you asked for against the project's published releases, or run 'localm setup-llama --tag default' for localm's confirmed build. To install without this download, provision from a local build with 'localm setup-llama --from <build-dir>' or '--url <archive-url>'.",
+  "If your network blocks or filters this download (common on a corporate network), download the archive yourself through a browser and use --from <extracted-dir>, or point --url at a mirror your network allows. Retry the same command once the cause is fixed: localm setup-llama --backend vulkan",
+  "The llama.cpp pin is back to what it was before.",
+];
+
+test("the reason of a failed runtime begins at the failure, not at the lines before it", async () => {
+  const { __p: p } = await page("de");
+  const tail = [];
+  for (const line of BUILD_MISSING) p.keepReason(tail, line);
+  assert.deepEqual(tail, BUILD_MISSING.slice(-3));
+  const said = p.failureText(tail), [first, gone] = [p.t("why.notInstalled"), p.t("why.noFile", { any: "https://a.b/x.zip" })].map((s) => s.replace(/\.$/, ""));
+  assert.ok(said.startsWith(`${first}: ${gone}: ${p.t("why.noSuchBuild")}`), said);
+  assert.ok(said.endsWith(p.t("why.pinBack")) && !/--|localm |HTTP/.test(said), said);
+  const network = p.t("remedy.runtimeNetwork", { backend: "vulkan" });
+  assert.ok(!said.includes(network), "the server answered, so the network is not to blame");
+  const broken = "Provisioning vulkan failed: the connection was interrupted after 0 of an unknown number of bytes (timed out) - this looks like a dropped or flaky connection, not a blocked download. Retry, or provision from a local build with 'localm setup-llama --from <build-dir>' / '--url <archive-url>'.";
+  assert.ok(p.failureText([broken, BUILD_MISSING.at(-2)]).endsWith(network));
+  const cut = `Provisioning vulkan failed: download is not a valid zip or tar archive: the response starts like the real archive but cuts off partway through - this looks like a genuinely interrupted transfer (a dropped or throttled connection), not a deliberate block (5 bytes received; 9 expected (Content-Length); final URL: https://a.b/x?sig=${"k".repeat(700)}).`;
+  assert.equal(p.failureText([BUILD_MISSING.at(-1), cut, BUILD_MISSING.at(-2)]),
+    `${first}: ${p.t("why.damaged").replace(/\.$/, "")}: ${p.t("why.cutOff")} ${p.t("why.pinBack")}`);
+  for (const line of BUILD_MISSING) assert.ok(!/--[a-z]/.test(p.pageText(line)), p.pageText(line));
+});
+
+test("an error that ends the command gives its own message, without the program's trace and the bug report", async () => {
+  const { __p: p } = await page("de");
+  const tail = [], missing = "the server has no file at https://a.b/x.zip (HTTP 404: Not Found): the release tag or the archive named in it does not exist. Retrying will not help: check the tag you asked for against the project's published releases. To install without this download, provision from a local build with 'localm setup-llama --from <build-dir>' or '--url <archive-url>'.";
+  for (const line of ["    raise LocalmError(", "localm.bugreport.LocalmError: no llama.cpp backend could be provisioned and loaded",
+    "Sorry - no llama.cpp backend could be provisioned and loaded.",
+    `Reason: none of 3 backends loaded on this machine - hip: not provisioned; vulkan: ${missing}; cpu: ${missing}. You can provide a local build with: localm setup-llama --from <build dir>, or see docs/gpu-setup.md.`,
+    "A bug report was saved (edit it before sending): D:\\a\\bug.md", "Send it to the maintainer (a@b.c) by email or Discord."]) p.keepReason(tail, line);
+  const said = p.failureText(tail);
+  assert.ok(said.startsWith(p.t("why.noneWorks")) && said.endsWith(p.t("why.noSuchBuild")), said);
+  assert.ok(said.includes(`hip: ${p.t("why.notDone")}; vulkan: `) && !/LocalmError|Sorry|Reason|bug|\.[;.]/.test(said), said);
+});
+
 const SAID = [
+  ["CUDA did not load here. Fix the cause and retry with: localm setup-llama --backend cuda --force - or provide your own build with --from <build dir>. See docs/gpu-setup.md.",
+    "CUDA did not load here. Once the cause is gone, choose cuda in Settings > System > Updates, under \"Inference runtime\", and install it again."],
+  ["No backend loaded. You can provide a local build with: localm setup-llama --from <build dir>, or see docs/gpu-setup.md.",
+    "No backend loaded."],
+  ["Run localm models for GGUF shortcuts.", ""],
+  ["the native runtime is in use (x). To repair it: close the program that uses it, then run: localm integrity --repair",
+    "the native runtime is in use (x). To repair it: close the program that uses it. Then press \"Repair\" in Settings > System > Updates, under \"Integrity\"."],
+  ["No managed ComfyUI is installed. Run 'localm comfy setup' first.",
+    "No managed ComfyUI is installed. Press \"Set up localm's own ComfyUI\" in Settings > Media."],
+  ["Chat persistence is off (privacy mode). Set mode/chat_mode to 'log' or 'full' to enable it.",
+    "Chat persistence is off (privacy mode). The person who runs LocaLM can choose \"Keep a log\" or \"Keep everything\" for Session persistence in Settings > Privacy & data."],
+  ["No installed model can. Pull one, for example 'localm pull owner/repo'.",
+    "LocaLM found no model among yours that can listen to audio. Add one that can on the Models page, under \"Add a model\", for example owner/repo."],
   ["This model cannot accept image input (it is text-only), so the attached image would be ignored. A vision-capable model is already in your library: a-1.5, b. Switch to it (e.g. `localm run a-1.5`, or pick it in the GUI) and attach the image again.",
     "This model cannot look at pictures. You have one that can: a-1.5, b. Switch to it and attach the picture again."],
   ["LLAMA_CPP_LIB=x does not contain llama.dll; ignoring it and falling back to no runtime (none found - run 'localm setup-llama').",

@@ -28,7 +28,7 @@ memory), never to trusted file reads that legitimately contain these strings.
 from __future__ import annotations
 
 import re
-from typing import Optional
+from typing import Any, Optional
 
 # Frame markers localm owns. The body of untrusted content must not be able to
 # contain a literal one (or it could end / forge the frame). Match an opening or
@@ -178,6 +178,9 @@ class _Untrusted:
         self.text = text
 
 
+_RE_NOT_UNICODE = re.compile("[\ud800-\udfff]")
+
+
 def untrusted_span(text) -> _Untrusted:
     """Mark *text* as untrusted for :func:`compose`, defanging it via ``neutralise()``.
 
@@ -223,6 +226,29 @@ def compose_join(separator: str, parts) -> GuardedText:
             interleaved.append(separator)
         interleaved.append(part)
     return compose(*interleaved)
+
+
+def written_out(value: Any) -> Any:
+    """*value* with every character that is not valid Unicode written out, such as
+    ``caf\\xe9.py`` for a file name in another encoding.
+
+    A string without such a character is returned as it is, any other keeps its
+    untrusted ranges. The strings in a dict, a list or a tuple are written out in a
+    copy of it; anything else is returned as it is."""
+    if isinstance(value, dict):
+        return {written_out(k): written_out(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [written_out(v) for v in value]
+    if isinstance(value, tuple):
+        return tuple(written_out(v) for v in value)
+    if not isinstance(value, str) or not _RE_NOT_UNICODE.search(value):
+        return value
+    if spans := untrusted_spans_of(value):
+        return compose(*(untrusted_span(written_out(piece)) if untrusted else written_out(piece)
+                         for piece, untrusted in split_by_trust(str(value), spans)))
+    return _RE_NOT_UNICODE.sub(lambda m: (
+        f"\\x{ord(m[0]) - 0xdc00:02x}" if 0xdc80 <= ord(m[0]) <= 0xdcff
+        else f"\\u{ord(m[0]):04x}"), str(value))
 
 
 def untrusted_spans_of(value) -> tuple[tuple[int, int], ...]:

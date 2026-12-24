@@ -96,10 +96,9 @@ _FOOTER_RESERVE = 160
 _BUILD_DEADLINE_S = 20.0
 
 # How old a cached map (see load_cached_and_reconcile/save_cache) may be before a
-# session ignores it and does a full build() instead. On a CAPPED project,
-# reconciling a cached map catches edits and deletions to already-tracked files
-# exactly, but a brand-new file stays invisible until the next FULL build; this
-# age cap bounds how long that lasts.
+# session ignores it and does a full build() instead, counted from the last full
+# build. Reconciling a cached map does not find a file in a new directory, or any
+# new file when the walk was cut short; this age cap bounds how long that lasts.
 _MAX_CACHE_AGE_S = 7 * 24 * 3600
 
 # Version of the cached map. A map saved under another version is not used.
@@ -427,6 +426,8 @@ class ProjectMap:
     # the directory tier of to_context_string() and nowhere else; refresh_file()
     # removes a path from here when it indexes that file.
     unindexed_paths: set[str] = field(default_factory=set)
+    # When build() walked the project, in seconds since the epoch.
+    built_at: float = field(default_factory=lambda: time.time())
     # Set by mark_dirty() after a tool that can write files with no resolvable
     # `path` arg (run_shell). Consumed by _rescan_if_dirty(), which every read
     # (to_context_string / file_count) calls first, so N shell calls before the
@@ -577,7 +578,7 @@ class ProjectMap:
         return {
             "version": _CACHE_VERSION,
             "root": str(self.root),
-            "cached_at": time.time(),
+            "cached_at": self.built_at,
             "truncated": self.truncated,
             "files_capped": self.files_capped,
             "walk_capped": self.walk_capped,
@@ -633,7 +634,7 @@ class ProjectMap:
                    truncated=bool(data.get("truncated", False)),
                    files_capped=files_capped,
                    walk_capped=bool(data.get("walk_capped", False)),
-                   unindexed_paths=set(unindexed))
+                   unindexed_paths=set(unindexed), built_at=data.get("cached_at") or 0.0)
 
     @classmethod
     def load_cached_and_reconcile(cls, root: Path, cache_path: Path,
@@ -653,7 +654,10 @@ class ProjectMap:
         cached_at = raw.get("cached_at") if isinstance(raw, dict) else None
         if not isinstance(cached_at, (int, float)):
             return None
-        if (time.time() - cached_at) > max_age_s:
+        try:
+            if not 0 <= time.time() - cached_at <= max_age_s:
+                return None
+        except OverflowError:
             return None
         pm = cls._from_cache_dict(root, raw)
         if pm is None:
@@ -734,21 +738,18 @@ class ProjectMap:
              files_capped: a tracked file's own stat is meaningful either way.
           1b. Drop every ``unindexed_paths`` entry whose file is gone, so a
              deleted file past the detail limit stops being counted.
-          2. listdir() every directory that has at least one tracked file, for
-             names not already tracked there (created) - exact, unlike a
-             coarser dir-mtime heuristic. SKIPPED when files_capped is True:
-             on a repo bigger than max_files, a known directory can hold many
-             files that were never candidates at all, and listdir cannot tell
-             those apart from one a shell command genuinely just created, so
-             treating every one as "new" would grow the map past max_files on
-             every dirty read. A file inside a brand-new directory (no
-             previously-tracked file at all) is not discovered this way either,
-             capped or not; only a full reindex() picks up either case.
+          2. listdir() every directory with a file the map knows, tracked or
+             in ``unindexed_paths``, for names it does not know (created) -
+             exact, unlike a coarser dir-mtime heuristic. A created file is
+             indexed in detail, or only recorded in ``unindexed_paths`` when
+             files_capped is True. SKIPPED when walk_capped is True: build()
+             stopped before it had seen every file, so an unknown name may
+             have been there all along. A file inside a brand-new directory
+             is not discovered this way; only a full reindex() picks it up.
 
         Runs once per dirty period regardless of how many files actually
-        changed: bounded by O(tracked files [+ tracked dirs, when pass 2
-        runs] + unindexed paths), never O(whole tree). A file past the detail
-        limit that was renamed is dropped from the count and not re-added.
+        changed: bounded by O(files the map knows + their directories),
+        never O(whole tree).
         """
         if not self.dirty:
             return
@@ -767,10 +768,13 @@ class ProjectMap:
             if st.st_mtime != f.mtime or st.st_size != f.size:
                 stale.append(abs_path)                       # edited
 
-        # Gate: when build() left files uncounted, a known dir can hold many that
-        # were never candidates at all, and listdir cannot tell one of those apart
-        # from a file run_shell just created, so new-file discovery is skipped.
-        if not self.files_capped:
+        for rel_name in self.unindexed_paths:
+            folder, _, name = rel_name.rpartition("/")
+            known_dirs.setdefault(self.root / folder, set()).add(name)
+        created: list[Path] = []
+        # Skipped when build() stopped before it had seen every file: a name that is
+        # not known may then have been there all along.
+        if not self.walk_capped:
             gi_patterns = _load_gitignore_patterns(self.root)
             for abs_dir, known_names in known_dirs.items():
                 try:
@@ -791,10 +795,12 @@ class ProjectMap:
                     lang = _lang_for_ext(ext)
                     if lang == "unknown" and ext not in ("", ".lock"):
                         continue                              # binary - build() skips these too
-                    stale.append(abs_path)
+                    created.append(abs_path)
 
-        for abs_path in stale:
+        for abs_path in [*stale, *([] if self.files_capped else created)]:
             self.refresh_file(abs_path)
+        if self.files_capped:
+            self._tally_unindexed(p for p in created if p.is_file())
 
         self.unindexed_paths = {
             rel for rel in self.unindexed_paths

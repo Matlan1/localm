@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import difflib
 from pathlib import Path
-from typing import Optional
+from typing import Iterable, Optional
 
 
 _NO_NEWLINE_MARKER = "\\ No newline at end of file\n"
@@ -31,6 +31,26 @@ def unified_diff_lines(old: str, new: str, fromfile: str, tofile: str) -> list[s
             fromfile=fromfile, tofile=tofile):
         out.append(line if line.endswith("\n") else line + "\n" + _NO_NEWLINE_MARKER)
     return out
+
+
+def line_feeds(text: str) -> str:
+    """*text* with every line ending written as a line feed, as the file tools
+    read it, so a file with other line endings does not diff line by line."""
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def leading_diffs(diffs: Iterable[str], limit: int) -> tuple[str, int]:
+    """The first of *diffs*, one per file, that together hold at most *limit*
+    characters, joined, and how many they are. No further one is taken from
+    *diffs* after the first that does not fit."""
+    taken: list[str] = []
+    size = 0
+    for diff in diffs:
+        size += len(diff)
+        if size > limit:
+            break
+        taken.append(diff)
+    return "".join(taken), len(taken)
 
 
 def read_old_content_checked(cwd: Path, path_arg: str) -> tuple[str, bool]:
@@ -145,12 +165,8 @@ def compute_search_replace_diff(cwd: Path, pattern: str, replacement: str,
         return None
     chunks = []
     for rel, old_bytes, new_text in result.changes:
-        old_text = old_bytes.decode("utf-8", errors="replace")
-        # ToolResult.changes carries old_bytes RAW (the changed-files/undo
-        # tracker needs the exact on-disk bytes) while new_text is always
-        # LF-only, having been produced from a normalised read. Normalise here
-        # so a CRLF file does not diff as though every line ending changed.
-        old_text = old_text.replace("\r\n", "\n").replace("\r", "\n")
+        # old_bytes are the raw bytes on disk, new_text has line feeds only.
+        old_text = line_feeds(old_bytes.decode("utf-8", errors="replace"))
         diff_lines = unified_diff_lines(
             old_text, new_text, f"a/{rel}", f"b/{rel}")
         if diff_lines:
