@@ -4025,15 +4025,19 @@ export function scheduleText(when) {
     .toLocaleTimeString(dateLanguage(), { hour: "2-digit", minute: "2-digit" });
   if (when.kind === "daily") return t("coder.schedule.daily", { time });
   if (when.kind === "weekly") {
-    // 1 January 2024 was a Monday.
-    const days = when.days.map((d) => new Date(2024, 0, 1 + d)
-      .toLocaleDateString(dateLanguage(), { weekday: "short" })).join(", ");
+    const days = when.days.join() === "0,1,2,3,4" ? t("coder.schedule.workdays")
+      : new Intl.ListFormat(currentLanguage()).format(when.days.map((d) => t(`coder.schedule.day.${d}`)));
     return t("coder.schedule.weekly", { days: days.charAt(0).toUpperCase() + days.slice(1), time });
   }
-  if (when.kind === "monthly") return t("coder.schedule.monthly", { day: when.day, time });
+  if (when.kind === "monthly") {
+    const day = when.day === 1 && currentLanguage() === "fr" ? "1er" : when.day;
+    return t(when.day > 28 ? "coder.schedule.monthlyLate" : "coder.schedule.monthly", { day, time });
+  }
   if (when.kind === "other") return t("jobs.cron", { expression: when.schedule });
+  if (when.kind === "seconds") return tn("coder.schedule.seconds", when.seconds);
+  if (when.minutes % 1440 === 0) return tn("coder.schedule.days", when.minutes / 1440);
   return when.minutes % 60 === 0 ? tn("coder.schedule.hours", when.minutes / 60)
-    : t("coder.schedule.minutes", { n: when.minutes });
+    : tn("coder.schedule.minutes", when.minutes);
 }
 
 /** The card of a scheduled job the coder set up in this session: what will run, when

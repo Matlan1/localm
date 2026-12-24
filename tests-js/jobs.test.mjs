@@ -25,6 +25,7 @@ const JOB = {
   name: "Nightly digest",
   schedule_kind: "interval",
   schedule: 3600,
+  when: { kind: "minutes", minutes: 60 },
   task_kind: "chat",
   prompt: "summarise my notes",
   model: null,
@@ -57,6 +58,7 @@ function makeEnv({ jobs = [JOB], models = MODELS, active = "chat-model",
   giveCatalog(win);
   const calls = [];
 
+  win.scheduleText = (when) => `at ${JSON.stringify(when)}`;
   win.confirm = () => { throw new Error("the browser's own confirm() must not be used"); };
   win.fetch = async (url, opts = {}) => {
     const method = (opts.method || "GET").toUpperCase();
@@ -393,9 +395,20 @@ test("each row's cells carry the job's own fields", async () => {
   assert.match(tds[1].textContent, /ok/, "state cell carries the last-run status pill");
   assert.ok(tds[1].querySelector(".job-state.st-ok"),
     "the last-run status is a pill (gui-design.md rule 6), not bare text");
-  assert.match(tds[2].textContent, /every 1h/, "schedule cell");
+  assert.equal(tds[2].textContent, 'at {"kind":"minutes","minutes":60}', "the card's words for the time");
   assert.match(tds[3].textContent, /chat/, "task cell");
   assert.notEqual(tds[4].textContent, "never", "last-run cell is a formatted time");
+});
+
+test("a cron line stays readable as a tip on the time", async () => {
+  const { win } = makeEnv({ jobs: [{ ...JOB, schedule_kind: "cron", schedule: "0 9 * * *",
+    when: { kind: "daily", time: "09:00" } }] });
+  const mod = await importJobs();
+  await mod.register({ toast: () => {}, authHeaders: () => ({}) });
+  win.onViewShown("jobs");
+  await settle();
+  const cell = win.document.querySelector('#view-jobs td[title="cron: 0 9 * * *"]');
+  assert.equal(cell.textContent, 'at {"kind":"daily","time":"09:00"}');
 });
 
 test("the name cell leads with the shared icon helper", async () => {

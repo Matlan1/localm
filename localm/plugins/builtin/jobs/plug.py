@@ -34,7 +34,7 @@ from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
 from localm.plugins.builtin.jobs import runner as _runner
-from localm.plugins.builtin.jobs.scheduler import JobScheduler, next_run
+from localm.plugins.builtin.jobs.scheduler import JobScheduler, next_run, time_of
 from localm.plugins.builtin.jobs.store import (TASK_KIND_SCOPES, Job, JobStore,
                                               claim_is_mine, cwd_unc_error, ran_at)
 
@@ -388,6 +388,7 @@ def _job_dict(job: Job) -> dict:
     d.pop("claim", None)                  # ditto: the run claim
     d["running"] = _running_state(job)
     d["last_run"] = ran_at(job)
+    d["when"] = time_of(job)
     d["next_run"] = next_run(job) if job.by_coder and job.enabled else None
     return d
 
