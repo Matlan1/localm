@@ -25,6 +25,9 @@ _LEFT_OUT = "left_out"
 _ARCHIVE_KEYS = "archive_keys"
 _CHOSEN_KEYS = "chosen_keys"
 
+# Set in the docs entry of a file a key other than the owner's uploaded.
+_BY_KEY = "uploaded_by_key"
+
 # Most key files recorded per folder, and most names recorded per other reason.
 _MAX_KEYS = 5_000
 _MAX_NAMES = 50
@@ -108,6 +111,24 @@ class _CollectionLeftOut:
                 if is_secret_index_name(name) and not _is_asciidoc(name, head):
                     out.setdefault(source, set()).add(m.group(1))
         return out
+
+    def _closed_sources(self) -> set:
+        """The documents only the owner may search: files that look like keys,
+        passwords or certificates and archives holding some. A document another
+        key uploaded is none."""
+        docs = _block(self._meta, "docs")
+        closed = set(self._keys_in_archives())
+        seen = set()
+        for c in self._chunks:
+            source = str(c.get("source") or "")
+            if source in seen:
+                continue
+            seen.add(source)
+            name = Path(source.removeprefix("upload:")).name
+            head = (c.get("text") or "")[:256].encode("utf-8", "ignore")
+            if is_secret_index_name(name) and not _is_asciidoc(name, head):
+                closed.add(source)
+        return {s for s in closed if not _block(docs, s).get(_BY_KEY)}
 
     def _archive_choice(self, source: Union[Path, bytes], filename: str, held,
                         wanted) -> Optional[ArchiveKeys]:

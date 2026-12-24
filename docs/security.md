@@ -243,7 +243,8 @@ localm process's own permissions rather than a sandbox:
   password file or a certificate (`.env`, `id_rsa`, `*.pem`, `passwords.txt`; the
   full list is in [rag.md](rag.md#files-that-look-like-keys-passwords-or-certificates))
   is indexed only for the owner: any other key is refused one it names, and folders
-  and archives (`.zip`, `.tar`) are indexed for it without them. The localm data directory is
+  and archives (`.zip`, `.tar`) are indexed for it without them, and it cannot index
+  the folder of the collections (`<data dir>/rag`). The rest of the localm data directory is
   NOT specially excluded from that confinement - if it falls within an allowed
   folder, its contents are indexable like any other file, on the reasoning that
   the owner already has direct filesystem access to their own data; this is a
@@ -252,9 +253,12 @@ localm process's own permissions rather than a sandbox:
   their own files) but it refuses the same credential folders, UNC and device paths,
   and mapped network drives when that setting is off.
   A `rag`-scoped key can read back, through a query, every document in every
-  collection on this server (ones indexed from the terminal, key files the owner
-  added and ones other clients uploaded included) unless the key is confined with `rag_roots`, so
-  issue one only to clients you trust. A key can also be confined to a
+  collection on this server (ones indexed from the terminal and ones other
+  clients uploaded included) unless the key is confined with `rag_roots`, so
+  issue one only to clients you trust. The exception: files that look like keys,
+  passwords or certificates and archives holding some are found only by the owner's
+  own searches, except the ones that key or another one uploaded; copies of their
+  text outside the collections, such as saved chats, are not covered. A key can also be confined to a
   specific folder allowlist at mint time (`rag_roots`) instead of that default
   reach - which REPLACES it rather than narrowing it, so it can point at a folder
   outside the default reach too, and over the API only the owner key (or a key

@@ -147,6 +147,12 @@ Only the owner can add such files. Any other API key is refused one it names, an
 never gets one out of a folder or an archive; an archive you added key files from
 is left as it is by other keys. What another key uploads itself goes in whole.
 
+Only you can search them: a search with any other key, and so a chat that uses the
+collection with that key, leaves out your key files and every archive that holds
+some, as a whole. That does not cover copies of their text outside the
+collections, such as a saved chat, and a key you gave `coder:full` can read the
+files on this computer themselves.
+
 What counts, by name (a `.gz`, `.bz2` or `.xz` at the end does not matter):
 
 - `.env`, `.env.*`, `*.env` and `*.env.*`, but not `.env.example`,

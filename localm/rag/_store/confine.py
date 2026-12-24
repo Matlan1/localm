@@ -3,12 +3,15 @@
 
 from __future__ import annotations
 
+import functools
 import os
 from pathlib import Path
 from typing import Optional
 
 from localm.pathsafe import (is_mapped_network_drive, is_unc_or_device_path,
                              resolve_keeping_mapped_drive)
+
+from localm.rag import store as _st
 
 from ..extract import is_secret_index_name
 
@@ -29,6 +32,19 @@ def is_credential_path(p) -> bool:
     """True when any component of *p* names a third-party credential folder
     (``.ssh``, ``.aws``, ...), compared case-insensitively."""
     return any(part.lower() in _SENSITIVE_NAMES for part in Path(p).parts)
+
+
+@functools.lru_cache(maxsize=8)
+def _real_folder(path: str) -> str:
+    return os.path.normcase(os.path.realpath(path))
+
+
+def in_index_dir(p) -> bool:
+    """Whether *p* (resolved, or below no link) is the folder that holds the
+    collections, or lies in it."""
+    top = _real_folder(str(_st.rag_dir()))
+    path = os.path.normcase(str(p))
+    return path == top or path.startswith(os.path.join(top, ""))
 
 
 def _path_within(child: Path, parent: Path) -> bool:
@@ -261,6 +277,11 @@ def confine_index_path(p, policy: Optional[dict] = None) -> Path:
             f"{rp.name} was not added: only the owner can add files that look "
             f"like keys, passwords or certificates.",
             path=rp, reason="secret_file")
+    # The collections hold the text of the owner's key files.
+    if not by_owner(policy) and in_index_dir(rp):
+        raise ConfinementError(
+            f"Only the owner can index the folder of the collections: {p}",
+            path=rp, reason="index_dir")
     # A non-secret binary/media file (UNINDEXABLE_SUFFIXES: .mp4, .db, .7z, model
     # weights, ...) does NOT raise here. _add_paths_locked reports it as an
     # individual per-file failure instead, still BEFORE reading the bytes.

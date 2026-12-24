@@ -24,8 +24,9 @@ from ..extract import (_ARCHIVE_SUFFIXES, _IMAGE_SUFFIXES, AUDIO_DECODER_BROKEN_
                        MAX_TRANSCRIBE_BYTES, UNINDEXABLE_SUFFIXES, ArchiveKeys,
                        ExtractError, NoTextToIndex, binary_skip_reason,
                        classify_format, extract_text, is_key_file)
-from .confine import by_owner, is_credential_path
-from .leftout import _ARCHIVE_KEYS, _CHOSEN_KEYS, UNREADABLE_REASON, FolderWalk, maybe_archive
+from .confine import by_owner, in_index_dir, is_credential_path
+from .leftout import (_ARCHIVE_KEYS, _BY_KEY, _CHOSEN_KEYS, UNREADABLE_REASON,
+                      FolderWalk, maybe_archive)
 from .types import (ClassifyFn, DescribeImageFn, EmbedFn, EmbeddingLossRefused,
                     TranscribeAudioFn,
                     EmbedTextRefused, ProgressFn, count_noun)
@@ -138,6 +139,10 @@ def credential_dir_reason(name: str) -> str:
     return f"{name} folder (never searched)"
 
 
+# The reason recorded for the folder with localm's own collections.
+INDEX_DIR_REASON = "folder of the Knowledge collections (never searched)"
+
+
 # The reason recorded for a file of a walked folder that confine_index_path
 # refuses, by ``ConfinementError.reason``.
 _REFUSED_REASONS = {
@@ -170,8 +175,9 @@ def _walk_files(root: Path, *, max_depth: int = _MAX_WALK_DEPTH,
 
     Never descends into a linked directory (junction OR bind-mount OR symlink)
     and refuses to revisit a resolved directory, so no directory cycle can hang
-    indexing. ``_SKIP_DIRS``, credential folders (``is_credential_path``) and
-    runtime folders (``_is_runtime_dir``) below *root* are pruned during descent; *root* itself and its parents are never
+    indexing. ``_SKIP_DIRS``, credential folders (``is_credential_path``),
+    the folder of the collections themselves (``in_index_dir``, unless
+    *root* lies in it) and runtime folders (``_is_runtime_dir``) below *root* are pruned during descent; *root* itself and its parents are never
     matched against them. *on_pruned_dir*, when given, is called with each
     pruned folder and its ``not_indexed`` reason.
 
@@ -179,6 +185,7 @@ def _walk_files(root: Path, *, max_depth: int = _MAX_WALK_DEPTH,
     is enforced by ``_expand``'s confine loop, not here."""
     reparse_flag = getattr(_stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
     seen: set = set()
+    in_index = in_index_dir(root)
     stack: list = [(root, 0)]
     while stack:
         d, depth = stack.pop()
@@ -224,6 +231,10 @@ def _walk_files(root: Path, *, max_depth: int = _MAX_WALK_DEPTH,
                     if is_credential_path(e.name):
                         if on_pruned_dir is not None:
                             on_pruned_dir(Path(e.path), credential_dir_reason(e.name))
+                        continue
+                    if not in_index and in_index_dir(e.path):
+                        if on_pruned_dir is not None:
+                            on_pruned_dir(Path(e.path), INDEX_DIR_REASON)
                         continue
                     if _is_runtime_dir(e.path, e.name):
                         if on_pruned_dir is not None:
@@ -925,6 +936,7 @@ class _CollectionIndexing:
             self._meta["docs"][key] = {
                 "size": len(data), "hash": digest,
                 "chunks": len(new_chunks), "uploaded": True,
+                **({} if owner else {_BY_KEY: True}),
             }
             _finished(n_done, f"indexed {filename} "
                               f"({count_noun(len(new_chunks), 'chunk')})")

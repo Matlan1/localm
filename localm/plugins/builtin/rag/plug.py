@@ -1375,6 +1375,8 @@ async def rag_query(name: str, req: RagQueryRequest, request: Request):
     if not req.query.strip():
         raise HTTPException(400, "Empty query")
     k = max(1, min(req.k, 20))
+    import localm.inference.http_server as _hs
+    owner = _hs.caller_is_operator(request)
     self_embed, _, _ = _self_services(request)
     loop = asyncio.get_running_loop()
 
@@ -1387,6 +1389,8 @@ async def rag_query(name: str, req: RagQueryRequest, request: Request):
         # test_confinement_is_decided_on_the_chunks_that_would_be_served.
         if key_roots and not coll.is_confined_to(key_roots):
             raise HTTPException(403, _CONFINED_DETAIL)
+        if not owner:
+            coll = coll.open_view()
         from localm.config import load_config
         from localm.rag.rerank import rerank_plan
         cfg = load_config()

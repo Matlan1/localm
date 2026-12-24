@@ -3,9 +3,11 @@
 
 from __future__ import annotations
 
+import copy
 import math
 import operator
 import re
+import sys
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -13,7 +15,7 @@ from localm.debuglog import logger as _log
 from localm.rag import store as _st
 
 from ..bm25 import BM25, ENGLISH_STOP_WORDS, tokenize
-from .cache import _COLLECTION_CACHE
+from .cache import _COLLECTION_CACHE, _bm25_nbytes
 from .types import EmbedFn, RerankFn
 from .vectors import _cosine, _maxnorm, _vectors_finite, _warn_numpy_degrade
 
@@ -115,6 +117,32 @@ class _CollectionSearch:
     _note_vector_degrade: Callable[..., None]
     embedding_model: Callable[[], Optional[str]]
     embedding_model_mixed: Callable[[], bool]
+    _closed_sources: Callable[[], set]
+
+    def open_view(self):
+        """This collection as everybody but the owner searches it: without the
+        documents ``_closed_sources`` names, whose words change neither the hits
+        nor their scores. This instance itself when there are none."""
+        def build():
+            closed = self._closed_sources()
+            if not closed:
+                return False, 0
+            keep = [i for i, c in enumerate(self._chunks) if c.get("source") not in closed]
+            view = copy.copy(self)
+            view._snapshot_ref = view._bm25 = view._vectors = view._norm_matrix = None
+            view._chunks = [self._chunks[i] for i in keep]
+            extra = 2 * sys.getsizeof(keep)
+            if self._vectors is not None and len(self._vectors) == len(self._chunks):
+                view._vectors = [self._vectors[i] for i in keep]
+                if self._norm_matrix is not None and self._norm_source is self._vectors:
+                    view._norm_matrix = self._norm_matrix[keep]
+                    view._norm_source = view._vectors
+                    extra += view._norm_matrix.nbytes
+            return view, extra + _bm25_nbytes(view._lexical_index())
+
+        snap = self._snapshot_ref() if self._snapshot_ref is not None else None
+        view = _COLLECTION_CACHE.open_view(snap, build) if snap is not None else build()[0]
+        return copy.copy(view) if view else self
 
     def query(self, text: str, k: int = 4,
               embed_fn: Optional[EmbedFn] = None, *,

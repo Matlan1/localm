@@ -361,6 +361,74 @@ class TestUploads:
         assert f"{FAKE}server.pem" in _text(coll) and "left_out_keys" not in res
 
 
+class TestSearchByAnotherKey:
+    """What ``open_view`` searches: everything but the owner's key files."""
+
+    @pytest.fixture
+    def mixed(self, coll, docs):
+        (docs / ".env").write_text("printer password hunter2", encoding="utf-8")
+        (docs / "notes.md").write_text("the printer stands in room four", encoding="utf-8")
+        (docs / "chapter.asc").write_text("== Printer\nabout turbines", encoding="utf-8")
+        with zipfile.ZipFile(docs / "b.zip", "w") as z:
+            z.writestr("a.md", "printer paper")
+            z.writestr("id_rsa", "printer key swordfish")
+        with zipfile.ZipFile(docs / "plain.zip", "w") as z:
+            z.writestr("a.md", "printer ink")
+        coll.add_paths([docs], key_files=True)
+        coll.add_uploads([{"filename": "id_rsa", "data": b"printer owner upload"}])
+        coll.add_uploads([{"filename": "prod.env", "data": b"printer guest upload"}],
+                         owner=False)
+        return Collection("kb", base=coll.dir.parent)
+
+    @staticmethod
+    def _found(c, text="printer", **kw):
+        return {Path(h["source"].removeprefix("upload:")).name: h["score"]
+                for h in c.query(text, k=20, **kw)}
+
+    def test_only_the_owner_finds_the_owners_key_files(self, mixed):
+        assert {".env", "b.zip", "id_rsa"} <= set(self._found(mixed))
+        assert set(self._found(mixed.open_view())) == {
+            "notes.md", "chapter.asc", "plain.zip", "prod.env"}
+
+    def test_a_guessed_word_changes_nothing(self, mixed):
+        """hunter2 and swordfish stand only in closed documents: a query with one
+        of them scores exactly like a query with a word nobody wrote."""
+        view = mixed.open_view()
+        nobody = self._found(view, "printer zzqqxx")
+        for guess in ("hunter2", "swordfish"):
+            assert self._found(view, guess) == {}
+            assert self._found(view, f"printer {guess}") == nobody
+            assert (self._found(view, f"printer {guess}", relevant_only=True)
+                    == self._found(view, "printer zzqqxx", relevant_only=True))
+
+    def test_with_vectors(self, mixed):
+        def embed(texts):
+            return [[1.0, float("hunter2" in t), float("room" in t)] for t in texts]
+        mixed.reembed(embed_fn=embed)
+        c = Collection("kb", base=mixed.dir.parent)
+        for _ in range(2):       # built, then taken from the cache
+            view = c.open_view()
+            assert ".env" not in self._found(view, "hunter2", embed_fn=embed)
+            assert len(view._vectors) == len(view._chunks) == len(view._norm_matrix)
+            c = Collection("kb", base=mixed.dir.parent)
+        assert ".env" in self._found(c, "hunter2", embed_fn=embed)
+
+    def test_a_damaged_meta_opens_nothing(self, mixed):
+        (mixed.dir / "meta.json").write_text("{broken", encoding="utf-8")
+        found = self._found(Collection("kb", base=mixed.dir.parent, cache=False).open_view())
+        assert not {".env", "b.zip", "id_rsa"} & set(found)
+
+    def test_a_change_to_the_collection_reaches_the_view(self, mixed, docs):
+        mixed.open_view()
+        mixed.remove_doc(str((docs / "notes.md").resolve()))
+        assert "notes.md" not in self._found(Collection("kb", base=mixed.dir.parent).open_view())
+
+    def test_without_key_files_it_is_the_collection_itself(self, coll, docs):
+        coll.add_paths([docs / "notes.md"])
+        c = Collection("kb", base=coll.dir.parent)
+        assert c.open_view() is c
+
+
 # --------------------------------------------------------------------------- #
 #  Routes, with the owner's key and a key that has rag and jobs rights         #
 # --------------------------------------------------------------------------- #
@@ -461,6 +529,23 @@ class TestRoutes:
         _post(app, "other", "add", 400, paths=[str(docs / "passwords.txt")])
         hits = _post(app, "other", "query", query="MADE UP NOT KEY id_rsa passwords", k=20)
         assert "id_rsa" not in json.dumps(hits["hits"])
+
+    def test_a_search_by_another_key_never_shows_the_owners_key_files(self, app, docs):
+        (docs / ".env").write_text("printer hunter2", encoding="utf-8")
+        (docs / "notes.md").write_text("printer", encoding="utf-8")
+        _post(app, "owner", "add", paths=[str(docs)], key_files=True, embed=False)
+        for text in ("printer", "hunter2", "printer hunter2"):
+            other = _post(app, "other", "query", query=text, k=20)["hits"]
+            assert not [h for h in other if h["source"].endswith(".env")]
+        assert [h["source"] for h in _post(app, "owner", "query", query="hunter2")["hits"]]
+
+    def test_another_key_may_not_index_the_collections_themselves(self, app, docs, tmp_path):
+        _post(app, "owner", "add", paths=[str(docs)], key_files=True, embed=False)
+        own = tmp_path / ".localm" / "rag"
+        for p in (own, own / "kb", own / "kb" / "chunks.jsonl"):
+            assert "Only the owner" in _post(app, "other", "add", 400, paths=[str(p)])["detail"]
+        _post(app, "other", "add", paths=[str(tmp_path / ".localm")], embed=False)
+        assert not [d for d in _detail(app, "owner")["docs"] if "chunks" in Path(d["path"]).name]
 
     def test_uploads(self, app, tmp_path):
         import base64
