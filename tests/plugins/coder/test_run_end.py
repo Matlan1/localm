@@ -900,6 +900,19 @@ def test_a_check_that_ran_no_test_is_no_failed_test(tmp_path, files, check, grou
     assert said["why"]["group"] == group and note in answer, answer
 
 
+@pytest.mark.parametrize("files, check, names", [
+    ({"test_calc.py": _TEST}, [_PY, "-m", "pytest", "-q"], ["test_add"]),
+    ({"test_calc.py": _TEST}, f'"{_PY}" -m pytest -q', ["test_add"]),
+    ({"test_calc.py": "import not_there\n"}, [_PY, "-m", "pytest", "-q"], ["test_calc.py"])])
+def test_a_check_that_fails_is_still_a_failed_test(tmp_path, files, check, names):
+    wrong = _WRONG.replace("a - b", "b - a")
+    agent, answer, _ = _go(tmp_path, [_write(wrong), *["Fixed."] * 5], "fix add in calc.py",
+                           {"calc.py": _WRONG, **files}, verify_cmd=check)
+    said = agent._run_end.tests()
+    assert not agent.last_run_ok and "[tests fail: " in answer, answer
+    assert [r["tests"] for r in said["red"]] == [names] and agent.last_verify_state == "failed"
+
+
 def test_a_failed_test_stays_open_when_the_check_cannot_start(tmp_path):
     agent, answer, _ = _go(tmp_path, [_RUN, *["Red."] * 4], "run the tests", {"calc.py": _WRONG, "test_calc.py": _TEST},
                            verify_cmd=["npm-is-not-there", "test"])
