@@ -86,7 +86,7 @@ def test_an_old_log_on_the_screen_changes_nothing(project, command, output):
 @pytest.mark.parametrize("command, code, output", [
     ("python build.py", 1, "x\n"), ("bash run_tests.sh", 0, "fine\n"), ("del run_tests.bat", 1, "x\n"), ("python spectrum.py", 1, "x\n"),
     ("python latest.py", 1, "x\n"), ("python contest.py", 1, "x\n"), ("localm job add --name \"Test Run\"", 1, "x\n"),
-    ("python upload.py", 1, "2 passed, 1 failed in 2.3s\n"), ("webpack", 1, "ERROR in ./src/a.js\n1 error in 0.20s\n")])
+    ("gh run view 123 --exit-status", 1, _PYTEST_RED), ("python upload.py", 1, "2 passed, 1 failed in 2.3s\n"), ("webpack", 1, "ERROR in ./src/a.js\n1 error in 0.20s\n")])
 def test_a_command_without_tests_changes_nothing(project, command, code, output):
     project.run(_GREEN, command="npm test")
     project.run(output, code=code, command=command)
