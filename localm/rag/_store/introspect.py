@@ -17,6 +17,7 @@ from .cache import _files_changing
 from .commit import finish_save, read_current
 from .confine import _path_within
 from .files import _STATS_CACHE_KEY
+from .leftout import _CollectionLeftOut
 
 if TYPE_CHECKING:
     from localm.rag.store import Collection
@@ -97,6 +98,11 @@ class _CollectionIntrospection:
 
     def docs(self) -> list[dict]:
         return self._docs_from_meta(self._meta)
+
+    @classmethod
+    def _detail(cls, stats: dict, meta: dict) -> dict:
+        return {**stats, "docs": cls._docs_from_meta(meta),
+                "left_out": _CollectionLeftOut._left_out_from_meta(meta)}
 
     @staticmethod
     def _docs_from_meta(meta: dict) -> list[dict]:
@@ -200,16 +206,14 @@ class _CollectionIntrospection:
 
     @classmethod
     def peek_detail(cls, name: str, base: Optional[Path] = None) -> Optional[dict]:
-        """``peek_stats()`` plus the docs list, for the collection-detail route -
-        both read meta.json exactly once. Same None contract as peek_stats()."""
+        """``detail()`` without a load, for the collection-detail route; meta.json
+        is read once. Same None contract as peek_stats()."""
         found = cls._peek_meta(name, base)
         if found is None:
             return None
         checked_name, coll_dir, meta = found
         stats = cls._stats_from_meta(checked_name, coll_dir, meta)
-        if stats is None:
-            return None
-        return {**stats, "docs": cls._docs_from_meta(meta)}
+        return None if stats is None else cls._detail(stats, meta)
 
     @staticmethod
     def _doc_is_host_path(doc_key: str) -> bool:

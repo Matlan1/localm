@@ -580,14 +580,17 @@ actually uploaded.
 ## Knowledge (RAG)
 
 ```bash
-localm rag add NAME PATH... [--embed] [--force] [-y]   # index files/folders into a collection
+localm rag add NAME PATH... [--embed] [--force] [-y] [--key-files]   # index files/folders into a collection
                                  # (--force without --embed asks before dropping a collection's embeddings;
                                  # with no embedder reachable it stops, exit 1, and drops nothing)
                                  # (prints a count of skipped files and runtime folders, by reason;
                                  # exits 1 when a file failed or a file named on the command line
                                  # was not added, 0 when files found in a folder were only skipped)
+                                 # (files in a folder or an archive that look like keys, passwords or
+                                 # certificates are left out and listed; --key-files adds them)
 localm rag list                  # collections with doc/chunk counts
-localm rag docs NAME             # list a collection's documents: path, chunks, status
+localm rag docs NAME [--left-out]  # list a collection's documents: path, chunks, status
+                                 # (--left-out: what its folders hold that it does not, and why)
 localm rag query NAME "text" [--embed] [-k N] [--relevant-only] [--context "previous message"] [--rerank|--no-rerank]   # show the top matching excerpts (-k: how many, default 4)
                                  # (--relevant-only: only those over the chat's relevance floor;
                                  # --context: the previous chat message, searched together with a

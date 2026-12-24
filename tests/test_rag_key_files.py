@@ -1,0 +1,1021 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Files that look like keys, passwords or certificates in a Knowledge
+collection: left out of folders and archives and listed by name, added when the
+owner chooses them, kept fresh by a re-sync, and refused to any other key."""
+
+from __future__ import annotations
+
+import gzip
+import hashlib
+import io
+import json
+import tarfile
+import threading
+import time
+import zipfile
+from pathlib import Path
+
+import pytest
+from click.testing import CliRunner
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from localm.rag import extract
+from localm.rag.extract import is_secret_index_name
+from localm.rag.store import Collection, ConfinementError, indexing_policy
+
+FAKE = "MADE UP, NOT A KEY "
+
+
+def _zip(path: Path, *members: str, note: str = "") -> Path:
+    with zipfile.ZipFile(path, "w") as z:
+        for m in members:
+            z.writestr(m, f"{FAKE}{m} {note}")
+    return path
+
+
+def _tar(path: Path, *members: str) -> Path:
+    with tarfile.open(path, "w:gz") as t:
+        for m in members:
+            data = f"{FAKE}{m}".encode()
+            info = tarfile.TarInfo(m)
+            info.size = len(data)
+            t.addfile(info, io.BytesIO(data))
+    return path
+
+
+@pytest.fixture
+def docs(tmp_path):
+    d = tmp_path / "docs"
+    (d / "sub").mkdir(parents=True)
+    for n in ("notes.md", ".env", "sub/id_rsa", "passwords.txt"):
+        (d / n).write_text(FAKE + n, encoding="utf-8")
+    return d
+
+
+@pytest.fixture
+def coll(tmp_path):
+    return Collection("kb", base=tmp_path / "rag").create()
+
+
+@pytest.fixture
+def owner(docs):
+    return indexing_policy({"rag_allowed_roots": [str(docs)]}, owner=True)
+
+
+@pytest.fixture
+def other(docs):
+    return indexing_policy({}, key_roots=[str(docs)])
+
+
+def _text(coll) -> str:
+    return "\n".join(c["text"] for c in coll._chunks)
+
+
+def _left(coll) -> dict:
+    """{file name: members inside, or None} of what is listed."""
+    return {Path(k["path"]).name: k.get("members") for k in coll.left_out()["keys"]}
+
+
+def _names(coll) -> set:
+    return {Path(d).name for d in coll.documents()}
+
+
+class TestNames:
+    @pytest.mark.parametrize("name", [
+        ".env", "prod.env", "prod.env.local", ".env.gz", "id_rsa", "id_ed25519_work",
+        "server.pem", "server.pem.gz", "vault.kdbx", "terraform.tfstate",
+        "terraform.tfstate.backup", "terraform.tfvars", "passwords.txt", "Secrets.yaml",
+        "credentials", "credentials.json", ".credentials.json", "auth.json",
+        "client_secret_1.json", "service-account.json", "kubeconfig",
+        "Passw\u00f6rter.txt", "Passwo\u0308rter.csv", "contrase\u00f1as.txt",
+        "mots de passe.txt", "mot_de_passe"])
+    def test_counts(self, name):
+        assert is_secret_index_name(name)
+
+    @pytest.mark.parametrize("name", [
+        "id_rsa.pub", "example.env", "prod.env.sample", ".env.example", "vite.env.ts",
+        "secrets.md", "secrets.py", "password-policy.txt", "key.md", "tokens.json",
+        "id_rsa_howto.md", "environment.yml", "terraform.tfvars.example"])
+    def test_does_not_count(self, name):
+        assert not is_secret_index_name(name)
+
+    def test_an_asciidoc_chapter_is_a_document_and_a_pgp_file_is_not(self, coll, docs):
+        (docs / "chapter.asc").write_text("== Chapter\nabout turbines", encoding="utf-8")
+        (docs / "tags.asc").write_text(
+            "== Tags\n\n-----BEGIN PGP SIGNATURE-----\nmade up", encoding="utf-8")
+        (docs / "msg.asc").write_text("-----BEGIN PGP MESSAGE-----\nmade up", encoding="utf-8")
+        (docs / "utf16.asc").write_text("-----BEGIN " "PRIVATE KEY-----\nmade up", encoding="utf-16")
+        (docs / "note.asc").write_text(
+            "my key\n\n-----BEGIN PGP PRIVATE KEY BLOCK-----\nmade up", encoding="utf-8")
+        coll.add_paths([docs])
+        assert {"chapter.asc", "tags.asc"} <= _names(coll)
+        assert {"msg.asc", "utf16.asc", "note.asc"} <= set(_left(coll))
+
+
+class TestFolder:
+    def test_key_files_are_left_out_and_listed_by_name(self, coll, docs):
+        res = coll.add_paths([docs])
+        assert _names(coll) == {"notes.md"}
+        assert set(_left(coll)) == {".env", "id_rsa", "passwords.txt"}
+        assert {Path(k["path"]).name for k in res["left_out_keys"]} == set(_left(coll))
+        assert res["new_left_out_keys"] is True
+
+    def test_a_folder_with_nothing_but_a_key_file_has_its_list(self, coll, tmp_path):
+        only = tmp_path / "only"
+        only.mkdir()
+        (only / ".env").write_text("A=1", encoding="utf-8")
+        coll.add_paths([only])
+        assert set(_left(Collection("kb", base=coll.dir.parent))) == {".env"}
+
+    def test_adding_one_and_adding_all_from_the_list(self, coll, docs, owner):
+        coll.add_paths([docs], policy=owner)
+        coll.add_paths([docs / ".env"], policy=owner)
+        assert ".env" in _names(coll) and set(_left(coll)) == {"id_rsa", "passwords.txt"}
+        coll.add_paths([k["path"] for k in coll.left_out()["keys"]], policy=owner)
+        assert _left(coll) == {} and "id_rsa" in _names(coll)
+
+    def test_key_files_true_takes_them_all_at_once(self, coll, docs):
+        _zip(docs / "b.zip", "a.md", "id_rsa")
+        coll.add_paths([docs], key_files=True)
+        assert _left(coll) == {}
+        assert {".env", "id_rsa", "passwords.txt"} <= _names(coll)
+        assert f"[file: id_rsa]\n{FAKE}id_rsa" in _text(coll)
+
+    def test_removing_a_key_file_puts_it_back_on_the_list(self, coll, docs):
+        coll.add_paths([docs], key_files=True)
+        coll.remove_doc(str((docs / ".env").resolve()))
+        assert set(_left(coll)) == {".env"}
+        coll.resync()
+        assert set(_left(coll)) == {".env"} and ".env" not in _names(coll)
+
+    def test_a_chosen_file_without_text_leaves_the_list(self, coll, docs):
+        (docs / "vault.kdbx").write_bytes(b"\x03\xd9\xa2\x9a\x00\xff" * 40)
+        coll.add_paths([docs])
+        assert "vault.kdbx" in _left(coll)
+        coll.add_paths([docs / "vault.kdbx"])
+        for _ in range(2):
+            assert "vault.kdbx" not in _left(coll)
+            assert [(g["n"], [Path(n).name for n in g["names"]])
+                    for g in coll.left_out()["other"]] == [(1, ["vault.kdbx"])]
+            coll.resync()
+
+    def test_other_reasons_are_in_the_same_record(self, coll, docs):
+        (docs / "w.gguf").write_bytes(b"x")
+        (docs / "empty.txt").write_bytes(b"")
+        (docs / ".ssh").mkdir()
+        (docs / ".ssh" / "config").write_text("x", encoding="utf-8")
+        res = coll.add_paths([docs])
+        reasons = {g["reason"]: g["n"] for g in coll.left_out()["other"]}
+        assert reasons == {"binary or unsupported format (.gguf)": 1, "empty file": 1,
+                           ".ssh folder (never searched)": 1}
+        assert [i["reason"] for i in res["refused"]] == [".ssh folder (never searched)"]
+
+    def test_a_key_file_in_a_denied_folder_is_no_part_of_the_list(self, coll, docs):
+        (docs / "no").mkdir()
+        (docs / "no" / "x.pem").write_text(FAKE, encoding="utf-8")
+        policy = {"mode": "blacklist", "allowed": [], "denied": [docs / "no"], "owner": True}
+        coll.add_paths([docs], policy=policy)
+        assert "x.pem" not in _left(coll)
+        assert {"reason": "in a folder on the denied list", "n": 1,
+                "names": [str(docs / "no" / "x.pem")]} in coll.left_out()["other"]
+        coll.add_paths([k["path"] for k in coll.left_out()["keys"]], policy=policy)
+        assert _left(coll) == {}
+
+    def test_a_folder_inside_an_added_one_is_counted_once(self, coll, docs):
+        (docs / "sub" / "v.mp4").write_bytes(b"x")
+        coll.add_paths([docs / "sub"])
+        coll.add_paths([docs])
+        coll.resync()
+        assert [(g["reason"], g["n"]) for g in coll.left_out()["other"]] == [
+            ("binary or unsupported format (.mp4)", 1)]
+        (docs / "sub" / "id_rsa").unlink()
+        coll.add_paths([docs / "sub"])
+        assert "id_rsa" not in _left(coll)
+
+    def test_nothing_new_is_said_of_a_key_file_that_was_named(self, coll, docs):
+        coll.add_paths([docs])
+        (docs / "server.key").write_text(FAKE, encoding="utf-8")
+        coll.add_paths([docs / "server.key"])
+        assert coll.resync()["new_left_out_keys"] is False
+
+    def test_a_listed_file_that_is_gone_or_unreadable(self, coll, docs, monkeypatch):
+        coll.add_paths([docs])
+        gone, unreadable = str((docs / ".env").resolve()), str((docs / "passwords.txt").resolve())
+        (docs / ".env").unlink()
+        from localm.rag._store import indexing
+        real = indexing._sha256_file
+
+        def sha(path):
+            if path.name == "passwords.txt":
+                raise PermissionError("made up")
+            return real(path)
+        monkeypatch.setattr(indexing, "_sha256_file", sha)
+        res = coll.add_paths([gone, unreadable])
+        assert res["not_found"] == [gone] and [f["path"] for f in res["failed"]] == [unreadable]
+        assert "passwords.txt" in _left(coll)
+        coll.resync()
+        assert ".env" not in _left(coll)
+
+    def test_a_run_that_changes_nothing_keeps_the_search_cache(self, coll, docs, owner, other):
+        from localm.rag._store.cache import _get_cached_collection_data
+        coll.add_paths([docs])
+        Collection("kb", base=coll.dir.parent).query("made")
+        before = _get_cached_collection_data(coll.dir)
+        coll.add_paths([docs])
+        coll.resync()
+        assert before is not None and _get_cached_collection_data(coll.dir) is before
+        for policy in (other, owner, other, owner):
+            coll.resync(policy=policy)
+        assert _get_cached_collection_data(coll.dir) is before
+
+
+@pytest.fixture
+def linked(docs):
+    """``docs/link/.env``, a link to a file with a harmless name."""
+    (docs / "link").mkdir()
+    (docs / "dev-config").write_text("printer SECRETVAL", encoding="utf-8")
+    try:
+        (docs / "link" / ".env").symlink_to(docs / "dev-config")
+    except OSError:
+        pytest.skip("no right to make a link here")
+    return docs / "link"
+
+
+class TestLinks:
+    def test_a_link_named_like_a_key_file_counts_as_one(self, coll, linked, other):
+        with pytest.raises(ConfinementError):
+            coll.add_paths([linked / ".env"], policy=other)
+        coll.add_paths([linked])
+        assert set(_left(coll)) == {"dev-config"} and coll.documents() == []
+        coll.add_paths([k["path"] for k in coll.left_out()["keys"]])
+        assert coll.query("SECRETVAL") and not coll.open_view().query("SECRETVAL")
+
+    @pytest.mark.parametrize("had_it", [False, True])
+    def test_one_the_owner_names_is_only_the_owners(self, coll, docs, linked, had_it):
+        if had_it:
+            coll.add_paths([docs / "dev-config"])
+            assert coll.open_view().query("SECRETVAL")
+        coll.add_paths([linked / ".env"])
+        assert _names(coll) == {"dev-config"}
+        assert coll.query("SECRETVAL") and not coll.open_view().query("SECRETVAL")
+        (docs / "dev-config").write_text("printer NEWVAL", encoding="utf-8")
+        coll.resync()
+        assert coll.query("NEWVAL") and not coll.open_view().query("NEWVAL")
+
+    def test_its_target_in_an_added_folder_is_left_out_too(self, coll, docs, linked, other):
+        c = Collection("guest", base=coll.dir.parent).create()
+        c.add_paths([docs], policy=other)
+        assert _names(c) == {"notes.md"}
+        coll.add_paths([docs])
+        assert _names(coll) == {"notes.md"} and "dev-config" in _left(coll)
+
+    def test_a_document_a_link_calls_a_key_file_later_is_closed(self, coll, docs, linked, other):
+        """Whoever's run meets the link first."""
+        coll.add_paths([docs / "dev-config"])
+        assert coll.open_view().query("SECRETVAL")
+        coll.add_paths([docs], policy=other)
+        assert coll.query("SECRETVAL") and not coll.open_view().query("SECRETVAL")
+
+    @pytest.mark.parametrize("how", ["resync", "repair"])
+    def test_another_keys_run_leaves_it_as_it_is(self, coll, docs, linked, other, how):
+        coll.add_paths([docs, linked / ".env"])
+        (docs / "dev-config").write_text("printer NEWVAL", encoding="utf-8")
+        res = (coll.resync(policy=other) if how == "resync"
+               else coll.add_paths([docs / "dev-config"], policy=other, force=True))
+        assert "SECRETVAL" in _text(coll) and "NEWVAL" not in _text(coll)
+        assert res["key_files_kept_for_owner"] == 1
+
+    def test_one_that_gets_its_text_later_is_only_the_owners(self, coll, docs, linked):
+        (docs / "dev-config").write_bytes(b"")
+        coll.add_paths([linked / ".env"])
+        (docs / "dev-config").write_text("printer NEWVAL", encoding="utf-8")
+        coll.add_paths([docs / "dev-config"])
+        assert coll.query("NEWVAL") and not coll.open_view().query("NEWVAL")
+
+    def test_a_file_that_is_no_key_file_any_more_is_everybodys(self, coll, docs, linked):
+        coll.add_paths([docs])
+        assert "dev-config" in _left(coll)
+        (linked / ".env").unlink()
+        coll.resync()
+        assert "dev-config" not in _left(coll) and coll.open_view().query("SECRETVAL")
+
+    def test_a_named_one_without_text_leaves_the_list(self, coll, docs, linked):
+        (docs / "dev-config").write_bytes(b"\x03\xd9\xa2\x9a\x00\xff" * 40)
+        coll.add_paths([linked])
+        assert set(_left(coll)) == {"dev-config"}
+        coll.add_paths([linked / ".env"])
+        assert _left(coll) == {}
+
+    def test_a_link_to_a_key_file_counts_as_one(self, coll, docs):
+        (docs / "in").mkdir()
+        try:
+            (docs / "in" / "readme.txt").symlink_to(docs / ".env")
+        except OSError:
+            pytest.skip("no right to make a link here")
+        coll.add_paths([docs / "in"])
+        assert set(_left(coll)) == {".env"} and coll.documents() == []
+
+
+class TestArchives:
+    @pytest.mark.parametrize("make,name", [(_zip, "b.zip"), (_tar, "b.tgz"), (_zip, "b.bak")])
+    def test_key_files_inside_are_left_out_listed_and_added(self, coll, docs, make, name):
+        make(docs / name, "a.md", "id_rsa", ".env", "sub/server.pem")
+        coll.add_paths([docs])
+        assert f"{FAKE}a.md" in _text(coll)
+        assert "id_rsa" not in _text(coll) and "server.pem" not in _text(coll)
+        assert _left(coll)[name] == [".env", "id_rsa", "sub/server.pem"]
+        coll.add_paths([docs / name], key_files=True)
+        assert name not in _left(coll)
+        for member in ("id_rsa", ".env", "sub/server.pem"):
+            assert f"{FAKE}{member}" in _text(coll)
+
+    def test_an_archive_compressed_again_is_looked_into(self, coll, docs):
+        inner = _zip(docs.parent / "in.zip", "a.md", "id_rsa").read_bytes()
+        (docs / "in.zip.gz").write_bytes(gzip.compress(inner))
+        coll.add_paths([docs])
+        assert "id_rsa" not in _text(coll)
+        assert _left(coll)["in.zip.gz"] == ["id_rsa"]
+
+    def test_an_archive_with_nothing_else_is_listed(self, coll, docs):
+        _zip(docs / "keys.zip", "id_rsa")
+        coll.add_paths([docs])
+        assert "keys.zip" not in _names(coll) and _left(coll)["keys.zip"] == ["id_rsa"]
+
+    def test_a_new_key_file_in_a_chosen_archive_is_listed(self, coll, docs):
+        _zip(docs / "b.zip", "a.md", "id_rsa")
+        coll.add_paths([docs], key_files=True)
+        _zip(docs / "b.zip", "a.md", "id_rsa", "new.pem", note="changed")
+        res = coll.resync()
+        assert f"{FAKE}id_rsa changed" in _text(coll) and "new.pem" not in _text(coll)
+        assert _left(coll) == {"b.zip": ["new.pem"]} and res["new_left_out_keys"] is True
+
+    def test_an_unreadable_archive_fails_as_before(self, coll, docs):
+        (docs / "bad.zip").write_bytes(b"not a zip")
+        res = coll.add_paths([docs])
+        assert "Cannot" in res["failed"][0]["error"] and "bad.zip" in res["failed"][0]["error"]
+
+    def test_a_chat_attachment_is_read_whole(self, tmp_path):
+        data = _zip(tmp_path / "b.zip", "a.md", "id_rsa").read_bytes()
+        assert f"{FAKE}id_rsa" in extract.extract_bytes(data, "b.zip")
+
+    def test_names_with_either_slash(self, tmp_path):
+        with zipfile.ZipFile(tmp_path / "w.zip", "w") as z:
+            for name in ("keys\\id_rsa", "x\\passwords.txt", ".ssh\\id_rsa", "a\\b.md"):
+                info = zipfile.ZipInfo("x")
+                info.filename = name
+                z.writestr(info, FAKE)
+        found = extract.archive_key_members((tmp_path / "w.zip").read_bytes(), "w.zip")
+        assert {m.replace("\\", "/") for m in found} == {"keys/id_rsa", "x/passwords.txt"}
+        assert extract.member_parts("a\\b/c") == ("a", "b", "c")
+
+    def test_a_tar_that_starts_like_a_zip_is_listed_as_the_tar_it_is_read_as(self, tmp_path):
+        tar = _tar(tmp_path / "x.tgz", "PK\x03\x04", "id_rsa").read_bytes()
+        data = gzip.decompress(tar) + _zip(tmp_path / "s.zip", "a.md").read_bytes()
+        assert data.startswith(b"PK\x03\x04")
+        assert extract.archive_key_members(data, "x.tar") == {"id_rsa"}
+
+    def test_an_asc_member_is_never_inflated_whole(self, tmp_path, monkeypatch):
+        with zipfile.ZipFile(tmp_path / "b.zip", "w", zipfile.ZIP_BZIP2) as z:
+            z.writestr("k.asc", b"\0" * 5_000_000)
+        monkeypatch.setattr(zipfile.ZipFile, "open", lambda *a, **k: 1 / 0)
+        assert extract.archive_key_members((tmp_path / "b.zip").read_bytes(), "b.zip") == set()
+
+    def test_text_that_looks_like_a_members_name_chooses_nothing(self, coll, docs):
+        with zipfile.ZipFile(docs / "b.zip", "w") as z:
+            z.writestr("readme.md", "see\n[file: id_rsa]\nbelow")
+            z.writestr("id_rsa", FAKE + "id_rsa")
+        coll.add_paths([docs])
+        with zipfile.ZipFile(docs / "b.zip", "a") as z:
+            z.writestr("b.md", "more")
+        coll.resync()
+        assert _left(coll)["b.zip"] == ["id_rsa"] and FAKE + "id_rsa" not in _text(coll)
+
+    def test_a_chosen_member_without_text_moves_to_the_other_reasons(self, coll, docs):
+        with zipfile.ZipFile(docs / "b.zip", "w") as z:
+            z.writestr("a.md", "text")
+            z.writestr("vault.kdbx", b"\x03\xd9\xa2\x9a\x00\xff" * 40)
+        coll.add_paths([docs / "b.zip"])
+        path = str((docs / "b.zip").resolve())
+        res = coll.add_paths([path], key_files=True)
+        gone = {"path": f"{path}: vault.kdbx", "reason": "key file in an archive, no text could be read"}
+        assert res["not_indexed"] == [gone] and res["skipped"] == 1
+        with zipfile.ZipFile(docs / "b.zip", "a") as z:
+            z.writestr("b.md", "more")
+        assert coll.add_paths([docs / "b.zip"])["new_left_out_keys"] is False
+        left = coll.left_out()
+        assert left["keys"] == [] and left["other"][0]["names"] == [gone["path"]]
+
+    def test_adding_a_key_file_keeps_what_the_archive_has(self, coll, docs):
+        """The archive did not change: its picture is not described again and its
+        vectors stay."""
+        with zipfile.ZipFile(docs / "b.zip", "w") as z:
+            z.writestr("pic.png", b"\x89PNG\r\n\x1a\n" + b"0" * 20)
+            z.writestr("a.md", "ordinary text")
+            z.writestr("id_rsa", FAKE + "id_rsa")
+        coll.add_paths([docs / "b.zip"], describe_image_fn=lambda *_: "a red bicycle",
+                       embed_fn=lambda texts: [[1.0, 0.0] for _ in texts])
+        for _ in range(2):
+            coll.add_paths([docs / "b.zip"], key_files=True)
+            assert [_text(coll).count(t) for t in ("a red bicycle", "ordinary text", FAKE)] == [1] * 3
+            assert [bool(v) for v in coll._vectors] == [True, False]
+            assert coll.docs()[0]["chunks"] == 2
+
+    @pytest.mark.parametrize("upload", [False, True])
+    def test_a_key_file_refused_with_its_vectors_is_still_listed(self, coll, docs, upload):
+        """Another embedding model: the add is refused, and works later."""
+        data = _zip(docs / "b.zip", "a.md", "id_rsa").read_bytes()
+
+        def add(dim, **kw):
+            kw["embed_fn"] = lambda texts: [[1.0] * dim for _ in texts]
+            if upload:
+                return coll.add_uploads([{"filename": "b.zip", "data": data}], **kw)
+            return coll.add_paths([docs / "b.zip"], **kw)
+
+        add(3)
+        with pytest.raises(ValueError, match="dim"):
+            add(4, key_files=True)
+        coll._load(use_cache=False)
+        assert list(_left(coll).values()) == [["id_rsa"]] and "id_rsa" not in _text(coll)
+        assert add(3, key_files=True)["updated"] == 1
+        assert f"{FAKE}id_rsa" in _text(coll) and _left(coll) == {}
+
+    @pytest.mark.parametrize("upload", [False, True])
+    def test_a_stop_while_an_archive_is_read_ends_the_run(self, coll, docs, upload):
+        """A key revoked meanwhile raises a PermissionError in the progress callback."""
+        data = _zip(docs / "b.zip", "a.md", "id_rsa").read_bytes()
+
+        def stop(text, **_kw):
+            if "reading" in text:
+                raise PermissionError("the key was revoked")
+        with pytest.raises(PermissionError, match="revoked"):
+            if upload:
+                coll.add_uploads([{"filename": "b.zip", "data": data}], on_progress=stop)
+            else:
+                coll.add_paths([docs / "b.zip"], on_progress=stop)
+        coll._load(use_cache=False)
+        assert coll.documents() == [] and coll.left_out()["keys"] == []
+
+    def test_a_file_that_is_no_archive_any_more(self, coll, docs):
+        _zip(docs / "b.foo", "a.md", "id_rsa")
+        coll.add_paths([docs])
+        (docs / "b.foo").write_text("plain text", encoding="utf-8")
+        coll.add_paths([docs])
+        assert "b.foo" not in _left(coll)
+
+    def test_after_the_older_version_read_the_archive(self, coll, docs):
+        """It replaces the document's entry and knows no record of key files."""
+        _zip(docs / "b.zip", "a.md", ".env", "id_rsa")
+        coll.add_paths([docs / "b.zip"], key_files=True)
+        _zip(docs / "b.zip", "a.md", ".env", "id_rsa", note="changed")
+        data = (docs / "b.zip").read_bytes()
+        text = extract.extract_bytes(data, "b.zip")
+        key = str((docs / "b.zip").resolve())
+        meta = json.loads((coll.dir / "meta.json").read_text("utf-8"))
+        meta["docs"][key] = {"size": len(data), "chunks": 1, "mtime": 1,
+                             "hash": hashlib.sha256(data).hexdigest()}
+        (coll.dir / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+        (coll.dir / "chunks.jsonl").write_text(
+            json.dumps({"source": key, "pos": 1, "text": text}) + "\n", encoding="utf-8")
+        c = Collection("kb", base=coll.dir.parent, cache=False)
+        c.resync()
+        assert _left(c) == {"b.zip": [".env"]} and "id_rsa changed" in _text(c)
+
+    @pytest.mark.parametrize("upload", [False, True])
+    def test_a_reading_with_an_older_choice_is_not_used(self, coll, docs, upload):
+        """The first add reads the archive before the lock; the owner adds its key
+        file meanwhile; the first add must not write its reading over it."""
+        with zipfile.ZipFile(docs / "b.zip", "w") as z:
+            z.writestr("id_rsa", FAKE + "id_rsa")
+            z.writestr("real.png", b"\x89PNG\r\n\x1a\n" + b"0" * 20)
+        reading, go_on = threading.Event(), threading.Event()
+
+        def describe(_data, _mime):
+            reading.set()
+            assert go_on.wait(20)
+            return "a picture"
+
+        def add(c, **kw):
+            if upload:
+                c.add_uploads([{"filename": "b.zip", "data": (docs / "b.zip").read_bytes()}], **kw)
+            else:
+                c.add_paths([docs / "b.zip"], **kw)
+
+        slow = threading.Thread(target=add, args=[Collection("kb", base=coll.dir.parent)],
+                                kwargs={"describe_image_fn": describe, "force": True})
+        slow.start()
+        assert reading.wait(20)
+        add(coll, key_files=True)
+        go_on.set()
+        slow.join(20)
+        coll._load(use_cache=False)
+        assert f"{FAKE}id_rsa" in _text(coll) and "a picture" in _text(coll)
+
+
+class TestResync:
+    def test_a_chosen_key_file_stays_fresh_and_a_new_one_is_listed(self, coll, docs, owner):
+        coll.add_paths([docs / ".env", docs], policy=owner)
+        (docs / ".env").write_text("CHANGED made up", encoding="utf-8")
+        (docs / "new.pem").write_text(FAKE, encoding="utf-8")
+        res = coll.resync(policy=owner)
+        assert "CHANGED made up" in _text(coll)
+        assert res["new_left_out_keys"] is True and "new.pem" in _left(coll)
+        assert "new.pem" not in _names(coll)
+        assert coll.resync(policy=owner)["new_left_out_keys"] is False
+
+    def test_a_new_one_met_first_by_another_key_is_still_told_the_owner(
+            self, coll, docs, owner, other):
+        coll.add_paths([docs], policy=owner)
+        (docs / "new.pem").write_text(FAKE, encoding="utf-8")
+        assert "new_left_out_keys" not in coll.resync(policy=other)
+        assert coll.resync(policy=owner)["new_left_out_keys"] is True
+        assert coll.resync(policy=owner)["new_left_out_keys"] is False
+
+    @pytest.mark.parametrize("where", ["folder", "archive"])
+    def test_an_owners_run_elsewhere_does_not_use_up_what_another_key_met(
+            self, coll, docs, owner, other, where):
+        _zip(docs / "b.zip", "a.md")
+        coll.add_paths([docs], policy=owner)
+        if where == "folder":
+            (docs / "new.pem").write_text(FAKE, encoding="utf-8")
+        else:
+            _zip(docs / "b.zip", "a.md", "new.pem")
+        coll.resync(policy=other)
+        assert coll.add_paths([docs / "notes.md"], policy=owner)["new_left_out_keys"] is False
+        assert coll.resync(policy=owner)["new_left_out_keys"] is True
+        assert coll.resync(policy=owner)["new_left_out_keys"] is False
+
+    @pytest.mark.parametrize("gone", [False, True])
+    def test_one_the_owner_added_or_removed_meanwhile_is_not_told(
+            self, coll, docs, owner, other, gone):
+        coll.add_paths([docs], policy=owner)
+        (docs / "new.pem").write_text(FAKE, encoding="utf-8")
+        coll.resync(policy=other)
+        if gone:
+            (docs / "new.pem").unlink()
+        else:
+            coll.add_paths([docs / "new.pem"], policy=owner)
+        assert coll.resync(policy=owner)["new_left_out_keys"] is False
+
+    def test_a_refused_run_does_not_use_up_what_another_key_met(self, coll, docs, owner, other):
+        def embed(dim):
+            return lambda texts: [[1.0] * dim for _ in texts]
+        _zip(docs / "b.zip", "a.md")
+        coll.add_paths([docs], policy=owner, embed_fn=embed(3))
+        _zip(docs / "b.zip", "a.md", "new.pem")
+        coll.resync(policy=other, embed_fn=embed(3))
+        (docs / "notes.md").write_text("changed", encoding="utf-8")
+        with pytest.raises(ValueError, match="dim"):
+            coll.resync(policy=owner, embed_fn=embed(4))
+        coll._load(use_cache=False)
+        assert coll.resync(policy=owner, embed_fn=embed(3))["new_left_out_keys"] is True
+
+    def test_added_with_key_files_a_later_one_is_still_only_listed(self, coll, docs):
+        coll.add_paths([docs], key_files=True)
+        (docs / "new.pem").write_text(FAKE, encoding="utf-8")
+        coll.resync()
+        assert set(_left(coll)) == {"new.pem"}
+
+
+class TestCollectionsFromBefore:
+    """A collection as the version before left it: key files and an archive with
+    key files in it, and no record of what was left out."""
+
+    @pytest.fixture
+    def old(self, coll, docs):
+        _zip(docs / "b.zip", "a.md", "id_rsa", ".env")
+        coll.add_paths([docs / "notes.md", docs / "passwords.txt", docs / "b.zip"])
+        coll.add_paths([docs / "b.zip"], key_files=True)
+        coll.add_paths([docs])
+        meta = coll.dir / "meta.json"
+        data = json.loads(meta.read_text("utf-8"))
+        for block in ("left_out", "archive_keys", "chosen_keys"):
+            data.pop(block, None)
+        meta.write_text(json.dumps(data), encoding="utf-8")
+        return Collection("kb", base=coll.dir.parent, cache=False)
+
+    def test_says_that_nothing_is_recorded_until_a_resync(self, old):
+        assert old.left_out()["recorded"] is False
+        before = sorted(old.documents())
+        old.resync()
+        assert old.left_out()["recorded"] is True and set(_left(old)) == {".env", "id_rsa"}
+        assert sorted(old.documents()) == before
+
+    @pytest.mark.parametrize("how", ["resync", "repair", "changed", "add"])
+    def test_nothing_leaves_it_and_it_stays_fresh(self, old, docs, how):
+        (docs / "passwords.txt").write_text("CHANGED made up", encoding="utf-8")
+        if how == "changed":
+            _zip(docs / "b.zip", "a.md", "id_rsa", ".env", note="changed")
+        if how == "repair":
+            old.add_paths(old.documents(), force=True)
+        elif how == "add":
+            old.add_paths([docs])
+        else:
+            old.resync()
+        assert {"notes.md", "passwords.txt", "b.zip"} <= _names(old)
+        assert "CHANGED made up" in _text(old)
+        assert f"{FAKE}id_rsa" in _text(old) and f"{FAKE}.env" in _text(old)
+        assert "b.zip" not in _left(old)
+
+    @pytest.mark.parametrize("block", ["archive_keys", "left_out", "chosen_keys"])
+    def test_a_block_that_is_no_object_is_dropped(self, coll, docs, block):
+        coll.add_paths([docs])
+        meta = coll.dir / "meta.json"
+        data = json.loads(meta.read_text("utf-8"))
+        data[block] = ["x"]
+        meta.write_text(json.dumps(data), encoding="utf-8")
+        assert Collection.peek_detail("kb", coll.dir.parent) is not None
+        c = Collection("kb", base=coll.dir.parent, cache=False)
+        c.resync()
+        assert set(_left(c)) == {".env", "id_rsa", "passwords.txt"}
+
+    def test_a_damaged_meta_keeps_an_archives_key_files(self, old, docs):
+        (old.dir / "meta.json").write_text("{broken", encoding="utf-8")
+        c = Collection("kb", base=old.dir.parent, cache=False)
+        c.add_paths([docs / "b.zip"])
+        assert f"{FAKE}id_rsa" in _text(c)
+
+
+class TestAnotherKey:
+    def test_a_folder_gives_no_key_file_and_no_word_about_one(self, coll, docs, other):
+        _zip(docs / "b.zip", "a.md", "id_rsa", ".env")
+        (docs / "server.pem.gz").write_bytes(gzip.compress(FAKE.encode() + b"pem"))
+        (docs / ".ssh").mkdir()
+        (docs / "id_rsa.bin").write_bytes(b"x")
+        res = coll.add_paths([docs], policy=other)
+        assert _names(coll) == {"notes.md", "b.zip"}
+        assert "id_rsa" not in _text(coll) and "passwords" not in _text(coll)
+        assert "left_out_keys" not in res and "new_left_out_keys" not in res
+        told = json.dumps(res)
+        for name in ("id_rsa", ".env", "passwords", "server.pem", ".ssh"):
+            assert name not in told
+
+    @pytest.mark.parametrize("name", ["server.pem.gz", "prod.env", "passwords.txt", "a.asc"])
+    def test_a_key_file_by_name_is_refused(self, coll, docs, other, name):
+        (docs / name).write_text(FAKE, encoding="utf-8")
+        with pytest.raises(ConfinementError) as e:
+            coll.add_paths([docs / name], policy=other, key_files=True)
+        assert e.value.reason == "secret_file"
+
+    def test_key_files_true_is_not_followed(self, coll, docs, other):
+        _zip(docs / "b.zip", "a.md", "id_rsa")
+        coll.add_paths([docs], policy=other, key_files=True)
+        assert _names(coll) == {"notes.md", "b.zip"} and "id_rsa" not in _text(coll)
+
+    @pytest.mark.parametrize("how", ["reindex", "repair", "resync"])
+    def test_what_the_owner_chose_stays_as_it_is(self, coll, docs, owner, other, how):
+        _zip(docs / "b.zip", "a.md", "id_rsa")
+        coll.add_paths([docs], policy=owner, key_files=True)
+        _zip(docs / "b.zip", "a.md", "id_rsa", "x.pem", note="changed")
+        before, listed = _text(coll), _left(coll)
+        if how == "reindex":
+            res = coll.add_paths([docs], policy=other, force=True)
+        elif how == "repair":
+            res = coll.add_paths([docs / "notes.md", docs / "b.zip"], policy=other, force=True)
+        else:
+            res = coll.resync(policy=other)
+        assert res["key_files_kept_for_owner"] == (4 if how == "resync" else 1)
+        assert sorted(_text(coll).splitlines()) == sorted(before.splitlines())
+        assert _left(coll) == listed
+
+
+class TestLocalmsOwnFiles:
+    """The files of localm's data folder that hold keys count as key files there,
+    and one of the same name elsewhere does not."""
+
+    OWN = ("config.json", "config.json.bak", "config.json.12.34.tmp", "sessions.json",
+           "auth.kdf.json", "model_source_credentials.json", "jobs/jobs.json", "run/1.json")
+
+    @pytest.fixture
+    def home(self, docs, monkeypatch):
+        home = docs / "data"
+        monkeypatch.setenv("LOCALM_HOME", str(home))
+        for n in (*self.OWN, "registry.json", "prompts.json"):
+            (home / n).parent.mkdir(parents=True, exist_ok=True)
+            (home / n).write_text(json.dumps({"printer": f"OWNSECRET {n}"}), encoding="utf-8")
+        (docs / "config.json").write_text('{"printer": "a project"}', encoding="utf-8")
+        return home
+
+    def test_they_are_listed_for_the_owner_and_theirs_to_choose(self, coll, docs, home):
+        coll.add_paths([docs])
+        assert {"config.json", "registry.json", "prompts.json"} <= _names(coll)
+        listed = {Path(k["path"]).relative_to(home.resolve()).as_posix()
+                  for k in coll.left_out()["keys"] if "data" in Path(k["path"]).parts}
+        assert listed == set(self.OWN)
+        coll.add_paths([home / "sessions.json"])
+        assert coll.query("OWNSECRET sessions")
+        assert "OWNSECRET sessions" not in str(coll.open_view().query("printer", k=20))
+        assert "a project" in str(coll.open_view().query("printer", k=20))
+
+    def test_one_an_older_version_indexed_is_only_the_owners(self, coll, docs, home):
+        coll.add_paths([docs, home / "sessions.json"])
+        meta = coll.dir / "meta.json"
+        data = json.loads(meta.read_text(encoding="utf-8"))
+        marked = [d for d in data["docs"].values() if d.pop("key_file", None)]
+        assert len(marked) == 1
+        meta.write_text(json.dumps(data), encoding="utf-8")
+        old = Collection("kb", base=coll.dir.parent)
+        assert "OWNSECRET sessions" in str(old.query("printer", k=20))
+        found = str(old.open_view().query("printer", k=20))
+        assert "OWNSECRET sessions" not in found and "a project" in found
+
+    def test_another_key_gets_none(self, coll, docs, home, other):
+        coll.add_paths([docs], policy=other)
+        assert not [n for n in self.OWN if f"OWNSECRET {n}" in _text(coll)]
+        for n in self.OWN:
+            with pytest.raises(ConfinementError) as e:
+                coll.add_paths([home / n], policy=other)
+            assert e.value.reason == "secret_file"
+
+    def test_a_copy_of_the_saved_keys_counts_anywhere(self, coll, docs):
+        (docs / "model_source_credentials.json.bak").write_text("{}", encoding="utf-8")
+        coll.add_paths([docs])
+        assert "model_source_credentials.json.bak" in _left(coll)
+
+    def test_in_an_archive_of_a_data_folder(self, coll, docs):
+        _zip(docs / "b.zip", "old/config.json", "old/registry.json", "old/jobs/jobs.json",
+             "project/config.json", "project/sessions.json")
+        coll.add_paths([docs / "b.zip"])
+        assert _left(coll)["b.zip"] == ["old/config.json", "old/jobs/jobs.json"]
+        assert "project/config.json" in _text(coll)
+
+
+class TestUploads:
+    def _up(self, tmp_path):
+        return [{"filename": "id_rsa", "data": FAKE.encode()},
+                {"filename": "b.zip",
+                 "data": _zip(tmp_path / "b.zip", "a.md", "server.pem").read_bytes()}]
+
+    def test_the_owners_archive_lists_its_key_files(self, coll, tmp_path):
+        ups = self._up(tmp_path)
+        res = coll.add_uploads(ups)
+        assert "upload:id_rsa" in coll.documents()
+        assert "server.pem" not in _text(coll)
+        assert res["left_out_keys"] == [{"path": "upload:b.zip", "members": ["server.pem"]}]
+        assert coll.left_out()["keys"] == res["left_out_keys"]
+        coll.add_uploads(ups, key_files=True)
+        assert f"{FAKE}server.pem" in _text(coll) and coll.left_out()["keys"] == []
+
+    def test_another_keys_upload_goes_in_whole(self, coll, tmp_path):
+        res = coll.add_uploads(self._up(tmp_path), owner=False)
+        assert f"{FAKE}server.pem" in _text(coll) and "left_out_keys" not in res
+
+
+class TestSearchByAnotherKey:
+    """What ``open_view`` searches: everything but the owner's key files."""
+
+    @pytest.fixture
+    def mixed(self, coll, docs):
+        (docs / ".env").write_text("printer password hunter2", encoding="utf-8")
+        (docs / "notes.md").write_text("the printer stands in room four", encoding="utf-8")
+        (docs / "chapter.asc").write_text("== Printer\nabout turbines", encoding="utf-8")
+        with zipfile.ZipFile(docs / "b.zip", "w") as z:
+            z.writestr("a.md", "printer paper")
+            z.writestr("id_rsa", "printer key swordfish")
+        with zipfile.ZipFile(docs / "plain.zip", "w") as z:
+            z.writestr("a.md", "printer ink")
+        coll.add_paths([docs], key_files=True)
+        coll.add_uploads([{"filename": "id_rsa", "data": b"printer owner upload"}])
+        coll.add_uploads([{"filename": "prod.env", "data": b"printer guest upload"}],
+                         owner=False)
+        return Collection("kb", base=coll.dir.parent)
+
+    @staticmethod
+    def _found(c, text="printer", **kw):
+        return {Path(h["source"].removeprefix("upload:")).name: h["score"]
+                for h in c.query(text, k=20, **kw)}
+
+    def test_only_the_owner_finds_the_owners_key_files(self, mixed):
+        assert {".env", "b.zip", "id_rsa"} <= set(self._found(mixed))
+        assert set(self._found(mixed.open_view())) == {
+            "notes.md", "chapter.asc", "plain.zip", "prod.env"}
+
+    def test_a_guessed_word_changes_nothing(self, mixed):
+        """hunter2 and swordfish stand only in closed documents: a query with one
+        of them scores exactly like a query with a word nobody wrote."""
+        view = mixed.open_view()
+        nobody = self._found(view, "printer zzqqxx")
+        for guess in ("hunter2", "swordfish"):
+            assert self._found(view, guess) == {}
+            assert self._found(view, f"printer {guess}") == nobody
+            assert (self._found(view, f"printer {guess}", relevant_only=True)
+                    == self._found(view, "printer zzqqxx", relevant_only=True))
+
+    @pytest.mark.parametrize("matrix", [True, False])
+    def test_with_vectors(self, mixed, monkeypatch, matrix):
+        """With the matrix numpy makes of them, where it is installed, and without."""
+        from localm.rag import store
+        if not matrix:
+            monkeypatch.setattr(store, "_numpy", None)
+
+        def embed(texts):
+            return [[1.0, float("hunter2" in t), float("room" in t)] for t in texts]
+        mixed.reembed(embed_fn=embed)
+        c = Collection("kb", base=mixed.dir.parent)
+        for _ in range(2):       # built, then taken from the cache
+            view = c.open_view()
+            has_matrix = c._norm_matrix is not None
+            assert has_matrix is (store._numpy is not None)
+            assert len(view._vectors) == len(view._chunks)
+            assert len(view._norm_matrix if has_matrix else view._vectors) == len(view._chunks)
+            assert ".env" not in self._found(view, "hunter2", embed_fn=embed)
+            assert next(iter(self._found(view, "room", embed_fn=embed))) == "notes.md"
+            c = Collection("kb", base=mixed.dir.parent)
+        assert ".env" in self._found(c, "hunter2", embed_fn=embed)
+
+    def test_a_damaged_meta_opens_nothing(self, mixed):
+        (mixed.dir / "meta.json").write_text("{broken", encoding="utf-8")
+        found = self._found(Collection("kb", base=mixed.dir.parent, cache=False).open_view())
+        assert not {".env", "b.zip", "id_rsa"} & set(found)
+
+    def test_the_shared_index_scores_like_one_of_its_own(self):
+        from localm.rag.bm25 import BM25
+        texts = ["red printer room", "printer hunter2 secret", "blue room room", "", "printer printed"]
+        keep = [0, 2, 4]
+        shared, own = BM25(texts).visible(keep), BM25([texts[i] for i in keep])
+        for q in ("printer room", "hunter2", "print red printer", "blue room hunter2"):
+            assert shared.scores(q) == own.scores(q)
+            for name in ("coverage", "matched_terms"):
+                assert getattr(shared, name)(q, [0, 1, 2]) == getattr(own, name)(q, [0, 1, 2])
+            assert shared.unindexed_terms(q) == own.unindexed_terms(q)
+            assert shared.held_terms(q) == own.held_terms(q)
+            assert shared.shares_phrase(q, texts[0]) == own.shares_phrase(q, texts[0])
+
+    def test_a_change_to_the_collection_reaches_the_view(self, mixed, docs):
+        mixed.open_view()
+        mixed.remove_doc(str((docs / "notes.md").resolve()))
+        assert "notes.md" not in self._found(Collection("kb", base=mixed.dir.parent).open_view())
+
+    def test_without_key_files_it_is_the_collection_itself(self, coll, docs):
+        coll.add_paths([docs / "notes.md"])
+        c = Collection("kb", base=coll.dir.parent)
+        assert c.open_view() is c
+
+
+# --------------------------------------------------------------------------- #
+#  Routes, with the owner's key and a key that has rag and jobs rights         #
+# --------------------------------------------------------------------------- #
+
+@pytest.fixture
+def app(tmp_path, monkeypatch, docs):
+    from localm import auth
+    from localm.jobmanager import JobManager
+    from localm.plugins.engine import PluginManager
+    import localm.config as cfg
+    home = tmp_path / ".localm"
+    home.mkdir()
+    monkeypatch.setenv("LOCALM_HOME", str(home))
+    monkeypatch.setenv("LOCALM_API_KEY", "owner-key-xyz")
+    monkeypatch.setattr(Path, "home", staticmethod(lambda: tmp_path))
+    monkeypatch.setattr(cfg, "HOME_DIR", home)
+    monkeypatch.setattr(cfg, "CONFIG_FILE", home / "config.json")
+    app = FastAPI()
+    PluginManager(app, external_root=tmp_path / "noplugins").install("rag")
+    app.state.jobs = JobManager()
+    app.state.other = {"Authorization": f"Bearer {auth.create_key('dev', ['rag'])['key']}"}
+    app.state.owner = {"Authorization": "Bearer owner-key-xyz"}
+    with TestClient(app) as client:
+        client.post("/api/rag/collections", json={"name": "kb"}, headers=app.state.owner)
+        app.state.client = client
+        yield app
+
+
+def _post(app, who, path, status=200, **body):
+    """POST and, for a job, wait for it. Returns its log lines, or the answer."""
+    r = app.state.client.post(f"/api/rag/collections/kb/{path}", json=body,
+                              headers=getattr(app.state, who))
+    assert r.status_code == status, r.text
+    if status != 200 or "job_id" not in r.json():
+        return r.json()
+    end = time.time() + 30
+    while time.time() < end:
+        job = app.state.jobs.get(r.json()["job_id"])
+        if job.status != "running":
+            return "\n".join(e.get("text", "") for e in job._history)
+        time.sleep(0.02)
+    raise AssertionError("job still running")
+
+
+def _detail(app, who):
+    return app.state.client.get("/api/rag/collections/kb",
+                                headers=getattr(app.state, who)).json()
+
+
+class TestRoutes:
+    def test_the_owner_sees_the_list_and_adds_from_it(self, app, docs):
+        _zip(docs / "b.zip", "a.md", "id_rsa")
+        log = _post(app, "owner", "add", paths=[str(docs)], embed=False)
+        assert "4 files that look like keys, passwords or certificates were left out" in log
+        listed = [k["path"] for k in _detail(app, "owner")["left_out"]["keys"]]
+        assert len(listed) == 4
+        _post(app, "owner", "add", paths=listed, key_files=True, embed=False)
+        d = _detail(app, "owner")
+        assert d["left_out"]["keys"] == [] and d["n_docs"] == 5
+
+    def test_another_key_gets_the_same_sentence_with_and_without_key_files(self, app, docs):
+        clean = docs.parent / "clean"
+        clean.mkdir()
+        (clean / "a.md").write_text("a", encoding="utf-8")
+        said = [_post(app, "other", "add", paths=[str(p)], embed=False).splitlines()[-1]
+                for p in (docs, clean)]
+        assert said[0] == said[1]
+        assert said[0].startswith("Files that look like keys, passwords or certificates are never")
+
+    def test_another_key_learns_nothing_and_may_not_choose(self, app, docs):
+        _zip(docs / "b.zip", "a.md", "id_rsa")
+        log = _post(app, "other", "add", paths=[str(docs)], embed=False)
+        assert "id_rsa" not in log and "passwords.txt" not in log and "left out" not in log
+        d = _detail(app, "other")
+        assert "left_out" not in d and {k for doc in d["docs"] for k in doc} == {"path", "chunks"}
+        _post(app, "other", "add", 403, paths=[str(docs)], key_files=True)
+        _post(app, "other", "add", 400, paths=[str(docs / "passwords.txt")])
+        hits = _post(app, "other", "query", query="MADE UP NOT KEY id_rsa passwords", k=20)
+        assert "id_rsa" not in json.dumps(hits["hits"])
+
+    def test_a_search_by_another_key_never_shows_the_owners_key_files(self, app, docs):
+        (docs / ".env").write_text("printer hunter2", encoding="utf-8")
+        (docs / "notes.md").write_text("printer", encoding="utf-8")
+        _post(app, "owner", "add", paths=[str(docs)], key_files=True, embed=False)
+        for text in ("printer", "hunter2", "printer hunter2"):
+            other = _post(app, "other", "query", query=text, k=20)["hits"]
+            assert not [h for h in other if h["source"].endswith(".env")]
+        assert [h["source"] for h in _post(app, "owner", "query", query="hunter2")["hits"]]
+
+    def test_a_link_the_owner_names_stays_closed_to_another_key(self, app, linked):
+        _post(app, "owner", "add", paths=[str(linked / ".env")], embed=False)
+        assert _post(app, "owner", "query", query="SECRETVAL")["hits"]
+        assert _post(app, "other", "query", query="SECRETVAL")["hits"] == []
+
+    def test_another_key_may_not_index_the_collections_themselves(self, app, docs, tmp_path):
+        _post(app, "owner", "add", paths=[str(docs)], key_files=True, embed=False)
+        own = tmp_path / ".localm" / "rag"
+        spelled = [Path(str(own).replace("rag", "RAG"))] if Path(str(own).upper()).exists() else []
+        for p in (own, own / "kb", own / "kb" / "chunks.jsonl", *spelled):
+            assert "Only the owner" in _post(app, "other", "add", 400, paths=[str(p)])["detail"]
+        _post(app, "other", "add", paths=[str(tmp_path / ".localm")], embed=False)
+        assert not [d for d in _detail(app, "owner")["docs"] if "chunks" in Path(d["path"]).name]
+
+    def test_uploads(self, app, tmp_path):
+        import base64
+        data = base64.b64encode(
+            _zip(tmp_path / "u.zip", "a.md", "server.pem").read_bytes()).decode()
+        files = [{"filename": "u.zip", "content_b64": data}]
+        _post(app, "other", "upload", 403, files=files, key_files=True)
+        _post(app, "owner", "upload", files=files, embed=False)
+        assert _detail(app, "owner")["left_out"]["keys"] == [
+            {"path": "upload:u.zip", "members": ["server.pem"]}]
+        _post(app, "owner", "upload", files=files, embed=False, key_files=True)
+        assert _detail(app, "owner")["left_out"]["keys"] == []
+
+
+class TestScheduledResync:
+    def _run(self, monkeypatch, **owner_fields):
+        from localm.plugins.builtin.jobs import runner
+        from localm.plugins.builtin.jobs.store import Job
+        monkeypatch.setattr(runner, "_rag_embed_fn", lambda: None)
+        return runner._run_rag(Job(name="n", task_kind="rag", prompt="", collection="kb",
+                                   **owner_fields))
+
+    def test_the_owners_job_refreshes_chosen_files_and_says_there_are_new_ones(
+            self, app, docs, monkeypatch):
+        _post(app, "owner", "add", paths=[str(docs), str(docs / ".env")], embed=False)
+        (docs / ".env").write_text("CHANGED made up", encoding="utf-8")
+        (docs / "new.pem").write_text(FAKE, encoding="utf-8")
+        (docs / ".ssh").mkdir()
+        (docs / "vault.kdbx").write_bytes(b"\x03\xd9\xa2\x9a\x00\xff" * 40)
+        Collection("kb").add_paths([docs / "vault.kdbx"])
+        out = self._run(monkeypatch, owner="x", owner_is_owner_key=True)
+        assert ".ssh" not in out and "kdbx" not in out
+        assert "CHANGED made up" in _text(Collection("kb"))
+        assert "New files that look like keys" in out and "new.pem" not in out
+        assert "New files" not in self._run(monkeypatch, owner="x", owner_is_owner_key=True)
+
+    def test_another_keys_job_says_what_it_did_not_read_again(self, app, docs, monkeypatch):
+        from localm.plugins.builtin.jobs import runner
+        _post(app, "owner", "add", paths=[str(docs), str(docs / ".env")], embed=False)
+        (docs / ".env").write_text("CHANGED made up", encoding="utf-8")
+        (docs / "new.pem").write_text(FAKE, encoding="utf-8")
+        monkeypatch.setattr(runner, "_created_by_owner", lambda job: False)
+        monkeypatch.setattr(runner, "_creator_rag_roots", lambda job: [])
+        out = self._run(monkeypatch, owner="other")
+        assert "CHANGED" not in _text(Collection("kb"))
+        assert "1 file with keys, passwords or certificates was not read again" in out
+        assert "New files" not in out and "new.pem" not in out
+
+
+class TestCommandLine:
+    def _rag(self, *args):
+        from localm.cli.rag import rag_group
+        return CliRunner().invoke(rag_group, list(args))
+
+    def test_add_lists_and_key_files_adds(self, app, docs):
+        _zip(docs / "b.zip", "a.md", "id_rsa")
+        r = self._rag("add", "cli", str(docs))
+        assert r.exit_code == 0, r.output
+        flat = r.output.replace("\n", "")
+        assert "4 files that look like keys, passwords or certificates were left out:" in flat
+        assert ".env" in flat and "b.zip: id_rsa" in flat and "--key-files" in flat
+        assert "4 files" in self._rag("docs", "cli", "--left-out").output.replace("\n", "")
+        r = self._rag("add", "cli", str(docs), "--key-files")
+        assert "left out" not in r.output and r.exit_code == 0
+        assert "Nothing was left out" in self._rag("docs", "cli", "--left-out").output

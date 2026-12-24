@@ -44,6 +44,20 @@ def count_noun(n: int, noun: str) -> str:
     return f"{n} {noun}" if n == 1 else f"{n} {noun}s"
 
 
+def left_out_sentence(n: int) -> str:
+    """The line that says *n* files looking like key files were left out."""
+    return (f"{count_noun(n, 'file')} that {'looks' if n == 1 else 'look'} like keys, "
+            f"passwords or certificates {'was' if n == 1 else 'were'} left out")
+
+
+def kept_for_owner_sentence(n: int) -> str:
+    """The line that says *n* indexed files were not read again because the run
+    was not the owner's, empty for none."""
+    return (f"{count_noun(n, 'file')} with keys, passwords or certificates "
+            f"{'was' if n == 1 else 'were'} not read again: only the owner's own "
+            "re-sync does that" if n else "")
+
+
 def not_indexed_summary(items: list, limit: int = 8) -> list[str]:
     """One line per reason among *items* (``{"path", "reason"}`` entries of an
     indexing result's ``not_indexed``), most frequent first: ``"200 binary or

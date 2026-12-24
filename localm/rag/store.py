@@ -6,7 +6,8 @@ Layout - one directory per collection under ``<data dir>/rag/``:
 
     rag/<name>/meta.json      {"name", "created",
                                "docs": {path: {mtime, size, chunks}},
-                               "roots": {folder: {"added": ts}}}
+                               "roots": {folder: {"added": ts}},
+                               "left_out": see ``_store/leftout.py``}
     rag/<name>/chunks.jsonl   one chunk per line: {"source", "pos", "text"}
     rag/<name>/vectors.json   optional: {"dim", "vectors": [[...]|null, ...]}
                               aligned with chunks.jsonl line order
@@ -36,7 +37,7 @@ import re
 import time
 import weakref
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterable, Optional
 
 from localm.jsonl import split_jsonl  # noqa: F401
 from localm.storekit import NamespaceLockRegistry, atomic_write as _storekit_atomic_write
@@ -63,6 +64,7 @@ from ._store.files import (  # noqa: F401
 from ._store.indexing import (  # noqa: F401
     _MAX_WALK_DEPTH, _SKIP_DIRS, _CollectionIndexing, _walk_files)
 from ._store.introspect import _CollectionIntrospection
+from ._store.leftout import _CollectionLeftOut
 from ._store.provenance import (  # noqa: F401
     _provenance_excludable, collection_provenance_note,
     collection_provenance_report, lexical_only_collection_names)
@@ -74,7 +76,8 @@ from ._store.sidecar import (  # noqa: F401
     _MAX_REJECTED_KEPT, _REJECTED_VECTORS, _CollectionSidecar)
 from ._store.types import (  # noqa: F401
     ClassifyFn, DescribeImageFn, EmbedFn, EmbeddingLossRefused,
-    EmbedTextRefused, ProgressFn, TranscribeAudioFn, not_indexed_summary)
+    EmbedTextRefused, ProgressFn, TranscribeAudioFn, kept_for_owner_sentence,
+    left_out_sentence, not_indexed_summary)
 from ._store.vectors import (  # noqa: F401
     _NUMPY_DEGRADE_LOGGED, _NUMPY_IS_STUB, _cosine, _first_dim, _maxnorm, _numpy,
     _vectors_finite, _warn_numpy_degrade, _well_formed_vectors)
@@ -239,7 +242,7 @@ def _collection_lock(name: str):
 # of Collection's behaviour is in the mixins under localm/rag/_store/.
 class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
                  _CollectionResync, _CollectionSearch, _CollectionEmbedding,
-                 _CollectionIntrospection):
+                 _CollectionIntrospection, _CollectionLeftOut):
     def __init__(self, name: str, base: Optional[Path] = None, *,
                  cache: bool = True, load: bool = True) -> None:
         """*cache* False loads straight from disk and never stores the result
@@ -351,7 +354,8 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
                   policy: Optional[dict] = None,
                   force: bool = False,
                   allow_vector_loss: bool = False,
-                  model_name: Optional[str] = None) -> dict:
+                  model_name: Optional[str] = None,
+                  key_files: bool = False, named_keys: Iterable[str] = ()) -> dict:
         """
         Index files/folders. Unchanged files (same size and content hash,
         whatever the mtime) are skipped; changed ones are re-indexed in place.
@@ -371,6 +375,20 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
         embedding model whose dimensionality differs from the collection's also
         raises ``ValueError``.
 
+        Files a folder or an archive holds that look like keys, passwords or
+        certificates are left out, unless this collection has them already or
+        *key_files* takes them. A key file named in *paths* is indexed; a link counts
+        as one by its own name or by that of the file it leads to. *named_keys*: the
+        ones of *paths*, resolved, that the caller was given by such a link. A caller
+        other than the owner (see ``by_owner``) never adds one, and an archive that
+        key files went into is left as it is for it. From an archive that did not change only the key files
+        now wanted are read, and added to what it has. The owner's result carries
+        ``left_out_keys`` (as ``left_out()``'s ``keys``), ``new_left_out_keys``
+        (whether there is one the owner's runs did not meet before) and ``refused``
+        (``{"path", "reason"}`` of credential folders and refused files); every
+        result carries ``key_files_kept_for_owner``, the number of indexed files
+        left as they are.
+
         *model_name*, like ``reembed()``'s, is the EMBEDDING model's name, only
         recorded (as ``embedding_model()``) the first time this collection is
         actually embedded - passing it when *embed_fn* is None is harmless, it is
@@ -382,7 +400,7 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
         prepared = self._prepare_model_reads(
             paths, describe_image_fn=describe_image_fn,
             transcribe_audio_fn=transcribe_audio_fn, on_progress=on_progress,
-            policy=policy, force=force)
+            policy=policy, force=force, key_files=key_files)
         with _collection_lock(self.name), self._write_lock("an index", on_progress):
             self._load_reporting(on_progress)
             with self._unchanged_on_refusal():
@@ -392,7 +410,8 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
                     transcribe_audio_fn=transcribe_audio_fn,
                     on_progress=on_progress, policy=policy, force=force,
                     allow_vector_loss=allow_vector_loss, model_name=model_name,
-                    prepared=prepared)
+                    prepared=prepared, key_files=key_files,
+                    named_keys=named_keys)
 
     @contextlib.contextmanager
     def _unchanged_on_refusal(self):
@@ -472,7 +491,8 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
                     on_progress: Optional[ProgressFn] = None,
                     force: bool = False,
                     allow_vector_loss: bool = False,
-                    model_name: Optional[str] = None) -> dict:
+                    model_name: Optional[str] = None,
+                    owner: bool = True, key_files: bool = False) -> dict:
         """Index documents UPLOADED from the caller's own device (the per-device
         path for a client that cannot browse the server disk).
 
@@ -489,6 +509,11 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
         simply skips these keys (Path('upload:x') is not a file) - their chunks
         persist, they just cannot be re-embedded from source.
 
+        An uploaded file goes in whatever its name. For the *owner* the key
+        files inside an uploaded archive are left out unless *key_files* is True
+        or the collection has them already, and the result carries
+        ``left_out_keys``; for any other caller they go in.
+
         *model_name*: see ``add_paths()`` - the embedding model's name, recorded
         the first time this collection is actually embedded. *force* and
         *allow_vector_loss*: see ``add_paths()``.
@@ -496,7 +521,7 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
         prepared = self._prepare_model_uploads(
             uploads, describe_image_fn=describe_image_fn,
             transcribe_audio_fn=transcribe_audio_fn, on_progress=on_progress,
-            force=force)
+            force=force, owner=owner, key_files=key_files)
         with _collection_lock(self.name), self._write_lock("an upload", on_progress):
             self._load_reporting(on_progress)
             with self._unchanged_on_refusal():
@@ -506,7 +531,7 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
                     transcribe_audio_fn=transcribe_audio_fn,
                     on_progress=on_progress, force=force,
                     allow_vector_loss=allow_vector_loss, model_name=model_name,
-                    prepared=prepared)
+                    prepared=prepared, owner=owner, key_files=key_files)
 
     def reembed(self, *, embed_fn: EmbedFn, model_name: Optional[str] = None,
                 on_progress: Optional[ProgressFn] = None,
@@ -529,6 +554,10 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
             return self._reembed_locked(
                 embed_fn=embed_fn, model_name=model_name,
                 on_progress=on_progress, batch=batch)
+
+    def detail(self) -> dict:
+        """``stats()`` plus the docs list and ``left_out()``."""
+        return self._detail(self.stats(), self._meta)
 
     def _stored_doc_key(self, source: str) -> Optional[str]:
         """The key under which *source* is indexed, or None. Accepts the stored
@@ -563,5 +592,6 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
             if self._vectors is not None:
                 self._vectors = [self._vectors[i] for i in keep]
             del self._meta["docs"][key]
+            self._drop_left_out(key)
             self._save()
             return True

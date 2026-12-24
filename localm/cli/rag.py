@@ -125,13 +125,32 @@ def _report_not_indexed(console, result):
     """Say how many files and runtime folders were skipped, by reason."""
     from rich.markup import escape
     from localm.rag.store import not_indexed_summary
-    lines = not_indexed_summary(result.get("not_indexed") or [])
+    left = (result.get("not_indexed") or []) + (result.get("refused") or [])
+    lines = not_indexed_summary(left)
     if not lines:
         return
-    n = len(result["not_indexed"])
+    n = len(left)
     console.print(f"[dim]{n} skipped (nothing to index):[/dim]")
     for line in lines:
         console.print(f"  [dim]{escape(line)}[/dim]")
+
+
+def _print_left_out_keys(console, keys, how, more=""):
+    """List *keys* (``left_out()["keys"]``) by name, then *how* to add them. With
+    *more*, at most 20 lines and *more* as the command that lists the rest."""
+    from rich.markup import escape
+    from localm.rag.store import left_out_sentence
+    if not keys:
+        return
+    n = sum(len(k.get("members") or [k]) for k in keys)
+    console.print(f"{left_out_sentence(n)}:")
+    shown = keys[:20] if more else keys
+    for k in shown:
+        inside = ": " + ", ".join(k["members"]) if k.get("members") else ""
+        console.print(f"  {escape(k['path'] + inside)}")
+    if len(keys) > len(shown):
+        console.print(f"  ... and {len(keys) - len(shown)} more ({escape(more)} lists them)")
+    console.print(f"[dim]{escape(how)}[/dim]")
 
 
 def _transcribe_audio(data: bytes, filename: str) -> str:
@@ -275,7 +294,11 @@ def rag_list():
                    "instance, else the configured port on localhost).")
 @click.option("-y", "--yes", is_flag=True,
               help="Skip the embeddings-loss confirmation of --force.")
-def rag_add(collection, paths, force, embed, url, yes):
+@click.option("--key-files", is_flag=True,
+              help="Also add the files in these folders and archives that look like "
+                   "keys, passwords or certificates. Without it they are left out "
+                   "and listed. A file you name is added either way.")
+def rag_add(collection, paths, force, embed, url, yes, key_files):
     """Index files/folders into COLLECTION (created if missing).
 
     Folders are indexed recursively (txt/md/pdf/docx/html/code). Unchanged
@@ -327,7 +350,7 @@ def rag_add(collection, paths, force, embed, url, yes):
             result = coll.add_paths(
                 list(paths), force=force, embed_fn=embed_fn,
                 allow_vector_loss=allow_loss, transcribe_audio_fn=_audio_transcriber(),
-                on_progress=_progress_printer(console))
+                key_files=key_files, on_progress=_progress_printer(console))
         except ValueError:
             if created_here:
                 _discard_if_empty(console, collection)
@@ -338,6 +361,11 @@ def rag_add(collection, paths, force, embed, url, yes):
     _report_not_indexed(console, result)
     named_left_out = _report_named_not_added(console, paths, result)
     _report_not_found(console, collection, result)
+    _print_left_out_keys(
+        console, result.get("left_out_keys"),
+        "Add them all: the same command with --key-files. One file: name it. From "
+        "an archive: name the archive with --key-files.",
+        more=f"localm rag docs {collection} --left-out")
     if not force:
         _note_vector_gap(console, collection, had_vectors=had_vectors,
                          embedded=embed, result=result)
@@ -518,6 +546,11 @@ def rag_resync(collection, embed, url, prune_missing):
                   f"{result['skipped']} unchanged[/green] - "
                   f"{count_noun(result['chunks'], 'chunk')} in '{escape(collection)}' over "
                   f"{len(result['roots'])} folder(s)")
+    _print_left_out_keys(
+        console, result.get("left_out_keys"),
+        f"Add one: localm rag add {collection} <file>. From an archive: name the "
+        "archive with --key-files.",
+        more=f"localm rag docs {collection} --left-out")
     if result["restored"]:
         console.print(f"[green]{len(result['restored'])} previously missing "
                       f"document(s) are back.[/green]")
@@ -737,9 +770,36 @@ def rag_query(collection, text, k, embed, url, relevant_only, rerank, context):
 
 
 
+def _print_left_out(console, coll, name):
+    """Print ``coll.left_out()``."""
+    from rich.markup import escape
+    left = coll.left_out()
+    _print_left_out_keys(
+        console, left["keys"],
+        f"Add one: localm rag add {name} <file>. From an archive: name the archive "
+        "with --key-files.")
+    if any(k["path"].startswith("upload:") for k in left["keys"]):
+        console.print("[dim]An uploaded archive (upload:) is not kept: add its key files "
+                      "from the file itself, with --key-files.[/dim]")
+    for group in left["other"]:
+        console.print(f"{group['n']} {escape(group['reason'])}")
+        for path in group["names"]:
+            console.print(f"  [dim]{escape(path)}[/dim]")
+        if group["n"] > len(group["names"]):
+            console.print(f"  [dim]... and {group['n'] - len(group['names'])} more[/dim]")
+    if not left["recorded"]:
+        console.print("What was left out of some folders is not recorded yet; "
+                      f"'localm rag resync {escape(name)}' records it.")
+    elif not left["keys"] and not left["other"]:
+        console.print("[dim]Nothing was left out.[/dim]")
+
+
 @rag_group.command("docs")
 @click.argument("collection")
-def rag_docs(collection):
+@click.option("--left-out", is_flag=True,
+              help="List instead what the indexed folders and archives hold that the "
+                   "collection does not, with the reason.")
+def rag_docs(collection, left_out):
     """List COLLECTION's indexed documents: path, chunk count, and status.
 
     A document flagged (missing) was indexed but its source file is no longer
@@ -755,6 +815,9 @@ def rag_docs(collection):
     console = Console()
     coll = run_or_die(Collection, collection)
     _require_collection(console, coll, collection)
+    if left_out:
+        _print_left_out(console, coll, collection)
+        return
     docs = coll.docs()
     if not docs:
         console.print(f"[dim]'{escape(collection)}' has no indexed documents.[/dim]")

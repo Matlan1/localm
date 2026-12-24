@@ -104,6 +104,7 @@ def test_backfill_writes_correct_detail_including_docs(base, docs):
     coll.add_paths([docs], embed_fn=_embed3)
     eager_stats = Collection("kb", base=base).stats()
     eager_docs = Collection("kb", base=base).docs()
+    eager_left_out = Collection("kb", base=base).left_out()
     _strip_cache(base, "kb")
 
     backfilled = Collection.load_and_maybe_backfill("kb", base=base)
@@ -111,7 +112,7 @@ def test_backfill_writes_correct_detail_including_docs(base, docs):
     assert backfilled.docs() == eager_docs
 
     peeked = Collection.peek_detail("kb", base=base)
-    assert peeked == {**eager_stats, "docs": eager_docs}
+    assert peeked == {**eager_stats, "docs": eager_docs, "left_out": eager_left_out}
 
 
 def test_backfill_of_a_malformed_collection_carries_the_bad_line_count(base, docs):
@@ -387,13 +388,15 @@ class TestBackfillThroughRoutes:
             rbase = _rag_base(home)
             eager_stats = Collection("kb", base=rbase).stats()
             eager_docs = Collection("kb", base=rbase).docs()
+            eager_left_out = Collection("kb", base=rbase).left_out()
             _strip_cache(rbase, "kb")
 
             r = client.get("/api/rag/collections/kb")
             assert r.status_code == 200
             # dim_mismatch is route-added, None here since this app never loads
             # an embedder.
-            assert r.json() == {**eager_stats, "docs": eager_docs, "dim_mismatch": None}
+            assert r.json() == {**eager_stats, "docs": eager_docs,
+                                "left_out": eager_left_out, "dim_mismatch": None}
 
             assert Collection.peek_stats("kb", base=rbase) == eager_stats, (
                 "the DETAIL route must have written a real backfill too - it "

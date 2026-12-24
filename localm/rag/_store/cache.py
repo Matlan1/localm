@@ -151,12 +151,15 @@ def _freeze_rows(vectors: Optional[list], compact: bool):
 class _Snapshot:
     """One collection's loaded state, frozen: read-only chunks, vector rows and
     norm matrix, plus a private copy of meta.json, all from one read of the
-    files ``fingerprint`` describes. ``bm25`` is built from ``chunks`` alone."""
+    files ``fingerprint`` describes. ``bm25`` is built from ``chunks`` alone.
+    ``open_view`` is what ``Collection.open_view`` built from it, or None."""
 
     __slots__ = ("key", "fingerprint", "meta", "chunks", "vectors", "vec_dim",
                  "norm_matrix", "degrade", "bad_lines", "corrupt",
                  "meta_unreadable", "rejected", "bm25", "bm25_lock", "nbytes",
+                 "open_view",
                  "__weakref__")
+    bm25_lock: threading.Lock
 
 
 def _freeze_snapshot(coll: Collection, key: str, fingerprint: dict) -> _Snapshot:
@@ -188,6 +191,7 @@ def _freeze_snapshot(coll: Collection, key: str, fingerprint: dict) -> _Snapshot
     snap.meta_unreadable = coll._meta_unreadable
     snap.rejected = coll._vectors_file_rejected
     snap.bm25 = None
+    snap.open_view = None
     snap.bm25_lock = threading.Lock()
     snap.nbytes = nbytes
     return snap
@@ -282,16 +286,30 @@ class _SnapshotCache:
                 return index
             index = BM25([c["text"] for c in snap.chunks],
                          stop_words=ENGLISH_STOP_WORDS)
-            extra = _bm25_nbytes(index)
-            with self._lock:
-                if (self._entries.get(snap.key) is snap
-                        and snap.nbytes + extra <= _st._COLLECTION_CACHE_MAX_BYTES):
-                    snap.bm25 = index
-                    snap.nbytes += extra
-                    self._bytes += extra
-                    self._entries.move_to_end(snap.key)
-                    self._evict_locked()
+            self._keep(snap, "bm25", index, _bm25_nbytes(index))
             return index
+
+    def open_view(self, snap: _Snapshot, build):
+        """What *build* returned for *snap*, called once: ``(value, estimated
+        bytes)``. Kept like ``lexical_index``."""
+        with snap.bm25_lock:
+            if snap.open_view is None:
+                view, extra = build()
+                self._keep(snap, "open_view", view, extra)
+                return view
+            return snap.open_view
+
+    def _keep(self, snap: _Snapshot, name: str, value, extra: int) -> None:
+        """Set *name* of *snap* to *value* of *extra* bytes while *snap* is the
+        cached entry for its key and the total still fits."""
+        with self._lock:
+            if (self._entries.get(snap.key) is snap
+                    and snap.nbytes + extra <= _st._COLLECTION_CACHE_MAX_BYTES):
+                setattr(snap, name, value)
+                snap.nbytes += extra
+                self._bytes += extra
+                self._entries.move_to_end(snap.key)
+                self._evict_locked()
 
     def invalidate(self, key: str) -> None:
         with self._lock:

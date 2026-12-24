@@ -292,6 +292,13 @@ incrementally: a new file is added, a changed file is re-indexed, and an
 unchanged file is skipped by content hash, so a nightly run over a large folder
 costs a read per file and nothing more. It loads no chat model.
 
+**Files that look like keys, passwords or certificates are never added by a
+re-sync.** The ones you added are kept up to date by a job of yours; a job made
+with another API key leaves them as they are and says so. New ones are listed on
+the Knowledge page under Info and by `localm rag docs NAME --left-out`; the job's
+result only says that there are some. See
+[rag.md](rag.md#files-that-look-like-keys-passwords-or-certificates).
+
 **A deleted file is flagged, not removed.** If a document's source file has
 disappeared, the re-sync marks that entry `missing` and reports it; the document
 stays in the index and stays searchable, and the flag clears by itself if the
