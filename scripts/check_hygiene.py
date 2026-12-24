@@ -1023,12 +1023,16 @@ def _install_hook() -> int:
     if not hook.parent.is_dir():
         print(f"No hooks directory found at {hook.parent}.", file=sys.stderr)
         return 1
+    looked_in = _git("rev-parse", "--git-path", "hooks")
+    if looked_in is not None and looked_in.returncode == 0 and (
+            REPO / looked_in.stdout.strip()).resolve() != hook.parent.resolve():
+        print(f"core.hooksPath is set: git looks for hooks in {looked_in.stdout.strip()} and "
+              f"would never run {hook}. Nothing was changed.", file=sys.stderr)
+        return 1
     if hook.exists() and not _is_our_hook(hook):
         print(f"{hook} is there already and is not this project's; nothing was changed.",
               file=sys.stderr)
         return 1
-    if hook.exists():
-        hook.replace(hook.with_name("pre-push.old"))
     # Run this project's own interpreter, never a bare PATH `python`: on Windows a
     # bare `python` hits the Store app-execution alias.
     #
@@ -1067,11 +1071,11 @@ def _install_hook() -> int:
     except OSError:
         pass
     print(f"Installed pre-push hook at {hook}")
-    old = hook.with_name("pre-commit")
-    if old.exists() and _is_our_hook(old):
-        old.replace(old.with_name("pre-commit.old"))
-        print(f"Renamed {old} to pre-commit.old: the check runs before an upload now, not "
-              "at every commit.")
+    old, aside = hook.with_name("pre-commit"), hook.with_name("pre-commit.old")
+    if old.exists() and _is_our_hook(old) and not aside.exists():
+        old.rename(aside)
+        print(f"Renamed {old} to {aside.name}: the check runs before an upload now, not at "
+              "every commit.")
     return 0
 
 
@@ -1116,8 +1120,7 @@ def _units_on_disk(pkg_root: Path) -> set[str]:
     """Top-level units under *pkg_root*: a top-level module other than
     ``__init__.py``, or a directory with a ``.py`` file anywhere beneath it
     (with or without ``__init__.py``: a namespace package imports too). With
-    _COMMIT set, its units and those of the working folder, so that an import of a
-    module that was never added is seen as one."""
+    _COMMIT set, its units and those of the working folder."""
     units: set[str] = set()
     if _COMMIT is not None:
         units = _layering_units(pkg_root, _commit_paths(pkg_root))
@@ -2925,56 +2928,45 @@ def _run_checks(tracked: list[Path], workers: int) -> dict:
 
 
 # ---- --push: only what an upload changes -----------------------------------
-#
-# T is the uploaded commit, M its merge-base with origin/master. _check_changes runs
-# each check on what differs between them:
-#   dashes, disclosures, absolute paths   the added lines
-#   checks of one file                    the files that differ
-#   internal files                        the list of names in T
-#   changelog                             when CHANGELOG.md or VERSION differs
-#   page precache                         when a file of the page differs
-#   import direction                      the imports of the files that differ
-#   import counts                         the files that differ, in T and in M; both
-#                                         over all of localm when the map, the root
-#                                         or a module the root imports differs
-#   keys of a route                       the tests that differ; all when the routes do
-#   release manifest                      when a file is new or gone, or a .md or
-#                                         .gitignore differs; what M has as well is
-#                                         left out
-# When there is no M, or the running script is not the one in both T and M, every
-# check runs over the whole of T.
+# T is the uploaded commit, M its merge-base with origin/master. Without an M, or when
+# the running script is not the one in both, every check runs over the whole of T.
 _SCRIPT = "scripts/check_hygiene.py"
-_DIFF = ("diff-tree", "-r", "--root", "--no-renames")
+_DIFF = ("diff-tree", "-r", "-c", "--root", "--no-renames", "--diff-filter=d")
 
 
-def _added_lines(*args: str, given: str = "") -> list[tuple[str, str, int, str]]:
-    """(commit, path, line number, line) for each line the commits in *args*, or in
-    *given* with --stdin, add. The commit is empty without --stdin. A merge adds what
-    none of its parents has. Paths _scannable refuses are left out."""
-    out = _git_text(*_DIFF, "-c", "-p", "-U0", "--text", *args, "--", ".",
-                    *(f":(exclude,icase)*{ext}" for ext in sorted(_BINARY_EXTS)), given=given)
-    added: list[tuple[str, str, int, str]] = []
-    commit, rel, number, parents, in_hunk = "", "", 0, 1, False
+def _added_lines(*args: str, given: str = "") -> list[tuple[str, str, str]]:
+    """(commit, path, line) for each line the commits in *args*, or in *given* with
+    --stdin, add. The commit is empty without --stdin. A merge adds what none of its
+    parents has, of a file git calls binary every line. Paths _scannable refuses are
+    left out."""
+    def path(name: str) -> str:
+        if name.startswith('"'):
+            return ast.literal_eval("b" + name).decode("utf-8", "surrogateescape")
+        return name.rstrip("\t")
+
+    out = _git_text(*_DIFF, "-p", "-U0", "--text", *args, "--", ".",
+                    *(f":(exclude,icase,glob)**/?*{ext}" for ext in sorted(_BINARY_EXTS)), given=given)
+    added: list[tuple[str, str, str]] = []
+    commit, rel, parents, in_hunk = "", "", 1, False
     for line in out.split("\n"):
+        new: list[str] = []
         if line.startswith("@@"):
-            parents = len(line) - len(line.lstrip("@")) - 1
-            number = int(line.split(" +", 1)[1].split(" ", 1)[0].split(",")[0])
-            in_hunk = True
+            parents, in_hunk = len(line) - len(line.lstrip("@")) - 1, True
         elif in_hunk and line[:1] in ("+", "-", " ", "\\"):
             if line[:parents] == "+" * parents:
-                if _scannable(rel):
-                    added.extend((commit, rel, number, part) for part in line[parents:].splitlines())
-            if "-" not in line[:parents] and line[0] != "\\":
-                number += 1
+                new = line[parents:].splitlines()
         elif line.startswith("diff --"):
             in_hunk = False
+            if line.startswith("diff --combined "):
+                rel = path(line.removeprefix("diff --combined "))
         elif line.startswith("+++ "):
-            name = line[4:].rstrip("\t")
-            if name.startswith('"'):
-                name = ast.literal_eval("b" + name).decode("utf-8", "surrogateescape")
-            rel = name[2:]
+            rel = path(line[4:])[2:]
+        elif line == "Binary files differ":
+            new = _git_text("cat-file", "blob", f"{commit}:{rel}").splitlines()
         elif "--stdin" in args and re.fullmatch("[0-9a-f]{40,64}", line):
             commit, in_hunk = line, False
+        if new and _scannable(rel):
+            added.extend((commit, rel, part) for part in new)
     return added
 
 
@@ -3029,17 +3021,8 @@ def _changed_import_counts(base: _CommitFiles, changed: set[Path]) -> list[str]:
     return _import_baseline_violations()
 
 
-def _changed_manifest(base: _CommitFiles) -> tuple[list[str], list[str]]:
-    """The release-manifest gate without the failures *base* has as well: the manifest is
-    no file of the commit and can be ahead of it."""
-    failures, warnings = _release_manifest_gate()
-    before = _in_commit(base, _release_manifest_gate)[0] if failures else []
-    return [f for f in failures if f not in before], warnings
-
-
 def _check_changes(base: _CommitFiles) -> dict:
-    """{check name: result} as _run_checks gives it, for what _COMMIT changes in *base*
-    (see the block comment above)."""
+    """{check name: result} as _run_checks gives it, for what _COMMIT changes in *base*."""
     new, old = _COMMIT.blobs, base.blobs
     names = {rel for rel in new.keys() | old.keys() if new.get(rel) != old.get(rel)}
     changed = {REPO / rel for rel in names}
@@ -3050,11 +3033,12 @@ def _check_changes(base: _CommitFiles) -> dict:
     whole = _LAYERING_MAP in names or any(
         _import_unit(_module_name(p, localm)) in ("<root>", *_ROOT_IMPORTS) for p in modules)
     manifest = new.keys() != old.keys() or any(
-        rel.endswith((".md", ".gitignore")) for rel in names)
+        rel.lower().endswith((".md", ".gitignore")) for rel in names)
     return {
         "_never_tracked_violations": _never_tracked_violations(),
-        "_scan_all": [p for _, rel, number, line in _added_lines(base.commit, _COMMIT.commit)
-                      for p in _scan_lines(rel, [(number, line)])],
+        "_scan_all": _scan_all(sorted({
+            REPO / rel for _, rel, line in _added_lines(base.commit, _COMMIT.commit)
+            if _scan_lines(rel, [(1, line)])})),
         "_changelog_append_only":
             _changelog_append_only() if names & {_CHANGELOG, "VERSION"} else [],
         "_raw_accessor_violations": _raw_accessor_violations(files),
@@ -3062,7 +3046,7 @@ def _check_changes(base: _CommitFiles) -> dict:
         "_sw_cache_derivation_violations":
             _sw_cache_derivation_violations()
             if any(rel.startswith(_SW_STATIC + "/") for rel in names) else [],
-        # Imports that all go down the layers cannot close a circle.
+        # A circle has an import that goes up, which the next check names.
         "_import_cycle_violations": [],
         "_import_direction_violations":
             _import_direction_violations(None, None if whole else modules) if imports else [],
@@ -3074,33 +3058,24 @@ def _check_changes(base: _CommitFiles) -> dict:
         "_response_key_violations": _changed_route_reads(base, modules, changed),
         "_codeql_barrier_import_violations": _codeql_barrier_import_violations(files),
         "_child_python_start_violations": _child_python_start_violations(files),
-        "_release_manifest_gate": _changed_manifest(base) if manifest else ([], []),
+        "_release_manifest_gate": _release_manifest_gate() if manifest else ([], []),
     }
 
 
 def _published_by_commits(commits: str) -> list[str]:
     """Check 2 over the lines, and the never-tracked list over the names, that each of
-    *commits*, one id a line, adds. What _COMMIT still has is left to the other
-    checks. Raises _GitFailed."""
-    def still_there(rel: str, line: str) -> bool:
-        try:
-            return line in _COMMIT.read(rel).splitlines()
-        except (OSError, UnicodeDecodeError):
-            return False
-
-    found = [(where, f"{rel}:{number}: disclosure: {hit}")
-             for where, rel, number, line in _added_lines("--stdin", given=commits)
-             for hit in _disclosed(line) if not still_there(rel, line)]
+    *commits*, one id a line, adds. Raises _GitFailed."""
+    found = [(where, f"{rel}: disclosure: {hit}")
+             for where, rel, line in _added_lines("--stdin", given=commits)
+             for hit in _disclosed(line)]
     where = ""
-    for entry in _git_text(*_DIFF, "-c", "--name-only", "-z", "--diff-filter=d", "--stdin",
-                           given=commits).split("\0"):
+    for entry in _git_text(*_DIFF, "--name-only", "-z", "--stdin", given=commits).split("\0"):
         if re.fullmatch("[0-9a-f]{40,64}", entry):
             where = entry
-        elif entry not in _COMMIT.blobs and any(
-                entry.startswith(n) if n.endswith("/") else entry == n for n in _NEVER_TRACKED):
+        elif any(entry.startswith(n) if n.endswith("/") else entry == n for n in _NEVER_TRACKED):
             found.append((where, f"{entry}: internal file"))
     return [f"commit {where[:9]}: {what} - a later commit does not take it back: make the "
-            "commits that are not uploaded yet anew without it" for where, what in found]
+            "commits that are not uploaded yet anew without it" for where, what in dict.fromkeys(found)]
 
 
 def _check_upload(lines: str, workers: int, strict: bool) -> int:

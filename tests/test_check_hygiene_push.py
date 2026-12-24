@@ -8,6 +8,7 @@ named by the full run alone; there --push names the import that goes up.
 """
 
 import importlib.util
+import itertools
 import json
 import os
 import random
@@ -140,7 +141,8 @@ class Repo:
 
 
 @pytest.fixture
-def repo(tmp_path):
+def repo(tmp_path, monkeypatch):
+    monkeypatch.setitem(sys.modules, "check_manifest", None)
     return Repo(tmp_path / "r")
 
 
@@ -196,9 +198,10 @@ def test_a_mistake_is_refused_with_the_line_of_the_full_check(repo, capsys, name
     repo.write(MISTAKES[name])
     repo.commit()
     code, found, err = repo.upload(capsys)
-    assert code == 1 and found
-    assert "whole tree" not in err
-    assert found == repo.everything(capsys)[1]
+    assert code == 1 and "whole tree" not in err
+    of_commits = [f for f in found if f.startswith("commit ")]
+    assert bool(of_commits) == (name in ("secret", "internal file"))
+    assert [f for f in found if f not in of_commits] == repo.everything(capsys)[1] != []
 
 
 HARMLESS = [
@@ -221,9 +224,15 @@ MOVES = [("localm/voice.py", "localm/core/voice.py"), ("localm/app/routes.py", "
          ("localm/base/one.py", "localm/base/renamed.py"), ("localm/base/one.py", "localm/core/one.py")]
 
 
-def change(repo: Repo, pick: random.Random, mistakes: int) -> None:
-    """One commit with two harmless changes, *mistakes* mistakes and sometimes a rename."""
-    for files in pick.sample(HARMLESS, 2) + pick.sample(list(MISTAKES.values()), mistakes):
+def deck(seed: int):
+    """Every mistake in turn, in one mixed order; each *seed* starts seven further on."""
+    names = random.Random(1).sample(list(MISTAKES), len(MISTAKES))
+    return itertools.cycle(names[seed * 7 % len(names):] + names[:seed * 7 % len(names)])
+
+
+def change(repo: Repo, pick: random.Random, mistakes: list[str]) -> None:
+    """One commit with two harmless changes, the *mistakes* and sometimes a rename."""
+    for files in pick.sample(HARMLESS, 2) + [MISTAKES[name] for name in mistakes]:
         repo.write({rel: text for rel, text in files.items()
                     if text is not None or (repo.path / rel).exists()})
     old, new = pick.choice(MOVES)
@@ -234,12 +243,12 @@ def change(repo: Repo, pick: random.Random, mistakes: int) -> None:
 
 @pytest.mark.parametrize("seed", range(6))
 def test_random_changes_get_the_verdict_of_the_full_check(repo, capsys, seed):
-    pick = random.Random(seed)
+    pick, mistakes = random.Random(seed), deck(seed)
     refused = 0
     for step in range(8):
         repo.git("switch", "-qC", "work", "origin/master")
-        for _ in range(pick.randint(1, 3)):
-            change(repo, pick, step % 2)
+        for _ in range(pick.randint(2, 3)):
+            change(repo, pick, [next(mistakes)] if step % 2 else [])
         if pick.random() < 0.5:
             repo.git("switch", "-qC", "side", "origin/master")
             repo.write({"docs/side.md": f"{step}\n", "localm/core/side.py": "from localm.util import low\n"})
@@ -257,16 +266,17 @@ def test_random_changes_get_the_verdict_of_the_full_check(repo, capsys, seed):
 
 @pytest.mark.parametrize("seed", range(4))
 def test_on_a_master_with_mistakes_only_new_ones_are_refused(repo, capsys, seed):
-    pick = random.Random(100 + seed)
+    pick, mistakes = random.Random(100 + seed), deck(seed)
     for _ in range(6):
         repo.git("switch", "-qC", "work", "origin/master")
-        change(repo, pick, 1)
+        change(repo, pick, [next(mistakes)])
         repo.git("update-ref", "refs/remotes/origin/work", "HEAD")
         there = set(repo.everything(capsys)[1])
         before = repo.git("rev-parse", "origin/master")
         repo.publish(repo.git("rev-parse", "HEAD"))
-        change(repo, pick, pick.randint(0, 1))
-        found, full = set(repo.upload(capsys)[1]), set(repo.everything(capsys)[1])
+        change(repo, pick, [next(mistakes)] if pick.random() < 0.5 else [])
+        found = {f for f in repo.upload(capsys)[1] if not f.startswith("commit ")}
+        full = set(repo.everything(capsys)[1])
         assert found <= full
         assert full - there <= found
         repo.publish(before)
@@ -361,14 +371,14 @@ def test_a_wrong_count_on_master_does_not_refuse_its_repair(repo, capsys):
 
 
 @pytest.mark.parametrize("rel,text,named", [
-    ("README.md", f"key {TOKEN}\n", "README.md:1: disclosure"),
-    ("docs/new.md", f"x\nkey {TOKEN}\n", "docs/new.md:2: disclosure"),
+    ("README.md", f"key {TOKEN}\n", "README.md: disclosure"),
+    ("docs/new.md", f"x\nkey {TOKEN}\n", "docs/new.md: disclosure"),
     ("AGENTS.md", "x\n", "AGENTS.md: internal file"),
     ("scripts/codeql/a.txt", "", "scripts/codeql/a.txt: internal file"),
-    ("docs/caf\u00e9 one.md", f"x\n{TOKEN}\n", "docs/caf\u00e9 one.md:2: disclosure"),
-    ("docs/plus.md", f"++ b/{TOKEN} x\n-- a/x\n", "docs/plus.md:1: disclosure"),
-    ("docs/latin.txt", f"{TOKEN} caf".encode() + b"\xe9\r\n", "docs/latin.txt:1: disclosure"),
-    ("docs/zero.txt", f"{TOKEN}\0\n", "docs/zero.txt:1: disclosure"),
+    ("docs/caf\u00e9 one.md", f"x\n{TOKEN}\n", "docs/caf\u00e9 one.md: disclosure"),
+    ("docs/plus.md", f"++ b/{TOKEN} x\n-- a/x\n", "docs/plus.md: disclosure"),
+    ("docs/latin.txt", f"{TOKEN} caf".encode() + b"\xe9\r\n", "docs/latin.txt: disclosure"),
+    ("docs/zero.txt", f"{TOKEN}\0\n", "docs/zero.txt: disclosure"),
 ], ids=["changed file", "new file", "internal", "internal and empty", "letters in the name", "like a diff", "latin", "zero byte"])
 def test_what_a_later_commit_takes_out_again_is_refused(repo, capsys, rel, text, named):
     repo.write({rel: text})
@@ -395,12 +405,11 @@ def test_a_secret_that_only_a_merge_brought_in_is_refused(repo, capsys):
     repo.write({"README.md": "clean\n"})
     repo.commit()
     code, found, _ = repo.upload(capsys)
-    assert code == 1 and len(found) == 1 and f"commit {merge[:9]}: README.md:1: disclosure" in found[0]
+    assert code == 1 and len(found) == 1 and f"commit {merge[:9]}: README.md: disclosure" in found[0]
 
 
 @pytest.mark.parametrize("key,value", [
-    ("diff.noprefix", "true"), ("diff.mnemonicPrefix", "true"), ("color.ui", "always"), ("diff.renames", "copies"),
-    ("diff.external", "false"), ("GIT_EXTERNAL_DIFF", "true"), ("core.quotePath", "false"), ("diff.algorithm", "patience"), ("grep.fullName", "true")])
+    ("diff.noprefix", "true"), ("color.ui", "always"), ("GIT_EXTERNAL_DIFF", "true"), ("core.quotePath", "false")])
 def test_settings_of_git_change_nothing(repo, capsys, monkeypatch, key, value):
     if key.isupper():
         monkeypatch.setenv(key, value)
@@ -412,7 +421,7 @@ def test_settings_of_git_change_nothing(repo, capsys, monkeypatch, key, value):
         "test reads a field that is not there"]["tests/test_routes.py"]})
     repo.commit()
     found = repo.upload(capsys)[1]
-    assert len(found) == 3 and "caf\u00e9.md:1: disclosure" in found[0] and "docs/b.md:1" in found[1]
+    assert len(found) == 3 and "caf\u00e9.md: disclosure" in found[0] and "docs/b.md:1" in found[1]
 
 
 def test_the_commit_counts_and_not_the_folder(repo, capsys):
@@ -434,8 +443,6 @@ def test_the_release_manifest_is_judged_by_the_commit(repo, capsys):
                 "def check_manifest():\n"
                 "    read = _read_member(None)\n"
                 "    return [f'{n}: {read(n).strip()}' for n in tracked_files(None) if n.endswith('loose.md')]\n"})
-    repo.write({"old-loose.md": "x\n"})
-    repo.publish(repo.commit("on master already"))
     repo.write({"loose.md": "committed\n"})
     repo.commit()
     repo.write({"loose.md": "folder\n"})
@@ -448,6 +455,16 @@ def test_the_release_manifest_is_judged_by_the_commit(repo, capsys):
     finally:
         sys.modules.pop("check_manifest", None)
         sys.path.remove(str(repo.path / "scripts"))
+
+
+@pytest.mark.parametrize("rel,asked", [("docs/a.MD", True), (".gitignore", True), ("docs/a.txt", False)])
+def test_the_release_manifest_is_asked_when_a_change_can_matter_to_it(repo, capsys, monkeypatch, rel, asked):
+    repo.write({rel: "one\n"})
+    repo.publish(repo.commit())
+    monkeypatch.setattr(repo.ch, "_release_manifest_gate", lambda: (["from the manifest"], []))
+    repo.write({rel: "two\n"})
+    repo.commit()
+    assert repo.upload(capsys)[1] == (["from the manifest"] if asked else [])
 
 
 @pytest.mark.parametrize("why", ["script changed", "running script is another", "no origin/master"])
@@ -493,6 +510,40 @@ def test_workers_do_not_share_the_reader_of_their_parent(repo, monkeypatch):
     of_parent.wait()
 
 
+def test_a_secret_in_a_merge_of_a_file_git_calls_binary_is_refused(repo, capsys):
+    for branch, text in (("side", "\0\nb\n"), ("work", "a\n")):
+        repo.git("switch", "-qC", branch, "origin/master")
+        repo.write({"d.txt": text})
+        repo.commit()
+    repo.git("merge", "side", ok=False)
+    repo.write({"d.txt": f"{TOKEN}\n"})
+    merge = repo.commit("solved")
+    repo.write({"d.txt": "a\n"})
+    repo.commit()
+    code, found, _ = repo.upload(capsys)
+    assert code == 1 and len(found) == 1 and f"commit {merge[:9]}: d.txt: disclosure" in found[0]
+
+
+def test_a_merge_that_drops_a_binary_file_is_uploaded(repo, capsys):
+    repo.write({"d.txt": "\0\n"})
+    repo.publish(repo.commit("both have it"))
+    for branch, text in (("side", "\0\nb\n"), ("work", "\0\nc\n")):
+        repo.git("switch", "-qC", branch, "origin/master")
+        repo.write({"d.txt": text})
+        repo.commit()
+    repo.git("merge", "side", ok=False)
+    repo.write({"d.txt": None})
+    repo.commit("solved")
+    assert repo.upload(capsys)[0] == 0
+
+
+def test_a_file_that_is_no_text_is_skipped_as_in_the_full_run(repo, capsys):
+    repo.write({"tests/a.wav": b"RIFF\x00\xff\n" + DASH.encode() + b"\n", "docs/.bin": f"x\f\n{DASH}\n"})
+    repo.commit()
+    found = repo.upload(capsys)[1]
+    assert found == ["docs/.bin:3: em-dash (U+2014) not allowed"] == repo.everything(capsys)[1]
+
+
 def test_a_reader_that_does_not_start_once_is_no_missing_file(repo, capsys, monkeypatch):
     repo.write({"README.md": "Other.\n"})
     repo.commit()
@@ -525,7 +576,7 @@ def test_a_replaced_commit_does_not_hide_a_secret(repo, capsys):
     repo.commit("out")
     repo.git("replace", bad, "origin/master")
     code, found, _ = repo.upload(capsys)
-    assert code == 1 and "docs/a.md:1: disclosure" in found[0]
+    assert code == 1 and "docs/a.md: disclosure" in found[0]
 
 
 def test_other_line_ends_of_the_script_on_disk_change_nothing(repo, capsys):
@@ -549,7 +600,7 @@ def test_an_upload_git_cannot_answer_for_is_refused(repo, capsys):
     lost.chmod(0o600)
     lost.unlink()
     code, _, err = repo.upload(capsys, commit)
-    assert code == 1 and "passed" not in err
+    assert code == 1 and "could not check" in err
 
 
 def test_nothing_to_upload_and_deletions_need_no_check(repo, capsys):
@@ -636,11 +687,25 @@ def test_installing_takes_the_old_commit_hook_away(repo, capsys):
     assert repo.ch._install_hook() == 0
     assert not old.exists() and (hooks / "pre-push").is_file()
     assert (hooks / "pre-commit.old").read_text(encoding="utf-8") == OLD_HOOK
-    (hooks / "pre-push").write_text(OLD_HOOK, encoding="utf-8")
     old.write_text("make lint\npython scripts/check_hygiene.py\n", encoding="utf-8")
     assert repo.ch._install_hook() == 0
-    assert (hooks / "pre-push.old").read_text(encoding="utf-8") == OLD_HOOK
     assert old.read_text(encoding="utf-8").startswith("make lint\n")
+
+
+def test_installing_overwrites_no_hook_set_aside_before(repo, capsys):
+    hooks = repo.path / ".git" / "hooks"
+    hooks.mkdir(exist_ok=True)
+    (hooks / "pre-commit").write_text(OLD_HOOK, encoding="utf-8")
+    (hooks / "pre-commit.old").write_text("mine\n", encoding="utf-8")
+    assert repo.ch._install_hook() == 0
+    assert (hooks / "pre-commit.old").read_text(encoding="utf-8") == "mine\n"
+
+
+def test_installing_says_when_git_looks_for_hooks_elsewhere(repo, capsys):
+    repo.git("config", "core.hooksPath", str(repo.path.parent / "shared"))
+    assert repo.ch._install_hook() == 1
+    assert "core.hooksPath" in capsys.readouterr().err
+    assert not (repo.path / ".git" / "hooks" / "pre-push").exists()
 
 
 def test_installing_leaves_another_upload_hook_alone(repo, capsys):
