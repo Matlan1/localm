@@ -195,12 +195,12 @@ def test_every_line_of_the_self_checks_has_the_words_of_the_page():
     assert not raw, f"write these lines in static/app/remedies.js under checks: {raw}"
 
 
-#: Reasons the page shows as they are: a build of one's own from the terminal (--from, --url), and
-#: what only a damaged package of the system or a repair of localm's own files says.
-RAW_REASONS = re.compile(r"provisioning lock at|ar archive|data.tar member|libgomp|: could not read|the GPU check could not run"
-                         r"|libraries wheel|kernel wheel|^\S* does not contain|contains no kernel files|PyPI Linux wheel|pins vulkan CUDA")
+#: Reasons without words of their own. They stand behind the sentence "That did not work" or inside
+#: another reason; none of them is something a person can put right.
+RAW_REASONS = re.compile(r"the GPU check could not run|libraries wheel|kernel wheel|^\S* does not contain|contains no kernel files"
+                         r"|PyPI Linux wheel|pins vulkan CUDA")
 REASON_FILES = ("setup_llama/assets.py", "setup_llama/cuda.py", "setup_llama/download.py", "setup_llama/hip_libraries.py",
-                "setup_llama/native_deps.py", "setup_llama/pins.py", "setup_llama/provision.py", "setup_llama/runtime_dir.py",
+                "setup_llama/pins.py", "setup_llama/provision.py", "setup_llama/runtime_dir.py",
                 "media/managed_comfy_update.py")
 
 
@@ -210,7 +210,7 @@ def test_every_reason_of_a_failed_installation_has_the_words_of_the_page():
         for node in ast.walk(ast.parse((ROOT / "localm" / name).read_text(encoding="utf-8"))):
             if not (isinstance(node, ast.Raise) and isinstance(node.exc, ast.Call) and node.exc.args):
                 continue
-            versions = [v for v in (text_of(node.exc.args[0], s) for s in (*SAMPLES, "12")) if v and v.strip(" 12")]
+            versions = [v for v in (text_of(node.exc.args[0], s) for s in (*SAMPLES, "12", "[Errno 13] x")) if v and v.strip(" 12")]
             if versions and " " in versions[0].strip():
                 seen += 1
                 if not RAW_REASONS.search(versions[0]) and not any(p.search(swapped(v)) for v in versions for _, p in REASONS):
@@ -221,7 +221,7 @@ def test_every_reason_of_a_failed_installation_has_the_words_of_the_page():
 
 @pytest.mark.parametrize("lang", sorted(CATALOGS))
 def test_every_remedy_has_its_words(lang):
-    keys = {r["to"] for r in REMEDIES["list"] if r["to"]} | {"remedy.packagesElsewhere", "loadNotice.askOwner"}
+    keys = {r["to"] for r in REMEDIES["list"] if r["to"]} | {"remedy.packagesElsewhere", "loadNotice.askOwner", "why.other"}
     keys |= {start["to"] for start in REMEDIES["starts"] + REMEDIES["checks"] + REMEDIES["reasons"]}
     keys |= {"settings.field." + re.sub(r"_(\w)", lambda m: m.group(1).upper(), r["key"]) + ".label"
              for r in REMEDIES["list"] + REMEDIES["starts"] if "key" in r}

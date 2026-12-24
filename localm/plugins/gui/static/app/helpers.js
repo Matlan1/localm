@@ -2102,7 +2102,8 @@ export async function readSSE(response, onData, onAnyFrame) {
   }
 }
 
-/** Stream a background job's events. onLine gets text lines; the optional
+/** Stream a background job's events. onLine gets text lines, and as its
+ *  second value each line as the server wrote it; the optional
  *  onProgress gets {downloaded,total,pct,phase} events and the optional
  *  onFrame gets live-preview frames ({data, mime, step, steps}). Resolves with
  *  end. */
@@ -2221,7 +2222,7 @@ export async function streamJob(jobId, onLine, onProgress, onFrame, onEvent) {
           if (missed > 0 && onLine) onLine(t("jobLog.missed", { count: missed }));
           lastSeq = Math.max(lastSeq, ev.seq);
         }
-        if (ev.type === "line" && onLine) onLine(pageText(ev.text));
+        if (ev.type === "line" && onLine) onLine(pageText(ev.text), ev.text);
         if (ev.type === "progress" && onProgress) onProgress(ev);
         if (ev.type !== "line" && ev.type !== "progress" && ev.type !== "end" && onEvent) onEvent(ev);
         if (ev.type === "end") endEvent = ev;
@@ -2273,7 +2274,7 @@ export function createJobPreview(mountId) {
   };
 }
 
-/** Add *line* of a job's output to *tail*, its last six lines, which stand as the reason when
+/** Add *line* of a job's output, as the server wrote it, to *tail*, its last six lines, which stand as the reason when
  *  the job fails. Left out: blank lines and the records of localm's own log. */
 export function keepReason(tail, line) {
   if (!line || !line.trim() || /^(?:DEBUG|INFO|WARNING|ERROR|CRITICAL)\s+localm\b/.test(line)) return;

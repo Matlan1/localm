@@ -370,7 +370,8 @@ export const REMEDIES = {
     { "to": "why.notInstalled", "says": [
       "Provisioning {backend} failed",
       "{backend} provisioning failed",
-      "{tag} could not be provisioned"] },
+      "{tag} could not be provisioned",
+      "Runtime wheel install failed"] },
     { "to": "why.notWorking", "says": [
       "'{backend}' was provisioned but did not load",
       "'{backend}' was provisioned but the native library did not load",
@@ -408,15 +409,12 @@ export const REMEDIES = {
       "Another setup-llama run is already provisioning the runtime. Wait for it to finish, then try again"] },
     { "to": "why.leftLock", "says": [
       "A provisioning lock exists at {path} but its owner could not be read. If no setup-llama run is in progress, remove that folder and try again"] },
-    { "to": "why.wheel", "says": [
-      "Runtime wheel install failed"] },
     { "to": "why.downloadFailed", "says": [
       "Download failed"] },
     { "to": "why.refused", "says": [
       "Refusing to install"] },
-    { "to": "why.tooSmall", "says": [
-      "download is too small ({count} bytes < {count} minimum)"] },
     { "to": "why.damaged", "says": [
+      "download is too small ({count} bytes < {count} minimum)",
       "download is not a valid zip or tar archive",
       "could not stat downloaded file"] },
     { "to": "why.wrongFile", "says": [
@@ -452,6 +450,10 @@ export const REMEDIES = {
       "Use --backend hip, which serves this chip (setup fetches the ROCm libraries it needs), or --backend vulkan"] },
     { "to": "why.vulkan", "says": [
       "Use --backend vulkan, which runs on any AMD GPU"] },
+    { "to": "why.lockFolder", "says": [
+      "Could not take the provisioning lock at {path}: [{any}"] },
+    { "to": "why.noAmdLibraries", "says": [
+      "Warning: the AMD ROCm libraries the hip build needs were not added ({why}). It does not load without them"] },
     { "to": "why.comfyNotUpdated", "says": [
       "Could not update ComfyUI to {any}",
       "Could not prepare the update",
@@ -653,6 +655,7 @@ const _patterns = (list) => list.flatMap((remedy) =>
 const _PATTERNS = [..._patterns(REMEDIES.list), ..._patterns(REMEDIES.starts)];
 const _CHECKS = _patterns(REMEDIES.checks);
 const _REASONS = _patterns(REMEDIES.reasons);
+const _KNOWN = [..._patterns(REMEDIES.starts), ..._REASONS];
 
 const _camel = (key) => key.replace(/_(\w)/g, (_whole, c) => c.toUpperCase());
 
@@ -701,9 +704,11 @@ function _swap(text, patterns) {
   return out;
 }
 
-/** The last *lines* of a failed installation of the runtime or of ComfyUI as one text, in the
- *  page's language. What comes from outside (Windows, GitHub, pip) stays as it is. */
+/** The last *lines* of a failed installation of the runtime or of ComfyUI, as the server wrote
+ *  them, as one text in the page's language. What comes from outside (Windows, GitHub, pip) stays
+ *  as it is; a sentence of the page stands before a text that has no words here at all. */
 export function reasonText(lines) {
-  return lines.map((line) => _swap(pageText(line), _REASONS).trim()).filter(Boolean)
+  const text = lines.map((line) => _swap(pageText(line), _REASONS).trim()).filter(Boolean)
     .map((said) => (/[.!?:]$/.test(said) ? said : `${said}.`)).join(" ");
+  return !text || lines.some((line) => _swap(line, _KNOWN) !== line) ? text : t("why.other", { any: text });
 }

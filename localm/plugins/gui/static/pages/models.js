@@ -3634,11 +3634,11 @@ export async function runtimeProvision(backend, tag, rollback) {
     return;
   }
   const tail = [];
-  const end = await streamJob(jobId, (line) => {
+  const end = await streamJob(jobId, (line, raw) => {
     if (log) { log.textContent += line + "\n"; log.scrollTop = log.scrollHeight; }
     // A short tail, not just the last line: setup-llama's failure messages wrap
     // across several printed lines.
-    keepReason(tail, line);
+    keepReason(tail, raw);
   });
   const ok = !!(end && end.status === "done");
   if (out) {

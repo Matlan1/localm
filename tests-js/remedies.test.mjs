@@ -92,6 +92,8 @@ for (const lang of Object.keys(LANGS)) {
         assert.ok(said.endsWith(": pip exited 1. [WinError 5] x."), said);
       }
     }
+    assert.equal(p.reasonText(["pip exited 1"]), p.t("why.other", { any: "pip exited 1." }));
+    assert.equal(p.reasonText([]), "");
   });
 }
 
