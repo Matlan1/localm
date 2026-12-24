@@ -10,6 +10,7 @@ import { applyI18n, onLanguageReload, t, tn } from "./i18n.js";
 import { interruptedCount, loadInterrupted, onInterruptedChange, renderInterrupted } from "./interrupted-pulls.js";
 import { refreshPerfEstimate } from "./settings-perf.js";
 import { pageText } from "./remedies.js";
+import { onSetupCard, pollSetupCard, setupCardKey, setupCardNode } from "./setup-card.js";
 
 export const modelSelect = $("model-select");
 export const sidebarUnloadBtn = $("sidebar-unload-btn");
@@ -282,6 +283,7 @@ export function startHwStats(intervalMs = 2500) {
   pollHwStats();
   pollActivity();   // ADR-0008 U4: folded into this existing poll, not a new timer
   pollLoadNotices();
+  pollSetupCard();
   loadInterrupted();
   _liveWanted = typeof document === "undefined" || !document.hidden;
   _liveBackoffMs = LIVE_BACKOFF_MIN_MS;
@@ -292,7 +294,8 @@ export function startHwStats(intervalMs = 2500) {
       _closeLive();
       return;
     }
-    pollHwStats(); pollActivity(); pollLoadNotices();   // refresh promptly on tab focus
+    // refresh promptly on tab focus
+    pollHwStats(); pollActivity(); pollLoadNotices(); pollSetupCard();
     if (!_liveWanted) {
       _liveWanted = true;
       _liveBackoffMs = LIVE_BACKOFF_MIN_MS;
@@ -458,21 +461,24 @@ export async function toastLoadFailure(model, key, e) {
 // container id -> JSON of the notices drawn into it
 const _drawnNotices = new Map();
 
-/** Draw the notices that were not dismissed into the chat view and the Models page.
+/** Draw the graphics card's setup and the notices that were not dismissed into the chat
+ *  view and the Models page.
  *  A container whose notices did not change is left as it is, so focus stays on a
  *  card's button and a screen reader does not announce the card again. */
 export function renderLoadNotices() {
   const shown = _loadNotices.filter((n) => _dismissedNotices.get(n.model) !== n.at);
-  const key = JSON.stringify(shown);
+  const setup = setupCardNode();
+  const key = setupCardKey() + JSON.stringify(shown);
   for (const id of ["chat-load-notice", "models-load-notice"]) {
     const box = $(id);
     if (!box) continue;
     if (_drawnNotices.get(id) === key && box.isConnected) continue;
     _drawnNotices.set(id, key);
-    box.replaceChildren(...shown.map(loadNoticeCard));
-    box.hidden = shown.length === 0;
+    box.replaceChildren(...[setupCardNode()].filter(Boolean), ...shown.map(loadNoticeCard));
+    box.hidden = !setup && shown.length === 0;
   }
 }
+onSetupCard(renderLoadNotices);
 
 // --------------------------------------------------------------------------- //
 //  ADR-0008 U4: cross-session/cross-tab activity. A persistent status-bar     //

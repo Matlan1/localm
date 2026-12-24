@@ -432,12 +432,12 @@ def _privacy_env(_privacy: bool) -> dict | None:
 DEFAULT_SHELL_TIMEOUT_S = 30
 
 
-def _idle_cut_message(what: str, idle_s: int) -> str:
+def _idle_cut_message(what: str, idle_s: int, way_out: str = "") -> str:
     """The result text of a test run stopped for printing nothing and using no CPU for *idle_s* seconds."""
     return (f"{what} timed out: no output for {idle_s}s. This is a limit of the tool, "
             "not a test failure: the run did not finish and says nothing about your "
             "change. localm stops a test run only when it prints nothing and uses no CPU for that long; "
-            "run a smaller selection, or pass timeout=N to set a wall-clock limit.")
+            f"run a smaller selection{way_out}.")
 
 
 def tool_run_shell(
@@ -487,7 +487,7 @@ def tool_run_shell(
     if result.timed_out:
         if result.idle_timed_out:
             return ToolResult.error(
-                f"{_idle_cut_message('Command', idle or TEST_IDLE_TIMEOUT_S)}{_partial_on_timeout(result)}")
+                f"{_idle_cut_message('Command', idle or TEST_IDLE_TIMEOUT_S, ', or pass timeout=N to set a wall-clock limit')}{_partial_on_timeout(result)}")
         hint = (" (the default limit for a command; pass timeout=N for more)"
                 if defaulted else "")
         return ToolResult.error(

@@ -34,8 +34,9 @@ from . import cut_writes
 from .execution import _test_key, denied_test
 from .. import project_checks
 from .. import run_baseline as _run_baseline
+from ..hooks import Objections
 from ..session_tests import is_code
-from ..run_end import FINISHED, Facts, RunEnd, decide, no_run_order, order_after
+from ..run_end import FINISHED, Facts, RunEnd, Said, changed_after_failing, decide, no_run_order, order_after, reason
 from .constants import (
     _ACTION_VERBS, _IMPERATIVE_LEADS, _IMPERATIVE_ONLY_VERBS, _MAX_NOCALL_ESCALATIONS, _MAX_TOOL_REPAIRS,
     _NON_FILE_SUFFIXES, _STATEMENT_LINKS, _STATEMENT_PARTICIPLES, _STATEMENT_PREDICATES,
@@ -64,7 +65,8 @@ _SPLIT_ADVICE = ("To change an existing file, use edit_file on the parts that ch
                  "For a new long file, write the first part with write_file, then add "
                  "each next part with edit_file.")
 
-_RE_CLAUSE_SPLIT = re.compile(r"[,!?:;\n]+|\.+(?=\s|$)")
+# The look-behind keeps a long row of dots linear. See test_reading_a_long_request_stays_fast.
+_RE_CLAUSE_SPLIT = re.compile(r"[,!?:;\n]+|(?<!\.)\.+(?=\s|$)")
 _RE_WORD = re.compile(r"[a-z']+")
 _RE_POLITE_VERB = re.compile(
     r"\b(?:(?:can|could|would|will)\s+you(?:\s+mind)?"
@@ -83,6 +85,25 @@ _RE_ORDER_WORD = re.compile(r"[a-z][a-z_]*")
 _RE_ORDER_SPLIT = re.compile(r"[,!?:;\n]|\.(?=\s|$)|\b(?:and|then)\b")
 _RE_BETWEEN = re.compile(r"\bbetween (?:the )?[`'\"]?([a-z][a-z_]*)[`'\"]? and (?=(?:the )?[`'\"]?([a-z][a-z_]*))")
 _RE_DO_IT = re.compile(r"(?<!to )(?<!you )(?<!i )\b(?:go ahead|do (?:it|so|that|this))\b")
+# An order to run a named thing as the last words of a request, and the two openings
+# it may stand behind although the request does not open with its verb.
+_RUN_ORDER = (r"(?:please\s+)?(?:run|rerun|execute)\s+"
+              r"(?:(?:it|them|this|that)|(?:the|my|our|all|these|this|that)(?:\s+[\w./-]+){1,3}"
+              r"|`?[\w./-]*\w\.\w+`?|`?(?:pytest|tests)`?)"
+              r"(?:\s+(?:now|too|also|afterwards|again|please|yourself|for\s+me))*\s*[.!]*")
+_RE_RUN_AFTER_EXPLAIN = re.compile(
+    r"(?:please\s+)?(?:explain|tell\s+me|clarify)\b(?P<asked>[^\n:?`\"'\u201c\u201d]*?)"
+    r"(?:[,;]|\.\s|\b(?:and|then)\b)\s*(?:(?:and|then|also|after\s+that|afterwards)\b,?\s*)*" + _RUN_ORDER,
+    re.IGNORECASE)
+_RE_DO_RUN = re.compile(
+    r"(?:(?:when|once|after)\s+(?:you(?:'re|\s+are|\s+have)\s+)?(?:done|finished|ready)\s*,?\s*(?:then\s+)?"
+    r"|(?:please\s+)?do\s+)" + _RUN_ORDER, re.IGNORECASE)
+# What makes the part before the order speak about a run, a rule or a condition, or
+# makes the order the last item of a list ("the steps, build and run it").
+_RE_SPOKEN_ABOUT = re.compile(
+    r"[,;]|\b(?:and|then|how|whether|if|when|before|after|without|so|that|which|who|should|would|could|must|can|will|may|might"
+    r"|never|not|says?|means?|meant|wants?|between|to\s+(?!me\b))\b|n't\b", re.IGNORECASE)
+_MAX_RUN_REQUEST = 400
 # A tag this harness puts at the start of its own re-prompts.
 _RE_HARNESS_TAG = re.compile(
     r"\s*\[(?:no tool call|nothing written|code not written|tool-call format"
@@ -149,6 +170,20 @@ def _is_question(text: str) -> bool:
     return bool(words) and words[0] in _QUESTION_OPENERS
 
 
+def _orders_a_run_at_the_end(text: str) -> bool:
+    """True for a request of at most ``_MAX_RUN_REQUEST`` characters that is, as a
+    whole, "do run ...", "when done run ..." or "explain ... and run ...", with what is
+    to be run as its last words. False when a quote, code, a colon or a second line
+    stands before the order, or something of ``_RE_SPOKEN_ABOUT``."""
+    text = text.strip()
+    if len(text) > _MAX_RUN_REQUEST:
+        return False
+    if _RE_DO_RUN.fullmatch(text):
+        return True
+    found = _RE_RUN_AFTER_EXPLAIN.fullmatch(text)
+    return found is not None and not _RE_SPOKEN_ABOUT.search(found["asked"])
+
+
 def _is_action_verb(word: str) -> bool:
     return word in _ACTION_VERBS or word in _IMPERATIVE_ONLY_VERBS
 
@@ -177,7 +212,8 @@ def demands_action(text: str) -> bool:
     fails with a 500") is not an imperative. A text that is a question
     (ends with a question mark or opens with an interrogative) demands an action
     only through such a request prefix, so "search fails with a 500, why?" does
-    not.
+    not, or when it ends in an order to run something ("explain it and run it",
+    :func:`_orders_a_run_at_the_end`).
 
     Pure and module-level, so it can be tested directly on request strings."""
     lowered = (text or "").lower()
@@ -189,6 +225,8 @@ def demands_action(text: str) -> bool:
                 word.endswith("ing") and (_is_action_verb(word[:-3])
                                           or _is_action_verb(word[:-3] + "e"))):
             return True
+    if _orders_a_run_at_the_end(text):
+        return True
     if _is_question(text):
         return False
     for clause in _RE_CLAUSE_SPLIT.split(lowered):
@@ -1200,6 +1238,8 @@ class _LoopMixin:
         self._files_at_task_start = {f["path"]: f["writes"]
                                      for f in self._written_files(keep_gone=True)}
         self._refused_tests = {}
+        self._review_partial = ""          # what the newest review did not read
+        self._hook_objections = Objections(self.cwd)
         self._session_tests.reset()
 
     @in_payers_environment
@@ -3354,7 +3394,7 @@ class _LoopMixin:
 
     def _settle_end(self, text: str, st) -> str:
         """Decide how the run ended (``run_end.decide``), once, and return *text*
-        with the notes that say so. A second call returns *text* as it is."""
+        with the notes that say so and what is still open. A second call returns *text* as it is."""
         if self._run_end is None:
             self._run_end = decide(self._run_facts(st))
             self._last_run_ok = self._run_end.ok
@@ -3362,7 +3402,8 @@ class _LoopMixin:
             if notes and not self._run_end.ok:
                 self._emit("info", text=notes.strip())
                 self._audit.notice("run_end", notes.strip())
-            text += notes
+            left = [self._review_partial, *self._hook_objections.still_open()]
+            text += notes + "".join(f"\n\n[{line}]" for line in left if line)
         return text
 
     def goal_met(self) -> None:
@@ -3379,7 +3420,8 @@ class _LoopMixin:
         old = self._run_end or RunEnd(FINISHED, Facts())
         if self._user_stopped:
             return response
-        self._run_end = decide(Facts(red=old.facts.red or (said,)) if tests else Facts(broke_off=said))
+        red = Said(said, tests=[said], old=False, stale=False)
+        self._run_end = decide(Facts(red=old.facts.red or (red,)) if tests else Facts(broke_off=said))
         self._last_run_ok = self._run_end.ok
         if old.notes():
             response = response.replace(old.notes(), "")
@@ -3398,51 +3440,55 @@ class _LoopMixin:
             and not (denied_test(name, key, self.cwd) and (changed or st.possible_write)))
         for run in tests.open_reds():
             said, tested = run.label(), run.names or run.failing
-            if tested and tested <= tests.failed_before and any(map(is_code, changed)):
+            old = bool(tested and tested <= tests.failed_before and any(map(is_code, changed)))
+            stale = bool(tests.moved(run.ended))
+            if old:
                 said += " (was already failing before this task)"
-            if tests.moved(run.ended):
+            if stale:
                 said += (", last seen failing in an earlier run" if run.ended is None
                          else ", last seen failing before the last change")
                 said += f"; not run again: {run.why}" if run.why else ""
             elif attempts := getattr(st, "fix_attempts", 0):
                 said += f", after {attempts} attempt{'s' if attempts != 1 else ''} to fix it"
-            red.append(said)
+            red.append(Said(said, tests=sorted(run.names) or [run.label()], old=old, stale=stale))
         passed = tests.passes()
         return Facts(self._broke_off, self._user_stopped, ", ".join(denied),
                      tuple(dict.fromkeys(red)),
-                     ", ".join(sorted(tests.deleted() - set(self.created_and_deleted_files()))),
+                     tuple(sorted(tests.deleted() - set(self.created_and_deleted_files()))),
                      cut_short(tests.last_run),
                      getattr(st, "change_owed", False) and self._change_still_owed(
                          self._last_user_request or "", st),
-                     passed, "" if passed else self._why_not_tested(changed))
+                     passed, "" if passed else self._why_not_tested(changed),
+                     tuple(f for f in tests.weakened() if (self.cwd / f).is_file()))
 
     def _why_not_tested(self, changed: list[str]) -> str:
         """Why the tests are not known to pass, "" when none of the *changed* files
         is code or the session's check passed and is no test run."""
         tests = self._session_tests
         if not any(map(is_code, changed)):
-            return ""
+            known = self._verify_unproven or (reason("order", self._no_run_order) if self._no_run_order
+                                              else reason("checks") if self._checks_refused else "")
+            return known if self._last_verify_state == "inconclusive" else ""
         if self._no_run_order:
-            return f'your task says "{self._no_run_order}"'
+            return reason("order", self._no_run_order)
         last = tests.last_run[0] if tests.last_run else ""
         if not last and self._last_verify_state == "passed" and not self._verify_unproven:
             return ""
         if not last and (self._root_agent()._refused_tests or any(
                 denied_test(name, key, self.cwd) for name, key, _r in self._denied_unconfirmed)):
-            return "running tests was not allowed"
+            return reason("denied")
         if not last and self._checks_refused:
-            return "running the project's checks was not allowed"
+            return reason("checks")
         if last and not tests.whole:
-            return "the folder is too large to see whether a file changed since the last test run"
+            return reason("large")
         later = tests.moved(tests.last_began, code=True) if last == "passed" else []
         if later == ["?"]:
-            return "it is not known whether a file changed since the last test run began"
+            return reason("unknown change")
         return (self._verify_unproven or self._tests_not_begun
-                or ("the result of the last test run could not be read" if last == "unknown" else "")
-                or (f"{', '.join(later[:3])} changed after the last test run began" if later else "")
-                or (f"no test found for {', '.join(tests.uncovered[:3])}" if tests.uncovered else "")
-                or (f"the last test run is not known to cover {', '.join(tests.unproven[:3])}" if last else "")
-                or "no test ran after the last change")
+                or (reason("unread") if last == "unknown" else "")
+                or (reason("changed", *later) if later else "")
+                or (reason("uncovered", *tests.uncovered) if tests.uncovered else "")
+                or (reason("partial", *tests.unproven) if last else "") or reason("late"))
 
     def _repeat_test_run(self, run, interactive: bool) -> None:
         """Run the test run *run* again as the tool call it was, through the gate of
@@ -3562,8 +3608,8 @@ class _LoopMixin:
         if tests.uncovered:
             parts.append("no test found for: " + ", ".join(tests.uncovered))
         for rel, removed in tests.weakened().items():
-            shown = "; ".join(removed[:3])
-            parts.append(f"{rel} was weakened after it failed: {shown}")
+            gone = "" if (self.cwd / rel).is_file() else f"{rel} failed and is no longer there"
+            parts.append(f"{gone or changed_after_failing([rel])}: {'; '.join(removed[:3])}")
         return parts
 
     def untested_files(self) -> list[str]:
@@ -3711,6 +3757,7 @@ class _LoopMixin:
             self._emit("info", text=warning)
             self._audit.notice("review_failed", warning)
         partial = self._reviewer.partial_warning(result)
+        self._review_partial = partial
         if partial:
             print_warning(partial)
             self._emit("info", text=partial)
@@ -3778,10 +3825,11 @@ class _LoopMixin:
             return self._finish_answer(response, interactive, st)
         code, output = outcome
         self._verify_unproven = ""
-        tests = self._note_check_run(cmd, outcome, began)
         # Whether the command STARTED is carried on the outcome, never inferred
         # from the exit code.
         did_not_start = _verify.launch_failed(outcome)
+        inconclusive = _verify.is_inconclusive(cmd, code, did_not_start)
+        tests = not inconclusive and self._note_check_run(cmd, outcome, began)
 
         if code == 0:
             # Passing is not terminal: anything written after this point is
@@ -3801,7 +3849,8 @@ class _LoopMixin:
                 print_success(f"Verification passed: `{label}` exited 0.")
             return None
 
-        if _verify.is_inconclusive(cmd, code, did_not_start):
+        if inconclusive:
+            self._verify_unproven = reason("command" if did_not_start else "none")
             # Not a pass and not a fixable failure: the check either could not
             # start or collected nothing, so settle instead of retrying, state
             # that nothing was verified, and record the third state.
@@ -3913,7 +3962,7 @@ class _LoopMixin:
             self._last_test_run = {"state": "failed", "detail": why}
             self._last_test_run_at = time.time()
             self._session_tests.record("run_shell", {"command": label}, self._last_test_run, "")
-        self._verify_unproven = f"`{label}` exited 0, but {said}"
+        self._verify_unproven = why if isinstance(why, Said) else reason("proved nothing", f"`{label}` exited 0, but {said}")
         self._checked_untested |= self._unverified_writes
         self._unverified_writes.clear()
         self._emit("info", text=f"verification: {self._verify_unproven}")

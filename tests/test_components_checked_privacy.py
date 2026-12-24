@@ -104,7 +104,8 @@ def test_a_mode_flag_reaches_the_start_up_check(install, plan_calls, monkeypatch
     from localm import updater, updater_runtime
     from localm.cli._core import main
     for name in ("LOCALM_MODE", "LOCALM_UPDATE_STEPS_DONE", "LOCALM_RESTART_IN_PROGRESS"):
-        monkeypatch.delenv(name, raising=False)
+        monkeypatch.setenv(name, "")
+        monkeypatch.delenv(name)
     config.update_config(lambda c: c.update(mode="log"))
     monkeypatch.setattr(updater, "repo_root", lambda: install)
     monkeypatch.setattr(updater_runtime, "read_pending", lambda: None)

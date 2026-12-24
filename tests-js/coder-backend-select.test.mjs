@@ -96,7 +96,7 @@ test("in privacy mode the hint says it will be refused, and names the setting", 
     "privacy is the default, which is exactly why this warning has to exist");
   const hint = pick(win, "openai");
   assert.match(hint.textContent, /refuse/, "says what will happen");
-  assert.match(hint.textContent, /log or\s+full/,
+  assert.match(hint.textContent, /"Keep a log" or "Keep everything"/,
     "and what to change - a dead-end warning is worse than none");
 });
 

@@ -651,9 +651,9 @@ class TestGroundingFooter:
                           side_effect=lambda *a, **k: next(responses)):
             result = agent.run_task("write app.py")
         assert result == (
-            "Done.\n\n[not tested: no test ran after the last change]"
+            "Done.\n\n[not tested: the test command could not run as written]"
             "\n\n[session record: 1 file(s) changed: app.py; 1 file(s) created: app.py; "
-            "verify: inconclusive]")
+            "not tested since they were last changed: app.py; verify: inconclusive]")
         assert agent._last_verify_state == "inconclusive"
 
     def test_a_failed_verify_still_gets_the_footer(self, tmp_path):
