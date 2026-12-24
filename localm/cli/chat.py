@@ -9,6 +9,7 @@ from typing import NoReturn, Optional
 import click
 from rich.panel import Panel
 
+from .. import card_fit
 from ..config import load_config
 from ..model_manager.registry import get_operator_model_info
 from ..console import show_url
@@ -556,6 +557,8 @@ def run(model, prompt, system, max_tokens, temperature, sampler_specs, ctx, gpu_
     if mode:
         os.environ[MODE_ENV_VAR] = mode.lower()
     _held.sweep_leftovers()
+    click.get_current_context().call_on_close(card_fit.look(
+        lambda text: err_console.print(text, style="yellow", markup=False)))
     session_mode = effective_mode("chat")
     if session_mode == SessionMode.PRIVACY:
         from ..readline_privacy import suppress_readline_history
@@ -1209,6 +1212,7 @@ def _interactive(engine, system_prompt: Optional[str], gen_opts: dict,
         img_hint = f" [dim][{len(pending_images)} image(s) queued][/dim]" if pending_images else ""
         if pending_audio:
             img_hint += f" [dim][{len(pending_audio)} audio clip(s) queued][/dim]"
+        card_fit.say_found()
         try:
             user_input = console.input(f"\n[bold green]You[/bold green]{img_hint}: ").strip()
         except (KeyboardInterrupt, EOFError):

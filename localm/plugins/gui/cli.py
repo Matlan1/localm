@@ -14,7 +14,7 @@ from pathlib import Path
 
 import click
 
-from localm import procs
+from localm import card_fit, procs
 from localm.netlisten import is_wildcard_host
 
 
@@ -1239,6 +1239,24 @@ def _start_preload(console, engine) -> None:
     threading.Thread(target=_preload, daemon=True, name="preload").start()
 
 
+def _say_unused_card(console, self_host: str, port: int, stopped: threading.Event) -> None:
+    """Once ``(self_host, port)`` accepts a connection, say on *console* and in the log
+    that a graphics card of this PC is not used (``card_fit.notice``), from a daemon thread
+    that ends when the server is *stopped* before that."""
+    import socket
+
+    def look() -> None:
+        while not stopped.wait(0.25):
+            try:
+                socket.create_connection((self_host, port), 0.5).close()
+            except OSError:
+                continue
+            for line in card_fit.notice():
+                console.print(line, style="yellow", markup=False)
+            return
+    threading.Thread(target=look, daemon=True, name="card-fit").start()
+
+
 def _open_when_ready(url: str, self_host: str, port: int, timeout: float = 20.0) -> None:
     """Open *url* in a browser tab once ``(self_host, port)`` accepts a TCP
     connection, polling every 0.25 s, or after *timeout* seconds regardless. A
@@ -1693,6 +1711,7 @@ def main(model, host, port, ctx, gpu_layers, no_browser, no_model, pull_spec, de
 
     # Server start; everything above is released once serving ends.
     server_stopped = threading.Event()
+    _say_unused_card(console, plan.self_host, plan.port, server_stopped)
     release = functools.partial(_release_after_serving, app_face, mdns_advertiser,
                                 server_stopped)
     serve = functools.partial(_serve_then_release, app, plan, api_mode=api_mode,

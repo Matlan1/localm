@@ -15,6 +15,7 @@ localm mcp [opts]                # MCP stdio server (mcp plugin)
 localm doctor                    # check Python, llama.dll, GPU driver, VRAM, packages
 localm info                      # paths + current config
 localm setup-llama [opts]        # provision native llama.cpp binaries
+localm setup-card [opts]         # after a change of the graphics card: set localm up for the new one
 localm setup-music [opts]        # install native music generation (ACE-Step 1.5 through KoboldCpp)
 localm setup-sdcpp [opts]        # install the native image runtime (stable-diffusion.cpp)
 localm setup-browser [opts]      # download Chromium for the automated browser
@@ -1593,6 +1594,7 @@ localm setup-llama --tag b10355          # install and pin an exact llama.cpp re
 localm setup-llama --rollback            # back to the previous llama.cpp build
 localm setup-llama --force -y            # re-provision even if present; -y accepts the recommended action at every prompt
 localm setup-llama --backend cuda --cuda-line cuda-12   # Linux: CUDA runtime without a GPU, for building images
+localm setup-card                        # after a change of the graphics card: shows what does not use it, asks, and sets it up (--yes: without asking; --later: not now)
 localm setup-sdcpp                       # install the native image runtime (stable-diffusion.cpp), auto-picking the build
 localm setup-sdcpp --backend vulkan      # or cpu / cuda (Windows) / rocm / metal
 localm setup-sdcpp --status              # which builds are installed, and their devices (--force reinstalls)

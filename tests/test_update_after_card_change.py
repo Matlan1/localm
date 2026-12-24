@@ -134,7 +134,7 @@ def test_an_update_does_not_move_to_the_graphics_of_the_processor_beside_a_card(
     _provision(inst, "amd-rocm", "b1355-cpu-b11908")
     pc(RTX, RYZEN, archs=["gfx1036"])
     assert updater_runtime.plan(staged, inst, updating=True)["backend"] == "cuda"
-    assert updater_runtime.plan(staged, inst)["backend"] == "hip"
+    assert not updater_runtime.plan(staged, inst)["reprovision"]
     pc(RYZEN, archs=["gfx1036"])
     assert updater_runtime.plan(staged, inst, updating=True)["backend"] == "hip"
 
@@ -340,6 +340,9 @@ AGAIN = "--reinstall-package=torch --reinstall-package=torchvision"
     ("cuda", [RTX], [(12, 0)], "cu132", False),
     ("cuda", [RTX], [(8, 9)], "cu126", False),
     ("cuda", [RTX], [(8, 9)], "cu130", False),
+    ("cuda", [RTX], [(6, 1)], "cu130", True),
+    ("cuda", [RTX], [(6, 1), (8, 9)], "cu130", False),
+    ("cuda", [RTX], [], "cu130", False),
     ("cuda", [RTX], [(8, 9)], "", False),
     ("cuda", [RTX], [(8, 9)], None, False),
 ])

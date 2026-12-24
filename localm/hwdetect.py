@@ -346,8 +346,8 @@ def separate_card_vendors(det: Detection) -> list:
     not only graphics inside the processor. An adapter without a name counts for NVIDIA,
     and for AMD when the driver reports its chip."""
     cards = {label_vendor(n) for n in det.gpu_labels if not in_processor(n)}
-    if amd_card_is_discrete(det):
-        cards.add("amd")
+    if det.gpu_archs or amd_card_is_discrete(det):
+        (cards.add if amd_card_is_discrete(det) else cards.discard)("amd")
     return [v for v in named_vendors(det) if v in cards or v == "nvidia"]
 
 
@@ -356,7 +356,7 @@ def separate_card_vendors(det: Detection) -> list:
 # graphics inside a processor whose name carries no marker of AMD_ROCM_FAMILIES.
 _INTEL_CARD = re.compile(r"\barc\b.*\b(?!b3[79]0\b)[ab]\d{2,3}m?\b|\bxe max\b")
 _AMD_IN_PROCESSOR = re.compile(r"\bvega (?:\d|1[01])\b|\bvega (?:mobile )?series\b"
-                               r"|\bradeon(?: r[2-7])? graphics\b")
+                               r"|\bradeon(?: r[2-7](?:/r\d)*)? graphics\b")
 
 
 def in_processor(label: str) -> bool:
@@ -1121,6 +1121,25 @@ def installed_torch(venv: Optional[Path] = None) -> dict:
 # The maker of the cards the PyTorch builds with a label of these letters run on.
 _TORCH_MAKERS = {"cu": "nvidia", "rocm": "amd", "xpu": "intel"}
 _CUDA_BLACKWELL_FIRST_LINE = 128
+# The oldest compute capability the CUDA 13 builds have code for.
+_TURING = (7, 5)
+
+
+def torch_maker(version: str, cards: list) -> str:
+    """The maker the PyTorch *version* ("2.11.0+rocm7.13.0") was made for when none of the
+    makers *cards* is it, else ""."""
+    label = version.partition("+")[2]
+    maker = next((m for k, m in _TORCH_MAKERS.items() if label.startswith(k)), "")
+    return maker if maker and maker not in cards else ""
+
+
+def cuda_line_unfit(have: int, wanted: int) -> bool:
+    """Whether a PyTorch of the CUDA line *have* (126 for cu126) has no code for the cards
+    of this machine, whose line is *wanted*."""
+    if have < _CUDA_BLACKWELL_FIRST_LINE <= wanted:
+        return True
+    caps = _cuda_compute_capabilities() if wanted < _CUDA_BLACKWELL_FIRST_LINE <= have else []
+    return bool(caps) and max(caps) < _TURING
 
 
 def _torch_line_args(line: str, installed: Optional[dict], backend: str,
@@ -1132,7 +1151,8 @@ def _torch_line_args(line: str, installed: Optional[dict], backend: str,
     cards of this machine is named for replacement:
       * a build for a maker without a card here; graphics inside the processor count as
         one only when there is no separate card
-      * a CUDA line older than cu128 where the Blackwell line is wanted
+      * a CUDA line older than cu128 where the Blackwell line is wanted, or a newer one
+        when every card is from before Turing
       * the processor build when *backend* names a maker."""
     have = (installed or {}).get("torch") or ""
     letters = re.sub(r"[^a-z].*", "", have)
@@ -1140,8 +1160,7 @@ def _torch_line_args(line: str, installed: Optional[dict], backend: str,
         other = backend in ("cuda", "sycl", "amd-rocm", "rocm", "hip")
     elif letters == "cu" and line.startswith("cu"):
         digits = re.sub(r"\D", "", have)
-        other = (line == _TORCH_BACKEND["cuda-blackwell"] and digits != ""
-                 and int(digits) < _CUDA_BLACKWELL_FIRST_LINE)
+        other = digits != "" and cuda_line_unfit(int(digits), int(line[2:]))
     else:
         d = det or detect()
         other = (letters in _TORCH_MAKERS and not line.startswith(letters)

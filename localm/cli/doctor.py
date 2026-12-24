@@ -668,6 +668,17 @@ def _check_gpu_verdict(find_binary_dir, lib_healthy: bool, smi_or_torch_gpu: boo
     return False
 
 
+def _check_card_fit() -> None:
+    """Name the parts of localm that leave a graphics card unused, and the command."""
+    from rich.markup import escape
+
+    from localm import card_fit
+    fit = card_fit.misfit(asked=True)
+    if fit is not None:
+        console.print(f"  {_WARN_SYM}  {escape(fit.sentence())}")
+        console.print(f"       [dim]set it up for this card: {card_fit.COMMAND}[/dim]")
+
+
 def _check_adapter_probe() -> None:
     """Say so when the install-time graphics-adapter detection
     (``hwdetect.detect``) could not run, so setup recommends ``vulkan`` without
@@ -1065,6 +1076,7 @@ def doctor(scan_models):
                                     gpu_found or torch_gpu_found, kernels_ok=kernels_ok)
     if not gpu_in_use:
         _check_adapter_probe()
+    _check_card_fit()
     modules = _check_packages()
     _check_hf_backend_usable(modules.get("torch"), modules.get("transformers"))
     _check_plugin_deps()

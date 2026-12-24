@@ -1,0 +1,214 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""``localm setup-card``: set up what does not use the graphics card of this PC."""
+
+import subprocess
+import sys
+
+import click
+
+from ._core import console, main
+
+#: What a runtime for the backend downloads, in GB.
+_RUNTIME_GB = {"cuda": 0.8, "amd-rocm": 0.6, "hip": 0.5, "sycl": 0.2, "vulkan": 0.1}
+_GPU_KEYS = {"main_gpu_index": "Main GPU", "gpu_split_indices": "GPU split",
+             "gpu_split_ratios": "GPU split shares"}
+
+
+@main.command("setup-card")
+@click.option("--yes", "-y", is_flag=True, help="Do it without asking.")
+@click.option("--later", is_flag=True,
+              help="Not now: say nothing more about it until the cards or the parts change.")
+def setup_card(yes: bool, later: bool) -> None:
+    """Set LocaLM up for the graphics card in this PC.
+
+    For after a change of the card: replaces the runtime, PyTorch and the engine for
+    pictures where they were made for other hardware. Shows what it will do and asks.
+    What works is left as it is.
+    """
+    from rich.markup import escape
+
+    from localm import card_fit, hwdetect, runtime_choice
+    from localm.config import DEFAULT_CONFIG, load_config, update_config
+    from localm.setup_llama.cli import _refuse_when_net_off
+    from localm.setup_spec import VC_RUNTIME_ABSENT_EXIT
+    cfg = load_config()
+    det, models = hwdetect.detect(), cfg.get("n_gpu_layers") != 0
+    if not models:
+        console.print("GPU layers is set to 0, so models stay on the processor. Their runtime "
+                      "and PyTorch are left as they are.")
+    fit, pictures = card_fit.misfit(asked=True) if models else None, _picture_engine_is_foreign()
+    torch, comfy = _pytorch_to_replace(fit, det, models)
+    if not (fit or pictures or torch or comfy):
+        if not det.probe_ok:
+            console.print("[red]The graphics cards of this PC could not be read.[/red] "
+                          "'localm doctor' says why.")
+            sys.exit(1)
+        idle = _idle_runtime() if models else ""
+        if not models:
+            console.print("Nothing else to set up.")
+            return
+        if idle:
+            console.print(f"The installed runtime is '{idle}', which does not use your graphics "
+                          "card. If you want it used: localm setup-llama --backend auto --force")
+        else:
+            console.print("[green]Nothing to set up:[/green] no part of LocaLM that it can "
+                          "replace was made for other hardware.")
+        _say_pytorch_that_stays()
+        return
+    name = card_fit._name(det, runtime_choice.main_vendor(det))
+    why = (fit.sentence() if fit else
+           f"The installed PyTorch is not the one for your {name}." if torch or comfy else
+           "The engine for pictures and videos was made for another graphics card.")
+    console.print(f"[yellow]{escape(why)}[/yellow]")
+    if later:
+        if fit:
+            card_fit.not_now(fit)
+        console.print("LocaLM says nothing more about it until the cards or its parts change. "
+                      f"To set it up then: {card_fit.COMMAND}")
+        return
+
+    fit = fit or card_fit.Misfit(name)
+    saved = {k: name for k, name in _GPU_KEYS.items() if cfg.get(k) is not None}
+    console.print(f"This sets LocaLM up for your {escape(fit.card)}:")
+    if fit.made_for:
+        console.print(f"  - the runtime for models: {fit.backend}, "
+                      f"about {_RUNTIME_GB.get(fit.backend, 0.1)} GB to download")
+        if saved:
+            console.print(f"  - back to automatic: {', '.join(saved.values())}")
+    if torch:
+        console.print("  - PyTorch for HuggingFace models, 2 GB or more to download")
+    if comfy:
+        console.print("  - PyTorch of ComfyUI, 2 GB or more to download")
+    if pictures:
+        console.print("  - the engine for pictures and videos")
+    if cfg.get("n_gpu_layers") != DEFAULT_CONFIG["n_gpu_layers"] and fit.made_for:
+        console.print(f"  GPU layers stay at {cfg['n_gpu_layers']}.")
+    _refuse_when_net_off()
+    if not yes and not click.confirm("Do it now?", default=True):
+        console.print(f"[dim]Nothing changed. To hear no more about it: {card_fit.COMMAND} "
+                      "--later[/dim]")
+        return
+
+    if fit.made_for:
+        auto = fit.backend == hwdetect.recommended_install_backend()
+        code = _run("The runtime for models", "setup-llama", "--backend",
+                    "auto" if auto else fit.backend, "--force", "--yes", also=VC_RUNTIME_ABSENT_EXIT)
+        if saved:
+            update_config(lambda c: c.update(dict.fromkeys(saved)))
+        if code:
+            console.print("[yellow]Not finished:[/yellow] the runtime is in place and needs the "
+                          "Microsoft Visual C++ Redistributable (see above). Then again: "
+                          f"{card_fit.COMMAND}")
+            sys.exit(code)
+    restart = torch and _pytorch()
+    if comfy:
+        _run("PyTorch of ComfyUI", "comfy", "update", "--reinstall-requirements",
+             *_comfyui_version())
+    if pictures:
+        _run("The engine for pictures and videos", "setup-sdcpp", "--yes")
+    if restart:
+        console.print("[yellow]Restart LocaLM to finish:[/yellow] PyTorch is in use and is "
+                      "replaced at the next start.")
+        return
+    left = card_fit.misfit(asked=True)
+    if left is not None:
+        console.print(f"[red]Not finished:[/red] {escape(left.sentence())}")
+        sys.exit(1)
+    console.print(f"[green]Done.[/green] LocaLM is set up for your {escape(fit.card)}.")
+    _say_pytorch_that_stays()
+
+
+def _run(what: str, *args: str, also: int = 0) -> int:
+    """Run the localm command *args*, the step *what*. Returns 0 or the exit code *also*;
+    ends the program at any other."""
+    from localm import card_fit, selfcmd
+    console.print(f"[bold]{what}[/bold]")
+    code = subprocess.run(selfcmd.argv(*args)).returncode
+    if code in (0, also):
+        return code
+    console.print(f"[red]Not finished:[/red] {what} failed (see above). The parts before it "
+                  f"are done, the others are as they were. Try again: {card_fit.COMMAND}")
+    sys.exit(code)
+
+
+def _pytorch_to_replace(fit, det, models: bool) -> tuple:
+    """Whether the PyTorch of LocaLM (never without *models*) and the one of ComfyUI are
+    replaced: one made for another maker, or for other cards of the same. Unless *fit* names
+    a new runtime, one that runs on another card of this PC stays."""
+    from localm import hwdetect, setup_llama as sl, updater, updater_components as uc
+    from localm.media import managed_comfy, managed_comfy_packages
+    new = bool(fit and fit.made_for)
+    if not new and (sys.platform == "darwin" or updater.in_container_image() or not det.probe_ok
+                    or not hwdetect.separate_card_vendors(det)):
+        return False, False
+    comfy = managed_comfy_packages.torch_to_set_up(
+        managed_comfy.managed_comfy_paths().root, det, any_maker=new)
+    if not new and fit and fit.torch:
+        return True, comfy
+    ours = new or (models and sl.runtime_in_use()["source"] == "provisioned"
+                   and sl.installed_backend() not in (None, "custom"))
+    return ours and bool(uc.plan_torch_for_card(
+        updater.repo_root(), fit.backend if new else None, new_maker=new)["update"]), comfy
+
+
+def _say_pytorch_that_stays() -> None:
+    """Name the PyTorch for a maker that has no graphics here, which LocaLM does not replace."""
+    from localm import card_fit, hwdetect
+    det = hwdetect.detect()
+    maker = hwdetect.torch_maker("+" + (hwdetect.installed_torch().get("torch") or ""),
+                                 hwdetect.named_vendors(det))
+    if maker and det.probe_ok:
+        console.print(f"[yellow]The installed PyTorch was made for {card_fit.MADE_FOR[maker]} "
+                      "and stays: HuggingFace models run on the processor.[/yellow]")
+
+
+def _idle_runtime() -> str:
+    """The installed backend when it uses no separate graphics card of this PC, else ""."""
+    from localm import hwdetect, setup_llama as sl
+    from localm.setup_llama.card_family import idle
+    backend, cards = sl.installed_backend() or "", hwdetect.separate_card_vendors(hwdetect.detect())
+    return backend if cards and idle(backend, cards) else ""
+
+
+def _comfyui_version() -> list:
+    """The options that keep a managed ComfyUI at the version the user chose for it."""
+    from localm import updater_components as uc
+    from localm.media import managed_comfy, managed_comfy_fresh, source_archive
+    root = managed_comfy.managed_comfy_paths().root
+    commit = source_archive.tree_commit(root)
+    ours = (uc._read_json(root / managed_comfy_fresh.MARKER_FILENAME) or {}).get("comfyui_version")
+    return ["--commit", commit] if commit and not ours else []
+
+
+def _picture_engine_is_foreign() -> bool:
+    """Whether the installed stable-diffusion.cpp builds are only for makers without a card
+    here."""
+    from localm import hwdetect
+    from localm.media.sdcpp import runtime
+    det = hwdetect.detect()
+    cards = hwdetect.separate_card_vendors(det) if det.probe_ok else []
+    makers = {"cuda": "nvidia", "rocm": "amd"}
+    have = [b for b in runtime.BACKENDS if runtime.installed(b)]
+    return bool(have and cards) and all(b in makers and makers[b] not in cards for b in have)
+
+
+def _pytorch() -> bool:
+    """Exchange the PyTorch of the install, or record it for the next start when a program
+    holds it (True). Exits non-zero when it fails; the old one is then in place."""
+    from rich.markup import escape
+
+    from localm import _version, updater, updater_components as uc
+    console.print("[bold]PyTorch for HuggingFace models[/bold]")
+    root = updater.repo_root()
+    plan = uc.plan_torch_for_card(root)
+    if not plan["update"]:
+        return False
+    uc.write_pending([plan], root=root, version=_version.read_version(),
+                     repair=True, new_maker=True)
+    if uc.torch_holders(root):
+        return True
+    status = uc.finish_pending(say=lambda m: console.print(f"[dim]{escape(m)}[/dim]")) or {}
+    if status.get("state") not in ("updated", "current"):
+        console.print(f"[red]Not finished:[/red] {escape(str(status.get('note')))}")
+        sys.exit(1)
+    return False

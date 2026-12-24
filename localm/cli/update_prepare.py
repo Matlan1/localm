@@ -11,6 +11,8 @@ import os
 from pathlib import Path
 from typing import Callable, Optional
 
+from localm.debuglog import logger
+
 Say = Callable[[str], None]
 
 
@@ -76,12 +78,33 @@ def _runtime_plan(tree: Path, root: Path) -> dict:
     """``updater_runtime.plan`` of this update. The answer about the graphics cards
     counts only while the installed runtime finds no device itself."""
     from localm import setup_llama as sl, updater_runtime as ur
+    from localm.setup_llama import card_family
     plan = ur.plan(tree, root, updating=True)
     if not (plan["reprovision"] and (plan.get("away") or plan.get("foreign"))):
         return plan
     installed = plan.get("replaces") or plan["backend"]
-    works, _why = ur._runtime_loads(ur.runtime_lib(root), installed, sl)
-    return ur.plan(tree, root) if works else plan
+    if plan.get("away") or not card_family.lacks_kernels(installed):
+        works, _why = ur._runtime_loads(ur.runtime_lib(root), installed, sl)
+        if works:
+            return ur.plan(tree, root, updating=True, finds_device=True)
+    return plan
+
+
+def other_runtime_note() -> str:
+    """What the question of an update says when the update exchanges the runtime for the
+    graphics card of this machine, else "". Can take seconds: the installed runtime is
+    loaded once. Never raises."""
+    from localm import card_fit, hwdetect, runtime_choice, updater
+    try:
+        root = updater.repo_root()
+        if not _runtime_plan(root, root).get("card"):
+            return ""
+        det = hwdetect.detect()
+        return (f"Your {card_fit._name(det, runtime_choice.main_vendor(det))} needs another runtime "
+                "than the one installed. The update brings it along.")
+    except Exception as e:  # noqa: BLE001 - the question is asked without it
+        logger.warning("could not tell whether the update exchanges the runtime: %s", e)
+        return ""
 
 
 def _located(root: Path, folder: Path) -> str:
@@ -263,6 +286,7 @@ def record(old: str, new: str, kept: list) -> list:
     runtimes *kept* (``steps_update.Run.kept``). Returns one line per record that could not be written."""
     from localm import install_manifest, updater, updater_parts, updater_runtime as ur
     from localm import setup_llama as sl
+    from localm.setup_llama.card_family import note_cards
     root = updater.repo_root()
     lib = ur.runtime_lib(root)
     problems: list = []
@@ -279,6 +303,9 @@ def record(old: str, new: str, kept: list) -> list:
         attempt("the kept runtime", lambda e=entry: ur._record_kept(
             lib, e["backend"], e["kept"], e["target"], e["why"]))
     backend, build = sl._provisioned_backend(lib), sl._provisioned_build(lib)
+    if backend:
+        attempt("the record of the graphics cards",
+                lambda: note_cards(lib, backend, chosen=False))
     if backend and build:
         attempt("the runtime history", lambda: sl._record_runtime_history(backend, build))
     return problems
