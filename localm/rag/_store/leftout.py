@@ -410,7 +410,7 @@ class _CollectionLeftOut:
         (``{"path"}``, plus ``members`` for the ones inside an archive);
         ``other``, ``{"reason", "n", "names"}`` per other reason with some of the
         names; ``at``, when the folder looked at longest ago was looked at, None
-        when that is not known; and ``recorded``, False when a folder was not
+        when that is not known of every folder; and ``recorded``, False when a folder was not
         looked at yet."""
         return self._left_out_from_meta(self._meta, self.dir)
 
@@ -445,7 +445,7 @@ class _CollectionLeftOut:
                     {"path": source, "members": rec["left"]}
                     for source, rec in sorted(archives.items()) if rec["left"]],
                 "other": sorted(other.values(), key=lambda g: (-g["n"], g["reason"])),
-                "at": min((looked[r] for r in records if r in looked), default=None),
+                "at": min(looked[r] for r in roots) if roots and set(roots) <= set(looked) else None,
                 "recorded": len(records) == len(roots)}
 
     def _drop_left_out(self, source: str) -> bool:
@@ -455,10 +455,17 @@ class _CollectionLeftOut:
                     for name in (_ARCHIVES, _CHOSEN_KEYS)])
 
     def _forget_left_out_gone(self, is_gone) -> bool:
-        """``_drop_left_out`` for the files *is_gone* says no longer exist, except an
-        archive that is still indexed with key files of it."""
-        docs = self._meta.get("docs") or {}
-        known = {*(self._meta.get(_CHOSEN_KEYS) or ()),
-                 *(s for s, rec in (self._meta.get(_ARCHIVES) or {}).items()
-                   if s not in docs or not (rec["in"] or rec["no_text"]))}
-        return any([self._drop_left_out(k) for k in known if is_gone(k)])
+        """``_drop_left_out`` for the files *is_gone* says no longer exist. Of an archive
+        still indexed with key files the record says only which, until it is read again."""
+        docs, archives = self._meta.get("docs") or {}, self._meta.get(_ARCHIVES) or {}
+        changed = False
+        for k in {*archives, *(self._meta.get(_CHOSEN_KEYS) or ())}:
+            rec = archives.get(k)
+            if not is_gone(k) or rec and rec["hash"] is None:
+                continue
+            changed = True
+            if rec and k in docs and (rec["in"] or rec["no_text"]):
+                archives[k] = {**rec, "hash": None, "left": [], "new": []}
+            else:
+                self._drop_left_out(k)
+        return changed

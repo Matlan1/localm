@@ -876,7 +876,7 @@ export const KB_UPLOAD_MAX_BYTES = 30000000;
 
 /** POST the bytes of files picked from the user's own device to /upload for
  *  indexing. Reads no server path. keyFiles=true takes the key files inside
- *  archives too. */
+ *  archives too. Returns whether the job ended well. */
 export async function uploadAndIndexFiles(name, files, keyFiles = false) {
   const MAX = KB_UPLOAD_MAX_BYTES;
   const tooBig = files.filter((f) => f.size > MAX);
@@ -897,7 +897,6 @@ export async function uploadAndIndexFiles(name, files, keyFiles = false) {
       filename: f.name, content_b64: await fileToB64(f),
     })));
   } catch (e) {
-    for (const f of files) uploadedFiles.delete(`${name}/${f.name}`);
     log.textContent += t("knowledge.upload.readFailed", { message: e.message }) + "\n";
     toast(t("knowledge.upload.readFailedToast"), true);
     return;
@@ -910,12 +909,12 @@ export async function uploadAndIndexFiles(name, files, keyFiles = false) {
       });
     const data = await r.json();
     if (!r.ok) throw new Error(data.detail || r.statusText);
-    for (const f of files) uploadedFiles.set(`${name}/${f.name}`, f);
-    const end = await streamIndexJob(data.job_id, log, name);
+    const end = await streamIndexJob(data.job_id, log, name, files);
     toast(end.status === "done" ? t("knowledge.upload.indexed")
                                 : t("knowledge.upload.status", { status: jobStatusWord(end.status) }),
           end.status !== "done");
     refreshKnowledgePage();
+    return end.status === "done";
   } catch (e) {
     log.textContent += t("knowledge.failedPrefix", { message: e.message }) + "\n";
     toast(t("knowledge.upload.failedMsg", { message: e.message }), true);
@@ -974,13 +973,10 @@ function warnLine(text, color) {
   return warn;
 }
 
-/** The files uploaded since the page was opened, by collection and name. */
-const uploadedFiles = new Map();
-
-const fileName = (path) => path.replace(/^upload:/, "").split(/[\\/]/).pop();
+const fileName = (path) => (path.startsWith("upload:")
+  ? path.slice("upload:".length) : path.split(/[\\/]/).pop());
 const folderName = (path) => (path.startsWith("upload:")
   ? t("knowledge.leftOut.uploaded") : path.replace(/[\\/][^\\/]*$/, ""));
-const uploadKey = (name, key) => `${name}/${fileName(key.path)}`;
 const countKeys = (keys) => keys.reduce((n, k) => n + (k.members ? k.members.length : 1), 0);
 
 /** The names of left-out key files *keys*: at most five, then how many more. */
@@ -992,42 +988,45 @@ function leftOutNames(keys) {
   return names.join(", ");
 }
 
-/** What the line under the log shows: the collection and its key files. */
-let leftOutShown = ["", []];
+/** What the line under the log shows: the collection, its key files and the uploaded
+ *  files they are in. */
+let leftOutShown = ["", [], []];
 
 /** The line under the log: which key files the last add into *name* left out, with
  *  the way to add them. Hidden when there are none. */
-function paintLeftOutLine(name, keys) {
-  leftOutShown = [name, keys];
+function paintLeftOutLine(name, keys, files = []) {
+  leftOutShown = [name, keys, files];
   const box = $("kb-left-out");
   box.replaceChildren();
-  box.style.display = keys.length ? "" : "none";
   if (!keys.length) return;
   const n = countKeys(keys);
   const add = el("button", "btn-primary", tn("knowledge.leftOut.addAll", n));
-  add.onclick = () => kbAddLeftOut(name, keys, box);
+  add.onclick = () => kbAddLeftOut(name, keys, box, files);
   const show = el("button", "btn-secondary", t("knowledge.leftOut.showList"));
   show.onclick = () => kbInfoModal(name);
   box.append(el("span", "", tn("knowledge.leftOut.line", n, { names: leftOutNames(keys) })), add, show);
 }
 
-/** Read an add or upload job into *log*, then show the key files it left out of *name*. */
-async function streamIndexJob(jobId, log, name) {
+/** Read an add or upload job into *log*, then show the key files it left out of *name*.
+ *  *files*: the ones it uploaded. */
+async function streamIndexJob(jobId, log, name, files = []) {
   let keys = [];
   paintLeftOutLine(name, keys);
   const end = await streamJobToLog(jobId, log, (ev) => { if (ev.type === "left_out") keys = ev.keys; });
-  paintLeftOutLine(name, keys);
+  paintLeftOutLine(name, keys, files);
   return end;
 }
 
-/** Add the left-out key files *keys* to the collection *name*, 50 paths at a time.
- *  The buttons in *box* rest meanwhile. */
-async function kbAddLeftOut(name, keys, box) {
+/** Add the left-out key files *keys* to the collection *name*, 50 paths at a time, those
+ *  of an uploaded archive from *files* or the file the person picks. The buttons in *box*
+ *  rest meanwhile. */
+async function kbAddLeftOut(name, keys, box, files = []) {
+  const shown = leftOutShown;
+  const added = new Set();
   const buttons = [...box.querySelectorAll("button")];
   buttons.forEach((b) => { b.disabled = true; });
   box.inert = true;   // also the buttons of a folder opened meanwhile
   const uploads = keys.filter((k) => k.path.startsWith("upload:"));
-  const asks = uploads.some((k) => !uploadedFiles.has(uploadKey(name, k)));
   const paths = keys.filter((k) => !k.path.startsWith("upload:")).map((k) => k.path);
   const embed = $("kb-embed") ? $("kb-embed").checked : true;
   const log = $("kb-log");
@@ -1035,34 +1034,39 @@ async function kbAddLeftOut(name, keys, box) {
   log.textContent = t("knowledge.indexing.into", { label: leftOutNames(keys), name }) + "…\n";
   toast(log.textContent);
   for (let i = 0; i < paths.length; i += 50) {
-    if (!(await kbRunAdd(name, paths.slice(i, i + 50), embed, log, false, false, true, i + 50 < paths.length))) break;
+    const part = paths.slice(i, i + 50);
+    if (!(await kbRunAdd(name, part, embed, log, false, false, true, i + 50 < paths.length))) break;
+    part.forEach((path) => added.add(path));
   }
-  for (const k of uploads) if (!(await kbAddFromUpload(name, k))) break;
+  for (const k of uploads) {
+    if (!(await kbAddFromUpload(name, k, files))) break;
+    added.add(k.path);
+  }
+  if (shown[0] === name) paintLeftOutLine(name, shown[1].filter((k) => !added.has(k.path)), shown[2]);
   buttons.forEach((b) => { b.disabled = false; });
   box.inert = false;
   // The question of kbAddFromUpload takes the place of the Info window.
   const open = $("modal").style.display !== "none";
-  if (box !== $("kb-left-out") && (open ? box.isConnected : asks)) kbInfoModal(name);
+  if (box !== $("kb-left-out") && (open ? box.isConnected : uploads.length)) kbInfoModal(name);
 }
 
-/** Upload the archive of *key* again with its key files: the one this page still
- *  has, else the one the person picks. Returns false when none was picked. */
-async function kbAddFromUpload(name, key) {
+/** Upload the archive of *key* again with its key files: the one of *files*, else the
+ *  one the person picks. Returns whether it went in. */
+async function kbAddFromUpload(name, key, files) {
   const wanted = fileName(key.path);
-  let file = uploadedFiles.get(uploadKey(name, key));
+  let file = files.find((f) => f.name.trim() === wanted);
   if (!file) {
     if (!(await confirmDangerAsync(t("knowledge.leftOut.chooseAgain.title", { name: wanted }),
       t("knowledge.leftOut.chooseAgain.body", { name: wanted }),
       t("knowledge.leftOut.chooseAgain.button"), "btn-primary"))) return false;
     file = (await pickDeviceFiles())[0];
     if (!file) return false;
-    if (file.name !== wanted) {
+    if (file.name.trim() !== wanted) {
       toast(t("knowledge.leftOut.chooseAgain.other", { name: wanted }), true);
       return false;
     }
   }
-  await uploadAndIndexFiles(name, [file], true);
-  return true;
+  return uploadAndIndexFiles(name, [file], true);
 }
 
 /** One row of the Info window: a file, its folder, *notes* and a button. */
@@ -1072,7 +1076,7 @@ function kbFileRow(path, inside, notes, button, onclick) {
   label.append(el("b", "", fileName(path) + (inside ? `: ${inside.join(", ")}` : "")),
     el("span", "", ` ${folderName(path)}`));
   const b = el("button", "btn-secondary btn-small", button);
-  b.setAttribute("aria-label", `${button}: ${fileName(path)}`);
+  b.setAttribute("aria-label", `${button}: ${fileName(path)}, ${folderName(path)}`);
   b.onclick = onclick;
   row.append(iconEl("file", "ic ic-doc log-ic"), label, ...notes, b);
   return row;
@@ -1122,12 +1126,13 @@ function paintLeftOut(body, name, data) {
       const line = el("div", "kb-folder");
       line.append(foldOut(`${folder} (${n})`, () => keys.map(row)),
         adder(tn("knowledge.leftOut.addThese", n), keys));
+      line.lastChild.setAttribute("aria-label", `${line.lastChild.textContent}: ${folder}`);
       box.appendChild(line);
     }
   }
   if (left.other.length) box.appendChild(el("b", "", t("knowledge.leftOut.otherTitle")));
   for (const g of left.other) {
-    box.appendChild(foldOut(`${g.n} ${reasonText(g.reason)}`, () => {
+    box.appendChild(foldOut(`${g.n} × ${reasonText(g.reason)}`, () => {
       const names = g.names.map((path) => el("div", "log-entry", path));
       const more = g.n - g.names.length;
       if (more > 0) names.push(el("div", "sub", t("knowledge.leftOut.more", { count: more })));
@@ -1158,6 +1163,7 @@ function reasonText(reason) {
 function lookedRow(box, name, left) {
   const when = left.at ? t("knowledge.leftOut.lookedAt", { when: new Date(left.at * 1000).toLocaleString() }) : "";
   const said = el("span", "", left.recorded ? when : t("knowledge.leftOut.notRecorded"));
+  said.setAttribute("role", "status");
   const look = el("button", left.recorded ? "kb-link" : "btn-secondary btn-small",
     left.recorded ? t("knowledge.leftOut.lookAgain") : t("knowledge.leftOut.lookNow"));
   look.onclick = async () => {

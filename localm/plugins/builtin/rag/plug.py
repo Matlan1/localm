@@ -1606,6 +1606,7 @@ async def rag_repair(name: str, req: RagRepairRequest, request: Request):
             else:
                 sources.append(src)
         if not sources:
+            _push_kept_for_owner(job, {"key_files_kept_for_owner": kept_for_owner})
             job.push({"type": "line", "text": (
                 f"error: '{name}' has no document source that may be "
                 "re-indexed.")})

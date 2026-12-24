@@ -54,7 +54,7 @@ test("after an add, a line names what was left out and adds all of it", async ()
   const { win, calls, line, button } = setup({ jobKeys: keys });
   addDocs(win);
   await settle();
-  assert.equal(line.style.display, "");
+  assert.ok(line.childNodes.length);
   assert.equal(line.querySelector("span").textContent,
     "4 files that look like keys, passwords or certificates were left out: .env, id_rsa, b.zip (2 inside)");
   win.__job.keys = [];
@@ -63,7 +63,7 @@ test("after an add, a line names what was left out and adds all of it", async ()
   assert.deepEqual(calls[1], ["add", { paths: keys.map((k) => k.path), embed: true, reindex: false,
                                        key_files: true }]);
   assert.equal(calls[0][1].key_files, false);
-  assert.equal(line.style.display, "none", "the line goes when nothing is left out any more");
+  assert.equal(line.childNodes.length, 0, "the line goes when nothing is left out any more");
 });
 
 test("the line names five files and counts the rest, those inside archives too", async () => {
@@ -79,7 +79,7 @@ test("an add that leaves nothing out, or is refused, shows no line", async () =>
   const { win, line } = setup();
   addDocs(win);
   await settle();
-  assert.equal(line.style.display, "none");
+  assert.equal(line.childNodes.length, 0);
 });
 
 test("a refused add keeps the line and its buttons", async () => {
@@ -89,7 +89,7 @@ test("a refused add keeps the line and its buttons", async () => {
   await settle();
   button(line, "Add it").click();
   await settle();
-  assert.equal(line.style.display, "");
+  assert.ok(line.childNodes.length);
   assert.equal(button(line, "Add it").disabled, false);
 });
 
@@ -123,6 +123,7 @@ test("the Info window lists the files with folder and button, and adds one", asy
     "prod.env D:\\docskey file, only you can search itRemove",
     "k.zip D:\\docskey files inside, only you can search itRemove",
     "notes.md D:\\docs2 chunksRemove"]);
+  assert.equal(button(body, "Add").getAttribute("aria-label"), "Add: .env, D:\\docs");
   button(body, "Add").click();
   assert.ok([...body.querySelectorAll(".kb-left button")].every((b) => b.disabled), "the buttons rest");
   await settle();
@@ -142,6 +143,7 @@ test("over 20 files fold into a box per folder", async () => {
   boxes[1].open = true;
   await settle();
   assert.equal(boxes[1].querySelectorAll(".kb-file").length, 2);
+  assert.equal(button(body, "Add these 2").getAttribute("aria-label"), "Add these 2: D:\\docs");
   button(body, "Add these 2").click();
   await settle();
   assert.deepEqual(calls[0][1].paths, [key(".env").path, key("id_rsa").path]);
@@ -156,18 +158,18 @@ test("other reasons are boxes in the page's language; an unknown reason stays as
   const { win, body } = setup({ detail: { ...DETAIL, left_out: { ...DETAIL.left_out, other } } });
   const boxes = () => [...body.querySelectorAll("details.think-block")];
   await info(win);
-  assert.deepEqual(boxes().map((b) => b.textContent), ["60 binary or unsupported format (.gguf)",
-    "1 binary or unsupported format (no extension)", "1 PNG under a text name (.txt)",
-    "1 .git folder (not searched)", "1 something new"]);
+  assert.deepEqual(boxes().map((b) => b.textContent), ["60 × binary or unsupported format (.gguf)",
+    "1 × binary or unsupported format (no extension)", "1 × PNG under a text name (.txt)",
+    "1 × .git folder (not searched)", "1 × something new"]);
   boxes()[0].open = true;
   await settle();
   assert.match(boxes()[0].textContent, /m\.ggufand 59 more$/);
   runScript(win, 'window.__p = applyLanguage("de");');
   await win.__p;
   await info(win);
-  assert.deepEqual(boxes().map((b) => b.textContent), ["60 binäres oder nicht unterstütztes Format (.gguf)",
-    "1 binäres oder nicht unterstütztes Format (ohne Endung)", "1 PNG unter dem Namen einer Textdatei (.txt)",
-    "1 Ordner .git (nicht durchsucht)", "1 something new"]);
+  assert.deepEqual(boxes().map((b) => b.textContent), ["60 × binäres oder nicht unterstütztes Format (.gguf)",
+    "1 × binäres oder nicht unterstütztes Format (ohne Endung)", "1 × PNG unter dem Namen einer Textdatei (.txt)",
+    "1 × Ordner .git (nicht durchsucht)", "1 × something new"]);
 });
 
 test("look again is a link beside the date, look now a button without a record", async () => {
@@ -180,7 +182,7 @@ test("look again is a link beside the date, look now a button without a record",
   button(body, "Look again").click();
   await settle();
   assert.deepEqual(calls, [["look", null]]);
-  assert.match(body.querySelector(".kb-looked").textContent, /^What was left out is not recorded yet\. Look now$/);
+  assert.match(body.querySelector(".kb-looked").textContent, /^What was left out of some folders is not recorded yet\. Look now$/);
   win.__job.end = "failed";
   button(body, "Look now").click();
   await settle();
@@ -208,9 +210,9 @@ test("the line follows the language, a repair, and goes with other work or its c
   button(win.document.getElementById("kb-table"), "delete").click();
   [...win.document.querySelectorAll("#modal-body .btn-danger")][0].click();
   await settle();
-  assert.equal(line.style.display, "none");
+  assert.equal(line.childNodes.length, 0);
   runScript(win, 'paintLeftOutLine("kb", [{ path: "D:\\\\docs\\\\.env" }]); downloadReranker(null);');
-  assert.equal(line.style.display, "none");
+  assert.equal(line.childNodes.length, 0);
 });
 
 test("a key the server sends no list to sees no word about it", async () => {
@@ -232,9 +234,28 @@ test("an uploaded archive goes up again with its key files", async () => {
   await settle();
   assert.deepEqual(calls[1], ["upload", { files: [{ filename: "b.zip", content_b64: "eA==" }],
                                           embed: true, key_files: true }]);
+  assert.equal(line.childNodes.length, 0);
 });
 
-test("an uploaded archive the page no longer has is asked for", async () => {
+test("what was not added stays in the line", async () => {
+  const keys = [key(".env"), key("id_rsa"), { path: "upload:b.zip", members: ["a.pem"] }];
+  const { win, line, body, button } = setup({ jobKeys: keys, detail: { ...DETAIL, left_out: { ...DETAIL.left_out, keys } } });
+  addDocs(win);
+  await settle();
+  win.__job.keys = [];
+  await info(win);
+  button(body, "Add").click();
+  await settle();
+  assert.match(line.textContent, /^2 files .*: id_rsa, b\.zip \(1 inside\)Add all 2/);
+  runScript(win, "pickDeviceFiles = async () => [];");
+  button(line, "Add all 2").click();
+  await settle();
+  button(body, "Choose file").click();
+  await settle();
+  assert.match(line.textContent, /^1 file .*: b\.zip \(1 inside\)Add it/);
+});
+
+test("the Info window asks for an uploaded archive", async () => {
   const keys = [{ path: "upload:b.zip", members: ["a.pem"] }];
   const detail = { ...DETAIL, n_roots: 0, left_out: { ...DETAIL.left_out, keys, at: null } };
   const { win, calls, body, button } = setup({ detail });
@@ -262,7 +283,7 @@ test("an uploaded archive the page no longer has is asked for", async () => {
   await settle();
   assert.ok(button(body, "Add all 2"), "Cancel ends it, c.zip is not asked for");
   detail.left_out.keys.pop();
-  await picks("b.zip");
+  await picks(" b.zip");
   assert.equal(calls[0][0], "upload");
   assert.equal(calls[0][1].key_files, true);
 });

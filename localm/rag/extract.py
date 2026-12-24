@@ -80,8 +80,7 @@ AUDIO_NO_SPEECH_MODEL_REASON = "audio (no speech model installed)"
 AUDIO_DECODER_BROKEN_REASON = ("audio (PyAV, which reads sound files, is installed but does "
                                "not start: run setup again and pick install again / repair)")
 AUDIO_SPEECH_MODEL_NOT_DOWNLOADED_REASON = (
-    "audio (the speech model is not downloaded: download it once in Settings "
-    "under Voice, or with the mic button in the chat)")
+    "audio (the speech model is not downloaded: download it in Settings under Voice)")
 DESCRIPTION_CUT_NOTE = "[description cut short: the vision model's output limit was reached]"
 _ARCHIVE_SUFFIXES = {".zip", ".tar", ".gz", ".bz2", ".xz", ".tgz", ".tbz", ".txz"}
 

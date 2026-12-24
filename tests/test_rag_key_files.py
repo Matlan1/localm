@@ -246,6 +246,10 @@ class TestFolder:
         at = coll.left_out()["at"]
         coll.add_paths([more])
         assert coll.left_out()["at"] == at
+        looked = json.loads((coll.dir / "looked.json").read_text("utf-8"))
+        del looked[str(docs)]
+        (coll.dir / "looked.json").write_text(json.dumps(looked), encoding="utf-8")
+        assert coll.left_out()["at"] is None
 
 
 class TestLook:
@@ -302,6 +306,22 @@ class TestLook:
         _zip(docs / "b.zip", "a.md", "id_rsa")
         coll.look()
         assert coll.resync()["new_left_out_keys"] is False
+
+    def test_key_files_of_an_archive_that_is_gone_are_not_offered(self, coll, docs):
+        z = _zip(docs / "b.zip", "a.md", "id_rsa")
+        coll.add_paths([docs])
+        coll.add_paths([z], key_files=True)
+        _zip(z, "a.md", "id_rsa", "late.pem")
+        coll.resync()
+        assert _left(coll)["b.zip"] == ["late.pem"]
+        kept = z.read_bytes()
+        z.unlink()
+        for run in (coll.look, coll.resync):
+            run()
+            assert "b.zip" not in _left(coll) and str(z) in coll._closed_sources()
+        z.write_bytes(kept)
+        coll.look()
+        assert _left(coll)["b.zip"] == ["late.pem"] and f"{FAKE}id_rsa" in _text(coll)
 
     @pytest.mark.parametrize("then", ["changed", "gone"])
     def test_an_archive_indexed_with_key_files_stays_the_owners(self, coll, docs, then):
@@ -1118,6 +1138,11 @@ class TestRoutes:
             assert "Only the owner" in _post(app, "other", "add", 400, paths=[str(p)])["detail"]
         _post(app, "other", "add", paths=[str(tmp_path / ".localm")], embed=False)
         assert not [d for d in _detail(app, "owner")["docs"] if "chunks" in Path(d["path"]).name]
+
+    def test_another_keys_repair_of_key_files_only_says_why_nothing_happens(self, app, docs):
+        _post(app, "owner", "add", paths=[str(docs / ".env")], embed=False)
+        log = _post(app, "other", "repair", embed=False, confirm=True)
+        assert "not read again: only the owner" in log and ".env" not in log
 
     def test_uploads(self, app, tmp_path):
         import base64
