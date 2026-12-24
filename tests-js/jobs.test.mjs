@@ -130,7 +130,7 @@ test("the jobs view renders canned job names via textContent", async () => {
 
 test("a job the coder set up waits for the user and names its folder", async () => {
   const { win } = makeEnv({ jobs: [
-    { ...JOB, id: "a", enabled: false, waiting: "new", by_coder: true, cwd: "D:\\shop" },
+    { ...JOB, id: "a", enabled: false, waiting: "new", by_coder: true, cwd: "D:\\shop", prompt: "\n\n  Tidy\n\nup" },
     { ...JOB, id: "b", enabled: false }] });
   const mod = await importJobs();
   await mod.register({ toast: () => {}, authHeaders: () => ({}) });
@@ -138,6 +138,7 @@ test("a job the coder set up waits for the user and names its folder", async () 
   await settle();
   const [coders, own] = win.document.querySelectorAll("#view-jobs tbody tr");
   assert.match(coders.textContent, /waits for you.*Set up by the coder in D:\\shop/);
+  assert.equal(coders.querySelector(".sched-task").textContent.trim(), "Tidy up", "what will run is there before it is enabled");
   assert.match(own.textContent, /disabled/);
   assert.doesNotMatch(own.textContent, /waits for you|Set up by the coder/);
 });

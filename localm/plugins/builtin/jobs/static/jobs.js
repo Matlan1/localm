@@ -387,7 +387,11 @@ export function register(ctx) {
       taskTd.appendChild(el("div", "sub", tr("jobs.collectionLine", { name: job.collection })));
     }
     if (job.by_coder) {
-      taskTd.appendChild(el("div", "sub", tr("jobs.byCoder", { folder: job.cwd })));
+      const sub = el("div", "sub", tr("jobs.byCoder", { folder: job.cwd }));
+      const task = el("div", "sched-task", (job.prompt || "").split(/\s+/).join(" "));
+      task.title = job.prompt || "";
+      sub.appendChild(task);
+      taskTd.appendChild(sub);
     }
     row.appendChild(taskTd);
 

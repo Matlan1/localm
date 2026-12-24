@@ -1270,8 +1270,8 @@ pre:hover .canvas-btn { opacity: 1; }
 .job-port-card .job-scope select { margin-left: 4px; }
 .schedule-card .inner { overflow-wrap: anywhere; }
 .schedule-card .sched-state { margin-top: 6px; font-weight: 600; }
-.schedule-card .sched-task {
-  margin-top: 6px; overflow: hidden;
+.sched-task {
+  margin-top: 6px; line-height: 1.45; overflow: hidden;
   display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical;
 }
 .schedule-card .buttons, .schedule-card .think-block, .schedule-card .sched-problem { margin: 10px 0 0; }
