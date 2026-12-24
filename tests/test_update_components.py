@@ -454,7 +454,7 @@ def torch_install(tmp_path, home, monkeypatch):
     lib.mkdir(parents=True)
     (lib / ".localm-backend").write_text("vulkan b11928", encoding="utf-8")
     site = _venv(inst)
-    monkeypatch.setattr(uc, "torch_args", lambda root, backend: "-e .[gpu]")
+    monkeypatch.setattr(uc, "torch_args", lambda *a: "-e .[gpu]")
     uv = _fake_uv_exe(tmp_path)
     monkeypatch.setattr(updater, "_uv_for_deps", lambda t: str(uv))
     return inst, site
@@ -515,7 +515,7 @@ def test_pytorch_update_and_rollback_through_apply(tmp_path, torch_install):
 def test_no_pytorch_is_ever_installed_where_there_was_none(tmp_path, home, monkeypatch):
     inst = _write_tree(tmp_path / "inst", _files("0.3.1"))
     _venv(inst, torch=None)
-    monkeypatch.setattr(uc, "torch_args", lambda root, backend: pytest.fail("not asked"))
+    monkeypatch.setattr(uc, "torch_args", lambda *a: pytest.fail("not asked"))
     staged = _write_tree(tmp_path / "s", _files("0.3.2", pyproject=_PYPROJECT_032))
     assert _plans(staged, inst)["pytorch"]["installed"] is False
 
@@ -541,7 +541,7 @@ def test_pytorch_wheel_line_setup_installs_is_moved_to_the_releases_line(
         tmp_path, home, monkeypatch):
     inst, staged = _cuda_torch_install(tmp_path, "2.9.0+cu126")
     monkeypatch.setattr(uc, "torch_args",
-                        lambda root, backend: "torch torchvision --torch-backend=cu130")
+                        lambda *a: "torch torchvision --torch-backend=cu130")
     p = _plans(staged, inst)["pytorch"]
     assert p["update"] and "wants the cu130 build" in p["note"]
     assert p["items"][0] == ["pip", "install", "-p", ".venv", "torch", "torchvision",
@@ -557,7 +557,7 @@ def test_pytorch_wheel_line_setup_installs_is_moved_to_the_releases_line(
 def test_a_pytorch_build_setup_does_not_install_is_the_users_and_kept(tmp_path, home,
                                                                       monkeypatch, have, spec):
     inst, staged = _cuda_torch_install(tmp_path, have)
-    monkeypatch.setattr(uc, "torch_args", lambda root, backend: spec)
+    monkeypatch.setattr(uc, "torch_args", lambda *a: spec)
     p = _plans(staged, inst)["pytorch"]
     assert p["update"] is False and p["kept"] is True
     assert f"kept your PyTorch {have}" in p["note"]
@@ -565,7 +565,7 @@ def test_a_pytorch_build_setup_does_not_install_is_the_users_and_kept(tmp_path, 
 
 def test_an_older_exact_pin_of_the_same_build_family_is_updated(tmp_path, home, monkeypatch):
     inst, staged = _cuda_torch_install(tmp_path, "2.9.0+rocm7.1.0")
-    monkeypatch.setattr(uc, "torch_args", lambda root, backend: (
+    monkeypatch.setattr(uc, "torch_args", lambda *a: (
         "torch==2.9.1+rocm7.2.1 torchvision==0.24.1+rocm7.2.1 --find-links https://x/"))
     p = _plans(staged, inst)["pytorch"]
     assert p["update"] is True and "torch 2.9.0+rocm7.1.0 (wants ==2.9.1+rocm7.2.1)" in p["note"]

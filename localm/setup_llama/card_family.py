@@ -96,6 +96,49 @@ def replacement_backend(backend: Optional[str]) -> str:
         return ""
 
 
+#: The maker whose cards the build of a backend runs on.
+_BACKEND_MAKER = {"cuda": "nvidia", "amd-rocm": "amd", "hip": "amd", "sycl": "intel"}
+
+#: Answers of :func:`foreign_build`: no card of the build's maker is here, and no other
+#: graphics card either.
+CARD_AWAY = "away"
+
+
+def foreign_build(backend: Optional[str]) -> str:
+    """Whether the *backend* build can use no graphics card of this machine: the backend
+    to install instead when a separate card of another kind is there,
+    :data:`CARD_AWAY` when there is none (only graphics inside a processor, or nothing),
+    else "". "" also when the adapters could not be listed. Detects the hardware."""
+    maker = _BACKEND_MAKER.get(backend or "")
+    if not maker:
+        return ""
+    try:
+        import dataclasses
+
+        from localm import hwdetect
+        det = hwdetect.detect()
+        if not det.probe_ok:
+            return ""
+        det = dataclasses.replace(det, vendors=hwdetect.named_vendors(det))
+        if maker in det.vendors and not (maker == "amd" and _no_amd_build(det)):
+            return ""
+        if not (any(not hwdetect.in_processor(n) for n in det.gpu_labels)
+                or ("amd" in det.vendors and hwdetect.amd_card_is_discrete(det))):
+            return CARD_AWAY
+        best = hwdetect.recommended_install_backend(det)
+        return best if best != backend else ""
+    except Exception as e:  # noqa: BLE001 - a failed card read keeps the install
+        logger.warning("could not compare the %s build with the graphics cards: %s: %s",
+                       backend, type(e).__name__, e)
+        return ""
+
+
+def _no_amd_build(det) -> bool:
+    """Whether every AMD chip of *det* is known, and neither ROCm build has code for one."""
+    from localm import hwdetect
+    return hwdetect.amd_rocm_covers(det) is False and hwdetect.hip_covers(det) is False
+
+
 def _family_from_files(target: Path, backend: str, now: str) -> str:
     """The family the runtime files in *target* serve, for a marker that records
     none: the families of the gfx targets in the ggml-hip library (*now* when it

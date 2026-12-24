@@ -385,12 +385,14 @@ def _ask_tree(root: Path, argv: list) -> Optional[str]:
     return r.stdout
 
 
-def torch_args(root: Path, backend: str) -> Optional[str]:
+def torch_args(root: Path, backend: str, venv: Optional[Path] = None) -> Optional[str]:
     """What the setup of the tree at *root* installs PyTorch with for the
-    llama.cpp *backend* on this machine (``python -m localm.hwdetect
-    torch-args``): pip arguments, "" for no PyTorch, None when it cannot be asked."""
+    llama.cpp *backend* on this machine in the environment *venv* (``python -m
+    localm.hwdetect torch-args``): pip arguments, "" for no PyTorch, None when it
+    cannot be asked."""
     from localm import selfcmd
-    out = _ask_tree(root, selfcmd.module_argv("localm.hwdetect", "torch-args", backend))
+    where = [str(venv)] if venv is not None else []
+    out = _ask_tree(root, selfcmd.module_argv("localm.hwdetect", "torch-args", backend, *where))
     return None if out is None else (out.strip().splitlines() or [""])[-1].strip()
 
 
@@ -824,7 +826,7 @@ def _plan_torch(tree: Path, installed_root: Path, deep: bool) -> dict:
     backend = _llama_backend(installed_root)
     if not backend:
         return out
-    spec = torch_args(tree, backend)
+    spec = torch_args(tree, backend, Path(installed_root) / ".venv")
     if spec is None:
         out["note"] = ("could not ask this release which PyTorch it installs here; the "
                        "PyTorch stack was left as it is")

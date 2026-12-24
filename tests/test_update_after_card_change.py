@@ -1,0 +1,237 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""An update and a second setup on a PC whose graphics card is of another maker than the
+one LocaLM was installed for, or is away: the update goes on, the runtime is exchanged
+or left, and PyTorch is replaced."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import pytest
+
+from localm import hwdetect, updater_runtime
+from localm import setup_llama as sl
+from localm.cli import update_prepare
+from localm.hwdetect import Detection
+from localm.setup_llama import card_family, cli
+from localm.update_mechanism import job, steps
+from tests.test_update_runtime_reprovision import (_PINS_032, _lib, _provision,  # noqa: F401
+                                                   _tree, cfg)
+
+RTX = "NVIDIA GeForce RTX 4070"
+RX = "AMD Radeon RX 9070 XT"
+UHD = "Intel UHD Graphics 770"
+
+
+def _pc(*names, archs=(), tools=(), **kw):
+    """What ``detect`` answers on a PC that lists the adapters *names*; *tools* are makers
+    only a left-over program stands for."""
+    vendors = {hwdetect.label_vendor(n) for n in names} | set(tools)
+    return Detection(vendors=[v for v in hwdetect.VENDORS if v in vendors],
+                     gpu_names="\n".join(names).lower(), gpu_archs=list(archs),
+                     gpu_labels=[n for n in names if hwdetect.label_vendor(n)], **kw)
+
+
+@pytest.fixture
+def pc(monkeypatch):
+    """A Windows x64 PC without a ROCm toolkit; call it with what :func:`_pc` takes."""
+    for module in (hwdetect.sys, card_family.sys):
+        monkeypatch.setattr(module, "platform", "win32")
+    monkeypatch.setattr(hwdetect, "machine_arch", lambda: "x64")
+    monkeypatch.setattr(hwdetect, "_rocm_toolkit_present", lambda: False)
+
+    def set_(*names, **kw):
+        det = _pc(*names, **kw)
+        monkeypatch.setattr(hwdetect, "detect", lambda *a: det)
+        monkeypatch.setattr(hwdetect, "amd_gpu_archs", lambda: list(det.gpu_archs))
+        monkeypatch.setattr(sl, "nvidia_preflight", lambda: SimpleNamespace(
+            present="nvidia" in det.vendors, cuda_line="cuda-12"))
+        return det
+    return set_
+
+
+@pytest.mark.parametrize("backend, names, kw, answer", [
+    ("cuda", (RX,), {"archs": ["gfx1201"]}, "amd-rocm"),
+    ("cuda", (RX, UHD), {"archs": ["gfx1201"]}, "amd-rocm"),
+    ("cuda", ("AMD Radeon RX 580",), {}, "vulkan"),
+    ("cuda", ("Intel Arc B580 Graphics",), {}, "sycl"),
+    ("amd-rocm", (RTX,), {}, "cuda"),
+    ("amd-rocm", (RTX,), {"tools": ("amd",)}, "cuda"),
+    ("hip", (RTX, UHD), {}, "cuda"),
+    ("sycl", (RTX,), {}, "cuda"),
+    ("amd-rocm", ("AMD Radeon RX 580",), {}, "vulkan"),
+    ("cuda", (UHD,), {}, "away"),
+    ("cuda", ("Intel Arc B390",), {}, "away"),
+    ("cuda", ("AMD Radeon 780M Graphics",), {"archs": ["gfx1103"]}, "away"),
+    ("cuda", (), {}, "away"),
+    ("cuda", (RTX,), {}, ""),
+    ("cuda", (RTX, RX), {"archs": ["gfx1201"]}, ""),
+    ("amd-rocm", (RX,), {"archs": ["gfx1201"]}, ""),
+    ("sycl", (UHD, RTX), {}, ""),
+    ("vulkan", (RX,), {"archs": ["gfx1201"]}, ""),
+    ("cpu", (RX,), {"archs": ["gfx1201"]}, ""),
+    ("custom", (RX,), {"archs": ["gfx1201"]}, ""),
+    ("cuda", (), {"probe_ok": False}, ""),
+    ("cuda", (), {"probe_ok": False, "tools": ("amd",)}, ""),
+])
+def test_a_build_no_card_of_the_pc_can_use(pc, backend, names, kw, answer):
+    pc(*names, **kw)
+    assert sl.foreign_build(backend) == answer
+
+
+def test_an_amd_card_linux_has_no_name_for_counts_by_its_chip(pc):
+    det = pc(archs=["gfx1201"], tools=("amd",))
+    det.gpu_names = "03:00.0 vga compatible controller: [amd/ati] device 7590"
+    assert sl.foreign_build("cuda") == "amd-rocm"
+
+
+def test_only_an_update_exchanges_the_build_of_another_maker(pc, tmp_path, cfg):  # noqa: F811
+    pc(RX, archs=["gfx1201"])
+    inst, staged = _tree(tmp_path / "inst"), _tree(tmp_path / "s", _PINS_032)
+    _provision(inst, "cuda", "b11757")
+    start = updater_runtime.plan(staged, inst)
+    assert (start["backend"], start["target"], "replaces" in start) == ("cuda", "b11928", False)
+    update = updater_runtime.plan(staged, inst, updating=True)
+    assert (update["reprovision"], update["backend"], update["target"], update["replaces"],
+            update["foreign"]) == (True, "amd-rocm", "b1355-cpu-b11908", "cuda", "b11928")
+    assert update["note"] == ("moves the runtime from cuda to amd-rocm: the cuda build cannot "
+                              "use a graphics card of this PC")
+
+
+@pytest.mark.parametrize("choice, target", [({"llama_runtime_tag": "b11000"}, "b11000"),
+                                            ({}, "b11928")])
+def test_the_exchange_installs_the_build_setup_llama_would(pc, tmp_path, cfg,  # noqa: F811
+                                                           monkeypatch, choice, target):
+    pc(RTX)
+    monkeypatch.setattr(sl, "pinned_tag", lambda: choice.get("llama_runtime_tag"))
+    monkeypatch.setattr(sl, "tracks_latest", lambda: False)
+    inst = _tree(tmp_path / "inst")
+    _provision(inst, "amd-rocm", "b1355-cpu-b11908")
+    update = updater_runtime.plan(_tree(tmp_path / "s"), inst, updating=True)
+    assert (update["reprovision"], update["backend"], update["target"]) == (True, "cuda", target)
+
+
+def test_who_follows_the_newest_build_keeps_the_runtime_in_an_update(pc, tmp_path, cfg,  # noqa: F811
+                                                                     monkeypatch):
+    pc(RTX)
+    monkeypatch.setattr(sl, "pinned_tag", lambda: None)
+    monkeypatch.setattr(sl, "tracks_latest", lambda: True)
+    inst = _tree(tmp_path / "inst")
+    _provision(inst, "amd-rocm", "b1349-cpu-b11719")
+    update = updater_runtime.plan(_tree(tmp_path / "s"), inst, updating=True)
+    assert update["reprovision"] is False
+
+
+@pytest.mark.parametrize("finds_a_device", [True, False])
+def test_a_build_that_finds_a_device_is_not_exchanged(pc, tmp_path, cfg, monkeypatch,  # noqa: F811
+                                                      finds_a_device):
+    pc(RTX)
+    inst, staged = _tree(tmp_path / "inst"), _tree(tmp_path / "s")
+    _provision(inst, "hip", "b11757")
+    asked = []
+    monkeypatch.setattr(updater_runtime, "_runtime_loads", lambda lib, backend, module: (
+        asked.append((lib, backend)) or finds_a_device, ""))
+    plan = update_prepare._runtime_plan(staged, inst)
+    assert plan["backend"] == ("hip" if finds_a_device else "cuda")
+    assert asked == [(_lib(inst), "hip")]
+
+
+@pytest.fixture
+def prepare(monkeypatch, tmp_path):
+    """``_prepare_runtime`` for a plan; *loads* maps a backend to whether the installed
+    runtime passes its test, *code* is what ``setup-llama`` ends with."""
+    fetched = []
+    monkeypatch.setattr(updater_runtime, "runtime_lib", lambda root: tmp_path / "lib")
+    monkeypatch.setattr(job, "own_part", lambda *a: None)
+    monkeypatch.setattr(job, "discard", lambda *a: None)
+    monkeypatch.setattr(steps, "unsettled", lambda *a, **kw: None)
+    monkeypatch.setattr(steps, "sweep", lambda folder: None)
+    monkeypatch.setattr(steps, "Place", lambda folder, update_id: SimpleNamespace(
+        beside=lambda name: folder / name))
+
+    def run(plan, loads, code=sl.BUILD_UNUSABLE_EXIT):
+        monkeypatch.setattr(updater_runtime, "_runtime_loads",
+                            lambda live, backend, module: (loads[backend], "no device"))
+        monkeypatch.setattr(update_prepare, "_run_localm",
+                            lambda args, say: (fetched.append(args) or code, "no device"))
+        out = {"notes": [], "kept": []}
+        part = update_prepare._prepare_runtime(tmp_path, "0123456789abcdef", plan, out,
+                                               lambda line: None)
+        return part, out, fetched
+    return run
+
+
+def _plan(**kw):
+    return {"backend": "cuda", "current": "b1", "target": "b2", "pins": {}, **kw}
+
+
+def test_an_update_leaves_the_runtime_of_a_card_that_is_away(prepare):
+    part, out, fetched = prepare(_plan(away=True), {"cpu": True, "cuda": False})
+    assert part is None and fetched == []
+    assert out["kept"] == [{"backend": "cuda", "kept": "b1", "target": "b2",
+                            "why": "no graphics card it can use is in this PC now"}]
+    assert out["notes"] == ["kept the cuda runtime b1: no graphics card it can use is in this PC "
+                            "now. When the card is back: localm setup-llama --backend cuda --force"]
+
+
+def test_an_update_whose_new_and_old_runtime_do_not_load_is_still_refused(prepare):
+    with pytest.raises(update_prepare.PrepareFailed):
+        prepare(_plan(away=True), {"cpu": False, "cuda": False})
+
+
+def test_a_fitting_build_that_does_not_work_leaves_the_installed_one(prepare):
+    plan = _plan(backend="vulkan", target="b2", replaces="cuda", foreign="b3")
+    part, out, fetched = prepare(plan, {"vulkan": False})
+    assert part is None and fetched[0][:3] == ["setup-llama", "--backend", "vulkan"]
+    assert out["kept"][0]["backend"] == "cuda" and out["kept"][0]["target"] == "b3"
+    assert out["notes"] == ["kept the cuda runtime b1: this release's vulkan b2 did not work "
+                            "here (no device)"]
+
+
+@pytest.mark.parametrize("names, archs, kept", [((RTX,), (), False), ((RX,), ("gfx1201",), True),
+                                                ((UHD,), (), True)])
+def test_setup_llama_without_a_backend_exchanges_a_foreign_build(pc, monkeypatch, tmp_path,
+                                                                 capsys, names, archs, kept):
+    pc(*names, archs=archs)
+    (tmp_path / ".localm-backend").write_text("amd-rocm b1 for=gfx120x", encoding="utf-8")
+    (tmp_path / "llama.dll").write_bytes(b"x")
+    monkeypatch.setattr(cli, "_refuse_when_net_off", lambda: None)
+    monkeypatch.setattr(cli, "_release_build_when_stale", lambda *a: None)
+    monkeypatch.setattr(sl, "_ensure_importable", lambda: None)
+    monkeypatch.setattr(cli, "_vc_runtime_for_kept_install", lambda *a: None)
+    assert cli._keeps_existing_install(tmp_path, "llama.dll", "auto", False, True) is kept
+    said = " ".join(capsys.readouterr().out.split())
+    assert ("cannot use a graphics card of this PC. Installing the cuda build" in said) is not kept
+
+
+# ------------------------------------------------------------------ PyTorch
+
+AGAIN = "--reinstall-package=torch --reinstall-package=torchvision"
+
+
+@pytest.mark.parametrize("backend, names, caps, installed, replaced", [
+    ("cuda", RTX, [(8, 9)], "rocm7.13.0", True),
+    ("cuda", RTX, [(8, 9)], "cpu", True),
+    ("cuda", RTX, [(12, 0)], "cu126", True),
+    ("sycl", UHD, [], "cu126", True),
+    ("cuda", RTX, [(8, 9)], "cu126", False),
+    ("cuda", RTX, [(8, 9)], "cu128", False),
+    ("cuda", RTX, [(12, 0)], "cu130", False),
+    ("cuda", RTX, [(8, 9)], "", False),
+])
+def test_setup_replaces_a_pytorch_made_for_another_card(monkeypatch, backend, names, caps,
+                                                        installed, replaced):
+    monkeypatch.setattr(hwdetect, "_cuda_compute_capabilities", lambda: caps)
+    args = hwdetect.torch_pip_args(backend, _pc(names), installed)
+    assert args.startswith("torch torchvision") and args.endswith(AGAIN) is replaced
+
+
+@pytest.mark.parametrize("folder", ["Lib/site-packages", "lib/python3.12/site-packages"])
+def test_the_command_reads_the_environment_it_is_told(monkeypatch, tmp_path, capsys, folder):
+    monkeypatch.setattr(hwdetect, "detect", lambda: _pc(RTX))
+    monkeypatch.setattr(hwdetect, "_cuda_compute_capabilities", lambda: [])
+    for name in ("torch-2.11.0+rocm7.13.0", "torchvision-0.26.0+cu126"):
+        (tmp_path / folder / f"{name}.dist-info").mkdir(parents=True)
+    assert hwdetect.installed_torch_label(tmp_path) == "rocm7.13.0"
+    assert hwdetect.main(["torch-args", "cuda", str(tmp_path)]) == 0
+    assert capsys.readouterr().out.strip().endswith(AGAIN)

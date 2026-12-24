@@ -50,7 +50,7 @@ def _prepare(root: Path, update_id: str, uv: str, say: Say) -> dict:
     out: dict = {"format": steps_update.FORMAT, "torch": [], "uv": None, "parts": [], "kept": [], "notes": []}
     plans = {p["name"]: p for p in uc.plan(tree, root, deep=True)}
     out["notes"] += uc.remarks(plans.values())
-    runtime = ur.plan(tree, root)
+    runtime = _runtime_plan(tree, root)
     if runtime["note"] and not runtime["reprovision"]:
         out["notes"].append(runtime["note"])
     env = updater._deps_env(root)
@@ -70,6 +70,18 @@ def _prepare(root: Path, update_id: str, uv: str, say: Say) -> dict:
     if plans["comfyui"]["update"]:
         out["parts"].append(_prepare_comfyui(root, update_id, plans["comfyui"], say))
     return out
+
+
+def _runtime_plan(tree: Path, root: Path) -> dict:
+    """``updater_runtime.plan`` of this update. The answer about the graphics cards
+    counts only while the installed runtime finds no device itself."""
+    from localm import setup_llama as sl, updater_runtime as ur
+    plan = ur.plan(tree, root, updating=True)
+    if not (plan.get("away") or plan.get("foreign")):
+        return plan
+    installed = plan.get("replaces") or plan["backend"]
+    works, _why = ur._runtime_loads(ur.runtime_lib(root), installed, sl)
+    return ur.plan(tree, root) if works else plan
 
 
 def _located(root: Path, folder: Path) -> str:
@@ -105,6 +117,13 @@ def _prepare_runtime(root: Path, update_id: str, plan: dict, out: dict, say: Say
     from localm.update_mechanism import job, steps
     live = Path(os.path.realpath(ur.runtime_lib(root)))
     folder, backend = live.parent, plan["backend"]
+    if plan.get("away") and ur._runtime_loads(live, "cpu", sl)[0]:
+        why = "no graphics card it can use is in this PC now"
+        out["notes"].append(f"kept the {backend} runtime {plan['current']}: {why}. When the "
+                            f"card is back: {ur._manual_command(backend)}")
+        out["kept"].append({"backend": backend, "kept": plan["current"] or "",
+                            "target": plan["target"], "why": why})
+        return None
     why = steps.unsettled(folder, wait_s=steps.SETTLE_WAIT_S)
     if why:
         raise PrepareFailed(f"the native runtime cannot be replaced now: {why}")
@@ -138,10 +157,13 @@ def _prepare_runtime(root: Path, update_id: str, plan: dict, out: dict, say: Say
         raise PrepareFailed(f"the {backend} runtime {plan['target']} does not work here ({last}), "
                             f"and the installed one does not work with the new version "
                             f"({why_not})")
-    out["notes"].append(f"kept the {backend} runtime {plan['current']}: this release's "
+    foreign = plan.get("foreign")
+    out["notes"].append(f"kept the {plan['replaces'] if foreign else backend} runtime "
+                        f"{plan['current']}: this release's {backend + ' ' if foreign else ''}"
                         f"{plan['target']} did not work here ({last})")
-    out["kept"].append({"backend": backend, "kept": plan["current"] or "",
-                        "target": plan["target"], "why": last})
+    out["kept"].append({"backend": plan["replaces"] if foreign else backend,
+                        "kept": plan["current"] or "",
+                        "target": foreign or plan["target"], "why": last})
     return None
 
 

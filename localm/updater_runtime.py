@@ -190,7 +190,7 @@ def _manual_command(backend: str) -> str:
     return f"localm setup-llama --backend {backend} --force"
 
 
-def plan(staged_root, installed_root) -> dict:
+def plan(staged_root, installed_root, *, updating: bool = False) -> dict:
     """Whether applying the tree at *staged_root* over the install at
     *installed_root* must re-provision the native runtime.
 
@@ -201,7 +201,12 @@ def plan(staged_root, installed_root) -> dict:
     or "latest" choice, see ``setup_llama.versions.runtime_target``), and it
     differs from the installed one, or it is an amd-rocm runtime missing its
     ROCm kernel packs (``kernel_packs`` True, see
-    ``setup_llama.kernel_packs_missing``). ``note`` is a one-line, user-facing
+    ``setup_llama.kernel_packs_missing``). With *updating* (an update the user started)
+    it is also True for a build no graphics card of this machine can use: ``backend`` is
+    then the fitting one, ``replaces`` the installed one and ``foreign`` its target.
+    ``away`` True says that there is no other card to change to
+    (``setup_llama.foreign_build``).
+    ``note`` is a one-line, user-facing
     sentence for the update summary, or None. Never raises: a failure to read the marker or the
     configuration answers ``reprovision`` False with a note saying so."""
     out = {"reprovision": False, "backend": None, "current": None, "target": None,
@@ -243,6 +248,11 @@ def plan(staged_root, installed_root) -> dict:
                        note=(f"moves the runtime from {installed} to {backend}: the "
                              f"{installed} build has no kernels for this GPU"))
             return out
+        foreign = sl.foreign_build(backend) if updating and source == "release" else ""
+        if foreign == sl.CARD_AWAY:
+            out["away"] = True
+        elif foreign:
+            return _exchange(out, foreign, sl, runtime_target)
         moved = sl.moved_card(lib, backend)
         if moved and source == "release" and target:
             out["reprovision"] = True
@@ -853,6 +863,25 @@ def replacing_runtime_now(root=None) -> bool:
         from localm.debuglog import logger
         logger.warning("update: could not read the state of a running update: %s", e)
         return False
+
+
+def _exchange(out: dict, backend: str, sl, runtime_target: Callable) -> dict:
+    """The plan *out* of an install whose build no graphics card of this machine can
+    use, changed to install the *backend* build instead (*sl* is ``localm.setup_llama``,
+    *runtime_target* its ``versions.runtime_target``). Unchanged when the user follows
+    upstream's newest build for *backend*, whose tag is not known here."""
+    pins = out["pins"]
+    target, source = runtime_target(backend, pin=sl.pinned_tag(), tracking=sl.tracks_latest(),
+                                    release_tag=release_tag_here(pins, sl),
+                                    rocm_build_id=pins["rocm_build"])
+    if not target:
+        return out
+    replaced = out["backend"]
+    out.update(reprovision=True, backend=backend, target=target, source=source,
+               replaces=replaced, foreign=out["target"],
+               note=(f"moves the runtime from {replaced} to {backend}: the {replaced} build "
+                     "cannot use a graphics card of this PC"))
+    return out
 
 
 def catch_up(root=None, *, repair: bool = False) -> Optional[dict]:
