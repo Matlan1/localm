@@ -55,6 +55,7 @@ def home(tmp_path, monkeypatch):
     for name, path in (("HOME_DIR", home), ("MODELS_DIR", home / "models"),
                        ("CONFIG_FILE", home / "config.json"), ("REGISTRY_FILE", home / "registry.json")):
         monkeypatch.setattr(cfg, name, path)
+    monkeypatch.setattr("localm.plugins.engine.PluginManager.is_active", lambda self, name: True)
     return home
 
 
@@ -126,15 +127,17 @@ def _mcp(server, name, **args):
     return result["content"][0]["text"], result["isError"]
 
 
-@pytest.mark.parametrize("end, state", zip(_ENDS, ["done", "tests fail", "failed"], strict=True))
+@pytest.mark.parametrize("end, state", list(zip(_ENDS, ["done", "tests fail", "failed"], strict=True)))
 def test_an_mcp_task_says_how_it_ended(coder_env, tmp_path, end, state):  # noqa: F811
-    server, _ = _coder_server(_scripted_engine_factory(_replies(end)), coder_shell=True)
+    def server():
+        return _coder_server(_scripted_engine_factory(_replies(end)), coder_shell=True)[0]
     args = {"task": _TASK, "cwd": str(_files(tmp_path / "proj", end)), "yes": True, "max_turns": _limit(end)}
-    text, is_error = _mcp(server, "run_coder_task", **args)
+    text, is_error = _mcp(server(), "run_coder_task", **args)
     assert f"end={end}]" in text and is_error == (end == NOT_FINISHED), text
-    started, _ = _mcp(server, "start_coder_task", **args)
+    later = server()
+    started, _ = _mcp(later, "start_coder_task", **args)
     job = started.split("Started coder task ", 1)[1].split(".", 1)[0]
-    text, is_error = _mcp(server, "coder_task_status", task_id=job, wait_seconds=60)
+    text, is_error = _mcp(later, "coder_task_status", task_id=job, wait_seconds=60)
     assert text.startswith(f"Coder task {job}: {state} after"), text
     assert is_error == (end == NOT_FINISHED)
 
@@ -146,7 +149,8 @@ def test_a_cancelled_mcp_task_ends_as_stopped(coder_env, tmp_path):  # noqa: F81
     job = started.split("Started coder task ", 1)[1].split(".", 1)[0]
     assert entered.wait(30)
     _mcp(server, "cancel_coder_task", task_id=job)
-    gate.set()
+    release = threading.Timer(1.5, gate.set)
+    release.start()
     text, is_error = _mcp(server, "coder_task_status", task_id=job, wait_seconds=60)
     assert f"{job}: cancelled after" in text and f"end={STOPPED}]" in text and is_error, text
 
@@ -210,7 +214,7 @@ def test_a_parent_reads_how_its_sub_agent_ended(tmp_path, monkeypatch, end):
     assert f"sub-agent 'kid' {verdict(end)} " in result.summary and result.ok
 
 
-@pytest.mark.parametrize("end, state", zip(_ENDS, ["done", "done", "failed"], strict=True))
+@pytest.mark.parametrize("end, state", list(zip(_ENDS, ["done", "done", "failed"], strict=True)))
 def test_a_parent_reads_how_its_background_sub_agent_ended(tmp_path, monkeypatch, end, state):
     from localm.plugins.coder import background
     parent = _agent(tmp_path, _Backend([]))
@@ -241,7 +245,7 @@ def test_a_parent_reads_how_its_parallel_sub_agent_ended(tmp_path, end, status, 
     replies = [_xml("write_file", path="notes.txt", content="seen\n"), *_replies(end)]
     parent = _agent(repo, _Backend(replies))
     result = parallel.tool_dispatch_parallel(
-        repo, tasks=[{"name": "kid", "task": _TASK, "max_turns": _limit(end) + 1}], _parent_agent=parent)
+        repo, tasks=[{"name": "kid", "task": _TASK}], max_turns=_limit(end) + 1, _parent_agent=parent)
     assert f"=== kid [{status}] ===" in result.output and result.ok is ok, result.output
     assert done in result.summary
     assert ("To take one of these" in result.output) == (end == FINISHED)
@@ -253,6 +257,7 @@ def test_a_session_reports_the_end_next_to_ok(home, tmp_path, monkeypatch, end):
     project = _files(tmp_path / "proj", end)
     session = sessions.CoderSession(project, _Backend(_replies(end)), max_turns=_limit(end),
                                     auto_approve=True)
+    session.agent.turn_limit_asker = None
     try:
         session.send_message(_TASK)
         deadline = time.monotonic() + 60
