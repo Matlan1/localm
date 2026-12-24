@@ -4023,6 +4023,80 @@ export function scheduleText(when) {
     : t("coder.schedule.minutes", { n: when.minutes });
 }
 
+/** The words of an answer to "When the coder schedules work". */
+export const scheduleAnswerText = (choice) => t(`settings.field.coderSchedules.option.${choice}`);
+
+/** Keep *choice* for *folder*, null drops it; without a folder it is the answer for all. */
+export async function saveScheduleAnswer(choice, folder) {
+  const [url, method, body] = folder ? ["/api/coder/schedule-choices", "PUT", { folder, choice }]
+    : ["/v1/config", "PATCH", { coder_schedules: choice }];
+  const r = await fetch(url, { method, headers: authHeaders(), body: JSON.stringify(body) });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(typeof data.detail === "string" ? data.detail : r.statusText);
+  return data;
+}
+
+/** The question on a job's card whether the coder asks before the next ones. `show(answer)`
+ *  draws the server's answer: open until the user has chosen, then one line. */
+function scheduleQuestion(id, folder, saved) {
+  const box = el("details", "think-block sched-next");
+  const summary = el("summary");
+  const form = el("div");
+  const said = el("div", "sub");
+  said.setAttribute("aria-live", "polite");
+  for (const choice of ["ask", "risky", "start"]) {
+    const label = el("label", "sched-answer");
+    const radio = el("input");
+    Object.assign(radio, { type: "radio", name: `sched-next-${id}`, value: choice });
+    label.append(radio, " ", scheduleAnswerText(choice));
+    form.appendChild(label);
+    if (choice !== "ask") form.appendChild(el("div", "sub", t(`coder.schedule.${choice}Hint`)));
+  }
+  const row = el("div", "buttons");
+  const where = el("select");
+  for (const [value, key] of [["folder", "thisFolder"], ["all", "everything"]]) {
+    const option = el("option", "", t(`coder.schedule.${key}`));
+    option.value = value;
+    where.appendChild(option);
+  }
+  where.setAttribute("aria-label", t("coder.schedule.for"));
+  const save = el("button", "btn-secondary", t("coder.schedule.save"));
+  save.onclick = async () => {
+    const picked = form.querySelector("input:checked");
+    if (!picked) return;
+    save.disabled = true;
+    try {
+      await saveScheduleAnswer(picked.value, where.value === "folder" ? folder() : null);
+      touched = false;
+      said.textContent = t("coder.schedule.saved");
+      await saved();
+    } catch (e) {
+      said.textContent = t("coder.schedule.saveFailed", { error: e.message });
+    }
+    save.disabled = false;
+  };
+  row.append(el("span", "sub", t("coder.schedule.for")), where, save);
+  form.append(row, said);
+  box.append(summary, form);
+  let touched = false;
+  let first = true;
+  form.addEventListener("change", () => { touched = true; });
+  return { box, show(answer) {
+    box.hidden = !answer;
+    if (!answer) return;
+    const place = answer.of === "all" ? t("coder.schedule.everything")
+      : answer.of === "folder" ? t("coder.schedule.thisFolder") : answer.of;
+    summary.textContent = !answer.chosen || !answer.choice ? t("coder.schedule.question")
+      : t("coder.schedule.now", { answer: scheduleAnswerText(answer.choice), place });
+    if (first) box.open = !answer.chosen;
+    first = false;
+    if (touched) return;
+    const now = form.querySelector(`input[value="${answer.choice || "ask"}"]`);
+    if (now) now.checked = true;
+    where.value = answer.of === "all" && answer.chosen ? "all" : "folder";
+  } };
+}
+
 /** The card of a scheduled job the coder set up in this session: what will run, when
  *  and with what rights, and the buttons that turn it on or off or remove it. It is
  *  drawn from what the server says about the job, read again after every click and
@@ -4046,7 +4120,8 @@ export function buildScheduleCard(s, ev) {
   details.appendChild(el("summary", "", t("coder.schedule.details")));
   const lines = el("div");
   details.appendChild(lines);
-  inner.append(title, what, task, state, problem, buttons, details);
+  const next = scheduleQuestion(ev.job_id, () => job.folder, () => read());
+  inner.append(title, what, task, state, problem, buttons, details, next.box);
   card.appendChild(inner);
 
   let job = null;
@@ -4068,6 +4143,7 @@ export function buildScheduleCard(s, ev) {
     buttons.textContent = "";
     lines.textContent = "";
     details.hidden = !job || !!job.gone;
+    next.show(job && !job.gone ? job.answer : null);
     card.classList.toggle("answered", !!(job && job.gone));
     task.textContent = job && !job.gone
       ? t("coder.schedule.task", { text: job.task.trim().split(/\s+/).join(" ") }) : "";
@@ -4087,10 +4163,12 @@ export function buildScheduleCard(s, ev) {
     if (job.on) {
       const time = job.next_run ? new Date(job.next_run * 1000).toLocaleString(dateLanguage(),
         { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "-";
-      state.textContent = t(job.ran_at ? "coder.schedule.next" : "coder.schedule.on", { time });
+      state.textContent = t(job.ran_at ? "coder.schedule.next"
+        : job.started ? "coder.schedule.started" : "coder.schedule.on", { time });
     } else {
-      state.textContent = t("coder.schedule.off")
-        + (job.stored ? "" : " " + t("coder.schedule.unsaved"));
+      state.textContent = [t("coder.schedule.off"), job.stored ? "" : t("coder.schedule.unsaved"),
+        job.why ? t(`coder.schedule.why.${job.why}`) : "",
+        job.replaces ? t("coder.schedule.replaces", { name: job.replaces }) : ""].filter(Boolean).join(" ");
     }
     clearTimeout(again);
     if (job.running !== null) {

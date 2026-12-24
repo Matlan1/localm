@@ -62,6 +62,7 @@ def test_a_folder_above_can_only_make_it_stricter(shop, general, everything, abo
     general(everything)
     choose(shop.parent, above)
     assert decide(shop, True, False).starts is starts
+    assert sc.answer(shop)["of"] == (str(shop.parent) if above == "ask" else "all")
     choose(shop, "start")
     assert decide(shop, True, False).starts, "its own answer wins"
 

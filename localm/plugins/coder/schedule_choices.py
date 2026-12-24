@@ -99,10 +99,21 @@ def folders() -> Optional[list]:
     return said
 
 
-def chosen(folder) -> bool:
-    """Whether the user has answered yet, for *folder* or for everything."""
+def answer(folder) -> dict:
+    """The answer that counts for *folder*: ``choice``, None when it cannot be read; ``of``:
+    ``folder``, ``all`` or the path of the folder above that makes it stricter; and
+    ``chosen``: whether the user has answered yet."""
     from localm.config import config_key_stored
-    return config_key_stored(SETTING) or project_key(folder) in (_entries() or {})
+    entries, everything = _entries(), general()
+    if entries is None or everything is None:
+        return {"choice": None, "of": "all", "chosen": True}
+    key = project_key(folder)
+    if key in entries:
+        return {"choice": entries[key]["choice"], "of": "folder", "chosen": True}
+    above = [entries[str(p)] for p in Path(key).parents if str(p) in entries]
+    strictest = min([{"choice": everything}, *above], key=lambda e: CHOICES.index(e["choice"]))
+    return {"choice": strictest["choice"], "of": str(strictest.get("folder", "all")),
+            "chosen": bool(above) or config_key_stored(SETTING)}
 
 
 def choose(folder, choice: Optional[str]) -> None:
@@ -141,19 +152,13 @@ def _broad(key: str) -> bool:
 def decide(folder, risky: bool, outside: bool) -> Decision:
     """Whether a job for *folder* is turned on at once. *risky*: it may run programs or
     can cost money. *outside*: outside content was read in the conversation."""
-    entries, choice = _entries(), general()
-    if entries is None or choice is None:
+    choice, of, _chosen = answer(folder).values()
+    if choice is None:
         return Decision(False, "unreadable")
-    key = project_key(folder)
-    own = entries.get(key)
-    if own is not None:
-        choice = own["choice"]
-    else:
-        above = [entries[str(p)]["choice"] for p in Path(key).parents if str(p) in entries]
-        choice = min([choice, *above], key=CHOICES.index)
     if choice == "ask" or (choice == "risky" and risky):
         return Decision(False)
-    if own is not None and own.get("id") != _folder_id(key):
+    key = project_key(folder)
+    if of == "folder" and (_entries() or {}).get(key, {}).get("id") != _folder_id(key):
         return Decision(False, "replaced")
     if outside:
         return Decision(False, "outside")

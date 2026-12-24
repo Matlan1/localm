@@ -97,7 +97,7 @@ def ask_schedules(agent) -> None:
                 _print_schedule(job)
                 print_info(f"  Turned on without asking. First run: {_first_run(job)}. Turn it off with: "
                            f"localm job disable {job['id']}")
-            if job and job["on"] and job["ask_next"]:
+            if job and job["on"] and job["answer"] and not job["answer"]["chosen"]:
                 _ask_next_time(job["folder"])
         except (OSError, RuntimeError, ValueError, LookupError) as e:
             print_warning(f"Could not change the job: {e}")

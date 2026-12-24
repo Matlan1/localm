@@ -521,8 +521,9 @@ class Schedules:
         if job is None:
             return None
         said = self._decided.get(job_id) or {"started": False, "why": None, "replaces": None}
-        return {**facts(job, stored=unsaved is None), **said, "ask_next": self.owner is None
-                and mode_writes(job.session_mode) and not schedule_choices.chosen(job.cwd)}
+        may_choose = self.owner is None and mode_writes(job.session_mode)
+        return {**facts(job, stored=unsaved is None), **said,
+                "answer": schedule_choices.answer(job.cwd) if may_choose else None}
 
     def turn(self, job_id: str, on: bool) -> Optional[dict]:
         """Turn a job of this session on or off, saving it first when it is only in

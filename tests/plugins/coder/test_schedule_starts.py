@@ -50,7 +50,8 @@ def test_a_job_starts_or_waits_as_the_user_chose(proj, answer, programs, starts)
     assert (job.enabled, job.waiting) == ((True, "") if starts else (False, "new"))
     assert ("turned on, as the user chose" in said, "switched off" in said) == (starts, not starts)
     card = _card(agent)
-    assert (card["started"], card["why"], card["ask_next"]) == (starts, None, answer is None)
+    assert (card["started"], card["why"], card["answer"]) == (
+        starts, None, {"choice": answer or "ask", "of": "all", "chosen": answer is not None})
     assert not JobScheduler(JobStore()).due(job, time.time()), "its first run is a later one"
 
 
@@ -67,7 +68,7 @@ def test_a_private_session_and_a_keys_session_always_wait(proj, kwargs, owner): 
     agent = _agent(proj, Schedules(owner=owner), **kwargs)
     _ask(agent)
     card = _card(agent)
-    assert (card["on"], card["started"], card["ask_next"]) == (False, False, False)
+    assert (card["on"], card["started"], card["answer"]) == (False, False, None)
 
 
 def test_a_page_that_was_read_counts_for_the_whole_conversation(proj):  # noqa: F811
@@ -131,7 +132,7 @@ def test_the_terminal_asks_once_about_the_next_time(proj, monkeypatch, capsys, a
     assert ("Saved. It counts from the next job on." in said) is saved
     assert [f["choice"] for f in schedule_choices.folders()] == ([folder] if folder else [])
     assert cfg.load_config()["coder_schedules"] == everything
-    assert schedule_choices.chosen(proj) is saved
+    assert schedule_choices.answer(proj)["chosen"] is saved
 
 
 def test_the_terminal_tells_what_started_and_why_one_waits(proj, monkeypatch, capsys):  # noqa: F811
