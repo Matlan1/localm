@@ -97,9 +97,10 @@ _RE_RUN_AFTER_EXPLAIN = re.compile(
 _RE_DO_RUN = re.compile(
     r"(?:(?:when|once|after)\s+(?:you(?:'re|\s+are|\s+have)\s+)?(?:done|finished|ready)\s*,?\s*(?:then\s+)?"
     r"|(?:please\s+)?do\s+)" + _RUN_ORDER, re.IGNORECASE)
-# Words with which what is to be explained speaks about a run, a rule or a condition.
+# What makes the part before the order speak about a run, a rule or a condition, or
+# makes the order the last item of a list ("the steps, build and run it").
 _RE_SPOKEN_ABOUT = re.compile(
-    r"\b(?:how|whether|if|when|before|after|without|so|that|which|who|should|would|could|must|can|will|may|might"
+    r"[,;]|\b(?:and|then|how|whether|if|when|before|after|without|so|that|which|who|should|would|could|must|can|will|may|might"
     r"|never|not|says?|means?|meant|wants?|between|to\s+(?!me\b))\b|n't\b", re.IGNORECASE)
 _MAX_RUN_REQUEST = 400
 # A tag this harness puts at the start of its own re-prompts.
@@ -172,7 +173,7 @@ def _orders_a_run_at_the_end(text: str) -> bool:
     """True for a request of at most ``_MAX_RUN_REQUEST`` characters that is, as a
     whole, "do run ...", "when done run ..." or "explain ... and run ...", with what is
     to be run as its last words. False when a quote, code, a colon or a second line
-    stands before the order, or a word of ``_RE_SPOKEN_ABOUT``."""
+    stands before the order, or something of ``_RE_SPOKEN_ABOUT``."""
     text = text.strip()
     if len(text) > _MAX_RUN_REQUEST:
         return False

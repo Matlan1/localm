@@ -158,6 +158,8 @@ RUN_AT_THE_END = [
 
 # Requests in which a run is only spoken about.
 SPEAKS_OF_A_RUN = [
+    "Explain the release checklist, tag, push and run the release script",
+    "Explain the deploy steps, build and run it",
     "Explain this README section:\n1. Install the deps\n2. Run the server",
     "What does this mean?\n```\ncd app\nrun the migrations\n```\nI only want to understand it.",
     "What does the Makefile comment 'clean, then run the tests' mean",
@@ -262,6 +264,7 @@ def test_reading_a_long_request_stays_fast(text):
     start = time.perf_counter()
     orders_a_tool(text, {"grep"})
     demands_action("explain " + text + "x")
+    demands_action(("explain " + text)[:380] + " run the x")
     demands_action("fix " + text + "x")
     assert time.perf_counter() - start < 1
 
