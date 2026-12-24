@@ -18,6 +18,7 @@ from typing import Callable, Optional
 
 from localm.config import coder_command_mark, user_command_env
 
+from . import languages
 from .session_tests import test_file_kind
 
 _SCRATCH_SUFFIXES = frozenset({
@@ -26,8 +27,8 @@ _SCRATCH_SUFFIXES = frozenset({
 _MAX_REFERENCE_BYTES = 400_000
 _MAX_LINT_FINDINGS_SHOWN = 40
 LINT_IDLE_TIMEOUT_S = 120.0
-_PYTHON_SUFFIXES = (".py",)
-_JS_SUFFIXES = (".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx")
+_PYTHON_SUFFIXES = languages.endings("lint", "python")
+_JS_SUFFIXES = languages.endings("lint", "js")
 
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
