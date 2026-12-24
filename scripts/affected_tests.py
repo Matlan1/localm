@@ -729,6 +729,13 @@ def _whole_file_name(name: str) -> re.Pattern[str]:
     return re.compile(r"(?:(?<![\w-])|(?<=\\[abfnrtv]))" + re.escape(name) + r"(?!\w)")
 
 
+def _spelled(rel: str) -> re.Pattern[str]:
+    """The file name of *rel*, a Python file outside localm/, or its name without the
+    ending as a whole string: `_load("merge_policy")` loads scripts/merge_policy.py."""
+    path = Path(rel)
+    return re.compile(_whole_file_name(path.name).pattern + r"""|(["'])""" + re.escape(path.stem) + r"\1")
+
+
 class Graph:
     """Import edges over the tracked source files (localm/, scripts/, and the
     helper modules under tests/) and the test files (tests/**/test_*.py)."""
@@ -2096,7 +2103,7 @@ def select(changed: list[str], graph: Graph, depth: int = 0, base_ref: str = "HE
             if rel.startswith("localm/"):
                 needles.append((f"names {mod}", re.compile(re.escape(mod) + r"\b")))
             else:
-                needles.append((f"names {Path(rel).name}", _whole_file_name(Path(rel).name)))
+                needles.append((f"names {Path(rel).name}", _spelled(rel)))
         else:
             name = Path(rel).name
             if name:
@@ -2152,7 +2159,7 @@ def tool_change(changed: list[str], graph: Graph) -> bool:
     def tests_a_tool(test: str) -> bool:
         text = _read(test)
         used = {rel for rel in tools if rel in {graph.sources.get(m) for m in graph.test_imports[test]}
-                or (Path(rel).name in text and _whole_file_name(Path(rel).name).search(text))}
+                or (Path(rel).stem in text and _spelled(rel).search(text))}
         product = any(m.split(".", 1)[0] == "localm" for m in graph.test_imports[test])
         return bool(used & set(changed) if product else used)
 

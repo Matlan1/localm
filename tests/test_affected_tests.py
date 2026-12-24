@@ -223,6 +223,24 @@ def test_a_script_and_a_non_python_file_select_by_file_name(repo):
         "tests/test_html.py": ["names index.html"]}
 
 
+@pytest.mark.parametrize("spelled,named", [
+    ('_load("tool")', True), ("_load('tool')", True), ('_load("tool.py")', True), ("import_module('tool')", True),
+    ('_load("a tool")', False), ('_load("tools")', False), ("_load(tool)", False), ("""_load("tool')""", False)])
+def test_a_script_loaded_by_its_name_without_the_ending_selects_its_test(repo, spelled, named):
+    mod, root = repo
+    (root / "tests" / "test_loads.py").write_text(spelled + "\n", encoding="utf-8")
+    _git(root, "add", "-A")
+    assert ("tests/test_loads.py" in _select(mod, ["scripts/tool.py"])) is named
+    assert mod.tool_change(["tests/test_loads.py"], mod.Graph()) is named
+
+
+def test_the_name_of_a_module_of_localm_alone_selects_nothing(repo):
+    mod, root = repo
+    (root / "tests" / "test_word.py").write_text('KIND = "a"\n', encoding="utf-8")
+    _git(root, "add", "-A")
+    assert "tests/test_word.py" not in _select(mod, ["localm/a.py"])
+
+
 def test_a_file_only_the_scanner_rule_selects_is_marked(repo, monkeypatch):
     mod, _ = repo
     monkeypatch.setattr(mod, "_TREE_SCANNERS", {t: (("localm/*.py",), "reads all") for t in (
