@@ -1502,8 +1502,8 @@ CORE_FIELDS: list = [
     # per-image, since the payload is in the URL.
     SettingField("gui_proxy_remote_images", Widget.SELECT,
                  "Show remote images in replies (fetched by this machine)",
-                 "Asks once per site and conversation. Either way this machine fetches the image: "
-                 "the site sees its address, never your browser.",
+                 "Ask first asks once per site and conversation. Either way this machine fetches "
+                 "the image: the site sees its address, never your browser.",
                  # Spelled out rather than imported from config: every
                  # localm.config import in this module is LAZY (inside a
                  # function), because importing config runs its data-directory
