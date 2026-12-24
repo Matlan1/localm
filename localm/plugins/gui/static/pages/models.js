@@ -15,7 +15,7 @@ import { fitTable } from "../app/table-fit.js";
 import { refreshModels, scanMarkShown, setScanMarkSettings, showKeyGate, switchModel, toastLoadFailure, toastLoadResult } from "../app/models-sidebar.js";
 import { deleteInterrupted, findInterrupted, interruptedState, loadInterrupted, onInterruptedChange, renderInterrupted, setResumeHandler, startResume } from "../app/interrupted-pulls.js";
 import { PLAIN_RELOAD_KEYS, backendOverrideNote, caps, capsLoaded, refreshBackendInfo, refreshPerfEstimate, reloadWithToasts } from "../app/settings-perf.js";
-import { mayDo, pageText } from "../app/remedies.js";
+import { failureText, mayDo, pageText } from "../app/remedies.js";
 import { onSetupCard, setupCardUpdateLine } from "../app/setup-card.js";
 
 /* ================================================================ */
@@ -3669,17 +3669,17 @@ export async function runtimeProvision(backend, tag, rollback) {
     return;
   }
   const tail = [];
-  const end = await streamJob(jobId, (line) => {
+  const end = await streamJob(jobId, (line, raw) => {
     if (log) { log.textContent += line + "\n"; log.scrollTop = log.scrollHeight; }
     // A short tail, not just the last line: setup-llama's failure messages wrap
     // across several printed lines.
-    keepReason(tail, line);
+    keepReason(tail, raw);
   });
   const ok = !!(end && end.status === "done");
   if (out) {
     out.textContent = ok
       ? (rollback ? t("settings.runtime.rolledBack") : t("settings.runtime.provisioned"))
-      : (tail.join(" ").trim() || t("settings.runtime.didNotFinish"));
+      : (failureText(tail) || t("settings.runtime.didNotFinish"));
   }
   setBusy(btn, false);
   setBusy(rbBtn, false);
