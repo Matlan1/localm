@@ -472,6 +472,19 @@ test("an opened step holds the tool, every argument, the change and the output",
   assert.ok(a.feedEl.querySelectorAll(".step-body")[2].textContent.includes("NO DIFF"));
 });
 
+test("only a reason somebody should look at has a colour", () => {
+  const tone = (tool, end) => {
+    const a = app();
+    a.call(tool, { command: "x" })(end);
+    return a.feedEl.querySelector(".note").className;
+  };
+  assert.equal(tone("run_shell_background", { outcome: "nothing", why: { code: "already_running" } }), "note");
+  assert.equal(tone("git_commit", { outcome: "nothing", why: { code: "nothing_to_commit" } }), "note");
+  assert.equal(tone("run_tests", { outcome: "nothing", why: { code: "no_tests" } }), "note warn");
+  assert.equal(tone("check_shell_job", { ok: false, outcome: "done", why: { code: "exit", n: 1 } }), "note bad");
+  assert.equal(tone("check_shell_job", { outcome: "done", why: { code: "job_running" } }), "note");
+});
+
 test("the frequent arguments have names in the language of the page, the others keep theirs", async () => {
   const a = app();
   await a.w.applyLanguage("de");
