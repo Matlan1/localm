@@ -206,15 +206,17 @@ def time_text(when: dict) -> str:
     if kind == "other":
         return f"cron: {when['schedule']}"
     if kind == "seconds":
-        return f"Every {when['seconds']} seconds."
+        return "Every second." if when["seconds"] == 1 else f"Every {when['seconds']} seconds."
     if kind == "minutes":
         hours, rest = divmod(when["minutes"], 60)
         if rest:
-            return f"Every {when['minutes']} minutes."
+            return "Every minute." if when["minutes"] == 1 else f"Every {when['minutes']} minutes."
         if hours > 24 and not hours % 24:
             return f"Every {hours // 24} days."
         return "Every hour." if hours == 1 else f"Every {hours} hours."
     if kind == "monthly":
+        if when["day"] > 28:
+            return f"On day {when['day']} at {when['time']}, in months that have it."
         return f"On day {when['day']} of every month at {when['time']}."
     if kind == "daily":
         return f"Every day at {when['time']}."

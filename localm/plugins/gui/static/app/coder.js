@@ -3972,12 +3972,15 @@ export function scheduleText(when) {
       : new Intl.ListFormat(currentLanguage()).format(when.days.map((d) => t(`coder.schedule.day.${d}`)));
     return t("coder.schedule.weekly", { days: days.charAt(0).toUpperCase() + days.slice(1), time });
   }
-  if (when.kind === "monthly") return t("coder.schedule.monthly", { day: when.day, time });
+  if (when.kind === "monthly") {
+    const day = when.day === 1 && currentLanguage() === "fr" ? "1er" : when.day;
+    return t(when.day > 28 ? "coder.schedule.monthlyLate" : "coder.schedule.monthly", { day, time });
+  }
   if (when.kind === "other") return t("jobs.cron", { expression: when.schedule });
-  if (when.kind === "seconds") return t("coder.schedule.seconds", { n: when.seconds });
+  if (when.kind === "seconds") return tn("coder.schedule.seconds", when.seconds);
   if (when.minutes % 1440 === 0) return tn("coder.schedule.days", when.minutes / 1440);
   return when.minutes % 60 === 0 ? tn("coder.schedule.hours", when.minutes / 60)
-    : t("coder.schedule.minutes", { n: when.minutes });
+    : tn("coder.schedule.minutes", when.minutes);
 }
 
 /** The card of a scheduled job the coder set up in this session: what will run, when

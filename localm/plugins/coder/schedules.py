@@ -9,6 +9,7 @@ job is kept in memory only and saved when the user turns it on.
 
 from __future__ import annotations
 
+import itertools
 import re
 import threading
 from pathlib import Path
@@ -63,8 +64,8 @@ _AGAIN = re.compile(
     r"|(?:montag|dienstag|mittwoch|donnerstag|freitag|samstag|sonnabend|sonntag)s(?= )"
     r"|(?:once|twice) (?:a|an|every|per) (?:hour|day|night|week|month)|on (?:mon|tues|wednes|thurs|fri|satur|sun)days"
     r"|(?:ein|zwei)mal (?:pro|am|in der|im|die) (?:stunde|tag|nacht|woche|monat)|une fois par (?:heure|jour|nuit|semaine|mois)"
-    r"|le (?:lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche)s?(?: matin| soir)?(?! \d)|una vez (?:por|al|a la|cada) (?:hora|día|noche|semana|mes)"
-    r"|los (?:lunes|martes|miércoles|jueves|viernes|sábados|domingos)"
+    r"|le (?:lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche)(?: matin| soir)?(?=\s*(?:$|[.,;!?]|à |et ))|una vez (?:por|al|a la|cada) (?:hora|día|noche|semana|mes)"
+    r"|los (?:lunes|martes|miércoles|jueves|viernes|sábados|domingos)(?=\s*(?:$|[.,;!?]|a |y ))"
     r"|chaque (?:minute|heure|jour|nuit|matin|soir|semaine|mois|\w+di|dimanche)"
     r"|tou(?:s|tes) les (?:\w+ )?(?:minutes|heures|jours|nuits|matins|soirs|semaines|mois|\w+dis|dimanches)"
     r"|quotidiennement|mensuellement|cada (?:\w+ )?(?:minutos?|horas?|días?|noche|mañana|tarde|semanas?|mes|meses"
@@ -72,15 +73,25 @@ _AGAIN = re.compile(
     r"|tod[oa]s l[oa]s (?:horas|días|noches|mañanas|tardes|semanas|meses|lunes|martes|miércoles|jueves"
     r"|viernes|sábados|domingos)|diariamente|mensualmente)\b")
 _SENTENCE = re.compile(r"(?<=[.!?;])(?<![ap]\.m\.)(?=\s+[^\Wa-z\d_])|:\s|\n")
-# A question asks for work only in one of these ways; "..., ok?" makes none of a sentence.
-_ASKED_FOR = re.compile(
-    r"(?i)\b(?:(?:can|could|would|will) (?:you|we|the coder|it)|please|i(?:'d| would)? (?:want|need|like)"
-    r"|(?:kannst|könntest|würdest|kann|könnte|können|könnten|würden) (?:du|sie|wir|der coder|man|bitte)|bitte"
-    r"|(?:peux|pourrais)-tu|(?:pouvez|pourriez)-vous|peut-on|tu (?:peux|pourrais)|vous (?:pouvez|pourriez)"
-    r"|puedes|podrías|puede|podría|podemos|por favor|s'il (?:te|vous) plaît)\b")
-_AGREED = re.compile(r"(?i),\s*(?:ok(?:ay)?|right|ja|gut|vale|d'accord|bien|si|sí|oui)\s*\?+\s*$")
-_WHY = re.compile(r"(?i)\b(?:why|how come|warum|wieso|weshalb|pourquoi|por qué)\b")
-_HOW = re.compile(r"(?i)\W*(?:how|what|which|who|wie|was|welche\w*|wer|comment|qu\w*|quel\w*|cómo|qué|cuál\w*|quién\w*)\b")
+# What a question about a thing starts with, apart from the ways to ask for work with the same words.
+_ASKS = re.compile(
+    r"(?i)\W*(?:how(?! about)|what(?! about)|which|who|where|when|do|does|did|was|were|has|have|had|should"
+    r"|(?:are|will)(?! you)|is(?! it possible| there (?:a|any) (?:way|chance))"
+    r"|wie(?! wäre?)|was|welche\w*|wer|wo|wann|läuft|laufen|lief|ist(?! es möglich)|sind|hat|haben|wird|werden"
+    r"|passiert|muss|müssen|soll|sollen|gibt es(?! (?:eine|einen) (?:möglichkeit|weg))"
+    r"|comment|quand|qui|quel\w*|qu'est-ce|y a-t-il(?! un moyen)|est-il(?! possible)"
+    r"|est-ce qu(?:e |')(?!tu |vous |on |c'est possible|il est possible)"
+    r"|cómo|qué|cuál\w*|quién\w*|cuándo|dónde|es(?! posible)|está|están|son|hay(?! (?:una )?(?:forma|manera))"
+    r"|se(?! puede))\b")
+# The same without a question mark.
+_ASKS_ANYWAY = re.compile(r"(?i)\W*(?:how(?! about)|what|wie|was|comment|quel\w*|cómo|qué|cuál\w*)\b")
+_WHY = (r"(?:why(?! (?:don't|not|do not)\b)|how come|warum|wieso|weshalb|pourquoi|por qué)")
+_ASKS_WHY = re.compile(rf"(?i)\b{_WHY}\b|\b(?:explain|erklär\w*|expli\w+)\b.*\b(?:what|how|which|was|wie|welche\w*|ce qu\w*"
+                       r"|comment|quel\w*|qué|cómo|cuál\w*)\b|\b(?:tell|show|sag\w*|zeig\w*|dis|dire|montr\w+|dime|decir\w*)\b"
+                       r".*\b(?:how|wie|comment|cómo)\b")
+_ENDS_WHY = re.compile(rf"(?i)\b{_WHY}\W*$")
+# How much of a sentence is looked at, and how many of its times.
+_LONGEST, _MOST_TIMES = 2000, 20
 # A sentence that starts with one of these tells about a thing, unless it says what should be.
 _TELLS = re.compile(
     r"(?i)(?:the|an?|my|our|your|this|these|those|there|it|its|i|we|they|he|she|meine?|unsere?"
@@ -91,7 +102,7 @@ _SHOULD_BE = re.compile(
     r"|müssen|möchten?|ich will|bitte|doit|doivent|devrai\w+|veux|voudrais|aimerais|faut|plaît|deben?|quiero"
     r"|quisiera|necesito|puedes|por favor)\b")
 _THING_THAT = re.compile(
-    r"(?i)(?:\b(?<!sure )(?<!want )(?<!need )(?<!so )that|\bwhich|\bqui|, (?:der|die|das|welche\w*))\b[^,]*$")
+    r"(?i)(?:\b(?<!sure )(?<!want )(?<!need )(?<!so )that|\bwhich|\bqui|, (?:der|die|das|welche\w*)(?!(?-i: [A-ZÄÖÜ])))\b[^,]*$")
 _CLOCK = re.compile(r"(?i)[\s,]*(?:(?:at|um|à|a las?) )?[\d:.]*\s*(?:uhr|h|[ap]\.?m\b\.?)?[\s,]*")
 # An answer that has the user set something up, and one that says it is not needed.
 _SET_UP = re.compile(
@@ -111,27 +122,26 @@ def _names(text: str, path: str) -> bool:
     return bool(re.search(rf"(?i)(?<![\w.-]){re.escape(Path(path).name)}(?![\w-]|\.\w)", text))
 
 
-def _only_asks(sentence: str) -> bool:
-    """Whether *sentence* is a question about a thing and not a request put as one."""
-    if _WHY.search(sentence):
+def _only_asks(sentence: str, before: str) -> bool:
+    """Whether *sentence* is a question about a thing; *before* is its part before the time."""
+    if _ASKS_WHY.search(before) or _ENDS_WHY.search(sentence):
         return True
-    if sentence.rstrip("\"') \n").endswith("?") and not _AGREED.search(sentence):
-        return not _ASKED_FOR.search(sentence)
-    return bool(_HOW.match(sentence)) and not _SHOULD_BE.search(sentence)
+    if sentence.rstrip("\"') \n").endswith("?"):
+        return bool(_ASKS.match(sentence))
+    return bool(_ASKS_ANYWAY.match(sentence)) and not _SHOULD_BE.search(sentence)
 
 
 def _asks_again(request: str) -> bool:
-    """Whether *request* wants something done again and again, and does not only tell
+    """Whether *request* wants something done again and again, and does not only ask or tell
     about a thing that happens so ("the daily report", "the job that runs every night")."""
     for sentence in _SENTENCE.split(request):
-        for again in _AGAIN.finditer(sentence):
+        sentence = sentence[:_LONGEST]
+        for again in itertools.islice(_AGAIN.finditer(sentence), _MOST_TIMES):
             before = sentence[:again.start()].strip()
             begins = before or _CLOCK.sub("", sentence[again.end():], count=1)
             tells = _TELLS.match(begins)
-            if _only_asks(sentence):
-                break
             # "Jeden Freitag die Liste schreiben": a German article after the time is an order.
-            if not _THING_THAT.search(before) and (
+            if not _only_asks(sentence, before) and not _THING_THAT.search(before) and (
                     not tells or _SHOULD_BE.search(sentence) or (not before and tells[1])):
                 return True
     return False

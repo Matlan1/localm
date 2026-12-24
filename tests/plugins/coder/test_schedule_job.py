@@ -5,6 +5,7 @@ the user turns it on, on the page or in the terminal."""
 from __future__ import annotations
 
 import json
+import time
 import threading
 from pathlib import Path
 from unittest.mock import patch
@@ -103,19 +104,37 @@ def test_the_card_reads_any_time_line(kind, schedule, said):
     assert when(Job(name="n", prompt="p", schedule_kind=kind, schedule=schedule)) == said
 
 
-@pytest.mark.parametrize("sentence, wish", [
-    ("Why does cron run this every day?", False), ("Do the tests run every night?", False),
-    ("Wie oft läuft das jeden Tag?", False), ("Warum läuft das jeden Tag?", False),
-    ("Können Sie mir sagen, warum das jeden Tag läuft?", False), ("Est-ce que ça tourne chaque nuit ?", False),
-    ("¿Por qué se ejecuta esto cada día?", False), ("What does twice a day mean", False),
-    ("Can you run the tests every morning?", True), ("Every morning at 9, run the tests, ok?", True),
-    ("Is the build ok? Run the tests every night.", True), ("I want to know what changed every morning.", True),
-    ("Once a day, check the links.", True), ("Kannst du die Tests immer montags laufen lassen?", True),
-    ("Räum montags den Ordner tmp auf.", True), ("Prüfe die Links einmal pro Woche.", True),
-    ("Vérifie les liens une fois par semaine.", True), ("¿Puedes ejecutar las pruebas los lunes?", True),
+@pytest.mark.parametrize("sentence", [
+    "Why does cron run this every day?", "Do the tests run every night?", "How do I run this every night, please?",
+    "Can you explain what runs every night?", "Could you tell me how often the backup runs every week?",
+    "What does twice a day mean", "Every morning the build fails, why?", "Translate los lunes to English.",
+    "Warum läuft das jeden Tag?", "Wie oft läuft das jeden Tag?", "Gibt es einen Job, der jede Nacht läuft?",
+    "Kannst du mir erklären, was jede Nacht passiert?", "Est-ce que ça tourne chaque nuit ?",
+    "Fix the label le lundi in the calendar.", "¿Por qué se ejecuta esto cada día?", "¿Hay una tarea que corre cada noche?",
 ])
-def test_a_question_about_regular_work_is_no_wish_for_it(sentence, wish):
-    assert _asks_again(sentence) is wish
+def test_a_question_about_regular_work_is_no_wish_for_it(sentence):
+    assert not _asks_again(sentence)
+
+
+@pytest.mark.parametrize("sentence", [
+    "Can you run the tests every morning?", "Every morning at 9, run the tests, ok?", "How about running it every night?",
+    "Is it possible to run the tests every night?", "Is the build ok? Run the tests every night.",
+    "I want to know what changed every morning.", "Check every day why the build fails.", "Once a day, check the links.",
+    "Kannst du die Tests immer montags laufen lassen?", "Räum montags den Ordner tmp auf.",
+    "Prüfe die Links einmal pro Woche.", "Gibt es eine Möglichkeit, die Tests jede Nacht laufen zu lassen?",
+    "Prüf jeden Tag, warum der Build fehlschlägt.", "Vérifie les liens une fois par semaine.",
+    "Lance les tests le lundi matin.", "Quand tu peux, lance les tests chaque nuit.", "Tu lances les tests chaque nuit ?",
+    "¿Puedes ejecutar las pruebas los lunes?", "Quita los archivos temporales cada noche.",
+])
+def test_a_wish_for_regular_work_counts_however_it_is_put(sentence):
+    assert _asks_again(sentence)
+
+
+@pytest.mark.parametrize("words", ["le lundi ", "the every day ", ", der jeden Tag ", "the that every day "])
+def test_a_very_long_request_is_read_at_once(words):
+    began = time.process_time()
+    assert not _asks_again(words * 20_000)
+    assert time.process_time() - began < 5
 
 
 @pytest.mark.parametrize("args, said", [

@@ -75,7 +75,9 @@ test("every kind of time line reads as a sentence", () => {
   const say = (when) => window.scheduleText(when);
   assert.match(say({ kind: "weekly", time: "18:30", days: [0, 6] }), /^Mondays and Sundays at (06:30 PM|6:30 PM|18:30)\.$/);
   assert.match(say({ kind: "weekly", time: "07:45", days: [0, 1, 2, 3, 4] }), /^Monday to Friday at /);
-  assert.match(say({ kind: "monthly", time: "09:00", day: 31 }), /^On day 31 of every month at/);
+  assert.match(say({ kind: "monthly", time: "09:00", day: 28 }), /^On day 28 of every month at/);
+  assert.match(say({ kind: "monthly", time: "09:00", day: 31 }), /^On day 31 at .*, in months that have it\.$/);
+  assert.equal(say({ kind: "minutes", minutes: 1 }), "Every minute.");
   assert.equal(say({ kind: "minutes", minutes: 60 }), "Every hour.");
   assert.equal(say({ kind: "minutes", minutes: 1440 }), "Every 24 hours.");
   assert.equal(say({ kind: "minutes", minutes: 2880 }), "Every 2 days.");
