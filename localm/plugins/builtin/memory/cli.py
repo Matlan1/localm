@@ -110,11 +110,13 @@ def _embed_fn():
         if emb is None:
             return None
 
-        def _embed(texts):
-            with native_console_paused():
-                return emb.embed(texts)
-        _embed.english_only = emb.english_only
-        return _embed
+        class _Quiet:
+            english_only = emb.english_only
+
+            def embed(self, texts):
+                with native_console_paused():
+                    return emb.embed(texts)
+        return _Quiet().embed
     except Exception:                                          # noqa: BLE001
         # Best effort. Reported rather than swallowed, so a vectorless save is
         # visible and can be correlated with a broken embedder later.

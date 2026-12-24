@@ -927,7 +927,7 @@ class MemoryStore:
         language is compared with nothing."""
         if embed_fn is None or not self._vectors:
             return -1, 0.0
-        if getattr(embed_fn, "ensure", None):
+        if isinstance(embed_fn, DeferredEmbed):
             embed_fn.ensure()
         skip = (self._not_english([text, *(r.text for r in records)]) if english_only(embed_fn)
                 else [False] * (len(records) + 1))
