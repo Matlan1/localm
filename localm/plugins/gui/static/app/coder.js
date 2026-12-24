@@ -558,6 +558,11 @@ export function showCoderUI(hasSession) {
     !hasSession && coder.sessions.size > 0 ? "" : "none";
 }
 
+/** Read the cards of scheduled jobs of the session on screen again. */
+export function readScheduleCards() {
+  for (const card of activeSession()?.scheduleCards?.values() || []) card.read();
+}
+
 export function activateSession(id) {
   const previousId = coder.activeId;
   coder.activeId = id;
@@ -591,6 +596,7 @@ export function activateSession(id) {
     $("coder-usage").textContent = s.info.total_tokens
       ? t("coder.usage.tokTurn", { tokens: s.info.total_tokens, turn: s.info.turns }) : "";
     if (s.inlineBrowser) startInlineBrowserStream(s);
+    readScheduleCards();
     syncPlanToggle(s);
     const modelBtn = $("coder-model");
     if (modelBtn) {
@@ -3917,6 +3923,7 @@ export function buildScheduleCard(s, ev) {
   const name = el("span", "name", ev.name || ev.job_id);
   title.append(before, name, after || "");
   const what = el("div", "sched-what");
+  const task = el("div", "sched-task");
   const state = el("div", "sched-state");
   state.setAttribute("aria-live", "polite");
   const problem = el("div", "modal-warn sched-problem");
@@ -3925,7 +3932,7 @@ export function buildScheduleCard(s, ev) {
   details.appendChild(el("summary", "", t("coder.schedule.details")));
   const lines = el("div");
   details.appendChild(lines);
-  inner.append(title, what, state, problem, buttons, details);
+  inner.append(title, what, task, state, problem, buttons, details);
   card.appendChild(inner);
 
   let job = null;
@@ -3948,6 +3955,8 @@ export function buildScheduleCard(s, ev) {
     lines.textContent = "";
     details.hidden = !job || !!job.gone;
     card.classList.toggle("answered", !!(job && job.gone));
+    task.textContent = job && !job.gone
+      ? t("coder.schedule.task", { text: job.task.split(/\s+/).join(" ") }) : "";
     if (!job) {
       what.textContent = ev.when ? scheduleText(ev.when) : "";
       return;

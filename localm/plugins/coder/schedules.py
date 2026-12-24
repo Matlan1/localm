@@ -55,15 +55,36 @@ _SCHEDULER_NAMES = re.compile(
 # Words that say something is to happen again and again, in the same languages.
 _AGAIN = re.compile(
     r"(?i)\b(?:(?:every|each) (?:\w+ )?(?:minute|hour|day|night|morning|afternoon|evening|week|month"
-    r"|(?:mon|tues|wednes|thurs|fri|satur|sun)day)s?|daily|hourly|nightly|weekly|monthly|(?:on )?weekdays"
+    r"|(?:mon|tues|wednes|thurs|fri|satur|sun|week)day)s?|on weekdays|weekdays(?= at)"
+    r"|(?:daily|hourly|nightly|weekly|monthly)(?=[\"')]*(?:$|\n|[,.;:!?](?:\s|$))| (?:at|on|in|by|from|between|before|after"
+    r"|the|an?|all|my|our|into|to|for|with)\b)"
     r"|jede[nrsm]? (?:\w+ )?(?:minute|stunde|tag|nacht|morgen|nachmittag|abend|woche|monat|\w+tag|mittwoch)"
     r"|alle (?:\w+ )?(?:minuten|stunden|tage|wochen|monate)|täglich|stündlich|wöchentlich|monatlich|werktags"
     r"|chaque (?:minute|heure|jour|nuit|matin|soir|semaine|mois|\w+di|dimanche)"
     r"|tou(?:s|tes) les (?:\w+ )?(?:minutes|heures|jours|nuits|matins|soirs|semaines|mois|\w+dis|dimanches)"
-    r"|quotidien\w*|mensuel\w*|cada (?:\w+ )?(?:minutos?|horas?|días?|noche|mañana|tarde|semanas?|mes|meses"
+    r"|quotidiennement|mensuellement|cada (?:\w+ )?(?:minutos?|horas?|días?|noche|mañana|tarde|semanas?|mes|meses"
     r"|lunes|martes|miércoles|jueves|viernes|sábado|domingo)"
     r"|tod[oa]s l[oa]s (?:horas|días|noches|mañanas|tardes|semanas|meses|lunes|martes|miércoles|jueves"
     r"|viernes|sábados|domingos)|diariamente|mensualmente)\b")
+_SENTENCE = re.compile(r"(?<![ap]\.m)[.!?;](?=\s+[^\Wa-z\d_])|:\s|\n")
+# A sentence that starts with one of these tells about a thing, unless it says what should be.
+_TELLS = re.compile(
+    r"(?i)(?:the|an?|my|our|your|this|these|those|there|it|its|i|we|they|he|she|meine?|unsere?"
+    r"|diese[rs]?|es|ich|wir|er|sie|le|la|les|l|une?|mon|ma|mes|notre|nos|ce|cette|ces|il|elle|je|nous|el|los"
+    r"|las|una|mis?|nuestr[oa]s?|est[ae]s?|hay|(der|die|das|eine?))\b")
+_SHOULD_BE = re.compile(
+    r"(?i)\b(?:should|must|ha(?:s|ve) to|needs? to|want|need|like|please|can you|could you|sollt?en?|soll|muss"
+    r"|müssen|möchten?|ich will|bitte|doit|doivent|devrai\w+|veux|voudrais|aimerais|faut|plaît|deben?|quiero"
+    r"|quisiera|necesito|puedes|por favor)\b")
+_THING_THAT = re.compile(
+    r"(?i)(?:\b(?<!sure )(?<!want )(?<!need )(?<!so )that|\bwhich|\bqui|, (?:der|die|das|welche\w*))\b[^,]*$")
+_CLOCK = re.compile(r"(?i)[\s,]*(?:(?:at|um|à|a las?) )?[\d:.]*\s*(?:uhr|h|[ap]\.?m\b\.?)?[\s,]*")
+# An answer that has the user set something up, and one that says it is not needed.
+_SET_UP = re.compile(
+    r"(?i)\b(?:open|create|add|sets? up|configure|register|schedule|import|use|enter|öffnen?|erstellen?|legen?"
+    r"|fügen?|richten?|tragen?|ouvr\w+|cré\w+|ajout\w+|configur\w+|planifi\w+|abr[ae]\w*|cre[ae]\w*|añad\w+"
+    r"|agreg\w+|program[ae]\w*)\b")
+_NOT = re.compile(r"(?i)\b(?:no|not|never|already|kein\w*|nicht|bereits|pas|déjà|ya)\b|n't\b")
 _HINT = ("LocaLM does regular work itself. Call schedule_job with when, and with the whole task in "
          "words: a coder does it each time, so it needs no script. The user sees it on a card. ")
 # Words of a request or a job's task that may mean a script without naming it.
@@ -74,6 +95,21 @@ _READ_AT_MOST = 1_000_000
 def _names(text: str, path: str) -> bool:
     """Whether *text* names the file *path*, with its ending."""
     return bool(re.search(rf"(?i)(?<![\w.-]){re.escape(Path(path).name)}(?![\w-]|\.\w)", text))
+
+
+def _asks_again(request: str) -> bool:
+    """Whether *request* wants something done again and again, and does not only tell
+    about a thing that happens so ("the daily report", "the job that runs every night")."""
+    for sentence in _SENTENCE.split(request):
+        for again in _AGAIN.finditer(sentence):
+            before = sentence[:again.start()].strip()
+            begins = before or _CLOCK.sub("", sentence[again.end():], count=1)
+            tells = _TELLS.match(begins)
+            # "Jeden Freitag die Liste schreiben": a German article after the time is an order.
+            if not _THING_THAT.search(before) and (
+                    not tells or _SHOULD_BE.search(sentence) or (not before and tells[1])):
+                return True
+    return False
 
 
 def _may_mean(text: str, path: str) -> bool:
@@ -388,7 +424,7 @@ class Schedules:
 
     def _wished(self) -> bool:
         """Whether this task asks for something regular and has no job yet."""
-        return bool(_AGAIN.search(self._request)) and len(self.set_up) == self._set_up_before
+        return _asks_again(self._request) and len(self.set_up) == self._set_up_before
 
     def instead_of(self, command) -> Optional[str]:
         """What the model reads before *command* sets something up with the system's own
@@ -413,7 +449,9 @@ class Schedules:
     def after_answer(self, text: str) -> Optional[str]:
         """What the model reads after an answer that sends the user to the system's own
         scheduler, or None."""
-        hint = self._hint(self._wished() and _SCHEDULER_NAMES.search(text))
+        hint = self._hint(self._wished() and any(
+            _SCHEDULER_NAMES.search(part) and _SET_UP.search(part) and not _NOT.search(part)
+            for part in _SENTENCE.split(text)))
         return hint and ("[not scheduled] Nothing is set up yet. " + hint + "Only if the user asked "
                          "for the system's own scheduler, give your answer again.")
 

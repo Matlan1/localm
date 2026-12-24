@@ -7,6 +7,7 @@ from __future__ import annotations
 from typing import Optional
 
 from rich.markup import escape
+from rich.padding import Padding
 
 from ..display import console, print_info, print_warning, safe_markup
 
@@ -98,16 +99,19 @@ def _ask_schedule(schedules, job: dict) -> None:
     from datetime import datetime
 
     from ..schedules import when_text
-    folder = job["folder"] + (f" ({job['scope']})" if job["scope"] else "")
-    lines = [f"[bold]New scheduled job: {safe_markup(job['name'])}[/bold]",
-             safe_markup(when_text(job["when"])) + (
-                 " Can run programs." if job["programs"]
-                 else " Only reads and changes files in its folder.")
-             + (f" Can cost money: {job['paid']} checks its changes." if job["paid"] else ""),
-             f"Task: {safe_markup(job['task'])}", f"Folder: {safe_markup(folder)}"]
+    folder = " ".join((job["folder"] + (f" ({job['scope']})" if job["scope"] else "")).splitlines())
+    console.print(f"\n[bold]New scheduled job: {safe_markup(job['name'])}[/bold]\n"
+                  f"  {safe_markup(when_text(job['when']))}\n  Task:")
+    # Each line of the task, also one the window breaks, stands further in than LocaLM's own.
+    task = "\n".join(line for line in job["task"].splitlines() if line.strip())
+    console.print(Padding(safe_markup(task), (0, 0, 0, 6)))
+    lines = [f"Folder: {safe_markup(folder)}"]
     if not job["stored"]:
         lines.append("This is a private session: the job is saved only if you turn it on.")
-    console.print("\n" + "\n  ".join(lines))
+    lines.append(("Can run programs." if job["programs"]
+                  else "Only reads and changes files in its folder.")
+                 + (f" Can cost money: {job['paid']} checks its changes." if job["paid"] else ""))
+    console.print("  " + "\n  ".join(lines))
     leave = "leave it off" if job["stored"] else "do not save it"
     while True:
         raw = _read(f"  Turn it on?  [y] yes   [Enter] {leave}   [r] remove it: ")

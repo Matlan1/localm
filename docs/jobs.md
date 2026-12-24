@@ -121,8 +121,8 @@ A run in which the project's tests fail is marked `tests fail`. One that did not
 Ask the [coding agent](coder.md) for something regular, for example "every morning at 9, run the tests and write the result to a
 file". It sets up a coding job for the folder of the session. The job is off until you turn it on:
 
-- **On the page** a card shows what will run, when, and whether it may run programs or can cost money. **Details** shows the
-  task and the folder. Press **Turn on**, or **Remove**. A job that is on also has **Turn off** and **Run now**.
+- **On the page** a card shows when it runs, how its task begins, and whether it may run programs or can cost money.
+  **Details** shows the whole task and the folder. Press **Turn on**, or **Remove**. A job that is on also has **Turn off** and **Run now**.
 - **In a terminal** you see the same and are asked once.
 - **On the Jobs page** the job is marked "waits for you".
 

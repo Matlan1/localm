@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { loadApp } from "./harness.mjs";
+import { loadApp, loadAppWithPages, runScript } from "./harness.mjs";
 
 const JOB = {
   id: "j1", name: "Morning tests", task: "Run the tests", folder: "D:\\shop", scope: null,
@@ -282,6 +282,45 @@ test("a new card has the earlier ones read again", async () => {
   const [first, second] = s.feedEl.querySelectorAll(".schedule-card");
   assert.equal(seen(first, ".sched-state"), "This job was removed.");
   assert.deepEqual(buttons(second), ["on", "remove"]);
+});
+
+test("the beginning of the task stands above the buttons, without Details", async () => {
+  const task = "\n\n   \nRun the tests\n\n\nand write the result to a file" + " x".repeat(300);
+  const { card } = await cardFor(() => ({ ...JOB, task }));
+  const shown = card.querySelector(".sched-task");
+  assert.match(shown.textContent, /^Task: Run the tests and write the result to a file x x/);
+  assert.equal(shown.closest("details"), null);
+  assert.ok(shown.compareDocumentPosition(card.querySelector(".buttons")) & 4, "it stands before the buttons");
+  assert.ok(card.querySelector("details").textContent.includes(task), "the whole text stays in Details");
+});
+
+test("a card is read again when its session or the Coder is shown", async () => {
+  const { window } = loadAppWithPages();
+  let on = false;
+  window.fetch = async (url) => ({ ok: true, status: 200,
+    json: async () => (String(url).includes("/schedules/") ? { ...JOB, on, next_run: NEXT } : {}) });
+  runScript(window, `
+    for (const id of ["sid1", "sid2"]) {
+      const feedEl = document.createElement("div");
+      document.body.appendChild(feedEl);
+      coder.sessions.set(id, { info: { id, cwd: "/p" }, feedEl, pendingCards: [], confirmCards: new Map(), log: [] });
+    }
+    window.__s = coder.sessions.get("sid1");
+    activateSession("sid1");
+  `);
+  window.handleCoderEvent(window.__s, { type: "coder_schedule", job_id: "j1", name: "n" });
+  await settle();
+  const card = window.__s.feedEl.querySelector(".schedule-card");
+  assert.match(seen(card, ".sched-state"), /^Off/);
+  on = true;
+  window.onViewShown("coder");
+  await settle();
+  assert.match(seen(card, ".sched-state"), /^On\./);
+  window.activateSession("sid2");
+  on = false;
+  window.activateSession("sid1");
+  await settle();
+  assert.match(seen(card, ".sched-state"), /^Off/);
 });
 
 test("one event more for the same job makes no second card", async () => {

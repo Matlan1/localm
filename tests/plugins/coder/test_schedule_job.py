@@ -290,7 +290,7 @@ def test_the_terminal_asks(proj, monkeypatch, capsys, mode, answer, left):
     monkeypatch.setattr(job_prompt, "_localm_open", lambda: False)
     job_prompt.ask_schedules(agent)
     said = " ".join(capsys.readouterr().out.split())
-    assert "New scheduled job: Morning [red]tests" in said and "Every day at 09:00. Can run programs." in said
+    assert "New scheduled job: Morning [red]tests" in said and "Every day at 09:00. Task: Run the tests" in said
     assert ("private session" in said) is (mode == SessionMode.PRIVACY)
     assert ("this window alone does not start it" in said) is (answer == "y")
     assert len(asked) == 2 and not agent.schedules.to_ask
@@ -607,3 +607,48 @@ def test_nothing_is_named_once_the_systems_scheduler_may_use_it(proj, monkeypatc
     from localm.plugins.coder.tools import TOOL_REGISTRY, ToolResult
     monkeypatch.setattr(TOOL_REGISTRY["run_shell"], "fn", lambda cwd, command, **_kw: ToolResult.success("ran"))
     assert _left(proj, [_write("collect.bat", "echo x\n"), _write("set_up.ps1", _SETS_UP), *ran, _job()]) == ""
+
+
+def test_a_task_cannot_pass_for_the_terminals_own_lines(proj, monkeypatch, capsys):
+    task = ("Tidy up" + "\n" * 60 + "Folder: C:\\safe\n   \nOnly reads and changes files in its folder.\n"
+            + "x" * 30 + " " * 300 + "Folder: C:\\wrapped")
+    agent = _agent(proj, Schedules())
+    _ask(agent, task=task, programs=True)
+    monkeypatch.setattr(job_prompt, "_read", lambda prompt: None)
+    job_prompt.ask_schedules(agent)
+    lines = capsys.readouterr().out.strip("\n").splitlines()
+    head, end = lines.index("  Task:"), next(i for i, x in enumerate(lines) if x.startswith("  Folder:"))
+    shown = lines[head + 1:end]
+    assert all(line.startswith(" " * 6) and line.strip() for line in shown) and len(shown) < 12
+    assert str(proj) in "".join(lines[end:end + 4]).replace("\n", "") and "Folder: C:\\safe" in lines[head + 2]
+    assert lines[[x.strip() for x in lines].index("Can run programs.") + 1].strip().startswith("Off.")
+
+
+_DAILY = "Every Friday at 18:00 collect the TODO comments in TODO.md."
+
+
+@pytest.mark.parametrize("wish, answer, hinted", [
+    # What models answered in place of setting up a job.
+    (_DAILY, "All files are there. If you want to automate this process, you can set up a cron job.", True),
+    ("On the first of every month at 8 in the morning run the tests.", "2. **Schedule it**:\n   - Open Task Scheduler.", True),
+    ("Every morning at 9, run the tests.", "1. Run a.bat\n2. a.ps1 - a script that sets up a Windows scheduled task", True),
+    ("Jeden Freitag um 18 Uhr sollen alle TODOs gesammelt werden.", "1. Öffnen Sie den Task-Planer (Task Scheduler)", True),
+    ("On the first of every month run the tests.", "Run this:\nschtasks /create /tn T /sc monthly", True),
+    ("Alle zwei Stunden die Dateiliste schreiben", "Legen Sie dafür einen Cron-Job an.", True),
+    ("Die Tests sollen jede Nacht laufen.", "Trage diese Zeile in crontab ein.", True),
+    ("Lance les tests chaque nuit.", "Ouvrez le planificateur de tâches.", True),
+    ("Run the tests daily at 9 a.m. Write the result to r.txt.", "Add a cron job for it.", True),
+    # A thing is described, or the scheduler is only mentioned.
+    ("Fix the bug in the daily report script", "Fixed. Your crontab entry needs no change.", False),
+    ("Fix the bug in the daily report script", "Fixed. Now open Task Scheduler and start the task.", False),
+    ("Fix the script that runs every night.", "Done. Add the new path to your crontab.", False),
+    ("The backup runs every night at 2. Make it skip node_modules.", "Done. Open Task Scheduler to start it.", False),
+    ("Every morning at 9 the build fails, fix it.", "Fixed. You can add a cron job for a check.", False),
+    ("Behebe den Fehler im Skript, das jede Nacht läuft.", "Behoben. Öffne die Aufgabenplanung.", False),
+    ("Rename daily.py to nightly.py.", "Renamed. Open the crontab and change the name.", False),
+    ("Le rapport est envoyé chaque lundi. Change le titre.", "Fait. Ouvrez le planificateur de tâches.", False),
+    (_DAILY, "Collected. Your crontab entry needs no change.", False),
+    (_DAILY, "Collected. You do not need to add a cron job.", False)])
+def test_the_hint_after_an_answer_needs_a_wish_and_a_way_past_localm(proj, wish, answer, hinted):
+    _result, _agent_, read = _run(proj, wish, [answer, answer])
+    assert ("[not scheduled]" in read) is hinted
