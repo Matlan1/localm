@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // jobStatusWord (app/helpers.js) turns a streamJob() end status into a word for
 // "<Operation> " + jobStatusWord(status) messages: "disconnected" becomes
-// "interrupted", every other status passes through unchanged. streamJob callers
+// "interrupted", the known statuses get the word of the page's language and any
+// other status passes through unchanged. streamJob callers
 // run their end.status through it instead of interpolating it directly.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { loadApp, loadAppWithPages, runScript } from "./harness.mjs";
 
 function call(win, expr) {
@@ -33,6 +35,15 @@ test("jobStatusWord: cancelled/failed/anything else pass through unchanged", () 
   assert.equal(call(win, `jobStatusWord("cancelled")`), "cancelled");
   assert.equal(call(win, `jobStatusWord("failed")`), "failed");
   assert.equal(call(win, `jobStatusWord("something-new")`), "something-new");
+});
+
+test("jobStatusWord: a result has its word in every language of the page", () => {
+  for (const lang of ["de", "es", "fr"]) {
+    const words = JSON.parse(readFileSync(new URL(`../localm/plugins/gui/static/i18n/${lang}.json`, import.meta.url), "utf-8"));
+    for (const word of ["failed", "cancelled", "interrupted"]) {
+      assert.ok(words[`jobLog.status.${word}`] && words[`jobLog.status.${word}`] !== word, `${lang} ${word}`);
+    }
+  }
 });
 
 // --------------------------------------------------------------------------- //

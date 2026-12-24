@@ -2283,8 +2283,8 @@ export function createJobPreview(mountId) {
  *  trying to avoid. "interrupted" drops into the same sentence shapes
  *  without claiming an outcome that was never observed. */
 export function jobStatusWord(status) {
-  if (status === "disconnected") return "interrupted";
-  return status;
+  const word = status === "disconnected" ? "interrupted" : status;
+  return tOr(`jobLog.status.${word}`, word);
 }
 
 // Sizes are shown in binary units (GiB/MiB/KiB) but labelled GB/MB/KB - the

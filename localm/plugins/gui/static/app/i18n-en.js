@@ -1199,6 +1199,9 @@ export const I18N_EN = {
   "picker.up": "Up one level",
 
   // ---- Job logs ----
+  "jobLog.status.failed": "failed",
+  "jobLog.status.cancelled": "cancelled",
+  "jobLog.status.interrupted": "interrupted",
   "jobLog.hidden": "({count} earlier lines not shown)",
   "jobLog.missed": "({count} log entries were not kept by the server and are missing here)",
   "jobLog.progress": "Progress: {done} of {total} ({pct}%)",
@@ -1778,9 +1781,9 @@ export const I18N_EN = {
   "models.pull.downloading": "downloading…  {bytes}",
   "models.pull.enterSpec": "Enter a model spec",
   "models.pull.failedException": "Pull failed: {message}",
-  "models.pull.failedStatus": "failed{code} - see log",
+  "models.pull.failedStatus": "failed - see log",
   "models.pull.failedStatusShort": "failed - see log",
-  "models.pull.failedToast": "Pull failed ({status}{code}) - see log",
+  "models.pull.failedToast": "Download failed. The log says why.",
   "models.pull.fileOf": "file {index} of {count}: {name}",
   "models.pull.fileOfBare": "file {index} of {count}",
   "models.pull.finishedToast": "Pull finished",

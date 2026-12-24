@@ -4329,14 +4329,13 @@ async function runPull(payload, start = () => postPull(payload)) {
       pct.textContent = t("models.pull.disconnectedStatus");
       toast(t("models.pull.disconnectedToast"), true);
     } else {
-      // Surface the failure: red bar, exit code, and the inputs kept for a
+      // Surface the failure: red bar, and the inputs kept for a
       // retry.
       bar.classList.remove("indeterminate");
       bar.classList.add("failed");
       setPullButtons("idle");
-      const code = end.returncode != null ? `, exit ${end.returncode}` : "";
-      pct.textContent = t("models.pull.failedStatus", { code });
-      toast(t("models.pull.failedToast", { status: end.status, code }), true);
+      pct.textContent = t("models.pull.failedStatus");
+      toast(t("models.pull.failedToast"), true);
     }
   } catch (e) {
     activePull = null;
