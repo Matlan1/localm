@@ -2159,16 +2159,22 @@ def _coders_jobs_on() -> list:
 
 def _schedule_choices() -> dict:
     from localm.plugins.coder import schedule_choices
+    from localm.plugins.coder.schedules import jobs_active
     return {"general": schedule_choices.general(), "folders": schedule_choices.folders(),
-            "on": len(_coders_jobs_on())}
+            "on": len(_coders_jobs_on()), "jobs": jobs_active()}
 
 
 @_owner_router.get("/api/coder/schedule-choices", dependencies=[_owner_only(403, "Owner only")])
-async def coder_schedule_choices():
+async def coder_schedule_choices(folder: str = ""):
     """Whether the coder's jobs wait: ``general`` (the setting) and ``folders`` with
     their own answer, each None when it cannot be read; ``on``: how many of the
-    owner's jobs that the coder set up are on."""
-    return await _saved_session_op(_schedule_choices, "Could not read the answers")
+    owner's jobs that the coder set up are on; ``jobs``: whether the Jobs plugin is.
+    With *folder* also ``answer``, the one that counts for it."""
+    from localm.plugins.coder import schedule_choices
+    path = _local_path(folder, "folder") if folder else None
+    return await _saved_session_op(lambda: {
+        **_schedule_choices(), **({"answer": schedule_choices.answer(path)} if path else {})},
+        "Could not read the answers")
 
 
 @_owner_router.put("/api/coder/schedule-choices", dependencies=[_owner_only(403, "Owner only")])

@@ -1303,6 +1303,14 @@ details[open] > summary > .step-open svg { transform: rotate(90deg); }
 }
 .schedule-card .buttons, .schedule-card .think-block, .schedule-card .sched-problem { margin: 10px 0 0; }
 .schedule-card .buttons { flex-wrap: wrap; align-items: center; }
+.sched-next select, .sched-folder select {
+  padding: 5px 8px; border: 1px solid var(--border); border-radius: 6px;
+  background: var(--bg-input); color: var(--text);
+}
+.sched-folder, .sched-on { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 8px; }
+.sched-on { color: var(--yellow); }
+.card .sched-folder select { width: auto; font-size: 13px; }
+.sched-path { flex: 1 1 240px; overflow-wrap: anywhere; }
 .sched-answer { display: block; margin-top: 8px; font-style: normal; }
 .sched-answer + .sub { margin: 0 0 0 24px; }
 .schedule-card .buttons button { overflow-wrap: normal; }

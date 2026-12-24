@@ -131,10 +131,14 @@ def test_the_owner_gives_changes_and_drops_a_folders_answer(app, tmp_path):  # n
     with TestClient(app) as client:
         def put(**body):
             return client.put(CHOICES, headers=OWNER, json=body)
-        assert client.get(CHOICES, headers=OWNER).json() == {"general": "ask", "folders": [], "on": 0}
+        assert client.get(CHOICES, headers=OWNER).json() == {
+            "general": "ask", "folders": [], "on": 0, "jobs": True}
         for choice in ("start", "risky"):
             assert put(folder=str(folder), choice=choice).json()["folders"] == [
                 {"folder": str(folder.resolve()), "choice": choice, "state": "ok"}]
+        read = client.get(CHOICES, headers=OWNER, params={"folder": str(folder)}).json()
+        assert read["answer"] == {"choice": "risky", "of": "folder", "chosen": True}
+        assert client.get(CHOICES, headers=OWNER, params={"folder": "//server/share"}).status_code == 400
         assert put(folder=str(folder), choice="always").status_code == 400
         assert put(folder=str(tmp_path / "none"), choice="start").status_code == 400
         assert put(folder="//server/share", choice="start").status_code == 400
