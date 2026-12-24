@@ -20,6 +20,7 @@ import localm.plugins.coder.agent as agent_pkg
 from localm.audit import SessionMode
 from localm.plugins.coder import run_end
 from localm.plugins.coder.confirm import mark_unanswered
+from localm.plugins.coder.hooks import PostHookReport
 from localm.plugins.coder.parser import ToolCall
 from localm.plugins.coder.tools import ToolResult
 from localm.plugins.coder.tools.browser import tool_browser_close
@@ -520,7 +521,7 @@ def test_a_warning_and_a_hook_about_a_change_are_shown(tmp_path):
     gone = "def g():\n    return 2\n"
     end = _end(tmp_path, _call("edit_file", path="m.py", old=gone, new=""))
     assert "g" in end["output"] and "copy `old`" not in end["output"]
-    report = SimpleNamespace(warnings=[], feedback=["formatted it"])
+    report = PostHookReport(feedback=["formatted it"])
     hooks = SimpleNamespace(trusted=True, run_post=lambda *a, **kw: report)
     for call, before in ((_call("edit_file", **_EDIT), ""), (_call("grep", pattern="one"), "a.txt"),
                          (_call("edit_file", path="a.txt", old="zz", new="y"), "zz")):
@@ -586,3 +587,20 @@ def test_a_command_looked_up_later_tells_how_it_stands(tmp_path, monkeypatch, co
     assert result.ok is (state in ("running", "killed") or ended == 0)
     assert "<" not in result.shown and "7 characters not shown" in result.shown
     assert ("broke" in result.shown) is (state == "failed")
+
+
+@pytest.mark.parametrize("call, told", [
+    (_call("run_shell", command=f'"{sys.executable}" -c "import sys; print(1); '
+                                "sys.stderr.write('bad'); sys.exit(3)\""),
+     '<tool_result name="run_shell" status="error">\n<exit_code>3</exit_code>\n<output>\n1\n\n'
+     "STDERR:\nbad\n</output>\n</tool_result>"),
+    (_call("edit_file", **_EDIT),
+     '<tool_result name="edit_file" status="ok">\nReplaced 1 occurrence in a.txt\na.txt now reads '
+     "(copy `old` for a next edit from these lines, not from an earlier read):\n   1: one\n   2: 2\n"
+     "   3: \n</tool_result>"),
+    (_call("read_file", path="a.txt"),
+     '<tool_result name="read_file" status="ok">\n<path>a.txt</path>\n<lines>2</lines>\n<content>\n'
+     "one\ntwo\n\n</content>\n</tool_result>"),
+], ids=lambda v: v.name if isinstance(v, ToolCall) else None)
+def test_the_model_is_told_all_of_it_word_for_word(tmp_path, call, told):
+    assert _agent(tmp_path, [])._execute_tools([call], interactive=False) == [told]
