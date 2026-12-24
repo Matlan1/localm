@@ -447,6 +447,7 @@ class _ExecutionMixin:
         always_confirm: set
         confirm_handler: Any
         may_choose_search: bool
+        schedules: Any
         _search_lock: Any
         _project_map: Any
         patch_mode: bool

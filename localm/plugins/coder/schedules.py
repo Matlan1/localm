@@ -126,7 +126,7 @@ def _cron_line(line: str) -> tuple:
     if (len(sets[0]), len(sets[1]), month) != (1, 1, "*") or dom != "*" and (
             len(sets[2]) != 1 or dow != "*"):
         raise Refused(_FORMS)
-    return _clock_line(*sets[0], *sets[1], [] if dom == "*" else sorted(sets[2]),
+    return _clock_line(min(sets[0]), min(sets[1]), [] if dom == "*" else sorted(sets[2]),
                        {(d + 6) % 7 for d in sets[4]})
 
 
