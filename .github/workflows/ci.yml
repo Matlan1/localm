@@ -418,49 +418,29 @@ jobs:
     timeout-minutes: 20
     # Never on push; unconditional for workflow_dispatch and schedule. On a
     # pull_request: both hosts with the `full-ci` label; without it, both hosts
-    # only when the change touches the GUI or its tests (the scope step below:
+    # only when the change touches the GUI or its tests (scripts/ci_scope.py:
     # every repository file a tests-js test reads, checked by
     # test_every_file_a_gui_test_reads_is_inside_the_gui_tests_scope). Of
     # these files CHANGELOG.md counts on the Linux host only.
-    needs: changes
+    needs: [changes, mutation-scope]
     if: >-
       !cancelled() && needs.changes.outputs.run != 'false' &&
-      github.event_name != 'push'
+      github.event_name != 'push' &&
+      (github.event_name != 'pull_request' ||
+      (needs.mutation-scope.result == 'success' && needs.mutation-scope.outputs.gui_tests != '[]'))
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest]
+        os: ${{ fromJSON(github.event_name == 'pull_request' && needs.mutation-scope.outputs.gui_tests || '["windows-latest", "ubuntu-latest"]') }}
     steps:
-      # fetch-depth: 2 so a pull request's merge commit has its base as HEAD^1.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
           persist-credentials: false
-          fetch-depth: 2
-
-      - name: Does this pull request touch the GUI?
-        id: scope
-        shell: bash
-        env:
-          EVENT: ${{ github.event_name }}
-          FULL_CI: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
-          HOST_OS: ${{ runner.os }}
-        run: |
-          if [ "$EVENT" != "pull_request" ] || [ "$FULL_CI" = "true" ]; then echo "run=true" >> "$GITHUB_OUTPUT"; exit 0; fi
-          changed=$(git diff --name-only HEAD^1 HEAD)
-          if [ "$HOST_OS" != "Linux" ]; then changed=$(sed '/^CHANGELOG\.md$/d' <<< "$changed"); fi
-          if grep -qE '^(localm/plugins/gui/static/|localm/plugins/builtin/[^/]+/static/|localm/plugins/builtin/[^/]+/[^/]+\.(toml|json)$|localm/(card_fit|settings_schema)\.py$|CHANGELOG\.md$|tests-js/|package\.json|package-lock\.json|\.github/workflows/ci\.yml)' <<< "$changed"; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "run=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::No GUI file changed in this pull request; the GUI tests run nightly."
-          fi
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
-        if: steps.scope.outputs.run == 'true'
         with:
           node-version: "22"
       - name: GUI tests (jsdom)
-        if: steps.scope.outputs.run == 'true'
         run: |
           npm ci
           npm test
@@ -469,7 +449,7 @@ jobs:
       # job. One host only: matches the ruff job's "result does not vary by
       # host" below. (#1780)
       - name: Lint (eslint, non-blocking)
-        if: matrix.os == 'ubuntu-latest' && steps.scope.outputs.run == 'true'
+        if: matrix.os == 'ubuntu-latest'
         continue-on-error: true
         run: npm run lint
 
@@ -480,10 +460,12 @@ jobs:
     runs-on: ubuntu-latest
     # Cheap and independent of the Python suite: runs on every PR, not only
     # under the `full-ci` label that gates the two-platform test matrix.
-    needs: changes
+    needs: [changes, mutation-scope]
     if: >-
       !cancelled() && needs.changes.outputs.run != 'false' &&
-      github.event_name != 'push'
+      github.event_name != 'push' &&
+      (github.event_name != 'pull_request' ||
+      (needs.mutation-scope.result == 'success' && needs.mutation-scope.outputs.lint != '[]'))
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
@@ -608,6 +590,7 @@ jobs:
       run: ${{ steps.plan.outputs.run }}
       count: ${{ steps.plan.outputs.count }}
       shards: ${{ steps.plan.outputs.shards }}
+      systems: ${{ steps.plan.outputs.systems }}
     steps:
       # fetch-depth: 0 is required: the selector diffs from
       # `git merge-base origin/master HEAD` and the hygiene gate's append-only
@@ -671,7 +654,8 @@ jobs:
 
   # One job per (OS, shard) of the plan. Each runs the test files the plan
   # deals it on its OS, together the plan's selection, and records its job
-  # status for the verdict job of its OS. Both OSes run the Linux plan's selection; tests that skip on Linux
+  # status for the verdict job of its OS. An OS the plan has no test file for gets no job.
+  # Both OSes run the Linux plan's selection; tests that skip on Linux
   # (skipif not win32) run on Windows. See
   # test_the_windows_gate_runs_the_linux_gate_selection_on_windows.
   python-pr-gate-shard:
@@ -686,7 +670,7 @@ jobs:
       # A failed shard does not cancel the others; the verdict job names it.
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: ${{ fromJSON(needs.python-pr-gate-plan.outputs.systems) }}
         shard: ${{ fromJSON(needs.python-pr-gate-plan.outputs.shards) }}
     steps:
       # fetch-depth: 0, as in test-shard: tests that diff against the
@@ -803,7 +787,7 @@ jobs:
       - name: Every selected test ran in exactly one shard
         env:
           PLAN_RESULT: ${{ needs.python-pr-gate-plan.result }}
-        run: python scripts/run_affected_tests.py --collect shard-out --plan "$RUNNER_TEMP/pr-gate-plan/plan.json" --plan-result "$PLAN_RESULT"
+        run: python scripts/run_affected_tests.py --collect shard-out --plan "$RUNNER_TEMP/pr-gate-plan/plan.json" --plan-result "$PLAN_RESULT" --system ubuntu-latest
 
   # The Windows verdict: the same steps over the windows-latest shards. It
   # reads files only, so it runs on Linux.
@@ -851,7 +835,7 @@ jobs:
       - name: Every selected test ran in exactly one shard
         env:
           PLAN_RESULT: ${{ needs.python-pr-gate-plan.result }}
-        run: python scripts/run_affected_tests.py --collect shard-out --plan "$RUNNER_TEMP/pr-gate-plan/plan.json" --plan-result "$PLAN_RESULT"
+        run: python scripts/run_affected_tests.py --collect shard-out --plan "$RUNNER_TEMP/pr-gate-plan/plan.json" --plan-result "$PLAN_RESULT" --system windows-latest
 
   # Validate the hand-written ctypes binding against the ACTUAL upstream binary.
   # Heavy (downloads the cpu prebuilt) and checks a MOVING upstream target, so it
@@ -1051,8 +1035,11 @@ jobs:
   # `modules` is a JSON list of module stems, `[]` when none is needed. The
   # job exits 1 (a red job, never an empty selection) when it cannot compute
   # the diff or read the map, and merge-policy fails on that.
+  # On a pull request it also decides which of the jobs below it start
+  # (scripts/ci_scope.py): a job that is not needed, or whose green of an earlier
+  # commit still holds, is skipped and takes no machine.
   mutation-scope:
-    name: mutation scope (which trust-boundary shards run)
+    name: scope (which jobs and mutation shards run)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     needs: changes
@@ -1064,6 +1051,16 @@ jobs:
     outputs:
       modules: ${{ steps.scope.outputs.modules }}
       shards: ${{ steps.scope.outputs.shards }}
+      decisions: ${{ steps.jobs.outputs.decisions }}
+      gui_tests: ${{ steps.jobs.outputs.gui_tests }}
+      proxy_tests: ${{ steps.jobs.outputs.proxy_tests }}
+      native_decode: ${{ steps.jobs.outputs.native_decode }}
+      voice_stack: ${{ steps.jobs.outputs.voice_stack }}
+      optional_stacks: ${{ steps.jobs.outputs.optional_stacks }}
+      lint: ${{ steps.jobs.outputs.lint }}
+    permissions:
+      contents: read
+      actions: read   # scripts/ci_scope.py reads this pull request's earlier runs
     steps:
       # fetch-depth: 0: the script diffs from `git merge-base origin/master
       # HEAD`, which a shallow checkout cannot resolve.
@@ -1080,6 +1077,12 @@ jobs:
           MUTATION_ALL: ${{ github.event_name != 'pull_request' }}
           MUTATION_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'mutation-test') }}
         run: python scripts/mutation_scope.py --notice --github-output --all "$MUTATION_ALL" --run "$MUTATION_LABEL"
+      - name: Which jobs does this pull request need?
+        id: jobs
+        if: github.event_name == 'pull_request'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python scripts/ci_scope.py --github-output
 
   # Mutation testing (mutmut) for the eight trust-boundary modules
   # scripts/check_coverage_floors.py tracks - see pyproject.toml
@@ -1372,37 +1375,22 @@ jobs:
     name: update proxy tests
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    needs: changes
+    needs: [changes, mutation-scope]
     if: >-
       !cancelled() && needs.changes.outputs.run != 'false' &&
-      (github.event_name == 'pull_request' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+      (github.event_name == 'pull_request' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
+      (github.event_name != 'pull_request' ||
+      (needs.mutation-scope.result == 'success' && needs.mutation-scope.outputs.proxy_tests != '[]'))
     steps:
-      # fetch-depth: 2 so a pull request's merge commit has its base as HEAD^1.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
           persist-credentials: false
-          fetch-depth: 2
-
-      - name: Does this pull request touch the update proxy?
-        id: scope
-        env:
-          EVENT: ${{ github.event_name }}
-        run: |
-          if [ "$EVENT" != "pull_request" ]; then echo "run=true" >> "$GITHUB_OUTPUT"; exit 0; fi
-          if git diff --name-only HEAD^1 HEAD | grep -qE '^(tools/bugreport-proxy/|tests-js/bugreport-proxy-worker\.test\.mjs|localm/bugreport/assembly\.py|scripts/report_issue\.(py|ps1)|report-issue\.sh|tests/fixtures/bugreport_contract/|\.github/workflows/ci\.yml)'; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "run=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::No update proxy file changed in this pull request; its tests run nightly."
-          fi
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
-        if: steps.scope.outputs.run == 'true'
         with:
           node-version: "22"
 
       - name: Proxy tests
-        if: steps.scope.outputs.run == 'true'
         run: node --test --test-force-exit tools/bugreport-proxy/worker.test.mjs tools/bugreport-proxy/attachments.test.mjs tools/bugreport-proxy/retention.test.mjs tools/bugreport-proxy/quota.test.mjs tests-js/bugreport-proxy-worker.test.mjs
 
   # Speech-to-text against the voice stack a user actually gets. Every other job
@@ -1411,23 +1399,26 @@ jobs:
   # the NEWEST versions the extra allows, and runs the real decode tests on them.
   # A PyAV or faster-whisper release that breaks decoding shows up here on the
   # next nightly run. On a pull request it runs only when the pull request changes
-  # a voice file, pyproject.toml, uv.lock or this workflow. It is
-  # A real prompt decode through the slot scheduler on the pinned CPU runtime,
+  # a voice file, pyproject.toml, uv.lock or this workflow. merge-policy reads it.
+  #
+  # native-decode: a real prompt decode through the slot scheduler on the pinned CPU runtime,
   # with llama.cpp's abort callback installed and removed around it, on both
-  # hosts. On a pull request its steps run only when the change touches the GGUF
+  # hosts. On a pull request it runs only when the change touches the GGUF
   # backend; a skipped test fails the step.
   native-decode:
     name: native decode (${{ matrix.os }}, real GGUF through the slot scheduler)
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
-    needs: changes
+    needs: [changes, mutation-scope]
     if: >-
       !cancelled() && needs.changes.outputs.run != 'false' &&
-      (github.event_name == 'pull_request' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+      (github.event_name == 'pull_request' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
+      (github.event_name != 'pull_request' ||
+      (needs.mutation-scope.result == 'success' && needs.mutation-scope.outputs.native_decode != '[]'))
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest]
+        os: ${{ fromJSON(github.event_name == 'pull_request' && needs.mutation-scope.outputs.native_decode || '["windows-latest", "ubuntu-latest"]') }}
     defaults:
       run:
         shell: bash
@@ -1435,31 +1426,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
           persist-credentials: false
-          fetch-depth: 2
-
-      - name: Does this pull request touch the GGUF backend?
-        id: scope
-        env:
-          EVENT: ${{ github.event_name }}
-        run: |
-          if [ "$EVENT" != "pull_request" ]; then echo "run=true" >> "$GITHUB_OUTPUT"; exit 0; fi
-          if git diff --name-only HEAD^1 HEAD | grep -qE '^(localm/inference/backends/llamacpp/|localm/inference/backends/gguf\.py|localm/inference/backends/base\.py|tests/test_abort_callback_real_gguf\.py|tests/_real_gguf\.py|pyproject\.toml|uv\.lock|\.github/workflows/ci\.yml)'; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "run=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::No GGUF backend file changed in this pull request; the native decode runs nightly."
-          fi
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
-        if: steps.scope.outputs.run == 'true'
         with:
           python-version: "3.12"
 
       - name: Install uv
-        if: steps.scope.outputs.run == 'true'
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
       - name: Install
-        if: steps.scope.outputs.run == 'true'
         run: |
           pip install --require-hashes --no-deps -r .github/requirements/editable.txt
           uv export --quiet --locked --no-emit-project --extra monitor --extra dev -o "$RUNNER_TEMP/requirements.txt"
@@ -1467,11 +1441,9 @@ jobs:
           pip install --no-deps --no-build-isolation -e .
 
       - name: Provision the pinned cpu runtime
-        if: steps.scope.outputs.run == 'true'
         run: python -m localm setup-llama --backend cpu --yes
 
       - name: CPU model and the ggml-cpu build the runtime loads
-        if: steps.scope.outputs.run == 'true'
         run: |
           python - <<'PY'
           import os
@@ -1503,7 +1475,6 @@ jobs:
           PY
 
       - name: A real prompt decode survives the abort callback
-        if: steps.scope.outputs.run == 'true'
         run: |
           python -m pytest tests/test_abort_callback_real_gguf.py -m integration \
             -q -rs -p no:cacheprovider --junitxml="$RUNNER_TEMP/native-decode.xml"
@@ -1517,48 +1488,28 @@ jobs:
           sys.exit(1 if tests == 0 or skipped else 0)
           PY
 
-  # deliberately not one of the jobs merge-policy requires: an upstream break
-  # must be visible, but must not block an unrelated change.
   voice-stack:
     name: voice stack (real decode, newest allowed PyAV and faster-whisper)
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    needs: changes
+    needs: [changes, mutation-scope]
     if: >-
       !cancelled() && needs.changes.outputs.run != 'false' &&
-      (github.event_name == 'pull_request' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+      (github.event_name == 'pull_request' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
+      (github.event_name != 'pull_request' ||
+      (needs.mutation-scope.result == 'success' && needs.mutation-scope.outputs.voice_stack != '[]'))
     steps:
-      # fetch-depth: 2 so a pull request's merge commit has its base as HEAD^1.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
           persist-credentials: false
-          fetch-depth: 2
-
-      # On a pull request the remaining steps run only when it changes a voice
-      # file; otherwise the job ends with a notice saying it was not needed.
-      - name: Does this pull request touch the voice stack?
-        id: scope
-        env:
-          EVENT: ${{ github.event_name }}
-        run: |
-          if [ "$EVENT" != "pull_request" ]; then echo "run=true" >> "$GITHUB_OUTPUT"; exit 0; fi
-          if git diff --name-only HEAD^1 HEAD | grep -qE '^(localm/voice\.py|localm/inference/media\.py|localm/plugins/builtin/voice/|tests/_voice_stack\.py|tests/test_voice_|pyproject\.toml|uv\.lock|\.github/workflows/ci\.yml)'; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "run=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::No voice file changed in this pull request; the voice stack runs nightly."
-          fi
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
-        if: steps.scope.outputs.run == 'true'
         with:
           python-version: "3.12"
 
       - name: Install uv
-        if: steps.scope.outputs.run == 'true'
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
       - name: Install the voice extra
-        if: steps.scope.outputs.run == 'true'
         run: |
           pip install --require-hashes --no-deps -r .github/requirements/editable.txt
           uv export --quiet --locked --no-emit-project --extra dev --extra voice -o "$RUNNER_TEMP/requirements.txt"
@@ -1566,14 +1517,12 @@ jobs:
           pip install --no-deps --no-build-isolation -e .
 
       - name: Show the resolved versions
-        if: steps.scope.outputs.run == 'true'
         run: pip list 2>/dev/null | grep -i -E "^(av|faster-whisper|ctranslate2|numpy|tokenizers|onnxruntime) "
 
       # LOCALM_REQUIRE_VOICE_STACK=1 turns "the voice stack is missing" into a
       # test FAILURE instead of a skip, and the step then also fails if anything
       # at all was skipped: a skipped voice test checks nothing and reads green.
       - name: Real decode tests (nothing may be skipped)
-        if: steps.scope.outputs.run == 'true'
         env:
           LOCALM_REQUIRE_VOICE_STACK: "1"
         run: |
@@ -1605,52 +1554,32 @@ jobs:
   # and the private manifest checker. Runs on the nightly and weekly
   # schedules, a manual dispatch, a pull request labelled full-ci, and a pull
   # request that changes the dependencies (pyproject.toml, uv.lock,
-  # .github/requirements/) or this workflow. Not part of merge-policy.
+  # .github/requirements/) or this workflow. merge-policy reads it.
   optional-stacks:
     name: optional stacks (tests that need torch, transformers, ... must run, not skip)
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    needs: changes
+    needs: [changes, mutation-scope]
     if: >-
       !cancelled() && needs.changes.outputs.run != 'false' &&
-      (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || github.event_name == 'pull_request')
+      (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || github.event_name == 'pull_request') &&
+      (github.event_name != 'pull_request' ||
+      (needs.mutation-scope.result == 'success' && needs.mutation-scope.outputs.optional_stacks != '[]'))
     env:
       LOCALM_REQUIRE_OPTIONAL: torch,transformers,tokenizers,accelerate,psutil,PIL,pypdf,numpy,soundfile,av,packaging,xgrammar
     steps:
-      # fetch-depth: 2 so a pull request's merge commit has its base as HEAD^1.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
           persist-credentials: false
-          fetch-depth: 2
-
-      # On a pull request without the full-ci label the remaining steps run
-      # only when it changes the dependencies or this workflow; otherwise the
-      # job ends with a notice saying it was not needed.
-      - name: Does this pull request change the dependencies?
-        id: scope
-        env:
-          EVENT: ${{ github.event_name }}
-          FULL_CI: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
-        run: |
-          if [ "$EVENT" != "pull_request" ] || [ "$FULL_CI" = "true" ]; then echo "run=true" >> "$GITHUB_OUTPUT"; exit 0; fi
-          if git diff --name-only HEAD^1 HEAD | grep -qE '^(pyproject\.toml|uv\.lock|\.github/requirements/|\.github/workflows/ci\.yml)'; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "run=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::No dependency file changed in this pull request; the optional stacks run nightly."
-          fi
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
-        if: steps.scope.outputs.run == 'true'
         with:
           python-version: "3.12"
 
       - name: Install uv
-        if: steps.scope.outputs.run == 'true'
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
       # torch first, from the CPU index, so no later install pulls a CUDA build.
       - name: Install the optional stacks
-        if: steps.scope.outputs.run == 'true'
         run: |
           pip install --require-hashes --no-deps -r .github/requirements/editable.txt
           pip install --require-hashes --no-deps -r .github/requirements/torch-cpu.txt
@@ -1659,29 +1588,27 @@ jobs:
           pip install --no-deps --no-build-isolation -e .
 
       - name: Show the resolved versions
-        if: steps.scope.outputs.run == 'true'
         run: pip list 2>/dev/null | grep -i -E "^(torch|transformers|tokenizers|accelerate|psutil|pillow|pypdf|numpy|soundfile|av|xgrammar|faster-whisper) "
 
       - name: Run every test file that gates on one of these packages
-        if: steps.scope.outputs.run == 'true'
         run: |
           FILES=$(grep -rlE "importorskip\(.(torch|transformers|tokenizers|accelerate|psutil|PIL|pypdf|numpy|soundfile|av|packaging|xgrammar)" tests --include='*.py' | sort)
           echo "$FILES" | wc -l
           python -m pytest $FILES -m "not integration" -n 2 -rs -q --continue-on-collection-errors
 
   # The one check that sums up the others (docs/development.md, "Merge
-  # policy"). Runs on every pull_request once the six jobs it needs have
+  # policy"). Runs on every pull_request once the jobs it needs have
   # finished, whatever their results, and never on push, dispatch or
   # schedule. scripts/merge_policy.py reads those results and the change:
-  # lint and mutation-scope must have succeeded; without the `full-ci`
-  # label python-pr-gate must have succeeded and the change must not be a
+  # mutation-scope must have succeeded; without the `full-ci` label
+  # python-pr-gate must have succeeded and the change must not be a
   # final release (VERSION unchanged, or a beta); with the label the test matrix and
-  # gui-tests must have succeeded (without the label gui-tests runs its
-  # steps only for a GUI change, on both hosts, and reads success otherwise);
-  # mutation-test must have succeeded when mutation-scope selected any
+  # gui-tests must have succeeded; lint, gui-tests, proxy-tests, voice-stack and
+  # optional-stacks must have succeeded or been skipped because mutation-scope decided
+  # so; mutation-test must have succeeded when mutation-scope selected any
   # shard, and must not have failed otherwise (skipped is neutral then). A final release PR without the label fails here with the
-  # label named; every other PR merges without the matrix. A skipped
-  # required job never passes.
+  # label named; every other PR merges without the matrix. A job skipped for any
+  # other reason never passes. native-decode is not read: it downloads a model.
   merge-policy:
     # Skipped runs keep the unevaluated expression as their check name, so only a
     # pull_request run reports a check called merge-policy. See
@@ -1692,7 +1619,7 @@ jobs:
     permissions:
       contents: read
       actions: read   # scripts/tests_since.py reads the named commit's CI run
-    needs: [python-pr-gate, python-pr-gate-windows, lint, gui-tests, test, mutation-scope, mutation-test]
+    needs: [python-pr-gate, python-pr-gate-windows, lint, gui-tests, proxy-tests, voice-stack, optional-stacks, test, mutation-scope, mutation-test]
     # Runs after a needed job failed or was skipped. See
     # test_the_merge_policy_job_cannot_be_skipped_green.
     if: ${{ !cancelled() && github.event_name == 'pull_request' }}
@@ -1722,18 +1649,26 @@ jobs:
           RESULT_PYTHON_PR_GATE_WINDOWS: ${{ needs.python-pr-gate-windows.result }}
           RESULT_LINT: ${{ needs.lint.result }}
           RESULT_GUI_TESTS: ${{ needs.gui-tests.result }}
+          RESULT_PROXY_TESTS: ${{ needs.proxy-tests.result }}
+          RESULT_VOICE_STACK: ${{ needs.voice-stack.result }}
+          RESULT_OPTIONAL_STACKS: ${{ needs.optional-stacks.result }}
           RESULT_TEST: ${{ needs.test.result }}
           RESULT_MUTATION_SCOPE: ${{ needs.mutation-scope.result }}
           RESULT_MUTATION_TEST: ${{ needs.mutation-test.result }}
           MUTATION_MODULES: ${{ needs.mutation-scope.outputs.modules }}
+          SCOPE: ${{ needs.mutation-scope.outputs.decisions }}
         run: >-
           python scripts/merge_policy.py --full-ci "$FULL_CI"
+          --scope "$SCOPE"
           --since "$RUNNER_TEMP/tests-since.json"
           --mutation-modules "$MUTATION_MODULES"
           --result "python-pr-gate=$RESULT_PYTHON_PR_GATE"
           --result "python-pr-gate-windows=$RESULT_PYTHON_PR_GATE_WINDOWS"
           --result "lint=$RESULT_LINT"
           --result "gui-tests=$RESULT_GUI_TESTS"
+          --result "proxy-tests=$RESULT_PROXY_TESTS"
+          --result "voice-stack=$RESULT_VOICE_STACK"
+          --result "optional-stacks=$RESULT_OPTIONAL_STACKS"
           --result "test=$RESULT_TEST"
           --result "mutation-scope=$RESULT_MUTATION_SCOPE"
           --result "mutation-test=$RESULT_MUTATION_TEST"

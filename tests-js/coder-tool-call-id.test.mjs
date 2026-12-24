@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// A tool_result lands on the tool card with the same call id, not the oldest
-// pending card, so two calls finishing out of order keep their own results.
+// A tool_result lands on the step with the same call id, not the oldest
+// pending one, so two calls finishing out of order keep their own results.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -14,12 +14,12 @@ function session(window) {
 
 const call = (tool, call_id) => ({ type: "tool_call", tool, args: {}, call_id });
 const result = (call_id, summary, ok = true) =>
-  ({ type: "tool_result", tool: "x", ok, summary, call_id });
+  ({ type: "tool_result", tool: "x", ok, summary, output: summary, call_id });
 
 function stateOf(s, tool) {
-  const card = [...s.feedEl.querySelectorAll(".tool-card")]
-    .find((c) => c.textContent.includes(tool));
-  return card.querySelector(".state").textContent;
+  const step = [...s.feedEl.querySelectorAll(".step")]
+    .find((c) => c.querySelector(".step-body").textContent.includes(tool));
+  return step.querySelector(".tool-output")?.textContent || "";
 }
 
 test("out-of-order results are matched by call id", () => {

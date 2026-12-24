@@ -5,6 +5,7 @@ registries:
   amd-rocm-wheels:
     type: python-index
     url: https://repo.amd.com/rocm/whl/gfx103X-all/
+# labels: []: the pull requests get no label. A label starts CI again on the same commit.
 updates:
   # "uv" (not "pip"): native support for pyproject.toml + uv.lock together, GA since
   # 2025-03. The generic "pip" ecosystem only bumps pyproject.toml's version pin and
@@ -16,6 +17,7 @@ updates:
       - amd-rocm-wheels
     schedule:
       interval: "weekly"
+    labels: []
     # Minor and patch updates arrive as one pull request; major updates and the
     # packages under exclude-patterns keep a pull request each.
     groups:
@@ -70,6 +72,7 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    labels: []
     groups:
       actions-minor-and-patch:
         patterns:
@@ -86,6 +89,7 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    labels: []
     groups:
       npm-minor-and-patch:
         patterns:

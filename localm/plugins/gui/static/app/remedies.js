@@ -29,13 +29,16 @@ export const REMEDIES = {
     "count": "\\d+",
     "key": "[a-z][a-z0-9_]*",
     "why": "[^\\n]{0,300}?",
-    "rest": "[^\\n]{1,300}?"
+    "rest": "[^\\n]{1,300}?",
+    "path": "[^\\n]{1,300}?"
   },
   "list": [
     { "to": "remedy.runtimeChoose", "may": "settings", "says": [
       "Re-provision a backend that fits: localm setup-llama --backend vulkan --force (any GPU, no vendor toolkit) localm setup-llama --backend cpu --force (no GPU) localm setup-llama --backend cuda --force (NVIDIA) localm setup-llama --backend amd-rocm --force (AMD gfx103X, Windows)"] },
     { "to": "remedy.runtimeBackend", "may": "settings", "says": [
-      "Install the runtime for your card with: localm setup-llama --backend {backend} --force"] },
+      "Install the runtime for your card with: localm setup-llama --backend {backend} --force",
+      "Retry with localm setup-llama --backend {backend} --force",
+      "localm setup-llama --backend {backend} --force"] },
     { "to": "remedy.newestBuild", "may": "settings", "says": [
       "; update localm for a newer runtime, or try upstream's newest release with localm setup-llama --tag {tag} (which localm has not tested)"] },
     { "to": "remedy.runtimeInstall", "may": "settings", "says": [
@@ -55,6 +58,7 @@ export const REMEDIES = {
       "Run 'localm setup-llama --force' to install one that has {any}, or leave {any} out"] },
     { "to": "remedy.runtimeReinstall", "may": "settings", "says": [
       "Repair it with: localm setup-llama --force",
+      "localm setup-llama --force",
       "Install it again: localm setup-llama",
       "Fix it by re-provisioning a matching prebuilt: localm setup-llama --force or point LLAMA_CPP_LIB at a compatible build",
       "Run 'localm setup-llama --force' to reprovision the GPU runtime and restore GPU-accelerated embedding",
@@ -110,6 +114,98 @@ export const REMEDIES = {
       "Turn it on in Settings > Server & network > Network access, or turn on \"Check for updates even when network access is off\" in Settings > System > Updates; or run: localm config net_mode ask (or: localm config update_ignore_net_policy true)"] },
     { "to": "remedy.gatedRepo", "may": "owner", "says": [
       "; for a private or gated repo set a token with `localm config hf_token hf_xxx` and accept the repo's terms on huggingface.co"] },
+    { "to": "remedy.runtimeKeepOrRetry", "may": "settings", "says": [
+      "Retry it: localm setup-llama --backend {backend} --force - or keep {backend}: localm setup-llama --backend {backend}",
+      "'localm doctor' and Settings show this until it changes. Retry your choice: localm setup-llama --backend {backend} --force - or keep {backend}: localm setup-llama --backend {backend}"] },
+    { "to": "remedy.runtimeNetwork", "may": "settings", "says": [
+      "If your network blocks or filters this download (common on a corporate network), download the archive yourself through a browser and use --from <extracted-dir>, or point --url at a mirror your network allows. Retry the same command once the cause is fixed: localm setup-llama --backend {backend}"] },
+    { "to": "remedy.runtimeAgain", "may": "settings", "says": [
+      "Fix the cause and retry with: localm setup-llama --backend {backend} --force - or provide your own build with --from <build dir>. See docs/gpu-setup.md",
+      "Fix the cause, then run: localm setup-llama --backend {backend} --force"] },
+    { "to": "remedy.runtimeLater", "may": "settings", "says": [
+      "To retry later: localm setup-llama --backend {backend} --force",
+      "Retry later: localm setup-llama --backend {backend} --force"] },
+    { "to": "remedy.runtimeOrVulkan", "may": "settings", "says": [
+      "Retry with localm setup-llama --backend {backend} --force, or use --backend vulkan"] },
+    { "to": "remedy.runtimeMove", "may": "settings", "says": [
+      "Move it with: localm setup-llama --rollback (previous build), localm setup-llama --tag default (the build localm ships and confirmed), or localm setup-llama --tag latest (track upstream)"] },
+    { "to": "remedy.runtimeOther", "may": "settings", "says": [
+      "Please report it. To try another build meanwhile: localm setup-llama --tag <release> (for example --tag {tag})"] },
+    { "to": "remedy.runtimeTested", "may": "settings", "says": [
+      ", or run 'localm setup-llama --tag default' for localm's confirmed build",
+      "; the build localm pins is installed by localm setup-llama --backend hip --tag default",
+      "Go back with: localm setup-llama --tag {any} ({any})"] },
+    { "to": "remedy.runtimeSetBuild", "may": "settings", "says": [
+      "Set one with localm setup-llama --tag <tag>",
+      ": to choose again, run 'localm setup-llama --tag {any}'"] },
+    { "to": "remedy.runtimeClose", "may": "settings", "says": [
+      "Close anything using the runtime (a running `localm serve` or `localm gui`, a Python session that imported localm, another setup-llama) and run the same command again"] },
+    { "to": "remedy.diagnostics", "may": "settings", "says": [
+      " - run 'localm doctor' to check hardware detection if you do have a supported GPU",
+      "Run 'localm doctor' to check whether venv creation is broken on this machine",
+      "Check with: localm doctor",
+      "Run localm doctor to check"] },
+    { "to": "remedy.report", "says": [
+      "Please report it with 'localm bug-report'",
+      "localm bug-report sends the details to the maintainer"] },
+    { "to": "remedy.redistributable", "says": [
+      ": run 'localm setup-llama', which offers to install it",
+      "; run 'localm setup-llama', which offers to install it"] },
+    { "to": "remedy.repairAfter", "may": "settings", "says": [
+      "once the update has finished, run: localm integrity --repair",
+      "once it has finished, run: localm integrity --repair"] },
+    { "to": "remedy.repairFiles", "may": "settings", "says": [
+      ", then run: localm integrity --repair",
+      "; then run: localm integrity --repair",
+      "localm integrity --repair",
+      "; run localm update --repair to bring every part to the installed version",
+      "; run `localm update --repair` again",
+      "To repair the packages: localm update --repair"] },
+    { "to": "remedy.launcher", "may": "settings", "says": [
+      "Close every LocaLM window and run `localm make-launcher --force` again",
+      ": close every LocaLM window and run `localm make-launcher --force` again"] },
+    { "to": "remedy.versions", "may": "settings", "says": [
+      " (Settings > System > Updates > Choose a version, or 'localm update --to <version>')",
+      "localm update --list shows the releases you can install"] },
+    { "to": "remedy.comfySetup", "may": "settings", "says": [
+      "Run 'localm comfy setup' first",
+      "To set it up: localm comfy setup"] },
+    { "to": "remedy.comfyAgain", "may": "settings", "says": [
+      "Reinstall it: 'localm comfy remove' then 'localm comfy setup'",
+      "Remove it first (localm comfy remove), then run setup again",
+      " (to install it: localm comfy remove, then localm comfy setup)"] },
+    { "to": "remedy.comfyFresh", "may": "settings", "says": [
+      " - clear your ComfyUI folder setting (Settings -> Media, or comfy_workdir in config) and run 'localm comfy setup' again to install a fresh, hardware-matched ComfyUI instead"] },
+    { "to": "remedy.comfyPackages", "may": "settings", "says": [
+      "To switch: localm comfy update --reinstall-requirements (downloads several GB)"] },
+    { "to": "remedy.comfyRestart", "may": "settings", "says": [
+      " (run: localm comfy restart)"] },
+    { "to": "remedy.comfyStop", "may": "settings", "says": [
+      "Stop it with: localm comfy stop, then try again"] },
+    { "to": "remedy.adapterAttach", "may": "models", "says": [
+      "Attach it with 'localm adapter attach'",
+      "Attach it to its base model with 'localm adapter attach <adapter> <base>' and run the base model"] },
+    { "to": "remedy.adapterDetach", "may": "models", "says": [
+      "Detach it with 'localm adapter detach' or restore the file"] },
+    { "to": "remedy.roleLater", "may": "models", "says": [
+      " - registering it as 'unknown'. Run it by name, or set its type later: localm set-type <name> <type>"] },
+    { "to": "remedy.otherName", "may": "models", "says": [
+      "Pull with another name (--name), or remove the registration first (localm rm {name}, which keeps that file)",
+      "Retry with a different -n name, or 'localm alias' it in"] },
+    { "to": "remedy.interrupted", "may": "models", "says": [
+      "Delete its saved data with localm pull --delete-interrupted {any} and pull the model again to download the current version"] },
+    { "to": "remedy.tryChat", "says": [
+      "Try it: localm run <model>"] },
+    { "to": "remedy.noRollback", "may": "settings", "says": [
+      "localm setup-llama --rollback will not offer this build later"] },
+    { "to": "remedy.runtimePinned", "may": "settings", "says": [
+      " - setup-llama and localm update will keep this build until you run localm setup-llama --tag {tag} (back to localm's confirmed {tag})"] },
+    { "to": "remedy.updateThenRuntime", "may": "settings", "says": [
+      "Update localm and re-run 'localm setup-llama --force' to move forward again"] },
+    { "to": "remedy.repairLater", "may": "settings", "says": [
+      "; keep both and run `localm update --repair` again once the programs that use the files are closed"] },
+    { "to": "remedy.integrityShows", "may": "settings", "says": [
+      "localm doctor shows which parts disagree"] },
     { "to": "remedy.setting", "key": "net_allow", "group": "server", "may": "owner", "says": [
       "Add it in Settings > Server & network > Allowed domains, or run: localm config net_allow \"{any}\""] },
     { "to": "remedy.setting", "key": "civitai_api_key", "group": "model", "may": "owner", "says": [
@@ -152,9 +248,23 @@ export const REMEDIES = {
       " with `localm config {key} <value>` or",
       " (or: localm plugin install {plugin}, then localm plugin enable {plugin})",
       " (e.g. `localm run {name}`, or pick it in the GUI)",
-      " (localm plugin install {plugin})"] }
+      " (localm plugin install {plugin})",
+      " If download fails, pass --from <build dir> or --url <archive>", " Pass --sha256 <hex> to pin one",
+      " Or build llama.cpp yourself and pass --from <build dir>", ", or build llama.cpp yourself and pass --from <build dir>",
+      " - override with --backend", " If it fails to load, use --backend {backend} or install CUDA Toolkit", " (--tag latest)", " --yes:",
+      " Or provision from a local build: localm setup-llama --from <build-dir>",
+      " To install without this download, provision from a local build with 'localm setup-llama --from <build-dir>' or '--url <archive-url>'",
+      ", or provision from a local build with 'localm setup-llama --from <build-dir>' / '--url <archive-url>'",
+      ", or provision from a local build with 'localm setup-llama --from <build-dir>'",
+      " You can provide a local build with: localm setup-llama --from <build dir>, or see docs/gpu-setup.md",
+      ", or run `localm setup-llama --from <dir>` (or `--url <archive>`) again with the newer build",
+      " Run localm models for GGUF shortcuts",
+      " `localm gui` still works (Task Manager may then show python.exe)",
+      "; run 'localm gui' directly"] }
   ],
   "starts": [
+    { "to": "said.latestNotRocm", "says": [
+      "Note: '--tag latest' does not apply to the amd-rocm backend - it ships from lemonade-sdk's own release numbering ({any}), a different tag series, fixed by the localm release you are running. The setting stays and applies to every other backend"] },
     { "to": "said.netNoDownload", "says": [
       "Network access is off (net_mode=off), so {any} was not downloaded",
       "Network access is off (net_mode=off), so the Whisper '{name}' speech model is not downloaded (transcription itself runs fully offline once it is)",
@@ -261,6 +371,152 @@ export const REMEDIES = {
       "Failed to load '{name}'"] },
     { "to": "said.onlyTrusted", "says": [
       "Only do that for a model you obtained from a source you trust"] }
+  ],
+  "progress": [
+    "Could not verify release asset list", "If download fails, pass --from", "Warning: this ",
+    "Warning: Custom URL download is unverified", "Downloading ", "Fetching", "Backend: ", "CUDA build: ",
+    "CUDA runtime: ", "CPU backend: ", "ROCm libraries: ", "Adding AMD's ROCm ", "Bundling ", "Note: ",
+    "Pinned llama.cpp ", "Now tracking upstream's newest", "Back to localm's confirmed build", "Rolling back the ",
+    "Trying ", "Replacing ", "Re-downloading the ", "Upgrading the ",
+    "A bug report was saved", "Send it to the maintainer"],
+  "reasons": [
+    { "to": "why.notInstalled", "says": [
+      "Provisioning {backend} failed",
+      "{backend} provisioning failed",
+      "{tag} could not be provisioned",
+      "Runtime wheel install failed"] },
+    { "to": "why.notWorking", "says": [
+      "'{backend}' was provisioned but did not load",
+      "'{backend}' was provisioned but the native library did not load",
+      "You picked '{backend}' and it was provisioned, but the native library did not load",
+      "'{backend}' backend provisioned but failed to load",
+      "{backend} provisioned but failed to load",
+      "The {backend} runtime does not work here"] },
+    { "to": "why.pinnedNotWorking", "says": [
+      "The pinned llama.cpp build {tag} does not load on this machine"] },
+    { "to": "why.stillNotWorking", "says": [
+      "The installed runtime still does not load",
+      "{tag} did not load either"] },
+    { "to": "why.notUsed", "says": [
+      "The {backend} build is not used"] },
+    { "to": "why.missingLibrary", "says": [
+      "Missing OS library"] },
+    { "to": "why.notDone", "says": [
+      "not provisioned"] },
+    { "to": "why.noneWorks", "says": [
+      "no llama.cpp backend could be provisioned and loaded"] },
+    { "to": "why.noneOfThem", "says": [
+      "none of {count} backends loaded on this machine - {backend}"] },
+    { "to": "why.tries", "says": [
+      "Trying {backend}"] },
+    { "to": "why.needsVisual", "says": [
+      "The {backend} runtime is installed but cannot load until the Microsoft Visual C++ Redistributable is installed. No other backend was tried: none loads without it"] },
+    { "to": "why.inUse", "says": [
+      "Cannot replace the installed runtime: it is in use"] },
+    { "to": "why.incomplete", "says": [
+      "Some files were already removed before the lock appeared, so this install is now incomplete - re-run the same command once nothing is using it"] },
+    { "to": "why.notPlaced", "says": [
+      "The new build could not be put in place"] },
+    { "to": "why.notNow", "says": [
+      "Cannot provision the runtime right now"] },
+    { "to": "why.busy", "says": [
+      "Another setup-llama run is already provisioning the runtime (process {count}). Wait for it to finish, then try again",
+      "Another setup-llama run is already provisioning the runtime. Wait for it to finish, then try again"] },
+    { "to": "why.leftLock", "says": [
+      "A provisioning lock exists at {path} but its owner could not be read. If no setup-llama run is in progress, remove that folder and try again"] },
+    { "to": "why.downloadFailed", "says": [
+      "Download failed"] },
+    { "to": "why.refused", "says": [
+      "Refusing to install"] },
+    { "to": "why.damaged", "says": [
+      "download is too small ({count} bytes < {count} minimum)",
+      "download is not a valid zip or tar archive",
+      "could not stat downloaded file"] },
+    { "to": "why.gotPage", "says": [
+      "the response is an HTML page, not the archive - almost always a network that blocks or filters this download (a corporate proxy or security product), not a problem with the release itself",
+      "the response is {any}, not the archive - most likely an error response from a proxy or the CDN standing in for the real file (again typically a corporate network filter)"] },
+    { "to": "why.cutOff", "says": [
+      "the response starts like the real archive but cuts off partway through - this looks like a genuinely interrupted transfer (a dropped or throttled connection), not a deliberate block"] },
+    { "to": "why.gotNothing", "says": [
+      "nothing was received at all"] },
+    { "to": "why.unclear", "says": [
+      "the content does not clearly indicate the cause - it is neither a recognisable webpage nor a valid archive"] },
+    { "to": "why.wrongFile", "says": [
+      "download sha256 does not match the expected pin (expected {any}, got {any}). Refusing to install a possibly tampered or wrong artifact",
+      "the release listing's sha256 for {any} ({any}) does not match the pinned sha256 ({any}). Refusing to install it"] },
+    { "to": "why.unsafePath", "says": [
+      "unsafe path in archive: '{name}'",
+      "unsafe link target in archive: '{name}' -> '{name}'"] },
+    { "to": "why.lacks", "says": [
+      "the archive did not contain {any}",
+      "the CUDA runtime bundle contained no libraries"] },
+    { "to": "why.notEncrypted", "says": [
+      "refused to follow this download off HTTPS ({why}) - the archive would have arrived in cleartext, where anything on the network path can replace it, and its bytes are loaded as a native library. This is not a transient network fault: check the URL"] },
+    { "to": "why.stalled", "says": [
+      "download stalled (no data for {any}s, after {any} of {any} bytes) - the connection was interrupted or throttled. Retry on a stable network"] },
+    { "to": "why.brokeOff", "says": [
+      "the connection was interrupted after {any} of {any} bytes ({why}) - this looks like a dropped or flaky connection, not a blocked download. Retry"] },
+    { "to": "why.noFile", "says": [
+      "the server has no file at {any} (HTTP {any})"] },
+    { "to": "why.fileMoved", "says": [
+      "the file does not exist there (it may have been moved or removed), so retrying will not help"] },
+    { "to": "why.notAllowed", "says": [
+      "the server, or a proxy on the way, refused the download of {any} (HTTP {any}): access is denied, which a corporate network filter often causes, so retrying will not help until that changes"] },
+    { "to": "why.serverBusy", "says": [
+      "the server could not serve {any} right now (HTTP {any}): this is on the server's side, not your connection. Retry in a while"] },
+    { "to": "why.noArchive", "says": [
+      "the server answered HTTP {any} for {any} instead of the archive. Check the address"] },
+    { "to": "why.pinKept", "says": [
+      "Your pin is kept, not changed"] },
+    { "to": "why.pinBack", "says": [
+      "The llama.cpp pin is back to what it was before"] },
+    { "to": "why.pinNotBack", "says": [
+      "Could not put the llama.cpp pin back"] },
+    { "to": "why.noSuchBuild", "says": [
+      "the release tag or the archive named in it does not exist. Retrying will not help: check the tag you asked for against the project's published releases"] },
+    { "to": "why.buildGone", "says": [
+      "{tag} is a release localm pins, and this archive of it is missing, so retrying will not help"] },
+    { "to": "why.notHere", "says": [
+      "backend '{backend}' has no prebuilt build for {any} on {any}. Available here: {any}",
+      "backend '{backend}' is not available on this platform ({any}). Available: {any}"] },
+    { "to": "why.insteadOfCuda", "says": [
+      "no Linux CUDA build found for llama.cpp tag '{tag}' on {any} - falling back to {backend}",
+      "llama.cpp release {tag} has no Linux {any} CUDA runtime bundle for {any} - falling back to {backend}"] },
+    { "to": "why.cardUnread", "says": [
+      "The amd-rocm build is made per AMD GPU family, and this machine's GPU could not be read ({why})"] },
+    { "to": "why.noRocm", "says": [
+      "amd-rocm {why} (adapter: {any}; chip: {any})"] },
+    { "to": "why.hipOrVulkan", "says": [
+      "Use --backend hip, which serves this chip (setup fetches the ROCm libraries it needs), or --backend vulkan"] },
+    { "to": "why.vulkan", "says": [
+      "Use --backend vulkan, which runs on any AMD GPU"] },
+    { "to": "why.lockFolder", "says": [
+      "Could not take the provisioning lock at {path}: [{any}"] },
+    { "to": "why.noAmdLibraries", "says": [
+      "Warning: the AMD ROCm libraries the hip build needs were not added ({why}). It does not load without them"] },
+    { "to": "why.comfyNotUpdated", "says": [
+      "Could not update ComfyUI to {any}",
+      "Could not prepare the update",
+      "Update failed"] },
+    { "to": "why.comfyNotNow", "says": [
+      "The managed ComfyUI cannot be updated now"] },
+    { "to": "why.comfyUnknown", "says": [
+      "The managed ComfyUI has no recorded source commit (its source record is missing or unreadable), so a pinned-version update is not possible",
+      "The managed ComfyUI has no recorded source commit"] },
+    { "to": "why.comfyMixed", "says": [
+      "Files could not be put back; the managed ComfyUI may be in a mixed state until the next update or use of it puts them back"] },
+    { "to": "why.comfyBack", "says": [
+      "Rolled back to the previous ComfyUI ({any})"] },
+    { "to": "why.comfyPatches", "says": [
+      "Re-applying localm patches failed"] },
+    { "to": "why.comfyNode", "says": [
+      "Updating a pinned custom node failed: custom node {any}"] },
+    { "to": "why.comfyIncomplete", "says": [
+      "After the update the managed ComfyUI does not read as installed (main.py or venv missing at the new pin)",
+      "Provisioning finished but the managed ComfyUI does not read as installed (main.py or venv missing)",
+      "the files of the source tree at {path} could not be read"] },
+    { "to": "why.comfyAbsent", "says": [
+      "No managed ComfyUI is installed"] }
   ],
   "checks": [
     { "to": "check.nameLibrary", "says": [
@@ -428,7 +684,7 @@ export function remedyPattern(says, to) {
       const name = seen.has(gap) ? "?:" : `?<${gap}>`;
       seen.add(gap);
       return `(${name}${REMEDIES.gaps[gap]})`;
-    }).replace(/\s+/g, "\\s+");
+    }).replace(/\s+/g, "\\s+").replace(/^\\s\+/, to ? "\\s+" : "\\s*");
   return new RegExp(src + (to ? "(?:\\.(?!\\w)|(?=[,;:)\\]]|\\s*(?:\\n|$)))" : "\\.?(?!\\w)"), "g");
 }
 
@@ -438,6 +694,8 @@ const _patterns = (list) => list.flatMap((remedy) =>
   .sort((a, b) => b.says.length - a.says.length);
 const _PATTERNS = [..._patterns(REMEDIES.list), ..._patterns(REMEDIES.starts)];
 const _CHECKS = _patterns(REMEDIES.checks);
+const _REASONS = _patterns(REMEDIES.reasons);
+const _KNOWN = [..._patterns(REMEDIES.starts), ..._REASONS];
 
 const _camel = (key) => key.replace(/_(\w)/g, (_whole, c) => c.toUpperCase());
 
@@ -460,7 +718,7 @@ function _sentence(remedy, gaps) {
  *  content or what a person typed. */
 export function pageText(text) {
   const out = String(text ?? "");
-  return /localm|pip install|_mode to /.test(out) ? _swap(out, _PATTERNS) : out;
+  return /localm|pip install|_mode to |[ (]--[a-z]/.test(out) ? _swap(out, _PATTERNS) : out;
 }
 
 /** A line of the self-checks or of the model scan as the page says it. */
@@ -476,11 +734,31 @@ function _swap(text, patterns) {
       const rest = gaps.rest || "";
       const after = found.at(-1)[found.at(-2) + found[0].length] || "";
       const stop = found[0].endsWith(".") ? "." : "";
-      if (!remedy.to) return stop;
+      // Nothing is left of a sentence of its own; of the end of another one, its full stop.
+      if (!remedy.to) return /(^|[.!?\n])\s*$/.test(found.at(-1).slice(0, found.at(-2))) ? "" : stop;
       const said = (/^[^\w'{]/.test(says) ? ". " : "") + _sentence(remedy, gaps)
         + (rest && ` ${rest[0].toUpperCase()}${rest.slice(1)}.`);
       return !stop && /[,;:)]/.test(after) ? said.replace(/\.$/, "") : said;
     });
   }
   return out;
+}
+
+/** Whether *line* of a job's output only tells how far it is, so it is no reason when the job fails. */
+export function isProgress(line) {
+  return /^\s*\d+%/.test(line) || REMEDIES.progress.some((start) => line.trim().startsWith(start));
+}
+
+/** The last *lines* of a failed installation of the runtime or of ComfyUI, as the server wrote
+ *  them, as one text in the page's language. What comes from outside (Windows, GitHub, pip) stays
+ *  as it is; a sentence of the page stands before a text that has no words here at all. The advice
+ *  for a blocked network is left out when the server answered or a file came, as the reason names the cause then. */
+export function failureText(output) {
+  const answered = output.some((line) => /HTTP \d{3}\b|bytes received;|sha256/.test(line));
+  const setBack = (line) => line.startsWith("The llama.cpp pin is back");
+  const lines = output.filter((line) => !setBack(line) && !(answered && line.startsWith("If your network blocks")))
+    .concat(output.filter(setBack)).map((line) => line.replace(/^(?:Sorry - |Reason: )| \(\d+ bytes received;[^\n]*?\)(?=\.?(?:\s|$))/g, ""));
+  const text = lines.map((line) => _swap(pageText(line), _REASONS).trim()).filter(Boolean)
+    .map((said) => (/[.!?:]$/.test(said) ? said : `${said}.`)).join(" ").replace(/\.(?=;|\.(?:\s|$))/g, "");
+  return !text || lines.some((line) => _swap(line, _KNOWN) !== line) ? text : t("why.other", { any: text });
 }

@@ -82,8 +82,7 @@ _SESSION_ALLOWED_LOCK = threading.Lock()
 _CALL_CONTEXT = threading.local()
 _CALL_SEQUENCE = itertools.count(1)
 
-# The tool_result summaries the GUI tells apart (coder.js REJECTED_SUMMARY):
-# a user's "no" has its own confirm card, a timed-out card is not a refusal.
+# The tool_result summaries of a question that got no yes.
 REJECTED_SUMMARY = "rejected by user"
 APPROVAL_TIMEOUT_SUMMARY = "approval timed out"
 # User rejections in a row that stop the run (the loop's no-progress breaker).
@@ -1114,11 +1113,14 @@ class _ExecutionMixin:
             _CALL_CONTEXT.audit = previous_audit
 
     def _step_called(self, call: ToolCall, refused: bool = False) -> None:
-        """Tell the page of *call*, once. *refused* is True for a call refused
-        before its arguments were checked."""
+        """Tell the page of *call*, once, its arguments under the tool's own names.
+        *refused* is True for a call refused before its arguments were checked."""
         if _step_state().first("called"):
+            from ..argnorm import normalize_args
+            args = call.args if isinstance(call.args, dict) else {}
+            tool_def = _agent.TOOL_REGISTRY.get(call.name)
             self._emit("tool_call", tool=call.name,
-                       args=call.args if isinstance(call.args, dict) else {},
+                       args=normalize_args(tool_def, args)[0] if tool_def else args,
                        **({"refused": True} if refused else {}))
 
     def _step_ended(self, call: ToolCall, outcome: str, summary: str,
@@ -1134,14 +1136,15 @@ class _ExecutionMixin:
     def _outcome_of(self, call: ToolCall, result: ToolResult,
                     snapshots: dict[str, bytes | None]) -> tuple[str, dict]:
         """The outcome of *call*, which ran and gave *result*, and the files it
-        changed with, for the tools of several files, their diff. *snapshots*
+        changed, the new ones among them and, for the tools of several files,
+        their diff. *snapshots*
         maps each path the call named to its bytes before."""
         outcome = result.outcome or (DONE if result.ok else CALL_FAILED)
         if self.on_event is None:
             return outcome, {}
         if call.name not in _PATCH_MODE_ELIGIBLE_TOOLS:
             return outcome, {"files": list(result.files)} if result.files else {}
-        changes = []
+        changes, created = [], []
         if call.name == "search_replace":
             if not call.args.get("dry_run"):
                 changes = list(result.changes or ())
@@ -1149,12 +1152,16 @@ class _ExecutionMixin:
             for path, old in snapshots.items():
                 now = self._bytes_now(path)
                 if now != old:
+                    if old is None:
+                        created.append(path)
                     changes.append((path, old or b"", (now or b"").decode("utf-8", "replace")))
         if not result.outcome and result.ok and not changes:
             outcome = NOTHING
         facts: dict[str, Any] = {"files": [path for path, _, _ in changes[:_EVENT_FILES_MAX]]}
         if len(changes) > _EVENT_FILES_MAX:
             facts["files_total"] = len(changes)
+        if created:
+            facts["created"] = created[:_EVENT_FILES_MAX]
         diffs = ("".join(unified_diff_lines(
             line_feeds(old.decode("utf-8", "replace")), line_feeds(new),
             f"a/{path}", f"b/{path}")) for path, old, new in changes)
@@ -1481,8 +1488,8 @@ class _ExecutionMixin:
             # _patch_mode_intercept does the diffing work, so the elapsed time is
             # a fact about this call.
             self._step_ended(call, CAPTURED if result.ok else NOT_RUN, result.summary,
-                             None if result.ok else because("patch_mode"),
-                             ok=result.ok, output=_event_output(result.output),
+                             None if result.ok else because("patch_mode"), ok=result.ok,
+                             output="" if result.ok else _event_output(result.output),
                              duration_s=duration_s,
                              **(self._shown_diff(call, self._captured, len(self._captured))
                                 if result.ok else {}))
@@ -1995,7 +2002,9 @@ class _ExecutionMixin:
             print_progress_tool_output(result)
         outcome, changed = self._outcome_of(call, result, snapshots)
         self._step_ended(call, outcome, result.summary, result.why, ok=result.ok,
-                         output=_event_output(result.output), duration_s=duration_s,
+                         output=_event_output(result.output if result.shown is None
+                                              else result.shown),
+                         duration_s=duration_s,
                          **changed,
                          **({"warnings": list(result.warnings)} if result.warnings else {}),
                          **({} if result.notice is None else {"notice": result.notice}))
@@ -2091,7 +2100,8 @@ class _ExecutionMixin:
                 f"whole text is in that earlier result above.{problem} Next step: {step}")
         self._audit.notice("unchanged_read", f"{rel} read again unchanged; a note was "
                            "sent in place of its text")
-        return ToolResult(ok=True, output=note, summary=f"{rel} - unchanged, not resent")
+        return ToolResult(ok=True, output=note, summary=f"{rel} - unchanged, not resent",
+                          shown=f"{span}{rel} is unchanged since it was read {ago} turn(s) ago.{problem}")
 
     def _deny_unconfirmed(self, call: ToolCall, result: ToolResult,
                           reason: str,
@@ -2147,8 +2157,6 @@ class _ExecutionMixin:
             result = self._track_tool_failure(call, result, rejected=True)
         if interactive:
             print_tool_result(call.name, result, verbose=False)
-        # The GUI matches REJECTED_SUMMARY to drop its duplicate card.
-        # See test_rejection_event_summary_is_the_literal_the_gui_matches.
         self._step_ended(call, outcome, summary, because(code))
         return result
 
@@ -2738,7 +2746,8 @@ class _ExecutionMixin:
         for text in report.feedback:
             parts += ["\n\n[post_tool_use hook]\n", untrusted_span(text)]
             self._audit.notice("tool_hook_feedback", text)
-        return replace(result, output=compose(*parts))
+        shown = [str(result.output) if result.shown is None else result.shown, *report.feedback]
+        return replace(result, output=compose(*parts), shown="\n\n".join(shown).strip())
 
     def _track_tool_failure(self, call: ToolCall, result: ToolResult,
                             rejected: bool = False) -> ToolResult:
@@ -2792,6 +2801,8 @@ class _ExecutionMixin:
             self._consecutive_errors[call.name] = streak
             from dataclasses import replace
             from localm.textguard import compose
+            if result.shown is None:
+                result = replace(result, shown=str(result.output))
             if streak == 2:
                 result = replace(result, output=compose(
                     result.output,
