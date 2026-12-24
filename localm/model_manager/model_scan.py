@@ -29,7 +29,8 @@ from .gguf import (PRISMML_TYPES, _fmt_bytes, _starts_with_gguf_magic, scan_gguf
                    split_gguf_parts)
 from .gguf_dead_bytes import NO_RULE
 from .template_lint import (LINT_MAX_TEMPLATES, SCANNER_VERSION, SEVERITY_HIGH, SEVERITY_MEDIUM,
-                            SKIP_BAD_LLAMA, SKIP_FORMAT, SKIP_NO_TRANSFORMERS, SKIP_UNUSED,
+                            SKIP_BAD_LLAMA, SKIP_FORMAT, SKIP_NO_LLAMA, SKIP_NO_TRANSFORMERS,
+                            SKIP_OLD_LLAMA, SKIP_OLD_TRANSFORMERS, SKIP_UNUSED,
                             VERDICT_CLEAN, VERDICT_FINDINGS, VERDICT_INCOMPLETE,
                             VERDICT_PARTIAL, Finding, ScanReport, exception_reason, lint_all_into)
 from .weight_scan import (PICKLE_SUFFIXES, SAFETENSORS_SUFFIXES, scan_checkpoint,
@@ -43,6 +44,11 @@ ACK_KEY = "integrity_ack"
 VERDICT_PENDING = "pending"
 _VERDICTS = frozenset({VERDICT_CLEAN, VERDICT_FINDINGS, VERDICT_INCOMPLETE,
                        VERDICT_PARTIAL, VERDICT_PENDING})
+
+# The findings a loader's answer makes, and the ``skipped`` codes for a loader that gave none.
+_LOADER_FINDINGS = frozenset({"gguf-unread-tensors", "hf-unread-tensors"})
+_LOADER_NOT_ASKED = frozenset({SKIP_NO_LLAMA, SKIP_BAD_LLAMA, SKIP_OLD_LLAMA, SKIP_OLD_TRANSFORMERS,
+                               SKIP_NO_TRANSFORMERS})
 
 # States of a stored record (``integrity_state``).
 STATE_FRESH = "fresh"
@@ -884,33 +890,12 @@ def _with_loader_asked(rec: dict, path: Path) -> dict:
     return {**result_record(report, rec["stamp"]), "scanned_at": rec.get("scanned_at")}
 
 
-def scan_registered(names: Optional[Iterable[str]] = None, *,
-                    use_stored: bool = True,
-                    on_result: Optional[Callable[[str, Path, ScanReport | None, dict], None]] = None,
-                    on_progress: Optional[Callable[[str, int, int, int, int], None]] = None,
-                    ) -> list[tuple[list, Path, dict]]:
-    """Scan the registered models *names* (all when None), each distinct path
-    once, and store each result on every entry of that path.
-
-    With *use_stored*, a path whose stored result is still fresh (same scanner,
-    same file stamps) and not ``outdated`` is not read again, and an entry of that path
-    without a fresh result gets it; where ``_ask_loader_again``
-    says so, only its loader is asked again. *on_progress* is called while a path is
-    read, as ``(first_name, index, count, bytes_done, bytes_total)`` with
-    *index* counting from 1 over the *count* paths.
-    *on_result* is called per path with ``(first_name, path, report_or_None,
-    record)``; the report is None for a stored result. Returns ``[(names,
-    path, record), ...]``. A record with findings that the user acknowledged
-    (``acknowledgement``) carries ``"acknowledged"`` (when) in what is passed and
-    returned, never in what is stored. Entries whose path is missing or not scannable are
-    skipped. A failure to store a result is logged at WARNING and the result is
-    still returned."""
+def _files(registry: dict, want: Optional[set] = None) -> list[tuple[Path, list]]:
+    """The files and folders of the registered models *want* (all when None) that the scan
+    covers, each once with its names."""
     from . import _entry_path
-    from localm.config import load_registry
-    reg = load_registry()
-    want = set(names) if names is not None else None
     by_path: dict = {}
-    for name, entry in sorted(reg.items()):
+    for name, entry in sorted(registry.items()):
         if want is not None and name not in want:
             continue
         ep = _entry_path(entry)
@@ -924,15 +909,100 @@ def scan_registered(names: Optional[Iterable[str]] = None, *,
         except OSError:
             key = str(p)
         by_path.setdefault(key, (p, []))[1].append(name)
+    return list(by_path.values())
+
+
+def names_to_scan_again(name: str) -> list:
+    """Every name of the file of the registered model *name*. Raises LookupError when it is
+    not registered, and ValueError when its file is not there or of a kind the scan does not
+    check; the text says which."""
+    from . import _entry_path
+    from localm.config import load_registry
+    registry = load_registry()
+    if name not in registry:
+        raise LookupError(f"{name} is not in the model list")
+    path = _entry_path(registry[name])
+    if not path or not Path(path).exists():
+        raise ValueError(f"the file of {name} is not there")
+    for _path, names in _files(registry):
+        if name in names:
+            return names
+    raise ValueError(f"localm has no scan for the kind of model {name} is")
+
+
+def _stored(registry: dict, names: list, path: Path) -> Optional[dict]:
+    """The stored result of the file *path* with the registered *names*: a current one with
+    findings, else a current clean one, else an ``outdated`` one with findings, else any."""
+    first = {(False, VERDICT_FINDINGS): 0, (False, VERDICT_CLEAN): 1, (True, VERDICT_FINDINGS): 2}
+    results = [r for n in names if (r := stored_result(registry.get(n), path)) is not None]
+    return min(results, default=None, key=lambda r: first.get(
+        (bool(r.get("outdated")), r["verdict"]), 3 + bool(r.get("outdated"))))
+
+
+def _with_acknowledgement(registry: dict, names: list, path: Path, rec: dict) -> dict:
+    """*rec* with ``"acknowledged"`` (when) if the user acknowledged its findings under one of
+    *names*."""
+    for n in names:
+        if (ack := acknowledgement(registry.get(n), path, rec)) is not None:
+            return {**rec, "acknowledged": ack.get("at")}
+    return rec
+
+
+def _keep_findings(report: ScanReport, old: dict) -> dict:
+    """Puts back into *report* the findings of the stored result *old* that it lacks and whose
+    check was not made this time: all of them when the scan is incomplete, those about weights
+    nothing uses when their loader could not be asked. Returns what the record on *report* has
+    to say about the findings that *old* counts but does not list."""
+    asked = not _LOADER_NOT_ASKED.intersection(report.skipped) and not (
+        report.findings and SKIP_UNUSED in report.skipped)
+    if asked and not report.incomplete:
+        return {}
+    codes = _record_codes(old) if report.incomplete else _record_codes(old) & _LOADER_FINDINGS
+    own = [(f.code, f.message) for f in report.findings]
+    report.findings[:0] = [Finding(f["code"], f.get("severity") or SEVERITY_HIGH, f["message"]) for f in old["findings"]
+                           if f["code"] in codes and (f["code"], f["message"]) not in own]
+    more = old["finding_count"] - len(old["findings"])
+    if not more or not report.incomplete:
+        return {}
+    return {"finding_count": len(report.findings) + more, "codes": sorted(codes | {f.code for f in report.findings})}
+
+
+def scan_registered(names: Optional[Iterable[str]] = None, *,
+                    use_stored: bool = True, only_stored: bool = False,
+                    on_result: Optional[Callable[[str, Path, ScanReport | None, dict], None]] = None,
+                    on_progress: Optional[Callable[[str, int, int, int, int], None]] = None,
+                    ) -> list[tuple[list, Path, dict]]:
+    """Scan the registered models *names* (all when None), each distinct path
+    once, and store each result on every entry of that path.
+
+    With *use_stored*, a path whose stored result is still fresh (same scanner,
+    same file stamps) and not ``outdated`` is not read again, and an entry of that path
+    without a fresh result gets it; where ``_ask_loader_again``
+    says so, only its loader is asked again. With *only_stored* as well nothing is
+    read, asked or stored: a path without a result has an empty record. *on_progress*
+    is called while a path is read, as ``(first_name, index, count, bytes_done, bytes_total)`` with
+    *index* counting from 1 over the *count* paths.
+    *on_result* is called per path with ``(first_name, path, report_or_None,
+    record)``; the report is None for a stored result. Returns ``[(names,
+    path, record), ...]``. A record with findings that the user acknowledged
+    (``acknowledgement``) carries ``"acknowledged"`` (when) in what is passed and
+    returned, never in what is stored. Entries whose path is missing or not scannable are
+    skipped. While a path is read, a stored result with findings stays in place, and its
+    findings stay when the new scan of the unchanged files did not make their check
+    (``_keep_findings``). A failure to store a result is logged at WARNING and the result is still returned."""
+    from localm.config import load_registry
+    reg = load_registry()
     out = []
-    for index, (p, entry_names) in enumerate(by_path.values(), 1):
+    files = _files(reg, set(names) if names is not None else None)
+    for index, (p, entry_names) in enumerate(files, 1):
         rec = None
         report = None
+        if only_stored:
+            out.append((entry_names, p, _with_acknowledgement(reg, entry_names, p, _stored(reg, entry_names, p) or {})))
+            continue
         if use_stored:
-            for n in entry_names:
-                rec = stored_result(reg.get(n), p)
-                if rec is not None and not rec.get("outdated"):
-                    break
+            rec = _stored(reg, entry_names, p)
+            if rec is not None and rec.get("outdated"):
                 rec = None
             if rec is not None and (bare := [n for n in entry_names if stored_result(reg.get(n), p) is None]):
                 _store_or_warn(bare, reg, rec)
@@ -941,25 +1011,27 @@ def scan_registered(names: Optional[Iterable[str]] = None, *,
             rec = _store_instead(entry_names, p, old, rec) if stamp_current(p, rec["stamp"]) else None
         if rec is None:
             before = file_stamp(p)
+            old = _stored(reg, entry_names, p)
+            if old is not None and old["verdict"] != VERDICT_FINDINGS:
+                old = None
             try:
-                _store(entry_names, reg, pending_record(before))
+                if old is None:
+                    _store(entry_names, reg, pending_record(before))
             except Exception:  # noqa: BLE001 - the scan still runs; the store failure is logged.
                 logger.warning("could not mark the integrity scan of %s as started",
                                entry_names[0], exc_info=True)
             def _step(done: int, total: int, name=entry_names[0], at=index) -> None:
                 if on_progress is not None:
-                    on_progress(name, at, len(by_path), done, total)
+                    on_progress(name, at, len(files), done, total)
 
             report = scan_model_path(p, progress=_step)
             if not stamp_current(p, before):
+                old = None
                 report.incomplete.append("the file changed while it was scanned; scan it again")
-            rec = result_record(report, before)
+            kept = _keep_findings(report, old) if old is not None else {}
+            rec = {**result_record(report, before), **kept}
             _store_or_warn(entry_names, reg, rec)
-        for n in entry_names:
-            ack = acknowledgement(reg.get(n), p, rec)
-            if ack is not None:
-                rec = {**rec, "acknowledged": ack.get("at")}
-                break
+        rec = _with_acknowledgement(reg, entry_names, p, rec)
         if on_result is not None:
             on_result(entry_names[0], p, report, rec)
         out.append((entry_names, p, rec))

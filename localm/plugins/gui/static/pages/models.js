@@ -978,10 +978,12 @@ export async function installModelPackages(name, btn) {
   else toast(t("models.packages.incomplete"), true);
 }
 
-export async function showModelDetail(name) {
+/** Opens the details of the model *name*, unless *wanted* says no once they are read. */
+export async function showModelDetail(name, wanted = () => true) {
   const r = await fetch(`/v1/models/${encodeURIComponent(name)}`, {
     headers: authHeaders() });
   const data = await r.json().catch(() => ({}));
+  if (!wanted()) return;
   if (!r.ok) { toast(data.detail || t("models.detail.lookupFailed"), true); return; }
   openModal(t("models.detail.title", { name }), (body) => {
     // Same three-state read as the list: `model_type` alone would render the
@@ -1225,6 +1227,25 @@ function scanDetailRow(name, integrity) {
   if (badge.tagName !== "BUTTON") row.appendChild(document.createTextNode(" " + t(d.labelKey)));
   for (const line of d.lines) row.appendChild(el("div", "sub", line));
   row.appendChild(el("div", "sub", t(d.hintKey, d.vars)));
+  if (!caps.modelScan) return row;
+  const again = el("button", "btn-secondary scan-again", t("settings.diagnostics.scanAgain"));
+  again.type = "button";
+  const open = () => row.isConnected && $("modal").style.display !== "none";
+  // Says that the *scan* runs, and shows the model anew after it.
+  const wait = async (scan) => {
+    const focused = document.activeElement === again;
+    await whileBusy(again, t("settings.diagnostics.scanRunning"), () => scan);
+    if (!open()) return;
+    await showModelDetail(name, open);
+    const next = $("modal-body").querySelector(".scan-again");
+    if (focused && next && document.activeElement === document.body) next.focus();
+  };
+  again.onclick = () => wait(window.scanModelAgain(name).then((error) => {
+    toast(error || t("settings.diagnostics.scanAgainDone", { name }), !!error);
+    refreshModelsPage();
+  }));
+  row.appendChild(again);
+  window.modelScanUnderWay().then((scan) => { if (scan && open() && !again.disabled) wait(scan.ended); });
   return row;
 }
 

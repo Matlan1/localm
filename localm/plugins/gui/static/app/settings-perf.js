@@ -2395,7 +2395,7 @@ export const pluginCommands = { map: {}, suggest: true };
 // whether the GUI shows host-path config fields and the host file browser. The
 // server ALWAYS enforces - this only avoids rendering dead controls. Defaults to
 // "none" (safe) until the first capabilities load resolves it.
-export const caps = { fsAccess: "none", fsSave: false, networkBind: false };
+export const caps = { fsAccess: "none", fsSave: false, networkBind: false, modelScan: false };
 
 // Resolves once the FIRST /api/capabilities load has finished, whatever it found.
 // `caps` starts at the SAFE default, so a consumer that reads it before that load
@@ -2509,6 +2509,7 @@ export async function refreshPluginCommands() {
     caps.fsAccess = data.fs_access || "none";
     caps.fsSave = data.fs_save === true;
     caps.networkBind = data.network_bind === true;
+    caps.modelScan = data.model_scan === true;
     // The rail comes first, from the plugins whose tab needs no client module, so
     // nothing below can keep an entry such as Coder from appearing.
     _step("render the sidebar", renderNav);

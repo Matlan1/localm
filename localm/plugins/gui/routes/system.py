@@ -170,6 +170,8 @@ def register(app: FastAPI, ctx) -> None:
                 # accepts this caller, and whether the server listens past
                 # loopback (a browser on another device may then be the caller).
                 "fs_save": fs_access == "host" and granted(scopes.CONFIG_WRITE),
+                # Whether POST /api/doctor/run accepts this caller.
+                "model_scan": granted(scopes.CONFIG_WRITE),
                 "network_bind": not _web._is_loopback_host(bind_host),
                 # Whether to offer the sandboxed artifact preview canvas to this
                 # caller (gui_preview_enabled, then gui_preview_owner_only).

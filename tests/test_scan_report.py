@@ -610,3 +610,227 @@ def test_the_log_of_a_download_on_the_page_names_no_command(tmp_path, monkeypatc
     assert "remove the model" in out and "click Run model scan in Settings > System" in out
     assert "none found" in out and "needs timm" in out
     assert _commands(out) == [] and "pip install" not in out
+
+
+# ------------------------------------------------------------------ #
+#  One model scanned again                                            #
+# ------------------------------------------------------------------ #
+
+def _count_reads(monkeypatch):
+    read = []
+    real = model_scan.scan_model_path
+    monkeypatch.setattr(model_scan, "scan_model_path", lambda p, progress=None: read.append(p.name) or real(p, progress))
+    return read
+
+
+def test_only_the_named_model_is_read_anew_under_all_its_names(tmp_path, monkeypatch, loader_accepts):
+    _register("other", write_gguf(tmp_path / "other.gguf", basic_tensors()))
+    path = write_gguf(tmp_path / "m.gguf", basic_tensors())
+    _register("m", path)
+    _register("m2", path)
+    model_scan.scan_registered()
+    unfinished = model_scan.result_record(ScanReport(path="x", incomplete=["it stopped"]), model_scan.file_stamp(path))
+    model_scan._store(["m", "m2"], load_registry(), unfinished)
+    assert diagnostics.check_model_integrity().status == "warn"
+    read = _count_reads(monkeypatch)
+    result = diagnostics.check_model_integrity(again="m2")
+    assert read == ["m.gguf"]
+    assert [f.text for f in result.findings] == [
+        "model m, m2: nothing found", "nothing found in 1 other model. Nothing to do."]
+    assert result.findings[0].page["kind"] == "clean" and result.findings[0].page["model"]["again"] is True
+    assert {load_registry()[n]["integrity"]["verdict"] for n in ("m", "m2", "other")} == {"clean"}
+
+
+def test_models_without_a_result_are_named_and_not_read_with_it(tmp_path, monkeypatch, loader_accepts):
+    for name in ("m", "new", "flagged"):
+        _register(name, write_gguf(tmp_path / f"{name}.gguf", basic_tensors(), **(
+            {"trailing": b"MZ" + bytes(20)} if name == "flagged" else {})))
+    model_scan.scan_registered(["flagged"])
+    # A finding that an older scanner made is still shown.
+    update_registry(lambda reg: reg["flagged"]["integrity"].update(loader="an older one"))
+    read = _count_reads(monkeypatch)
+    result = diagnostics.check_model_integrity(again="m")
+    assert read == ["m.gguf"]
+    assert result.findings[0].text.startswith("model flagged: the integrity scan found 1 problem")
+    assert [f.text for f in result.findings[1:]] == [
+        "1 other model has not been checked yet: new", "model m: nothing found"]
+    assert "again" not in result.findings[0].page["model"]
+    assert "integrity" not in load_registry()["new"]
+    assert "outdated" not in load_registry()["flagged"]["integrity"]
+
+
+def _flagged(tmp_path):
+    path = write_gguf(tmp_path / "bad.gguf", basic_tensors(), trailing=b"MZ" + bytes(20))
+    _register("bad", path)
+    model_scan.scan_registered()
+    return path, load_registry()["bad"]["integrity"]
+
+
+def test_a_finding_stays_when_scanning_again_is_interrupted(tmp_path, monkeypatch, loader_accepts):
+    _path, found = _flagged(tmp_path)
+
+    def _stopped(*a, **k):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(model_scan, "scan_model_path", _stopped)
+    with pytest.raises(KeyboardInterrupt):
+        diagnostics.check_model_integrity(again="bad")
+    assert load_registry()["bad"]["integrity"] == found
+
+
+def test_a_finding_stays_when_the_file_cannot_be_read_again(tmp_path, monkeypatch, loader_accepts):
+    path, found = _flagged(tmp_path)
+    monkeypatch.setattr(model_scan, "scan_model_path", lambda p, progress=None: ScanReport(
+        path=str(p), incomplete=["bad.gguf: the file could not be read (PermissionError)"]))
+    line = diagnostics.check_model_integrity(again="bad").findings[0]
+    assert line.status == "fail" and line.text.endswith(found["findings"][0]["message"])
+    assert line.page["text"].endswith("; not everything could be checked")
+    assert [b["text"] for b in line.page["box"]] == [
+        found["findings"][0]["message"], "not checked: the file could not be read (PermissionError)"]
+    now = load_registry()["bad"]
+    assert now["integrity"]["verdict"] == "findings" and model_scan.integrity_state(now, path)[0] == "fresh"
+
+
+@pytest.mark.parametrize("name, error, says", [
+    ("nobody", LookupError, "nobody is not in the model list"), ("gone", ValueError, "the file of gone is not there"),
+    ("other-kind", ValueError, "no scan for the kind of model other-kind is")])
+def test_a_model_that_cannot_be_scanned_again_says_why(tmp_path, name, error, says):
+    _register("gone", tmp_path / "gone.gguf")
+    (tmp_path / "voice").mkdir()
+    (tmp_path / "voice" / "config.txt").write_text("x")
+    _register("other-kind", tmp_path / "voice")
+    with pytest.raises(error, match=says):
+        model_scan.names_to_scan_again(name)
+    assert diagnostics.check_model_integrity(again=name).findings[0].page["kind"] == diagnostics.SCAN_FAILED
+
+
+HIGH = Finding("trailing-data", "high", "a program after the weights")
+
+
+def _again(monkeypatch, name, **report):
+    """The line on *name* after it was scanned again with the result *report*."""
+    monkeypatch.setattr(model_scan, "scan_model_path", lambda p, progress=None: ScanReport(path=str(p), **report))
+    lines = diagnostics.check_model_integrity(again=name).findings
+    return next(f for f in lines if (f.page.get("model") or {}).get("again"))
+
+
+def test_a_finding_is_shown_when_the_file_changed_while_it_was_read(tmp_path, monkeypatch, loader_accepts):
+    path = write_gguf(tmp_path / "m.gguf", basic_tensors())
+    _register("m", path)
+    model_scan.scan_registered()
+
+    def _changes(p, progress=None):
+        path.write_bytes(path.read_bytes() + b"more")
+        return ScanReport(path=str(p), findings=[HIGH])
+    monkeypatch.setattr(model_scan, "scan_model_path", _changes)
+    line = diagnostics.check_model_integrity(again="m").findings[0]
+    assert line.status == "fail" and line.text == "model m: the integrity scan found 1 problem: a program after the weights"
+    assert line.page["model"]["again"] is True
+
+
+def test_a_finding_of_the_file_before_is_not_put_on_a_file_that_was_replaced(tmp_path, monkeypatch, loader_accepts):
+    path, _found = _flagged(tmp_path)
+
+    def _replaced(p, progress=None):
+        write_gguf(path, basic_tensors())
+        return ScanReport(path=str(p))
+    monkeypatch.setattr(model_scan, "scan_model_path", _replaced)
+    line = diagnostics.check_model_integrity(again="bad").findings[0]
+    assert line.status == "warn" and line.page["kind"] == "incomplete"
+    assert "the file changed while it was scanned" in line.text
+
+
+def test_a_new_finding_is_shown_when_it_cannot_be_stored(tmp_path, monkeypatch, loader_accepts):
+    _register("m", write_gguf(tmp_path / "m.gguf", basic_tensors()))
+    model_scan.scan_registered()
+
+    def _fails(*a, **k):
+        raise OSError("disk full")
+    monkeypatch.setattr(model_scan, "_store", _fails)
+    assert _again(monkeypatch, "m", findings=[HIGH]).status == "fail"
+
+
+def test_a_finding_of_an_older_scanner_stays_when_not_everything_could_be_checked(tmp_path, monkeypatch, loader_accepts):
+    _path, found = _flagged(tmp_path)
+    update_registry(lambda reg: reg["bad"]["integrity"].update(loader="an older one"))
+    line = _again(monkeypatch, "bad", incomplete=["it stopped"])
+    assert line.status == "fail" and found["findings"][0]["message"] in line.text
+
+
+def test_a_milder_finding_does_not_replace_a_serious_one_that_was_not_checked_again(tmp_path, monkeypatch, loader_accepts):
+    path, found = _flagged(tmp_path)
+    line = _again(monkeypatch, "bad", findings=[Finding("url", "medium", "a web address")], incomplete=["part 2 is locked"])
+    assert line.status == "fail" and "found 2 problems" in line.text
+    now = load_registry()["bad"]["integrity"]
+    assert now["severity"] == "high" and set(now["codes"]) == {"url", *found["codes"]}
+    assert model_scan.integrity_state(load_registry()["bad"], path)[0] == "fresh"
+    assert _again(monkeypatch, "bad").page["kind"] == "clean"
+
+
+@pytest.mark.parametrize("skipped, new, stays", [
+    (SKIP_NO_LLAMA, [], True), (SKIP_BAD_LLAMA, [], True), (SKIP_OLD_LLAMA, [], True),
+    (SKIP_NO_TRANSFORMERS, [], True), (SKIP_OLD_TRANSFORMERS, [], True),
+    (SKIP_UNUSED, [Finding("url", "medium", "a web address")], True), (SKIP_UNUSED, [], False), (None, [], False)])
+def test_a_finding_of_the_loader_stays_when_the_loader_was_not_asked(tmp_path, monkeypatch, loader_accepts, skipped, new, stays):
+    path = write_gguf(tmp_path / "m.gguf", basic_tensors())
+    _register("m", path)
+    unread = Finding("gguf-unread-tensors", "high", "tensors nothing uses")
+    model_scan._store(["m"], load_registry(), model_scan.result_record(
+        ScanReport(path="x", findings=[HIGH, unread]), model_scan.file_stamp(path)))
+    _again(monkeypatch, "m", findings=list(new), **({"skipped": [skipped], "not_judged": ["not asked"]} if skipped else {}))
+    now = load_registry()["m"]
+    codes = {f["code"] for f in now["integrity"]["findings"]}
+    assert ("gguf-unread-tensors" in codes) is stays and HIGH.code not in codes
+    assert model_scan.integrity_state(now, path)[0] == "fresh"
+
+
+def test_a_kept_finding_is_named_in_the_terminal(tmp_path, monkeypatch, loader_accepts, capsys):
+    _path, found = _flagged(tmp_path)
+    monkeypatch.setattr(model_scan, "scan_model_path", lambda p, progress=None: ScanReport(path=str(p), incomplete=["it stopped"]))
+    make_console_wide_and_plain(monkeypatch)
+    model_scan.scan_registered(["bad"], use_stored=False,
+                               on_result=lambda name, p, report, rec: model_scan.print_report(name, rec, report=report))
+    out = capsys.readouterr().out
+    assert "1 problem(s)" in out and found["findings"][0]["message"] in out
+
+
+def test_an_unfinished_scan_of_one_name_does_not_lose_the_finding_of_another(tmp_path, monkeypatch, loader_accepts):
+    path, found = _flagged(tmp_path)
+    update_registry(lambda reg: reg["bad"]["integrity"].update(loader="an older one"))
+    _register("b", path)
+    unfinished = model_scan.result_record(ScanReport(path="x", incomplete=["it stopped"]), model_scan.file_stamp(path))
+    model_scan._store(["b"], load_registry(), unfinished)
+    _register("z", write_gguf(tmp_path / "z.gguf", basic_tensors()))
+    assert diagnostics.check_model_integrity(again="z").findings[0].status == "fail"
+
+    def _stopped(*a, **k):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(model_scan, "scan_model_path", _stopped)
+    with pytest.raises(KeyboardInterrupt):
+        diagnostics.check_model_integrity(again="b")
+    assert load_registry()["bad"]["integrity"]["findings"] == found["findings"]
+    assert _again(monkeypatch, "b", incomplete=["it stopped"]).status == "fail"
+
+
+def test_kept_findings_keep_their_number(tmp_path, monkeypatch, loader_accepts):
+    path = write_gguf(tmp_path / "m.gguf", basic_tensors())
+    _register("m", path)
+    many = ScanReport(path="x", findings=[Finding(f"c{i:02}", "high", f"thing {i}") for i in range(35)])
+    model_scan._store(["m"], load_registry(), model_scan.result_record(many, model_scan.file_stamp(path)))
+    line = _again(monkeypatch, "m", incomplete=["it stopped"])
+    now = load_registry()["m"]["integrity"]
+    assert "found 35 problems" in line.text and "and 15 more" in [b["text"] for b in line.page["box"]]
+    assert now["finding_count"] == 35 and len(now["codes"]) == 35
+    assert model_scan.integrity_state(load_registry()["m"], path)[0] == "fresh"
+
+
+def test_a_current_finding_is_shown_before_an_older_result_of_another_name(tmp_path, loader_accepts):
+    path = write_gguf(tmp_path / "m.gguf", basic_tensors())
+    for name in ("a", "b"):
+        _register(name, path)
+    _register("z", write_gguf(tmp_path / "z.gguf", basic_tensors()))
+    stamp = model_scan.file_stamp(path)
+    old = {**model_scan.result_record(ScanReport(path="x", incomplete=["old"]), stamp), "loader": "an older one"}
+    model_scan._store(["a"], load_registry(), old)
+    model_scan._store(["b"], load_registry(), model_scan.result_record(ScanReport(path="x", findings=[HIGH]), stamp))
+    line = diagnostics.check_model_integrity(again="z").findings[0]
+    assert line.status == "fail" and line.text.startswith("model a, b: the integrity scan found 1 problem")

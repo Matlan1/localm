@@ -46,6 +46,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 
 from localm import config, diagnostics, scopes
 from localm.debuglog import logger
@@ -145,7 +146,7 @@ def _since_the_scan(model: dict, registry: dict) -> tuple[list, bool]:
 def _page_of(line: dict, registry: Optional[dict], lists: bool) -> dict:
     """What the page shows for the *line* of a model scan: its ``Finding.page`` with the names a
     model has now and what was done to it since (``done``: ``removed``, ``kept`` or ""; not
-    known without a *registry*). Without *lists* its lists of names are left out."""
+    known without a *registry*), and whether the scan was one of this model again (``again``). Without *lists* its lists of names are left out."""
     page: dict[str, Any] = {k: v for k, v in line["page"].items() if k != "model"}
     page["text"] = page.get("text") or line["text"]
     if page["kind"] == diagnostics.SCAN_FAILED:
@@ -154,6 +155,7 @@ def _page_of(line: dict, registry: Optional[dict], lists: bool) -> dict:
         now, kept = _since_the_scan(model, registry) if registry is not None else (model["names"], False)
         page["names"] = now or model["names"]
         page["text"] = f"model {', '.join(page['names'])}: {page['text']}"
+        page["again"] = bool(model.get("again"))
         page["done"] = "removed" if not now else "kept" if kept and page["kind"] in ("problem", "check") else ""
     if not lists:
         page["box"] = [{"text": entry["text"]} for entry in page.get("box") or [] if entry.get("text")]
@@ -198,13 +200,14 @@ def register(app: FastAPI, ctx) -> None:
         may poll it while a run is in flight. Every string in a ``report`` is
         path-scrubbed (``http_server.path_formatter``) for a caller other than
         the local operator. ``model_scan`` says in ``may`` whether the caller may
-        remove models, keep them as they are and install the runtime; the lists of
+        scan, remove models, keep them as they are and install the runtime; the lists of
         model names are left out for a caller who may not list models."""
         snap = _snapshot(request.app, jobs)
         scan = snap["model_scan"]
-        lists, changes = (caller_grants(request, s) for s in (scopes.MODELS_READ, scopes.MODELS_WRITE))
+        lists, changes, runs = (caller_grants(request, s) for s in (
+            scopes.MODELS_READ, scopes.MODELS_WRITE, scopes.CONFIG_WRITE))
         scan["may"] = {"remove": changes, "keep": changes and lists,
-                       "runtime": caller_grants(request, scopes.CONFIG_WRITE)}
+                       "scan": runs, "runtime": runs}
         if scan["job_id"] and not scan["running"] and scan["finished_at"] is None:
             scan["report"] = {"checks": [], **(scan["report"] or {}), "verdict": diagnostics.ERROR,
                               "error": "it was stopped before it was finished"}
@@ -224,7 +227,10 @@ def register(app: FastAPI, ctx) -> None:
         Optional JSON body, both values booleans: ``scan_models`` (default false)
         adds the model integrity scan, ``self_checks`` (default true) set to
         false leaves out the five active checks. Any other value, or both off,
-        is a 400.
+        is a 400. ``scan_again`` names one registered model: only that one is read,
+        anew, and the report shows the others by their stored results. It needs
+        ``scan_models`` without ``self_checks``, and is a 404 for an unknown name and a
+        409 when the file is not there or of a kind the scan does not check.
 
         Refuses (409) while one is already running. Returns the job id so a
         client can stream it; the structured result is read back from
@@ -232,6 +238,7 @@ def register(app: FastAPI, ctx) -> None:
         raw = await request.body()
         scan_models = False
         self_checks = True
+        again = None
         if raw.strip():
             try:
                 body = json.loads(raw)
@@ -245,9 +252,19 @@ def register(app: FastAPI, ctx) -> None:
             self_checks = body.get("self_checks", True)
             if not isinstance(self_checks, bool):
                 raise HTTPException(400, "self_checks must be true or false.")
+            again = body.get("scan_again")
         if not self_checks and not scan_models:
             raise HTTPException(400, "Nothing to run: self_checks is false and "
                                      "scan_models is not true.")
+        if again is not None and (not isinstance(again, str) or self_checks or not scan_models):
+            raise HTTPException(400, "scan_again names one model, with scan_models true and self_checks false.")
+        if again is not None:
+            try:
+                await run_in_threadpool(model_scan.names_to_scan_again, again)
+            except LookupError as e:
+                raise HTTPException(404, f"{e}.") from e
+            except ValueError as e:
+                raise HTTPException(409, f"{e}.") from e
         if jobs.has_running(_KIND) or jobs.has_running(_SCAN_KIND):
             raise HTTPException(
                 409, "A diagnostics run or model scan is already in progress.")
@@ -275,9 +292,17 @@ def register(app: FastAPI, ctx) -> None:
                 job.progress(phase=label, done=done, total=total, unit="checks")
                 state["progress"] = {"phase": label, "done": done, "total": total}
 
+            def _started(proc) -> None:
+                # Ends with the job when that is cancelled.
+                job._proc = proc
+                if job.cancel_requested:
+                    proc.kill()
+
             report = diagnostics.run_report_isolated(on_progress=_progress,
                                                      scan_models=scan_models,
-                                                     self_checks=self_checks)
+                                                     self_checks=self_checks, scan_again=again or "",
+                                                     on_start=_started)
+            job.raise_if_cancelled()
             if not self_checks:
                 report = _after_scan(report, before)
             # finished_at BEFORE report, so a reader that can see the report can

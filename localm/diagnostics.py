@@ -1011,7 +1011,7 @@ MODEL_SCAN_LABEL = "Model integrity scan"
 SCAN_FAILED = "failed"
 
 
-def check_model_integrity(on_progress: Optional[Callable] = None) -> CheckResult:
+def check_model_integrity(on_progress: Optional[Callable] = None, again: str = "") -> CheckResult:
     """Scan every registered model file and folder for hidden
     data and a poisoned chat template (``model_scan.scan_registered``; a stored
     result whose files are unchanged is reused). The lines come worst first: a
@@ -1022,7 +1022,9 @@ def check_model_integrity(on_progress: Optional[Callable] = None) -> CheckResult
     acknowledged; one OK line for all models with nothing found, which counts
     those checked only in part; information lines saying which checks those did not
     get, and which registered models are of a kind the scan does not cover.
-    *on_progress* is ``scan_registered``'s.
+    *on_progress* is ``scan_registered``'s. With *again*, the name of a model, only that one is
+    read, anew under every name of its file; the others are shown by their stored results. Its
+    line says ``again`` in the ``model`` of its page, and it has one when nothing was found, too.
 
     NOT part of ``CHECK_KEYS``: it reads every registered model, so it runs only
     when a caller asks for it (``localm doctor --scan-models``, the GUI's
@@ -1030,7 +1032,12 @@ def check_model_integrity(on_progress: Optional[Callable] = None) -> CheckResult
     try:
         from localm.config import load_registry
         from localm.model_manager import model_scan
-        rows = model_scan.scan_registered(use_stored=True, on_progress=on_progress)
+        fresh = model_scan.scan_registered(model_scan.names_to_scan_again(again), use_stored=False,
+                                           on_progress=on_progress) if again else []
+        read = {name for names, _path, _rec in fresh for name in names}
+        rows = model_scan.scan_registered(use_stored=True, only_stored=bool(again), on_progress=on_progress)
+        if again:
+            rows = sorted(fresh + [row for row in rows if not read & set(row[0])], key=lambda row: row[0][0])
         registry = load_registry()
         uncovered = model_scan.not_covered()
         missing = model_scan.not_found()
@@ -1044,16 +1051,24 @@ def check_model_integrity(on_progress: Optional[Callable] = None) -> CheckResult
     warned: list = []
     kept: list = []
     partly: list = []
-    ok = 0
+    unread: list = []
+    clean: list = []
+    ok = ok_partly = 0
     for names, path, rec in rows:
+        if not rec:
+            unread.append(names[0])
+            continue
         label = ", ".join(names)
         verdict = rec.get("verdict")
         count = rec.get("finding_count", 1)
         model = {"names": list(names), "path": str(path),
-                 "ids": [e["id"] for n in names if isinstance(e := registry.get(n), dict) and e.get("id")]}
+                 "ids": [e["id"] for n in names if isinstance(e := registry.get(n), dict) and e.get("id")],
+                 **({"again": True} if read & set(names) else {})}
         found = [f.get("message", "") for f in
                  sorted(rec.get("findings") or [], key=lambda f: f.get("severity") != "high")]
-        whole = found + ([f"and {count - len(found)} more"] if count > len(found) else [])
+        whole = (found + ([f"and {count - len(found)} more"] if count > len(found) else [])
+                 + [f"not checked: {model_scan.without_quoted_commands(_without_name(names, path, note))}"
+                    for note in rec.get("incomplete") or []])
         if verdict == "findings" and rec.get("acknowledged"):
             text = (f"{_count(count, 'integrity finding')} kept as {'it is' if count == 1 else 'they are'} "
                     f"(acknowledged {rec['acknowledged']})")
@@ -1065,7 +1080,8 @@ def check_model_integrity(on_progress: Optional[Callable] = None) -> CheckResult
             text = f"the integrity scan found {_count(count, 'thing') + ' to check' if medium else _count(count, 'problem')}: "
             line = Finding(WARN if medium else FAIL, f"model {label}: {text}{first}", hints=(f"details and what to do: localm scan {names[0]}; keep it as it "
                      f"is: localm scan {names[0]} --keep-anyway",),
-                page=_page("check" if medium else "problem", model, text + (found or [""])[0],
+                page=_page("check" if medium else "problem", model, text + (found or [""])[0]
+                           + ("; not everything could be checked" if rec.get("incomplete") else ""),
                            whole if len(whole) > 1 else []))
             (warned if medium else failed).append(line)
         elif verdict == "incomplete":
@@ -1077,17 +1093,25 @@ def check_model_integrity(on_progress: Optional[Callable] = None) -> CheckResult
                 WARN, f"model {label}: {text}{_why_incomplete(whole)}", hints=(f"details: localm scan {names[0]}",),
                 page=_page("incomplete", model, text + why, shown if why != "; ".join(shown) else [])))
         else:
-            ok += 1
+            if "again" not in model:
+                ok += 1
+                ok_partly += verdict == "partial"
+            else:
+                text = "nothing found" + (", checked only in part" if verdict == "partial" else "")
+                clean.append(Finding(OK, f"model {label}: {text}", page=_page("clean", model, text, [])))
             if verdict == "partial":
                 partly.append((names[0], _skipped_checks(names, path, rec)))
     if missing:
         text = f"{_models(len(missing))} not checked, because the files were not found"
         warned.append(Finding(WARN, f"{text}: {', '.join(missing)}", page=_page_names("missing", text, missing)))
-    others = bool(failed or warned or kept)
+    if unread:
+        text = f"{_count(len(unread), 'other model')} {'has' if len(unread) == 1 else 'have'} not been checked yet"
+        warned.append(Finding(WARN, f"{text}: {', '.join(unread)}", page=_page_names("models", text, unread)))
+    others = bool(failed or warned or kept or clean)
     warned += _runtime_not_asked(partly)
-    findings = failed + warned + kept
+    findings = failed + warned + kept + clean
     if ok:
-        findings.append(Finding(OK, _nothing_found(ok, len(partly), others)
+        findings.append(Finding(OK, _nothing_found(ok, ok_partly, others)
                                 + ("" if failed or warned or _can_be_helped(partly) else " Nothing to do.")))
     findings += _checks_not_made(partly)
     if uncovered:
@@ -1290,11 +1314,11 @@ def skipped_native_abi() -> CheckResult:
 
 
 def run_checks(on_check_start: Optional[Callable] = None, *,
-               scan_models: bool = False, self_checks: bool = True) -> list:
+               scan_models: bool = False, self_checks: bool = True, scan_again: str = "") -> list:
     """Run all five active checks in THIS process and return their results,
     plus the model integrity scan as a sixth when *scan_models* is true.
     With *self_checks* false the five are not run and the scan is the only
-    result. Raises ValueError when both are off.
+    result. *scan_again* is the *again* of the scan. Raises ValueError when both are off.
 
     ``check_native_abi`` is skipped, not run, when the library is not healthy:
     load-testing a runtime already known to be truncated tells nobody anything
@@ -1360,7 +1384,7 @@ def run_checks(on_check_start: Optional[Callable] = None, *,
                 except Exception:  # noqa: BLE001 - a progress line never costs the scan.
                     pass
 
-        results.append(check_model_integrity(on_progress=_scanning))
+        results.append(check_model_integrity(on_progress=_scanning, again=scan_again))
     return results
 
 
@@ -1380,10 +1404,10 @@ def build_report(checks) -> DiagnosticsReport:
 
 def run_report(on_check_start: Optional[Callable] = None, *,
                scan_models: bool = False,
-               self_checks: bool = True) -> DiagnosticsReport:
+               self_checks: bool = True, scan_again: str = "") -> DiagnosticsReport:
     """Run the checks ``run_checks`` selects in THIS process and aggregate."""
     return build_report(run_checks(on_check_start, scan_models=scan_models,
-                                   self_checks=self_checks))
+                                   self_checks=self_checks, scan_again=scan_again))
 
 
 # The child command. ``-c`` rather than ``-m localm.diagnostics``: multiprocessing's
@@ -1391,12 +1415,15 @@ def run_report(on_check_start: Optional[Callable] = None, *,
 # re-run this module for every spawn the worker-spawn check performs. A ``-c`` main
 # has no spec and no __file__, so multiprocessing skips that.
 _CHILD_CODE = "import localm.diagnostics as d; d.main_json()"
+# The argument of the child that names the model to read anew.
+_SCAN_AGAIN = "--scan-again="
 
 
 def run_report_isolated(*, timeout: Optional[float] = None,
                         on_progress: Optional[Callable] = None,
                         scan_models: bool = False,
-                        self_checks: bool = True) -> DiagnosticsReport:
+                        self_checks: bool = True, scan_again: str = "",
+                        on_start: Optional[Callable] = None) -> DiagnosticsReport:
     """Run the checks in a FRESH child interpreter and parse its one JSON line.
 
     This is what a server surface must use, for two reasons:
@@ -1409,7 +1436,8 @@ def run_report_isolated(*, timeout: Optional[float] = None,
 
     *scan_models* adds the model integrity scan as a sixth check (the child is
     started with ``--scan-models``). *self_checks* false leaves out the five
-    active checks (``--no-self-checks``).
+    active checks (``--no-self-checks``). *scan_again* names the one model to read anew.
+    *on_start* gets the child process.
 
     *on_progress* is called as ``(key, label, done, total)`` each time the child
     starts a check, so a caller can report which one is in flight rather than
@@ -1439,13 +1467,16 @@ def run_report_isolated(*, timeout: Optional[float] = None,
         proc = subprocess.Popen(
             selfcmd.code_argv(_CHILD_CODE)
             + ([] if self_checks else ["--no-self-checks"])
-            + (["--scan-models"] if scan_models else []),
+            + (["--scan-models"] if scan_models else [])
+            + ([_SCAN_AGAIN + scan_again] if scan_again else []),
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     except Exception as e:
         return DiagnosticsReport(
             checks=(), verdict=ERROR,
             error=f"the diagnostics run could not be started: {e}")
 
+    if on_start is not None:
+        on_start(proc)
     timed_out = threading.Event()
     rearmed = False
 
@@ -1538,7 +1569,9 @@ def main_json() -> None:
 
     try:
         report = run_report(_emit, scan_models="--scan-models" in sys.argv[1:],
-                            self_checks="--no-self-checks" not in sys.argv[1:])
+                            self_checks="--no-self-checks" not in sys.argv[1:],
+                            scan_again=next((a.removeprefix(_SCAN_AGAIN) for a in sys.argv[1:]
+                                             if a.startswith(_SCAN_AGAIN)), ""))
     except Exception as e:  # noqa: BLE001 - the parent must get a verdict, not a crash
         report = DiagnosticsReport(
             checks=(), verdict=ERROR,

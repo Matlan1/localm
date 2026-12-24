@@ -182,6 +182,10 @@ def register(app: FastAPI, ctx) -> None:
                 dir_cache: dict = {}
                 try:
                     summary = model_scan.integrity_summary(entry, p)
+                    # A folder of a kind the scan does not check has no summary here.
+                    if summary in ({"state": model_scan.STATE_MISSING}, {"state": model_scan.STATE_STALE}) and (
+                            not model_scan.scannable(p)):
+                        summary = None
                 except Exception:  # noqa: BLE001 - a record that cannot be read answers as unreadable.
                     logger.warning("could not read the integrity record of %s", model_id,
                                    exc_info=True)
