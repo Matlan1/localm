@@ -227,6 +227,8 @@ test("what the test of a runtime found is said on both cards", async () => {
     .endsWith("funktionierte hier nicht (die Engine startet, kann aber kein Modell ausführen: x)."));
   assert.equal(p.partsText("the PyTorch stack was not updated (it still differs: updates the PyTorch stack: torch 2.4 (wants the cu124 build)); the previous versions were put back"),
     "PyTorch wurde nicht aktualisiert (es passt noch nicht: torch 2.4 (nötig: cu124)). Die frühere Version ist wieder da.");
+  assert.equal(p.partsText("the managed ComfyUI was not updated (localm comfy exited 1); the previous versions were put back"),
+    "ComfyUI wurde nicht aktualisiert (LocaLM konnte das nicht abschließen: localm comfy exited 1). Die frühere Version ist wieder da.");
 });
 
 const SAID = [

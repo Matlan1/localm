@@ -30,6 +30,7 @@ export const REMEDIES = {
     "key": "[a-z][a-z0-9_]*",
     "why": "[^\\n]{0,300}?",
     "rest": "[^\\n]{1,300}?",
+    "program": "[^\\s();]+(?: [^\\s();]+){0,2}",
     "files": "[\\w.+-]+(?:, [\\w.+-]+)*",
     "package": "[\\w.-]+",
     "version": "\\d[\\w.+!-]*",
@@ -541,14 +542,13 @@ export const REMEDIES = {
     { "to": "load.osPackageName", "says": [
       "{package} - on Debian/Ubuntu: sudo apt install {any}",
       "{package} - on Debian/Ubuntu: sudo apt install {any} (or your GPU vendor's Vulkan ICD/driver package)"] },
-    { "to": "load.otherBuild", "says": ["setup-llama installed the {any} runtime instead of {path}", "setup-llama installed {any}, not {path}"] },
     { "to": "load.notStarted", "says": ["could not run setup-llama", "could not run its update"] },
-    { "to": "load.interrupted", "says": ["the replacement was interrupted"] },
     { "to": "load.notInstalled", "says": ["{files} not installed at {path}"] },
+    { "to": "load.heldBy", "says": ["the runtime is in use by {any}"] },
     { "to": "load.differs", "says": ["it still differs: updates the {any}", "it still differs"] },
-    { "to": "load.wrongVersion", "says": ["it reports {any}", "the installed uv reports {any}, not {path}"] },
-    { "to": "load.uvNotSwapped", "says": ["could not swap in the new uv"] },
-    { "to": "load.ended", "says": ["{package} exited {count}"] },
+    { "to": "load.notFinished", "says": [
+      "setup-llama installed the {any} runtime instead of {path}", "setup-llama installed {any}, not {path}", "the replacement was interrupted",
+      "it reports {any}", "the installed uv reports {any}, not {path}", "could not swap in the new uv", "{program} exited {count}"] },
     { "to": "load.notTested", "says": ["the load test of the runtime could not be run"] },
     { "to": "load.notForThis", "says": ["runtime loaded but registered no compute backends (\"no backends are loaded\") - this build does not fit this machine"] },
     { "to": "load.noModel", "says": ["the runtime loaded but could not run a model"] },
@@ -1059,7 +1059,7 @@ function _swap(text, patterns) {
       const stop = found[0].endsWith(".") ? "." : "";
       // Nothing is left of a sentence of its own; of the end of another one, its full stop.
       if (!remedy.to) return /(^|[.!?\n])\s*$/.test(found.at(-1).slice(0, found.at(-2))) ? "" : stop;
-      const said = (/^[^\w'{]/.test(says) ? ". " : "") + _sentence(remedy, gaps)
+      const said = (/^[^\w'{]/.test(says) ? ". " : "") + _sentence(remedy, { ...gaps, said: found[0].replace(/\.$/, "") })
         + (rest && ` ${rest[0].toUpperCase()}${rest.slice(1)}.`);
       return !stop && /[,;:)]/.test(after) ? said.replace(/\.$/, "") : said;
     });
