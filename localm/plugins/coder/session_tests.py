@@ -699,7 +699,7 @@ def _takes_files(cwd: Path) -> bool:
     from .tools.shell import _last_command_of
     try:
         script = json.loads((cwd / "package.json").read_text(encoding="utf-8"))["scripts"]["test"]
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
         return False
     return bool(re.search(r"\b(?:jest|vitest|mocha|ava)\b|\bnode\s.*--test\b", _last_command_of(str(script))))
 
