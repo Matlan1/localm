@@ -6,7 +6,7 @@ from datetime import datetime
 
 import click
 
-from ._core import console, main
+from ._core import HELP_REQUESTED, console, main
 from .errors import _note_env_override
 
 
@@ -125,7 +125,8 @@ def _fmt_expires(ts) -> str:
 
 
 @main.group("key")
-def key_group():
+@click.pass_context
+def key_group(ctx):
     """View and manage the API key that protects localm's HTTP surface.
 
     localm has no accounts: "auth" is one shared owner key, presented as
@@ -139,6 +140,11 @@ def key_group():
       localm key generate
       localm key create dashboard --scope models:read
     """
+    from localm.config import coder_command_refusal
+    if ctx.invoked_subcommand != "list" and not ctx.meta.get(HELP_REQUESTED):
+        refusal = coder_command_refusal()
+        if refusal:
+            raise click.ClickException(refusal)
 
 
 

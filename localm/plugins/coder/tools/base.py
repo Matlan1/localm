@@ -578,12 +578,12 @@ COMMAND_OUTPUT_FALLBACK = "oem" if sys.platform == "win32" else "utf-8"
 
 def command_env(env: Optional[dict] = None) -> dict:
     """The environment of a command the coder runs: ``user_command_env(env)``,
-    plus ``PYTHONIOENCODING=utf-8`` on Windows when neither
-    ``PYTHONIOENCODING`` nor ``PYTHONUTF8`` is set in it, so a Python program
-    writes its standard streams into localm's pipes as UTF-8. ``open()`` and
-    every other default of the program are left as they are."""
-    from localm.config import user_command_env
-    env = user_command_env(env)
+    the mark of ``config.coder_command_mark``, and ``PYTHONIOENCODING=utf-8`` on
+    Windows when neither ``PYTHONIOENCODING`` nor ``PYTHONUTF8`` is set in it, so
+    a Python program writes its standard streams into localm's pipes as UTF-8.
+    ``open()`` and every other default of the program are left as they are."""
+    from localm.config import coder_command_mark, user_command_env
+    env = {**user_command_env(env), **coder_command_mark()}
     if sys.platform == "win32" and not {"PYTHONIOENCODING", "PYTHONUTF8"} & {
             k.upper() for k in env}:
         env["PYTHONIOENCODING"] = "utf-8"

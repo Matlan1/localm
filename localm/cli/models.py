@@ -2572,12 +2572,16 @@ def config_cmd(key, value):
     """
     from rich.markup import escape
 
-    from localm.config import ConfigUnreadable
+    from localm.config import ConfigUnreadable, coder_command_refusal
     from localm.model_source_credentials import CREDENTIAL_KEYS, set_credentials
     from localm.sampler_values import SAVED_DEFAULTS
     from localm.settings_schema import validate_update
 
     from .samplers import saved_note
+    if value is not None or key in CREDENTIAL_KEYS:
+        refusal = coder_command_refusal()
+        if refusal:
+            raise click.ClickException(refusal)
     # Tokens and API keys are not config.json keys (see settings_schema.py's
     # comment above their SettingField entries): route them to their own
     # owner-only file instead of validate_update/update_config, and never echo

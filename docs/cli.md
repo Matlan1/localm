@@ -1169,8 +1169,11 @@ Things the table cannot express, and each of them matters:
 - **LocaLM's own data.** A tool call that reaches LocaLM's key, settings or
   scheduled-job files, or changes a key or a setting with `localm key` or
   `localm config`, needs your approval of that exact call, even with writes
-  auto-approved, and is denied when nobody can be asked. A restricted session
-  is refused and not asked.
+  auto-approved, and is denied when nobody can be asked. A command that does it
+  another way, such as from a script file, changes nothing: LocaLM refuses it and
+  tells the coder to run the plain command, for which you are asked. A program that
+  works around this on purpose is not stopped. A restricted session is refused and
+  not asked.
 - **A restricted session stays in its project folder.** Its file and git tools
   see that folder only, also when it lies inside a larger repository.
 - **A restricted session leaves the project's coder configuration alone.** It
