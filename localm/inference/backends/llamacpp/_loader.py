@@ -228,11 +228,11 @@ def _preload_hip_libraries(binary_dir: Path, hip_dirs: list[Path]) -> None:
 
 
 def _preload_newer_libstdcxx(binary_dir: Path) -> None:
-    """Load the C++ library setup put into *binary_dir* while the system's is older, so
-    every library loaded after it uses that one."""
+    """Load the C++ library setup put into *binary_dir* while the system's was read and is
+    older, so every library loaded after it uses that one."""
     from localm import elf_deps
     ours = binary_dir / elf_deps.LIBSTDCXX
-    if ours.is_file() and elf_deps.system_glibcxx() < elf_deps.LIBSTDCXX_HAS:
+    if ours.is_file() and () < elf_deps.system_glibcxx() < elf_deps.LIBSTDCXX_HAS:
         _preload(ours)
 
 

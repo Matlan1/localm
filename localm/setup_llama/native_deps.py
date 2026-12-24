@@ -186,10 +186,15 @@ def vc_runtime_blocks_load(target: Path, error_text: str) -> bool:
 def _bundle_newer_libstdcxx(target: Path, so_files: list) -> None:
     """Put Debian's C++ library beside the engine in *target* when the system's was read, is
     older than *so_files* need, and Debian's is new enough. The engine's start loads it
-    (``_loader.load_lib``). Raises ArtifactError when it cannot be fetched."""
+    (``_loader.load_lib``). One that is in *target* already stays. Raises ArtifactError when
+    it cannot be fetched."""
     has = elf_deps.system_glibcxx()
     needs = max((elf_deps.glibcxx(f) for f in so_files), default=())
     if not (has and has < needs <= elf_deps.LIBSTDCXX_HAS and _sl._machine_arch() == "x64"):
+        return
+    notice = target / "LICENSE.libstdcxx"
+    if (target / elf_deps.LIBSTDCXX).is_file():
+        notice.write_text(_LIBSTDCXX_LICENSE_NOTICE, encoding="utf-8")
         return
     console.print("[dim]Bundling a newer C++ library (libstdc++): this Linux has an older one "
                   "than the engine needs[/dim]")
@@ -203,7 +208,7 @@ def _bundle_newer_libstdcxx(target: Path, so_files: list) -> None:
                 raise ArtifactError("the download is not the expected file (sha256)")
             shutil.copy2(_extract_libgomp_from_deb(deb, Path(tmp), elf_deps.LIBSTDCXX),
                          target / elf_deps.LIBSTDCXX)
-        (target / "LICENSE.libstdcxx").write_text(_LIBSTDCXX_LICENSE_NOTICE, encoding="utf-8")
+        notice.write_text(_LIBSTDCXX_LICENSE_NOTICE, encoding="utf-8")
     except Exception as e:
         raise ArtifactError(
             "This Linux has an older C++ library (libstdc++) than the engine needs, and LocaLM "

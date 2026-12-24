@@ -10,7 +10,7 @@ import pytest
 from localm import elf_deps
 from localm import setup_llama as sl
 from localm.inference.backends.llamacpp import _loader
-from localm.setup_llama import native_deps
+from localm.setup_llama import cli, native_deps
 from localm.setup_llama.download import ArtifactError
 
 
@@ -86,6 +86,24 @@ def test_no_x86_library_on_another_processor(linux, debian, monkeypatch):
     assert [f.name for f in target.iterdir()] == ["libllama.so.1"]
 
 
+def test_a_copied_engine_folder_that_has_it_needs_no_download(linux, debian, monkeypatch):
+    monkeypatch.setattr(native_deps, "_net_allowed", lambda: False)
+    target = linux("3.4.29")
+    (target / "libstdc++.so.6.0.30").write_bytes(b"GLIBCXX_3.4.30")
+    sl._bundle_missing_native_deps(target)
+    assert (target / "LICENSE.libstdcxx").is_file() and debian == []
+
+
+def test_a_local_build_without_it_is_refused_with_the_reason(linux, monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(native_deps, "_net_allowed", lambda: False)
+    source, installed = linux("3.4.29"), tmp_path / "installed"
+    with pytest.raises(SystemExit) as stop:
+        cli._provision_from_dir(str(source), installed, "libllama.so.1")
+    said = " ".join(capsys.readouterr().out.split())
+    assert stop.value.code == 1 and not (installed / "libllama.so.1").exists()
+    assert "older C++ library" in said and "The installed runtime was left as it was" in said
+
+
 @pytest.mark.parametrize("why", ["Network access is off", "sha256", "no route"])
 def test_a_library_that_cannot_be_fetched_is_said_and_nothing_is_placed(
         linux, debian, monkeypatch, why):
@@ -102,7 +120,7 @@ def test_a_library_that_cannot_be_fetched_is_said_and_nothing_is_placed(
 
 
 @pytest.mark.parametrize("system, loaded", [("3.4.29", True), ("3.4.30", False),
-                                            ("3.4.33", False), (None, True)])
+                                            ("3.4.33", False), (None, False)])
 def test_the_start_loads_it_only_while_the_systems_is_older(linux, monkeypatch, system, loaded):
     target = linux(system)
     seen = []
@@ -113,6 +131,20 @@ def test_the_start_loads_it_only_while_the_systems_is_older(linux, monkeypatch, 
     ours.write_bytes(b"x")
     _loader._preload_newer_libstdcxx(target)
     assert seen == ([ours] if loaded else [])
+
+
+def test_the_engines_start_loads_it_before_its_own_libraries(linux, monkeypatch):
+    target = linux("3.4.29")
+    name = _loader.lib_filename()
+    for f in (name, name.replace("llama", "ggml-base"), "libstdc++.so.6.0.30"):
+        (target / f).write_bytes(b"x")
+    seen = []
+    monkeypatch.setattr(_loader, "_loaded_lib", None)
+    monkeypatch.setattr(_loader, "_settled_binary_dir", lambda explicit: target)
+    monkeypatch.setattr(_loader, "_preload", lambda p: seen.append(p.name))
+    with pytest.raises(RuntimeError, match="Failed to load"):
+        _loader.load_lib()
+    assert seen == ["libstdc++.so.6.0.30", name.replace("llama", "ggml-base")]
 
 
 def test_no_engine_process_loads_a_cxx_library_before_the_engine():
