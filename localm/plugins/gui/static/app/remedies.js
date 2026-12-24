@@ -30,6 +30,7 @@ export const REMEDIES = {
     "key": "[a-z][a-z0-9_]*",
     "why": "[^\\n]{0,300}?",
     "rest": "[^\\n]{1,300}?",
+    "package": "[\\w.-]+",
     "version": "\\d[\\w.+!-]*",
     "path": "[^\\n]{1,300}?",
     "folder": "[^\\n]{1,300}?(?=\\.(?:\\s|$)|;|$)"
@@ -526,6 +527,85 @@ export const REMEDIES = {
     { "to": "why.comfyAbsent", "says": [
       "No managed ComfyUI is installed"] }
   ],
+  "parts": [
+    { "to": "remedy.runtimeBackend", "may": "settings", "says": [
+      " (to update the runtime: localm setup-llama --backend {backend} --force)", " (to install it: localm setup-llama --backend {backend} --force)",
+      "; to try it again: localm setup-llama --backend {backend} --force", "; to update it: localm setup-llama --backend {backend} --force",
+      " To try it again: localm setup-llama --backend {backend} --force", " To retry: localm setup-llama --backend {backend} --force",
+      "; to use the GPU: localm setup-llama --backend {backend} --force", "; to try it now: localm setup-llama --backend {backend} --force"] },
+    { "to": "", "says": [" (or run: localm setup-llama --backend {backend} --force)"] },
+    { "to": "parts.unread", "says": ["could not read the venv's packages"] },
+    { "to": "parts.noRecord", "says": ["the venv has no install record of localm, so localm is not installed in it"] },
+    { "to": "parts.otherRecord", "says": ["the venv's install record is localm {any}, but localm {name} is installed"] },
+    { "to": "parts.packages", "says": ["the venv does not have the dependencies localm {any} needs"] },
+    { "to": "parts.missing", "says": ["{package} missing (wants {any})"] },
+    { "to": "parts.wrong", "says": ["{package} {version} (wants {any})"] },
+    { "to": "parts.more", "says": ["and {count} more"] },
+    { "to": "parts.runtimeIs", "says": ["the {backend} runtime is {any}, but localm {name} uses {path}"] },
+    { "to": "parts.partIs", "says": ["the {any} is {why}, but localm {name} pins {path}"] },
+    { "to": "parts.notCompared", "says": ["could not compare the native runtime with this version", "could not compare the components with this version"] },
+    { "to": "parts.notComparedOne", "says": [
+      "could not ask this release which {any} it installs here", "could not ask this release which PyTorch and custom nodes the {any} uses"] },
+    { "to": "parts.notComparedWhy", "says": ["could not compare the installed {any} with this release's pin ({why})"] },
+    { "to": "parts.left", "says": ["; it was left as it is", "; they were left as they are", ", so it was left as it is", "; the PyTorch was left as it is"] },
+    { "to": "parts.ships", "says": ["; this release ships {any}", "; this release pins {any}"] },
+    { "to": "parts.ownBuild", "says": ["kept the llama.cpp build you installed yourself (--from or --url)"] },
+    { "to": "parts.setBuild", "says": ["kept your pinned llama.cpp build {any}"] },
+    { "to": "parts.newestBuild", "says": ["kept your choice to follow upstream's newest llama.cpp build"] },
+    { "to": "parts.noBuildRecord", "says": ["the installed {backend} runtime does not record its build"] },
+    { "to": "parts.keptRuntime", "says": ["kept the {backend} runtime {any}"] },
+    { "to": "parts.noKernels", "says": [", which has no kernels for this GPU"] },
+    { "to": "parts.newFailed", "says": [": the {backend} build {any} did not work here ({why})", ": this release's {any} did not work here ({why})"] },
+    { "to": "parts.newNotHere", "says": [": this release's {any} did not work here (the {package} build does not work on this machine)"] },
+    { "to": "parts.newNotInstalled", "says": [": this release's {any} could not be installed ({why})"] },
+    { "to": "parts.nextStart", "says": ["It is tried again on the next start"] },
+    { "to": "parts.cardWasAway", "says": [": its graphics card was not in the PC at the last update"] },
+    { "to": "parts.cardBack", "may": "settings", "says": ["; once the card is back: localm setup-llama --backend {backend} --force"] },
+    { "to": "parts.unchanged", "says": ["the {backend} runtime was left as it is (it is current or was changed since)"] },
+    { "to": "parts.runtimeInUse", "says": ["the {backend} runtime is in use, so it was not changed"] },
+    { "to": "parts.closeThen", "says": [": close {any}, then start localm again", "; close {any}, then start localm again", "close {any}, then start localm again"] },
+    { "to": "parts.noCopy", "says": [
+      "the {backend} runtime was not re-provisioned because a copy of the current one could not be kept ({why})",
+      "the components were not updated because a copy of the current ones could not be kept ({why})"] },
+    { "to": "parts.runtimeDone", "says": ["re-provisioned the {backend} runtime"] },
+    { "to": "parts.needsVisual", "says": [
+      "; no model can load until the Microsoft Visual C++ Redistributable is installed: run 'localm setup-llama', which offers to install it",
+      "no model can load until the Microsoft Visual C++ Redistributable is installed: run 'localm setup-llama', which offers to install it",
+      "; no model can load until the Microsoft Visual C++ Redistributable is installed", "no model can load until the Microsoft Visual C++ Redistributable is installed"] },
+    { "to": "parts.noVisual", "says": [": the Microsoft Visual C++ Redistributable is missing"] },
+    { "to": "parts.runtimeNotDone", "says": ["the {backend} runtime was NOT updated to {any} ({why})"] },
+    { "to": "parts.oldNotWorking", "says": ["; the previous runtime was put back but does not load either ({why})"] },
+    { "to": "parts.notPutBack", "says": ["; putting the previous runtime back FAILED", "; putting the previous versions back FAILED"] },
+    { "to": "parts.putBack", "says": ["; the previous versions were put back"] },
+    { "to": "parts.notUsed", "says": ["this version does not use the {any}", "this version does not manage a {any}"] },
+    { "to": "parts.leftFor", "says": ["left the {any} as it is for {package}"] },
+    { "to": "parts.noBuildHere", "says": ["this release ships no {any} build for this platform"] },
+    { "to": "parts.failedBefore", "says": ["it did not load on this machine before"] },
+    { "to": "parts.buildNotHere", "says": ["the {package} build does not work on this machine"] },
+    { "to": "parts.setupEnded", "says": ["setup-llama exited {count}"] },
+    { "to": "parts.moved", "says": ["moves the runtime from {any} to {backend}: the {name} build cannot use a graphics card of this PC"] },
+    { "to": "parts.keptComfy", "says": ["kept the ComfyUI on the version you chose ({any})"] },
+    { "to": "parts.keptIntel", "says": ["kept the PyTorch of the ComfyUI ({any}, made for Intel graphics); it cannot use your {path}"] },
+    { "to": "parts.comfyNoRecord", "says": ["the ComfyUI has no recorded source commit"] },
+    { "to": "parts.keptTorch", "says": ["kept your PyTorch {any}; this release installs the {name} build for the {backend} runtime"] },
+    { "to": "parts.keptUv", "says": ["kept your own uv {any} ({path})"] },
+    { "to": "parts.nothingDone", "says": ["the components were not updated"] },
+    { "to": "parts.oneNotDone", "says": ["the {any} was not updated"] },
+    { "to": "parts.oneFailed", "says": ["the {any} was not updated ({why})"] },
+    { "to": "parts.done", "says": ["updated the {any}"] },
+    { "to": "parts.updated", "says": ["Updated to localm {any}"] },
+    { "to": "parts.wentBack", "says": ["Went back to localm {any}"] },
+    { "to": "parts.failedUndone", "says": ["The update to {any} failed and was undone"] },
+    { "to": "parts.undone", "says": ["The update to {any} was undone"] },
+    { "to": "parts.runs", "says": ["localm {any} runs", "localm {any} is in place"] },
+    { "to": "parts.ownFiles", "says": ["{count} file(s) that were your own are in {path}"] },
+    { "to": "parts.replacedStays", "says": ["What the update replaced stays in {path}"] },
+    { "to": "parts.notTidied", "says": [
+      "The package cache this update used could not be recorded", "The parts of the update could not be ended", "The record of the update could not be written",
+      "The record of the update stays for now"] },
+    { "to": "parts.notStarted", "says": ["The update to {any} was not started"] },
+    { "to": "parts.halfBack", "says": ["The update to {any} failed ({why}), and localm {name} could not be put back completely"] }
+  ],
   "updates": [
     { "to": "why.container", "says": [
       "this localm runs from its container image, so no {any} was made: a change made inside a container is lost when the container is replaced"] },
@@ -891,7 +971,7 @@ export function remedyPattern(says, to) {
       seen.add(gap);
       return `(${name}${REMEDIES.gaps[gap]})`;
     }).replace(/\s+/g, "\\s+").replace(/^\\s\+/, to ? "\\s+" : "\\s*");
-  return new RegExp(src + (to ? "(?:\\.(?!\\w)|(?=[,;:)\\]]|\\s*(?:\\n|$)))" : "\\.?(?!\\w)"), "g");
+  return new RegExp(src + (to ? "(?:\\.(?!\\w)|(?=[,;)\\]]|:(?![\\\\/\\d])|\\s*(?:\\n|$)))" : "\\.?(?!\\w)"), "g");
 }
 
 const _patterns = (list) => list.flatMap((remedy) =>
@@ -902,6 +982,7 @@ const _PATTERNS = [..._patterns(REMEDIES.list), ..._patterns(REMEDIES.starts)];
 const _CHECKS = _patterns(REMEDIES.checks);
 const _REASONS = _patterns(REMEDIES.reasons);
 const _UPDATES = _patterns(REMEDIES.updates);
+const _PARTS = _patterns(REMEDIES.parts);
 const _KNOWN = [..._patterns(REMEDIES.starts), ..._REASONS];
 
 const _camel = (key) => key.replace(/_(\w)/g, (_whole, c) => c.toUpperCase());
@@ -968,6 +1049,15 @@ export function failureText(output) {
   const text = lines.map((line) => _swap(pageText(line), _REASONS).trim()).filter(Boolean)
     .map((said) => (/[.!?:]$/.test(said) ? said : `${said}.`)).join(" ").replace(/\.(?=;|\.(?:\s|$))/g, "");
   return !text || lines.some((line) => _swap(line, _KNOWN) !== line) ? text : t("why.other", { any: text });
+}
+
+/** A line of the card on the installed parts: what differs from this version, or what the last
+ *  update did. The line about a runtime whose graphics card was away goes to pageText() whole. */
+export function partsText(text) {
+  return String(text ?? "").split("\n").map((line) => (/no graphics card it can use/.test(line) ? pageText(line)
+    : updateText(_swap(line.replace(/ \(and (\d+ more)\)$/, ", and $1")
+      .replace(/(?:managed )?(PyTorch|stable-diffusion\.cpp|KoboldCpp|ComfyUI|llama\.cpp)(?: stack|(?: image| music)? runtime)?/g, "$1"), _PARTS))
+      .replace(/\.(?=[;:]|\.(?:\s|$))/g, ""))).join("\n");
 }
 
 /** pageText(), and the reasons of a failed update, roll back or repair of LocaLM itself in the
