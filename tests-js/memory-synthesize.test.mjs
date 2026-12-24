@@ -61,6 +61,21 @@ test("F7: Synthesize now reports when nothing new was found", async () => {
   assert.match(status.textContent, /No new durable facts/);
 });
 
+test("Synthesize now says when removed facts could not be archived, and how many moved", async () => {
+  const say = async (answer) => {
+    const { window } = loadAppWithPages({ fetchImpl: makeFetch([], answer, "") });
+    const status = { textContent: "" };
+    await window.synthesizeMemoryNow(status);
+    return status.textContent;
+  };
+  const skipped = await say({ status: "skipped", reason: "archive", added: 0, archive_failed: true });
+  assert.match(skipped, /^The memory is over its limit, but nothing was removed/);
+  assert.match(await say({ status: "ok", added: 1, facts: ["a"], archive_failed: true }),
+    /^Added 1 new fact\. The memory is over its limit/);
+  assert.match(await say({ status: "ok", added: 0, facts: [], evicted_user: 4 }),
+    /The memory is full: 4 facts you entered moved/);
+});
+
 test("Synthesize now sends the conversation on screen, not web results or reasoning", async () => {
   const bodies = [];
   const { window } = loadAppWithPages({

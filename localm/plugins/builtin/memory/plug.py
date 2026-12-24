@@ -556,9 +556,9 @@ async def memory_put(req: MemoryUpdate, request: Request = None):
              for ln in req.text.splitlines() if _strip_bullet(ln)]
     base_keys = {_fact_key(_strip_bullet(ln))
                  for ln in req.base.splitlines() if _strip_bullet(ln)}
-    # Reject over-cap writes at the door rather than accept facts the next prune would
-    # hard-delete.
-    if len(facts) > N_MAX:
+    # Over the cap, a list is accepted only when it is no longer than the one that was
+    # opened; _do_put checks the same against the store.
+    if len(facts) > max(N_MAX, sum(1 for ln in req.base.splitlines() if _strip_bullet(ln))):
         raise HTTPException(
             413, f"Too many memory records ({len(facts)}); the store keeps at "
             f"most {N_MAX}. Trim the list before saving.")
@@ -599,7 +599,7 @@ async def memory_put(req: MemoryUpdate, request: Request = None):
             newer = [r for r in current
                      if _fact_key(r.text) not in seen and _fact_key(r.text) not in base_keys]
             records.extend(newer)
-            if len(records) > N_MAX:
+            if len(records) > max(N_MAX, len(current)):
                 raise HTTPException(
                     413, f"Too many memory records ({len(records)}, with "
                     f"{len(newer)} added since this list was opened); the store "
@@ -1088,9 +1088,11 @@ def synthesize_memory(complete, *, principal: str | None = None, max_facts: int 
     # Episodic capture is per-session and watermarked: one episode per NEW session,
     # not one blob summary over all of them.
     model_errors: list[str] = []
+    notes = {k: res[k] for k in ("warning", "archive_failed", "evicted_user") if k in res}
     if res.get("status") == "skipped":
-        logger.debug("memory synthesis stopped: privacy mode active")
-        return {"status": "skipped", "reason": "privacy", "added": 0}
+        reason = res.get("reason") or "privacy"
+        logger.debug("memory synthesis stopped: %s", reason)
+        return {"status": "skipped", "reason": reason, "added": 0, **notes}
     if res.get("status") == "error":
         model_errors.append(res.get("error") or "the model call failed")
     episodic = _store_episodes(store, complete, embed_fn=embed_fn, errors=model_errors,
@@ -1116,7 +1118,7 @@ def synthesize_memory(complete, *, principal: str | None = None, max_facts: int 
            # TOTAL pending corrections awaiting review, not just this run's new ones,
            # so outstanding earlier suggestions are still reported.
            "pending": len(store.corrections()),
-           "episodic": episodic, "pruned": pruned, "facts": new_facts}
+           "episodic": episodic, "pruned": pruned, "facts": new_facts, **notes}
     if model_errors:
         reason = res.get("reason") if res.get("status") == "error" else None
         out.update(status="error", reason=reason or "model_failed", error=model_errors[0])
@@ -1600,11 +1602,13 @@ def _auto_consolidate_bg(principal: str | None = None) -> None:
         proposed = res.get("proposed", 0)
         episodic = res.get("episodic", 0)
         status = res.get("status", "ok")
-        log = logger.warning if status == "error" else logger.info
+        warning = res.get("warning")
+        log = logger.warning if status == "error" or warning else logger.info
         log(
-            "memory auto-consolidate: pass complete (status=%s, added=%d, updated=%d, deleted=%d, proposed=%d, episodic=%d%s)",
+            "memory auto-consolidate: pass complete (status=%s, added=%d, updated=%d, deleted=%d, proposed=%d, episodic=%d%s%s)",
             status, added, updated, deleted, proposed, episodic,
             f", error={res.get('error')}" if status == "error" else "",
+            f", {warning}" if warning else "",
         )
     except Exception as e:
         logger.warning("memory auto-consolidate failed: %s", e)

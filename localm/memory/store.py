@@ -244,7 +244,7 @@ def _is_self_referential(text: str) -> bool:
 
 # ---- forgetting ----------------------------------------------------------- #
 PRUNE_FLOOR = 0.02         # decayed(importance*recency) below this is forgettable
-_FORGOTTEN_MAX = 1000      # cap on the recoverable-forgotten archive sidecar
+_FORGOTTEN_MAX = 1000      # forgotten-archive lines above which the oldest entries go
 _CORRECTIONS_MAX = 200     # cap on pending, un-reviewed supersede proposals
 _DAY = 86400.0
 
@@ -477,6 +477,7 @@ class MemoryStore:
         # User/import records evicted by the most recent prune (size cap), so a
         # caller can surface an otherwise-silent user-fact loss. See prune().
         self.last_evicted_user: list[MemoryRecord] = []
+        self.last_prune_kept = 0
         # namespace_file() and _load() must BOTH hold the lock, not just _load().
         # Every real call site constructs a fresh instance per call (see plug.py's
         # _chat_store), so an unlocked read here can overlap ANOTHER thread's
@@ -518,6 +519,7 @@ class MemoryStore:
         obj._dim = None
         obj._bm25 = None
         obj.last_evicted_user = []
+        obj.last_prune_kept = 0
         obj._file = path
         with _namespace_lock(obj._ns_hash):
             obj._load()
@@ -692,13 +694,13 @@ class MemoryStore:
         self._vec_fp.pop(mem_id, None)
 
     @staticmethod
-    def _atomic_write(path: Path, content: str) -> None:
+    def _atomic_write(path: Path, content: str, *, errors: str = "strict") -> None:
         # storekit.atomic_write: a unique per-writer temp name, so tmp+replace
         # stays crash-safe even for a caller that writes a sidecar file outside
         # the namespace lock, PLUS a Windows PermissionError retry (an AV
         # real-time scan / Search Indexer can transiently hold a handle to the
         # target, which would otherwise fail a good write).
-        _storekit_atomic_write(path, content)
+        _storekit_atomic_write(path, content, errors=errors)
 
     # ------------------------------------------------------------- basics -- #
     def all(self) -> list[MemoryRecord]:
@@ -1321,17 +1323,18 @@ class MemoryStore:
     def _archive_forgotten(self, records: list[MemoryRecord]) -> bool:
         """Append evicted records to a ``.forgotten.jsonl`` sidecar so forgetting
         is RECOVERABLE, not a silent hard delete. Returns True when the archive is
-        persisted (or there was nothing to archive), False when it failed. prune()
-        treats archival as best-effort (it logs and proceeds), but an interactive
-        accept of a supersession must NOT destroy the trusted record when this
-        returns False. The archive is capped so it cannot grow unbounded."""
+        persisted (or there was nothing to archive), False when it failed: the
+        caller must then keep the records. Past ``_FORGOTTEN_MAX`` lines the oldest
+        earlier entries go; every one of *records* is always written. An earlier
+        line that is not valid UTF-8 is written back byte for byte."""
         if not records:
             return True
         try:
             ff = self._forgotten_file()
             prior = []
             if ff.is_file():
-                prior = [ln for ln in split_jsonl(ff.read_text(encoding="utf-8"))
+                prior = [ln for ln in split_jsonl(
+                             ff.read_text(encoding="utf-8", errors="surrogateescape"))
                          if ln.strip()]
             # "v": FORMAT_VERSION mirrors the main record store's stamp - same
             # forward-tolerant from_dict pattern, so a future schema change has a
@@ -1339,8 +1342,9 @@ class MemoryStore:
             new = [json.dumps({"v": FORMAT_VERSION, **r.to_dict(),
                                "forgotten_at": time.time()}, ensure_ascii=False)
                    for r in records]
-            lines = (prior + new)[-_FORGOTTEN_MAX:]
-            self._atomic_write(ff, "\n".join(lines) + "\n")
+            room = max(0, _FORGOTTEN_MAX - len(new))
+            lines = prior[max(0, len(prior) - room):] + new
+            self._atomic_write(ff, "\n".join(lines) + "\n", errors="surrogateescape")
             return True
         except OSError as e:
             from localm.debuglog import logger
@@ -1483,8 +1487,10 @@ class MemoryStore:
         may evict them, weakest first); synth memories below ``PRUNE_FLOOR`` are
         forgotten. Evicted records are archived to a ``.forgotten.jsonl`` sidecar
         (recoverable, not a silent hard delete) and the user-sourced evictions are
-        exposed on ``last_evicted_user`` so a caller can surface them. Returns the
-        number removed."""
+        exposed on ``last_evicted_user`` so a caller can surface them. When the
+        archive could not be written nothing is removed, and ``last_prune_kept`` is
+        the number of records that would have gone (0 otherwise). Returns the number
+        removed."""
         # Locked and re-loaded like every other mutating method (the RLock lets the
         # nested self.replace() call below re-acquire without deadlocking), so
         # eviction is computed against the latest committed state,
@@ -1504,10 +1510,13 @@ class MemoryStore:
             evicted = [r for r in self._records if r.id not in kept_ids]
             # Exposed for callers (consolidation surfaces user-fact evictions in
             # its result); reset every prune so it reflects THIS run only.
+            self.last_prune_kept = 0
+            if not self._archive_forgotten(evicted):
+                self.last_prune_kept = len(evicted)
+                evicted = []
             self.last_evicted_user = [
                 r for r in evicted if r.source in ("user", "import")]
             if evicted:
-                self._archive_forgotten(evicted)
                 self.replace(kept)
             return len(evicted)
 
