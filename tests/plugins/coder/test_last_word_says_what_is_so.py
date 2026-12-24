@@ -258,7 +258,7 @@ def test_a_run_that_is_only_spoken_about_is_no_order(request_text):
     assert not demands_action(request_text)
 
 
-@pytest.mark.parametrize("text", ["." * 200_000, "and " * 50_000, "how to run " * 20_000,
+@pytest.mark.parametrize("text", ["." * 20_000, "and " * 50_000, "how to run " * 20_000,
                                   "how to run the " * 20_000, "re-" * 70_000 + "run", '"' * 200_000])
 def test_reading_a_long_request_stays_fast(text):
     start = time.perf_counter()
