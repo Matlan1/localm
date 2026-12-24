@@ -342,6 +342,8 @@ def test_a_terminal_session_offers_it_when_somebody_answers(proj, monkeypatch, e
     from click.testing import CliRunner
 
     from localm.plugins.coder.cli import _main
+    from localm.plugins.engine import PluginManager
+    PluginManager(None).set_installed_state("coder", True)
     built = []
 
     class Built(Exception):
@@ -351,9 +353,8 @@ def test_a_terminal_session_offers_it_when_somebody_answers(proj, monkeypatch, e
         built.append(_agent(proj, kwargs["schedules"], dry_run=kwargs["dry_run"]))
         raise Built
     monkeypatch.setattr(_main, "build_agent", build)
-    monkeypatch.setattr(_main, "_make_backend", lambda *a, **k: _StubBackend(), raising=False)
+    monkeypatch.setattr(_main, "_build_backend", lambda *a, **k: _StubBackend())
     monkeypatch.setattr(job_prompt, "can_ask", lambda **_kw: answers)
-    result = CliRunner().invoke(_main.main, ["-m", "stub-model", "--url", "http://127.0.0.1:9/v1",
-                                             "--cwd", str(proj), *extra])
+    result = CliRunner().invoke(_main.main, ["-m", "stub-model", "--cwd", str(proj), *extra])
     assert isinstance(result.exception, Built), (result.output, result.exception)
     assert ("schedule_job" not in built[0].disabled_tools) is offered
