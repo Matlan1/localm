@@ -25,13 +25,14 @@ from ..parser import (
     names_a_tool_as_command, split_response, strip_orphan_closers, strip_tool_calls, unfinished_call,
 )
 from ..tools import ToolResult
+from ..tools.base import FAILED, NOT_RUN, because
 from ..backends.http import CoderServerError, CoderServerLostError
 from localm.inference.backends.base import ContextCapacityExceededError
 from ..audit import SessionMode
 from ..providers import in_payers_environment
 from .persistence import drop_created_and_deleted
 from . import cut_writes
-from .execution import _test_key, denied_test
+from .execution import _test_key, denied_test, open_step, step_of
 from .. import project_checks
 from .. import run_baseline as _run_baseline
 from ..hooks import Objections
@@ -3916,11 +3917,11 @@ class _LoopMixin:
         run proves something. The verify state is ``inconclusive``, or
         ``passed`` for a command the person set."""
         from ..project_checks import set_by_person
-        from ..testresults import FAILED
+        from ..testresults import FAILED as TESTS_FAILED
         self._last_verify_state = ("passed" if set_by_person(self, self.verify_cmd)
                                    else "inconclusive")
         said = f"no test ran: {why}"
-        if state == FAILED:
+        if state == TESTS_FAILED:
             said = f"tests failed: {why}"
             self._last_test_run = {"state": "failed", "detail": why}
             self._last_test_run_at = time.time()
@@ -4645,7 +4646,9 @@ class _LoopMixin:
                     result = ToolResult.error(
                         f"{call.name} was not run: it was in the same reply as "
                         "exit_plan_mode. Read the user's verdict on the plan, "
-                        "then call it again if it still applies.")
+                        "then call it again if it still applies.",
+                        why=because("after_plan"))
+                    self._step_refused(call, result)
                     if interactive:
                         print_tool_error(call.name, result.output)
                     result_blocks.append(self._result_block(call, result))
@@ -4670,12 +4673,15 @@ class _LoopMixin:
                             "together would stack more concurrency than this "
                             f"machine can serve. WAIT for {peers} to finish - "
                             "retrying immediately, this turn or the next, is "
-                            "refused again for the same reason."
+                            "refused again for the same reason.",
+                            why=because("peer_running"),
                         )
+                        self._step_refused(call, result)
                         if interactive:
                             print_tool_error(call.name, result.output)
                     elif _str_attr(call, "refused"):
                         result = ToolResult.error(_str_attr(call, "refused"))
+                        self._step_refused(call, result)
                         if interactive:
                             print_tool_error(call.name, result.output)
                     else:
@@ -4691,6 +4697,8 @@ class _LoopMixin:
                 # batch past the deadline; the stuck thread is abandoned and
                 # reported as a timeout.
                 ordered: dict[int, str] = {}
+                for call in group:
+                    call.step = open_step()
                 pool = ThreadPoolExecutor(max_workers=min(len(group), 8))
                 futures = {
                     pool.submit(self._execute_tool, call, False): (i, call)
@@ -4732,8 +4740,11 @@ class _LoopMixin:
                             result = ToolResult.error(
                                 f"{call.name} did not finish within "
                                 f"{self._PARALLEL_BATCH_TIMEOUT_S}s (parallel "
-                                "batch timeout) - try a narrower target."
+                                "batch timeout) - try a narrower target.",
+                                why=because("time_limit"),
                             )
+                            with step_of(call):
+                                self._step_ended(call, FAILED, result.summary, result.why)
                             ordered[i] = self._result_block(call, result)
                             if interactive:
                                 print_tool_error(call.name, result.output)
@@ -4745,6 +4756,12 @@ class _LoopMixin:
                     result_blocks.append(ordered[i])
 
         return result_blocks
+
+    def _step_refused(self, call, result: ToolResult) -> None:
+        """Tell the page of a *call* that is answered with *result* instead of
+        being executed."""
+        with step_of(call):
+            self._step_ended(call, NOT_RUN, result.summary, result.why)
 
     def _await_abandoned_peers(self, abandoned: list) -> list:
         """Wait a bounded grace for abandoned non-destructive peers to end.

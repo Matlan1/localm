@@ -224,7 +224,7 @@ def tool_browser_screenshot(cwd: Path, output_path: str = "screenshot.png",
         return ToolResult.error(f"The screenshot was not saved: {exc}")
     rel = out.relative_to(cwd) if out.is_relative_to(cwd) else out
     return ToolResult.success("Saved screenshot to " + str(rel),
-                              summary="screenshot " + str(rel))
+                              summary="screenshot " + str(rel), files=(str(rel),))
 
 
 def tool_browser_console(cwd: Path, _session=None) -> ToolResult:
