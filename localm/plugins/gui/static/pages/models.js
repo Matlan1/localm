@@ -2797,7 +2797,7 @@ export async function updateApply() {
     } else if (d.error) {
       showInlineError(out, t("settings.update.failedRolledBack", { error: updateText(d.error) }));
     } else {
-      if (out) out.textContent = pageText(d.reason) || t("settings.update.nothingToApply");
+      if (out) out.textContent = updateText(d.reason) || t("settings.update.nothingToApply");
     }
   } catch (e) { showInlineError(out, t("settings.update.applyFailed", { message: updateText(e.message) })); }
   finally { if (btn) btn.disabled = false; }
@@ -2914,7 +2914,7 @@ async function _postSelectedVersion(rel, extra) {
     } else if (d.error) {
       showInlineError(out, t("settings.update.failedRolledBack", { error: updateText(d.error) }));
     } else {
-      if (out) out.textContent = pageText(d.reason) || t("settings.update.nothingToApply");
+      if (out) out.textContent = updateText(d.reason) || t("settings.update.nothingToApply");
     }
   } catch (e) {
     showInlineError(out, t("settings.update.applyFailed", { message: updateText(e.message) }));

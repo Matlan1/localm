@@ -280,12 +280,12 @@ def test_every_message_of_the_update_routes_has_the_words_of_the_page():
     raw, seen = [], 0
     for route in ast.walk(ast.parse((ROOT / "localm/inference/routes/admin.py").read_text(encoding="utf-8"))):
         if not (isinstance(route, (ast.FunctionDef, ast.AsyncFunctionDef))
-                and re.search(r"^update_|integrity|_hand_over|_apply_", route.name)):
+                and re.search(r"^update_|integrity|_hand_over|_with_applier|_apply_", route.name)):
             continue
         for node in ast.walk(route):
             found = node.args[1:2] if isinstance(node, ast.Call) and ast.unparse(node.func) == "HTTPException" else []
             if isinstance(node, ast.Dict):
-                found = [v for k, v in zip(node.keys, node.values, strict=True) if isinstance(k, ast.Constant) and k.value == "error"]
+                found = [v for k, v in zip(node.keys, node.values, strict=True) if isinstance(k, ast.Constant) and k.value in ("error", "reason")]
             for value in found:
                 for part in value.values if isinstance(value, ast.BoolOp) else [value]:
                     said = text_of(part, "0.3.6")

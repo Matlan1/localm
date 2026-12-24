@@ -4910,6 +4910,7 @@ export const I18N_EN = {
   "why.srvAway": "The update server could not be reached.",
   "why.verOlder": "This is older than the installed version {any}.",
   "why.verSame": "This version is already installed; it would be installed again.",
+  "why.upToDate": "You already have the newest version.",
   "why.verUnknown": "LocaLM cannot tell whether this version is newer or older.",
   "why.verOldFormat": "The signature of this version has an old format that LocaLM does not accept, so its check will fail.",
   "why.updOddReply": "LocaLM does not understand the answer of the update server.",

@@ -4509,6 +4509,7 @@
   "why.srvAway": "Le serveur de mises à jour est injoignable.",
   "why.verOlder": "C'est plus ancien que la version installée {any}.",
   "why.verSame": "Cette version est déjà installée ; elle serait réinstallée.",
+  "why.upToDate": "Vous avez déjà la version la plus récente.",
   "why.verUnknown": "LocaLM ne peut pas savoir si cette version est plus récente ou plus ancienne.",
   "why.verOldFormat": "La signature de cette version a un ancien format que LocaLM n'accepte pas ; sa vérification échouera donc.",
   "why.updOddReply": "LocaLM ne comprend pas la réponse du serveur de mises à jour.",

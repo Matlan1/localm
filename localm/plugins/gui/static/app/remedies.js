@@ -584,8 +584,9 @@ export const REMEDIES = {
       "older than the installed {any}: this is a downgrade"] },
     { "to": "why.verSame", "says": [
       "this is the installed version: it would be reinstalled"] },
+    { "to": "why.upToDate", "says": ["already up to date"] },
     { "to": "why.verUnknown", "says": [
-      "its version format is not recognised, so it cannot be ordered against the installed one"] },
+      "could not tell whether the latest release is newer (unrecognized version format)", "its version format is not recognised, so it cannot be ordered against the installed one"] },
     { "to": "why.verOldFormat", "says": [
       "released before {any}: its signature is in a format this version does not accept, so it will not verify"] },
     { "to": "why.updOddReply", "says": [
@@ -628,23 +629,17 @@ export const REMEDIES = {
     { "to": "why.backInUse", "says": [
       "the native llama.cpp runtime is in use, so nothing was rolled back"] },
     { "to": "why.needsOwner", "says": [
-      "Ending the other processes of localm for an update requires an owner (admin) key",
-      "Installing a chosen version requires an owner (admin) key: it can replace the running code with an earlier version",
-      "Repairing the install requires an owner (admin) key: it reinstalls localm's packages and native runtime",
-      "Rolling the install back to the previous build requires an owner (admin) key: it replaces the running code with an earlier version, which can put back a fixed defect",
-      "{any} requires an owner (admin) key: it changes which of localm's files count as the release's"] },
-    { "to": "why.keepNotSaved", "says": [
-      "Your changes could not be recorded; the log says why"] },
-    { "to": "why.versionNotIn", "says": [
-      "{version} could not be installed"] },
+      "Ending the other processes of localm for an update requires an owner (admin) key", "{any} requires an owner (admin) key: it changes which of localm's files count as the release's",
+      "Repairing the install requires an owner (admin) key: it reinstalls localm's packages and native runtime", "Installing a chosen version requires an owner (admin) key: it can replace the running code with an earlier version",
+      "Rolling the install back to the previous build requires an owner (admin) key: it replaces the running code with an earlier version, which can put back a fixed defect"] },
+    { "to": "why.keepNotSaved", "says": ["Your changes could not be recorded; the log says why"] },
+    { "to": "why.versionNotIn", "says": ["{version} could not be installed"] },
     { "to": "why.procEnd", "says": [
       "The update to {version} restarts or ends these processes of localm"] },
     { "to": "why.procThen", "says": [
       "A server restarts into the new version by itself, and its helpers end with it and start again (crash watchdog, KoboldCpp, ComfyUI); a chat or a command ends; an MCP server is started again by its client. The same request again restarts or ends them and updates"] },
-    { "to": "why.procAgain", "says": [
-      "pid {count}), restarts"] },
-    { "to": "why.procWithServer", "says": [
-      "pid {count}), ends with its server, which starts it again"] },
+    { "to": "why.procAgain", "says": ["pid {count}), restarts"] },
+    { "to": "why.procWithServer", "says": ["pid {count}), ends with its server, which starts it again"] },
     { "to": "why.backHalfHelp", "says": [
       "The rollback failed partway, so the install may be half-restored. The backup was kept for manual recovery. Details"] },
     { "to": "why.backHalf", "says": [
@@ -660,7 +655,7 @@ export const REMEDIES = {
       "; putting the native runtime back failed too"] },
     { "to": "why.updRunning", "says": [
       "another {any} is already being applied: wait for it to finish, then try again",
-      "an update watchdog of this install may still run; try again once it has ended",
+      "An update of localm is already being started", "an update watchdog of this install may still run; try again once it has ended",
       "an update of this install is in progress; try again once it has finished",
       "an update of this install is in progress; repair it once the update has finished",
       "a start of localm is checking the last update; try again"] },

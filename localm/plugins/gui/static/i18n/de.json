@@ -4509,6 +4509,7 @@
   "why.srvAway": "Der Update-Server ist nicht erreichbar.",
   "why.verOlder": "Das ist älter als die installierte Version {any}.",
   "why.verSame": "Diese Version ist schon installiert; sie würde noch einmal installiert.",
+  "why.upToDate": "Sie haben schon die neueste Version.",
   "why.verUnknown": "LocaLM kann nicht erkennen, ob diese Version neuer oder älter ist.",
   "why.verOldFormat": "Die Signatur dieser Version hat ein altes Format, das LocaLM nicht annimmt, deshalb wird ihre Prüfung fehlschlagen.",
   "why.updOddReply": "LocaLM versteht die Antwort des Update-Servers nicht.",
