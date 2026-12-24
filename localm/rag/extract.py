@@ -4,13 +4,16 @@
 from __future__ import annotations
 
 import codecs
+import itertools
 import json
 import re
 import time
+import unicodedata
 import zipfile
+import zlib
 from pathlib import Path
 
-from typing import Callable, Optional, Union
+from typing import Callable, NamedTuple, Optional, Union
 import io
 
 from localm.cancellation import Cancelled
@@ -84,18 +87,19 @@ _ARCHIVE_SUFFIXES = {".zip", ".tar", ".gz", ".bz2", ".xz", ".tgz", ".tbz", ".txz
 
 EXTRACTABLE_SUFFIXES = _PLAIN_SUFFIXES | {".pdf", ".docx", ".html", ".htm", ".ipynb"} | _IMAGE_SUFFIXES | _ARCHIVE_SUFFIXES
 
-# SECRET / key material: never indexed, whether via a folder walk or an
-# explicitly-named API pick (confine_index_path with a policy). Covers PEM
-# keys/certs, PKCS bundles, keystores, and formats that embed a private key
-# inline (OpenVPN configs; direnv is handled by NAME in SECRET_INDEX_NAMES).
+# Suffixes of files that look like keys, passwords or certificates: PEM keys and
+# certs, PKCS bundles, keystores, and formats that hold a private key inline
+# (OpenVPN configs, Terraform state). The local owner chooses such a file by
+# itself; any other caller never indexes one (confine_index_path).
 #
-# Separate from UNINDEXABLE_SUFFIXES below: naming a secret is a refusal the
-# caller is told about, while naming an unindexable file is an individual
-# per-file failure that leaves the rest of the batch indexing.
+# Separate from UNINDEXABLE_SUFFIXES below: a key file is listed by name and can
+# be added, an unindexable file has no text to index.
 SECRET_SUFFIXES = {
     ".pem", ".key", ".crt", ".cer", ".der", ".p12", ".pfx",
     ".keystore", ".jks", ".asc", ".gpg", ".kdbx",
     ".ppk", ".p8", ".pk8", ".pkcs12", ".p7b", ".p7c", ".ovpn",
+    ".kdb", ".jceks", ".bks", ".truststore", ".pvk",
+    ".token", ".tfstate", ".tfvars",
 }
 
 # NON-SECRET files with no extractable text. Not a refusal: such a file is
@@ -121,14 +125,10 @@ UNINDEXABLE_SUFFIXES = {
 # The union: everything a recursive folder walk filters out.
 BLACKLISTED_SUFFIXES = SECRET_SUFFIXES | UNINDEXABLE_SUFFIXES
 
-# Extensionless / dotfile secrets a recursive folder walk must skip, which the
-# suffix blacklist cannot catch. confine_index_path (with a policy) applies it to
-# explicit single-file picks too, so an API caller cannot name a key file
-# directly; the local CLI (policy=None) is unconfined and still honours a pick.
+# Whole file names of key and password files that no suffix tells.
 SECRET_INDEX_NAMES = {
-    "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519",
-    ".netrc", ".pgpass", ".htpasswd", ".git-credentials",
-    ".npmrc", ".pypirc", ".dockercfg", "credentials",
+    ".netrc", "_netrc", ".pgpass", ".htpasswd", ".git-credentials",
+    ".npmrc", ".pypirc", ".dockercfg", ".s3cfg", ".boto", "auth.json",
     ".envrc",   # direnv: a shell script that routinely exports secrets, like .env
 }
 
@@ -143,22 +143,84 @@ SAFE_ENV_TEMPLATE_NAMES = {
 }
 
 
-def is_secret_index_name(name: str) -> bool:
-    """True for a filename that a recursive index walk should skip as likely
-    secret material (extensionless keys, .env files, known credential files).
+# A file called nothing but one of these words is a key or password file when its
+# suffix is in _SECRET_WORD_SUFFIXES. Spaces, "-" and "_" are left out of the
+# comparison.
+_SECRET_WORDS = {
+    "password", "passwords", "passwd", "secret", "secrets", "credential",
+    "credentials", "kubeconfig",
+    "passwort", "passw\u00f6rter", "passwoerter", "kennwort", "kennw\u00f6rter",
+    "kennwoerter", "zugangsdaten",
+    "contrase\u00f1a", "contrase\u00f1as", "contrasena", "contrasenas", "credenciales",
+    "motdepasse", "motsdepasse", "identifiants",
+}
+_SECRET_WORD_SUFFIXES = {"", ".txt", ".csv", ".json", ".yaml", ".yml", ".toml",
+                         ".ini", ".cfg", ".conf", ".xml"}
+_SSH_KEY_RE = re.compile(r"id_(?:rsa|dsa|ecdsa|ed25519)(?:[._-].*)?", re.DOTALL)
+_SERVICE_KEY_RE = re.compile(r"(?:client_secret|service[-_]?account).*\.json", re.DOTALL)
+_TEMPLATE_WORDS = {"example", "sample", "template", "dist"}
+_PGP_HEAD = b"-----BEGIN PGP"
 
-    A config-doc template in SAFE_ENV_TEMPLATE_NAMES is NOT secret - it is
-    committed placeholder documentation. Checked FIRST so the .env* rule below
-    cannot swallow it; everything the allowlist does not name stays secret.
+
+def is_secret_index_name(name: str) -> bool:
+    """True for the name of a file that looks like it holds keys, passwords or
+    certificates. A compression suffix (.gz, .bz2, .xz) does not count.
+
+    A name in SAFE_ENV_TEMPLATE_NAMES is not one; every other name that is
+    ".env" or starts with ".env." is.
     """
-    low = name.lower()
+    low = unicodedata.normalize("NFC", name).lower()
+    while low.endswith((".gz", ".bz2", ".xz")):
+        low = low.rpartition(".")[0]
     if low in SAFE_ENV_TEMPLATE_NAMES:
         return False
-    if low in SECRET_INDEX_NAMES:
+    if low == ".env" or low.startswith(".env.") or low in SECRET_INDEX_NAMES:
         return True
-    if low == ".env" or low.startswith(".env."):
+    stem, dot, end = low.rpartition(".")
+    suffix = dot + end if stem else ""
+    if suffix in SECRET_SUFFIXES or low.endswith((".tfstate.backup", ".tfvars.json")):
         return True
-    return False
+    is_document = (suffix in EXTRACTABLE_SUFFIXES
+                   and suffix not in _SECRET_WORD_SUFFIXES)
+    if low.endswith(".env") or ".env." in low:
+        return not is_document and not (
+            _TEMPLATE_WORDS & set(re.split(r"[._\- ]", low)))
+    if _SSH_KEY_RE.fullmatch(low):
+        return not is_document and suffix != ".pub"
+    if _SERVICE_KEY_RE.fullmatch(low):
+        return True
+    word = re.sub(r"[ _-]", "", (stem or low).lstrip("."))
+    return word in _SECRET_WORDS and suffix in _SECRET_WORD_SUFFIXES
+
+
+def _is_asciidoc(name: str, head: bytes) -> bool:
+    """Whether a file named *name* starting with *head* is a ``.asc`` text
+    document and not a PGP key, message or signature."""
+    return (name.lower().endswith(".asc")
+            and not head.removeprefix(b"\xef\xbb\xbf").lstrip().startswith(_PGP_HEAD))
+
+
+def is_key_file(path: Path) -> bool:
+    """Whether the file at *path* looks like it holds keys, passwords or
+    certificates: ``is_secret_index_name``, except for a ``.asc`` file that is
+    readable and holds no PGP header."""
+    if not is_secret_index_name(path.name):
+        return False
+    if path.suffix.lower() != ".asc":
+        return True
+    try:
+        with open(path, "rb") as fh:
+            return not _is_asciidoc(path.name, fh.read(256))
+    except OSError:
+        return True
+
+
+class ArchiveKeys(NamedTuple):
+    """The key files inside one archive, by member name: the ones its text
+    includes and the ones it leaves out."""
+    taken: frozenset = frozenset()
+    left: frozenset = frozenset()
+
 
 # Directories to skip when processing ZIP files (mirrors rag/_store/indexing.py _SKIP_DIRS)
 _SKIP_DIRS = {".git", ".venv", "venv", "node_modules", "__pycache__",
@@ -633,10 +695,12 @@ def _strip_terminal_escapes(text: str) -> str:
 def extract_text(path: Path,
                  describe_image_fn: Optional[Callable[[bytes, str], Optional[str]]] = None,
                  transcribe_audio_fn: Optional[Callable[[bytes, str], str]] = None, *,
-                 on_progress: Optional[Callable[[str], None]] = None) -> str:
+                 on_progress: Optional[Callable[[str], None]] = None,
+                 archive_keys: Optional[ArchiveKeys] = None) -> str:
     """Return the plain text of *path*. Raises ExtractError on failure. An
     audio file is never read whole: it is decoded as a stream and transcribed
-    in pieces (see ``_transcribe``). *on_progress*: see ``extract_bytes``."""
+    in pieces (see ``_transcribe``). *on_progress*, *archive_keys*: see
+    ``extract_bytes``."""
     path = Path(path)
     if not path.is_file():
         raise ExtractError(f"Not a file: {path}")
@@ -647,7 +711,8 @@ def extract_text(path: Path,
     except OSError as e:
         raise ExtractError(f"Cannot read {path.name}: {e}") from e
     return extract_bytes(data, path.name, describe_image_fn=describe_image_fn,
-                         transcribe_audio_fn=transcribe_audio_fn, on_progress=on_progress)
+                         transcribe_audio_fn=transcribe_audio_fn, on_progress=on_progress,
+                         archive_keys=archive_keys)
 
 
 def _clock(seconds: float) -> str:
@@ -726,6 +791,7 @@ def extract_bytes(data: bytes, filename: str,
                   describe_image_fn: Optional[Callable[[bytes, str], Optional[str]]] = None,
                   *, transcribe_audio_fn: Optional[Callable[[bytes, str], str]] = None,
                   on_progress: Optional[Callable[[str], None]] = None,
+                  archive_keys: Optional[ArchiveKeys] = None,
                   _depth: int = 0) -> str:
     """Extract plain text from in-memory file content (chat attachments) -
     nothing is written to disk, so privacy mode stays trace-free.
@@ -739,6 +805,10 @@ def extract_bytes(data: bytes, filename: str,
     model's output limit (``PartialDescription``) is marked in the text and
     named in the returned ``ExtractedText.cut_short``. ``Cancelled`` raised by
     a describer, a transcriber or *on_progress* passes through unchanged.
+
+    *archive_keys*, when given, names the members of an archive that are left
+    out (``left``) and the dot files that are read although dot files are
+    skipped (``taken``).
 
     ``_depth`` is an INTERNAL recursion counter: the archive/compression handlers
     re-enter this function on contained or decompressed bytes with ``_depth + 1``,
@@ -765,9 +835,11 @@ def extract_bytes(data: bytes, filename: str,
 
     cut: tuple = ()
     if inferred_ext == ".zip":
-        text = _extract_zip(data, filename, describe_image_fn, _depth=_depth)
+        text = _extract_zip(data, filename, describe_image_fn,
+                            archive_keys=archive_keys, _depth=_depth)
     elif inferred_ext in _TAR_LIKE_SUFFIXES:
-        text = _extract_tar_or_stream(data, filename, describe_image_fn, _depth=_depth)
+        text = _extract_tar_or_stream(data, filename, describe_image_fn,
+                                      archive_keys=archive_keys, _depth=_depth)
     elif inferred_ext in _IMAGE_SUFFIXES:
         if not describe_image_fn:
             raise ExtractError(
@@ -866,9 +938,97 @@ def _join_archive(texts: list, truncated: bool, not_read: int = 0) -> str:
     return out
 
 
+def _in_skipped_dir(member: str) -> bool:
+    """Whether an archive member lies in a folder archives are not read in."""
+    return any(part in _SKIP_DIRS or part.startswith(".")
+               for part in Path(member).parts[:-1])
+
+
+def _member_left_out(member: str, archive_keys: Optional[ArchiveKeys]) -> bool:
+    """Whether an archive member is not read: in a tool or dot folder, a dot
+    file, or named in ``archive_keys.left``. A dot file named in
+    ``archive_keys.taken`` is read."""
+    keys = archive_keys or ArchiveKeys()
+    if member in keys.left or _in_skipped_dir(member):
+        return True
+    name = Path(member).name
+    return (name in _SKIP_DIRS or name.startswith(".")) and member not in keys.taken
+
+
+def archive_key_members(source: Union[Path, bytes], filename: str, *,
+                        _depth: int = 0) -> Optional[frozenset]:
+    """The members of the archive *source* (a path or the file's bytes) that
+    look like keys, passwords or certificates, by name, or None when *source*
+    is not read as an archive. Members in folders archives are not read in are
+    left out, and only the first ``MAX_ARCHIVE_MEMBERS`` of a tar are looked at,
+    as when its text is read.
+    Raises ``ExtractError`` when the archive cannot be opened."""
+    import tarfile
+    try:
+        head = source[:512] if isinstance(source, bytes) else _read_head(source, 512)
+        kind = Path(filename).suffix.lower()
+        if kind not in EXTRACTABLE_SUFFIXES:
+            kind = _archive_kind(head)
+        if kind != ".zip" and kind not in _TAR_LIKE_SUFFIXES:
+            return None
+        opened = io.BytesIO(source) if isinstance(source, bytes) else open(source, "rb")
+        with opened as fh:
+            if kind == ".zip" or head.startswith(b"PK\x03\x04"):
+                with zipfile.ZipFile(fh) as zf:
+                    return frozenset(
+                        m for m in zf.namelist()
+                        if not m.endswith("/") and _is_key_member(m, lambda m=m: zf.open(m)))
+            try:
+                tf = tarfile.open(fileobj=fh)
+            except (tarfile.ReadError, EOFError, zlib.error):
+                # One compressed file, not a tar: it can be an archive itself.
+                if _depth >= MAX_EXTRACT_DEPTH:
+                    return frozenset()
+                fh.seek(0)
+                return archive_key_members(
+                    _decompress_single_stream(fh.read(), filename),
+                    _strip_compression_suffix(filename),
+                    _depth=_depth + 1) or frozenset()
+            with tf:
+                return frozenset(
+                    m.name for m in itertools.islice(tf, MAX_ARCHIVE_MEMBERS)
+                    if m.isfile() and _is_key_member(m.name, lambda m=m: tf.extractfile(m)))
+    except Exception as e:
+        raise ExtractError(f"Cannot list the files in {filename}: {e}") from e
+
+
+def _read_head(path: Path, size: int) -> bytes:
+    with open(path, "rb") as fh:
+        return fh.read(size)
+
+
+def _archive_kind(head: bytes) -> str:
+    """".zip" or ".tar" for the first 512 bytes of a file read as an archive
+    whatever its name, else ""."""
+    if head.startswith(b"PK\x03\x04"):
+        return ".zip"
+    if head[257:262] == b"ustar" or head.startswith((b"\x1f\x8b", b"BZh", b"\xfd7zXZ\x00")):
+        return ".tar"
+    return ""
+
+
+def _is_key_member(member: str, open_member: Callable) -> bool:
+    """``is_key_file`` for an archive member. *open_member* opens it for reading."""
+    name = Path(member).name
+    if _in_skipped_dir(member) or not is_secret_index_name(name):
+        return False
+    if not name.lower().endswith(".asc"):
+        return True
+    try:
+        with open_member() as fh:
+            return not _is_asciidoc(name, fh.read(256))
+    except Exception:
+        return True
+
+
 def _extract_zip(data: bytes, filename: str,
                  describe_image_fn: Optional[Callable[[bytes, str], Optional[str]]] = None,
-                 *, _depth: int = 0) -> str:
+                 *, archive_keys: Optional[ArchiveKeys] = None, _depth: int = 0) -> str:
     """Extract and merge text from a ZIP archive, BOUNDED in total output and
     member count so a many-member archive cannot amplify into a RAM DoS.
     Per-member read failures are logged, not folded into the indexed text; a member
@@ -886,7 +1046,7 @@ def _extract_zip(data: bytes, filename: str,
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as zf:
             for member in sorted(zf.namelist()):
-                if member.endswith("/") or any(part in _SKIP_DIRS or part.startswith(".") for part in Path(member).parts):
+                if member.endswith("/") or _member_left_out(member, archive_keys):
                     continue
                 if total >= _archive_budget() or processed >= MAX_ARCHIVE_MEMBERS:
                     truncated = True
@@ -947,7 +1107,8 @@ def _extract_zip(data: bytes, filename: str,
 
 def _extract_tar_or_stream(data: bytes, filename: str,
                            describe_image_fn: Optional[Callable[[bytes, str], Optional[str]]] = None,
-                           *, _depth: int = 0) -> str:
+                           *, archive_keys: Optional[ArchiveKeys] = None,
+                           _depth: int = 0) -> str:
     """Extract a tar-family payload. Handles plain and compressed TARBALLS
     (.tar/.tgz/.tbz/.txz/.tar.gz) via tarfile; when the payload is a SINGLE
     gzip/bzip2/xz-compressed file rather than a tar, decompresses that one
@@ -968,14 +1129,18 @@ def _extract_tar_or_stream(data: bytes, filename: str,
         # Anything else propagates.
         inner = _decompress_single_stream(data, filename)
         return extract_bytes(inner, _strip_compression_suffix(filename),
-                             describe_image_fn, _depth=_depth + 1)
+                             describe_image_fn, archive_keys=archive_keys,
+                             _depth=_depth + 1)
     try:
-        return _extract_tar_members(tf, filename, describe_image_fn, _depth=_depth)
+        return _extract_tar_members(tf, filename, describe_image_fn,
+                                    archive_keys=archive_keys, _depth=_depth)
     finally:
         tf.close()
 
 
-def _extract_tar_members(tf, filename: str, describe_image_fn, *, _depth: int = 0) -> str:
+def _extract_tar_members(tf, filename: str, describe_image_fn, *,
+                         archive_keys: Optional[ArchiveKeys] = None,
+                         _depth: int = 0) -> str:
     texts: list = []
     cut: list = []
     total = 0
@@ -999,7 +1164,7 @@ def _extract_tar_members(tf, filename: str, describe_image_fn, *, _depth: int = 
         for member in members:
             if not member.isfile():
                 continue
-            if any(part in _SKIP_DIRS or part.startswith(".") for part in Path(member.name).parts):
+            if _member_left_out(member.name, archive_keys):
                 continue
             if total >= _archive_budget():
                 truncated = True

@@ -46,7 +46,7 @@ import re
 import time
 from pathlib import Path
 
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, Union
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -95,7 +95,11 @@ class RagCreateRequest(BaseModel):
 
 
 class RagAddRequest(BaseModel):
-    paths: list[str]
+    paths: list[str] = Field(default_factory=list)
+    # Files that look like keys, passwords or certificates, in the folders and
+    # archives of ``paths``: false leaves them out, true adds all of them, a list
+    # adds these entries of the collection's ``left_out.keys``. Owner only.
+    key_files: Union[bool, list[str]] = False
     embed: bool = True            # try embeddings; degrades to lexical-only
     reindex: bool = False         # force re-index even unchanged files (repair)
     # A re-index that would remove the embeddings the collection has (no
@@ -138,6 +142,9 @@ class RagUploadRequest(BaseModel):
     embed: bool = True            # try embeddings; degrades to lexical-only
     reindex: bool = False         # force re-index of an unchanged upload
     confirm: bool = False         # as RagAddRequest.confirm
+    # Also add the files inside an uploaded archive that look like keys, passwords
+    # or certificates. Owner only: any other key's upload goes in whole.
+    key_files: bool = False
 
 
 class EmbeddingModelRequest(BaseModel):
@@ -882,9 +889,14 @@ def _push_not_indexed(job, not_indexed: list) -> None:
         job.push({"type": "line", "text": f"    {line}"})
 
 
+_KEY_FILES_OWNER_ONLY = ("Files that look like keys, passwords or certificates "
+                         "are never added with this key.")
+
+
 def _push_index_summary(job, result: dict) -> None:
     """Push the closing lines of an add or upload job: the counts, then the
-    files skipped for holding no text (by reason), then up to ten failures."""
+    files skipped for holding no text (by reason), the number of key files left
+    out, then up to ten failures."""
     not_indexed = result.get("not_indexed") or []
     job.push({"type": "line", "text": (
         f"done: {result['added']} added, "
@@ -894,6 +906,7 @@ def _push_index_summary(job, result: dict) -> None:
         f"{len(result['failed'])} failed - "
         f"{_counted(result['chunks'], 'chunk')} total")})
     _push_not_indexed(job, not_indexed)
+    _push_left_out_keys(job, result)
     for f in result["failed"][:10]:
         job.push({"type": "line",
                   "text": f"  failed: {f['path']}: {f['error']}"})
@@ -913,6 +926,24 @@ def _push_index_summary(job, result: dict) -> None:
         if len(truncated) > 10:
             job.push({"type": "line",
                       "text": f"    ... and {len(truncated) - 10} more cut short"})
+
+
+def _push_kept_for_owner(job, result: dict) -> None:
+    from localm.rag.store import kept_for_owner_sentence
+    line = kept_for_owner_sentence(result.get("key_files_kept_for_owner") or 0)
+    if line:
+        job.push({"type": "line", "text": f"  {line}"})
+
+
+def _push_left_out_keys(job, result: dict) -> None:
+    """Say how many files looking like key files were left out, when *result*
+    is the owner's and has some."""
+    from localm.rag.store import left_out_sentence
+    left = result.get("left_out_keys") or []
+    if left:
+        n = sum(len(k.get("members") or [k]) for k in left)
+        job.push({"type": "line", "text": (
+            f"  {left_out_sentence(n)} (Info on the Knowledge page lists them)")})
 
 
 async def _write_off_loop(call):
@@ -1008,7 +1039,8 @@ async def rag_create(req: RagCreateRequest):
 @_router.get("/api/rag/collections/{name}")
 async def rag_detail(name: str, request: Request):
     """Same shape as rag_collections (``stats()`` fields plus ``docs``), with the
-    same cheap-versus-fallback split and the same
+    ``left_out`` for the owner (``Collection.left_out``), same cheap-versus-fallback
+    split and the same
     ``load_and_maybe_backfill()`` cold path - see its docstring. ``docs()`` is
     meta.json-only and cheap; it is ``stats()``'s eager ``Collection(name)``
     construction that would pay a full-corpus read just for this page."""
@@ -1024,12 +1056,15 @@ async def rag_detail(name: str, request: Request):
                 raise HTTPException(400, str(e)) from e
             if not coll.exists():
                 raise HTTPException(404, f"No such collection: {name}")
-            return {**coll.stats(), "docs": coll.docs()}
+            return {**coll.stats(), "docs": coll.docs(), "left_out": coll.left_out()}
         peeked = await loop.run_in_executor(get_plugin_executor(), load)
     _require_rag_confinement(name, request)
     # Best-effort, never a load.
     active_dim = await loop.run_in_executor(get_plugin_executor(), loaded_dim)
     peeked["dim_mismatch"] = _dim_mismatch(peeked, active_dim)
+    import localm.inference.http_server as _hs
+    if not _hs.caller_is_operator(request):
+        peeked.pop("left_out", None)
     return peeked
 
 
@@ -1085,13 +1120,26 @@ async def rag_add(name: str, req: RagAddRequest, request: Request):
     from localm.rag import CollectionLockedError
     coll = _get_collection_unloaded(name)
     _require_rag_confinement(name, request)
+    import localm.inference.http_server as _hs
+    owner = _hs.caller_is_operator(request)
+    if req.key_files and not owner:
+        raise HTTPException(403, "Only the owner can add files that look like keys, "
+                                 "passwords or certificates.")
     paths = [Path(p).expanduser() for p in req.paths if p.strip()]
-    if not paths:
-        raise HTTPException(400, "No paths given")
     if len(paths) > 50:
         # Bounds the number of top-level paths, not the files within a directory
         # tree. Mirrors /upload's 50-file cap.
         raise HTTPException(400, "Too many paths in one request (max 50)")
+    listed = req.key_files if isinstance(req.key_files, list) else []
+    if listed:
+        listing = await _get_collection_off_loop(name)
+        try:
+            listing.check_listed_keys(listed)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        paths += [Path(p) for p in listed]
+    if not paths:
+        raise HTTPException(400, "No paths given")
     # Confinement runs before anything touches the filesystem, so an out-of-policy
     # path gets the same answer whether or not it exists. Confines API-driven
     # indexing under the owner's policy (whitelist/blacklist, plus the always-denied
@@ -1106,7 +1154,7 @@ async def rag_add(name: str, req: RagAddRequest, request: Request):
     from localm.rag.store import (confine_index_path, indexing_policy,
                                   ConfinementError)
     from localm.inference.http_server import effective_rag_roots
-    policy = indexing_policy(key_roots=effective_rag_roots(request))
+    policy = indexing_policy(key_roots=effective_rag_roots(request), owner=owner)
     addable: list[str] = []
     blocked: list[str] = []
     confined: list[Path] = []
@@ -1119,8 +1167,7 @@ async def rag_add(name: str, req: RagAddRequest, request: Request):
     if blocked:
         raise HTTPException(400, "; ".join(blocked[:5]))
     if addable:
-        import localm.inference.http_server as _hs
-        if _hs.caller_is_operator(request):
+        if owner:
             from fastapi.responses import JSONResponse
             return JSONResponse(status_code=409, content={
                 "needs_consent": True,
@@ -1158,7 +1205,7 @@ async def rag_add(name: str, req: RagAddRequest, request: Request):
                 describe_image_fn=_describer_with_notes(self_describe, _job_progress(job)),
                 transcribe_audio_fn=_transcriber_reporting(self_transcribe, _job_progress(job)),
                 policy=policy, force=req.reindex, allow_vector_loss=req.confirm,
-                on_progress=_job_progress(job))
+                key_files=req.key_files, on_progress=_job_progress(job))
         except (ValueError, CollectionLockedError) as e:
             # e.g. an embedding-model dimension change, or another process still
             # writing this collection: report on the stream rather than crash.
@@ -1168,10 +1215,40 @@ async def rag_add(name: str, req: RagAddRequest, request: Request):
         # tail below, so a failure there cannot misreport a completed index.
         job.mark_outcome("done")
         _push_index_summary(job, result)
+        if not owner:
+            job.push({"type": "line", "text": _KEY_FILES_OWNER_ONLY})
         return True
 
     from localm.inference.http_server import principal_id
     job = jobs.start_fn("rag-index", _index, owner=principal_id(request))
+    return {"job_id": job.id}
+
+
+@_router.post("/api/rag/collections/{name}/look")
+async def rag_look(name: str, request: Request):
+    """Look through the collection's folders again and record what they hold that
+    it does not (``left_out`` of the detail route). Indexes nothing, so like the
+    owner's repair it applies only the hard floor. Owner only. Runs as a
+    background job."""
+    from localm.rag import CollectionLockedError
+    import localm.inference.http_server as _hs
+    if not _hs.caller_is_operator(request):
+        raise HTTPException(403, "Only the owner can see what was left out.")
+    coll = _get_collection_unloaded(name)
+    jobs = _require_jobs(request)
+    from localm.rag.store import left_out_sentence
+
+    def _look(job):
+        try:
+            left = coll.look(on_progress=_job_progress(job))["keys"]
+        except (ValueError, CollectionLockedError) as e:
+            job.push({"type": "line", "text": f"error: {e}"})
+            return False
+        n = sum(len(k.get("members") or [k]) for k in left)
+        job.push({"type": "line", "text": f"done: {left_out_sentence(n)}"})
+        return True
+
+    job = jobs.start_fn("rag-look", _look, owner=_hs.principal_id(request))
     return {"job_id": job.id}
 
 
@@ -1199,6 +1276,11 @@ async def rag_upload(name: str, req: RagUploadRequest, request: Request):
         raise HTTPException(400, "No files given")
     if len(req.files) > 50:
         raise HTTPException(400, "Too many files in one upload (max 50)")
+    import localm.inference.http_server as _hs
+    owner = _hs.caller_is_operator(request)
+    if req.key_files and not owner:
+        raise HTTPException(403, "Only the owner can send key_files. The files of this "
+                                 "upload go in whole without it.")
     # base64 is ~4/3 of the decoded size, so the string length bounds the decoded
     # size without decoding first. validate=True keeps that ratio exact.
     _B64_PER_FILE = 40_000_000      # ~30 MB decoded
@@ -1240,7 +1322,7 @@ async def rag_upload(name: str, req: RagUploadRequest, request: Request):
                 describe_image_fn=_describer_with_notes(self_describe, _job_progress(job)),
                 transcribe_audio_fn=_transcriber_reporting(self_transcribe, _job_progress(job)),
                 force=req.reindex, allow_vector_loss=req.confirm,
-                on_progress=_job_progress(job))
+                owner=owner, key_files=req.key_files, on_progress=_job_progress(job))
         except (ValueError, CollectionLockedError) as e:
             # A dimension change, or another process still writing this collection:
             # reported on the stream rather than a crash.
@@ -1538,6 +1620,8 @@ async def rag_repair(name: str, req: RagRepairRequest, request: Request):
             if len(gone) > 10:
                 job.push({"type": "line", "text": f"  ... and {len(gone) - 10} more"})
         _push_not_indexed(job, result.get("not_indexed") or [])
+        _push_left_out_keys(job, result)
+        _push_kept_for_owner(job, result)
         for f in result["failed"][:10]:
             job.push({"type": "line",
                       "text": f"  failed: {f['path']}: {f['error']}"})

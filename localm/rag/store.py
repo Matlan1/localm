@@ -6,7 +6,8 @@ Layout - one directory per collection under ``<data dir>/rag/``:
 
     rag/<name>/meta.json      {"name", "created",
                                "docs": {path: {mtime, size, chunks}},
-                               "roots": {folder: {"added": ts}}}
+                               "roots": {folder: {"added": ts}},
+                               "left_out": see ``_store/leftout.py``}
     rag/<name>/chunks.jsonl   one chunk per line: {"source", "pos", "text"}
     rag/<name>/vectors.json   optional: {"dim", "vectors": [[...]|null, ...]}
                               aligned with chunks.jsonl line order
@@ -36,7 +37,7 @@ import re
 import time
 import weakref
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, Union
 
 from localm.jsonl import split_jsonl  # noqa: F401
 from localm.storekit import NamespaceLockRegistry, atomic_write as _storekit_atomic_write
@@ -54,7 +55,7 @@ from ._store.cache import (  # noqa: F401
 from ._store.commit import finish_save
 from ._store.confine import (  # noqa: F401
     _INDEX_MODES, _SENSITIVE_HOME_SUBDIRS, _SENSITIVE_NAMES, ConfinementError,
-    _network_drives_allowed_fresh, _path_within, confine_index_path,
+    _network_drives_allowed_fresh, _path_within, by_owner, confine_index_path,
     floor_refusal, indexing_policy)
 from ._store.embedding import _CollectionEmbedding
 from ._store.files import (  # noqa: F401
@@ -63,6 +64,8 @@ from ._store.files import (  # noqa: F401
 from ._store.indexing import (  # noqa: F401
     _MAX_WALK_DEPTH, _SKIP_DIRS, _CollectionIndexing, _walk_files)
 from ._store.introspect import _CollectionIntrospection
+from ._store.leftout import (
+    _ARCHIVE_KEYS, _CHOSEN_KEYS, FolderWalk, _CollectionLeftOut)
 from ._store.provenance import (  # noqa: F401
     _provenance_excludable, collection_provenance_note,
     collection_provenance_report, lexical_only_collection_names)
@@ -74,7 +77,8 @@ from ._store.sidecar import (  # noqa: F401
     _MAX_REJECTED_KEPT, _REJECTED_VECTORS, _CollectionSidecar)
 from ._store.types import (  # noqa: F401
     ClassifyFn, DescribeImageFn, EmbedFn, EmbeddingLossRefused,
-    EmbedTextRefused, ProgressFn, TranscribeAudioFn, not_indexed_summary)
+    EmbedTextRefused, ProgressFn, TranscribeAudioFn, kept_for_owner_sentence,
+    left_out_sentence, not_indexed_summary)
 from ._store.vectors import (  # noqa: F401
     _NUMPY_DEGRADE_LOGGED, _NUMPY_IS_STUB, _cosine, _first_dim, _maxnorm, _numpy,
     _vectors_finite, _warn_numpy_degrade, _well_formed_vectors)
@@ -239,7 +243,7 @@ def _collection_lock(name: str):
 # of Collection's behaviour is in the mixins under localm/rag/_store/.
 class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
                  _CollectionResync, _CollectionSearch, _CollectionEmbedding,
-                 _CollectionIntrospection):
+                 _CollectionIntrospection, _CollectionLeftOut):
     def __init__(self, name: str, base: Optional[Path] = None, *,
                  cache: bool = True, load: bool = True) -> None:
         """*cache* False loads straight from disk and never stores the result
@@ -351,7 +355,8 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
                   policy: Optional[dict] = None,
                   force: bool = False,
                   allow_vector_loss: bool = False,
-                  model_name: Optional[str] = None) -> dict:
+                  model_name: Optional[str] = None,
+                  key_files: Union[bool, list] = False) -> dict:
         """
         Index files/folders. Unchanged files (same size and content hash,
         whatever the mtime) are skipped; changed ones are re-indexed in place.
@@ -371,18 +376,35 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
         embedding model whose dimensionality differs from the collection's also
         raises ``ValueError``.
 
+        Files a folder or an archive holds that look like keys, passwords or
+        certificates are left out, unless this collection has them already or
+        *key_files* takes them: True for all of them, or a list of paths from
+        ``left_out()["keys"]``, which are indexed along with *paths*. A key file
+        named in *paths* is indexed. A caller other than the owner (see
+        ``by_owner``) never adds one, and an archive that key files went into is
+        left as it is for it. The owner's result carries ``left_out_keys`` (as
+        ``left_out()``'s ``keys``) and ``new_left_out_keys`` (whether a folder has
+        one it did not have when it was last looked at); every result carries
+        ``key_files_kept_for_owner``, the number of indexed files left as they are.
+
         *model_name*, like ``reembed()``'s, is the EMBEDDING model's name, only
         recorded (as ``embedding_model()``) the first time this collection is
         actually embedded - passing it when *embed_fn* is None is harmless, it is
         simply never reached.
         """
+        if not by_owner(policy):
+            key_files = False
+        elif isinstance(key_files, list):
+            self._load()
+            paths = [*paths, *(p for p in key_files if p not in paths)]
+        wanted = self._listed_members(key_files)
         # Files read with a model are read before the locks are taken; the
         # read-modify-write is serialised per collection, re-reading the latest
         # committed state INSIDE both locks.
         prepared = self._prepare_model_reads(
             paths, describe_image_fn=describe_image_fn,
             transcribe_audio_fn=transcribe_audio_fn, on_progress=on_progress,
-            policy=policy, force=force)
+            policy=policy, force=force, key_files=wanted)
         with _collection_lock(self.name), self._write_lock("an index", on_progress):
             self._load_reporting(on_progress)
             with self._unchanged_on_refusal():
@@ -392,7 +414,24 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
                     transcribe_audio_fn=transcribe_audio_fn,
                     on_progress=on_progress, policy=policy, force=force,
                     allow_vector_loss=allow_vector_loss, model_name=model_name,
-                    prepared=prepared)
+                    prepared=prepared, key_files=wanted)
+
+    def look(self, *, policy: Optional[dict] = None,
+             on_progress: Optional[ProgressFn] = None) -> dict:
+        """Look through the indexed folders again and record what they hold that
+        this collection does not, indexing nothing. A folder that is not
+        available, or that *policy* refuses, keeps its record. Returns
+        ``left_out()``."""
+        say = on_progress or (lambda _t, **_: None)
+        self._load()
+        walk = FolderWalk()
+        available = self._partition_roots(policy, say)[0]
+        files = self._expand(available, policy, [], walk)
+        with _collection_lock(self.name), self._write_lock("a look", on_progress):
+            self._load_reporting(on_progress)
+            out = self._look_locked(walk, files, say)
+            self._save_meta()
+            return out
 
     @contextlib.contextmanager
     def _unchanged_on_refusal(self):
@@ -472,7 +511,8 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
                     on_progress: Optional[ProgressFn] = None,
                     force: bool = False,
                     allow_vector_loss: bool = False,
-                    model_name: Optional[str] = None) -> dict:
+                    model_name: Optional[str] = None,
+                    owner: bool = True, key_files: bool = False) -> dict:
         """Index documents UPLOADED from the caller's own device (the per-device
         path for a client that cannot browse the server disk).
 
@@ -489,6 +529,11 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
         simply skips these keys (Path('upload:x') is not a file) - their chunks
         persist, they just cannot be re-embedded from source.
 
+        An uploaded file goes in whatever its name. For the *owner* the key
+        files inside an uploaded archive are left out unless *key_files* is True
+        or the collection has them already, and the result carries
+        ``left_out_keys``; for any other caller they go in.
+
         *model_name*: see ``add_paths()`` - the embedding model's name, recorded
         the first time this collection is actually embedded. *force* and
         *allow_vector_loss*: see ``add_paths()``.
@@ -496,7 +541,7 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
         prepared = self._prepare_model_uploads(
             uploads, describe_image_fn=describe_image_fn,
             transcribe_audio_fn=transcribe_audio_fn, on_progress=on_progress,
-            force=force)
+            force=force, owner=owner, key_files=key_files)
         with _collection_lock(self.name), self._write_lock("an upload", on_progress):
             self._load_reporting(on_progress)
             with self._unchanged_on_refusal():
@@ -506,7 +551,7 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
                     transcribe_audio_fn=transcribe_audio_fn,
                     on_progress=on_progress, force=force,
                     allow_vector_loss=allow_vector_loss, model_name=model_name,
-                    prepared=prepared)
+                    prepared=prepared, owner=owner, key_files=key_files)
 
     def reembed(self, *, embed_fn: EmbedFn, model_name: Optional[str] = None,
                 on_progress: Optional[ProgressFn] = None,
@@ -563,5 +608,7 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
             if self._vectors is not None:
                 self._vectors = [self._vectors[i] for i in keep]
             del self._meta["docs"][key]
+            for block in (_ARCHIVE_KEYS, _CHOSEN_KEYS):
+                self._drop_key(block, key)
             self._save()
             return True

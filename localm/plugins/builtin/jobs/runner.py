@@ -849,7 +849,7 @@ def _run_rag(job: Job) -> str:
     (``indexing_policy(key_roots=...)``: the global policy for the owner and for a
     key without ``rag_roots``), so it never indexes a path an interactive add by
     that key would refuse, including a root that has since fallen outside the
-    allowed folders. A job whose creating key has ``rag_roots`` that do not cover
+    allowed folders. Only the owner's job reads key and password files again. A job whose creating key has ``rag_roots`` that do not cover
     the collection raises PermissionError and is not run. Deletion is non-destructive by design (see
     ``Collection.resync``).
 
@@ -894,7 +894,8 @@ def _run_rag(job: Job) -> str:
 
     try:
         result = coll.resync(embed_fn=embed_fn,
-                             policy=indexing_policy(key_roots=key_roots),
+                             policy=indexing_policy(key_roots=key_roots,
+                                                    owner=_created_by_owner(job)),
                              on_progress=_progress)
     except CollectionLockedError as e:
         # Another localm process (or a hand-run `localm rag add|resync`) holds this
@@ -922,7 +923,7 @@ def _format_rag_result(name: str, result: dict, lines: list, *,
     and new documents indexed WITHOUT embeddings into a collection that had
     semantic search, which pushes vector coverage down and can drop the whole
     collection to BM25."""
-    from localm.rag._store.types import count_noun
+    from localm.rag._store.types import count_noun, kept_for_owner_sentence
     out = [f"re-synced '{name}': {result['added']} added, "
            f"{result['updated']} updated, {result['skipped']} unchanged - "
            f"{count_noun(result['chunks'], 'chunk')} over "
@@ -956,6 +957,14 @@ def _format_rag_result(name: str, result: dict, lines: list, *,
         from localm.rag._store.types import not_indexed_summary
         out.append(f"{len(not_indexed)} skipped (nothing to index):")
         out.extend(f"  {line}" for line in not_indexed_summary(not_indexed))
+    if result.get("new_left_out_keys"):
+        # No names and no number: every key may read the result of a job that was
+        # made before the first key.
+        out.append("New files that look like keys, passwords or certificates were "
+                   "left out. The Knowledge page lists them under Info.")
+    kept = kept_for_owner_sentence(result.get("key_files_kept_for_owner") or 0)
+    if kept:
+        out.append(kept)
     if result["failed"]:
         out.append(f"{len(result['failed'])} file(s) failed:")
         out.extend(f"  {f['path']}: {f['error']}" for f in result["failed"][:10])
