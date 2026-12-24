@@ -69,7 +69,7 @@ _ENGLISH_ENDS = frozenset("t re ve ll m".split())
 _FRENCH_BEGINS = frozenset("c d j l m n s t qu".split())
 _TELLS.update({f"'{_end}": "en" for _end in _ENGLISH_ENDS} | {f"{_begin}'": "fr" for _begin in _FRENCH_BEGINS})
 _FOREIGN_SMALL = SMALL_WORDS["de"] | SMALL_WORDS["fr"] | SMALL_WORDS["es"]
-_FOREIGN_SMALL -= SMALL_WORDS["en"] | _ELSEWHERE_A_WORD
+_FOREIGN_SMALL -= SMALL_WORDS["en"] | _ELSEWHERE_A_WORD | frozenset("son sea sin solo era".split())
 #: Different words that tell a language together.
 _MIN_TELLING = 2
 #: Letters both words need for ``one_in_other``.
