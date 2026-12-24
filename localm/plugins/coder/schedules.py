@@ -24,13 +24,20 @@ MAX_TASK = 4000
 _MAX_MINUTES = 366 * 24 * 60
 
 _DAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
-# A task that is a command line and not words for a coder.
-_COMMAND = re.compile(r"(?i)(?:python\d?|py|node|npm|npx|bash|sh|cmd|powershell|pwsh|git|make|cargo)"
-                      r"(?:\.exe)? \S|\S+\.(?:bat|cmd|sh|ps1|py|exe)(?: |$)|"
-                      r"(?s:.*)(?: && | >>? ?[\w./\\$()%+-]+\.\w+)")
-# A command that sets something up with the system's own scheduler.
-_SYSTEMS_SCHEDULER = re.compile(r"(?i)\bschtasks(?:\.exe)?\b.*/create|\bcrontab\b(?! -l)|"
-                                r"\b(?:Register|New)-ScheduledTask")
+# A task that is a command line and not words for a coder: a program with a file or an
+# option, a script by its name, or a shell command that is chained or redirected.
+_COMMAND = re.compile(
+    r"(?:python\d?|py|node|bash|sh|cmd|powershell|pwsh)(?:\.exe)? (?:[-/]\w|\S+\.\w{1,4}\b)"
+    r"|(?:npm|npx|cargo) (?:run|test|install|ci|start|build)\b|git (?:add|commit|pull|push|fetch)\b"
+    r"|make(?: [\w-]+)?$|pytest(?: |$)"
+    r"|\S+\.(?:bat|cmd|sh|ps1|py|exe)(?: -|$)"
+    r"|(?:cd|dir|tree|echo|cat|ls|type|grep|find|findstr|python\d?|run_\w+) .*(?:&&|\|| >>? ?\S)", re.S)
+# A command that sets something up with the system's own scheduler, at the start of
+# the line or of one of its parts.
+_SYSTEMS_SCHEDULER = re.compile(
+    r"(?i)(?:^|[;&|]\s*|\bcmd(?:\.exe)? /c\s+)\W?(?:sudo )?(?:"
+    r"schtasks(?:\.exe)?\b.*\s/create\b|crontab\b(?!.*\s-l\b)|Register-ScheduledTask\s+-"
+    r"|(?:powershell|pwsh)\b(?!.*Get-Help).*\bRegister-ScheduledTask\s+-)")
 
 
 class Refused(ValueError):
@@ -54,19 +61,26 @@ def jobs_active() -> bool:
 
 _FORMS = ("Give 'when' like: every day at 09:00; monday, friday at 18:30; weekdays at 08:00; "
           "day 1 of every month at 07:00; every 30 minutes; every 2 hours.")
-_FILLER = {"every", "each", "on", "at", "and", "the", "of", "a", "day", "daily", "month", "monthly",
-           "in", "morning", "afternoon", "evening"}
+_FILLER = {"every", "each", "on", "at", "and", "the", "in"}
+_DATE = re.compile(r"(?<!every )(?<!each )(?:the )?(?:day (\d{1,2})|(\d{1,2})(?:st|nd|rd|th)(?: day)?)"
+                   r" (?:of|in) (?:the |every |each |a )?month\b"
+                   r"|(?:monthly|(?:every|each) month) on (?:the |day |the day )(\d{1,2})(?:st|nd|rd|th)?\b")
+# The hours a part of the day can mean.
+_PARTS = {"morning": range(0, 12), "afternoon": range(12, 19), "evening": range(16, 24)}
 
 
 def time_line(text) -> tuple:
     """``(schedule_kind, schedule)`` of a job for the words *text*, or for a cron line
-    that says one of the same. Raises :class:`Refused`."""
+    that says one of the same. Every word has to be understood; anything else raises
+    :class:`Refused`."""
     low = " ".join(text.casefold().split()).strip(" .") if isinstance(text, str) else ""
     if re.fullmatch(r"[\d*/,-]+( [\d*/,-]+){3} [\d*/,a-z-]+", low):
         return _cron_line(low)
     span = re.fullmatch(r"(?:every |each )?(\d{1,6} ?)?(minute|min|hour|hr|h)s?|hourly", low)
     if span:
         return _repeat(int(span[1] or 1) * (1 if (span[2] or "").startswith("min") else 60))
+    dates = [m[1] or m[2] or m[3] for m in _DATE.finditer(low)]
+    low = " ".join(_DATE.sub(" ", low).split())
     clock = re.search(r"\b(\d{1,2})(?::(\d{2}))? ?(am|pm)\b|\b(\d{1,2}):(\d{2})\b|\bat (\d{1,2})$", low)
     if clock is None:
         raise Refused(_FORMS)
@@ -75,27 +89,25 @@ def time_line(text) -> tuple:
         if not 1 <= hour <= 12:
             raise Refused(_FORMS)
         hour = hour % 12 + (12 if clock[3] == "pm" else 0)
-    words = re.split(r"[\s,&]+", low[:clock.start()] + " " + low[clock.end():])
-    if ("morning" in words and hour > 11) or hour > 23 or minute > 59:
-        raise Refused(_FORMS)
-    if not clock[3] and hour < 12 and ("afternoon" in words or "evening" in words):
+    words = set(re.split(r"[\s,&]+", low[:clock.start()] + " " + low[clock.end():])) - {""}
+    part = [p for p in _PARTS if p in words]
+    if part and part[0] != "morning" and not clock[3] and 1 <= hour < 12:
         hour += 12
-    days, dates = set(), []
-    for word in words:
+    if hour > 23 or minute > 59 or any(hour not in _PARTS[p] for p in part):
+        raise Refused(_FORMS)
+    days = set()
+    for word in words - _FILLER - set(_PARTS):
         weekday = [i for i, name in enumerate(_DAYS) if word in (name, name + "s", name[:3])]
-        date = re.fullmatch(r"(\d{1,2})(?:st|nd|rd|th)?", word)
         if weekday:
             days.update(weekday)
         elif word in ("weekdays", "weekday"):
             days.update(range(5))
-        elif date:
-            dates.append(int(date[1]))
-        elif word and word not in _FILLER:
+        elif word not in ("day", "daily"):
             raise Refused(_FORMS)
-    if (days and dates) or len(dates) > 1 or dates and not 1 <= dates[0] <= 31 or (
-            "month" in low and not dates):
+    if len(dates) > 1 or (days and (dates or words & {"day", "daily"})) or (dates and (
+            not 1 <= int(dates[0]) <= 31 or words & {"day", "daily"})):
         raise Refused(_FORMS)
-    return _clock_line(minute, hour, dates, days)
+    return _clock_line(minute, hour, int(dates[0]) if dates else None, days)
 
 
 def _repeat(minutes: int) -> tuple:
@@ -106,29 +118,34 @@ def _repeat(minutes: int) -> tuple:
     return "interval", minutes * 60
 
 
-def _clock_line(minute: int, hour: int, dates, days) -> tuple:
+def _clock_line(minute: int, hour: int, date: Optional[int], days) -> tuple:
     """A cron line for one time of day; *days* are weekdays with Monday 0."""
     dow = ",".join(str((d + 1) % 7) for d in sorted(days)) if 0 < len(days) < 7 else "*"
-    return "cron", f"{minute} {hour} {dates[0] if dates else '*'} * {dow}"
+    return "cron", f"{minute} {hour} {date or '*'} * {dow}"
 
 
 def _cron_line(line: str) -> tuple:
-    """The same as :func:`time_line` for a cron *line*."""
+    """The same as :func:`time_line` for a cron *line*. A step that is even over the
+    hour or the day stays a cron line, so its runs keep to the clock."""
     minute, hour, dom, month, dow = line.split()
-    if (dom, month, dow) == ("*", "*", "*"):
-        step = re.fullmatch(r"\*/(\d{1,2}) \*|0 (\*)(?:/(\d{1,2}))?", f"{minute} {hour}")
-        if step:
-            return _repeat(int(step[1]) if step[1] else 60 * int(step[3] or 1))
     names = {name[:3]: str((i + 1) % 7) for i, name in enumerate(_DAYS)}
     dow = re.sub(r"[a-z]{3}", lambda m: names.get(m[0], "x"), dow)
     try:
         sets = _jobs("scheduler").parse_cron(f"{minute} {hour} {dom} {month} {dow}")
     except ValueError as e:
         raise Refused(_FORMS) from e
+    step = re.fullmatch(r"\*/(\d+) \*|0 \*(?:/(\d+))?", f"{minute} {hour}")
+    if step and (dom, month, dow) == ("*", "*", "*") and len(sets[1]) > 1:
+        each, whole = (int(step[1]), 60) if step[1] else (int(step[2] or 1), 24)
+        if step[1]:
+            _repeat(each)
+        if whole % each:
+            raise Refused(_FORMS)
+        return "cron", f"{minute} {hour} * * *"
     if (len(sets[0]), len(sets[1]), month) != (1, 1, "*") or dom != "*" and (
             len(sets[2]) != 1 or dow != "*"):
         raise Refused(_FORMS)
-    return _clock_line(min(sets[0]), min(sets[1]), [] if dom == "*" else sorted(sets[2]),
+    return _clock_line(min(sets[0]), min(sets[1]), None if dom == "*" else min(sets[2]),
                        {(d + 6) % 7 for d in sets[4]})
 
 
@@ -140,6 +157,9 @@ def when(job) -> dict:
         if int(job.schedule) % 60:
             return {"kind": "other", "schedule": f"{job.schedule} s"}
         return {"kind": "minutes", "minutes": int(job.schedule) // 60}
+    step = re.fullmatch(r"\*/(\d+) \* \* \* \*|0 \*(?:/(\d+))? \* \* \*", str(job.schedule).strip())
+    if step and not (60 % int(step[1]) if step[1] else 24 % int(step[2] or 1)):
+        return {"kind": "minutes", "minutes": int(step[1] or 60 * int(step[2] or 1))}
     m = re.fullmatch(r"(\d+) (\d+) (\*|\d+) \* (\*|[0-6](?:,[0-6])*)", str(job.schedule).strip())
     if m is None or (m[3] != "*" and m[4] != "*"):
         return {"kind": "other", "schedule": str(job.schedule)}
@@ -150,6 +170,22 @@ def when(job) -> dict:
         return {"kind": "weekly", "time": time,
                 "days": sorted((int(d) + 6) % 7 for d in m[4].split(","))}
     return {"kind": "daily", "time": time}
+
+
+def when_text(when: dict) -> str:
+    """:func:`when`'s answer as a sentence."""
+    if when["kind"] == "minutes":
+        hours, rest = divmod(when["minutes"], 60)
+        if rest:
+            return f"Every {when['minutes']} minutes."
+        return "Every hour." if hours == 1 else f"Every {hours} hours."
+    if when["kind"] == "other":
+        return f"cron: {when['schedule']}"
+    if when["kind"] == "monthly":
+        return f"On day {when['day']} of every month at {when['time']}."
+    days = "Every day" if when["kind"] == "daily" else ", ".join(
+        "Mon Tue Wed Thu Fri Sat Sun".split()[d] for d in when["days"])
+    return f"{days} at {when['time']}."
 
 
 def _paid_by(job) -> Optional[str]:
@@ -208,7 +244,7 @@ class Schedules:
         self.show = show or self.to_ask.append
         self._made: list[str] = []
         self._told = False
-        self.set_up = 0
+        self.set_up: list[str] = []
         self._unsaved: dict = {}
         self._lock = threading.RLock()
 
@@ -254,7 +290,7 @@ class Schedules:
                 self._made.append(saved.id)
             if saved is job:
                 self._remove_replaced(job)
-            self.set_up += 1
+            self.set_up.append(task)
         if saved.id in self._made:
             self.show(saved)
         return saved, saved is job

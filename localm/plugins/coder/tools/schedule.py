@@ -18,7 +18,8 @@ def tool_schedule_job(cwd: Path, name=None, task=None, when=None, programs=False
                       _session=None) -> ToolResult:
     """Set up a job for the session's folder (schedules.Schedules.propose). It is off
     until the user turns it on."""
-    from ..schedules import Refused
+    from ..schedules import Refused, when_text
+    from ..schedules import when as when_of
     schedules = getattr(_session, "schedules", None)
     if schedules is None:
         return ToolResult.error("schedule_job is not available in this session.")
@@ -29,16 +30,19 @@ def tool_schedule_job(cwd: Path, name=None, task=None, when=None, programs=False
             _session, name, task, when, programs=programs if programs is not None else False)
     except Refused as e:
         return ToolResult.error(str(e))
+    runs = when_text(when_of(job))
     if not new:
-        return ToolResult.success(
-            "This job is set up already and it is on. Nothing more to do for it."
-            if job.enabled else "This job is set up already. " + _DONE)
+        return ToolResult.success(f"This job is set up already ({runs[:-1]}). " + (
+            "It is on. Nothing more to do for it." if job.enabled
+            else _DONE if job.by_coder
+            else "It is the user's own and it is off: they turn it on on the Jobs page."))
     from localm.audit import mode_writes
     if not mode_writes(job.session_mode):
-        said = ("Set up. The user sees a card; the job is saved only when they turn it on. "
-                + _DONE)
+        said = (f"Set up: {runs} The user sees a card; the job is saved only when they turn "
+                "it on. " + _DONE)
     else:
-        said = f"Set up and saved, switched off. The user sees a card and turns it on. {_DONE}"
+        said = (f"Set up and saved, switched off: {runs} The user sees a card and turns it on. "
+                + _DONE)
     if not job.allow_shell:
         said += _FILES_ONLY
     if job.schedule_kind == "cron" and job.schedule.split()[2] in ("29", "30", "31"):

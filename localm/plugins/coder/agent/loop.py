@@ -115,7 +115,7 @@ _RE_WORKSPACE_NOUN = re.compile(
 def _names_a_path(text: str) -> bool:
     """True when *text* contains a token that is a file name with an extension
     or a path with a separator. A domain name (``github.com``), a version number
-    (``3.12``), an abbreviation (``e.g``) and a bare ellipsis are not paths."""
+    (``3.12``), an abbreviation (``e.g``, ``a.m``) and a bare ellipsis are not paths."""
     for token in _RE_PATH_TOKEN_SPLIT.split(text):
         token = token.rstrip(".,:;!?")
         if not token or "://" in token:
@@ -125,11 +125,19 @@ def _names_a_path(text: str) -> bool:
             ext = m.group(1)
             if (any(c.isalpha() for c in ext)
                     and ext.lower() not in _NON_FILE_SUFFIXES
-                    and token.lower() not in ("e.g", "i.e")):
+                    and token.lower() not in ("e.g", "i.e", "a.m", "p.m")):
                 return True
         if _RE_SEPARATED_PATH.fullmatch(token):
             return True
     return False
+
+
+def _file_names(text: str) -> set[str]:
+    """The names of the files with an extension that *text* names, in lower case and
+    without their folder."""
+    names = (re.split(r"[/\\]", token.rstrip(".,:;!?"))[-1].lower()
+             for token in _RE_PATH_TOKEN_SPLIT.split(text or ""))
+    return {name for name in names if _names_a_path(name)}
 
 
 def _is_question(text: str) -> bool:
@@ -1209,7 +1217,7 @@ class _LoopMixin:
                              nocall_response="", code_nudged=False, code_forced=False, code_reminded=0,
                              announce_nudged=False, verify_answer="",
                              possible_write=False, announced_step="",
-                             jobs_at_start=self._jobs_set_up(),
+                             jobs_at_start=len(self._jobs_set_up()),
                              writes_at_start=self._write_total(),
                              files_at_start=self._files_at_task_start,
                              files_text_at_start=_run_baseline.snapshot(
@@ -3070,7 +3078,7 @@ class _LoopMixin:
         call :func:`_may_write_files` counts as a possible write, no dry-run
         session (its writes are shown, never made), no call the user refused
         at an approval prompt (their answer stands) and no scheduled job set up
-        (it does the work at its times)."""
+        whose task names every file the request names (it does the work at its times)."""
         if self.plan_mode:
             return False
         if not {"write_file", "edit_file", "patch_file"} - self.disabled_tools:
@@ -3081,12 +3089,17 @@ class _LoopMixin:
                     or self.dry_run or st.possible_write
                     or bool(self._unverified_writes)
                     or self._user_declines > st.declines_at_start
-                    or self._jobs_set_up() > getattr(st, "jobs_at_start", 0))
+                    or self._scheduled_instead(request, st))
 
-    def _jobs_set_up(self) -> int:
-        """How often this session set up a scheduled job."""
+    def _jobs_set_up(self) -> list:
+        """The tasks of the scheduled jobs this session set up."""
         schedules = getattr(self, "schedules", None)
-        return schedules.set_up if schedules is not None else 0
+        return schedules.set_up if schedules is not None else []
+
+    def _scheduled_instead(self, request: str, st) -> bool:
+        """True when a scheduled job set up in this task covers *request*."""
+        tasks = self._jobs_set_up()[getattr(st, "jobs_at_start", 0):]
+        return bool(tasks) and _file_names(request) <= _file_names(" ".join(tasks))
 
     def _tool_demanded(self, request: str, st) -> bool:
         """True when *request* names an available tool or tells the agent to

@@ -3772,6 +3772,7 @@ export function scheduleText(when) {
 export function buildScheduleCard(s, ev) {
   const url = `/api/coder/sessions/${s.info.id}/schedules/${encodeURIComponent(ev.job_id)}`;
   const card = el("div", "confirm-card schedule-card");
+  card.tabIndex = -1;
   const inner = el("div", "inner");
   const title = el("div", "title");
   const [before, after] = t("coder.schedule.title", { name: "\n" }).split("\n");
@@ -3804,7 +3805,7 @@ export function buildScheduleCard(s, ev) {
   const draw = (trouble = "", known = true) => {
     problem.textContent = trouble;
     problem.hidden = !trouble;
-    const hadFocus = buttons.contains(document.activeElement);
+    const focused = buttons.contains(document.activeElement) && document.activeElement.dataset.action;
     buttons.textContent = "";
     lines.textContent = "";
     details.hidden = !job || !!job.gone;
@@ -3860,7 +3861,7 @@ export function buildScheduleCard(s, ev) {
         t("jobs.deleteBody"), t("coder.schedule.remove"))) return;
       act("DELETE");
     });
-    if (hadFocus) buttons.firstChild.focus();
+    if (focused) (buttons.querySelector(`[data-action="${focused}"]`) || card).focus();
   };
 
   const act = async (method, body) => {

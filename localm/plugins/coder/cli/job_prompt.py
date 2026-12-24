@@ -79,22 +79,6 @@ def _localm_open() -> bool:
     return any(instances.default_probe(e) for e in instances.list_entries(config.HOME_DIR))
 
 
-def _when_text(when: dict) -> str:
-    """The time line of a scheduled job (``schedules.when``) as a sentence."""
-    if when["kind"] == "minutes":
-        hours, rest = divmod(when["minutes"], 60)
-        if rest:
-            return f"Every {when['minutes']} minutes."
-        return "Every hour." if hours == 1 else f"Every {hours} hours."
-    if when["kind"] == "other":
-        return f"cron: {when['schedule']}"
-    if when["kind"] == "monthly":
-        return f"On day {when['day']} of every month at {when['time']}."
-    days = "Every day" if when["kind"] == "daily" else ", ".join(
-        "Mon Tue Wed Thu Fri Sat Sun".split()[d] for d in when["days"])
-    return f"{days} at {when['time']}."
-
-
 def ask_schedules(agent) -> None:
     """Show each scheduled job the coder set up since the last question and ask
     whether to turn it on. No answer leaves it off; in a private session it is not
@@ -113,9 +97,10 @@ def ask_schedules(agent) -> None:
 def _ask_schedule(schedules, job: dict) -> None:
     from datetime import datetime
 
+    from ..schedules import when_text
     folder = job["folder"] + (f" ({job['scope']})" if job["scope"] else "")
     lines = [f"[bold]New scheduled job: {safe_markup(job['name'])}[/bold]",
-             safe_markup(_when_text(job["when"])) + (
+             safe_markup(when_text(job["when"])) + (
                  " Can run programs." if job["programs"]
                  else " Only reads and changes files in its folder.")
              + (f" Can cost money: {job['paid']} checks its changes." if job["paid"] else ""),

@@ -56,7 +56,9 @@ def _ask(agent, **args):
     ("day 1 of every month at 07:00", ("cron", "0 7 1 * *")), ("31st of each month at 0:00", ("cron", "0 0 31 * *")),
     ("every 15 minutes", ("interval", 900)), ("every 90 min", ("interval", 5400)),
     ("hourly", ("interval", 3600)), ("Every hour", ("interval", 3600)), ("every 24 hours", ("interval", 86400)),
-    ("*/30 * * * *", ("interval", 1800)), ("0 */2 * * *", ("interval", 7200)), ("0 * * * *", ("interval", 3600)),
+    ("*/30 * * * *", ("cron", "*/30 * * * *")), ("0 */2 * * *", ("cron", "0 */2 * * *")),
+    ("0 * * * *", ("cron", "0 * * * *")), ("0 */24 * * *", ("cron", "0 0 * * *")),
+    ("15th day of the month at 9 am", ("cron", "0 9 15 * *")), ("monthly on the 3rd at 9:00", ("cron", "0 9 3 * *")),
     ("0 9 * * *", ("cron", "0 9 * * *")), ("0 9 * * 1-5", ("cron", "0 9 * * 1,2,3,4,5")),
     ("30 18 * * MON,fri", ("cron", "30 18 * * 1,5")), ("0 9 * * 7", ("cron", "0 9 * * 0")),
     ("0 9 1 * *", ("cron", "0 9 1 * *")),
@@ -71,6 +73,10 @@ def test_words_and_cron_lines_become_a_time_line(words, line):
     "friday 13 at 9:00", "day 32 of every month at 9:00", "day 1 and 15 of the month at 9:00",
     "every day at 9:00 and 18:00", "not on monday at 9:00",
     "every 14 minutes", "every 0 minutes", "*/5 * * * *", "every 999999 hours",
+    "every 3 day at 9:00", "every 2nd day at 9:00", "every 1 day at 9:00", "every 3rd month at 9:00",
+    "every 3rd day of the month at 9:00", "every day at 9 am and 5", "every day at 9, at 17:00",
+    "every evening at 12:00", "in the evening at 0:30", "every evening at 6 am", "every day on monday at 9:00",
+    "day 1 at 9:00", "*/45 * * * *", "0 */5 * * *", "0 */0 * * *",
     "0 9-17 * * *", "0 9 1 * 1", "0 9 * 6 *", "0 9 1,15 * *", "0 25 * * *", "0 9 * * xyz", "* * * * *",
     "9" * 5000,
 ])
@@ -143,18 +149,21 @@ def test_the_same_wish_makes_one_job(proj):
         t.join()
     assert len(JobStore().list()) == 1
     other = _agent(proj, Schedules())
-    assert "set up already. Nothing more to do" in _ask(other).output
+    assert "set up already (Every day at 09:00). Nothing more to do" in _ask(other).output
     assert len(JobStore().list()) == 1 and len(other.schedules.to_ask) == 1
     JobStore().add(Job(name="mine", prompt="By hand", task_kind="coder", cwd=str(proj.resolve()),
                        schedule_kind="cron", schedule="0 9 * * *"))
-    assert "already and it is on" in _ask(other, task="By hand").output
+    assert "It is on." in _ask(other, task="By hand").output
     assert len(other.schedules.to_ask) == 1, "a job the user made has no card"
 
 
 @pytest.mark.parametrize("command, hinted", [
     ('schtasks /create /tn "T" /tr run.bat /sc daily', True), ("SCHTASKS.EXE /F /Create /TN x", True),
     ('echo "0 9 * * * x" | crontab -', True), ("Register-ScheduledTask -TaskName x", True),
-    ("schtasks /query", False), ("crontab -l", False), ("git log --grep schedule", False),
+    ("cd a && schtasks /create /tn x", True), ('powershell -c "Register-ScheduledTask -TaskName x"', True),
+    ("schtasks /query", False), ("crontab -l", False), ("crontab -u root -l", False),
+    ("git log --grep schedule", False), ("grep -rn crontab docs/", False), ("man crontab", False),
+    ('findstr /s /c:"schtasks /create" *.py', False), ("rg Register-ScheduledTask src", False),
 ])
 def test_the_systems_scheduler_brings_one_hint(proj, monkeypatch, command, hinted):
     from localm.plugins.coder.tools import TOOL_REGISTRY, ToolResult
@@ -292,8 +301,22 @@ def test_the_model_reads_what_a_run_cannot_do(proj, mode):
     assert "start nothing" not in _ask(agent, programs=True).output
 
 
-@pytest.mark.parametrize("task", ["Run the tests and write them to a.txt", "Compare a -> b and note it",
-                                  "List every TODO", "Check that x > 3 in setup.py"])
+def test_the_model_reads_the_time_and_whose_job_it_is(proj):
+    agent = _agent(proj, Schedules())
+    assert "switched off: On day 1 of every month at 07:00." in _ask(
+        agent, when="day 1 of every month at 07:00").output
+    JobStore().add(Job(name="mine", prompt="By hand", task_kind="coder", cwd=str(proj.resolve()),
+                       schedule_kind="cron", schedule="0 9 * * *", enabled=False))
+    said = _ask(agent, task="By hand").output
+    assert "they turn it on on the Jobs page" in said and "waits" not in said
+
+
+@pytest.mark.parametrize("task", [
+    "Run the tests and write them to a.txt", "Compare a -> b and note it", "List every TODO",
+    "Check that x > 3 in setup.py", "Make a summary of the open TODOs in todos.md", "make sure README.md is current",
+    "Node versions: compare .nvmrc with package.json", "Git history is not needed; read CHANGELOG.md",
+    "Py files over 500 lines: list them in big.md", "sh scripts in scripts/: check each has a header",
+    "Read README.md && list broken links", "find every TODO and write it to TODO.md"])
 def test_a_task_in_words_is_no_command(proj, task):
     assert _ask(_agent(proj, Schedules()), task=task, programs=False).ok
 
@@ -411,15 +434,21 @@ def test_only_a_known_mode_that_records_writes(mode, writes):
     assert mode_writes(mode) is writes
 
 
-@pytest.mark.parametrize("when_, second, pushed", [
-    ("every day at 09:00", "It waits for you.", False), ("soon", "Done.", True)])
-def test_a_job_that_was_set_up_is_the_work_asked_for(proj, when_, second, pushed):
-    """The run ends well after the call, without a push to write a file; a refused call does not count."""
+_WISH = "Write the test results to a file every morning at 9 a.m. Set that up."
+
+
+@pytest.mark.parametrize("when_, second, pushed, wish", [
+    ("every day at 09:00", "It waits for you.", False, _WISH), ("soon", "Done.", True, _WISH),
+    ("every day at 09:00", "Both are done.", True,
+     "Add a version check to setup.py, and run the tests every morning at 9.")])
+def test_a_job_that_was_set_up_is_the_work_asked_for(proj, when_, second, pushed, wish):
+    """The run ends well after the call, without a push to write a file; a refused call does not
+    count, nor does a job whose task leaves out a file the user named."""
     agent = _agent(proj, Schedules(), max_turns=6)
     args = json.dumps({"name": "Morning tests", "when": when_, "task": "Run the tests", "programs": True})
     replies = iter([f'<tool_call>\n{{"name": "schedule_job", "args": {args}}}\n</tool_call>', *[second] * 5])
     with patch.object(agent, "_call_llm", side_effect=lambda *a, **k: next(replies)):
-        result = agent.run_task("Write the test results to a file every morning at 9. Set that up.")
+        result = agent.run_task(wish)
     texts = [str(m.get("content", "")) for m in agent._messages if m["role"] == "user"]
     assert any("[nothing written]" in t for t in texts) is pushed
     assert ("no file changed" in result) is pushed and agent.last_run_ok is not pushed

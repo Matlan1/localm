@@ -172,6 +172,22 @@ test("a card that shows a run reads again until it has ended", async () => {
   window.close();
 });
 
+test("a card that is drawn again keeps the focus on the same button, never on another", async () => {
+  let answer = ON;
+  const { window, card } = await cardFor(() => answer);
+  const focused = () => window.document.activeElement.dataset.action;
+  card.querySelector('[data-action="remove"]').focus();
+  window.dispatchEvent(new window.Event("focus"));
+  await settle();
+  assert.equal(focused(), "remove");
+  card.querySelector('[data-action="run"]').focus();
+  answer = { ...ON, running: 1 };
+  window.dispatchEvent(new window.Event("focus"));
+  await settle();
+  assert.equal(window.document.activeElement, card, "the button is gone, so the card has it");
+  card.remove();
+});
+
 test("a change that fails is said and leaves the card as it was", async () => {
   const { card } = await cardFor((method) => (
     method === "POST" ? { status: 500, detail: "disk full" } : JOB));
