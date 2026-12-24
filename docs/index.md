@@ -17,13 +17,13 @@ New here? [Install it](install.md), then take the [first steps](quickstart.md).
 ## Use LocaLM
 
 - [The web page](gui.md): chat, models, settings, and the pages of the plugins
-- [The coding agent](cli.md#coding-agent) and [agent skills](skills.md)
-- [Managing models](cli.md#model-management) and [which models run](models.md)
+- [The coding agent](coder.md) and [agent skills](skills.md)
+- [Managing models](managing-models.md) and [which models run](models.md)
 - [Model tuning](model-tuning.md): longer conversations, bigger models, several graphics cards
 - [Knowledge](rag.md): chat with your documents
 - [Memory](memory.md): facts it remembers between chats
 - [Scheduled jobs](jobs.md)
-- [Plugins](plugins.md): add and remove features
+- [Plugins](using-plugins.md): add and remove features
 - [Internet access and web search](network.md)
 - [Privacy](privacy.md): what is saved and what is sent
 
@@ -49,7 +49,7 @@ New here? [Install it](install.md), then take the [first steps](quickstart.md).
 ## Look something up
 
 - [All commands](cli.md)
-- [All settings and environment variables](cli.md#configuration)
+- [All settings and environment variables](cli.md#localm-config)
 
 ## Extend LocaLM
 

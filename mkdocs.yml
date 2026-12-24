@@ -61,12 +61,15 @@ nav:
       - Troubleshooting: troubleshooting.md
   - Use LocaLM:
       - The web page: gui.md
+      - Coding agent: coder.md
       - Agent skills: skills.md
+      - Managing models: managing-models.md
       - Supported models: models.md
       - Model tuning: model-tuning.md
       - Knowledge: rag.md
       - Memory: memory.md
       - Scheduled jobs: jobs.md
+      - Plugins: using-plugins.md
       - Internet access: network.md
       - Privacy: privacy.md
   - Images, video and music:

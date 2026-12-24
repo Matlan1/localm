@@ -354,7 +354,7 @@ untrusted-content handling that `fetch_url` gets. A plain string return is
 treated as trusted tool output, and there is no manifest-level switch.
 
 For the built-in tools the coder already has, see the table in
-[cli.md](cli.md#built-in-tools).
+[cli.md](coder.md#built-in-tools).
 
 ## Chat pipeline hooks
 
