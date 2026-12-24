@@ -3,10 +3,9 @@
 #  LocaLM - roll back a bad update, even when localm will not start (Linux / macOS).
 #
 #  Run:  bash rollback.sh
-#  Restores the PREVIOUS localm version from the last update's backup. Use it when
-#  an update left localm broken or misbehaving and `localm update --rollback` will
-#  not run because the new build will not start. It also undoes an update that was
-#  interrupted.
+#  Undoes an update that was interrupted, and puts back a backup that an older
+#  version left. A finished update keeps no backup: `localm update --rollback` goes
+#  back to the previous version, and when localm does not start, run setup again.
 #
 #  Optional args pass straight through:  --yes  (skip the confirmation prompt)
 # =============================================================================

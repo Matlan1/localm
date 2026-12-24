@@ -296,10 +296,10 @@ def main(argv=None, *, install_root: Path = INSTALL_ROOT, code_root=None,
     updates_dir = home / "updates"
     backup_dir = updates_dir / "backup"
     if not backup_dir.is_dir() or not any(backup_dir.iterdir()):
-        print(f"No update backup to roll back to (looked in {backup_dir}).\n"
-              "Nothing to restore: either no update has been applied, or the data "
-              "directory was not found. If your data lives elsewhere, set LOCALM_HOME "
-              "and re-run.", file=sys.stderr)
+        print(f"No backup found in {backup_dir}. A finished update keeps none.\n"
+              "To go back to the previous version, run: localm update --rollback\n"
+              "If localm does not start, run setup again. If your data is in another "
+              "folder, set LOCALM_HOME and run this again.", file=sys.stderr)
         return 1
 
     refused = _refusal(install_root, updates_dir)

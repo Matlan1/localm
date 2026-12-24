@@ -54,10 +54,9 @@ def register(app: FastAPI, ctx) -> None:
         # key_grant() reads the keystore and can take the cross-process lock on it
         # (last-used stamping, legacy-row marking), so it runs off the event loop.
         def _record_failed():
-            from localm import config, mgmt_events
-            host = request.client.host if request.client else ""
+            from localm import config, mgmt_events, portmux
             mgmt_events.record("login_failed", home=config.HOME_DIR,
-                               loopback=_is_loopback(host))
+                               loopback=portmux.visitor_is_local(request.client))
 
         if not presented:
             await run_in_threadpool(_record_failed)

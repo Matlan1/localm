@@ -4,7 +4,7 @@ localm launcher - double-click to configure and start localm.
 Pick a mode (Web GUI, terminal chat, API server, coder agent), a model,
 and options like debug logging or the context window, then Launch. Each
 mode opens in its own console window; the launcher remembers your choices
-in ~/.localm/launcher.json.
+in launcher.json in the data folder.
 
 Pure tkinter - no extra dependencies, works offline.
 """
@@ -55,8 +55,7 @@ if __name__ == "__main__":
 
 
 def _settings_file() -> Path | None:
-    """Launcher settings live in the localm data dir (LOCALM_HOME / portable
-    home/ folder / ~/.localm) so each checkout stays self-contained. None when
+    """Launcher settings live in the localm data dir (``localm info`` shows it) so each checkout stays self-contained. None when
     localm cannot be imported (no data dir is known, so nothing is saved)."""
     try:
         sys.path.insert(0, str(REPO_DIR))
@@ -873,7 +872,7 @@ class Launcher(tk.Tk):
                                             sticky="w")
         ttk.Label(priv_card,
                   text="privacy = no traces saved  ·  log = JSONL audit trail "
-                       "(~/.localm/sessions)  ·  full = log + transcript",
+                       "(sessions in the data folder)  ·  full = log + transcript",
                   style="Dim.TLabel").grid(row=1, column=0, columnspan=3,
                                            sticky="w", pady=(0, 6))
 

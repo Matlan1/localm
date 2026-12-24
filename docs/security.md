@@ -380,8 +380,9 @@ Use the Python that LocaLM was installed with. A `git clone` is not signed this 
 ## Log of logins and key changes
 
 In log and full mode LocaLM records keys created and revoked, refused logins, saved settings, plugin changes and updates in
-`logs/management.jsonl` in the data folder. It holds names, never keys or values, and it does not show which device a refused login
-came from. In privacy mode, the default, nothing is recorded.
+`logs/management.jsonl` in the data folder. It holds names, never keys or values. For a refused login it says whether it came
+from this computer, not which device it was. A proxy on this computer that sends no `X-Forwarded-For` header counts as this computer.
+In privacy mode, the default, nothing is recorded.
 
 ## What LocaLM does not protect against
 

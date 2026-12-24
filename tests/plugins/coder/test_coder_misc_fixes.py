@@ -97,9 +97,9 @@ def test_main_writes_the_patch_file_without_crlf_source_pin():
     assert "write_text(patch_content" not in src
 
 
-# ---- CODA-020/021: the localm group does not expand globs for coder -----
+# ---- the localm group hands the arguments on as typed -----
 
-def test_root_group_does_not_expand_windows_globs_for_coder():
+def test_root_group_does_not_expand_windows_globs():
     from localm.cli._core import main as root
     seen = {}
 
@@ -113,7 +113,7 @@ def test_root_group_does_not_expand_windows_globs_for_coder():
         assert seen.get("windows_expand_args") is False
         seen.clear()
         root.main(["list"], standalone_mode=False)
-        assert seen["windows_expand_args"] is True
+        assert seen["windows_expand_args"] is False
 
 
 # ---- CODA-003: doctor with no -m does not refuse ------------------------
