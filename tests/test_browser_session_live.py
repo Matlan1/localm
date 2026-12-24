@@ -961,3 +961,44 @@ def test_a_form_is_sent_once_and_the_next_page_is_fetched(browser, origin):
     assert _wait_for("/home-after-login"), _Recorder.seen
     assert [p for p in _Recorder.seen if p.startswith("POST")] == ["POST /login"]
     assert "a GET with a body's headers" not in _Recorder.seen
+
+
+def test_a_first_visit_opens_about_as_many_connections_as_a_browser(browser):
+    """Forty pictures of a site the session has not visited yet."""
+    lock, now = threading.Lock(), {"open": 0, "most": 0}
+
+    class Site(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def setup(self):
+            with lock:
+                now["open"] += 1
+                now["most"] = max(now["most"], now["open"])
+            super().setup()
+
+        def finish(self):
+            super().finish()
+            with lock:
+                now["open"] -= 1
+
+        def do_GET(self):                            # noqa: N802
+            page = self.path == "/"
+            body = b"<body>" + b"".join(b"<img src=/%d.png>" % i for i in range(40))
+            body = body if page else b"x" * 4000
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html" if page else "image/png")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+    site = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site)
+    threading.Thread(target=site.serve_forever, daemon=True).start()
+    _set(net_mode="allow", net_allow_private=True)
+    try:
+        assert browser().navigate(f"http://localhost:{site.server_address[1]}/")["ok"] is True
+    finally:
+        site.shutdown()
+        site.server_close()
+    assert now["most"] <= 20

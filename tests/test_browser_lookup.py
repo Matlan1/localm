@@ -172,6 +172,62 @@ def test_the_probe_is_answered_only_under_its_own_name(cfg_home):
     assert right.endswith("\r\n\r\n" + text) and wrong == ""
 
 
+def test_a_question_does_not_wait_behind_the_checks_of_other_requests(cfg_home, names):
+    """Every worker thread is busy when the driver asks for the host of a checked request."""
+    import concurrent.futures
+    import threading
+    names["site.test"] = [[_PUBLIC]]
+    go_on = threading.Event()
+
+    async def run():
+        loop = asyncio.get_running_loop()
+        loop.set_default_executor(concurrent.futures.ThreadPoolExecutor(1))
+        server = lookup.Lookups(lambda *a: None)
+        await server.start()
+        try:
+            assert await netgate.decide_async("http://site.test/a.png", learn=server.learn) is None
+            busy = loop.run_in_executor(None, go_on.wait, 20)
+            answer = await asyncio.wait_for(
+                _ask(server._port, f"{server._token} site.test\n"), 10)
+            assert not busy.done()
+            return answer
+        finally:
+            go_on.set()
+            await server.close()
+    assert asyncio.run(run()) == _PUBLIC
+
+
+def test_addresses_are_remembered_for_a_short_time_only(cfg_home, names, monkeypatch):
+    names["site.test"] = [[_PUBLIC]]
+    clock = SimpleNamespace(now=1000.0)
+    monkeypatch.setattr(lookup, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    asked: list = []
+    real = netgate.addresses
+    monkeypatch.setattr(netgate, "addresses", lambda host, **kw: (
+        asked.append(host), real(host, **kw))[1])
+    server = lookup.Lookups(lambda *a: None)
+    for later, looked_up in ((0, 1), (lookup._REMEMBER_SECONDS - 1, 1), (2, 2)):
+        clock.now += later
+        assert server.learn("http://site.test:81/x") is None
+        assert asyncio.run(server._addresses("site.test")) == [_PUBLIC]
+        assert len(asked) == looked_up
+
+
+def test_a_checked_request_is_refused_when_its_address_turned_private(cfg_home, names):
+    names["turns.test"] = [[_PUBLIC], ["127.0.0.1"]]
+    server = lookup.Lookups(lambda *a: None)
+    reason = asyncio.run(netgate.decide_async("http://turns.test/", learn=server.learn))
+    assert "non-public address 127.0.0.1" in reason
+    assert server._known == {}
+
+
+@pytest.mark.parametrize("url", ["data:text/plain,x", "ws://site.test/", "http://93.184.215.14/",
+                                 "http://[2606:2800:21f:cb07::1]/", "http://nowhere.test/"])
+def test_nothing_is_remembered_where_no_name_is_looked_up(cfg_home, names, url):
+    server = lookup.Lookups(lambda *a: None)
+    assert server.learn(url) is None and server._known == {}
+
+
 def test_closing_ends_a_question_that_is_still_open(cfg_home, monkeypatch):
     import threading
     asked, go_on = threading.Event(), threading.Event()

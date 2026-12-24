@@ -20,16 +20,21 @@ import hmac
 import json
 import logging
 import secrets
+import time
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Callable, Iterator, Optional
 
+from localm import netpolicy
 from localm.browser import netgate
 
 logger = logging.getLogger(__name__)
 
 #: Seconds a client may take to send its question.
 _ASK_SECONDS = 15
+
+#: Seconds the validated addresses of a host are used for further connections.
+_REMEMBER_SECONDS = 10
 
 _HOOK = Path(__file__).with_name("driver_lookup.cjs")
 
@@ -69,6 +74,7 @@ class Lookups:
         self._server: Optional[asyncio.Server] = None
         self._port = 0
         self._asking: set = set()
+        self._known: dict = {}
         self._probe_host = secrets.token_hex(12) + ".localm.invalid"
         self.probe_text = secrets.token_hex(16)
         self.probe_url = ""
@@ -114,11 +120,32 @@ class Lookups:
             self._asking.discard(task)
             writer.close()
 
+    def learn(self, url: str) -> Optional[str]:
+        """Look the host of the allowed http(s) *url* up and remember its validated
+        addresses, so that the driver's question for it is answered at once. Returns the
+        reason when they are refused. For a worker thread."""
+        origin = netpolicy._origin(url)
+        if origin is None or netpolicy._literal_ip(origin[1]) or self._remembered(origin[1]):
+            return None
+        return self._look_up(origin[1])[2]
+
+    def _remembered(self, host: str) -> list:
+        until, found = self._known.get(host, (0, []))
+        return found if time.monotonic() < until else []
+
+    def _look_up(self, host: str) -> tuple:
+        url, found, reason = netgate.addresses(host, **self._narrowing)
+        if found:
+            self._known[host] = (time.monotonic() + _REMEMBER_SECONDS, found)
+        return url, found, reason
+
     async def _addresses(self, host: str) -> list:
         if host == self._probe_host:
             return ["127.0.0.1"]
+        if known := self._remembered(host):
+            return known
         url, found, reason = await asyncio.get_running_loop().run_in_executor(
-            None, lambda: netgate.addresses(host, **self._narrowing))
+            None, self._look_up, host)
         if reason is not None:
             self._on_refused(url, reason)
         return found
