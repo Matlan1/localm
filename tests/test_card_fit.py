@@ -722,7 +722,8 @@ ROCM, NEW, OLD = "2.11.0+rocm7.13.0", {"archs": ["gfx1201"]}, "NVIDIA GeForce GT
     ((RTX,), "cuda", "2.9.1+cu126", {}, (False, False)),
     ((RTX,), "cuda", "2.9.1+cu130", {}, (False, False)),
     ((RTX, RX), "amd-rocm", "2.9.1+cu126", NEW, (False, False)),
-    ((RYZEN,), "vulkan", "2.9.1+cu126", {}, (False, False)),
+    ((RX, ARC), "amd-rocm", "2.9.1+xpu", NEW, (False, False)),
+    (("AMD Radeon 780M Graphics",), "amd-rocm", ROCM, {"archs": ["gfx1103"]}, (False, False)),
     ((), "cuda", "2.9.1+cu126", {"cap": (12, 0), "probe_ok": False}, (False, False))])
 def test_both_pytorches_are_asked_for_beside_a_runtime_that_fits(stacks, names, backend, torch, kw,
                                                                  answer):
