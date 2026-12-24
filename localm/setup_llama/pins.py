@@ -98,7 +98,8 @@ _MACOS_X64_TAG = "b13170"
 # The upstream release the Linux ``hip`` backend installs in place of _PINNED_TAG:
 # a release that publishes a Linux ROCm archive (upstream publishes none after
 # b13468). versions.machine_release_tag() is where it replaces _PINNED_TAG, and
-# hip_sdk.HIP_LINUX_CHIPS lists the GPU chips its library has code for.
+# hip_sdk.HIP_LINUX_CHIPS lists the GPU chips its library has code for. It is out
+# of scope for _PIN_CONFIRMATION, whose hip entry is the Windows build.
 _HIP_LINUX_TAG = "b13361"
 
 
@@ -130,7 +131,7 @@ _PIN_CONFIRMATION = {
     "sycl": "ABI only (shared llama library); generation NOT measured - no Intel GPU",
     "hip": "load + generate, measured (Windows x64, AMD RX 9070 XT / gfx1201; the "
            "runtime registered a ROCm0 GPU device, with AMD's ROCm libraries added by "
-           "setup); Linux installs _HIP_LINUX_TAG instead, generation NOT measured there",
+           "setup)",
     "metal": "ABI only (shared llama library); generation NOT measured - no Apple Silicon",
     # Not an upstream tag at all: the lemonade-sdk build, pinned separately by
     # _ROCM_TAG, so this table's subject (_PINNED_TAG) does not describe it.

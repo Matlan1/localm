@@ -413,11 +413,6 @@ def test_cuda_linux_source_stale_when_it_lacks_the_pinned_tag(monkeypatch):
     assert row.status == cp.STALE and "fall back to vulkan" in row.detail
 
 
-def _rel(tag, days_old, *names):
-    return {"tag_name": tag, "assets": [{"name": f"llama-{tag}-{n}"} for n in names],
-            "published_at": (NOW - dt.timedelta(days=days_old)).isoformat().replace("+00:00", "Z")}
-
-
 @pytest.mark.parametrize("releases, status, latest", [
     ([("b99990", 1, "bin-win-rocm-10.0-x64.zip"), ("b99980", 3, "bin-ubuntu-x64.tar.gz")],
      "CURRENT", None),
@@ -430,7 +425,8 @@ def _rel(tag, days_old, *names):
 def test_linux_rocm_build_is_behind_only_when_upstream_publishes_one_again(
         monkeypatch, releases, status, latest):
     pinned = cp._read_const("localm/setup_llama/pins.py", r'^_HIP_LINUX_TAG = "([^"]+)"')
-    _router(monkeypatch, {"llama.cpp/releases?per_page": [_rel(*r) for r in releases],
+    _router(monkeypatch, {"llama.cpp/releases?per_page": [
+        _rel(t, d, assets=[f"llama-{t}-{n}"]) for t, d, n in releases],
                           f"llama.cpp/releases/tags/{pinned}": _rel(pinned, 10)})
     row = next(s for s in cp.build_registry() if s.name == "Linux ROCm llama.cpp build").check(NOW)
     assert (row.status, row.pinned, row.latest) == (getattr(cp, status), pinned, latest or pinned)
