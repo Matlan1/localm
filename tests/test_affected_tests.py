@@ -35,6 +35,8 @@ from pathlib import Path
 
 import pytest
 
+from tests import _text_answers
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 _SCRIPT = REPO_ROOT / "scripts" / "affected_tests.py"
 
@@ -43,7 +45,7 @@ def _load():
     spec = importlib.util.spec_from_file_location("affected_tests", _SCRIPT)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    return mod
+    return _text_answers.share(mod)
 
 
 _GIT_ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
@@ -112,6 +114,49 @@ def repo(tmp_path, monkeypatch):
 
 def _select(mod, changed, depth=0, base_ref="HEAD"):
     return mod.select(changed, mod.Graph(), depth=depth, base_ref=base_ref)
+
+
+# --------------------------------------------------------------------------- #
+#  The answers the copies of the script share                                 #
+# --------------------------------------------------------------------------- #
+
+def test_a_changed_text_never_gets_the_answer_of_the_old_one(repo):
+    mod, root = repo
+    assert "tests/test_a.py" not in _select(mod, ["localm/c.py"])
+    (root / "localm" / "c.py").write_text("", encoding="utf-8")
+    test = root / "tests" / "test_a.py"
+    old = test.read_text(encoding="utf-8")
+    test.write_text(old + "import localm.c\n", encoding="utf-8")
+    assert "imports localm.c" in _select(mod, ["localm/c.py"])["tests/test_a.py"]
+    test.write_text(old, encoding="utf-8")
+    assert "tests/test_a.py" not in _select(mod, ["localm/c.py"])
+
+
+def test_a_known_text_is_not_parsed_again_and_its_answer_cannot_be_changed(monkeypatch):
+    first, second = _load(), _load()
+    asked = [("imported_names", ("from . import x_known\n", "localm.pkg.m", False), {"localm.pkg", "localm.pkg.x_known"}),
+             ("imported_names", ("from . import x_known\n", "localm.pkg", True), {"localm.pkg", "localm.pkg.x_known"}),
+             ("imported_names", ("from . import x_known\n", "localm.pkg", False), {"localm", "localm.x_known"}),
+             ("named_distributions", ("NEEDS = 'x-known>=1'\n",), {"x-known"}),
+             ("route_prefixes", ("@r.get('/api/x_known')\ndef f(): pass\n",), {"/api/x_known"})]
+    for name, args, expected in asked:
+        assert getattr(first, name)(*args) == expected
+        with pytest.raises(AttributeError):
+            getattr(first, name)(*args).add("another")
+    monkeypatch.setattr(second, "ast", None)
+    for name, args, expected in asked:
+        assert getattr(second, name)(*args) == expected
+        with pytest.raises(AttributeError):
+            getattr(second, name)("another = 'x-unknown'\n", *args[1:])
+
+
+def test_a_replaced_constant_of_the_script_gets_an_answer_of_its_own(monkeypatch):
+    source = "@r.get('/api/x_const')\ndef f(): pass\n@r.other('/api/x_other')\ndef g(): pass\n"
+    first, second = _load(), _load()
+    assert first.route_prefixes(source) == {"/api/x_const"}
+    monkeypatch.setattr(second, "_ROUTE_METHODS", {"other"})
+    assert second.route_prefixes(source) == {"/api/x_other"}
+    assert first.route_prefixes(source) == {"/api/x_const"}
 
 
 # --------------------------------------------------------------------------- #
