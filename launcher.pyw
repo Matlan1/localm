@@ -606,14 +606,12 @@ class Launcher(tk.Tk):
         # The config keys of the privacy boxes the user picked in this window.
         self._privacy_picked: set = set()
         self.mode = tk.StringVar(value=saved.get("mode", "gui"))
-        # The model set in Settings comes before the one remembered here. Until the user
-        # picks another, the Web GUI and the API server are started without a model
-        # name and read the setting themselves.
-        start = start_model_setting()
-        if start.startswith(":"):   # no model: chat and the coder cannot start with that
-            start = NO_MODEL_LABEL if self.mode.get() in ("gui", "serve") else ""
-        self._follows_settings = bool(start)
-        self.model = tk.StringVar(value=start or saved.get("model", ""))
+        # The model set in Settings comes before the one remembered here, until the user
+        # picks another.
+        self._start_model = start_model_setting()
+        self._remembered_model = saved.get("model", "")
+        self._start_note = ""   # says that the model set in Settings is gone
+        self.model = tk.StringVar(value=self._model_to_show())
         # The dropdown shows model_display_name() entries; self.model always
         # holds the registered name.
         self.model_display = tk.StringVar(value=self.model.get())
@@ -1014,20 +1012,32 @@ class Launcher(tk.Tk):
             self._display_to_name[shown] = n
             values.append(shown)
         self.model_box["values"] = values
+        start = self._start_model
+        self._start_note = (
+            f"{start} should load at the start, but it is not there any more. Choose another one "
+            "here or in Settings." if start and not start.startswith(":") and start not in names else "")
         if self.model.get() not in names:
             self.model.set(models[0] if models else NO_MODEL_LABEL)
         self._model_changed()
 
+    def _model_to_show(self) -> str:
+        """The model a fresh window shows: the one set in Settings, else the remembered
+        one. Chat and the coder need a model, so "none" counts only for the others."""
+        if self._start_model.startswith(":"):
+            return NO_MODEL_LABEL if self.mode.get() in ("gui", "serve") else self._remembered_model
+        return self._start_model or self._remembered_model
+
     def _model_picked(self, _event=None) -> None:
         """The user chose a dropdown entry: store the registered name."""
         shown = self.model_display.get()
+        self._start_model = self._start_note = ""
         self.model.set(self._display_to_name.get(shown, shown))
-        self._follows_settings = False
 
     def _model_changed(self) -> None:
         """Show the selected model's dropdown entry and its scan warning."""
         name = self.model.get()
         label, text = self._model_scan.get(name, ("", ""))
+        text = "\n".join(t for t in (self._start_note, text) if t)
         self.model_display.set(model_display_name(name, label))
         if text:
             self.model_warn.configure(text=text)
@@ -1161,8 +1171,8 @@ class Launcher(tk.Tk):
         self._apply_models(current, scan)
         new = sorted(set(current) - before)
         if ok and new:
+            self._start_model = self._start_note = ""
             self.model.set(new[0])
-            self._follows_settings = False
             self.status_msg(f"Imported {new[0]} ✓")
         elif ok:
             self.status_msg("Imported ✓ (already registered)")
@@ -1206,6 +1216,8 @@ class Launcher(tk.Tk):
 
     def _on_mode_change(self) -> None:
         mode = self.mode.get()
+        if self._start_model.startswith(":"):
+            self.model.set(self._model_to_show())
         self.gui_opts.grid_remove()
         self.serve_opts.grid_remove()
         self.coder_opts.grid_remove()
@@ -1313,9 +1325,9 @@ class Launcher(tk.Tk):
 
         if mode == "gui":
             cmd += ["gui"]
-            if no_model and not self._follows_settings:
+            if no_model:
                 cmd += ["--no-model"]
-            elif not self._follows_settings:
+            else:
                 cmd += [model]
             # Expose the GUI on the LAN (phone access). A network bind turns on
             # built-in HTTPS automatically in the CLI - no TLS flag needed here.
@@ -1343,9 +1355,9 @@ class Launcher(tk.Tk):
                 cmd += ["--debug"]
         elif mode == "serve":
             cmd += ["gui", "--api-mode", "--no-browser"]
-            if no_model and not self._follows_settings:
+            if no_model:
                 cmd += ["--no-model"]
-            elif not self._follows_settings:
+            else:
                 cmd += [model]
             if self.host_lan.get():
                 cmd += ["-H", "0.0.0.0"]

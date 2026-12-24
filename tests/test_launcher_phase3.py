@@ -150,7 +150,6 @@ def _build_fake(launcher_mod, **overrides):
 
     fake = _Fake()
     fake.messages = []
-    fake._follows_settings = False
     fake.status_msg = lambda text, error=False: fake.messages.append((text, error))
     for key, val in base.items():
         setattr(fake, key, _Var(val))

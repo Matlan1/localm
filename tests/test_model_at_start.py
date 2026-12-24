@@ -176,17 +176,19 @@ def _args(app):
 
 
 @pytest.mark.parametrize("setting, shown", [("beta", "beta"), (START_WITHOUT_MODEL, None), ("gone", "alpha")])
-def test_the_menu_shows_the_setting_and_leaves_it_to_the_server(
+def test_the_menu_shows_the_setting_and_starts_what_it_shows(
         launcher, models, monkeypatch, tmp_path, setting, shown):
     models("alpha", "beta")
     _set(setting)
     app = _menu(launcher, monkeypatch, tmp_path, {"mode": "gui", "model": "alpha"})
     try:
         assert app.model.get() == (shown or launcher.NO_MODEL_LABEL)
-        assert _args(app) == ["gui"], "the server reads the setting, and says when the model is gone"
+        assert _args(app) == ["gui", shown or "--no-model"]
+        assert (app.model_warn.cget("text").startswith("gone should load at the start")
+                and bool(app.model_warn.grid_info())) is (setting == "gone")
         app.model_display.set("alpha")
         app._model_picked()
-        assert _args(app) == ["gui", "alpha"], "a model picked in the menu counts"
+        assert _args(app) == ["gui", "alpha"] and not app.model_warn.grid_info()
         app.model_display.set(launcher.NO_MODEL_LABEL)
         app._model_picked()
         assert _args(app) == ["gui", "--no-model"]
@@ -205,6 +207,13 @@ def test_the_menu_without_the_setting_and_a_chat_with_no_model_set(launcher, mod
     app = _menu(launcher, monkeypatch, tmp_path, {"mode": "chat", "model": "beta"})
     try:
         assert _args(app)[:2] == ["run", "beta"], "a chat needs a model: the remembered one stays"
+        app.mode.set("gui")
+        app._on_mode_change()
+        assert _args(app) == ["gui", "--no-model"]
+        app.model_display.set("alpha")
+        app._model_picked()
+        app._on_mode_change()
+        assert _args(app) == ["gui", "alpha"]
     finally:
         app.destroy()
 

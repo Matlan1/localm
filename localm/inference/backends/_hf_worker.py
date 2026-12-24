@@ -2872,7 +2872,8 @@ class HFWorker:
                 vision_cache.clear()
 
         # --- Tokenize / process ---
-        opener = ""   # the open <think> the prompt ends with
+        # The open <think> the prompt ends with, before a reply no grammar holds.
+        opener = ""
         if raw_prompt is not None:
             inputs = tokenizer(raw_prompt, return_tensors="pt").to(model.device)
             if int(inputs["input_ids"].shape[-1]) == 0:
@@ -2889,7 +2890,7 @@ class HFWorker:
                     raise
                 raise UnsupportedInputError(
                     TOKENIZER_TEMPLATE_MEDIA_MESSAGE.format(f"{type(e).__name__}: {e}")) from e
-            opener = reply_opener_of(text)
+            opener = "" if grammar else reply_opener_of(text)
             if fallback_template is not None:
                 _require_media_placeholders(self._processor, text, len(images), len(audios))
             # add_special_tokens=False: the template already emitted the model's
@@ -2948,7 +2949,7 @@ class HFWorker:
                 **template_kwargs,
             )
             prompt = thinking_prompt(text, _chat_template_text(tokenizer), thinking)
-            opener = reply_opener_of(prompt)
+            opener = "" if grammar else reply_opener_of(prompt)
             # add_special_tokens=False: the chat template already emits the
             # model's BOS (Gemma <bos>, Llama-3 <|begin_of_text|>, Mistral <s>),
             # so re-tokenizing with the tokenizer default would prepend a SECOND

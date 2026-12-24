@@ -223,7 +223,7 @@ def test_a_gguf_reply_cut_off_in_the_block_is_thinking(monkeypatch):
     assert _cut_off(text)
 
 
-def _hf(monkeypatch, template, pieces, thinking):
+def _hf(monkeypatch, template, pieces, thinking, **more):
     pytest.importorskip("transformers", exc_type=ImportError)
     from tests.test_hf_worker_generate_thread_exception import (
         _drain_with_timeout, _fake_model_and_tokenizer, _make_worker)
@@ -250,7 +250,7 @@ def _hf(monkeypatch, template, pieces, thinking):
         inner.on_finalized_text("", stream_end=True)
     model.generate.side_effect = generate
     worker = _make_worker(model, tokenizer)
-    done, chunks, errors = _drain_with_timeout(worker.chat_stream(HI, thinking=thinking), 20.0)
+    done, chunks, errors = _drain_with_timeout(worker.chat_stream(HI, thinking=thinking, **more), 20.0)
     assert done and not errors, errors
     return seen, "".join(chunks)
 
@@ -264,6 +264,12 @@ def test_hugging_face_takes_it_from_the_template(monkeypatch, template, thinking
     assert text == ("<think>" if end == OPEN else "") + "So 17 times 23"
     if end == OPEN:
         assert _cut_off(text)
+
+
+def test_a_hugging_face_reply_a_grammar_holds_is_no_thinking(monkeypatch):
+    monkeypatch.setattr("localm.inference.backends._hf_worker._grammar_processor", lambda *a: None)
+    seen, text = _hf(monkeypatch, UNLESS, ['{"a": 1}'], None, grammar='root ::= "x"')
+    assert seen["prompt"].endswith(OPEN) and text == '{"a": 1}'
 
 
 def test_hugging_face_with_a_picture():
