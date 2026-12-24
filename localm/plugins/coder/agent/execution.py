@@ -1147,6 +1147,11 @@ class _ExecutionMixin:
                 print_tool_error(call.name, result.output)
             return result
 
+        hooks = getattr(self, "_tool_hooks", None)
+        if plan_mode_refusal(call.name, tool_def) is not None or hooks is not None and any(
+                hooks.applies(event, call.name) for event in ("pre_tool_use", "post_tool_use")):
+            self._session_tests.begin()
+
         # Rename argument aliases (old_str -> old, file_path -> path) to the
         # tool's own names.
         from ..argnorm import bad_args_message, int_args_message, normalize_args

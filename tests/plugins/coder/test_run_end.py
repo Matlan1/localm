@@ -564,6 +564,7 @@ def test_a_folder_too_large_to_look_at_never_has_passing_tests(tmp_path, monkeyp
         monkeypatch.setattr("localm.plugins.coder.session_tests._MAX_ENTRIES", limit)
         store = SessionTests(tmp_path, written=lambda: ["a.py"])
         store.reset()
+        store.begin()
         _put(tmp_path, "a.py")
         store.record("run_shell", {"command": "pytest"}, {"state": "passed"}, "1 passed")
         assert store.changed() == ["a.py"] and store.passes() is passes
@@ -582,6 +583,7 @@ def test_what_a_green_run_proves(tmp_path, command, changed, passes):
     _put(tmp_path, "test_b.py", "web/package.json", "sub/other.txt")
     store = SessionTests(tmp_path)
     store.reset()
+    store.begin()
     _put(tmp_path, changed)
     store.record("run_shell", {"command": command}, {"state": "passed"}, "")
     assert store.passes() is passes
@@ -590,16 +592,49 @@ def test_what_a_green_run_proves(tmp_path, command, changed, passes):
     assert store.passes() is False
 
 
+def test_the_files_are_looked_at_only_when_something_may_change_them(tmp_path, monkeypatch):
+    from localm.plugins.coder import session_tests
+    real, looks = session_tests.files_state, []
+    monkeypatch.setattr(session_tests, "files_state", lambda cwd: looks.append(1) or real(cwd))
+    agent, _, _ = _go(tmp_path, ["It adds.", "Four."], "what does calc.py do?", files={"calc.py": _RIGHT})
+    agent.run_task("what is 2 plus 2?")
+    assert looks == [] and agent.last_run_ok
+    monkeypatch.setattr(session_tests, "_MAX_ENTRIES", 0)
+    agent.backend.replies = ([_write("# a\n" + _RIGHT), "Done.", _write("# b\n" + _RIGHT), "Done."])
+    for task in ("add a comment to calc.py", "change the comment in calc.py"):
+        answer = agent.run_task(task)
+        assert "[not tested: " in answer
+    assert looks == [1]
+
+
+@pytest.mark.parametrize("order, asks", [("", 1), (" Do not run any tests.", 0)])
+def test_an_order_to_run_nothing_asks_about_no_check(tmp_path, order, asks):
+    asked = []
+
+    def ask(names):
+        asked.append(names)
+        return False, False
+    for name, text in {"calc.py": _WRONG, "test_calc.py": _TEST}.items():
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    agent = _agent(tmp_path, _Backend([_xml("read_file", path="calc.py"), _write(_RIGHT), "Fixed."]),
+                   auto_approve=False, confirm_handler=lambda call: True)
+    agent.checks_asker = ask
+    agent.run_task("fix add in calc.py." + order)
+    assert len(asked) == asks
+
+
 def test_a_job_of_an_earlier_task_keeps_the_files_it_began_with(tmp_path):
     store = SessionTests(tmp_path)
     store.job_starts.append((1.0, store.look()))
     store.reset()
+    store.begin()
     assert store.job_starts == [(1.0, {})]
 
 
 def test_a_run_that_may_have_begun_before_a_change_proves_nothing(tmp_path):
     store = SessionTests(tmp_path)
     store.reset()
+    store.begin()
     began = store.look()
     _put(tmp_path, "a.py")
     for files in (began, None):
@@ -619,6 +654,7 @@ def test_a_covering_test_counts_when_the_output_shows_it_ran(tmp_path, printed, 
     _put(tmp_path, "packages/a/calc.test.js", "packages/a/package.json", "other.test.js")
     store = SessionTests(tmp_path)
     store.reset()
+    store.begin()
     _put(tmp_path, "packages/a/calc.js")
     store.record("run_shell", {"command": "npm test"}, {"state": "passed"}, printed)
     assert store.passes() is passes and store.unproven == ([] if passes else ["packages/a/calc.test.js"])
@@ -628,6 +664,7 @@ def test_unittest_alone_does_not_reach_a_folder_that_is_no_package(tmp_path):
     _put(tmp_path, "tests/test_a.py", "test_other.py")
     store = SessionTests(tmp_path)
     store.reset()
+    store.begin()
     _put(tmp_path, "a.py")
     (tmp_path / "tests" / "test_a.py").write_text("import a\n", encoding="utf-8")
     store.record("run_shell", {"command": "python -m unittest"}, {"state": "passed"}, "OK")
@@ -642,6 +679,7 @@ def test_a_run_in_a_way_of_its_own_is_not_replaced_by_one_by_file_name(tmp_path)
                            ("pytest --ds=prod test_a.py", []), ("make test", [])):
         store = SessionTests(tmp_path)
         store.reset()
+        store.begin()
         _put(tmp_path, "a.py", "test_a.py")
         store.record("run_shell", {"command": command}, {"state": "passed"}, "")
         assert store.to_rerun() == ([], files), command

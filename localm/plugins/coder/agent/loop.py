@@ -2878,8 +2878,9 @@ class _LoopMixin:
         if unfinished:
             self._break_off("the work is left open")
         st.quoted_calls = bool(refused)
-        self._session_tests.look()
-        for red in self._session_tests.open_reds():
+        if reds := self._session_tests.open_reds():
+            self._session_tests.look()
+        for red in reds:
             if (red.tool and not red.why and self._session_tests.moved(red.ended)
                     and self._predone_checks_apply() and not self._user_stopped):
                 self._repeat_test_run(red, interactive)
@@ -3307,7 +3308,8 @@ class _LoopMixin:
         """What the run recorded, for ``run_end.decide``."""
         from ..session_tests import cut_short
         tests = self._session_tests
-        tests.look()
+        if tests.start is not None or tests.runs:
+            tests.look()
         changed, red = tests.changed(), []
         denied = dict.fromkeys(
             name for name, key, reason in self._denied_unconfirmed
@@ -3861,6 +3863,8 @@ class _LoopMixin:
             return None
         tests = self._session_tests
         if getattr(st, "session_tests_settled", False):
+            return None
+        if tests.start is None:
             return None
         tests.look()
         if not any(map(is_code, tests.changed())):

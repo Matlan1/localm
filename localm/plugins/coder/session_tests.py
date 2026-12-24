@@ -266,11 +266,17 @@ class SessionTests:
         self.failed_before: set[str] = set()
 
     def reset(self) -> None:
-        """Start the record of a new task with the files as they are."""
-        jobs = self.job_starts
+        """Start the record of a new task."""
+        jobs, whole = self.job_starts, self.whole
         self.__init__(self.cwd, self.written)
-        self.job_starts = jobs
-        self.start = self.look()
+        self.job_starts, self.whole = jobs, whole
+
+    def begin(self) -> None:
+        """Keep the files as they are before the first call of the task that may write
+        or run something. Does nothing after the first time."""
+        if self.start is None:
+            found = self.look()
+            self.start = found if self.start is None else self.start
 
     def look(self) -> dict:
         """The files as they are now (``files_state``), with every file but a
@@ -292,7 +298,7 @@ class SessionTests:
                       if since.get(p) != self.now.get(p) and (not code or _COUNTED.search(p)))
 
     def changed(self) -> list[str]:
-        """The files that changed since the task started, whoever changed them."""
+        """The files that changed since ``begin``, whoever changed them."""
         return [] if self.start is None else self.moved(self.start)
 
     def old_failures_note(self) -> str:
