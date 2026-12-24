@@ -34,8 +34,9 @@ from . import cut_writes
 from .execution import _test_key, denied_test
 from .. import project_checks
 from .. import run_baseline as _run_baseline
+from ..hooks import Objections
 from ..session_tests import is_code
-from ..run_end import FINISHED, Facts, RunEnd, decide, no_run_order, order_after
+from ..run_end import FINISHED, Facts, RunEnd, Said, changed_after_failing, decide, no_run_order, order_after, reason
 from .constants import (
     _ACTION_VERBS, _IMPERATIVE_LEADS, _IMPERATIVE_ONLY_VERBS, _MAX_NOCALL_ESCALATIONS, _MAX_TOOL_REPAIRS,
     _NON_FILE_SUFFIXES, _STATEMENT_LINKS, _STATEMENT_PARTICIPLES, _STATEMENT_PREDICATES,
@@ -1200,6 +1201,8 @@ class _LoopMixin:
         self._files_at_task_start = {f["path"]: f["writes"]
                                      for f in self._written_files(keep_gone=True)}
         self._refused_tests = {}
+        self._review_partial = ""          # what the newest review did not read
+        self._hook_objections = Objections(self.cwd)
         self._session_tests.reset()
 
     @in_payers_environment
@@ -3354,7 +3357,7 @@ class _LoopMixin:
 
     def _settle_end(self, text: str, st) -> str:
         """Decide how the run ended (``run_end.decide``), once, and return *text*
-        with the notes that say so. A second call returns *text* as it is."""
+        with the notes that say so and what is still open. A second call returns *text* as it is."""
         if self._run_end is None:
             self._run_end = decide(self._run_facts(st))
             self._last_run_ok = self._run_end.ok
@@ -3362,7 +3365,8 @@ class _LoopMixin:
             if notes and not self._run_end.ok:
                 self._emit("info", text=notes.strip())
                 self._audit.notice("run_end", notes.strip())
-            text += notes
+            left = [self._review_partial, *self._hook_objections.still_open()]
+            text += notes + "".join(f"\n\n[{line}]" for line in left if line)
         return text
 
     def goal_met(self) -> None:
@@ -3379,7 +3383,8 @@ class _LoopMixin:
         old = self._run_end or RunEnd(FINISHED, Facts())
         if self._user_stopped:
             return response
-        self._run_end = decide(Facts(red=old.facts.red or (said,)) if tests else Facts(broke_off=said))
+        red = Said(said, tests=[said], old=False, stale=False)
+        self._run_end = decide(Facts(red=old.facts.red or (red,)) if tests else Facts(broke_off=said))
         self._last_run_ok = self._run_end.ok
         if old.notes():
             response = response.replace(old.notes(), "")
@@ -3398,51 +3403,55 @@ class _LoopMixin:
             and not (denied_test(name, key, self.cwd) and (changed or st.possible_write)))
         for run in tests.open_reds():
             said, tested = run.label(), run.names or run.failing
-            if tested and tested <= tests.failed_before and any(map(is_code, changed)):
+            old = bool(tested and tested <= tests.failed_before and any(map(is_code, changed)))
+            stale = bool(tests.moved(run.ended))
+            if old:
                 said += " (was already failing before this task)"
-            if tests.moved(run.ended):
+            if stale:
                 said += (", last seen failing in an earlier run" if run.ended is None
                          else ", last seen failing before the last change")
                 said += f"; not run again: {run.why}" if run.why else ""
             elif attempts := getattr(st, "fix_attempts", 0):
                 said += f", after {attempts} attempt{'s' if attempts != 1 else ''} to fix it"
-            red.append(said)
+            red.append(Said(said, tests=sorted(run.names) or [run.label()], old=old, stale=stale))
         passed = tests.passes()
         return Facts(self._broke_off, self._user_stopped, ", ".join(denied),
                      tuple(dict.fromkeys(red)),
-                     ", ".join(sorted(tests.deleted() - set(self.created_and_deleted_files()))),
+                     tuple(sorted(tests.deleted() - set(self.created_and_deleted_files()))),
                      cut_short(tests.last_run),
                      getattr(st, "change_owed", False) and self._change_still_owed(
                          self._last_user_request or "", st),
-                     passed, "" if passed else self._why_not_tested(changed))
+                     passed, "" if passed else self._why_not_tested(changed),
+                     tuple(f for f in tests.weakened() if (self.cwd / f).is_file()))
 
     def _why_not_tested(self, changed: list[str]) -> str:
         """Why the tests are not known to pass, "" when none of the *changed* files
         is code or the session's check passed and is no test run."""
         tests = self._session_tests
         if not any(map(is_code, changed)):
-            return ""
+            known = self._verify_unproven or (reason("order", self._no_run_order) if self._no_run_order
+                                              else reason("checks") if self._checks_refused else "")
+            return known if self._last_verify_state == "inconclusive" else ""
         if self._no_run_order:
-            return f'your task says "{self._no_run_order}"'
+            return reason("order", self._no_run_order)
         last = tests.last_run[0] if tests.last_run else ""
         if not last and self._last_verify_state == "passed" and not self._verify_unproven:
             return ""
         if not last and (self._root_agent()._refused_tests or any(
                 denied_test(name, key, self.cwd) for name, key, _r in self._denied_unconfirmed)):
-            return "running tests was not allowed"
+            return reason("denied")
         if not last and self._checks_refused:
-            return "running the project's checks was not allowed"
+            return reason("checks")
         if last and not tests.whole:
-            return "the folder is too large to see whether a file changed since the last test run"
+            return reason("large")
         later = tests.moved(tests.last_began, code=True) if last == "passed" else []
         if later == ["?"]:
-            return "it is not known whether a file changed since the last test run began"
+            return reason("unknown change")
         return (self._verify_unproven or self._tests_not_begun
-                or ("the result of the last test run could not be read" if last == "unknown" else "")
-                or (f"{', '.join(later[:3])} changed after the last test run began" if later else "")
-                or (f"no test found for {', '.join(tests.uncovered[:3])}" if tests.uncovered else "")
-                or (f"the last test run is not known to cover {', '.join(tests.unproven[:3])}" if last else "")
-                or "no test ran after the last change")
+                or (reason("unread") if last == "unknown" else "")
+                or (reason("changed", *later) if later else "")
+                or (reason("uncovered", *tests.uncovered) if tests.uncovered else "")
+                or (reason("partial", *tests.unproven) if last else "") or reason("late"))
 
     def _repeat_test_run(self, run, interactive: bool) -> None:
         """Run the test run *run* again as the tool call it was, through the gate of
@@ -3562,8 +3571,8 @@ class _LoopMixin:
         if tests.uncovered:
             parts.append("no test found for: " + ", ".join(tests.uncovered))
         for rel, removed in tests.weakened().items():
-            shown = "; ".join(removed[:3])
-            parts.append(f"{rel} was weakened after it failed: {shown}")
+            gone = "" if (self.cwd / rel).is_file() else f"{rel} failed and is no longer there"
+            parts.append(f"{gone or changed_after_failing([rel])}: {'; '.join(removed[:3])}")
         return parts
 
     def untested_files(self) -> list[str]:
@@ -3711,6 +3720,7 @@ class _LoopMixin:
             self._emit("info", text=warning)
             self._audit.notice("review_failed", warning)
         partial = self._reviewer.partial_warning(result)
+        self._review_partial = partial
         if partial:
             print_warning(partial)
             self._emit("info", text=partial)
@@ -3778,10 +3788,11 @@ class _LoopMixin:
             return self._finish_answer(response, interactive, st)
         code, output = outcome
         self._verify_unproven = ""
-        tests = self._note_check_run(cmd, outcome, began)
         # Whether the command STARTED is carried on the outcome, never inferred
         # from the exit code.
         did_not_start = _verify.launch_failed(outcome)
+        inconclusive = _verify.is_inconclusive(cmd, code, did_not_start)
+        tests = not inconclusive and self._note_check_run(cmd, outcome, began)
 
         if code == 0:
             # Passing is not terminal: anything written after this point is
@@ -3801,7 +3812,8 @@ class _LoopMixin:
                 print_success(f"Verification passed: `{label}` exited 0.")
             return None
 
-        if _verify.is_inconclusive(cmd, code, did_not_start):
+        if inconclusive:
+            self._verify_unproven = reason("command" if did_not_start else "none")
             # Not a pass and not a fixable failure: the check either could not
             # start or collected nothing, so settle instead of retrying, state
             # that nothing was verified, and record the third state.
@@ -3913,7 +3925,7 @@ class _LoopMixin:
             self._last_test_run = {"state": "failed", "detail": why}
             self._last_test_run_at = time.time()
             self._session_tests.record("run_shell", {"command": label}, self._last_test_run, "")
-        self._verify_unproven = f"`{label}` exited 0, but {said}"
+        self._verify_unproven = why if isinstance(why, Said) else reason("proved nothing", f"`{label}` exited 0, but {said}")
         self._checked_untested |= self._unverified_writes
         self._unverified_writes.clear()
         self._emit("info", text=f"verification: {self._verify_unproven}")

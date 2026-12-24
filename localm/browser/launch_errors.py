@@ -29,6 +29,10 @@ SYSTEM_MISSING = "system_missing"
 MISSING_LIBRARIES = "missing_libraries"
 OTHER = "other"
 
+UNCHECKED_ADDRESSES = (
+    "The browser was not started, because LocaLM could not check the addresses it "
+    "connects to. Restart LocaLM and try again. If it happens again, please report it.")
+
 #: Box-drawing characters playwright draws its banner with.
 _BOX = "╔╗╚╝║═"
 
