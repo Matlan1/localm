@@ -45,7 +45,7 @@ for (const agree of [true, false]) {
     doc.getElementById("update-apply").click();
     await flush();
     const body = doc.getElementById("modal-body");
-    assert.match(body.textContent, /chat \(pid 9\)/, "the dialog names the processes");
+    assert.match(body.textContent, /^The update to 0\.3\.5 restarts or ends these programs of LocaLM: chat \(pid 9\)\.$/, "the dialog names the processes");
     const status = doc.getElementById("update-status").textContent;
     assert.doesNotMatch(status, /Update failed/, "naming processes is not a failure");
     assert.equal(calls.length, 1, "nothing is sent again before the confirm");
@@ -119,7 +119,7 @@ for (const agree of [true, false]) {
     await flush();
     assert.equal(bodies.length, 1);
     const body = doc.getElementById("modal-body");
-    assert.match(body.textContent, /chat \(pid 9\)/, "the dialog names the processes");
+    assert.match(body.textContent, /^The update to 0\.3\.5 restarts or ends these programs of LocaLM: chat \(pid 9\)\.$/, "the dialog names the processes");
     assert.doesNotMatch(doc.getElementById("update-version-status").textContent, /Update failed/);
     const button = agree ? body.querySelector(".btn-danger")
       : [...body.querySelectorAll("button")].find((b) => !b.classList.contains("btn-danger"));

@@ -272,6 +272,35 @@ def test_every_line_of_progress_is_one_the_installer_prints():
     assert not unused, f"no line begins with: {unused}"
 
 
+#: What the routes say to a request the page never sends.
+RAW_ROUTES = ("The request body ", "paths must be ", "version must be ", "sha256 must be ", "allow_unverified needs ")
+
+
+def test_every_message_of_the_update_routes_has_the_words_of_the_page():
+    raw, seen = [], 0
+    for route in ast.walk(ast.parse((ROOT / "localm/inference/routes/admin.py").read_text(encoding="utf-8"))):
+        if not (isinstance(route, (ast.FunctionDef, ast.AsyncFunctionDef))
+                and re.search(r"^update_|integrity|_hand_over|_apply_", route.name)):
+            continue
+        for node in ast.walk(route):
+            found = node.args[1:2] if isinstance(node, ast.Call) and ast.unparse(node.func) == "HTTPException" else []
+            if isinstance(node, ast.Dict):
+                found = [v for k, v in zip(node.keys, node.values, strict=True) if isinstance(k, ast.Constant) and k.value == "error"]
+            for value in found:
+                for part in value.values if isinstance(value, ast.BoolOp) else [value]:
+                    said = text_of(part, "0.3.6")
+                    if not said or said.startswith(RAW_ROUTES):
+                        continue
+                    seen += 1
+                    left = swapped(said)
+                    for _, words in sorted(UPDATES, key=lambda entry: -len(entry[0])):
+                        left = words.sub("", left)
+                    if re.search(r"[a-z]{3}", left):
+                        raw.append(f"{node.lineno}: {left}")
+    assert seen > 12
+    assert not raw, f"write these in static/app/remedies.js under updates: {raw}"
+
+
 #: What only a caller of the API gets, not the page.
 RAW_UPDATES = ("no version given", "bad asset id", "refusing to install an unverified build without its sha256")
 

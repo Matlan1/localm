@@ -2765,7 +2765,7 @@ function _overlayAfterUpdate(d, before) {
 // The server names the other processes of LocaLM an update restarts or ends; the same
 // request again is the agreement to that.
 async function _agreeToProcesses(d, out) {
-  const ok = await confirmDangerAsync(t("settings.update.processesTitle"), d.error || "",
+  const ok = await confirmDangerAsync(t("settings.update.processesTitle"), updateText(d.error),
     t("settings.update.processesConfirm"));
   if (!ok && out) out.textContent = t("settings.update.notInstalled");
   return ok;

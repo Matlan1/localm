@@ -16,7 +16,7 @@ const LANGS = { en: {}, de: catalog("de"), es: catalog("es"), fr: catalog("fr") 
 const ALL = { owner: true, settings: true, models: true, plugins: true };
 const NONE = { owner: false, settings: false, models: false, plugins: false };
 const COMMAND = /localm (?:[a-z]+-)?(?:setup|pull|add|config|plugin|rerank|list|set|llama|embeddings)\b|pip install|(?:^|\s)--[a-z]/;
-const SAMPLE = { backend: "cuda", tag: "latest", plugin: "voice", spec: "owner/repo:file.gguf", name: "my model",
+const SAMPLE = { version: "0.3.8", backend: "cuda", tag: "latest", plugin: "voice", spec: "owner/repo:file.gguf", name: "my model",
   type: "embedding", any: "x", count: "12", key: "net_mode", rest: "Send the clip as WAV" };
 
 async function page(lang = "en", may = ALL, network_bind = false) {
@@ -156,6 +156,11 @@ for (const lang of Object.keys(LANGS)) {
       + "the native runtime could not be restored nor put back: [WinError 5] x; the backup is kept at D:\\a b\\backup");
     const half = [p.t("why.backHalf"), p.t("why.backNeither")].map((s) => s.replace(/\.$/, ""));
     assert.equal(said, `${half[0]}: ${half[1]}: [WinError 5] x. ${p.t("why.backKept", { folder: "D:\\a b\\backup" })}`);
+    // The route's own sentence stands in front of the reason.
+    const route = "The rollback failed partway, so the install may be half-restored. The backup was kept for manual recovery. Details: ";
+    assert.equal(p.updateText(`${route}the rollback did not finish, so the install may be half-restored: x; the backup is kept at D:\\a b\\backup`),
+      `${half[0]}: x. ${p.t("why.backKept", { folder: "D:\\a b\\backup" })}`);
+    assert.equal(p.updateText(`${route}OSError: [Errno 28] x`), `${p.t("why.backHalfHelp")}: OSError: [Errno 28] x`);
   });
 }
 

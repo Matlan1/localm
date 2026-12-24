@@ -30,6 +30,7 @@ export const REMEDIES = {
     "key": "[a-z][a-z0-9_]*",
     "why": "[^\\n]{0,300}?",
     "rest": "[^\\n]{1,300}?",
+    "version": "\\d[\\w.+!-]*",
     "path": "[^\\n]{1,300}?",
     "folder": "[^\\n]{1,300}?(?=\\.(?:\\s|$)|;|$)"
   },
@@ -572,7 +573,7 @@ export const REMEDIES = {
     { "to": "why.updNotNewer", "says": [
       "refusing to 'update' to {any}: not newer than the installed {any}: anti-rollback blocked a downgrade or a replayed old build"] },
     { "to": "why.updNoServer", "says": [
-      "the updater is not configured: set bugreport_upload_url (or update_url) to enable it",
+      "The updater is not configured", "the updater is not configured: set bugreport_upload_url (or update_url) to enable it",
       "the updater is not configured: no update endpoint",
       "no proxy endpoint is configured: set the upload/update URL in config"] },
     { "to": "why.srvError", "says": [
@@ -595,7 +596,8 @@ export const REMEDIES = {
     { "to": "why.updNoRelease", "says": [
       "there is no release {any}"] },
     { "to": "why.updNoFile", "says": [
-      "the release has no build attached"] },
+      "the release has no build attached",
+      "This release has no downloadable build attached"] },
     { "to": "why.updPlainHttp", "says": [
       "refusing a non-HTTPS update download: the update endpoint must be https",
       "the update download tried to downgrade to http"] },
@@ -625,7 +627,28 @@ export const REMEDIES = {
       "the native runtime could not be restored, so nothing was rolled back"] },
     { "to": "why.backInUse", "says": [
       "the native llama.cpp runtime is in use, so nothing was rolled back"] },
+    { "to": "why.needsOwner", "says": [
+      "Ending the other processes of localm for an update requires an owner (admin) key",
+      "Installing a chosen version requires an owner (admin) key: it can replace the running code with an earlier version",
+      "Repairing the install requires an owner (admin) key: it reinstalls localm's packages and native runtime",
+      "Rolling the install back to the previous build requires an owner (admin) key: it replaces the running code with an earlier version, which can put back a fixed defect",
+      "{any} requires an owner (admin) key: it changes which of localm's files count as the release's"] },
+    { "to": "why.keepNotSaved", "says": [
+      "Your changes could not be recorded; the log says why"] },
+    { "to": "why.versionNotIn", "says": [
+      "{version} could not be installed"] },
+    { "to": "why.procEnd", "says": [
+      "The update to {version} restarts or ends these processes of localm"] },
+    { "to": "why.procThen", "says": [
+      "A server restarts into the new version by itself, and its helpers end with it and start again (crash watchdog, KoboldCpp, ComfyUI); a chat or a command ends; an MCP server is started again by its client. The same request again restarts or ends them and updates"] },
+    { "to": "why.procAgain", "says": [
+      "pid {count}), restarts"] },
+    { "to": "why.procWithServer", "says": [
+      "pid {count}), ends with its server, which starts it again"] },
+    { "to": "why.backHalfHelp", "says": [
+      "The rollback failed partway, so the install may be half-restored. The backup was kept for manual recovery. Details"] },
     { "to": "why.backHalf", "says": [
+      "The rollback failed partway, so the install may be half-restored. The backup was kept for manual recovery. Details: the rollback did not finish, so the install may be half-restored",
       "the rollback did not finish, so the install may be half-restored"] },
     { "to": "why.backKept", "says": [
       "; the backup is kept at {folder}"] },
