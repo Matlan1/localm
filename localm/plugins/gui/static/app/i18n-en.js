@@ -4894,7 +4894,7 @@ export const I18N_EN = {
   "why.keysDiffer": "The saved keys that check updates do not belong to the keys built into LocaLM.",
   "why.keysUnread": "The keys that check updates could not be read or saved.",
   "why.keysRestore": "Put that file back, or install LocaLM again.",
-  "why.sigBad": "Nothing was installed: the signature of the update does not verify.",
+  "why.sigBad": "The signature of the update is wrong, so nothing was installed.",
   "why.sigNone": "The release has no signature, so nothing shows who built it.",
   "why.sigUnchecked": "The signature could not be checked, because the package cryptography is not installed.",
   "why.sigMaybe": "It may be signed with an unknown or retired key, or it was altered after it was signed.",

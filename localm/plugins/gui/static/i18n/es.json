@@ -4493,7 +4493,7 @@
   "why.keysDiffer": "Las claves guardadas que comprueban las actualizaciones no corresponden a las integradas en LocaLM.",
   "why.keysUnread": "No se pudieron leer o guardar las claves que comprueban las actualizaciones.",
   "why.keysRestore": "Restaura ese archivo o vuelve a instalar LocaLM.",
-  "why.sigBad": "No se instaló nada: la firma de la actualización no supera la comprobación.",
+  "why.sigBad": "La firma de la actualización no es correcta, así que no se instaló nada.",
   "why.sigNone": "La versión no tiene firma, así que nada muestra quién la creó.",
   "why.sigUnchecked": "No se pudo comprobar la firma porque el paquete cryptography no está instalado.",
   "why.sigMaybe": "Puede estar firmada con una clave desconocida o retirada, o haberse alterado después de firmarla.",

@@ -4493,7 +4493,7 @@
   "why.keysDiffer": "Die gespeicherten Schlüssel, die Updates prüfen, gehören nicht zu den in LocaLM eingebauten.",
   "why.keysUnread": "Die Schlüssel, die Updates prüfen, konnten nicht gelesen oder gespeichert werden.",
   "why.keysRestore": "Legen Sie diese Datei zurück oder installieren Sie LocaLM neu.",
-  "why.sigBad": "Es wurde nichts installiert: Die Signatur des Updates hält der Prüfung nicht stand.",
+  "why.sigBad": "Die Signatur des Updates stimmt nicht, deshalb wurde nichts installiert.",
   "why.sigNone": "Das Release hat keine Signatur, also zeigt nichts, wer es gebaut hat.",
   "why.sigUnchecked": "Die Signatur konnte nicht geprüft werden, weil das Paket cryptography nicht installiert ist.",
   "why.sigMaybe": "Es ist vielleicht mit einem unbekannten oder abgelösten Schlüssel signiert oder wurde nach dem Signieren verändert.",

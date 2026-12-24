@@ -4493,7 +4493,7 @@
   "why.keysDiffer": "Les clés enregistrées qui vérifient les mises à jour ne correspondent pas à celles intégrées à LocaLM.",
   "why.keysUnread": "Les clés qui vérifient les mises à jour n'ont pas pu être lues ou enregistrées.",
   "why.keysRestore": "Remettez ce fichier en place ou réinstallez LocaLM.",
-  "why.sigBad": "Rien n'a été installé : la signature de la mise à jour ne passe pas la vérification.",
+  "why.sigBad": "La signature de la mise à jour n'est pas correcte ; rien n'a donc été installé.",
   "why.sigNone": "La version n'a pas de signature ; rien ne montre donc qui l'a créée.",
   "why.sigUnchecked": "La signature n'a pas pu être vérifiée, car le paquet cryptography n'est pas installé.",
   "why.sigMaybe": "Elle est peut-être signée avec une clé inconnue ou retirée, ou a été modifiée après sa signature.",
