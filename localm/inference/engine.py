@@ -392,7 +392,8 @@ def create_backend(
         backend.context_set_by_user = (n_ctx is not None or saved_ctx
                                        or config_key_stored("ctx_reserve"))
         if window < (n_ctx or cfg["n_ctx"]):
-            backend.ctx_held_from = cfg["n_ctx"]
+            backend.context_note = (f"context {cfg['n_ctx']} held to the {window} "
+                                    "the model was trained for")
         return backend
 
     raise ValueError(
@@ -707,11 +708,10 @@ class Engine:
         integrity_warning = unchecked_load_warning(self.model_path, self.display_name)
         if integrity_warning:
             console.print(f"[yellow]Warning: {escape(integrity_warning)}[/yellow]")
-        saved = getattr(self._backend, "ctx_held_from", None)
-        if saved:
-            held = f"context {saved} held to the {self._backend.n_ctx} the model was trained for"
-            logger.info("%s: %s", self.display_name, held)
-            console.print(f"[dim]  {held}[/dim]")
+        note = getattr(self._backend, "context_note", "")
+        if note:
+            logger.info("%s: %s", self.display_name, note)
+            console.print(f"[dim]  {note}[/dim]")
         self._attach_registered_adapters()
         for path, scale in getattr(self._backend, "adapters", None) or ():
             console.print(f"[dim]  with LoRA adapter {escape(Path(path).name)} "

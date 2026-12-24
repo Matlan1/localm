@@ -52,9 +52,9 @@ def test_a_load_uses_the_saved_size_up_to_the_trained_one(home, model):
     _save(n_ctx=65536)
 
     held = engine.create_backend(small)
-    assert (held.n_ctx, held.ctx_held_from) == (8192, 65536)
+    assert held.n_ctx == 8192 and held.context_note.startswith("context 65536 held to the 8192 ")
     whole = engine.create_backend(large)
-    assert whole.n_ctx == 65536 and not hasattr(whole, "ctx_held_from")
+    assert whole.n_ctx == 65536 and not whole.context_note
     assert cfg.load_config()["n_ctx"] == 65536, "the setting itself stays"
 
 
@@ -63,7 +63,7 @@ def test_a_size_given_for_one_run_and_the_shipped_one_stay_as_they_are(home, mod
     assert engine.create_backend(tiny).n_ctx == cfg.DEFAULT_CONFIG["n_ctx"]
     _save(n_ctx=65536)
     given = engine.create_backend(tiny, n_ctx=16384)
-    assert given.n_ctx == 16384 and not hasattr(given, "ctx_held_from")
+    assert given.n_ctx == 16384 and not given.context_note
 
 
 def test_the_load_says_that_it_held_the_size(home, model, monkeypatch, capsys, caplog):
