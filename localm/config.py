@@ -2577,6 +2577,12 @@ def _load_registry_now() -> dict:
     return reg
 
 
+def registry_unreadable() -> bool:
+    """True when registry.json exists but neither it nor its backup can be read,
+    which ``load_registry`` returns as an empty registry."""
+    return _read_json_state(REGISTRY_FILE, {})[1] == READ_UNREADABLE
+
+
 def peek_registry() -> dict:
     """The registry as ``load_registry`` returns it, read without creating the
     data dir or the models dir and without writing anything, so an entry may have

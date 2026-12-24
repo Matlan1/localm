@@ -4343,8 +4343,7 @@ const _SCAN_LINES = {
   "runtime-broken": { buttons: ["repair"], after: "settings.diagnostics.scanThenAgain" },
 };
 
-// The buttons. `right` is the one of the caller's rights (`may`) it needs. A `run` that
-// resolves to true was carried out.
+// The buttons. `right` is the one of the caller's rights (`may`) it needs.
 const _SCAN_BUTTONS = {
   remove: { label: "models.remove.confirmLabel", right: "remove",
     run: (names, button) => openRemoveWindow(names, button) },
@@ -4356,6 +4355,10 @@ const _SCAN_BUTTONS = {
   repair: { label: "loadNotice.action.repairRuntime", right: "runtime",
     run: () => window.installRuntimeFromElsewhere() },
 };
+
+// The buttons whose action is still running, by label key and models. A row drawn anew
+// meanwhile has them disabled.
+const _scanBusy = new Set();
 
 // What the server says was done to a model since the scan (`page.done`).
 const _SCAN_DONE = { removed: "settings.diagnostics.scanRemoved", kept: "settings.diagnostics.scanKept" };
@@ -4387,12 +4390,15 @@ function scanLineParts(page, may) {
     for (const b of buttons) {
       const button = label(el("button", "btn-secondary", t(b.label)), t(b.label));
       button.type = "button";
+      const key = button.dataset.key = JSON.stringify([b.label, names]);
       button.onclick = async () => {
-        if (button.dataset.busy) return;
-        button.dataset.busy = "1";
-        const carriedOut = await b.run(names, button) === true;
-        delete button.dataset.busy;
-        if (!carriedOut) return;
+        if (_scanBusy.has(key)) return;
+        _scanBusy.add(key);
+        try {
+          await b.run(names, button);
+        } finally {
+          _scanBusy.delete(key);
+        }
         await refreshDiagnosticsCard();
         const done = [...document.querySelectorAll("[data-done]")].find((n) => n.dataset.done === names[0]);
         if (done && document.activeElement === document.body) done.focus();
@@ -4446,7 +4452,7 @@ function renderDoctorCheck(check, may) {
   // Its class gives a line the sign `localm doctor` prints for it (style.css). A check
   // with one line has its result in the pill alone.
   const sign = (f) => " doctor-line-" + (f.info ? "info" : f.status);
-  const words = (f) => (f.page ? f.page.text || f.text : f.note ? `${f.text} (${f.note})` : f.text);
+  const words = (f) => (f.page ? f.page.text : f.note ? `${f.text} (${f.note})` : f.text);
   if (check.summary) {
     box.appendChild(el("div", "sub" + (lead && findings.length > 1 ? sign(lead) : ""),
       lead && lead.page ? words(lead) : check.summary));
@@ -4456,7 +4462,11 @@ function renderDoctorCheck(check, may) {
     if (f !== lead) {
       box.appendChild(el("div", "doctor-check-hint" + sign(f), words(f)));
     }
-    if (f.page) box.append(...scanLineParts(f.page, may));
+    if (f.page) {
+      box.append(...scanLineParts(f.page, may));
+      // Tells the fold-out of this line apart from the others, in every language.
+      if (box.lastChild.tagName === "DETAILS") box.lastChild.dataset.line = f.text;
+    }
     else for (const h of f.hints || []) box.appendChild(el("div", "doctor-check-hint", h));
   }
   return box;
@@ -4561,16 +4571,15 @@ function renderDoctorPart(part, body) {
   const shown = JSON.stringify([document.documentElement.lang, body.may, rows]);
   if (list.dataset.shown !== shown) {
     list.dataset.shown = shown;
-    const title = (box) => box.firstChild.getAttribute("aria-label") || box.firstChild.textContent;
-    const open = [...list.querySelectorAll("details[open]")].map(title);
+    const open = [...list.querySelectorAll("details[open]")].map((box) => box.dataset.line);
     list.replaceChildren(el("div", "sub doctor-earlier", t("settings.diagnostics.scanEarlier")),
       ...rows.map((c) => renderDoctorCheck(c, body.may)));
-    for (const box of list.querySelectorAll("details")) box.open = open.includes(title(box));
+    for (const box of list.querySelectorAll("details")) box.open = open.includes(box.dataset.line);
   }
   // A scan that runs or could not be made leaves the result of the one before it.
   list.firstChild.hidden = !(part === _DOCTOR_PARTS.scan && report && (report.checks || []).length
     && (body.running || report.verdict === "error"));
-  for (const b of list.querySelectorAll(".doctor-scan-actions button")) b.disabled = !!body.running;
+  for (const b of list.querySelectorAll(".doctor-scan-actions button")) b.disabled = !!body.running || _scanBusy.has(b.dataset.key);
 }
 
 // The half whose run was last seen in flight.
@@ -4613,7 +4622,7 @@ export async function pollDiagnostics() {
     for (;;) {
       await new Promise((res) => setTimeout(res, 1000));
       const r = await fetch("/api/doctor", { headers: authHeaders() });
-      if (!r.ok) return;
+      if (!r.ok) throw new Error(r.statusText);
       const body = await r.json();
       renderDoctorReport(body);
       if (!_doctorIsRunning(body)) return;

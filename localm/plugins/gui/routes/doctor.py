@@ -43,10 +43,11 @@ import json
 import time
 from dataclasses import replace
 from pathlib import Path
+from typing import Any, Optional
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 
-from localm import diagnostics, scopes
+from localm import config, diagnostics, scopes
 from localm.config import load_registry
 from localm.debuglog import logger
 from localm.model_manager import _entry_path, model_scan
@@ -120,43 +121,66 @@ def _after_scan(report: diagnostics.DiagnosticsReport, before) -> diagnostics.Di
     return report
 
 
-def _outcome(page: dict, registry: dict) -> str:
-    """What was done since the scan with the model a line is about (``Finding.page``):
-    ``removed``, ``kept`` (its findings were acknowledged) or ""."""
-    entries = [registry[n] for n in page["names"] if n in registry]
-    if not entries:
-        return "removed"
-    try:
-        for entry in entries if page.get("kind") in ("problem", "check") else ():
-            path = _entry_path(entry)
-            if path and (model_scan.integrity_summary(entry, Path(path)) or {}).get("acknowledged"):
-                return "kept"
-    except Exception:  # noqa: BLE001 - the line then keeps its buttons, and Keep names the reason.
-        logger.debug("could not read the integrity record of %s", page["names"], exc_info=True)
-    return ""
+def _since_the_scan(model: dict, registry: dict) -> tuple[list, bool]:
+    """The names now of the *model* a line is about (``Finding.page``), none once it is off the
+    list, and whether its findings were acknowledged. It is the same model under another name
+    (the entry keeps its ID), and another entry of its file is it while that has a problem."""
+    names = []
+    kept = False
+    for name, entry in sorted(registry.items()):
+        path = _entry_path(entry)
+        same = isinstance(entry, dict) and entry.get("id") in model["ids"]
+        if not same and path != model["path"]:
+            continue
+        try:
+            summary = model_scan.integrity_summary(entry, Path(path)) if path else None
+        except Exception:  # noqa: BLE001 - the line then keeps its buttons, and Keep names the reason.
+            logger.debug("could not read the integrity record of %s", name, exc_info=True)
+            summary = None
+        if same or model_scan.problem_state(summary):
+            names.append(name)
+            kept = kept or bool((summary or {}).get("acknowledged"))
+    return names, kept
 
 
-def _for_page(report: dict, names: bool) -> dict:
-    """*report* with the lines of the model scan as the page shows them: no command, what was
-    done to a model since, and with *names* False no list of model names."""
-    registry = load_registry()
+def _page_of(line: dict, registry: Optional[dict], lists: bool) -> dict:
+    """What the page shows for the *line* of a model scan: its ``Finding.page`` with the names a
+    model has now and what was done to it since (``done``: ``removed``, ``kept`` or ""; not
+    known without a *registry*). Without *lists* its lists of names are left out."""
+    page: dict[str, Any] = {k: v for k, v in line["page"].items() if k != "model"}
+    page["text"] = page.get("text") or line["text"]
+    if page["kind"] == diagnostics.SCAN_FAILED:
+        page["text"] = model_scan.without_commands(page["text"])
+    if model := line["page"].get("model"):
+        now, kept = _since_the_scan(model, registry) if registry is not None else (model["names"], False)
+        page["names"] = now or model["names"]
+        page["text"] = f"model {', '.join(page['names'])}: {page['text']}"
+        page["done"] = "removed" if not now else "kept" if kept and page["kind"] in ("problem", "check") else ""
+    if not lists:
+        page["box"] = [{"text": entry["text"]} for entry in page.get("box") or [] if entry.get("text")]
+    return page
+
+
+def _for_page(report: dict, lists: bool) -> dict:
+    """*report* with the lines of the model scan as the page shows them (``_page_of``)."""
+    registry: Optional[dict] = load_registry()
+    if not registry and config.registry_unreadable():
+        registry = None
     checks = []
     for check in report["checks"]:
         if check["key"] == diagnostics.MODEL_SCAN_KEY:
-            lines = []
-            for line in check["findings"]:
-                if page := line.get("page"):
-                    page = map_strings(page, model_scan.without_commands)
-                    if page.get("names"):
-                        page["done"] = _outcome(line["page"], registry)
-                    page["text"] = page.get("text") or model_scan.without_commands(line["text"])
-                    if not names:
-                        page["box"] = [{"text": b["text"]} for b in page.get("box") or [] if b.get("text")]
-                        line = {**line, "text": page["text"], "note": ""}
-                lines.append({**line, "page": page} if page else line)
+            lines = [{**line, "page": _page_of(line, registry, lists)} if line.get("page") else line
+                     for line in check["findings"]]
+            if not lists:
+                lines = [{**line, "text": line["page"]["text"], "note": ""} if line.get("page") else line for line in lines]
+                lead = next((line["text"] for line in lines if line["status"] == check["status"]), check["summary"])
+                check = {**check, "summary": lead}
             check = {**check, "findings": lines}
         checks.append(check)
-    return {**report, "checks": checks}
+    out = {**report, "checks": checks}
+    if report.get("error"):
+        out["error"] = model_scan.without_commands(report["error"])
+    return out
 
 
 def register(app: FastAPI, ctx) -> None:

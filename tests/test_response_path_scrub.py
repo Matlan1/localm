@@ -373,7 +373,7 @@ def test_doctor_model_scan_report_strings(home, tmp_path):
     check = d.CheckResult(key=d.MODEL_SCAN_KEY, label=d.MODEL_SCAN_LABEL,
                           status=d.WARN, summary="could not check",
                           findings=(d.Finding(d.WARN, f"unreadable: {leaked}", page={
-                              "kind": "incomplete", "names": ["tiny"], "box": [{"text": leaked, "names": ["tiny"]}]}),))
+                              "kind": "models", "text": f"unreadable: {leaked}", "box": [{"text": leaked, "names": ["tiny"]}]}),))
     app = _gui_app(tmp_path)
     app.state.model_scan_run = {"job_id": None, "started_at": 1.0,
                                 "finished_at": 2.0, "progress": None,

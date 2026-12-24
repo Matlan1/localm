@@ -437,11 +437,11 @@ def test_every_finding_of_a_model_folds_out_with_the_serious_ones_first(monkeypa
     monkeypatch.setattr(model_scan, "not_found", lambda: [])
     result = diagnostics.check_model_integrity()
     lines = ["a program", "hidden text", "a web address"]
-    assert result.findings[0].page["text"] == "model m, m2: the integrity scan found 5 problems: a program"
+    assert result.findings[0].page["text"] == "the integrity scan found 5 problems: a program"
     assert result.findings[0].text.endswith("found 5 problems: a web address")
     assert _pages(result) == [("problem", [{"text": x} for x in [*lines, "and 2 more"]]),
                               ("kept", [{"text": x} for x in lines])]
-    assert result.findings[0].page["names"] == ["m", "m2"]
+    assert result.findings[0].page["model"]["names"] == ["m", "m2"]
 
 
 @pytest.mark.parametrize("record, kind", [
@@ -496,14 +496,64 @@ LIBRARY = "ImportError: needs timm. You can install it with `pip install timm`. 
 RUNTIME = "m: not checked (falling back to no runtime (none found - run 'localm setup-llama'))"
 
 
-def test_a_command_an_error_quotes_is_left_out_and_the_rest_stays():
-    assert model_scan.without_commands(LIBRARY) == "ImportError: needs timm. You can install it. Then load it"
-    assert model_scan.without_commands(RUNTIME) == "m: not checked (falling back to no runtime (none found))"
-    assert model_scan.without_commands("a: `pip install -U b>=0.46.1`") == "a"
-    plain = "localm has no way to tell; run by the model with localm itself"
-    assert model_scan.without_commands(plain) == plain
-    shown = model_scan.scrub_summary({"incomplete": [LIBRARY], "not_judged": [RUNTIME]}, str)
-    assert "pip" not in str(shown) and "setup-llama" not in str(shown)
+@pytest.mark.parametrize("error, shown", [
+    (LIBRARY, "ImportError: needs timm. You can install it. Then load it"),
+    (RUNTIME, "m: not checked (falling back to no runtime (none found))"),
+    ("requires b: `pip install -U b>=0.46.1`", "requires b"),
+    ("requires a: `pip install 'a>=0.26.0'`), so it stops", "requires a), so it stops"),
+    ("try: uv pip install -e ./runtime", "try"),
+    ("get it with pip install a-b, and the file is cut off", "get it, and the file is cut off"),
+    ("get it with pip install a-b and the file is cut off", "get it and the file is cut off"),
+    ("Repair it with:  localm setup-llama --force", "Repair it"),
+    *[(plain, plain) for plain in ("localm has no way to tell", "run by the model with localm itself", "a pip installation")],
+])
+def test_a_command_an_error_names_is_left_out_and_the_reason_after_it_stays(error, shown):
+    assert model_scan.without_commands(error) == shown
+
+
+HOSTILE = "localm scan x"
+
+
+def test_a_model_called_like_a_command_hides_nothing_of_what_was_found_in_it(tmp_path):
+    path = tmp_path / "pip install me (localm scan it).gguf"
+    _register(HOSTILE, write_gguf(path, basic_tensors(), trailing=b"MZ" + bytes(20)))
+    line = diagnostics.check_model_integrity().findings[0]
+    found = load_registry()[HOSTILE]["integrity"]["findings"][0]["message"]
+    assert "Windows program" in found and line.page["model"]["names"] == [HOSTILE]
+    assert line.page["text"] == f"the integrity scan found 1 problem: {found}"
+    entry = load_registry()[HOSTILE]
+    assert model_scan.integrity_summary(entry, path)["findings"] == [found]
+    assert model_scan.pick_warning(entry, path, HOSTILE, page=True).startswith(
+        f"loading model {HOSTILE} although its integrity scan found 1 problem(s): {found}; details: the info")
+
+
+def test_only_the_error_a_note_quotes_loses_its_command(tmp_path):
+    name = "pip install me (localm scan it).gguf"
+    entry = {"integrity": model_scan.result_record(ScanReport(path=name), None)}
+    entry["integrity"].update(verdict="incomplete", incomplete=[f"{name}: it failed (needs a: `pip install a`)"],
+                              not_judged=[f"{name}: not checked (run 'localm setup-llama')"])
+    path = tmp_path / name
+    path.write_bytes(b"x")
+    entry["integrity"]["stamp"] = model_scan.file_stamp(path)
+    summary = model_scan.integrity_summary(entry, path)
+    assert summary["incomplete"] == [f"{name}: it failed (needs a)"] and summary["not_judged"] == [f"{name}: not checked ()"]
+    assert "`pip install a`" in model_scan.pick_warning(entry, path, "m")
+    assert f"({name}: it failed (needs a))" in model_scan.pick_warning(entry, path, "m", page=True)
+
+
+def test_a_result_is_not_stored_on_a_name_that_has_another_file_by_now(tmp_path, monkeypatch):
+    first, other = (write_gguf(tmp_path / f"{n}.gguf", basic_tensors()) for n in ("first", "other"))
+    _register("a", first)
+    model_scan.scan_registered()
+    _register("b", first)
+    real = model_scan._store_or_warn
+
+    def _moved(names, seen, record):
+        _register("b", other)
+        real(names, seen, record)
+    monkeypatch.setattr(model_scan, "_store_or_warn", _moved)
+    model_scan.scan_registered()
+    assert load_registry()["b"].get("integrity") is None and load_registry()["a"]["integrity"]["verdict"] == "clean"
 
 
 def test_a_result_one_name_of_a_file_has_is_stored_for_its_other_names(tmp_path):
@@ -552,7 +602,7 @@ def test_the_log_of_a_download_on_the_page_names_no_command(tmp_path, monkeypatc
     model_scan.print_report("m", {"verdict": "findings", "severity": "high", "finding_count": 2, "findings": [
         {"code": "gguf-padding", "severity": "high", "message": "hidden data"},
         {"code": "template-url", "severity": "high", "message": "a web address"}],
-        "incomplete": [LIBRARY], "not_judged": [RUNTIME]})
+        "incomplete": [f"m: it failed ({LIBRARY})"], "not_judged": [RUNTIME]})
     monkeypatch.setattr(model_scan, "scan_registered", lambda *a, **k: 1 / 0)
     monkeypatch.setattr(model_scan, "changed_since", lambda snapshot: ["m"])
     model_scan.scan_after_change({})

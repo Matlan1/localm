@@ -101,9 +101,10 @@ class Finding:
     # symbol rather than the green tick.
     info: bool = False
     # What the page shows in place of ``note`` and ``hints``, whose commands belong to a
-    # terminal: ``kind`` (a key of ``_SCAN_LINES`` in settings.js), ``names`` (the registered
-    # names of the file its buttons act on), ``text`` (in place of the line's own) and ``box``,
-    # what folds out: ``[{"text": ..., "names": [...]}, ...]``, either key may be missing.
+    # terminal: ``kind`` (a key of ``_SCAN_LINES`` in settings.js), ``text`` (in place of the
+    # line's own) and ``box``, what folds out: ``[{"text": ..., "names": [...]}, ...]``, either
+    # key may be missing. A line on one model has ``model`` as well: the ``names``, ``ids`` and
+    # ``path`` it had in the registry at the scan; its ``text`` follows "model NAMES: ".
     page: dict = field(default_factory=dict)
 
     def as_dict(self) -> dict:
@@ -1027,8 +1028,10 @@ def check_model_integrity(on_progress: Optional[Callable] = None) -> CheckResult
     when a caller asks for it (``localm doctor --scan-models``, the GUI's
     "Run model scan")."""
     try:
+        from localm.config import load_registry
         from localm.model_manager import model_scan
         rows = model_scan.scan_registered(use_stored=True, on_progress=on_progress)
+        registry = load_registry()
         uncovered = model_scan.not_covered()
         missing = model_scan.not_found()
     except Exception as e:  # noqa: BLE001 - a check must not fail the run; surface why.
@@ -1046,36 +1049,33 @@ def check_model_integrity(on_progress: Optional[Callable] = None) -> CheckResult
         label = ", ".join(names)
         verdict = rec.get("verdict")
         count = rec.get("finding_count", 1)
+        model = {"names": list(names), "path": str(path),
+                 "ids": [e["id"] for n in names if isinstance(e := registry.get(n), dict) and e.get("id")]}
         found = [f.get("message", "") for f in
                  sorted(rec.get("findings") or [], key=lambda f: f.get("severity") != "high")]
         whole = found + ([f"and {count - len(found)} more"] if count > len(found) else [])
         if verdict == "findings" and rec.get("acknowledged"):
-            kept.append(Finding(
-                OK, f"model {label}: {_count(count, 'integrity finding')} kept as "
-                    f"{'it is' if count == 1 else 'they are'} (acknowledged {rec['acknowledged']})",
-                note=f"localm scan {names[0]} shows them", info=True, page=_page("kept", names, whole)))
+            text = (f"{_count(count, 'integrity finding')} kept as {'it is' if count == 1 else 'they are'} "
+                    f"(acknowledged {rec['acknowledged']})")
+            kept.append(Finding(OK, f"model {label}: {text}", note=f"localm scan {names[0]} shows them", info=True,
+                                page=_page("kept", model, text, whole)))
         elif verdict == "findings":
             first = (rec.get("findings") or [{}])[0].get("message", "")
-            page = {**_page("problem", names, whole if len(whole) > 1 else []),
-                    "text": f"model {label}: the integrity scan found {_count(count, 'problem')}: {(found or [''])[0]}"}
-            hints = (f"details and what to do: localm scan {names[0]}; keep it as it "
-                     f"is: localm scan {names[0]} --keep-anyway",)
-            if rec.get("severity") == "medium":
-                warned.append(Finding(
-                    WARN, f"model {label}: the integrity scan found {_count(count, 'thing')} "
-                          f"to check: {first}", hints=hints,
-                    page={**page, "kind": "check", "text": ""}))
-            else:
-                failed.append(Finding(
-                    FAIL, f"model {label}: the integrity scan found "
-                          f"{_count(count, 'problem')}: {first}", hints=hints, page=page))
+            medium = rec.get("severity") == "medium"
+            text = f"the integrity scan found {_count(count, 'thing') + ' to check' if medium else _count(count, 'problem')}: "
+            line = Finding(WARN if medium else FAIL, f"model {label}: {text}{first}", hints=(f"details and what to do: localm scan {names[0]}; keep it as it "
+                     f"is: localm scan {names[0]} --keep-anyway",),
+                page=_page("check" if medium else "problem", model, text + (found or [""])[0],
+                           whole if len(whole) > 1 else []))
+            (warned if medium else failed).append(line)
         elif verdict == "incomplete":
             whole = [_without_name(names, path, note) for note in rec.get("incomplete") or []]
-            why = _why_incomplete(whole)
+            text = "the integrity scan could not check everything: "
+            shown = [model_scan.without_quoted_commands(note) for note in whole]
+            why = _why_incomplete(shown)
             warned.append(Finding(
-                WARN, f"model {label}: the integrity scan could not check everything: {why}",
-                hints=(f"details: localm scan {names[0]}",),
-                page=_page("incomplete", names, whole if why != "; ".join(whole) else [])))
+                WARN, f"model {label}: {text}{_why_incomplete(whole)}", hints=(f"details: localm scan {names[0]}",),
+                page=_page("incomplete", model, text + why, shown if why != "; ".join(shown) else [])))
         else:
             ok += 1
             if verdict == "partial":
@@ -1101,9 +1101,9 @@ def check_model_integrity(on_progress: Optional[Callable] = None) -> CheckResult
     return _result(MODEL_SCAN_KEY, MODEL_SCAN_LABEL, findings)
 
 
-def _page(kind: str, names: list, lines: list) -> dict:
-    """``Finding.page`` of a line on one model with the registered *names*; *lines* fold out."""
-    return {"kind": kind, "names": list(names), "box": [{"text": line} for line in lines]}
+def _page(kind: str, model: dict, text: str, lines: list) -> dict:
+    """``Finding.page`` of the line *text* on one *model*; *lines* fold out."""
+    return {"kind": kind, "model": model, "text": text, "box": [{"text": line} for line in lines]}
 
 
 def _page_names(kind: str, text: str, models: list) -> dict:
@@ -1179,7 +1179,7 @@ def _without_last_parentheses(text: str) -> str:
 def _skipped_checks(names: list, path, rec: dict) -> dict:
     """The ``skipped`` codes of the partly checked model *rec*, each with the reason, which
     leaves out the model's own name and what the line on that check says already."""
-    from localm.model_manager import template_lint as codes
+    from localm.model_manager import model_scan, template_lint as codes
     from localm.model_manager.unread_tensors import CANNOT_TELL
     notes = rec.get("not_judged") or []
     out: dict = {}
@@ -1188,6 +1188,7 @@ def _skipped_checks(names: list, path, rec: dict) -> dict:
         note = _without_name(names, path, note).removesuffix(f"; {CANNOT_TELL}")
         for own in (*names, getattr(path, "name", "")):
             note = note.removeprefix(f"{own} is ").removeprefix(f"{own} ") if own else note
+        note = model_scan.without_quoted_commands(note)
         out[code] = f"{out[code]}; {note}" if out.get(code) else note
     return out
 

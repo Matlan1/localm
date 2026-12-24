@@ -411,7 +411,7 @@ test("the hints of the line on top stand under it when another line came first",
 // --------------------------------------------------------------------------- //
 
 const MAY = { remove: true, keep: true, runtime: true };
-const line = (status, text, page, extra = {}) => ({ status, text, hints: ["details: localm scan bad"], page, ...extra });
+const line = (status, text, page, extra = {}) => ({ status, text, hints: ["details: localm scan bad"], page: { text, ...page }, ...extra });
 const PROBLEM = line("fail", "model bad: found 2 problems: a program", { kind: "problem", names: ["bad", "alias"],
   box: [{ text: "a program" }, { text: "hidden text" }] });
 const scanned = (findings, over = {}) => body({ model_scan: scanPart({ job_id: "j1", may: MAY, report: {
@@ -616,25 +616,41 @@ test("a second click while the first is being answered does nothing", async () =
   const s = withServer({ integrity: FOUND });
   const keep = buttons(s.win)[1];
   let asked = 0;
-  s.win.keepModelAsItIs = async () => { asked += 1; await later(30); return false; };
+  s.win.keepModelAsItIs = async () => { asked += 1; await later(30); };
   keep.onclick();
-  s.win.renderDoctorReport(scanned([PROBLEM]));
-  keep.onclick();
+  // Another line changes meanwhile, so all lines are drawn anew.
+  s.win.renderDoctorReport(scanned([PROBLEM, line("warn", "new", { kind: "missing" })]));
+  assert.notEqual(buttons(s.win)[1], keep);
+  assert.deepEqual(buttons(s.win).map((b) => b.disabled), [false, true, false]);
+  buttons(s.win)[1].onclick();
   await later(60);
-  keep.onclick();
+  assert.deepEqual(buttons(s.win).map((b) => b.disabled), [false, false]);
+  buttons(s.win)[1].onclick();
   assert.equal(asked, 2);
 });
 
-test("the buttons can be used again when the server cannot be reached during a scan", async () => {
-  let asked = 0;
-  const { window: win } = loadAppWithPages({ fetchImpl: async (url) => {
-    if (String(url) !== "/api/doctor") return { ok: true, status: 200, json: async () => ({}) };
-    if (++asked > 1) throw new Error("gone");
-    return { ok: true, status: 200, json: async () => scanned([PROBLEM], { running: true }) };
-  } });
-  await win.refreshDiagnosticsCard();
-  assert.ok(buttons(win).length === 2 && buttons(win).every((b) => b.disabled));
-  await later(1200);
-  assert.match(scanStatusText(win), /Lost contact/);
-  assert.ok(buttons(win).every((b) => !b.disabled));
+test("the buttons can be used again when the server cannot be reached or answers an error during a scan", async () => {
+  for (const fail of [() => { throw new Error("gone"); }, () => ({ ok: false, status: 500, json: async () => ({}) })]) {
+    let asked = 0;
+    const { window: win } = loadAppWithPages({ fetchImpl: async (url) => {
+      if (String(url) !== "/api/doctor") return { ok: true, status: 200, json: async () => ({}) };
+      if (++asked > 1) return fail();
+      return { ok: true, status: 200, json: async () => scanned([PROBLEM], { running: true }) };
+    } });
+    await win.refreshDiagnosticsCard();
+    assert.ok(buttons(win).length === 2 && buttons(win).every((b) => b.disabled));
+    await later(1200);
+    assert.match(scanStatusText(win), /Lost contact/);
+    assert.ok(buttons(win).every((b) => !b.disabled));
+  }
+});
+
+test("only the box that was open is open again, also when another one has the same title", () => {
+  const win = load();
+  const box = [{ names: ["a", "b"] }];
+  const report = () => [PROBLEM, line("warn", "no runtime", { kind: "runtime-missing", box }), line("ok", "in part", { kind: "models", box })];
+  win.renderDoctorReport(scanned(report()));
+  boxes(win)[2].open = true;
+  win.renderDoctorReport(scanned([...report(), line("ok", "another line", { kind: "models" })]));
+  assert.deepEqual(boxes(win).map((b) => b.open), [false, false, true]);
 });

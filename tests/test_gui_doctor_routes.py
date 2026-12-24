@@ -420,7 +420,7 @@ def test_the_model_scan_job_line(status, line):
 def _made_scan(text="a problem"):
     return d.build_report([d.CheckResult(
         key=d.MODEL_SCAN_KEY, label=d.MODEL_SCAN_LABEL, status=d.FAIL, summary=text,
-        findings=(d.Finding(d.FAIL, text, page={"kind": "problem", "names": ["m"], "box": []}),))])
+        findings=(d.Finding(d.FAIL, text, page={"kind": "problem", "box": []}),))])
 
 
 def _could_not_scan():
@@ -463,61 +463,103 @@ def test_a_first_scan_that_fails_has_no_checks_to_show(app, stub_run):
             "verdict": d.ERROR, "checks": [], "error": "could not scan (why)"}
 
 
-def _scan_line(**page):
-    text = f"model {page['names'][0]}: x"
-    return d.build_report([d.CheckResult(key=d.MODEL_SCAN_KEY, label=d.MODEL_SCAN_LABEL, status=d.FAIL, summary=text,
-                                         findings=(d.Finding(d.FAIL, text, page=page),))]).as_dict()
+def _show(client, app, report, key=None):
+    app.state.model_scan_run["report"] = report.as_dict()
+    got = client.get("/api/doctor", headers={"Authorization": f"Bearer {key}"} if key else {})
+    assert got.status_code == 200, got.text
+    return got.json()["model_scan"]["report"]
 
 
-def test_the_report_says_what_was_done_to_a_model_since_the_scan(app, tmp_path):
-    from localm.model_manager import model_scan
+def _planted(tmp_path, *names, file="m.gguf"):
     from tests.test_gguf_integrity_scan import _register, basic_tensors, write_gguf
-    path = write_gguf(tmp_path / "m.gguf", basic_tensors(), trailing=b"MZ" + bytes(20))
-    _register("m", path)
-    model_scan.scan_registered()
+    path = write_gguf(tmp_path / file, basic_tensors(), trailing=b"MZ" + bytes(20))
+    for name in names:
+        _register(name, path)
+    return d.build_report([d.check_model_integrity()])
 
-    def _done(kind="problem", *names):
-        app.state.model_scan_run["report"] = _scan_line(kind=kind, names=list(names or ("m",)), box=[])
-        report = client.get("/api/doctor").json()["model_scan"]["report"]
-        return report["checks"][0]["findings"][0]["page"]["done"]
+
+def test_the_line_follows_its_model_and_says_what_was_done_to_it(app, tmp_path):
+    from localm.config import update_registry
+    report = _planted(tmp_path, "m")
+
+    def _line():
+        page = _show(client, app, report)["checks"][0]["findings"][0]["page"]
+        assert "model" not in page
+        return page["names"], page["done"], page["text"].split(":")[0]
     with TestClient(app) as client:
-        assert [_done(), _done("incomplete"), _done("problem", "gone", "m")] == ["", "", ""]
-        assert client.post("/api/models/integrity/keep", json={"model": "m"}).status_code == 200
-        assert [_done(), _done("check"), _done("kept"), _done("problem", "gone")] == ["kept", "kept", "", "removed"]
+        assert _line() == (["m"], "", "model m")
+        assert client.post("/api/models/rename", json={"model": "m", "new_name": "now"}).status_code == 200
+        assert _line() == (["now"], "", "model now")
+        assert client.post("/api/models/integrity/keep", json={"model": "now"}).status_code == 200
+        assert _line() == (["now"], "kept", "model now")
+        # Another entry of the file, its scanned one gone.
+        update_registry(lambda reg: (reg.update(other={**reg["now"], "id": "another"}), reg.pop("now"), None)[2])
+        assert _line() == (["other"], "kept", "model other")
+        update_registry(lambda reg: reg.clear())
+        assert _line() == (["m"], "removed", "model m")
+        # The same path with a file in which nothing is found is another model.
+        _planted(tmp_path, "m")
+        update_registry(lambda reg: reg["m"].update(integrity={**reg["m"]["integrity"], "verdict": "clean", "findings": []}))
+        assert _line() == (["m"], "removed", "model m")
+
+
+def test_a_line_on_two_names_of_a_file_offers_only_the_ones_left(app, tmp_path):
+    from localm.config import update_registry
+    report = _planted(tmp_path, "one", "two")
+    with TestClient(app) as client:
+        update_registry(lambda reg: (reg.pop("one"), None)[1])
+        page = _show(client, app, report)["checks"][0]["findings"][0]["page"]
+    assert page["names"] == ["two"] and page["done"] == "" and page["text"].startswith("model two: the integrity")
+
+
+def test_with_an_unreadable_model_list_no_model_is_called_removed(app, home, tmp_path):
+    report = _planted(tmp_path, "m")
+    for file in home.glob("registry.json*"):
+        file.write_text("{broken", encoding="utf-8")
+    with TestClient(app) as client:
+        page = _show(client, app, report)["checks"][0]["findings"][0]["page"]
+    assert page["names"] == ["m"] and page["done"] == ""
+
+
+def test_a_model_called_like_a_command_keeps_its_line_and_its_buttons(app, tmp_path):
+    report = _planted(tmp_path, "localm scan x", file="pip install me.gguf")
+    with TestClient(app) as client:
+        page = _show(client, app, report)["checks"][0]["findings"][0]["page"]
+    assert page["names"] == ["localm scan x"]
+    assert page["text"].startswith("model localm scan x: the integrity scan found 1 problem: ") and "Windows program" in page["text"]
 
 
 def test_a_scan_that_was_stopped_shows_the_scan_before_and_says_so(app):
-    before = _scan_line(kind="problem", names=["m"], box=[])
-    app.state.model_scan_run.update(job_id="j2", report=before)
+    app.state.model_scan_run.update(job_id="j2")
     with TestClient(app) as client:
-        shown = client.get("/api/doctor").json()["model_scan"]["report"]
+        shown = _show(client, app, _made_scan())
         app.state.model_scan_run.update(report=None)
         first = client.get("/api/doctor").json()["model_scan"]["report"]
     assert shown["verdict"] == d.ERROR and shown["error"] == "it was stopped before it was finished"
-    assert shown["checks"][0]["summary"] == "model m: x" and first["checks"] == []
+    assert shown["checks"][0]["summary"] == "a problem" and first["checks"] == []
 
 
-def test_neither_half_of_the_card_shows_a_command_an_error_quotes(app):
-    note = "needs timm: `pip install timm`"
-    report = _scan_line(kind="incomplete", names=["m"], box=[{"text": note}])
-    report["checks"][0]["findings"][0]["text"] = note
-    app.state.model_scan_run["report"] = report
-    app.state.diagnostics_run["report"] = report
+def test_the_reason_of_a_failed_scan_names_no_command(app):
+    said = "no runtime (none found - run 'localm setup-llama')"
+    failed = d.build_report([d.CheckResult(key=d.MODEL_SCAN_KEY, label="x", status=d.WARN, summary="x", findings=(
+        d.Finding(d.WARN, "could not scan", note=said, page={"kind": d.SCAN_FAILED, "text": f"could not scan ({said})"}),))])
     with TestClient(app) as client:
-        body = client.get("/api/doctor").json()
-    for view in (body, body["model_scan"]):
-        page = view["report"]["checks"][0]["findings"][0]["page"]
-        assert page["text"] == "needs timm" and page["box"] == [{"text": "needs timm"}]
+        alone = _show(client, app, d.DiagnosticsReport(verdict=d.ERROR, error=said))
+        with_the_checks = _show(client, app, failed)
+    assert alone["error"] == "no runtime (none found)"
+    assert with_the_checks["checks"][0]["findings"][0]["page"]["text"] == "could not scan (no runtime (none found))"
 
 
-def test_who_may_not_list_models_gets_no_list_of_them_from_either_half(app, home):
+def test_who_may_not_list_models_gets_no_list_of_them_from_either_half(app, home, monkeypatch):
     from localm import auth
+    from localm.model_manager import model_scan
+    monkeypatch.setattr(model_scan, "not_found", lambda: ["hidden-one", "b", "c", "e"])
+    monkeypatch.setattr(model_scan, "not_covered", lambda: ["hidden-two", "b", "c", "e"])
+    report = d.build_report([d.check_model_integrity()])
+    assert "hidden-one" in report.checks[0].summary
     key = auth.create_key("k", ["config:read"], allow_privileged=True)["key"]
-    page = {"kind": "missing", "text": "9 models were not found.", "names": ["m"], "box": [{"names": ["hidden-one"]}]}
-    report = _scan_line(**page)
-    report["checks"][0]["findings"][0].update(text="9 models were not found: hidden-one", note="hidden-one")
-    app.state.model_scan_run["report"] = report
-    app.state.diagnostics_run["report"] = report
+    app.state.diagnostics_run["report"] = report.as_dict()
     with TestClient(app) as client:
-        got = client.get("/api/doctor", headers={"Authorization": f"Bearer {key}"})
-    assert got.status_code == 200 and "9 models were not found." in got.text and "hidden-one" not in got.text
+        _show(client, app, report, key)
+        got = client.get("/api/doctor", headers={"Authorization": f"Bearer {key}"}).text
+    assert got.count("4 models were not checked, because the files were not found.") >= 2 and "hidden-" not in got

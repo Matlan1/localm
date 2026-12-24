@@ -1165,33 +1165,32 @@ function integrityBadgeFor(m, always) {
 }
 
 /** Show what the last scan of the model *name* found, ask whether to keep it as it is, and
- *  keep it on a yes. Resolves to true when it is kept. */
+ *  keep it on a yes. */
 export async function keepModelAsItIs(name) {
   try {
     const now = await fetch(`/v1/models/${encodeURIComponent(name)}`, { headers: authHeaders() });
     const model = await now.json().catch(() => ({}));
-    if (!now.ok) { toast(model.detail || t("models.detail.lookupFailed"), true); return false; }
+    if (!now.ok) { toast(model.detail || t("models.detail.lookupFailed"), true); return; }
     const d = integrityDescribe({ name, integrity: model.integrity });
     if (!d || (d.state !== "unsafe" && d.state !== "check")) {
       toast(t("models.integrity.nothingToKeep", { name }), true);
-      return false;
+      return;
     }
     if (!await confirmDangerAsync(t("models.integrity.keepTitle", { name }),
       [d.lines.join("\n"), t("models.integrity.keepMessage"), t(d.state === "unsafe"
         ? "settings.diagnostics.scanAdviceProblem" : "settings.diagnostics.scanAdviceCheck")].join("\n\n"),
-      t("models.integrity.keepConfirm"))) return false;
+      t("models.integrity.keepConfirm"))) return;
     const r = await fetch("/api/models/integrity/keep", {
       method: "POST", headers: authHeaders(), body: JSON.stringify({ model: name }),
     });
     const data = await r.json().catch(() => ({}));
-    if (!r.ok) { toast(data.detail || t("models.integrity.keepFailed"), true); return false; }
+    if (!r.ok) { toast(data.detail || t("models.integrity.keepFailed"), true); return; }
   } catch (e) {
     toast(e.message, true);
-    return false;
+    return;
   }
   toast(t("models.integrity.keptToast", { name }));
   refreshModelsPage();
-  return true;
 }
 window.keepModelAsItIs = keepModelAsItIs;
 
