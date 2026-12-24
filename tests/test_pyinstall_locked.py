@@ -242,6 +242,12 @@ def test_parse_export_leaves_out_an_entry_nothing_here_would_install():
     assert [e.name for e in pyinstall.parse_export(text)] == ["six"]
 
 
+def test_parse_export_refuses_a_version_without_a_hash_for_another_system_too():
+    elsewhere = "linux" if sys.platform == "win32" else "win32"
+    with pytest.raises(ValueError, match="not a hashed exact pin"):
+        pyinstall.parse_export(f"six==1.16.0 ; sys_platform == '{elsewhere}'\n")
+
+
 @pytest.mark.parametrize("marker", ["sys_platform == '{here}'", "no_such_name == '1'", "sys_platform ==", ""])
 def test_parse_export_still_refuses_an_unpinned_entry_that_applies_or_cannot_be_ruled_out(marker):
     marker = marker.format(here=sys.platform)
