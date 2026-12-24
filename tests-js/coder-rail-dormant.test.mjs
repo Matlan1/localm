@@ -111,7 +111,7 @@ test("rail: a session whose folder is gone is shown but not offered", async () =
   assert.equal(posts.length, 0);
 });
 
-test("rail: the privacy note is the server's text and shows on a NON-empty list", async () => {
+test("rail: the privacy note is in the language of the page and shows on a NON-empty list", async () => {
   const { window } = boot();
   await settle();
   await window.refreshDormant();
