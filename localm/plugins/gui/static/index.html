@@ -463,7 +463,7 @@
           <div class="sub" data-i18n="models.pull.intro">From HuggingFace (owner/repo[:file.gguf]) or an https URL, or add one already on disk - paste a folder/file path, or use Browse to pick a folder.</div>
           <div class="row">
             <select id="pull-shortcut" style="max-width:min(200px,100%)" data-i18n-title="models.pull.shortcutTitle" title="Curated small models - picks a known-good quant and fills in the fields below. The list shows even with network access set to Off; the download itself needs network access or the model-downloads allowance.">
-              <option value="" data-i18n="models.pull.shortcutPlaceholder">Recommended small models…</option>
+              <option value="" data-i18n="models.pull.shortcutPlaceholder">Recommended models…</option>
             </select>
             <input type="text" id="pull-spec" data-i18n-placeholder="models.pull.specPlaceholder" placeholder="owner/repo:file.gguf  ·  https://…  ·  a local folder or .gguf path" spellcheck="false">
             <input type="text" id="pull-name" data-i18n-placeholder="models.pull.namePlaceholder" placeholder="name (optional)" spellcheck="false" style="max-width:min(180px,100%)">
@@ -472,7 +472,7 @@
             </select>
             <input type="text" id="pull-sha256" data-i18n-placeholder="models.pull.sha256Placeholder" placeholder="sha256 (optional)" spellcheck="false" maxlength="64" style="max-width:min(180px,100%)" data-i18n-title="models.pull.sha256Title" title="Expected SHA256. Verified against the downloaded (or local) file; refused on a mismatch. Not supported for a full HuggingFace repo or a local folder - both are many files with no single digest.">
             <select id="pull-store" style="max-width:min(180px,100%)" data-i18n-title="models.pull.storeTitle" title="Only applies to a local folder/file path - a HuggingFace or URL download always lands in the models folder of this instance's data folder, and a CivitAI download goes into your ComfyUI's model folders when a ComfyUI is set up, otherwise into that models folder.">
-              <option value="" data-i18n="models.pull.store.registerInPlace">Leave the file where it is</option>
+              <option value="" data-i18n="models.pull.store.registerInPlace">Leave it in place</option>
               <option value="copy" data-i18n="models.pull.store.copy">Copy into the models folder</option>
               <option value="move" data-i18n="models.pull.store.move">Move into the models folder</option>
             </select>
@@ -497,7 +497,7 @@
           <div class="row" id="models-scan-row" style="margin-top:8px">
             <span class="ic cat-ic cat-violet" data-icon="refresh"></span>
             <button class="btn-secondary" id="models-scan-btn" data-i18n="models.scan.button">Re-scan ComfyUI folder</button>
-            <span class="sub" data-i18n="models.scan.hint">Picks up new models from the ComfyUI folder already set in Settings - one click, no folder picker.</span>
+            <span class="sub" data-i18n="models.scan.hint">Adds new models from the ComfyUI folder that is set in Settings.</span>
           </div>
           <div id="scan-progress" class="dl-progress" style="display:none">
             <div class="dl-bar"><div class="dl-fill" id="scan-bar"></div></div>

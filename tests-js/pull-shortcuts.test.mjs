@@ -54,7 +54,7 @@ test("pull shortcuts: a 500 on the first fetch is retried on the next refresh", 
 
   await window.refreshModelsPage();
   await tick();
-  // +1 for the "Recommended small models…" placeholder option.
+  // +1 for the "Recommended models…" placeholder option.
   assert.equal(sel.options.length, SHORTCUTS_PAYLOAD.shortcuts.length + 1,
     "the retry populates the picker; the failed attempt left no partial options");
   assert.equal(sel.options[1].textContent, "llama3.2-1b (~0.7 GB)");

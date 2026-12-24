@@ -29,7 +29,7 @@ localm pull llama3.2-3b
 After a download in the terminal, `localm list` shows the full name, here `Llama-3.2-3B-Instruct-Q4_K_M`. `localm run`, `gui`,
 `serve` and the speed tests also take the short name. All other commands, the coding agent and other programs need the full one.
 
-On the **Models** page, choose one from **Recommended small models** in the **Add a model** card and press **Add**.
+On the **Models** page, choose one from **Recommended models** in the **Add a model** card and press **Add**.
 
 Any other model is named by where it comes from. This works in the terminal and in the text box of **Add a model**:
 
@@ -198,7 +198,7 @@ localm add PATH_TO_MODEL.gguf --store copy
 localm add PATH_TO_MODEL.gguf --store move
 ```
 
-On the page, choose **Copy into the models folder** or **Move into the models folder** in place of **Leave the file where it is**. The vision file next to a
+On the page, choose **Copy into the models folder** or **Move into the models folder** in place of **Leave it in place**. The vision file next to a
 model comes along.
 
 You can also put GGUF files and Hugging Face folders into the `models` folder yourself. LocaLM finds them at the next start or

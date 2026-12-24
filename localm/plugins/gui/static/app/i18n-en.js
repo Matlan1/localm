@@ -1991,7 +1991,7 @@ export const I18N_EN = {
   "models.pull.sha256Placeholder": "sha256 (optional)",
   "models.pull.sha256Title":
     "Expected SHA256. Verified against the downloaded (or local) file; refused on a mismatch. Not supported for a full HuggingFace repo or a local folder - both are many files with no single digest.",
-  "models.pull.shortcutPlaceholder": "Recommended small models…",
+  "models.pull.shortcutPlaceholder": "Recommended models…",
   "models.pull.shortcutTitle":
     "Curated small models - picks a known-good quant and fills in the fields below. The list shows even with network access set to Off; the download itself needs network access or the model-downloads allowance.",
   "models.pull.specNoDash":
@@ -2003,7 +2003,7 @@ export const I18N_EN = {
   "models.pull.starting": "starting…",
   "models.pull.store.copy": "Copy into the models folder",
   "models.pull.store.move": "Move into the models folder",
-  "models.pull.store.registerInPlace": "Leave the file where it is",
+  "models.pull.store.registerInPlace": "Leave it in place",
   "models.pull.storeTitle": "Only applies to a local folder/file path - a HuggingFace or URL download always lands in the models folder of this instance's data folder, and a CivitAI download goes into your ComfyUI's model folders when a ComfyUI is set up, otherwise into that models folder.",
   "models.pull.title": "Add a model",
   "models.pull.verifying": "verifying… {pct}%",
@@ -2097,7 +2097,7 @@ export const I18N_EN = {
   "models.scan.failedStatus": "failed - see message",
   "models.scan.folderNotFoundAt": "ComfyUI models folder not found at {path}.",
   "models.scan.hint":
-    "Picks up new models from the ComfyUI folder already set in Settings - one click, no folder picker.",
+    "Adds new models from the ComfyUI folder that is set in Settings.",
   "models.scan.noWorkdir": "No ComfyUI folder is set - choose it in Settings.",
   "models.scan.noneOtherReason":
     "Scan found no ComfyUI models. Check the ComfyUI setup in Settings.",
