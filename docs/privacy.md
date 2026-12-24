@@ -24,8 +24,8 @@ Models run on your computer. This is what LocaLM saves if you change nothing:
 | Images, music and video you generate | Until LocaLM stops. Save the ones you want to keep. |
 | Scheduled jobs, Knowledge, uploads, saved prompts | Yes, always |
 
-To keep your chats, set **Settings > Privacy & data > Session persistence** to **Keep a log** or **Keep everything**. To keep
-nothing from the coding agent either, set **Coder persistence override** to **Keep nothing**.
+To keep your chats, set **Settings > Privacy & data > What is kept** to **Keep a log** or **Keep everything**. To keep
+nothing from the coding agent either, set **What is kept from the coder** to **Keep nothing**.
 
 ### What leaves your computer
 

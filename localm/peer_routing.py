@@ -647,7 +647,7 @@ async def forward(route: PeerRoute, request, path: str, *,
             409, f"This localm records this conversation in {mode.value} mode, and "
             f"{e}, so it was not sent there. Clear the route for '{route.model}' "
             "to answer here, accept the route with that instance's owner key, or "
-            "change its Session persistence.") from e
+            "change \"What is kept\" in its settings.") from e
 
     if body is None:
         body = await request.body()

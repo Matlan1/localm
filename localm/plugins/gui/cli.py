@@ -473,9 +473,10 @@ def _running_session_modes(existing: dict) -> dict:
 # (surface, the key a server reports that surface's mode under, how a
 # conflict names that surface's own setting), for _chosen_mode_conflicts.
 _CHOSEN_MODE_SURFACES = (
-    ("server", "effective_mode", "Session persistence"),
-    ("chat", "effective_chat_mode", "chat persistence"),
-    ("coder", "effective_coder_mode", "coder persistence"),
+    ("server", "effective_mode", '"What is kept"'),
+    ("chat", "effective_chat_mode", '"What is kept from chats"'),
+    ("coder", "effective_coder_mode",
+     '"What is kept from the coder"'),
 )
 
 

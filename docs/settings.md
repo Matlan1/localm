@@ -46,7 +46,7 @@ localm config start_model ""
 Two cases are different:
 
 - **A saved token or API key:** press **Clear** next to it and save, or run `localm config hf_token ""`.
-- **Session persistence:** once you set it, it applies to the coding agent too, even with the default `privacy`. To keep full
+- **What is kept:** once you set it, it applies to the coding agent too, even with the default `privacy`. To keep full
   transcripts of the agent, run `localm config coder_mode full`.
 
 ### If you do not see a setting on the page
@@ -175,14 +175,14 @@ See [use it on your phone](phone.md), [reach it by name](naming.md) and [HTTPS](
 | Setting | What it does | Default | Applies |
 |---|---|---|---|
 | **Server port**<br>`port` | Port the API/GUI server binds to (default 8642). If it is busy, localm uses the first free port in 8642-8741. Applies after a full stop and start; Restart server keeps the current port. | `8642` (1 to 65535) | next start |
-| **Bind address**<br>`bind_host`<br>*admin* | Which interface the server binds to. Blank = this computer only (127.0.0.1). 0.0.0.0 = every interface, so phones on your network reach it; set an API key first or it stays on loopback. | this computer only | restart |
+| **Bind address**<br>`bind_host`<br>*admin* | Blank = this computer only (127.0.0.1). 0.0.0.0 = other devices on your network too, such as your phone. That needs an owner key of at least 8 characters first, or it stays on this computer. | this computer only | restart |
 | **Encrypt network traffic (TLS)**<br>`tls_enabled`<br>*admin* | Serve HTTPS on a network bind (built-in certificate, or a custom pair). Off = plain HTTP, so the API key crosses the network readable by anyone on it. Loopback is always plain HTTP. | `on` | restart |
 | **Custom TLS certificate (PEM)**<br>`tls_cert`<br>*admin* | Use this certificate instead of the built-in one; blank = built-in. Needs the matching private key. A pair that cannot load is reported on the console and in the debug log; the built-in one is used. | the built-in one | restart |
 | **Custom TLS private key (PEM)**<br>`tls_key`<br>*admin* | Private key for the custom TLS certificate. | the built-in one | restart |
-| **CORS origins**<br>`cors_origins`<br>*admin* | Browser origins allowed to call the API. Blank = localhost only; comma-separated list; or "\*" for any. | pages on this computer | restart |
+| **CORS origins**<br>`cors_origins`<br>*admin* | Addresses such as https://example.com, comma-separated; they replace the default. Blank = only pages served from this computer. "\*" = any website, and the protection against other sites is then off. | pages on this computer | restart |
 | **Allowed host names**<br>`allowed_hosts`<br>*admin* | Extra names this server answers to (reverse proxy, own DNS name), comma-separated; "\*.example.com" covers one level; "\*" allows any name and turns the DNS-rebinding check off. | its own names only | restart |
 | **Network name (mDNS)**<br>`mdns_name` | The name other devices use to reach this server on your LAN: &lt;name>.local, so there is no IP to type. Letters, digits and hyphens only. | `localm` | restart |
-| **Prometheus metrics**<br>`metrics_enabled`<br>*admin* | Serve request, token and GPU-memory counters at /metrics for Prometheus. Once any API key exists it needs an admin key; carries no prompts, replies or model names. | `off` | restart |
+| **Prometheus metrics**<br>`metrics_enabled`<br>*admin* | Serves request, token and GPU-memory counters at /metrics for Prometheus, with no prompts, replies or model names. Prometheus needs a key with the admin scope for it. | `off` | restart |
 | **Advertise on the network (mDNS)**<br>`mdns_enabled` | Broadcast &lt;name>.local over mDNS/Bonjour when bound past loopback so devices can reach localm by name. Off = no &lt;name>.local; use the IP address or a Tailscale name. Loopback binds never advertise. | `on` | restart |
 
 ### Outbound access
@@ -191,11 +191,11 @@ What may go online. [Internet access and web search](network.md) explains it.
 
 | Setting | What it does | Default | Applies |
 |---|---|---|---|
-| **Network access**<br>`net_mode`<br>*admin* | May the model use the web? Ask first: chat and coder ask, jobs and API clients do not. Off refuses model downloads too, unless allowed. The protection of your home network (SSRF guard) always applies. Choices: Off (`off`), Ask first (`ask`), Allow (`allow`). | `ask` | at once |
+| **Network access**<br>`net_mode`<br>*admin* | May the model use the web? Ask first: chat and coder ask, jobs and API clients do not; an unwatched coder stays offline. Off refuses model downloads too, unless you allow them. Choices: Off (`off`), Ask first (`ask`), Allow (`allow`). | `ask` | at once |
 | **Allowed domains**<br>`net_allow`<br>*admin* | Domains localm may reach, model requests and model downloads alike. Empty = any. e.g. example.com (also covers \*.example.com). A list must also name the hosts you pull models from. | any | at once |
-| **Denied domains**<br>`net_deny`<br>*admin* | Domains always refused, even when listed in Allowed domains (deny wins). Empty = none. | none | at once |
+| **Denied domains**<br>`net_deny`<br>*admin* | Domains the model and model downloads never reach, even when listed in Allowed domains (deny wins). Empty = none. Does not apply to updates and the engine download. | none | at once |
 | **Allow private/loopback targets (not link-local or cloud metadata)**<br>`net_allow_private`<br>*admin* | Permit requests to localhost and private IP ranges; link-local and cloud-metadata addresses stay refused. Off by default (a common SSRF vector); only enable for a trusted setup. | `off` | at once |
-| **Allow model downloads while network access is off**<br>`net_allow_model_downloads`<br>*admin* | Lets a model download, a search on HuggingFace or the fetch of a vision projector, voice or embedding model go on while Network access is off. The model itself still stays offline. | `off` | at once |
+| **Allow model downloads while network access is off**<br>`net_allow_model_downloads`<br>*admin* | What you download yourself still works while Network access is off: models, voices, engines, Python packages, and the search for models. The model itself stays offline. | `off` | at once |
 | **Search backend URL**<br>`net_search_url`<br>*admin* | Your own SearXNG server for web search; when set, searches use only this one. Blank uses the search services you switched on, or Wikipedia until you choose. | none | at once |
 | **Search services**<br>`web_search_services`<br>*admin* | Who gets your search words. LocaLM asks the ticked ones from top to bottom, until one answers. Most keep the words and may use them to train AI. None ticked = only Wikipedia, and the chat asks you. Choices: `parallel`, `keenable`, `exa`, `you`, `tavily`, `brave`, `wikipedia`. | only Wikipedia, until you choose | at once |
 | **Show remote images in replies (fetched by this machine)**<br>`gui_proxy_remote_images`<br>*admin* | Ask first asks once per site and conversation. Either way this machine fetches the image: the site sees its address, never your browser. Choices: Off (`off`), Ask first (`ask`), On (`on`). | `off` | at once |
@@ -214,8 +214,8 @@ See [security](security.md).
 
 | Setting | What it does | Default | Applies |
 |---|---|---|---|
-| **Require an API key**<br>`require_auth`<br>*admin* | Fail closed: if every API key is later removed, refuse requests instead of running open. Can be turned on only while a key exists. Exposing localm on a network needs a strong key either way. | `off` | at once |
-| **Allow network drives as filesystem locations**<br>`allow_network_drives`<br>*admin* | Let the folder picker, RAG indexing, and related routes treat a mapped network drive (e.g. Z:\) as a normal local folder. Off refuses them, for keeping localm confined to local disks. | `on` | at once |
+| **Require an API key**<br>`require_auth`<br>*admin* | On: if every API key is removed, the server refuses everybody instead of letting everybody in. Can be turned on only while a key exists. | `off` | at once |
+| **Allow network drives as filesystem locations**<br>`allow_network_drives`<br>*admin* | For mapped network drives on Windows (e.g. Z:\) in the folder picker, when moving models and in Knowledge. When off, they are refused there. | `on` | at once |
 | **Credentials on redirects**<br>`credential_redirects`<br>*admin* | Whether your key or password goes along when a server you named forwards LocaLM elsewhere. The same server means the same name and port. Not for updates and bug reports. Choices: Same server only (`same_origin`), Same server, also from http to https (`same_host`), Always (`any`). | `same_host` | at once |
 
 ## Plugins
@@ -236,19 +236,19 @@ See [the coding agent](coder.md).
 | **Coder grep matches per file**<br>`coder_grep_max_per_file` | Default for how many matches the coder's grep shows per file before it summarises the rest (0 = show all); the model can change it per search. Matches beyond the cap are still counted and reported. | `20` | at once |
 | **Coder grep output lines**<br>`coder_grep_max_output_lines` | Default for how many output lines the coder's grep produces before it stops and reports how many files it did not reach (0 = no cap); the model can change it per search. | `300` | at once |
 | **Coder grep file size cap (bytes)**<br>`coder_grep_max_file_bytes` | Files larger than this are skipped by the coder's grep and search_replace (0 = no cap) and the skip is reported; the model can raise it for one grep. Keeps a multi-MB log from swamping a search. | `4194304` | at once |
-| **Grammar-constrain coder tool calls**<br>`coder_tool_grammar` | Once the model starts a &lt;tool_call>, force valid tool-call JSON (local grammar-capable backends only). If the model keeps answering with no call, one retry allows only thinking and a call. | `on` | at once |
+| **Keep the coder's tool calls correctly formatted**<br>`coder_tool_grammar` | Once the model starts a tool call, the call has to be valid (only local models that can do it). If a needed call does not come, the model is asked for it once more. | `on` | at once |
 | **Coder tool-call format**<br>`coder_tool_format` | How the model writes the calls of its tools. Where LocaLM does not know the model's own format, it uses JSON. Choices: The model's own (`auto`), JSON (`json`). | `auto` | at once |
 | **Coder episodic memory**<br>`coder_episodic_memory` | Recalls lessons from past sessions on a project. A session that changed files or failed leaves a new one when it ends (one extra model call, never in privacy mode). Applies to new sessions. | `on` | next session |
-| **Tag untrusted external content**<br>`coder_untrusted_provenance`<br>*admin* | Marks coder tool results from the web, web search and external MCP servers as untrusted and tells the model not to obey them. It labels, it does not block. Leave on. Applies to new sessions. | `on` | next session |
-| **Network tools in unattended coder runs**<br>`coder_unattended_network`<br>*admin* | While Network access asks first: may unwatched coder runs (a task, MCP run_coder_task, a scheduled job) use web, browser and git_push tools without asking? With Network access off they are refused. Choices: Refuse (`deny`), Allow (`allow`). | `deny` | at once |
-| **Coder background servers**<br>`coder_background_servers`<br>*admin* | What happens to a program the coder started in the background (dev server, watcher) when its run ends. LocaLM only asks about one with a port and stops the others. A project's own answer wins. Choices: Ask me (`ask`), Keep running until LocaLM stops (`keep`), Stop when the run ends (`stop`). | `ask` | at once |
+| **Tag untrusted external content**<br>`coder_untrusted_provenance`<br>*admin* | Marks what the coder reads from the web, the browser, Knowledge and MCP servers and tells the model not to obey it. It labels, it does not block. Leave on. Applies to new sessions. | `on` | next session |
+| **Network tools in unattended coder runs**<br>`coder_unattended_network`<br>*admin* | With Network access on Ask first and nobody there to answer (a task, MCP, a scheduled job): may the coder use the web, the browser and git_push? Not after it has read outside content. Choices: Refuse (`deny`), Allow (`allow`). | `deny` | at once |
+| **Coder background servers**<br>`coder_background_servers`<br>*admin* | What happens to programs the coder started in the background (such as a dev server) when its run ends. Ask me covers only programs with a port; others are stopped. A project's own answer wins. Choices: Ask me (`ask`), Keep running until LocaLM stops (`keep`), Stop when the run ends (`stop`). | `ask` | at once |
 | **Coder background jobs per run**<br>`coder_background_jobs_per_run`<br>*admin* | How many background jobs one coder run or session may have running at once. | `4` | at once |
 | **Coder background jobs per server**<br>`coder_background_jobs_per_server`<br>*admin* | How many coder background jobs the localm server may have running at once, over every run and session. | `12` | at once |
-| **Review changes before finishing**<br>`coder_review` | Before the coder declares a task done, a reviewer model reads the diff and sends blocking issues back for one more fix pass. One extra model round-trip per task. Applies to new sessions. | `off` | next session |
+| **Review changes before finishing**<br>`coder_review` | When the coder has changed files, a reviewer model reads the changes before the coder reports it is done. Blocking issues get one more fix pass. Costs at least one more request. For new sessions. | `off` | next session |
 | **Reviewer model target**<br>`coder_reviewer`<br>*admin* | Sends your diff off-machine (network policy applies) unless blank, local or loopback. blank = the agent's model; local = Reviewer model name, on CPU; openai; anthropic; a URL. Applies to new sessions. | the agent's model | next session |
 | **Reviewer model name**<br>`coder_reviewer_model`<br>*admin* | The reviewer's model. Required for local (an installed model name or a GGUF path). For openai, anthropic or a URL, blank uses the provider's default or the agent's own model name. | the provider's default, or the agent's model | next session |
-| **Claude model**<br>`coder_anthropic_model`<br>*admin* | The Claude model the terminal coder starts on. Blank: the built-in default. | built in | next session |
-| **OpenAI model**<br>`coder_openai_model`<br>*admin* | The OpenAI model the terminal coder starts on. Blank: the built-in default. | built in | next session |
+| **Claude model**<br>`coder_anthropic_model`<br>*admin* | The Claude model the coder starts on when you name none. Blank: the built-in default. | built in | next session |
+| **OpenAI model**<br>`coder_openai_model`<br>*admin* | The OpenAI model the coder starts on when you name none. Blank: the built-in default. | built in | next session |
 | **Show the agent's browser inline in the coder session**<br>`browser_inline_live_view` | Off by default. On mirrors the Browser tab's live view inside the coder session that triggered it, in addition to the tab. Checked once per session, at its first browser tool call. | `off` | next session |
 
 ### Plugin management
@@ -387,15 +387,15 @@ The folders, the launch command and the address of a ComfyUI are for your own on
 
 ## Privacy & data
 
-### Session persistence
+### What is kept
 
 What is saved. [Privacy](privacy.md) says what each mode writes.
 
 | Setting | What it does | Default | Applies |
 |---|---|---|---|
-| **Session persistence**<br>`mode`<br>*admin* | What LocaLM saves by itself. Keep nothing is privacy mode. A log is a technical record; everything adds readable transcripts (the coder's in the project). Until you choose, the coder keeps everything. Choices: Keep nothing (`privacy`), Keep a log (`log`), Keep everything (`full`). | `privacy` | at once |
-| **Chat persistence override**<br>`chat_mode`<br>*admin* | A choice of its own for chat, in either direction: chats can be kept on disk even if Session persistence keeps nothing. The server's own record of chat only gets more private. Choices: Like Session persistence (an empty value), Keep nothing (`privacy`), Keep a log (`log`), Keep everything (`full`). | as **Session persistence** | at once |
-| **Coder persistence override**<br>`coder_mode`<br>*admin* | A choice of its own for the coder, unless .localcoder/config.toml sets one. Without Session persistence chosen, it keeps everything. Open sessions keep theirs; the server's record only gets stricter. Choices: Like Session persistence (an empty value), Keep nothing (`privacy`), Keep a log (`log`), Keep everything (`full`). | as **Session persistence** if you set it, else `full` | next session |
+| **What is kept**<br>`mode`<br>*admin* | What LocaLM saves by itself. "Keep nothing" is privacy mode. A log holds your messages and the replies; "Keep everything" adds readable transcripts. Until you choose, the coder keeps everything. Choices: Keep nothing (`privacy`), Keep a log (`log`), Keep everything (`full`). | `privacy` | at once |
+| **What is kept from chats**<br>`chat_mode`<br>*admin* | A choice of its own for chat, stricter or looser than "What is kept". It never makes the server record more of the chat, only less. Choices: Like "What is kept" (an empty value), Keep nothing (`privacy`), Keep a log (`log`), Keep everything (`full`). | as **What is kept** | at once |
+| **What is kept from the coder**<br>`coder_mode`<br>*admin* | A choice of its own for the coder; .localcoder/config.toml in the project comes first. Until "What is kept" is chosen, it keeps everything. Open sessions do not change. Choices: Like "What is kept" (an empty value), Keep nothing (`privacy`), Keep a log (`log`), Keep everything (`full`). | as **What is kept** if you set it, else `full` | next session |
 | **Keep in privacy mode**<br>`privacy_keep`<br>*admin* | What privacy mode keeps. Ticked, generated images, music and video stay in their History. Without it (default) they can be seen and saved while localm runs, then they are removed. Choices: Generated images, music and video (`media`). | nothing | at once |
 
 ### Memory
@@ -404,8 +404,8 @@ See [memory](memory.md).
 
 | Setting | What it does | Default | Applies |
 |---|---|---|---|
-| **Memory recall**<br>`memory_enabled` | Recall the durable facts localm has learned about you and add them to the system prompt each chat turn. Off = keep the facts, but stop recalling them and saving "remember that" requests. | `on` | at once |
-| **Grow memory automatically**<br>`memory_auto_consolidate` | After a chat turn, distil durable facts from the conversation into memory, so it grows with no manual step. Needs Memory recall on. Always blocked in privacy mode. Off, it grows only on demand. | `on` | at once |
+| **Memory recall**<br>`memory_enabled` | With each message, gives the model what LocaLM remembers about you that is relevant to it. Off: memories are kept, but not used, and no new ones are added. | `on` | at once |
+| **Grow memory automatically**<br>`memory_auto_consolidate` | After a reply, LocaLM remembers new things about you by itself, at most about every 15 minutes. Needs Memory recall on. Never in privacy mode. Off: it learns only when you ask it to. | `on` | at once |
 | **Allow memory recall in privacy mode**<br>`memory_recall_in_privacy`<br>*admin* | Privacy mode normally turns memory off entirely. Turn this on to still READ existing memories in privacy mode; writing new ones stays off, so no new trace is created. | `off` | at once |
 | **Privacy-mode recall: chat**<br>`memory_recall_in_privacy_chat`<br>*admin* | With Allow memory recall in privacy mode on, recall chat memory during privacy-mode chats (read-only). | `on` | at once |
 | **Privacy-mode recall: coder**<br>`memory_recall_in_privacy_coder`<br>*admin* | With Allow memory recall in privacy mode on, recall the coder's past-session lessons during privacy-mode coder sessions (read-only). | `on` | next session |

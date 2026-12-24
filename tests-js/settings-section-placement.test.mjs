@@ -21,7 +21,7 @@ const CASES = [
   ["Coder", "coder_rail_side", "select", "plugins", "Coder"],
   ["Knowledge", "rag_rerank", "toggle", "plugins", "Knowledge (RAG)"],
   ["Voice", "voice_stt_language", "text", "plugins", "Voice"],
-  ["Privacy", "mode", "select", "privacy", "Session persistence"],
+  ["Privacy", "mode", "select", "privacy", "What is kept"],
   ["Memory", "memory_enabled", "toggle", "privacy", "Memory"],
   ["Diagnostics", "keep_diagnostics", "toggle", "privacy", "Crash diagnostics"],
   ["General", "temp_location", "text", "system", "General"],

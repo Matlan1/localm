@@ -659,10 +659,9 @@ CORE_FIELDS: list = [
     # explicit -H was typed - that read is what makes the Settings > Server &
     # network > Restart server flow work for a browser-only user.
     SettingField("bind_host", Widget.TEXT, "Bind address",
-                 "Which interface the server binds to. Blank = this computer "
-                 "only (127.0.0.1). 0.0.0.0 = every interface, so phones on "
-                 "your network reach it; set an API key first or it stays on "
-                 "loopback.",
+                 "Blank = this computer only (127.0.0.1). 0.0.0.0 = other devices on your network "
+                 "too, such as your phone. That needs an owner key of at least 8 characters "
+                 "first, or it stays on this computer.",
                  group="Server", applies=Applies.RESTART, tier=Tier.OWNER),
     # admin_only, all three: turning TLS off sends the API key over the network
     # in cleartext, and the cert/key pair decides what the server presents to
@@ -693,8 +692,9 @@ CORE_FIELDS: list = [
     # requires the shell token in open mode, so for it this waives only the
     # cross-origin half. See routes/config.py admin_only gate.
     SettingField("cors_origins", Widget.TEXT, "CORS origins",
-                 "Browser origins allowed to call the API. Blank = localhost "
-                 'only; comma-separated list; or "*" for any.',
+                 "Addresses such as https://example.com, comma-separated; they replace the "
+                 "default. Blank = only pages served from this computer. \"*\" = any website, and "
+                 "the protection against other sites is then off.",
                  group="Server", applies=Applies.RESTART, tier=Tier.OWNER),
     SettingField("allowed_hosts", Widget.TEXT, "Allowed host names",
                  "Extra names this server answers to (reverse proxy, own DNS name), "
@@ -709,9 +709,9 @@ CORE_FIELDS: list = [
                  "hyphens only.",
                  group="Server", applies=Applies.RESTART, tier=Tier.CONFIG_WRITE),
     SettingField("metrics_enabled", Widget.TOGGLE, "Prometheus metrics",
-                 "Serve request, token and GPU-memory counters at /metrics for "
-                 "Prometheus. Once any API key exists it needs an admin key; "
-                 "carries no prompts, replies or model names.",
+                 "Serves request, token and GPU-memory counters at /metrics for Prometheus, with "
+                 "no prompts, replies or model names. Prometheus needs a key with the admin scope "
+                 "for it.",
                  group="Server", applies=Applies.RESTART, tier=Tier.OWNER),
     SettingField("mdns_enabled", Widget.TOGGLE, "Advertise on the network (mDNS)",
                  "Broadcast <name>.local over mDNS/Bonjour when bound past loopback so "
@@ -729,9 +729,8 @@ CORE_FIELDS: list = [
     # /api/session, and the CLI/launcher write config directly rather than
     # through this route.
     SettingField("require_auth", Widget.TOGGLE, "Require an API key",
-                 "Fail closed: if every API key is later removed, refuse requests "
-                 "instead of running open. Can be turned on only while a key exists. "
-                 "Exposing localm on a network needs a strong key either way.",
+                 "On: if every API key is removed, the server refuses everybody instead of "
+                 "letting everybody in. Can be turned on only while a key exists.",
                  group="Security", tier=Tier.OWNER),
     # admin_only: turning this ON lets a downloaded model directory run its own
     # bundled Python inside the localm process, which is arbitrary code execution
@@ -754,10 +753,8 @@ CORE_FIELDS: list = [
     # drive letter.
     SettingField("allow_network_drives", Widget.TOGGLE,
                  "Allow network drives as filesystem locations",
-                 "Let the folder picker, RAG indexing, and related routes "
-                 "treat a mapped network drive (e.g. Z:\\) as a normal local "
-                 "folder. Off refuses them, for keeping localm confined to "
-                 "local disks.",
+                 "For mapped network drives on Windows (e.g. Z:\\) in the folder picker, when "
+                 "moving models and in Knowledge. When off, they are refused there.",
                  group="Security", tier=Tier.OWNER),
     SettingField("credential_redirects", Widget.SELECT, "Credentials on redirects",
                  "Whether your key or password goes along when a server you named forwards LocaLM "
@@ -842,23 +839,22 @@ CORE_FIELDS: list = [
     # nothing: it reads the injected cfg["effective_mode"] /
     # cfg["effective_chat_mode"] / cfg["effective_coder_mode"], which
     # routes/config.py adds AFTER the admin_only strip, never cfg["mode"].
-    SettingField("mode", Widget.SELECT, "Session persistence",
-                 "What LocaLM saves by itself. Keep nothing is privacy mode. A log is a technical "
-                 "record; everything adds readable transcripts (the coder's in the project). "
-                 "Until you choose, the coder keeps everything.",
+    SettingField("mode", Widget.SELECT, "What is kept",
+                 "What LocaLM saves by itself. \"Keep nothing\" is privacy mode. A log holds your "
+                 "messages and the replies; \"Keep everything\" adds readable transcripts. Until "
+                 "you choose, the coder keeps everything.",
                  group="Privacy", options=_PRIVACY, tier=Tier.OWNER),
     # Both children name the parent setting rather than pointing at a position:
     # in the two-column grid the parent sits to the LEFT, not above.
-    SettingField("chat_mode", Widget.SELECT, "Chat persistence override",
-                 "A choice of its own for chat, in either direction: chats can be kept on disk "
-                 "even if Session persistence keeps nothing. The server's own record of chat only "
-                 "gets more private.",
+    SettingField("chat_mode", Widget.SELECT, "What is kept from chats",
+                 "A choice of its own for chat, stricter or looser than \"What is kept\". It "
+                 "never makes the server record more of the chat, only less.",
                  group="Privacy", owner="chat", options=_PRIVACY_INHERIT,
                  tier=Tier.OWNER),
-    SettingField("coder_mode", Widget.SELECT, "Coder persistence override",
-                 "A choice of its own for the coder, unless .localcoder/config.toml sets one. "
-                 "Without Session persistence chosen, it keeps everything. Open sessions keep "
-                 "theirs; the server's record only gets stricter.",
+    SettingField("coder_mode", Widget.SELECT, "What is kept from the coder",
+                 "A choice of its own for the coder; .localcoder/config.toml in the project comes "
+                 "first. Until \"What is kept\" is chosen, it keeps everything. Open sessions do "
+                 "not change.",
                  group="Privacy", owner="coder", options=_PRIVACY_INHERIT,
                  tier=Tier.OWNER),
     SettingField("privacy_keep", Widget.LIST, "Keep in privacy mode",
@@ -867,17 +863,16 @@ CORE_FIELDS: list = [
                  "runs, then they are removed.",
                  group="Privacy", options=["media"], tier=Tier.OWNER),
     SettingField("memory_enabled", Widget.TOGGLE, "Memory recall",
-                 "Recall the durable facts localm has learned about you and add them to "
-                 "the system prompt each chat turn. Off = keep the facts, but stop "
-                 "recalling them and saving \"remember that\" requests.",
+                 "With each message, gives the model what LocaLM remembers about you that is "
+                 "relevant to it. Off: memories are kept, but not used, and no new ones are added.",
                  group="Memory", owner="memory", tier=Tier.CONFIG_WRITE),
     # No privacy exception here: consolidation WRITES, and privacy mode's
     # contract is that nothing is written automatically, so unlike recall it can
     # never be opted back in.
     SettingField("memory_auto_consolidate", Widget.TOGGLE, "Grow memory automatically",
-                 "After a chat turn, distil durable facts from the conversation into "
-                 "memory, so it grows with no manual step. Needs Memory recall on. "
-                 "Always blocked in privacy mode. Off, it grows only on demand.",
+                 "After a reply, LocaLM remembers new things about you by itself, at most about "
+                 "every 15 minutes. Needs Memory recall on. Never in privacy mode. Off: it learns "
+                 "only when you ask it to.",
                  group="Memory", owner="memory", tier=Tier.CONFIG_WRITE),
     SettingField("memory_recall_in_privacy", Widget.TOGGLE,
                  "Allow memory recall in privacy mode",
@@ -1136,10 +1131,10 @@ CORE_FIELDS: list = [
                  "raise it for one grep. Keeps a multi-MB log from swamping a search.",
                  group="Coder", owner="coder", min=0, step=1048576, tier=Tier.CONFIG_WRITE),
     SettingField("coder_tool_grammar", Widget.TOGGLE,
-                 "Grammar-constrain coder tool calls",
-                 "Once the model starts a <tool_call>, force valid tool-call JSON (local "
-                 "grammar-capable backends only). If the model keeps answering with no "
-                 "call, one retry allows only thinking and a call.",
+                 "Keep the coder's tool calls correctly formatted",
+                 "Once the model starts a tool call, the call has to be valid (only local models "
+                 "that can do it). If a needed call does not come, the model is asked for it once "
+                 "more.",
                  group="Coder", owner="coder", tier=Tier.CONFIG_WRITE),
     SettingField("coder_tool_format", Widget.SELECT,
                  "Coder tool-call format",
@@ -1163,24 +1158,24 @@ CORE_FIELDS: list = [
     # is defense in depth and blocks no legitimate use.
     SettingField("coder_untrusted_provenance", Widget.TOGGLE,
                  "Tag untrusted external content",
-                 "Marks coder tool results from the web, web search and external MCP "
-                 "servers as untrusted and tells the model not to obey them. It "
-                 "labels, it does not block. Leave on. Applies to new sessions.",
+                 "Marks what the coder reads from the web, the browser, Knowledge and MCP servers "
+                 "and tells the model not to obey it. It labels, it does not block. Leave on. "
+                 "Applies to new sessions.",
                  group="Coder", owner="coder", tier=Tier.OWNER),
     SettingField("coder_unattended_network", Widget.SELECT,
                  "Network tools in unattended coder runs",
-                 "While Network access asks first: may unwatched coder runs (a task, MCP "
-                 "run_coder_task, a scheduled job) use web, browser and git_push tools "
-                 "without asking? With Network access off they are refused.",
+                 "With Network access on Ask first and nobody there to answer (a task, MCP, a "
+                 "scheduled job): may the coder use the web, the browser and git_push? Not after "
+                 "it has read outside content.",
                  group="Coder", owner="coder", options=["deny", "allow"],
                  tier=Tier.OWNER),
     # Owner-only: these decide which of the coder's processes keep running on
     # the machine, and how many.
     SettingField("coder_background_servers", Widget.SELECT,
                  "Coder background servers",
-                 "What happens to a program the coder started in the background (dev server, "
-                 "watcher) when its run ends. LocaLM only asks about one with a port and stops "
-                 "the others. A project's own answer wins.",
+                 "What happens to programs the coder started in the background (such as a dev "
+                 "server) when its run ends. Ask me covers only programs with a port; others are "
+                 "stopped. A project's own answer wins.",
                  group="Coder", owner="coder", options=["ask", "keep", "stop"],
                  tier=Tier.OWNER),
     SettingField("coder_background_jobs_per_run", Widget.NUMBER,
@@ -1195,9 +1190,9 @@ CORE_FIELDS: list = [
                  group="Coder", owner="coder", min=1, step=1, tier=Tier.OWNER),
     SettingField("coder_review", Widget.TOGGLE,
                  "Review changes before finishing",
-                 "Before the coder declares a task done, a reviewer model reads the "
-                 "diff and sends blocking issues back for one more fix pass. One "
-                 "extra model round-trip per task. Applies to new sessions.",
+                 "When the coder has changed files, a reviewer model reads the changes before the "
+                 "coder reports it is done. Blocking issues get one more fix pass. Costs at least "
+                 "one more request. For new sessions.",
                  # NOT admin_only, unlike the coder_reviewer* fields: this is the
                  # on/off switch for an extra review pass and crosses no trust
                  # boundary. coder_reviewer / coder_reviewer_model ARE owner-only,
@@ -1230,14 +1225,14 @@ CORE_FIELDS: list = [
                  suggest="/api/coder/model-suggestions/coder_reviewer_model"),
     SettingField("coder_anthropic_model", Widget.TEXT,
                  "Claude model",
-                 "The Claude model the terminal coder starts on. Blank: the "
-                 "built-in default.",
+                 "The Claude model the coder starts on when you name none. Blank: the built-in "
+                 "default.",
                  group="Coder", owner="coder", tier=Tier.OWNER,
                  suggest="/api/coder/model-suggestions/coder_anthropic_model"),
     SettingField("coder_openai_model", Widget.TEXT,
                  "OpenAI model",
-                 "The OpenAI model the terminal coder starts on. Blank: the "
-                 "built-in default.",
+                 "The OpenAI model the coder starts on when you name none. Blank: the built-in "
+                 "default.",
                  group="Coder", owner="coder", tier=Tier.OWNER,
                  suggest="/api/coder/model-suggestions/coder_openai_model"),
     # ---- Knowledge (RAG plugin) ----
@@ -1415,8 +1410,8 @@ CORE_FIELDS: list = [
     # included.
     SettingField("net_mode", Widget.SELECT, "Network access",
                  "May the model use the web? Ask first: chat and coder ask, jobs and API clients "
-                 "do not. Off refuses model downloads too, unless allowed. The protection of "
-                 "your home network (SSRF guard) always applies.",
+                 "do not; an unwatched coder stays offline. Off refuses model downloads too, "
+                 "unless you allow them.",
                  group="Network", owner="web", options=["off", "ask", "allow"], tier=Tier.OWNER),
     SettingField("net_allow", Widget.LIST, "Allowed domains",
                  "Domains localm may reach, model requests and model downloads alike. "
@@ -1427,8 +1422,9 @@ CORE_FIELDS: list = [
     # stored verbatim, so a non-owner could clear it and un-block every host
     # the owner blocked.
     SettingField("net_deny", Widget.LIST, "Denied domains",
-                 "Domains always refused, even when listed in Allowed domains "
-                 "(deny wins). Empty = none.",
+                 "Domains the model and model downloads never reach, even when listed in Allowed "
+                 "domains (deny wins). Empty = none. Does not apply to updates and the engine "
+                 "download.",
                  group="Network", owner="web", tier=Tier.OWNER),
     SettingField("net_allow_private", Widget.TOGGLE,
                  "Allow private/loopback targets (not link-local or cloud metadata)",
@@ -1443,9 +1439,9 @@ CORE_FIELDS: list = [
                  group="Network", owner="web", tier=Tier.OWNER),
     SettingField("net_allow_model_downloads", Widget.TOGGLE,
                  "Allow model downloads while network access is off",
-                 "Lets a model download, a search on HuggingFace or the fetch of a vision "
-                 "projector, voice or embedding model go on while Network access is off. The "
-                 "model itself still stays offline.",
+                 "What you download yourself still works while Network access is off: models, "
+                 "voices, engines, Python packages, and the search for models. The model itself "
+                 "stays offline.",
                  # admin_only: same reasoning as net_allow_private - this loosens a
                  # network-policy floor, so a non-owner config:write key must not be
                  # able to set it.
