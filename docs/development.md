@@ -62,8 +62,8 @@ npm test
 
 - `check_hygiene.py` checks rules 1 to 3 below, the layering, and that released changelog entries are unchanged. A warning that
   `scripts/check_manifest.py` is missing is normal in a public clone.
-- With `python scripts/check_hygiene.py --install-hook` the check runs before every push, on what your branch changed. You then
-  do not need to run it by hand.
+- With `python scripts/check_hygiene.py --install-hook` the check runs before every push, on what your branch changed, and looks
+  for secrets in the files and messages of every commit you push. You then do not need to run it by hand.
 - `basedpyright` fails on type errors that are not in `.github/basedpyright-baseline.json`. If it rewrites that file because you
   fixed some, commit it.
 - `npm test` is needed only for changes to the web page or `tests-js`. `npm run test:e2e` opens the page in a real browser;
