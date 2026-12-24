@@ -4565,8 +4565,10 @@ function renderDoctorPart(part, body) {
       showInlineError(status, t(part.keys.couldNotRun,
         { error: report.error || t("settings.diagnostics.noReasonReported") }));
     } else {
-      status.textContent = (again ? t("settings.diagnostics.scanAgainDone", { name: again }) + " " : "")
-        + part.finished(report.checks || []);
+      const checks = report.checks || [];
+      const named = checks.some((c) => (c.findings || []).some((f) => ((f.page || {}).names || []).includes(again)));
+      const said = again && t(named ? "settings.diagnostics.scanAgainDone" : "settings.diagnostics.scanAgainClean", { name: again });
+      status.textContent = !said ? part.finished(checks) : named ? `${said} ${part.finished(checks)}` : said;
     }
   }
 

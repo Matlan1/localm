@@ -2314,6 +2314,7 @@
   "settings.diagnostics.scanAgain": "Analizar de nuevo",
   "settings.diagnostics.scanAgainIncomplete": "Analizado de nuevo: sigue sin comprobarse por completo. Eso no significa que se haya encontrado algo.",
   "settings.diagnostics.scanAgainDone": "{name} se analizó de nuevo.",
+  "settings.diagnostics.scanAgainClean": "{name} se analizó de nuevo: no requiere atención.",
   "settings.diagnostics.scanThenAgain": "después ejecute de nuevo el análisis de modelos",
   "settings.diagnostics.scanKeep": "Conservar tal cual",
   "settings.diagnostics.scanKept": "Se conserva tal cual.",

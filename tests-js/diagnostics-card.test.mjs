@@ -722,6 +722,15 @@ test("Scan again sends the model, says that it runs, and starts nothing a second
   assert.ok(buttons(s.win).every((b) => !b.disabled));
 });
 
+test("a model that is all right after Scan again is said to be, whatever the others are", async () => {
+  const s = withScan({ after: [line("warn", "model other: not everything", { kind: "incomplete", names: ["other"] })] });
+  s.state.end = true;
+  s.again().onclick();
+  await later(1200);
+  assert.equal(scanStatusText(s.win), "bad was scanned again: it needs no attention.");
+  assert.doesNotMatch(scanRows(s.win)[0].textContent, /Scanned again|bad/);
+});
+
 test("a scan again that fails does not say the model was scanned again", async () => {
   const s = withScan({ over: { report: { verdict: "error", error: "no progress", checks: [{ ...scanCheck("warn", UNFINISHED.text), findings: [UNFINISHED] }] } } });
   s.state.end = true;

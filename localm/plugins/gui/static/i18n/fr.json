@@ -2314,6 +2314,7 @@
   "settings.diagnostics.scanAgain": "Analyser à nouveau",
   "settings.diagnostics.scanAgainIncomplete": "Analysé à nouveau : la vérification reste incomplète. Cela ne veut pas dire que quelque chose a été trouvé.",
   "settings.diagnostics.scanAgainDone": "{name} a été analysé à nouveau.",
+  "settings.diagnostics.scanAgainClean": "{name} a été analysé à nouveau : il ne demande pas votre attention.",
   "settings.diagnostics.scanThenAgain": "puis relancez l'analyse des modèles",
   "settings.diagnostics.scanKeep": "Garder tel quel",
   "settings.diagnostics.scanKept": "Gardé tel quel.",

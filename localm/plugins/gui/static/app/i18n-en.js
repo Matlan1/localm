@@ -3530,6 +3530,7 @@ export const I18N_EN = {
   "settings.diagnostics.scanAgain": "Scan again",
   "settings.diagnostics.scanAgainIncomplete": "Scanned again: still not completely checked. That does not mean anything was found.",
   "settings.diagnostics.scanAgainDone": "{name} was scanned again.",
+  "settings.diagnostics.scanAgainClean": "{name} was scanned again: it needs no attention.",
   "settings.diagnostics.scanThenAgain": "then run the model scan again",
   "settings.diagnostics.scanKeep": "Keep it as it is",
   "settings.diagnostics.scanKept": "Kept as it is.",

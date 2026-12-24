@@ -2102,6 +2102,7 @@
   "settings.diagnostics.scanAgain": "Erneut prüfen",
   "settings.diagnostics.scanAgainIncomplete": "Erneut geprüft: noch immer nicht vollständig geprüft. Das heißt nicht, dass etwas gefunden wurde.",
   "settings.diagnostics.scanAgainDone": "{name} wurde erneut geprüft.",
+  "settings.diagnostics.scanAgainClean": "{name} wurde erneut geprüft: Das Modell benötigt keine Aufmerksamkeit.",
   "settings.diagnostics.scanThenAgain": "danach die Modellprüfung erneut ausführen",
   "settings.diagnostics.scanKeep": "Unverändert behalten",
   "settings.diagnostics.scanKept": "Wird unverändert behalten.",
