@@ -398,12 +398,17 @@ def test_a_change_made_after_the_reminder_counts(tmp_path, monkeypatch):
 
 def test_what_someone_else_changed_is_not_this_tasks_change(tmp_path):
     import subprocess
-    for args in (["init", "-q"], ["add", "-A"]):
+    files = {"calc.py": _RIGHT, "test_calc.py": _TEST}
+    for name, text in files.items():
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    for args in (["init", "-q"], ["add", "-A"],
+                 ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "x"]):
         subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True)
     agent, _, _ = _go(tmp_path, [_sh("git status"), "Clean.", "It adds.", "It adds."], "is the tree clean?",
-                      files={"calc.py": _RIGHT, "test_calc.py": _TEST})
+                      files=files)
     (tmp_path / "calc.py").write_text(_WRONG, encoding="utf-8")
     answer = agent.run_task("what does calc.py do?")
+    assert agent._changed_by_commands(set()) == ["calc.py"]
     assert agent.last_run_ok and "[tests" not in answer and agent._session_tests.last_run is None
     assert not any(t.startswith("[tests] ") for t in _texts(agent, "user"))
 
