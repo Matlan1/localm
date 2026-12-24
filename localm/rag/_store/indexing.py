@@ -27,7 +27,7 @@ from ..extract import (_ARCHIVE_SUFFIXES, _IMAGE_SUFFIXES, AUDIO_DECODER_BROKEN_
                        is_secret_index_name)
 from .confine import by_owner, in_index_dir, is_credential_path
 from .leftout import (_BY_KEY, _CHOSEN_KEYS, _KEY_FILE, UNREADABLE_REASON, KeyRun,
-                      _CollectionLeftOut, maybe_archive)
+                      _CollectionLeftOut)
 from .types import (ClassifyFn, DescribeImageFn, EmbedFn, EmbeddingLossRefused,
                     TranscribeAudioFn,
                     EmbedTextRefused, ProgressFn, count_noun)
@@ -306,6 +306,8 @@ class _CollectionIndexing(_CollectionLeftOut):
         is told of: credential folders and refused files."""
         keys = keys or KeyRun(None, by_owner(policy))
         out: list[Path] = []
+        walked: list[Path] = []
+        not_taken: set = set()
         for p in paths:
             p = Path(p).expanduser()
             if p.is_file():
@@ -345,12 +347,13 @@ class _CollectionIndexing(_CollectionLeftOut):
                 if is_key:
                     met.append(str(target))
                     if not keys.takes(target):
-                        continue
-                out.append(target)
+                        not_taken.add(target)
+                walked.append(target)
             for d, why in sorted(pruned):
                 leave(d, why, is_credential_path(d.name) or why == INDEX_DIR_REASON)
-        seen: set = set()
-        return [p for p in out if not (p in seen or seen.add(p))]
+        # A file a link says is a key file does not go in under its own name either.
+        out.extend(f for f in walked if f not in not_taken)
+        return list(dict.fromkeys(out))
 
     def _record_roots(self, paths: list) -> bool:
         """Persist the FOLDER roots among *paths*. Returns True if anything new
@@ -470,7 +473,7 @@ class _CollectionIndexing(_CollectionLeftOut):
                 not_indexed.append({"path": key, "reason": reason})
                 _finished(index, f"skip {f.name}: {reason}")
                 continue
-            if not owner and maybe_archive(f.name) and keys.held(key):
+            if keys.is_kept_for_owner(key, f.name):
                 kept_for_owner += 1
                 _finished(index, f"skip {f.name}: only the owner can index it again")
                 continue
@@ -521,6 +524,8 @@ class _CollectionIndexing(_CollectionLeftOut):
             if tried is not None:
                 self._report_tried(tried, key, f.name, not_indexed, failed,
                                    lambda line, i=index: _finished(i, line))
+                if "reason" in tried and known is None:
+                    self._note_chosen(keys, f, tried["reason"])
                 continue
             def extract(choice, data, f=f, index=index):
                 say(f"[{index}/{len(files)}] reading {f.name}...")
@@ -539,8 +544,8 @@ class _CollectionIndexing(_CollectionLeftOut):
                 if isinstance(outcome, NoTextToIndex):
                     not_indexed.append({"path": key, "reason": outcome.reason})
                     _finished(index, f"skip {f.name}: {outcome.reason}")
-                    if owner and known is None and (keys.is_key_document(key) or is_key_file(f)):
-                        self._meta.setdefault(_CHOSEN_KEYS, {})[key] = outcome.reason
+                    if known is None:
+                        self._note_chosen(keys, f, outcome.reason)
                 else:
                     failed.append({"path": key, "error": str(outcome)})
                     _finished(index, f"failed {f.name}: {outcome}")
@@ -563,7 +568,6 @@ class _CollectionIndexing(_CollectionLeftOut):
                 keep_vectors=key in guarded)
             # After _embed_doc, which saves and raises when the vectors do not fit.
             keys.note(key, digest, outcome, choice)
-            (self._meta.get(_CHOSEN_KEYS) or {}).pop(key, None)
 
             # Replace any previous chunks (and vectors) for this document
             if known:
@@ -578,6 +582,7 @@ class _CollectionIndexing(_CollectionLeftOut):
                 **({_KEY_FILE: True} if keys.is_key_document(key)
                    or known and known.get(_KEY_FILE) else {}),
             }
+            (self._meta.get(_CHOSEN_KEYS) or {}).pop(key, None)
             _finished(index, f"indexed {f.name} ({count_noun(len(new_chunks), 'chunk')})")
 
         not_indexed.extend(keys.no_text() if owner else ())
@@ -598,6 +603,12 @@ class _CollectionIndexing(_CollectionLeftOut):
                 "failed": failed, "not_indexed": not_indexed, "truncated": truncated,
                 "not_found": not_found, "chunks": len(self._chunks),
                 "key_files_kept_for_owner": kept_for_owner, **told}
+
+    def _note_chosen(self, keys: KeyRun, f: Path, reason: str) -> None:
+        """Record that the owner chose *f*, when it is a key file, though it holds no
+        text (*reason*)."""
+        if keys.owner and (keys.is_key_document(str(f)) or is_key_file(f)):
+            self._meta.setdefault(_CHOSEN_KEYS, {})[str(f)] = reason
 
     def _tried_before(self, key: str, size: int, digest: str) -> Optional[dict]:
         """The recorded outcome of an earlier reading of document *key* when it
@@ -685,7 +696,7 @@ class _CollectionIndexing(_CollectionLeftOut):
         ready: dict = {}
         for n, f in enumerate(todo, 1):
             key = str(f)
-            if not owner and maybe_archive(f.name) and keys.held(key):
+            if keys.is_kept_for_owner(key, f.name):
                 continue
             try:
                 stat = f.stat()

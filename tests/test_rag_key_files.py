@@ -260,6 +260,39 @@ class TestLinks:
         coll.resync()
         assert coll.query("NEWVAL") and not coll.open_view().query("NEWVAL")
 
+    def test_its_target_in_an_added_folder_is_left_out_too(self, coll, docs, linked, other):
+        c = Collection("guest", base=coll.dir.parent).create()
+        c.add_paths([docs], policy=other)
+        assert _names(c) == {"notes.md"}
+        coll.add_paths([docs])
+        assert _names(coll) == {"notes.md"} and "dev-config" in _left(coll)
+
+    @pytest.mark.parametrize("how", ["resync", "repair"])
+    def test_another_keys_run_leaves_it_as_it_is(self, coll, docs, linked, other, how):
+        coll.add_paths([docs, linked / ".env"])
+        (docs / "dev-config").write_text("printer NEWVAL", encoding="utf-8")
+        res = (coll.resync(policy=other) if how == "resync"
+               else coll.add_paths([docs / "dev-config"], policy=other, force=True))
+        assert "SECRETVAL" in _text(coll) and "NEWVAL" not in _text(coll)
+        assert res["key_files_kept_for_owner"] == 1
+
+    @pytest.mark.parametrize("tried", [False, True])
+    def test_one_that_gets_its_text_later_is_only_the_owners(self, coll, docs, linked, tried):
+        (docs / "dev-config").write_bytes(b"")
+        if tried:
+            coll.add_paths([docs / "dev-config"])
+        coll.add_paths([linked / ".env"])
+        (docs / "dev-config").write_text("printer NEWVAL", encoding="utf-8")
+        coll.add_paths([docs / "dev-config"])
+        assert coll.query("NEWVAL") and not coll.open_view().query("NEWVAL")
+
+    def test_a_file_that_is_no_key_file_any_more_is_everybodys(self, coll, docs, linked):
+        coll.add_paths([docs])
+        assert "dev-config" in _left(coll)
+        (linked / ".env").unlink()
+        coll.resync()
+        assert "dev-config" not in _left(coll) and coll.open_view().query("SECRETVAL")
+
     def test_a_named_one_without_text_leaves_the_list(self, coll, docs, linked):
         (docs / "dev-config").write_bytes(b"\x03\xd9\xa2\x9a\x00\xff" * 40)
         coll.add_paths([linked])
@@ -488,6 +521,31 @@ class TestResync:
         assert coll.add_paths([docs / "notes.md"], policy=owner)["new_left_out_keys"] is False
         assert coll.resync(policy=owner)["new_left_out_keys"] is True
         assert coll.resync(policy=owner)["new_left_out_keys"] is False
+
+    @pytest.mark.parametrize("gone", [False, True])
+    def test_one_the_owner_added_or_removed_meanwhile_is_not_told(
+            self, coll, docs, owner, other, gone):
+        coll.add_paths([docs], policy=owner)
+        (docs / "new.pem").write_text(FAKE, encoding="utf-8")
+        coll.resync(policy=other)
+        if gone:
+            (docs / "new.pem").unlink()
+        else:
+            coll.add_paths([docs / "new.pem"], policy=owner)
+        assert coll.resync(policy=owner)["new_left_out_keys"] is False
+
+    def test_a_refused_run_does_not_use_up_what_another_key_met(self, coll, docs, owner, other):
+        def embed(dim):
+            return lambda texts: [[1.0] * dim for _ in texts]
+        _zip(docs / "b.zip", "a.md")
+        coll.add_paths([docs], policy=owner, embed_fn=embed(3))
+        _zip(docs / "b.zip", "a.md", "new.pem")
+        coll.resync(policy=other, embed_fn=embed(3))
+        (docs / "notes.md").write_text("changed", encoding="utf-8")
+        with pytest.raises(ValueError, match="dim"):
+            coll.resync(policy=owner, embed_fn=embed(4))
+        coll._load(use_cache=False)
+        assert coll.resync(policy=owner, embed_fn=embed(3))["new_left_out_keys"] is True
 
     def test_added_with_key_files_a_later_one_is_still_only_listed(self, coll, docs):
         coll.add_paths([docs], key_files=True)

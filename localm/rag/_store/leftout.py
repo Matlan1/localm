@@ -22,8 +22,8 @@ from .confine import is_own_secret
 
 # meta.json blocks: what was left out per folder, the key files of each archive
 # ({"hash", "in", "left", "no_text"}), the chosen key files that hold no text
-# (path to reason). ``"new"`` in a record of the first two: a run that was not the
-# owner's met key files there that no owner's run did.
+# (path to reason). ``"new"`` in a record of the first two: the key files left out
+# there that the owner was not told of yet.
 _LEFT_OUT = "left_out"
 _ARCHIVES = "archive_keys"
 _CHOSEN_KEYS = "chosen_keys"
@@ -107,7 +107,6 @@ class KeyRun:
         self.refused: list = []
         # The key files left out per archive this run met.
         self.archives: dict[str, list] = {}
-        self._new = False
         self._key_paths: Optional[set] = None
 
     def _block(self, name: str) -> dict:
@@ -125,13 +124,22 @@ class KeyRun:
             or str(path) in self._block(_CHOSEN_KEYS))
 
     def is_key_document(self, source: str) -> bool:
-        """Whether the file at *source* was named, met or listed as a key file. Ask
-        only after the folders are walked."""
+        """Whether the file at *source* was named, met, listed or chosen as a key
+        file. Ask only after the folders are walked: of these the walk counts, not
+        what was listed before."""
         if self._key_paths is None:
             self._key_paths = set(self._named).union(
-                *self.keys.values(),
-                *(rec["keys"] for rec in self._block(_LEFT_OUT).values()))
+                self._block(_CHOSEN_KEYS), *self.keys.values(),
+                *(rec["keys"] for root, rec in self._block(_LEFT_OUT).items()
+                  if root not in self.keys))
         return source in self._key_paths
+
+    def is_kept_for_owner(self, source: str, name: str) -> bool:
+        """Whether this run leaves the document *source* as it is because it is a key
+        file or an archive holding some, and the run is not the owner's."""
+        return not self.owner and bool(
+            (self._block("docs").get(source) or {}).get(_KEY_FILE)
+            or maybe_archive(name) and self.held(source))
 
     def held(self, source: str) -> frozenset:
         """The key files of the archive *source* that the collection holds, or was
@@ -168,16 +176,13 @@ class KeyRun:
             "hash": digest, "in": sorted(choice.taken & got), "left": left,
             "no_text": dict.fromkeys(sorted(choice.taken - got),
                                      NO_TEXT_IN_ARCHIVE_REASON),
-            **self._met(before, set(left) - set(before.get("left") or ()))}
+            "new": self._untold(set(left), before, "left")}
 
-    def _met(self, before: dict, new: set) -> dict:
-        """Take note of the *new* key files of a folder or archive whose record was
-        *before*. The owner is told of them and of the ones another key's run met;
-        such a run gets ``{"new": True}`` for the record instead."""
-        found = bool(new) or bool(before.get("new"))
-        if self.owner:
-            self._new = self._new or found
-        return {"new": True} if found and not self.owner else {}
+    @staticmethod
+    def _untold(left: set, before: dict, name: str) -> list:
+        """The key files *left* out of a folder or archive that the owner was not told
+        of: not in the list *name* of its record *before*, or in its ``"new"``."""
+        return sorted((left - set(before.get(name) or ())) | (left & set(before.get("new") or ())))
 
     def wanted_from_unchanged(self, source: str, name: str, digest: str,
                               read: Callable[[], bytes]) -> Optional[ArchiveKeys]:
@@ -189,7 +194,6 @@ class KeyRun:
         rec = self._block(_ARCHIVES).get(source)
         if rec and rec["hash"] == digest and not (rec["left"] and self._key_files):
             self.archives[source] = rec["left"]
-            self._new = rec.pop("new", False) or self._new
             return None
         held = self.held(source)
         try:
@@ -263,12 +267,15 @@ class KeyRun:
             self._meta.setdefault(_LEFT_OUT, {})[root] = {
                 "keys": sorted(keys), "unread": _groups(own(self.unread.get(root, []))),
                 "read": _groups(own(read)),
-                **self._met(before, (set(keys) & out) - set(before.get("keys") or ()))}
+                "new": self._untold(set(keys) & out, before, "keys")}
         if not self.owner:
             return {}
+        told = [self._block(_LEFT_OUT)[r] for r in self.keys] + [
+            self._block(_ARCHIVES)[s] for s in self.archives]
+        new = any([rec.pop("new", None) for rec in told])
         return {"left_out_keys": [{"path": k} for k in sorted(out)] + [
                     {"path": s, "members": left} for s, left in self.archives.items() if left],
-                "new_left_out_keys": self._new, "refused": self.refused}
+                "new_left_out_keys": new, "refused": self.refused}
 
 
 class _CollectionLeftOut:
