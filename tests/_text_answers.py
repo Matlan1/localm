@@ -31,17 +31,23 @@ def _value(part):
     return getattr(part, "__code__", None) or repr(part)
 
 
+def _names(code) -> list[str]:
+    """The names *code* uses, those of its lambdas and generator expressions too."""
+    inner = [name for const in code.co_consts if inspect.iscode(const) for name in _names(const)]
+    return [*code.co_names, *inner]
+
+
 def _parts(script, work) -> list[str]:
     """The constants and functions of *script* that *work* uses, itself or through another function."""
     found: list[str] = []
-    todo = list(work.__code__.co_names)
+    todo = _names(work.__code__)
     while todo:
         name = todo.pop()
         part = getattr(script, name, None)
         if name in found or not hasattr(script, name) or inspect.ismodule(part):
             continue
         found.append(name)
-        todo += getattr(getattr(part, "__code__", None), "co_names", ())
+        todo += _names(part.__code__) if hasattr(part, "__code__") else []
     return sorted(found)
 
 
