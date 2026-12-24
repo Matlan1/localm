@@ -145,9 +145,9 @@ def test_the_mark_a_localm_inherited_is_replaced_or_taken_away(home, monkeypatch
     monkeypatch.setenv(cfg.CODER_COMMAND_ENV, "inherited")
     assert command_env()[cfg.CODER_COMMAND_ENV] not in ("inherited", "")
     with cfg.approved_coder_command(True):
-        assert cfg.CODER_COMMAND_ENV not in command_env()
+        assert command_env().get(cfg.CODER_COMMAND_ENV) is None
         with cfg.approved_coder_command(False):
-            assert cfg.CODER_COMMAND_ENV in command_env()
+            assert command_env().get(cfg.CODER_COMMAND_ENV)
 
 
 def test_the_mark_names_no_folder(home):
