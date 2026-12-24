@@ -23,7 +23,7 @@ async function page(lang = "en", may = ALL, network_bind = false) {
   const { window } = loadApp();
   window.fetch = (url) => Promise.resolve({ ok: true, status: 200, text: async () => "",
     json: async () => LANGS[(/i18n\/(\w+)\.json/.exec(String(url)) || [])[1]] || {} });
-  await runScript(window, `window.__p = { applyLanguage, checkText, pageText, REMEDIES, setRights, toast, showInlineError,
+  await runScript(window, `window.__p = { applyLanguage, checkText, pageText, reasonText, REMEDIES, setRights, toast, showInlineError,
     streamJob, pageInferenceError, t };`);
   if (lang !== "en") await window.__p.applyLanguage(lang);
   window.__p.setRights({ may, network_bind });
@@ -78,6 +78,20 @@ for (const lang of Object.keys(LANGS)) {
       }
     }
     assert.equal(p.checkText("nothing found in 12 models. Nothing to do."), `${p.t("check.scanClean", { count: 12 })} ${p.t("check.scanNoWork")}`);
+  });
+}
+
+for (const lang of Object.keys(LANGS)) {
+  test(`${lang}: the reasons of a failed installation have words, and what comes from outside stays`, async () => {
+    const { __p: p } = await page(lang);
+    for (const { to, says } of p.REMEDIES.reasons) {
+      for (const reason of says) {
+        const written = reason.replace(/\{(\w+)\}/g, (_w, gap) => ({ ...SAMPLE, tag: "b10355", why: "[Errno 1] z", path: "D:\\a b\\c" })[gap]);
+        const said = p.reasonText([`${written}: pip exited 1`, "[WinError 5] x"]);
+        assert.ok(!said.includes(written) && !/[{}]|undefined/.test(said), `${to}: ${said}`);
+        assert.ok(said.endsWith(": pip exited 1. [WinError 5] x."), said);
+      }
+    }
   });
 }
 

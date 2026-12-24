@@ -29,7 +29,8 @@ export const REMEDIES = {
     "count": "\\d+",
     "key": "[a-z][a-z0-9_]*",
     "why": "[^\\n]{0,300}?",
-    "rest": "[^\\n]{1,300}?"
+    "rest": "[^\\n]{1,300}?",
+    "path": "[^\\n]{1,300}?"
   },
   "list": [
     { "to": "remedy.runtimeChoose", "may": "settings", "says": [
@@ -365,6 +366,116 @@ export const REMEDIES = {
     { "to": "said.onlyTrusted", "says": [
       "Only do that for a model you obtained from a source you trust"] }
   ],
+  "reasons": [
+    { "to": "why.notInstalled", "says": [
+      "Provisioning {backend} failed",
+      "{backend} provisioning failed",
+      "{tag} could not be provisioned"] },
+    { "to": "why.notWorking", "says": [
+      "'{backend}' was provisioned but did not load",
+      "'{backend}' was provisioned but the native library did not load",
+      "You picked '{backend}' and it was provisioned, but the native library did not load",
+      "'{backend}' backend provisioned but failed to load",
+      "{backend} provisioned but failed to load",
+      "The {backend} runtime does not work here"] },
+    { "to": "why.pinnedNotWorking", "says": [
+      "The pinned llama.cpp build {tag} does not load on this machine"] },
+    { "to": "why.stillNotWorking", "says": [
+      "The installed runtime still does not load",
+      "{tag} did not load either"] },
+    { "to": "why.notUsed", "says": [
+      "The {backend} build is not used"] },
+    { "to": "why.missingLibrary", "says": [
+      "Missing OS library"] },
+    { "to": "why.noneWorks", "says": [
+      "no llama.cpp backend could be provisioned and loaded"] },
+    { "to": "why.noneOfThem", "says": [
+      "none of {count} backends loaded on this machine - {backend}"] },
+    { "to": "why.tries", "says": [
+      "Trying {backend}"] },
+    { "to": "why.needsVisual", "says": [
+      "The {backend} runtime is installed but cannot load until the Microsoft Visual C++ Redistributable is installed. No other backend was tried: none loads without it"] },
+    { "to": "why.inUse", "says": [
+      "Cannot replace the installed runtime: it is in use"] },
+    { "to": "why.incomplete", "says": [
+      "Some files were already removed before the lock appeared, so this install is now incomplete - re-run the same command once nothing is using it"] },
+    { "to": "why.notPlaced", "says": [
+      "The new build could not be put in place"] },
+    { "to": "why.notNow", "says": [
+      "Cannot provision the runtime right now"] },
+    { "to": "why.busy", "says": [
+      "Another setup-llama run is already provisioning the runtime (process {count}). Wait for it to finish, then try again",
+      "Another setup-llama run is already provisioning the runtime. Wait for it to finish, then try again"] },
+    { "to": "why.leftLock", "says": [
+      "A provisioning lock exists at {path} but its owner could not be read. If no setup-llama run is in progress, remove that folder and try again"] },
+    { "to": "why.wheel", "says": [
+      "Runtime wheel install failed"] },
+    { "to": "why.downloadFailed", "says": [
+      "Download failed"] },
+    { "to": "why.refused", "says": [
+      "Refusing to install"] },
+    { "to": "why.tooSmall", "says": [
+      "download is too small ({count} bytes < {count} minimum)"] },
+    { "to": "why.damaged", "says": [
+      "download is not a valid zip or tar archive",
+      "could not stat downloaded file"] },
+    { "to": "why.wrongFile", "says": [
+      "download sha256 does not match the expected pin (expected {any}, got {any}). Refusing to install a possibly tampered or wrong artifact",
+      "the release listing's sha256 for {any} ({any}) does not match the pinned sha256 ({any}). Refusing to install it"] },
+    { "to": "why.unsafePath", "says": [
+      "unsafe path in archive: '{name}'",
+      "unsafe link target in archive: '{name}' -> '{name}'"] },
+    { "to": "why.lacks", "says": [
+      "the archive did not contain {any}",
+      "the CUDA runtime bundle contained no libraries"] },
+    { "to": "why.notEncrypted", "says": [
+      "refused to follow this download off HTTPS ({why}) - the archive would have arrived in cleartext, where anything on the network path can replace it, and its bytes are loaded as a native library. This is not a transient network fault: check the URL"] },
+    { "to": "why.stalled", "says": [
+      "download stalled (no data for {any}s, after {any} of {any} bytes) - the connection was interrupted or throttled. Retry on a stable network"] },
+    { "to": "why.brokeOff", "says": [
+      "the connection was interrupted after {any} of {any} bytes ({why}) - this looks like a dropped or flaky connection, not a blocked download. Retry"] },
+    { "to": "why.noSuchBuild", "says": [
+      "the release tag or the archive named in it does not exist. Retrying will not help: check the tag you asked for against the project's published releases"] },
+    { "to": "why.buildGone", "says": [
+      "{tag} is a release localm pins, and this archive of it is missing, so retrying will not help"] },
+    { "to": "why.notHere", "says": [
+      "backend '{backend}' has no prebuilt build for {any} on {any}. Available here: {any}. Or build llama.cpp yourself and pass --from <build dir>",
+      "backend '{backend}' is not available on this platform ({any}). Available: {any}"] },
+    { "to": "why.insteadOfCuda", "says": [
+      "no Linux CUDA build found for llama.cpp tag '{tag}' on {any} - falling back to {backend}",
+      "llama.cpp release {tag} has no Linux {any} CUDA runtime bundle for {any} - falling back to {backend}"] },
+    { "to": "why.cardUnread", "says": [
+      "The amd-rocm build is made per AMD GPU family, and this machine's GPU could not be read ({why})"] },
+    { "to": "why.noRocm", "says": [
+      "amd-rocm {why} (adapter: {any}; chip: {any})"] },
+    { "to": "why.hipOrVulkan", "says": [
+      "Use --backend hip, which serves this chip (setup fetches the ROCm libraries it needs), or --backend vulkan"] },
+    { "to": "why.vulkan", "says": [
+      "Use --backend vulkan, which runs on any AMD GPU"] },
+    { "to": "why.comfyNotUpdated", "says": [
+      "Could not update ComfyUI to {any}",
+      "Could not prepare the update",
+      "Update failed"] },
+    { "to": "why.comfyNotNow", "says": [
+      "The managed ComfyUI cannot be updated now"] },
+    { "to": "why.comfyUnknown", "says": [
+      "The managed ComfyUI has no recorded source commit (its source record is missing or unreadable), so a pinned-version update is not possible",
+      "The managed ComfyUI has no recorded source commit"] },
+    { "to": "why.comfyMixed", "says": [
+      "Files could not be put back; the managed ComfyUI may be in a mixed state until the next update or use of it puts them back"] },
+    { "to": "why.comfyBack", "says": [
+      "Rolled back to the previous ComfyUI ({any})"] },
+    { "to": "why.comfyPatches", "says": [
+      "Re-applying localm patches failed"] },
+    { "to": "why.comfyNode", "says": [
+      "Updating a pinned custom node failed: custom node {any}"] },
+    { "to": "why.comfyIncomplete", "says": [
+      "After the update the managed ComfyUI does not read as installed (main.py or venv missing at the new pin)",
+      "Provisioning finished but the managed ComfyUI does not read as installed (main.py or venv missing)",
+      "the files of the source tree at {path} could not be read"] },
+    { "to": "why.comfyAbsent", "says": [
+      "No managed ComfyUI is installed"] }
+  ],
   "checks": [
     { "to": "check.nameLibrary", "says": [
       "llama.cpp library"] },
@@ -541,6 +652,7 @@ const _patterns = (list) => list.flatMap((remedy) =>
   .sort((a, b) => b.says.length - a.says.length);
 const _PATTERNS = [..._patterns(REMEDIES.list), ..._patterns(REMEDIES.starts)];
 const _CHECKS = _patterns(REMEDIES.checks);
+const _REASONS = _patterns(REMEDIES.reasons);
 
 const _camel = (key) => key.replace(/_(\w)/g, (_whole, c) => c.toUpperCase());
 
@@ -587,4 +699,11 @@ function _swap(text, patterns) {
     });
   }
   return out;
+}
+
+/** The last *lines* of a failed installation of the runtime or of ComfyUI as one text, in the
+ *  page's language. What comes from outside (Windows, GitHub, pip) stays as it is. */
+export function reasonText(lines) {
+  return lines.map((line) => _swap(pageText(line), _REASONS).trim()).filter(Boolean)
+    .map((said) => (/[.!?:]$/.test(said) ? said : `${said}.`)).join(" ");
 }
