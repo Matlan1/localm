@@ -12,6 +12,7 @@ A setting is described by its ``help`` in localm/settings_schema.py, the text th
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import re
 import sys
@@ -318,10 +319,11 @@ def _js(name: str) -> str:
     return (STATIC / name).read_text(encoding="utf-8")
 
 
+@functools.cache
 def catalog() -> dict:
     """The English texts of the page whose keys start with ``settings.``."""
     return {k: json.loads(v) for k, v in re.findall(
-        r'^\s*"(settings\.[\w.]+)":\s*("(?:[^"\\]|\\.)*")', _js("app/i18n-en.js"), re.M)}
+        r'^\s*"(settings\.[\w.-]+)":\s*("(?:[^"\\]|\\.)*")', _js("app/i18n-en.js"), re.M)}
 
 
 def page_groups() -> list:
@@ -368,12 +370,24 @@ def _plain(help_text: str, options) -> str:
     return "".join(out)
 
 
-def _describe(field) -> str:
+def _words(field, option: str, scopes: tuple) -> str:
+    """What the page writes for *option* of *field*, "" where it shows the option itself."""
+    key = re.sub(r"_(\w)", lambda m: m.group(1).upper(), field.key)
+    for name in [f"settings.field.{s}.{key}.option.{option}" for s in scopes or ()] or [f"settings.field.{key}.option.{option}"]:
+        if name in catalog():
+            return catalog()[name]
+    return catalog().get(f"settings.option.{option}", "")
+
+
+def _describe(field, scopes: tuple = ()) -> str:
     text = _plain(field.help, field.options)
-    options = [o for o in field.options or [] if o]
-    unnamed = [o for o in options if not o.isdigit() and not re.search(rf"(?<!\w){re.escape(o)}(?!\w)", text)]
-    if unnamed and field.key not in OPEN_CHOICES:
-        text += " Choices: " + ", ".join(f"`{o}`" for o in options) + "."
+    options = [o for o in field.options or [] if not o.isdigit()]
+    numbers = [o for o in field.options or [] if o.isdigit()]
+    if options and field.key not in OPEN_CHOICES:
+        said = [(o, _words(field, o, scopes)) for o in options]
+        text += " Choices: " + ", ".join(
+            (f"{words} (" + (f"`{o}`" if o else "an empty value") + ")") if words else f"`{o}`" for o, words in said)
+        text += f", `{numbers[0]}` to `{numbers[-1]}`." if numbers else "."
     return text
 
 
@@ -439,7 +453,7 @@ def _media_section(heading: str) -> list:
     out += _table(("Setting", "What it does", "Default"), [
         (_name(f), _describe(f), _default(f)) for f in visible_fields() if f.group == "Media" and f.key not in shared])
     for names, title in MEDIA_GROUPS:
-        rows = [(_name(f), _describe(f), _media_default(names, f)) for n, f in media_rows() if n == names]
+        rows = [(_name(f), _describe(f, (*names, "media")), _media_default(names, f)) for n, f in media_rows() if n == names]
         out += [f"### {title}", ""]
         if len(names) == 3:
             out += ["Each of the three has its own value: `localm plugin config image workdir PATH` is for images alone. If the default "
@@ -455,7 +469,7 @@ def _media_section(heading: str) -> list:
 
 def _tts_section() -> list:
     defaults = schema.tts_defaults()
-    rows = [(_name(f), _describe(f), _value(defaults[f.key]) + _range(f)) for f in schema.TTS_FIELDS if f.gui]
+    rows = [(_name(f), _describe(f, ("tts",)), _value(defaults[f.key]) + _range(f)) for f in schema.TTS_FIELDS if f.gui]
     return ["### Text-to-speech", "",
             "Reads replies aloud. In a terminal, use `localm plugin config tts`.", "",
             "Voice and speed apply at once when you save them on the page. The other settings, and changes from a terminal, apply "

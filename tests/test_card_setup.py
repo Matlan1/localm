@@ -257,7 +257,8 @@ def test_an_unexpected_error_is_told_too(pc, monkeypatch):
     monkeypatch.setattr(sl, "put_in_place", breaks)
     card_setup.finish()
     last = card_setup.read()["last"]
-    assert (last["status"], last["detail"]) == ("failed", "odd") and pc.marker() == OLD
+    assert (last["status"], last["part"], last["detail"]) == ("failed", "runtime", "odd")
+    assert pc.marker() == OLD
 
 
 def test_a_runtime_used_by_another_program_stays(pc, monkeypatch):
@@ -271,13 +272,15 @@ def test_a_runtime_used_by_another_program_stays(pc, monkeypatch):
     assert card_setup.read()["last"]["code"] == "held" and card_setup.ready() == ["runtime"]
 
 
-def test_a_failed_exchange_of_pytorch_says_why(pc):
-    _prepare(pc)
+@pytest.mark.parametrize("backend", ["amd-rocm", ""])
+def test_a_failed_exchange_of_pytorch_says_why(pc, backend):
+    _prepare(pc, backend)
     pc.why = "the new PyTorch does not load"
     card_setup.finish()
     last = card_setup.read()["last"]
+    assert (last["backend"] or "") == backend
     assert (last["when"], last["part"], last["detail"]) == ("exchange", "pytorch", pc.why)
-    assert pc.marker() == NEW and card_setup.ready() == []
+    assert pc.marker() == (NEW if backend else OLD) and card_setup.ready() == []
 
 
 @pytest.mark.parametrize("exit_code, code", [(VC_RUNTIME_ABSENT_EXIT, "vc"), (1, "other")])
@@ -353,7 +356,8 @@ def test_the_restart_is_marked_until_it_ends(monkeypatch):
 # --------------------------------------------------------------------- the command
 
 def _todo(comfy=False, torch=True, backend="amd-rocm"):
-    fit = setup_card.Misfit("RX 9070 XT", backend=backend, made_for="cuda", effect="cpu")
+    fit = setup_card.Misfit("RX 9070 XT", backend=backend, made_for="cuda", effect="cpu",
+                            torch="nvidia")
     return setup_card.Needed("RX 9070 XT", fit, torch, comfy, False, {})
 
 
@@ -367,6 +371,7 @@ def test_the_command_answers_as_data(pc, monkeypatch):
     got = json.loads(out.output.strip().splitlines()[-1])
     assert got["card"] == "RX 9070 XT" and got["later"] is True and got["comfy"] is None
     assert [p["part"] for p in got["needed"]["parts"]] == ["runtime", "pytorch"]
+    assert got["needed"]["torch_for"] == "an NVIDIA card"
 
 
 def test_the_commands_first_half_reports_its_parts_and_a_failure(pc, monkeypatch):
@@ -384,11 +389,28 @@ def test_the_commands_first_half_reports_its_parts_and_a_failure(pc, monkeypatch
     assert (last["when"], last["part"], last["detail"]) == ("prepare", "pytorch", "no network")
 
 
+def test_without_a_restart_comfyui_is_part_of_the_first_half(pc, monkeypatch):
+    todo = setup_card.Needed("RX 9070 XT", None, False, True, True, {})
+    monkeypatch.setattr(setup_card, "needed", lambda cfg, det: todo)
+    monkeypatch.setattr(setup_card, "_comfyui_command", lambda: ["comfy", "update"])
+    monkeypatch.setattr(update_prepare, "_run_localm", lambda args, say: pc.run(*args))
+    out = CliRunner().invoke(main, ["setup-card", "--prepare"])
+    assert out.exit_code == 0 and pc.commands == [("setup-sdcpp", "--yes"), ("comfy", "update")]
+    assert card_setup.read() == {"last": {"status": "done"}} and card_setup.ready() == []
+    pc.codes["comfy"] = 1
+    assert CliRunner().invoke(main, ["setup-card", "--prepare"]).exit_code == 1
+    last = card_setup.read()["last"]
+    assert (last["when"], last["part"], last["detail"]) == ("prepare", "comfyui", "the last line")
+
+
 # ---------------------------------------------------------------------- the routes
 
 class _Job:
     def __init__(self, number):
         self.id, self.finished_at, self._last_progress = f"job{number}", None, None
+        self.kind, self.status = "setup-card", "running"
+        self._sub_lock = threading.Lock()
+        self._history = [{"type": "line", "text": t} for t in ("one", "two", "three")]
 
 
 @pytest.fixture
@@ -439,7 +461,10 @@ def test_two_clicks_at_once_start_one_setup(page):
     assert sorted(g["status"] for g in got) == ["running", "started"]
     assert {g["job_id"] for g in got} == {"job1"} and len(page.started) == 1
     page.job._last_progress = {"part": "runtime", "number": 1, "of": 2, "other": 3}
-    assert page.judged()["running"] == {"part": "runtime", "number": 1, "of": 2}
+    assert page.judged()["running"] == {"part": "runtime", "number": 1, "of": 2,
+                                        "log": "two\nthree"}
+    page.owner = False
+    assert page.get()["running"]["log"] == ""
 
 
 def test_only_the_owner_starts_a_setup_and_only_with_a_known_body(page):
@@ -496,18 +521,40 @@ def test_nothing_to_set_up_starts_nothing(page):
 def test_not_now_goes_to_the_command(page):
     assert page.post({"later": True}).json() == {"status": "later"}
     assert page.asked == [("--later",)] and page.started == []
+    assert page.judged()["later"] is True
+
+
+def test_later_leaves_what_is_ready_and_holds_until_the_next_start(page, pc):
+    _prepare(pc, torch=False)
+    assert page.post({"later": True}).json() == {"status": "later"} and page.asked == []
+    state = page.judged()
+    assert state["later"] is True and state["ready"] == ["runtime"]
+    assert page.post().json() == {"status": "ready"} and page.get()["later"] is False
 
 
 def test_the_page_looks_again_once_a_setup_has_ended(page):
     page.post()
     asked = len(page.asked)
-    page.job.finished_at = 1.0
+    page.job.finished_at, page.job.status = 1.0, "done"
     page.answer["needed"] = None
     for _ in range(200):
         if len(page.asked) > asked and page.get()["judged"]:
             break
         page.get()
     assert page.get()["needed"] is None and page.get()["running"] is None
+
+
+@pytest.mark.parametrize("kind, status, last", [
+    ("setup-card", "failed", ("prepare", "pytorch")), ("comfy-update", "interrupted", ("exchange", "comfyui")),
+    ("setup-card", "cancelled", None)])
+def test_a_program_that_ends_without_a_word_is_a_failure_the_page_can_show(page, kind, status, last):
+    page.post()
+    page.job.kind, page.job._last_progress = kind, {"part": "pytorch", "number": 2, "of": 2}
+    page.job.finished_at, page.job.status = 1.0, status
+    page.get()
+    got = page.judged()["last"]
+    assert (got and (got["when"], got["part"])) == last
+    assert got is None or got["detail"] == "two\nthree"
 
 
 def test_a_look_that_fails_is_not_repeated_at_every_question(page, monkeypatch):

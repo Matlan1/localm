@@ -809,7 +809,8 @@ class BrowserSession:
             await route.fulfill(response=await route.fetch(max_redirects=0))
             return
         reason = await netgate.decide_async(
-            url, extra_deny=self.extra_deny, extra_allow=self.extra_allow)
+            url, extra_deny=self.extra_deny, extra_allow=self.extra_allow,
+            learn=self._lookups.learn)
         if reason is not None:
             self._refuse(url, reason)
             await route.abort()
@@ -847,7 +848,8 @@ class BrowserSession:
                 await route.fulfill(response=response)
                 return
             hop = await netgate.decide_async(
-                target, extra_deny=self.extra_deny, extra_allow=self.extra_allow)
+                target, extra_deny=self.extra_deny, extra_allow=self.extra_allow,
+                learn=self._lookups.learn)
             if hop is not None:
                 self._refuse(target, hop)
                 await route.abort()

@@ -182,7 +182,13 @@ Images, music, video and Hugging Face models still use the card.
 ## After a change of the graphics card
 
 LocaLM tells you if your new card is not used because it was set up for another one, for example: "Your RX 9070 XT is not
-used: LocaLM was set up for an NVIDIA card." Then run:
+used: LocaLM was set up for an NVIDIA card."
+
+On the page, press **Set up for this card**. You can go on using LocaLM while it downloads what the card needs. Then
+**Restart now** exchanges the parts. With PyTorch that takes a few minutes. If you pressed **Not now**, the button
+stays in Settings under **Inference runtime** (Advanced view).
+
+In the terminal, run:
 
 ```bash
 localm setup-card           # shows what it will replace and how much it downloads, then asks
@@ -193,7 +199,7 @@ localm setup-card --later   # not now, and do not remind me
 It replaces what was made for the old card: the llama.cpp build, PyTorch, the PyTorch of LocaLM's own ComfyUI, and the engine
 for images and video. If the llama.cpp build is replaced, a saved **Main GPU** (Advanced view) or GPU split goes back to automatic.
 
-If LocaLM is running, PyTorch is replaced at the next start.
+If LocaLM is running, the command replaces PyTorch at the next start.
 
 ## HuggingFace Transformers (PyTorch)
 

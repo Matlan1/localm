@@ -8,19 +8,40 @@ from __future__ import annotations
 import codecs
 import logging
 import os
+import re
+import shlex
 import stat
 import subprocess
 import sys
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable, Iterable, Optional, Union
 
 from localm import pathsafe
+from localm.textguard import written_out
 from ..spill import MAX_TOTAL_CHARS
 
 log = logging.getLogger(__name__)
+
+# What became of a tool call, as the ``tool_result`` event names it.
+DONE = "done"
+FAILED = "failed"
+NOT_RUN = "not_run"        # refused, blocked, a dry run, stopped before it began
+DECLINED = "declined"      # the user said no
+CAPTURED = "captured"      # patch mode: kept as a patch, nothing written
+NOTHING = "nothing"        # it ran and found, or changed, nothing
+INCOMPLETE = "incomplete"  # a sub-agent that did not finish its task
+
+_NOT_FOUND = re.compile(r"(?:\S+: )?(?:File|Path) not found: ")
+
+
+def because(code: str, **values) -> dict:
+    """The reason of an outcome: a *code* the page words in the user's language,
+    and the *values* that belong in it."""
+    return {"code": code, **values}
+
 
 @dataclass
 class ToolResult:
@@ -59,15 +80,30 @@ class ToolResult:
     # web_search only: who answered and who got the search words
     # (SearchNotice.to_dict), for the session's window.
     notice: dict | None = None
+    # What became of the call where ``ok`` alone does not say it (the names
+    # above). "" is DONE when ok, else FAILED.
+    outcome: str = ""
+    # The reason of the outcome (:func:`because`), None when only the output says it.
+    why: dict | None = None
+    # A warning per code (:func:`because`) about a change that was made all the same.
+    warnings: tuple[dict, ...] = ()
+    # The files this call made, for a tool that is not tracked for undo.
+    files: tuple[str, ...] = ()
+
+    def __post_init__(self):
+        self.output, self.summary = written_out(self.output), written_out(self.summary)
 
     @classmethod
     def success(cls, output: str, summary: str = "",
-                changes: list[tuple[str, bytes, str]] | None = None) -> ToolResult:
-        return cls(ok=True, output=output, summary=summary, changes=changes)
+                changes: list[tuple[str, bytes, str]] | None = None,
+                **facts) -> ToolResult:
+        """A result that is ok; *facts* are further fields of it."""
+        return cls(ok=True, output=output, summary=summary, changes=changes, **facts)
 
     @classmethod
     def error(cls, message: str,
-              changes: list[tuple[str, bytes, str]] | None = None) -> ToolResult:
+              changes: list[tuple[str, bytes, str]] | None = None,
+              why: dict | None = None) -> ToolResult:
         # summary is a ONE-LINE console display (see field comment). Keep the
         # full message in output and only a capped first line here, so a long
         # diagnostic (a timeout's partial output, git stderr) cannot flood the
@@ -79,7 +115,17 @@ class ToolResult:
         # failure) still tracks those files as changed/undoable - they really
         # did change on disk, and reporting the call as an error must not make
         # that mutation invisible.
-        return cls(ok=False, output=message, summary=f"ERROR: {head}", changes=changes)
+        if why is None and _NOT_FOUND.match(message):
+            why = because("not_found")
+        return cls(ok=False, output=message, summary=f"ERROR: {head}", changes=changes,
+                   why=why)
+
+    def noted(self, text: str, mark: str = "", warning: dict | None = None) -> ToolResult:
+        """This result with *text* appended to its output, *mark* to its summary
+        and *warning* to its warnings."""
+        return replace(self, output=self.output + text,
+                       summary=self.summary + (f" \u26a0 {mark}" if mark else ""),
+                       warnings=self.warnings + ((warning,) if warning else ()))
 
     def to_xml(self, tool_name: str):
         """The ``<tool_result>`` frame for this result.
@@ -97,6 +143,36 @@ class ToolResult:
         if untrusted_spans_of(self.output):
             return compose(head, self.output, tail)
         return f"{head}{self.output}{tail}"
+
+
+_WRITTEN_BYTE = re.compile(r"\\x([89a-f][0-9a-f])")
+
+
+def _refuse_name_in_old_encoding(root: Path, found: Path) -> None:
+    """Raise ``PermissionError`` when a part of *found*, a path inside *root*, is a name
+    as ``written_out`` shows it (``caf\\xe9.py``), nothing has that name, and the name
+    with those bytes in it exists. The message holds a command that renames it to a name
+    that is free. Never raises on Windows, where a backslash separates folders."""
+    if os.name == "nt" or not _WRITTEN_BYTE.search(str(found)):
+        return
+    folder = root
+    for part in found.relative_to(root).parts:
+        raw = _WRITTEN_BYTE.sub(lambda m: chr(0xDC00 + int(m[1], 16)), part)
+        if raw != part and not os.path.lexists(folder / part) and os.path.lexists(folder / raw):
+            stem, dot, ending = _WRITTEN_BYTE.sub("_", part).rpartition(".")
+            stem, ending = (stem, dot + ending) if stem else (ending, "")
+            new, n = stem + ending, 2
+            while os.path.lexists(folder / new):
+                new, n = f"{stem}{n}{ending}", n + 1
+            inside = folder.relative_to(root)
+            octal = "".join(chr(b) if chr(b).isalnum() and b < 128 or b in b"/._ " else f"\\{b:03o}"
+                            for b in os.fsencode(inside / raw))
+            raise PermissionError(
+                f"The name '{inside / part}' is not valid Unicode (it is in an old encoding), so no tool "
+                "can open it by that name. Rename it first, for example with run_shell:\n"
+                f"old=$(printf '{octal}'); mv -n -- \"$old\" {shlex.quote(str(inside / new))}\n"
+                "Then use the new name.")
+        folder = folder / part
 
 
 _MAX_OUTPUT = 8_000   # chars - truncate large outputs to spare context
@@ -180,12 +256,14 @@ def _confine(cwd: Path, path: str) -> Path:
     if path in (".", ""):
         return cwd.resolve()
     try:
-        return pathsafe.confined_absolute_or_under(cwd, path)
+        found = pathsafe.confined_absolute_or_under(cwd, path)
     except ValueError as e:
         raise PermissionError(
             f"'{path}' resolves outside the working directory '{cwd.resolve()}'. "
             f"All file operations must stay within the project root. ({e})"
         ) from e
+    _refuse_name_in_old_encoding(cwd.resolve(), found)
+    return found
 
 
 # Directory names a restricted (scoped-key) coder session may not create, or

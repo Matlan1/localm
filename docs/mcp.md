@@ -87,7 +87,7 @@ ask you first. LocaLM itself does not ask.
 | `memory_append` | Saves a fact about you, marked as unverified. Needs the memory plugin and `--memory-write`. | |
 
 The two memory tools refuse in privacy mode, which is the default. Set **Session persistence** or **Chat persistence override** to
-`log` or `full` to use them.
+**Keep a log** or **Keep everything** to use them.
 
 ### Coding tasks and images
 
@@ -152,8 +152,8 @@ Add an option to `localm mcp --print-config` and the printed block contains it, 
 A call that names a `model` gets that model. Otherwise the default model answers. If the call has an image that it cannot read, an
 installed model that can read it answers, and the result says so.
 
-With **Model autoswitch** (`model_autoswitch`) on `auto`, this also happens for a coding task when the default model cannot use
-tools, and for a conversation longer than it supports.
+With **Model autoswitch** (`model_autoswitch`) on **Whenever the model lacks something** (`auto`), this also
+happens for a coding task when the default model cannot use tools, and for a conversation longer than it supports.
 
 With `--share-loaded-models`, LocaLM looks for other LocaLM servers of your user account on this computer. It uses one from another
 install only if that has no API key. It never uses one that would record more of the chat than your own settings allow.
@@ -164,8 +164,8 @@ install only if that has no API key. It never uses one that would record more of
 because nobody is there to answer.
 
 - **Commands:** it cannot run shell commands or tests, unless you start the server with `--coder-shell` and the call has `yes: true`.
-- **Web:** with **Network access** on `ask`, its web and browser tools are refused. Set **Network tools in unattended coder runs** to
-  `allow` to permit them.
+- **Web:** with **Network access** on **Ask first**, its web and browser tools are refused. Set **Network tools in unattended coder runs** to
+  **Allow** to permit them.
 - **Length:** `max_turns` limits the number of steps (default 40, `0` for no limit). There is no time limit unless the call has
   `timeout_seconds`.
 - **Language:** `language` sets the version, such as `python@3.13`. `toolchains` names the interpreter or compiler and needs
@@ -190,7 +190,7 @@ absolute path must be inside `mcp-images` or `gui_images` there. Choose `gui_ima
 ## What uses the internet
 
 - `search_models` and `list_model_files` ask Hugging Face.
-- `pull_model` and `setup_embeddings` download models. With **Network access** on `allow`, `embed` and `memory_recall` also download the
+- `pull_model` and `setup_embeddings` download models. With **Network access** on **Allow**, `embed` and `memory_recall` also download the
   embedding model if it is missing.
 - `install_plugin` installs Python packages, and for `voice` also a speech model.
 - `generate_image` downloads its runtime on first use. With a ComfyUI on another computer, the prompt and the input image go there.

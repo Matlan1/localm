@@ -506,11 +506,9 @@ export function renderCoderSessionList() {
     list.appendChild(el("div", "coder-session-empty", t("coder.rail.empty")));
   }
 
-  // The note is PERMANENT, not an empty state, and its text comes from the
-  // server rather than a string here - one wording, which cannot drift from
-  // what the endpoint actually guarantees.
+  // The note stays whether or not there are sessions.
   const note = $("coder-rail-note");
-  if (note) note.textContent = dormant.loaded ? (dormant.note || "") : "";
+  if (note) note.textContent = dormant.loaded && dormant.note ? t("coder.rail.privacyNote") : "";
 }
 
 // Past sessions across every remembered project. Never throws and never clears

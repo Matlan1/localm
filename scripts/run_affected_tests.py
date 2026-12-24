@@ -198,7 +198,7 @@ def _tests_module(name: str):
 
 def write_every_file(shard: str, out: Path) -> int:
     """Write shard ``I/N``'s part of every test file of the suite to *out*, one per
-    line: the ``@file`` of a pytest run that loads nothing else."""
+    line: the ``--shard-files`` of a pytest run that loads nothing else."""
     helper = _tests_module("_shard")
     index, count = helper.parse_shard(shard)
     platform = "win32" if sys.platform == "win32" else "linux"
@@ -223,25 +223,16 @@ def _run_selector(depth: int, base: str, files: list[str] | None,
                           encoding="utf-8", errors="replace")
 
 
-#: Longest pytest argument list passed on the command line; a longer one goes
-#: through an ``@file`` (Windows refuses a command line over 32767 characters).
-ARGS_INLINE_MAX = 20000
-
-
-def _run_pytest(args: list[str], inline: list[str] | tuple[str, ...] = ()) -> int:
-    """Run pytest with *inline* then *args*, reading *args* from a temporary
-    ``@file`` when together they are longer than ``ARGS_INLINE_MAX``
-    characters. *inline* always stays on the command line: pytest loads
-    ``-p`` plugins from the command line before it expands an ``@file``.
-    See test_the_shard_plugin_stays_on_the_command_line_when_the_paths_go_to_an_argfile."""
-    base = [sys.executable, "-m", "pytest", *inline]
-    if sum(len(a) + 1 for a in args) <= ARGS_INLINE_MAX:
-        return subprocess.run([*base, *args], cwd=str(REPO)).returncode
+def _run_pytest(given: list[str], args: list[str]) -> int:
+    """Run pytest with *args* on the test files and single tests *given* and on
+    nothing else. pytest gets the folder and tests/_shard.py the list: for each
+    file named on its command line pytest reads the whole folder again."""
     import tempfile
     with tempfile.TemporaryDirectory() as tmp:
-        argfile = Path(tmp) / "pytest-args.txt"
-        argfile.write_text("\n".join(args) + "\n", encoding="utf-8")
-        return subprocess.run([*base, f"@{argfile}"], cwd=str(REPO)).returncode
+        listed = Path(tmp) / "files.txt"
+        listed.write_text("\n".join(given) + "\n", encoding="utf-8")
+        return subprocess.run([sys.executable, "-m", "pytest", "tests", "-p", "tests._shard",
+                               "--shard-files", str(listed), *args], cwd=str(REPO)).returncode
 
 
 def _base_resolves(base: str) -> bool:
@@ -317,14 +308,18 @@ def with_also(selection: Selection, also: list[str],
     return selection
 
 
+def given(selection: Selection) -> list[str]:
+    """The test files and single tests of *selection* that run here."""
+    if selection.mode != "selected":
+        return []
+    return targets(paths_on(sys.platform, selection.paths, selection.scans), selection.scans)
+
+
 def pytest_args(selection: Selection, extra: list[str]) -> list[str] | None:
-    """The pytest argument list for *selection*, or None when pytest is not
-    run. Never an argument list without test paths: that is a whole-suite run."""
-    if selection.mode == "selected":
-        paths = paths_on(sys.platform, selection.paths, selection.scans)
-        if paths:
-            return [*targets(paths, selection.scans), *_PYTEST_ARGS, *extra]
-    return None
+    """The pytest argument list that runs *selection*, or None when pytest is
+    not run. Never one without test paths: that is a whole-suite run."""
+    tests = given(selection)
+    return [*tests, *_PYTEST_ARGS, *extra] if tests else None
 
 
 def render_summary(selection: Selection, args: list[str] | None,
@@ -442,11 +437,9 @@ def _parts_problem(plan: dict) -> str:
 
 
 def _shard_args(index: int, count: int, ids_out: Path, skip: Path | None = None) -> list[str]:
-    """The pytest arguments that load tests/_shard.py and run every test of the
-    files given to shard *index* of *count*, writing the node ids to *ids_out*
-    and leaving out the ids listed in *skip*."""
-    args = ["-p", "tests._shard", "--shard", f"{index}/{count}", "--shard-whole-files",
-            "--shard-ids-out", str(ids_out),
+    """The arguments for tests/_shard.py of shard *index* of *count*: write the
+    node ids to *ids_out* and leave out the ids listed in *skip*."""
+    args = ["--shard", f"{index}/{count}", "--shard-ids-out", str(ids_out),
             "--shard-results-out", str(ids_out.with_name(f"results-{index}.jsonl"))]
     return args + (["--shard-skip", str(skip)] if skip else [])
 
@@ -550,7 +543,7 @@ def run_shard(plan_path: Path, index: int, out_dir: Path, extra: list[str]) -> i
     if passed:
         skip = (out_dir / f"skip-{index}.json").resolve()
         skip.write_text(json.dumps(passed), encoding="utf-8")
-    inline = _shard_args(index, count, (out_dir / f"ids-{index}.json").resolve(), skip)
+    options = _shard_args(index, count, (out_dir / f"ids-{index}.json").resolve(), skip)
     paths = plan["parts"][platform][index - 1]
     if not paths:
         (out_dir / f"ids-{index}.json").write_text(json.dumps(
@@ -559,14 +552,15 @@ def run_shard(plan_path: Path, index: int, out_dir: Path, extra: list[str]) -> i
         _publish(f"### Affected tests, shard {index}/{count}\n\nNo test file of the plan is left for "
                  "this shard on this platform.\n")
         return 0
-    args = [*targets(paths, plan.get("scans", {})), *_PYTEST_ARGS, *extra]
-    status = _run_pytest(args, inline)
+    tests = targets(paths, plan.get("scans", {}))
+    args = [*_PYTEST_ARGS, *extra]
+    status = _run_pytest(tests, [*options, *args])
     lines = [f"### Affected tests, shard {index}/{count}", "",
              f"Shard {index} of {count}: {len(paths)} of the {len(plan['paths'])} selected test file(s), "
              f"selected at `--depth {plan['depth']}`; pytest exited {status}."]
     if status == PYTEST_NO_TESTS_COLLECTED:
         lines.append("No test is left in this shard after `-m \"not integration\"` and the split.")
-    lines += ["", f"`pytest {shlex.join([*inline, *args])}`"]
+    lines += ["", f"`pytest {shlex.join([*tests, *args])}`"]
     _publish("\n".join(lines) + "\n")
     return 0 if status == PYTEST_NO_TESTS_COLLECTED else status
 
@@ -661,8 +655,8 @@ def main(argv: list[str]) -> int:
     mode.add_argument("--collect", type=Path, metavar="DIR",
                       help="verify the shard results in DIR against the --plan file")
     mode.add_argument("--every-file", nargs=2, metavar=("I/N", "FILE"),
-                      help="write shard I of N of every test file of the suite to FILE, a pytest "
-                           "@file, and run nothing")
+                      help="write shard I of N of every test file of the suite to FILE, the "
+                           "--shard-files of tests/_shard.py, and run nothing")
     ap.add_argument("--plan", type=Path, metavar="FILE", help="the plan file --plan-out wrote")
     ap.add_argument("--shard-out", type=Path, metavar="DIR",
                     help="with --shard: the directory the shard's ids-I.json goes to")
@@ -726,7 +720,7 @@ def main(argv: list[str]) -> int:
     if args.dry_run:
         _publish(render_summary(selection, cmd))
         return 0
-    status = _run_pytest(cmd)
+    status = _run_pytest(given(selection), [*_PYTEST_ARGS, *args.pytest_args])
     _publish(render_summary(selection, cmd, pytest_status=status))
     if status == PYTEST_NO_TESTS_COLLECTED:
         return 0

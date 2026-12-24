@@ -239,20 +239,10 @@ def test_rescan_does_not_discover_a_brand_new_directory(tmp_path):
     assert "b.py" in {f.path.name for f in fresh.files}
 
 
-def test_rescan_skips_new_file_discovery_on_a_capped_build(tmp_path):
-    """build() truncates at max_files, so a directory with one tracked file can
-    hold dozens more that were NEVER candidates. A listdir sweep cannot tell
-    those apart from a file run_shell genuinely just created, and treating them
-    the same grows the map past max_files a little more on every dirty read.
-    files_capped gates exactly that pass off; the stat-diff pass for
-    already-tracked files is unaffected, since a tracked file's own stat is
-    meaningful either way.
-
-    Spies on refresh_file directly, not just the outcome, so the GATE is what is
-    under test: without files_capped this is exactly the call the spy would
-    record for z.py. (The touched-a.py edit is what makes this a REAL rescan
-    rather than a no-op - mark_dirty() alone never triggers one; only the next
-    read, here pm.file_count(), does.)"""
+def test_rescan_only_records_a_new_file_on_a_capped_build(tmp_path):
+    """A map that stopped at max_files takes a new file into ``unindexed_paths`` and
+    reads neither it nor a file it already recorded there, so its detailed part does
+    not grow past max_files. An edit to a tracked file is read as always."""
     sub = tmp_path / "pkg"
     sub.mkdir()
     (sub / "a.py").write_text("def old():\n    pass\n", encoding="utf-8")
@@ -279,6 +269,7 @@ def test_rescan_skips_new_file_discovery_on_a_capped_build(tmp_path):
     assert "added" in fs.symbols   # the tracked file's own edit still lands
     tracked_names = {f.path.name for f in pm.files}
     assert "z.py" not in tracked_names and "brand_new.py" not in tracked_names
+    assert pm.unindexed_paths == {"pkg/z.py", "pkg/brand_new.py"}
 
 
 def test_many_mark_dirty_calls_before_one_read_cost_one_rescan(tmp_path):
@@ -385,12 +376,9 @@ def test_load_reconcile_discovers_a_new_file_when_not_capped(tmp_path):
     assert {f.path.name for f in loaded.files} == {"a.py", "b.py"}
 
 
-def test_load_reconcile_does_not_discover_a_new_file_when_capped(tmp_path):
-    """Mirrors test_rescan_skips_new_file_discovery_on_a_capped_build: caching
-    must not weaken the existing files_capped guard - a project bigger than
-    max_files still cannot tell a genuinely-new file from one that was simply
-    never a candidate, so pass 2 stays off, same as an intra-session dirty
-    rescan."""
+def test_load_reconcile_only_records_a_new_file_when_capped(tmp_path):
+    """The saved map of a project bigger than max_files records a new file at load
+    and does not index it in detail."""
     sub = tmp_path / "pkg"
     sub.mkdir()
     (sub / "a.py").write_text("a = 1\n", encoding="utf-8")
@@ -403,6 +391,7 @@ def test_load_reconcile_does_not_discover_a_new_file_when_capped(tmp_path):
     (sub / "brand_new.py").write_text("new = 1\n", encoding="utf-8")
     loaded = ProjectMap.load_cached_and_reconcile(tmp_path, cache)
     assert "brand_new.py" not in {f.path.name for f in loaded.files}
+    assert "pkg/brand_new.py" in loaded.unindexed_paths
     assert loaded.files_capped is True   # the flag itself survives the round trip
 
 

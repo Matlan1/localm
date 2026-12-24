@@ -69,6 +69,21 @@ def _confirm_timeout() -> Optional[float]:
 # the final event always carries the full text).
 _QUEUE_MAX = 10_000
 
+# The most characters one kept event of streamed text holds.
+_JOINED_MAX = 2_000
+
+
+def _joined_text(last: dict, event: dict) -> Optional[dict]:
+    """A new event with the text of *last* and *event*, two pieces of the same
+    stream, or None when they are not that or would grow past ``_JOINED_MAX``.
+    Neither is changed: open streams and replays hold the same objects."""
+    if event.get("type") not in ("token", "reasoning"):
+        return None
+    if {**last, "text": ""} != {**event, "text": ""}:
+        return None
+    text = f"{last['text']}{event['text']}"
+    return {**event, "text": text} if len(text) <= _JOINED_MAX else None
+
 
 def _put_dropping_oldest(q: queue.Queue, event: dict) -> None:
     """Put *event* on *q*, dropping its oldest event first when it is full."""
@@ -517,8 +532,9 @@ class CoderSession:
 
     def _on_agent_event(self, event: dict) -> None:
         """Agent event hook: enrich write/edit/patch tool calls with a diff
-        preview so the GUI can render them even under auto-approve."""
-        if event.get("type") == "tool_call" and \
+        preview so the GUI can render them even under auto-approve. A call
+        refused unread gets none."""
+        if event.get("type") == "tool_call" and not event.get("refused") and \
                 event.get("tool") in ("write_file", "edit_file", "patch_file"):
             from types import SimpleNamespace
             call = SimpleNamespace(name=event["tool"], args=event.get("args", {}))
@@ -536,10 +552,15 @@ class CoderSession:
     def _push(self, event: dict) -> None:
         """Record *event* in the history and put it on every open stream's
         queue, or on ``events`` when no stream is open, dropping a queue's
-        oldest event when it is full."""
+        oldest event when it is full. The history holds text that streams in
+        piece by piece in events of up to ``_JOINED_MAX`` characters."""
         self.last_activity_at = time.time()
         with self._events_lock:
-            self.history.append(event)
+            joined = _joined_text(self.history[-1], event) if self.history else None
+            if joined is not None:
+                self.history[-1] = joined
+            else:
+                self.history.append(event)
             if len(self.history) > _QUEUE_MAX:
                 del self.history[: _QUEUE_MAX // 10]
             for q in (self._subscribers or [self.events]):

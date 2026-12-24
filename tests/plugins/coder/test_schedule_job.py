@@ -171,9 +171,12 @@ def test_the_systems_scheduler_brings_one_hint(proj, monkeypatch, command, hinte
     monkeypatch.setattr(TOOL_REGISTRY["run_shell"], "fn",
                         lambda cwd, command, **_kw: ran.append(command) or ToolResult.success("ran"))
     call = ToolCall(name="run_shell", args={"command": command}, raw="", start=0, end=0)
-    agent = _agent(proj, Schedules(), auto_approve=True)
+    events = []
+    agent = _agent(proj, Schedules(), auto_approve=True, on_event=events.append)
     first = agent._execute_tool(call, interactive=False)
     assert ("Call schedule_job" in first.output) is hinted and bool(ran) is not hinted
+    [end] = [e for e in events if e["type"] == "tool_result"]
+    assert (end.get("why") == {"code": "schedules_itself"} and end["outcome"] == "not_run") is hinted
     assert agent._execute_tool(call, interactive=False).output == "ran", "asked for by name it runs"
     ran.clear()
     without = _agent(proj, None, auto_approve=True)

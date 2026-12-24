@@ -78,8 +78,8 @@ If LocaLM was not running when a job was due, the job runs once after the next s
 
 ## Chat jobs and the web
 
-A chat job may search the web and read pages without asking, also when **Network access** is set to `ask`. It cannot when network
-access is `off`. The limit is **Web lookups per message**, 20 by default.
+A chat job may search the web and read pages without asking, also when **Network access** is set to **Ask first**. It cannot when
+network access is off. The limit is **Web lookups per message**, 20 by default.
 
 Its search words go to the services you chose, or only to Wikipedia if you have not chosen any. Each result says who
 answered. See [search services](network.md#the-search-services).
@@ -106,8 +106,8 @@ What a coding job may do:
 - The project's own MCP servers and skills are used only if you trusted the project for good, with `/hooks trust` in a
   [coding session](coder.md).
 - `--scope` limits the file tools only. Commands can still reach every file your account can.
-- If **Network access** is `ask`, web tools and `git push` are refused in a job, because nobody is there to answer. To allow
-  them, set **Network tools in unattended coder runs** to `allow`.
+- If **Network access** is on **Ask first**, web tools and `git push` are refused in a job, because nobody is there to answer. To allow
+  them, set **Network tools in unattended coder runs** to **Allow**.
 - A step that asks even in an auto-approved session is refused. Examples are reaching LocaLM's own data folder, and changing
   files or running commands after the agent has read a web page.
 - A coding job needs the [Coder](coder.md) plugin and a running server.

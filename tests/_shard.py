@@ -10,9 +10,14 @@ Load it with ``python -m pytest -p tests._shard``. Options:
                                   weighs every test the same.
 * ``--shard-skip PATH``           a JSON list of node ids to leave out before the split (tests
                                   that already passed).
-* ``--shard-whole-files``         the test files on the command line are this shard's part
-                                  already: run all of their tests, split nothing. The ids
-                                  file then also names every test file pytest loaded.
+* ``--shard-files PATH``          this shard's part is dealt already: load only the test files
+                                  listed in PATH (one per line, seen from the root folder)
+                                  out of the folder on the command line, run all of their
+                                  tests and split nothing. A line ``file.py::test`` stands
+                                  for that test alone. The run fails when a listed file was
+                                  not loaded, a loaded one is not listed or a listed test
+                                  does not exist. The ids file then also names every test
+                                  file pytest loaded.
 * ``--shard-ids-out PATH``        write this shard's selected node ids and a digest of the
                                   whole selection as JSON.
 * ``--shard-results-out PATH``    write one line ``[node id, "passed"|"failed"]`` as soon as
@@ -50,7 +55,7 @@ import hashlib
 import heapq
 import json
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Iterable, Optional
 
 import pytest
@@ -126,7 +131,7 @@ def digest(node_ids: Iterable[str]) -> str:
 def verify_partition(parts: list[dict], count: int) -> list[str]:
     """Problems with ``parts`` (loaded ``--shard-ids-out`` files) as a partition of one
     selection into ``count`` shards. Empty when every selected test ran in exactly one.
-    For shards of whole files (``--shard-whole-files``) it says that all shards reported
+    For shards of whole files (``--shard-files``) it says that all shards reported
     and none ran a test of another; that their files are the whole selection is for the
     caller to check against its plan."""
     problems: list[str] = []
@@ -187,7 +192,7 @@ def pytest_addoption(parser):
     group.addoption("--shard-durations", default=None, metavar="PATH")
     group.addoption("--shard-ids-out", default=None, metavar="PATH")
     group.addoption("--shard-skip", default=None, metavar="PATH")
-    group.addoption("--shard-whole-files", action="store_true")
+    group.addoption("--shard-files", default=None, metavar="PATH")
     group.addoption("--shard-durations-out", default=None, metavar="PATH")
     group.addoption("--shard-results-out", default=None, metavar="PATH")
 
@@ -200,18 +205,71 @@ def _is_first_process(config) -> bool:
     return getattr(config, "workerinput", {}).get("workerid", "gw0") == "gw0"
 
 
-_loaded: set[str] = set()
+#: The listed test files and their listed tests (none: the whole file), and the
+#: folders that hold one of them; None without ``--shard-files``.
+_listed: Optional[dict[str, set[str]]] = None
+_folders: set[str] = set()
+#: Each test file pytest loaded, and whether that worked.
+_loaded: dict[str, bool] = {}
+
+
+def read_files(lines: Iterable[str]) -> dict[str, set[str]]:
+    """The test files in the *lines* of a ``--shard-files`` list, each with the node
+    ids of its listed tests; no ids stand for the whole file."""
+    listed: dict[str, set[str]] = {}
+    whole = set()
+    for line in filter(None, map(str.strip, lines)):
+        path, _, test = line.partition("::")
+        listed.setdefault(path, set())
+        if test:
+            listed[path].add(line)
+        else:
+            whole.add(path)
+    return {path: set() if path in whole else tests for path, tests in listed.items()}
+
+
+def pytest_ignore_collect(collection_path, config):
+    if _listed is None:
+        return None
+    try:
+        path = collection_path.relative_to(config.rootpath).as_posix()
+    except ValueError:
+        return True
+    return None if path in (_folders if collection_path.is_dir() else _listed) else True
 
 
 def pytest_collectreport(report):
     if report.nodeid.endswith(".py"):
-        _loaded.add(report.nodeid)
+        _loaded[report.nodeid] = report.passed
 
 
-def pytest_itemcollected(item):
-    """pytest reports no collected file for one named as ``file.py::test`` on
-    the command line; its tests name it."""
-    _loaded.add(item.nodeid.split("::", 1)[0])
+@pytest.hookimpl(specname="pytest_collection_modifyitems", tryfirst=True)
+def pytest_keep_the_listed_tests(config, items):
+    """Check what was loaded against the list and keep a file's listed tests only.
+    pytest calls no hook function whose own name lacks the prefix."""
+    if _listed is None:
+        return
+    problems = [f"{path} is listed and was not loaded" for path in sorted(set(_listed) - set(_loaded))]
+    problems += [f"{path} was loaded and is not listed" for path in sorted(set(_loaded) - set(_listed))]
+    found: set[str] = set()
+    dropped = []
+    for item in items:
+        path, _, test = item.nodeid.partition("::")
+        if not (tests := _listed.get(path)):
+            continue
+        names = test.partition("[")[0].split("::")
+        named = {"::".join([path, *names[:i]]) for i in range(1, len(names) + 1)} & tests
+        found |= named
+        if not named:
+            dropped.append(item)
+    problems += [f"{test} is listed and does not exist" for path, tests in sorted(_listed.items())
+                 if _loaded.get(path) for test in sorted(tests - found)]
+    if problems:
+        raise pytest.UsageError("--shard-files: " + "; ".join(problems))
+    if dropped:
+        gone = set(map(id, dropped))
+        items[:] = [item for item in items if id(item) not in gone]
+        config.hook.pytest_deselected(items=dropped)
 
 
 @pytest.hookimpl(trylast=True)
@@ -230,7 +288,7 @@ def pytest_collection_modifyitems(config, items):
         items[:] = [item for item in items if item.nodeid not in skip]
         config.hook.pytest_deselected(items=passed)
     node_ids = [item.nodeid for item in items]
-    whole_files = config.getoption("--shard-whole-files")
+    whole_files = config.getoption("--shard-files") is not None
     owner = (dict.fromkeys(node_ids, index - 1) if whole_files
              else assign(node_ids, default, durations, count))
     kept = [item for item in items if owner[item.nodeid] == index - 1]
@@ -255,7 +313,16 @@ _results = None
 
 
 def pytest_configure(config):
-    global _results
+    global _results, _listed
+    if (files := config.getoption("--shard-files")) is not None:
+        _listed = read_files(Path(files).read_text(encoding="utf-8").splitlines())
+        if not _listed:
+            raise pytest.UsageError(f"--shard-files: {files} lists no test file")
+        # pytest drops a file named beside its folder without a word.
+        named = [a for a in config.args if not (config.invocation_params.dir / a.split("::", 1)[0]).is_dir()]
+        if named:
+            raise pytest.UsageError(f"--shard-files: only folders on the command line, got {', '.join(named)}")
+        _folders.update(folder.as_posix() for path in _listed for folder in PurePosixPath(path).parents)
     out = config.getoption("--shard-results-out")
     if out and not _is_worker(config):
         Path(out).parent.mkdir(parents=True, exist_ok=True)

@@ -24,8 +24,8 @@ Models run on your computer. This is what LocaLM saves if you change nothing:
 | Images, music and video you generate | Until LocaLM stops. Save the ones you want to keep. |
 | Scheduled jobs, Knowledge, uploads, saved prompts | Yes, always |
 
-To keep your chats, set **Settings > Privacy & data > Session persistence** to `log` or `full`. To keep nothing from the coding
-agent either, set **Coder persistence override** to `privacy`.
+To keep your chats, set **Settings > Privacy & data > Session persistence** to **Keep a log** or **Keep everything**. To keep
+nothing from the coding agent either, set **Coder persistence override** to **Keep nothing**.
 
 ### What leaves your computer
 
@@ -43,7 +43,7 @@ agent either, set **Coder persistence override** to `privacy`.
 Each server also sees your IP address and the time.
 
 Session modes control your disk. They do not make requests invisible to your network or to the server that is asked. To stay
-offline, set **Settings > Server & network > Network access** to off. [Internet access](network.md) explains what off still allows.
+offline, set **Settings > Server & network > Network access** to **Off**. [Internet access](network.md) explains what off still allows.
 
 ## 1. Session modes
 
@@ -51,9 +51,9 @@ The mode decides what LocaLM writes on its own. Folders are inside the [data fol
 
 | Mode | What is saved |
 |---|---|
-| `privacy` | Nothing from your conversations: no chat history, no log, no transcript, no new [memory](memory.md). See the [exceptions](#what-privacy-mode-does-not-cover). |
-| `log` | Chats in `chats/`. A log in `sessions/` with one line per message, reply and tool step; long texts are cut at 2,000 characters. Generated images, music and video, each with a `.json` file that holds the prompt. |
-| `full` | The same as `log`, plus a readable Markdown transcript of each session. |
+| **Keep nothing** (`privacy`) | Nothing from your conversations: no chat history, no log, no transcript, no new [memory](memory.md). See the [exceptions](#what-privacy-mode-does-not-cover). |
+| **Keep a log** (`log`) | Chats in `chats/`. A log in `sessions/` with one line per message, reply and tool step; long texts are cut at 2,000 characters. Generated images, music and video, each with a `.json` file that holds the prompt. |
+| **Keep everything** (`full`) | The same as `log`, plus a readable Markdown transcript of each session. |
 
 The defaults:
 
@@ -439,7 +439,7 @@ The request contains your LocaLM version, the program name, and whether you want
 same for everyone unless you set your own. It contains no chat text, no settings and no id of your install. The server sees your IP
 address and the time.
 
-The check runs without asking when **Network access** is on ask or allow. When it is off, the check is blocked and says so. Two
+The check runs without asking when **Network access** is on **Ask first** or **Allow**. When it is off, the check is blocked and says so. Two
 settings, both off by default, make exceptions:
 
 - **Check for updates even when network access is off**, in **Settings > System > Updates**, allows only the update check and download.
