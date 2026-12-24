@@ -43,8 +43,8 @@ const click = async (card, action) => {
 const STATES = [
   ["new", {}, /^Off until you turn it on\.$/, ["on", "remove"]],
   ["private", { stored: false, private: true }, /^Off until .* saved only when you turn it on\.$/, ["on", "remove"]],
-  ["on, never ran", { on: true, next_run: NEXT }, /^On\. First run: .*28/, ["off", "remove"]],
-  ["on, has run", { on: true, next_run: NEXT, ran_at: 5 }, /^On\. Next run: .*28/, ["off", "remove"]],
+  ["on, never ran", { on: true, next_run: NEXT }, /^On\. First run: .*28/, ["off", "run", "remove"]],
+  ["on, has run", { on: true, next_run: NEXT, ran_at: 5 }, /^On\. Next run: .*28/, ["off", "run", "remove"]],
   ["running", { on: true, next_run: NEXT, running: 185 }, /running, 3 min$/, ["off", "remove"]],
 ];
 for (const [name, change, state, actions] of STATES) {
@@ -112,6 +112,52 @@ test("removing a job that has results asks first", async () => {
   await settle();
   assert.equal(calls.filter((c) => c.method === "DELETE").length, 1);
 });
+
+const ON = { ...JOB, on: true, next_run: NEXT };
+/** A card with a job that is on, whose run ends with what `finish` is called with. */
+async function runFrom() {
+  let finish;
+  const got = await cardFor(() => ON);
+  const { window } = got;
+  const reads = window.fetch;
+  got.runs = [];
+  window.fetch = async (url, opts = {}) => {
+    if (!String(url).endsWith("/run")) return reads(url, opts);
+    got.runs.push([opts.method, String(url)]);
+    const [status, body] = await new Promise((r) => { finish = r; });
+    return { ok: status < 300, status, statusText: "", json: async () => body };
+  };
+  got.toasts = () => [...window.document.querySelectorAll(".toast")].map((x) => x.textContent).join(" | ");
+  got.finish = async (status, body) => { finish([status, body]); await settle(); };
+  return got;
+}
+
+test("Run now starts the job once by the Jobs page's own way and comes back when the run ends", async () => {
+  const { card, calls, runs, finish, toasts } = await runFrom();
+  await click(card, "run");
+  assert.deepEqual(runs, [["POST", "/api/jobs/j1/run"]]);
+  assert.deepEqual(buttons(card), ["off", "remove"], "no second start while it runs");
+  const before = calls.length;
+  await finish(200, { status: "ok" });
+  assert.equal(calls.length, before + 1, "the card reads the job again");
+  assert.deepEqual(buttons(card), ["off", "run", "remove"]);
+  assert.match(toasts(), /Job "Morning tests" ran \(ok\)/);
+});
+
+for (const [name, status, body, said] of [
+  ["fails", 200, { status: "error", error: "no model" }, /Job "Morning tests" failed: no model/],
+  ["ends with failing tests", 200, { status: "tests fail" }, /ran, and tests fail/],
+  ["is stopped", 200, { status: "stopped" }, /Job "Morning tests" stopped/],
+  ["is refused", 409, { detail: "A job run is already in progress" }, /Run failed: A job run is already in progress/],
+]) {
+  test(`a run that ${name} is said`, async () => {
+    const { card, finish, toasts } = await runFrom();
+    await click(card, "run");
+    await finish(status, body);
+    assert.match(toasts(), said);
+    assert.deepEqual(buttons(card), ["off", "run", "remove"]);
+  });
+}
 
 test("a change that fails is said and leaves the card as it was", async () => {
   const { card } = await cardFor((method) => (

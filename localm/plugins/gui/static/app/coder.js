@@ -3788,8 +3788,9 @@ export function buildScheduleCard(s, ev) {
 
   let job = null;
   let busy = false;
-  const ask = async (method, body) => {
-    const r = await fetch(url, { method, headers: authHeaders(),
+  let started = false;
+  const ask = async (method, body, to = url) => {
+    const r = await fetch(to, { method, headers: authHeaders(),
                                  body: body && JSON.stringify(body) });
     const data = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(typeof data.detail === "string" ? data.detail : r.statusText);
@@ -3845,6 +3846,9 @@ export function buildScheduleCard(s, ev) {
     add(t(job.on ? "coder.schedule.turnOff" : "coder.schedule.turnOn"),
       job.on ? "btn-secondary" : "btn-primary", job.on ? "off" : "on",
       () => act("POST", { on: !job.on }));
+    if (job.on && !started && job.running === null) {
+      add(t("jobs.runNow"), "btn-secondary", "run", runNow);
+    }
     add(t("coder.schedule.remove"), "btn-secondary", "remove", async () => {
       if (job.ran_at && !await confirmDangerAsync(t("jobs.deleteTitle", { name: job.name }),
         t("jobs.deleteBody"), t("coder.schedule.remove"))) return;
@@ -3864,6 +3868,30 @@ export function buildScheduleCard(s, ev) {
     } finally {
       busy = false;
     }
+  };
+  // The answer comes when the run has ended; read shows it running meanwhile.
+  const runNow = async () => {
+    started = true;
+    draw();
+    const shown = setTimeout(read, 500);
+    let failed = "";
+    try {
+      const run = await ask("POST", undefined, `/api/jobs/${encodeURIComponent(ev.job_id)}/run`);
+      if (run.status === "error") {
+        failed = t("jobs.jobFailed", { name: job.name, error: run.error || t("jobs.statusError") });
+      } else if (run.status === "tests fail") {
+        failed = t("jobs.testsFail", { name: job.name });
+      } else {
+        toast(run.status === "stopped" ? t("jobs.stoppedToast", { name: job.name })
+          : t("jobs.ran", { name: job.name, status: run.status === "ok" ? t("jobs.statusOk") : run.status }));
+      }
+    } catch (e) {
+      failed = t("jobs.runFailed", { error: e.message });
+    }
+    clearTimeout(shown);
+    started = false;
+    if (failed) toast(failed, true);
+    await read();
   };
   const read = async () => {
     if (busy || s.closed || (job && job.gone)) return;
