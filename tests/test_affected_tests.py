@@ -289,6 +289,57 @@ def test_a_shipped_script_that_names_another_has_its_tests_run_when_the_other_ch
     assert missed == {}, "a change of the second script does not run these tests of the first"
 
 
+@pytest.fixture
+def lending_repo(repo):
+    """The base checkout plus a test file that names a script of each kind, one that borrows
+    from it, one that borrows from the borrower, and one that borrows from a test of localm."""
+    mod, root = repo
+    for rel, text in {
+        "scripts/gate.sh": "exit 0\n",
+        "tests/test_lender.py": "NAMES = ('gate.sh', 'tool.py')\nclass Install: pass\n",
+        "tests/sub/test_borrower.py": "from tests.test_lender import Install\n",
+        "tests/test_second.py": "from tests.sub.test_borrower import Install\n",
+        "tests/test_bare.py": "import test_lender\n",
+        "tests/test_from_b.py": "from tests.test_b import test_b as other\n",
+    }.items():
+        (root / rel).write_text(text, encoding="utf-8")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", "lenders")
+    return mod, root
+
+
+_BORROWERS = {"tests/sub/test_borrower.py", "tests/test_second.py", "tests/test_bare.py"}
+
+
+@pytest.mark.parametrize("changed", ["tests/test_lender.py", "scripts/gate.sh", "scripts/tool.py"])
+def test_a_test_file_that_imports_an_affected_one_runs_too(lending_repo, changed):
+    mod, _ = lending_repo
+    selected = _select(mod, [changed], depth=1)
+    how = "changed" if changed == "tests/test_lender.py" else "a change reaches"
+    assert selected["tests/test_bare.py"] == [f"imports tests/test_lender.py, which {how}"]
+    assert _BORROWERS <= selected.keys() and "tests/test_from_b.py" not in selected
+
+
+def test_a_test_file_that_is_gone_still_selects_the_ones_that_import_it(lending_repo):
+    mod, root = lending_repo
+    _git(root, "rm", "-q", "tests/test_lender.py")
+    assert _BORROWERS <= _select(mod, ["tests/test_lender.py"], depth=1).keys()
+
+
+def test_a_change_of_localm_does_not_reach_a_test_through_another_test_file(lending_repo):
+    mod, _ = lending_repo
+    selected = _select(mod, ["localm/b.py"], depth=1)
+    assert "tests/test_b.py" in selected and "tests/test_from_b.py" not in selected
+
+
+def test_a_file_a_scan_and_an_import_select_is_no_mere_scan(lending_repo, monkeypatch):
+    mod, _ = lending_repo
+    monkeypatch.setattr(mod, "_TREE_SCANNERS", {"tests/test_bare.py": (("scripts/*",), "reads all")})
+    scanned: set[str] = set()
+    mod.select(["scripts/gate.sh"], mod.Graph(), depth=1, scanned=scanned)
+    assert scanned == set()
+
+
 def test_the_name_of_a_module_of_localm_alone_selects_nothing(repo):
     mod, root = repo
     (root / "tests" / "test_word.py").write_text('KIND = "a"\n', encoding="utf-8")

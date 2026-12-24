@@ -742,6 +742,21 @@ def joined_files(source: str) -> set[str]:
             and isinstance(node.right, ast.Constant) and str(node.right.value).endswith(".py")}
 
 
+def lending_tests(names: set[str]) -> set[str]:
+    """The test files among the dotted *names* a test file imports, as test_module() writes them."""
+    found = set()
+    for parts in (name.split(".") for name in names):
+        at = next((i for i, part in enumerate(parts) if part.startswith("test_")), None)
+        if at is not None and parts[0] not in ("localm", "scripts"):
+            found.add(".".join(parts[:at + 1]).removeprefix("tests."))
+    return found
+
+
+def test_module(rel: str) -> str:
+    """The dotted name of the test file *rel* below tests/."""
+    return module_name(rel).removeprefix("tests.")
+
+
 def _whole_file_name(name: str) -> re.Pattern[str]:
     """*name* where it is not part of a longer name: `es.json` in `docs/es.json`
     and after a written escape (`\\nes.json`), not in `modules.json`, and `app.js`
@@ -766,6 +781,7 @@ class Graph:
         self.reverse: dict[str, set[str]] = {}     # module -> modules importing it
         self.test_files: list[str] = []
         self.test_imports: dict[str, set[str]] = {}
+        self.borrowers: dict[str, set[str]] = {}   # test_module() -> test files importing that test file
         self.source_top: dict[str, set[str]] = {}  # module name -> top-level names it imports
         self.test_top: dict[str, set[str]] = {}    # test file -> top-level names it imports
         self.source_named: dict[str, set[str]] = {}  # module name -> names its string literals spell
@@ -809,6 +825,8 @@ class Graph:
             names = imported_names(_read(rel), module_name(rel), False)
             self.test_top[rel] = _top_levels(names)
             self.test_imports[rel] = self.resolve(names)
+            for lender in lending_tests(names) - {test_module(rel)}:
+                self.borrowers.setdefault(lender, set()).add(rel)
         for facade in _REEXPORT_FACADES:
             if facade not in self.sources:
                 continue
@@ -846,6 +864,18 @@ class Graph:
         for m in modules:
             out |= self._importing.get(m, set())
         return out
+
+    def borrowing(self, lenders: set[str]) -> dict[str, str]:
+        """{test file: the one it imports} for the test files that import one of the test
+        files *lenders*, directly or through another test file."""
+        found: dict[str, str] = {}
+        todo = sorted(lenders)
+        while todo:
+            lender = todo.pop()
+            for t in sorted(self.borrowers.get(test_module(lender), set()) - lenders - found.keys()):
+                found[t] = lender
+                todo.append(t)
+        return found
 
     def importers(self, modules: set[str], depth: int) -> dict[str, int]:
         """{module: hops} for *modules* (0 hops) and everything that imports
@@ -2137,6 +2167,8 @@ def select(changed: list[str], graph: Graph, depth: int = 0, base_ref: str = "HE
         rel = graph.sources[user]
         if hop and rel.startswith("scripts/"):
             needles.append((f"names {Path(rel).name}, which uses a changed script", _spelled(rel)))
+    script_labels = {f"names {Path(rel).name}" for rel in changed if rel.startswith("scripts/")}
+    script_labels |= {label for label, _ in needles if label.endswith(", which uses a changed script")}
     for facade in sorted(facades - changed_modules):
         changed_modules.add(facade)
         needles.append((f"names {facade}", re.compile(re.escape(facade) + r"\b")))
@@ -2171,6 +2203,12 @@ def select(changed: list[str], graph: Graph, depth: int = 0, base_ref: str = "HE
                 add(t, why)
     if scanned is not None:
         scanned.update(t for t, count in scans.items() if len(reasons[t]) == count)
+    lenders = {rel for rel in changed if _TEST_FILE.search(rel)}
+    lenders |= {t for t in graph.test_files if graph.test_imports[t] & scripts or script_labels & {*named.get(t, ())}}
+    for t, lender in graph.borrowing(lenders).items():
+        add(t, f"imports {lender}, which {'changed' if lender in changed else 'a change reaches'}")
+        if scanned is not None:
+            scanned.discard(t)
     return reasons
 
 
