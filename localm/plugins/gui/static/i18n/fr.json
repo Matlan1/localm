@@ -3004,6 +3004,7 @@
   "chat.memoryChip.noVectors": "correspondance par mots-clés uniquement - souvenirs pas encore vectorisés",
   "chat.memoryChip.lowCoverage": "correspondance sémantique partielle - certains souvenirs pas encore vectorisés",
   "chat.memoryChip.dimMismatch": "correspondance par mots-clés uniquement - le modèle d'embeddings a changé",
+  "chat.memoryChip.modelLanguage": "recherche par mots uniquement : le modèle de recherche ne comprend que l'anglais",
   "chat.memoryChip.queryEmbedFailed": "correspondance par mots-clés uniquement - impossible de vectoriser ce message",
   "chat.memoryChip.used.one": "{count} fait mémorisé utilisé pour cette réponse",
   "chat.memoryChip.used.other": "{count} faits mémorisés utilisés pour cette réponse",

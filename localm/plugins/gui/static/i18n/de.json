@@ -2791,6 +2791,7 @@
   "chat.memoryChip.noVectors": "nur Stichwort-Treffer - Erinnerungen noch nicht eingebettet",
   "chat.memoryChip.lowCoverage": "teilweiser semantischer Treffer - einige Erinnerungen noch nicht eingebettet",
   "chat.memoryChip.dimMismatch": "nur Stichwort-Treffer - das Embedding-Modell hat sich geändert",
+  "chat.memoryChip.modelLanguage": "nur Suche nach Wörtern - das Suchmodell versteht nur Englisch",
   "chat.memoryChip.queryEmbedFailed": "nur Stichwort-Treffer - diese Nachricht konnte nicht eingebettet werden",
   "chat.memoryChip.used.one": "{count} gemerkter Fakt für diese Antwort verwendet",
   "chat.memoryChip.used.other": "{count} gemerkte Fakten für diese Antwort verwendet",

@@ -3004,6 +3004,7 @@
   "chat.memoryChip.noVectors": "solo por palabras clave: los recuerdos aún no tienen embeddings",
   "chat.memoryChip.lowCoverage": "coincidencia semántica parcial: algunos recuerdos aún no tienen embeddings",
   "chat.memoryChip.dimMismatch": "solo por palabras clave: el modelo de embeddings ha cambiado",
+  "chat.memoryChip.modelLanguage": "solo búsqueda por palabras: el modelo de búsqueda solo entiende inglés",
   "chat.memoryChip.queryEmbedFailed": "solo por palabras clave: no se pudo procesar este mensaje",
   "chat.memoryChip.used.one": "{count} dato recordado usado en esta respuesta",
   "chat.memoryChip.used.other": "{count} datos recordados usados en esta respuesta",
