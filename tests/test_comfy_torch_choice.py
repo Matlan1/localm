@@ -422,8 +422,7 @@ NAMES = ["torch", "torchvision", "rocm", "rocm-sdk-core"]
     ("gfx120X", True, None, [*NAMES, GFX120]),       # rocm names the family
     ("gfx120X", False, "wanted", [*NAMES, GFX120]),  # rocm is broken too, the library names it
     ("gfx120X", False, "there", NAMES),
-    ("gfx103X", True, None, []),                     # the lock has these, with checksums
-    ("", False, None, [])])
+    ("gfx103X", True, None, [])])                    # the lock has these, with checksums
 def test_a_broken_amd_package_is_fetched_for_the_family_it_was(tmp_path, monkeypatch, family, rocm, library, taken):
     """After an exchange that was put back; both families have the same versions."""
     from localm.update_mechanism import mover, steps_packages
@@ -459,3 +458,36 @@ def test_a_broken_amd_package_is_fetched_for_the_family_it_was(tmp_path, monkeyp
     assert [n for _argv, names in amd for n in names] == taken
     rest = [n for argv, names in ran if (argv, names) not in amd for n in names]
     assert sorted(rest) == sorted(n for n, _v in wanted if n not in taken)
+
+
+@pytest.mark.parametrize("there,wanted", [
+    ((), NAMES),
+    ((), ["torch"]),              # the lock has it, for the RX 6000
+    (("rocm",), ["torch"]),       # rocm is there and names no family
+    ((GFX103, GFX120), ["rocm"])])
+def test_a_broken_amd_package_of_an_unknown_family_is_not_guessed(tmp_path, monkeypatch, there, wanted):
+    from localm.update_mechanism import mover, steps_packages
+    monkeypatch.setattr(hwdetect.sys, "platform", "win32")
+    site = tmp_path / ".venv" / "Lib" / "site-packages"
+    site.mkdir(parents=True)
+    (tmp_path / ".venv" / "pyvenv.cfg").write_text("home = x\n", encoding="utf-8")
+    (tmp_path / "uv.lock").write_bytes((REPO / "uv.lock").read_bytes())
+    for name in there:
+        info = site / f"{name.replace('-', '_')}-7.13.0.dist-info"
+        info.mkdir()
+        (info / "METADATA").write_text(f"Name: {name}\nVersion: 7.13.0\n", encoding="utf-8")
+    monkeypatch.setattr(mover, "work_folder", lambda root, update_id: tmp_path)
+    monkeypatch.setattr(steps_packages, "_until_free", lambda *a: None)
+    monkeypatch.setattr(steps_packages, "_keep_edits", lambda *a: None)
+    versions = {"torch": "2.11.0+rocm7.13.0", "torchvision": "0.26.0+rocm7.13.0"}
+    with pytest.raises(mover.Refused, match="does not say which AMD cards"):
+        steps_packages.reinstall(
+            tmp_path, "x", mover.PACKAGES, [(n, versions.get(n, "7.13.0")) for n in wanted], "uv", env={},
+            run=lambda *a: pytest.fail("fetched"))
+
+
+@pytest.mark.parametrize("version", ["2.9.0+rocm7.2", "2.9.1+cu126"])
+def test_a_pytorch_that_is_not_amds_own_keeps_its_way(tmp_path, version):
+    from localm.update_mechanism import steps_packages
+    (tmp_path / "Lib" / "site-packages").mkdir(parents=True)
+    assert steps_packages._amd_builds(REPO, tmp_path, [("torch", version)]) == ("", [])

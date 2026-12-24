@@ -271,19 +271,27 @@ def _requirements(root, wanted: Iterable) -> tuple:
 def _amd_builds(root, venv: Path, wanted: list) -> tuple:
     """``(index, packages)``: those of *wanted* that AMD builds for each family of cards
     under one version, and the index of the family that PyTorch in *venv* is for, which its
-    package ``rocm`` or else its library package names. ``("", [])`` when neither does. One
-    the lock of the install at *root* has from that index is left to the lock."""
+    package ``rocm`` or else its only library package names. One the lock of the install at
+    *root* has from that index is left to the lock. Raises :class:`.mover.Refused` when
+    there are such packages and neither names a family."""
     from localm import hwdetect
     uc = shared.updater_components
     site = uc.site_packages(venv) or venv
     names = [uc._canon(n) for n, _v in wanted]
-    index = hwdetect.amd_rocm_index(hwdetect.amd_torch_built_for(site) or next(
-        (family for family in hwdetect.AMD_ROCM_FAMILIES for n in [*names, *uc.dists(site)]
-         if n.startswith(uc._AMD_LIBRARIES) and not uc.amd_libraries_left([n], family)
-         and hwdetect.amd_rocm_index(family)), ""))
-    locked = {k: str(((e.get("source") or {}).get("url")) or "") for k, e in _locked(root).items()}
-    return index, [w for n, w in zip(names, wanted, strict=True) if index and (n.startswith("rocm") or (
-        n in hwdetect.TORCH_PIN_PACKAGES and "+rocm" in w[1])) and not locked.get((n, w[1]), "").startswith(index)]
+    there = {*names, *uc.dists(site)}
+    locked = {k: str((e.get("source") or {}).get("url") or "") for k, e in _locked(root).items()}
+    amd = [(w, url) for n, w in zip(names, wanted, strict=True) for url in [locked.get((n, w[1]), "")]
+           if n.startswith("rocm") or (n in hwdetect.TORCH_PIN_PACKAGES and "+rocm" in w[1]
+                                       and ("rocm" in there or url.startswith(hwdetect._AMD_WHEELS)))]
+    built = hwdetect.amd_torch_built_for(site)
+    found = {hwdetect.amd_rocm_index(f) for f in ([built] if built else hwdetect.AMD_ROCM_FAMILIES)
+             if built or any(n.startswith(uc._AMD_LIBRARIES) and not uc.amd_libraries_left([n], f)
+                             for n in there)} - {""}
+    if amd and len(found) != 1:
+        raise Refused("AMD's PyTorch cannot be fetched again: what is left of it does not "
+                      "say which AMD cards it was made for")
+    index = next(iter(found), "")
+    return index, [w for w, url in amd if not url.startswith(index)]
 
 
 def index_args(argvs: Iterable) -> list:
