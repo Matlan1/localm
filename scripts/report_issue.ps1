@@ -496,6 +496,8 @@ $pair = Read-Proxy; $url = $pair[0]; $tok = $pair[1]
 $becomesPublic = 'It will be public: anyone can read it on GitHub.'
 $netMode = 'ask'; $netWhy = ''
 if ($url) { $r = Get-NetMode; $netMode = $r[0]; $netWhy = $r[1] }
+# A new install has no settings yet: the usual question, also with --yes.
+if ($netMode -eq 'unknown' -and $interactive -and $netWhy -like '* does not exist') { $netMode = 'ask'; $yes = $false }
 $sendAnywayEffect = 'Sending anyway makes one connection to the bug-report server to send this report only. Network access stays off.'
 if ($netMode -eq 'off' -and $anyway) {
   Write-Host "  Network access is off; sending this report anyway (--send-anyway). $sendAnywayEffect"

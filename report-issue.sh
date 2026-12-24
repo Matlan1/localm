@@ -297,6 +297,8 @@ tab="$(printf '\t')"
 net_read="$(ri_net_mode)"
 net_mode="${net_read%%"$tab"*}"
 net_why="${net_read#*"$tab"}"
+# A new install has no settings yet: the usual question.
+case "$net_mode $net_why" in "unknown "*" does not exist") net_mode=ask ;; esac
 
 if [ -z "${LOCALM_BUGREPORT_URL:-}" ]; then
   cfg_url="$(ri_cfg_string bugreport_upload_url)"

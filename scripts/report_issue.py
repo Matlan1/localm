@@ -1237,6 +1237,9 @@ def main(argv=None) -> int:
 
     mode, why = network_mode() if url else ("ask", "")
     anyway = args.send_anyway
+    if mode is None and interactive and why.endswith(" does not exist"):
+        # A new install has no settings yet: the usual question, also with --yes.
+        mode, args.yes = "ask", False
     if mode == "off" and anyway:
         print(f"  Network access is off; sending this report anyway (--send-anyway). "
               f"{SEND_ANYWAY_EFFECT}")

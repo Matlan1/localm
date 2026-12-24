@@ -401,13 +401,14 @@ def test_an_unreadable_setting_with_no_one_to_ask_sends_nothing(home, monkeypatc
                                            ("n", False)])
 def test_an_unreadable_setting_asks_once_and_defaults_to_no(home, monkeypatch, capsys,
                                                              answer, sends):
+    (home / "config.json").write_text("{not json", encoding="utf-8")
     asked = _tty(monkeypatch, True, ["x", "", answer])
     sent = _sends(monkeypatch)
     rc = ri.main(["--yes"])
     out = capsys.readouterr().out
     assert len(sent) == (1 if sends else 0)
     assert rc == 0
-    assert "does not exist" in out
+    assert "Network access setting could not be read" in out
     assert [a for a in asked if "anyway" in a] == ["  Send it anyway? [y/N]: "]
     assert PUBLIC in out
     assert not [a for a in asked if "Type y to send" in a]
@@ -570,11 +571,9 @@ def test_bash_fallback_off_with_send_anyway_sends_without_asking(tmp_path):
     assert "Type y to send" not in out
 
 
-@pytest.mark.parametrize("config_text", [None, "{not json"])
 @pytest.mark.parametrize("answer, sends", [("y", True), ("", False), ("n", False)])
-def test_bash_fallback_unreadable_setting_asks_and_defaults_to_no(tmp_path, config_text,
-                                                                   answer, sends):
-    rc, out, sent = _sh_case(tmp_path, config_text, ["x", answer])
+def test_bash_fallback_unreadable_setting_asks_and_defaults_to_no(tmp_path, answer, sends):
+    rc, out, sent = _sh_case(tmp_path, "{not json", ["x", answer])
     assert sent is sends, out
     assert "Network access setting could not be read" in out
     assert f"{PUBLIC} Send it anyway? [y/N]" in out
@@ -624,6 +623,39 @@ def test_only_a_yes_sends_from_the_bash_fallback(tmp_path, answer, sends):
     if saved:
         assert "it broke" in saved[0].read_text(encoding="utf-8")
         assert "Not sent. Saved at" in out and saved[0].name in out
+
+
+@pytest.mark.parametrize("answer, sends", [("y", True), ("", False)])
+@pytest.mark.parametrize("argv", [[], ["--yes"]])
+def test_a_new_install_without_settings_is_asked_the_usual_question(home, monkeypatch, capsys,
+                                                                    argv, answer, sends):
+    """Setup failed before localm wrote its config.json."""
+    asked = _tty(monkeypatch, True, ["x", "", answer])
+    sent = _sends(monkeypatch)
+    assert ri.main(argv) == 0
+    out = capsys.readouterr().out
+    assert len(sent) == (1 if sends else 0)
+    assert PUBLIC in out and asked[-1].startswith("  Type y to send")
+    assert "could not be read" not in out
+
+
+@pytest.mark.parametrize("answer, sends", [("y", True), ("", False)])
+def test_the_other_reporters_ask_the_usual_question_without_settings(tmp_path, recorder,
+                                                                     answer, sends):
+    _rc, out, hits = _ps1_case(tmp_path, recorder, None, "--detail", "d", "--yes",
+                               answers=[answer])
+    assert hits == (["/report"] if sends else []), out
+    assert "so the problem can be fixed? " + PUBLIC in out and "could not be read" not in out
+    (tmp_path / "sh").mkdir()
+    _rc, out, sent = _sh_case(tmp_path / "sh", None, ["it broke", answer])
+    assert sent is sends, out
+    assert QUESTION in out and "could not be read" not in out
+
+
+def test_powershell_keeps_its_question_for_a_damaged_setting(tmp_path, recorder):
+    _rc, out, hits = _ps1_case(tmp_path, recorder, "{not json", "--detail", "d", answers=[""])
+    assert hits == [] and "Network access setting could not be read" in out
+    assert PUBLIC in out and "so the problem can be fixed?" not in out
 
 
 def test_the_bash_fallback_says_when_it_could_not_save(tmp_path):
