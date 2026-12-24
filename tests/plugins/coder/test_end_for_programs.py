@@ -39,7 +39,7 @@ def _files(folder, end):
 
 def _replies(end):
     look = _xml("read_file", path="calc.py")
-    return [look, look, look] if end == NOT_FINISHED else [_xml("run_tests", runner="pytest"), "That is it."]
+    return [_xml("run_tests", runner="pytest"), *([look, look] if end == NOT_FINISHED else ["That is it."])]
 
 
 def _limit(end):
@@ -96,7 +96,7 @@ def _one_shot(tmp_path, monkeypatch, end, *args):
 @pytest.mark.parametrize("end, code, line", [
     (FINISHED, 0, ""),
     (TESTS_FAIL, 3, "Tests fail (exit 3): test_add in test_calc.py. To continue,"),
-    (NOT_FINISHED, 1, "Task not finished (exit 1): ")])
+    (NOT_FINISHED, 1, "Task not finished (exit 1): max_turns=1 reached. To continue,")])
 @pytest.mark.parametrize("ci", [False, True])
 def test_a_one_shot_exits_by_its_end(home, tmp_path, monkeypatch, end, code, line, ci):
     done = _one_shot(tmp_path, monkeypatch, end, "--output-format", "json", *(["--ci"] if ci else []))

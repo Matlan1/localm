@@ -747,7 +747,9 @@ def _incomplete_summary(response, denied, end="", changed=True) -> str:
              if ln.strip() and not ln.strip().startswith("[session record")]
     notes = [ln for ln in lines if ln.startswith("[")]
     red = [ln for ln in notes if ln.startswith(("[tests fail: ", "[the tests did not finish: "))]
-    first = (end == TESTS_FAIL and red[:1] or notes[-1:] or lines[-1:] or [""])[0]
+    others = [ln for ln in notes if ln not in red]
+    broke = [ln for ln in others if ln.startswith("[not finished: ")]
+    first = (end == TESTS_FAIL and red or broke or others[-1:] or red or lines[-1:] or [""])[0]
     if first.startswith("[") and first.endswith("]"):
         first = first[1:-1]
     head = "Task not finished (exit 1)"
