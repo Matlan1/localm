@@ -15,7 +15,7 @@ import { fitTable } from "../app/table-fit.js";
 import { refreshModels, scanMarkShown, setScanMarkSettings, showKeyGate, switchModel, toastLoadFailure, toastLoadResult } from "../app/models-sidebar.js";
 import { deleteInterrupted, findInterrupted, interruptedState, loadInterrupted, onInterruptedChange, renderInterrupted, setResumeHandler, startResume } from "../app/interrupted-pulls.js";
 import { PLAIN_RELOAD_KEYS, backendOverrideNote, caps, capsLoaded, refreshBackendInfo, refreshPerfEstimate, reloadWithToasts } from "../app/settings-perf.js";
-import { failureText, mayDo, pageText, partsText, updateText } from "../app/remedies.js";
+import { failureText, mayDo, pageText, partsText, scanText, updateText } from "../app/remedies.js";
 import { onSetupCard, setupCardUpdateLine } from "../app/setup-card.js";
 
 /* ================================================================ */
@@ -1132,7 +1132,7 @@ function integrityDescribe(m) {
   const res = m.integrity;
   if (!res) return null;
   const vars = { name: m.name, when: res.acknowledged };
-  const d = (state, labelKey, lines, hintKey) => ({ state, labelKey, lines, hintKey, vars });
+  const d = (state, labelKey, lines, hintKey) => ({ state, labelKey, lines: lines.map(scanText), hintKey, vars });
   if (res.state === "missing") return d("missing", "models.integrity.notScanned", [], "models.integrity.notScannedHint");
   if (res.state === "stale") return d("stale", "models.integrity.notScanned", [], "models.integrity.staleHint");
   if (res.state === "pending") return d("pending", "models.integrity.pending", [], "models.integrity.pendingHint");

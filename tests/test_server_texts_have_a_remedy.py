@@ -15,6 +15,7 @@ import pytest
 
 from localm import settings_schema
 from localm.config import NET_OFF_DOWNLOAD_REMEDY, NET_OFF_REMEDY, NET_OFF_UPDATE_REMEDY, net_off_lead
+from localm.model_manager.unread_tensors import CANNOT_TELL
 from localm.setup_llama import download, load_probe
 from localm.setup_llama.card_family import moved_card_note
 from localm.setup_llama.load_probe import _name_missing_dll
@@ -430,6 +431,63 @@ def test_every_sentence_of_the_load_test_has_the_words_of_the_page():
     assert not raw, f"write these in static/app/remedies.js under load: {raw}"
 
 
+#: What the scan writes of one model: the calls that keep a line for the page, in these files.
+SCAN_FILES = ("gguf.py", "model_scan.py", "template_lint.py", "unread_tensors.py", "weight_scan.py")
+#: Lines whose values are sentences or endings themselves, with such a value.
+SCAN_WHOLE = {
+    "the metadata value '7' 7; no loader needs it": "the metadata value '7' holds 7; no loader needs it",
+    "7 is a single weight file; 7": f"7 is a single weight file; {CANNOT_TELL}",
+    "7 is a GGUF file inside a model folder; 7": f"7 is a GGUF file inside a model folder; {CANNOT_TELL}",
+    "this file holds 7 tensor7 the 7 loader does not use, so llama.cpp refuses it (the file lists 7 tensors, the loader builds 7)7":
+        "this file holds 7 tensors the 7 loader does not use, so llama.cpp refuses it (the file lists 7 tensors, the loader builds 7); "
+        "the tensors that look unused: 7",
+    "the weight files hold 7 weight7 the model has no place for, so no loader uses 7: 7":
+        "the weight files hold 7 weights the model has no place for, so no loader uses them: 7",
+}
+#: Lines that hold a text the scan was given, and no sentence of its own.
+SCAN_PASSED_ON = {"line", "str(exc)"}
+
+
+def _scan_lines():
+    """Each line of the scan that the page can show, with a word in place of every value."""
+    for name in SCAN_FILES:
+        for node in ast.walk(ast.parse((ROOT / "localm" / "model_manager" / name).read_text(encoding="utf-8"))):
+            if not isinstance(node, ast.Call):
+                continue
+            called = ast.unparse(node.func)
+            if called == "Finding" and len(node.args) > 2:
+                said = node.args[2]
+            elif called == "report.incomplete.append":
+                said = node.args[0]
+            elif called == "report.skip":
+                said = node.args[1]
+            elif called == "_add":
+                said = node.args[2]
+            else:
+                continue
+            if ast.unparse(said) not in SCAN_PASSED_ON:
+                yield f"{name}:{node.lineno}", said
+
+
+def _scan_words(text, entries):
+    return any(re.fullmatch(re.sub(r"\\{\w+\\}", "[\\\\s\\\\S]*?", re.escape(says)), text) for part in entries for says in part["says"]
+               if not part.get("known"))
+
+
+def test_every_line_of_the_scan_has_the_words_of_the_page():
+    raw, seen = [], 0
+    for where, said in _scan_lines():
+        text = text_of(said, "7")
+        if not text or not re.search(r"[a-z]{3,} [a-z]{2,}", text):
+            continue
+        seen += 1
+        text = SCAN_WHOLE.get(text, text)
+        if not (_scan_words(text, REMEDIES["scan"]) or _scan_words(text.removeprefix("7: "), REMEDIES["scanParts"])):
+            raw.append(f"{where} {text}")
+    assert seen > 60, seen
+    assert not raw, f"write these in static/app/remedies.js under scan: {raw}"
+
+
 @pytest.mark.parametrize("lang", sorted(CATALOGS))
 def test_every_remedy_has_its_words(lang):
     keys = {r["to"] for r in REMEDIES["list"] if r["to"]} | {"remedy.packagesElsewhere", "loadNotice.askOwner", "why.other"}
@@ -438,7 +496,7 @@ def test_every_remedy_has_its_words(lang):
              for r in REMEDIES["list"] + REMEDIES["starts"] if "key" in r}
     for key in keys:
         assert CATALOGS[lang][key] and not command_in(CATALOGS[lang][key]), key
-    assert {k for k in CATALOGS[lang] if k.startswith(("remedy.", "said.", "check.", "why.", "parts.", "load."))} <= keys
+    assert {k for k in CATALOGS[lang] if k.startswith(("remedy.", "said.", "check.", "why.", "parts.", "load.", "scan.", "scanPart."))} <= keys
 
 
 #: The place a sentence names -> the texts it is written with on the page itself.

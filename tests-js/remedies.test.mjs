@@ -23,7 +23,7 @@ async function page(lang = "en", may = ALL, network_bind = false) {
   const { window } = loadApp();
   window.fetch = (url) => Promise.resolve({ ok: true, status: 200, text: async () => "",
     json: async () => LANGS[(/i18n\/(\w+)\.json/.exec(String(url)) || [])[1]] || {} });
-  await runScript(window, `window.__p = { applyLanguage, checkText, jobStatusWord, keepReason, pageText, failureText, partsText, updateText, REMEDIES, setRights, toast, showInlineError,
+  await runScript(window, `window.__p = { applyLanguage, checkText, jobStatusWord, keepReason, pageText, failureText, partsText, scanText, integrityDescribe, updateText, REMEDIES, setRights, toast, showInlineError,
     streamJob, pageInferenceError, t };`);
   if (lang !== "en") await window.__p.applyLanguage(lang);
   window.__p.setRights({ may, network_bind });
@@ -180,6 +180,25 @@ const NOTES = [
   ["3 file(s) that were your own are in D:\\LocaLM\\kept. What the update replaced stays in D:\\LocaLM\\old: [Errno 13] x",
     "Eigene Dateien von Ihnen liegen jetzt in D:\\LocaLM\\kept (3). Die Dateien, die die Aktualisierung ersetzt hat, liegen noch in D:\\LocaLM\\old: [Errno 13] x"],
 ];
+
+test("what the scan says of one model is in the page's language, and a quote from the model stays", async () => {
+  const { __p: p } = await page("de");
+  const quote = "'nothing found; two tensors overlap in the data section $& {name}'";
+  const lines = [
+    [`the metadata value ${quote} starts like a ZIP archive; no loader needs it`,
+      `Der Metadaten-Wert ${quote} beginnt wie ein ZIP-Archiv; kein Programm braucht das, um das Modell zu laden`],
+    [`tensor ${quote} starts at an offset that is not a multiple of the alignment (32); llama.cpp refuses this file`,
+      `Der Tensor ${quote} beginnt an einer Stelle, die kein Vielfaches von 32 ist; llama.cpp lehnt diese Datei ab`],
+    [`t.jinja: the chat template contains a download command, only when the user's message contains ${quote}`,
+      `t.jinja: Die Chat-Vorlage enthält einen Befehl, der etwas herunterlädt, aber nur, wenn Ihre Nachricht ${quote} enthält`],
+    ["the weight files hold 9 weights the model has no place for, so no loader uses them: a, b and 7 more",
+      "Die Gewichtsdateien enthalten Gewichte, für die das Modell keinen Platz hat, deshalb benutzt sie kein Programm (9): a, b und 7 weitere"],
+    ["m.gguf: a sentence nobody has words for", "m.gguf: a sentence nobody has words for"],
+  ];
+  for (const [written, said] of lines) assert.equal(p.scanText(written), said);
+  const shown = p.integrityDescribe({ name: "m", integrity: { state: "fresh", verdict: "findings", severity: "high", findings: [lines[0][0]] } });
+  assert.deepEqual(shown.lines, [lines[0][1]]);
+});
 
 test("a very long line without blanks does not hold the page up", async () => {
   const { __p: p } = await page("de");
