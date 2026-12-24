@@ -175,11 +175,12 @@ def test_it_is_offered_in_a_session_and_ends_with_the_plugin(proj, jobs_plugin):
 
 def test_plan_mode_and_a_skills_limit_hold(proj):
     agent = _agent(proj, Schedules(), interactive_tools=True)
-    agent.plan_mode = True
-    assert not _ask(agent).ok
-    agent.plan_mode = False
+    agent._plan_mode = True
+    assert "plan mode" in _ask(agent).output
+    agent._plan_mode = False
     agent._active_skill_tools, agent._active_skill_names = frozenset({"read_file"}), ["s"]
-    assert not _ask(agent).ok
+    agent._active_skill_seq = agent._user_request_seq
+    assert "the active skill (s)" in _ask(agent).output
     assert JobStore().list() == []
 
 
