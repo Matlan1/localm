@@ -18,6 +18,7 @@ from localm.setup_llama.download import _human_mb, ArtifactError
 from localm.setup_llama.runtime_dir import _exit_runtime_in_use, RuntimeInUseError
 from localm.setup_llama.versions import _tag_for, machine_release_tag, tracks_latest
 from localm.setup_llama.cuda import _CUDA_LINE
+from localm.setup_llama.pins import _CUDA_UPSTREAM
 from localm.setup_llama.load_probe import _is_abi_rejection, _name_missing_shared_lib
 import localm.setup_llama as _sl
 
@@ -89,8 +90,8 @@ def _provision_backend(chosen: str, target: Path, sha256: Optional[str],
             console.print("[yellow]No cudart bundle found; CUDA Toolkit may be required.[/yellow]")
         return tag
     if (chosen == "cuda" and with_cudart and sys.platform not in ("win32", "darwin")
-            and _sl._machine_arch() == "arm64"):
-        # Linux ARM64: both the build and the runtime bundle come from upstream's
+            and (_sl._machine_arch() == "arm64" or cuda_line == _CUDA_UPSTREAM)):
+        # Linux ARM64 and upstream's own x64 build: both the build and the runtime bundle come from upstream's
         # release at one tag. A line with no ARM64 build raises from
         # _resolve_backend_asset, and a missing runtime bundle raises from
         # _resolve_linux_cudart_asset; either becomes the vulkan fallback.
