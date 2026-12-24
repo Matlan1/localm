@@ -127,6 +127,9 @@ FORMAT_VERSION = 1
 # ---- bounds (DoS / poisoning / bloat) ------------------------------------- #
 MAX_TEXT_LEN = 500          # per-record text cap (truncate on store)
 
+#: Vector files an older version made for the archive and for the pending corrections.
+SIDECAR_VECTORS = (".forgotten.vec.json", ".corrections.vec.json")
+
 N_MAX = 256                 # records per namespace; prune evicts the weakest
 K_CAP = 32                  # hard ceiling on a recall k
 
@@ -575,6 +578,9 @@ class MemoryStore:
     def _vec_file(self) -> Path:
         return self._file.with_suffix(".vec.json")
 
+    def _sidecar_vec_files(self) -> list[Path]:
+        return [self._file.with_suffix(suffix) for suffix in SIDECAR_VECTORS]
+
     def _load(self) -> None:
         self._records = []
         self._carried = []
@@ -843,6 +849,8 @@ class MemoryStore:
             self._vec_fp = {}
             self._dim = None
             self._save()
+            for path in self._sidecar_vec_files():
+                path.unlink(missing_ok=True)
             if include_forgotten:
                 self._forgotten_file().unlink(missing_ok=True)
                 self._corrections_file().unlink(missing_ok=True)
@@ -851,7 +859,8 @@ class MemoryStore:
     def remnants(self) -> list[str]:
         """Names of the parts of this namespace that still hold something on
         disk: any of "live records", "unreadable record lines", "forgotten
-        archive", "pending corrections", "dismissed corrections". Empty means
+        archive", "vectors of forgotten facts", "pending corrections", "dismissed
+        corrections". Empty means
         genuinely nothing
         remains.
 
@@ -868,6 +877,8 @@ class MemoryStore:
             out.append("unreadable record lines")
         if self._forgotten_file().is_file():
             out.append("forgotten archive")
+        if any(path.is_file() for path in self._sidecar_vec_files()):
+            out.append("vectors of forgotten facts")
         if self._corrections_file().is_file():
             out.append("pending corrections")
         if self._dismissed_file().is_file():
