@@ -1827,6 +1827,7 @@ export async function startCoderSession(opts = {}) {
     // it sitting in a field for the rest of the page's life, where a later
     // screenshot, a shared screen or a stray autofill can pick it up.
     $("setup-backend-key").value = "";
+    forgetProviderModels();
     lsSetScoped("localm.coderCwd", cwd);
     // The server itself refuses a second concurrent session for a cwd that
     // already has one (defense in depth for the client-side check above - a
@@ -2155,6 +2156,9 @@ if (_railFlip) _railFlip.onclick = async () => {
 function syncCoderBackendFields() {
   const mode = $("setup-backend").value;
   const remote = mode === "openai" || mode === "anthropic";
+  forgetProviderModels();
+  if (remote) refreshOwnKeys();
+  else renderOwnKey();
   const hint = $("setup-backend-hint");
   $("setup-backend-url-wrap").style.display = mode === "url" ? "" : "none";
   $("setup-backend-key-wrap").style.display = mode === "local" ? "none" : "";
@@ -2187,7 +2191,114 @@ function syncCoderBackendFields() {
   hint.style.display = "";
 }
 
-$("setup-backend").addEventListener("change", syncCoderBackendFields);
+$("setup-backend").addEventListener("change", () => {
+  $("setup-backend-key").value = "";
+  $("setup-backend-model").value = "";
+  syncCoderBackendFields();
+});
+
+let _ownKeys = null;          // GET /api/coder/provider-keys
+
+function renderOwnKey() {
+  const name = $("setup-backend").value;
+  const saved = _ownKeys && _ownKeys.holder && _ownKeys.providers
+    && _ownKeys.providers[name];
+  $("setup-own-key").style.display = saved ? "" : "none";
+  const label = document.querySelector('label[for="setup-backend-key"]');
+  label.textContent = t(saved ? "coder.setup.ownKey.label" : "coder.setup.backendKeyLabel");
+  label.title = t(saved ? "coder.setup.ownKey.title" : "coder.setup.backendKeyTitle");
+  if (!saved) return;
+  const who = name === "openai" ? "OpenAI" : "Anthropic";
+  $("setup-own-key-line").textContent = saved.own
+    ? t("coder.setup.ownKey.saved", { who }) : "";
+  $("setup-own-key-remove").style.display = saved.own ? "" : "none";
+}
+
+async function refreshOwnKeys() {
+  let data = null;
+  try {
+    const r = await fetch("/api/coder/provider-keys", { headers: authHeaders() });
+    if (r.ok) data = await r.json();
+  } catch (e) {
+    console.warn("saved keys not read", e);
+  }
+  _ownKeys = data;
+  renderOwnKey();
+}
+
+async function putOwnKey(value) {
+  const name = $("setup-backend").value;
+  try {
+    const r = await fetch(`/api/coder/provider-keys/${name}`, {
+      method: "PUT", headers: authHeaders(), body: JSON.stringify({ api_key: value }),
+    });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) { toast(_detailText(data) || r.statusText, true); return; }
+    for (const warning of data.warnings || []) toast(warning, true);
+    if (value) $("setup-backend-key").value = "";
+  } catch (e) {
+    toast(e.message, true);
+    return;
+  }
+  forgetProviderModels();
+  await refreshOwnKeys();
+}
+
+$("setup-own-key-save").onclick = () => {
+  const value = $("setup-backend-key").value.trim();
+  if (value) putOwnKey(value);
+  else $("setup-backend-key").focus();
+};
+$("setup-own-key-remove").onclick = () => putOwnKey("");
+
+/** Offer *server*'s models in *list*, once until forgotten; a problem goes to *note*. */
+async function offerProviderModels(list, note, server, body) {
+  if (list._asked) return;
+  const asked = list._asked = {};
+  let data = null;
+  let ok = false;
+  try {
+    const r = await fetch(`/api/coder/providers/${server}/models`, {
+      method: "POST", headers: authHeaders(), body: JSON.stringify(body),
+    });
+    data = await r.json();
+    ok = r.ok;
+  } catch (e) {
+    console.warn("model list not read", e);
+  }
+  if (list._asked !== asked) return;
+  if (!ok || data.problem) list._asked = null;
+  list.replaceChildren(...((ok && data.models) || []).map((id) => {
+    const option = document.createElement("option");
+    option.value = id;
+    return option;
+  }));
+  note.textContent = (ok ? data && data.problem : data && _detailText(data)) || "";
+  note.style.display = note.textContent ? "" : "none";
+}
+
+function forgetProviderModels() {
+  const list = $("setup-backend-models");
+  list._asked = null;
+  list.replaceChildren();
+  $("setup-backend-models-note").style.display = "none";
+}
+
+$("setup-backend-model").addEventListener("focus", () => {
+  const server = $("setup-backend").value;
+  if (server === "local") return;
+  const body = { mode: $("setup-mode").value };
+  const key = $("setup-backend-key").value.trim();
+  if (key) body.backend_api_key = key;
+  if (server === "url") {
+    body.backend_url = $("setup-backend-url").value.trim();
+    if (!body.backend_url) return;
+  }
+  offerProviderModels($("setup-backend-models"), $("setup-backend-models-note"),
+                      server, body);
+});
+$("setup-backend-key").addEventListener("input", forgetProviderModels);
+$("setup-backend-url").addEventListener("input", forgetProviderModels);
 // The persistence choice changes whether the backend choice is even allowed,
 // so it has to re-run the hint too.
 $("setup-mode").addEventListener("change", syncCoderBackendFields);
@@ -3049,6 +3160,7 @@ export function openSessionControls() {
       modelInput.type = "text";
       modelInput.id = "ctl-model";
       modelInput.value = info.model || "";
+      modelInput.placeholder = info.model || "";
       modelInput.spellcheck = false;
     } else {
       modelInput = document.createElement("select");
@@ -3088,6 +3200,26 @@ export function openSessionControls() {
     modelRow.appendChild(modelInput);
     modelRow.appendChild(modelBtn);
     modelCard.appendChild(modelRow);
+    if (isRemote) {
+      const list = document.createElement("datalist");
+      list.id = "ctl-models";
+      const note = el("div", "sub");
+      note.style.display = "none";
+      modelInput.setAttribute("list", list.id);
+      // A datalist suggests only what matches, so the box is emptied while open.
+      modelInput.onfocus = async () => {
+        await offerProviderModels(
+          list, note, info.backend_info.backend, { session_id: info.id });
+        if (list.children.length && modelInput.value === (s.info.model || "")) {
+          modelInput.value = "";
+        }
+      };
+      modelInput.onblur = () => {
+        if (!modelInput.value.trim()) modelInput.value = s.info.model || "";
+      };
+      modelCard.appendChild(list);
+      modelCard.appendChild(note);
+    }
     modelCard.appendChild(el("div", "sub", t("coder.controls.modelHint")));
     body.appendChild(modelCard);
 

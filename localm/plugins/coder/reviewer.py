@@ -372,8 +372,8 @@ def reviewer_for_agent(agent_backend, mode, restricted: bool, force: bool = Fals
             if key is None or not key():
                 label = PROVIDERS[low].label
                 why = ("this run has no payer" if payer is None
-                       else f"this key may not use the owner's {label} API key"
-                       if not payer.may_use_owner_keys()
+                       else f"no {label} API key is saved for this key, and it may "
+                            "not use the owner's" if not payer.may_use_owner_keys()
                        else f"no {label} API key is saved or set")
                 print_warning(f"The {label} reviewer was skipped: {why}. "
                               "Reviewing with the local model instead.")

@@ -522,7 +522,7 @@ export const I18N_EN = {
   "coder.attach.trimmedSuffix": ", trimmed",
   "coder.backend.hint.noGrammar": " Grammar-constrained tool calls are off for this option.",
   "coder.backend.hint.privacyRemote":
-    " This session is set to privacy, which keeps everything on this machine, so it will refuse this. Set session persistence to log or full to use it.",
+    " This session is set to privacy, which keeps everything on this machine, so it will refuse this. Set session persistence to log or full to use it. A plain coder key can use Log or Full only when the owner set the coder to it.",
   "coder.backend.hint.privacyUrl":
     " This session is set to privacy, so it will refuse this URL unless it is on this machine.",
   "coder.backend.hint.provider":
@@ -951,9 +951,14 @@ export const I18N_EN = {
   "coder.setup.backendKeyPlaceholder": "saved key if blank",
   "coder.setup.backendKeyTitle":
     "Held for this session only and never written to disk. Blank uses the saved key, then the environment variable, if this LocaLM key may use them.",
+  "coder.setup.ownKey.saved": "Your saved {who} key is used.",
+  "coder.setup.ownKey.save": "Save key",
+  "coder.setup.ownKey.remove": "Remove saved key",
+  "coder.setup.ownKey.label": "API key (for this session, unless you save it)",
+  "coder.setup.ownKey.title": "Held for this session only and never written to disk, unless you press Save key. Blank uses your saved key, or the owner's if this LocaLM key may use it.",
   "coder.setup.backendLabel": "Model server",
   "coder.setup.backendModelLabel": "Model name at that server",
-  "coder.setup.backendModelPlaceholder": "provider default",
+  "coder.setup.backendModelPlaceholder": "default or last pick",
   "coder.setup.backendTitle":
     "Which model server answers this session. Anything other than this localm sends your prompts and the file contents the agent reads off your machine.",
   "coder.setup.backendUrlLabel": "Endpoint URL",
@@ -3321,9 +3326,13 @@ export const I18N_EN = {
     "Chatting needs no scope - any key can chat. These add capabilities; leave all unchecked for a chat-only key.",
   "settings.keys.scopeNote.short": "Every key can chat; tick what else it may do.",
   "settings.keys.ownerKeysLabel": "May use my Claude and OpenAI keys",
-  "settings.keys.ownerKeysHelp": "For keys with coder (full) or admin; other keys always use this localm. Off: the holder types their own Claude or OpenAI key. On: it may also spend yours. Such a key can read your saved keys either way.",
-  "settings.keys.ownerKeysHelp.short": "Full coder and admin keys: on, they may spend yours.",
+  "settings.keys.ownerKeysHelp": "For keys that use the coder. Off: the holder types or saves their own Claude or OpenAI key. On: it may also spend yours, when it has none saved. A key with coder (full) or admin can read your saved keys either way.",
+  "settings.keys.ownerKeysHelp.short": "On: a coder key may spend yours.",
   "settings.keys.ownerKeysTag": "may use your Claude and OpenAI keys",
+  "settings.keys.ownTag": "own key saved: {names}",
+  "settings.keys.ownRemove": "Remove its Claude and OpenAI keys",
+  "settings.keys.ownRemoveBody": "Remove the Claude and OpenAI keys saved by \"{name}\"?",
+  "settings.keys.ownUnread": "saved keys cannot be read",
   "settings.keys.ownerOnlyOpenNote": "This server has no key yet, so anyone who can reach it has full access, and the scopes marked owner-only cannot be granted. The first key you create here also sets an owner key and signs this browser in with it; owner-only scopes can then be granted.",
   "settings.keys.ownerOnlyNote": "The scopes marked owner-only can be granted only by a browser or device signed in with the owner key.",
   "settings.keys.ownerOnlyTitle": "Owner-only: needs the owner key",

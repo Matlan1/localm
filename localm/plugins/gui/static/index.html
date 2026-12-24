@@ -314,7 +314,9 @@
           </div>
           <div id="setup-backend-model-wrap" style="display:none">
             <label for="setup-backend-model" data-i18n="coder.setup.backendModelLabel">Model name at that server</label>
-            <input type="text" id="setup-backend-model" placeholder="provider default" spellcheck="false" data-i18n-placeholder="coder.setup.backendModelPlaceholder">
+            <input type="text" id="setup-backend-model" placeholder="default or last pick" spellcheck="false" list="setup-backend-models" data-i18n-placeholder="coder.setup.backendModelPlaceholder">
+            <datalist id="setup-backend-models"></datalist>
+            <div id="setup-backend-models-note" class="sub" style="display:none"></div>
           </div>
         </div>
         <div id="setup-backend-url-wrap" style="display:none">
@@ -324,6 +326,11 @@
         <div id="setup-backend-key-wrap" style="display:none">
           <label for="setup-backend-key" title="Held for this session only and never written to disk. Blank uses the saved key, then the environment variable, if this LocaLM key may use them." data-i18n-title="coder.setup.backendKeyTitle" data-i18n="coder.setup.backendKeyLabel">API key (this session only, never saved)</label>
           <input type="password" id="setup-backend-key" placeholder="saved key if blank" spellcheck="false" autocomplete="off" data-i18n-placeholder="coder.setup.backendKeyPlaceholder">
+          <div id="setup-own-key" class="row" style="display:none">
+            <span id="setup-own-key-line" class="sub" style="margin:0"></span>
+            <button type="button" class="btn-secondary" id="setup-own-key-save" data-i18n="coder.setup.ownKey.save">Save key</button>
+            <button type="button" class="btn-secondary" id="setup-own-key-remove" data-i18n="coder.setup.ownKey.remove">Remove saved key</button>
+          </div>
         </div>
         <!-- The consequence of the choice, shown ON SELECT and kept visible.
              Not a tooltip: hover does not exist on touch, and Companion means
@@ -1126,7 +1133,7 @@
               </label>
               <label class="key-owner-keys"><input type="checkbox" id="key-owner-keys">
                 <span data-i18n="settings.keys.ownerKeysLabel">May use my Claude and OpenAI keys</span></label>
-              <div class="sub" data-i18n="settings.keys.ownerKeysHelp">For keys with coder (full) or admin; other keys always use this localm. Off: the holder types their own Claude or OpenAI key. On: it may also spend yours. Such a key can read your saved keys either way.</div>
+              <div class="sub" data-i18n="settings.keys.ownerKeysHelp">For keys that use the coder. Off: the holder types or saves their own Claude or OpenAI key. On: it may also spend yours, when it has none saved. A key with coder (full) or admin can read your saved keys either way.</div>
               <div class="actions">
                 <button class="btn-secondary" id="key-create" data-i18n="settings.keys.createButton">Create &amp; show QR</button>
               </div>

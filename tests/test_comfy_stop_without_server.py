@@ -28,6 +28,8 @@ from click.testing import CliRunner
 
 import localm.cli.comfy as comfy_cli
 import localm.cli.media as media_cli
+# Copies load_config at import, so it is imported before _fake_launch replaces it.
+import localm.media.managed_comfy  # noqa: F401
 from localm.media import comfy_client as cc
 from localm.media import comfy_launch_record as rec
 

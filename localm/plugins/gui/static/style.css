@@ -2962,7 +2962,7 @@ input.auto-detected, select.auto-detected { color: var(--text-dim); font-style: 
 .key-scope { display: flex; align-items: center; gap: 6px; font-size: 13px; }
 .key-scope input { width: auto; margin: 0; }
 .keys-list { margin-top: 10px; display: flex; flex-direction: column; gap: 6px; }
-.key-row { display: flex; align-items: center; gap: 8px; }
+.key-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .key-row .name { font-weight: 600; }
 .key-scope-tags { flex: 1; font-size: 12px; opacity: 0.8; }
 .key-scope-danger { color: var(--red); font-weight: 600; }

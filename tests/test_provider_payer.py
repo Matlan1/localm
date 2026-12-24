@@ -69,7 +69,7 @@ def test_a_key_without_the_permission_gets_no_owner_key(home, monkeypatch):
         key = saved_key("anthropic", Payer(key_hash))
         assert key() == ""
         assert key.source() is None
-        assert "not allowed this key" in key.advice()
+        assert "save yours in the Coder tab" in key.advice()
 
 
 def test_a_permitted_key_gets_the_owners_key_and_a_revoked_one_stops(home):
@@ -127,7 +127,7 @@ def test_a_key_without_the_permission_is_refused_a_provider_session(home, monkey
         _resolve(Payer(key_hash, page=True), backend="openai")
     assert e.value.status_code == 400
     assert "No OpenAI API key" in e.value.detail
-    assert "not allowed this key" in e.value.detail
+    assert "save yours in the Coder tab" in e.value.detail
     assert "sk-env-owner" not in e.value.detail
 
 
@@ -297,7 +297,7 @@ def test_a_session_records_who_pays(home, tmp_path, monkeypatch):
 def test_a_job_reviewed_on_the_owners_key_is_not_run_or_edited_by_others(
         home, tmp_path):
     from localm.config import update_config
-    from localm.plugins.builtin.jobs.runner import spends_owner_key
+    from localm.plugins.builtin.jobs.runner import reviewer_key_source
     from localm.plugins.builtin.jobs.store import Job
 
     def job(**kw):
@@ -306,14 +306,15 @@ def test_a_job_reviewed_on_the_owners_key_is_not_run_or_edited_by_others(
         return Job(name="j", task_kind="coder", prompt="p", schedule_kind="interval",
                    schedule="60", cwd=str(tmp_path), **kw)
 
-    assert spends_owner_key(job()) is False          # no reviewer configured
+    assert reviewer_key_source(job()) is None          # no reviewer configured
+    set_credentials({"anthropic_api_key": "sk-saved-owner"})
     update_config(lambda c: c.update({"coder_review": True,
                                       "coder_reviewer": "anthropic"}))
-    assert spends_owner_key(job()) is True
-    assert spends_owner_key(job(allow_shell=False)) is False
-    assert spends_owner_key(job(allow_shell=False), {"allow_shell": True}) is True
+    assert reviewer_key_source(job()) == "saved"
+    assert reviewer_key_source(job(allow_shell=False)) is None
+    assert reviewer_key_source(job(allow_shell=False), {"allow_shell": True}) == "saved"
     _, key_hash = _made("k", ["coder:full"])
-    assert spends_owner_key(job(owner=key_hash)) is False
+    assert reviewer_key_source(job(owner=key_hash)) is None
 
 
 def test_an_admin_key_without_the_permission_cannot_switch_the_cloud_reviewer_on(home):

@@ -1063,23 +1063,22 @@ def _payer(job: Job):
     return OWNER if _created_by_owner(job) else Payer(job.owner)
 
 
-def spends_owner_key(job: Job, changes: Optional[dict] = None) -> bool:
-    """True when a run of *job*, as it is or with *changes* applied, would have
-    its diff reviewed by Claude or OpenAI on the owner's key: a coder job with
-    shell access, a cloud reviewer configured, and a payer who may use the
-    owner's keys."""
+def reviewer_key_source(job: Job, changes: Optional[dict] = None) -> Optional[str]:
+    """Whose key *job*'s review spends: "own", "saved", "env" (owner's) or None."""
     changes = changes or {}
     shapes = ((job.task_kind, job.allow_shell),
               (changes.get("task_kind", job.task_kind),
                changes.get("allow_shell", job.allow_shell)))
     if not any(kind == "coder" and shell for kind, shell in shapes):
-        return False
+        return None
     from localm.config import load_config
     cfg = load_config()
     reviewer = str(cfg.get("coder_reviewer") or "").strip().lower()
     if not cfg.get("coder_review") or reviewer not in ("openai", "anthropic"):
-        return False
-    return _payer(job).may_use_owner_keys()
+        return None
+    from localm.plugins.coder.providers import saved_key
+    key = saved_key(reviewer, _payer(job))
+    return key.source() if key() else None
 
 
 def _creator_rag_roots(job: Job) -> Optional[list]:

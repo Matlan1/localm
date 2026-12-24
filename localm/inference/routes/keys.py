@@ -199,12 +199,14 @@ def register(app: FastAPI, ctx) -> None:
         from localm.config import ConfigUnreadable
         needs_key = _hs.network_bind_needs_key(request.app)
 
+        problems: list = []
+
         def _revoke():
             with _REVOKE_LOCK:
                 if needs_key and auth.removal_leaves_no_key(revoke_id=key_id):
                     return None, []
                 key_hash = auth.key_hash_of(key_id)
-                done = auth.revoke_key(key_id)
+                done = auth.revoke_key(key_id, problems=problems)
             jobs = getattr(request.app.state, "jobs", None)
             if not done or key_hash is None or jobs is None:
                 return done, []
@@ -220,4 +222,33 @@ def register(app: FastAPI, ctx) -> None:
             raise HTTPException(404, f"No such key: {key_id}")
         if not _hs.caller_is_operator(request):
             ran = [{**row, "label": None} for row in ran]
-        return {"status": "revoked", "id": key_id, "jobs": ran}
+        reply = {"status": "revoked", "id": key_id, "jobs": ran}
+        if problems:
+            show = _hs.path_formatter(request)
+            reply["warnings"] = [show(problem) for problem in problems]
+        return reply
+
+    @app.delete("/v1/keys/{key_id}/provider-keys",
+                dependencies=[Depends(require_scope(scopes.KEYS_ADMIN))])
+    async def remove_provider_keys_ep(key_id: str, request: Request):
+        """Delete the provider keys the key *key_id* saved. Owner or admin only."""
+        from fastapi.concurrency import run_in_threadpool
+
+        from localm import model_source_credentials as msc
+        from localm.auth import list_keys
+        from localm.config import ConfigUnreadable
+        if not _hs.caller_is_operator(request):
+            raise HTTPException(403, "Only the owner or an admin key can remove "
+                                     "another key's saved keys.")
+
+        def _remove():
+            if key_id not in {k["id"] for k in list_keys()}:
+                raise HTTPException(404, f"No such key: {key_id}")
+            msc.set_credentials(
+                {name: "" for name in msc.PROVIDER_CREDENTIAL_KEYS}, key_id=key_id)
+
+        try:
+            await run_in_threadpool(_remove)
+        except ConfigUnreadable as e:
+            raise HTTPException(409, str(e)) from e
+        return {"status": "removed", "id": key_id}
