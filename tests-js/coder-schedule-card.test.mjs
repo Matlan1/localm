@@ -153,11 +153,13 @@ test("name, task and folder stay text", async () => {
   assert.equal(seen(card, ".name"), evil);
 });
 
-test("one event more for the same job makes no second card", () => {
+test("one event more for the same job makes no second card", async () => {
   const { window } = loadApp();
+  window.fetch = async () => ({ ok: true, status: 200, json: async () => JOB });
   const s = { info: { id: "sid1" }, feedEl: window.document.createElement("div"), confirmCards: new Map(), log: [] };
   window.document.body.appendChild(s.feedEl);
   for (let i = 0; i < 2; i++) window.handleCoderEvent(s, { type: "coder_schedule", job_id: "j1", name: "n" });
+  await settle();
   assert.equal(s.feedEl.querySelectorAll(".schedule-card").length, 1);
 });
 

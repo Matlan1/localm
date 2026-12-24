@@ -10,7 +10,8 @@ from fastapi.testclient import TestClient
 from localm.plugins.builtin.jobs.store import JobStore
 from localm.plugins.coder.schedules import Schedules
 from localm.plugins.coder.sessions import CoderSession, SessionManager
-from tests.plugins.coder.test_data_guard import _call, _StubBackend
+from localm.plugins.coder.parser import ToolCall
+from tests.plugins.coder.test_data_guard import _StubBackend
 from tests.test_coder_jobs_routes import OWNER, _key, app  # noqa: F401
 
 pytestmark = pytest.mark.usefixtures("close_coder_sessions")
@@ -31,8 +32,9 @@ def _session(app, tmp_path, mode="log", principal=None):  # noqa: F811
                            schedules=Schedules(owner=principal))
     session.principal = principal
     app.state.coder_sessions.create(session)
+    wish = {"name": "Tests", "task": "Run <b>them</b>", "at": "09:00"}
     result = session.agent._execute_tool(
-        _call("schedule_job", name="Tests", task="Run <b>them</b>", at="09:00"), interactive=False)
+        ToolCall(name="schedule_job", args=wish, raw="", start=0, end=0), interactive=False)
     assert result.ok, result.output
     (event,) = [e for e in session.history if e["type"] == "coder_schedule"]
     assert event["name"] == "Tests"

@@ -14,7 +14,8 @@ from localm.plugins.builtin.jobs.store import Job, JobStore
 from localm.plugins.coder.agent import Agent
 from localm.plugins.coder.cli import job_prompt
 from localm.plugins.coder.schedules import IN_ALL, PER_SESSION, Refused, Schedules, time_line, when
-from tests.plugins.coder.test_data_guard import _call, _StubBackend
+from localm.plugins.coder.parser import ToolCall
+from tests.plugins.coder.test_data_guard import _StubBackend
 
 
 @pytest.fixture(autouse=True)
@@ -38,7 +39,8 @@ def _agent(proj, schedules=None, mode=SessionMode.LOG, **kwargs):
 
 def _ask(agent, **args):
     wish = {"name": "Morning tests", "task": "Run the tests", "at": "09:00", **args}
-    return agent._execute_tool(_call("schedule_job", **wish), interactive=False)
+    return agent._execute_tool(
+        ToolCall(name="schedule_job", args=wish, raw="", start=0, end=0), interactive=False)
 
 
 @pytest.mark.parametrize("wish, line", [
@@ -66,7 +68,7 @@ def test_a_wish_becomes_a_time_line(wish, line):
     {"every_minutes": 10 ** 9}, {"every_minutes": "often"}, {"every_minutes": 60, "at": "09:00"},
 ])
 def test_a_wrong_time_is_refused_in_words(wish):
-    with pytest.raises(Refused, match=r"\w+ \w+"):
+    with pytest.raises(Refused, match=r"\w{2,}.* .*\w{2,}"):
         time_line(**wish)
 
 
