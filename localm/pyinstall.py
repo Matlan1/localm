@@ -244,25 +244,32 @@ def _excluded_here(marker: str) -> bool:
 
 def parse_export(text: str) -> list:
     """The :class:`LockedRequirement` entries of ``uv export --format
-    requirements-txt`` output. Raises ValueError on an entry that is not an
-    exact pin with at least one hash. An entry that is no exact pin at all (a
-    download address) is left out instead when its marker rules this machine
-    out; a ``name==version`` without a hash is refused on every system."""
+    requirements-txt`` output.
+
+    An entry whose marker rules this machine out is left out, whatever it is:
+    nothing here installs it. An entry that applies here, has no marker or has
+    one that cannot be read raises ValueError unless it is an exact pin with at
+    least one hash. An export in which no entry at all carries a hash raises
+    ValueError: its lock is broken."""
     joined = re.sub(r"\\\s*\n", " ", text)
     out = []
+    entries = hashed = False
     for raw in joined.splitlines():
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
         hashes = re.findall(r"--hash=(sha256:[0-9a-fA-F]{64})", line)
+        entries, hashed = True, hashed or bool(hashes)
         body = re.split(r"\s--hash=", " " + line, maxsplit=1)[0].strip()
         req, _, marker = body.partition(";")
+        if _excluded_here(marker.strip()):
+            continue        # nothing installs it on this machine
         m = re.fullmatch(r"([A-Za-z0-9][A-Za-z0-9._-]*)==([^\s;]+)", req.strip())
-        if not m and _excluded_here(marker.strip()):
-            continue        # an address that nothing installs on this machine
         if not m or not hashes:
             raise ValueError(f"not a hashed exact pin: {line[:120]}")
         out.append(LockedRequirement(m.group(1), m.group(2), marker.strip(), hashes))
+    if entries and not hashed:
+        raise ValueError("not a hashed exact pin: no entry of the export carries a hash")
     return out
 
 

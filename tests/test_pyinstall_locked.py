@@ -235,17 +235,29 @@ def test_managed_comfy_non_install_command_is_not_checked(monkeypatch):
 _HASH = " --hash=sha256:" + "a" * 64
 
 
+def _elsewhere() -> str:
+    return "linux" if sys.platform == "win32" else "win32"
+
+
 def test_parse_export_leaves_out_an_entry_nothing_here_would_install():
-    elsewhere = "linux" if sys.platform == "win32" else "win32"
-    text = (f"rocm @ https://example.invalid/rocm.tar.gz ; sys_platform == '{elsewhere}'{_HASH}\n"
+    text = (f"rocm @ https://example.invalid/rocm.tar.gz ; sys_platform == '{_elsewhere()}'{_HASH}\n"
+            f"sdk==7.13.0 ; sys_platform == '{_elsewhere()}'\n"
+            f"numpy==2.0.0 ; sys_platform == '{_elsewhere()}'{_HASH}\n"
             f"six==1.16.0{_HASH}\n")
     assert [e.name for e in pyinstall.parse_export(text)] == ["six"]
 
 
-def test_parse_export_refuses_a_version_without_a_hash_for_another_system_too():
-    elsewhere = "linux" if sys.platform == "win32" else "win32"
-    with pytest.raises(ValueError, match="not a hashed exact pin"):
-        pyinstall.parse_export(f"six==1.16.0 ; sys_platform == '{elsewhere}'\n")
+def test_parse_export_refuses_the_same_unhashed_pin_where_it_applies():
+    text = f"sdk==7.13.0 ; sys_platform == '{sys.platform}'\nsix==1.16.0{_HASH}\n"
+    with pytest.raises(ValueError, match="not a hashed exact pin: sdk==7.13.0"):
+        pyinstall.parse_export(text)
+
+
+def test_parse_export_refuses_an_export_with_no_hash_at_all():
+    text = (f"sdk==7.13.0 ; sys_platform == '{_elsewhere()}'\n"
+            f"six==1.16.0 ; sys_platform == '{_elsewhere()}'\n")
+    with pytest.raises(ValueError, match="no entry of the export carries a hash"):
+        pyinstall.parse_export(text)
 
 
 @pytest.mark.parametrize("marker", ["sys_platform == '{here}'", "no_such_name == '1'", "sys_platform ==", ""])
