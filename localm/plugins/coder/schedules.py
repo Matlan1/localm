@@ -60,13 +60,27 @@ _AGAIN = re.compile(
     r"|the|an?|all|my|our|into|to|for|with)\b)"
     r"|jede[nrsm]? (?:\w+ )?(?:minute|stunde|tag|nacht|morgen|nachmittag|abend|woche|monat|\w+tag|mittwoch)"
     r"|alle (?:\w+ )?(?:minuten|stunden|tage|wochen|monate)|täglich|stündlich|wöchentlich|monatlich|werktags"
+    r"|(?:montag|dienstag|mittwoch|donnerstag|freitag|samstag|sonnabend|sonntag)s(?= )"
+    r"|(?:once|twice) (?:a|an|every|per) (?:hour|day|night|week|month)|on (?:mon|tues|wednes|thurs|fri|satur|sun)days"
+    r"|(?:ein|zwei)mal (?:pro|am|in der|im|die) (?:stunde|tag|nacht|woche|monat)|une fois par (?:heure|jour|nuit|semaine|mois)"
+    r"|le (?:lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche)s?(?: matin| soir)?(?! \d)|una vez (?:por|al|a la|cada) (?:hora|día|noche|semana|mes)"
+    r"|los (?:lunes|martes|miércoles|jueves|viernes|sábados|domingos)"
     r"|chaque (?:minute|heure|jour|nuit|matin|soir|semaine|mois|\w+di|dimanche)"
     r"|tou(?:s|tes) les (?:\w+ )?(?:minutes|heures|jours|nuits|matins|soirs|semaines|mois|\w+dis|dimanches)"
     r"|quotidiennement|mensuellement|cada (?:\w+ )?(?:minutos?|horas?|días?|noche|mañana|tarde|semanas?|mes|meses"
     r"|lunes|martes|miércoles|jueves|viernes|sábado|domingo)"
     r"|tod[oa]s l[oa]s (?:horas|días|noches|mañanas|tardes|semanas|meses|lunes|martes|miércoles|jueves"
     r"|viernes|sábados|domingos)|diariamente|mensualmente)\b")
-_SENTENCE = re.compile(r"(?<![ap]\.m)[.!?;](?=\s+[^\Wa-z\d_])|:\s|\n")
+_SENTENCE = re.compile(r"(?<=[.!?;])(?<![ap]\.m\.)(?=\s+[^\Wa-z\d_])|:\s|\n")
+# A question asks for work only in one of these ways; "..., ok?" makes none of a sentence.
+_ASKED_FOR = re.compile(
+    r"(?i)\b(?:(?:can|could|would|will) (?:you|we|the coder|it)|please|i(?:'d| would)? (?:want|need|like)"
+    r"|(?:kannst|könntest|würdest|kann|könnte|können|könnten|würden) (?:du|sie|wir|der coder|man|bitte)|bitte"
+    r"|(?:peux|pourrais)-tu|(?:pouvez|pourriez)-vous|peut-on|tu (?:peux|pourrais)|vous (?:pouvez|pourriez)"
+    r"|puedes|podrías|puede|podría|podemos|por favor|s'il (?:te|vous) plaît)\b")
+_AGREED = re.compile(r"(?i),\s*(?:ok(?:ay)?|right|ja|gut|vale|d'accord|bien|si|sí|oui)\s*\?+\s*$")
+_WHY = re.compile(r"(?i)\b(?:why|how come|warum|wieso|weshalb|pourquoi|por qué)\b")
+_HOW = re.compile(r"(?i)\W*(?:how|what|which|who|wie|was|welche\w*|wer|comment|qu\w*|quel\w*|cómo|qué|cuál\w*|quién\w*)\b")
 # A sentence that starts with one of these tells about a thing, unless it says what should be.
 _TELLS = re.compile(
     r"(?i)(?:the|an?|my|our|your|this|these|those|there|it|its|i|we|they|he|she|meine?|unsere?"
@@ -97,6 +111,15 @@ def _names(text: str, path: str) -> bool:
     return bool(re.search(rf"(?i)(?<![\w.-]){re.escape(Path(path).name)}(?![\w-]|\.\w)", text))
 
 
+def _only_asks(sentence: str) -> bool:
+    """Whether *sentence* is a question about a thing and not a request put as one."""
+    if _WHY.search(sentence):
+        return True
+    if sentence.rstrip("\"') \n").endswith("?") and not _AGREED.search(sentence):
+        return not _ASKED_FOR.search(sentence)
+    return bool(_HOW.match(sentence)) and not _SHOULD_BE.search(sentence)
+
+
 def _asks_again(request: str) -> bool:
     """Whether *request* wants something done again and again, and does not only tell
     about a thing that happens so ("the daily report", "the job that runs every night")."""
@@ -105,6 +128,8 @@ def _asks_again(request: str) -> bool:
             before = sentence[:again.start()].strip()
             begins = before or _CLOCK.sub("", sentence[again.end():], count=1)
             tells = _TELLS.match(begins)
+            if _only_asks(sentence):
+                break
             # "Jeden Freitag die Liste schreiben": a German article after the time is an order.
             if not _THING_THAT.search(before) and (
                     not tells or _SHOULD_BE.search(sentence) or (not before and tells[1])):
@@ -227,42 +252,13 @@ def _cron_line(line: str) -> tuple:
 
 
 def when(job) -> dict:
-    """The time line of *job* for a card: ``kind`` is ``daily``, ``weekly`` (``days``,
-    Monday 0), ``monthly`` (``day``), each with ``time`` as HH:MM; ``minutes``
-    (``minutes``); or ``other`` (``schedule`` as it is stored)."""
-    if job.schedule_kind == "interval":
-        if int(job.schedule) % 60:
-            return {"kind": "other", "schedule": f"{job.schedule} s"}
-        return {"kind": "minutes", "minutes": int(job.schedule) // 60}
-    step = re.fullmatch(r"\*/(\d+) \* \* \* \*|0 \*(?:/(\d+))? \* \* \*", str(job.schedule).strip())
-    if step and not (60 % int(step[1]) if step[1] else 24 % int(step[2] or 1)):
-        return {"kind": "minutes", "minutes": int(step[1] or 60 * int(step[2] or 1))}
-    m = re.fullmatch(r"(\d+) (\d+) (\*|\d+) \* (\*|[0-6](?:,[0-6])*)", str(job.schedule).strip())
-    if m is None or (m[3] != "*" and m[4] != "*"):
-        return {"kind": "other", "schedule": str(job.schedule)}
-    time = f"{int(m[2]):02d}:{int(m[1]):02d}"
-    if m[3] != "*":
-        return {"kind": "monthly", "day": int(m[3]), "time": time}
-    if m[4] != "*":
-        return {"kind": "weekly", "time": time,
-                "days": sorted((int(d) + 6) % 7 for d in m[4].split(","))}
-    return {"kind": "daily", "time": time}
+    """The times of *job* for a card (the Jobs plugin's ``time_of``)."""
+    return _jobs("scheduler").time_of(job)
 
 
 def when_text(when: dict) -> str:
     """:func:`when`'s answer as a sentence."""
-    if when["kind"] == "minutes":
-        hours, rest = divmod(when["minutes"], 60)
-        if rest:
-            return f"Every {when['minutes']} minutes."
-        return "Every hour." if hours == 1 else f"Every {hours} hours."
-    if when["kind"] == "other":
-        return f"cron: {when['schedule']}"
-    if when["kind"] == "monthly":
-        return f"On day {when['day']} of every month at {when['time']}."
-    days = "Every day" if when["kind"] == "daily" else ", ".join(
-        "Mon Tue Wed Thu Fri Sat Sun".split()[d] for d in when["days"])
-    return f"{days} at {when['time']}."
+    return _jobs("scheduler").time_text(when)
 
 
 def _paid_by(job) -> Optional[str]:
