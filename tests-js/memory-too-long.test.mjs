@@ -4,7 +4,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { loadAppWithPages } from "./harness.mjs";
+import { loadApp, loadAppWithPages, runScript } from "./harness.mjs";
 
 const TOO_LONG = { detail: "Not saved: server words",
   too_long: { chars: 612, limit: 500, begins: "How we write reports: first the" } };
@@ -67,4 +67,24 @@ test("the reply names what was too long and what was not saved", () => {
   assert.equal(shown({ status: "saved", facts: [{ text: "a", status: "saved" },
     { text: "b...", status: "too_long", chars: 612, limit: 500 }] }),
     "Saved to memory: a\nNot saved, it has 612 characters and one fact can have at most 500: b...");
+});
+
+test("a reply that names an unsaved part keeps the person's words out of the recent errors", async () => {
+  const saved = { text: "I take the blue pill", status: "saved", rest: { text: "The white one only with food." } };
+  const { window } = loadApp({ fetchImpl: async (url) => ({ ok: true, status: 200, text: async () => "",
+    json: async () => ({}), headers: { get: (name) => name === "X-Localm-Memory" && String(url).includes("/v1/chat/completions")
+      ? JSON.stringify({ n: 0, items: [], saved }) : null } }) });
+  window.maybeCompactConversation = async () => {};
+  window.readSSE = async (_r, onData) => {
+    onData(JSON.stringify({ choices: [{ delta: { content: "ok" }, finish_reason: "stop" }] }));
+    onData("[DONE]");
+  };
+  window.document.getElementById("p-web").checked = false;
+  window.__testConv = { id: "c1", title: "t", messages: [{ role: "user", content: "Remember ..." }] };
+  runScript(window, "chat.conversations = [window.__testConv]; chat.activeId = window.__testConv.id;");
+  await window.runCompletion(window.__testConv);
+  assert.match(window.document.getElementById("toast").textContent, /Not saved: The white one only with food\./);
+  const recorded = JSON.stringify(window.recentGuiErrors());
+  assert.match(recorded, /Could not save this to memory/);
+  assert.doesNotMatch(recorded, /pill|white/);
 });

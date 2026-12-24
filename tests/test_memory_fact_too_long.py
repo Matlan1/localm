@@ -100,9 +100,13 @@ def test_an_imported_long_fact_stays_whole(client, store, tmp_path):
     assert LONG in _facts() and "shorter" in _facts()
 
 
+OLD = " ".join(f"rule {n} of the flat says word{n}" for n in range(36))
+OTHER = " ".join(f"train {n} leaves from track{n} daily" for n in range(32))
+
+
 def test_a_long_fact_from_before_can_get_shorter_but_not_longer(client, store):
-    old, other = "old " + "z" * 900, "other " + "q" * 900
-    for text in (old, other):
+    assert min(len(OLD), len(OTHER)) > MAX_TEXT_LEN + 200
+    for text in (OLD, OTHER):
         store.add(MemoryRecord(text=text, source="import"), any_length=True)
     ids = {r.text: r.id for r in store.all()}
 
@@ -110,17 +114,33 @@ def test_a_long_fact_from_before_can_get_shorter_but_not_longer(client, store):
         base = client.get("/api/memory").json()["text"]
         return client.put("/api/memory", json={"text": base.replace(before, after), "base": base}).status_code
 
-    assert put(old, old + "!") == 413
-    assert _facts() == [old, other]
-    shorter = "old " + "z" * 700
-    assert put(old, shorter) == 200
-    assert _facts() == [shorter, other]
-    assert {r.text: r.id for r in plug._request_store(None).all()} == {shorter: ids[old], other: ids[other]}
-    assert client.patch(f"/api/memory/{ids[other]}", json={"text": other + "!"}).status_code == 413
-    assert client.patch(f"/api/memory/{ids[other]}", json={"text": other[:-1]}).status_code == 200
-    assert put(shorter, "I like tea") == 200
-    assert put("I like tea", LONG) == 413
-    assert _facts() == ["I like tea", other[:-1]]
+    assert put(OLD, OLD + "!") == 413
+    assert _facts() == [OLD, OTHER]
+    shorter = OLD[:MAX_TEXT_LEN + 100]
+    assert put(OLD, shorter) == 200
+    assert {r.text: r.id for r in plug._request_store(None).all()} == {shorter: ids[OLD], OTHER: ids[OTHER]}
+    assert client.patch(f"/api/memory/{ids[OTHER]}", json={"text": OTHER + "!"}).status_code == 413
+    assert client.patch(f"/api/memory/{ids[OTHER]}", json={"text": OTHER[:-1]}).status_code == 200
+    assert client.patch("/api/memory/nobody", json={"text": OTHER}).status_code == 404
+
+
+def test_a_new_long_fact_does_not_slip_in_for_a_deleted_one(client, store):
+    store.add(MemoryRecord(text=OLD, source="import"), any_length=True)
+    base = client.get("/api/memory").json()["text"]
+    assert len(OTHER) <= len(OLD) or len(OTHER[:len(OLD)]) > MAX_TEXT_LEN
+    refused = client.put("/api/memory", json={"text": "- " + OTHER[:len(OLD)], "base": base})
+    assert refused.status_code == 413 and _facts() == [OLD]
+
+
+def test_learning_and_restoring_work_beside_a_long_fact_from_before(client, store):
+    store.add(MemoryRecord(text=OLD, source="import"), any_length=True)
+    facts = json.dumps({"facts": [{"fact": "User has a dog called Rex", "confidence": 0.9}]})
+    assert run_consolidation(store, "User: I have a dog called Rex", lambda prompt: facts)["added"] == 1
+    assert _facts() == [OLD, "User has a dog called Rex"]
+    record = store.all()[0]
+    assert store._archive_forgotten([record]) and store.delete(record.id)
+    assert client.post(f"/api/memory/forgotten/{record.id}/restore").status_code == 200
+    assert OLD in _facts()
 
 
 def test_the_store_refuses_before_it_changes_anything(store):
@@ -171,6 +191,10 @@ def test_the_reply_names_the_part_that_was_not_saved(store):
 @pytest.mark.parametrize("after, rest", [
     ("", ""), (" Thanks!", ""), (" What is the capital of France?", ""), (" Now write me a poem.", ""),
     (" Can you check my mail?", ""), ("\n\nAnother paragraph. More.", ""),
+    (" Explain the theory of relativity. It is hard.", ""), (" Such a cup is rare.", "Such a cup is rare."),
+    (" Run days are Tuesday.", "Run days are Tuesday."), (" Give the dog his pill at 8.", "Give the dog his pill at 8."),
+    (" Make sure to never call me before noon.", "Make sure to never call me before noon."),
+    (" Is that clear? The green one only with milk.", "The green one only with milk."),
     (" The green one. Fix the bug. It is urgent.", "The green one."),
     (" Thanks! The green one.", "The green one."), (" Remember to buy milk.", "Remember to buy milk."),
 ])
@@ -178,21 +202,60 @@ def test_thanks_questions_and_tasks_are_not_called_unsaved(after, rest):
     assert explicit_request("Remember that I like tea." + after) == (["I like tea"], rest)
 
 
+@pytest.mark.parametrize("line", ["- but only decaf", '"never after six"', "Note: only decaf after six."])
+def test_a_list_a_quotation_or_a_note_after_several_requests_is_named(line):
+    assert explicit_request(f"Remember that I like tea. Remember that I like coffee.\n{line}") == (
+        ["I like tea", "I like coffee"], line)
+
+
+@pytest.mark.parametrize("sentence", ["Pr\u00fcfung ist am 5. Mai.", "Schreibtisch steht am Fenster."])
+def test_german_words_that_only_begin_like_a_task_are_named(sentence):
+    assert explicit_request("Merk dir, dass ich Physik studiere. " + sentence)[1] == sentence
+
+
 def test_german_goes_the_same_way():
     assert explicit_request("Merk dir, dass ich Tee mag. Den gr\u00fcnen. Schreib mir ein Gedicht.") == (
         ["ich Tee mag"], "Den gr\u00fcnen.")
 
 
-@pytest.mark.parametrize("cut", range(_MAX_SCAN_CHARS - 40, _MAX_SCAN_CHARS + 12))
-def test_a_fact_across_the_end_of_the_read_part_is_whole(cut):
-    head = " ".join(f"Remember that I like thing {i} " + "y" * 400 + "." for i in range(7)) + " Remember that I "
-    facts, rest = explicit_request(head + "z" * (cut - len(head)) + " my PIN is 1234. It is secret.")
-    assert facts[-1].endswith("z my PIN is 1234") and len(facts) == 8 and rest == "It is secret."
+def _requests(length):
+    """Seven requests to remember, *length* characters together."""
+    each = (length - 6) // 7
+    text = " ".join(f"Remember that I like thing {n} ".ljust(each - 1, "y") + "." for n in range(7))
+    return text + "." * (length - len(text))
 
 
-def test_a_sentence_without_an_end_is_counted_to_its_last_character():
-    message = "Remember that I " + "word " * 1800 + "end"
-    assert [len(f) for f in explicit_request(message)[0]] == [len(message) - len("Remember that ")]
+@pytest.mark.parametrize("shift", range(-45, 46))
+@pytest.mark.parametrize("ending", ["my PIN is 1234", "my dog is 'Rex' at home"])
+def test_a_fact_at_the_end_of_the_read_part_is_whole_or_named(shift, ending):
+    request = f"Remember that I say {ending}. It is secret."
+    message = _requests(_MAX_SCAN_CHARS - 40 + shift) + " " + request
+    facts, rest = explicit_request(message)
+    if len(facts) == 8:
+        assert facts[-1] == f"I say {ending}" and rest == "It is secret."
+    else:
+        assert len(facts) == 7 and rest == request
+
+
+@pytest.mark.parametrize("shift", range(-4, 5))
+@pytest.mark.parametrize("gap", ["\n\n", "\n \n", "\n\u200b\n", "\r\n\r\n"])
+def test_the_next_paragraph_is_never_part_of_a_fact(shift, gap):
+    head = _requests(_MAX_SCAN_CHARS - 200) + " Remember that I live in "
+    place = "z" * (_MAX_SCAN_CHARS - len(head) - 2 + shift)
+    facts, rest = explicit_request(head + place + gap + "Mum says the alarm code is 4711")
+    assert "4711" not in " ".join(facts) + rest and f"I live in {place}" in [*facts, rest.removeprefix("Remember that ")]
+
+
+def test_somebody_elses_words_at_the_end_of_the_read_part_stay_theirs():
+    message = "Remember that I agree.\n\nBob wrote:\n> "
+    message += "f" * (_MAX_SCAN_CHARS - len(message) - 8) + " I agree to sell you the car for 100 euros"
+    assert explicit_request(message) == (["I agree"], "")
+
+
+@pytest.mark.parametrize("words", [100, 780, 790, 800, 1600, 5000])
+def test_a_long_sentence_is_counted_to_its_last_character(words):
+    fact = "I " + "word " * words + "end"
+    assert explicit_request(f"Remember that {fact}. The next one.") == ([fact], "The next one.")
 
 
 def test_the_terminal_refuses_and_names_the_length(store, monkeypatch):

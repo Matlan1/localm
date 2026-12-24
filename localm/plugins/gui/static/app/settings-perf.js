@@ -2869,7 +2869,7 @@ export async function rememberFact(fact) {
     toast(data.status === "exists" ? t("chat.memory.exists", { text: fact }) : t("memory.remembered"));
     refreshMemory();
   } catch (e) {
-    returnComposer(conv || { id: "" }, { text: "/remember " + fact, attachments: [], docs: [], clips: [] });
+    returnComposer(conv || currentConv() || { id: "" }, { text: "/remember " + fact, attachments: [], docs: [], clips: [] });
     toast(t("memory.couldNotSave", { message: e.message }), true);
   }
 }

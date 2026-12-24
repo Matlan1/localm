@@ -553,6 +553,17 @@ async def memory_get(request: Request = None):
     return await _off_loop(_read, embedder_bound=False)
 
 
+def _is_shortened(text: str, before: str) -> bool:
+    """Whether *text* is *before* with something left out or changed: not longer, and at
+    least three of four of its words stand in *before* in the same order."""
+    if len(text) > len(before):
+        return False
+    from difflib import SequenceMatcher
+    words = text.split()
+    same = SequenceMatcher(None, words, before.split(), autojunk=False).get_matching_blocks()
+    return sum(block.size for block in same) * 4 >= len(words) * 3
+
+
 @_router.put("/api/memory")
 async def memory_put(req: MemoryUpdate, request: Request = None):
     """Bulk-edit from the memory dialog: *text* is the edited list and *base* the
@@ -565,7 +576,7 @@ async def memory_put(req: MemoryUpdate, request: Request = None):
     that is in neither (added after *base* was read, by another tab, the background
     pass, the CLI or an MCP client) is kept, so a dialog opened earlier never deletes
     it. A new or changed fact over MAX_TEXT_LEN refuses the whole list and changes
-    nothing, unless it takes the place of a longer one that is no longer in *text*.
+    nothing, unless it is a longer one from *base* made shorter (``_is_shortened``).
 
     The existing/records diff below is a snapshot-then-decide-then-write sequence,
     so this route holds the namespace lock across the whole thing: a concurrent
@@ -573,8 +584,6 @@ async def memory_put(req: MemoryUpdate, request: Request = None):
     snapshot and store.replace() would otherwise be discarded by replace()'s
     whole-namespace overwrite."""
     _require_writable()
-    from difflib import SequenceMatcher
-
     from localm.memory import MAX_TEXT_LEN, N_MAX, MemoryRecord, check_length
     facts, base = _parse_list(req.text), _parse_list(req.base)
     # Over the cap, a list is accepted only when it is no longer than the one that was
@@ -620,8 +629,8 @@ async def memory_put(req: MemoryUpdate, request: Request = None):
                 seen.add(key)
                 keep = next((r for r in free if _fact_key(r.text) == key), None)
                 if keep is None and len(s) > MAX_TEXT_LEN:
-                    keep = max((r for r in free if _fact_key(r.text) in gone and len(r.text) >= len(s)),
-                               key=lambda r: SequenceMatcher(None, s, r.text).ratio(), default=None)
+                    keep = next((r for r in free if _fact_key(r.text) in gone
+                                 and _is_shortened(s, r.text)), None)
                 check_length(s, keep.text if keep else "")
                 if keep is None:
                     records.append(MemoryRecord(

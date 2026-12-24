@@ -1607,7 +1607,7 @@ Scope: `memory`. These routes exist while the plugin is active. In privacy mode 
 | `400` | The text is empty |
 | `404` | No such fact, correction or archived fact |
 | `409` | Another program is writing |
-| `413` | More than 256 facts, or a new or changed fact over 500 characters. Nothing was saved. A list that is already over 256 may be edited, but not made longer. |
+| `413` | More than 256 facts, or a fact over 500 characters that is new or got longer. Nothing was saved. A list that is already over 256 may be edited, but not made longer. |
 | `500` | The old value could not be archived, or the model gave no usable list |
 | `503` | No model is loaded |
 
@@ -1626,7 +1626,7 @@ When a chat uses memories, the reply has the header `X-Localm-Memory` with JSON 
 
 `saved` says what became of a "remember this". It is `{"text", "status"}`, or `{"status", "facts": [...]}` for several facts.
 `status` is `saved`, `exists`, `full`, `too_long`, `failed` or `off`. `too_long` comes with `chars` and `limit`. `rest` with a `text` is what
-the message went on with after the fact and was not saved.
+the message went on with after the fact and was not saved, up to the next question or task for the model.
 
 ## Web search routes (web plugin)
 
