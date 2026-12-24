@@ -170,9 +170,14 @@ def unproven(command: VerifyCommand, code: int, output: str) -> tuple[str, str]:
     if code != 0:
         return "", ""
     state, why = read_tests(test_program(command), output)
-    if all_skipped(output) and runner_call(command if isinstance(command, str) else shlex.join(command)):
+    if all_skipped(output) and runner_call(command_line(command)):
         return NONE, reason("skipped")
     return (state, why) if state in (NONE, FAILED) else ("", "")
+
+
+def command_line(command: VerifyCommand) -> str:
+    """*command* as one line a shell reads as the same words."""
+    return command if isinstance(command, str) else shlex.join(command)
 
 
 def command_text(command: VerifyCommand) -> str:

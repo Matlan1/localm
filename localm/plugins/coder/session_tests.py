@@ -265,6 +265,7 @@ class SessionTests:
         # The tests (or test files) that failed before the run changed any code.
         self.failed_before: set[str] = set()
         self.lost: set[str] = set()        # files of failed tests that were gone at a later run
+        self.fixing = False                # the person asked to fix the failing tests
 
     def reset(self) -> None:
         """Start the record of a new task."""
@@ -305,7 +306,7 @@ class SessionTests:
     def old_failures_note(self) -> str:
         """What a request to fix failing tests adds: the tests that failed before
         the run changed any code, and what to do when one is meant to fail."""
-        old = ", ".join(sorted(self.failed_before)[:_MAX_SHOWN])
+        old = "" if self.fixing else ", ".join(sorted(self.failed_before)[:_MAX_SHOWN])
         return ((f"\n\nAlready failing before you changed anything: {old}. Leave these alone "
                  "unless the task is about them; do not edit, skip or delete them."
                  if old else "")
@@ -816,6 +817,14 @@ def unfinished_feedback(outcome: SessionRun) -> str:
         "This is a limit of the tool and not a test failure: the run did not finish and "
         "says nothing about your change. Run the tests yourself with a smaller selection "
         "and answer from their result.")
+
+
+def keep_fixing_request(task: str) -> str:
+    """The message of a person who asks to go on with *task* until its tests pass."""
+    return ("[keep fixing] The person asks you to go on with this task until the tests that fail pass. If the task "
+            "said to wait, or only to run or report something, that is over now. What it told you to leave alone or "
+            "not to use, by name (a file, a folder, a test, a package, a command), still holds. If the tests cannot "
+            f"pass without that, say so and change nothing. The task was:\n{task}")
 
 
 def tests_feedback(outcome: SessionRun) -> str:

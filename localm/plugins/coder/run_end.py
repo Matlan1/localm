@@ -242,6 +242,12 @@ def no_run_order(request: str) -> str:
     return ""
 
 
+def named_order(order: str) -> str:
+    """*order* (:func:`no_run_order`) when it names a test program, else "": a request to
+    keep fixing lifts a general one."""
+    return order if re.search(r"\b(?:pytest|jest|vitest|unittest|(?:npm|cargo|go)\s+test)\b", order, re.IGNORECASE) else ""
+
+
 def order_after(message: str, order: str) -> str:
     """The order to run nothing that holds after the person's further *message*:
     its own, none when it asks to run the tests, else *order*."""
