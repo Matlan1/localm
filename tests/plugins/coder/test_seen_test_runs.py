@@ -196,6 +196,11 @@ def test_a_run_that_started_no_test_is_no_red_run(tmp_path, monkeypatch, command
     assert not result.ok and read_test_run("run_shell", command, result) is None
 
 
+def _only_python_is_installed(monkeypatch):
+    monkeypatch.setattr("localm.plugins.coder.testcalls.shutil.which",
+                        lambda name: "python.exe" if name == "python" else None)
+
+
 @pytest.mark.parametrize("command, output, started", [
     ("nosetests -q", 'Der Befehl "nosetests" ist entweder falsch geschrieben oder unbekannt.', False),
     ("cd web && nosetests -q", "'nosetests' n'est pas reconnu en tant que commande interne", False),
@@ -206,6 +211,7 @@ def test_a_run_that_started_no_test_is_no_red_run(tmp_path, monkeypatch, command
 ])
 def test_cmd_names_the_program_it_did_not_find(tmp_path, monkeypatch, command, output, started):
     (tmp_path / "web").mkdir()
+    _only_python_is_installed(monkeypatch)
     monkeypatch.setattr("localm.plugins.coder.testcalls.sys.platform", "win32")
     assert never_started(runner_call(command), "1", output, tmp_path) is not started
 
@@ -228,6 +234,7 @@ _NO_PROGRAM = "is not recognized as an internal or external command"
 def test_what_stops_a_command_before_its_test_run(
         tmp_path, monkeypatch, command, output, windows, elsewhere):
     (tmp_path / "web").mkdir()
+    _only_python_is_installed(monkeypatch)
     for platform, stopped in (("win32", windows), ("linux", elsewhere)):
         monkeypatch.setattr("localm.plugins.coder.testcalls.sys.platform", platform)
         assert never_started(runner_call(command), "1", output, tmp_path) is stopped
