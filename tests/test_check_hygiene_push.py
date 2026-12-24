@@ -664,7 +664,7 @@ def test_real_uploads_through_the_hook(repo):
     repo.commit()
     r = push(repo, "origin", "work:again", "other")
     assert r.returncode != 0 and "bad.md:1: em-dash" in r.stderr and not there("again")
-    assert "Hygiene: work" in r.stdout + r.stderr and "Hygiene: refs/heads/other" in r.stdout + r.stderr
+    assert "Hygiene: refs/heads/work" in r.stdout + r.stderr and "Hygiene: refs/heads/other" in r.stdout + r.stderr
     r = push(repo, "origin", "--delete", "work")
     assert r.returncode == 0 and "Hygiene" not in r.stdout + r.stderr and not there("work")
 
