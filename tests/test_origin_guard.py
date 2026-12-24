@@ -9,6 +9,7 @@ browser even on a keyless install. State-changing methods must be same-origin
 
 import json
 import re
+import types
 
 import pytest
 from fastapi.testclient import TestClient
@@ -243,6 +244,7 @@ class TestShellTokenNotDisclosedByIndexRoute:
         app.state.instance_port = 8642
         app.state.instance_scheme = "http"
         app.state.bind_host = "127.0.0.1"
+        app.state.local_door = types.SimpleNamespace(port=28642, value="DOORVALUE", open=lambda: 28642)
         assert mount_gui_surface(app) is True
         return app
 
@@ -256,13 +258,13 @@ class TestShellTokenNotDisclosedByIndexRoute:
         r = client.get("/", headers={"Origin": "https://evil.example"})
         assert r.status_code == 200
         assert real_token not in r.text
-        assert "__LOCALM_SHELL_TOKEN__" not in r.text
+        assert "DOORVALUE" not in r.text
 
     def _extract_shell_token(self, html):
         # The real extraction logic an attacker's script would run, attempted
         # rather than asserted as a substring.
-        m = re.search(r'__LOCALM_SHELL_TOKEN__=("(?:[^"\\]|\\.)*")', html)
-        return json.loads(m.group(1)) if m else None
+        m = re.search(r'__LOCALM_DOOR__=(\{[^<]*?\});', html)
+        return json.loads(m.group(1)).get("value") if m else None
 
     def test_wildcard_cors_full_steal_then_mint_chain_fails(
             self, tmp_path, monkeypatch):
@@ -295,8 +297,7 @@ class TestShellTokenNotDisclosedByIndexRoute:
         client = TestClient(app)
         r = client.get("/", headers={"Host": "127.0.0.1:8642"})
         assert r.status_code == 200
-        assert app.state.shell_token in r.text
-        assert "__LOCALM_SHELL_TOKEN__" in r.text
+        assert "DOORVALUE" in r.text and app.state.shell_token not in r.text
 
     def test_wildcard_cors_same_origin_explicit_origin_still_receives_token(
             self, tmp_path, monkeypatch):
@@ -304,10 +305,10 @@ class TestShellTokenNotDisclosedByIndexRoute:
         # Host (a real same-origin fetch/reload) still gets the token.
         app = self._mounted_app(tmp_path, monkeypatch, "*")
         client = TestClient(app)
-        r = client.get("/", headers={"Origin": "http://testserver",
-                                     "Host": "testserver"})
+        r = client.get("/", headers={"Origin": "http://127.0.0.1:8642",
+                                     "Host": "127.0.0.1:8642"})
         assert r.status_code == 200
-        assert app.state.shell_token in r.text
+        assert "DOORVALUE" in r.text and app.state.shell_token not in r.text
 
 
 class TestDnsRebindingNotDisclosedByIndexRoute:
@@ -337,12 +338,13 @@ class TestDnsRebindingNotDisclosedByIndexRoute:
         app.state.instance_port = 8642
         app.state.instance_scheme = "http"
         app.state.bind_host = "127.0.0.1"
+        app.state.local_door = types.SimpleNamespace(port=28642, value="DOORVALUE", open=lambda: 28642)
         assert mount_gui_surface(app) is True
         return app
 
     def _extract_shell_token(self, html):
-        m = re.search(r'__LOCALM_SHELL_TOKEN__=("(?:[^"\\]|\\.)*")', html)
-        return json.loads(m.group(1)) if m else None
+        m = re.search(r'__LOCALM_DOOR__=(\{[^<]*?\});', html)
+        return json.loads(m.group(1)).get("value") if m else None
 
     def test_rebound_host_no_origin_does_not_disclose_token(
             self, tmp_path, monkeypatch):
@@ -351,7 +353,7 @@ class TestDnsRebindingNotDisclosedByIndexRoute:
         r = client.get("/", headers={"Host": "evil.example:8642"})
         assert r.status_code == 200
         assert app.state.shell_token not in r.text
-        assert "__LOCALM_SHELL_TOKEN__" not in r.text
+        assert "DOORVALUE" not in r.text
 
     def test_rebound_host_full_steal_then_mint_chain_fails(
             self, tmp_path, monkeypatch):
@@ -377,7 +379,7 @@ class TestDnsRebindingNotDisclosedByIndexRoute:
         client = TestClient(app)
         r = client.get("/", headers={"Host": "127.0.0.1:8642"})
         assert r.status_code == 200
-        assert app.state.shell_token in r.text
+        assert "DOORVALUE" in r.text and app.state.shell_token not in r.text
 
 
 class TestSensitiveGetCrossOriginRefused:

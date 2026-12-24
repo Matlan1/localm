@@ -1908,10 +1908,14 @@
     // on a pre-existing controller so a first install does not reload.
     var swHadController = !!navigator.serviceWorker.controller;
     var swRefreshing = false;
+    // The query this page was opened with; app/init.js empties it once it has read it.
+    window.__localmOpenedWith = window.location.search;
     navigator.serviceWorker.addEventListener("controllerchange", function () {
       if (swRefreshing || !swHadController) return;
       swRefreshing = true;
-      window.location.reload();
+      var opened = window.__localmOpenedWith;
+      if (opened && !window.location.search) window.location.replace(window.location.pathname + opened);
+      else window.location.reload();
     });
     window.addEventListener("load", function () {
       navigator.serviceWorker.register("/sw.js")

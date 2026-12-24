@@ -477,7 +477,7 @@ def add_security_headers(app: FastAPI) -> None:
         # server-side, but the tts plugin fetches Kokoro's ~86 MB ONNX in the
         # browser and caches it there). The onnxruntime RUNTIME is vendored and
         # same-origin, so no CDN origin belongs here either.
-        "connect-src 'self' blob: https://huggingface.co https://*.hf.co; "
+        "connect-src 'self' blob: https://huggingface.co https://*.hf.co@DOOR@; "
         "media-src 'self' blob:; "
         "worker-src 'self' blob:; "
     )
@@ -508,13 +508,17 @@ def add_security_headers(app: FastAPI) -> None:
         request.state.csp_nonce = nonce
         resp = await call_next(request)
         resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+        # The page asks the second local port for its token (localm/local_door.py).
+        port = getattr(getattr(request.app.state, "local_door", None), "port", None)
+        door = f" http://127.0.0.1:{port}" if port else ""
         frame_src = _CSP_FRAME_SRC_DEFAULT
         if (resp.headers.get("content-type", "").startswith("text/html")
                 and canvas_navigation_allowed()):
             frame_src = _CSP_FRAME_SRC_NAVIGATE
         resp.headers.setdefault(
             "Content-Security-Policy",
-            _CSP_PREFIX + nonce + _CSP_SUFFIX + frame_src + _CSP_TAIL)
+            _CSP_PREFIX + nonce + _CSP_SUFFIX.replace("@DOOR@", door)
+            + frame_src + _CSP_TAIL)
         # CROSS-ORIGIN ISOLATION, so onnxruntime-web can use more than one
         # thread. Without both of these the document is not isolated,
         # SharedArrayBuffer is unavailable, and onnxruntime falls back to
