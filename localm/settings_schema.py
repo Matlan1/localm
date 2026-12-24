@@ -1183,6 +1183,13 @@ CORE_FIELDS: list = [
                  "the others. A project's own answer wins.",
                  group="Coder", owner="coder", options=["ask", "keep", "stop"],
                  tier=Tier.OWNER),
+    SettingField("coder_schedules", Widget.SELECT,
+                 "When the coder schedules work",
+                 "Whether a job the coder sets up waits until you turn it on. Risky ones can "
+                 "run programs or cost money. A folder can have its own answer. Jobs you add "
+                 "yourself are not affected.",
+                 group="Coder", owner="coder", options=["ask", "risky", "start"],
+                 tier=Tier.OWNER),
     SettingField("coder_background_jobs_per_run", Widget.NUMBER,
                  "Coder background jobs per run",
                  "How many background jobs one coder run or session may have "

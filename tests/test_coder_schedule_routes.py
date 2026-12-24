@@ -7,7 +7,7 @@ from __future__ import annotations
 import pytest
 from fastapi.testclient import TestClient
 
-from localm.plugins.builtin.jobs.store import JobStore
+from localm.plugins.builtin.jobs.store import Job, JobStore
 from localm.plugins.coder.schedules import Schedules
 from localm.plugins.coder.sessions import CoderSession, SessionManager
 from localm.plugins.coder.parser import ToolCall
@@ -119,3 +119,53 @@ def test_which_page_session_gets_the_tool(app, tmp_path, scopes, body, offered):
             key = None if scopes is None else _hash_key(headers["Authorization"].split()[1])
             assert session.agent.schedules.owner == key
         client.delete(f"/api/coder/sessions/{session.id}", headers=headers)
+
+
+CHOICES = "/api/coder/schedule-choices"
+
+
+def test_the_owner_gives_changes_and_drops_a_folders_answer(app, tmp_path):  # noqa: F811
+    folder = tmp_path / "shop"
+    folder.mkdir()
+    with TestClient(app) as client:
+        def put(**body):
+            return client.put(CHOICES, headers=OWNER, json=body)
+        assert client.get(CHOICES, headers=OWNER).json() == {"general": "ask", "folders": [], "on": 0}
+        for choice in ("start", "risky"):
+            assert put(folder=str(folder), choice=choice).json()["folders"] == [
+                {"folder": str(folder.resolve()), "choice": choice, "state": "ok"}]
+        assert put(folder=str(folder), choice="always").status_code == 400
+        assert put(folder=str(tmp_path / "none"), choice="start").status_code == 400
+        assert put(folder="//server/share", choice="start").status_code == 400
+        folder.rmdir()
+        assert [f["state"] for f in client.get(CHOICES, headers=OWNER).json()["folders"]] == ["missing"]
+        assert put(folder=str(folder)).json()["folders"] == []
+
+
+def test_the_coders_jobs_are_turned_off_and_nobody_elses(app, jobs_plugin):  # noqa: F811
+    store = JobStore()
+
+    def job(name, **kwargs):
+        return store.add(Job(name=name, prompt="p", schedule_kind="cron", schedule="0 9 * * *", **kwargs))
+    for name in ("one", "two"):
+        job(name, by_coder=True)
+    job("the person's own")
+    job("of a key", by_coder=True, owner="hash")
+    with TestClient(app) as client:
+        assert client.get(CHOICES, headers=OWNER).json()["on"] == 2
+        assert client.post(CHOICES + "/turn-off", headers=OWNER).json()["on"] == 0
+        assert {j.name for j in store.list() if j.enabled} == {"the person's own", "of a key"}
+        jobs_plugin["on"] = False
+        assert client.get(CHOICES, headers=OWNER).json()["on"] == 0
+
+
+def test_the_answers_are_the_owners(app, tmp_path):  # noqa: F811
+    from localm.plugins.coder.schedule_choices import folders
+    key = _key(["coder:full", "jobs"], privileged=True)
+    with TestClient(app) as client:
+        for headers, status in ((key, 403), ({}, 401)):
+            assert client.get(CHOICES, headers=headers).status_code == status
+            assert client.put(CHOICES, headers=headers, json={
+                "folder": str(tmp_path), "choice": "start"}).status_code == status
+            assert client.post(CHOICES + "/turn-off", headers=headers).status_code == status
+    assert folders() == []

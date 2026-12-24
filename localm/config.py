@@ -1283,6 +1283,10 @@ DEFAULT_CONFIG: dict = {
     # that opens a port is asked about; the rest stop), "keep" (until the localm
     # server stops) or "stop". A session's or project's own answer wins.
     "coder_background_servers": "ask",
+    # Whether a job the coder sets up waits until the user turns it on: "ask" (every
+    # job), "risky" (one that may run programs or can cost money) or "start" (none).
+    # A folder's own answer wins; see plugins/coder/schedule_choices.py.
+    "coder_schedules": "ask",
     # How many coder background jobs one run or session, and the whole server,
     # may have running at once.
     "coder_background_jobs_per_run": 4,
