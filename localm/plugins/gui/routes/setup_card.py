@@ -113,6 +113,10 @@ def register(app: FastAPI, ctx) -> None:
             job = state["job"]
             if job is not None and job.finished_at is not None:
                 state.update(job=None, look=None)
+                if job.status not in ("done", "cancelled"):
+                    at = (job._last_progress or {}).get("part")
+                    card_setup.note_end(*(("exchange", "comfyui") if job.kind == "comfy-update"
+                                          else ("prepare", at or "runtime")), _log(job))
             if state["look"] is None and not state["looking"]:
                 state["looking"] = True
                 threading.Thread(target=look, daemon=True, name="card-look").start()
@@ -176,13 +180,9 @@ def register(app: FastAPI, ctx) -> None:
                 if there and needed & {"runtime", "pytorch"} <= set(there):
                     return {"status": "ready"}
                 card_setup.release()
-                if seen and needed == {"comfyui"}:
-                    card_setup.discard()
-                    job = _comfyui(jobs, seen["comfy"], owner)
-                else:
-                    job = jobs.start_cli("setup-card", ["setup-card", "--prepare"],
-                                         extra_env={"LOCALM_SETUP_OWNER": owner or ""},
-                                         host_label="setup for the graphics card", owner=owner)
+                job = jobs.start_cli("setup-card", ["setup-card", "--prepare"],
+                                     extra_env={"LOCALM_SETUP_OWNER": owner or ""},
+                                     host_label="setup for the graphics card", owner=owner)
                 state["job"] = job
                 return {"status": "started", "job_id": job.id}
         try:

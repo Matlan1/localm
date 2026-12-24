@@ -121,10 +121,46 @@ test("a failure says what was changed, the reason and offers another try", async
   assert.match(p.box().textContent, /The runtime for models could not be exchanged\. Everything is as it was/);
 });
 
+test("parts another program held are still there, and Try again restarts", async () => {
+  const p = await page(state({ ready: ["pytorch"], last: { status: "failed", when: "exchange",
+    part: "pytorch", code: "held", detail: "python (pid 7)" } }), { status: "nothing" });
+  assert.match(p.box().textContent, /could not be exchanged.*python \(pid 7\)/);
+  await p.press("Try again");
+  assert.deepEqual(p.posts, [{ restart: true }]);
+});
+
 test("who may not set it up sees why, and no button", async () => {
   const p = await page(state({ owner: false, ends: null }));
   assert.deepEqual(buttons(p.box()), []);
-  assert.match(p.box().textContent, /Only the person who runs this localm can fix this/);
+  const asks = /Only the person who runs this localm can fix this/;
+  assert.match(p.box().textContent, asks);
+  assert.match(p.box("runtime-setup-card").textContent, asks);
+  p.s = state({ owner: false, ends: null, running: { part: "pytorch", number: 2, of: 2, log: "" } });
+  await p.w.pollSetupCard();
+  assert.match(p.box().textContent, /Step 2 of 2/);
+  assert.doesNotMatch(p.box().textContent, asks);
+});
+
+test("what the card does not show redraws nothing", async () => {
+  const p = await page(state());
+  const card = p.box().firstChild;
+  p.s = state({ ends: { replies: 3, coder: 0, jobs: 1 }, last: { status: "stale" } });
+  await p.w.pollSetupCard();
+  assert.equal(p.box().firstChild, card);
+});
+
+test("a click that fails says why and can be repeated", async () => {
+  const p = await page(state());
+  p.ok = false;
+  p.answer = { detail: "Its log says why." };
+  await p.press("Set up for this card");
+  assert.match(p.w.document.body.textContent, /The setup did not start: Its log says why\./);
+  assert.equal(p.box().querySelector("button").disabled, false);
+});
+
+test("a card without a clear name is called graphics card", async () => {
+  const p = await page(state({ card: "graphics card" }));
+  assert.match(p.box().textContent, /Your graphics card is not used/);
 });
 
 test("nothing to say shows nothing, also with a failed load beside it", async () => {
@@ -164,7 +200,16 @@ test("the page says once that the setup is done", async () => {
   const p = await page(state({ needed: null, last: { status: "done", backend: "amd-rocm" } }));
   const toasts = () => (p.w.document.body.textContent.match(/LocaLM is set up for your RX 9070 XT\./g) || []).length;
   assert.equal(toasts(), 0);
-  p.w.sessionStorage.setItem("localm.setupCard.restart", "1");
+  const done = p.s;
+  p.s = state();
+  await p.w.pollSetupCard();
+  await p.press("Set up for this card");
+  for (const between of [{ running: { part: "comfyui", number: 1, of: 1, log: "" } }, { ready: ["runtime"] }]) {
+    p.s = state({ ...between, last: done.last });
+    await p.w.pollSetupCard();
+    assert.equal(toasts(), 0);
+  }
+  p.s = done;
   await p.w.pollSetupCard();
   await p.w.pollSetupCard();
   assert.equal(toasts(), 1);

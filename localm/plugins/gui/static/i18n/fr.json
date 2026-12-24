@@ -4415,7 +4415,7 @@
   "setupCard.ready.minutes": "Tout est téléchargé pour votre {card}. LocaLM sera indisponible quelques minutes, le temps de remplacer PyTorch.",
   "setupCard.ready.seconds": "Tout est téléchargé pour votre {card}. LocaLM sera indisponible quelques secondes.",
   "setupCard.failed.prepare": "{part} : le téléchargement a échoué. Rien n'a été modifié, tout fonctionne comme avant.",
-  "setupCard.failed.exchangeTorch": "{part} : le remplacement a échoué. Le moteur des modèles est prêt, tout le reste est comme avant.",
+  "setupCard.failed.exchangeRest": "{part} : le remplacement a échoué. Le moteur des modèles est prêt, tout le reste est comme avant.",
   "setupCard.failed.exchange": "{part} : le remplacement a échoué. Tout est comme avant.",
   "setupCard.action.setUp": "Configurer pour cette carte",
   "setupCard.action.notNow": "Pas maintenant",

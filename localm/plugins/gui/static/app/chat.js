@@ -13,7 +13,7 @@ import { emptyState, iconEl } from "./icons.js";
 import { modelCache, modelSelect, warnOnModelPick } from "./models-sidebar.js";
 import { openMemoryModal, pageInferenceError, pluginState, processChatQueue, renderQueuedIndicator, runCompletion, speak, setWebAskSession, stripInferenceError, toolEventPrompt, webNameList } from "./settings-perf.js";
 import { appendSearchOffer } from "./search-services.js";
-import { onSetupCard, setupCardButton, setupCardNoAnswer } from "./setup-card.js";
+import { namesUnusedCard, onSetupCard, setupCardButton, setupCardNoAnswer } from "./setup-card.js";
 import { chatSamplers, mountChatSamplers, showSamplerReport } from "./samplers.js";
 import { showView } from "./tabs.js";
 import { runWebInChat } from "./slash.js";
@@ -4614,7 +4614,7 @@ export function renderChat() {
 }
 
 /** Whether reply *m* failed with the server naming a graphics card that is not used. */
-const failedForCard = (m) => !!m.failed && msgText(m).includes("localm setup-card");
+const failedForCard = (m) => !!m.failed && namesUnusedCard(msgText(m));
 
 onSetupCard(() => {
   if (!chatBusy() && currentConv()?.messages.some(failedForCard)) renderChat();

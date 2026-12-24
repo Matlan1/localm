@@ -180,14 +180,15 @@ def _comfyui_command() -> list:
 
 
 def _prepare(todo: Needed, cfg: dict) -> None:
-    """``card_setup.prepare`` for all of *todo* but ComfyUI, whose own update the server runs
-    after the restart; reports each part as job progress. Exits 1 when one fails."""
+    """``card_setup.prepare`` for *todo*; reports each part as job progress. ComfyUI's own
+    update runs last, or after the restart when one is needed. Exits 1 when a part fails."""
     from localm import card_setup
     from localm.config import home_dir
     from localm.model_manager import PROGRESS_SENTINEL
 
     from .update_prepare import _run_localm
-    parts = [p for p in todo.parts() if p["part"] != "comfyui"]
+    restart = todo.torch or bool(todo.fit and todo.fit.made_for)
+    parts = [p for p in todo.parts() if p["part"] != "comfyui" or not restart]
     names = [p["part"] for p in parts]
 
     def say(line: str) -> None:
@@ -199,8 +200,13 @@ def _prepare(todo: Needed, cfg: dict) -> None:
     try:
         card_setup.prepare(next((p["backend"] for p in parts if "backend" in p), ""), todo.torch,
                            todo.pictures, run=lambda *a: _run_localm(list(a), say), step=step, say=say,
-                           comfy=_comfyui_command() if todo.comfy else None, settings={k: cfg[k] for k in todo.saved},
+                           comfy=_comfyui_command() if todo.comfy and restart else None, settings={k: cfg[k] for k in todo.saved},
                            home=str(home_dir()), owner=os.environ.get("LOCALM_SETUP_OWNER") or None)
+        if todo.comfy and not restart:
+            step("comfyui")
+            code, last = _run_localm(_comfyui_command(), say)
+            if code != 0:
+                raise card_setup.Failed("comfyui", last)
     except card_setup.Failed as e:
         card_setup.discard(last=e.last("prepare"))
         sys.exit(1)

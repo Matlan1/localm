@@ -4415,7 +4415,7 @@
   "setupCard.ready.minutes": "Todo lo necesario para tu {card} está descargado. LocaLM no estará disponible durante unos minutos mientras cambia PyTorch.",
   "setupCard.ready.seconds": "Todo lo necesario para tu {card} está descargado. LocaLM no estará disponible durante unos segundos.",
   "setupCard.failed.prepare": "{part}: no se pudo descargar. No se cambió nada, todo funciona como antes.",
-  "setupCard.failed.exchangeTorch": "{part}: no se pudo cambiar. El entorno para los modelos está listo, todo lo demás sigue como estaba.",
+  "setupCard.failed.exchangeRest": "{part}: no se pudo cambiar. El entorno para los modelos está listo, todo lo demás sigue como estaba.",
   "setupCard.failed.exchange": "{part}: no se pudo cambiar. Todo sigue como estaba.",
   "setupCard.action.setUp": "Configurar para esta tarjeta",
   "setupCard.action.notNow": "Ahora no",

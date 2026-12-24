@@ -32,7 +32,7 @@ _kept: Optional[tuple] = None
 
 
 class Failed(Exception):
-    """*part* ("runtime", "pytorch", "pictures", "" for none) was not made ready or not exchanged.
+    """*part* ("runtime", "pytorch", "pictures", "comfyui", "" for none) was not made ready or not exchanged.
     *code*: "vc" (the Microsoft Visual C++ Redistributable is missing), "space", "held" (another
     program uses the old one), "gone" (what was prepared is not there any more), else
     "other". ``str()`` is the reason, "" when none is known."""
@@ -169,6 +169,14 @@ def discard(**keep) -> None:
         _write(keep)
 
 
+def note_end(when: str, part: str, why: str) -> None:
+    """Record that a program of the setup ended at *part* in *when* (:meth:`Failed.last`),
+    unless it recorded that itself."""
+    data = read()
+    if (data.get("last") or {}).get("status") != "failed":
+        _write({**data, "last": Failed(part, why).last(when)})
+
+
 # ------------------------------------------------------------------ first half
 
 def prepare(backend: str, torch: bool, pictures: bool, *, run: Callable[..., tuple],
@@ -212,7 +220,7 @@ def prepare(backend: str, torch: bool, pictures: bool, *, run: Callable[..., tup
             code, last = run("setup-sdcpp", "--yes")
             if code != 0:
                 raise Failed(part, last)
-        _write(data)
+        _write(data if data.get("lib") or data.get("torch") else {"last": {"status": "done"}})
     except BaseException as e:
         if data.get("torch"):
             _write(data)
@@ -253,15 +261,17 @@ def finish() -> None:
     try:
         if not _fits(data):
             return discard(last={"status": "stale"})
+        part = "runtime" if data.get("lib") else "pytorch"
         try:
             if data.get("lib"):
                 _exchange_runtime(_place() / data["lib"], data.get("settings") or {})
+                part = "pytorch"
                 data.update(lib="", settings={}, now=_installed())
                 _write(data)
             if data.get("torch"):
                 _exchange_pytorch(data["torch"])
         except Exception as e:
-            failed = e if isinstance(e, Failed) else Failed("", str(e))
+            failed = e if isinstance(e, Failed) else Failed(part, str(e))
             last = failed.last("exchange")
             logger.warning("setup for the graphics card: %s not exchanged (%s)", failed.part,
                            failed.code, exc_info=True)
