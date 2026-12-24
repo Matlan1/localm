@@ -321,6 +321,7 @@ def test_the_route_starts_the_run_once(tmp_path, monkeypatch):
         assert [a.status_code for a in answers] == [200, 409] and started == [1]
         assert client.post("/api/coder/sessions/gone/keep-fixing", headers=owner,
                            json={"id": offer}).status_code == 404
+        assert client.delete(f"/api/coder/sessions/{sid}", headers=owner).status_code == 200
 
 
 # --------------------------------------------------------------------------- #
