@@ -542,7 +542,7 @@ def test_verify_gate_does_not_run_in_plan_mode(tmp_path):
     st = SimpleNamespace(verify_settled=False, verify_checked_at=0, verify_retries=0)
     calls = []
 
-    def fake_run(cmd, cwd):
+    def fake_run(cmd, cwd, **_kwargs):
         calls.append(cmd)
         raise RuntimeError("verify ran")
 
