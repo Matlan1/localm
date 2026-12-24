@@ -77,6 +77,7 @@ from ..runner import (
     warn_sensitive_changes as _warn_sensitive_changes,  # noqa: F401  (re-exported by the cli package)
     warn_unfinished_background as _warn_unfinished_background,
 )
+from ..run_end import TESTS_FAIL, end_of
 from ..display import (
     console,
     print_banner,
@@ -248,7 +249,8 @@ def _resolve_languages(work_dir: Path, languages, toolchains, ci: bool,
 @click.option("--ci",               is_flag=True,
               help=(
                   "CI mode: auto-approve all, no colors, structured exit codes. "
-                  "Exit 0 = success, 1 = task incomplete (max turns), 2 = startup error."
+                  "Exit 0 = finished, 1 = not finished (max turns), 2 = startup error, "
+                  "3 = tests fail."
               ))
 @click.option("--output-format",    "output_format", default="text",
               type=click.Choice(["text", "json", "jsonl"], case_sensitive=False),
@@ -620,6 +622,7 @@ def main(
                 import json as _json
                 result = {
                     "success":      success,
+                    "end":          end_of(agent),
                     "response":     response,
                     "turns":        agent.turns,
                     "total_tokens": agent.total_tokens,
@@ -630,17 +633,18 @@ def main(
                 else:
                     sys.stdout.write(_json.dumps(result, indent=2) + "\n")
 
-            # A one-shot that did not finish exits 1 (the --ci contract: 1 =
-            # incomplete) and says how it ended and how to go on. A run the
+            # A one-shot that did not finish exits 1, one whose tests fail exits 3
+            # (the --ci contract), and it says how it ended and how to go on. A run the
             # user stopped is not a failure of the task: exit 0 unless --ci or
             # --until asked for the strict code.
             if not success:
                 stopped = bool(getattr(agent, "_user_stopped", False))
                 if not stopped:
-                    print_warning(_incomplete_summary(response, denied),
+                    print_warning(_incomplete_summary(response, denied, end_of(agent),
+                                                      bool(agent.changed_files())),
                                   to_stderr=True)
                 if until_cmd or ci or not stopped:
-                    sys.exit(1)
+                    sys.exit(3 if end_of(agent) == TESTS_FAIL else 1)
         else:
             # Interactive REPL
             print_banner(backend.model_id, work_dir,
@@ -735,24 +739,30 @@ def _refuse_resume_misuse(resume: str) -> None:
     sys.exit(2)
 
 
-def _incomplete_summary(response, denied) -> str:
-    """The one line a one-shot prints when it did not finish: what ended it
-    (the first line of its last message) and how to go on."""
+def _incomplete_summary(response, denied, end="", changed=True) -> str:
+    """The one line a one-shot prints when it did not finish or its tests fail
+    (*end*): what ended it (the note of its last message) and how to go on. The
+    files stand in it only when the run *changed* some."""
     lines = [ln.strip() for ln in str(response or "").splitlines() if ln.strip()]
     notes = [ln for ln in lines if ln.startswith("[")
              and not ln.startswith("[session record")]
-    first = (notes or lines or [""])[-1]
+    red = [ln for ln in notes if ln.startswith(("[tests fail: ", "[the tests did not finish: "))]
+    first = (end == TESTS_FAIL and red[:1] or notes[-1:] or lines[-1:] or [""])[0]
     if first.startswith("[") and first.endswith("]"):
         first = first[1:-1]
+    head = "Task not finished (exit 1)"
+    if end == TESTS_FAIL:
+        said, _, why = first.partition(": ") if red else ("tests fail", "", first)
+        head, first = f"{said[:1].upper()}{said[1:]} (exit 3)", why
     first = first.strip().removeprefix("not finished:").strip().rstrip(".")
     if len(first) > 200:
         first = first[:197].rstrip() + "..."
     why = first or "the run ended without a final answer"
     if denied:
         why += f" ({len(denied)} tool call(s) were denied)"
-    return (f"Task not finished (exit 1): {why}. To continue, run localm coder "
-            "again in this folder with a task that says what is left; the "
-            "files the run changed stay as they are.")
+    return (f"{head}: {why}. To continue, run localm coder "
+            "again in this folder with a task that says what is left"
+            + ("; the files the run changed stay as they are." if changed else "."))
 
 
 def _run_doctor(work_dir: Path, model, url, api_key, native_tools, port,

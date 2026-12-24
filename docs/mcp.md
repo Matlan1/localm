@@ -97,6 +97,8 @@ A coder task runs until it is done: there is no time limit unless the call passe
 
 Many MCP clients give up on a tool call after their own timeout: the MCP TypeScript SDK and `mcporter` after 60 seconds unless told otherwise (`mcporter call --timeout <ms>`), Claude Code after about 28 hours (`MCP_TOOL_TIMEOUT`), or sooner when a stdio call sends neither a reply nor progress for 30 minutes. For a client like that, use `start_coder_task`: it takes the same arguments, returns a task id at once, and the task runs on in the server. `coder_task_status` with that id reports its state and latest progress, and once it has ended its result, in the form `run_coder_task` returns; its `wait_seconds` waits up to that long for the end before answering. `cancel_coder_task` stops it; a task still loading its model ends once the load has finished. Tasks run until they end or the MCP server stops; the last 50 ended ones stay available to `coder_task_status`.
 
+The last line of the result says how the task ended: `end=finished`, `end=tests fail` (the work is there and the failing tests are named; not an error, and `success=False`), `end=not finished` or `end=stopped` (both reported as an error). `coder_task_status` shows them as `done`, `tests fail`, `failed` and `cancelled`.
+
 `run_coder_task` writes files in the folder it is given, but its shell calls are denied unless you start the server with `--coder-shell`; the client's `yes` argument and a project's `auto_approve` only take effect with that flag. `--coder-root` limits which folders a client can name.
 
 The model loads on the first tool call, so client startup stays instant. All logging goes to stderr; stdout carries only protocol frames.

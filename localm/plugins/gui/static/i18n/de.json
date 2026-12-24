@@ -2222,6 +2222,8 @@
   "jobs.statusOk": "ok",
   "jobs.statusError": "Fehler",
   "jobs.statusSkipped": "übersprungen",
+  "jobs.statusTestsFail": "Tests schlagen fehl",
+  "jobs.testsFail": "Job „{name}“ ist gelaufen, aber Tests schlagen fehl",
   "jobs.collectionLine": "Sammlung: {name}",
   "jobs.runNow": "Jetzt ausführen",
   "jobs.runningButton": "Läuft...",

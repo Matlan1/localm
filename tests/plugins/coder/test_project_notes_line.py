@@ -234,7 +234,7 @@ def test_notes_from_another_file_are_named(tmp_path):
                                        (1, "Goal NOT met: `npm test` still failing")])
 def test_goal_mode_shows_a_list_command_as_typed(tmp_path, monkeypatch, capsys, code, end):
     tasks = []
-    agent = SimpleNamespace(_note_typed_request=lambda task: None, goal_met=lambda: None,
+    agent = SimpleNamespace(_note_typed_request=lambda task: None, goal_met=lambda: None, goal_missed=lambda tests: None,
                             run_task=lambda task, **kw: tasks.append(task) or "done")
     monkeypatch.setattr("localm.plugins.coder.cli._run_verify", lambda *a: (code, "out"))
     goal._run_goal_loop(agent, "fix it", ["npm", "test"], 1, tmp_path)

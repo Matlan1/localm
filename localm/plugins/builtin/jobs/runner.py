@@ -2,10 +2,11 @@
 """Execute a single job and return a result record.
 
 ``run_job(job, *, engine=None)`` runs the job's prompt and returns a dict:
-    {status: "ok"|"error"|"skipped"|"stopped", output: str, error: str|None,
+    {status: "ok"|"error"|"skipped"|"stopped"|"tests fail", output: str, error: str|None,
      started: float, finished: float}
 ("skipped": the run had nothing to do, e.g. a memory job in privacy mode.
-"stopped": the user stopped it; output is what it had written so far.)
+"stopped": the user stopped it; output is what it had written so far.
+"tests fail": a coder run did its work and tests fail; output is its answer.)
 
 It NEVER raises - any failure is caught and reported as an ``error`` result, so
 a scheduler tick can safely run many jobs in a row.
@@ -64,6 +65,10 @@ _NO_MODEL = ("No model to run this job. Add one on the Models page, or with "
 
 class _Skipped(Exception):
     """A run that deliberately did nothing; its message is the run's output."""
+
+
+class _TestsFail(Exception):
+    """A coder run that ended with failing tests; its message is the run's output."""
 
 
 class _Explained:
@@ -373,6 +378,8 @@ def run_job(job: Job, *, engine=None) -> dict:
         return record
     except _Skipped as e:
         return _record("skipped", str(e), None)
+    except _TestsFail as e:
+        return _record("tests fail", str(e), None)
     except (Exception, KeyboardInterrupt) as e:
         if live is not None and live.revoked is not None:
             if not isinstance(e, PermissionError):
@@ -1334,6 +1341,9 @@ def _run_coder(job: Job, *, engine=None) -> str:
         if live is not None and live.stopped:
             raise RunStopped(out)
         denied = tuple(getattr(agent, "denied_unconfirmed", ()))
+        from localm.plugins.coder.run_end import TESTS_FAIL, end_of
+        if end_of(agent) == TESTS_FAIL:
+            raise _TestsFail(out)
         if getattr(agent, "last_run_ok", True) is False:
             from localm.plugins.coder.runner import describe_denied
             raise JobError("The coder run did not finish its task.\n\n" + "\n\n".join(

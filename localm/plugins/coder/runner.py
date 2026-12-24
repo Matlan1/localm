@@ -24,6 +24,7 @@ from .agent.constants import EXECUTES_PROJECT_CODE
 from .audit import SessionMode, parse_mode
 from .providers import Payer
 from .display import print_warning
+from .run_end import NOT_FINISHED, STOPPED, end_of
 from .project_config import load_project_config
 
 DEFAULT_MAX_TURNS = 40
@@ -53,8 +54,9 @@ class TaskConfig:
 class TaskResult:
     """Outcome of one task: the agent's final text plus its counters.
 
-    ``success`` is True only when the run completed normally AND no tool call
-    was denied for want of a confirmation (see ``denied``). ``denied`` lists
+    ``end`` says how it ended (``run_end.end_of``) and ``success`` is True only
+    for ``finished``. ``denied`` lists the tool calls denied for want of a
+    confirmation:
     those calls as ``(tool name, reason)``, reason ``"lenient"`` (the call was
     not in the <tool_call> format), ``"unconfirmable"`` (the tool always
     needs a confirmation this run could not give), ``"kept-job"``,
@@ -70,10 +72,12 @@ class TaskResult:
     total_tokens: int
     timed_out: bool = False
     denied: tuple[tuple[str, str], ...] = ()
+    end: str = NOT_FINISHED
 
     def as_dict(self) -> dict:
         return {
             "success": self.success,
+            "end": self.end,
             "response": self.response,
             "turns": self.turns,
             "total_tokens": self.total_tokens,
@@ -413,7 +417,7 @@ def run_single_task(agent: Agent, task: str) -> TaskResult:
     warn_unfinished_background(agent)
     stop_unfinished_background(agent)
     return TaskResult(success=success, response=response, turns=agent.turns,
-                      total_tokens=agent.total_tokens, denied=denied)
+                      total_tokens=agent.total_tokens, denied=denied, end=end_of(agent))
 
 
 def finish_agent(agent: Agent) -> Optional[Path]:
@@ -512,7 +516,8 @@ def run_task_with_timeout(agent: Agent, task: str, timeout: Optional[float],
     return TaskResult(success=False, response=response, turns=agent.turns,
                       total_tokens=agent.total_tokens,
                       timed_out=given_up == "timeout",
-                      denied=tuple(agent.denied_unconfirmed))
+                      denied=tuple(agent.denied_unconfirmed),
+                      end=NOT_FINISHED if given_up == "timeout" else STOPPED)
 
 
 # Seconds between two checks of a run's cancel event.

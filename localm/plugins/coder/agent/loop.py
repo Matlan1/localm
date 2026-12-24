@@ -35,7 +35,7 @@ from .execution import _test_key, denied_test
 from .. import project_checks
 from .. import run_baseline as _run_baseline
 from ..session_tests import is_code
-from ..run_end import FINISHED, Facts, RunEnd, decide, no_run_order, order_after
+from ..run_end import FINISHED, NOT_FINISHED, TESTS_FAIL, Facts, RunEnd, decide, no_run_order, order_after
 from .constants import (
     _ACTION_VERBS, _IMPERATIVE_LEADS, _IMPERATIVE_ONLY_VERBS, _MAX_NOCALL_ESCALATIONS, _MAX_TOOL_REPAIRS,
     _NON_FILE_SUFFIXES, _STATEMENT_LINKS, _STATEMENT_PARTICIPLES, _STATEMENT_PREDICATES,
@@ -3303,6 +3303,14 @@ class _LoopMixin:
         finished, whatever else the record holds."""
         self._run_end = RunEnd(FINISHED, self._run_end.facts if self._run_end else Facts())
         self._last_run_ok = True
+
+    def goal_missed(self, tests: bool) -> None:
+        """The command that decides this run (``--until``) did not end well: *tests*
+        says whether it ran tests and they failed. A stopped run stays stopped."""
+        if not self._user_stopped:
+            self._run_end = RunEnd(TESTS_FAIL if tests else NOT_FINISHED,
+                                   self._run_end.facts if self._run_end else Facts())
+        self._last_run_ok = bool(self._run_end and self._run_end.ok)
 
     def _run_facts(self, st) -> Facts:
         """What the run recorded, for ``run_end.decide``."""

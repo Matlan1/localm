@@ -2434,6 +2434,8 @@
   "jobs.statusOk": "réussie",
   "jobs.statusError": "erreur",
   "jobs.statusSkipped": "ignorée",
+  "jobs.statusTestsFail": "des tests échouent",
+  "jobs.testsFail": "La tâche « {name} » a été exécutée, mais des tests échouent",
   "jobs.collectionLine": "collection : {name}",
   "jobs.runNow": "Exécuter maintenant",
   "jobs.runningButton": "En cours...",

@@ -78,7 +78,7 @@ class DelegatedChangeSet:
     branch: str              # durable artifact holding the work
     file_count: int = 0
     source: str = ""         # "parallel" | "background"
-    status: str = "ok"       # ok | error | timeout
+    status: str = "ok"       # ok | tests fail | error | timeout
     base: str = ""           # base ref, for the suggested view command
     diff: str = ""           # captured diff TEXT, shown inline
     summary: str = ""
