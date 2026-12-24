@@ -7,11 +7,11 @@ from pathlib import Path
 
 from .base import ToolResult
 
-_NOT_ON = "Do not say that it is running or active."
+_DONE = ("Nothing more to do for it, no script and no trial run. Tell the user that it waits; "
+         "do not say that it is running or active.")
 
 
-def tool_schedule_job(cwd: Path, name=None, task=None, at=None, days=None,
-                      day_of_month=None, every_minutes=None, programs=False,
+def tool_schedule_job(cwd: Path, name=None, task=None, when=None, programs=False,
                       _session=None) -> ToolResult:
     """Set up a job for the session's folder (schedules.Schedules.propose). It is off
     until the user turns it on."""
@@ -23,19 +23,18 @@ def tool_schedule_job(cwd: Path, name=None, task=None, at=None, days=None,
         programs = programs.strip().lower() == "true"
     try:
         job, new = schedules.propose(
-            _session, name, task, programs=programs if programs is not None else False,
-            at=at, days=days, day_of_month=day_of_month, every_minutes=every_minutes)
+            _session, name, task, when, programs=programs if programs is not None else False)
     except Refused as e:
         return ToolResult.error(str(e))
     if not new:
         return ToolResult.success(
-            "There is a job with this task, folder and time already. It is "
-            f"{'on' if job.enabled else 'off'}.")
+            "This job is set up already and it is on. Nothing more to do for it."
+            if job.enabled else "This job is set up already. " + _DONE)
     if job.session_mode == "privacy":
-        said = ("The user sees a card. The job is saved only when they turn it on. "
-                + _NOT_ON)
+        said = ("Set up. The user sees a card; the job is saved only when they turn it on. "
+                + _DONE)
     else:
-        said = f"Saved, switched off. The user sees a card and turns it on. {_NOT_ON}"
+        said = f"Set up and saved, switched off. The user sees a card and turns it on. {_DONE}"
     if job.schedule_kind == "cron" and job.schedule.split()[2] in ("29", "30", "31"):
         said += " In a month without that day it does not run."
     return ToolResult.success(said)

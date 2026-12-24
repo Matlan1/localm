@@ -1376,6 +1376,12 @@ class _ExecutionMixin:
                            summary=f"blocked by the shell safety gate "
                                    f"({refusal.rule})")
                 return result
+            instead = self.schedules and self.schedules.instead_of(
+                call.args.get("command") if isinstance(call.args, dict) else None)
+            if instead:
+                self._emit("tool_result", tool=call.name, ok=False,
+                           summary="not run: LocaLM schedules jobs itself")
+                return ToolResult.error(instead)
 
         # A call reaching localm's own data (data_hit) needs an explicit approval
         # of this exact call, under auto_approve too.

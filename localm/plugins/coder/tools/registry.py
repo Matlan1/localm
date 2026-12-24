@@ -782,12 +782,9 @@ TOOL_REGISTRY: dict[str, ToolDef] = {
         ),
         params={
             "name": {"type": "string", "description": "Short name of the job", "required": True},
-            "task": {"type": "string", "description": "What to do each time, complete: the run knows nothing of this conversation", "required": True},
-            "at": {"type": "string", "description": "Time of day, like 09:00", "required": False},
-            "days": {"type": "array", "description": "With 'at': weekdays, like [\"monday\", \"friday\"]; none means every day", "required": False},
-            "day_of_month": {"type": "int", "description": "With 'at': one day of each month, 1 to 31", "required": False},
-            "every_minutes": {"type": "int", "description": "Instead of 'at': repeat every so many minutes, 15 or more", "required": False},
-            "programs": {"type": "bool", "description": "Whether the task has to run programs (tests, scripts)", "required": False},
+            "when": {"type": "string", "description": "Like: every day at 09:00; monday, friday at 18:30; day 1 of every month at 07:00; every 30 minutes. A cron line works too", "required": True},
+            "task": {"type": "string", "description": "What to do each time, in words and complete: the run knows nothing of this conversation", "required": True},
+            "programs": {"type": "bool", "description": "true when the task has to run anything: tests, a script, a command", "required": True},
         },
     ),
     # The interaction tools (tools/interact.py) are not destructive: they write

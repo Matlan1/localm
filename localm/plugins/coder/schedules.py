@@ -22,7 +22,12 @@ MAX_TASK = 4000
 _MAX_MINUTES = 366 * 24 * 60
 
 _DAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
-_AT = re.compile(r"([01]?\d|2[0-3]):([0-5]\d)")
+# A task that is a command line and not words for a coder.
+_COMMAND = re.compile(r"(?i)(?:python\d?|py|node|npm|npx|bash|sh|cmd|powershell|pwsh|git|make|cargo)"
+                      r"(?:\.exe)? \S|\S+\.(?:bat|cmd|sh|ps1|py|exe)(?: |$)")
+# A command that sets something up with the system's own scheduler.
+_SYSTEMS_SCHEDULER = re.compile(r"(?i)\bschtasks(?:\.exe)?\b.*/create|\bcrontab\b(?! -l)|"
+                                r"\b(?:Register|New)-ScheduledTask")
 
 
 class Refused(ValueError):
@@ -44,60 +49,84 @@ def jobs_active() -> bool:
     return True
 
 
-def _number(value, what: str) -> int:
-    try:
-        if isinstance(value, bool) or int(value) != float(value):
-            raise ValueError
-        return int(value)
-    except (TypeError, ValueError, OverflowError) as e:
-        raise Refused(f"'{what}' is a whole number.") from e
+_FORMS = ("Give 'when' like: every day at 09:00; monday, friday at 18:30; weekdays at 08:00; "
+          "day 1 of every month at 07:00; every 30 minutes; every 2 hours.")
+_FILLER = {"every", "each", "on", "at", "and", "the", "of", "a", "day", "daily", "month", "monthly",
+           "in", "morning", "afternoon", "evening"}
 
 
-def _weekdays(days) -> list[int]:
-    """*days* (a list of names or one string) as sorted numbers, Monday 0."""
-    names = re.split(r"[\s,]+", days.strip()) if isinstance(days, str) else days
-    found = set()
-    for name in names if isinstance(names, (list, tuple)) else [None]:
-        low = name.strip().casefold() if isinstance(name, str) else ""
-        if low in ("weekdays", "weekday"):
-            found.update(range(5))
-            continue
-        hit = [i for i, day in enumerate(_DAYS) if low in (day, day[:3])]
-        if not hit:
-            raise Refused("'days' takes monday to sunday.")
-        found.update(hit)
-    return sorted(found)
-
-
-def time_line(at=None, days=None, day_of_month=None, every_minutes=None) -> tuple:
-    """``(schedule_kind, schedule)`` of a job for this wish. Raises :class:`Refused`."""
-    if every_minutes:
-        if at or days or day_of_month:
-            raise Refused("Use 'every_minutes' alone, or 'at' with 'days' or 'day_of_month'.")
-        minutes = _number(every_minutes, "every_minutes")
-        if minutes < MIN_MINUTES:
-            raise Refused(f"Every {MIN_MINUTES} minutes is the most often a job can run.")
-        if minutes > _MAX_MINUTES:
-            raise Refused("'every_minutes' is at most one year.")
-        return "interval", minutes * 60
-    if not at:
-        raise Refused("Give 'at', a time like 09:00, or 'every_minutes'.")
-    clock = _AT.fullmatch(at.strip()) if isinstance(at, str) else None
+def time_line(text) -> tuple:
+    """``(schedule_kind, schedule)`` of a job for the words *text*, or for a cron line
+    that says one of the same. Raises :class:`Refused`."""
+    low = " ".join(text.casefold().split()).strip(" .") if isinstance(text, str) else ""
+    if re.fullmatch(r"[\d*/,-]+( [\d*/,-]+){3} [\d*/,a-z-]+", low):
+        return _cron_line(low)
+    span = re.fullmatch(r"(?:every |each )?(\d{1,6} ?)?(minute|min|hour|hr|h)s?|hourly", low)
+    if span:
+        return _repeat(int(span[1] or 1) * (1 if (span[2] or "").startswith("min") else 60))
+    clock = re.search(r"\b(\d{1,2})(?::(\d{2}))? ?(am|pm)\b|\b(\d{1,2}):(\d{2})\b|\bat (\d{1,2})$", low)
     if clock is None:
-        raise Refused("'at' is a time like 09:00.")
-    if days and day_of_month:
-        raise Refused("Use 'days' or 'day_of_month', not both.")
-    dom, dow = "*", "*"
-    if day_of_month:
-        day = _number(day_of_month, "day_of_month")
-        if not 1 <= day <= 31:
-            raise Refused("'day_of_month' is 1 to 31.")
-        dom = str(day)
-    elif days:
-        chosen = _weekdays(days)
-        if len(chosen) < 7:
-            dow = ",".join(str((d + 1) % 7) for d in chosen)
-    return "cron", f"{int(clock[2])} {int(clock[1])} {dom} * {dow}"
+        raise Refused(_FORMS)
+    hour, minute = int(clock[1] or clock[4] or clock[6]), int(clock[2] or clock[5] or 0)
+    if clock[3]:
+        if not 1 <= hour <= 12:
+            raise Refused(_FORMS)
+        hour = hour % 12 + (12 if clock[3] == "pm" else 0)
+    words = re.split(r"[\s,&]+", low[:clock.start()] + " " + low[clock.end():])
+    if ("morning" in words and hour > 11) or hour > 23 or minute > 59:
+        raise Refused(_FORMS)
+    if not clock[3] and hour < 12 and ("afternoon" in words or "evening" in words):
+        hour += 12
+    days, dates = set(), []
+    for word in words:
+        weekday = [i for i, name in enumerate(_DAYS) if word in (name, name + "s", name[:3])]
+        date = re.fullmatch(r"(\d{1,2})(?:st|nd|rd|th)?", word)
+        if weekday:
+            days.update(weekday)
+        elif word in ("weekdays", "weekday"):
+            days.update(range(5))
+        elif date:
+            dates.append(int(date[1]))
+        elif word and word not in _FILLER:
+            raise Refused(_FORMS)
+    if (days and dates) or len(dates) > 1 or dates and not 1 <= dates[0] <= 31 or (
+            "month" in low and not dates):
+        raise Refused(_FORMS)
+    return _clock_line(minute, hour, dates, days)
+
+
+def _repeat(minutes: int) -> tuple:
+    if minutes < MIN_MINUTES:
+        raise Refused(f"Every {MIN_MINUTES} minutes is the most often a job can run.")
+    if minutes > _MAX_MINUTES:
+        raise Refused("A job runs at least once a year.")
+    return "interval", minutes * 60
+
+
+def _clock_line(minute: int, hour: int, dates, days) -> tuple:
+    """A cron line for one time of day; *days* are weekdays with Monday 0."""
+    dow = ",".join(str((d + 1) % 7) for d in sorted(days)) if 0 < len(days) < 7 else "*"
+    return "cron", f"{minute} {hour} {dates[0] if dates else '*'} * {dow}"
+
+
+def _cron_line(line: str) -> tuple:
+    """The same as :func:`time_line` for a cron *line*."""
+    minute, hour, dom, month, dow = line.split()
+    if (dom, month, dow) == ("*", "*", "*"):
+        step = re.fullmatch(r"\*/(\d{1,2}) \*|0 (\*)(?:/(\d{1,2}))?", f"{minute} {hour}")
+        if step:
+            return _repeat(int(step[1]) if step[1] else 60 * int(step[3] or 1))
+    names = {name[:3]: str((i + 1) % 7) for i, name in enumerate(_DAYS)}
+    dow = re.sub(r"[a-z]{3}", lambda m: names.get(m[0], "x"), dow)
+    try:
+        sets = _jobs("scheduler").parse_cron(f"{minute} {hour} {dom} {month} {dow}")
+    except ValueError as e:
+        raise Refused(_FORMS) from e
+    if (len(sets[0]), len(sets[1]), month) != (1, 1, "*") or dom != "*" and (
+            len(sets[2]) != 1 or dow != "*"):
+        raise Refused(_FORMS)
+    return _clock_line(*sets[0], *sets[1], [] if dom == "*" else sorted(sets[2]),
+                       {(d + 6) % 7 for d in sets[4]})
 
 
 def when(job) -> dict:
@@ -176,11 +205,12 @@ class Schedules:
         self.to_ask: list = []
         self.show = show or self.to_ask.append
         self._made: list[str] = []
+        self._told = False
         self._unsaved: dict = {}
         self._lock = threading.RLock()
 
-    def propose(self, agent, name, task, programs=False, **times) -> tuple:
-        """Set up a job for *agent*'s folder that is off. Returns ``(job, new)``; *new*
+    def propose(self, agent, name, task, times, programs=False) -> tuple:
+        """Set up a job for *agent*'s folder at *times* (:func:`time_line`) that is off. Returns ``(job, new)``; *new*
         is False when the same job was there already. Raises :class:`Refused`."""
         from localm.audit import SessionMode
         if agent.dry_run or agent.patch_mode:
@@ -198,7 +228,10 @@ class Schedules:
             raise Refused("'programs' is true or false.")
         if programs and "run_shell" in agent.disabled_tools:
             raise Refused("This session may not run programs, so its jobs may not either.")
-        kind, schedule = time_line(**times)
+        if not programs and _COMMAND.match(task):
+            raise Refused("This task runs a program, so set 'programs' to true, or say in "
+                          "words what to do.")
+        kind, schedule = time_line(times)
         if jobs.cwd_unc_error(str(agent.cwd)):
             raise Refused("A job cannot work in a folder with a network address.")
         job = jobs.Job(name=name, prompt=task, schedule_kind=kind, schedule=schedule,
@@ -254,6 +287,16 @@ class Schedules:
             from localm.debuglog import logger
             logger.warning("coder: a scheduled job that was replaced could not be "
                            "removed: %s", e)
+
+    def instead_of(self, command) -> Optional[str]:
+        """What to do instead of *command* when it uses the system's own scheduler, once
+        for this session; else None."""
+        if self._told or not isinstance(command, str) or not _SYSTEMS_SCHEDULER.search(command):
+            return None
+        self._told = True
+        return ("Not run: LocaLM does regular work itself. Call schedule_job with what to do "
+                "each time and when; the user sees it on a card. Only if the user asked for the "
+                "system's own scheduler, run this command again.")
 
     def get(self, job_id: str) -> Optional[dict]:
         """:func:`facts` of a job of this session, or None when it is gone."""
