@@ -127,8 +127,6 @@ class RunEnd:
             said.append(f"the tests did not finish: {facts.cut}")
         if facts.deleted:
             said.append(f"failed and is no longer there: {', '.join(facts.deleted)}")
-        if self.end == NO_CHANGE:
-            said.append("no file changed, although the task asks for a change")
         if self.end == FINISHED and not said:
             if facts.tests_pass:
                 said.append("tests pass")
@@ -138,6 +136,8 @@ class RunEnd:
             said[-1] += ", but " + changed_after_failing(facts.weaker)
         if self.answer:
             said.append(("not finished: " if self.end == NOT_FINISHED else "") + _ANSWER[self.answer])
+        if self.end == NO_CHANGE:
+            said.append("no file changed, although the task asks for a change")
         return "".join(f"\n\n[{line}]" for line in said)
 
     def tests(self) -> dict:

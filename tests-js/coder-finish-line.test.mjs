@@ -169,3 +169,12 @@ test("a click sends the id of the offer once, a refusal gives the button back", 
   assert.deepEqual(sent, [["/api/coder/sessions/s3/keep-fixing", "POST", "one"]]);
   assert.equal(button.disabled, false);
 });
+
+test("the notes about a cut answer are not part of it", () => {
+  const half = "The fault is in add: it";
+  const out = page.splitFinalNotes(`${half}\n\n[cut off: this answer reached the reply length limit and ends here]`
+    + "\n\n[not finished: the answer is cut off]\n\n[session record: no files changed]");
+  assert.equal(out.body, half);
+  assert.equal(out.notes.length, 3);
+  assert.equal(page.splitFinalNotes(`${half}\n\n[tests fail: test_add]\n\n[the answer is cut off]`).body, half);
+});

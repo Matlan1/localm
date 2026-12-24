@@ -686,9 +686,10 @@ _CACHE_DIRS = frozenset({"__pycache__", ".pytest_cache", ".localcoder",
                          ".mypy_cache", ".ruff_cache", "node_modules"})
 _MAX_RECORD_PATHS = 10
 # A shell command that runs a project's tests.
-# Tools that do something no changed file shows.
+# Tools that do something no changed file has to show (a dry run, a captured patch).
 _DOES = frozenset({"git_commit", "git_push", "git_create_branch", "schedule_job",
-                   "browser_click", "browser_fill"})
+                   "browser_click", "browser_fill", "write_file", "edit_file", "edit_files",
+                   "patch_file", "edit_notebook_cell"})
 
 
 def _may_write_files(call, cwd) -> bool:
@@ -1432,7 +1433,8 @@ class _LoopMixin:
                              nocall_escalation=0, nocall_declined=False, tool_calls_made=0,
                              nocall_response="", code_nudged=False, code_forced=False, code_reminded=0,
                              announce_nudged=False, verify_answer="",
-                             possible_write=False, announced_step="", answer="", acted=False, spoke=False,
+                             possible_write=False, announced_step="", acted=False, spoke=False,
+                             faults={},   # what is wrong with each reply without a call, by its text
                              jobs_at_start=len(self._jobs_set_up()),
                              writes_at_start=self._write_total(),
                              files_at_start=self._files_at_task_start,
@@ -1673,8 +1675,8 @@ class _LoopMixin:
                 st.possible_write = st.possible_write or any(
                     _may_write_files(c, self.cwd) for c in used)
                 st.acted = st.acted or st.possible_write or any(c.name in _DOES for c in used)
-                st.spoke = st.spoke or any(isinstance(part, str) and strip_think(part).strip()
-                                           for part in split_response(response, calls))
+                prose = strip_think(self._without_lone_reasoning("".join(p for p in segments if isinstance(p, str))))
+                st.spoke = st.spoke or bool(prose.replace(_announced_step(prose), "").strip(" \n*_>#-"))
                 st.plan_submitted = st.plan_submitted or any(
                     c.name == "exit_plan_mode" for c in calls)
                 request = getattr(self, "_last_user_request", "") or ""
@@ -2800,8 +2802,8 @@ class _LoopMixin:
             response = st.verify_answer
         else:
             said = "" if _RE_NO_TOOL_NEEDED.fullmatch(response.strip()) else response
-            st.answer = broken_answer(said, getattr(self, "_reply_finish", ""))
-            st.spoke = st.spoke or bool(said.strip())
+            st.faults[response.strip()] = broken_answer(said, getattr(self, "_reply_finish", ""))
+            st.spoke = st.spoke or not st.faults[response.strip()]
         if nudge:
             self._add_assistant(response)
             self._add_user(nudge)
@@ -2815,6 +2817,7 @@ class _LoopMixin:
                 "\n\n[cut off: the context window could not grow to hold this answer, "
                 "it ends here]" if self._cut_by_window() else
                 "\n\n[cut off: this answer reached the reply length limit and ends here]"))
+            st.faults[response.strip()] = "cut"
 
         # The exit-code oracle runs FIRST among the finish gates, before the
         # self-graded nudge and the reviewer, so a failing check goes straight
@@ -3119,6 +3122,7 @@ class _LoopMixin:
         ended (``_settle_end``) and the session record go behind it. *where* names
         shown code that is not in the file it names, *refused* the calls of the
         answer that were not run."""
+        st.answer = getattr(st, "faults", {}).get(response.strip(), "")
         unverified = ""
         if where:
             unverified = f"\n\n[unverified code: {where}]"
@@ -3622,11 +3626,11 @@ class _LoopMixin:
             what = ", ".join(sorted(tests.cut.files)) or tests.cut.command()
             cut = f"{what}, {cut_short((tests.cut.state, tests.cut.text))}"
         # A new file that no write tool wrote may be left behind by a build.
-        delivered = bool(self._files_changed_this_task(st) or any(f in (tests.start or {}) for f in changed)
-                         or self.patch_mode or self.dry_run)
-        answer = getattr(st, "answer", "")
-        acted = bool(answer and ((st.acted or st.plan_submitted or tests.last_run)
-                                 and not _is_question(self._last_user_request or "") or answer == "empty" and st.spoke))
+        delivered = bool(self._files_changed_this_task(st) or any(f in (tests.start or {}) for f in changed))
+        answer, request = getattr(st, "answer", ""), self._last_user_request or ""
+        asks = _is_question(request.rstrip(" ?!\n")) and not demands_action(request)
+        acted = bool(answer and ((st.acted or st.plan_submitted or tests.last_run) and not asks
+                                 or answer == "empty" and st.spoke))
         return Facts(self._broke_off, self._user_stopped, ", ".join(denied),
                      tuple(dict.fromkeys(red)),
                      tuple(sorted(tests.deleted() - set(self.created_and_deleted_files()))),

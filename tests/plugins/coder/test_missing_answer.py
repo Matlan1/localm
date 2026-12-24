@@ -6,9 +6,11 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from localm.plugins.coder.backends.openai_responses import read_reply
 from localm.plugins.coder.cli._main import _incomplete_summary
 from localm.plugins.coder.run_end import (
     FINISHED, NO_CHANGE, NOT_FINISHED, STOPPED, TESTS_FAIL, Facts, Said, broken_answer, decide,
@@ -28,11 +30,11 @@ def _shell(code: str) -> str:
     return _xml("run_shell", command=f'"{_PY}" -c "{code}"')
 
 
-def _run(tmp_path, task, steps, reply, finish):
+def _run(tmp_path, task, steps, reply, finish, **more):
     (tmp_path / "calc.py").write_text(_WRONG, encoding="utf-8")
     backend = _FinishBackend([*steps, *[reply] * 8], ["stop"] * len(steps) + [finish] * 8)
     agent = _agent(tmp_path, backend, max_tokens=100, max_turns=20, self_verify=False,
-                   auto_approve=True, on_event=lambda e: None)
+                   auto_approve=True, on_event=lambda e: None, **more)
     return agent, run_single_task(agent, task)
 
 
@@ -75,6 +77,33 @@ def test_a_change_that_was_made_stays_finished(tmp_path, step):
     assert agent._run_end.tests()["answer"] == "cut"
 
 
+def test_an_earlier_whole_answer_is_taken_as_it_was(tmp_path):
+    (tmp_path / "calc.py").write_text(_WRONG, encoding="utf-8")
+    agent = _agent(tmp_path, _FinishBackend([], []), on_event=lambda e: None)
+    st = SimpleNamespace(possible_write=False, faults={"Use pygame.": "", "": "empty", "Use py": "cut"})
+    agent._finish_answer("Use pygame.", False, st)
+    assert st.answer == ""
+    agent._finish_answer("Use py", False, st)
+    assert st.answer == "cut"
+
+
+def test_a_dry_run_without_an_answer_is_not_finished(tmp_path):
+    agent, result = _run(tmp_path, "what is wrong with add in calc.py?", [_READ], "", "stop", dry_run=True)
+    assert result.end == NOT_FINISHED
+
+
+def test_the_reason_named_is_the_change_that_is_owed():
+    said = decide(Facts(change_owed=True, answer="empty")).notes()
+    assert _incomplete_summary(said, (), NOT_FINISHED).startswith(
+        "Task not finished (exit 1): no file changed, although the task asks for a change.")
+
+
+def test_a_refusal_of_an_openai_model_is_an_answer_held_back():
+    reply = read_reply({"status": "completed", "output": [{"type": "message", "content": [
+        {"type": "refusal", "refusal": "I can't help with that."}]}]})
+    assert reply.finish == "refusal"
+
+
 def test_a_silent_end_after_a_change_is_not_mentioned(tmp_path):
     agent, result = _run(tmp_path, "fix add in calc.py", [_READ, _FIX], "", "stop")
     assert result.end == FINISHED and "no final answer" not in result.response
@@ -84,12 +113,15 @@ def test_a_silent_end_after_a_change_is_not_mentioned(tmp_path):
 @pytest.mark.parametrize("task, step", [
     ("tag this version", _shell("print(1)")),
     ("commit this", _xml("git_commit", message="m")),
+    ("Can you commit this?", _xml("git_commit", message="m")),
+    ("Kannst du das committen?", _xml("git_commit", message="m")),
     ("fill in the form", _xml("browser_fill", selector="#a", text="x")),
     ("run the tests", _xml("run_tests")),
 ])
 @pytest.mark.parametrize("reply, finish, words", [
     ("", "stop", "there is no final answer"), (_HALF, "length", "the answer is cut off")])
 def test_work_that_changes_no_file_is_finished_and_told(tmp_path, task, step, reply, finish, words):
+    (tmp_path / "test_ok.py").write_text("def test_ok():\n    pass\n", encoding="utf-8")
     agent, result = _run(tmp_path, task, [step], reply, finish)
     assert (result.success, result.end) == (True, FINISHED)
     assert f"[{words}]" in result.response
@@ -102,6 +134,12 @@ def test_work_that_changes_no_file_is_finished_and_told(tmp_path, task, step, re
 def test_an_answer_beside_a_call_and_then_silence_is_not_unfinished(tmp_path, said):
     agent, result = _run(tmp_path, "what is wrong with add in calc.py?", [said], "", "stop")
     assert result.end == FINISHED and "[there is no final answer]" in result.response
+
+
+def test_an_announced_step_is_no_answer(tmp_path):
+    said = "Let me read calc.py.\n" + _READ
+    agent, result = _run(tmp_path, "what is wrong with add in calc.py?", [said], "", "stop")
+    assert result.end == NOT_FINISHED
 
 
 def test_a_cut_answer_after_words_beside_a_call_is_not_finished(tmp_path):
