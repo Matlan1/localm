@@ -190,7 +190,7 @@ test("look again is a link beside the date, look now a button without a record",
   win.__job.lines = ["loading...", "skipping D:\\gone: the indexed folder is not available", "done: 0"];
   button(body, "Look now").click();
   await settle();
-  assert.match(win.document.getElementById("toast-errors").textContent, /skipping D:\\gone: the indexed folder is not available$/);
+  assert.match(win.document.getElementById("toast-errors").textContent, /skipping D:\\gone: the indexed folder is not available×$/);
 });
 
 test("the line follows the language, a repair, and goes with other work or its collection", async () => {
