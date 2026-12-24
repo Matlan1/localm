@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Standalone rollback: restore the PREVIOUS localm build after a bad update, even
-when the updated build is too broken to run ``localm update --rollback`` itself.
+"""Standalone rollback, for a localm that does not start: undo an interrupted update,
+or restore the build that an update by an older localm left in
+``<data-home>/updates/backup``, with the full swap set in
+``<data-home>/updates/applied_names.json``. A finished update keeps no backup.
 
-``localm update`` keeps the pre-update version under ``<data-home>/updates/backup``
-and records the full swap set in ``<data-home>/updates/applied_names.json``. This
-script restores that backup into the install using NOTHING but the standard library
+This script restores that backup into the install using NOTHING but the standard library
 and the tiny, stdlib-only ``localm._apply_update`` primitives, which it loads BY FILE
 PATH so a broken ``localm`` package cannot stop the rollback. Run it via
 ``rollback.bat`` / ``rollback.sh`` in the install root, or

@@ -341,18 +341,19 @@ def _own_help_names(cmd: click.Command) -> None:
 
 #: Parameters without the type ``click.Path`` whose text may name a file or folder.
 PATH_PARAMETERS = frozenset({
-    "adapter", "base", "cwd", "draft_model", "mmproj", "model", "out", "path", "paths",
-    "rag_roots", "target"})
+    "cwd", "draft_model", "mmproj", "model", "model_spec", "out", "path", "paths",
+    "pull_spec", "rag_roots", "target"})
 
 
 def _opened(text, several: bool) -> list:
     """*text* as a file name typed on Windows: ``~``, ``$NAME`` and ``%NAME%``
     replaced, then ``*``, ``?`` and ``[...]`` by the files they match: all of them
-    when *several*, otherwise only a single match. Without one, the text stays."""
-    if not isinstance(text, str):
+    when *several*, otherwise only a single match. Without one, the text stays.
+    The name of something that exists is never taken for a pattern."""
+    if not isinstance(text, str) or os.path.lexists(text):
         return [text]
     text = os.path.expandvars(os.path.expanduser(text))
-    matches = glob(text, recursive=True)
+    matches = [] if os.path.lexists(text) else glob(text, recursive=True)
     return matches if matches and (several or len(matches) == 1) else [text]
 
 
@@ -367,9 +368,11 @@ def _names_a_file(param, ctx) -> bool:
 
 def _open_file_names(cmd) -> None:
     """Make every parameter of *cmd* and of the commands inside it that names a file
-    or folder take what is typed on Windows through ``_opened``."""
-    for sub in getattr(cmd, "commands", {}).values():
-        _open_file_names(sub)
+    or folder take what is typed on Windows through ``_opened``. The command
+    ``coder`` takes its file names as typed, too."""
+    for name, sub in getattr(cmd, "commands", {}).items():
+        if name != "coder":
+            _open_file_names(sub)
     for param in cmd.params:
         def cast(ctx, value, param=param, cast=param.type_cast_value):
             if value is not None and _names_a_file(param, ctx):

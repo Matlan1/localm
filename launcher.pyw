@@ -55,8 +55,8 @@ if __name__ == "__main__":
 
 
 def _settings_file() -> Path | None:
-    """Launcher settings live in the localm data dir (``localm info`` shows it) so each checkout stays self-contained. None when
-    localm cannot be imported (no data dir is known, so nothing is saved)."""
+    """The launcher's settings file in the localm data dir (``localm info`` shows it).
+    None when localm cannot be imported (no data dir is known, so nothing is saved)."""
     try:
         sys.path.insert(0, str(REPO_DIR))
         from localm.config import HOME_DIR

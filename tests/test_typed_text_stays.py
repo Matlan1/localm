@@ -4,6 +4,8 @@ name a file or folder have ``~``, variables and ``*`` replaced."""
 
 from __future__ import annotations
 
+import sys
+
 import click
 import pytest
 from click.testing import CliRunner
@@ -13,10 +15,10 @@ from localm.cli import _core
 from localm.settings_schema import is_path_setting
 
 #: Text parameters with a path-like word in their name that never take a file.
-NOT_A_FILE = {"diffusion_model", "model_spec"}
+NOT_A_FILE = {"adapter", "diffusion_model"}
 PATH_WORDS = {
     "adapter", "audio", "audios", "cert", "cwd", "dir", "file", "folder", "image", "images",
-    "mmproj", "model", "out", "output", "path", "paths", "root", "roots"}
+    "mmproj", "model", "out", "output", "path", "paths", "root", "roots", "spec", "target"}
 
 
 def _commands(cmd, name=""):
@@ -30,6 +32,7 @@ def test_every_parameter_with_a_path_like_name_is_opened_as_a_file():
     forgotten = {
         f"{name}: {p.name}" for name, cmd in _commands(main) for p in cmd.params
         if isinstance(p.type, click.types.StringParamType) and p.name not in NOT_A_FILE
+        and not getattr(p, "is_flag", False)
         and PATH_WORDS & set(p.name.split("_")) and p.name not in _core.PATH_PARAMETERS}
     assert not forgotten
 
@@ -98,6 +101,55 @@ def test_a_pattern_for_one_file_needs_exactly_one_match(typed):
     assert typed("work", "--model", "*.gguf")["model"] == "*.gguf"
 
 
+def test_a_name_that_exists_is_not_a_pattern(typed, tmp_path):
+    for name in ("app1", "app[1]", "$DEMO_VAR"):
+        (tmp_path / name).mkdir()
+    for name in ("app[1]", "$DEMO_VAR"):
+        given = typed("work", name, "--model", name)
+        assert (given["model"], given["paths"]) == (name, (name,))
+    (tmp_path / "me" / "app[1]").mkdir()
+    (tmp_path / "me" / "app1").mkdir()
+    assert typed("work", "--model", "~/app[1]")["model"].endswith("app[1]")
+
+
+def test_the_coder_takes_everything_as_typed(tmp_path, monkeypatch):
+    got = {}
+
+    @click.group()
+    def root():
+        pass
+
+    @root.command("coder")
+    @click.option("--cwd", type=click.Path())
+    def coder(cwd):
+        got["cwd"] = cwd
+    _core._open_file_names(root)
+    CliRunner().invoke(root, ["coder", "--cwd", "~"], catch_exceptions=False)
+    assert got == {"cwd": "~"}
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows opens file names in localm itself")
+def test_the_real_program_opens_file_names(tmp_path, monkeypatch):
+    from localm.cli import models
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    got = []
+    monkeypatch.setattr(models.add, "callback", lambda **given: got.append(given["path"]))
+    done = CliRunner().invoke(main, ["add", "~"], catch_exceptions=False)
+    assert (got, done.exit_code) == ([str(tmp_path)], 0), done.output
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows opens file names in localm itself")
+def test_the_file_of_a_workflow_input_is_opened(tmp_path, monkeypatch):
+    from localm.cli import media
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    (tmp_path / "mask.png").write_bytes(b"x")
+    seen = []
+    monkeypatch.setattr(media.Path, "is_file", lambda self: seen.append(str(self)) or False)
+    with pytest.raises(SystemExit):
+        media._workflow_kwargs(("mask=%USERPROFILE%\\mask.png",), ())
+    assert seen == [str(tmp_path / "mask.png")]
+
+
 def test_several_files_take_every_match(typed):
     assert sorted(typed("work", "*.txt", "*.gguf")["paths"]) == ["*.gguf", "a.txt", "b.txt"]
 
@@ -111,7 +163,9 @@ def test_the_value_of_a_setting_is_opened_when_it_is_a_file(typed):
 
 @pytest.mark.parametrize("key, path", [
     ("binary_dir", True), ("rag_allowed_roots", True), ("tls_cert", True), ("workdir", True),
-    ("temp_location", True), ("native_vae", True), ("user_name", False), ("", False)])
+    ("temp_location", True), ("native_vae", True), ("native_clip_l", True),
+    ("native_clip_g", True), ("native_t5xxl", True), ("native_llm", True),
+    ("native_clip_vision", True), ("native_high_noise_model", True), ("native_steps", False), ("user_name", False), ("", False)])
 def test_which_settings_hold_a_file(key, path):
     assert is_path_setting(key) is path
 

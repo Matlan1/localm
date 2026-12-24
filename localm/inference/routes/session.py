@@ -33,7 +33,9 @@ def register(app: FastAPI, ctx) -> None:
         session id). The response body returns the ``csrf`` token (an HMAC of the
         session, NOT a cookie) for the client to send as ``X-CSRF-Token`` on writes.
         401 on a bad key; 400 in open mode (nothing to log into)."""
+        from localm import portmux
         from localm.auth import any_key_configured, key_grant
+        visitor = portmux.visitor_address(request)
         presented = None
         try:
             body = await request.json()
@@ -54,9 +56,10 @@ def register(app: FastAPI, ctx) -> None:
         # key_grant() reads the keystore and can take the cross-process lock on it
         # (last-used stamping, legacy-row marking), so it runs off the event loop.
         def _record_failed():
-            from localm import config, mgmt_events, portmux
+            from localm import config, mgmt_events
+            from localm.bindhost import is_own_address
             mgmt_events.record("login_failed", home=config.HOME_DIR,
-                               loopback=portmux.visitor_is_local(request.client))
+                               loopback=is_own_address(visitor))
 
         if not presented:
             await run_in_threadpool(_record_failed)

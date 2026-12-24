@@ -2148,9 +2148,10 @@ HOST_PATH_KEYS = frozenset({"temp_location"})
 
 # Text settings that take the name of a model or a file.
 NAME_OR_PATH_KEYS = frozenset({
-    "coder_reviewer_model", "comfy_launch_cmd", "embedding_model", "launch_cmd", "native_dit",
-    "native_lm", "native_model", "native_text_encoder", "native_vae", "native_vocoder",
-    "spec_draft_model"})
+    "coder_reviewer_model", "comfy_launch_cmd", "embedding_model", "launch_cmd",
+    "native_clip_g", "native_clip_l", "native_clip_vision", "native_dit",
+    "native_high_noise_model", "native_llm", "native_lm", "native_model", "native_t5xxl",
+    "native_text_encoder", "native_vae", "native_vocoder", "spec_draft_model"})
 
 
 def is_path_setting(key: str) -> bool:

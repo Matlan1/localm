@@ -31,7 +31,7 @@ appearing to ask.
 Nothing trusts ``request.client.host`` for a security decision - the
 loopback/network split is made from the configured bind host (see ``gui/web.py``
 and ``http_server.py``'s ``bind_host`` gates) - and no such check may be added.
-``visitor_is_local`` tells the management log where a request came from; it is not
+``visitor_address`` tells the management log where a request came from; it is not
 such a check either.
 """
 
@@ -50,7 +50,6 @@ import traceback
 import weakref
 from typing import Callable, Optional
 
-from localm.bindhost import is_loopback_host
 from localm.netlisten import create_listen_socket
 
 # Child of the "localm" logger so records flow through its handlers (the debug
@@ -1046,16 +1045,15 @@ _visitors: dict[int, str] = {}
 _direct = False
 
 
-def visitor_is_local(client) -> bool:
-    """True when the request of *client* (``request.client``: ``host`` and ``port``,
-    or None) is known to come from this computer. False when that is not known, as
-    for a request with an ``X-Forwarded-For`` header, for which uvicorn replaces
-    *client* by what the header says and the port 0. A proxy on this computer that
-    sends no such header counts as this computer. For a log only."""
-    if client is None or not client.port:
-        return False
-    host = client.host if _direct else _visitors.get(client.port, "")
-    return is_loopback_host(host.removeprefix("::ffff:"))
+def visitor_address(request) -> str:
+    """The IP address whose connection brought *request*, or "" when that is not
+    known: the connection is gone, or the request has an ``X-Forwarded-For`` header,
+    by which uvicorn replaces ``request.client``. For a proxy that sends no such
+    header, the address of the proxy. For a log only."""
+    if request.client is None or "x-forwarded-for" in request.headers:
+        return ""
+    host = request.client.host if _direct else _visitors.get(request.client.port, "")
+    return host.removeprefix("::ffff:").partition("%")[0]
 
 
 async def _relay(first, c_reader, c_writer, internal_port) -> None:
