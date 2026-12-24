@@ -305,13 +305,15 @@ def test_the_model_reads_what_a_run_cannot_do(proj, mode):
 
 
 def test_the_model_reads_the_time_and_whose_job_it_is(proj):
-    agent = _agent(proj, Schedules())
+    events = []
+    agent = _agent(proj, Schedules(), on_event=events.append)
     assert "switched off: On day 1 of every month at 07:00." in _ask(
         agent, when="day 1 of every month at 07:00").output
     JobStore().add(Job(name="mine", prompt="By hand", task_kind="coder", cwd=str(proj.resolve()),
                        schedule_kind="cron", schedule="0 9 * * *", enabled=False))
     said = _ask(agent, task="By hand").output
     assert "they turn it on on the Jobs page" in said and "waits" not in said
+    assert [e["output"] for e in events if e["type"] == "tool_result"] == ["", ""], "that is for the model only"
 
 
 @pytest.mark.parametrize("task", [

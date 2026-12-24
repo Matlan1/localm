@@ -13,7 +13,7 @@ function setup(extra = "") {
   runScript(window, `
     const feedEl = document.createElement("div");
     document.body.appendChild(feedEl);
-    window.__s = { info: { id: "sid1" }, feedEl, busy: true,
+    window.__s = { info: { id: "sid1", cwd: "/p" }, feedEl, busy: true,
       phaseStartedAt: Date.now() - 400000, lastEventAt: Date.now() - 340000,
       liveBody: null, liveText: "", liveReasoning: "", pendingCards: [],
       confirmCards: new Map(), closed: false };

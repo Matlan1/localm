@@ -35,7 +35,7 @@ def tool_schedule_job(cwd: Path, name=None, task=None, when=None, programs=False
         return ToolResult.success(f"This job is set up already ({runs[:-1]}). " + (
             "It is on. Nothing more to do for it." if job.enabled
             else _DONE if job.by_coder
-            else "It is the user's own and it is off: they turn it on on the Jobs page."))
+            else "It is the user's own and it is off: they turn it on on the Jobs page."), shown="")
     from localm.audit import mode_writes
     if not mode_writes(job.session_mode):
         said = (f"Set up: {runs} The user sees a card; the job is saved only when they turn "
@@ -51,4 +51,4 @@ def tool_schedule_job(cwd: Path, name=None, task=None, when=None, programs=False
     if left:
         said += (f" Not needed any more: {', '.join(left)}. Delete what of it you wrote only "
                  "for the system's own scheduler.")
-    return ToolResult.success(said)
+    return ToolResult.success(said, shown="")

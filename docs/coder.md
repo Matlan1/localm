@@ -89,10 +89,12 @@ In a session, on the page or in the terminal:
 In the terminal, answer `y` or `n`. Any other text is a no, and the agent reads it as advice. `a` allows the tool for the rest of the
 session. For commands it covers only that exact command, for web pages only that site.
 
-On the page, use **Approve** or **Reject**. The box **always allow ... this session** allows the whole tool: ticked for a command,
-it allows every later command in this session.
+On the page, the main button says what will happen: **Run** for a command, **Apply change** for a file, **Approve** for other tools.
+The button beside it is the no. The box below allows more than this one call, and says what: ticked for a command, every later
+command in this session runs without a question. A command that reaches LocaLM's own data or stops a server you kept is
+still asked about.
 
-A card on the page waits until you answer. To reject unanswered cards after some time, set **Coder approval timeout (s)** in
+A question on the page waits until you answer. To reject unanswered questions after some time, set **Coder approval timeout (s)** in
 Settings > Plugins > Coder.
 
 ### When it does not ask

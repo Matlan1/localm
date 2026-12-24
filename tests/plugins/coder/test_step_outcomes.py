@@ -609,7 +609,7 @@ def test_a_command_started_twice_says_that_nothing_new_was_started(tmp_path, mon
         first, second = [e for e in events if e["type"] == "tool_result"]
         assert first["outcome"] == "done" and "why" not in first
         assert second["outcome"] == "nothing" and second["why"] == {"code": "already_running"}
-        assert "nothing new was started" in second["output"]
+        assert second["output"].endswith("nothing new was started.")
         assert "check_shell_job(" not in first["output"] + second["output"]
     finally:
         agent.close()
