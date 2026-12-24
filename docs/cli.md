@@ -1143,7 +1143,7 @@ Every phone and computer that trusted the old certificate has to trust the new o
 
 ### localm config
 
-Changes a setting. [Settings](cli.md#configuration) lists all of them.
+Changes a setting. [Settings](cli.md#localm-config) lists all of them.
 
 ```bash
 localm config temperature 0.7

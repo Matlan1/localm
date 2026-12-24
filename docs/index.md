@@ -49,7 +49,7 @@ New here? [Install it](install.md), then take the [first steps](quickstart.md).
 ## Look something up
 
 - [All commands](cli.md)
-- [All settings and environment variables](cli.md#configuration)
+- [All settings and environment variables](cli.md#localm-config)
 
 ## Extend LocaLM
 

@@ -112,7 +112,7 @@ CivitAI search) lands directly in one of these same folders -
 `<data dir>/comfyui-models/<type>` when the managed instance is active,
 `<comfy_workdir>/models/<type>` otherwise - so it is picked up the same way,
 with no extra copy or scan step. See
-[cli.md](cli.md#search-and-pull-from-civitai).
+[cli.md](managing-models.md).
 
 ### Registering ComfyUI's models in localm
 

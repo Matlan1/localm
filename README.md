@@ -85,7 +85,7 @@ saved and sent.
 
 - [Install](docs/install.md), [first steps](docs/quickstart.md), [graphics cards](docs/gpu-setup.md),
   [troubleshooting](docs/troubleshooting.md)
-- [All commands](docs/cli.md), [all settings](docs/cli.md#configuration), [HTTP API](docs/server-api.md)
+- [All commands](docs/cli.md), [all settings](docs/cli.md#localm-config), [HTTP API](docs/server-api.md)
 - [Update or uninstall](docs/updating.md), [your data and backups](docs/data.md)
 - [All pages](docs/index.md)
 
