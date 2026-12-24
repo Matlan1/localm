@@ -75,8 +75,26 @@ def test_a_changed_line_changes_its_fact_only(store):
 
 def test_one_of_two_facts_that_differ_in_case_can_be_deleted(store):
     _put(store, "Likes Tea", "likes tea")
-    _save("- Likes Tea", _list())
-    assert _facts() == ["Likes Tea"]
+    second = plug._request_store(None).all()[1].id
+    _save("- likes tea", _list())
+    assert [(r.id, r.text) for r in plug._request_store(None).all()] == [(second, "likes tea")]
+
+
+def test_a_changed_fact_keeps_a_mark_of_its_own(store):
+    _put(store, "- 5 degrees is my limit", "* star")
+    shown = _list()
+    _save(shown.replace("limit", "maximum"), shown)
+    assert _facts() == ["- 5 degrees is my maximum", "* star"]
+
+
+def test_two_windows_with_an_old_and_a_new_page_lose_nothing(store):
+    _put(store, TRAIN, "-5 C is the limit", "I like tea")
+    old = "\n".join(f"- {t}" for t in (TRAIN, "-5 C is the limit", "I like tea"))
+    new = _list()
+    _save(new.replace("7:12", "7:50") + "\n- from the new page", new)
+    _save(old.replace("\n- I like tea", "") + "\n- from the old page", old)
+    assert sorted(_facts()) == sorted([TRAIN.replace("7:12", "7:50"), "-5 C is the limit",
+                                       "from the new page", "from the old page"])
 
 
 def test_a_page_opened_before_the_update_damages_nothing(store):
@@ -101,8 +119,8 @@ def test_a_fact_deleted_elsewhere_does_not_come_back(store):
 def test_typed_lines_lose_their_mark_and_keep_a_dash_that_belongs_to_them(store):
     _put(store, "a")
     shown = _list()
-    _save(shown + "\nplain\n* star\n- - nested\n-7 at night\n-\n- first\n  second\nA", shown)
-    assert _facts() == ["a", "plain", "star", "nested", "-7 at night", "first\nsecond"]
+    _save(shown + "\nplain\n* star\n-7 at night\n-\n---\n***\n- first\n  second\nA", shown)
+    assert _facts() == ["a", "plain", "star", "-7 at night", "first\nsecond"]
 
 
 @pytest.mark.parametrize("typed, kept", [("-5 C is the limit", "-5 C is the limit"),
@@ -115,7 +133,7 @@ def test_remember_keeps_a_dash_that_belongs_to_the_fact(store, typed, kept):
 
 def test_a_mark_alone_is_nothing_to_remember(store):
     from fastapi import HTTPException
-    for typed in ("-", " - ", "* -"):
+    for typed in ("-", " - ", "* -", "---", "***"):
         with pytest.raises(HTTPException) as err:
             asyncio.run(plug.memory_append(plug.MemoryAppend(text=typed)))
         assert err.value.status_code == 400

@@ -348,8 +348,11 @@ def _fact_key(text: str) -> str:
 def _strip_bullet(line: str) -> str:
     """Strip any leading list markers (a model may emit '- ', '* ', or even a
     nested '- - ') and surrounding whitespace, leaving the bare fact. A dash or star
-    with no space after it belongs to the fact ("-5 C", "**never** nuts")."""
-    return re.sub(r"^\s*(?:[-*](?:\s+|$))*", "", line).strip()
+    with no space after it belongs to the fact ("-5 C", "**never** nuts"); a line of
+    nothing else ("---") holds no fact."""
+    if not line.strip("-* \t\r\n"):
+        return ""
+    return re.sub(r"^\s*(?:[-*]\s+)*", "", line).strip()
 
 
 def _line_feeds(text: str) -> str:
@@ -599,7 +602,7 @@ async def memory_put(req: MemoryUpdate, request: Request = None):
                     free.remove(same)
                     slots.append(same)
                 elif not opened[f]:
-                    slots.append(_strip_bullet(f)[:MAX_TEXT_LEN])
+                    slots.append(f.strip()[:MAX_TEXT_LEN])
                 opened[f] -= opened[f] > 0
             gone = {_fact_key(f) for f, left in opened.items() if left}
             seen = {_fact_key(s.text) for s in slots if not isinstance(s, str)}
