@@ -306,10 +306,14 @@ def test_the_route_starts_the_run_once(tmp_path, monkeypatch):
         url, session = f"/api/coder/sessions/{sid}/keep-fixing", app.state.coder_sessions.get(sid)
         assert client.post(url, headers=owner, json={"id": "x"}).status_code == 409
         started = []
-        monkeypatch.setattr(session.agent, "may_keep_fixing", lambda: not started)
+        monkeypatch.setattr(session.agent, "may_keep_fixing", lambda: not started and not session.agent.plan_mode)
         monkeypatch.setattr(session.agent, "keep_fixing", lambda: started.append(1) or "Done.")
         session._fix_open = True
         session.say_offer()
+        settings = f"/api/coder/sessions/{sid}/settings"
+        assert client.post(settings, headers=owner, json={"plan_mode": True}).status_code == 200
+        assert session._fix_id is None
+        client.post(settings, headers=owner, json={"plan_mode": False})
         offer = session._fix_id
         assert client.post(url, json={"id": offer}).status_code == 401
         answers = [client.post(url, headers=owner, json={"id": offer}) for _ in range(2)]
