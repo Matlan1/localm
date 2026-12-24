@@ -166,7 +166,7 @@ export function remedyPattern(says, to) {
       seen.add(gap);
       return `(${name}${REMEDIES.gaps[gap]})`;
     }).replace(/\s+/g, "\\s+");
-  return new RegExp(src + (to ? "(?:\\.(?!\\w)|(?=[,;:)]|\\s*(?:\\n|$)))" : "\\.?(?!\\w)"), "g");
+  return new RegExp(src + (to ? "(?:\\.(?!\\w)|(?=[,;:)\\]]|\\s*(?:\\n|$)))" : "\\.?(?!\\w)"), "g");
 }
 
 const _PATTERNS = REMEDIES.list.flatMap((remedy) =>
