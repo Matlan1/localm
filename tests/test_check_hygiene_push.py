@@ -388,6 +388,7 @@ def test_what_a_later_commit_takes_out_again_is_refused(repo, capsys, rel, text,
     assert repo.everything(capsys)[0] == 0
     code, found, _ = repo.upload(capsys)
     assert code == 1 and len(found) == 1 and f"commit {bad[:9]}: {named}" in found[0]
+    assert f"git reset --soft {bad[:9]}~1" in found[0]
     repo.git("update-ref", "refs/remotes/origin/work", bad)
     assert repo.upload(capsys)[0] == 0
 
@@ -659,8 +660,11 @@ def test_real_uploads_through_the_hook(repo):
         subprocess.run(["git", *args], cwd=other, check=True)
     r = push(repo, "origin", "other", cwd=other)
     assert r.returncode != 0 and "bad.md:1: em-dash" in r.stderr
+    repo.write({"README.md": "Third.\n"})
+    repo.commit()
     r = push(repo, "origin", "work:again", "other")
     assert r.returncode != 0 and "bad.md:1: em-dash" in r.stderr and not there("again")
+    assert "Hygiene: work" in r.stdout + r.stderr and "Hygiene: refs/heads/other" in r.stdout + r.stderr
     r = push(repo, "origin", "--delete", "work")
     assert r.returncode == 0 and "Hygiene" not in r.stdout + r.stderr and not there("work")
 
@@ -677,6 +681,25 @@ def test_the_hook_runs_a_script_that_does_not_know_uploads(repo):
     for args in (("work",), ("--delete", "work")):
         r = push(repo, "origin", *args)
         assert r.returncode == 0 and "old" not in r.stdout + r.stderr
+
+
+def test_an_older_branch_is_checked_by_the_script_of_the_main_checkout(repo):
+    installed(repo)
+    other = repo.path.parent / "w"
+    repo.git("worktree", "add", "-q", "-b", "older", str(other), "origin/master")
+
+    def commit(files: dict) -> None:
+        for rel, text in files.items():
+            (other / rel).write_text(text, encoding="utf-8")
+        for args in (("add", "-A"), ("commit", "-qm", "x")):
+            subprocess.run(["git", *args], cwd=other, check=True)
+    commit({"scripts/check_hygiene.py": "print('old')\n"})
+    r = push(repo, "origin", "older", cwd=other)
+    assert r.returncode == 0 and "Hygiene check passed." in r.stdout + r.stderr
+    commit({"docs/a.md": f"{TOKEN}\n"})
+    commit({"docs/a.md": "clean\n"})
+    r = push(repo, "origin", "older", cwd=other)
+    assert r.returncode != 0 and "docs/a.md: disclosure" in r.stderr
 
 
 def test_installing_takes_the_old_commit_hook_away(repo, capsys):

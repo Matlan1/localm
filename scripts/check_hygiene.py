@@ -1038,7 +1038,8 @@ def _install_hook() -> int:
     #
     # Resolved from the git COMMON dir's parent, not --show-toplevel: in a worktree
     # --show-toplevel is the worktree, which has no .venv of its own. Every path is
-    # derived at hook run time. A script that does not know --push checks everything.
+    # derived at hook run time. A branch whose script does not know --push is checked by
+    # the script of the main checkout, or by its own, which then checks everything.
     hook.write_text(
         "#!/bin/sh\n"
         '# Lines of git: <local ref> <local id> <remote ref> <remote id>\n'
@@ -1047,8 +1048,11 @@ def _install_hook() -> int:
         "printf '%s\\n' \"$lines\" | grep -Eqv '^$|^\\(delete\\) ' || exit 0\n"
         'root=$(git rev-parse --show-toplevel)\n'
         'main=$(cd "$(git rev-parse --git-common-dir)/.." 2>/dev/null && pwd) || main=$root\n'
+        'script=$root/scripts/check_hygiene.py\n'
+        """grep -qs '"--push"' "$script" || ! grep -qs '"--push"' "$main/scripts/check_hygiene.py" ||\n"""
+        '    script=$main/scripts/check_hygiene.py\n'
         'check() {\n'
-        "    printf '%s\\n' \"$lines\" | \"$1\" \"$root/scripts/check_hygiene.py\" --jobs 2 --push\n"
+        "    printf '%s\\n' \"$lines\" | \"$1\" \"$script\" --jobs 2 --push\n"
         '    exit $?\n'
         '}\n'
         'for py in "$main/.venv/Scripts/python.exe" "$main/.venv/bin/python" \\\n'
@@ -3074,8 +3078,13 @@ def _published_by_commits(commits: str) -> list[str]:
             where = entry
         elif any(entry.startswith(n) if n.endswith("/") else entry == n for n in _NEVER_TRACKED):
             found.append((where, f"{entry}: internal file"))
-    return [f"commit {where[:9]}: {what} - a later commit does not take it back: make the "
-            "commits that are not uploaded yet anew without it" for where, what in dict.fromkeys(found)]
+    problems = [f"commit {where[:9]}: {what}" for where, what in dict.fromkeys(found)]
+    if problems:
+        problems[-1] += (
+            "\n      A later commit does not take it back. Make the commits that are not uploaded"
+            f"\n      yet anew: git reset --soft {commits.split()[-1][:9]}~1, take it out, commit again."
+            "\n      Replace a real key.")
+    return problems
 
 
 def _check_upload(lines: str, workers: int, strict: bool) -> int:
@@ -3085,8 +3094,13 @@ def _check_upload(lines: str, workers: int, strict: bool) -> int:
     cannot answer, else 0."""
     global _COMMIT
     result = 0
-    ids = [line.rsplit(" ", 3)[1] for line in lines.splitlines() if line.strip()]
-    for sent in dict.fromkeys(i for i in ids if i.strip("0")):
+    uploads = {line.rsplit(" ", 3)[1]: line.rsplit(" ", 3)[0]
+               for line in lines.splitlines() if line.strip()}
+    for sent, name in uploads.items():
+        if not sent.strip("0"):
+            continue
+        if len(uploads) > 1:
+            print(f"Hygiene: {name}", flush=True)
         base = None
         try:
             _COMMIT = _CommitFiles(_git_text("rev-parse", "--verify", sent + "^{commit}").strip())
