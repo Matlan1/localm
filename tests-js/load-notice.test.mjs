@@ -218,3 +218,21 @@ test("a failed embedding model is not offered as a chat model to load", () => {
   w.applyLoadNotices([reason("load_failed", { kind: "embedder" })]);
   assert.deepEqual(buttons(card(w)), ["Dismiss"]);
 });
+
+test("a start model that is gone names the one loaded instead and leads to the setting", () => {
+  const w = load();
+  const opened = [];
+  w.gotoSetting = (key) => opened.push(key);
+  const gone = (extra) => ({ model: "Beta", code: "start_gone", kind: "start", other: "Alpha", reason: "r",
+    fix: null, at: 300, owner: true, previous: null, ...extra });
+  w.applyLoadNotices([gone()]);
+  assert.match(card(w).textContent, /Beta should load at the start, but it is not there any more\. Alpha was loaded instead\./);
+  assert.deepEqual(buttons(card(w)), ["Open the setting", "Dismiss"]);
+  card(w).querySelector("button").click();
+  assert.deepEqual(opened, ["start_model"]);
+
+  w.applyLoadNotices([gone({ code: "start_gone_alone", other: "", at: 301 })]);
+  assert.doesNotMatch(card(w).textContent, /instead|\{other\}/);
+  w.applyLoadNotices([gone({ owner: false, at: 302 })]);
+  assert.deepEqual(buttons(card(w)), ["Dismiss"]);
+});

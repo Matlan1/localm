@@ -13,7 +13,8 @@ STATIC = Path(ss.__file__).parent / "plugins" / "gui" / "static"
 LIMIT = {"en": 60, "de": 80, "es": 80, "fr": 80}
 # Wordings chosen although they are longer than the limit.
 LONGER = {("en", "settings.field.privacyKeep.short"),
-          *((lang, f"settings.simple.{form}.short") for lang in LIMIT for form in ("context", "gpu"))}
+          *((lang, f"settings.simple.{form}.short") for lang in LIMIT for form in ("context", "gpu")),
+          *((lang, "settings.field.thinking.short") for lang in LIMIT)}
 
 
 def _english():

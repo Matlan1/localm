@@ -826,6 +826,7 @@ def messages_contain_audio(messages: list[dict]) -> bool:
     return False
 
 
+_THINK_OPEN = "<think>"
 _EMPTY_THINK_BLOCK = "<think>\n\n</think>\n\n"
 _HARMONY_ASSISTANT = "<|start|>assistant"
 _HARMONY_FINAL = "<|channel|>final<|message|>"
@@ -870,6 +871,29 @@ def no_think_prompt(prompt: str, template: Optional[str]) -> str:
     if template and "<think>" in template:
         return prompt + _EMPTY_THINK_BLOCK
     return prompt
+
+
+def thinking_prompt(prompt: str, template: Optional[str], thinking: Optional[bool]) -> str:
+    """*prompt* (a rendered chat prompt ending in the assistant generation prefix) for a
+    reply with *thinking*: False as :func:`no_think_prompt` says, None unchanged. True
+    opens a ``<think>`` block for the reply when *template* (the chat template source)
+    has one that ``enable_thinking`` switches, unless the prompt ends in a think block,
+    open or closed, already."""
+    import re
+    if thinking is False:
+        return no_think_prompt(prompt, template)
+    if (thinking and template and _THINK_OPEN in template and "enable_thinking" in template
+            and not re.search(r"<think>\s*(</think>\s*)?$", prompt)):
+        return prompt + _THINK_OPEN + "\n"
+    return prompt
+
+
+def reply_opener_of(prompt: str) -> str:
+    """``"<think>"`` when the rendered chat *prompt* ends inside an open
+    ``<think>`` block (only white space after its last ``<think>``), so the
+    reply starts in the reasoning; else ``""``."""
+    _head, sep, tail = prompt.rpartition(_THINK_OPEN)
+    return _THINK_OPEN if sep and not tail.strip() else ""
 
 
 class BaseBackend(ABC):
@@ -1074,8 +1098,9 @@ class BaseBackend(ABC):
             exception raised by this callback interrupt generation.
         thinking:
             ``False`` asks a reasoning model to answer without its reasoning
-            channel (see :func:`no_think_prompt`); ``None`` and ``True`` leave
-            the model's default.  A model with no ``<think>`` or harmony
+            channel (see :func:`no_think_prompt`), ``True`` asks a model whose
+            template can switch it to reason; ``None`` leaves the model's
+            default.  A model with no ``<think>``, harmony or Gemma 4
             convention is unaffected.
         samplers:
             The optional samplers in use (``samplers.Resolution.values``), passed

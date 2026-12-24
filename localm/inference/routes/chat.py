@@ -61,7 +61,7 @@ from localm.inference.protocol import (
     RUNNING_CHAT_HOOKS_STATUS, ChatRequest, CompletionRequest, EmbeddingRequest,
     RerankRequest, SamplerOptions, grammar_field, make_chunk_id,
 )
-from localm.inference.saved_samplers import SamplerUnsupportedError, choose
+from localm.inference.saved_samplers import SamplerUnsupportedError, choose, saved_thinking
 from localm.streaming_response import StreamingResponse
 
 
@@ -329,6 +329,11 @@ def register(app: FastAPI, ctx) -> None:
         _hs._pin(engine)
         try:
             _touch_activity(engine.display_name)
+            asked_thinking = thinking_of(req)
+            if (asked_thinking is None and req.reasoning_effort is None
+                    and req.sampler_options and req.sampler_options.use_saved):
+                asked_thinking = await asyncio.get_running_loop().run_in_executor(
+                    None, saved_thinking)
 
             # Chat-pipeline hooks. The inlet runs here, so token counting and
             # inference see the transformed messages. The per-request context is
@@ -349,6 +354,7 @@ def register(app: FastAPI, ctx) -> None:
                 )
                 ctx.state["client_id"] = request.headers.get("x-client-id", "")
                 ctx.state["capacity"] = engine.context_capacity()
+                ctx.state["thinking"] = asked_thinking
                 ctx.on_status = say
                 if pipeline.has("inlet"):
                     say(RUNNING_CHAT_HOOKS_STATUS)
@@ -442,7 +448,9 @@ def register(app: FastAPI, ctx) -> None:
                         list(tools), choice, parallel=req.parallel_tool_calls is not False)
                 except ToolsError as e:
                     raise HTTPException(400, str(e)) from e
-            thinking = thinking_of(req)
+            thinking = asked_thinking
+            if thinking_of(req) is None and thinking and fmt is not None:
+                thinking = None   # a saved "on" gives way to a fixed answer format
             from_format = fmt is not None and (not from_tools or choice.kind == "auto")
             if from_format and fmt is not None:
                 format_text = fmt

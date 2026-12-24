@@ -1433,6 +1433,8 @@ class Engine:
                      "repeat_penalty=%s (%s)%s", self.display_name, temperature,
                      top_p, top_k, repeat_penalty, source,
                      f" samplers={samplers}" if samplers else "")
+        if thinking and grammar and not grammar_lazy:
+            thinking = None   # a grammar from the first token leaves no room for reasoning
         extra: dict = {"thinking": thinking} if thinking is not None else {}
         for key, value in (("min_p", min_p), ("presence_penalty", presence_penalty),
                            ("frequency_penalty", frequency_penalty)):

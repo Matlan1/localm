@@ -28,8 +28,8 @@ import { emptyState } from "./icons.js";
 /** The settings and cards of the Basic view. */
 export const SETTINGS_BASIC = [
   // Model
-  "s:context", "s:gpu", "s:mtp", "s:idle", "s:switch",
-  "f:chat_system_prompt", "s:style", "s:length",
+  "f:start_model", "s:context", "s:gpu", "s:mtp", "s:idle", "s:switch",
+  "f:chat_system_prompt", "f:thinking", "s:style", "s:length",
   "f:models_show_scan_marks", "f:hf_token", "f:civitai_api_key", "c:avatars",
   // Server & network
   "f:bind_host", "c:sec-companion", "c:sec-server", "f:net_mode", "f:net_allow_model_downloads",

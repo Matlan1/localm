@@ -231,6 +231,9 @@ CORE_FIELDS: list = [
                  "Builds provisioned on this machine, newest last. Recorded by "
                  "setup-llama so `--rollback` knows what to return to.",
                  group="Engine", tier=Tier.OWNER),
+    SettingField("start_model", Widget.TEXT, "Model at start",
+                 "The model LocaLM loads when it starts.",
+                 group="Engine", tier=Tier.CONFIG_WRITE),
     # Help text in this schema names another setting rather than placing it
     # ("below", "above"): .settings-fields is a TWO-COLUMN grid (style.css), so
     # the next field renders to the RIGHT, not below.
@@ -501,6 +504,12 @@ CORE_FIELDS: list = [
                  "prompt field overrides this per conversation; leave that blank to "
                  "use this. Empty = no default system prompt.",
                  group="Chat", owner="chat", tier=Tier.CONFIG_WRITE),
+    SettingField("thinking", Widget.SELECT, "Thinking",
+                 "Whether a model thinks before it answers. Off is faster, on helps "
+                 "with hard questions. Only for models that can do it. Counts in "
+                 "chats, not in the coding agent.",
+                 group="Chat", owner="chat", options=["auto", "on", "off"],
+                 tier=Tier.CONFIG_WRITE),
     SettingField("temperature", Widget.NUMBER, "Temperature",
                  "Randomness of replies. Lower is more focused; higher is more "
                  "varied and creative.",

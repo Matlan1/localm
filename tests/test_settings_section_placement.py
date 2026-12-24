@@ -70,7 +70,7 @@ GROUP_PLACEMENT = {
 
 # Every field the generic form renders -> the schema group whose card it sits in.
 VISIBLE_FIELD_GROUP = {
-    "binary_dir": "Engine", "n_ctx": "Engine", "n_ctx_max": "Engine",
+    "binary_dir": "Engine", "start_model": "Engine", "n_ctx": "Engine", "n_ctx_max": "Engine",
     "n_ctx_grow": "Engine", "ctx_auto": "Engine", "n_gpu_layers": "Engine",
     "ctx_reserve": "Engine", "unload_for_room": "Engine",
     "n_cpu_moe": "Engine", "moe_cache_mib": "Engine", "use_mmap": "Engine",
@@ -89,7 +89,7 @@ VISIBLE_FIELD_GROUP = {
     "confirm_remove": "Models", "models_show_scan_marks": "Models", "models_show_unsafe_flag": "Models", "autoprune_missing_models": "Models",
     "hf_token": "Models", "civitai_api_key": "Models",
     "anthropic_api_key": "Coder", "openai_api_key": "Coder",
-    "chat_system_prompt": "Chat", "temperature": "Chat", "top_p": "Chat",
+    "chat_system_prompt": "Chat", "thinking": "Chat", "temperature": "Chat", "top_p": "Chat",
     "top_k": "Chat", "repeat_penalty": "Chat", "coding_repeat_penalty": "Chat",
     "max_tokens": "Chat",
     "chat_tool_grammar": "Chat", "chat_web_max_lookups": "Chat", "chat_style_note": "Chat",

@@ -995,7 +995,8 @@ def _thinking_inlet(messages, ctx):
     """Nudge a thinking/reasoning model to emit <think> markers in regular chat.
 
     Injects only on localm's own chat surface (see _own_chat_surface), only for
-    thinking-family models, and never twice: skips when a system
+    thinking-family models, not for a reply without thinking
+    (``ctx.state["thinking"]`` False), and never twice: skips when a system
     message already steers <think> (a coder session, whose system prompt already
     carries the instruction, or a persona that already does it), and skips when
     the model's known context capacity is too small to absorb the instruction
@@ -1004,7 +1005,7 @@ def _thinking_inlet(messages, ctx):
     kernel pipeline isolates any exception this raises."""
     from localm.inference.model_family import is_thinking_model
 
-    if not _own_chat_surface(ctx):
+    if not _own_chat_surface(ctx) or ctx.state.get("thinking") is False:
         return None
     if not is_thinking_model(getattr(ctx, "model_id", "") or ""):
         return None

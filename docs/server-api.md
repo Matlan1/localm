@@ -97,7 +97,7 @@ plus localm request extras:
 | `tools`, `tool_choice`, `parallel_tool_calls` | OpenAI function tools; see [Tool calling](#tool-calling). |
 | `grammar`, `grammar_lazy`, `grammar_triggers` | GBNF grammar constraining the output (local models); a lazy grammar stays unconstrained until a trigger pattern appears, and requires `grammar_triggers` |
 | `cache_prompt` | Default `true`. `false` computes the reply with nothing kept from earlier requests: a GGUF model empties its KV cache and processes the whole prompt, and the reply runs on its own, after the replies already running (it streams `waiting` until then). The same request then gets the same reply whatever came before it or runs beside it, unless speculative drafting is on or the model's context window had to grow (or move its cache to system RAM) in between. Only `true` or `false` is accepted (a string or a number is a 422; a 400 on `/v1/messages` and `/v1/responses`). Also accepted by `POST /v1/completions`, `POST /v1/messages` and `POST /v1/responses`. Other backends keep no prompt cache and accept it with no effect. |
-| `chat_template_kwargs` | `{"enable_thinking": false}` asks a reasoning model that uses `<think>` blocks or the harmony format (gpt-oss) to answer without reasoning. Only `enable_thinking` is applied and must be a boolean (otherwise 422); other keys are accepted and ignored. A model with none of these conventions is unaffected. |
+| `chat_template_kwargs` | `{"enable_thinking": false}` asks a reasoning model that uses `<think>` blocks, the harmony format (gpt-oss) or Gemma 4's to answer without reasoning; `true` asks a model whose template can switch it to reason. Both count for a message with a picture too. Only `enable_thinking` is applied and must be a boolean (otherwise 422); other keys are accepted and ignored. A model with none of these conventions is unaffected. |
 
 A reply generated without the grammar its request asked for carries
 `localm_grammar: "dropped"` at the top level of the response object, or of the
@@ -297,7 +297,8 @@ server. They work on `/v1/chat/completions`, `/v1/completions`, `/v1/responses` 
   are left out, with the reason `coding`, on a request with callable tools or to a code model,
   and with the reason `format` on a reply bound to a strict grammar or a `response_format`.
   A saved sampler that cannot run beside another one is left out with that one as the reason.
-  When another localm answers, its Settings count.
+  When another localm answers, its Settings count. The thinking choice of Settings counts
+  for such a request too, when it says nothing about thinking itself.
 - **`"sampler_options": {"skip_unsupported": true}`** leaves out what the model or its runtime
   cannot use, with the reason `model` or `runtime`, instead of answering with a 400.
 - **Fields of a sampler that is off** are not looked at, whatever their values are.
