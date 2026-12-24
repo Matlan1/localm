@@ -347,7 +347,7 @@ async function saveMode(schema, value) {
 test("an unchosen default SELECT offers the default as its own option and saves picking it", async () => {
   const { shown, labels, patches } = await saveMode(modeSchema("privacy", false), "privacy");
   assert.equal(shown, "", "nothing chosen is shown as the default option");
-  assert.match(labels[0], /default \(privacy\)/);
+  assert.deepEqual(labels, ["Default: Keep nothing", "Keep nothing", "Keep a log", "Keep everything"]);
   assert.deepEqual(patches, [{ mode: "privacy" }]);
 });
 
