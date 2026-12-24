@@ -161,7 +161,7 @@ _RE_WORKSPACE_NOUN = re.compile(
 def _names_a_path(text: str) -> bool:
     """True when *text* contains a token that is a file name with an extension
     or a path with a separator. A domain name (``github.com``), a version number
-    (``3.12``), an abbreviation (``e.g``) and a bare ellipsis are not paths."""
+    (``3.12``), an abbreviation (``e.g``, ``a.m``) and a bare ellipsis are not paths."""
     for token in _RE_PATH_TOKEN_SPLIT.split(text):
         token = token.rstrip(".,:;!?")
         if not token or "://" in token:
@@ -171,11 +171,19 @@ def _names_a_path(text: str) -> bool:
             ext = m.group(1)
             if (any(c.isalpha() for c in ext)
                     and ext.lower() not in _NON_FILE_SUFFIXES
-                    and token.lower() not in ("e.g", "i.e")):
+                    and token.lower() not in ("e.g", "i.e", "a.m", "p.m")):
                 return True
         if _RE_SEPARATED_PATH.fullmatch(token):
             return True
     return False
+
+
+def _file_names(text: str) -> set[str]:
+    """The names of the files with an extension that *text* names, in lower case and
+    without their folder."""
+    names = (re.split(r"[/\\]", token.rstrip(".,:;!?"))[-1].lower()
+             for token in _RE_PATH_TOKEN_SPLIT.split(text or ""))
+    return {name for name in names if _names_a_path(name)}
 
 
 def _is_question(text: str) -> bool:
@@ -933,6 +941,8 @@ class _LoopMixin:
 
         def changed_files(self) -> list[dict]: ...
         def created_and_deleted_files(self) -> list[str]: ...
+        def _created_files(self) -> list[str]: ...
+        schedules: Any
 
         def _call_llm(self, messages: list[dict], interactive: bool) -> str: ...
         def _is_context_overflow(self, error: Exception) -> bool: ...
@@ -1318,6 +1328,8 @@ class _LoopMixin:
         asker = self._turn_limit_asker_for(interactive)
         self.checks_unanswered = False
         budget_escalated = False           # uncertainty escalation fires at most once per task
+        if getattr(self, "schedules", None) is not None:
+            self.schedules.new_task(getattr(self, "_last_user_request", ""), self._created_files())
         # Per-task one-shot flags for the no-tool-calls handler: self-verification
         # and pre-done review fire once each, repair re-prompts are capped. Held on
         # a namespace so the helper can persist them across turns. The verify_*
@@ -1332,6 +1344,7 @@ class _LoopMixin:
                              nocall_response="", code_nudged=False, code_forced=False, code_reminded=0,
                              announce_nudged=False, verify_answer="",
                              possible_write=False, announced_step="",
+                             jobs_at_start=len(self._jobs_set_up()),
                              writes_at_start=self._write_total(),
                              files_at_start=self._files_at_task_start,
                              files_text_at_start=_run_baseline.snapshot(
@@ -3081,8 +3094,10 @@ class _LoopMixin:
     def _unfinished_work_gate(self, response, request, interactive, st):
         """Hold back a final answer that leaves the requested work undone.
 
-        Three cases:
+        Four cases:
 
+        * the request asks for something regular, no job was set up, and the reply sends
+          the user to the system's own scheduler: the agent is told once which tool does it;
         * in a run nobody answers, a short question while a change is still owed:
           the agent is told once to find out for itself, and a second question
           stands as the answer;
@@ -3099,6 +3114,16 @@ class _LoopMixin:
         the final answer when the run ends with the case still open (it is then
         reported as not finished), or ``""``."""
         turns_left = self._task_turns_left() and not self.plan_mode
+        hint = (self.schedules.after_answer(response)
+                if turns_left and getattr(self, "schedules", None) is not None
+                and not _is_question(request) else None)
+        if hint:
+            self._audit.notice("system_scheduler_named",
+                               "the answer sends the user to the system's scheduler")
+            self._add_assistant(response)
+            self._add_user(hint)
+            self._emit("info", text="LocaLM schedules jobs itself - asking the agent to set one up")
+            return (False, "")
         if (self._change_still_owed(request, st) and _asks_a_question(response)
                 and turns_left and not interactive and self.confirm_handler is None
                 and not st.question_answered):
@@ -3201,8 +3226,9 @@ class _LoopMixin:
         in plan mode, and nothing that can write has run this task: no write
         the tracker saw, no unverified changed file, no patch-mode capture, no
         call :func:`_may_write_files` counts as a possible write, no dry-run
-        session (its writes are shown, never made) and no call the user refused
-        at an approval prompt (their answer stands)."""
+        session (its writes are shown, never made), no call the user refused
+        at an approval prompt (their answer stands) and no scheduled job set up
+        whose task names every file the request names (it does the work at its times)."""
         if self.plan_mode:
             return False
         if not {"write_file", "edit_file", "patch_file"} - self.disabled_tools:
@@ -3212,7 +3238,18 @@ class _LoopMixin:
         return not (self._write_total() > st.writes_at_start or self.patch_mode
                     or self.dry_run or st.possible_write
                     or bool(self._unverified_writes)
-                    or self._user_declines > st.declines_at_start)
+                    or self._user_declines > st.declines_at_start
+                    or self._scheduled_instead(request, st))
+
+    def _jobs_set_up(self) -> list:
+        """The tasks of the scheduled jobs this session set up."""
+        schedules = getattr(self, "schedules", None)
+        return schedules.set_up if schedules is not None else []
+
+    def _scheduled_instead(self, request: str, st) -> bool:
+        """True when a scheduled job set up in this task covers *request*."""
+        tasks = self._jobs_set_up()[getattr(st, "jobs_at_start", 0):]
+        return bool(tasks) and _file_names(request) <= _file_names(" ".join(tasks))
 
     def _tool_demanded(self, request: str, st) -> bool:
         """True when *request* names an available tool or tells the agent to
@@ -3978,12 +4015,11 @@ class _LoopMixin:
         run proves something. The verify state is ``inconclusive``, or
         ``passed`` for a command the person set."""
         from ..project_checks import set_by_person
-        from ..testresults import FAILED as TESTS_FAILED
+        from ..testresults import FAILED as TESTS_FAILED, SAID
         self._last_verify_state = ("passed" if set_by_person(self, self.verify_cmd)
                                    else "inconclusive")
-        said = f"no test ran: {why}"
+        said = f"{SAID[state]}: {why}"
         if state == TESTS_FAILED:
-            said = f"tests failed: {why}"
             self._last_test_run = {"state": "failed", "detail": why}
             self._last_test_run_at = time.time()
             self._session_tests.record("run_shell", {"command": label}, self._last_test_run, "")

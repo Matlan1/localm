@@ -13,6 +13,7 @@ import localm.plugins.coder.cli as _cli
 from ..agent import Agent
 from ..display import print_error, print_info, print_success, print_warning
 from ..testcalls import runs_tests
+from ..testresults import SAID
 from ..verify import (
     command_text,
     inconclusive_reason as _inconclusive_reason,
@@ -82,9 +83,7 @@ def _run_goal_loop(agent: Agent, task: str, until_cmd: str, max_iters: int,
             agent.goal_met()
             state, why = _unproven(until_cmd, code, output)
             if state:
-                print_warning("The goal command ended well, but "
-                              + (f"no test ran: {why}." if state == "none"
-                                 else f"tests failed: {why}."))
+                print_warning(f"The goal command ended well, but {SAID[state]}: {why}.")
             return True, response
         if _is_inconclusive(until_cmd, code, did_not_start):
             # The check never ran (could not start, or collected nothing). No

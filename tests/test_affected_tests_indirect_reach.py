@@ -23,6 +23,7 @@ from pathlib import Path
 
 import pytest
 
+from tests import _text_answers
 from tests._one_scan import run_checks
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -36,7 +37,7 @@ def _load():
     spec = importlib.util.spec_from_file_location("affected_tests_indirect", _SCRIPT)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    return mod
+    return _text_answers.share(mod)
 
 
 def _git(repo: Path, *args: str) -> str:

@@ -30,7 +30,10 @@ export const REMEDIES = {
     "key": "[a-z][a-z0-9_]*",
     "why": "[^\\n]{0,300}?",
     "rest": "[^\\n]{1,300}?",
-    "path": "[^\\n]{1,300}?"
+    "package": "[\\w.-]+",
+    "version": "\\d[\\w.+!-]*",
+    "path": "[^\\n]{1,300}?",
+    "folder": "[^\\n]{1,300}?(?=\\.(?:\\s|$)|;|$)"
   },
   "list": [
     { "to": "remedy.runtimeChoose", "may": "settings", "says": [
@@ -528,6 +531,280 @@ export const REMEDIES = {
     { "to": "why.comfyAbsent", "says": [
       "No managed ComfyUI is installed"] }
   ],
+  "parts": [
+    { "to": "remedy.runtimeBackend", "may": "settings", "says": [
+      " (to update the runtime: localm setup-llama --backend {backend} --force)", " (to install it: localm setup-llama --backend {backend} --force)",
+      "; to try it again: localm setup-llama --backend {backend} --force", "; to update it: localm setup-llama --backend {backend} --force",
+      " To try it again: localm setup-llama --backend {backend} --force", " To retry: localm setup-llama --backend {backend} --force",
+      "; to use the GPU: localm setup-llama --backend {backend} --force", "; to try it now: localm setup-llama --backend {backend} --force"] },
+    { "to": "", "says": [" (or run: localm setup-llama --backend {backend} --force)"] },
+    { "to": "parts.unread", "says": ["could not read the venv's packages"] },
+    { "to": "parts.noRecord", "says": ["the venv has no install record of localm, so localm is not installed in it"] },
+    { "to": "parts.otherRecord", "says": ["the venv's install record is localm {any}, but localm {name} is installed"] },
+    { "to": "parts.packages", "says": ["the venv does not have the dependencies localm {any} needs"] },
+    { "to": "parts.missing", "says": ["{package} missing (wants {any})"] },
+    { "to": "parts.wrong", "says": ["{package} {version} (wants {any})"] },
+    { "to": "parts.more", "says": ["and {count} more"] },
+    { "to": "parts.runtimeIs", "says": ["the {backend} runtime is {any}, but localm {name} uses {path}"] },
+    { "to": "parts.partIs", "says": ["the {any} is {why}, but localm {name} pins {path}"] },
+    { "to": "parts.notCompared", "says": ["could not compare the native runtime with this version", "could not compare the components with this version"] },
+    { "to": "parts.notComparedOne", "says": [
+      "could not ask this release which {any} it installs here", "could not ask this release which PyTorch and custom nodes the {any} uses"] },
+    { "to": "parts.notComparedWhy", "says": ["could not compare the installed {any} with this release's pin ({why})"] },
+    { "to": "parts.left", "says": ["; it was left as it is", "; they were left as they are", ", so it was left as it is", "; the PyTorch was left as it is"] },
+    { "to": "parts.ships", "says": ["; this release ships {any}", "; this release pins {any}"] },
+    { "to": "parts.ownBuild", "says": ["kept the llama.cpp build you installed yourself (--from or --url)"] },
+    { "to": "parts.setBuild", "says": ["kept your pinned llama.cpp build {any}"] },
+    { "to": "parts.newestBuild", "says": ["kept your choice to follow upstream's newest llama.cpp build"] },
+    { "to": "parts.noBuildRecord", "says": ["the installed {backend} runtime does not record its build"] },
+    { "to": "parts.keptRuntime", "says": ["kept the {backend} runtime {any}"] },
+    { "to": "parts.noKernels", "says": [", which has no kernels for this GPU"] },
+    { "to": "parts.newFailed", "says": [": the {backend} build {any} did not work here ({why})", ": this release's {any} did not work here ({why})"] },
+    { "to": "parts.newNotHere", "says": [": this release's {any} did not work here (the {package} build does not work on this machine)"] },
+    { "to": "parts.newNotInstalled", "says": [": this release's {any} could not be installed ({why})"] },
+    { "to": "parts.nextStart", "says": ["It is tried again on the next start"] },
+    { "to": "parts.cardWasAway", "says": [": its graphics card was not in the PC at the last update"] },
+    { "to": "parts.cardBack", "may": "settings", "says": ["; once the card is back: localm setup-llama --backend {backend} --force"] },
+    { "to": "parts.unchanged", "says": ["the {backend} runtime was left as it is (it is current or was changed since)"] },
+    { "to": "parts.runtimeInUse", "says": ["the {backend} runtime is in use, so it was not changed"] },
+    { "to": "parts.closeThen", "says": [": close {any}, then start localm again", "; close {any}, then start localm again", "close {any}, then start localm again"] },
+    { "to": "parts.noCopy", "says": [
+      "the {backend} runtime was not re-provisioned because a copy of the current one could not be kept ({why})",
+      "the components were not updated because a copy of the current ones could not be kept ({why})"] },
+    { "to": "parts.runtimeDone", "says": ["re-provisioned the {backend} runtime"] },
+    { "to": "parts.needsVisual", "says": [
+      "; no model can load until the Microsoft Visual C++ Redistributable is installed: run 'localm setup-llama', which offers to install it",
+      "no model can load until the Microsoft Visual C++ Redistributable is installed: run 'localm setup-llama', which offers to install it",
+      "; no model can load until the Microsoft Visual C++ Redistributable is installed", "no model can load until the Microsoft Visual C++ Redistributable is installed"] },
+    { "to": "parts.noVisual", "says": [": the Microsoft Visual C++ Redistributable is missing"] },
+    { "to": "parts.runtimeNotDone", "says": ["the {backend} runtime was NOT updated to {any} ({why})"] },
+    { "to": "parts.oldNotWorking", "says": ["; the previous runtime was put back but does not load either ({why})"] },
+    { "to": "parts.notPutBack", "says": ["; putting the previous runtime back FAILED", "; putting the previous versions back FAILED"] },
+    { "to": "parts.putBack", "says": ["; the previous versions were put back"] },
+    { "to": "parts.notUsed", "says": ["this version does not use the {any}", "this version does not manage a {any}"] },
+    { "to": "parts.leftFor", "says": ["left the {any} as it is for {package}"] },
+    { "to": "parts.noBuildHere", "says": ["this release ships no {any} build for this platform"] },
+    { "to": "parts.failedBefore", "says": ["it did not load on this machine before"] },
+    { "to": "parts.buildNotHere", "says": ["the {package} build does not work on this machine"] },
+    { "to": "parts.setupEnded", "says": ["setup-llama exited {count}"] },
+    { "to": "parts.moved", "says": ["moves the runtime from {any} to {backend}: the {name} build cannot use a graphics card of this PC"] },
+    { "to": "parts.keptComfy", "says": ["kept the ComfyUI on the version you chose ({any})"] },
+    { "to": "parts.keptIntel", "says": ["kept the PyTorch of the ComfyUI ({any}, made for Intel graphics); it cannot use your {path}"] },
+    { "to": "parts.comfyNoRecord", "says": ["the ComfyUI has no recorded source commit"] },
+    { "to": "parts.keptTorch", "says": ["kept your PyTorch {any}; this release installs the {name} build for the {backend} runtime"] },
+    { "to": "parts.keptUv", "says": ["kept your own uv {any} ({path})"] },
+    { "to": "parts.nothingDone", "says": ["the components were not updated"] },
+    { "to": "parts.oneNotDone", "says": ["the {any} was not updated"] },
+    { "to": "parts.oneFailed", "says": ["the {any} was not updated ({why})"] },
+    { "to": "parts.done", "says": ["updated the {any}"] },
+    { "to": "parts.updated", "says": ["Updated to localm {any}"] },
+    { "to": "parts.wentBack", "says": ["Went back to localm {any}"] },
+    { "to": "parts.failedUndone", "says": ["The update to {any} failed and was undone"] },
+    { "to": "parts.undone", "says": ["The update to {any} was undone"] },
+    { "to": "parts.runs", "says": ["localm {any} runs", "localm {any} is in place"] },
+    { "to": "parts.ownFiles", "says": ["{count} file(s) that were your own are in {path}"] },
+    { "to": "parts.replacedStays", "says": ["What the update replaced stays in {path}"] },
+    { "to": "parts.notTidied", "says": [
+      "The package cache this update used could not be recorded", "The parts of the update could not be ended", "The record of the update could not be written",
+      "The record of the update stays for now"] },
+    { "to": "parts.notStarted", "says": ["The update to {any} was not started"] },
+    { "to": "parts.halfBack", "says": ["The update to {any} failed ({why}), and localm {name} could not be put back completely"] }
+  ],
+  "updates": [
+    { "to": "why.container", "says": [
+      "this localm runs from its container image, so no {any} was made: a change made inside a container is lost when the container is replaced"] },
+    { "to": "why.newImage", "says": [
+      "pull the newer localm image and recreate the container instead; your models and settings stay in the /data volume"] },
+    { "to": "why.updNotPrepared", "says": [
+      "this update cannot run its {any} step, so nothing was changed",
+      "this update cannot install its dependencies, so nothing was changed"] },
+    { "to": "why.updProgram", "says": [
+      "the program it needs ({any}) {why}. Run {name} in the localm folder to repair the install, then update again"] },
+    { "to": "why.updUv", "says": [
+      "this update needs uv to reinstall the dependencies, and uv could not be found or installed"] },
+    { "to": "why.keysDiffer", "says": [
+      "the saved update signing keys conflict with the built-in ones",
+      "the saved update signing keys are not signed by the built-in recovery keys"] },
+    { "to": "why.keysUnread", "says": [
+      "the saved update signing keys could not be read",
+      "the saved update signing keys are corrupt",
+      "could not save the update's new signing keys"] },
+    { "to": "why.keysRestore", "says": [
+      "Restore that file, or reinstall localm"] },
+    { "to": "why.sigBad", "says": [
+      "refusing to apply the update: its signature does not verify"] },
+    { "to": "why.sigFormat", "says": [
+      "it is not a {any} signature; a release signed for localm 0.2.0 or earlier is not accepted",
+      "unsupported signature format {any}",
+      "the signature is longer than {count} characters"] },
+    { "to": "why.sigKeys", "says": [
+      "it carries key set {count}, older than the trusted key set {count}",
+      "it carries a different key set {count} than the trusted one",
+      "its new key set is not signed by {count} trusted recovery keys"] },
+    { "to": "why.sigUntrusted", "says": [
+      "the build is not signed by a trusted release key; it may be tampered with or signed with an unknown key"] },
+    { "to": "why.sigNone", "says": [
+      "refusing to apply an unsigned update: the release includes no signature",
+      "the release has no signature, so nothing shows who built it",
+      "the release has no signature"] },
+    { "to": "why.sigUnchecked", "says": [
+      "the signature could not be checked: the cryptography package is not installed"] },
+    { "to": "why.sigMaybe", "says": [
+      "It may be signed with an unknown or retired key, or altered after it was signed"] },
+    { "to": "why.updNoVersion", "says": [
+      "refusing to install {any}: the build has no VERSION: cannot confirm it is the version you chose",
+      "the update has no VERSION: cannot confirm it is newer"] },
+    { "to": "why.updOther", "says": [
+      "refusing to install the build served for {any}: it is {any}: the update server sent a different version than the one you chose",
+      "the update server answered {any} for {any}: it sent a different release than the one you chose; nothing was installed",
+      "refusing to install: the build differs from the one you confirmed: the update server sent different bytes this time; choose the version again"] },
+    { "to": "why.updOwnVersion", "says": [
+      "cannot read the installed localm version: without it an update cannot be confirmed as newer; choose the version to install"] },
+    { "to": "why.updNotNewer", "says": [
+      "refusing to 'update' to {any}: not newer than the installed {any}: anti-rollback blocked a downgrade or a replayed old build"] },
+    { "to": "why.updNoServer", "says": [
+      "The updater is not configured", "the updater is not configured: set bugreport_upload_url (or update_url) to enable it",
+      "the updater is not configured: no update endpoint",
+      "no proxy endpoint is configured: set the upload/update URL in config"] },
+    { "to": "why.srvError", "says": [
+      "the localm proxy returned an error"] },
+    { "to": "why.srvAway", "says": [
+      "could not reach the localm proxy"] },
+    { "to": "why.verOlder", "says": [
+      "older than the installed {any}: this is a downgrade"] },
+    { "to": "why.verSame", "says": [
+      "this is the installed version: it would be reinstalled"] },
+    { "to": "why.upToDate", "says": ["already up to date"] },
+    { "to": "why.verUnknown", "says": [
+      "could not tell whether the latest release is newer (unrecognized version format)", "its version format is not recognised, so it cannot be ordered against the installed one"] },
+    { "to": "why.verOldFormat", "says": [
+      "released before {any}: its signature is in a format this version does not accept, so it will not verify"] },
+    { "to": "why.updOddReply", "says": [
+      "the localm proxy returned a non-JSON response",
+      "the update server sent an unexpected reply"] },
+    { "to": "why.updNoChoice", "says": [
+      "the update server does not offer a choice of versions yet: it needs the proxy version that serves /update/releases"] },
+    { "to": "why.updNoRelease", "says": [
+      "there is no release {any}"] },
+    { "to": "why.updNoFile", "says": [
+      "the release has no build attached",
+      "This release has no downloadable build attached"] },
+    { "to": "why.updPlainHttp", "says": [
+      "refusing a non-HTTPS update download: the update endpoint must be https",
+      "the update download tried to downgrade to http"] },
+    { "to": "why.updNoDownload", "says": [
+      "the update download failed",
+      "could not download the update"] },
+    { "to": "why.updChanged", "says": [
+      "refusing to install: the downloaded build changed after its signature was checked: the file on disk no longer matches the verified bytes; try the update again"] },
+    { "to": "why.updNotLocalm", "says": [
+      "refusing to install: the download is not a localm build",
+      "the update package does not match what it states, so nothing was updated"] },
+    { "to": "why.updNoBackup", "says": [
+      "could not back up your data before the downgrade"] },
+    { "to": "why.updOlder", "says": [
+      "could not prepare the older version to verify later updates",
+      "could not prepare the older version to install later updates"] },
+    { "to": "why.backNoCopy", "says": [
+      "the copy this update kept of the parts it replaced cannot be read, so nothing was rolled back",
+      "could not keep a copy of the current components, so nothing was rolled back",
+      "could not keep a copy of the current native runtime, so nothing was rolled back",
+      "could not keep a copy of the running localm code, so nothing was rolled back",
+      "the backup is incomplete, so nothing was rolled back"] },
+    { "to": "why.backNone", "says": [
+      "no update backup to roll back to"] },
+    { "to": "why.backNoPart", "says": [
+      "a component could not be restored, so nothing was rolled back",
+      "the native runtime could not be restored, so nothing was rolled back"] },
+    { "to": "why.backInUse", "says": [
+      "the native llama.cpp runtime is in use, so nothing was rolled back"] },
+    { "to": "why.needsOwner", "says": [
+      "Ending the other processes of localm for an update requires an owner (admin) key", "{any} requires an owner (admin) key: it changes which of localm's files count as the release's",
+      "Repairing the install requires an owner (admin) key: it reinstalls localm's packages and native runtime", "Installing a chosen version requires an owner (admin) key: it can replace the running code with an earlier version",
+      "Rolling the install back to the previous build requires an owner (admin) key: it replaces the running code with an earlier version, which can put back a fixed defect"] },
+    { "to": "why.keepNotSaved", "says": ["Your changes could not be recorded; the log says why"] },
+    { "to": "why.versionNotIn", "says": ["{version} could not be installed"] },
+    { "to": "why.procEnd", "says": [
+      "The update to {version} restarts or ends these processes of localm"] },
+    { "to": "why.procThen", "says": [
+      "A server restarts into the new version by itself, and its helpers end with it and start again (crash watchdog, KoboldCpp, ComfyUI); a chat or a command ends; an MCP server is started again by its client. The same request again restarts or ends them and updates"] },
+    { "to": "why.procAgain", "says": ["pid {count}), restarts"] },
+    { "to": "why.procWithServer", "says": ["pid {count}), ends with its server, which starts it again"] },
+    { "to": "why.backHalfHelp", "says": [
+      "The rollback failed partway, so the install may be half-restored. The backup was kept for manual recovery. Details"] },
+    { "to": "why.backHalf", "says": [
+      "The rollback failed partway, so the install may be half-restored. The backup was kept for manual recovery. Details: the rollback did not finish, so the install may be half-restored",
+      "the rollback did not finish, so the install may be half-restored"] },
+    { "to": "why.backKept", "says": [
+      "; the backup is kept at {folder}"] },
+    { "to": "why.backNeither", "says": [
+      "rollback incomplete: the components could not be restored nor put back",
+      "rollback incomplete: the native runtime could not be restored nor put back"] },
+    { "to": "why.backFailedToo", "says": [
+      "; putting the components back failed too",
+      "; putting the native runtime back failed too"] },
+    { "to": "why.updRunning", "says": [
+      "another {any} is already being applied: wait for it to finish, then try again",
+      "An update of localm is already being started", "an update watchdog of this install may still run; try again once it has ended",
+      "an update of this install is in progress; try again once it has finished",
+      "an update of this install is in progress; repair it once the update has finished",
+      "a start of localm is checking the last update; try again"] },
+    { "to": "why.updNotStarted", "says": [
+      "the update was not started; nothing was changed"] },
+    { "to": "why.updNoStart", "says": [
+      "the update was not started"] },
+    { "to": "why.updItsProgram", "says": [
+      "its program did not take it over (exit {any})",
+      "its program could not be started",
+      "the program of the new version could not be copied",
+      "the program of the new version could not be started",
+      "the list of the files of localm {any} could not be made"] },
+    { "to": "why.updPip", "says": [
+      "this localm was installed with pip: run 'pip install --upgrade localm' instead",
+      "this localm was installed with pip, so it cannot repair itself: run 'pip install --force-reinstall localm' instead"] },
+    { "to": "why.repNotDone", "says": [
+      "another process is updating this install, so nothing was repaired",
+      "an update of this install is not finished, so nothing was repaired",
+      "the update lock of this install could not be taken, so nothing was repaired",
+      "an earlier repair that did not end could not be undone, so nothing was repaired"] },
+    { "to": "why.repRestart", "says": [
+      "start localm again to finish it"] },
+    { "to": "why.repClose", "says": [
+      "They are in {path}: close the programs that use them, then run the repair again"] },
+    { "to": "why.repNoCopy", "says": [
+      "could not keep a copy of the venv, so nothing was repaired",
+      "could not copy uv out of the venv, so nothing was repaired"] },
+    { "to": "why.repPutBack", "says": [
+      "the dependencies could not be reinstalled; the previous ones were put back"] },
+    { "to": "why.repWorst", "says": [
+      "the dependencies could not be reinstalled AND putting the previous ones back failed"] },
+    { "to": "why.repAside", "says": [
+      "The files moved aside are in {path} and the copy of the venv in {folder}"] },
+    { "to": "why.repNoFile", "says": [
+      "the release {any} has no build to repair from: unzip that release over the install folder instead"] },
+    { "to": "why.repBadFile", "says": [
+      "the build of {any} lists no files: it cannot tell which content is right",
+      "the build of {any} cannot be read: nothing was repaired ({why})",
+      "the update server sent {any} for {any}: nothing was repaired"] },
+    { "to": "why.repLog", "says": [
+      "Nothing was repaired; the log says why"] },
+    { "to": "why.fileOther", "says": [
+      "the signed build states other content for it than this install's list",
+      "the build's copy differs from its own list"] },
+    { "to": "why.fileOutside", "says": [
+      "its folder leads outside the install folder, so it was not written"] },
+    { "to": "why.fileInUse", "says": [
+      "it could not be written (another program may hold it; the log says why)"] },
+    { "to": "why.listNone", "says": [
+      "this install has no list of its release's files (a git clone, or an install of a version older than 0.3.4b3)"] },
+    { "to": "why.listUnread", "says": [
+      "the list of the release's files cannot be read (the log says why)"] },
+    { "to": "why.listOther", "says": [
+      "the list of the release's files is for {any}, but this install is {any}"] },
+    { "to": "why.repParts", "says": [
+      "the native runtime could not be repaired",
+      "the components could not be repaired"] }
+  ],
   "checks": [
     { "to": "check.nameLibrary", "says": [
       "llama.cpp library"] },
@@ -698,7 +975,7 @@ export function remedyPattern(says, to) {
       seen.add(gap);
       return `(${name}${REMEDIES.gaps[gap]})`;
     }).replace(/\s+/g, "\\s+").replace(/^\\s\+/, to ? "\\s+" : "\\s*");
-  return new RegExp(src + (to ? "(?:\\.(?!\\w)|(?=[,;:)\\]]|\\s*(?:\\n|$)))" : "\\.?(?!\\w)"), "g");
+  return new RegExp(src + (to ? "(?:\\.(?!\\w)|(?=[,;)\\]]|:(?![\\\\/\\d])|\\s*(?:\\n|$)))" : "\\.?(?!\\w)"), "g");
 }
 
 const _patterns = (list) => list.flatMap((remedy) =>
@@ -708,6 +985,8 @@ const _patterns = (list) => list.flatMap((remedy) =>
 const _PATTERNS = [..._patterns(REMEDIES.list), ..._patterns(REMEDIES.starts)];
 const _CHECKS = _patterns(REMEDIES.checks);
 const _REASONS = _patterns(REMEDIES.reasons);
+const _UPDATES = _patterns(REMEDIES.updates);
+const _PARTS = _patterns(REMEDIES.parts);
 const _KNOWN = [..._patterns(REMEDIES.starts), ..._REASONS];
 
 const _camel = (key) => key.replace(/_(\w)/g, (_whole, c) => c.toUpperCase());
@@ -774,4 +1053,19 @@ export function failureText(output) {
   const text = lines.map((line) => _swap(pageText(line), _REASONS).trim()).filter(Boolean)
     .map((said) => (/[.!?:]$/.test(said) ? said : `${said}.`)).join(" ").replace(/\.(?=;|\.(?:\s|$))/g, "");
   return !text || lines.some((line) => _swap(line, _KNOWN) !== line) ? text : t("why.other", { any: text });
+}
+
+/** A line of the card on the installed parts: what differs from this version, or what the last
+ *  update did. The line about a runtime whose graphics card was away goes to pageText() whole. */
+export function partsText(text) {
+  return String(text ?? "").split("\n").map((line) => (/no graphics card it can use/.test(line) ? pageText(line)
+    : updateText(_swap(line.replace(/ \(and (\d+ more)\)$/, ", and $1")
+      .replace(/(?:managed )?(PyTorch|stable-diffusion\.cpp|KoboldCpp|ComfyUI|llama\.cpp)(?: stack|(?: image| music)? runtime)?/g, "$1"), _PARTS))
+      .replace(/\.(?=[;:]|\.(?:\s|$))/g, ""))).join("\n");
+}
+
+/** pageText(), and the reasons of a failed update, roll back or repair of LocaLM itself in the
+ *  page's language. */
+export function updateText(text) {
+  return _swap(pageText(text), _UPDATES);
 }

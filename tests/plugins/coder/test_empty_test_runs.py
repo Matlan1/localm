@@ -16,7 +16,7 @@ import pytest
 
 from localm.plugins.coder import testresults, verify
 from localm.plugins.coder.agent.execution import read_test_run
-from localm.plugins.coder.testresults import FAILED, NONE, RAN, UNREAD, read_tests
+from localm.plugins.coder.testresults import FAILED, NONE, RAN, UNREAD, UNSURE, read_tests
 from localm.plugins.coder.tools import shell
 from localm.plugins.coder.tools.base import SubprocessResult
 from tests.plugins.coder.test_loose_call_format import _agent, _Backend, _xml
@@ -123,6 +123,136 @@ CASES = [
     ("ctest", RAN, _CTEST + "\n100% tests passed, 0 tests failed out of 1\n"),
     ("ctest", NONE, _CTEST + "\n100% tests passed out of 1\n\n"
      "The following tests did not run:\n\t  1 - good (Skipped)\n"),
+    ("js", NONE, "> a@1.0.0 test\n> jest --passWithNoTests\n\n\x1b[1mNo tests found, exiting with code 0\x1b[22m\n"),
+    ("js", NONE, "No tests found related to files changed since last commit.\n"),
+    ("js", NONE, "\n RUN  v4.0.0 D:/x\n\nNo test files found, exiting with code 0\n"),
+    ("js", NONE, "\n\n  0 passing (1ms)\n  2 pending\n"),
+    ("js", NONE, "\u2139 tests 0\n\u2139 suites 0\n\u2139 pass 0\n\u2139 fail 0\n\u2139 skipped 0\n"),
+    ("js", NONE, "TAP version 13\n1..0\n# tests 0\n# pass 0\n# fail 0\n"),
+    ("js", NONE, "Test Suites: 1 skipped, 0 of 1 total\nTests:       2 skipped, 2 total\n"),
+    ("js", NONE, " Test Files  1 skipped (1)\n      Tests  2 skipped | 1 todo (3)\n"),
+    ("js", RAN, "Test Suites: 1 passed, 1 total\nTests:       1 skipped, 2 passed, 3 total\n"),
+    ("js", RAN, "      Tests  2 passed | 1 skipped (3)\n"),
+    ("js", RAN, "\u2139 tests 1\n\u2139 pass 1\n\u2139 fail 0\n"),
+    ("js", RAN, "No tests found, exiting with code 0\n\n  4 passing (3ms)\n"),
+    ("js", RAN, "  0 passing (1ms)\n# tests 2\n# pass 2\n# fail 0\n"),
+    ("js", RAN, "  12 tests passed\nNo tests found, exiting with code 0\n"),
+    ("js", NONE, "TAP version 13\n# Subtest: a\nok 1 - a # SKIP\n1..1\n# tests 1\n# pass 0\n# skipped 1\n"),
+    ("js", RAN, "TAP version 13\nok 1 - a\n1..1\n"),
+    ("js", RAN, "No tests found, exiting with code 0\nChrome 130 (Linux): Executed 5 of 5 SUCCESS\n"),
+    ("js", RAN, "No tests found, exiting with code 0\n  Total:     14\n  Passed:    14\n"),
+    ("js", RAN, "No tests found, exiting with code 0\nok  \tx/pkg\t0.01s\n"),
+    ("js", UNREAD, "3 skipped\nall good\n"),
+    ("js", UNREAD, "Total: 12\nskipped every one\n"),
+    ("js", RAN, "Total: 12\nSucceeded: 10\nSkipped: 2\n"),
+    ("js", NONE, " Test Files  1 skipped (1)\n      Tests  1 skipped (1)\n"),
+    ("js", UNSURE, "\u2713 built in 1.20s\nNo test files found, exiting with code 0\n"),
+    ("js", UNSURE, "TAP version 13\n# tests 0\n# pass 0\n1..1\nok 1 a\n"),
+    ("make", UNSURE, "./t\nmake: [Makefile:2: test] Error 1 (ignored)\n"),
+    ("make", UNSURE, "./t\nmake: [Makefile:2: unit] Segmentation fault (core dumped) (ignored)\n"),
+    ("make", RAN, "rm old.log\nmake: [Makefile:2: test] Error 1 (ignored)\n"
+     "100% tests passed, 0 tests failed out of 5\n"),
+    ("make", RAN, "?   \tx/cmd\t[no test files]\n[==========] 3 tests ran.\n[  PASSED  ] 3 tests.\n"),
+    ("make", UNREAD, "dotnet build\n  Determining projects to restore...\n./check.sh\nall good\n"),
+    ("make", UNSURE, "dotnet test\n  Determining projects to restore...\n"),
+    ("make", NONE, "cc -o app a.c\nmake: 'test' is up to date.\n"),
+    ("make", NONE, "rm -rf build\nmake: Nothing to be done for 'test'.\n"),
+    ("make", UNREAD, "make -C lib all\nmake[1]: Entering directory '/x/lib'\nmake[1]: Nothing to be done for 'all'.\n"
+     "make[1]: Leaving directory '/x/lib'\n"),
+    ("make", UNREAD, "make[1]: 'libfoo.a' is up to date.\nchecks that we make progress\n"),
+    ("make", UNREAD, "rm *.o\nmake: [Makefile:9: clean] Error 1 (ignored)\n./t\nall good\n"),
+    ("make", RAN, "mkdir out\nmake: [Makefile:2: test] Error 1 (ignored)\nok: locks after 3 failed logins\n"
+     "3 tests passed\n"),
+    ("make", UNSURE, "==== 3 passed in 0.10s ====\n./e2e.sh\nFAIL: login\nmake: [Makefile:3: test] Error 1 (ignored)\n"),
+    ("make", RAN, "go test ./...\n?   \tx/cmd\t[no test files]\nbats test\n1..2\nok 1 add works\nok 2 remove works\n"),
+    ("js", RAN, "No tests found, exiting with code 0\n1..2\nok 1 starts\nok 2 stops\n"),
+    ("js", RAN, "> mocha\n\n  not ok responses\n    \u2714 throws on 404\n\n  2 passing (8ms)\n"),
+    ("make", RAN, "running 3 tests\nERROR my_crate::db: connection refused\ntest db::refused ... ok\n"
+     "test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n"),
+    ("make", FAILED, "ERROR tests/test_a.py::test_x - KeyError\n"),
+    ("make", UNSURE, "./t\nassertion failed: 1 == 2\nmake: [Makefile:2: test] Error 1 (ignored)\n"),
+    ("phpunit", FAILED, "FAILURES!\nTests: 3, Assertions: 3, Failures: 1.\n"),
+    *[("make", FAILED, line) for line in (
+        "[  PASSED  ] 2 tests.\n[  FAILED  ] 1 test, listed below:\n", "Tests: 3, Assertions: 3, Failures: 1.\n",
+        "test cases: 3 | 2 passed | 1 failed\n", "[doctest] test cases: 3 | 2 passed | 1 failed |\n",
+        "66%: Checks: 3, Failures: 1, Errors: 0\n", "Ok:                 2\nFail:               1\n",
+        "Failed!  - Failed:     1, Passed:     2, Skipped:     0, Total:     3\n", "# PASS:  2\n# FAIL:  1\n",
+        "5 Tests 1 Failures 0 Ignored\nFAIL\n")],
+    *[("js", FAILED, line) for line in (
+        "  1 failed\n    a.spec.ts\n  2 passed (3.1s)\n", "3 specs, 1 failure\n",
+        "Chrome 120: Executed 3 of 3 (1 FAILED) (0.1 secs)\n", "  1 test failed\n",
+        "Test Suites: 1 failed, 1 passed, 2 total\nTests:       3 passed, 3 total\n",
+        " Test Files  1 failed | 1 passed (2)\n", "# tests 3\n# pass  2\n# fail  1\n")],
+    *[("make", RAN, line + "5 passed in 0.12s\n") for line in (
+        "Timeout: 30\n", "Fail: 1\n", "Failed: 2\nretry\n", "FAIL\n", "# ERROR: 5\n", "Ok: 3\nuploading\nTimeout: 30\n")],
+    *[("js", RAN, line + "Tests:       5 passed, 5 total\n") for line in (
+        "Timeout: 30\n", "3 failed\nretrying\n", "3 tests failed\nretrying\n", "2 failing\n", "max fail 3\n")],
+    ("make", UNREAD, "Timeout: 30\nall good\n"), ("make", UNREAD, "3 failed\nretrying\nall good\n"),
+    *[("js", FAILED, line) for line in (
+        "  2 failed\n  5 passed (3.1s)\n", "  1 failed\n    a.spec.ts:3:1 \u203a x\n",
+        "  1 failed\n    [chromium] \u203a a.spec.ts:3:1 \u203a x\n  1 flaky\n    b.spec.ts\n  2 passed (1.2m)\n",
+        "  2 passing (8ms)\n  1 pending\n  1 failing\n", "\u2139 pass 2\n\u2139 fail 1\n")],
+    *[("make", FAILED, line) for line in (
+        "Ok:                 2\nExpected Fail:      0\nFail:               0\nTimeout:            1\n",
+        "Total tests: 3\n     Passed: 2\n     Failed: 1\n",
+        "# TOTAL: 3\n# PASS:  2\n# SKIP:  0\n# XFAIL: 0\n# FAIL:  1\n",
+        "--- FAIL: TestA (0.00s)\nFAIL\nFAIL\tx/pkg\t0.01s\nok  \ty/pkg\t0.02s\nFAIL\n")],
+    *[("make", RAN, line) for line in (
+        "test cases: 3 | 3 passed | 0 failed\n", "100%: Checks: 3, Failures: 0, Errors: 0\n3 tests passed\n",
+        "Ok:                 2\nFail:               0\n", "# PASS:  2\n# FAIL:  0\n",
+        "Failed:     0, Passed:     2, Skipped:     0, Total:     2\n", "3 specs, 0 failures\n")],
+    *[("make", UNSURE, line) for line in (
+        "[==========] 0 tests from 0 test suites ran. (0 ms total)\n[  PASSED  ] 0 tests.\n",
+        "==== no tests ran in 0.01s ====\n", "0 Tests 0 Failures 0 Ignored\nOK\n")],
+    ("js", UNSURE, "1..0\n# tests 0\n# pass  0\n"),
+    ("make", NONE, "for d in a b; do make -C $d test; done\nmake[1]: Nothing to be done for 'test'.\n"),
+    ("make", UNSURE, "Making check in src\n# TOTAL: 1\n# PASS:  0\n# SKIP:  1\n"),
+    ("make", RAN, "# TOTAL: 1\n# PASS:  1\n# SKIP:  0\n"),
+    ("make", UNSURE, "./t\nFAILED 1\nmake: [Makefile:3: test-unit] Error 1 (ignored)\n"),
+    ("make", UNSURE, "==== 3 passed in 0.10s ====\n./t2\n"
+     "make: [Makefile:3: test] Segmentation fault (core dumped) (ignored)\n"),
+    ("make", UNSURE, "==== 3 passed in 0.10s ====\n./t2\nmake: [Makefile:3: test] Error 139 (ignored)\n"),
+    ("make", RAN, "mkdir out\nmake: [Makefile:2: test] Error 1 (ignored)\nok: handles a failure\n3 tests passed\n"),
+    ("make", UNREAD, "All checks done, no tests failed.\n"), ("make", UNREAD, "OK - no test failures\n"),
+    ("make", UNREAD, "make[1]: Entering directory '/x/doc'\nmake[1]: Nothing to be done for 'check'.\n"
+     "make[1]: Leaving directory '/x/doc'\nmake[1]: Entering directory '/x/src'\ncc -o t t.c\n./t\nall good\n"
+     "make[1]: Leaving directory '/x/src'\n"),
+    ("make", FAILED, "1..2\nok 1 a\nnot ok 2 b\n"), ("js", FAILED, "1..2\nok 1 a\nnot ok 2 b\n"),
+    ("make", RAN, "1..2\nok 1 a\nnot ok 2 b # TODO later\n"),
+    ("make", UNSURE, "python -m unittest\n\nRan 0 tests in 0.000s\n\nOK\n"),
+    ("js", RAN, "No tests found, exiting with code 0\nt/a.t .. ok\nAll tests successful.\n"),
+    ("js", RAN, "5 specs, 0 failures\n"), ("js", UNREAD, "3 specs, 0 failures, 3 pending specs\n"),
+    ("make", FAILED, "FF.\n2 failed, 1 passed in 0.10s\nmake[1]: [check] Error 1 (ignored)\n"),
+    ("make", RAN, "mkdir a\nmake: [Makefile:2: test] Error 1 (ignored)\n==== 3 passed in 0.10s ====\n"),
+    ("make", UNREAD, "cc -o t a.c\n./t\nall good\n"),
+    ("make", UNSURE, "Running tests...\nTest project /x\nNo tests were found!!!\n"),
+    ("make", NONE, "make -C sub test\nmake[1]: Entering directory '/x/sub'\n"
+     "make[1]: 'test' is up to date.\nmake[1]: Leaving directory '/x/sub'\n"),
+    ("make", RAN, "go test ./...\nok  \tx/pkg\t0.01s\n?   \tx/cmd\t[no test files]\n"),
+    ("js", UNSURE, "> a@1.0.0 test\n> jest --passWithNoTests\n\nNo tests found, exiting with code 0\n"
+     "> b@1.0.0 test\n> node test.js\n\nall good\n"),
+    ("js", UNSURE, "> a@1.0.0 test\n> jest --passWithNoTests && node t.js\n\nNo tests found, exiting with code 0\n"),
+    ("js", FAILED, "Tests:       1 failed, 2 passed, 3 total\n"),
+    ("make", FAILED, "==== 1 failed, 2 passed in 0.10s ====\n"),
+    ("make", FAILED, "67% tests passed, 1 tests failed out of 3\n"),
+    ("make", UNSURE, "npx jest --passWithNoTests\nNo tests found, exiting with code 0\n./t\n"),
+    ("make", NONE, "Making check in src\nmake[1]: Nothing to be done for 'check'.\n"),
+    ("make", NONE, "make.EXE: Nothing to be done for 'test'.\n"),
+    ("make", UNSURE, "./t\nC:/m/mingw32-make.EXE: [Makefile:2: test] Error 1 (ignored)\n"),
+    ("make", NONE, "make: 'test' is up to date.\n"),
+    ("make", NONE, "make[1]: Entering directory '/x'\nmake[1]: Nothing to be done for 'test'.\n"
+     "make[1]: Leaving directory '/x'\n"),
+    ("make", UNREAD, "make[1]: Nothing to be done for 'all'.\n./run-tests\nall good\n"),
+    ("rspec", NONE, "No examples found.\n\n\nFinished in 0.0002 seconds\n0 examples, 0 failures\n"),
+    ("rspec", NONE, "**\n\nFinished in 0.002 seconds\n2 examples, 0 failures, 2 pending\n"),
+    ("rspec", RAN, ".*\n\n2 examples, 0 failures, 1 pending\n"),
+    ("rspec", RAN, "0 examples, 0 failures\n.\n1 example, 0 failures\n"),
+    ("rspec", FAILED, "F\n\n1 example, 1 failure\n"),
+    ("phpunit", NONE, "PHPUnit 11.5.0 by Sebastian Bergmann and contributors.\n\nNo tests executed!\n"),
+    ("phpunit", NONE, "OK, but some tests were skipped!\nTests: 3, Assertions: 0, Skipped: 2, Incomplete: 1.\n"),
+    ("phpunit", RAN, ".  1 / 1 (100%)\n\nOK (1 test, 1 assertion)\n"),
+    ("phpunit", RAN, "OK, but some tests were skipped!\nTests: 3, Assertions: 1, Skipped: 2.\n"),
+    ("phpunit", RAN, "OK (5 tests, 5 assertions)\nNo tests executed!\n"),
 ]
 
 
@@ -134,7 +264,7 @@ def _output(program: str, state: str, nth: int = 0) -> str:
 def test_the_output_tells_whether_a_test_ran(program, state, output):
     found, why = read_tests(program, output)
     assert found == state
-    assert bool(why) == (state in (NONE, FAILED))
+    assert bool(why) == (state in (NONE, FAILED, UNSURE))
 
 
 @pytest.mark.parametrize("program", sorted(testresults._READERS))
@@ -158,7 +288,13 @@ def test_an_output_nobody_can_read_is_never_called_empty(program):
     ("gradle connectedDebugAndroidTest", "gradle"), ("gradle integrationTest", "gradle"), ("gradle :app:testDebugUnitTest", "gradle"),
     ("go run ./cmd test", None), ("dotnet run test", None), ("cargo +nightly test", "cargo"),
     ("go vet ./...", None), ("cargo build", None), ("gradle assemble", None),
-    ("make test", None), ("", None), ([], None),
+    ("make test", "make"), (["C:/m/mingw32-make.exe", "check"], "make"), ("make -j 4 tests", "make"),
+    ("make -n test", None), ("make -s test", "make"),
+    ("make -k -B test", "make"), ("bun test", None), ("pnpm -r test", None), ("npm t", "js"), ("make -C test", None), ("make", None), ("just test", None),
+    ("npm test", "js"), (["C:/n/npm.CMD", "test", "--", "--passWithNoTests"], "js"),
+    ("yarn run test", "js"), ("npm run test:unit", None), ("npm run build", None), ("npm install", None),
+    ("vendor/bin/phpunit --filter a", "phpunit"), ("cd x && rspec a_spec.rb", "rspec"),
+    ("", None), ([], None),
 ])
 def test_the_program_of_a_command(command, program):
     assert testresults.test_program(command) == program
@@ -204,7 +340,8 @@ _EMPTY = [("go.mod", "module x\n", _output("go", NONE), "go found no test files"
           ("build.gradle", "", _output("gradle", NONE), "Gradle found no test sources"),
           ("x.csproj", "<Project/>", _output("dotnet", NONE), "dotnet found no tests"),
           ("meson.build", "project('x')\n", _output("meson", NONE), "meson found no tests"),
-          ("CMakeLists.txt", "project(x)\n", _output("ctest", NONE), "ctest found no tests")]
+          ("CMakeLists.txt", "project(x)\n", _output("ctest", NONE), "ctest found no tests"),
+          ("package.json", '{"scripts": {"test": "jest"}}', _output("js", NONE), "the test script found no tests")]
 
 
 @pytest.mark.parametrize("name, content, output, why", _EMPTY)
@@ -217,7 +354,8 @@ def test_run_tests_never_calls_an_empty_run_passed(tmp_path, monkeypatch, name, 
     assert "<status>no tests found</status>" in whole.output and why in whole.output
     assert read_test_run("run_tests", "", whole) is None
     extra = {"go.mod": "-run Typo", "pom.xml": "-Dtest=Typo", "build.gradle": "--tests Typo",
-             "x.csproj": "--filter Typo", "CMakeLists.txt": "-R Typo"}.get(name, "Typo")
+             "x.csproj": "--filter Typo", "CMakeLists.txt": "-R Typo",
+             "package.json": "-t Typo"}.get(name, "Typo")
     narrowed = shell.tool_run_tests(tmp_path, extra_args=extra)
     assert not narrowed.ok and f"Nothing matched '{extra}'" in narrowed.output
 

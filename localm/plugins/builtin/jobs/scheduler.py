@@ -168,6 +168,27 @@ def matches_cron(compiled: tuple, when: Optional[float] = None) -> bool:
     return dom_ok and dow_ok
 
 
+# How far next_run looks ahead for a cron time.
+_NEXT_RUN_DAYS = 400
+
+
+def next_run(job: Job, now: Optional[float] = None) -> Optional[float]:
+    """When *job* runs next (epoch seconds) if it is on and localm is open then, or
+    None when no time is found within ``_NEXT_RUN_DAYS``."""
+    now = time.time() if now is None else now
+    if job.schedule_kind == "interval":
+        return now if job.last_run is None else max(now, job.last_run + int(job.schedule))
+    compiled = compile_cron(str(job.schedule))
+    hours = compiled[0][1]
+    when = now // 60 * 60 + 60
+    while when < now + _NEXT_RUN_DAYS * 86400:
+        if matches_cron(compiled, when):
+            return when
+        at = time.localtime(when)
+        when += 60 if at.tm_hour in hours else (60 - at.tm_min) * 60
+    return None
+
+
 # --------------------------------------------------------------------------- #
 #  Scheduler                                                                   #
 # --------------------------------------------------------------------------- #

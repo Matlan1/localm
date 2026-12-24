@@ -555,7 +555,7 @@ SHIPPED_SCRIPTS = frozenset(f"scripts/{name}" for name in (
     "setup_failure.py", "update_gate.bat", "update_gate.pyw", "update_gate.sh", "update_watchdog.py",
     "verify_release.py"))
 #: The files of tests/ that belong to the internal tools.
-_TOOL_HELPERS = ("tests/_shard.py", "tests/_tree_walks.py")
+_TOOL_HELPERS = ("tests/_shard.py", "tests/_text_answers.py", "tests/_tree_walks.py")
 #: The scans a tool_change() keeps: the registry of these scans, and the check of how
 #: scripts write to the files of the CI runner.
 _TOOL_SCANS = frozenset({"tests/test_tree_scanners_registered.py", "tests/test_ci_runner_files.py"})
@@ -727,6 +727,13 @@ def _whole_file_name(name: str) -> re.Pattern[str]:
     and after a written escape (`\\nes.json`), not in `modules.json`, and `app.js`
     not in `app.json`."""
     return re.compile(r"(?:(?<![\w-])|(?<=\\[abfnrtv]))" + re.escape(name) + r"(?!\w)")
+
+
+def _spelled(rel: str) -> re.Pattern[str]:
+    """The file name of *rel*, a Python file outside localm/, or its name without the
+    ending as a whole string: `_load("merge_policy")` loads scripts/merge_policy.py."""
+    path = Path(rel)
+    return re.compile(_whole_file_name(path.name).pattern + r"""|(["'])""" + re.escape(path.stem) + r"\1")
 
 
 class Graph:
@@ -2096,7 +2103,7 @@ def select(changed: list[str], graph: Graph, depth: int = 0, base_ref: str = "HE
             if rel.startswith("localm/"):
                 needles.append((f"names {mod}", re.compile(re.escape(mod) + r"\b")))
             else:
-                needles.append((f"names {Path(rel).name}", _whole_file_name(Path(rel).name)))
+                needles.append((f"names {Path(rel).name}", _spelled(rel)))
         else:
             name = Path(rel).name
             if name:
@@ -2152,7 +2159,7 @@ def tool_change(changed: list[str], graph: Graph) -> bool:
     def tests_a_tool(test: str) -> bool:
         text = _read(test)
         used = {rel for rel in tools if rel in {graph.sources.get(m) for m in graph.test_imports[test]}
-                or (Path(rel).name in text and _whole_file_name(Path(rel).name).search(text))}
+                or (Path(rel).stem in text and _spelled(rel).search(text))}
         product = any(m.split(".", 1)[0] == "localm" for m in graph.test_imports[test])
         return bool(used & set(changed) if product else used)
 

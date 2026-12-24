@@ -7,6 +7,7 @@ confirm prompt, scope resolution, and the per-write project map update. Mixed in
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import itertools
 import json
 import os
@@ -41,7 +42,7 @@ from .. import data_guard, shell_guard
 from ..providers import in_payers_environment
 from ..parser import ToolCall
 from ..run_end import reason
-from ..testresults import FAILED, NONE
+from ..testresults import FAILED, NONE, UNSURE
 from ..testcalls import (
     PASSED, RunnerCall, cut_off_before, all_skipped, may_run_tests, never_started, not_begun, only_tests,
     runner_call, verdict)
@@ -230,13 +231,15 @@ def _shell_test_run(call: RunnerCall, code: str, text: str, cwd) -> Optional[dic
 
 def read_test_run(tool: str, command: str, result, cwd=None) -> Optional[dict]:
     """What one finished call says about the project's tests, as
-    ``{"state": "passed" | "failed" | "did not finish", "detail": str}``, or
+    ``{"state": "passed" | "failed" | "unknown" | "did not finish", "detail": str}``, or
     None when the call is not a test run, its result cannot be read, or no
     test ran (``ToolResult.tests_state``, ``testcalls.never_started``)."""
     if result.tests_state == NONE:
         return None
     if result.tests_state == FAILED:
         return {"state": "failed", "detail": "the project's build lets failing tests pass"}
+    if result.tests_state == UNSURE:
+        return {"state": "unknown", "detail": "the output does not show whether tests passed"}
     if tool == "run_tests":
         output = result.output or ""
         status = _RE_RUN_STATUS.search(output)
@@ -471,6 +474,16 @@ _MAX_CHOICES_PER_REPLY = 8
 _MAX_SETTLED_KEPT = 64
 
 
+def _written_text(args) -> str:
+    """The texts among the arguments of a call that writes a file, without the text it
+    replaces."""
+    if isinstance(args, dict):
+        args = [v for k, v in args.items() if k not in ("old", "old_str", "path")]
+    if isinstance(args, list):
+        return "\n".join(map(_written_text, args))
+    return args if isinstance(args, str) else ""
+
+
 class _ExecutionMixin:
     if TYPE_CHECKING:
         # Set by Agent (core.py), which this class is mixed into.
@@ -502,6 +515,7 @@ class _ExecutionMixin:
         always_confirm: set
         confirm_handler: Any
         may_choose_search: bool
+        schedules: Any
         _search_lock: Any
         _project_map: Any
         patch_mode: bool
@@ -1517,6 +1531,12 @@ class _ExecutionMixin:
                                   f"({refusal.rule})",
                                  because("blocked"))
                 return result
+            instead = self.schedules and self.schedules.instead_of(
+                call.args.get("command") if isinstance(call.args, dict) else None)
+            if instead:
+                self._step_ended(call, NOT_RUN, "not run: LocaLM schedules jobs itself",
+                                 because("schedules_itself"))
+                return ToolResult.error(instead)
 
         # A call reaching localm's own data (data_hit) needs an explicit approval
         # of this exact call, under auto_approve too.
@@ -1882,7 +1902,7 @@ class _ExecutionMixin:
         if call.name in _TODO_TOOLS or call.name in _SKILL_STATE_TOOLS \
                 or call.name in _PROJECT_MAP_TOOLS \
                 or call.name in _BROWSER_TOOLS \
-                or call.name == "search_tools":
+                or call.name in ("search_tools", "schedule_job"):
             args["_session"] = self
         # search_replace, the git reads and the diagnosed file tools are told
         # whether this session is restricted. Injected after the copy, so a model-supplied "_restricted"
@@ -1997,6 +2017,11 @@ class _ExecutionMixin:
 
         self._post_tool_success(call, result, snapshots)
 
+        if self.schedules and result.ok and call.name in _MUTATING_TOOLS - {"run_shell"}:
+            hint = self.schedules.beside_file(_written_text(call.args))
+            if hint:
+                self._audit.notice("system_scheduler_in_file", hint)
+                result = dataclasses.replace(result, output=f"{result.output}\n\n{hint}")
         return result
 
     def _file_problem(self, path: Path) -> str:
@@ -2587,7 +2612,7 @@ class _ExecutionMixin:
                         "approval handler")
             call = ToolCall(name=HOOK_RUN_TOOL,
                             args={"hook": spec.label,
-                                  "command": display_safe(spec.command_text(400)),
+                                  "command": display_safe(spec.command_text(None)),
                                   "note": _HOOK_RUN_NOTE},
                             raw="", start=0, end=0)
             with offering_session_allow(False), requiring_exact_approval(True):
@@ -2632,7 +2657,7 @@ class _ExecutionMixin:
                 self.label = "verify"
                 self._text = text
 
-            def command_text(self, limit: int) -> str:
+            def command_text(self, limit: Optional[int]) -> str:
                 return self._text[:limit]
 
         return permit(_VerifySpec(label))

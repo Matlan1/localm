@@ -34,6 +34,9 @@ import sys
 from pathlib import Path
 
 import pytest
+import types
+
+from tests import _text_answers
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 _SCRIPT = REPO_ROOT / "scripts" / "affected_tests.py"
@@ -43,7 +46,7 @@ def _load():
     spec = importlib.util.spec_from_file_location("affected_tests", _SCRIPT)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    return mod
+    return _text_answers.share(mod)
 
 
 _GIT_ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
@@ -115,6 +118,65 @@ def _select(mod, changed, depth=0, base_ref="HEAD"):
 
 
 # --------------------------------------------------------------------------- #
+#  The answers the copies of the script share                                 #
+# --------------------------------------------------------------------------- #
+
+def test_a_changed_text_never_gets_the_answer_of_the_old_one(repo):
+    mod, root = repo
+    assert "tests/test_a.py" not in _select(mod, ["localm/c.py"])
+    (root / "localm" / "c.py").write_text("", encoding="utf-8")
+    test = root / "tests" / "test_a.py"
+    old = test.read_text(encoding="utf-8")
+    test.write_text(old + "import localm.c\n", encoding="utf-8")
+    assert "imports localm.c" in _select(mod, ["localm/c.py"])["tests/test_a.py"]
+    test.write_text(old, encoding="utf-8")
+    assert "tests/test_a.py" not in _select(mod, ["localm/c.py"])
+
+
+def test_a_known_text_is_not_parsed_again_and_its_answer_cannot_be_changed(monkeypatch):
+    first, second = _load(), _load()
+    asked = [("imported_names", ("from . import x_known\n", "localm.pkg.m", False), {"localm.pkg", "localm.pkg.x_known"}),
+             ("imported_names", ("from . import x_known\n", "localm.pkg", True), {"localm.pkg", "localm.pkg.x_known"}),
+             ("imported_names", ("from . import x_known\n", "localm.pkg", False), {"localm", "localm.x_known"}),
+             ("named_distributions", ("NEEDS = 'x-known>=1'\n",), {"x-known"}),
+             ("route_prefixes", ("@r.get('/api/x_known')\ndef f(): pass\n",), {"/api/x_known"})]
+    for name, args, expected in asked:
+        assert getattr(first, name)(*args) == expected
+        with pytest.raises(AttributeError):
+            getattr(first, name)(*args).add("another")
+    monkeypatch.setattr(second, "ast", None)
+    for name, args, expected in asked:
+        assert getattr(second, name)(*args) == expected
+        with pytest.raises(AttributeError):
+            getattr(second, name)("another = 'x-unknown'\n", *args[1:])
+
+
+def test_a_replaced_part_of_the_script_gets_an_answer_of_its_own(monkeypatch):
+    source = "@r.get('/api/x_const')\ndef f(): pass\n@r.other('/api/x_other')\ndef g(): pass\n"
+    first, second = _load(), _load()
+    assert first.route_prefixes(source) == {"/api/x_const"}
+    monkeypatch.setattr(second, "_ROUTE_METHODS", {"other"})
+    assert second.route_prefixes(source) == {"/api/x_other"}
+    assert first.route_prefixes(source) == {"/api/x_const"}
+    literal, long = "NEEDS = 'x-part'\n", "(?:" + "z|" * 200
+    assert first.named_distributions(literal) == {"x-part"}
+    monkeypatch.setattr(second, "_NAME_LITERAL", re.compile(long + "(x))"))
+    assert second.named_distributions(literal) == {"x"}
+    monkeypatch.setattr(second, "_NAME_LITERAL", re.compile(long + "(x-p))"))
+    assert second.named_distributions(literal) == {"x-p"}
+    monkeypatch.setattr(second, "dist_key", lambda name: "replaced")
+    assert second.named_distributions(literal) == {"replaced"}
+    assert first.imported_names("import x_one\n", "own", False) == {"x_one"}
+    monkeypatch.setattr(second, "_import_statements", lambda tree: [])
+    assert second.imported_names("import x_one\n", "own", False) == set()
+
+
+def test_a_part_used_through_another_function_belongs_to_the_answer():
+    script = types.SimpleNamespace(outer=lambda text: inner(text), inner=lambda text: _LIMIT, _LIMIT=1, other=2)  # noqa: F821
+    assert _text_answers._parts(script, script.outer) == ["_LIMIT", "inner"]
+
+
+# --------------------------------------------------------------------------- #
 #  The selection rules                                                        #
 # --------------------------------------------------------------------------- #
 
@@ -159,6 +221,24 @@ def test_a_script_and_a_non_python_file_select_by_file_name(repo):
     assert _select(mod, ["scripts/tool.py"]) == {"tests/test_tool.py": ["names tool.py"]}
     assert _select(mod, ["localm/static/index.html"]) == {
         "tests/test_html.py": ["names index.html"]}
+
+
+@pytest.mark.parametrize("spelled,named", [
+    ('_load("tool")', True), ("_load('tool')", True), ('_load("tool.py")', True), ("import_module('tool')", True),
+    ('_load("a tool")', False), ('_load("tools")', False), ("_load(tool)", False), ("""_load("tool')""", False)])
+def test_a_script_loaded_by_its_name_without_the_ending_selects_its_test(repo, spelled, named):
+    mod, root = repo
+    (root / "tests" / "test_loads.py").write_text(spelled + "\n", encoding="utf-8")
+    _git(root, "add", "-A")
+    assert ("tests/test_loads.py" in _select(mod, ["scripts/tool.py"])) is named
+    assert mod.tool_change(["tests/test_loads.py"], mod.Graph()) is named
+
+
+def test_the_name_of_a_module_of_localm_alone_selects_nothing(repo):
+    mod, root = repo
+    (root / "tests" / "test_word.py").write_text('KIND = "a"\n', encoding="utf-8")
+    _git(root, "add", "-A")
+    assert "tests/test_word.py" not in _select(mod, ["localm/a.py"])
 
 
 def test_a_file_only_the_scanner_rule_selects_is_marked(repo, monkeypatch):

@@ -9,6 +9,7 @@ from .spec import CLASS_LIKE, FUN_KEYWORD, IDENT, NO_TESTS, Language, Lexer, lef
 _NOT_YET = "not known yet"
 _EMPTY = {"project_files": _NOT_YET, "version_program": _NOT_YET,
           "definition_line": "the general one is used"}
+_NO_TOOLS = {**_EMPTY, "test_tools": _NOT_YET}
 
 
 def _none_in(endings: tuple, *uses: str) -> dict:
@@ -21,7 +22,7 @@ PHP = Language(
     lexer=Lexer(line_comments=("//", "#"), squote="string", bail=re.compile(r"\?>|<<<")),
     outline=(("class", rf"^(\s*)(?:(?:abstract|final)\s+)?(?:class|interface|trait|enum)\s+({IDENT})"),
              ("function", rf"^(\s*)(?:(?:public|private|protected|static|final|abstract)\s+)*function\s+&?({IDENT})")),
-    without=_EMPTY,
+    test_tools=("phpunit",), without=_EMPTY,
 )
 
 _RUBY_FILES = (".rb", ".rake", ".gemspec")
@@ -32,7 +33,7 @@ RUBY = Language(
     grammar="ruby",
     outline=(("class", rf"^(\s*)(?:class|module)\s+({IDENT}(?:::{IDENT})*)"),
              ("function", rf"^(\s*)def\s+(?:self\.)?({IDENT}[?!=]?)")),
-    without={**_EMPTY, "lexer": _NOT_YET},
+    test_tools=("rspec",), without={**_EMPTY, "lexer": _NOT_YET},
 )
 
 SWIFT = Language(
@@ -41,20 +42,20 @@ SWIFT = Language(
     grammar="swift",
     lexer=Lexer(nested_comments=True, triple=True, bail=re.compile(r"#+\"")),
     outline=(("class", CLASS_LIKE), ("function", FUN_KEYWORD)),
-    without=_EMPTY,
+    without=_NO_TOOLS,
 )
 
 SCALA = Language(
     name="scala", shown="Scala", endings=(".scala",), partly=True,
     not_in=_none_in((".scala",), "map", "outline", "cut_off", "reminded"),
-    grammar="scala", without={**_EMPTY, "lexer": _NOT_YET, "outline": _NOT_YET},
+    grammar="scala", without={**_NO_TOOLS, "lexer": _NOT_YET, "outline": _NOT_YET},
 )
 
 LUA = Language(
     name="lua", shown="Lua", endings=(".lua",), partly=True,
     not_in=_none_in((".lua",), "syntax", "cut_off", "reminded"),
     outline=(("function", rf"^(\s*)(?:local\s+)?function\s+({IDENT}(?:[.:]{IDENT})*)"),),
-    without={**_EMPTY, "grammar": _NOT_YET, "lexer": _NOT_YET},
+    without={**_NO_TOOLS, "grammar": _NOT_YET, "lexer": _NOT_YET},
 )
 
 _SHELL_FILES = (".sh", ".bash")
@@ -63,7 +64,7 @@ SHELL = Language(
     not_in=_none_in(_SHELL_FILES, "syntax", "cut_off", "reminded"),
     outline=(("function", rf"^(\s*)function\s+({IDENT})"),
              ("function", rf"^(\s*)({IDENT})\s*\(\)\s*\{{?")),
-    without={**_EMPTY, "grammar": _NOT_YET,
+    without={**_NO_TOOLS, "grammar": _NOT_YET,
              "lexer": "the cut-off check has a scanner of its own for shell"},
 )
 

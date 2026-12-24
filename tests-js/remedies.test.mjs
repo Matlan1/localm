@@ -16,14 +16,14 @@ const LANGS = { en: {}, de: catalog("de"), es: catalog("es"), fr: catalog("fr") 
 const ALL = { owner: true, settings: true, models: true, plugins: true };
 const NONE = { owner: false, settings: false, models: false, plugins: false };
 const COMMAND = /localm (?:[a-z]+-)?(?:setup|pull|add|config|plugin|rerank|list|set|llama|embeddings)\b|pip install|(?:^|\s)--[a-z]/;
-const SAMPLE = { backend: "cuda", tag: "latest", plugin: "voice", spec: "owner/repo:file.gguf", name: "my model",
+const SAMPLE = { version: "0.3.8", backend: "cuda", tag: "latest", plugin: "voice", spec: "owner/repo:file.gguf", name: "my model",
   type: "embedding", any: "x", count: "12", key: "net_mode", rest: "Send the clip as WAV" };
 
 async function page(lang = "en", may = ALL, network_bind = false) {
   const { window } = loadApp();
   window.fetch = (url) => Promise.resolve({ ok: true, status: 200, text: async () => "",
     json: async () => LANGS[(/i18n\/(\w+)\.json/.exec(String(url)) || [])[1]] || {} });
-  await runScript(window, `window.__p = { applyLanguage, checkText, jobStatusWord, keepReason, pageText, failureText, REMEDIES, setRights, toast, showInlineError,
+  await runScript(window, `window.__p = { applyLanguage, checkText, jobStatusWord, keepReason, pageText, failureText, partsText, updateText, REMEDIES, setRights, toast, showInlineError,
     streamJob, pageInferenceError, t };`);
   if (lang !== "en") await window.__p.applyLanguage(lang);
   window.__p.setRights({ may, network_bind });
@@ -140,6 +140,75 @@ test("an error that ends the command gives its own message, without the program'
   const said = p.failureText(tail);
   assert.ok(said.startsWith(p.t("why.noneWorks")) && said.endsWith(p.t("why.noSuchBuild")), said);
   assert.ok(said.includes(`hip: ${p.t("why.notDone")}; vulkan: `) && !/LocalmError|Sorry|Reason|bug|\.[;.]/.test(said), said);
+});
+
+for (const lang of Object.keys(LANGS)) {
+  test(`${lang}: the reasons of a failed update have words, and a roll back that failed says what is left`, async () => {
+    const { __p: p } = await page(lang);
+    for (const { to, says } of p.REMEDIES.updates) {
+      for (const reason of says) {
+        const written = reason.replace(/\{(\w+)\}/g, (_w, gap) => ({ ...SAMPLE, why: "was not found", path: "D:\\a b", folder: "D:\\c d" })[gap]);
+        const said = p.updateText(`It broke${/^\W/.test(written) ? "" : ". "}${written}`);
+        assert.ok(!said.includes(written) && !/[{}]|\.\.|undefined/.test(said), `${to}: ${said}`);
+      }
+    }
+    const said = p.updateText("the rollback did not finish, so the install may be half-restored: rollback incomplete: "
+      + "the native runtime could not be restored nor put back: [WinError 5] x; the backup is kept at D:\\a b\\backup");
+    const half = [p.t("why.backHalf"), p.t("why.backNeither")].map((s) => s.replace(/\.$/, ""));
+    assert.equal(said, `${half[0]}: ${half[1]}: [WinError 5] x. ${p.t("why.backKept", { folder: "D:\\a b\\backup" })}`);
+    // The route's own sentence stands in front of the reason.
+    const route = "The rollback failed partway, so the install may be half-restored. The backup was kept for manual recovery. Details: ";
+    assert.equal(p.updateText(`${route}the rollback did not finish, so the install may be half-restored: x; the backup is kept at D:\\a b\\backup`),
+      `${half[0]}: x. ${p.t("why.backKept", { folder: "D:\\a b\\backup" })}`);
+    assert.equal(p.updateText(`${route}OSError: [Errno 28] x`), `${p.t("why.backHalfHelp")}: OSError: [Errno 28] x`);
+  });
+}
+
+const COMMAND_OF = (backend) => `localm setup-llama --backend ${backend} --force`;
+const NOTES = [
+  ["the venv does not have the dependencies localm 0.3.7 needs: av missing (wants >=12), Pillow 9.0 (wants >=10,<12) (and 3 more)",
+    "Pakete, die LocaLM 0.3.7 braucht, fehlen oder haben die falsche Version: av fehlt (nötig: >=12), Pillow 9.0 (nötig: >=10,<12), 3 weitere"],
+  ["the stable-diffusion.cpp image runtime is a-1, but localm 0.3.7 pins a-2", "stable-diffusion.cpp hat die Version a-1, zu LocaLM 0.3.7 gehört a-2."],
+  ["kept your own uv 0.1 (D:\\a b\\uv.exe); this release pins uv 0.2", "Ihr eigenes uv 0.1 wurde behalten (D:\\a b\\uv.exe). Zu diesem Release gehört uv 0.2."],
+  ["the components were not updated: close python.exe (pid 12), then start localm again",
+    "Es wurde nichts aktualisiert. Schließen Sie python.exe (pid 12) und starten Sie LocaLM dann neu."],
+  ["a note in words the page does not know", "a note in words the page does not know"],
+  ["The update to 0.3.8 failed and was undone: x. localm 0.3.7 runs.", "Die Aktualisierung auf 0.3.8 ist fehlgeschlagen, und LocaLM hat sie rückgängig gemacht: x. LocaLM 0.3.7 ist da wie vorher."],
+  ["3 file(s) that were your own are in D:\\LocaLM\\kept. What the update replaced stays in D:\\LocaLM\\old: [Errno 13] x",
+    "Eigene Dateien von Ihnen liegen jetzt in D:\\LocaLM\\kept (3). Die Dateien, die die Aktualisierung ersetzt hat, liegen noch in D:\\LocaLM\\old: [Errno 13] x"],
+];
+
+test("a Windows path or an address at the end of a sentence stays in one piece", async () => {
+  const { __p: p } = await page("de");
+  const say = { list: p.pageText, starts: p.pageText, reasons: (s) => p.failureText([s]), updates: p.updateText, parts: p.partsText };
+  let seen = 0;
+  for (const [list, swap] of Object.entries(say)) {
+    for (const { to, says } of p.REMEDIES[list]) {
+      for (const text of says) {
+        const last = /\{(any|why|rest|path|folder|name)\}$/.exec(text);
+        if (!last || !to || !p.t(to).includes(last[0]) || text.indexOf(last[0]) < last.index) continue;
+        for (const place of ["D:\\a b\\c-1", "http://127.0.0.1:8188/x"]) {
+          for (const end of ["", ": [Errno 5] y", "; next"]) {
+            const before = text.slice(0, last.index).replace(/\{(\w+)\}/g, (_w, gap) => ({ ...SAMPLE, any: "0.3.6" })[gap]);
+            const said = swap(`${/^\W/.test(text) ? "It broke" : ""}${before}${place}${end}`);
+            assert.ok(said.includes(place), `${to}: ${said}`);
+            seen += 1;
+          }
+        }
+      }
+    }
+  }
+  assert.ok(seen > 60, String(seen));
+});
+
+test("the card on the installed parts says what differs and what the last update did", async () => {
+  const { __p: p } = await page("de");
+  for (const [written, said] of NOTES) assert.equal(p.partsText(written), said);
+  const choose = p.t("remedy.runtimeBackend", { backend: "vulkan" });
+  assert.equal(p.partsText(`kept the vulkan runtime b1: this release's b2 did not work here (x). To try it again: ${COMMAND_OF("vulkan")}`),
+    `Die Engine vulkan b1 wurde behalten. Die neuere, b2, funktionierte hier nicht (x). ${choose}`);
+  const away = `kept the cuda runtime b1: no graphics card it can use is in this PC now. When the card is back: ${COMMAND_OF("cuda")}`;
+  assert.equal(p.partsText(away), p.pageText(away), "this line has its own words");
 });
 
 const SAID = [
