@@ -499,16 +499,26 @@ def unsatisfied(reqs, installed: dict) -> list:
     return out
 
 
+#: What the names of AMD's library packages begin with, one package per family of cards.
+_AMD_LIBRARIES = "rocm-sdk-libraries-"
+
+
 def other_amd_family(reqs, site: Path) -> list:
     """What :func:`unsatisfied` cannot see of AMD's PyTorch in *site*: one built for another
     family of cards than the library package among *reqs*, whose versions are the same."""
     from localm import hwdetect
-    built = hwdetect.AMD_ROCM_FAMILIES.get(hwdetect.amd_torch_built_for(site))
-    own = [r for r in map(str, reqs) if re.match("rocm-sdk-libraries-", r, re.I)]
-    folders = [f.lower() for f in (built.win_torch, built.linux_torch) if f] if built else []
-    if not built or not own or any(f"-{f}" in r.lower() for r in own for f in folders):
-        return []
-    return [f"torch for {built.series} cards"]
+    built = hwdetect.amd_torch_built_for(site)
+    wanted = [_canon(re.split(r"[=<>;\s]", str(r))[0]) for r in reqs]
+    return [f"torch for {hwdetect.AMD_ROCM_FAMILIES[built].series} cards"] if amd_libraries_left(
+        wanted, built) else []
+
+
+def amd_libraries_left(installed, built: str) -> list:
+    """The AMD library packages among the names *installed* that are not for the family *built*."""
+    from localm import hwdetect
+    fam = hwdetect.AMD_ROCM_FAMILIES.get(built)
+    own = {f"{_AMD_LIBRARIES}{f.lower()}" for f in (fam.win_torch, fam.linux_torch) if f} if fam else None
+    return [n for n in installed if own and n.startswith(_AMD_LIBRARIES) and n not in own]
 
 
 def _requirements_in(args) -> list:
@@ -2410,9 +2420,9 @@ def fetch_pytorch(future, commands, say: Callable) -> list:
     *future* (``update_mechanism.steps_packages.Future``). Returns the commands for
     the install's venv, with the torch versions they were fetched with pinned. Raises
     ``mover.Refused``, also for an install the network policy refuses, and OSError."""
-    from localm import pyinstall
+    from localm import hwdetect, pyinstall
     from localm.hwdetect import TORCH_PINS_FILE
-    from localm.update_mechanism import mover
+    from localm.update_mechanism import mover, packages
     say("Fetching the PyTorch packages...")
     ready = []
     for command in commands:
@@ -2425,6 +2435,10 @@ def fetch_pytorch(future, commands, say: Callable) -> list:
             raise mover.Refused(str(e)) from e
         future.add([future.uv, *command])
         ready.append(command)
+    if future.staged:
+        built = hwdetect.amd_torch_built_for(site_packages(future.stage) or future.stage)
+        packages.stage_leaving(future.root, future.id, amd_libraries_left(
+            dists(site_packages(future.venv) or future.venv), built))
     return ready
 
 
