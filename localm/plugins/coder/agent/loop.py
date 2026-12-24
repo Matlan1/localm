@@ -3053,7 +3053,7 @@ class _LoopMixin:
         the final answer when the run ends with the case still open (it is then
         reported as not finished), or ``""``."""
         turns_left = self._task_turns_left() and not self.plan_mode
-        hint = (self.schedules.after_answer(response, self._created_files())
+        hint = (self.schedules.after_answer(response)
                 if turns_left and getattr(self, "schedules", None) is not None
                 and not _is_question(request) else None)
         if hint:

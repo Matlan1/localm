@@ -482,7 +482,7 @@ def _write(name, text):
 def test_a_file_for_the_systems_scheduler_brings_one_hint(proj, wish, text):
     _result, agent, read = _run(proj, wish, [_write("a.bat", "echo x\n"), _write("set_up.txt", text),
                                              _write("again.txt", text), "Done."])
-    assert read.count("Call schedule_job") == 1 and read.count("Not needed then: a.bat, set_up.txt.") == 1
+    assert read.count("Call schedule_job") == 1 and "ot needed" not in read
     assert [(proj / name).read_text(encoding="utf-8") for name in ("set_up.txt", "again.txt")] == [text] * 2
 
 
@@ -520,10 +520,82 @@ def test_an_explanation_stays_one(proj, wish):
 def test_a_new_task_and_a_job_count(proj):
     schedules = Schedules()
     schedules.new_task("Run the tests every day.", ["old.txt"])
-    said = schedules.after_answer(_SENDS, ["old.txt", "b.ps1"])
-    assert "Not needed then: b.ps1." in said and schedules.after_answer(_SENDS) is None
+    assert schedules.after_answer(_SENDS) and schedules.after_answer(_SENDS) is None
     schedules.new_task("Run the tests every day.")
     schedules.set_up.append("Run the tests")
     assert schedules.after_answer(_SENDS) is None and schedules.beside_file(_PS1) is None
     schedules.new_task("Now the docs, every Friday.")
     assert schedules.after_answer(_SENDS)
+
+
+_WISH = "Every Friday at 18:00 collect the TODO comments in TODO.md."
+_SETS_UP = "Register-ScheduledTask -TaskName T -Action (New-ScheduledTaskAction -Execute collect.bat)\n"
+
+
+def _shell(command):
+    return "<tool_call>\n" + json.dumps({"name": "run_shell", "args": {"command": command}}) + "\n</tool_call>"
+
+
+def _job(task="Collect the TODO comments in TODO.md", programs=False):
+    return "<tool_call>\n" + json.dumps({"name": "schedule_job", "args": {
+        "name": "TODOs", "when": "every friday at 18:00", "task": task, "programs": programs}}) + "\n</tool_call>"
+
+
+_CREATE = _shell('schtasks /create /tn T /tr "C:\\\\shop\\\\collect.bat" /sc weekly')
+
+
+def _left(proj, replies, wish=_WISH):
+    """The files schedule_job calls not needed any more in the run of *wish*."""
+    _result, _agent_, read = _run(proj, wish, [*replies, "Done."])
+    assert "Set up and saved" in read
+    return read.partition(" Not needed any more: ")[2].partition(". Delete ")[0]
+
+
+@pytest.mark.parametrize("replies, left", [
+    ([_write("collect.bat", "echo x > TODO.md\n"), _CREATE, _job()], "collect.bat"),
+    ([_write("collect.bat", "powershell -File find.ps1\n"), _write("find.ps1", "dir\n"), _CREATE, _job()],
+     "collect.bat, find.ps1"),
+    ([_write("collect.bat", "echo x\n"), _write("set_up.ps1", _SETS_UP), _job()], "collect.bat, set_up.ps1"),
+    ([_write("set_up.ps1", _SETS_UP), _write("notes.md", "About collect.bat\n"), _write("collect.bat", "echo x\n"),
+      _job()], "set_up.ps1"),
+    ([_write("helper.py", "x = 1\n"), _write("TODO.md", "none\n"), _job()], ""),
+    ([_write("set_up.ps1", "dir\n"), _write("cron.md", _CRON), _job()], "")])
+def test_the_answer_names_the_scripts_only_the_systems_scheduler_needed(proj, replies, left):
+    assert _left(proj, replies) == left
+
+
+@pytest.mark.parametrize("before", [{"collect.bat": "echo old\n"}, {"collect.bat": "echo old\n", "set_up.ps1": "dir\n"}])
+def test_a_file_that_was_there_before_the_task_is_never_named(proj, before):
+    for name, text in before.items():
+        (proj / name).write_text(text, encoding="utf-8")
+    left = _left(proj, [_write("collect.bat", "echo new\n"), _write("set_up.ps1", _SETS_UP), _job()])
+    assert left == ("" if "set_up.ps1" in before else "set_up.ps1")
+
+
+def test_a_file_of_an_earlier_task_is_never_named(proj):
+    agent = _agent(proj, Schedules(), auto_approve=True, max_turns=6)
+    for wish, replies in (("Write collect.bat.", [_write("collect.bat", "echo x\n"), "Done."]),
+                          (_WISH, [_CREATE, _job(), "Done."])):
+        left = iter(replies)
+        with patch.object(agent, "_call_llm", side_effect=lambda *a, **k: next(left, "Done.")):  # noqa: B023
+            agent.run_task(wish)
+    read = "\n".join(str(m.get("content", "")) for m in agent._messages)
+    assert "Set up and saved" in read and "Not needed any more" not in read
+
+
+@pytest.mark.parametrize("replies, wish", [
+    ([_write("collect.bat", "echo x\n"), _CREATE, _job("Run collect.bat and check TODO.md", True)], _WISH),
+    ([_write("collect.bat", "echo x\n"), _CREATE, _job("Run the script and check TODO.md", True)], _WISH),
+    ([_write("collect.bat", "echo x\n"), _CREATE, _job()], "Write collect.bat and start it every Friday at 18:00."),
+    ([_write("collect.bat", "echo x\n"), _CREATE, _job()], "Every Friday at 18:00 start a script that collects TODOs."),
+    ([_write("collect.bat", "echo x\n"), _write("run_tests.bat", "call collect.bat\n"), _CREATE, _job()], _WISH)])
+def test_a_script_something_else_may_need_is_never_named(proj, replies, wish):
+    (proj / "run_tests.bat").write_text("pytest\n", encoding="utf-8")
+    assert _left(proj, replies, wish) == ""
+
+
+@pytest.mark.parametrize("ran", [[_CREATE, _CREATE], [_shell("powershell -File set_up.ps1")]])
+def test_nothing_is_named_once_the_systems_scheduler_may_use_it(proj, monkeypatch, ran):
+    from localm.plugins.coder.tools import TOOL_REGISTRY, ToolResult
+    monkeypatch.setattr(TOOL_REGISTRY["run_shell"], "fn", lambda cwd, command, **_kw: ToolResult.success("ran"))
+    assert _left(proj, [_write("collect.bat", "echo x\n"), _write("set_up.ps1", _SETS_UP), *ran, _job()]) == ""

@@ -16,6 +16,7 @@ from typing import Callable, Optional
 
 from localm.audit import mode_writes
 
+from .mcp_launch import _BATCH, _SCRIPTS
 from .shell_guard import _INTERPRETERS
 
 MIN_MINUTES = 15
@@ -65,6 +66,19 @@ _AGAIN = re.compile(
     r"|viernes|sábados|domingos)|diariamente|mensualmente)\b")
 _HINT = ("LocaLM does regular work itself. Call schedule_job with when, and with the whole task in "
          "words: a coder does it each time, so it needs no script. The user sees it on a card. ")
+# Words of a request or a job's task that may mean a script without naming it.
+_SOME_SCRIPT = re.compile(r"(?i)s[ck]ript|guion|program|batch|脚本")
+_READ_AT_MOST = 1_000_000
+
+
+def _names(text: str, path: str) -> bool:
+    """Whether *text* names the file *path*, with its ending."""
+    return bool(re.search(rf"(?i)(?<![\w.-]){re.escape(Path(path).name)}(?![\w-]|\.\w)", text))
+
+
+def _may_mean(text: str, path: str) -> bool:
+    """Whether *text* has the name of the file *path*, with or without its ending."""
+    return bool(re.search(rf"(?i)(?<![\w-]){re.escape(Path(path).stem)}(?![\w-])", text))
 
 
 class Refused(ValueError):
@@ -358,43 +372,83 @@ class Schedules:
         """A task with the user's words *request* begins; *created* are the files the
         session created before it. Hints for it are given once."""
         self._told = False
+        self._stopped, self._passed = "", ""
         self._request, self._before = request or "", frozenset(created)
         self._set_up_before = len(self.set_up)
 
-    def _hint(self, found, created) -> Optional[str]:
+    def _hint(self, found) -> Optional[str]:
         """The hint to use schedule_job, once for a task and never when the user named the
-        system's scheduler. *created* are the files the session created so far."""
+        system's scheduler."""
         if self._told or not found or _SCHEDULER_NAMES.search(self._request):
             return None
         self._told = True
-        made = sorted(set(created) - self._before)
-        return _HINT + (f"Not needed then: {', '.join(made)}. Delete what you wrote only for this. "
-                        if made else "")
+        return _HINT
 
     def _wished(self) -> bool:
         """Whether this task asks for something regular and has no job yet."""
         return bool(_AGAIN.search(self._request)) and len(self.set_up) == self._set_up_before
 
-    def instead_of(self, command, created=()) -> Optional[str]:
+    def instead_of(self, command) -> Optional[str]:
         """What the model reads before *command* sets something up with the system's own
         scheduler, or None. The same command given again runs the ordinary way."""
-        hint = self._hint(isinstance(command, str) and _SYSTEMS_SCHEDULER.search(command), created)
+        if not isinstance(command, str):
+            return None
+        hint = self._hint(_SYSTEMS_SCHEDULER.search(command))
+        if hint:
+            self._stopped += command + "\n"
+        else:
+            self._passed += command + "\n"
         return hint and ("Not run yet: " + hint + "Only if the user asked for the system's own "
                          "scheduler, run this command again.")
 
-    def beside_file(self, text: str, created=()) -> Optional[str]:
+    def beside_file(self, text: str) -> Optional[str]:
         """What the model reads after it wrote *text*, which sets something up with the
         system's own scheduler, into a file, or None."""
-        hint = self._hint(self._wished() and _SCHEDULING_FILE.search(text), created)
+        hint = self._hint(self._wished() and _SCHEDULING_FILE.search(text))
         return hint and ("[hint] The file is written. " + hint + "Only if the user asked for the "
                          "system's own scheduler, go on as you were.")
 
-    def after_answer(self, text: str, created=()) -> Optional[str]:
+    def after_answer(self, text: str) -> Optional[str]:
         """What the model reads after an answer that sends the user to the system's own
         scheduler, or None."""
-        hint = self._hint(self._wished() and _SCHEDULER_NAMES.search(text), created)
+        hint = self._hint(self._wished() and _SCHEDULER_NAMES.search(text))
         return hint and ("[not scheduled] Nothing is set up yet. " + hint + "Only if the user asked "
                          "for the system's own scheduler, give your answer again.")
+
+    def not_needed(self, agent) -> list[str]:
+        """The scripts this task created only for the system's own scheduler, now that a
+        job does the work: those that set something up with it and those they or a stopped
+        command start. A script that the request, a job or another file of the session names
+        is not among them, and there are none at all when that cannot be told: one of them is
+        too large or unreadable, a command that uses the scheduler ran, or a script is asked
+        for without its name."""
+        jobs = "\n".join(self.set_up)
+        if _SCHEDULER_NAMES.search(self._request) or _SOME_SCRIPT.search(
+                f"{self._request}\n{jobs}"):
+            return []
+        texts = {}
+        for file in agent.changed_files():
+            if file["exists"] and not file.get("captured"):
+                path = Path(agent.cwd) / file["path"]
+                try:
+                    if path.stat().st_size > _READ_AT_MOST:
+                        return []
+                    texts[file["path"]] = path.read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    return []
+        mine = {p for p in agent._created_files()
+                if p in texts and p not in self._before and p.lower().endswith((*_BATCH, *_SCRIPTS))}
+        found = {p for p in mine if _SCHEDULING_FILE.search(texts[p])}
+        if _SYSTEMS_SCHEDULER.search(self._passed) or any(_may_mean(self._passed, p) for p in found):
+            return []
+        found |= {p for p in mine if _names(self._stopped, p)}
+        while more := {p for p in mine - found if any(_names(texts[f], p) for f in found)}:
+            found |= more
+        while needed := {p for p in found if any(
+                _may_mean(text, p) for text in (self._request, jobs, *(t for f, t in texts.items()
+                                                                       if f not in found)))}:
+            found -= needed
+        return sorted(found)
 
     def get(self, job_id: str) -> Optional[dict]:
         """:func:`facts` of a job of this session, or None when it is gone."""

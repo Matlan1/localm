@@ -461,7 +461,6 @@ class _ExecutionMixin:
         confirm_handler: Any
         may_choose_search: bool
         schedules: Any
-        def _created_files(self) -> list[str]: ...
         _search_lock: Any
         _project_map: Any
         patch_mode: bool
@@ -1392,8 +1391,7 @@ class _ExecutionMixin:
                                    f"({refusal.rule})")
                 return result
             instead = self.schedules and self.schedules.instead_of(
-                call.args.get("command") if isinstance(call.args, dict) else None,
-                self._created_files())
+                call.args.get("command") if isinstance(call.args, dict) else None)
             if instead:
                 self._emit("tool_result", tool=call.name, ok=False,
                            summary="not run: LocaLM schedules jobs itself")
@@ -1876,7 +1874,7 @@ class _ExecutionMixin:
         self._post_tool_success(call, result, snapshots)
 
         if self.schedules and result.ok and call.name in _MUTATING_TOOLS - {"run_shell"}:
-            hint = self.schedules.beside_file(_written_text(call.args), self._created_files())
+            hint = self.schedules.beside_file(_written_text(call.args))
             if hint:
                 self._audit.notice("system_scheduler_in_file", hint)
                 result = dataclasses.replace(result, output=f"{result.output}\n\n{hint}")

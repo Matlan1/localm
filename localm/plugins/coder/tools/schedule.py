@@ -47,4 +47,8 @@ def tool_schedule_job(cwd: Path, name=None, task=None, when=None, programs=False
         said += _FILES_ONLY
     if job.schedule_kind == "cron" and job.schedule.split()[2] in ("29", "30", "31"):
         said += " In a month without that day it does not run."
+    left = schedules.not_needed(_session)
+    if left:
+        said += (f" Not needed any more: {', '.join(left)}. Delete what of it you wrote only "
+                 "for the system's own scheduler.")
     return ToolResult.success(said)
