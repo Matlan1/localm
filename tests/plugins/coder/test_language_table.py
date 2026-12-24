@@ -178,6 +178,7 @@ _OTHER_LISTS = {
     "testcalls.py _PLAIN_RUNNER": "test commands, not languages",
     "tools/shell.py _SCRIPT_BIN_SUFFIXES": "what a program installed by npm can be",
     "versioncheck.py version_note": "languages checked by release or standard",
+    "failure_report.py _JAVA_KEY": "how a stack trace names a place in the code",
 }
 
 _WORDS = re.compile(r"\.?[A-Za-z#+]+")

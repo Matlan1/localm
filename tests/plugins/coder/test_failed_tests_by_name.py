@@ -1,0 +1,247 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""What the coder says about a failed run of each test tool: which tests failed, that
+the code does not compile, or that no test ran.
+
+``tests/fixtures/coder_failing_outputs.json`` holds outputs of the real cargo 1.9x,
+Maven 3.9 with Surefire 3.5, Gradle 9, .NET 10 (English and German), Meson and Go on
+small projects. The outputs typed in this file follow the tools' sources."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+from localm.plugins.coder import testrunners
+from localm.plugins.coder.agent.execution import read_test_run
+from localm.plugins.coder.failure_report import MAX_FIX_ROUNDS, FixRounds, failing_ids, failure_report
+from localm.plugins.coder.testresults import NONE, NOT_BUILT, UNSURE, english_env, read_failed, read_tests
+from localm.plugins.coder.tools import shell
+from tests.plugins.coder.test_what_a_test_run_proves import _Project
+
+REAL = json.loads((Path(__file__).parents[2] / "fixtures" / "coder_failing_outputs.json").read_text(encoding="utf-8"))
+_CARGO = {"Cargo.toml": "[package]\nname = 'x'\n"}
+_MAVEN, _GRADLE, _NET = {"pom.xml": "<project/>"}, {"build.gradle": ""}, {"x.csproj": "<Project/>"}
+_GO = {"go.mod": "module x\n"}
+# Real output: files of the project, the command, the failed tests, a part of their text.
+_FAILED = {
+    "cargo": (_CARGO, "cargo test", {"bad"}, "always fails"),
+    "maven": (_MAVEN, "mvn test", {"ATest.bad"}, "AssertionFailedError: always fails"),
+    "gradle": (_GRADLE, "gradle test", {"ATest > bad()"}, "AssertionFailedError at ATest.java:1"),
+    "dotnet": (_NET, "dotnet test", {"ATests.Bad"}, "always fails"),
+    "german_fail": (_NET, "dotnet test", {"ATests.Bad"}, "ATests.Bad"),
+    "meson": ({}, "meson test -C build", {"x:bad"}, "exit status 1"),
+    "go": (_GO, "go test ./...", {"TestBad", "example.com/x/pkg"}, "TestBad"),
+}
+_TYPED = {
+    "cargo without output": (
+        "running 3 tests\ntest db::refused ... FAILED\ntest db::ok ... ok\ntest late - should panic ... FAILED\n\n"
+        "failures:\n\n---- late stdout ----\nnote: test did not panic as expected\n\nfailures:\n    db::refused\n    late\n\n"
+        "test result: FAILED. 1 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n",
+        {"db::refused", "late"}, "did not panic"),
+    "nextest": (
+        "    Starting 2 tests across 1 binary\n        PASS [   0.004s] (1/2) x::a good\n"
+        "        FAIL [   0.005s] (2/2) x::a bad\n  stdout ---\n\n    running 1 test\n    test bad ... FAILED\n"
+        "    always fails\n  Cancelling due to test failure\n------------\n"
+        "     Summary [   0.006s] 2 tests run: 1 passed, 1 failed, 0 skipped\n        FAIL [   0.005s] (2/2) x::a bad\n",
+        {"x::a bad"}, "always fails"),
+    "surefire 2": (
+        "[ERROR] Tests run: 2, Failures: 1, Errors: 1, Skipped: 0, Time elapsed: 0.05 s <<< FAILURE! - in ATest\n"
+        "[ERROR] bad(ATest)  Time elapsed: 0.01 s  <<< FAILURE!\njava.lang.AssertionError: no\n"
+        "[ERROR] worse(ATest)  Time elapsed: 0.01 s  <<< ERROR!\njava.lang.RuntimeException: oh\n[INFO] Results:\n",
+        {"bad(ATest)", "worse(ATest)"}, "RuntimeException: oh"),
+    "gradle, nested": (
+        "> Task :lib:test FAILED\n\nATest > Inner > adds(int) > [1] 2 FAILED\n    java.lang.AssertionError at ATest.java:9\n\n"
+        "3 tests completed, 1 failed\n", {"ATest > Inner > adds(int) > [1] 2"}, "ATest.java:9"),
+    "ctest": (
+        "    Start 1: good\n1/3 Test #1: good .............................   Passed    0.01 sec\n    Start 2: bad\n"
+        "2/3 Test #2: bad ..............................***Failed    0.02 sec\nassertion a == b failed\n"
+        "3/3 Test #3: slow .............................***Timeout   1.00 sec\n\n33% tests passed, 2 tests failed out of 3\n\n"
+        "The following tests FAILED:\n\t  2 - bad (Failed)\n\t  3 - slow (Timeout)\n", {"bad", "slow"}, "assertion a == b"),
+    "rspec": (
+        "F.\n\nFailures:\n\n  1) Sum adds\n     Failure/Error: expect(1).to eq(2)\n\n       expected: 2\n            got: 1\n"
+        "     # ./spec/a_spec.rb:3:in 'block'\n\nFinished in 0.01 seconds\n2 examples, 1 failure\n\nFailed examples:\n\n"
+        "rspec ./spec/a_spec.rb:3 # Sum adds\n", {"Sum adds"}, "expected: 2"),
+    "phpunit": (
+        "F.  2 / 2 (100%)\n\nThere was 1 failure:\n\n1) ATest::testBad\nFailed asserting that false is true.\n\n"
+        "/work/tests/ATest.php:5\n\nFAILURES!\nTests: 2, Assertions: 2, Failures: 1.\n",
+        {"ATest::testBad"}, "Failed asserting"),
+    ".NET, a long and a named case": (
+        "  Passed A.Good [1 ms]\n  Failed A.Adds(x: 1, y: 2) [< 1 ms]\n  Error Message:\n   Expected 3\n  Failed A.Slow [1 m 2 s]\n"
+        "Failed!  - Failed:     2, Passed:     1, Skipped:     0, Total:     3, Duration: 1 m - x.dll (net10.0)\n",
+        {"A.Adds(x: 1, y: 2)", "A.Slow"}, "Expected 3"),
+}
+
+
+@pytest.mark.parametrize("output, names, text", [
+    *[pytest.param(REAL[key], *row[2:], id=key) for key, row in _FAILED.items()],
+    *[pytest.param(*row, id=key) for key, row in _TYPED.items()]])
+def test_the_failed_tests_are_named(output, names, text):
+    assert failing_ids(output) == names
+    assert text in failure_report(output)
+
+
+def test_a_name_is_one_short_line_without_control_characters():
+    (name,) = failing_ids("test \x1b[31mbad\x1b[0m\x07 " + "x" * 400 + " ... FAILED\n")
+    assert name.startswith("bad ") and len(name) <= 200 and name.isprintable()
+    assert not failing_ids("test " + "y" * 600 + " ... FAILED\n")
+
+
+@pytest.mark.parametrize("key", _FAILED)
+def test_run_tests_and_the_record_know_the_failed_tests(tmp_path, monkeypatch, key):
+    files, command, names, _text = _FAILED[key]
+    project = _Project(tmp_path, monkeypatch, "a.txt", **files)
+    for args in ({"command": command}, *([{}] if files else [])):
+        result = project.run(REAL[key], code=1, **args)
+        assert not result.ok and result.why == {"code": "tests_failed", "n": len(names)}
+    (red,) = {frozenset(run.names) for run in project.tests.open_reds()}
+    assert red == names
+
+
+_BROKEN = {"cargo_broken": (_CARGO, "cargo test"), "maven_broken": (_MAVEN, "mvn test"), "go_broken": (_GO, "go test ./..."),
+           "gradle_broken": (_GRADLE, "gradle test"), "dotnet_broken": (_NET, "dotnet test"),
+           "german_broken": (_NET, "dotnet test")}
+
+
+@pytest.mark.parametrize("key", _BROKEN)
+def test_code_that_does_not_compile_is_no_failed_test(tmp_path, monkeypatch, key):
+    files, command = _BROKEN[key]
+    project = _Project(tmp_path, monkeypatch, "a.txt", **files)
+    said = "the code does not compile"
+    for args in ({}, {"command": command}):
+        result = project.run(REAL[key], code=1, **args)
+        assert not result.ok and result.tests_state == NOT_BUILT and result.why == {"code": "build_failed"}
+        assert f"{said[1:]}, no test ran" in result.output and result.shown.startswith("The code does not compile")
+        assert project.agent._last_test_run["state"] == "failed" and said in project.agent._last_test_run["detail"]
+        assert project.tests.open_reds()
+
+
+def test_a_part_that_does_not_compile_beside_a_failed_test_says_both(tmp_path, monkeypatch):
+    project = _Project(tmp_path, monkeypatch, "a.txt", **_GO)
+    both = "FAIL\texample.com/x/a [build failed]\n--- FAIL: TestBad (0.00s)\nFAIL\nFAIL\texample.com/x/b\t0.01s\nFAIL\n"
+    for args in ({}, {"command": "go test ./..."}):
+        result = project.run(both, code=1, **args)
+        assert "part of the code does not compile, its tests did not run" in result.output
+        assert "a part of the code does not compile" in read_test_run(
+            "run_shell" if args else "run_tests", args.get("command", ""), result)["detail"]
+    assert "TestBad" in failing_ids(both)
+
+
+@pytest.mark.parametrize("command, output", [
+    ("pytest", "error: could not compile `x`\nFAILED tests/test_a.py::test_x - assert 1\n1 failed in 0.1s\n"),
+    ("cargo test", "running 1 test\nerror: could not compile `ui`\ntest ui ... FAILED\n\ntest result: FAILED. 0 passed; 1 failed; "
+                   "0 ignored; 0 measured; 0 filtered out; finished in 0.1s\n"),
+    ("cargo test", "running 1 test\ntest compile_fails ... FAILED\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored\n"),
+    ("go test ./...", "--- FAIL: TestA (0.00s)\n    a_test.go:3: got [build failed]\nFAIL\nFAIL\tx\t0.1s\n")])
+def test_words_about_a_build_in_a_failed_test_are_no_build_error(command, output):
+    assert read_failed(command, output) == ("", "")
+
+
+@pytest.mark.parametrize("key, files, args", [
+    ("maven_typo", _MAVEN, "-Dtest=Typo"), ("gradle_typo", _GRADLE, "--tests Typo")])
+def test_a_filter_that_matches_nothing_is_no_failed_test(tmp_path, monkeypatch, key, files, args):
+    project = _Project(tmp_path, monkeypatch, "a.txt", **files)
+    program = "mvn" if files is _MAVEN else "gradle"
+    for call in ({"extra_args": args}, {"command": f"{program} test {args}"}):
+        result = project.run(REAL[key], code=1, **call)
+        assert not result.ok and result.tests_state == NONE and "No test ran: no test matches" in result.output
+    assert not project.tests.open_reds()
+
+
+@pytest.mark.parametrize("file, files, args, output", [
+    ("test_a.py", {}, {"path": "test_a.py"}, "==== 3 skipped in 0.01s ====\n"), ("test_a.py", {}, {}, "==== 3 skipped in 0.01s ====\n"),
+    ("a.c", {"Makefile": "test:\n\tpytest\n"}, {}, "==== 3 skipped in 0.01s ====\n"),
+    ("test_a.py", {}, {"command": "python -m unittest"}, "\nRan 2 tests in 0.0s\n\nOK (skipped=2)\n")])
+def test_a_run_with_every_test_skipped_ran_no_test(tmp_path, monkeypatch, file, files, args, output):
+    project = _Project(tmp_path, monkeypatch, file, **files)
+    result = project.run(output, **args)
+    assert result.ok and result.tests_state == NONE and not result.tests_ran
+    assert "every test was skipped" in result.output and "Nothing matched" not in result.output
+    assert "every test was skipped" in str(project.agent._tests_not_begun) and not project.proven()
+
+
+_STUB = '{"scripts": {"test": "echo \\"Error: no test specified\\" && exit 1"}}'
+
+
+@pytest.mark.parametrize("text", [_STUB, "[]", '{"scripts": []}'])
+def test_the_test_script_npm_init_writes_is_not_run(tmp_path, monkeypatch, text):
+    monkeypatch.setattr(shell, "resolve_tool", lambda name, project=None: f"/bin/{name}")
+    monkeypatch.setattr(shell, "run_subprocess", lambda *a, **k: pytest.fail("a program was started"))
+    (tmp_path / "package.json").write_text(text)
+    result = shell.tool_run_tests(tmp_path, runner="npm")
+    assert result.ok and result.tests_state == NONE and "package.json has no test script yet" in result.output
+
+
+@pytest.mark.parametrize("code", [0, 1])
+def test_the_text_of_npms_placeholder_is_no_test(tmp_path, monkeypatch, code):
+    project = _Project(tmp_path, monkeypatch, "a.js", **{"package.json": _STUB})
+    result = project.run("\n> a@1.0.0 test\n> echo\n\nError: no test specified\n", code=code, command="npm test")
+    assert result.tests_state == NONE and not project.proven() and not project.tests.open_reds()
+
+
+def test_a_german_dotnet_never_gives_a_wrong_answer():
+    assert read_tests("dotnet", REAL["german_ok"])[0] == "ran"
+    assert read_tests("dotnet", REAL["german_none"])[0] == UNSURE
+    without_xunit = "\n".join(ln for ln in REAL["german_fail"].split("\n") if "[FAIL]" not in ln)
+    assert failing_ids(without_xunit) == frozenset()
+    passed = "  Bestanden ATests.Good [1 ms]\n" + without_xunit
+    assert failing_ids(passed) == frozenset()
+
+
+@pytest.mark.parametrize("command, english", [
+    ("dotnet test", True), ("make test", True), (["npm", "test"], True), ("cargo test", False), ("ls", False)])
+def test_dotnet_is_asked_for_english_also_behind_another_program(command, english):
+    env = english_env(command, {"A": "1"})
+    assert env["A"] == "1" and (env.get("DOTNET_CLI_UI_LANGUAGE") == "en") is english
+
+
+def _build_folder(root, types: str, **files) -> Path:
+    build = root / "build"
+    for name, age in files.items():
+        file = build / name.replace("__", "/")
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text("")
+        os.utime(file, (1_700_000_000 - age, 1_700_000_000 - age))
+    build.mkdir(exist_ok=True)
+    kinds = f"CMAKE_CONFIGURATION_TYPES:STRING={types}\n" if types else "CMAKE_BUILD_TYPE:STRING=\n"
+    (build / "CMakeCache.txt").write_text(f"CMAKE_HOME_DIRECTORY:INTERNAL={root.as_posix()}\n{kinds}")
+    return build
+
+
+_ALL = "Debug;Release;MinSizeRel"
+
+
+@pytest.mark.parametrize("types, files, extra, kind", [
+    (_ALL, {}, "", "Debug"), ("Fast;Small", {}, "", "Fast"), ("", {"app__Release__a": 1}, "", None),
+    (_ALL, {"Release__a.exe": 5}, "", "Release"), (_ALL, {"Debug__a.exe": 9, "a.dir__Release__a.obj": 5}, "", "Release"),
+    (_ALL, {"Debug__a.exe": 1, "Release__a.exe": 5}, "", "Debug"), (_ALL, {"Debug__a.exe": 1}, "-C Release", "Release"),
+    (_ALL, {}, "-R good --build-config MinSizeRel", "MinSizeRel")])
+def test_cmake_builds_and_tests_one_build_type(tmp_path, monkeypatch, types, files, extra, kind):
+    monkeypatch.setattr(testrunners, "_which", lambda name, cwd: f"/bin/{name}")
+    (tmp_path / "CMakeLists.txt").write_text("project(x C)\n")
+    _build_folder(tmp_path, types, **files)
+    plan = testrunners.with_build_type(testrunners.build_plan("cmake", tmp_path), extra)
+    (_, build), (_, test) = plan.steps
+    assert build == ("/bin/cmake", "--build", "build", *(("--config", kind) if kind else ()))
+    ran = [*test, *extra.split()]
+    asked = [ran[i + 1] for i, word in enumerate(ran) if word in ("-C", "--build-config")]
+    assert asked[-1:] == ([kind] if kind else [])
+    assert (f"Build type: {kind}." in plan.note) is bool(kind)
+
+
+def test_a_module_of_rust_is_no_file(tmp_path, monkeypatch):
+    project = _Project(tmp_path, monkeypatch, "a.rs", **_CARGO)
+    project.run(_TYPED["cargo without output"][0], code=101)
+    (red,) = project.tests.open_reds()
+    assert red.names == {"db::refused", "late"} and "db" not in red.failing
+
+
+def test_two_tests_that_fail_in_turn_end_the_fix_rounds():
+    rounds, asked = FixRounds(), 0
+    outputs = [f"test {name} ... FAILED\ntest result: FAILED. 1 passed; 1 failed\n" for name in ("a::one", "b::two")]
+    while rounds.ask_again(failing_ids(outputs[asked % 2])):
+        asked += 1
+        assert asked <= MAX_FIX_ROUNDS
+    assert asked == MAX_FIX_ROUNDS == 8

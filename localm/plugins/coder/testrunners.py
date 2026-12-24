@@ -19,7 +19,7 @@ import json
 import os
 import re
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Optional, Union
 
@@ -172,6 +172,31 @@ def configured_cmake_dirs(cwd: Path) -> list[Path]:
     return [p for p in candidates if _configured(p, cwd)]
 
 
+def _build_type(build: Path) -> Optional[str]:
+    """The build type (Debug, Release ...) to use in the CMake folder *build*, None
+    when it holds one only: the one built last, else Debug, else the first."""
+    try:
+        cache = (build / "CMakeCache.txt").read_text(encoding="utf-8", errors="replace")
+        found = re.search(r"^CMAKE_CONFIGURATION_TYPES:\w+=(.+)$", cache, re.M)
+        types = [name for name in found.group(1).strip().split(";") if name] if found else []
+        built = {max(file.stat().st_mtime for file in files): name for name in types
+                 if (files := [*build.glob(f"{name}/*"), *build.glob(f"*/{name}/*")])}
+    except OSError:
+        return None
+    return built[max(built)] if built else "Debug" if "Debug" in types else types[0] if types else None
+
+
+def with_build_type(plan: TestPlan, extra_args: str) -> TestPlan:
+    """*plan* with the build type that *extra_args* name for ctest (``-C Release``)
+    in its build step too."""
+    named = re.search(r"(?:^|\s)(?:-C|--build-config)[ =]?(\S+)", extra_args or "")
+    if plan.runner != "ctest" or not named:
+        return plan
+    return replace(plan, steps=tuple(
+        (label, (*argv[:3], "--config", named.group(1)) if label == "build" and "--preset" not in argv else argv)
+        for label, argv in plan.steps), note=re.sub(r" Build type: \w+\.", f" Build type: {named.group(1)}.", plan.note))
+
+
 def _binary_dir(cwd: Path, name: str, configures: list) -> Optional[Path]:
     """The ``binaryDir`` of the configure preset *name* (looked up through its
     ``inherits``), with ``${sourceDir}``, ``${sourceParentDir}``,
@@ -248,8 +273,9 @@ def _cmake_plan(cwd: Path, ctx: Optional[LanguageContext], subdir: str = "") -> 
                     "The project's CMake presets do not say where the build folder is, so "
                     f"the tests of {subdir}/ cannot be picked by folder. Run run_tests "
                     "without a path and pick tests with extra_args=\"-R <regex>\".")
+            kind = _build_type(binary)
             steps.append(("test", (ctest, "--test-dir", str(binary / subdir),
-                                   "--output-on-failure")))
+                                   "--output-on-failure", *(("-C", kind) if kind else ()))))
         else:
             steps.append(("test", (ctest, "--preset", test, "--output-on-failure")))
         return TestPlan("ctest", tuple(steps),
@@ -262,9 +288,12 @@ def _cmake_plan(cwd: Path, ctx: Optional[LanguageContext], subdir: str = "") -> 
     if dirs:
         rel = dirs[0].relative_to(cwd).as_posix()
         test_dir = f"{rel}/{subdir}" if subdir else rel
-        return TestPlan("ctest", (("build", (cmake, "--build", rel)),
-                                  ("test", (ctest, "--test-dir", test_dir, "--output-on-failure"))),
-                        note=f"Built and tested the existing build folder {rel}/." + only)
+        kind = _build_type(dirs[0])
+        return TestPlan("ctest", (("build", (cmake, "--build", rel, *(("--config", kind) if kind else ()))),
+                                  ("test", (ctest, "--test-dir", test_dir, "--output-on-failure",
+                                            *(("-C", kind) if kind else ())))),
+                        note=f"Built and tested the existing build folder {rel}/."
+                             + (f" Build type: {kind}." if kind else "") + only)
     if (cwd / "build").exists():
         raise NotRunnable(
             "build/ exists but is not a CMake build folder of this project (no "
@@ -276,9 +305,11 @@ def _cmake_plan(cwd: Path, ctx: Optional[LanguageContext], subdir: str = "") -> 
         if tool is not None:
             configure_cmd.append(f"-D{var}={tool.path}")
     test_dir = f"build/{subdir}" if subdir else "build"
+    # Visual Studio, CMake's default on Windows, needs a build type; other tools ignore it.
+    kinds = (("--config", "Debug"), ("-C", "Debug")) if sys.platform == "win32" else ((), ())
     return TestPlan("ctest", (("configure", tuple(configure_cmd)),
-                              ("build", (cmake, "--build", "build")),
-                              ("test", (ctest, "--test-dir", test_dir, "--output-on-failure"))),
+                              ("build", (cmake, "--build", "build", *kinds[0])),
+                              ("test", (ctest, "--test-dir", test_dir, "--output-on-failure", *kinds[1]))),
                     note="Configured the project into build/ (cmake -S . -B build)." + only,
                     fresh=True)
 

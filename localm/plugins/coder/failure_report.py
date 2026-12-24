@@ -2,9 +2,9 @@
 """The failing tests of one test run, each with its own failure section.
 
 :func:`failure_report` reads the output of a pytest, unittest, node:test (spec and TAP),
-jest, vitest or mocha run and returns the runner's summary line followed by every
-failing test with its assertion and traceback, within one character budget that
-is shared out fairly between the failing tests. Output it cannot split into
+jest, vitest or mocha run, or of a tool in ``_TOOLS``, and returns the runner's summary
+line followed by every failing test with its assertion and traceback, within one
+character budget that is shared out fairly between the failing tests. Output it cannot split into
 tests is cut in the middle, so both its start and its end stay.
 """
 
@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import re
 import time
+from typing import NamedTuple, Optional
 
 TOTAL_BUDGET = 14000
 MIN_PER_TEST = 500
@@ -74,6 +75,63 @@ def _cut_middle(text: str, limit: int) -> str:
         return text[:head_room] + mark + text[-tail_room:]
     return "\n".join(head) + mark + "\n".join(reversed(tail))
 
+
+
+
+class _Tool(NamedTuple):
+    """How one test tool prints its failing tests: the *item* line that names one,
+    whose section goes on to the next such line or a line that matches *end*, its
+    *total* line, the lines of a section that carry the failure (*key*) and, where
+    items look like other text, the line *after* which they stand."""
+    item: re.Pattern
+    end: re.Pattern
+    total: re.Pattern
+    key: re.Pattern
+    after: Optional[re.Pattern] = None
+
+
+_MAVEN_END = re.compile(r"^\[(?:INFO|ERROR|WARNING)\]")
+_JAVA_KEY = re.compile(r"Error|Exception|expected|\bat .+\.(?:java|kt|kts|groovy):\d+")
+_TOOLS = (
+    # cargo test: every failing test, then the output of those that printed something
+    _Tool(re.compile(r"^(?:test (\S.*?)(?: - should panic)? \.\.\. FAILED|---- (\S.*) stdout ----)$"),
+          re.compile(r"^(?:test |failures:$)"), re.compile(r"^test result: FAILED\..*"),
+          re.compile(r"panicked at|^\s*(?:left|right):|Error|assertion")),
+    # cargo nextest
+    _Tool(re.compile(r"^ +(?:FAIL|TIMEOUT|ABORT|LEAK-FAIL|SIG\w+) \[[^\]]*\] +(?:\([ \d]+/\d+\) +)?(\S.*)$"),
+          re.compile(r"^ +(?:PASS|Summary|Cancel\w*) |^-{4,}"), re.compile(r"^ +Summary \[.*"),
+          re.compile(r"panicked at|^\s*(?:left|right):|Error|assertion")),
+    # Maven, Surefire 3 and 2
+    _Tool(re.compile(r"^\[ERROR\] (?!Tests run:)(\S.*?)(?: --|  ) *Time elapsed: .*<<< (?:FAILURE|ERROR)!"),
+          _MAVEN_END, re.compile(r"^\[ERROR\] (Tests run: \d+, .*\d)$"), _JAVA_KEY),
+    # Gradle
+    _Tool(re.compile(r"^(?!> )(?=.* > )(\S.*\S) FAILED$"), re.compile(r"^(?:$|\S)"),
+          re.compile(r"^\d+ tests? completed, .*"), _JAVA_KEY),
+    # .NET with VSTest; the line of xUnit is the same in every language
+    _Tool(re.compile(r"^(?:  Failed (\S.*) \[(?:< )?[\d.,]+ (?:ms|s|m|h)\b.*\]|\[xUnit\.net [\d:.]+\] +(\S.*) \[FAIL\])$"),
+          re.compile(r"^  (?:Passed|Skipped) \S|^\S+!\s+[-:] "), re.compile(r"^\S+!\s+[-:] .*"),
+          re.compile(r"Error|Exception|Expected|Actual|\.(?:cs|fs|vb):line \d+")),
+    # CTest
+    _Tool(re.compile(r"^ *\d+/\d+ Test +#\d+: (\S.*?) \.* *\*\*\*(?!Skipped|Not Run \(Disabled\))"),
+          re.compile(r"^ *(?:\d+/\d+ Test |Start +\d+: |\d+% tests passed)"),
+          re.compile(r"^\d+% tests passed, .*"), re.compile(r"(?i)error|fail|assert|expected")),
+    # Meson
+    _Tool(re.compile(r"^ *\d+/\d+ (\S.*?) +(?:FAIL|ERROR|TIMEOUT|INTERRUPT|UNEXPECTEDPASS) +[\d.]+s"),
+          re.compile(r"^ *\d+/\d+ |^(?:Ok|Summary of Failures):"), re.compile(r"^Fail: +\d+"),
+          re.compile(r"(?i)error|fail|assert|expected")),
+    # RSpec
+    _Tool(re.compile(r"^  \d+\) (\S.*)$"), re.compile(r"^(?:Finished in |Failed examples:)"),
+          re.compile(r"^\d+ examples?, .*"), re.compile(r"Failure/Error|expected|got:|Error|# \./"),
+          re.compile(r"^Failures:$")),
+    # PHPUnit
+    _Tool(re.compile(r"^\d+\) (\S+::\S.*)$"), re.compile(r"^(?:--|FAILURES!|ERRORS!)$"),
+          re.compile(r"^Tests: \d+, .*"), re.compile(r"Failed asserting|Error|Exception|\.php:\d+"),
+          re.compile(r"^There (?:was|were) \d+ (?:failure|error)s?:$")),
+)
+_ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]+")
+_NAME_MAX = 200
+_LINE_MAX = 500
 
 _JS_NOISE = re.compile(r"node:internal/|node_modules[/\\]")
 
@@ -247,11 +305,50 @@ def _parse_mocha(lines: list[str]) -> _Parsed:
     return _Parsed(summary, sections, [n for n, _ in sections], _JS_KEY)
 
 
+def _parse_tool(lines: list[str], tool: _Tool) -> _Parsed:
+    first = 0 if tool.after is None else next(
+        (i + 1 for i, ln in enumerate(lines) if tool.after.match(ln)), len(lines))
+    found: list[tuple[str, list[str]]] = []
+    inside = False
+    for ln in lines[first:]:
+        if item := tool.item.match(ln[:_LINE_MAX]):
+            found.append((item.group(item.lastindex or 0), [ln]))
+        elif inside and not tool.end.match(ln):
+            found[-1][1].append(ln)
+        else:
+            item = None
+        inside = bool(item) or inside and not tool.end.match(ln)
+    sections: dict[str, str] = {}
+    for name, body in found:
+        sections[name] = max(sections.get(name, ""), "\n".join(body).rstrip(), key=len)
+    total = next((m.group(m.lastindex or 0) for m in map(tool.total.match, reversed(lines)) if m), "")
+    return _Parsed(total, list(sections.items()), list(sections), tool.key)
+
+
+def _name(name: str) -> str:
+    """The *name* of a test in one line without control characters, at most
+    ``_NAME_MAX`` characters."""
+    return _CONTROL.sub(" ", name).strip()[:_NAME_MAX]
+
+
 def _parse(text: str) -> _Parsed:
-    lines = text.splitlines()
+    parsed = _parse_raw(_ANSI.sub("", text).splitlines())
+    parsed.sections = [(_name(name), body) for name, body in parsed.sections]
+    parsed.names = [_name(name) for name in parsed.names]
+    return parsed
+
+
+def _parse_raw(lines: list[str]) -> _Parsed:
     for parser in (_parse_pytest, _parse_unittest, _parse_spec, _parse_tap, _parse_jest,
                    _parse_vitest, _parse_mocha):
         parsed = parser(lines)
+        if parsed.sections:
+            return parsed
+    text = "\n".join(ln[:_LINE_MAX] for ln in lines)
+    for tool in _TOOLS:
+        if not re.search(tool.item.pattern, text, re.MULTILINE):
+            continue
+        parsed = _parse_tool(lines, tool)
         if parsed.sections:
             return parsed
     return _parse_pytest(lines)
