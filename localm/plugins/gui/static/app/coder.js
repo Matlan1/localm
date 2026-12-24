@@ -1473,8 +1473,10 @@ async function _streamSessionLoop(s, replay, ctl) {
  * several sessions are open. Up to MAX_LIVE_STREAMS sessions keep a stream;
  * beyond that, the session on screen and the busy ones (or those waiting for
  * an approval) hold the streams and the rest are parked, then re-read in full
- * from the server (replay) when one of them is shown or becomes busy. */
+ * from the server (replay) when one of them is shown or becomes busy. A Run now
+ * on a job's card holds a connection until the run ends, and takes one of them. */
 const MAX_LIVE_STREAMS = 3;
+let runsAwaited = 0;
 let _deferRebalance = false;
 const STREAM_TICK_MS = 4000;
 let _streamTick = null;
@@ -1508,13 +1510,14 @@ function _resetSessionView(s) {
 
 export function rebalanceStreams() {
   const all = [...coder.sessions.values()].filter((s) => !s.closed);
+  const budget = MAX_LIVE_STREAMS - (runsAwaited ? 1 : 0);
   let keep;
-  if (all.length <= MAX_LIVE_STREAMS) {
+  if (all.length <= budget) {
     keep = new Set(all);
   } else {
     keep = new Set(all.filter((s) => _streamRank(s) < 2)
       .sort((a, b) => _streamRank(a) - _streamRank(b))
-      .slice(0, MAX_LIVE_STREAMS));
+      .slice(0, budget));
   }
   for (const s of all) {
     if (keep.has(s)) {
@@ -3789,6 +3792,7 @@ export function buildScheduleCard(s, ev) {
   let job = null;
   let busy = false;
   let started = false;
+  let again = null;
   const ask = async (method, body, to = url) => {
     const r = await fetch(to, { method, headers: authHeaders(),
                                  body: body && JSON.stringify(body) });
@@ -3826,7 +3830,9 @@ export function buildScheduleCard(s, ev) {
       state.textContent = t("coder.schedule.off")
         + (job.stored ? "" : " " + t("coder.schedule.unsaved"));
     }
+    clearTimeout(again);
     if (job.running !== null) {
+      again = setTimeout(() => card.isConnected && read(), 5000);
       const time = job.running < 60 ? `${job.running} s` : `${Math.floor(job.running / 60)} min`;
       state.append(" ", el("span", "job-state st-running", t("jobs.running", { time })));
     }
@@ -3873,6 +3879,8 @@ export function buildScheduleCard(s, ev) {
   const runNow = async () => {
     started = true;
     draw();
+    runsAwaited += 1;
+    rebalanceStreams();
     const shown = setTimeout(read, 500);
     let failed = "";
     try {
@@ -3890,6 +3898,8 @@ export function buildScheduleCard(s, ev) {
     }
     clearTimeout(shown);
     started = false;
+    runsAwaited -= 1;
+    rebalanceStreams();
     if (failed) toast(failed, true);
     await read();
   };

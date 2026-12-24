@@ -159,6 +159,19 @@ for (const [name, status, body, said] of [
   });
 }
 
+test("a card that shows a run reads again until it has ended", async () => {
+  let answer = { ...ON, running: 3 };
+  const { window, card, calls } = await cardFor(() => answer);
+  assert.match(seen(card, ".sched-state"), /running, 3 s$/);
+  const before = calls.length;
+  answer = { ...ON, ran_at: 5 };
+  await new Promise((r) => setTimeout(r, 5200));
+  assert.equal(calls.length, before + 1);
+  assert.match(seen(card, ".sched-state"), /^On\. Next run/);
+  card.remove();
+  window.close();
+});
+
 test("a change that fails is said and leaves the card as it was", async () => {
   const { card } = await cardFor((method) => (
     method === "POST" ? { status: 500, detail: "disk full" } : JOB));
