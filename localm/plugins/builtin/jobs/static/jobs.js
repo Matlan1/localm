@@ -431,7 +431,8 @@ export function register(ctx) {
     // Shortly after, the list shows the run with its Stop button.
     const shown = setTimeout(refresh, 500);
     try {
-      const res = await api(`/${encodeURIComponent(job.id)}/run`, { method: "POST" });
+      const start = () => api(`/${encodeURIComponent(job.id)}/run`, { method: "POST" });
+      const res = await (window.awaitRun ? window.awaitRun(start) : start());
       if (res && res.status === "stopped") {
         stopAsked.delete(job.id);
         toast(tr("jobs.stoppedToast", { name: job.name }));

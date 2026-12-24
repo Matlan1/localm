@@ -203,6 +203,22 @@ test("Run now issues a POST to /api/jobs/<id>/run", async () => {
   assert.ok(ran, "clicking Run now POSTs to /api/jobs/<id>/run");
 });
 
+test("Run now has the main page keep a connection free until the run ends", async () => {
+  const { win, calls } = makeEnv();
+  const ran = () => calls.some((c) => c.method === "POST" && c.url.endsWith("/run"));
+  const seen = [];
+  win.awaitRun = async (start) => { seen.push(ran()); const got = await start(); seen.push(ran()); return got; };
+  const mod = await importJobs();
+  const said = [];
+  await mod.register({ toast: (m) => said.push(m), authHeaders: () => ({}) });
+  win.onViewShown("jobs");
+  await settle();
+  win.document.querySelector(`#view-jobs [data-action="run"][data-id="${JOB.id}"]`).click();
+  await settle();
+  assert.deepEqual(seen, [false, true], "the run starts inside it");
+  assert.equal(said.length, 1, "its answer still arrives");
+});
+
 test("the Model field is a dropdown populated from /api/models", async () => {
   const { win, calls } = makeEnv();
   const mod = await importJobs();

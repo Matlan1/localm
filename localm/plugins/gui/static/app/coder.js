@@ -1726,7 +1726,7 @@ async function _streamSessionLoop(s, replay, ctl) {
  * beyond that, the session on screen and the busy ones (or those waiting for
  * an approval) hold the streams and the rest are parked, then re-read in full
  * from the server (replay) when one of them is shown or becomes busy. A Run now
- * on a job's card holds a connection until the run ends, and takes one of them. */
+ * of a job holds a connection until the run ends, and takes one of them. */
 const MAX_LIVE_STREAMS = 3;
 let runsAwaited = 0;
 let _deferRebalance = false;
@@ -1789,6 +1789,19 @@ export function rebalanceStreams() {
     } else if (s.streamCtl) {
       _closeStream(s);
     }
+  }
+}
+
+/** What `start` answers: the request that starts a job, which ends with the job's run.
+ *  Until then it takes the place of one session's stream. */
+export async function awaitRun(start) {
+  runsAwaited += 1;
+  rebalanceStreams();
+  try {
+    return await start();
+  } finally {
+    runsAwaited -= 1;
+    rebalanceStreams();
   }
 }
 
@@ -4141,12 +4154,11 @@ export function buildScheduleCard(s, ev) {
   const runNow = async () => {
     started = true;
     draw();
-    runsAwaited += 1;
-    rebalanceStreams();
     const shown = setTimeout(read, 500);
     let failed = "";
     try {
-      const run = await ask("POST", undefined, `/api/jobs/${encodeURIComponent(ev.job_id)}/run`);
+      const run = await awaitRun(() =>
+        ask("POST", undefined, `/api/jobs/${encodeURIComponent(ev.job_id)}/run`));
       if (run.status === "error") {
         failed = t("jobs.jobFailed", { name: job.name, error: run.error || t("jobs.statusError") });
       } else if (run.status === "tests fail") {
@@ -4160,8 +4172,6 @@ export function buildScheduleCard(s, ev) {
     }
     clearTimeout(shown);
     started = false;
-    runsAwaited -= 1;
-    rebalanceStreams();
     if (failed) toast(failed, true);
     await read();
   };
