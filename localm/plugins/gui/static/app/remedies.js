@@ -14,7 +14,7 @@ import { hasKey, t } from "./i18n.js";
  *  "" when the rest of the message already says it; `may` is the right the sentence
  *  needs (see setRights); `key` is a setting and `group` its place in Settings.
  *  A gap in braces takes only what GAPS allows, a space any run of white space.
- *  Longer endings stand before the ones they contain. The object is plain JSON. */
+ *  The object is plain JSON. */
 export const REMEDIES = {
   "gaps": {
     "backend": "(?:amd-rocm|vulkan|cuda|hip|sycl|metal|cpu|auto)",
@@ -22,11 +22,11 @@ export const REMEDIES = {
     "plugin": "[a-z][a-z0-9_-]*",
     "spec": "[\\w.-]+/[\\w./@:-]*\\w",
     "name": "[^'\\n]{1,200}",
-    "type": "(?:<type>|[a-z][a-z-]+)",
+    "type": "[a-z][a-z-]+",
     "any": "[^\\n]{1,300}?",
     "count": "\\d+",
     "key": "[a-z][a-z0-9_]*",
-    "rest": "[^\\n]{1,200}?"
+    "rest": "[^\\n]{1,300}?"
   },
   "list": [
     { "to": "remedy.runtimeChoose", "may": "settings", "says": [
@@ -64,6 +64,7 @@ export const REMEDIES = {
       "Install it with pip install \"localm[{plugin}]\" then download the browser it drives with: localm setup-browser",
       "Install it with: pip install \"localm[{plugin}]\" (then restart the server)",
       "Install it with: pip install \"localm[{plugin}]\" (or: pip install pypdf)",
+      "Install it with: pip install \"localm[{plugin}]\" (worker import failed: {rest})",
       "Install it with: pip install \"localm[{plugin}]\"",
       "Install it with 'uv pip install \"localm[{plugin}]\"' (the installers include it)",
       "Install the plugin's dependencies with: localm plugin install-deps {plugin}",
@@ -73,7 +74,6 @@ export const REMEDIES = {
       "Download the recommended one ({any}) with 'localm pull {spec} --type diffusion-unet --sha256 {any}'",
       "download it with 'localm pull {spec} --type {any}'",
       "Download it with 'localm pull {spec}{any}'",
-      "Add a Qwen3-TTS GGUF with its mmproj (for example 'localm pull {spec}')",
       "Pull a GGUF model whose projector has an audio encoder, for example `localm pull {spec}`",
       "Pull one, for example 'localm pull {spec}'",
       "Or pull a model that hears audio, for example 'localm pull {spec}', and this route will use it"] },
@@ -89,8 +89,9 @@ export const REMEDIES = {
       ", or if it is one, register it with 'localm add <path>' and run 'localm set-type <name> embedding' first"] },
     { "to": "remedy.setType", "may": "models", "says": [
       ", or if it is one, run 'localm set-type {name} {type}' first",
-      "To chat with it anyway, run 'localm set-type {name} {type}'",
-      "Set its type with 'localm set-type {name} {type}'"] },
+      "To chat with it anyway, run 'localm set-type {name} {type}'"] },
+    { "to": "remedy.setRole", "may": "models", "says": [
+      "Set its type with 'localm set-type {name} <type>'"] },
     { "to": "remedy.downloadEmbedding", "may": "settings", "says": [
       "Run 'localm setup-embeddings' (or set net_mode=allow) to enable semantic search",
       " - run 'localm setup-embeddings' and re-sync again to close it",
@@ -108,8 +109,8 @@ export const REMEDIES = {
     { "to": "remedy.setting", "key": "civitai_api_key", "group": "model", "may": "owner", "says": [
       "Set one with `localm config civitai_api_key <key>`"] },
     { "to": "remedy.setting", "key": "web_search_services", "group": "server", "may": "owner", "says": [
-      "The owner can switch them on: localm config web_search_services no-account"] },
-    { "to": "remedy.setting", "key": "voice_stt_model", "group": "media", "may": "settings", "says": [
+      "The owner can switch them on: localm config web_search_services no-account ({rest})"] },
+    { "to": "remedy.setting", "key": "voice_stt_model", "group": "plugins", "may": "settings", "says": [
       ", or set a different model: localm config voice_stt_model tiny",
       ", or use a smaller model (localm config voice_stt_model tiny)"] },
     { "to": "remedy.setting", "key": "comfy_workdir", "group": "media", "may": "owner", "says": [
@@ -121,9 +122,9 @@ export const REMEDIES = {
     { "to": "remedy.setting", "key": "hf_trust_remote_code", "group": "model", "may": "owner", "says": [
       "If you trust the source of this model, turn on 'Allow model-bundled custom code' in Settings > Model, or run: localm config hf_trust_remote_code true"] },
     { "to": "models.bundledCodeNote", "says": [
-      "This model ships its own code, which did not run because 'Allow model-bundled custom code' is off; localm used transformers' own support for it instead. That may be why this failed. If you trust the model's source, try turning that setting on (Settings > Model, or `localm config hf_trust_remote_code true`)."] },
+      "This model ships its own code, which did not run because 'Allow model-bundled custom code' is off; localm used transformers' own support for it instead. That may be why this failed. If you trust the model's source, try turning that setting on (Settings > Model, or `localm config hf_trust_remote_code true`)"] },
     { "to": "models.bundledCodeAlwaysNote", "says": [
-      "This model ships its own code, which localm does not run for this kind of model; it uses localm's or transformers' own support for it instead. That may be why this failed."] },
+      "This model ships its own code, which localm does not run for this kind of model; it uses localm's or transformers' own support for it instead. That may be why this failed"] },
     { "to": "", "says": [
       ", or localm config keep_diagnostics true",
       " Or run: localm config hf_token <token>",
@@ -154,9 +155,10 @@ export function setRights(data) {
 }
 
 /** The pattern of the ending *says*: a gap becomes a named group (a gap used twice is
- *  named once), white space any run of it. A full stop behind the ending belongs to it;
- *  an ending that goes on with another switch does not match. */
-export function remedyPattern(says) {
+ *  named once), white space any run of it. A full stop behind the ending belongs to it.
+ *  An ending with a sentence of its own matches only where a sentence can end: at a full
+ *  stop, another mark, a line's end or the end of the text. */
+export function remedyPattern(says, to) {
   const seen = new Set();
   const src = says.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
     .replace(/\\\{(\w+)\\\}/g, (_whole, gap) => {
@@ -164,21 +166,25 @@ export function remedyPattern(says) {
       seen.add(gap);
       return `(${name}${REMEDIES.gaps[gap]})`;
     }).replace(/\s+/g, "\\s+");
-  return new RegExp(`${src}\\.?(?![\\w-]|\\s+--\\w)`, "g");
+  return new RegExp(src + (to ? "(?:\\.(?!\\w)|(?=[,;:)]|\\s*(?:\\n|$)))" : "\\.?(?!\\w)"), "g");
 }
 
 const _PATTERNS = REMEDIES.list.flatMap((remedy) =>
-  remedy.says.map((says) => ({ remedy, says, pattern: remedyPattern(says) })));
+  remedy.says.map((says) => ({ remedy, says, pattern: remedyPattern(says, remedy.to) })))
+  // An ending goes before the ones it contains.
+  .sort((a, b) => b.says.length - a.says.length);
 
 const _camel = (key) => key.replace(/_(\w)/g, (_whole, c) => c.toUpperCase());
 
 function _sentence(remedy, gaps) {
+  let key = remedy.to;
   if (remedy.may && !_rights[remedy.may]) {
-    const elsewhere = remedy.may === "packages" && _rights.plugins;
-    return t(elsewhere ? "remedy.packagesElsewhere" : "loadNotice.askOwner");
+    const elsewhere = remedy.may === "packages" && _rights.plugins && _rights.owner;
+    if (!elsewhere) return t("loadNotice.askOwner");
+    key = "remedy.packagesElsewhere";
   }
   const plugin = `plugins.label.${gaps.plugin}`;
-  return t(remedy.to, { ...gaps,
+  return t(key, { ...gaps,
     plugin: hasKey(plugin) ? t(plugin) : gaps.plugin,
     label: remedy.key ? t(`settings.field.${_camel(remedy.key)}.label`) : "",
     place: remedy.key ? `${t("settings.title")} > ${t(`settings.group.${remedy.group}`)}` : "" });
@@ -192,12 +198,13 @@ export function pageText(text) {
   if (!/localm|pip install/.test(out)) return out;
   for (const { remedy, says, pattern } of _PATTERNS) {
     out = out.replace(pattern, (...found) => {
-      const gaps = found.at(-1) instanceof Object ? found.pop() : {};
+      const gaps = typeof found.at(-1) === "object" ? found.pop() : {};
+      const rest = gaps.rest || "";
       const after = found.at(-1)[found.at(-2) + found[0].length] || "";
       const stop = found[0].endsWith(".") ? "." : "";
       if (!remedy.to) return stop;
       const said = (/^\W/.test(says) ? ". " : "") + _sentence(remedy, gaps)
-        + (gaps.rest ? ` ${gaps.rest}.` : "");
+        + (rest && ` ${rest[0].toUpperCase()}${rest.slice(1)}.`);
       return !stop && /[,;:)]/.test(after) ? said.replace(/\.$/, "") : said;
     });
   }

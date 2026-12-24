@@ -15,18 +15,22 @@ import pytest
 from localm import settings_schema
 from localm.config import NET_OFF_DOWNLOAD_REMEDY, NET_OFF_REMEDY, NET_OFF_UPDATE_REMEDY
 from tests.test_page_texts_name_no_command import CATALOGS, COMMANDS, ROOT, STATIC, command_in
+from tests.test_settings_section_placement import GROUP_PLACEMENT, MEDIA_GROUP
 
 SOURCE = (STATIC / "app" / "remedies.js").read_text(encoding="utf-8")
 REMEDIES = json.loads(re.search(r"export const REMEDIES = (\{.*?\n\});", SOURCE, re.S).group(1))
 
-#: Code whose texts only a terminal, another program or an agent over MCP reads.
+#: Code whose texts only a terminal, another program or an agent over MCP reads. The page
+#: starts pull, rm, comfy and setup-llama as jobs and shows what they print, so the files
+#: of those commands are not here.
 TERMINAL = ("localm/cli/", "localm/plugins/mcpserver/", "localm/plugins/coder/cli/",
             "localm/plugins/builtin/jobs/cli.py", "localm/plugins/builtin/memory/cli.py",
             "localm/plugins/gui/cli.py", "localm/media/koboldcpp/cli.py", "localm/media/sdcpp/cli.py",
-            "localm/setup_llama/cli.py", "localm/globalcmd.py", "localm/portmux.py",
-            "localm/inference/routes/ollama.py")
+            "localm/globalcmd.py", "localm/portmux.py", "localm/inference/routes/ollama.py")
+SHOWN_AS_JOB = ("localm/cli/models.py", "localm/cli/comfy.py")
 
-#: file: how many of its texts still name a command. A number only gets smaller.
+#: file: how many of its texts still name a command, "page" those a person can meet on
+#: the page and "terminal" the others. Only the first are work; a number only gets smaller.
 OPEN = json.loads((Path(__file__).parent / "data" / "server_texts_open.json").read_text(encoding="utf-8"))
 
 #: What a gap of an f-string may hold; one of them has to make the ending fit.
@@ -34,10 +38,13 @@ SAMPLES = ("vulkan", "", "owner/repo", "b10355", "latest", "owner/repo --type va
            "localm setup-llama --backend cuda --force", "localm config n_cpu_moe 12",
            "no runtime (none found - run 'localm setup-llama')")
 
-_NAMED = re.compile(rf"\blocalm (?:{'|'.join(map(re.escape, COMMANDS))})\b|\bpip install\b", re.I)
+# A gap or a %s behind the name of the program counts as a command that cannot be read.
+_NAMED = re.compile(rf"\blocalm (?:(?:{'|'.join(map(re.escape, COMMANDS))})\b|%s|\{{\w*\}})|\bpip install\b", re.I)
+#: What a gap behind the word localm holds when it is no command.
+_NO_COMMAND = re.compile(r"version|AT_START|install_record|_label|\bkind\b|\bold\b|\bnew\b|\bapp\b|stated|'app'")
 
 
-def pattern(says):
+def pattern(says, to="remedy"):
     """remedyPattern() of remedies.js."""
     seen = set()
 
@@ -49,10 +56,12 @@ def pattern(says):
 
     src = re.sub(r"([.*+?^${}()|\[\]\\])", r"\\\1", says)
     src = re.sub(r"\\\{(\w+)\\\}", gap, src)
-    return re.compile(re.sub(r"\s+", lambda _: r"\s+", src) + r"\.?(?![\w-]|\s+--\w)")
+    end = r"(?:\.(?!\w)|(?=[,;:)]|\s*(?:\n|\Z)))" if to else r"\.?(?!\w)"
+    return re.compile(re.sub(r"\s+", lambda _: r"\s+", src) + end)
 
 
-PATTERNS = [(says, pattern(says)) for remedy in REMEDIES["list"] for says in remedy["says"]]
+PATTERNS = sorted(((says, pattern(says, remedy["to"])) for remedy in REMEDIES["list"] for says in remedy["says"]),
+                  key=lambda entry: -len(entry[0]))
 
 
 def swapped(text):
@@ -65,7 +74,19 @@ def text_of(node, sample):
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return node.value
     if isinstance(node, ast.JoinedStr):
-        return "".join(part.value if isinstance(part, ast.Constant) else sample for part in node.values)
+        said = ""
+        for part in node.values:
+            if isinstance(part, ast.Constant):
+                said += part.value
+            else:
+                unread = said.endswith("localm ") and not _NO_COMMAND.search(ast.unparse(part.value))
+                said += "{}" if unread else sample
+        return said
+    if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "join"
+            and isinstance(node.func.value, ast.Constant) and isinstance(node.func.value.value, str)
+            and len(node.args) == 1 and isinstance(node.args[0], (ast.List, ast.Tuple))):
+        pieces = [text_of(piece, sample) for piece in node.args[0].elts]
+        return node.func.value.value.join(sample if p is None else p for p in pieces)
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
         sides = [text_of(node.left, sample), text_of(node.right, sample)]
         return None if sides == [None, None] else "".join(sample if s is None else s for s in sides)
@@ -94,18 +115,25 @@ def left_over(source):
             if _NAMED.search(versions[0]) and all(_NAMED.search(swapped(v)) for v in versions)]
 
 
-def test_no_new_server_text_names_a_command():
+def open_texts():
+    """{file: its texts that name a command after the page's swap}, without TERMINAL."""
     found = {}
     for path in sorted((ROOT / "localm").rglob("*.py")):
         name = path.relative_to(ROOT).as_posix()
-        if not name.startswith(TERMINAL):
+        if name in SHOWN_AS_JOB or not name.startswith(TERMINAL):
             left = left_over(path.read_text(encoding="utf-8"))
             if left:
                 found[name] = left
+    return found
+
+
+def test_no_new_server_text_names_a_command():
+    found = open_texts()
     counts = {name: len(left) for name, left in found.items()}
-    new = {name: found[name] for name, n in counts.items() if n > OPEN.get(name, 0)}
+    known = {name: sum(kinds.values()) for name, kinds in OPEN.items()}
+    new = {name: found[name] for name, n in counts.items() if n > known.get(name, 0)}
     assert not new, f"give the ending a remedy in static/app/remedies.js: {new}"
-    assert counts == OPEN, "fewer are open now: lower the numbers in tests/data/server_texts_open.json"
+    assert counts == known, "fewer are open now: lower the numbers in tests/data/server_texts_open.json"
 
 
 @pytest.mark.parametrize("source, count", [
@@ -113,15 +141,25 @@ def test_no_new_server_text_names_a_command():
     ('x = f"{why}. Repair it with:  localm setup-llama --force"', 0),
     ('x = "It broke. Mend it with localm setup-llama"', 1),
     ('x = "Repair it with: localm setup-llama --force --yes"', 1),
+    ('x = "Mend it with localm " + "setup-llama"', 1),                  # put together from pieces
+    ('x = "Mend it with localm " "setup-llama"', 1),
+    ('x = " ".join(["Mend it with localm", "setup-llama"])', 1),
+    ('x = f"Mend it with localm setup-llama --backend {backend}"', 1),  # with a gap
+    ('x = f"Mend it with localm {command}"', 1),                        # the command is the gap
+    ('x = "Mend it with localm %s" % command', 1),
+    ('x = "Mend it with localm {}".format(command)', 1),
+    ('COMMAND = "localm setup-llama --turbo"', 1),                      # the constant another module puts in
+    ('x = f"Repair it with: {repair.COMMAND}"', 0),                     # is found where it is written
+    ('x = f"this is localm {version}"', 0),
     ('def f():\n    "Runs localm setup-llama."', 0)])
 def test_a_planted_command_is_found(source, count):
     assert len(left_over(source)) == count
 
 
 def test_every_ending_is_one_the_server_writes():
-    code = "\n".join(" ".join(v.split()) for path in (ROOT / "localm").rglob("*.py")
-                     for _, versions in texts(path.read_text(encoding="utf-8")) for v in versions)
-    unused = [says for says, ending in PATTERNS if not ending.search(code)]
+    written = {v for path in (ROOT / "localm").rglob("*.py")
+               for _, versions in texts(path.read_text(encoding="utf-8")) for v in versions if "localm" in v}
+    unused = [says for says, ending in PATTERNS if not any(ending.search(v) for v in written)]
     assert not unused, f"no text of the server ends like this any more: {unused}"
 
 
@@ -165,11 +203,14 @@ def test_every_place_is_called_what_the_page_calls_it(lang):
             assert CATALOGS[lang][key] in CATALOGS[lang]["remedy." + name], (name, key)
 
 
-def test_every_setting_of_a_remedy_needs_the_right_it_names():
+def test_every_setting_of_a_remedy_has_the_right_and_the_place_it_names():
     fields = {f.key: f for f in settings_schema.CORE_FIELDS}
+    places = {group: top for group, (top, _) in GROUP_PLACEMENT.items()} | {MEDIA_GROUP: "media"}
     for remedy in REMEDIES["list"]:
         if "key" in remedy:
-            assert remedy["may"] == ("owner" if fields[remedy["key"]].admin_only else "settings"), remedy["key"]
+            field = fields[remedy["key"]]
+            assert remedy["may"] == ("owner" if field.admin_only else "settings"), field.key
+            assert remedy["group"] == places[field.group], field.key
 
 
 #: file: how many places in it draw a server's text without the swap. A number only gets smaller.

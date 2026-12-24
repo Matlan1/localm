@@ -50,23 +50,27 @@ for (const lang of Object.keys(LANGS)) {
 
 const SAID = [
   ["LLAMA_CPP_LIB=x does not contain llama.dll; ignoring it and falling back to no runtime (none found - run 'localm setup-llama').",
-    "LLAMA_CPP_LIB=x does not contain llama.dll; ignoring it. Install the runtime in Settings > System > Updates, under Inference runtime."],
+    "LLAMA_CPP_LIB=x does not contain llama.dll; ignoring it. Install the runtime in Settings > System > Updates, under \"Inference runtime\"."],
   ["The llama.cpp runtime is not installed, so no model can run.\nInstall it with:  localm setup-llama",
-    "The llama.cpp runtime is not installed, so no model can run.\nInstall the runtime in Settings > System > Updates, under Inference runtime."],
+    "The llama.cpp runtime is not installed, so no model can run.\nInstall the runtime in Settings > System > Updates, under \"Inference runtime\"."],
   ["this llama.cpp runtime exports neither; update it with  localm setup-llama",
-    "this llama.cpp runtime exports neither. Update the runtime in Settings > System > Updates, under Inference runtime."],
+    "this llama.cpp runtime exports neither. Update the runtime in Settings > System > Updates, under \"Inference runtime\"."],
   ["Install the runtime for your card with: localm setup-llama --backend hip --force.",
-    "Choose hip in Settings > System > Updates, under Inference runtime, and install it."],
+    "Choose hip in Settings > System > Updates, under \"Inference runtime\", and install it."],
   ["needs a VAE (download it with 'localm pull owner/repo:ae.gguf --type vae --sha256 ab'); a text encoder (set it in Settings)",
-    "needs a VAE (Add owner/repo:ae.gguf on the Models page, under Add a model); a text encoder (set it in Settings)"],
+    "needs a VAE (Add owner/repo:ae.gguf on the Models page, under \"Add a model\"); a text encoder (set it in Settings)"],
   ["'m' is a llm model. Choose an embedding model, or if it is one, run 'localm set-type m embedding' first.",
     "'m' is a llm model. Choose an embedding model. To use it as embedding, choose that in the Role column of m on the Models page."],
   ["The 'x' is over the limit. Change 'MoE' in Settings > Media (or run: localm config comfy_launch_timeout 600). See the log.",
     "The 'x' is over the limit. Change 'MoE' in Settings > Media. See the log."],
   ["Install it with: pip install \"localm[rag]\" (or: pip install pypdf)",
-    "Press Install dependencies beside Knowledge on the Plugins page."],
+    "Press \"Install dependencies\" beside Knowledge on the Plugins page."],
   ["reading it needs the voice extra (pip install 'localm[voice]'). Send the clip as WAV, or install the extra.",
-    "reading it needs the voice extra. Press Install dependencies beside voice on the Plugins page. Send the clip as WAV."],
+    "reading it needs the voice extra. Press \"Install dependencies\" beside voice on the Plugins page. Send the clip as WAV."],
+  ["Speech-to-text needs a package. Install it with: pip install \"localm[voice]\" (worker import failed: no module)",
+    "Speech-to-text needs a package. Press \"Install dependencies\" beside voice on the Plugins page. No module."],
+  ["'m' is a model of unknown type that no chat backend can load. Set its type with 'localm set-type m <type>'.",
+    "'m' is a model of unknown type that no chat backend can load. Choose its role in the Role column of m on the Models page."],
   ["  - Keep MoE experts in system RAM:  localm config n_cpu_moe 12\n  - Run on the CPU",
     "  - Keep MoE experts in system RAM. Set \"MoE expert layers on CPU\" to 12 in Settings > Model.\n  - Run on the CPU"],
 ];
@@ -79,11 +83,14 @@ test("the sentences read as a person expects them", async () => {
   }
 });
 
-test("a place that comes twice is swapped twice, and a cut ending stays whole", async () => {
+test("two remedies in one text are both swapped, and a cut ending stays whole", async () => {
   const { __p: p } = await page();
   const one = "Repair it with:  localm setup-llama --force";
   assert.equal(p.pageText(`${one}\n${one}`).match(/Reinstall the runtime/g).length, 2);
-  for (const other of ["Repair it with:  localm setup-", "Repair it with:  localm setup-llama --force --yes",
+  assert.equal(p.pageText("Not started. Install it with:  localm setup-llama\nEmbedding model unavailable. Run 'localm setup-embeddings'."),
+    "Not started. Install the runtime in Settings > System > Updates, under \"Inference runtime\".\n"
+    + "Embedding model unavailable. Download the embedding model on the Knowledge page.");
+  for (const other of ["Repair it with:  localm setup-", "Run 'localm setup-llama --force' after the update for its runtime.", "Repair it with:  localm setup-llama --force --yes",
     "a model named localm pull x", "Install it with: pip install \"numpy\""]) {
     assert.equal(p.pageText(other), other);
   }
@@ -100,7 +107,9 @@ test("somebody who may not press the button reads the sentence without it", asyn
   assert.match(scoped.pageText("Network access is off. Turn it on in Settings > Server & network > Network access, "
     + "or run: localm config net_mode ask."), /off\. Only the person who runs this localm can fix this\.$/);
   const shared = (await page("en", ALL, true)).__p;
-  assert.match(shared.pageText(packages), /While other devices can reach LocaLM, it installs no packages\..*beside voice/);
+  assert.match(shared.pageText(packages), /While other devices can reach LocaLM, it installs no packages\..*"Install dependencies" beside voice/);
+  const scopedAndShared = (await page("en", { ...NONE, plugins: true }, true)).__p;
+  assert.match(scopedAndShared.pageText(packages), /Only the person who runs this localm can fix this\.$/);
 });
 
 test("a toast, a line under a card, a live log and a sentence with a gap all say it", async () => {
@@ -127,10 +136,12 @@ test("a toast, a line under a card, a live log and a sentence with a gap all say
 });
 
 test("what the model wrote and what a person typed keep their commands", async () => {
-  const { __p: p } = await page();
+  const window = await page();
+  const { __p: p } = window;
   const typed = "Repair it with: localm setup-llama --force";
   assert.equal(p.pageInferenceError(`You can type this. ${typed}`), `You can type this. ${typed}`);
   assert.equal(p.pageInferenceError(`${typed}\n[inference error: It broke. ${typed}]`),
-    `${typed}\n[inference error: It broke. Reinstall the runtime in Settings > System > Updates, under Inference runtime.]`);
-  assert.equal(p.t("chat.memory.exists", { text: typed }).includes(typed), true);
+    `${typed}\n[inference error: It broke. Reinstall the runtime in Settings > System > Updates, under "Inference runtime".]`);
+  p.toast(p.t("chat.memory.exists", { text: typed }), false, true);
+  assert.ok(window.document.getElementById("toast").textContent.includes(typed));
 });

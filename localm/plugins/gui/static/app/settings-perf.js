@@ -3943,7 +3943,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
   if (memUsed && memUsed.saved) {
     const unsaved = (memUsed.saved.facts || [memUsed.saved])
       .some((f) => f.status !== "saved" && f.status !== "exists");
-    toast(memorySavedText(memUsed.saved), unsaved);
+    toast(memorySavedText(memUsed.saved), unsaved, true);
     if (memUsed.saved.status === "saved") refreshMemory();
   }
   // Save usage on the reply itself, not just the DOM, so tok/s and the context

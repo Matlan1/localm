@@ -331,10 +331,13 @@ export function errorToastLifetimeMs(text) {
  *  The returned function, for a caller whose cause has passed, removes this
  *  toast if it is still shown: for an error, the stack entry with this text
  *  (whoever raised it); for an info toast, only while it is still the current
- *  one. */
-export function toast(msg, isError = false) {
+ *  one.
+ *
+ *  A message of the server in *msg* is shown as pageText() says it, unless *asIs*
+ *  is true: then *msg* holds words a person wrote. */
+export function toast(msg, isError = false, asIs = false) {
   const el = $("toast");
-  const text = pageText(msg);
+  const text = asIs ? String(msg ?? "") : pageText(msg);
   el.textContent = text;
   clearTimeout(el._t);
   if (isError) {

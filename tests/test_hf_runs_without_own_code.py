@@ -197,5 +197,5 @@ def test_another_model_type_keeps_its_own_code_with_the_setting_on(tmp_path, set
 
 def test_the_note_the_gui_translates_is_the_one_the_server_sends():
     page = (Path(__file__).resolve().parents[1] / "localm/plugins/gui/static/app/remedies.js").read_text(encoding="utf-8")
-    assert json.dumps(BUNDLED_CODE_NOTE) in page
-    assert json.dumps(hf_backend.BUNDLED_CODE_ALWAYS_NOTE) in page
+    assert json.dumps(BUNDLED_CODE_NOTE.removesuffix(".")) in page
+    assert json.dumps(hf_backend.BUNDLED_CODE_ALWAYS_NOTE.removesuffix(".")) in page
