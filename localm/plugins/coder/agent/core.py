@@ -454,6 +454,8 @@ class Agent(
         # Per-run: the newest test run of this run (run_tests, or a run_shell
         # test command), as {"state", "detail"}; None when none ran.
         self._last_test_run: Optional[dict] = None
+        # What ran it (testcalls.RunnerCall.runner, or run_tests' own label).
+        self._last_test_runner = ""
         # Per-run: which tests failed, which the run wrote, and what a failing
         # test asserted (see session_tests.py).
         from ..session_tests import SessionTests
@@ -506,6 +508,8 @@ class Agent(
                              else SpillStore(ctx_window=self._known_ctx_window))
         self._undo_stack: list[dict] = []
         self._unverified_writes: set[str] = set()  # code files changed since last test run
+        # Ids of the finished background jobs whose test run was taken in.
+        self._test_jobs_read: set[str] = set()
         # Code files of the same kind that a check looked at without testing them.
         self._checked_untested: set[str] = set()
         # Changed-files tracker: rel path -> {original: bytes|None, writes: int,

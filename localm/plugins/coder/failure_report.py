@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The failing tests of one test run, each with its own failure section.
 
-:func:`failure_report` reads the output of a pytest, node:test (spec and TAP),
+:func:`failure_report` reads the output of a pytest, unittest, node:test (spec and TAP),
 jest, vitest or mocha run and returns the runner's summary line followed by every
 failing test with its assertion and traceback, within one character budget that
 is shared out fairly between the failing tests. Output it cannot split into
@@ -24,7 +24,10 @@ _PYTEST_SUMMARY = re.compile(
     r"^\s*=*\s*(\d+ (?:failed|passed|errors?|skipped|xfailed|xpassed|deselected|warnings?)"
     r"[^\n]*? in [\d.]+s[^=\n]*?)\s*=*\s*$")
 _PYTEST_KEY = re.compile(r"^(?:>|E\s|\S+\.\w+:\d+)")
-_PYTEST_SHORT = re.compile(r"^(?:FAILED|ERROR) (\S+)")
+_PYTEST_SHORT = re.compile(r"^(?:FAILED|ERROR) (?!\()(\S+)")
+_UNITTEST_ITEM = re.compile(r"^(?:FAIL|ERROR): (\S+ \(.+\)|\S+)$")
+_UNITTEST_RULE = re.compile(r"^(?:={70}|-{70})$")
+_UNITTEST_SUMMARY = re.compile(r"^FAILED \((.+)\)$")
 
 _TAP_FAIL = re.compile(r"^(\s*)not ok \d+ - (.+)$")
 _TAP_ANY = re.compile(r"^\s*(?:not )?ok \d+ - |^# |^1\.\.\d+")
@@ -35,9 +38,10 @@ _NODE_COUNT = re.compile(r"^\s*(?:ℹ|#)\s*(tests|suites|pass|fail|cancelled|ski
 _JEST_ITEM = re.compile(r"^\s*● (?!Console)(.+)$")
 _JEST_END = re.compile(r"^(?:Test Suites:|Tests:|Snapshots:)")
 _JEST_SUMMARY = re.compile(r"^\s*(Tests:.*|Test Files\s+.*|Tests\s+\d+.*)$")
-_VITEST_ITEM = re.compile(r"^\s*FAIL\s+(\S.*>.*|\S+\.\w+.*)$")
+_VITEST_ITEM = re.compile(r"^\s*FAIL {1,4}(\S.*>.*|\S+\.\w+.*)$")
 _MOCHA_GROUP = re.compile(r"^\s*\d+ failing\s*$")
 _MOCHA_ITEM = re.compile(r"^\s{2,}\d+\) (.+)$")
+_UNITTEST_KEY = re.compile(r"^(?:\w*(?:Error|Exception)\b|  File |[-+?] )")
 _JS_KEY = re.compile(
     r"Error|expected|actual|!==|===|^\s+at .+:\d+|error:|message:|\+\s|-\s", re.IGNORECASE)
 
@@ -127,6 +131,22 @@ def _parse_pytest(lines: list[str]) -> _Parsed:
     return _Parsed(summary, [(n, "\n".join(b).rstrip()) for n, b in sections], names)
 
 
+def _parse_unittest(lines: list[str]) -> _Parsed:
+    starts = [i for i, ln in enumerate(lines)
+              if i and _UNITTEST_ITEM.match(ln) and _UNITTEST_RULE.match(lines[i - 1])]
+    if not starts:
+        return _Parsed()
+    summary = next((m.group(1) for m in map(_UNITTEST_SUMMARY.match, reversed(lines)) if m), "")
+    sections = []
+    for first, after in zip(starts, starts[1:] + [len(lines) + 1], strict=True):
+        body = lines[first:after - 1]
+        end = next((k for k, ln in enumerate(body) if k > 1 and _UNITTEST_RULE.match(ln)),
+                   len(body))
+        sections.append((_item_name(_UNITTEST_ITEM, lines[first]),
+                         "\n".join(body[:end]).rstrip()))
+    return _Parsed(summary, sections, [n for n, _ in sections], _UNITTEST_KEY)
+
+
 def _item_name(pattern: re.Pattern, line: str) -> str:
     found = pattern.match(line)
     return found.group(1).strip() if found else ""
@@ -169,6 +189,8 @@ def _parse_spec(lines: list[str]) -> _Parsed:
     except StopIteration:
         return _Parsed()
     starts = [i for i in range(group + 1, len(lines)) if _SPEC_ITEM.match(lines[i])]
+    if not starts:
+        return _Parsed()
     ends = starts[1:] + [len(lines)]
     sections = []
     for body in _blocks(lines, starts, ends):
@@ -214,6 +236,8 @@ def _parse_mocha(lines: list[str]) -> _Parsed:
     except StopIteration:
         return _Parsed()
     starts = [i for i in range(group + 1, len(lines)) if _MOCHA_ITEM.match(lines[i])]
+    if not starts:
+        return _Parsed()
     ends = starts[1:] + [len(lines)]
     sections = [(_item_name(_MOCHA_ITEM, lines[a]),
                  "\n".join(lines[a:b]).rstrip())
@@ -224,7 +248,7 @@ def _parse_mocha(lines: list[str]) -> _Parsed:
 
 def _parse(text: str) -> _Parsed:
     lines = text.splitlines()
-    for parser in (_parse_pytest, _parse_spec, _parse_tap, _parse_jest,
+    for parser in (_parse_pytest, _parse_unittest, _parse_spec, _parse_tap, _parse_jest,
                    _parse_vitest, _parse_mocha):
         parsed = parser(lines)
         if parsed.sections:

@@ -468,5 +468,3 @@ _CODE_EXTS: frozenset[str] = frozenset({
     ".c", ".h", ".cpp", ".hpp", ".cs", ".rb", ".php",
 })
 
-# run_shell commands containing one of these substrings count as verification
-_TEST_COMMAND_MARKERS: tuple[str, ...] = ("pytest", "unittest", "npm test", "cargo test", "go test")

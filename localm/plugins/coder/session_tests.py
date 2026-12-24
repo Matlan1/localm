@@ -222,8 +222,9 @@ class SessionTests:
 
         A passing run clears the earlier failure of a test file only when it ran
         the whole file: a run narrowed to some tests clears nothing, and a run
-        that names no file clears the files of its own language. The run's
-        state and *output* become ``last_run``."""
+        that names no file clears the files of its own language. A failed run
+        that does not count marks no file. The run's state and *output* become
+        ``last_run``."""
         self.last_run = (run["state"], output or "", tool)
         files, folders, mentioned = self._named(tool, args, output)
         if run["state"] == "passed":
@@ -236,6 +237,8 @@ class SessionTests:
                     self.passed_digest[rel] = self._stamp(rel)
                     if not self._removed(rel):
                         self.baseline.pop(rel, None)
+            return
+        if not run.get("counts", True):
             return
         for rel in sorted(files | mentioned):
             self.state[rel] = "failed"

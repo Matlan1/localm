@@ -3378,7 +3378,8 @@ class _LoopMixin:
         """True when the run's last test run failed, no later check passed, and
         *response* does not say anything failed."""
         run = self._last_test_run
-        if (not run or run["state"] != "failed" or not (response or "").strip()
+        if (not run or run["state"] != "failed" or not run.get("counts", True)
+                or not (response or "").strip()
                 or (self._last_verify_state == "passed" and not self._verify_unproven)):
             return False
         return not acknowledges_failure(response)

@@ -13,7 +13,7 @@ import subprocess
 import sys
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Iterable, Optional, Union
 
@@ -49,6 +49,11 @@ class ToolResult:
     # testresults.NONE when no test ran, testresults.FAILED when tests failed
     # all the same, "" otherwise.
     tests_state: str = ""
+    # A test run of run_tests, run_shell or check_shell_job: all it printed,
+    # also when output holds only its head and tail. "" for any other result.
+    test_output: str = field(default="", repr=False, compare=False)
+    # check_shell_job only: the command of a finished job that runs tests.
+    test_command: str = ""
     # web_search only: who answered and who got the search words
     # (SearchNotice.to_dict), for the session's window.
     notice: dict | None = None
