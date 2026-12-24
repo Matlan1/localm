@@ -12,7 +12,7 @@ from typing import Any
 import localm.plugins.coder.cli as _cli
 from ..agent import Agent
 from ..display import print_error, print_info, print_success, print_warning
-from ..testcalls import runs_tests
+from ..testcalls import RED, runs_tests, unknown_run
 from ..testresults import SAID
 from ..verify import (
     command_text,
@@ -122,7 +122,7 @@ def _run_goal_loop(agent: Agent, task: str, until_cmd: str, max_iters: int,
                 f"Goal NOT met: `{shown}` still failing (exit {code}) after "
                 f"{max_iters} iteration(s). Reporting failure rather than a false "
                 "success.")
-            tests = runs_tests(shown)
+            tests = runs_tests(shown) or unknown_run(shown, str(code), output) == RED
             return False, agent.goal_missed(
                 response, f"{shown} (exit {code})" if tests else f"{shown} fails (exit {code})", tests)
         print_warning(

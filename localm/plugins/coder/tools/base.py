@@ -72,10 +72,10 @@ class ToolResult:
     # that failed: testresults.NOT_BUILT when the code does not compile. ""
     # otherwise.
     tests_state: str = ""
-    # A test run of run_tests, run_shell or check_shell_job: all it printed,
-    # also when output holds only its head and tail. "" for any other result.
+    # run_tests, run_shell and check_shell_job for a finished job: all it
+    # printed, also when output holds only its head and tail. "" for any other result.
     test_output: str = field(default="", repr=False, compare=False)
-    # check_shell_job only: the command of a finished job that runs tests.
+    # check_shell_job only: the command of a finished job.
     test_command: str = ""
     # Its start (time.time()), 0 for any other result.
     test_started: float = 0.0

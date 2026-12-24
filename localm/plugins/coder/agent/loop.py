@@ -4080,20 +4080,23 @@ class _LoopMixin:
 
     def _note_check_run(self, cmd, outcome, began: dict) -> bool:
         """Take the run of the session's check *cmd* with its *outcome*, *began* being
-        the files before it, into the run's own tests when it runs tests. Returns whether it does."""
+        the files before it, into the run's own tests when it runs tests, also when only
+        its output shows failed ones. Returns whether it does."""
         import shlex
-        from ..testcalls import runner_call
+        from ..testcalls import RED, runner_call, unknown_run
         from ..verify import stopped, unproven
         code, output = outcome
         command = cmd if isinstance(cmd, str) else shlex.join(cmd)
         call = runner_call(command)
-        if call is None or code == 125:
+        if call is None and code == 0:
+            self._session_tests.ended_well(command)
+        if code == 125 or call is None and (stopped(outcome) or unknown_run(command, str(code), output) != RED):
             return call is not None
         state = "did not finish" if stopped(outcome) else "failed" if code else (
             "unknown" if unproven(cmd, code, output)[0] else "passed")
         self._session_tests.record(
             "run_shell", {"command": command}, {"state": state, "detail": f"exit {code}"},
-            output, runner=call.runner, began=began)
+            output, runner=call.runner if call else "", began=began)
         return True
 
     def _work_done(self) -> tuple:

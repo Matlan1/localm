@@ -25,7 +25,7 @@ _PYTEST_SUMMARY = re.compile(
     r"^[\s=]*(\d+ (?:failed|passed|errors?|skipped|xfailed|xpassed|deselected|warnings?)"
     r"[^\n]*? in [\d.]+s[^=\n]*?)\s*=*\s*$")
 _PYTEST_KEY = re.compile(r"^(?:>|E\s|\S+\.\w+:\d+)")
-_PYTEST_SHORT = re.compile(r"^(?:FAILED|ERROR) (?!\()(\S+)")
+_PYTEST_SHORT = re.compile(r"^(?:FAILED|ERROR) (?=\S*(?:::|\.py))([^\s\[]+(?:\[.*?\](?= - |$)|\S*))")
 _UNITTEST_ITEM = re.compile(r"^(?:FAIL|ERROR): (\S.*)$")
 _UNITTEST_RULE = re.compile(r"^(?:={70}|-{70})$")
 _UNITTEST_SUMMARY = re.compile(r"^FAILED \((.+)\)$")
@@ -429,6 +429,12 @@ def failing_ids(text: str) -> frozenset:
     parsed = _parse((text or "").strip("\r\n"))
     names = [n for n in parsed.names if n]
     return frozenset(names or [n for n, _ in parsed.sections] or _GO_FAIL.findall(text or ""))
+
+
+def counted_failures(text: str) -> frozenset:
+    """:func:`failing_ids` of an output that has a total line of a test tool too."""
+    summary = _parse((text or "").strip("\r\n")).summary
+    return failing_ids(text) if summary or re.search(r"^FAIL\t\S+\t[\d.]+s", text or "", re.MULTILINE) else frozenset()
 
 
 MAX_FIX_ROUNDS = 8

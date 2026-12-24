@@ -44,8 +44,8 @@ from ..parser import ToolCall
 from ..run_end import reason
 from ..testresults import FAILED, NONE, NOT_BUILT, UNSURE
 from ..testcalls import (
-    PASSED, RunnerCall, cut_off_before, all_skipped, may_run_tests, never_started, not_begun, only_tests,
-    runner_call, verdict)
+    PASSED, RED, RunnerCall, cut_off_before, all_skipped, may_run_tests, never_started, not_begun, only_tests,
+    runner_call, unknown_run, verdict)
 from ..tools import ToolResult
 from ..tools.base import (
     CAPTURED, DECLINED, DONE, FAILED as CALL_FAILED, NOT_RUN, NOTHING, because,
@@ -2912,7 +2912,8 @@ class _ExecutionMixin:
                 return
             self._test_jobs_read.add(job)
         run = read_test_run(call.name, command, result, self.cwd)
-        typed = runner_call(command)
+        typed, exit_code = runner_call(command), _RE_EXIT_CODE.search(result.output or "")
+        code = exit_code.group(1) if exit_code else ""
         label = _RE_RUNNER.search(result.output or "")
         job = call.name == "check_shell_job"
         tests, args = self._session_tests, {"command": command} if job else call.args
@@ -2921,13 +2922,27 @@ class _ExecutionMixin:
                           if at <= result.test_started), None)
         elif began is None:
             began = tests.look()
+        cut = (result.output or "").lstrip().startswith(("Command killed", "Command timed out"))
+        if run is None and call.name != "run_tests" and typed is None and (code or cut):
+            said = unknown_run(command, code, result.test_output or result.output or "")
+            if said == RED:
+                run = {"state": "failed", "detail": f"exit {code}"}
+            elif said and job and result.test_started <= self._last_test_run_at:
+                return
+            elif said:
+                self._last_test_run, self._last_test_run_at = {"state": "unknown", "detail": f"`{command[:60]}`"}, time.time()
+                self._tests_not_begun = reason("not known", command[:60])
+                tests.record("run_shell" if job else call.name, args, {"state": "unknown"}, result.output or "", began=began)
+                return
+            elif code == "0" and tests.ended_well(command):
+                self._last_test_run, self._last_test_run_at = {"state": "unknown", "detail": ""}, time.time()
         if run is None:
-            text, code = result.test_output or result.output or "", _RE_EXIT_CODE.search(result.output or "")
-            if result.tests_state == NONE or typed and code and never_started(
-                    typed, code.group(1), text, self.cwd):
+            text = result.test_output or result.output or ""
+            if result.tests_state == NONE or typed and code and never_started(typed, code, text, self.cwd):
                 if typed is not None and not typed.asks_only and not result.ok or all_skipped(text):
                     self._tests_not_begun = not_begun(typed, text) if typed else reason("skipped")
             elif not job and may_run_tests(command):
+                self._last_test_run, self._last_test_run_at = {"state": "unknown", "detail": ""}, time.time()
                 tests.record(call.name, args, {"state": "unknown"}, result.output or "", began=began)
             return
         named = typed or runner_call(label.group(1) if label else "")

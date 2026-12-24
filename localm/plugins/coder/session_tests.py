@@ -432,7 +432,8 @@ class SessionTests:
         if by_make:
             runner, command = "make test", " ".join(_without_neutral(command))
         words = run_words(command)
-        what = " ".join(words[0]) if words else str(args)
+        entered = [part.strip("( ") for part in moved if re.match(r"[\s(]*(?:cd|pushd)\s", part)]
+        what = " ".join([*entered, *words[0]]) if words else str(args)
         if by_make and words:
             folder = args.get("path") or "."
             what = " ".join(moved) + _make_key(call.part if call and tool != "run_tests" else f"make {_makefile_target(self.cwd / folder) or 'test'} "
@@ -441,7 +442,7 @@ class SessionTests:
         new = TestRun(tool, dict(args), runner, run["state"], f"{runner} {base} {what}", base,
                       shown=self._shown(printed, base),
                       detail=run.get("detail", ""), text=text, began=began,
-                      ended=None if began is None else ended, took=took, part=words is None)
+                      ended=None if began is None else ended, took=took, part=words is None or bool(entered))
         kept, unsure = words or ([], [])
         new.own_way = (new.part or base.resolve() != self.cwd.resolve() or any(map(_ASSIGNMENT.match, kept))
                        or bool(re.match(r"tox|nox|\w*make |just ", runner)))
@@ -477,6 +478,16 @@ class SessionTests:
         for rel in list(self.baseline) if new.state == "passed" and not new.part else ():
             if self._covers(new, rel) and not self._removed(rel):
                 self.baseline.pop(rel)
+
+    def ended_well(self, command: str) -> bool:
+        """Forget the failure of *command*, in which no test run is known, after it ended
+        without an error. Whether tests pass is not known then. True when it had one."""
+        for key, red in list(self.runs.items()):
+            if red.state == "failed" and not red.runner and red.args.get("command") == command:
+                del self.runs[key]
+                self.last_run, self.last_began = ("unknown", "", red.tool), None
+                return True
+        return False
 
     def _take(self, new: TestRun, early: bool = False) -> None:
         """Keep *new* as the newest run and forget the failures it ran again: those of
