@@ -25,7 +25,7 @@ WHAT IT CHECKS BEFORE WRITING:
   * the receipt is schema 1, component sdcpp, for exactly this tag, not a
     ``--current`` run, verdict PASS, and every check in it that is marked required
     is PASS, including the cpu checks listed in MANDATORY_CHECKS (a receipt that
-    omits a check does not pass by omitting it);
+    omits a check does not pass by omitting it), and a GPU backend generated an image;
   * the tag is strictly newer than the pinned one (forward-only);
   * the release listing carries a size and a sha256 digest for every asset, and
     the commit and the asset table the receipt recorded equal what the API says
@@ -78,7 +78,7 @@ COMPONENT = "sdcpp"
 # Checks a PASS receipt must contain, each marked required and PASS. confirm names
 # the per-backend ones <check>_<backend>; cpu runs on every machine.
 MANDATORY_CHECKS = ("isolation", "release_assets", "header_layout", "download_cpu",
-                    "abi_cpu", "device_cpu", "generate_cpu")
+                    "abi_cpu", "device_cpu")
 
 _TAG_RE = re.compile(r"^master-(\d+)-([0-9a-f]{7,12})$")
 _COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
@@ -380,6 +380,10 @@ def load_receipt(path: Path, tag: str, extra_required: tuple = ()) -> dict:
     if hw.get("gpu") and ran <= {"cpu"}:
         raise Refused("this machine has a GPU but the receipt ran only cpu; the GPU "
                       "backend was not measured")
+    drew = {b for b in ran if (c := checks.get(f"generate_{b}")) and isinstance(c, dict)
+            and c.get("status") == "PASS" and c.get("required") is True}
+    if not drew - {"cpu"}:
+        raise Refused("the receipt has no generated image of a GPU backend")
     cand = receipt.get("candidate")
     if not isinstance(cand, dict) or not _COMMIT_RE.match(str(cand.get("commit"))) \
             or not isinstance(cand.get("assets"), dict):

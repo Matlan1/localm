@@ -1621,6 +1621,7 @@ When a chat uses memories, the reply has the header `X-Localm-Memory` with JSON 
 | `embedder_failed` | The embedding model is installed but could not be loaded |
 | `no_vectors`, `low_coverage` | None, or too few, of the memories are prepared for search by meaning yet |
 | `dim_mismatch` | The embedding model changed |
+| `model_language` | The embedding model was made for English, and the message is in German, French or Spanish |
 | `query_embed_failed` | This message could not be embedded |
 
 `saved` says what became of a "remember this". It is `{"text", "status"}`, or `{"status", "facts": [...]}` for several facts.
@@ -1689,6 +1690,7 @@ These routes need the [web page](#routes-of-the-web-page): start LocaLM with `lo
 | `POST /sessions/{id}/confirm` | Answers a question: `confirm_id`, `approved`, `always_allow` and others |
 | `POST /sessions/{id}/stop` | Stops the current task |
 | `GET /sessions/{id}/result` | The result of the last task |
+| `POST /sessions/{id}/keep-fixing` | Goes on with the last task until its tests pass: `{"id"}`, the id of the newest `keep_fixing` event. 409 when that offer is gone. |
 | `POST /sessions/{id}/estimate` | A plan for a task, without doing it: `{"text"}` |
 | `POST /sessions/{id}/settings` | Changes `auto_approve`, `scope`, `verify`, `auto_verify`, `plan_mode` |
 | `POST /sessions/{id}/model`, `.../cwd` | Changes the model or the folder |

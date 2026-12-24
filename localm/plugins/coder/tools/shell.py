@@ -471,7 +471,7 @@ def tool_run_shell(
         return ToolResult.error(str(e))
     env = _privacy_env(_privacy)
 
-    from ..testresults import NONE, UNSURE, english_env, read_run
+    from ..testresults import NONE, NOT_BUILT, UNSURE, english_env, read_failed, read_run
     env = english_env(command, env)
     from ..testcalls import is_test_command, runs_tests
     from ..testrunners import TEST_IDLE_TIMEOUT_S
@@ -514,12 +514,13 @@ def tool_run_shell(
     rc = result.returncode
     status = "ok" if rc == 0 else f"exit {rc}"
     state = why = ""
-    if rc == 0 and is_test_command(command):
-        state, why = read_run(command, combined)
+    if is_test_command(command):
+        state, why = read_failed(command, combined) if rc else read_run(command, combined)
     said = _said(state, why)
     facts: dict = {"why": because("exit", n=rc)} if rc else {}
     if said or (rc and runs_tests(command)):
-        facts = _test_facts({NONE: "no tests found", UNSURE: _UNCLEAR}.get(state, "failed"), combined, rc)
+        facts = _test_facts({NONE: "no tests found", UNSURE: _UNCLEAR, NOT_BUILT: NOT_BUILT}.get(
+            state, "failed"), combined, rc)
 
     return ToolResult(
         ok=(rc == 0),
@@ -1000,20 +1001,26 @@ def _runner_basename(token: str) -> str:
     return name
 
 
+def _js_test_script(cwd: Path) -> Optional[str]:
+    """The ``test`` script in *cwd*'s ``package.json``, "" when it names none or is
+    the stub ``npm init`` writes, None when the file is missing or cannot be read."""
+    import json
+    try:
+        data = json.loads((cwd / "package.json").read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError, RecursionError):
+        return None
+    scripts = data.get("scripts") if isinstance(data, dict) else None
+    script = scripts.get("test") if isinstance(scripts, dict) else None
+    if not isinstance(script, str) or script.strip() == 'echo "Error: no test specified" && exit 1':
+        return ""
+    return script.strip()
+
+
 def _script_runner_takes_no_tests_flag(cwd: Path) -> bool:
     """True when this package's ``test`` script ends in a runner that has a
     ``--passWithNoTests`` flag (see :data:`_NO_TESTS_OK_RUNNERS`)."""
-    import json
-    try:
-        data = json.loads((cwd / "package.json").read_text(encoding="utf-8"))
-    except Exception:                                          # noqa: BLE001
-        return False        # unreadable or malformed: no evidence, so no flag
-    scripts = data.get("scripts")
-    script = scripts.get("test") if isinstance(scripts, dict) else None
-    if not isinstance(script, str):
-        return False
     return any(_runner_basename(token) in _NO_TESTS_OK_RUNNERS
-               for token in _last_command_of(script).split())
+               for token in _last_command_of(_js_test_script(cwd) or "").split())
 
 
 def _js_test_command(cwd: Path, package_manager: str) -> list[str]:
@@ -1147,16 +1154,8 @@ def _is_python_project(cwd: Path) -> bool:
 
 def _has_js_test_script(cwd: Path) -> bool:
     """True when *cwd*'s ``package.json`` declares a ``test`` script other than
-    the stub ``npm init`` writes (``echo "Error: no test specified" && exit 1``)."""
-    import json
-    try:
-        data = json.loads((cwd / "package.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError, RecursionError):
-        return False
-    scripts = data.get("scripts") if isinstance(data, dict) else None
-    script = scripts.get("test") if isinstance(scripts, dict) else None
-    return isinstance(script, str) and bool(script.strip()) and \
-        "no test specified" not in script
+    the stub ``npm init`` writes (:func:`_js_test_script`)."""
+    return bool(_js_test_script(cwd))
 
 
 def _part_of(cwd: Path, path: str) -> Optional[tuple[Path, str]]:
@@ -1490,7 +1489,7 @@ def _run_plan(cwd: Path, plan, path: str, extra_args: str, cancel) -> ToolResult
         return ToolResult.error(
             f"{plan.runner} does not take a path. To run part of the tests, use "
             f"{FILTER_HINTS.get(plan.runner, 'the runner options')} with the default path.")
-    from ..testresults import FAILED, NONE, UNSURE, english_env, narrows, read_run, test_program
+    from ..testresults import FAILED, NONE, NOT_BUILT, UNSURE, english_env, narrows, read_failed, read_run, test_program
     program = test_program(plan.steps[-1][1])
     env = english_env(plan.steps[-1][1], run_env(plan))
     narrowed = extra_args if narrows(program, extra_args) else ""
@@ -1529,12 +1528,14 @@ def _run_plan(cwd: Path, plan, path: str, extra_args: str, cancel) -> ToolResult
         code = result.returncode
         if result.returncode != 0:
             ok = False
-            status = (f"{label} failed (exit {result.returncode})" if index != last
-                      else f"failed (exit {result.returncode})")
+            if index == last:
+                state, why = read_failed(cmd, text)
+            status = f"{label} failed (exit {code})" if index != last else _failed_status(state, why, code)
             break
         if index == last:
             state, why = read_run(cmd, text)
             if state == NONE:
+                narrowed = "" if "skipped" in why else narrowed
                 status, ok = "no tests found", not narrowed
             elif state == FAILED:
                 status, ok = f"failed ({why})", False
@@ -1553,11 +1554,11 @@ def _run_plan(cwd: Path, plan, path: str, extra_args: str, cancel) -> ToolResult
         summary=f"tests {status}",
         truncated=trunc,
         tests_ran=status == "passed",
-        tests_state=state if state in (NONE, FAILED, UNSURE) else "",
+        tests_state=state if state in (NONE, FAILED, UNSURE, NOT_BUILT) else "",
         test_output="\n\n".join(outputs),
-        shown="\n\n".join([*([_said(state, why)] if state in (NONE, UNSURE) else []), *outputs]),
+        shown="\n\n".join([*([_said(state, why)] if state in (NONE, UNSURE, NOT_BUILT) else []), *outputs]),
         **({"outcome": CALL_FAILED, "why": because("build_failed")} if building
-           else _test_facts(status, "\n\n".join(outputs), code)),
+           else _test_facts(state if state == NOT_BUILT else status, "\n\n".join(outputs), code)),
     )
 
 
@@ -1565,11 +1566,20 @@ _UNCLEAR = "finished, result unclear"
 _LOOK_AGAIN = " Read the output, and run the tests another way."
 
 
+def _failed_status(state: str, why: str, code: Optional[int]) -> str:
+    """The status of a test run that ended with the exit *code*, for what
+    ``testresults.read_failed`` says about it."""
+    from ..testresults import NONE, NOT_BUILT
+    return {NONE: "no tests found", NOT_BUILT: f"failed ({why})"}.get(state, f"failed (exit {code})")
+
+
 def _said(state: str, why: str) -> str:
-    """The sentence about a test run with exit code 0 that *state* and its reason
-    *why* (``testresults.read_run``) say more about, "" for any other state."""
-    from ..testresults import FAILED, NONE, UNSURE
+    """The sentence about a test run that *state* and its reason *why*
+    (``testresults.read_run``, ``read_failed``) say more about than its exit
+    code, "" for any other state."""
+    from ..testresults import FAILED, NONE, NOT_BUILT, UNSURE
     return {NONE: f"No test ran: {why}.", FAILED: f"Tests failed: {why}.",
+            NOT_BUILT: f"{why[:1].upper()}{why[1:]}.",
             UNSURE: f"The exit code is 0, but that does not show that all tests passed: {why}."}.get(state, "")
 
 
@@ -1582,6 +1592,9 @@ def _test_facts(status: str, printed: str, code: Optional[int]) -> dict:
         return {"outcome": NOTHING, "why": because("no_tests")}
     if status == _UNCLEAR:
         return {"why": because("tests_unclear")}
+    from ..testresults import NOT_BUILT
+    if status == NOT_BUILT:
+        return {"outcome": CALL_FAILED, "why": because("build_failed")}
     from ..failure_report import failing_ids
     red = len(failing_ids(printed))
     return {"outcome": CALL_FAILED,
@@ -1684,7 +1697,7 @@ def _run_build(cwd: Path, kind: str, path: str, extra_args: str, cancel,
     """Run the build-tool *kind*'s tests in *cwd* (*plan* when already built).
     A *path* inside a module folder of the build (``testrunners.module_of``)
     runs only that module's tests from the root build."""
-    from ..testrunners import NotRunnable, build_plan, module_of
+    from ..testrunners import NotRunnable, build_plan, module_of, with_build_type
     sub = module_of(cwd, kind, path)
     try:
         if sub:
@@ -1694,7 +1707,7 @@ def _run_build(cwd: Path, kind: str, path: str, extra_args: str, cancel,
             plan = build_plan(kind, cwd)
     except NotRunnable as e:
         return ToolResult.error(str(e))
-    return _run_plan(cwd, plan, path, extra_args, cancel)
+    return _run_plan(cwd, with_build_type(plan, extra_args), path, extra_args, cancel)
 
 
 def tool_run_tests(
@@ -1790,8 +1803,14 @@ def _run_tests(cwd: Path, runner: str, path: str, extra_args: str, _cancel, _cha
             f"Unknown runner '{runner}'. Use: auto, pytest, unittest, cargo, go, npm, "
             "yarn, maven, gradle, dotnet, ctest, meson, make")
 
-    from ..testresults import FAILED, NONE, UNSURE, narrows, read_run, test_program
+    from ..testresults import (
+        FAILED, NO_SCRIPT, NONE, NOT_BUILT, UNSURE, narrows, read_failed, read_run, test_program,
+    )
     program = test_program(cmd)
+    if program == "js" and _js_test_script(cwd) == "":
+        return ToolResult(ok=True, summary="tests no tests found", tests_state=NONE, shown=_said(NONE, NO_SCRIPT),
+                          output=f"<runner>{_runner_label(cmd)}</runner>\n<status>no tests found</status>"
+                                 f"{_no_test_ran_note(NO_SCRIPT, '')}", **_test_facts("no tests found", "", 0))
     caller_args: list[str] = []
     if _is_python_unittest(cmd):
         try:
@@ -1867,8 +1886,9 @@ def _run_tests(cwd: Path, runner: str, path: str, extra_args: str, _cancel, _cha
         status = "passed"
         state, why = read_run(cmd, combined)
         if state == NONE:
-            narrowed = " ".join([path if path not in (".", "./") else "",
-                                 extra_args if narrows(program, extra_args) else ""]).strip()
+            narrowed = "" if "skipped" in why else " ".join([
+                path if path not in (".", "./") else "",
+                extra_args if narrows(program, extra_args) else ""]).strip()
             status, ok = "no tests found", not narrowed
             note = _no_test_ran_note(why, narrowed)
         elif state == FAILED:
@@ -1876,7 +1896,8 @@ def _run_tests(cwd: Path, runner: str, path: str, extra_args: str, _cancel, _cha
         elif state == UNSURE:
             status, note = _UNCLEAR, f"\n<note>{_said(state, why)}{_LOOK_AGAIN}</note>"
     else:
-        status = f"failed (exit {result.returncode})"
+        state, why = read_failed(cmd, combined)
+        status = _failed_status(state, why, result.returncode)
     return ToolResult(
         ok=ok,
         output=f"<runner>{_runner_label(cmd)}</runner>\n"
@@ -1885,8 +1906,8 @@ def _run_tests(cwd: Path, runner: str, path: str, extra_args: str, _cancel, _cha
         summary=f"tests {status}",
         truncated=trunc,
         tests_ran=status == "passed",
-        tests_state=state if state in (NONE, FAILED, UNSURE) else "",
+        tests_state=state if state in (NONE, FAILED, UNSURE, NOT_BUILT) else "",
         test_output=combined,
-        shown=f"{_said(state, why)}\n\n{shown}".strip() if state in (NONE, UNSURE) else shown,
-        **_test_facts(status, combined, result.returncode),
+        shown=f"{_said(state, why)}\n\n{shown}".strip() if state in (NONE, UNSURE, NOT_BUILT) else shown,
+        **_test_facts(state if state == NOT_BUILT else status, combined, result.returncode),
     )
