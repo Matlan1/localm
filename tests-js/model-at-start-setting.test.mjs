@@ -87,5 +87,8 @@ test("Thinking is a choice in words", async () => {
 
 test("a text that is as short as it gets has no More", async () => {
   const p = await page();
-  for (const key of ["start_model", "thinking"]) assert.equal(p.row(key).querySelector(".setting-help-more"), null);
+  for (const key of ["start_model", "thinking"]) {
+    assert.equal(p.row(key).querySelector(".setting-help-more"), null);
+    assert.equal(p.pick(key).classList.contains("auto-detected"), false, "drawn like the other choices of Basic");
+  }
 });

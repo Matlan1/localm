@@ -453,7 +453,9 @@ export function buildSettingControl(field) {
       // as the number/text branches: a value genuinely unchanged from what
       // was shown is a no-op, independent of whether the user's mouse ever
       // touched the control.
-      if (isShippedDefault) input.classList.add("auto-detected");
+      if (isShippedDefault && !["start_model", "thinking"].includes(field.key)) {
+        input.classList.add("auto-detected");
+      }
       const shownAsDefault = isShippedDefault ? input.value : null;
       read = () => {
         const v = input.value;
