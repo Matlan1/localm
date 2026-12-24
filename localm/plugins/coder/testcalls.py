@@ -341,20 +341,20 @@ def runner_call(command: str) -> Optional[RunnerCall]:
                       lead=parts[0], before=tuple(separators[:at]))
 
 
-# Options that change what a run prints or how it runs, not which tests it runs.
+# Options that change what a run prints or when it stops, not its result.
+_SHOWS_ONLY = re.compile(
+    r"-[qvslxB]+|-r(?!un)\w+|--|--?(?:verbose|quiet|silent|showlocals|no-header|no-summary|disable-warnings"
+    r"|nologo|nocapture|exitfirst|batch-mode)|--(?:tb|color|durations|capture|reporter|maxfail)(?:=.*)?")
+# Options that can change the result, not which tests run.
 _SAME_TESTS = re.compile(
-    r"-[qvslBx]+|-r(?!un)\w+|-[npW]\S*|--|--?(?:verbose|quiet|silent|showlocals|no-header|no-summary|race|cover|all"
-    r"|disable-warnings|nologo|nocapture|exitfirst|workspace|all-features|release|no-fail-fast|ci|coverage"
-    r"|runInBand|no-cache|no-cov|passWithNoTests|batch-mode|strict-markers|strict-config)"
-    r"|--?(?:tb|color|durations|capture|reporter|maxfail|timeout|cov|cov-report|basetemp|dist|count"
-    r"|numprocesses|bail|junitxml|junit-xml|watch|watchAll)(?:=.*)?")
+    r"-[nW]\S*|--?(?:race|cover|all|workspace|all-features|release|no-fail-fast|ci|coverage|runInBand|no-cache"
+    r"|cache-clear|no-cov|passWithNoTests|strict-markers|strict-config)|--?(?:timeout|cov|cov-report|basetemp"
+    r"|dist|count|numprocesses|bail|junitxml|junit-xml|watch|watchAll)(?:=.*)?")
 _TAKES_WORD = frozenset({"--tb", "--color", "--durations", "--capture", "--reporter", "--maxfail",
-                         "--timeout", "--cov-report", "--basetemp", "--dist", "-n", "-p", "-W",
+                         "--timeout", "--cov-report", "--basetemp", "--dist", "-n", "-W",
                          "--numprocesses"})
-# Words that may stand before the runner, and variables, that leave the tests the same.
-_BEFORE_RUNNER = re.compile(
-    r"(?:python|pypy)[\d.]*|py|-[mBuy]|--(?:yes|no-install)|uv|uvx|poetry|pdm|pipenv|hatch|rye|npx|bunx|pnpx|npm|pnpm|yarn"
-    r"|bun|run|exec|go|cargo|dotnet|mvn|mvnw|gradle|gradlew|make|just|node|clean|winpty|manage\.py")
+# Words before the runner that move the run elsewhere, and variables that pick no tests.
+_ELSEWHERE = re.compile(r"-[Cfpw]|--(?:directory|prefix|cwd|dir|file|project|workspace|filter|workdir)(?:=.*)?")
 _SAME_VARIABLES = re.compile(r"(?:CI|PYTHONPATH|PYTHONDONTWRITEBYTECODE|NO_COLOR|FORCE_COLOR)=.*")
 _BUILDS = _MAKES | {"mvn", "mvnw", "gradle", "gradlew"}
 # What may stand before a test run: entering a folder, setting a variable.
@@ -376,23 +376,29 @@ def _split_at_runner(words: list[str]) -> tuple[list[str], list[str]]:
     return words, []
 
 
-def picking_words(command: str) -> Optional[list[str]]:
-    """The words of the test run in *command* that may change which tests it runs:
-    variables, options and what is run, such as a test file or a folder. [] when its
-    runner is called alone, None when *command* has no test run, more than one, or
-    one after more than ``&&``."""
+def run_words(command: str) -> Optional[tuple[list[str], list[str]]]:
+    """``(all, unsure)`` of the test run in *command*: its words but for the program
+    names and those that only change what it prints, equal for runs with the same
+    result; and those of them that may change which tests run, such as a test file, a
+    folder or an unknown option. ``([], [])`` when its runner is called alone, None
+    when *command* has no test run, more than one, or one after more than ``&&``."""
     call = runner_call(command)
     if call is None or call.several or not set(call.before) <= {"&&"}:
         return None
     before, after = _split_at_runner(_WORD.findall(_without_redirect(call.part)))
-    kept = [w for w in before if not (_BEFORE_RUNNER.fullmatch(_name(w)) or _SAME_VARIABLES.match(w))]
-    skip = False
+    kept = [w for w in before if _ASSIGNMENT.match(w) or w.startswith("-") and w not in ("-m", "-u", "-B")
+            or _name(w) in ("docker", "wsl")]
+    unsure = [w for w in kept if _ELSEWHERE.fullmatch(w) or _name(w) in ("docker", "wsl") or (
+        _ASSIGNMENT.match(w) and not _SAME_VARIABLES.match(w))]
+    skip = 0          # 1: the next word belongs to an option that shows, 2: to one that is kept
     for word in after:
-        same = not skip and _SAME_TESTS.fullmatch(word) and (word != "-p" or call.runner == "pytest")
-        if not (skip or same or word in (".", "./", "./...", "run", "discover")):
-            kept.append(word.strip("\"'"))
-        skip = bool(same) and word in _TAKES_WORD
-    return kept
+        shows = skip == 1 or not skip and (_SHOWS_ONLY.fullmatch(word) or word in (".", "./", "run", "discover"))
+        same = shows or skip or word in ("./...", "no:cacheprovider") or _SAME_TESTS.fullmatch(word) or (
+            word == "-p" and call.runner == "pytest" and "no:cacheprovider" in after)
+        kept += [] if shows else [word.strip("\"'")]
+        unsure += [] if same else [word.strip("\"'")]
+        skip = 0 if skip or word not in _TAKES_WORD else 1 if shows else 2
+    return kept, unsure
 
 
 def entered_folder(command: str, cwd: Path) -> tuple[Optional[Path], str]:
@@ -438,8 +444,20 @@ def only_tests(command: str, cwd: Path) -> bool:
         return False
     words = _WORD.findall(_without_redirect(parts[0]))
     names = [_name(w) for w in words if not w.startswith("-") and not _ASSIGNMENT.match(w)]
+    if call.runner in ("tox", "nox") and not all(
+            re.match(r"-|py|tests?\b", w) for w in (run_words(rest) or ([], []))[1]):
+        return False
     return _starts_tests(words) and (
         not _BUILDS & set(names) or set(names) <= _BUILDS | {"test", "tests", "check"})
+
+
+def all_skipped(text: str) -> bool:
+    """Whether the result lines in *text* tell of skipped tests and of none that ran."""
+    lines = [ln for ln in _ANSI.sub("", text or "").splitlines() if len(ln) <= _LINE_MAX]
+    return any(re.search(r"\b[1-9]\d* skipped\b|\bskipped [1-9]|\(skipped=[1-9]", ln) for ln in lines) and not any(
+        re.search(r"\b[1-9]\d* (?:passed|passing|failed|failing|errors?)\b|\b(?:pass|fail) [1-9]", ln) or (
+            (ran := re.match(r"Ran (\d+) tests?", ln)) and f"(skipped={ran.group(1)})" not in (text or ""))
+        for ln in lines)
 
 
 def is_test_command(command: str) -> bool:
@@ -586,6 +604,8 @@ def not_begun(call: RunnerCall, text: str) -> str:
     """Why the test run *call*, which began no test (:func:`never_started`) and
     printed *text*, began none, in a few words."""
     text = _ANSI.sub("", text or "")
+    if all_skipped(text):
+        return "every test was skipped"
     if re.search(r"^(?:=*\s*no tests ran in |NO TESTS RAN)", text, re.MULTILINE):
         return "no test was found"
     if re.search(r"No module named |not found|not recognized|Failed to spawn|"

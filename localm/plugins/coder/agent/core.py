@@ -460,7 +460,7 @@ class Agent(
         self._broke_off = ""               # why the run stopped before its end
         self._run_end: Any = None          # run_end.RunEnd once the run has ended
         self._files_at_task_start: dict[str, int] = {}
-        self._refused_tests: set = set()   # the test runs refused in this task
+        self._refused_tests: dict = {}     # test runs that got no yes in this task: why
         self._last_test_run_at = 0.0       # time.time() when it ended
         # Per-run: which tests failed, which the run wrote, and what a failing
         # test asserted (see session_tests.py).

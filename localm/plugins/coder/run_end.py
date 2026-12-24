@@ -59,7 +59,7 @@ class RunEnd:
         if facts.cut:
             said.append(f"the tests did not finish: {facts.cut}")
         if facts.deleted:
-            said.append(f"failed and then deleted: {facts.deleted}")
+            said.append(f"failed and is no longer there: {facts.deleted}")
         if self.end == NO_CHANGE:
             said.append("no file changed, although the task asks for a change")
         if self.end == FINISHED and not said:
@@ -102,6 +102,8 @@ _ORDER = re.compile(
 # A sentence that starts so states or asks something or sets a condition.
 _NO_ORDER = re.compile(r"(?:if|when|whenever|while|unless|once|why|how|what|where|who|does|is|are)\b",
                        re.IGNORECASE)
+# What a sentence is about that describes a feature, not what the agent does.
+_FEATURE = re.compile(r"\b(?:dry[- ]?run|flag|option|mode|switch|button|command[- ]line)\b", re.IGNORECASE)
 _LOG_LINE = re.compile(r"(?:[>|#$]|\d{4}-\d\d|\[|(?:\w+\s)?(?:ERR!|error|warning|warn|info|debug)\b)",
                        re.IGNORECASE)
 _LIFTS = re.compile(
@@ -135,6 +137,9 @@ def no_run_order(request: str) -> str:
         if found and found["them"] and not re.search(
                 r"\b(?:tests?|suite)\b", sentence[:found.end()], re.IGNORECASE):
             found = None
+        if found and _FEATURE.search(sentence[:found.start()]) and not re.search(
+                r"test|suite|vitest|jest", found.group(), re.IGNORECASE):
+            continue
         if found and re.search(r"\bonly\b.*test", sentence[found.end():], re.IGNORECASE):
             continue
         if found:

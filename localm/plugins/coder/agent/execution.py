@@ -41,7 +41,7 @@ from .. import data_guard, shell_guard
 from ..parser import ToolCall
 from ..testresults import FAILED, NONE
 from ..testcalls import (
-    PASSED, RunnerCall, cut_off_before, may_run_tests, never_started, not_begun, only_tests,
+    PASSED, RunnerCall, cut_off_before, all_skipped, may_run_tests, never_started, not_begun, only_tests,
     runner_call, verdict)
 from ..tools import ToolResult
 from ..tools.base import restricted_write_refusal
@@ -270,6 +270,11 @@ def _call_key(call) -> str:
         return repr(getattr(call, "args", None))
 
 
+def _test_key(call) -> str:
+    """The command of the test run *call*, else its tool and arguments."""
+    return " ".join(str(call.args.get("command") or "").split()) or f"{call.name} {_call_key(call)}"
+
+
 def denied_test(name: str, key: str, cwd: Path) -> bool:
     """True when the denied call with the tool *name* and the arguments *key*
     (``_call_key``, also with a sub-agent's prefix) was a test run and nothing
@@ -422,7 +427,7 @@ class _ExecutionMixin:
         _last_test_run: Optional[dict]
         _tests_not_begun: str
         _no_run_order: str
-        _refused_tests: set
+        _refused_tests: dict
         _last_test_run_at: float
         _test_jobs_read: set[str]
         language_context: Any
@@ -1944,7 +1949,8 @@ class _ExecutionMixin:
             self._user_declines += 1
         self._remember_refusal(call, asked_again=unanswered or bool(ended))
         if call.name == "run_tests" or runner_call(str(call.args.get("command", ""))):
-            self._refused_tests.add((call.name, _call_key(call)))
+            self._root_agent()._refused_tests[_test_key(call)] = (
+                "nobody answered the question about it" if unanswered or ended else "you said no to running it")
         if ended:
             self._stop_for_prompt_end(ended)
             if interactive:
@@ -2452,7 +2458,7 @@ class _ExecutionMixin:
         from ..project_checks import NoRunOrder, refusal
         if self._no_run_order and not (check == "lint" and "test" in self._no_run_order.lower()):
             return NoRunOrder(self._no_run_order)
-        if check == "tests" and self._refused_tests:
+        if check == "tests" and self._root_agent()._refused_tests:
             return "a test run was refused in this task"
         return refusal(self, check, label, interactive)
 
@@ -2704,8 +2710,8 @@ class _ExecutionMixin:
         *took* seconds, *began* being the project's files before it: as the last
         test run and in the run's own tests. A run whose result cannot be read is
         the newest one there, with the state ``unknown``. A finished background job
-        is taken in once: when there was no test run yet, or when it failed and
-        started after the last one. For a run that began no test, why is kept
+        is taken in once, when it started after the last run ended or failed and its
+        command did not run in the foreground. For a run that began no test, why is kept
         (``_tests_not_begun``)."""
         if call.name not in ("run_tests", "run_shell", "check_shell_job"):
             return
@@ -2718,8 +2724,8 @@ class _ExecutionMixin:
         run = read_test_run(call.name, command, result, self.cwd)
         typed = runner_call(command)
         label = _RE_RUNNER.search(result.output or "")
-        tests, args = self._session_tests, {"command": command} if command else call.args
         job = call.name == "check_shell_job"
+        tests, args = self._session_tests, {"command": command} if job else call.args
         if job:
             began = next((files for at, files in reversed(tests.job_starts)
                           if at <= result.test_started), None)
@@ -2737,8 +2743,11 @@ class _ExecutionMixin:
         named = typed or runner_call(label.group(1) if label else "")
         runner = named.runner if named else label.group(1) if label else ""
         text = result.test_output or result.output or ""
-        if job and self._last_test_run and not (
-                run["state"] == "failed" and result.test_started > self._last_test_run_at):
+        if job and self._last_test_run and result.test_started <= self._last_test_run_at and (
+                run["state"] != "failed" or command in [ran.command() for ran in tests.runs.values()]):
+            return
+        if run["state"] == "passed" and all_skipped(text):
+            self._tests_not_begun = "every test was skipped"
             return
         self._last_test_run, self._last_test_run_at = run, time.time()
         if run["state"] == "passed" and call.name != "run_tests" and verdict(text) != PASSED and (

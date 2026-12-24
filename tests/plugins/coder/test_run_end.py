@@ -16,8 +16,8 @@ import pytest
 from localm.plugins.coder.agent import loop
 from localm.plugins.coder.run_end import (
     FINISHED, NO_CHANGE, NOT_FINISHED, STOPPED, TESTS_FAIL, Facts, decide, no_run_order, order_after)
-from localm.plugins.coder.session_tests import SessionRun, SessionTests, cut_short, files_state
-from localm.plugins.coder.testcalls import not_begun, only_tests, runner_call, picking_words
+from localm.plugins.coder.session_tests import SessionRun, SessionTests, cut_short, files_state, run_session_tests
+from localm.plugins.coder.testcalls import all_skipped, not_begun, only_tests, run_words, runner_call
 from localm.plugins.coder.tools import TOOL_REGISTRY
 from tests.plugins.coder.test_loose_call_format import _agent, _Backend, _texts, _xml
 
@@ -46,7 +46,7 @@ _SCRIPT = ("import sys\nfrom calc import add\nif add(1, 2) != 3:\n    print('1 f
      "[no file changed, although the task asks for a change]"),
     (Facts(tests_pass=True), FINISHED, "[tests pass]"),
     (Facts(not_tested="pytest is not installed"), FINISHED, "[not tested: pytest is not installed]"),
-    (Facts(tests_pass=True, deleted="test_a.py"), FINISHED, "[failed and then deleted: test_a.py]"),
+    (Facts(tests_pass=True, deleted="test_a.py"), FINISHED, "[failed and is no longer there: test_a.py]"),
     (Facts(), FINISHED, ""),
 ])
 def test_the_end_and_what_it_says(facts, end, notes):
@@ -64,6 +64,9 @@ def test_every_place_that_fails_a_run_names_its_reason():
 @pytest.mark.parametrize("request_text, words", [
     ("fix add. Do not run anything.", "Do not run anything."),
     ("Fix it without running the tests", ""),
+    ("Add a --dry-run flag to cli.py: do not execute anything, only print", ""),
+    ("The preview button must work, but never run code", ""),
+    ("Add a --fast flag, but do not run the tests.", "do not run the tests."),
     ("Make the CLI exit cleanly without executing commands.", ""),
     ("fix x, and don't run any tests", "don't run any tests"),
     ("don't test it", "don't test it"),
@@ -153,19 +156,22 @@ def test_a_green_run_of_another_runner_clears_nothing(tmp_path):
     store, ran = _store(tmp_path)
     ran("cargo test", "failed", "no names", runner="cargo")
     assert ran("pytest", "passed") == ["cargo test (exit 1)"]
-    assert ran("cargo test --all", "passed", runner="cargo") == []
+    assert ran("cargo test -q", "passed", runner="cargo") == []
 
 
 @pytest.mark.parametrize("red, green, runner, cleared", [
     ("go test ./...", "go test -run TestB ./...", "go", False), ("cargo test", "cargo test parser", "cargo", False),
     ("python -m unittest test_a", "python -m unittest test_b", "unittest", False),
     ("mvn test", "mvn test -Dtest=X", "mvn", False), ("npm test", "npm test -- calc", "npm test", False),
-    ("go test -run TestB ./...", "go test ./...", "go", False), ("cargo test", "cargo test --all", "cargo", True),
+    ("go test -run TestB ./...", "go test ./...", "go", False), ("cargo test", "cargo test --all", "cargo", False),
+    ("pytest -W error", "pytest", "pytest", False), ("go test ./...", "go test", "go", False),
+    ("cargo test --workspace", "cargo test", "cargo", False), ("pytest -x", "pytest", "pytest", True),
+    ("uv run pytest", "python -m pytest", "pytest", True),
     ("pytest --runslow", "pytest", "pytest", False), ("pytest -m slow", "pytest", "pytest", False),
     ("cargo test", "cargo test -p b", "cargo", False), ("node --test", "node --test bar.js", "node --test", False),
     ("cargo test 2>&1 | tail -50", "cargo test 2>&1 | tail -20", "cargo", True),
     ("pytest", "pytest > out.txt 2>&1", "pytest", True),
-    ("pytest -m slow -v", "pytest -m slow", "pytest", True), ("CI=true npm test", "npm test", "npm test", True)])
+    ("pytest -m slow -v", "pytest -m slow", "pytest", True), ("CI=true npm test", "npm test", "npm test", False)])
 def test_a_part_of_the_tests_clears_no_other_part(tmp_path, red, green, runner, cleared):
     store, ran = _store(tmp_path)
     ran(red, "failed", "no names", runner=runner)
@@ -215,14 +221,37 @@ def test_the_own_run_clears_only_what_it_ran(tmp_path):
     assert [red.label() for red in store.open_reds()] == ["test_x in test_a.py"]
 
 
-@pytest.mark.parametrize("command, words", [
-    ('"C:/x y/python.exe" -m pytest -q -n 4 --tb short', []), ("uv run pytest --maxfail=1 .", []),
-    ("pytest --runslow -k a", ["--runslow", "-k", "a"]), ("RUN_FEW=1 pytest", ["RUN_FEW=1"]),
-    ("npm run build && npm test", []), ("python test_a.py", ["test_a.py"]), ("python tests.py", []),
-    ("docker compose run web pytest", ["docker", "compose", "web"]),
-    ("pytest; rm x", []), ("ls; pytest", None), ("pytest a.py && pytest b.py", None), ("ls", None)])
-def test_the_words_that_may_change_which_tests_run(command, words):
-    assert picking_words(command) == words
+def test_a_run_that_stopped_early_takes_no_failure_back(tmp_path):
+    store, ran = _store(tmp_path)
+    ran("pytest test_a.py", "failed", "FAILED test_a.py::test_x - x")
+    ran("pytest", "failed", "ERROR test_b.py - SyntaxError\n!!!!! Interrupted: 1 error during collection !!!!!")
+    assert ran("pytest test_b.py", "passed")[0] == "test_x in test_a.py"
+    assert ran("pytest", "passed") == []
+
+
+@pytest.mark.parametrize("command, words, unsure", [
+    ('"C:/x y/python.exe" -m pytest -q --tb short', [], []), ("uv run pytest --maxfail=1 .", [], []),
+    ("pytest -n 4", ["-n", "4"], []), ("pytest --runslow -k a", ["--runslow", "-k", "a"], ["--runslow", "-k", "a"]),
+    ("RUN_FEW=1 pytest", ["RUN_FEW=1"], ["RUN_FEW=1"]), ("CI=1 pytest", ["CI=1"], []),
+    ("npm run build && npm test", [], []), ("python test_a.py", ["test_a.py"], ["test_a.py"]),
+    ("python tests.py", [], []), ("docker compose run web pytest", ["docker"], ["docker"]),
+    ("make -C sub test", ["-C"], ["-C"]), ("go test ./...", ["./..."], []), ("pytest; rm x", [], [])])
+def test_the_words_that_may_change_a_result_and_which_tests_run(command, words, unsure):
+    assert run_words(command) == (words, unsure)
+
+
+@pytest.mark.parametrize("command", ["ls; pytest", "pytest a.py && pytest b.py", "ls"])
+def test_a_line_whose_tests_cannot_be_told(command):
+    assert run_words(command) is None
+
+
+@pytest.mark.parametrize("text, skipped", [
+    ("== 3 skipped in 0.1s ==", True), ("== 1 passed, 3 skipped in 0.1s ==", False),
+    ("Ran 2 tests in 0.0s\n\nOK (skipped=2)", True), ("Ran 3 tests in 0.0s\n\nOK (skipped=2)", False),
+    ("Tests:       2 skipped, 2 total", True), ("Tests:  2 skipped, 1 passed, 3 total", False),
+    ("\u2139 pass 0\n\u2139 fail 0\n\u2139 skipped 2", True), ("OK", False)])
+def test_a_run_that_only_skipped(text, skipped):
+    assert all_skipped(text) is skipped
 
 
 def test_a_red_test_whose_file_is_gone_is_no_open_red(tmp_path):
@@ -544,7 +573,7 @@ def test_a_folder_too_large_to_look_at_never_has_passing_tests(tmp_path, monkeyp
 @pytest.mark.parametrize("command, changed, passes", [
     ("pytest", "a.py", True), ("pytest", "app.ts", False), ("pytest", "cfg.json", True),
     ("pytest -k x", "a.py", False), ("pytest", "test_a.py", True), ("pytest test_b.py", "test_a.py", False),
-    ("pytest test_a.py", "test_a.py", True), ("npm test", "app.ts", True), ("npm run test:unit", "app.ts", False),
+    ("pytest test_a.py", "test_a.py", True), ("npm test", "app.ts", True), ("pytest -W error", "a.py", True), ("npm run test:unit", "app.ts", False),
     ("cd sub && pytest", "a.py", False), ("cd sub && pytest", "sub/a.py", True), ("make test", "app.ts", True),
     ("go test ./...", "pkg/a.go", True), ("go test", "pkg/a.go", False), ("go test", "a.go", True),
     ("npm test", "web/app.js", False), ("python tests.py", "a.py", True), ("python test_b.py", "a.py", False),
@@ -561,6 +590,13 @@ def test_what_a_green_run_proves(tmp_path, command, changed, passes):
     assert store.passes() is False
 
 
+def test_a_job_of_an_earlier_task_keeps_the_files_it_began_with(tmp_path):
+    store = SessionTests(tmp_path)
+    store.job_starts.append((1.0, store.look()))
+    store.reset()
+    assert store.job_starts == [(1.0, {})]
+
+
 def test_a_run_that_may_have_begun_before_a_change_proves_nothing(tmp_path):
     store = SessionTests(tmp_path)
     store.reset()
@@ -573,6 +609,62 @@ def test_a_run_that_may_have_begun_before_a_change_proves_nothing(tmp_path):
     assert store.passes() is True
     store.record("run_shell", {"command": "pytest"}, {"state": "unknown"}, "")
     assert store.passes() is False
+
+
+@pytest.mark.parametrize("printed, passes", [
+    ("1 passed", False), ("PASS packages/a/calc.test.js", True), ("\u2713 packages/a/calc.test.js (2 tests)", True),
+    ("> node x.js packages/a/calc.test.js\nPASS other.test.js", False),
+    ("SKIPPED packages/a/calc.test.js PASS", False)])
+def test_a_covering_test_counts_when_the_output_shows_it_ran(tmp_path, printed, passes):
+    _put(tmp_path, "packages/a/calc.test.js", "packages/a/package.json", "other.test.js")
+    store = SessionTests(tmp_path)
+    store.reset()
+    _put(tmp_path, "packages/a/calc.js")
+    store.record("run_shell", {"command": "npm test"}, {"state": "passed"}, printed)
+    assert store.passes() is passes and store.unproven == ([] if passes else ["packages/a/calc.test.js"])
+
+
+def test_unittest_alone_does_not_reach_a_folder_that_is_no_package(tmp_path):
+    _put(tmp_path, "tests/test_a.py", "test_other.py")
+    store = SessionTests(tmp_path)
+    store.reset()
+    _put(tmp_path, "a.py")
+    (tmp_path / "tests" / "test_a.py").write_text("import a\n", encoding="utf-8")
+    store.record("run_shell", {"command": "python -m unittest"}, {"state": "passed"}, "OK")
+    assert store.passes() is False and store.to_rerun() == ([], ["tests/test_a.py"])
+    _put(tmp_path, "tests/__init__.py")
+    store.record("run_shell", {"command": "python -m unittest"}, {"state": "passed"}, "OK")
+    assert store.passes() is True
+
+
+def test_a_run_in_a_way_of_its_own_is_not_replaced_by_one_by_file_name(tmp_path):
+    for command, files in (("pytest -k x", ["test_a.py"]), ("PYTHONPATH=src pytest -k x", []),
+                           ("pytest --ds=prod test_a.py", []), ("make test", [])):
+        store = SessionTests(tmp_path)
+        store.reset()
+        _put(tmp_path, "a.py", "test_a.py")
+        store.record("run_shell", {"command": command}, {"state": "passed"}, "")
+        assert store.to_rerun() == ([], files), command
+        (tmp_path / "a.py").unlink()
+        (tmp_path / "test_a.py").unlink()
+
+
+@pytest.mark.parametrize("script, printed, state", [
+    ("node --check calc.js", "", "inconclusive"), ("node --test", "\u2139 pass 1\n\u2139 fail 0", "passed"),
+    ("node all.js", "3 passing", "inconclusive"), ("node all.js", "ran a.test.js", "passed"),
+    ("vitest", "Tests  1 skipped (1)", "inconclusive")])
+def test_the_own_run_of_a_script_file_needs_a_sign_that_it_ran(tmp_path, monkeypatch, script, printed, state):
+    import json
+    from localm.plugins.coder.tools import shell
+    from localm.plugins.coder.tools.base import SubprocessResult
+    (tmp_path / "package.json").write_text(json.dumps({"scripts": {"test": script}}), encoding="utf-8")
+    _put(tmp_path, "a.test.js", "web/package.json", "web/b.test.js")
+    monkeypatch.setattr(shell, "_js_test_command", lambda *_: ["npm", "test"])
+    monkeypatch.setattr(shell, "_launch_form", lambda cmd: cmd)
+    monkeypatch.setattr("localm.plugins.coder.tools.base.run_subprocess", lambda *a, **k: SubprocessResult(
+        ok=True, returncode=0, stdout=f"> {script} a.test.js\n{printed}\n", stderr=""))
+    ran = run_session_tests(tmp_path, ["a.test.js", "web/b.test.js"])
+    assert ran.state == state and ("a.test.js" in ran.unrun) is (state != "passed") and "web/b.test.js" in ran.unrun
 
 
 # --------------------------------------------------------------------------- #
@@ -590,7 +682,7 @@ def test_the_repeat_asks_like_any_call_and_never_after_a_no(tmp_path, refused, r
         return call.name != "run_shell" or asked.count("run_shell") != refused
     script = "open('ran.log', 'a').write('ran ')\n" + _SCRIPT
     again = [_sh(f'"{_PY}" tests.py')] if refused else []
-    agent, text, _ = _go(tmp_path, [_sh(f'"{_PY}" tests.py'), _write(_RIGHT), *again, "Fixed."],
+    agent, text, _ = _go(tmp_path, [_sh(f'"{_PY}" tests.py', timeout=60), _write(_RIGHT), *again, "Fixed."],
                          files={"calc.py": _WRONG, "tests.py": script}, auto_approve=False, confirm_handler=answer)
     assert (tmp_path / "ran.log").read_text().split() == ["ran"] * runs and said in text
     assert asked.count("run_shell") == 2 and agent.last_run_ok is (refused is None)
@@ -617,6 +709,33 @@ def test_no_own_run_after_the_person_refused_the_tests(tmp_path):
                            confirm_handler=lambda call: call.name != "run_shell")
     assert agent.last_run_ok and "[not tested: running tests was not allowed]" in answer
     assert agent._session_tests.last_run is None
+
+
+def test_a_no_to_a_sub_agent_holds_for_the_whole_run(tmp_path):
+    from localm.plugins.coder.parser import ToolCall
+    (tmp_path / "calc.py").write_text(_RIGHT, encoding="utf-8")
+    parent = _agent(tmp_path, _Backend(["It adds."]))
+    parent.run_task("what does calc.py do?")
+    child = _agent(tmp_path, _Backend(["x"]), parent=parent)
+    assert parent._verify_refusal("tests", False, "tests") is None
+    child._not_approved(ToolCall("run_shell", {"command": "pytest  -q"}, "", 0, 0), False)
+    assert parent._refused_tests == {"pytest -q": "you said no to running it"}
+    assert parent._verify_refusal("tests", False, "tests") == "a test run was refused in this task"
+
+
+def test_a_question_nobody_answered_is_no_refusal_by_the_person(tmp_path):
+    from localm.plugins.coder.confirm import mark_unanswered
+    asked = []
+
+    def answer(call):
+        asked.append(call.name)
+        if asked.count("run_shell") == 2:
+            mark_unanswered()
+            return False
+        return True
+    _, text, _ = _go(tmp_path, [_sh(f'"{_PY}" tests.py'), _write(_RIGHT), "Fixed."], files=_CHECK,
+                     auto_approve=False, confirm_handler=answer)
+    assert "not run again: nobody answered the question about it]" in text
 
 
 def test_the_terminal_shows_how_a_run_ended_early(tmp_path, capsys):

@@ -527,10 +527,13 @@ def test_which_background_run_becomes_the_last_run(tmp_path):
                                       start=0, end=0), result)
         return agent._last_test_run
     red = {"state": "failed", "detail": "exit 1"}
-    agent._last_test_run, agent._last_test_runner = dict(red), "pytest"
-    assert finished("j1", *GREEN_RUN) == red
-    assert finished("j2", *RED_RUN) == red
     green = {"state": "passed", "detail": ""}
-    agent._last_test_run, agent._last_test_run_at = green, 5.0
-    assert finished("j3", *RED_RUN, started=4.0) == green
+    agent._last_test_run, agent._last_test_run_at = dict(red), 3.0
+    assert finished("j1", *GREEN_RUN) == red
+    assert finished("j2", *GREEN_RUN, started=4.0) == green
+    agent._last_test_run_at = 5.0
+    assert finished("j3", *RED_RUN, started=4.5) == green
     assert finished("j4", *RED_RUN, started=6.0) == red
+    agent._last_test_run, agent._last_test_run_at = green, 8.0
+    agent._session_tests.runs.clear()
+    assert finished("j5", *RED_RUN, started=7.0) == red

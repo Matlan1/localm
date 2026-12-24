@@ -30,7 +30,7 @@ from localm.inference.backends.base import ContextCapacityExceededError
 from ..audit import SessionMode
 from .persistence import drop_created_and_deleted
 from . import cut_writes
-from .execution import _call_key, denied_test
+from .execution import _test_key, denied_test
 from .. import project_checks
 from .. import run_baseline as _run_baseline
 from ..session_tests import is_code
@@ -900,6 +900,8 @@ class _LoopMixin:
 
         def _execute_tool(self, call: ToolCall, interactive: bool) -> ToolResult: ...
 
+        def _root_agent(self) -> Any: ...
+
         checks_asker: Any
 
         # Set by Agent (core.py) through _ContextMixin.
@@ -1134,7 +1136,7 @@ class _LoopMixin:
         self._checks_refused = False
         self._files_at_task_start = {f["path"]: f["writes"]
                                      for f in self._written_files(keep_gone=True)}
-        self._refused_tests = set()
+        self._refused_tests = {}
         self._session_tests.reset()
 
     def _loop(self, interactive: bool) -> str:
@@ -3340,17 +3342,21 @@ class _LoopMixin:
         last = tests.last_run[0] if tests.last_run else ""
         if not last and self._last_verify_state == "passed" and not self._verify_unproven:
             return ""
-        if not last and (self._refused_tests or any(
+        if not last and (self._root_agent()._refused_tests or any(
                 denied_test(name, key, self.cwd) for name, key, _r in self._denied_unconfirmed)):
             return "running tests was not allowed"
         if not last and self._checks_refused:
             return "running the project's checks was not allowed"
+        if last and not tests.whole:
+            return "the folder is too large to see whether a file changed since the last test run"
         later = tests.moved(tests.last_began, code=True) if last == "passed" else []
+        if later == ["?"]:
+            return "it is not known whether a file changed since the last test run began"
         return (self._verify_unproven or self._tests_not_begun
                 or ("the result of the last test run could not be read" if last == "unknown" else "")
                 or (f"{', '.join(later[:3])} changed after the last test run began" if later else "")
                 or (f"no test found for {', '.join(tests.uncovered[:3])}" if tests.uncovered else "")
-                or ("the last test run was only a part of the tests" if last else "")
+                or (f"the last test run is not known to cover {', '.join(tests.unproven[:3])}" if last else "")
                 or "no test ran after the last change")
 
     def _repeat_test_run(self, run, interactive: bool) -> None:
@@ -3361,13 +3367,15 @@ class _LoopMixin:
         call of the model."""
         from ..testcalls import only_tests
         tests, call = self._session_tests, ToolCall(run.tool, dict(run.args), "", 0, 0)
-        refused = (run.tool, _call_key(call))
+        refused = self._root_agent()._refused_tests
         if run.took > _REPEAT_MAX_S:
             run.why = f"it takes {round(run.took / 60)} minutes"
         elif run.tool != "run_tests" and not only_tests(str(run.args.get("command")), self.cwd):
             run.why = "its command does more than run tests"
-        elif self._no_run_order or project_checks.declined(self) or refused in self._refused_tests:
+        elif self._no_run_order or project_checks.declined(self):
             run.why = "you said no to running it"
+        else:
+            run.why = refused.get(_test_key(call), "")
         if run.why:
             return
         said = f"running the {'failed ' if run.state == 'failed' else ''}tests again: {run.command()}"
@@ -3379,8 +3387,8 @@ class _LoopMixin:
         if len(self._denied_unconfirmed) > denied:
             run.why = "nobody could allow it"
             del self._denied_unconfirmed[denied:]
-        elif refused in self._refused_tests:
-            run.why = "you said no to running it"
+        elif _test_key(call) in refused:
+            run.why = refused[_test_key(call)]
         elif tests.runs.get(run.key) is run and not self.stop_pending:
             run.why = "it gave no result that could be read"
         if tests.last_run and tests.last_run[0] == "passed":
@@ -3892,6 +3900,8 @@ class _LoopMixin:
             else:
                 outcome = run_session_tests(self.cwd, files, cancel=self._cancel_check)
             tests.settle(outcome, began)
+            if tests.last_run and tests.last_run[2] is None:
+                self._tests_not_begun = ""
         if outcome.state == "passed" and not tests.open_reds():
             self._last_test_run = {"state": "passed", "detail": ""}
             self._last_test_run_at = time.time()
