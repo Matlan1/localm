@@ -256,8 +256,8 @@ jobs:
 
       - name: Tests (this shard)
         run: >-
-          python -m pytest "@shard-out/files-${{ matrix.shard }}.txt" -p tests._shard
-          --shard ${{ matrix.shard }}/5 --shard-whole-files
+          python -m pytest tests -p tests._shard
+          --shard ${{ matrix.shard }}/5 --shard-files shard-out/files-${{ matrix.shard }}.txt
           --shard-ids-out shard-out/ids-${{ matrix.shard }}.json
           --shard-durations-out shard-out/durations-${{ matrix.shard }}.json
           -m "not integration" -n auto --durations=25 -rs

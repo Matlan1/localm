@@ -141,7 +141,9 @@ nothing was selected and no shard ran, or every shard of its platform
 reported success and every selected test ran in exactly one shard.
 
 The nightly and full runs (`test-shard`) split the whole suite over five jobs
-per platform the same way: each job loads and runs only its own test files, and
+per platform the same way: each job loads and runs only its own test files
+(pytest gets the `tests` folder and `--shard-files` of `tests/_shard.py` the
+list, since pytest reads the whole folder again for every file named to it), and
 the `test` job fails unless the five together loaded every test file exactly
 once.
 
