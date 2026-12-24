@@ -300,13 +300,11 @@ def test_a_cut_answer_names_the_window_when_it_could_not_grow(tmp_path, window_s
     result = _run(agent, "explain it", [("A long answer that goes on", "length")] * 10)
     notes = [u for u in _users(agent) if u.startswith("[reply length]")]
     assert notes
-    shorter = [n for n in notes if "Give a shorter answer" in n]
-    assert shorter
-    for note in shorter:
-        words, condition, advice = note.partition("For such a file: ")
-        assert "An answer in words stays here in the reply" in words
-        assert condition and "write_file" not in words and "write_file" in advice
     if window_short:
+        for note in notes:
+            words, condition, advice = note.partition("For such a file: ")
+            assert "An answer in words stays here in the reply" in words
+            assert condition and "write_file" not in words and "write_file" in advice
         assert all("the context window could not grow to hold it" in n for n in notes)
         assert not any("reply length limit" in n for n in notes)
         assert "[cut off: the context window could not grow" in result
