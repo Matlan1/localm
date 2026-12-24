@@ -186,7 +186,7 @@ test("a Windows path or an address at the end of a sentence stays in one piece",
     for (const { to, says } of p.REMEDIES[list]) {
       for (const text of says) {
         const last = /\{(any|why|rest|path|folder|name)\}$/.exec(text);
-        if (!last || !to || !p.t(to).includes(`{${last[1]}}`)) continue;
+        if (!last || !to || !p.t(to).includes(last[0]) || text.indexOf(last[0]) < last.index) continue;
         for (const place of ["D:\\a b\\c-1", "http://127.0.0.1:8188/x"]) {
           for (const end of ["", ": [Errno 5] y", "; next"]) {
             const before = text.slice(0, last.index).replace(/\{(\w+)\}/g, (_w, gap) => ({ ...SAMPLE, any: "0.3.6" })[gap]);
