@@ -522,7 +522,7 @@ export const I18N_EN = {
   "coder.attach.trimmedSuffix": ", trimmed",
   "coder.backend.hint.noGrammar": " Grammar-constrained tool calls are off for this option.",
   "coder.backend.hint.privacyRemote":
-    " This session is set to privacy, which keeps everything on this machine, so it will refuse this. Set session persistence to log or full to use it. A plain coder key cannot change this: the owner sets the coder to Log or Full.",
+    " This session is set to privacy, which keeps everything on this machine, so it will refuse this. Set session persistence to log or full to use it. A plain coder key can use Log or Full only when the owner set the coder to it.",
   "coder.backend.hint.privacyUrl":
     " This session is set to privacy, so it will refuse this URL unless it is on this machine.",
   "coder.backend.hint.provider":

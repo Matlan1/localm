@@ -410,7 +410,7 @@
   "coder.attach.sizeSuffix": " ({kb}k caractères{trimmed})",
   "coder.attach.trimmedSuffix": ", tronqué",
   "coder.backend.hint.noGrammar": " Les appels d'outils contraints par grammaire sont désactivés pour cette option.",
-  "coder.backend.hint.privacyRemote": " Cette session est en mode privacy, qui garde tout sur cette machine, elle refusera donc ceci. Réglez la persistance de session sur log ou full pour l'utiliser. Une clé coder simple ne peut pas le changer : le propriétaire règle le coder sur log ou full.",
+  "coder.backend.hint.privacyRemote": " Cette session est en mode privacy, qui garde tout sur cette machine, elle refusera donc ceci. Réglez la persistance de session sur log ou full pour l'utiliser. Une clé coder simple ne peut utiliser log ou full que si le propriétaire a réglé le coder ainsi.",
   "coder.backend.hint.privacyUrl": " Cette session est en mode privacy, elle refusera donc cette URL sauf si elle est sur cette machine.",
   "coder.backend.hint.provider": "Envoie vos prompts et le contenu des fichiers que l'agent lit à {who}. Ils quittent cette machine, et cela consomme votre crédit chez ce fournisseur.",
   "coder.backend.hint.url": "Une URL sur cette machine (Ollama, LM Studio, vLLM) reste locale. Une URL ailleurs envoie vos prompts et le contenu des fichiers que l'agent lit hors de cette machine.",

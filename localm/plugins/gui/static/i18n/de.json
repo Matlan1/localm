@@ -397,7 +397,7 @@
   "coder.attach.sizeSuffix": " ({kb}k Zeichen{trimmed})",
   "coder.attach.trimmedSuffix": ", gekürzt",
   "coder.backend.hint.noGrammar": " Grammatikgestützte Tool-Aufrufe sind bei dieser Option deaktiviert.",
-  "coder.backend.hint.privacyRemote": " Diese Sitzung ist auf Privatmodus eingestellt, der alles auf diesem Rechner hält, daher wird dies verweigert. Stellen Sie die Sitzungspersistenz auf Log oder Full, um dies zu nutzen. Ein einfacher Coder-Schlüssel kann das nicht ändern: Der Besitzer stellt den Coder auf Log oder Full.",
+  "coder.backend.hint.privacyRemote": " Diese Sitzung ist auf Privatmodus eingestellt, der alles auf diesem Rechner hält, daher wird dies verweigert. Stellen Sie die Sitzungspersistenz auf Log oder Full, um dies zu nutzen. Ein einfacher Coder-Schlüssel kann Log oder Full nur nutzen, wenn der Besitzer den Coder so eingestellt hat.",
   "coder.backend.hint.privacyUrl": " Diese Sitzung ist auf Privatmodus eingestellt, daher wird diese URL verweigert, sofern sie nicht auf diesem Rechner liegt.",
   "coder.backend.hint.provider": "Sendet Ihre Prompts und die vom Agenten gelesenen Dateiinhalte an {who}. Sie verlassen diesen Rechner, und dabei wird Ihr Guthaben dort verwendet.",
   "coder.backend.hint.url": "Eine URL auf diesem Rechner (Ollama, LM Studio, vLLM) bleibt lokal. Eine URL anderswo sendet Ihre Prompts und die vom Agenten gelesenen Dateiinhalte von diesem Rechner weg.",

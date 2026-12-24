@@ -410,7 +410,7 @@
   "coder.attach.sizeSuffix": " ({kb}k caracteres{trimmed})",
   "coder.attach.trimmedSuffix": ", recortado",
   "coder.backend.hint.noGrammar": " Las llamadas a herramientas restringidas por gramática están desactivadas con esta opción.",
-  "coder.backend.hint.privacyRemote": " Esta sesión está en modo privado, que mantiene todo en este equipo, así que lo rechazará. Pon la persistencia de la sesión en log o full para usarlo. Una clave de coder sencilla no puede cambiarlo: el propietario pone el coder en log o full.",
+  "coder.backend.hint.privacyRemote": " Esta sesión está en modo privado, que mantiene todo en este equipo, así que lo rechazará. Pon la persistencia de la sesión en log o full para usarlo. Una clave de coder sencilla solo puede usar log o full si el propietario puso así el coder.",
   "coder.backend.hint.privacyUrl": " Esta sesión está en modo privado, así que rechazará esta URL a menos que esté en este equipo.",
   "coder.backend.hint.provider": "Envía tus prompts y el contenido de los archivos que lee el agente a {who}. Salen de este equipo y se gasta tu crédito con ellos.",
   "coder.backend.hint.url": "Una URL en este equipo (Ollama, LM Studio, vLLM) se queda en local. Una URL en cualquier otro sitio envía tus prompts y el contenido de los archivos que lee el agente fuera de este equipo.",
