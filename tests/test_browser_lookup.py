@@ -235,12 +235,13 @@ def test_an_address_is_forgotten_after_a_short_time(counted, names):
 
 def test_an_address_from_before_a_change_of_the_setting_is_not_used(cfg_home, names):
     import localm.config as cfg
-    names["turns.test"] = [["192.168.1.1"], [_PUBLIC]]
+    names["turns.test"] = [["192.168.1.1"]]
     cfg.save_config({**cfg.load_config(), "net_allow_private": True})
     server = lookup.Lookups(lambda *a: None)
     assert server.learn("http://turns.test/") is None
     assert server._remembered("turns.test") == ["192.168.1.1"]
     cfg.save_config({**cfg.load_config(), "net_allow_private": False})
+    names["turns.test"] = [[_PUBLIC]]
     assert server.learn("http://turns.test/") is None
     assert server._remembered("turns.test") == [_PUBLIC]
 
