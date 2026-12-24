@@ -48,13 +48,14 @@ def window(mod, monkeypatch):
     ``started`` holds the environment of each start, ``asked`` the titles of the
     questions, ``answers`` what is answered (no when used up)."""
     class Window:
-        def __init__(self, network=False):
+        def __init__(self, network=False, mode="gui"):
             for name in ("model debug port ctx gpu_layers no_browser coder_dir coder_yes "
                          "keep_diagnostics privacy_global privacy_chat privacy_coder "
                          "show_key").split():
                 setattr(self, name, _Var(""))
-            self.mode, self.host_lan, self.keep_open = _Var("gui"), _Var(network), _Var(True)
+            self.mode, self.host_lan, self.keep_open = _Var(mode), _Var(network), _Var(True)
             self._key_seen, self._require_seen = self._read_access()
+            self._removal_open = False
             self.api_key, self.require_auth = _Var(self._key_seen), _Var(self._require_seen)
             self.started, self.asked, self.answers, self.status = [], [], [], ""
 
@@ -219,15 +220,36 @@ def test_a_key_the_environment_demands_is_not_removed(window, mod, monkeypatch):
 
 def test_a_key_that_survives_keeps_the_requirement_and_stops_the_launch(window, monkeypatch):
     auth.set_api_key(FIRST)
+    _device()
     _require()
-    monkeypatch.setattr(auth, "clear_api_key", lambda: [
-        {"what": "the API key file", "path": "X", "error": "PermissionError"}])
     w = window()
     w.api_key.set("")
     w.answers = [True, True]
+    with monkeypatch.context() as m:
+        def only_the_owner_key():
+            auth.key_file().unlink()
+            return [{"what": "the keystore", "path": "X", "error": "PermissionError"}]
+        m.setattr(auth, "clear_api_key", only_the_owner_key)
+        w._launch()
+    assert w.started == [] and "the keystore: X" in w.status and _required() is True
+    w.answers = [True, True]
+    w._launch()                     # asked again, although the field is empty by now
+    assert len(w.asked) == 4 and not auth.any_key_configured() and len(w.started) == 1
+
+
+def test_leftovers_that_let_nobody_in_do_not_lock_everybody_out(window, monkeypatch):
+    auth.set_api_key(FIRST)
+    _require()
+    w = window()
+    w.api_key.set("")
+    w.answers = [True, True]
+    real = auth.clear_api_key
+    monkeypatch.setattr(auth, "clear_api_key", lambda: real() + [
+        {"what": "the owner key derivation records", "path": "X", "error": "OSError"}])
     w._launch()
-    monkeypatch.undo()
-    assert w.started == [] and "the API key file: X" in w.status and _required() is True
+    assert w.started == [] and "derivation records" in w.status and _required() is False
+    w._launch()
+    assert len(w.started) == 1
 
 
 def test_browsers_still_signed_in_stop_the_launch_without_locking_out(window, monkeypatch):
@@ -240,6 +262,12 @@ def test_browsers_still_signed_in_stop_the_launch_without_locking_out(window, mo
     w._launch()
     assert w.started == [] and sessions.REVOKE_FAILURE_LABEL in w.status
     assert _required() is False and not auth.any_key_configured()
+    w.answers = [True]
+    w._launch()
+    assert w.started == []          # asked and tried again, not skipped
+    w._launch()
+    w._launch()
+    assert len(w.started) == 1      # after a no the next launch starts
 
 
 def test_a_failed_save_stops_the_launch(window, monkeypatch):
@@ -269,8 +297,34 @@ def test_a_network_launch_uses_the_key_made_elsewhere(window):
     assert auth.get_api_key() == w.api_key.get() == SECOND
 
 
-def test_a_network_launch_without_a_key_makes_and_shows_one(window):
+def test_requiring_a_key_without_one_is_refused(window):
+    w = window()
+    w.require_auth.set(True)
+    w._launch()
+    assert w.started == [] and _required() is False and "Require a key" in w.status
+
+
+def test_a_made_key_is_shown_when_the_requirement_cannot_be_saved(window, monkeypatch):
+    def refuse(_on):
+        raise PermissionError("held open")
     w = window(network=True)
+    monkeypatch.setattr(w, "_store_require", refuse, raising=False)
+    w.require_auth.set(True)
+    w._launch()
+    assert w.started == [] and "held open" in w.status
+    assert w.api_key.get() == auth.get_api_key() and w.show_key.get() is True
+
+
+def test_without_localm_a_network_launch_says_why_it_does_not_start(window, mod, monkeypatch):
+    monkeypatch.setattr(mod, "_auth", lambda: None)
+    w = window(network=True)
+    w._launch()
+    assert w.started == [] and "could not be imported" in w.status
+
+
+@pytest.mark.parametrize("mode", ["gui", "serve"])
+def test_a_network_launch_without_a_key_makes_and_shows_one(window, mode):
+    w = window(network=True, mode=mode)
     w._launch()
     assert len(auth.get_api_key()) >= 20 and w.api_key.get() == auth.get_api_key()
     assert w.show_key.get() is True and "shown above" in w.status
@@ -312,6 +366,9 @@ def test_a_key_from_the_environment_cannot_be_edited_here(mod, monkeypatch, tmp_
         app._set_busy(True)
         app._set_busy(False)
         states = [str(w.cget("state")) for w in (app.key_entry, app.gen_btn, app.clear_btn)]
-        assert states == ["disabled"] * 3 and app._env_demands is True
+        assert states == ["disabled"] * 3
+        assert str(app.key_text.cget("text")) == mod.ENV_KEY_TEXT
+        assert "disabled" in str(app.require_box.cget("state"))
+        assert "LOCALM_REQUIRE_AUTH" in str(app.require_box.cget("text"))
     finally:
         app.destroy()

@@ -651,6 +651,7 @@ class Launcher(tk.Tk):
         # The stored key and "Require a key" as last read; a field that differs
         # from them was changed in this window.
         self._key_seen, self._require_seen = self._read_access()
+        self._removal_open = False   # keys or sign-ins survived a removal
         self.api_key = tk.StringVar(value=self._key_seen)
         self.show_key = tk.BooleanVar(value=False)
         self.require_auth = tk.BooleanVar(value=self._require_seen)
@@ -909,12 +910,11 @@ class Launcher(tk.Tk):
         auth_card = self._card(root)
         ttk.Label(auth_card, text="Authentication", style="Card.TLabel").grid(
             row=0, column=0, columnspan=4, sticky="w")
-        ttk.Label(auth_card,
-                  text=ENV_KEY_TEXT if self._env_key else
-                       "API key clients must send (Bearer token). Blank = open "
-                       "(local only); a key is required to expose on the network.",
-                  style="Dim.TLabel").grid(row=1, column=0, columnspan=4,
-                                           sticky="w", pady=(0, 6))
+        self.key_text = ttk.Label(
+            auth_card, style="Dim.TLabel", text=ENV_KEY_TEXT if self._env_key else
+            "API key clients must send (Bearer token). Blank = open (local only); "
+            "a key is required to expose on the network.")
+        self.key_text.grid(row=1, column=0, columnspan=4, sticky="w", pady=(0, 6))
         self.key_entry = ttk.Entry(auth_card, textvariable=self.api_key,
                                    width=40, show="•")
         self.key_entry.grid(row=2, column=0, sticky="we", pady=(2, 0))
@@ -930,13 +930,12 @@ class Launcher(tk.Tk):
         ttk.Checkbutton(auth_card, text="Show", variable=self.show_key,
                         command=self._toggle_key).grid(
             row=2, column=3, padx=(8, 0), pady=(2, 0))
-        ttk.Checkbutton(auth_card,
-                        text="Require a key (demanded by the environment variable "
-                             "LOCALM_REQUIRE_AUTH)" if self._env_demands else
-                             "Require a key (server refuses to run without one)",
-                        variable=self.require_auth,
-                        state="disabled" if self._env_demands else "normal").grid(
-            row=3, column=0, columnspan=4, sticky="w", pady=(8, 0))
+        self.require_box = ttk.Checkbutton(
+            auth_card, variable=self.require_auth,
+            text="Require a key (demanded by the environment variable LOCALM_REQUIRE_AUTH)"
+            if self._env_demands else "Require a key (server refuses to run without one)",
+            state="disabled" if self._env_demands else "normal")
+        self.require_box.grid(row=3, column=0, columnspan=4, sticky="w", pady=(8, 0))
         auth_card.columnconfigure(0, weight=1)
 
         # ----- footer -----
@@ -1519,15 +1518,16 @@ class Launcher(tk.Tk):
         """Store what was changed here: the key, and "Require a key". Emptying the
         field removes every key after a question, except for a launch that opens
         localm to the network, which gets a new key. Such a launch without any key
-        makes one. Returns True when a key was made, False when not, and None when
-        nothing may be launched; the status line then says why."""
+        makes one. A made key is shown. Returns True when a key was made, False when
+        not, and None when nothing may be launched; the status line says why."""
         a = _auth()
         exposing = self.mode.get() in ("gui", "serve") and bool(self.host_lan.get())
         self._sync_access()
         key = self.api_key.get().strip()
         changed = key != self._key_seen
         require = bool(self.require_auth.get())
-        if not (changed or require != self._require_seen or (exposing and not key)):
+        if not (changed or self._removal_open or require != self._require_seen
+                or (exposing and not key)):
             return False
         if a is None:
             self.status_msg("Not launched: the key cannot be saved, because localm "
@@ -1535,22 +1535,34 @@ class Launcher(tk.Tk):
             return None
         made = False
         try:
-            if changed and (key or exposing):
+            if not (key or exposing) and (changed or self._removal_open):
+                return False if self._remove_keys(a) else None
+            if changed:
                 made = not key
                 a.set_api_key(key or a.generate_key())
-            elif changed:
-                if not self._remove_keys(a):
-                    return None
-                return False
-            elif exposing and not key:
+            elif not key and exposing:
                 made = a.ensure_owner_key()[1]
-            if require != self._require_seen:
-                self._store_require(require)
         except Exception as e:
-            self.status_msg(f"Not launched: the key settings could not be saved: {e}",
-                            error=True)
+            self.status_msg(f"Not launched: the key could not be saved: {e}", error=True)
             return None
-        self._show_access()
+        self._removal_open = False
+        self._key_seen = a.get_api_key() or ""
+        self.api_key.set(self._key_seen)
+        if made:
+            self.show_key.set(True)
+            self._toggle_key()
+        if require != self._require_seen:
+            problem = a.require_auth_refusal() if require else None
+            try:
+                if problem is None:
+                    self._store_require(require)
+            except Exception as e:
+                problem = str(e) or type(e).__name__
+            if problem:
+                self.status_msg(f"Not launched: \"Require a key\" was not saved: {problem}",
+                                error=True)
+                return None
+            self._require_seen = require
         return made
 
     @staticmethod
@@ -1576,16 +1588,19 @@ class Launcher(tk.Tk):
             if not messagebox.askyesno(title, text, default="no", icon="warning",
                                        parent=self):
                 self.api_key.set(self._key_seen)
+                self._removal_open = False
                 self.status_msg("Nothing was removed and nothing launched.")
                 return False
         if demanded:
             self._store_require(False)
         left = [f"{item['what']}: {item['path']}" for item in a.clear_api_key()]
-        if left and demanded:
+        self._removal_open = a.any_key_configured()
+        if self._removal_open and demanded:
             self._store_require(True)
         from localm import sessions
         if sessions.revoke_all() is None:
             left.append(f"{sessions.REVOKE_FAILURE_LABEL}: {sessions.sessions_file()}")
+            self._removal_open = True
         self._show_access()
         if left:
             self.status_msg("Not launched: could not be removed: " + "; ".join(left),
@@ -1609,11 +1624,6 @@ class Launcher(tk.Tk):
         auto_keyed = self._save_access()
         if auto_keyed is None:
             return
-        if auto_keyed:
-            # Reveal the freshly made key so the user can copy it / pair a phone
-            # (Companion QR).
-            self.show_key.set(True)
-            self._toggle_key()
 
         settings_problem = save_settings({
             "mode": self.mode.get(),
