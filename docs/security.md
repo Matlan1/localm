@@ -122,7 +122,7 @@ owner can grant them, and in the terminal `localm key create` needs `--allow-pri
 | `image`, `video`, `music` | Generate media |
 | `voice`, `tts` | Speech to text, text to speech |
 | `web` | Search the web and read pages through this computer |
-| `rag` | Search and add documents. It can read **every** collection unless you limit it, see [Knowledge](rag.md#per-key-folder-scoping). |
+| `rag` | Search and add documents, remove them, and delete whole collections. This covers **every** collection unless you limit it, see [Knowledge](rag.md#per-key-folder-scoping). |
 | `memory` | Read and change its own memory, separate from yours |
 | `jobs` | Schedule tasks. Each kind of task needs its own scope too (`chat`, `coder`, `memory`, `rag`). |
 | `browser` | Open and control a browser on this computer |
@@ -149,13 +149,15 @@ A plain `coder` key has these limits:
 
 ### Which files a key can reach
 
-A key has no access to the files of this computer unless you create it with `--fs-access host`. The owner key and every key with
-`admin` always have it. It is needed to:
+Only a key created with `--fs-access host` can do the following. The owner key and every key with `admin` always can.
 
 - browse folders on this computer,
 - add a model from a path here, look for ComfyUI models, or download one into ComfyUI,
 - point a model at a file that moved,
 - move generated media out of the data folder.
+
+The coding agent does not need it: `coder` reads and edits the files of the project LocaLM was started in, and `coder:full` reaches
+every file your account can.
 
 Without it, `models:write` can only download from Hugging Face, CivitAI or a web address, within the
 [network rules](network.md).
@@ -200,7 +202,8 @@ The same happens when HTTPS cannot be set up or the address does not exist on th
 else is in. Settings and the coding agent stay closed, on this computer too, until you set a key. There is no setting for
 `--insecure`.
 
-While LocaLM listens on the network you cannot remove the last key. If it disappears in another way, every request is refused.
+While LocaLM listens on the network, the page and the API refuse to remove the last key. In a terminal, `localm key clear` and
+`localm key rm` remove it after asking. Every request is then refused until you set a key, unless LocaLM runs with `--insecure`.
 
 ### Host header check (DNS rebinding)
 
@@ -233,7 +236,10 @@ To let a web app at another address use LocaLM, or a local one do more, name its
 localm config cors_origins https://app.example.com
 ```
 
-Restart LocaLM afterwards. The web app still needs a key to change anything. Do not use `*`: every website you visit could then read
+Restart LocaLM afterwards. Your list replaces the permission for pages served from this computer, so name local web apps that you
+still use too, separated by commas.
+
+A web app still needs a key to change anything. Do not use `*`: every website you visit could then read
 answers from your LocaLM, also when LocaLM listens only on this computer.
 
 In the page itself, text from a model is cleaned before it is shown. The browser is also told not to run scripts from it and not to

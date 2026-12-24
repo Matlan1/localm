@@ -148,7 +148,7 @@ In privacy mode the terminal also prints every search and address that was reque
 
 ## What a search does
 
-LocaLM searches, reads the first three pages and gives the model excerpts with numbered sources. Each answer says how well it is
+LocaLM searches, reads the first pages and gives the model excerpts with numbered sources. Each answer says how well it is
 supported:
 
 | Label | Meaning |
@@ -212,7 +212,8 @@ does. The key goes only to its own service. A key in an environment variable suc
 LocaLM asks one service at a time, in the order of your list. If one is busy, refuses, or takes longer than 6 seconds, the next one is
 asked, and Wikipedia last if it is in the list. The chat shows which services got your words.
 
-A service that failed is left out for a while, from 5 seconds up to an hour. A search takes about 30 seconds at most.
+A service that failed is left out for a while, from 5 seconds up to an hour. Asking the services takes about 30 seconds
+at most, and reading the pages about 15 more.
 
 If searches fail often, add a free Tavily key.
 
@@ -316,5 +317,7 @@ untrusted, but a model can still follow it.
 After the coder has read a page, it asks before it changes files, runs code or goes online, even if you allowed that before. This lasts
 until your next message. Read such questions with care.
 
-- With `--yes` it does not ask again for file changes and commands. In `ask` mode it still asks before it goes online.
-- A run nobody watches refuses these steps, unless it was started with `--yes`.
+- With `--yes` it does not ask again for file changes and commands. In `ask` mode it still asks before it goes online, unless you
+  allowed that tool, or for reading a page that site, earlier in the session.
+- A run nobody watches refuses these steps, unless it was started with `--yes`. Going online also needs the
+  [permission for such runs](#who-is-asked-in-ask-mode).
