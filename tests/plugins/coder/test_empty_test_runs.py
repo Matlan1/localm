@@ -7,6 +7,8 @@ the result."""
 
 from __future__ import annotations
 
+import sys
+from pathlib import Path
 from unittest.mock import MagicMock
 
 
@@ -306,6 +308,59 @@ def test_a_go_path_runs_what_it_names(tmp_path, monkeypatch):
     assert argv is None and "outside the project folder" in outside.output
     argv, refused = _started(tmp_path, monkeypatch, path="pkg/a.go")
     assert argv is None and not refused.ok and "holds no Go test" in refused.output
+
+
+def _beside(tmp_path):
+    """A Go project with Python tests in the folder above it and in one beside it."""
+    project = tmp_path / "project"
+    for folder in (project / "frontend", project / "shared", tmp_path / "other"):
+        folder.mkdir(parents=True)
+    (project / "go.mod").write_text("module x\n")
+    for file in (tmp_path / "test_above.py", tmp_path / "other" / "test_other.py"):
+        file.write_text("def test_a():\n    assert True\n")
+    (tmp_path / "pytest.ini").write_text("[pytest]\n")
+    return project
+
+
+@pytest.mark.parametrize("runner", ["auto", "pytest", "unittest", "cargo", "go", "npm", "yarn", "maven",
+                                    "gradle", "dotnet", "ctest", "meson", "make"])
+def test_no_runner_runs_tests_outside_the_project(tmp_path, monkeypatch, runner):
+    project, looked_up, resolve = _beside(tmp_path), [], Path.resolve
+    monkeypatch.setattr(Path, "resolve", lambda self, *a, **k: looked_up.append(str(self)) or resolve(self, *a, **k))
+    for given in ({"path": ".."}, {"path": "../other"}, {"path": "../test_above.py::test_a"},
+                  {"path": str(tmp_path)}, {"path": "../missing"}, {"path": "../..."},
+                  {"path": "//host.invalid/share/test_a.py"}, {"extra_args": "-x ../other"},
+                  {"extra_args": "-k a ../test_above.py::test_a"}, {"extra_args": "//host.invalid/share"}):
+        argv, refused = _started(project, monkeypatch, runner=runner, **given)
+        assert argv is None and not refused.ok, given
+        assert ("is outside the project folder. To run those tests, use run_shell with the test command."
+                in refused.output), (given, refused.output)
+    assert looked_up and not [name for name in looked_up if "host.invalid" in name]
+
+
+def test_what_lies_in_the_project_still_runs(tmp_path, monkeypatch):
+    project = _beside(tmp_path)
+    if sys.platform == "win32":
+        import _winapi
+        _winapi.CreateJunction(str(tmp_path / "other"), str(project / "link"))
+    else:
+        (project / "link").symlink_to(tmp_path / "other")
+    (project / "frontend" / "package.json").write_text('{"scripts": {"test": "jest"}}')
+    (project / "frontend" / "a.test.js").write_text("")
+    (project / "shared" / "b.test.js").write_text("")
+    for given, last in (
+            ({"runner": "pytest", "path": "link"}, ["link"]),
+            ({"runner": "unittest", "path": "link"}, ["discover", "-s", "link"]),
+            ({"runner": "go", "path": "link"}, ["./link/..."]),
+            ({"runner": "pytest", "path": "link/test_other.py::test_a"}, ["link/test_other.py::test_a"]),
+            ({"runner": "pytest", "path": str(project / "shared")}, [str(project / "shared")]),
+            ({"runner": "pytest", "extra_args": "-c ../pytest.ini"}, ["-c", "../pytest.ini"]),
+            ({"runner": "pytest", "extra_args": "--rootdir .."}, ["--rootdir", ".."]),
+            ({"runner": "npm", "path": "frontend/a.test.js", "extra_args": "../shared/b.test.js"},
+             ["a.test.js", "../shared/b.test.js"]),
+            ({"runner": "npm", "path": "src/.*spec"}, ["src/.*spec"])):
+        argv, result = _started(project, monkeypatch, **given)
+        assert argv is not None and argv[-len(last):] == last, (given, argv, result.output)
 
 
 def test_a_cargo_path_runs_what_it_names(tmp_path, monkeypatch):

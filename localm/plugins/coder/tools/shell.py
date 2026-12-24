@@ -4,6 +4,7 @@ privacy-env hook) and ``run_tests`` (test-runner autodetection)."""
 
 from __future__ import annotations
 
+import os
 import re
 import sys
 from dataclasses import replace
@@ -1371,13 +1372,8 @@ def _unittest_target(cwd: Path, path: str) -> list[str]:
     against the project folder first; a path outside it raises ``ValueError``."""
     if not path or path == ".":
         return ["discover"]
-    root = cwd.resolve()
-    target = (root / path).resolve()
-    try:
-        rel = target.relative_to(root)
-    except ValueError:
-        raise ValueError(
-            f"The test path '{path}' is outside the project folder.") from None
+    rel = Path(_project_path(cwd, path))
+    target = cwd.resolve() / rel
     if rel == Path("."):
         return ["discover"]
     if target.is_file() and target.suffix == ".py":
@@ -1524,12 +1520,42 @@ _RE_GO_TEST = re.compile(r"^func\s+((?:Test|Example|Fuzz)\w*)\s*\(", re.MULTILIN
 
 def _project_path(cwd: Path, path: str) -> str:
     """*path* relative to the project folder *cwd* with ``/``, "." for the
-    folder itself. Raises ``ValueError`` for a path outside it."""
+    folder itself. Raises ``ValueError`` for a path outside it; a link in the
+    project that leads out of it is inside."""
+    from localm.pathsafe import is_unc_or_device_path
     base = cwd.resolve()
-    try:
-        return (base / path).resolve().relative_to(base).as_posix()
-    except ValueError:
-        raise ValueError(f"The test path '{path}' is outside the project folder.") from None
+    spelled = Path(os.path.abspath(base / path))
+    # A network path is judged as it is spelled and never looked up.
+    for target in ((spelled,) if is_unc_or_device_path(path) else ((base / path).resolve(), spelled)):
+        if target.is_relative_to(base):
+            return target.relative_to(base).as_posix()
+    raise ValueError(f"The test path '{path}' is outside the project folder. To run those "
+                     "tests, use run_shell with the test command.")
+
+
+# Test options that take no value: what follows one can be a test path.
+_BARE_TEST_OPTION = re.compile(r"-[lqsvx]+|--(?:lf|ff|verbose|quiet|exitfirst|bail|runInBand|)")
+
+
+def _check_test_paths(cwd: Path, path: str, extra_args: str) -> None:
+    """Raise ``ValueError`` (:func:`_project_path`) when *path*, or an existing file
+    or folder that *extra_args* names, lies outside the project *cwd*. The value of
+    an option (``-c ../pytest.ini``) is not looked at."""
+    from localm.pathsafe import is_unc_or_device_path
+
+    def place(name: str) -> str:
+        return re.sub(r"[/\\]?\.\.\.$", "", name.split("::")[0]) or "."
+
+    if path:
+        _project_path(cwd, place(path))
+    part = _part_of(cwd, path)
+    folder, before = part[0] if part else cwd.resolve(), ""
+    for word in (extra_args or "").split():
+        if not word.startswith("-") and (not before.startswith("-") or _BARE_TEST_OPTION.fullmatch(before)):
+            named = os.path.abspath(os.path.join(folder, place(word)))
+            if is_unc_or_device_path(word) or os.path.exists(named):
+                _project_path(cwd, named)
+        before = word
 
 
 def _go_path_args(cwd: Path, path: str, extra_args: str) -> list[str]:
@@ -1597,6 +1623,7 @@ def tool_run_tests(
     extra_args: str = "",
     _cancel=None,
     _changed: list | None = None,
+    _checked: bool = False,
 ) -> ToolResult:
     """
     Run the project's test suite and return the result.
@@ -1609,7 +1636,8 @@ def tool_run_tests(
         ``npm``, ``yarn``, ``maven``, ``gradle``, ``dotnet``, ``ctest``,
         ``meson`` or ``make`` explicitly.
     path:
-        Subdirectory or file to limit the test run (default: whole project).
+        Subdirectory or file to limit the test run (default: whole project). One
+        outside the project folder is refused, also in *extra_args*.
     extra_args:
         Additional arguments appended verbatim to the test command (for npm,
         past its ``--`` separator, or npm would swallow anything flag-shaped).
@@ -1624,11 +1652,16 @@ def tool_run_tests(
     build.gradle or CMakeLists.txt under the root's) runs that module's tests
     from the root build.
     """
+    if not _checked:
+        try:
+            _check_test_paths(cwd, path, extra_args)
+        except ValueError as e:
+            return ToolResult.error(str(e))
     part = _part_of(cwd, path)
     if part is not None:
         root, rel = part
         inner = tool_run_tests(root, runner=runner, path=rel, extra_args=extra_args,
-                               _cancel=_cancel)
+                               _cancel=_cancel, _checked=True)
         folder = root.relative_to(cwd.resolve()).as_posix()
         return replace(inner, output=f"<folder>{folder}/</folder>\n{inner.output}")
     if runner in _BUILD_RUNNERS:
