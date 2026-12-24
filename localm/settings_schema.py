@@ -309,7 +309,7 @@ CORE_FIELDS: list = [
                  "still loads instead of being refused. An explicit value is kept.",
                  group="Engine", applies=Applies.NEXT_LOAD, tier=Tier.CONFIG_WRITE),
     SettingField("gguf_unpin_host_weights", Widget.TOGGLE,
-                 "Keep host weights unpinned",
+                 "Prevent freezing while large models load",
                  "Stops the GPU driver pinning host-held weights. Turn on if "
                  "loading a large model freezes the desktop. Prompts are then "
                  "read several times slower; replies stay as fast (see the GPU "
@@ -358,7 +358,7 @@ CORE_FIELDS: list = [
     # VRAM reserved beyond model weights for the KV cache's compute buffers and
     # llama.cpp's graph/scratch allocations, deducted before GPU layers or
     # context are auto-sized.
-    SettingField("vram_overhead_mb", Widget.NUMBER, "Reserved VRAM overhead (MB)",
+    SettingField("vram_overhead_mb", Widget.NUMBER, "VRAM kept free (MB)",
                  "Lowering this risks a native crash or GPU driver hang, not just "
                  "a slower load: it is VRAM the loader genuinely needs for the KV "
                  "cache and llama.cpp's scratch buffers.",
@@ -597,7 +597,7 @@ CORE_FIELDS: list = [
                  "Thinking models need plenty of room. 0 = unlimited.",
                  group="Chat", owner="chat", min=0, step=1, tier=Tier.CONFIG_WRITE),
     SettingField("chat_tool_grammar", Widget.TOGGLE,
-                 "Grammar-constrain chat tool calls",
+                 "Keep tool calls in the chat correctly formatted",
                  "Once the model starts a <tool_call> (the web search/fetch tool), "
                  "force it to be valid tool-call JSON (lazy GBNF grammar; local "
                  "grammar-capable backends only). Free text and thinking are "
