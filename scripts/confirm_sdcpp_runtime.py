@@ -29,7 +29,8 @@ WHAT IT CHECKS (each recorded in the receipt with status PASS / FAIL / SKIP and 
                    own verify_abi passes for the candidate commit
   device_<b>       the runtime registers a compute device for that backend (any
                    device for cpu, a non-CPU device for a GPU backend)
-  generate_<b>     one small image is generated through localm's native image
+  generate_<b>     (a GPU backend; cpu only when it is the only one run) one
+                   small image is generated through localm's native image
                    backend (SD-Turbo, 256x256, the product's own step count) and is
                    checked for size, contrast and saturation
   generate_agree   not required: how far the images of two backends differ
@@ -697,6 +698,9 @@ def receipt_candidate(cand: dict) -> dict:
 #  Hardware and backends                                                       #
 # --------------------------------------------------------------------------- #
 
+_NO_CPU_PICTURE = "no picture is made on the processor when a GPU backend is run too"
+
+
 def choose_backends(available: list, gpu_state: str, recommended: str) -> list:
     """The backends to confirm: cpu when upstream ships it, and when a GPU was found
     vulkan and *recommended* if each is available."""
@@ -1238,12 +1242,16 @@ def confirm(tag: str | None, current: bool, workdir: Path, *, keep: bool = False
         runner = child_runner or run_child
         for backend in run_backends:
             print(f"=== {backend} @ {cand['tag']} ===", flush=True)
+            pictures = backend != "cpu" or run_backends == ["cpu"]
             spec = {"backend": backend, "tag": cand["tag"], "commit": cand["commit"],
                     "override": override, "home": env["LOCALM_HOME"],
-                    "model": model["path"] if model else None, "model_skip": model_skip,
+                    "model": model["path"] if model and pictures else None,
+                    "model_skip": model_skip if pictures else _NO_CPU_PICTURE,
                     "png": str(run_dir / f"out-{backend}.png"), "cpu_cores": cpu_cores}
             res = runner(spec, run_dir, child_env)
             checks.update(checks_for_backend(backend, res, cand["commit"], sizes))
+            if not pictures and checks[f"device_{backend}"]["status"] == PASS:
+                set_check(checks, f"generate_{backend}", SKIP, _NO_CPU_PICTURE, required=False)
             for name in (f"download_{backend}", f"abi_{backend}", f"device_{backend}",
                          f"generate_{backend}"):
                 print(f"  {name}: {checks[name]['status']} - {checks[name]['detail']}",
