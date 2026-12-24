@@ -160,7 +160,8 @@ def test_a_dropped_file_belongs_to_its_own_task_of_a_session(make):
 def test_a_task_with_five_dropped_files_is_asked_once_for_all_of_them(make):
     agent = make()
     names = [f"part{i}.txt" for i in range(5)]
-    replies = [step for name in names for step in (_cut(name), OTHER)]
+    replies = [step for i, name in enumerate(names) for step in (
+        _cut(name), _call("write_file", path=f"other{i}.txt", content=f"{i}\n"))]
     answer = _run(agent, "Write five files", replies)
     assert len(_asked(agent)) == 1 and all(name in _asked(agent)[0] for name in names)
     assert agent.last_run_ok is False and all(name in answer for name in names)
@@ -179,7 +180,8 @@ def test_a_file_written_at_once_after_the_cut_is_not_asked_about(make):
 
 
 def test_plan_mode_is_not_asked_to_write(make):
-    agent = make(plan_mode=True)
+    agent = make()
+    agent.set_plan_mode(True)
     _run(agent, "Say how you would write big.txt", [_cut("big.txt"), "Done."])
     assert not _asked(agent)
 
