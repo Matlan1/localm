@@ -183,7 +183,7 @@ def decide(facts: Facts) -> RunEnd:
 
 _QUOTE_MAX = 80
 _TESTS = (r"(?:(?:any|all|some)\s+(?:of\s+)?)?(?:(?:the|your|my|our|these|those)\s+)?(?:unit\s+)?"
-          r"(?:tests?|test\s+suite|suite)|pytest|jest|vitest|unittest|(?:npm|cargo|go)\s+test")
+          r"(?:tests?|test\s+suite|suite)|(?P<tool>pytest|jest|vitest|unittest|(?:npm|cargo|go)\s+test)")
 _EVERYTHING = (r"anything|(?:any|all)\s+(?:code|commands?|programs?|scripts?)|(?:the\s+)?code|commands"
                r"|" + _TESTS)
 _ENDS = (r"(?=\s*(?:$|[.!?;:,)-]|\b(?:and|or|else|yet|now|again|until\s+I|here|at\s+all|because|as|since"
@@ -193,7 +193,6 @@ _ORDER = re.compile(
     r"(?P<order>(?:do\s?not|don't|never|no\sneed\sto)\s"
     r"(?:(?:ever|actually|also|even|try\sto|attempt\sto|start\sor)\s)?(?:run|execute|test)\b"
     r"(?:\s(?:" + _EVERYTHING + r"|(?P<them>them|it)))?" + _ENDS + ")", re.IGNORECASE)
-_PROGRAM = re.compile(r"\b(?:pytest|jest|vitest|unittest|(?:npm|cargo|go)\s+test)\b", re.IGNORECASE)
 # A sentence that starts so states or asks something or sets a condition.
 _NO_ORDER = re.compile(r"(?:if|when|whenever|while|unless|once|why|how|what|where|who|does|is|are)\b",
                        re.IGNORECASE)
@@ -254,7 +253,7 @@ def no_run_order(request: str) -> Order:
         words = sentence[found.start("order"):]
         words = words if len(words) <= _QUOTE_MAX else words[:_QUOTE_MAX - 3].rstrip() + "..."
         orders.append((tests, words))
-        named = named or (words if _PROGRAM.search(found["order"]) else "")
+        named = named or (words if found["tool"] else "")
     tests, words = min(orders, key=lambda order: order[0], default=(False, ""))
     return Order(words, tests, named)
 
