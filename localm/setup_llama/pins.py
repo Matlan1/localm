@@ -283,6 +283,32 @@ _CUDA_TOOLKIT = {os_fragment: {f"cuda-{major}": _pinned_cuda_toolkit(os_fragment
                  for os_fragment in ("win", "ubuntu")}
 
 
+# Upstream's own CUDA 12 build for Linux x64, beside the one of _CUDA_LINUX_REPO.
+_CUDA_UPSTREAM = "cuda-12-upstream"
+
+# The oldest glibc the Linux CUDA builds load with.
+_CUDA_LINUX_GLIBC = (2, 38)
+
+# The CUDA builds of _PINNED_TAG per (platform, architecture): the CUDA toolkit each was
+# made with, the GPU chips (compute capability) it has machine code for, and those it has
+# PTX for, which the driver compiles on the user's PC for any chip as new or newer.
+# cuda.pick_cuda_build takes the first one listed that fits. "cuda-13" on Linux x64 is the
+# one of the cuda13 container image. scripts/bump_llama_pin.py reads the chips out of the
+# new files and refuses a table that differs.
+_CUDA_BUILDS = {
+    ("win32", "x64"): {
+        "cuda-12": (_CUDA_TOOLKIT["win"]["cuda-12"], "8.6 8.9", "5.0 6.1 7.0 7.5 8.0 9.0"),
+        "cuda-13": (_CUDA_TOOLKIT["win"]["cuda-13"], "8.6 8.9 10.3 12.0 12.1", "7.5 8.0 9.0"),
+    },
+    ("linux", "x64"): {
+        "cuda-12": ("12.9", "7.5 8.0 8.6 8.9 9.0", "7.5 8.0 8.6 8.9 9.0"),
+        _CUDA_UPSTREAM: (_CUDA_TOOLKIT["ubuntu"]["cuda-12"], "8.6 8.9 12.0",
+                         "5.0 6.1 7.0 7.5 8.0 9.0"),
+        "cuda-13": ("13.0", "7.5 8.0 8.6 8.9 9.0", "7.5 8.0 8.6 8.9 9.0"),
+    },
+}
+
+
 # Per-backend asset matcher: substrings that must appear in the release asset
 # name for (platform, backend). Substring matching (not exact names) keeps this
 # robust to upstream version suffixes drifting (e.g. cuda-12.4, rocm-7.2).
@@ -321,6 +347,7 @@ _ASSET_MATCH = {
         "cuda": {
             "cuda-12": [f"bin-ubuntu-cuda-{_CUDA_TOOLKIT['ubuntu']['cuda-12']}-{{arch}}",
                         "bin-ubuntu-cuda-12"],
+            _CUDA_UPSTREAM: [f"bin-ubuntu-cuda-{_CUDA_TOOLKIT['ubuntu']['cuda-12']}-x64"],
             "cuda-13": [f"bin-ubuntu-cuda-{_CUDA_TOOLKIT['ubuntu']['cuda-13']}-{{arch}}",
                         "bin-ubuntu-cuda-13"],
         },

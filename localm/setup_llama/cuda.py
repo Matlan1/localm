@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -15,14 +16,14 @@ import tempfile
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional
+from typing import NamedTuple, Optional
 
 from localm.debuglog import logger
 from localm.setup_llama._common import console
 from localm.setup_llama.download import _extract_archive, _validate_archive, ArtifactError
 import localm.setup_llama as _sl
 from localm.http_ssl import read_bounded
-from localm.setup_llama.pins import _CUDA_TOOLKIT
+from localm.setup_llama.pins import _CUDA_BUILDS, _CUDA_LINUX_GLIBC, _CUDA_TOOLKIT
 
 # --------------------------------------------------------------------------- #
 #  NVIDIA / CUDA preflight + self-assembly                                     #
@@ -96,6 +97,43 @@ def _ver_at_least(parsed: tuple, minimum: tuple) -> bool:
     return padded >= minimum
 
 
+class CudaPick(NamedTuple):
+    """A CUDA build for the cards of a machine: its *line*, the CUDA version the driver must
+    support for it there (None: no build has code for the cards), and whether the driver
+    *compiles* it on this machine at first use."""
+    line: str
+    needs: Optional[tuple]
+    compiles: bool = False
+
+
+def cuda_build_on(line: str, caps: list) -> Optional[CudaPick]:
+    """How the build *line* runs on cards of the compute capabilities *caps*, None when it
+    has no code for one of them or is not in ``pins._CUDA_BUILDS`` for this machine.
+    Machine code runs with any driver of the toolkit's CUDA major version or a newer one,
+    PTX only with a driver as new as the toolkit."""
+    build = _CUDA_BUILDS.get((_sl._platform_key(), _sl._machine_arch()), {}).get(line)
+    if build is None:
+        return None
+    toolkit, code, ptx = _ver_tuple(build[0]), *([_ver_tuple(c) for c in part.split()]
+                                                 for part in build[1:])
+    rest = [cap for cap in caps if cap not in code]
+    if rest and min(rest) < min(ptx):
+        return None
+    return CudaPick(line, toolkit if rest else (toolkit[0], 0), bool(rest))
+
+
+def pick_cuda_build(caps: list, driver: Optional[tuple]) -> CudaPick:
+    """The build for cards of the compute capabilities *caps* with a driver that supports
+    CUDA *driver* (None: not known): of those that run, one with machine code for every
+    card, else the first; when none runs with the driver, the one that needs the oldest."""
+    lines = _CUDA_BUILDS[_sl._platform_key(), _sl._machine_arch()]
+    fits = [p for line in lines if (p := cuda_build_on(line, caps))]
+    now = [p for p in fits if driver is None or _ver_at_least(driver, p.needs)]
+    if now:
+        return min(now, key=lambda p: p.compiles)
+    return min(fits, key=lambda p: p.needs, default=CudaPick(_CUDA_LINE, None))
+
+
 @dataclass
 class NvidiaInfo:
     """What nvidia-smi told us. Advisory only; every field may be empty."""
@@ -105,37 +143,49 @@ class NvidiaInfo:
     cuda_capability: str = ""       # max CUDA the driver supports, e.g. "12.4"
     # The newest sm/arch level among the host's GPUs, e.g. "12.0" (Blackwell/sm_120).
     compute_capability: str = ""
+    capabilities: list = field(default_factory=list)   # that of every GPU, as printed
     # Every GPU nvidia-smi lists, in nvidia-smi's own order:
     # [{"index", "name", "total_mib", "free_mib"}, ...].
     gpus: list = field(default_factory=list)
 
     @property
-    def cuda_line(self) -> str:
-        """Which upstream CUDA asset line this GPU's ARCHITECTURE needs:
-        'cuda-12' (broad-compatibility default) or 'cuda-13' (required for
-        Blackwell and newer - see _BLACKWELL_MIN_CAP). Unknown or unparseable
-        capability stays on cuda-12: an unmeasured architecture is not
-        evidence it needs the newer, narrower-compatibility line (same
-        "unknown != too old" reasoning as driver_ok below)."""
+    def caps(self) -> list:
+        """The compute capability of every GPU as (major, minor), those that parse."""
+        parsed = [_ver_tuple(c) for c in self.capabilities or [self.compute_capability]]
+        return [c + (0,) * (2 - len(c)) for c in parsed if c]
+
+    @property
+    def image_line(self) -> str:
+        """The line of the container image for this GPU: 'cuda-13' for Blackwell and newer
+        (_BLACKWELL_MIN_CAP), 'cuda-12' for the others and when the capability is unknown."""
         cap = _ver_tuple(self.compute_capability)
         if cap is not None and _ver_at_least(cap, _BLACKWELL_MIN_CAP):
             return "cuda-13"
         return "cuda-12"
 
     @property
+    def pick(self) -> CudaPick:
+        """The CUDA build for the cards and the driver of this machine. A card or a system
+        that ``pins._CUDA_BUILDS`` cannot judge gets its :attr:`image_line`."""
+        if self.caps and (_sl._platform_key(), _sl._machine_arch()) in _CUDA_BUILDS:
+            return pick_cuda_build(self.caps, _ver_tuple(self.cuda_capability))
+        return CudaPick(self.image_line, _MIN_DRIVER_CUDA[self.image_line])
+
+    @property
+    def cuda_line(self) -> str:
+        """The line of :attr:`pick`."""
+        return self.pick.line
+
+    @property
     def driver_ok(self) -> bool:
-        """True when the driver is new enough for the CUDA line THIS GPU's
-        architecture needs (see cuda_line) - the minimum is not a single fixed
-        threshold, since Blackwell and older cards need different lines.
-        Unknown driver capability is treated as OK (do not block on a parse
-        miss)."""
-        if not self.cuda_capability:
-            return True
+        """Whether the driver is new enough for :attr:`pick`. A driver whose CUDA version is
+        not known or does not parse is not held to be too old."""
+        return self.driver_runs(self.pick.needs)
+
+    def driver_runs(self, needs: Optional[tuple]) -> bool:
+        """Whether the driver supports CUDA *needs* (None: no version is enough)."""
         parsed = _ver_tuple(self.cuda_capability)
-        # An unparseable capability is unknown, not old: cannot judge, do not block.
-        if parsed is None:
-            return True
-        return _ver_at_least(parsed, _MIN_DRIVER_CUDA[self.cuda_line])
+        return needs is not None and (parsed is None or _ver_at_least(parsed, needs))
 
 
 def _nvidia_smi(*args: str) -> str:
@@ -205,6 +255,7 @@ def nvidia_preflight() -> NvidiaInfo:
     cap = _sl._nvidia_smi("--query-gpu=compute_cap", "--format=csv,noheader").strip().splitlines()
     if cap:
         info.compute_capability = _newest_capability(cap)
+        info.capabilities = cap
     info.gpus = _parse_gpu_memory(_sl._nvidia_smi(
         "--query-gpu=index,name,memory.total,memory.free",
         "--format=csv,noheader,nounits"))
@@ -476,6 +527,13 @@ def _keep_choice_and_use_vulkan(reason: str, assume_yes: bool, explicit: bool = 
     return "vulkan", False, reason
 
 
+def _old_glibc() -> str:
+    """The glibc version of this Linux when the CUDA builds do not load with it, else ""."""
+    name, version = platform.libc_ver() if _sl._platform_key() == "linux" else ("", "")
+    have = _ver_tuple(version) if name == "glibc" else None
+    return version if have and not _ver_at_least(have, _CUDA_LINUX_GLIBC) else ""
+
+
 def _cuda_setup_dialogue(info: NvidiaInfo, assume_yes: bool, det=None,
                          explicit: bool = True, same_major_ok: bool = False) -> tuple:
     """Given the preflight, walk the user through making CUDA land. Returns
@@ -505,17 +563,17 @@ def _cuda_setup_dialogue(info: NvidiaInfo, assume_yes: bool, det=None,
     """
     console.print("[bold]CUDA selected[/bold] (peak NVIDIA performance). "
                   "Checking your system...")
+    need = info.pick.needs
     other_vendors = [v for v in (det.vendors if det else []) if v != "nvidia"]
     if info.present:
         console.print(f"  [green]OK[/green] NVIDIA GPU: {info.gpu_name or 'detected'}")
         if info.compute_capability:
-            line_note = " (Blackwell)" if info.cuda_line == "cuda-13" else ""
+            line_note = " (Blackwell)" if info.image_line == "cuda-13" else ""
             console.print(f"  [dim]Compute capability {info.compute_capability}{line_note} "
                           f"-> {info.cuda_line} line[/dim]")
-        if info.cuda_capability:
+        if info.cuda_capability and need:
             colour = "green" if info.driver_ok else "red"
             mark = "OK " if info.driver_ok else "no "
-            need = _MIN_DRIVER_CUDA[info.cuda_line]
             console.print(f"  [{colour}]{mark}[/{colour}] Driver {info.driver_version} "
                           f"supports CUDA {info.cuda_capability} "
                           f"(need >= {need[0]}.{need[1]} for the {info.cuda_line} line)")
@@ -534,9 +592,19 @@ def _cuda_setup_dialogue(info: NvidiaInfo, assume_yes: bool, det=None,
             f"this GPU needs the {info.cuda_line} CUDA line, which has no ARM64 build "
             "(only Blackwell-class and newer GPUs do)", assume_yes, explicit)
 
+    if info.present and need is None:
+        return _keep_choice_and_use_vulkan("no CUDA build has code for this card", assume_yes,
+                                           explicit)
+
+    glibc = _old_glibc()
+    if glibc:
+        return _keep_choice_and_use_vulkan(
+            f"the CUDA builds need a Linux with glibc {'.'.join(map(str, _CUDA_LINUX_GLIBC))} or "
+            f"newer (Ubuntu 24.04, Debian 13 and later ones), and this one has {glibc}",
+            assume_yes, explicit)
+
     # Driver too old: the one thing we cannot fetch for the user.
     if info.present and info.cuda_capability and not info.driver_ok:
-        need = _MIN_DRIVER_CUDA[info.cuda_line]
         have = _ver_tuple(info.cuda_capability)
         if same_major_ok and have and have[0] == need[0]:
             console.print(f"  [yellow]![/yellow] NVIDIA driver {info.driver_version} supports "
@@ -580,6 +648,10 @@ def _cuda_setup_dialogue(info: NvidiaInfo, assume_yes: bool, det=None,
 
     # Driver OK (or capability unknown but a GPU is present): offer the fetch.
     console.print("  [yellow]i[/yellow] Fetching self-contained CUDA runtime bundle. [bold]No Toolkit needed[/bold].")
+    if info.pick.compiles:
+        console.print("  [yellow]i[/yellow] The NVIDIA driver finishes this build for your card when "
+                      "it runs for the first time, and again after a driver update. That can take "
+                      "a minute or more.")
     _sl._flush_stdin()
     if assume_yes or _sl._confirm("  Download the CUDA build + runtime now?", default=True):
         return "cuda", True, None
@@ -646,17 +718,17 @@ def check_staged_cuda_runtime(target: Path, allow_no_gpu: bool = False) -> tuple
             "without GPU acceleration.",
         ]
     gpu = info.gpu_name or "NVIDIA GPU"
-    if info.cuda_line != line:
-        want = IMAGE_TAG_FOR_LINE[info.cuda_line]
+    if info.image_line != line:
+        want = IMAGE_TAG_FOR_LINE[info.image_line]
         have = IMAGE_TAG_FOR_LINE[line]
         return False, [
             f"this image carries the {line} runtime ({have} tag), but {gpu} "
             f"(compute capability {info.compute_capability or 'unknown'}) needs the "
-            f"{info.cuda_line} runtime.",
+            f"{info.image_line} runtime.",
             f"Use the {want} image tag instead.",
         ]
-    if not info.driver_ok:
-        need = _MIN_DRIVER_CUDA[line]
+    need = _MIN_DRIVER_CUDA[line]
+    if not info.driver_runs(need):
         return False, [
             f"the host driver {info.driver_version or 'version unknown'} supports CUDA "
             f"{info.cuda_capability}, and the {line} runtime needs {need[0]}.{need[1]} "

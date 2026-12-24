@@ -187,7 +187,7 @@ def moved_card(target: Path, backend: Optional[str]) -> Optional[tuple]:
         return None
     import localm.setup_llama as _sl
     built = _sl._provisioned_family(target) or _family_from_files(target, backend, now)
-    if not built or built == now or (built == "cuda-13" and _runs_cuda_13()) or (
+    if not built or built == now or (backend == "cuda" and _runs_here(built)) or (
             backend == "hip" and _has_kernels(target)):
         return None
     return built, now
@@ -202,14 +202,13 @@ def _has_kernels(target: Path) -> bool:
         hwdetect._discrete_first(archs)[0] in (runtime_kernel_targets(target) or ()))
 
 
-def _runs_cuda_13() -> bool:
-    """Whether the CUDA 13 build has code for the NVIDIA card of this machine; False also
-    when its compute capability cannot be read."""
+def _runs_here(line: str) -> bool:
+    """Whether the CUDA build *line* has code for every NVIDIA card of this machine; False
+    also when their compute capability cannot be read."""
     import localm.setup_llama as _sl
-    from localm.hwdetect import _TURING
-    from localm.setup_llama.cuda import _ver_tuple
-    cap = _ver_tuple(_sl.nvidia_preflight().compute_capability)
-    return cap is not None and cap >= _TURING
+    from localm.setup_llama.cuda import cuda_build_on
+    caps = _sl.nvidia_preflight().caps
+    return bool(caps) and cuda_build_on(line, caps) is not None
 
 
 # ------------------------------------------------------------------ the record of the cards
