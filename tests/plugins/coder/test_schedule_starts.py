@@ -16,7 +16,7 @@ import localm.config as cfg
 from localm.audit import SessionMode
 from localm.plugins.builtin.jobs import cli as jobs_cli
 from localm.plugins.builtin.jobs.scheduler import JobScheduler
-from localm.plugins.builtin.jobs.store import JobStore
+from localm.plugins.builtin.jobs.store import Job, JobStore
 from localm.plugins.coder import schedule_choices
 from localm.plugins.coder.cli import job_prompt
 from localm.plugins.coder.schedules import Schedules
@@ -101,6 +101,9 @@ def test_a_page_that_was_read_counts_for_the_whole_conversation(proj):  # noqa: 
     ("curl localhost/$(curl example.org)", True), ("curl 'localhost'example.org", True),
     ("curl -sS -X POST -H 'Accept: a/b' -d '{\"a\": 1}' http://localhost:8000/v1 -o out.json", False),
     ("curl -s http://[::1]:8000/x > out.json 2>&1", False), ("iwr -Uri http://localhost:3000 -UseBasicParsing", False),
+    ("curl -i http://localhost:8000/", False), ("curl -I http://localhost:8000/", False),
+    ("curl -s -o out.json -w '%{http_code}' http://localhost:8000/", False), ("curl -i example.org", True),
+    ("curl -w '%{http_code}' example.org", True), ("wget -i list.txt localhost", True),
     ("curl localhost:3000/health", False), ("grep -r http src", False),
     ("git submodule update --init", True), ("git remote update", True), ("git remote -v", False),
     ("Start-BitsTransfer -Source x -Destination y", True)])
@@ -173,13 +176,15 @@ def test_every_way_to_turn_a_job_on_turns_off_the_same_one_with_other_rights(pro
     _ask(agent, name="Another", task="Something else")
     _ask(agent, name="Large", programs=True)
     large = _card(agent)["id"]
+    job = JobStore().get(large)
+    JobStore().add(Job(name="Chat", prompt=job.prompt, cwd=job.cwd, schedule_kind=job.schedule_kind, schedule=job.schedule))
     if way == "page":
         JobStore().update(large, enabled=True)
     else:
         done = CliRunner().invoke(jobs_cli.main, ["enable", large])
         assert done.exit_code == 0 and "(Small): it does the same at the same times." in done.output, done.output
         assert "Another" not in done.output
-    assert {j.name: j.enabled for j in JobStore().list()} == {"Small": False, "Another": True, "Large": True}
+    assert {j.name: j.enabled for j in JobStore().list()} == {"Small": False, "Another": True, "Large": True, "Chat": True}
 
 
 def test_the_terminal_shows_and_drops_the_answer_of_a_folder(proj):  # noqa: F811

@@ -90,9 +90,9 @@ _ADDRESS = re.compile(r"(?i)\b(?:https?|ftp)://[^\s'\"<>|]+")
 _REDIRECT = re.compile(r"\s\d?>>?\s*(?:&\d|[^\s;|&]+)")
 # In a download program's command: options that stand alone, and those with a value that is
 # no address. Whatever is in neither counts as an address.
-_ALONE = re.compile(r"-[sSfkLvN#]+|--(?:silent|show-error|fail|location|verbose|insecure|compressed)|(?i:-(?:uri|usebasicparsing))")
+_ALONE = re.compile(r"-[sSfkLvN#iI]+|--(?:include|head|silent|show-error|fail|location|verbose|insecure|compressed)|(?i:-(?:uri|usebasicparsing))")
 _WITH_VALUE = re.compile(
-    r"-(?:s?[HXo]|d)|--(?:header|request|data|data-raw|json|output|max-time)|(?i:-(?:method|body|headers|outfile|contenttype))")
+    r"-(?:s?[HXow]|d)|--(?:write-out|header|request|data|data-raw|json|output|max-time)|(?i:-(?:method|body|headers|outfile|contenttype))")
 
 
 def _this_machine(address: str) -> bool:

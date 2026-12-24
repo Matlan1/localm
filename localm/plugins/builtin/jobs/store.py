@@ -728,7 +728,7 @@ def _iso_stamp(ts: float) -> str:
 def same_work(a: Job, b: Job) -> bool:
     """Whether two jobs of one owner do the same at the same times; their rights may differ."""
     def key(j: Job) -> tuple:
-        return (j.cwd, j.prompt, j.schedule_kind, j.schedule, j.owner)
+        return (j.task_kind, j.cwd, j.prompt, j.schedule_kind, j.schedule, j.owner)
     return key(a) == key(b)
 
 
