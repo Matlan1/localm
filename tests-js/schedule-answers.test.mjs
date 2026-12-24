@@ -62,10 +62,12 @@ test("an answer is kept for this folder or for all folders", async () => {
 });
 
 test("an answer for all folders says when a closer one still counts here", async () => {
-  const { box, save } = question(NEW, () => ({ ...DATA, answer: { choice: "ask", of: "D:\\", chosen: true } }));
-  box.querySelector("select").value = "all";
-  await save();
-  assert.match(box.textContent, /In this folder another answer still counts: Ask me first \(D:\\\)\./);
+  for (const [of, said] of [["D:\\", "Ask me first (D:\\)."], ["folder", "Ask me first."]]) {
+    const { box, save } = question(NEW, () => ({ ...DATA, answer: { choice: "ask", of, chosen: true } }));
+    box.querySelector("select").value = "all";
+    await save();
+    assert.ok(box.textContent.endsWith(`Saved. In this folder another answer still counts: ${said}`), box.textContent);
+  }
 });
 
 test("a failed save names the reason and the button comes back", async () => {
@@ -153,7 +155,7 @@ test("the window that starts a session has the folder's answer and keeps only a 
   assert.deepEqual(sent.map((s) => s[2]), [{ folder: "D:\\shop", choice: null }]);
   without = { choice: "ask", of: "D:\\", chosen: true };
   await window.showFolderAnswer("D:\\shop");
-  assert.equal(box.querySelector("option").textContent, "As for D:\\: Ask me first");
+  assert.equal(box.querySelector("option").textContent, "As in the folder above (D:\\): Ask me first");
   await window.showFolderAnswer("");
   assert.equal(box.hidden, true);
 });

@@ -975,7 +975,7 @@ export const I18N_EN = {
   "coder.schedule.placeFolder": "this folder",
   "coder.schedule.placeAll": "all folders",
   "coder.schedule.generalNow": "General answer: {answer}",
-  "coder.schedule.aboveNow": "As for {place}: {answer}",
+  "coder.schedule.aboveNow": "As in the folder above ({place}): {answer}",
   "coder.setup.schedulesLabel": "When the coder schedules work in this folder",
   "coder.schedule.riskyHint": "Risky: can run programs or can cost money.",
   "coder.schedule.startHint": "Also jobs that can run programs. A project you downloaded could get the coder to set one up.",
@@ -984,7 +984,8 @@ export const I18N_EN = {
   "coder.schedule.everything": "All folders",
   "coder.schedule.save": "Save",
   "coder.schedule.saved": "Saved. It counts from the next job on.",
-  "coder.schedule.savedOther": "Saved. In this folder another answer still counts: {answer} ({place}).",
+  "coder.schedule.savedOther": "Saved. In this folder another answer still counts: {answer}.",
+  "coder.schedule.savedAbove": "Saved. In this folder another answer still counts: {answer} ({place}).",
   "coder.schedule.saveFailed": "Not saved: {error}",
   "coder.session.alreadyOpenBody":
     "\"{label}\" is open for this folder, and a folder runs one session at a time. End it and continue the one you picked instead? Its conversation is saved and stays in the list.",

@@ -74,8 +74,8 @@ export function scheduleQuestion(id, folder, saved) {
       said.textContent = t("coder.schedule.saved");
       const { answer } = all ? await answerFor(folder()) : {};
       if (answer && answer.of !== "all") {
-        said.textContent = t("coder.schedule.savedOther",
-          { answer: scheduleAnswerText(answer.choice), place: answerPlace(answer) });
+        said.textContent = t(answer.of === "folder" ? "coder.schedule.savedOther" : "coder.schedule.savedAbove",
+          { answer: scheduleAnswerText(answer.choice), place: answer.of });
       }
       saved();
     } catch (e) {
