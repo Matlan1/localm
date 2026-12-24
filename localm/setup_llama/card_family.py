@@ -203,12 +203,14 @@ def _has_kernels(target: Path) -> bool:
 
 
 def _runs_here(line: str) -> bool:
-    """Whether the CUDA build *line* has code for every NVIDIA card of this machine that runs
-    with the driver; False also when the compute capability of the cards cannot be read."""
+    """Whether the CUDA build *line* has code that runs with the driver for every NVIDIA card
+    of this machine that any build has code for; False also when the compute capability of the
+    cards cannot be read."""
     import localm.setup_llama as _sl
-    from localm.setup_llama.cuda import cuda_build_on
+    from localm.setup_llama.cuda import cuda_build_on, served_caps
     info = _sl.nvidia_preflight()
-    build = cuda_build_on(line, info.caps) if info.caps else None
+    caps = served_caps(info.caps)
+    build = cuda_build_on(line, caps) if caps else None
     return build is not None and info.driver_runs(build.needs)
 
 

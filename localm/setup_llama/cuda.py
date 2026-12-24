@@ -113,12 +113,19 @@ def cuda_build_on(line: str, caps: list) -> Optional[CudaPick]:
     return CudaPick(line, toolkit if rest else (toolkit[0], 0), tuple(sorted(rest, reverse=True)))
 
 
+def served_caps(caps: list) -> list:
+    """Those of the compute capabilities *caps* that any build of this machine has code for."""
+    lines = _CUDA_BUILDS.get((_sl._platform_key(), _sl._machine_arch()), {})
+    return [cap for cap in caps if any(cuda_build_on(line, [cap]) for line in lines)]
+
+
 def pick_cuda_build(caps: list, driver: Optional[tuple]) -> CudaPick:
     """The build for cards of the compute capabilities *caps* with a driver that supports
-    CUDA *driver* (None: not known): of those that run, one with machine code for every
-    card, else for the newest ones, else the first; when none runs with the driver, the one
-    that needs the oldest."""
+    CUDA *driver* (None: not known), leaving out a card no build has code for beside another
+    one: of those that run, one with machine code for every card, else for the newest ones,
+    else the first; when none runs with the driver, the one that needs the oldest."""
     lines = _CUDA_BUILDS[_sl._platform_key(), _sl._machine_arch()]
+    caps = served_caps(caps) or caps
     fits = [p for line in lines if (p := cuda_build_on(line, caps))]
     now = [p for p in fits if driver is None or _ver_at_least(driver, p.needs)]
     if now:
@@ -157,11 +164,17 @@ class NvidiaInfo:
 
     @property
     def pick(self) -> CudaPick:
-        """The CUDA build for the cards and the driver of this machine. A card or a system
-        that ``pins._CUDA_BUILDS`` cannot judge gets its :attr:`image_line`."""
-        if self.caps and (_sl._platform_key(), _sl._machine_arch()) in _CUDA_BUILDS:
-            return pick_cuda_build(self.caps, _ver_tuple(self.cuda_capability))
-        return CudaPick(self.image_line, _MIN_DRIVER_CUDA[self.image_line])
+        """The CUDA build for the cards and the driver of this machine: one for all cards,
+        else, with a driver new enough for the :attr:`image_line`, one for the newest card. A
+        card or a system that ``pins._CUDA_BUILDS`` cannot judge gets its image line."""
+        line, driver = self.image_line, _ver_tuple(self.cuda_capability)
+        if not self.caps or (_sl._platform_key(), _sl._machine_arch()) not in _CUDA_BUILDS:
+            return CudaPick(line, _MIN_DRIVER_CUDA[line])
+        pick = pick_cuda_build(self.caps, driver)
+        if not self.driver_runs(pick.needs) and self.driver_runs(_MIN_DRIVER_CUDA[line]):
+            newest = pick_cuda_build([max(self.caps)], driver)
+            return newest if self.driver_runs(newest.needs) else pick
+        return pick
 
     @property
     def cuda_line(self) -> str:

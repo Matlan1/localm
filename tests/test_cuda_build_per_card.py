@@ -56,6 +56,11 @@ def _gets(info) -> str:
     # several cards: one build for all of them
     ("win32", ["12.0", "6.1"], "13.0", "cuda-12", True),
     ("win32", ["8.9", "6.1"], "12.2", VULKAN, True),
+    ("linux", ["8.9", "6.1"], "12.4", "cuda-12", False),   # no driver for both: the newest one
+    ("linux", ["6.1", "8.9"], "12.2", VULKAN, True),
+    ("win32", ["8.9", "3.5"], "12.4", "cuda-12", False),   # a card no build has code for
+    ("linux", ["3.5", "8.9"], "13.0", "cuda-12", False),
+    ("win32", ["3.5", "12.0"], "13.5", "cuda-13", False),
     ("win32", ["6.1", "8.9"], "12.4", "cuda-12", True),
     ("win32", ["7.5", "12.0"], "13.5", "cuda-13", True),   # ready code for the newest one
     ("win32", ["7.5", "12.0"], "13.4", "cuda-12", True),
@@ -175,6 +180,7 @@ def test_an_update_does_not_take_its_libraries_for_the_ones_from_pypi(tmp_path):
     ("linux", "cuda-12", ["6.1"], "13.0", ("cuda-12", UPSTREAM)),
     ("linux", "cuda-12", ["12.0"], "12.8", ("cuda-12", UPSTREAM)),   # compiled, driver too old
     ("linux", UPSTREAM, ["8.9"], "12.2", None),
+    ("win32", "cuda-13", ["8.9", "3.5"], "13.5", None),
 ])
 def test_a_card_is_a_changed_one_only_when_the_build_does_not_run_on_it(
         pc, tmp_path, system, built, caps, driver, moved):
