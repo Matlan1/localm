@@ -104,10 +104,16 @@ def test_a_doubtful_run_is_called_passed_nowhere(c_project, args):
 
 
 @pytest.mark.parametrize("command", [
-    "just test -v", "just -v test", 'make test ARGS="-q -v -s"', 'make test CFLAGS="-O2 -pipe -g"', "make test TESTS='-n -i'"])
+    'make test ARGS="-q -v -s"', 'make test CFLAGS="-O2 -pipe -g"', "make test TESTS='-n -i'"])
 def test_words_inside_a_quoted_value_are_no_options_of_make(c_project, command):
     c_project.run(_DONE, command=command)
     assert c_project.tests.last_run[0] == "passed"
+
+
+@pytest.mark.parametrize("command", ["just test -v", "just test tests/test_a.py -v"])
+def test_the_options_of_make_are_not_those_of_just(c_project, command):
+    result = c_project.run("python -m pytest\n==== 3 passed in 0.10s ====\n", command=command)
+    assert c_project.tests.last_run[0] == "passed" and not result.tests_state
 
 
 def test_a_failure_behind_the_test_script_fails_run_tests(tmp_path, monkeypatch):
