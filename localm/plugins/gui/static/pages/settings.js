@@ -354,14 +354,16 @@ async function chatModelNames() {
   } catch { return []; }
 }
 
-/** The text of option *opt* of the select *field*: its words in the catalog, else the
- *  option itself. The options of start_model are model names except the first two. */
+/** The text of option *opt* of the select *field*: its own words in the catalog, else the
+ *  words any setting uses for it, else the option itself (a name or a number). The options
+ *  of start_model are model names except the first two. */
 function optionText(field, opt) {
   if (field.key === "start_model") {
     return opt && !opt.startsWith(":") ? opt
       : fieldCatalogText(field, opt ? "option.none" : "option.first", opt);
   }
-  return fieldCatalogText(field, `option.${opt}`, opt === "" ? t("settings.field.inheritOption") : opt);
+  return fieldCatalogText(field, `option.${opt}`,
+    opt === "" ? t("settings.field.inheritOption") : tOrFirst([`settings.option.${opt}`], opt));
 }
 
 export function buildSettingControl(field) {
@@ -425,8 +427,8 @@ export function buildSettingControl(field) {
         if (!field.chosen) {
           const o = document.createElement("option");
           o.value = "";
-          o.textContent = t("settings.field.defaultPlaceholder",
-            { value: String(field.shipped_default) });
+          o.textContent = t("settings.field.defaultChoice",
+            { value: optionText(field, String(field.shipped_default)) });
           input.insertBefore(o, input.firstChild);
           input.value = "";
           input.classList.add("auto-detected");
@@ -3294,7 +3296,7 @@ export async function buildTtsSection(form) {
     //     setting stays usable instead of an empty, value-destroying dropdown;
     //   - a current value outside the list (hand-edited config, or a list that
     //     changed) -> keep it as an option so it displays and survives a save.
-    // "(inherit)" is offered whenever the field IS overridden, so a select-backed
+    // An empty option is offered whenever the field IS overridden, so a select-backed
     // override can be cleared from the GUI, not only through the API.
     const hasOptions = !!(f.options || []).length;
     const widget = (f.widget === "select" && !hasOptions) ? "text" : f.widget;
@@ -3305,7 +3307,7 @@ export async function buildTtsSection(form) {
       if (labels) labels.unshift(f.value);
     }
     if (options && f.is_override) {
-      options.unshift("");                   // buildSettingControl labels it "(inherit)"
+      options.unshift("");                   // optionText() words it
       if (labels) labels.unshift(t("settings.tts.inherit"));
     }
     const ctrl = buildSettingControl({
@@ -3590,7 +3592,7 @@ export async function buildPluginSettingsSections(form) {
       // the option list (hand-edited config) must stay selectable so it
       // survives a save, no options at all falls back to a text box rather
       // than an empty value-destroying dropdown, and an overridden field
-      // offers "(inherit)" so the override is clearable from the GUI.
+      // offers an empty option so the override is clearable from the GUI.
       const hasOptions = !!(f.options || []).length;
       const widget = (f.widget === "select" && !hasOptions) ? "text" : f.widget;
       let options = hasOptions ? [...f.options] : f.options;
@@ -3598,7 +3600,7 @@ export async function buildPluginSettingsSections(form) {
         options.unshift(f.value);
       }
       if (options && f.is_override) {
-        options.unshift("");                 // buildSettingControl labels it "(inherit)"
+        options.unshift("");                 // optionText() words it
       }
       const ctrl = buildSettingControl({
         key: f.key, widget, label: f.label, help: f.help,

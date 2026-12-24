@@ -525,6 +525,8 @@ class Agent(
         self._spill_store = (inherited if inherited is not None
                              else SpillStore(ctx_window=self._known_ctx_window))
         self._undo_stack: list[dict] = []
+        # The diffs of the newest captured change (patch mode), one per file.
+        self._captured: list[str] = []
         self._unverified_writes: set[str] = set()  # code files changed since last test run
         # Ids of the finished background jobs whose test run was taken in.
         self._test_jobs_read: set[str] = set()

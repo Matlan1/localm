@@ -67,6 +67,10 @@ for (const lang of Object.keys(LANGS)) {
 }
 
 const SAID = [
+  ["Chat persistence is off (privacy mode). Set mode/chat_mode to 'log' or 'full' to enable it.",
+    "Chat persistence is off (privacy mode). The person who runs LocaLM can choose \"Keep a log\" or \"Keep everything\" for Session persistence in Settings > Privacy & data."],
+  ["No installed model can. Pull one, for example 'localm pull owner/repo'.",
+    "LocaLM found no model among yours that can listen to audio. Add one that can on the Models page, under \"Add a model\", for example owner/repo."],
   ["This model cannot accept image input (it is text-only), so the attached image would be ignored. A vision-capable model is already in your library: a-1.5, b. Switch to it (e.g. `localm run a-1.5`, or pick it in the GUI) and attach the image again.",
     "This model cannot look at pictures. You have one that can: a-1.5, b. Switch to it and attach the picture again."],
   ["LLAMA_CPP_LIB=x does not contain llama.dll; ignoring it and falling back to no runtime (none found - run 'localm setup-llama').",

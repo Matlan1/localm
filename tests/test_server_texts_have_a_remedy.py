@@ -163,7 +163,7 @@ def test_a_planted_command_is_found(source, count):
 def test_every_ending_and_every_start_is_one_the_server_writes():
     said = {v for path in (ROOT / "localm").rglob("*.py")
             for _, versions in texts(path.read_text(encoding="utf-8")) for v in versions}
-    written = {v for v in said if "localm" in v}
+    written = {v for v in said if "localm" in v or "_mode to " in v}
     unused = [says for says, ending in PATTERNS if not any(ending.search(v) for v in written)]
     assert not unused, f"no text of the server ends like this any more: {unused}"
     said |= {swapped(v) for v in written} | {net_off_lead(v) for v in said if re.search(r"\bnot?\b|nothing", v)}
@@ -190,6 +190,9 @@ PLACES = {
     "packagesElsewhere": ("plugins.installDependencies", "settings.field.bindHost.label", "settings.group.server"),
     "addModel": ("nav.models", "models.pull.title"),
     "addAnyModel": ("nav.models", "models.pull.title"),
+    "addAbleModel": ("nav.models", "models.pull.title"),
+    "addAbleExample": ("nav.models", "models.pull.title"),
+    "keepChats": ("settings.title", "settings.group.privacy", "settings.field.mode.label", "settings.option.log", "settings.option.full"),
     "addImageModel": ("nav.models", "models.pull.title", "settings.group.media"),
     "embeddingModel": ("nav.models", "models.col.role"),
     "setType": ("nav.models", "models.col.role"),
