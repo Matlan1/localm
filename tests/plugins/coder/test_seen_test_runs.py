@@ -111,6 +111,8 @@ def test_make_without_a_test_target_is_no_test_run(command):
 @pytest.mark.parametrize("command, seen, own_exit", [
     ("pip install -e . & pytest -q", True, True), ("git pull & npm test", True, True),
     ("npx jest & echo done", True, False), ("pytest -q 2>&1", True, True),
+    ("uv run pytest > o.txt 2>&1", True, True), ("npx jest &> o.txt", True, True),
+    ("mvn test & echo done", True, True),
     ("nohup pytest -q > log 2>&1 &", True, False), ("git pull & git status", False, False)])
 def test_commands_joined_by_one_ampersand(command, seen, own_exit):
     call = runner_call(command)
@@ -198,6 +200,7 @@ def test_a_run_that_started_no_test_is_no_red_run(tmp_path, monkeypatch, command
     ("cd web && nosetests -q", "'nosetests' n'est pas reconnu en tant que commande interne", False),
     ("cd.. && python tests.py", "AssertionError: sum is wrong", True),
     ("@echo off && python tests.py", "AssertionError: 'p' is wrong", True),
+    ("pytest -q", "ERROR: a.toml: Cannot declare ('tool', 'pytest', 'ini_options') twice", True),
 ])
 def test_cmd_names_the_program_it_did_not_find(tmp_path, monkeypatch, command, output, started):
     (tmp_path / "web").mkdir()
@@ -257,6 +260,7 @@ def test_a_missing_starter_started_no_test(command, output):
     ("pytest", 3, "INTERNALERROR> ValueError\n\nno tests ran in 0.01s"),
     ("npm test", 1, "npm error code 1\nnpm error command failed"),
     ("npm test", 1, 'npm error Missing script: "unit"'),
+    ("npm test", 1, '> root@1.0.0 test\n> npm --prefix web test\n\nnpm error Missing script: "test"'),
     ("npm test", 1, f"'cross-env' {_NO_PROGRAM}"), ("npm test", 127, "sh: 1: cross-env: not found"),
     ("python tests.py", 1, "/bin/sh: 1: timeout: not found\nAssertionError"),
     ("python tests.py --list", 1, "AssertionError"),
@@ -294,6 +298,17 @@ def test_of_several_runs_only_a_failure_is_known(tmp_path, monkeypatch):
     assert run == {"state": "failed", "detail": "", "counts": False}
     said["text"] = "1 passed in 0.1s"
     assert read_test_run("run_shell", command, shell.tool_run_shell(tmp_path, command)) is None
+
+
+@pytest.mark.parametrize("command, text, state", [
+    ("pytest -q 2>&1", "", "passed"), ("mvn test & echo done", "[INFO] BUILD SUCCESS", "passed"),
+    ("pytest -q & echo done", "1 failed in 0.10s", "failed"), ("nohup pytest -q > log 2>&1 &", "", None)])
+def test_a_green_exit_with_an_ampersand_in_the_command(tmp_path, monkeypatch, command, text, state):
+    monkeypatch.setattr("localm.plugins.coder.testcalls.sys.platform", "linux")
+    monkeypatch.setattr(shell, "run_subprocess", lambda *a, **k: SubprocessResult(
+        ok=True, returncode=0, stdout=text, stderr=""))
+    run = read_test_run("run_shell", command, shell.tool_run_shell(tmp_path, command))
+    assert (run and run["state"]) == state
 
 
 def test_a_piped_run_is_read_from_its_result_line(tmp_path, monkeypatch):

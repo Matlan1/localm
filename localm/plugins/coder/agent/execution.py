@@ -163,12 +163,12 @@ def _shell_test_run(call: RunnerCall, code: str, text: str, cwd) -> Optional[dic
     failure. A run with an option that runs no test says nothing."""
     if call.asks_only or (cut_off_before(call) and not verdict(text)):
         return None
-    if call.own_exit:
+    said = verdict(text)
+    if call.own_exit and (call.last or not said):
         if code == "0":
             return {"state": "passed", "detail": ""}
         return (None if never_started(call, code, text, cwd)
                 else {"state": "failed", "detail": f"exit {code}"})
-    said = verdict(text)
     if not said or (said == PASSED and call.several):
         return None
     return {"state": said, "detail": ""}

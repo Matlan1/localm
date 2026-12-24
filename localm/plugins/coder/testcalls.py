@@ -35,7 +35,8 @@ _PLAIN_SCRIPT = re.compile(
     r"(?:[^\s\"']*[/\\])?(?:tests?|test_[^\s\"'/\\]*|[^\s\"'/\\]*_tests?)\.py"
     r"(?=$|[\s\"'])", re.IGNORECASE)
 
-_PIECE = re.compile(r"\"[^\"]*\"|(?<=>)&|&(?=>)|'[^']*'|&&|\|\||[|;\r\n]|[^\"'|;&\r\n]+|[\"'&]")
+_PIECE = re.compile(
+    r"\"[^\"]*\"|'[^']*'|&&|\|\||[|;\r\n]|(?:[^\"'|;&\r\n]|(?<=>)&|&(?=>))+|[\"'&]")
 _WORD = re.compile(r"(?:[^\s\"']|\"[^\"]*\"|'[^']*'|[\"'])+")
 _ASSIGNMENT = re.compile(r"^[A-Za-z_]\w*=")
 _TEST_SCRIPT = re.compile(r"^(?:tests?|test_.*|.*_tests?)\.py$", re.IGNORECASE)
@@ -105,8 +106,8 @@ class RunnerCall:
     piece of the command that starts it. *own_exit* is True when the exit code
     of the command is the runner's, *plain* when the command is nothing but a
     known runner called directly, after ``&&`` parts at most. *several* is True
-    when another part of the command runs tests too, *alone* when the command
-    has no other part, *asks_only* when an option makes the runner print
+    when another part of the command runs tests too, *last* when no part follows
+    the run, *asks_only* when an option makes the runner print
     something and run no test (``--version``, ``--collect-only``). *lead* is the first part of the command and *before* the
     separators between it and the run."""
     runner: str
@@ -114,7 +115,7 @@ class RunnerCall:
     own_exit: bool
     plain: bool
     several: bool = False
-    alone: bool = False
+    last: bool = True
     asks_only: bool = False
     lead: str = ""
     before: tuple[str, ...] = ()
@@ -325,11 +326,11 @@ def runner_call(command: str) -> Optional[RunnerCall]:
     at, (runner, own_exit, several, _asks) = found[-1]
     last = at == len(parts) - 1
     several = several or len(found) > 1
-    plain = last and _is_plain(command)
+    plain = _is_plain(command)
     own_exit = plain or (own_exit and last and "||" not in separators
                          and (not several or set(separators) <= {"&&"}))
     return RunnerCall({"py.test": "pytest"}.get(runner, runner), parts[at], own_exit=own_exit,
-                      plain=plain, several=several, alone=len(parts) == 1,
+                      plain=plain, several=several, last=last,
                       asks_only=all(call.asks_only for _i, call in found),
                       lead=parts[0], before=tuple(separators[:at]))
 
@@ -417,7 +418,7 @@ def _said_not_started(call: RunnerCall, code: str, text: str) -> bool:
     patterns = [
         rf"^{named} ?: [\s\S]{{0,2000}}?(?:PSSecurityException|CommandNotFoundException)",
         rf"^{named}: (?:The term '{named}' is not recognized|File .* cannot be loaded)"]
-    if call.runner.startswith("npm "):
+    if call.runner.startswith("npm ") and not re.search(r"^> ", text, re.MULTILINE):
         patterns.append(
             rf"^npm (?:error|ERR!) Missing script: \"?{re.escape(call.runner[4:])}\"?\s*$")
     if "npx" in names or re.search(r"\bnpm\s+(?:exec|x)\b", call.part):
@@ -442,10 +443,13 @@ def _folder_missing(call: RunnerCall, cwd: Path) -> bool:
     return not re.search(r"[~$%*?`\[{]|^-$", folder) and not (cwd / folder).is_dir()
 
 
-def _cmd_named_a_word(call: RunnerCall, line: str) -> bool:
-    """True when *line* quotes the word the command or the test run in it starts
+def _cmd_named_a_word(call: RunnerCall, code: str, line: str) -> bool:
+    """True when the command ended with cmd.exe's code for a program it does not
+    find and *line* quotes the word the command or the test run in it starts
     with, as cmd.exe does for a program it does not find (``CI`` for
     ``CI=true npm test``)."""
+    if code not in ("1", "9009") or line.startswith("ERROR:"):
+        return False
     words = [(_WORD.findall(part) or [""])[0].strip("\"'").lower()
              for part in (call.lead, call.part)]
     quoted = [q.lower() for q in re.findall(r"[\"']([^\"']+)[\"']", line)]
@@ -473,6 +477,6 @@ def never_started(call: RunnerCall, code: str, text: str, cwd: Optional[Path] = 
     lines = _printed_lines(text)
     if not set(call.before) <= {"&&"} or not 0 < len(lines) <= _ONLY_A_MESSAGE:
         return False
-    if sys.platform == "win32" and _cmd_named_a_word(call, lines[0]):
+    if sys.platform == "win32" and _cmd_named_a_word(call, code, lines[0]):
         return True
     return cwd is not None and _folder_missing(call, Path(cwd))
