@@ -215,6 +215,24 @@ def test_a_pytorch_setup_card_would_not_replace_is_no_reason_to_speak(install, c
     assert card_fit.misfit() is None
 
 
+@pytest.mark.parametrize("cap, runtime, torch, speaks", [
+    ((12, 0), "cuda-13", "cu126", True), ((12, 0), "cuda-13", "cu130", False),
+    ((8, 6), "cuda-13", "cu130", False), ((8, 6), "cuda-12", "cu118", False),
+    ((6, 1), "cuda-12", "cu130", True), ((12, 0), "cuda-13", "", False)])
+def test_a_pytorch_without_code_for_a_card_of_its_maker(install, monkeypatch, cap, runtime, torch,
+                                                        speaks):
+    monkeypatch.setattr(hwdetect, "_cuda_compute_capabilities", lambda: [cap])
+    vars(install.set(f"cuda b1 for={runtime}", RTX, cap=".".join(map(str, cap)),
+                     line="cuda-13" if cap >= (12, 0) else "cuda-12")).update(torch=torch)
+    fit = card_fit.misfit()
+    assert bool(fit) == speaks
+    if speaks:
+        assert fit.sentence() == ("Your RTX 4070 is not used by HuggingFace models: the installed "
+                                  "PyTorch was made for another NVIDIA card.")
+        install.coming = {"update": False, "wanted": "cu130"}
+        assert card_fit.misfit() is None
+
+
 def test_the_pytorch_is_judged_beside_the_runtime_that_comes(install):
     vars(install.set("cuda b1 for=cuda-12", RX, **CHIP)).update(
         torch="cu126", coming={"update": True, "wanted": "rocm7.13.0"})
