@@ -130,6 +130,9 @@ A later push runs only the tests affected since the last finished run, those tha
 change to a module that most tests import runs all tests that import it. The other jobs in the table stay green after a later push
 that changes none of the files they look at, and do not start again.
 
+A change that touches only the project's own tools (`.github/` and the scripts that are not part of a release) or the docs runs their
+tests on Linux only.
+
 If a change affects every test file, for example a pytest hook in `tests/conftest.py`, the two `python-pr-gate` checks fail without
 running any. The pull request then needs the label `full-ci`; ask a maintainer for it.
 

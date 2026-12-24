@@ -590,6 +590,7 @@ jobs:
       run: ${{ steps.plan.outputs.run }}
       count: ${{ steps.plan.outputs.count }}
       shards: ${{ steps.plan.outputs.shards }}
+      systems: ${{ steps.plan.outputs.systems }}
     steps:
       # fetch-depth: 0 is required: the selector diffs from
       # `git merge-base origin/master HEAD` and the hygiene gate's append-only
@@ -653,7 +654,8 @@ jobs:
 
   # One job per (OS, shard) of the plan. Each runs the test files the plan
   # deals it on its OS, together the plan's selection, and records its job
-  # status for the verdict job of its OS. Both OSes run the Linux plan's selection; tests that skip on Linux
+  # status for the verdict job of its OS. An OS the plan has no test file for gets no job.
+  # Both OSes run the Linux plan's selection; tests that skip on Linux
   # (skipif not win32) run on Windows. See
   # test_the_windows_gate_runs_the_linux_gate_selection_on_windows.
   python-pr-gate-shard:
@@ -668,7 +670,7 @@ jobs:
       # A failed shard does not cancel the others; the verdict job names it.
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: ${{ fromJSON(needs.python-pr-gate-plan.outputs.systems) }}
         shard: ${{ fromJSON(needs.python-pr-gate-plan.outputs.shards) }}
     steps:
       # fetch-depth: 0, as in test-shard: tests that diff against the
@@ -785,7 +787,7 @@ jobs:
       - name: Every selected test ran in exactly one shard
         env:
           PLAN_RESULT: ${{ needs.python-pr-gate-plan.result }}
-        run: python scripts/run_affected_tests.py --collect shard-out --plan "$RUNNER_TEMP/pr-gate-plan/plan.json" --plan-result "$PLAN_RESULT"
+        run: python scripts/run_affected_tests.py --collect shard-out --plan "$RUNNER_TEMP/pr-gate-plan/plan.json" --plan-result "$PLAN_RESULT" --system ubuntu-latest
 
   # The Windows verdict: the same steps over the windows-latest shards. It
   # reads files only, so it runs on Linux.
@@ -833,7 +835,7 @@ jobs:
       - name: Every selected test ran in exactly one shard
         env:
           PLAN_RESULT: ${{ needs.python-pr-gate-plan.result }}
-        run: python scripts/run_affected_tests.py --collect shard-out --plan "$RUNNER_TEMP/pr-gate-plan/plan.json" --plan-result "$PLAN_RESULT"
+        run: python scripts/run_affected_tests.py --collect shard-out --plan "$RUNNER_TEMP/pr-gate-plan/plan.json" --plan-result "$PLAN_RESULT" --system windows-latest
 
   # Validate the hand-written ctypes binding against the ACTUAL upstream binary.
   # Heavy (downloads the cpu prebuilt) and checks a MOVING upstream target, so it
