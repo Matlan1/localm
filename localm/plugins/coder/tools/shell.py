@@ -675,6 +675,9 @@ def kept_stop_hint(job_id) -> str:
     return KEPT_STOP_HINT.format(job_id=job_id)
 
 
+_NO_SECOND_COPY = " Do not start a second copy."    # advice for the model
+
+
 def _port_text(port: dict) -> str:
     proof = ("" if port.get("proven")
              else " (printed by the job and answering; not proven to be this job's)")
@@ -790,7 +793,7 @@ def tool_run_shell_background(
             share(_owner, job.id)
             kept = f" The user kept it running: {kept_stop_hint(job.id)}."
         notes.insert(0, f"This command already runs in this folder as {job.id}; "
-                        f"nothing new was started. Do not start a second copy.{kept}")
+                        f"nothing new was started.{_NO_SECOND_COPY}{kept}")
     elif how.get("inherited_keep"):
         notes.insert(0, "The user kept an earlier copy of this command, so this "
                         f"one is kept too: {kept_stop_hint(job.id)}.")
@@ -812,7 +815,7 @@ def tool_run_shell_background(
             f"{extra}"
         ),
         summary=f"{job.id} started $ {command[:50]}",
-        shown="\n".join(notes),
+        shown="\n".join(notes).replace(_NO_SECOND_COPY, "", 1),
         **({"outcome": NOTHING, "why": because("already_running")} if how.get("duplicate") else {}),
     )
 

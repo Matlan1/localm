@@ -621,6 +621,8 @@ class CoderSession:
         share its children's events), so the card is the only place that
         attribution appears.
         """
+        from .agent.constants import HOOK_RUN_TOOL
+        from .agent.execution import current_call_id
         from .display import (
             exact_approval_reason, exact_approval_required, search_question,
         )
@@ -649,6 +651,9 @@ class CoderSession:
             "tool": pending.tool,
             "args": pending.args,
             "diff": pending.diff,
+            # The step the question is about; None for a sub-agent's call and for
+            # a project hook, which is asked about inside another call.
+            "call_id": None if agent or call.name == HOOK_RUN_TOOL else current_call_id(),
             # Absent (None) for the session's own agent.
             "agent": agent,
             # True when the approval covers this call only ("always allow" is ignored).
