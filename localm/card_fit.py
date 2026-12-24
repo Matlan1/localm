@@ -162,8 +162,10 @@ def misfit(*, asked: bool = False) -> Optional[Misfit]:
             torch = hwdetect.torch_maker("+" + version, cards) or (
                 "other nvidia" if "nvidia" in cards and _lacks_code(version) else "") or _other_amd_cards(
                 version, uc.site_packages(updater.repo_root() / ".venv"), det)
-            comfy = managed_comfy_packages.torch_of_another_maker(
-                managed_comfy.managed_comfy_paths().root, det)
+            root = managed_comfy.managed_comfy_paths().root
+            site = uc.site_packages(root / "venv")
+            comfy = managed_comfy_packages.torch_of_another_maker(root, det) or (site and _other_amd_cards(
+                managed_comfy_packages._torch(uc.dists(site)).partition("+")[2], site, det)) or ""
         names = [n for n in det.gpu_labels if inside or not hwdetect.in_processor(n)]
         key = [backend, sl._provisioned_family(lib) or "", torch, comfy, sorted(names)]
         record = card_family.read_cards(lib)

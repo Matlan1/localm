@@ -951,6 +951,40 @@ def test_amds_pytorch_of_another_family_is_seen_in_every_place(pc, monkeypatch, 
     assert card_fit._other_amd_cards("rocm7.13.0", site, det) == made_for
 
 
+@pytest.mark.parametrize("version, built, words", [
+    (ROCM, "gfx103X", "Your RX 9070 XT is not used by ComfyUI: the installed PyTorch was made for RX 6000 cards."),
+    (ROCM, "gfx120X", ""), ("2.14.1+cu126", "gfx103X", "")])   # the last with a rocm left over
+def test_the_notice_speaks_when_only_comfyuis_pytorch_is_of_another_family(install, monkeypatch, tmp_path,
+                                                                           version, built, words):
+    from localm.media import managed_comfy
+    root = tmp_path / "comfy"
+    site = root / "venv" / "Lib" / "site-packages"
+    _amd_torch(site, built, built)
+    (site / f"torch-{ROCM}.dist-info" / "METADATA").write_text(f"Name: torch\nVersion: {version}\n", encoding="utf-8")
+    monkeypatch.setattr(managed_comfy, "managed_comfy_paths", lambda: SimpleNamespace(root=root))
+    install.set("amd-rocm b1 for=gfx120x", RX, **CHIP)
+    fit = card_fit.misfit()
+    assert (fit.sentence() if fit else "") == words
+
+
+@pytest.mark.parametrize("name, chip, own, other", [
+    (R6800, "gfx1030", "gfx103X", "gfx120X"), (RX, "gfx1201", "gfx120X", "gfx103X")])
+def test_a_half_install_gets_its_own_library_when_the_other_goes(pc, monkeypatch, tmp_path, name, chip, own, other):  # noqa: F811
+    det = pc(name, archs=[chip])
+    site = tmp_path / ".venv" / "Lib" / "site-packages"
+    _amd_torch(site, own, other)
+    monkeypatch.setattr(updater_components, "torch_args", lambda *a: hwdetect.torch_pip_args("amd-rocm", det))
+    monkeypatch.setattr(updater_components, "_extras", lambda tree, extras: [
+        "rocm-sdk-libraries-gfx103x-all"] if "gpu" in extras else [])
+    monkeypatch.setattr(hwdetect, "TORCH_COUPLED_REQUIREMENTS", ())
+    plan = updater_components._plan_torch(updater.repo_root(), tmp_path, True, new_maker=True, backend="amd-rocm")
+    library = f"rocm-sdk-libraries-{own.lower()}-all"
+    assert plan["update"] and f"{library} missing" in plan["note"]
+    left = updater_components.amd_libraries_left([library, f"rocm-sdk-libraries-{other.lower()}-all"],
+                                                 hwdetect.amd_torch_built_for(site))
+    assert left == [f"rocm-sdk-libraries-{other.lower()}-all"]
+
+
 def test_only_amds_pytorch_is_asked_for_its_family(pc, tmp_path):  # noqa: F811
     _amd_torch(tmp_path, "gfx103X", "gfx103X")
     det = pc(RX, archs=["gfx1201"])
