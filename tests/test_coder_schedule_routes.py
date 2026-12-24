@@ -32,7 +32,7 @@ def _session(app, tmp_path, mode="log", principal=None):  # noqa: F811
                            schedules=Schedules(owner=principal))
     session.principal = principal
     app.state.coder_sessions.create(session)
-    wish = {"name": "Tests", "task": "Run <b>them</b>", "at": "09:00"}
+    wish = {"name": "Tests", "task": "Run <b>them</b>", "when": "every day at 09:00"}
     result = session.agent._execute_tool(
         ToolCall(name="schedule_job", args=wish, raw="", start=0, end=0), interactive=False)
     assert result.ok, result.output

@@ -38,38 +38,43 @@ def _agent(proj, schedules=None, mode=SessionMode.LOG, **kwargs):
 
 
 def _ask(agent, **args):
-    wish = {"name": "Morning tests", "task": "Run the tests", "at": "09:00", **args}
+    wish = {"name": "Morning tests", "task": "Run the tests", "when": "every day at 09:00", **args}
     return agent._execute_tool(
         ToolCall(name="schedule_job", args=wish, raw="", start=0, end=0), interactive=False)
 
 
-@pytest.mark.parametrize("wish, line", [
-    ({"at": "09:00"}, ("cron", "0 9 * * *")),
-    ({"at": "7:05", "days": []}, ("cron", "5 7 * * *")),
-    ({"at": "23:59", "days": ["Monday", "sun"]}, ("cron", "59 23 * * 1,0")),
-    ({"at": "09:00", "days": "monday, friday"}, ("cron", "0 9 * * 1,5")),
-    ({"at": "09:00", "days": ["weekdays"]}, ("cron", "0 9 * * 1,2,3,4,5")),
-    ({"at": "09:00", "days": ["weekdays", "saturday", "sunday"]}, ("cron", "0 9 * * *")),
-    ({"at": "00:00", "day_of_month": 31}, ("cron", "0 0 31 * *")),
-    ({"every_minutes": 15}, ("interval", 900)),
-    ({"every_minutes": "90"}, ("interval", 5400)),
-    ({"every_minutes": 1440, "days": None}, ("interval", 86400)),
+@pytest.mark.parametrize("words, line", [
+    ("every day at 09:00", ("cron", "0 9 * * *")), ("daily at 9am", ("cron", "0 9 * * *")),
+    ("Every morning at 9.", ("cron", "0 9 * * *")), ("at 23", ("cron", "0 23 * * *")),
+    ("12 am", ("cron", "0 0 * * *")), ("12:30 pm", ("cron", "30 12 * * *")),
+    ("in the evening at 6", ("cron", "0 18 * * *")), ("every afternoon at 15:10", ("cron", "10 15 * * *")),
+    ("monday, friday at 18:30", ("cron", "30 18 * * 1,5")), ("Mondays and sun at 7:05", ("cron", "5 7 * * 1,0")),
+    ("weekdays at 08:00", ("cron", "0 8 * * 1,2,3,4,5")),
+    ("mon tue wed thu fri sat sun 09:00", ("cron", "0 9 * * *")),
+    ("day 1 of every month at 07:00", ("cron", "0 7 1 * *")), ("31st of each month at 0:00", ("cron", "0 0 31 * *")),
+    ("every 15 minutes", ("interval", 900)), ("every 90 min", ("interval", 5400)),
+    ("hourly", ("interval", 3600)), ("Every hour", ("interval", 3600)), ("every 24 hours", ("interval", 86400)),
+    ("*/30 * * * *", ("interval", 1800)), ("0 */2 * * *", ("interval", 7200)), ("0 * * * *", ("interval", 3600)),
+    ("0 9 * * *", ("cron", "0 9 * * *")), ("0 9 * * 1-5", ("cron", "0 9 * * 1,2,3,4,5")),
+    ("30 18 * * MON,fri", ("cron", "30 18 * * 1,5")), ("0 9 * * 7", ("cron", "0 9 * * 0")),
+    ("0 9 1 * *", ("cron", "0 9 1 * *")),
 ])
-def test_a_wish_becomes_a_time_line(wish, line):
-    assert time_line(**wish) == line
+def test_words_and_cron_lines_become_a_time_line(words, line):
+    assert time_line(words) == line
 
 
-@pytest.mark.parametrize("wish", [
-    {}, {"at": ""}, {"at": "9"}, {"at": "24:00"}, {"at": "09:60"}, {"at": 9}, {"at": "0 9 * * *"},
-    {"at": "09:00", "days": ["someday"]}, {"at": "09:00", "days": [3]}, {"at": "09:00", "days": {"a": 1}},
-    {"at": "09:00", "day_of_month": 32}, {"at": "09:00", "day_of_month": -1},
-    {"at": "09:00", "day_of_month": "x"}, {"at": "09:00", "days": ["monday"], "day_of_month": 1},
-    {"every_minutes": 14}, {"every_minutes": -60}, {"every_minutes": 15.5}, {"every_minutes": True},
-    {"every_minutes": 10 ** 9}, {"every_minutes": "often"}, {"every_minutes": 60, "at": "09:00"},
+@pytest.mark.parametrize("words", [
+    None, "", 9, ["monday"], "soon", "tomorrow at 9:00", "24:00", "9:60", "13 pm", "0 am", "every day",
+    "every morning at 13:00", "every night at 2", "every second friday at 9:00", "every month at 9:00",
+    "friday 13 at 9:00", "day 32 of every month at 9:00", "day 1 and 15 of the month at 9:00",
+    "every day at 9:00 and 18:00", "not on monday at 9:00",
+    "every 14 minutes", "every 0 minutes", "*/5 * * * *", "every 999999 hours",
+    "0 9-17 * * *", "0 9 1 * 1", "0 9 * 6 *", "0 9 1,15 * *", "0 25 * * *", "0 9 * * xyz", "* * * * *",
+    "9" * 5000,
 ])
-def test_a_wrong_time_is_refused_in_words(wish):
-    with pytest.raises(Refused, match=r"\w{2,}.* .*\w{2,}"):
-        time_line(**wish)
+def test_a_time_it_cannot_keep_is_refused_in_words(words):
+    with pytest.raises(Refused, match="Give 'when' like|most often|once a year"):
+        time_line(words)
 
 
 @pytest.mark.parametrize("kind, schedule, said", [
@@ -88,7 +93,8 @@ def test_the_card_reads_any_time_line(kind, schedule, said):
 @pytest.mark.parametrize("args, said", [
     ({"name": ""}, "short name"), ({"name": None}, "short name"), ({"name": "x" * 81}, "short name"),
     ({"name": "\x1b\x07"}, "short name"), ({"task": "  "}, "each time"), ({"task": "x" * 4001}, "each time"),
-    ({"programs": "maybe"}, "true or false"), ({"at": "soon"}, "like 09:00"),
+    ({"programs": "maybe"}, "true or false"), ({"when": "soon"}, "like: every day at 09:00"),
+    ({"task": "python run.py"}, "'programs' to true"), ({"task": ".\\\\run_tests.bat"}, "'programs' to true"),
 ])
 def test_a_wrong_wish_saves_nothing(proj, args, said):
     result = _ask(_agent(proj, Schedules()), **args)
@@ -103,7 +109,7 @@ def test_a_wrong_wish_saves_nothing(proj, args, said):
 def test_the_job_is_off_whatever_is_approved(proj, kwargs):
     schedules = Schedules()
     result = _ask(_agent(proj, schedules, **kwargs), name="A\x1b[31m name", programs=True)
-    assert result.ok and "Do not say that it is running" in result.output, result.output
+    assert result.ok and "do not say that it is running" in result.output, result.output
     (job,) = JobStore().list()
     assert (job.enabled, job.waiting, job.by_coder, job.last_run) == (False, "new", True, None)
     assert (job.task_kind, job.allow_shell, job.cwd) == ("coder", True, str(proj.resolve()))
@@ -113,7 +119,7 @@ def test_the_job_is_off_whatever_is_approved(proj, kwargs):
 
 
 def test_a_short_month_is_told(proj):
-    assert "without that day" in _ask(_agent(proj, Schedules()), day_of_month=31).output
+    assert "without that day" in _ask(_agent(proj, Schedules()), when="day 31 of every month at 9:00").output
 
 
 def test_the_job_keeps_the_sessions_limits_and_owner(proj):
@@ -134,12 +140,32 @@ def test_the_same_wish_makes_one_job(proj):
         t.join()
     assert len(JobStore().list()) == 1
     other = _agent(proj, Schedules())
-    assert "already. It is off." in _ask(other).output
+    assert "set up already. Nothing more to do" in _ask(other).output
     assert len(JobStore().list()) == 1 and len(other.schedules.to_ask) == 1
     JobStore().add(Job(name="mine", prompt="By hand", task_kind="coder", cwd=str(proj.resolve()),
                        schedule_kind="cron", schedule="0 9 * * *"))
-    assert "already. It is on." in _ask(other, task="By hand").output
+    assert "already and it is on" in _ask(other, task="By hand").output
     assert len(other.schedules.to_ask) == 1, "a job the user made has no card"
+
+
+@pytest.mark.parametrize("command, hinted", [
+    ('schtasks /create /tn "T" /tr run.bat /sc daily', True), ("SCHTASKS.EXE /F /Create /TN x", True),
+    ('echo "0 9 * * * x" | crontab -', True), ("Register-ScheduledTask -TaskName x", True),
+    ("schtasks /query", False), ("crontab -l", False), ("git log --grep schedule", False),
+])
+def test_the_systems_scheduler_brings_one_hint(proj, monkeypatch, command, hinted):
+    from localm.plugins.coder.tools import TOOL_REGISTRY, ToolResult
+    ran = []
+    monkeypatch.setattr(TOOL_REGISTRY["run_shell"], "fn",
+                        lambda cwd, command, **_kw: ran.append(command) or ToolResult.success("ran"))
+    call = ToolCall(name="run_shell", args={"command": command}, raw="", start=0, end=0)
+    agent = _agent(proj, Schedules(), auto_approve=True)
+    first = agent._execute_tool(call, interactive=False)
+    assert ("Call schedule_job" in first.output) is hinted and bool(ran) is not hinted
+    assert agent._execute_tool(call, interactive=False).output == "ran", "asked for by name it runs"
+    ran.clear()
+    without = _agent(proj, None, auto_approve=True)
+    assert without._execute_tool(call, interactive=False).output == "ran" and ran
 
 
 def test_a_session_and_all_together_have_a_limit(proj):
