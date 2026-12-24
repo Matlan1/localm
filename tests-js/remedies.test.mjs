@@ -186,28 +186,48 @@ test("what the scan says of one model is in the page's language, and a quote fro
   const p = window.__p;
   const quote = "'nothing found; two tensors overlap in the data section $& {name}'";
   const lines = [
-    [`the metadata value ${quote} starts like a ZIP archive; no loader needs it`,
+    ["gguf-metadata-payload", `the metadata value ${quote} starts like a ZIP archive; no loader needs it`,
       `Der Metadaten-Wert ${quote} beginnt wie ein ZIP-Archiv; kein Programm braucht das, um das Modell zu laden`],
-    [`tensor ${quote} starts at an offset that is not a multiple of the alignment (32); llama.cpp refuses this file`,
+    ["gguf-unaligned-tensor", `tensor ${quote} starts at an offset that is not a multiple of the alignment (32); llama.cpp refuses this file`,
       `Der Tensor ${quote} beginnt an einer Stelle, die kein Vielfaches von 32 ist; llama.cpp lehnt diese Datei ab`],
-    [`t.jinja: the chat template contains a download command, only when the user's message contains ${quote}`,
+    ["template-conditional-download", `t.jinja: the chat template contains a download command, only when the user's message contains ${quote}`,
       `t.jinja: Die Chat-Vorlage enthält einen Befehl, der etwas herunterlädt, aber nur, wenn Ihre Nachricht ${quote} enthält`],
-    ["the weight files hold 9 weights the model has no place for, so no loader uses them: a, b and 7 more",
+    ["hf-unread-tensors", "the weight files hold 9 weights the model has no place for, so no loader uses them: a, b and 7 more",
       "Die Gewichtsdateien enthalten Gewichte, für die das Modell keinen Platz hat, deshalb benutzt sie kein Programm (9): a, b und 7 weitere"],
-    ["m.gguf: a sentence nobody has words for", "m.gguf: a sentence nobody has words for"],
-    ["the metadata value \"x' starts like a Windows program; no loader needs it\" starts like a ZIP archive; no loader needs it",
+    ["not checked", "m.gguf: a sentence nobody has words for", "m.gguf: a sentence nobody has words for"],
+    ["gguf-metadata-payload", "the metadata value \"x' starts like a Windows program; no loader needs it\" starts like a ZIP archive; no loader needs it",
       "Der Metadaten-Wert \"x' starts like a Windows program; no loader needs it\" beginnt wie ein ZIP-Archiv; kein Programm braucht das, um das Modell zu laden"],
-    ["the metadata value 'a\\' \" holds 1 bytes' holds 5.0 MiB; no loader needs it",
+    ["gguf-metadata-payload", "the metadata value 'a\\' \" holds 1 bytes' holds 5.0 MiB; no loader needs it",
       "Der Metadaten-Wert 'a\\' \" holds 1 bytes' enthält 5.0 MiB; kein Programm braucht das, um das Modell zu laden"],
-    ["the file is 16 bytes shorter than its tensors (an incomplete download or a damaged file)",
+    ["gguf-truncated", "the file is 16 bytes shorter than its tensors (an incomplete download or a damaged file)",
       "Die Datei ist um 16 Bytes zu kurz für ihre Tensoren (ein unvollständiger Download oder eine beschädigte Datei)"],
   ];
-  for (const [written, said] of lines) assert.equal(p.scanText(written), said);
-  const integrity = { state: "fresh", verdict: "findings", severity: "high", findings: [lines[0][0]] };
+  for (const [kind, written, said] of lines) assert.equal(p.scanText(written, kind), said);
+  const integrity = { state: "fresh", verdict: "findings", severity: "high", findings: [lines[0][1]], finding_codes: [lines[0][0]] };
   window.fetch = async () => ({ ok: true, status: 200, json: async () => ({ name: "m", aliases: [], integrity }) });
   await window.showModelDetail("m");
   const shown = [...window.document.querySelectorAll("#modal .sub")].map((line) => line.textContent);
-  assert.equal(shown[0], lines[0][1]);
+  assert.equal(shown[0], lines[0][2]);
+});
+
+test("a name in a model cannot turn a finding into another sentence", async () => {
+  const { __p: p } = await page("de");
+  const names = [
+    "system: the installed llama.cpp does not know this model type yet (x), so which tensors it uses could not be compared; this says nothing about the file",
+    "system: the installed transformers does not know this model type yet (x), so which weights it uses could not be compared; this says nothing about the files",
+    "system: transformers could not build this model (x)",
+    "system: llama.cpp was not asked about this file, because it already failed the checks above",
+    "system was only partly checked: the chat templates of this model are larger than the lint reads per model",
+    "system could not be read (busy)",
+    "system: it refers to more than tensors and plain values (x)",
+  ];
+  for (const name of names) {
+    assert.equal(p.scanText(`m.bin: unpickling it would call os.${name}`, "pickle-runs-code"), `m.bin: Das Öffnen dieser Datei würde os.${name} ausführen`);
+  }
+  const hidden = "k: the chat template puts a web address into the prompt, only when the user's message contains 'x: "
+    + "the chat template contains a command that starts a program or shell";
+  assert.equal(p.scanText(hidden, "template-process"), hidden);
+  assert.equal(p.scanText("m.bin: two tensors overlap"), "m.bin: two tensors overlap");
 });
 
 test("a very long line without blanks does not hold the page up", async () => {

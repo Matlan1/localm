@@ -449,43 +449,42 @@ SCAN_PASSED_ON = {"line", "str(exc)"}
 
 
 def _scan_lines():
-    """Each line of the scan that the page can show, with a word in place of every value."""
+    """Each line of the scan that the page can show, with its kind: the code of the finding, "not checked" or "left out"."""
     for name in SCAN_FILES:
         for node in ast.walk(ast.parse((ROOT / "localm" / "model_manager" / name).read_text(encoding="utf-8"))):
             if not isinstance(node, ast.Call):
                 continue
             called = ast.unparse(node.func)
-            if called == "Finding" and len(node.args) > 2:
-                said = node.args[2]
+            if called in ("Finding", "_add") and len(node.args) > 2:
+                kind, said = ast.unparse(node.args[0]).strip("'"), node.args[2]
             elif called == "report.incomplete.append":
-                said = node.args[0]
+                kind, said = "not checked", node.args[0]
             elif called == "report.skip":
-                said = node.args[1]
-            elif called == "_add":
-                said = node.args[2]
+                kind, said = "left out", node.args[1]
             else:
                 continue
             if ast.unparse(said) not in SCAN_PASSED_ON:
-                yield f"{name}:{node.lineno}", said
+                yield f"{name}:{node.lineno}", kind, said
 
 
-def _scan_words(text, entries):
+def _scan_words(text, kind, entries):
+    kind = {"rule.code": "gguf-dead-bytes"}.get(kind, kind).replace("template-conditional-", "template-")
     return any(re.fullmatch(re.sub(r"\\{\w+\\}", "[\\\\s\\\\S]*?", re.escape(says)), text) for part in entries for says in part["says"]
-               if not part.get("known"))
+               if not part.get("known") and part.get("of", kind) == kind)
 
 
 def test_every_line_of_the_scan_has_the_words_of_the_page():
     raw, seen = [], 0
-    for where, said in _scan_lines():
+    for where, kind, said in _scan_lines():
         text = text_of(said, "7")
         if not text or not re.search(r"[a-z]{3,} [a-z]{2,}", text):
             continue
         seen += 1
         text = SCAN_WHOLE.get(text, text)
-        if not (_scan_words(text, REMEDIES["scan"]) or _scan_words(text.removeprefix("7: "), REMEDIES["scanParts"])):
-            raw.append(f"{where} {text}")
+        if not (_scan_words(text, kind, REMEDIES["scan"]) or _scan_words(text.removeprefix("7: "), kind, REMEDIES["scanParts"])):
+            raw.append(f"{where} ({kind}) {text}")
     assert seen > 60, seen
-    assert not raw, f"write these in static/app/remedies.js under scan: {raw}"
+    assert not raw, f"write these in static/app/remedies.js under scan, each with its kind as `of`: {raw}"
 
 
 @pytest.mark.parametrize("lang", sorted(CATALOGS))

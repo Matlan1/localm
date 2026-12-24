@@ -1132,20 +1132,20 @@ function integrityDescribe(m) {
   const res = m.integrity;
   if (!res) return null;
   const vars = { name: m.name, when: res.acknowledged };
-  const d = (state, labelKey, lines, hintKey) => ({ state, labelKey, lines: lines.map(scanText), hintKey, vars });
+  const d = (state, labelKey, lines, hintKey) => ({ state, labelKey, lines, hintKey, vars });
   if (res.state === "missing") return d("missing", "models.integrity.notScanned", [], "models.integrity.notScannedHint");
   if (res.state === "stale") return d("stale", "models.integrity.notScanned", [], "models.integrity.staleHint");
   if (res.state === "pending") return d("pending", "models.integrity.pending", [], "models.integrity.pendingHint");
   if (res.state !== "fresh") return d("unreadable", "models.integrity.unreadable", [], "models.integrity.unreadableHint");
-  if (res.verdict === "incomplete") return d("incomplete", "models.integrity.incomplete", res.incomplete || [], "models.integrity.incompleteHint");
+  if (res.verdict === "incomplete") return d("incomplete", "models.integrity.incomplete", (res.incomplete || []).map((line) => scanText(line, "not checked")), "models.integrity.incompleteHint");
   if (res.verdict === "clean") {
     const on = scannedOn(res.scanned_at);
     return d("clean", "models.integrity.clean", on ? [t("models.integrity.scannedOn", { when: on })] : [],
       "models.integrity.cleanHint");
   }
-  if (res.verdict === "partial") return d("partial", "models.integrity.partial", res.not_judged || [], "models.integrity.partialHint");
+  if (res.verdict === "partial") return d("partial", "models.integrity.partial", (res.not_judged || []).map((line) => scanText(line, "left out")), "models.integrity.partialHint");
   if (res.verdict !== "findings") return d("unreadable", "models.integrity.unreadable", [], "models.integrity.unreadableHint");
-  const lines = res.findings || [];
+  const lines = (res.findings || []).map((line, i) => scanText(line, (res.finding_codes || [])[i]));
   if (res.acknowledged) return d("kept", "models.integrity.kept", lines, "models.integrity.keptHint");
   return res.severity !== "medium"
     ? d("unsafe", "models.integrity.findings", lines, "models.integrity.findingsHint")

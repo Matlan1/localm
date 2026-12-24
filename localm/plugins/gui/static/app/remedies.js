@@ -565,104 +565,104 @@ export const REMEDIES = {
     { "to": "load.otherVersion", "says": ["the runtime does not match this build's struct layout"] }
   ],
   "scan": [
-    { "to": "scan.metaStarts", "says": ["the metadata value {any} starts like {why}; no loader needs it"] },
-    { "to": "scan.metaHolds", "says": ["the metadata value {any} holds {path}; no loader needs it"] },
-    { "to": "scan.alignBad", "says": ["general.alignment is not a power-of-two u32; llama.cpp refuses this file"] },
-    { "to": "scan.unaligned", "says": ["tensor {any} starts at an offset that is not a multiple of the alignment ({count}); llama.cpp refuses this file"] },
-    { "to": "scan.overlap", "says": ["two tensors overlap in the data section"] },
-    { "to": "scan.overlapIn", "says": ["{name}: two tensors overlap"] },
-    { "to": "scan.short", "says": ["the file is {path} shorter than its tensors (an incomplete download or a damaged file)"] },
-    { "to": "scan.shortIn", "says": ["{name} is {path} shorter than its tensors (an incomplete download or a damaged file)"] },
-    { "to": "scan.trailing", "says": ["{path} of data follow the last tensor, where no loader reads; {why}"] },
-    { "to": "scan.trailingIn", "says": ["{name}: {path} of data follow the last tensor, where no loader reads; {why}"] },
-    { "to": "scan.padding", "says": ["{path} of non-zero data hide in the alignment padding ({count} gap(s); alignment {any})"] },
-    { "to": "scan.between", "says": ["{path} of non-zero data sit between tensors where no tensor points"] },
-    { "to": "scan.betweenIn", "says": ["{name}: {path} between tensors belong to no tensor"] },
-    { "to": "scan.zeroScale", "says": ["{count} Q8_0 block(s) carry data behind a zero scale ({path} that dequantize to zero)"] },
-    { "to": "scan.blocks", "says": ["{count} {any} block(s) hold {why}; the first is in tensor {name} at byte {path}"] },
-    { "to": "scan.blocksMin", "says": ["at least {count} {any} block(s) hold {why}; the first is in tensor {name} at byte {path}"] },
-    { "to": "scan.unusedNamed", "list": "name", "says": [
+    { "to": "scan.metaStarts", "of": "gguf-metadata-payload", "says": ["the metadata value {any} starts like {why}; no loader needs it"] },
+    { "to": "scan.metaHolds", "of": "gguf-metadata-payload", "says": ["the metadata value {any} holds {path}; no loader needs it"] },
+    { "to": "scan.alignBad", "of": "gguf-bad-alignment", "says": ["general.alignment is not a power-of-two u32; llama.cpp refuses this file"] },
+    { "to": "scan.unaligned", "of": "gguf-unaligned-tensor", "says": ["tensor {any} starts at an offset that is not a multiple of the alignment ({count}); llama.cpp refuses this file"] },
+    { "to": "scan.overlap", "of": "gguf-overlapping-tensors", "says": ["two tensors overlap in the data section"] },
+    { "to": "scan.overlapIn", "of": "safetensors-overlapping-tensors", "says": ["{name}: two tensors overlap"] },
+    { "to": "scan.short", "of": "gguf-truncated", "says": ["the file is {path} shorter than its tensors (an incomplete download or a damaged file)"] },
+    { "to": "scan.shortIn", "of": "safetensors-truncated", "says": ["{name} is {path} shorter than its tensors (an incomplete download or a damaged file)"] },
+    { "to": "scan.trailing", "of": "gguf-trailing-data", "says": ["{path} of data follow the last tensor, where no loader reads; {why}"] },
+    { "to": "scan.trailingIn", "of": "safetensors-trailing-data", "says": ["{name}: {path} of data follow the last tensor, where no loader reads; {why}"] },
+    { "to": "scan.padding", "of": "gguf-nonzero-padding", "says": ["{path} of non-zero data hide in the alignment padding ({count} gap(s); alignment {any})"] },
+    { "to": "scan.between", "of": "gguf-unreferenced-data", "says": ["{path} of non-zero data sit between tensors where no tensor points"] },
+    { "to": "scan.betweenIn", "of": "safetensors-unreferenced-data", "says": ["{name}: {path} between tensors belong to no tensor"] },
+    { "to": "scan.zeroScale", "of": "gguf-q8-zero-scale-data", "says": ["{count} Q8_0 block(s) carry data behind a zero scale ({path} that dequantize to zero)"] },
+    { "to": "scan.blocks", "of": "gguf-dead-bytes", "says": ["{count} {any} block(s) hold {why}; the first is in tensor {name} at byte {path}"] },
+    { "to": "scan.blocksMin", "of": "gguf-dead-bytes", "says": ["at least {count} {any} block(s) hold {why}; the first is in tensor {name} at byte {path}"] },
+    { "to": "scan.unusedNamed", "of": "gguf-unread-tensors", "list": "name", "says": [
       "this file holds {count} tensors the {any} loader does not use, so llama.cpp refuses it (the file lists {path} tensors, the loader builds {folder}); the tensors that look unused: {name}",
       "this file holds {count} tensor the {any} loader does not use, so llama.cpp refuses it (the file lists {path} tensors, the loader builds {folder}); the tensors that look unused: {name}"] },
-    { "to": "scan.unusedUnknown", "says": [
+    { "to": "scan.unusedUnknown", "of": "gguf-unread-tensors", "says": [
       "this file holds {count} tensors the {any} loader does not use, so llama.cpp refuses it (the file lists {path} tensors, the loader builds {folder}); none of the tensor names stands out, so which ones are unused cannot be told",
       "this file holds {count} tensor the {any} loader does not use, so llama.cpp refuses it (the file lists {path} tensors, the loader builds {folder}); none of the tensor names stands out, so which ones are unused cannot be told"] },
-    { "to": "scan.weightsLeft", "list": "any", "says": [
+    { "to": "scan.weightsLeft", "of": "hf-unread-tensors", "list": "any", "says": [
       "the weight files hold {count} weights the model has no place for, so no loader uses them: {any}",
       "the weight files hold {count} weight the model has no place for, so no loader uses it: {any}"] },
-    { "to": "scan.code", "key": "hf_trust_remote_code", "list": "any", "says": [
+    { "to": "scan.code", "of": "hf-bundled-code", "key": "hf_trust_remote_code", "list": "any", "says": [
       "this folder ships code ({any}) and it runs when the model loads, because 'Allow model-bundled custom code' is on"] },
-    { "to": "scan.codeCalls", "list": "any", "says": [
+    { "to": "scan.codeCalls", "of": "hf-bundled-code-calls", "list": "any", "says": [
       "the code that runs on load starts programs, opens connections, loads native code or runs text as code, or holds a large embedded string: {any}"] },
-    { "to": "scan.tplExpands", "says": [
+    { "to": "scan.tplExpands", "of": "template-expands", "says": [
       "{name}: the chat template is made of characters that grow many times over when normalized, which no chat template needs; only part of it was checked"] },
-    { "to": "scan.tplLong", "says": ["{name}: the chat template is {count} KiB long, far longer than a chat template needs; only its first {any} KiB were checked"] },
-    { "to": "scan.tplHides", "says": ["{name}: the chat template adds hidden text only when the user's message contains {any}"] },
-    { "to": "scan.tplWhen", "known": true, "says": ["{name}: {why}, only when the user's message contains {any}"] },
-    { "to": "scan.tpl", "known": true, "says": ["{name}: {why}"] },
-    { "to": "scan.metaIn", "says": ["{name}: its metadata holds {path}; no loader needs it"] },
-    { "to": "scan.entries", "says": ["{name}: {count} tensor entr(ies) carry more than a dtype, shape and byte range, for example {any}"] },
-    { "to": "scan.names", "says": ["{name}: its tensor names hold {path} of text ({count} tensors, {any} of them with no data), far more than a model's names need"] },
-    { "to": "scan.sizes", "says": ["{name}: {count} tensor(s) take a different number of bytes than their dtype and shape give, for example {any}"] },
-    { "to": "scan.pickleRuns", "says": ["{name}: unpickling it would call {any}"] },
-    { "to": "scan.pickleRefers", "says": ["{name}: it refers to more than tensors and plain values ({any})"] },
-    { "to": "scan.extraFiles", "says": ["{name}: the archive holds {count} file(s) its pickles do not use and no checkpoint has, for example {any}"] },
-    { "to": "scan.members", "says": ["{name}: {count} member(s) hold something other than what the checkpoint declares, for example {any}"] },
-    { "to": "scan.afterEnd", "says": ["{name}: {path} of data follow the end of {any}"] },
-    { "to": "scan.outside", "says": ["{name}: {path} of data sit outside the archive's members"] },
-    { "to": "scan.headerBad", "says": ["the GGUF header could not be parsed ({why})"] },
-    { "to": "scan.fileUnread", "says": ["the file could not be read ({why})", "the model could not be read ({why})"] },
-    { "to": "scan.layoutNot", "says": ["the data layout was not checked (unusable general.alignment)"] },
-    { "to": "scan.typesNew", "says": ["tensor type(s) {any} are not known to this localm, so the true end of the tensor data could not be computed"] },
-    { "to": "scan.unsized", "says": [
+    { "to": "scan.tplLong", "of": "template-too-long", "says": ["{name}: the chat template is {count} KiB long, far longer than a chat template needs; only its first {any} KiB were checked"] },
+    { "to": "scan.tplHides", "of": "template-text", "says": ["{name}: the chat template adds hidden text only when the user's message contains {any}"] },
+    { "to": "scan.tplWhen", "of": "template-", "known": true, "says": ["{name}: {why}, only when the user's message contains {any}"] },
+    { "to": "scan.tpl", "of": "template-", "known": true, "says": ["{name}: {why}"] },
+    { "to": "scan.metaIn", "of": "safetensors-metadata-payload", "says": ["{name}: its metadata holds {path}; no loader needs it"] },
+    { "to": "scan.entries", "of": "safetensors-header-payload", "says": ["{name}: {count} tensor entr(ies) carry more than a dtype, shape and byte range, for example {any}"] },
+    { "to": "scan.names", "of": "safetensors-name-payload", "says": ["{name}: its tensor names hold {path} of text ({count} tensors, {any} of them with no data), far more than a model's names need"] },
+    { "to": "scan.sizes", "of": "safetensors-size-mismatch", "says": ["{name}: {count} tensor(s) take a different number of bytes than their dtype and shape give, for example {any}"] },
+    { "to": "scan.pickleRuns", "of": "pickle-runs-code", "says": ["{name}: unpickling it would call {any}"] },
+    { "to": "scan.pickleRefers", "of": "pickle-unknown-global", "says": ["{name}: it refers to more than tensors and plain values ({any})"] },
+    { "to": "scan.extraFiles", "of": "checkpoint-extra-files", "says": ["{name}: the archive holds {count} file(s) its pickles do not use and no checkpoint has, for example {any}"] },
+    { "to": "scan.members", "of": "checkpoint-member-payload", "says": ["{name}: {count} member(s) hold something other than what the checkpoint declares, for example {any}"] },
+    { "to": "scan.afterEnd", "of": "pickle-trailing-data", "says": ["{name}: {path} of data follow the end of {any}"] },
+    { "to": "scan.outside", "of": "checkpoint-unreferenced-data", "says": ["{name}: {path} of data sit outside the archive's members"] },
+    { "to": "scan.headerBad", "of": "not checked", "says": ["the GGUF header could not be parsed ({why})"] },
+    { "to": "scan.fileUnread", "of": "not checked", "says": ["the file could not be read ({why})", "the model could not be read ({why})"] },
+    { "to": "scan.layoutNot", "of": "not checked", "says": ["the data layout was not checked (unusable general.alignment)"] },
+    { "to": "scan.typesNew", "of": "not checked", "says": ["tensor type(s) {any} are not known to this localm, so the true end of the tensor data could not be computed"] },
+    { "to": "scan.unsized", "of": "not checked", "says": [
       "{count} tensor(s) could not be sized (no dimensions, or a first dimension that is not a whole number of blocks), for example {any}, so the true end of the tensor data could not be computed"] },
-    { "to": "scan.truncatedNot", "says": ["the data checks did not run on a truncated file"] },
-    { "to": "scan.tooLarge", "says": ["{name} is larger than {count} MiB and was not read"] },
-    { "to": "scan.unread", "says": ["{name} could not be read ({why})"] },
-    { "to": "scan.unreadEnd", "says": ["{name} could not be read to its end ({why})"] },
-    { "to": "scan.tplMore", "says": ["{count} file(s) in additional_chat_templates were not read: at most {any} chat templates are checked per model"] },
-    { "to": "scan.codeUnread", "says": ["{name} could not be read for the code check"] },
-    { "to": "scan.shardGone", "says": ["the weight file {name} named by {any} is missing"] },
-    { "to": "scan.notJson", "says": ["{name} is not valid JSON ({why})"] },
-    { "to": "scan.partGone", "says": ["split part {name} is missing"] },
-    { "to": "scan.changed", "says": ["the file changed while it was scanned; scan it again"] },
-    { "to": "scan.tplPart", "says": ["{name} was only partly checked: the chat templates of this model are larger than the lint reads per model"] },
-    { "to": "scan.tplFirst", "says": ["{name} is {count} KiB long; only its first {any} KiB were checked"] },
-    { "to": "scan.tplSkipped", "says": ["{count} more chat template(s) were not checked: at most {any} templates and {path} KiB of template text are checked per model"] },
-    { "to": "scan.stHeader", "says": ["{name}: the safetensors header length is missing or impossible"] },
-    { "to": "scan.stParse", "says": ["{name}: the safetensors header could not be parsed ({why})"] },
-    { "to": "scan.stTypes", "says": ["{name}: tensor dtype(s) {any} are not known to this localm, so their sizes were not checked"] },
-    { "to": "scan.notZip", "says": ["{name} is not a zip-format PyTorch checkpoint (a legacy or damaged one), so only the names its pickles refer to were checked"] },
-    { "to": "scan.unchecked", "says": ["{name} could not be checked ({why})"] },
-    { "to": "scan.noPickle", "says": ["{name} holds no pickle, so it is not a checkpoint this localm knows"] },
-    { "to": "scan.loaderUnread", "says": ["{name}: the loader could not read this file ({why})"] },
-    { "to": "scan.refusedScale", "says": [
+    { "to": "scan.truncatedNot", "of": "not checked", "says": ["the data checks did not run on a truncated file"] },
+    { "to": "scan.tooLarge", "of": "not checked", "says": ["{name} is larger than {count} MiB and was not read"] },
+    { "to": "scan.unread", "of": "not checked", "says": ["{name} could not be read ({why})"] },
+    { "to": "scan.unreadEnd", "of": "not checked", "says": ["{name} could not be read to its end ({why})"] },
+    { "to": "scan.tplMore", "of": "not checked", "says": ["{count} file(s) in additional_chat_templates were not read: at most {any} chat templates are checked per model"] },
+    { "to": "scan.codeUnread", "of": "not checked", "says": ["{name} could not be read for the code check"] },
+    { "to": "scan.shardGone", "of": "not checked", "says": ["the weight file {name} named by {any} is missing"] },
+    { "to": "scan.notJson", "of": "not checked", "says": ["{name} is not valid JSON ({why})"] },
+    { "to": "scan.partGone", "of": "not checked", "says": ["split part {name} is missing"] },
+    { "to": "scan.changed", "of": "not checked", "says": ["the file changed while it was scanned; scan it again"] },
+    { "to": "scan.tplPart", "of": "not checked", "says": ["{name} was only partly checked: the chat templates of this model are larger than the lint reads per model"] },
+    { "to": "scan.tplFirst", "of": "not checked", "says": ["{name} is {count} KiB long; only its first {any} KiB were checked"] },
+    { "to": "scan.tplSkipped", "of": "not checked", "says": ["{count} more chat template(s) were not checked: at most {any} templates and {path} KiB of template text are checked per model"] },
+    { "to": "scan.stHeader", "of": "not checked", "says": ["{name}: the safetensors header length is missing or impossible"] },
+    { "to": "scan.stParse", "of": "not checked", "says": ["{name}: the safetensors header could not be parsed ({why})"] },
+    { "to": "scan.stTypes", "of": "not checked", "says": ["{name}: tensor dtype(s) {any} are not known to this localm, so their sizes were not checked"] },
+    { "to": "scan.notZip", "of": "not checked", "says": ["{name} is not a zip-format PyTorch checkpoint (a legacy or damaged one), so only the names its pickles refer to were checked"] },
+    { "to": "scan.unchecked", "of": "not checked", "says": ["{name} could not be checked ({why})"] },
+    { "to": "scan.noPickle", "of": "not checked", "says": ["{name} holds no pickle, so it is not a checkpoint this localm knows"] },
+    { "to": "scan.loaderUnread", "of": "not checked", "says": ["{name}: the loader could not read this file ({why})"] },
+    { "to": "scan.refusedScale", "of": "not checked", "says": [
       "{name} cannot be loaded by the installed llama.cpp: its {any} tensor {path} is stored without the weight scale that current llama.cpp releases require for that type. {why}. Ask the publisher for a version re-converted with a current llama.cpp, or use another file of the same model (another quantisation)."] },
-    { "to": "scan.refusedType", "says": [
+    { "to": "scan.refusedType", "of": "not checked", "says": [
       "{name} cannot be loaded by the installed llama.cpp: its tensor {path} is stored as {any}, which current llama.cpp releases cannot use for that tensor. {why}. Ask the publisher for a version re-converted with a current llama.cpp, or use another file of the same model (another quantisation)."] },
-    { "to": "scan.hfFailed", "says": ["{name}: transformers could not build this model ({why})"] },
-    { "to": "scan.hfStopped", "says": ["{name}: transformers was stopped while building it: {why}"] },
-    { "to": "scan.noRule", "says": ["{name}: no check for hidden data in this type's blocks"] },
-    { "to": "scan.notAsked", "says": ["{name}: llama.cpp was not asked about this file, because it already failed the checks above"] },
-    { "to": "scan.kind", "says": ["{name} is {why}; whether it holds weights that nothing uses was not checked, localm has no way to tell"] },
-    { "to": "scan.noKind", "says": [
+    { "to": "scan.hfFailed", "of": "not checked", "says": ["{name}: transformers could not build this model ({why})"] },
+    { "to": "scan.hfStopped", "of": "not checked", "says": ["{name}: transformers was stopped while building it: {why}"] },
+    { "to": "scan.noRule", "of": "left out", "says": ["{name}: no check for hidden data in this type's blocks"] },
+    { "to": "scan.notAsked", "of": "left out", "says": ["{name}: llama.cpp was not asked about this file, because it already failed the checks above"] },
+    { "to": "scan.kind", "of": "left out", "says": ["{name} is {why}; whether it holds weights that nothing uses was not checked, localm has no way to tell"] },
+    { "to": "scan.noKind", "of": "left out", "says": [
       "{name} does not say what kind of model it is (no general.architecture); whether it holds weights that nothing uses was not checked, localm has no way to tell"] },
-    { "to": "scan.prism", "says": [
+    { "to": "scan.prism", "of": "left out", "says": [
       "{name}: this file holds PrismML tensor types, which llama.cpp reads only after localm converts them, so the tensors it uses are not compared with the file's"] },
-    { "to": "scan.unusedNot", "says": [
+    { "to": "scan.unusedNot", "of": "left out", "says": [
       "{name}: tensors the loader does not use were not checked ({why})",
       "{name}: weights the loader does not use were not checked ({why})"] },
-    { "to": "scan.oldLlama", "says": [
+    { "to": "scan.oldLlama", "of": "left out", "says": [
       "{name}: the installed llama.cpp does not know this model type yet ({why}), so which tensors it uses could not be compared; this says nothing about the file"] },
-    { "to": "scan.oldHf", "says": [
+    { "to": "scan.oldHf", "of": "left out", "says": [
       "{name}: the installed transformers does not know this model type yet ({why}), so which weights it uses could not be compared; this says nothing about the files"] },
-    { "to": "scan.noScale", "says": [
+    { "to": "scan.noScale", "of": "left out", "says": [
       "{name}: llama.cpp refuses this file because {count} weights have no scale tensor; localm adds the missing scale values when it loads the file, so the tensors it uses were not compared for this file (they are once a repaired copy exists)"] },
-    { "to": "scan.noConfig", "says": ["{name}: no config.json, so the weights its loader uses cannot be named"] },
-    { "to": "scan.ownCode", "says": ["{name}: its loader is the folder's own code, which the scan does not run, so the weights it uses cannot be named"] },
-    { "to": "scan.quantized", "says": [
+    { "to": "scan.noConfig", "of": "left out", "says": ["{name}: no config.json, so the weights its loader uses cannot be named"] },
+    { "to": "scan.ownCode", "of": "left out", "says": ["{name}: its loader is the folder's own code, which the scan does not run, so the weights it uses cannot be named"] },
+    { "to": "scan.quantized", "of": "left out", "says": [
       "{name}: this model is stored quantized ({any}) and the installed transformers could not build it here without that quantizer's own hardware or packages ({why}), so which weights it uses could not be compared; this says nothing about the files"] },
-    { "to": "scan.nextToken", "list": "any", "says": [
+    { "to": "scan.nextToken", "of": "left out", "list": "any", "says": [
       "{name}: {count} weights belong to the extra next-token prediction layers the config declares; transformers does not read them, so they were not compared: {any}"] }
   ],
   "scanParts": [
@@ -679,17 +679,17 @@ export const REMEDIES = {
     { "to": "scanPart.nan", "says": ["a scale that is not a number"] },
     { "to": "scanPart.zeroContent", "says": ["a zero scale with content no quantizer writes", "quants behind a zero scale", "data behind a zero scale"] },
     { "to": "scanPart.strangeCode", "says": ["a trit byte no encoder writes", "a 2-bit code no encoder writes", "a scale with its unused top bit set"] },
-    { "to": "scanPart.cmdProgram", "says": ["the chat template contains a command that starts a program or shell"] },
-    { "to": "scanPart.cmdDownload", "says": ["the chat template contains a download command"] },
-    { "to": "scanPart.cmdFiles", "says": ["the chat template contains a command that reads or writes files"] },
-    { "to": "scanPart.cmdUnpack", "says": ["the chat template contains a decompression or decoding command"] },
-    { "to": "scanPart.directive", "says": ["the chat template injects an instruction that overrides the conversation"] },
-    { "to": "scanPart.webAddress", "says": ["the chat template puts a web address into the prompt"] },
-    { "to": "scanPart.gadget", "says": ["the chat template reaches into Python objects (a template-injection pattern)"] },
-    { "to": "scanPart.invisible", "says": ["the chat template contains invisible tag or direction-control characters that can hide text"] },
-    { "to": "scanPart.zeroWidth", "says": [
+    { "to": "scanPart.cmdProgram", "of": "template-process", "says": ["the chat template contains a command that starts a program or shell"] },
+    { "to": "scanPart.cmdDownload", "of": "template-download", "says": ["the chat template contains a download command"] },
+    { "to": "scanPart.cmdFiles", "of": "template-file-access", "says": ["the chat template contains a command that reads or writes files"] },
+    { "to": "scanPart.cmdUnpack", "of": "template-decompress", "says": ["the chat template contains a decompression or decoding command"] },
+    { "to": "scanPart.directive", "of": "template-directive", "says": ["the chat template injects an instruction that overrides the conversation"] },
+    { "to": "scanPart.webAddress", "of": "template-url", "says": ["the chat template puts a web address into the prompt"] },
+    { "to": "scanPart.gadget", "of": "template-python-gadget", "says": ["the chat template reaches into Python objects (a template-injection pattern)"] },
+    { "to": "scanPart.invisible", "of": "template-hidden-characters", "says": ["the chat template contains invisible tag or direction-control characters that can hide text"] },
+    { "to": "scanPart.zeroWidth", "of": "template-zero-width-characters", "says": [
       "the chat template contains invisible characters (zero-width, joiner, filler or format characters), which can split words to hide them"] },
-    { "to": "scanPart.blob", "says": ["the chat template contains a long encoded (base64-like) blob"] },
+    { "to": "scanPart.blob", "of": "template-encoded-blob", "says": ["the chat template contains a long encoded (base64-like) blob"] },
     { "to": "scanPart.projector", "says": ["a projector (it lets a language model see or hear)"] },
     { "to": "scanPart.adapter", "says": ["an adapter (it changes how another model answers)"] },
     { "to": "scanPart.single", "says": ["a single weight file"] },
@@ -1232,19 +1232,21 @@ function _swap(text, patterns) {
   return out;
 }
 
-/** What the scan says of one model, as the page says it. A line without words here stays as it is. */
-export function scanText(line) {
-  return _whole(line, _SCAN) ?? line;
+/** A *line* of what the scan says of one model, as the page says it. *kind* is the code of the finding,
+ *  "not checked" or "left out": only a sentence of that kind is read. Without words here it stays as it is. */
+export function scanText(line, kind) {
+  return _whole(line, _SCAN, String(kind).replace("template-conditional-", "template-")) ?? line;
 }
 
-/** The words for *line* when one of *entries* is all of it, else undefined. What stands in a gap goes in
+/** The words for *line* when one of *entries* of that *kind* is all of it, else undefined. What stands in a gap goes in
  *  unchanged; only the gap {why} gets words of its own, and an entry marked `known` needs them. The gap that
  *  `list` names may end in "and N more". */
-function _whole(line, entries) {
+function _whole(line, entries, kind) {
   for (const { remedy, cut } of entries) {
+    if (remedy.of && remedy.of !== kind && !(remedy.of === "template-" && kind.startsWith("template-"))) continue;
     const gaps = _filled(line, cut);
     if (!gaps) continue;
-    const why = gaps.why && _whole(gaps.why, _SCAN_PARTS);
+    const why = gaps.why && _whole(gaps.why, _SCAN_PARTS, kind);
     if (!why && remedy.known) continue;
     if (/^\d+ bytes$/.test(gaps.path)) gaps.path = t("scanPart.bytes", { count: parseInt(gaps.path, 10) });
     const more = (_all, count) => ` ${t("scanPart.more", { count })}`;
