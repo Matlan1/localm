@@ -622,7 +622,7 @@ export const REMEDIES = {
     { "to": "scan.unreadEnd", "of": "not checked", "says": ["{name} could not be read to its end ({why})"] },
     { "to": "scan.tplMore", "of": "not checked", "says": ["{count} file(s) in additional_chat_templates were not read: at most {any} chat templates are checked per model"] },
     { "to": "scan.codeUnread", "of": "not checked", "says": ["{name} could not be read for the code check"] },
-    { "to": "scan.shardGone", "of": "not checked", "list": "name", "says": ["weight files named by {any} are missing: {name}"] },
+    { "to": "scan.shardGone", "of": "not checked", "list": "name", "says": ["weight files named by {any} are missing: {name}", "the weight file {name} named by {any} is missing"] },
     { "to": "scan.notJson", "of": "not checked", "says": ["{name} is not valid JSON ({why})"] },
     { "to": "scan.partGone", "of": "not checked", "says": ["split part {name} is missing"] },
     { "to": "scan.changed", "of": "not checked", "says": ["the file changed while it was scanned; scan it again"] },

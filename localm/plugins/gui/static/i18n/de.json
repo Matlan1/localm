@@ -1931,7 +1931,7 @@
   "models.integrity.checkHint": "Die Integritätsprüfung hat in diesem Modell etwas gefunden, das einen Blick wert ist (zum Beispiel eine Webadresse in der Chat-Vorlage oder einen unvollständigen Download). Entfernen Sie es und laden Sie es neu herunter, oder klicken Sie auf das Zeichen, um es unverändert zu behalten.",
   "models.integrity.notScanned": "nicht geprüft",
   "models.integrity.notScannedHint": "Dieses Modell wurde noch nicht auf versteckte Daten oder eine verdächtige Chat-Vorlage geprüft. Zum Prüfen in Einstellungen > System auf „Modellprüfung ausführen“ klicken.",
-  "models.integrity.staleHint": "Die Modelldatei hat sich seit der letzten Integritätsprüfung geändert, daher gilt das Ergebnis nicht mehr. Zum Prüfen in Einstellungen > System auf „Modellprüfung ausführen“ klicken.",
+  "models.integrity.staleHint": "Seit der letzten Integritätsprüfung hat sich etwas geändert, von dem ihr Ergebnis abhängt: die Modelldatei, LocaLM, die Engine oder eine Einstellung. Das Ergebnis gilt nicht mehr. Zum Prüfen in Einstellungen > System auf „Modellprüfung ausführen“ klicken.",
   "models.integrity.pending": "Prüfung nicht beendet",
   "models.integrity.pendingHint": "Eine Integritätsprüfung dieses Modells wurde begonnen und nicht beendet, daher ist es nicht geprüft. Zum Prüfen in Einstellungen > System auf „Modellprüfung ausführen“ klicken.",
   "models.scanPick.dismiss": "Schließen",

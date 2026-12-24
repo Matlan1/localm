@@ -197,6 +197,7 @@ test("what the scan says of one model is in the page's language, and a quote fro
     ["not checked", "m.gguf: a sentence nobody has words for", "m.gguf: a sentence nobody has words for"],
     ["gguf-metadata-payload", "the metadata value 'kkk'... (100,000 characters) starts like a ZIP archive; no loader needs it",
       "Der Metadaten-Wert 'kkk'... (100.000 Zeichen) beginnt wie ein ZIP-Archiv; kein Programm braucht das, um das Modell zu laden"],
+    ["not checked", "the weight file a named by i.json is missing", "Gewichtsdateien, die i.json nennt, fehlen: a"],
     ["not checked", "weight files named by i.json are missing: a, b and 9992 more", "Gewichtsdateien, die i.json nennt, fehlen: a, b und 9.992 weitere"],
     ["gguf-metadata-payload", "the metadata value \"x' starts like a Windows program; no loader needs it\" starts like a ZIP archive; no loader needs it",
       "Der Metadaten-Wert \"x' starts like a Windows program; no loader needs it\" beginnt wie ein ZIP-Archiv; kein Programm braucht das, um das Modell zu laden"],

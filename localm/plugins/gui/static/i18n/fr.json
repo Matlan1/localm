@@ -1959,7 +1959,7 @@
   "models.integrity.checkHint": "La vérification d'intégrité a trouvé dans ce modèle un point à examiner (par exemple une adresse web dans son gabarit de chat, ou un téléchargement incomplet). Supprimez-le et téléchargez-le à nouveau, ou cliquez sur l'avertissement pour le garder tel quel.",
   "models.integrity.notScanned": "non vérifié",
   "models.integrity.notScannedHint": "LocaLM n'a pas encore vérifié si ce modèle contient des données cachées ou un gabarit de chat suspect. Pour le faire, cliquez sur « Lancer l'analyse des modèles » dans Paramètres > Système.",
-  "models.integrity.staleHint": "Le fichier du modèle a changé depuis sa dernière vérification d'intégrité, ce résultat ne vaut donc plus. Pour le vérifier, cliquez sur « Lancer l'analyse des modèles » dans Paramètres > Système.",
+  "models.integrity.staleHint": "Depuis la dernière vérification d'intégrité, un élément dont dépend son résultat a changé : le fichier du modèle, LocaLM, le moteur ou un paramètre. Ce résultat ne vaut plus. Pour vérifier le modèle, cliquez sur « Lancer l'analyse des modèles » dans Paramètres > Système.",
   "models.integrity.pending": "vérification non terminée",
   "models.integrity.pendingHint": "Une vérification d'intégrité de ce modèle a commencé sans se terminer, il n'est donc pas vérifié. Pour le vérifier, cliquez sur « Lancer l'analyse des modèles » dans Paramètres > Système.",
   "models.scanPick.dismiss": "Fermer",

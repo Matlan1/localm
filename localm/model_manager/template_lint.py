@@ -26,9 +26,14 @@ VERDICT_PARTIAL = "partial"
 
 # Bumped when a check or the stored record changes, so a stored result from an
 # older scanner reads as stale.
-SCANNER_VERSION = 6
+SCANNER_VERSION = 5
 
 _EVIDENCE_CHARS = 120
+# The longest line of a scan that stays whole.
+_LINE_CHARS = 2000
+# A value in quotes as repr() writes it, up to the end of the line when its quote is not closed.
+_QUOTED = re.compile(r"""(?<!\w)(['"])((?:\\.|(?!\1)[^\\])*)(?:\1|\\?\Z)""", re.DOTALL)
+_CHARACTER = re.compile(r"\\(?:x..|u....|U........|.)|.", re.DOTALL)
 # The characters that turn the reading direction.
 _TURNING = {0x061C, 0x200E, 0x200F, *range(0x202A, 0x202F), *range(0x2066, 0x206A)}
 
@@ -159,6 +164,23 @@ def from_file(value: object, quoted: bool = False) -> str:
     text = str(value)
     shown = repr(text[:_EVIDENCE_CHARS]) if quoted else visible(text[:_EVIDENCE_CHARS])
     return shown + (f"... ({len(text):,} characters)" if len(text) > _EVIDENCE_CHARS else "")
+
+
+def readable(line: str) -> str:
+    """*line* of a scan for a person: ``visible``, and one over ``_LINE_CHARS`` with its quoted values
+    cut as ``from_file`` cuts them, then cut itself. The same line again for its own result."""
+    def _short(found) -> str:
+        quote, held = found[1], _CHARACTER.findall(found[2])
+        if len(held) <= _EVIDENCE_CHARS:
+            return found[0]
+        return f"{quote}{''.join(held[:_EVIDENCE_CHARS])}{quote}... ({len(held):,} characters)"
+    if not line.isprintable():
+        line = visible(line)
+    if len(line) > _LINE_CHARS:
+        line = _QUOTED.sub(_short, line)
+    if len(line) > _LINE_CHARS:
+        line = f"{line[:_LINE_CHARS // 4]}... ({len(line):,} characters)"
+    return line
 
 
 def visible(text: str, hidden=_TURNING.__contains__) -> str:

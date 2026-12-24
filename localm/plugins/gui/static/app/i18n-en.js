@@ -2053,7 +2053,7 @@ export const I18N_EN = {
   "models.integrity.checkHint": "The integrity scan found something in this model that needs a look (for example a web address in its chat template, or an incomplete download). Remove it and download it again, or click the mark to keep it as it is.",
   "models.integrity.notScanned": "not scanned",
   "models.integrity.notScannedHint": "This model has not been checked for hidden data or a suspicious chat template yet. To check it, click Run model scan in Settings > System.",
-  "models.integrity.staleHint": "The model file changed since its last integrity scan, so that result no longer applies. To check it, click Run model scan in Settings > System.",
+  "models.integrity.staleHint": "Something the last integrity scan depended on has changed: the model file, LocaLM, its engine or a setting. That result no longer applies. To check the model, click Run model scan in Settings > System.",
   "models.integrity.pending": "scan not finished",
   "models.integrity.pendingHint": "An integrity scan of this model started and did not finish, so it is not checked. To check it, click Run model scan in Settings > System.",
   "models.scanPick.dismiss": "Dismiss",
