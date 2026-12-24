@@ -734,12 +734,24 @@ def test_window_names_nothing_for_a_retry_that_worked_and_adds_the_hint_for_a_gi
     assert gui.missing_hint() == ""
 
 
-@pytest.mark.parametrize("failing, summary", [
-    ("torch-coupled.txt", "timm / open_clip install failed. Image and CLIP models need them."),
-    (".[hf,audio]", "the PyTorch stack did not install; GGUF chat still works, models that need "
-                    "PyTorch will not")])
-def test_window_a_given_up_part_of_the_torch_step_reaches_the_summary(tmp_path, monkeypatch, failing,
-                                                                      summary):
+def _finished_window(gui, error):
+    """The window's status text after a run that ended with *error*."""
+    class Widget(dict):
+        text = ""
+
+        def configure(self, **options):
+            self.text = options.get("text", self.text)
+
+    window = type("W", (), {})()
+    window.bar = Widget(maximum=1)
+    window.step_label, window.status, window.data_label, window.action = (Widget() for _ in range(4))
+    window._launch = None
+    gui.Wizard._finish(window, error)
+    return window.status.text
+
+
+def _torch_step_with(tmp_path, monkeypatch, failing: str):
+    """The window's torch step, run with the uv command holding *failing* failing."""
     gui, _calls_, _asked, shown = _gui(tmp_path, monkeypatch, [], [])
 
     def run(cmd, emit, plan, *, allow_fail=False, collect=None, answers=False):
@@ -751,27 +763,30 @@ def test_window_a_given_up_part_of_the_torch_step_reaches_the_summary(tmp_path, 
     monkeypatch.setattr(gui, "_run", run)
     monkeypatch.setattr(gui, "torch_spec_for", lambda backend: ("torch torchvision", None))
     step = next(s for s in gui.build_steps(gui.Plan(backend="cpu"), None) if s.key == "torch")
+    return gui, step, shown
+
+
+def test_window_a_given_up_pytorch_part_ends_the_step_with_its_summary(tmp_path, monkeypatch):
+    gui, step, shown = _torch_step_with(tmp_path, monkeypatch, ".[hf,audio]")
     with pytest.raises(gui.StepFailed) as failed:
         step.run(shown.append)
-    assert str(failed.value) == summary
+    assert str(failed.value).startswith("the PyTorch stack did not install")
+    assert _finished_window(gui, f"PARTIAL:{failed.value}") == f"{failed.value}\n{gui.missing_hint()}"
     assert gui.missing_hint() != ""
 
 
-@pytest.mark.parametrize("gave_up", [True, False])
-def test_window_the_summary_of_skipped_steps_carries_the_hint(tmp_path, monkeypatch, gave_up):
+def test_window_a_given_up_timm_step_is_named_under_done(tmp_path, monkeypatch):
+    gui, step, shown = _torch_step_with(tmp_path, monkeypatch, "torch-coupled.txt")
+    step.run(shown.append)
+    assert _finished_window(gui, None) == (
+        "Done.\ntimm / open_clip install failed. Image and CLIP models need them.\n" + gui.missing_hint())
+    assert gui.missing_hint() != ""
+
+
+@pytest.mark.parametrize("error, summary", [(None, "Done."),
+                                            ("PARTIAL:PyTorch: did not install", "PyTorch: did not install")])
+def test_window_the_summary_stays_as_before_when_no_uv_step_was_given_up(tmp_path, monkeypatch, error,
+                                                                         summary):
     gui, _calls_, _asked, _shown = _gui(tmp_path, monkeypatch, [], [])
-    monkeypatch.setattr(gui, "_GAVE_UP", ["Installing PyTorch"] if gave_up else [])
-
-    class Widget(dict):
-        text = ""
-
-        def configure(self, **options):
-            self.text = options.get("text", self.text)
-
-    window = type("W", (), {})()
-    window.bar = Widget(maximum=1)
-    window.step_label, window.status, window.data_label, window.action = (Widget() for _ in range(4))
-    window._launch = None
-    gui.Wizard._finish(window, "PARTIAL:PyTorch: did not install")
-    expected = ("PyTorch: did not install\n" + gui.missing_hint()) if gave_up else "PyTorch: did not install"
-    assert window.status.text == expected
+    monkeypatch.setattr(gui, "_GAVE_UP", [])
+    assert _finished_window(gui, error) == summary

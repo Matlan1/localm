@@ -87,21 +87,19 @@ def _console_progress(line: str) -> None:
     console.print(line, markup=False, highlight=False)
 
 
-def _retry_command(name: str) -> str:
-    """The command that installs plugin *name*'s packages again. When localm runs
-    from the install folder's own ``.venv`` it names that program: relative in the
-    folder, else by its full path. Otherwise ``localm``."""
+def _retry_line(name: str) -> str:
+    """The line naming the command that installs plugin *name*'s packages again.
+    When localm runs from the install folder's own ``.venv`` the command is that
+    program, relative to the folder, and from anywhere else the line names the
+    folder; otherwise the command is ``localm``."""
     from ..uv_tool import install_root
-    program = "localm"
+    program, where = "localm", ""
     root = install_root()
     if Path(sys.prefix).resolve() == (root / ".venv").resolve():
-        relative = r".venv\Scripts\localm" if sys.platform == "win32" else ".venv/bin/localm"
-        program = relative
+        program = r".venv\Scripts\localm" if sys.platform == "win32" else ".venv/bin/localm"
         if Path.cwd().resolve() != root.resolve():
-            program = str(root / Path(relative.replace("\\", "/")))
-            if " " in program:
-                program = f'"{program}"'
-    return f"{program} plugin install-deps {name}"
+            where = f", in {root}"
+    return f"To try again{where}:  {program} plugin install-deps {name}"
 
 
 def _install_deps(mgr, name) -> bool:
@@ -123,7 +121,7 @@ def _install_deps(mgr, name) -> bool:
         return True
     console.print(f"[red]Dependency install failed for {escape(name)}:[/red] "
                   f"{escape(res.error)}")
-    console.print(f"[dim]To try again:  {escape(_retry_command(name))}[/dim]")
+    console.print(f"[dim]{escape(_retry_line(name))}[/dim]", soft_wrap=True)
     return False
 
 

@@ -390,15 +390,16 @@ def test_setup_interactive_prompt_records_and_installs(env, monkeypatch):
     assert load_config().get("auto_install_plugin_deps") is True
 
 
-def test_the_retry_command_names_the_folders_own_environment(env, monkeypatch, tmp_path):
+def test_the_retry_line_names_the_folder_only_from_outside_it(env, monkeypatch, tmp_path):
     from localm import uv_tool
     from localm.cli import plugins as cli_plugins
-    monkeypatch.setattr(uv_tool, "install_root", lambda: tmp_path)
-    monkeypatch.setattr(sys, "prefix", str(tmp_path / ".venv"))
+    root = tmp_path / "my folder"
+    (root / "elsewhere").mkdir(parents=True)
+    monkeypatch.setattr(uv_tool, "install_root", lambda: root)
+    monkeypatch.setattr(sys, "prefix", str(root / ".venv"))
     program = r".venv\Scripts\localm" if sys.platform == "win32" else ".venv/bin/localm"
-    monkeypatch.chdir(tmp_path)
-    assert cli_plugins._retry_command("voice") == f"{program} plugin install-deps voice"
-    (tmp_path / "elsewhere").mkdir()
-    monkeypatch.chdir(tmp_path / "elsewhere")
-    full = str(tmp_path / ".venv" / ("Scripts" if sys.platform == "win32" else "bin") / "localm")
-    assert cli_plugins._retry_command("voice") == f"{full} plugin install-deps voice"
+    monkeypatch.chdir(root)
+    assert cli_plugins._retry_line("voice") == f"To try again:  {program} plugin install-deps voice"
+    monkeypatch.chdir(root / "elsewhere")
+    assert cli_plugins._retry_line("voice") == (
+        f"To try again, in {root}:  {program} plugin install-deps voice")

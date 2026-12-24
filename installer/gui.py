@@ -881,11 +881,21 @@ MISSING_HINT = ("To add what is missing, run setup again and pick install again 
                 "If that fails too, please send a report with {script}, it helps us fix this.")
 
 
+# A timm / open_clip install that is given up leaves its step successful; this names it.
+COUPLED_FAILED = "timm / open_clip install failed. Image and CLIP models need them."
+
+
 def missing_hint() -> str:
     """:data:`MISSING_HINT` for this platform when a uv step was given up, else ""."""
     if not _GAVE_UP:
         return ""
     return MISSING_HINT.format(script="report-issue.bat" if IS_WINDOWS else "report-issue.sh")
+
+
+def unfinished_lines() -> list:
+    """What the window adds under its summary for the uv steps that were given up."""
+    note = COUPLED_FAILED if "Installing timm and open_clip" in _GAVE_UP else ""
+    return [line for line in (note, missing_hint()) if line]
 
 
 def failure_log() -> Path:
@@ -1166,13 +1176,10 @@ def build_steps(plan: Plan, resume: Optional[dict] = None) -> list[Step]:
                                      TORCH_COUPLED_FILE, "-c", TORCH_PINS_FILE],
                                     "Installing timm and open_clip"))
             if any(coupled):
-                emit("[!] timm / open_clip install failed. Image and CLIP models need them. "
-                     "(see docs/gpu-setup.md)")
+                emit(f"[!] {COUPLED_FAILED} (see docs/gpu-setup.md)")
         if any(codes):
             raise StepFailed("the PyTorch stack did not install; GGUF chat still "
                              "works, models that need PyTorch will not")
-        if spec != "-e .[gpu]" and any(coupled):
-            raise StepFailed("timm / open_clip install failed. Image and CLIP models need them.")
     # Not fatal: a failed torch stack still leaves a working GGUF chat install,
     # which is what setup.bat also says at this point.
     steps.append(Step("Installing PyTorch and transformers", install_torch, fatal=False,
@@ -2497,7 +2504,7 @@ class Wizard:
                     text="\n".join(install_manifest().data_dir_lines(own)))
         if error is None:
             self.step_label.configure(text=f"{APP_NAME} is installed.")
-            self.status.configure(text="Done.")
+            self.status.configure(text="\n".join(["Done.", *unfinished_lines()]))
             self.action.configure(text=f"Start {APP_NAME}", state="normal",
                                   command=self._launch)
         elif str(error).startswith("PARTIAL:"):
@@ -2505,7 +2512,7 @@ class Wizard:
             self.step_label.configure(
                 text=f"{APP_NAME} is installed, but some optional steps did "
                      "not finish.")
-            self.status.configure(text="\n".join(filter(None, (detail, missing_hint()))))
+            self.status.configure(text="\n".join([detail, *unfinished_lines()]))
             self.action.configure(text=f"Start {APP_NAME}", state="normal",
                                   command=self._launch)
         else:
