@@ -761,6 +761,8 @@ def test_a_missing_pytorch_is_asked_for_again_beside_a_runtime_that_fits(stacks,
     parts.there, parts.source, stacks.no_torch = {}, source, True
     monkeypatch.setattr(updater_components, "torch_args",
                         lambda tree, backend, venv: hwdetect.torch_pip_args(backend, hwdetect.detect()))
+    monkeypatch.setattr(updater_components, "torch_step", lambda tree, spec: (
+        updater_components._requirements_in(spec.split()), [], None))
     assert ASKS_FOR_BOTH(None, hwdetect.detect(), True) == (asked, False)
     assert ASKS_FOR_BOTH(None, hwdetect.detect(), False) == (False, False)
     # It does not come along unasked when only ComfyUI's PyTorch is for other cards.
