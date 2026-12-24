@@ -38,7 +38,7 @@ async function urlFor(path, node, event) {
 /* Toast the reason when a media element fails to load, and run onFail.
 
    Call this on any media element BEFORE assigning src. */
-export function reportMediaLoadFailure(player, what, onFail) {
+export function reportMediaLoadFailure(player, failedKey, onFail) {
   player.addEventListener("error", () => {
     const err = player.error;
     const why = {
@@ -47,7 +47,7 @@ export function reportMediaLoadFailure(player, what, onFail) {
       3: t("mediaGallery.playError.decode"),
       4: t("mediaGallery.playError.refused"),
     }[err && err.code] || t("mediaGallery.playError.unknown");
-    toast(t("mediaGallery.playFailed", { what, why }), true);
+    toast(t(failedKey, { why }), true);
     if (onFail) onFail();
   });
 }
@@ -472,7 +472,7 @@ export function musicPreview(item, ctx) {
       _cardURLs.add(url);
       player.className = "audio-inline";
       player.onclick = (ev) => ev.stopPropagation();
-      reportMediaLoadFailure(player, t("music.mediaWhat"), stop);
+      reportMediaLoadFailure(player, "music.playFailed", stop);
       player.src = url;
       wrap.appendChild(player);
       play.replaceChildren(iconEl("stop", "btn-ic"));
@@ -512,24 +512,23 @@ export function releaseDetailURL() {
   _cardURLs.clear();
 }
 
-/** Modal preview for a playable medium: a real, controllable player.
- *  *whatKey* is the catalog key of the medium's noun with its article
- *  ("the track"), read each time the detail opens. */
-export function playerDetail(tag, whatKey) {
+/** Modal preview for a playable medium: a real, controllable player. *playFailedKey*
+ *  and *loadFailedKey* are the catalog keys of the sentences for a file that does
+ *  not play or cannot be fetched. */
+export function playerDetail(tag, playFailedKey, loadFailedKey) {
   return (item, body, ctx) => {
-    const what = t(whatKey);
     const player = document.createElement(tag);
     player.controls = true;
     player.style.width = "100%";
     player.dataset.downloadName = item.name;
-    ctx.reportMediaLoadFailure(player, what);
+    ctx.reportMediaLoadFailure(player, playFailedKey);
     fetchImageURL(`/api/${ctx.slug}/file/${encodeURIComponent(item.name)}`)
       .then((url) => {
         releaseDetailURL();
         _detailURL = url;
         player.src = url;
       })
-      .catch((e) => toast(t("mediaGallery.mediaLoadFailedGeneric", { what, message: e.message }), true));
+      .catch((e) => toast(t(loadFailedKey, { message: e.message }), true));
     body.appendChild(player);
   };
 }

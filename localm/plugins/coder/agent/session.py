@@ -23,6 +23,7 @@ from ..memory import (
 from ..parser import results_follow, strip_calls_made
 from ..prompts import build_subagent_system_prompt, build_system_prompt
 from ..providers import in_payers_environment
+from ..session_tests import KEEP_FIXING
 from ..audit import SessionMode, unregister_coder_session_mode
 from ..tools.git import ensure_private_state_ignored
 
@@ -892,7 +893,7 @@ class _SessionMixin:
                 continue
 
             if role == "user":
-                lines.append(f"**You**: {content[:2000]}")
+                lines.append("**You**: " + ("Keep fixing" if content.startswith(KEEP_FIXING) else content[:2000]))
                 lines.append("")
 
             elif role == "assistant":

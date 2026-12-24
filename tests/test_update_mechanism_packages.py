@@ -253,6 +253,31 @@ def test_a_package_uv_only_removes_comes_back(root, world):
     assert undo(root).state == "old" and tree(root) == before
 
 
+def test_a_package_named_to_leave_goes_with_the_others_and_comes_back(root, world):
+    before = tree(root)
+    begin(root)
+    packages.stage_packages(root, ID, argv(world), env=world.env)
+    packages.stage_leaving(root, ID, ["beta", "not-there"])
+    packages.stage_leaving(root, ID, ["beta"])
+    assert tree(root) == before
+    made = packages.plan_packages(root, ID)
+    mover.write_plan(root, ID, made)
+    packages.forward(root, ID, made, None, env=world.env)
+    assert "beta" not in versions(root) and versions(root)["alpha"] == "2.0"
+    assert not (site(root) / "beta.py").exists()
+    assert undo(root).state == "old" and tree(root) == before
+
+
+def test_a_package_that_is_renewed_in_the_same_exchange_does_not_leave(root, world):
+    begin(root)
+    packages.stage_packages(root, ID, argv(world, "--reinstall-package", "beta"), env=world.env)
+    packages.stage_leaving(root, ID, ["beta"])
+    made = packages.plan_packages(root, ID)
+    mover.write_plan(root, ID, made)
+    packages.forward(root, ID, made, None, env=world.env)
+    assert versions(root)["beta"] == "1.0" and (site(root) / "beta.py").exists()
+
+
 def test_the_way_back_needs_no_uv_no_cache_and_no_wheel(template, tmp_path):
     own = World(tmp_path / "own")
     root = tmp_path / "root"

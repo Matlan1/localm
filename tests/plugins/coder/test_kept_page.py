@@ -174,7 +174,8 @@ def test_what_the_user_has_forgotten_is_in_no_kept_step(open_session, monkeypatc
     saved = json.loads(whole)["page"]
     assert "Rex" not in whole and "Rex" not in json.dumps(session.history)
     assert saved[-2]["args"] == {"note": "[forgotten]", "all": ["[forgotten]"]}
-    assert [e["type"] for e in saved[-2:]] == ["tool_call", "history"]
+    assert [e["type"] for e in [saved[0], *saved[-2:]]] == ["user", "tool_call", "history"]
+    assert saved[-1]["role"] == "user"
 
 
 def test_a_change_is_kept_once_and_equal_calls_stay_equal():
@@ -222,6 +223,21 @@ def test_an_answer_does_not_split_the_text_that_streams_meanwhile():
         {"type": "token", "text": "fix it."}, {"type": "assistant_text", "text": "I will fix it."}])
     assert [e["type"] for e in told] == ["asked", "assistant_text"]
     assert told[1]["text"] == "I will fix it."
+
+
+def test_a_click_on_keep_fixing_is_kept_as_the_message_it_shows(open_session):
+    live = open_session()
+    _work(live)
+    live._push({"type": "keep_fixing", "id": "abc"})
+    live._push({"type": "keep_fixing", "id": None, "started": True})
+    live._push({"type": "final", "ok": True, "text": "Done.", "turns": 2, "total_tokens": 9})
+    live._push({"type": "keep_fixing", "id": None})
+    _saved(live)
+    again = open_session()
+    again.resume_from_checkpoint(live.checkpoint_id)
+    click = {"type": "user", "text": "Keep fixing", "keep_fixing": True, "kept": True}
+    assert [e["type"] for e in _shown(again)[-3:]] == ["final", "user", "final"] and _shown(again)[-2] == click
+    assert kept_page.kept([{"type": "history", "role": "user", "text": "Keep fixing", "keep_fixing": True}])[0]["keep_fixing"]
 
 
 def test_steps_that_cannot_be_kept_never_cost_the_conversation(open_session, monkeypatch):

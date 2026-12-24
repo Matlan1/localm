@@ -666,8 +666,8 @@ def command_env(env: Optional[dict] = None) -> dict:
     Windows when neither ``PYTHONIOENCODING`` nor ``PYTHONUTF8`` is set in it, so
     a Python program writes its standard streams into localm's pipes as UTF-8.
     ``open()`` and every other default of the program are left as they are."""
-    from localm.config import coder_command_mark, user_command_env
-    env = {**user_command_env(env), **coder_command_mark()}
+    from localm.config import approved_command_home, coder_command_mark, user_command_env
+    env = {**user_command_env(env), **approved_command_home(), **coder_command_mark()}
     if sys.platform == "win32" and not {"PYTHONIOENCODING", "PYTHONUTF8"} & {
             k.upper() for k in env}:
         env["PYTHONIOENCODING"] = "utf-8"

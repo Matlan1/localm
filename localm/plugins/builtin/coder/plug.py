@@ -6,6 +6,7 @@ Routes (mounted by the engine, auto-scoped to the ``coder`` capability):
   POST   /api/coder/sessions                    - start a session (optional model switch)
   GET    /api/coder/sessions/{id}/events        - SSE event stream (?replay=true)
   POST   /api/coder/sessions/{id}/message       - send a task / steering message
+  POST   /api/coder/sessions/{id}/keep-fixing   - go on until the tests pass
   POST   /api/coder/sessions/{id}/estimate      - plan a task without running it
   POST   /api/coder/sessions/{id}/confirm       - answer a pending confirmation
   POST   /api/coder/sessions/{id}/undo          - revert the last file write
@@ -17,6 +18,9 @@ Routes (mounted by the engine, auto-scoped to the ``coder`` capability):
   POST   /api/coder/sessions/{id}/memory        - append a memory bullet
   POST   /api/coder/sessions/{id}/memory/forget - drop matching bullets
   GET    /api/coder/sessions/{id}/background    - this session's background jobs
+  GET    /api/coder/sessions/{id}/schedules/{job} - a scheduled job this session set up
+  POST   /api/coder/sessions/{id}/schedules/{job} - turn it on or off
+  DELETE /api/coder/sessions/{id}/schedules/{job} - remove it
   GET    /api/coder/sessions/{id}/log           - parsed JSONL audit log (log/full)
   GET    /api/coder/sessions/{id}/result        - last finished task, as JSON
   GET    /api/coder/sessions/{id}/files         - files changed this session
@@ -195,6 +199,10 @@ class MessageRequest(BaseModel):
 
 class EstimateRequest(BaseModel):
     text: str
+
+
+class KeepFixingRequest(BaseModel):
+    id: str      # the id of the newest keep_fixing event
 
 
 class EpisodeTargetRequest(BaseModel):
@@ -1186,6 +1194,10 @@ async def create_session(req: CreateSessionRequest, request: Request):
         raise HTTPException(400, f"Language settings: {e}") from e
     notes.extend(language_context.notes)
 
+    from localm.inference.http_server import caller_grants
+    from localm.plugins.coder.schedules import Schedules
+    schedules = Schedules(owner=creating_key) if caller_grants(request, "jobs") else None
+
     # Agent construction scans the project (map build) - keep it off the loop
     def _new_session():
         with withheld_owner_keys(withheld):
@@ -1207,6 +1219,7 @@ async def create_session(req: CreateSessionRequest, request: Request):
                 backend_info=backend_info,
                 language_context=language_context,
                 payer=payer,
+                schedules=schedules,
                 **verify_kwargs,
                 **gen_kwargs,
             )
@@ -1339,6 +1352,15 @@ async def session_message(session_id: str, req: MessageRequest, request: Request
     # "started" begins a task; "queued" steers the running one - the text
     # is injected into the conversation at the next turn boundary.
     return {"status": status}
+
+
+@_session_router.post("/api/coder/sessions/{session_id}/keep-fixing")
+async def session_keep_fixing(session_id: str, req: KeepFixingRequest, request: Request):
+    """Go on with the task of the last run until its tests pass."""
+    if not request.state.coder_session.keep_fixing(req.id):
+        raise HTTPException(409, "The agent is working" if request.state.coder_session.busy
+                            else "This offer is no longer open")
+    return {"status": "started"}
 
 
 @_session_router.post("/api/coder/sessions/{session_id}/estimate")
@@ -1605,6 +1627,7 @@ async def session_settings(session_id: str, req: SessionSettingsRequest,
         changed.append("checks_ask_again")
     if "plan_mode" in sent and req.plan_mode is not None:
         session.agent.set_plan_mode(req.plan_mode)
+        session.say_offer()
         changed.append("plan_mode")
     # info() reports the EFFECTIVE state, so the caller reads back what actually
     # took rather than an echo of what it asked for - a re-detect that found no
@@ -1748,6 +1771,50 @@ async def session_background(session_id: str, request: Request):
     """
     session = request.state.coder_session
     return {**session.background(), "supported": not session.restricted}
+
+
+class ScheduleRequest(BaseModel):
+    on: bool
+
+
+async def _on_schedules(request: Request, fn):
+    """``fn(schedules)`` of the session's scheduled jobs on a worker thread, or
+    ``{"gone": true}`` when it answers None. 403 for a key without ``jobs``, 409 when
+    the session or the server has no scheduled jobs or a limit is reached, 500 when
+    the job cannot be saved."""
+    from fastapi.concurrency import run_in_threadpool
+
+    from localm.inference.http_server import caller_grants
+    from localm.plugins.coder.schedules import Refused, jobs_active
+    schedules = request.state.coder_session.schedules
+    if not caller_grants(request, "jobs"):
+        raise HTTPException(403, "This key may not use scheduled jobs.")
+    if schedules is None or not await run_in_threadpool(jobs_active):
+        raise HTTPException(409, "The Jobs plugin is switched off.")
+    try:
+        return await run_in_threadpool(fn, schedules) or {"gone": True}
+    except Refused as e:
+        raise HTTPException(409, str(e)) from e
+    except (OSError, RuntimeError, ValueError, LookupError) as e:
+        raise HTTPException(500, str(e)) from e
+
+
+@_session_router.get("/api/coder/sessions/{session_id}/schedules/{job_id}")
+async def session_schedule(session_id: str, job_id: str, request: Request):
+    """What the card of a scheduled job this session set up shows."""
+    return await _on_schedules(request, lambda s: s.get(job_id))
+
+
+@_session_router.post("/api/coder/sessions/{session_id}/schedules/{job_id}")
+async def session_schedule_turn(session_id: str, job_id: str, req: ScheduleRequest,
+                                request: Request):
+    """Turn the job on or off. The job of a private session is saved by turning it on."""
+    return await _on_schedules(request, lambda s: s.turn(job_id, req.on))
+
+
+@_session_router.delete("/api/coder/sessions/{session_id}/schedules/{job_id}")
+async def session_schedule_remove(session_id: str, job_id: str, request: Request):
+    return await _on_schedules(request, lambda s: s.remove(job_id))
 
 
 @_session_router.delete("/api/coder/sessions/{session_id}")

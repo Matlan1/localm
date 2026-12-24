@@ -651,6 +651,16 @@ test("the change of a refused question is in its step or its line", () => {
   assert.match(a.feedEl.querySelector(".answer").textContent, /WHY/);
 });
 
+test("a kept click on keep fixing is in the language of the page and offers nothing", async () => {
+  const a = app();
+  await a.w.applyLanguage("de");
+  a.tell({ type: "final", ok: false, end: "tests fail", tests: { red: [{ tests: ["test_a"] }] }, turns: 1, total_tokens: 1, kept: true },
+    { type: "user", text: "Keep fixing", keep_fixing: true, kept: true }, { type: "kept_end" });
+  assert.equal(a.feedEl.querySelector(".msg-row.user .msg-body").textContent, a.w.t("coder.final.keepFixing"));
+  assert.notEqual(a.w.t("coder.final.keepFixing"), "Keep fixing");
+  assert.equal(a.feedEl.querySelector(".feed-final button"), null);
+});
+
 test("two kept texts in a row are both shown", () => {
   const a = app();
   a.tell({ type: "assistant_text", text: "I changed it.", kept: true }, { type: "assistant_text", text: "Done.", kept: true }, { type: "kept_end" });

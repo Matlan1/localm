@@ -95,6 +95,10 @@ class _PersistenceMixin:
     _activated_tools: frozenset
     _activated_lock: threading.Lock
 
+    def _created_files(self) -> list[str]:
+        """The paths of the files this session created that are still there."""
+        return [f["path"] for f in self.changed_files() if f.get("created") and f.get("exists")]
+
     def changed_files(self) -> list[dict]:
         """
         Files this session has written, with change counts.
