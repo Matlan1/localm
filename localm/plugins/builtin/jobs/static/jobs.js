@@ -388,7 +388,7 @@ export function register(ctx) {
     }
     if (job.by_coder) {
       const sub = el("div", "sub", tr("jobs.byCoder", { folder: job.cwd }));
-      const task = el("div", "sched-task", (job.prompt || "").split(/\s+/).join(" "));
+      const task = el("div", "sched-task", (job.prompt || "").trim().split(/\s+/).join(" "));
       task.title = job.prompt || "";
       sub.appendChild(task);
       taskTd.appendChild(sub);

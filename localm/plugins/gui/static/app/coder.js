@@ -3956,7 +3956,7 @@ export function buildScheduleCard(s, ev) {
     details.hidden = !job || !!job.gone;
     card.classList.toggle("answered", !!(job && job.gone));
     task.textContent = job && !job.gone
-      ? t("coder.schedule.task", { text: job.task.split(/\s+/).join(" ") }) : "";
+      ? t("coder.schedule.task", { text: job.task.trim().split(/\s+/).join(" ") }) : "";
     if (!job) {
       what.textContent = ev.when ? scheduleText(ev.when) : "";
       return;
