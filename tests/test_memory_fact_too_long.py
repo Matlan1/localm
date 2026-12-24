@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 import types
 
 import pytest
@@ -124,10 +125,17 @@ def test_a_long_fact_from_before_can_get_shorter_but_not_longer(client, store):
     assert client.patch("/api/memory/nobody", json={"text": OTHER}).status_code == 404
 
 
+def test_a_long_fact_in_a_script_without_spaces_can_get_shorter(client, store):
+    text = "".join(chr(0x4E00 + n) for n in range(MAX_TEXT_LEN + 200))
+    store.add(MemoryRecord(text=text, source="import"), any_length=True)
+    base = client.get("/api/memory").json()["text"]
+    assert client.put("/api/memory", json={"text": f"- {text[:-30]}", "base": base}).status_code == 200
+    assert _facts() == [text[:-30]]
+
+
 def test_a_new_long_fact_does_not_slip_in_for_a_deleted_one(client, store):
     store.add(MemoryRecord(text=OLD, source="import"), any_length=True)
     base = client.get("/api/memory").json()["text"]
-    assert len(OTHER) <= len(OLD) or len(OTHER[:len(OLD)]) > MAX_TEXT_LEN
     refused = client.put("/api/memory", json={"text": "- " + OTHER[:len(OLD)], "base": base})
     assert refused.status_code == 413 and _facts() == [OLD]
 
@@ -194,6 +202,7 @@ def test_the_reply_names_the_part_that_was_not_saved(store):
     (" Explain the theory of relativity. It is hard.", ""), (" Such a cup is rare.", "Such a cup is rare."),
     (" Run days are Tuesday.", "Run days are Tuesday."), (" Give the dog his pill at 8.", "Give the dog his pill at 8."),
     (" Make sure to never call me before noon.", "Make sure to never call me before noon."),
+    (" Tell me a joke.", ""), (" Give us a call before noon.", "Give us a call before noon."),
     (" Is that clear? The green one only with milk.", "The green one only with milk."),
     (" The green one. Fix the bug. It is urgent.", "The green one."),
     (" Thanks! The green one.", "The green one."), (" Remember to buy milk.", "Remember to buy milk."),
@@ -227,14 +236,10 @@ def _requests(length):
 
 @pytest.mark.parametrize("shift", range(-45, 46))
 @pytest.mark.parametrize("ending", ["my PIN is 1234", "my dog is 'Rex' at home"])
-def test_a_fact_at_the_end_of_the_read_part_is_whole_or_named(shift, ending):
-    request = f"Remember that I say {ending}. It is secret."
-    message = _requests(_MAX_SCAN_CHARS - 40 + shift) + " " + request
+def test_a_fact_at_the_end_of_the_read_part_is_whole(shift, ending):
+    message = _requests(_MAX_SCAN_CHARS - 40 + shift) + f" Remember that I say {ending}. It is secret."
     facts, rest = explicit_request(message)
-    if len(facts) == 8:
-        assert facts[-1] == f"I say {ending}" and rest == "It is secret."
-    else:
-        assert len(facts) == 7 and rest == request
+    assert len(facts) == 8 and facts[-1] == f"I say {ending}" and rest == "It is secret."
 
 
 @pytest.mark.parametrize("shift", range(-4, 5))
@@ -243,7 +248,7 @@ def test_the_next_paragraph_is_never_part_of_a_fact(shift, gap):
     head = _requests(_MAX_SCAN_CHARS - 200) + " Remember that I live in "
     place = "z" * (_MAX_SCAN_CHARS - len(head) - 2 + shift)
     facts, rest = explicit_request(head + place + gap + "Mum says the alarm code is 4711")
-    assert "4711" not in " ".join(facts) + rest and f"I live in {place}" in [*facts, rest.removeprefix("Remember that ")]
+    assert facts[-1] == f"I live in {place}" and rest == ""
 
 
 def test_somebody_elses_words_at_the_end_of_the_read_part_stay_theirs():
@@ -252,9 +257,23 @@ def test_somebody_elses_words_at_the_end_of_the_read_part_stay_theirs():
     assert explicit_request(message) == (["I agree"], "")
 
 
+def test_a_padded_table_is_one_fact():
+    rows = "".join(f"\nrow{n}{' ' * 200}x" for n in range(25))
+    facts, rest = explicit_request("Remember that my timetable is" + rows)
+    assert facts == ["my timetable is " + " ".join(f"row{n} x" for n in range(25))] and rest == ""
+
+
+@pytest.mark.parametrize("paste", [" It is hot." * 20_000, " e.g. " * 40_000, "." * 300_000 + "x", "\n" * 300_000 + "x"])
+def test_a_big_paste_is_read_in_bounded_time(paste):
+    started = time.monotonic()
+    explicit_request("Remember that I like tea." + paste)
+    explicit_request("Remember that I like tea" + paste)
+    assert time.monotonic() - started < 3
+
+
 @pytest.mark.parametrize("words", [100, 780, 790, 800, 1600, 5000])
 def test_a_long_sentence_is_counted_to_its_last_character(words):
-    fact = "I " + "word " * words + "end"
+    fact = "I " + "word " * words + "e.g. at the end"
     assert explicit_request(f"Remember that {fact}. The next one.") == ([fact], "The next one.")
 
 

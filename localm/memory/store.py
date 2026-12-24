@@ -800,9 +800,9 @@ class MemoryStore:
         if isinstance(fields.get("text"), str):
             wanted = fields["text"].strip()
             known = self.get(mem_id)
-            if known is not None and known.text != wanted:
-                check_length(wanted, known.text)
             if known is None or known.text != wanted:
+                if known is not None:
+                    check_length(wanted, known.text)
                 embed_fn = self.embed_ahead(embed_fn, [wanted])
             else:
                 embed_fn = None

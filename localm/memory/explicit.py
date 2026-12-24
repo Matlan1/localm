@@ -11,9 +11,8 @@ buy milk", "do you remember ...") is not a request to store a fact.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from typing import Optional
-
-from .store import MAX_TEXT_LEN
 
 _GREETING = r"(?:(?:hey|hi|hello|hallo|ok|okay|so|also|and|und)[,!.]?\s+)?"
 _ASKING = (
@@ -68,7 +67,7 @@ _IMPERATIVE_NEXT_RE = re.compile(
 _LINE_BREAKS_RE = re.compile("\r\n|[\r\x0b\x0c\x1c\x1d\x1e\x85\u2028]")
 _ZERO_WIDTH = "\u200b\u200c\u200d\u2060\ufeff"
 _PARAGRAPH_RE = re.compile("\\n[\\s\u200b-\u200d\u2060\ufeff]*\\n")
-_TERMINATOR_RE = re.compile(r"[.!?]+(?=\s|$)")
+_TERMINATOR_RE = re.compile(r"(?<![.!?])[.!?]+(?=\s|$)")
 _ABBREVIATIONS = frozenset((
     "e.g i.e z.b d.h u.a z.t v.a u.s.w etc vs bzw usw ca inc ltd co corp dr mr mrs ms "
     "prof st jr sr nr tel str evtl ggf bspw approx no").split())
@@ -81,10 +80,10 @@ _LATER_TASK_RE = re.compile(
     r"(?:can|could|would|will)\s+you|let'?s|let\s+us|i\s+(?:want|need)\s+you\s+to|"
     r"i(?:'d|\s+would)\s+like\s+you\s+to|"
     r"(?:explain|summari[sz]e|translate|rewrite|proofread|debug|refactor|fix|calculate|generate)\s+" + _THING
-    + r"|(?:write|draw|create)\s+(?:me|us|an?)|(?:give|tell|show|make|find|list|help|suggest|recommend)\s+(?:me|us)|"
+    + r"|(?:write|draw|create)\s+(?:me|us|an?)|(?:give|tell|show|make|help)\s+me|find\s+me\s+(?:an?|some|the)|"
     r"(?:kannst|k\u00f6nntest|w\u00fcrdest)\s+du|"
-    r"(?:erkl\u00e4re?|\u00fcbersetze?|fasse?|berechne|vergleiche?|korrigiere?)\s+(?:mir|uns|" + _DING + r")|"
-    r"(?:schreibe?|erstelle?|mache?)\s+(?:mir|uns|eine?n?)|(?:gib|zeige?|nenne?|sage?|suche?|hilf)\s+(?:mir|uns)"
+    r"fasse?\b.*\bzusammen|(?:erkl\u00e4re?|\u00fcbersetze?|berechne|vergleiche?|korrigiere?)\s+(?:mir|uns|" + _DING + r")|"
+    r"(?:schreibe?|erstelle?)\s+(?:mir|uns|eine?n?)|(?:mache?|gib|zeige?|nenne?|sage?|suche?|hilf)\s+(?:mir|uns)"
     r")\b", re.IGNORECASE)
 # A question that only asks whether the request was understood; what follows still counts.
 _CHECKING_RE = re.compile(
@@ -124,8 +123,9 @@ _QUOTE_PAIRS = (("\u201c", "\u201d"), ("\u201e", "\u201c"), ("\u00ab", "\u00bb")
 
 def _plain_breaks(text: str) -> str:
     """*text* with every Unicode line break as a newline and every paragraph
-    separator as an empty line."""
-    return _LINE_BREAKS_RE.sub("\n", text.replace("\u2029", "\n\n"))
+    separator as an empty line, other white space as single spaces."""
+    text = _LINE_BREAKS_RE.sub("\n", text.replace("\u2029", "\n\n"))
+    return "\n".join(" ".join(line.split()) for line in text.split("\n"))
 
 
 def _opens_request(line: str) -> bool:
@@ -143,7 +143,7 @@ def _ends_sentence(line: str) -> bool:
 
 
 def _is_abbreviation(text: str) -> bool:
-    return text[text.rfind(" ") + 1:].lower().strip("\"'([") in _ABBREVIATIONS
+    return re.split(r"\s", text)[-1].lower().strip("\"'([") in _ABBREVIATIONS
 
 
 def _sentence_and_rest(para: str, on_new_line: bool) -> tuple:
@@ -203,19 +203,29 @@ def _ends_chain(sentence: str) -> bool:
 
 def _first_sentence(text: str) -> str:
     """The first sentence of the first paragraph of *text*, whitespace collapsed,
-    terminator kept. A full stop after an abbreviation ("Inc.", "z.B.") or before
-    a lower-case word does not end it."""
-    para = " ".join(_PARAGRAPH_RE.split(text.strip())[0].split())
+    terminator kept."""
+    return next(_sentences(" ".join(_PARAGRAPH_RE.split(text.strip())[0].split())), "")
+
+
+def _ends_there(text: str, m: re.Match) -> bool:
+    """True when the ".", "!" or "?" *m* found in *text* ends a sentence."""
+    if not m.group().startswith("."):
+        return True
+    before = text[max(m.start() - 20, 0):m.start()].removesuffix(" ")
+    after = text[m.end():m.end() + 2].lstrip()
+    return not _is_abbreviation(before) and not after[:1].islower()
+
+
+def _sentences(para: str) -> Iterator[str]:
+    """The sentences of *para*, a text with single spaces only, terminators kept. A full
+    stop after an abbreviation ("Inc.", "z.B.") or before a lower-case word ends none."""
+    start = 0
     for m in _TERMINATOR_RE.finditer(para):
-        end = m.start()
-        if end and para[end - 1] == " ":
-            end -= 1
-        nxt = m.end() + 1 if para[m.end():m.end() + 1] == " " else m.end()
-        if m.group().startswith(".") and (_is_abbreviation(para[:end])
-                                          or para[nxt:nxt + 1].islower()):
-            continue
-        return para[:m.end()]
-    return para
+        if _ends_there(para, m):
+            yield para[start:m.end()].strip()
+            start = m.end()
+    if para[start:].strip():
+        yield para[start:].strip()
 
 
 def explicit_fact(message: str) -> Optional[str]:
@@ -230,21 +240,23 @@ def explicit_facts(message: str) -> list[str]:
     return explicit_request(message)[0]
 
 
-def _whole_sentence(sentence: str, beyond: str) -> tuple[str, str]:
-    """*sentence*, which reaches the end of the characters read, with what it goes on
-    with in *beyond*, and what follows it there. Read in steps of _MAX_SCAN_CHARS that
-    overlap, so an end between two of them is seen."""
-    overlap = 20
-    text = " ".join((sentence + beyond).split())
-    at = max(len(sentence) - overlap, 0)
-    while True:
-        at += text[at:at + 1] == " "
-        window = text[at:at + _MAX_SCAN_CHARS]
-        ended = _first_sentence(window)
-        if len(ended) < len(window.rstrip()) or at + len(window) >= len(text):
-            end = at + len(ended)
-            return text[:end].rstrip(_FACT_END), text[end:].strip()
-        at += _MAX_SCAN_CHARS - overlap
+def _read_part(whole: str) -> tuple[str, str, bool]:
+    """``(text, beyond, ended)``: the part of *whole* that is read, about _MAX_SCAN_CHARS
+    characters up to the end of a sentence or paragraph, and what its last paragraph goes
+    on with. *ended* is False when the last sentence goes on for more than another
+    _MAX_SCAN_CHARS characters; *text* is cut inside it then."""
+    if len(whole) <= _MAX_SCAN_CHARS:
+        return whole, "", True
+    at = _MAX_SCAN_CHARS
+    while at and (whole[at - 1] in _ZERO_WIDTH or whole[at - 1].isspace()):
+        at -= 1
+    gap = _PARAGRAPH_RE.search(whole, at)
+    stop = gap.start() if gap else len(whole)
+    end = next((m.end() for m in _TERMINATOR_RE.finditer(whole, max(at - 3, 0), stop)
+                if m.end() >= at and _ends_there(whole, m)), stop)
+    if end > at + _MAX_SCAN_CHARS:
+        return whole[:at], whole[at:stop], False
+    return whole[:end], whole[end:stop], True
 
 
 def _unsaved(text: str) -> str:
@@ -252,10 +264,7 @@ def _unsaved(text: str) -> str:
     without a "Thanks!" and the like. A further request to remember is no task, and a
     question like "Is that clear?" is only left out."""
     kept = []
-    text = " ".join(text.split())
-    while text:
-        sentence = _first_sentence(text)
-        text = text[len(sentence):].strip()
+    for sentence in _sentences(" ".join(text.split())):
         if _CHECKING_RE.match(sentence):
             continue
         if not _opens_request(sentence) and (sentence.endswith("?") or _LATER_TASK_RE.match(sentence)):
@@ -291,37 +300,25 @@ def explicit_request(message: str) -> tuple[list[str], str]:
     or "dass". After a bare "that" (no colon), a fact that does not start with a
     first-person word is not stored when it carries a request ("can you", "and
     explain it"), refers back to earlier chat ("from earlier", "you wrote"), or is
-    followed by a task on it ("... . Fix it."). Only the first _MAX_SCAN_CHARS
-    characters of *message* are read. A fact that reaches their end is given whole when
-    it is over MAX_TEXT_LEN, and belongs to *rest* otherwise. The fact is the first
-    sentence after the request, trailing punctuation removed, whatever its length. A
-    line break in it is a space (see _sentence_and_rest)."""
+    followed by a task on it ("... . Fix it."). Only the first
+    _MAX_SCAN_CHARS characters of *message* and the sentence they end in are read. The
+    fact is the first sentence after the request, trailing punctuation removed, whatever
+    its length. A line break in it is a space (see _sentence_and_rest)."""
     if not isinstance(message, str):
         return [], ""
-    whole = _plain_breaks(message).strip()
-    end = min(len(whole), _MAX_SCAN_CHARS)
-    while end and (whole[end - 1].isspace() or whole[end - 1] in _ZERO_WIDTH):
-        end -= 1
-    text = whole[:end]
-    # What the last paragraph read goes on with, blank when it ends where the reading does.
-    beyond = _PARAGRAPH_RE.split(whole[end:], maxsplit=1)[0]
+    text, beyond, ended = _read_part(_plain_breaks(message).strip())
     facts: list[str] = []
     rest = later = ""
     while text and len(facts) < _MAX_FACTS:
         got = _one_request(text)
         if got is None:
             break
-        fact, after, untaken, sentence, last = got
+        fact, after, untaken, last = got
         if not last:
             beyond = ""
-        if beyond.strip() and not untaken and not later:
-            long, following = _whole_sentence(sentence, beyond)
-            if len(long) > MAX_TEXT_LEN:
-                facts.append(long)
-                rest, beyond = following, ""
-            else:
-                rest = " ".join(text.split())
-            break
+        if beyond and not ended and not untaken and not later:
+            sentences = _sentences(" ".join((fact + beyond).split()))
+            fact, beyond = next(sentences).rstrip(_FACT_END), " ".join(sentences)
         if fact not in facts:
             facts.append(fact)
         rest = f"{untaken} {later}".strip()
@@ -329,12 +326,12 @@ def explicit_request(message: str) -> tuple[list[str], str]:
         text = _without_courtesies(after)
         if _LETTER_OPENING_RE.match(text):
             break
-    return facts, _unsaved(rest + (beyond if rest else "")) if facts else ""
+    return facts, _unsaved(rest + " " + beyond) if facts else ""
 
 
 def _one_request(text: str) -> Optional[tuple]:
     """``(fact, the text a further request may be taken from, the rest of the request's
-    paragraph, the fact's sentence, whether that paragraph is the last of *text*)`` for the request that opens
+    paragraph, whether that paragraph is the last of *text*)`` for the request that opens
     *text*, or None when *text* does not open with a request for a fact. The second is ""
     when the chain of requests ends with this fact."""
     for rx, english in ((_EN_RE, True), (_DE_RE, False)):
@@ -374,6 +371,6 @@ def _one_request(text: str) -> Optional[tuple]:
                 return None
         if (_ends_chain(sentence)
                 or _PARAGRAPH_RE.search(m.group("rest")[:connect.end()])):
-            return fact, "", untaken, sentence, not others
-        return fact, after, untaken, sentence, not others
+            return fact, "", untaken, not others
+        return fact, after, untaken, not others
     return None

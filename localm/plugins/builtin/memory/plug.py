@@ -555,12 +555,14 @@ async def memory_get(request: Request = None):
 
 def _is_shortened(text: str, before: str) -> bool:
     """Whether *text* is *before* with something left out or changed: not longer, and at
-    least three of four of its words stand in *before* in the same order."""
+    least three of four of its words stand in *before* in the same order. A script
+    without spaces between words is compared by characters."""
     if len(text) > len(before):
         return False
     from difflib import SequenceMatcher
-    words = text.split()
-    same = SequenceMatcher(None, words, before.split(), autojunk=False).get_matching_blocks()
+    parts = str.split if len(text.split()) * 20 > len(text) else list
+    words = parts(text)
+    same = SequenceMatcher(None, words, parts(before), autojunk=False).get_matching_blocks()
     return sum(block.size for block in same) * 4 >= len(words) * 3
 
 
