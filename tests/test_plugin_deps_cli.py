@@ -7,6 +7,8 @@ mocked so nothing is really installed. A synthetic store plugin ``withdeps``
 declares ``requires_extras = ["fakeextra"]``.
 """
 
+import sys
+
 import pytest
 from click.testing import CliRunner
 
@@ -223,7 +225,8 @@ def test_install_deps_name_satisfied(env, monkeypatch):
     assert r.exit_code == 0 and "has its dependencies" in r.output
 
 
-def test_install_deps_failure_is_nonzero(env, monkeypatch):
+def test_install_deps_failure_is_nonzero(env, monkeypatch, tmp_path):
+    monkeypatch.setattr(sys, "prefix", str(tmp_path / "not-the-folders-venv"))
     mgr = env.mk()
     mgr.set_installed_state("withdeps", True)
     _all_missing(monkeypatch)
@@ -231,6 +234,8 @@ def test_install_deps_failure_is_nonzero(env, monkeypatch):
     r = CliRunner().invoke(env.main, ["plugin", "install-deps", "withdeps"])
     assert r.exit_code == 1
     assert "failed" in r.output.lower() and "boom" in r.output
+    assert "To try again:  localm plugin install-deps withdeps" in r.output
+    assert "pip install" not in r.output
 
 
 # --------------------------------------------------------------------------- #
@@ -383,3 +388,18 @@ def test_setup_interactive_prompt_records_and_installs(env, monkeypatch):
                                install_defaults=False, with_deps=None)
     assert calls == [["fakeextra"]]
     assert load_config().get("auto_install_plugin_deps") is True
+
+
+def test_the_retry_line_names_the_folder_only_from_outside_it(env, monkeypatch, tmp_path):
+    from localm import uv_tool
+    from localm.cli import plugins as cli_plugins
+    root = tmp_path / "my folder"
+    (root / "elsewhere").mkdir(parents=True)
+    monkeypatch.setattr(uv_tool, "install_root", lambda: root)
+    monkeypatch.setattr(sys, "prefix", str(root / ".venv"))
+    program = r".venv\Scripts\localm" if sys.platform == "win32" else ".venv/bin/localm"
+    monkeypatch.chdir(root)
+    assert cli_plugins._retry_line("voice") == f"To try again:  {program} plugin install-deps voice"
+    monkeypatch.chdir(root / "elsewhere")
+    assert cli_plugins._retry_line("voice") == (
+        f"To try again, in {root}:  {program} plugin install-deps voice")

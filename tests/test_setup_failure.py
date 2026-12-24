@@ -115,9 +115,10 @@ def test_the_words_for_a_package_that_does_not_build_name_the_right_way_to_repor
                             "it helps us fix this.")
     assert _said("win-build_sdist", offer=False).endswith(
         "please send a report with report-issue.bat, it helps us fix this.")
-    unattended = _said("linux-build_sdist", yes=True)
+    unattended = _said("linux-build_sdist", yes=True, offer=False)
     assert "answer y" not in unattended
     assert unattended.endswith("please send a report with report-issue.sh, it helps us fix this.")
+    assert _said("linux-build_sdist", yes=True).endswith("fix that and run setup again.")
 
 
 def test_the_words_for_no_version_and_an_unknown_error():
@@ -384,3 +385,14 @@ def test_the_program_holding_a_file_is_named(tmp_path):
         assert sf._holders(str(held)), "Restart Manager named no holder"
         assert sf._holders(str(tmp_path)), "no holder found for a folder holding it"
     assert sf._holders(str(held)) == []
+
+
+@pytest.mark.parametrize("cause_text, cause", [
+    ("error: Call to `hatchling.build.build_wheel` failed\n", "build"),
+    ("error: No solution found when resolving dependencies:\n  cause: demo was not found\n", "no_version")])
+def test_a_step_that_offers_the_report_asks_for_none_itself_under_yes(cause_text, cause):
+    assert sf.classify(cause_text, 2) == cause
+    said = sf.describe(cause, cause_text, offer=True, yes=True)
+    assert "report" not in said and not said.endswith(("If not,", " ")), said
+    unasked = sf.describe(cause, cause_text, offer=False, yes=True)
+    assert "please send a report with report-issue" in unasked.lower(), unasked

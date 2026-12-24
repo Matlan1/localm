@@ -249,7 +249,8 @@ class _FakeProc:
 def test_run_pip_uv_missing_falls_back_to_pip(monkeypatch):
     calls = []
     fake_uv = str(Path("/somewhere/uv"))
-    monkeypatch.setattr(deps.uv_tool, "find_uv", lambda root: fake_uv)
+    monkeypatch.setattr(deps.uv_tool, "own_uv", lambda root: fake_uv)
+    monkeypatch.setattr(deps, "_has_pip", lambda: True)
 
     def fake_popen(cmd, **kw):
         calls.append(cmd[0])
@@ -268,7 +269,8 @@ def test_run_pip_uv_missing_falls_back_to_pip(monkeypatch):
 
 def test_run_pip_never_runs_a_bare_uv_when_none_is_found(monkeypatch):
     calls, lines = [], []
-    monkeypatch.setattr(deps.uv_tool, "find_uv", lambda root: None)
+    monkeypatch.setattr(deps.uv_tool, "own_uv", lambda root: None)
+    monkeypatch.setattr(deps, "_has_pip", lambda: True)
 
     def fake_popen(cmd, **kw):
         calls.append(cmd)
@@ -284,7 +286,7 @@ def test_run_pip_never_runs_a_bare_uv_when_none_is_found(monkeypatch):
 def test_run_pip_runs_the_uv_find_uv_returns_by_that_path(monkeypatch):
     calls = []
     fake_uv = str(Path("/somewhere/uv"))
-    monkeypatch.setattr(deps.uv_tool, "find_uv", lambda root: fake_uv)
+    monkeypatch.setattr(deps.uv_tool, "own_uv", lambda root: fake_uv)
     monkeypatch.setattr(subprocess, "Popen",
                         lambda cmd, **kw: calls.append(cmd) or _FakeProc(["ok\n"], 0))
     ok, _out = deps._run_pip(["x>=1"])
@@ -308,3 +310,45 @@ def test_run_pip_nonzero_returncode(monkeypatch):
     monkeypatch.setattr(subprocess, "Popen", fake_popen)
     ok, out = deps._run_pip(["x>=1"])
     assert ok is False and "boom" in out
+
+
+def _popen_saying(monkeypatch, outputs):
+    """Popen that fails each command with the next of *outputs*, recording the commands."""
+    calls = []
+
+    def fake_popen(cmd, **kw):
+        calls.append(cmd)
+        return _FakeProc([outputs[len(calls) - 1]], 1)
+
+    monkeypatch.setattr(subprocess, "Popen", fake_popen)
+    return calls
+
+
+def test_run_pip_without_pip_keeps_what_uv_said(monkeypatch):
+    monkeypatch.setattr(deps.uv_tool, "own_uv", lambda root: "/x/uv")
+    monkeypatch.setattr(deps, "_has_pip", lambda: False)
+    calls = _popen_saying(monkeypatch, ["error: the real reason\n"])
+    ok, out = deps._run_pip(["x>=1"])
+    assert ok is False and out == "error: the real reason\n"
+    assert [cmd[0] for cmd in calls] == ["/x/uv"]
+
+
+def test_run_pip_with_neither_runs_nothing_and_says_so(monkeypatch):
+    monkeypatch.setattr(deps.uv_tool, "own_uv", lambda root: None)
+    monkeypatch.setattr(deps, "_has_pip", lambda: False)
+    calls, lines = _popen_saying(monkeypatch, []), []
+    ok, out = deps._run_pip(["x>=1"], on_progress=lines.append, extras=["voice"])
+    assert ok is False and out == deps.NO_INSTALLER and calls == []
+    assert lines == [deps.NO_INSTALLER]
+
+
+def test_install_shows_both_errors_when_both_installers_fail(monkeypatch):
+    monkeypatch.setattr(deps.uv_tool, "own_uv", lambda root: "/x/uv")
+    monkeypatch.setattr(deps, "_has_pip", lambda: True)
+    monkeypatch.setattr(deps, "is_satisfied", lambda r: False)
+    _popen_saying(monkeypatch, ["uv said first " + "a" * 900 + " uv-end\n",
+                                "pip said second " + "b" * 900 + " pip-end\n"])
+    result = deps.install_requirements(["x>=1"])
+    assert result.ok is False
+    assert result.error.startswith("uv: ...") and "uv-end" in result.error
+    assert "\npip: ..." in result.error and result.error.endswith("pip-end")
