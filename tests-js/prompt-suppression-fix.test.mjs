@@ -53,7 +53,7 @@ test("models-alias: the feature still works when window.prompt() is suppressed",
   await tick();
 
   const aliasBtn = [...win.document.querySelectorAll("#models-table tbody tr button")]
-    .find((b) => b.textContent === "alias");
+    .find((b) => b.textContent === "other name");
   assert.ok(aliasBtn, "the row exposes an alias control");
   aliasBtn.onclick();   // not awaited: promptText() suspends here until the modal answers
   await tick();
@@ -84,7 +84,7 @@ test("models-alias: Cancel sends no request and calls window.prompt() zero times
   await tick();
 
   const aliasBtn = [...win.document.querySelectorAll("#models-table tbody tr button")]
-    .find((b) => b.textContent === "alias");
+    .find((b) => b.textContent === "other name");
   aliasBtn.onclick();
   await tick();
 

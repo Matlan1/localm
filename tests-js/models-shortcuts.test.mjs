@@ -39,7 +39,7 @@ test("model shortcuts: the picker is populated with alias + size on load", async
   await tick();
   const sel = window.document.getElementById("pull-shortcut");
   assert.ok(sel, "the shortcut picker exists on the Models page");
-  // +1 for the "Curated shortcuts…" placeholder option.
+  // +1 for the "Recommended small models…" placeholder option.
   assert.equal(sel.options.length, SHORTCUTS_PAYLOAD.shortcuts.length + 1);
   assert.equal(sel.options[1].textContent, "llama3.2-1b (~0.7 GB)");
   assert.equal(sel.options[2].textContent, "qwen2.5-7b (~4.7 GB)");

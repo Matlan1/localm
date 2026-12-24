@@ -56,7 +56,7 @@ test("vision-pill list: vision:true renders exactly one .cap-badge.cap-vision", 
   const row = window.document.querySelector("#models-table tbody tr");
   const pills = row.querySelectorAll(".cap-badge.cap-vision");
   assert.equal(pills.length, 1, "exactly one vision pill, not zero and not two");
-  assert.equal(pills[0].textContent, "vision");
+  assert.equal(pills[0].textContent, "reads images");
 });
 
 test("vision-pill list: vision:false renders no pill (checked, and it cannot)", async () => {
@@ -116,7 +116,7 @@ test("vision-pill detail: vision:true renders exactly one .cap-badge.cap-vision"
   const body = window.document.getElementById("modal-body");
   const pills = body.querySelectorAll(".cap-badge.cap-vision");
   assert.equal(pills.length, 1, "exactly one vision pill in the modal");
-  assert.equal(pills[0].textContent, "vision");
+  assert.equal(pills[0].textContent, "reads images");
 });
 
 test("vision-pill detail: vision:false renders no pill", async () => {

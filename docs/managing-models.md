@@ -29,7 +29,7 @@ localm pull llama3.2-3b
 After a download in the terminal, `localm list` shows the full name, here `Llama-3.2-3B-Instruct-Q4_K_M`. `localm run`, `gui`,
 `serve` and the speed tests also take the short name. All other commands, the coding agent and other programs need the full one.
 
-On the **Models** page, choose one from **Curated shortcuts** in the **Add a model** card and press **Add**.
+On the **Models** page, choose one from **Recommended small models** in the **Add a model** card and press **Add**.
 
 Any other model is named by where it comes from. This works in the terminal and in the text box of **Add a model**:
 
@@ -198,7 +198,7 @@ localm add PATH_TO_MODEL.gguf --store copy
 localm add PATH_TO_MODEL.gguf --store move
 ```
 
-On the page, choose **Copy into library** or **Move into library** in place of **Register in place**. The vision file next to a
+On the page, choose **Copy into the models folder** or **Move into the models folder** in place of **Leave the file where it is**. The vision file next to a
 model comes along.
 
 You can also put GGUF files and Hugging Face folders into the `models` folder yourself. LocaLM finds them at the next start or
@@ -241,14 +241,14 @@ localm alias daily small-qwen
 - `alias` adds a name for the same file.
 
 Names can have letters, digits, dots, hyphens and underscores. Any other character becomes a hyphen. On the page, use **rename**
-and **alias** on the model's row.
+and **other name** on the model's row.
 
 ## Correct the type of a model
 
 The type decides what a model is offered for. A model with the wrong type can be missing from the chat list. LocaLM reads the type
 from the file and sets `unknown` if the file does not say.
 
-Change it in the **Role** column on the **Models** page, or with:
+Change it in the **Type** column on the **Models** page, or with:
 
 ```bash
 localm set-type MODEL llm
