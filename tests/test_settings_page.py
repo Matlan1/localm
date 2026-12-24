@@ -108,7 +108,7 @@ def test_every_choice_has_words_in_every_language():
 
 def test_no_explanation_names_a_choice_the_page_words_differently():
     page_texts = importlib.import_module("tests.test_page_texts_name_no_command").CATALOGS
-    raw = re.compile(r"(?<![\w.'/-])(?:auto|whitelist|blacklist|same_origin|same_host|ngram|wasm)(?![\w/-])")
+    raw = re.compile(r"(?<![\w.'/-])(?:auto|whitelist|blacklist|same_origin|same_host|ngram|wasm|net_mode)(?![\w/-])")
     bad = [(lang, key) for lang, texts in page_texts.items() for key, text in texts.items()
            if re.match(r"settings\.field\..+\.(?:help|short)$", key) and raw.search(text)]
     # Its value is typed, not chosen.

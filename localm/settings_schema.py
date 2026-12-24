@@ -862,9 +862,9 @@ CORE_FIELDS: list = [
                  group="Privacy", owner="coder", options=_PRIVACY_INHERIT,
                  tier=Tier.OWNER),
     SettingField("privacy_keep", Widget.LIST, "Keep in privacy mode",
-                 "What privacy mode keeps. With media chosen, generated images, music "
-                 "and video stay in their History. Without it (default) they can be "
-                 "seen and saved while localm runs, then they are removed.",
+                 "What privacy mode keeps. Ticked, generated images, music and video stay in "
+                 "their History. Without it (default) they can be seen and saved while localm "
+                 "runs, then they are removed.",
                  group="Privacy", options=["media"], tier=Tier.OWNER),
     SettingField("memory_enabled", Widget.TOGGLE, "Memory recall",
                  "Recall the durable facts localm has learned about you and add them to "
@@ -1443,9 +1443,9 @@ CORE_FIELDS: list = [
                  group="Network", owner="web", tier=Tier.OWNER),
     SettingField("net_allow_model_downloads", Widget.TOGGLE,
                  "Allow model downloads while network access is off",
-                 "Lets a model pull, HuggingFace search, or vision-projector/voice/"
-                 "embedding fetch proceed while net_mode is off. Model-initiated "
-                 "network access is still blocked.",
+                 "Lets a model download, a search on HuggingFace or the fetch of a vision "
+                 "projector, voice or embedding model go on while Network access is off. The "
+                 "model itself still stays offline.",
                  # admin_only: same reasoning as net_allow_private - this loosens a
                  # network-policy floor, so a non-owner config:write key must not be
                  # able to set it.

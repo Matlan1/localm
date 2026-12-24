@@ -512,8 +512,7 @@ export const I18N_EN = {
   "chat.export.failed": "Could not save {name}: {message}",
   "chat.web.noEvidence": "no web evidence was available for this answer",
   "chat.web": "Web access - the model may search and read pages",
-  "chat.web.title":
-    "Lets the model search the web and read pages mid-conversation (uses the server's network policy; under net_mode=ask every request the model makes must be approved first). Off = fully offline chat.",
+  "chat.web.title": "Lets the model search the web and read pages mid-conversation (uses the server's network policy; while Network access asks first, you approve every request of the model). Off = fully offline chat.",
 
   // ---- Coder panel ----
   "coder.attach.noImages": "the coder cannot take images. Paste the text instead, or attach the image in Chat with a vision model",
@@ -2930,7 +2929,7 @@ export const I18N_EN = {
 
   // Settings > schema fields: Diagnostics
   "settings.field.privacyKeep.label": "Keep in privacy mode",
-  "settings.field.privacyKeep.help": "What privacy mode keeps. With media chosen, generated images, music and video stay in their History. Without it (default) they can be seen and saved while localm runs, then they are removed.",
+  "settings.field.privacyKeep.help": "What privacy mode keeps. Ticked, generated images, music and video stay in their History. Without it (default) they can be seen and saved while localm runs, then they are removed.",
   "settings.field.privacyKeep.short": "Ticked: pictures, music and videos stay saved in privacy mode.",
   "settings.field.privacyKeep.option.media": "Generated images, music and video",
   "settings.field.keepDiagnostics.label": "Keep diagnostics for bug reports",
@@ -3058,7 +3057,7 @@ export const I18N_EN = {
   "settings.field.netAllowPrivate.help": "Permit requests to localhost and private IP ranges; link-local and cloud-metadata addresses stay refused. Off by default (a common SSRF vector); only enable for a trusted setup.",
   "settings.field.netAllowPrivate.short": "Risky when on: the model can reach your PC and network.",
   "settings.field.netAllowModelDownloads.label": "Allow model downloads while network access is off",
-  "settings.field.netAllowModelDownloads.help": "Lets a model pull, HuggingFace search, or vision-projector/voice/embedding fetch proceed while net_mode is off. Model-initiated network access is still blocked.",
+  "settings.field.netAllowModelDownloads.help": "Lets a model download, a search on HuggingFace or the fetch of a vision projector, voice or embedding model go on while Network access is off. The model itself still stays offline.",
   "settings.field.netAllowModelDownloads.short": "On: models download even when network access is off.",
   "settings.field.netSearchUrl.label": "Search backend URL",
   "settings.field.netSearchUrl.help": "Your own SearXNG server for web search; when set, searches use only this one. Blank uses the search services you switched on, or Wikipedia until you choose.",
