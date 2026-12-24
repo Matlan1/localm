@@ -145,7 +145,7 @@ def _records(site: Path, base: Path, folder: str, name: str) -> dict:
     try:
         rows = shared.updater_components.record_rows(site, folder)
     except (OSError, ValueError, csv.Error) as e:
-        raise _not_complete(name, str(e), base) from None
+        raise _not_complete(name, f"its RECORD cannot be read: {e}", base) from None
     if not rows:
         raise _not_complete(name, "its RECORD is empty", base)
     found: dict = {}

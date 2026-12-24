@@ -430,9 +430,8 @@ def test_a_package_without_a_record_is_refused_by_name(root, world):
 def test_a_package_without_its_description_is_refused_with_the_way_out(root, world):
     (site(root) / "alpha-1.0.dist-info" / "METADATA").unlink()
     begin(root)
-    packages.stage_packages(root, ID, argv(world), env=world.env)
     with pytest.raises(mover.Refused) as e:
-        packages._leaving(root / ".venv", site(root), [("alpha", "1.0", False)])
+        packages.stage_packages(root, ID, argv(world), env=world.env)
     assert str(e.value) == ("the package alpha is not complete (its METADATA is missing), so it cannot "
                             "be replaced safely. Run localm's setup again, which repairs that.")
 
@@ -789,7 +788,7 @@ def test_a_staged_file_that_names_the_staging_folder_is_refused(root, world, enc
 
 def test_a_zeroed_record_in_the_venv_is_refused_by_name(root, world):
     (site(root) / "alpha-1.0.dist-info" / "RECORD").write_bytes(b"\0" * 200000)
-    with pytest.raises(mover.Refused, match="alpha has no"):
+    with pytest.raises(mover.Refused, match="alpha is not complete .its RECORD cannot be read: .*setup again, which repairs that"):
         plan(root, world)
 
 
