@@ -275,15 +275,15 @@ CORE_FIELDS: list = [
                  "needed, before a whole layer moves to the CPU.",
                  group="Engine", applies=Applies.NEXT_LOAD, min=0, max=999, tier=Tier.CONFIG_WRITE),
     SettingField("ctx_reserve", Widget.NUMBER, "Context window (minimum)",
-                 "Every load keeps a window of at least this many tokens usable. "
-                 "MoE models keep more experts in system RAM to hold it on the GPU; "
-                 "the coding agent asks for 32768.",
+                 "Every load keeps a window of at least this many tokens usable, as far as "
+                 "the model and the maximum allow. MoE models keep more experts in system RAM "
+                 "for it; the coding agent asks for 32768.",
                  group="Engine", applies=Applies.NEXT_LOAD, min=0, max=1048576,
                  step=1024, tier=Tier.CONFIG_WRITE),
     SettingField("unload_for_room", Widget.SELECT, "Unload other models to make room",
-                 "When a new model needs VRAM that idle models of this instance hold. If they "
-                 "stay, the new one is slower; a manual switch asks. Another instance's model is "
-                 "only unloaded after asking.",
+                 "For when a new model needs VRAM that idle models of this instance hold. If "
+                 "they stay, the new one is slower. Unless this is Always, a manual switch asks. "
+                 "Another instance's model always asks first.",
                  group="Engine", applies=Applies.LIVE,
                  options=["always", "ask", "never"], tier=Tier.CONFIG_WRITE),
     SettingField("moe_cache_mib", Widget.NUMBER, "MoE expert GPU cache (MB)",
@@ -293,8 +293,8 @@ CORE_FIELDS: list = [
                  group="Engine", applies=Applies.NEXT_LOAD, min=0, max=262144, tier=Tier.CONFIG_WRITE),
     SettingField("use_mmap", Widget.SELECT, "Memory-map model files",
                  "On: the model runs from the disk instead of being read into memory first. "
-                 "Automatic: only when it may not fit in the free RAM, with a warning when parts "
-                 "on the CPU then run at disk speed.",
+                 "Automatic: when part of it runs on the CPU, or when it may not fit in RAM. "
+                 "LocaLM warns when that makes it slow.",
                  group="Engine", applies=Applies.NEXT_LOAD,
                  options=["auto", "on", "off"], tier=Tier.CONFIG_WRITE),
     SettingField("kv_cache_type", Widget.SELECT, "KV cache type",
