@@ -27,13 +27,12 @@ import contextlib
 import hashlib
 import json
 import math
-import re
 import threading
 import time
 from pathlib import Path
 from typing import Callable, Optional
 
-from localm.jsonl import split_jsonl
+from localm.jsonl import UNDECODED_BYTE, read_lines, split_jsonl
 from localm.rag import BM25
 from localm.rag.collection_lock import CollectionLockedError
 from localm.rag.bm25 import tokenize as _tokenize
@@ -128,8 +127,6 @@ FORMAT_VERSION = 1
 # ---- bounds (DoS / poisoning / bloat) ------------------------------------- #
 MAX_TEXT_LEN = 500          # per-record text cap (truncate on store)
 
-# A byte that was not UTF-8, as decoded with surrogateescape.
-_UNDECODED_BYTE = re.compile("[\udc80-\udcff]")
 N_MAX = 256                 # records per namespace; prune evicts the weakest
 K_CAP = 32                  # hard ceiling on a recall k
 
@@ -593,7 +590,7 @@ class MemoryStore:
                 line = line.strip()
                 if not line:
                     continue
-                if _UNDECODED_BYTE.search(line):
+                if UNDECODED_BYTE.search(line):
                     self._carried.append(line)
                     continue
                 try:
@@ -1321,14 +1318,8 @@ class MemoryStore:
             return self.delete(mem_id)
 
     def _forgotten_lines(self) -> list[str]:
-        """The archive's non-empty lines, oldest first, [] without a file. Bytes that
-        are not valid UTF-8 are kept as surrogates ("surrogateescape"). Raises
-        OSError when the file cannot be read."""
-        ff = self._forgotten_file()
-        if not ff.is_file():
-            return []
-        text = ff.read_text(encoding="utf-8", errors="surrogateescape")
-        return [ln for ln in split_jsonl(text) if ln.strip()]
+        """The archive's non-empty lines, oldest first (``jsonl.read_lines``)."""
+        return read_lines(self._forgotten_file())
 
     @staticmethod
     def _forgotten_key(line: str) -> Optional[tuple]:

@@ -996,7 +996,8 @@ Lessons from earlier sessions. Each option does its work and exits:
 | `--consolidate-episodes` | Lets the model merge related ones. Needs a model. The originals can be restored. |
 | `--forget-episodes` | Deletes all of them for good |
 
-Exit codes: 0 finished, 1 not finished, 2 wrong options, or with `--ci` could not start, 3 tests fail.
+Exit codes: 0 finished, 1 not finished, 2 wrong options, or with `--ci` could not start, 3 tests fail. The options for lessons end
+with 1 when there is no lesson with that ID, and with 3 when the files for lessons could not be read or written.
 
 ### localm coder jobs
 
