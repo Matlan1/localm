@@ -339,7 +339,7 @@ def test_json_stdout_is_exactly_one_parseable_document(proj, scripted):
                   "--output-format", "json", "say hi")
     assert res.exit_code == 0, res.output + res.stderr
     doc = json.loads(res.stdout)
-    assert set(doc) == {"success", "response", "turns", "total_tokens", "denied"}
+    assert set(doc) == {"success", "end", "response", "turns", "total_tokens", "denied"}
     assert doc["response"].startswith("Nothing to do.")
 
 
