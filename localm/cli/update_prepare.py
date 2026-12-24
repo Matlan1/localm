@@ -44,7 +44,7 @@ def prepare(root: Path, update_id: str, uv: str, *, say: Say) -> int:
 
 
 def _prepare(root: Path, update_id: str, uv: str, say: Say) -> dict:
-    from localm import updater, updater_components as uc, updater_runtime as ur
+    from localm import updater, updater_components as uc
     from localm.update_mechanism import steps_update
     tree = Path(__file__).resolve().parents[2]
     out: dict = {"format": steps_update.FORMAT, "torch": [], "uv": None, "parts": [], "kept": [], "notes": []}
