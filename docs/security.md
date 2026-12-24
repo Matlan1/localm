@@ -239,7 +239,11 @@ localm process's own permissions rather than a sandbox:
   indexing mode switched to `blacklist` it is allowed everywhere except the
   folders you deny), and in both modes always refuses
   credential folders (`~/.ssh`, ...) wherever they appear, so an API client
-  cannot index-and-read arbitrary system files. The localm data directory is
+  cannot index-and-read arbitrary system files. A file that looks like a key, a
+  password file or a certificate (`.env`, `id_rsa`, `*.pem`, `passwords.txt`; the
+  full list is in [rag.md](rag.md#files-that-look-like-keys-passwords-or-certificates))
+  is indexed only for the owner: any other key is refused one it names, and folders
+  and archives (`.zip`, `.tar`) are indexed for it without them. The localm data directory is
   NOT specially excluded from that confinement - if it falls within an allowed
   folder, its contents are indexable like any other file, on the reasoning that
   the owner already has direct filesystem access to their own data; this is a
@@ -248,8 +252,8 @@ localm process's own permissions rather than a sandbox:
   their own files) but it refuses the same credential folders, UNC and device paths,
   and mapped network drives when that setting is off.
   A `rag`-scoped key can read back, through a query, every document in every
-  collection on this server (ones indexed from the terminal and ones other
-  clients uploaded included) unless the key is confined with `rag_roots`, so
+  collection on this server (ones indexed from the terminal, key files the owner
+  added and ones other clients uploaded included) unless the key is confined with `rag_roots`, so
   issue one only to clients you trust. A key can also be confined to a
   specific folder allowlist at mint time (`rag_roots`) instead of that default
   reach - which REPLACES it rather than narrowing it, so it can point at a folder

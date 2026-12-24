@@ -106,9 +106,9 @@ Indexing through the GUI or the HTTP API is confined by a folder policy
 working directory, and any folders you add to it; **blacklist** mode allows
 everywhere except the folders you deny. In both modes well-known credential
 folders (`.ssh`, `.aws`, `.gnupg`, ...) are always refused, wherever they
-appear in the path, and UNC and device paths are always refused. Through the
-GUI and the API, key and credential files (private keys, certificates,
-keystores, `.env` files, `.netrc` and the like) are refused too. A Windows
+appear in the path, and UNC and device paths are always refused. Files that look
+like keys, passwords or certificates have
+[a rule of their own](#files-that-look-like-keys-passwords-or-certificates). A Windows
 drive mapped to a network share (`net use Z:
 \\host\share`) is treated as an ordinary local folder unless you turn off
 **Settings > Security > Allow network drives as filesystem locations**.
@@ -124,12 +124,58 @@ refuses the well-known credential folders (and skips any file under one when it
 walks a folder), UNC and device paths, and mapped network drives when **Allow
 network drives as filesystem locations** is off.
 
+### Files that look like keys, passwords or certificates
+
+Such a file goes into a collection when you choose it, not because it lies in a
+folder you added. Adding a folder leaves it out and lists it by name; you then
+add all of them, some or none. Once in, it is kept up to date by a re-sync like
+any other document. One that turns up later is listed, never added by itself,
+also in a folder you added with all its key files.
+
+- **Terminal:** `localm rag add` prints the names. `--key-files` adds them all;
+  a file you name is added without it. `localm rag docs NAME --left-out` prints
+  the list again, with everything else that was left out and why.
+- **API:** the owner's `GET /api/rag/collections/{name}` carries `left_out`, and
+  `key_files` of `.../add` takes all of them or entries from that list.
+
+Archives (`.zip`, `.tar` and the like) follow the same rule: naming an archive
+does not name the key files inside it. They are listed with the archive, and
+adding them reads the archive again. localm does not keep an uploaded archive, so
+its key files are added by uploading it again with `key_files`.
+
+Only the owner can add such files. Any other API key is refused one it names, and
+never gets one out of a folder or an archive; an archive you added key files from
+is left as it is by other keys. What another key uploads itself goes in whole.
+
+What counts, by name (a `.gz`, `.bz2` or `.xz` at the end does not matter):
+
+- `.env`, `.env.*`, `*.env` and `*.env.*`, but not `.env.example`,
+  `.env.template`, `.env.sample`, `.env.dist` or a name such as `example.env`
+- SSH keys: `id_rsa`, `id_dsa`, `id_ecdsa`, `id_ed25519` and names that begin with
+  one of them (`id_rsa_work`), but not `*.pub`
+- the endings `.pem`, `.key`, `.crt`, `.cer`, `.der`, `.p7b`, `.p7c`, `.p8`,
+  `.p12`, `.pfx`, `.pk8`, `.pkcs12`, `.ppk`, `.pvk`, `.jks`, `.jceks`, `.bks`,
+  `.keystore`, `.truststore`, `.gpg`, `.kdb`, `.kdbx`, `.ovpn`, `.token`,
+  `.tfstate` and `.tfvars`; `.asc` when the file is a PGP file and not AsciiDoc
+- `.netrc`, `.pgpass`, `.htpasswd`, `.git-credentials`, `.npmrc`, `.pypirc`,
+  `.dockercfg`, `.s3cfg`, `.boto`, `.envrc`, `auth.json`, `client_secret*.json`,
+  `service-account*.json`
+- a file called nothing but `password`, `passwords`, `passwd`, `secret`,
+  `secrets`, `credential`, `credentials` or `kubeconfig`, or in German, Spanish
+  or French `Passwort`, `Passwörter`, `Kennwort`, `Kennwörter`, `Zugangsdaten`,
+  `contraseña`, `contraseñas`, `credenciales`, `mot de passe`, `mots de passe`,
+  `identifiants`, without an ending or as `.txt`, `.csv`, `.json`, `.yaml`,
+  `.yml`, `.toml`, `.ini`, `.cfg`, `.conf` or `.xml`. `secrets.md` is a document.
+
+Only the name decides: a password inside `notes.txt` is not recognised. What a
+collection already holds stays in it.
+
 ### Per-key folder scoping
 
 A named API key's RAG reach can be set to a specific set of folders of its
 own. Those folders replace the global policy above for that key (its allowed
 and denied lists do not apply to it); the always-refused credential folders
-and files still are. Mint one with:
+and key files still are. Mint one with:
 
 ```bash
 localm key create dashboard --scope rag --rag-root D:\docs\manuals --rag-root D:\docs\public
