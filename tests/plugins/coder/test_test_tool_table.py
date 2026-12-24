@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""The tables of test tools and linters (``test_tools.py`` and ``linters.py`` in
+"""The tables of test tools and linters (``testtools.py`` and ``linters.py`` in
 ``localm/plugins/coder/languages``) are complete, and the coder gives the answers
 written down in ``tests/fixtures/coder_test_tool_answers.json``.
 

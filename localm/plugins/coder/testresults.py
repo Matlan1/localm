@@ -36,7 +36,7 @@ _TYPED = re.compile(
 
 
 def test_program(command: Union[list, tuple, str, None]) -> Optional[str]:
-    """The test tool (``TestTool.called`` in ``languages/test_tools.py``: ``go``,
+    """The test tool (``TestTool.called`` in ``languages/testtools.py``: ``go``,
     ``maven``, ``ctest``, ``js`` for npm and yarn ...) whose tests *command*, an
     argument list or a typed command line, runs; None for any other command. Of
     a line joined with ``&&`` the last part counts."""

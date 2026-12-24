@@ -3,7 +3,7 @@
 
 The coder reads a language's endings, project files, version program, grammar,
 declaration patterns and folders from its entry, and what it knows about the
-programs that test and check code from ``test_tools.py`` and ``linters.py``. The
+programs that test and check code from ``testtools.py`` and ``linters.py``. The
 package imports nothing else from localm.
 """
 
@@ -12,7 +12,7 @@ from __future__ import annotations
 from . import c_family, dotnet, go, javascript, jvm, partly, python, rust
 from .linters import LINTERS
 from .spec import USES, Language, Lexer, Linter, TestTool
-from .test_tools import STARTED, TYPED
+from .testtools import STARTED, TYPED
 
 __all__ = ["ALL", "KNOWN", "LINTERS", "STARTED", "TEST_TOOLS", "USES", "Language", "Lexer",
            "Linter", "TestTool", "aliases", "build_files", "by_ending",
