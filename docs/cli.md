@@ -1122,7 +1122,8 @@ localm key list
 
 - Privileged scopes (`admin`, `keys:admin`, `plugins:admin`, `config:write`, `coder:full`) are refused by `key create` unless you add
   `--allow-privileged`. They give control over LocaLM.
-- After you remove the last key, LocaLM is open again to every program on this computer. This always asks, and needs a terminal.
+- After you remove the last key, LocaLM is open again to every program on this computer. A server open to the network then
+  refuses every request until you set a key. Removing the last key always asks, and needs a terminal.
 - The variable `LOCALM_API_KEY` wins over the saved owner key.
 
 ### localm tls

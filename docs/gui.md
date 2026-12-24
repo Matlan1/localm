@@ -173,7 +173,7 @@ on first use.
 - **Enhance prompt** lets the loaded chat model write a longer prompt from your short one.
 - **Advanced** holds size, seed, steps and similar values. Blank means the default of the model.
 - **History** keeps the results. Click one to download it, move it, or fill the form with its settings again. In privacy mode,
-  results are removed when LocaLM stops, so download what you want to keep.
+  new results are listed separately and removed when LocaLM stops, so download or move what you want to keep.
 - The chat model is unloaded when the memory is needed, and loaded again afterwards. Turn off **reload chat model after
   generation** when you make many in a row.
 

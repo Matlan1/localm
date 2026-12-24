@@ -1,7 +1,7 @@
 # LocaLM
 
-Run AI models on your own computer. LocaLM downloads open models and runs them on your graphics card or processor. You use it in
-your browser, in a terminal, or from other programs through an OpenAI, Anthropic or Ollama compatible API.
+LocaLM is a program that downloads AI models and runs them on your computer. You use it in the browser or in a terminal. Other
+programs can use the models through an OpenAI, Anthropic or Ollama compatible API, or through MCP.
 
 - Chat with files and pictures
 - A coding agent that edits files and runs your tests

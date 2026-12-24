@@ -1,250 +1,234 @@
-# FLUX Image Generation with localm
+# Use your own ComfyUI
 
-Images generate out of the box with the built-in native backend (see
-[native-image.md](native-image.md)). This guide covers the other backend, where
-localm generates images through a local ComfyUI instance running a FLUX
-GGUF workflow. With ComfyUI on this machine (the default
-`http://127.0.0.1:8188`), everything runs on your own GPU and nothing leaves
-it. If you point `comfy_api_url` at another host, every request goes there
-over plain HTTP: the prompt, the negative prompt and any input image.
-localm drives ComfyUI over HTTP (VRAM handoff, model loading, and output
-retrieval are automatic); you do not need to learn the ComfyUI UI, just ask
-for images through localm's chat, CLI, or MCP interface. This guide covers the
-setup for a 16 GB VRAM card and how localm drives it.
+localm can make images, music and videos through a ComfyUI that you already have. You keep your ComfyUI, its models and its
+workflows, and use them from localm's pages, terminal and chat.
 
-> This guide is for pointing localm at **your own** ComfyUI. localm can also
-> install and run its **own** managed ComfyUI for you (opt-in), which sets the
-> models up automatically and pins a known-good version; see
-> [managed-comfyui.md](managed-comfyui.md). The model and workflow notes below
-> apply to both.
+You do not need this page to get started: [images](native-image.md), [videos](video.md) and [music](native-music.md) also work without
+ComfyUI. If you want ComfyUI but do not have one, let localm [install its own](managed-comfyui.md).
 
-## ComfyUI setup
+If you do not see a setting named here, choose **Advanced** at the top of the Settings page.
 
-### 1. Install ComfyUI
+## Connect it
 
-Clone the ComfyUI repository, give it its own virtual environment, and install
-the PyTorch build for your GPU into that environment first: ComfyUI's
-`requirements.txt` lists `torch` unpinned, so it does not choose a GPU build for
-you. [gpu-setup.md](gpu-setup.md#huggingface-transformers-pytorch) names the
-wheel index per vendor (its commands target localm's own `.venv`; use the index
-with ComfyUI's `venv` here):
+1. Install the plugin for what you want to make:
+
+   ```bash
+   localm plugin install image      # or music, or video
+   ```
+
+2. Tell localm where your ComfyUI folder is, so it can start ComfyUI when it is needed:
+
+   ```bash
+   localm config comfy_workdir "PATH/TO/ComfyUI"
+   ```
+
+3. Make an image:
+
+   ```bash
+   localm image "a red fox in snow, photographic" -o fox.png
+   ```
+
+If ComfyUI is already running at `http://127.0.0.1:8188`, step 2 is not needed. On the page, you set the folder in Settings > Media,
+separately for images, music and video.
+
+If you also installed localm's own ComfyUI, switch back to yours with `localm config comfy_target user`.
+
+### How localm starts ComfyUI
+
+In the ComfyUI folder, localm looks for a start script: `launch-comfyui`, `comfyui`, `run_nvidia_gpu`, `run_amd_gpu`, `run_cpu` or
+`run`, ending in `.bat` on Windows and `.sh` elsewhere. If there is none, it runs `main.py` with the folder's own `venv` or `.venv`.
+
+To use another command, give the full command line. A path to `main.py` alone does not work:
 
 ```bash
-git clone https://github.com/comfyanonymous/ComfyUI
-cd ComfyUI
-python3 -m venv venv                  # Windows: python -m venv venv
-venv/bin/pip install torch torchvision --index-url <your GPU's wheel index>   # Windows: venv\Scripts\pip
-venv/bin/pip install -r requirements.txt
+localm config comfy_launch_cmd "/path/to/ComfyUI/venv/bin/python /path/to/ComfyUI/main.py"
 ```
 
-On Debian and Ubuntu the system Python has no `venv` support until you install
-it (`sudo apt install python3-venv`); without it the third line stops with an
-`ensurepip is not available` error and creates no `venv/bin/pip`.
+```powershell
+localm config comfy_launch_cmd "D:\path\to\launch-comfyui.bat"
+```
 
-Or use a launcher like Stability Matrix (https://lykos.ai/) which automates
-this and manages plugins.
+A ComfyUI that localm started keeps running for the next job. `localm comfy stop` ends it. localm never ends a ComfyUI that you started
+yourself.
 
-### 2. Install the ComfyUI-GGUF extension
-
-Add support for GGUF quantized models (FLUX with lower VRAM overhead) by
-installing the ComfyUI-GGUF extension. From the `ComfyUI` folder:
+### ComfyUI on another address
 
 ```bash
+localm config comfy_api_url http://127.0.0.1:8190
+```
+
+localm uses the address set for the image, music or video plugin, then `comfy_api_url`, then the `FLUX_API_URL` environment variable,
+then `http://127.0.0.1:8188`.
+
+Warning: if ComfyUI runs on another computer, your prompts and input pictures are sent there. With an `http://` address they are not
+encrypted.
+
+## Install ComfyUI
+
+Skip this if you have one. [Stability Matrix](https://lykos.ai/) can install and update it for you.
+
+By hand, start with these commands. On Debian and Ubuntu, install the package `python3-venv` first.
+
+```bash
+git clone https://github.com/Comfy-Org/ComfyUI
+cd ComfyUI
+python3 -m venv venv
+```
+
+Install PyTorch for your graphics card before anything else, or you may get a version that does not use the card. Pick one line. On a
+Mac, skip this step.
+
+```bash
+# NVIDIA up to the RTX 40 series
+venv/bin/pip install torch torchvision --index-url https://download.pytorch.org/whl/cu126
+
+# NVIDIA RTX 50 series
+venv/bin/pip install torch torchvision --index-url https://download.pytorch.org/whl/cu130
+
+# Intel Arc and other recent Intel graphics
+venv/bin/pip install torch torchvision --index-url https://download.pytorch.org/whl/xpu
+
+# AMD on Linux
+venv/bin/pip install torch torchvision --index-url https://download.pytorch.org/whl/rocm7.2
+```
+
+For AMD on Windows, the packages depend on the card. It is easier to let localm [install ComfyUI](managed-comfyui.md), which picks them.
+By hand, take the command with `LIBRARIES` and `INDEX` from [graphics cards](gpu-setup.md#huggingface-transformers-pytorch), start it
+with `venv\Scripts\pip install`, and leave out `-p .venv` and everything after `INDEX`.
+
+Then install the rest:
+
+```bash
+venv/bin/pip install -r requirements.txt
 git clone https://github.com/city96/ComfyUI-GGUF custom_nodes/ComfyUI-GGUF
 venv/bin/pip install -r custom_nodes/ComfyUI-GGUF/requirements.txt
 ```
 
-### 3. Download model files
+On Windows, use `python` instead of `python3` and `venv\Scripts\pip` instead of `venv/bin/pip`.
 
-These are the exact files the committed example workflow loads, so a fresh
-download matches it on the first run (roughly 18 GB in total):
+ComfyUI-GGUF is an add-on that reads GGUF models. localm's image workflow needs it.
 
-| Component | File | ComfyUI folder |
-| :--- | :--- | :--- |
-| UNET | `flux1-dev-Q8_0.gguf` (or Q6_K) | `models/unet/` |
-| Text encoders | `clip_l.safetensors` + `t5xxl_fp8_e4m3fn.safetensors` | `models/clip/` |
-| VAE | `ae.safetensors` | `models/vae/` |
+### Models for images
 
-You do not have to fetch these by hand: if any of them are missing when you
-generate an image, localm's GUI offers to download it for you (showing the
-exact source and size first) and places it in the right folder automatically.
+localm's image workflow uses FLUX.1 dev. The files take 18 GB:
 
-### 4. Start ComfyUI
+| File | Folder in ComfyUI |
+|---|---|
+| `flux1-dev-Q8_0.gguf` | `models/unet` |
+| `clip_l.safetensors` | `models/clip` |
+| `t5xxl_fp8_e4m3fn.safetensors` | `models/clip` |
+| `ae.safetensors` | `models/vae` |
 
-Launch ComfyUI on its default port 8188:
+You can leave them out. When you press **Generate**, the page offers to download missing files into the right folder.
+[Videos](video.md) and [music](native-music.md) list their own files.
 
-#### Windows (batch launcher)
+## Use your own workflow
 
-If you installed via Stability Matrix or a batch launcher, run:
+localm brings one workflow each for images, music and videos. To use another:
 
-```bash
-launch-comfyui.bat
-```
+1. In ComfyUI, save the workflow in the API format.
+2. On the Images, Music or Video page, in the **Workflow** card, choose the file and press **Upload + use**.
 
-Or from the ComfyUI directory:
+Or in a terminal, with `image`, `music` or `video`:
 
 ```bash
-venv\Scripts\python main.py
+localm comfy workflow add image my_flux.json --use    # store it and use it
+localm comfy workflow list image                      # which ones there are, and which is used
+localm comfy workflow use image --clear               # back to the one localm brings
 ```
 
-#### Linux / macOS
+The choice also applies to `localm image`, `localm music`, `localm video` and the chat.
 
-From the ComfyUI directory:
+The workflow needs a sampler node. From there localm finds the prompt, seed, steps, CFG and size by itself, however the nodes are
+numbered.
+
+### Other inputs of a workflow
+
+If a workflow takes more pictures, sounds or videos, the page lists them under **Workflow inputs**. **Add field** shows any other
+setting of the workflow, such as a shift or a frame count. In a terminal, use `--input` for files and `--set` for settings:
 
 ```bash
-venv/bin/python main.py
+localm video "a dancer" --input "Pose ref=pose.png" --set 6.shift=8 -o dancer.mp4
 ```
 
-On either system it prints `Starting server` and then
-`To see the GUI go to: http://127.0.0.1:8188`. localm does not read this
-printed URL; make sure it matches what localm expects (`FLUX_API_URL`, or the
-`comfy_api_url` config key, below).
+`Pose ref` is the title of the node that loads the file. `6.shift` is the field `shift` of node 6. Both options can be repeated.
 
-### 5. Configure localm (optional: for auto-launch)
+### Choose the model files
 
-If you want localm to automatically start ComfyUI when you request an image,
-point it at the ComfyUI folder:
+Under **Models**, the Workflow card has a list for each model file that the workflow loads. It also says when a file is not installed in
+ComfyUI. This needs a running ComfyUI. **Launch ComfyUI** on the same card starts it.
 
-```bash
-localm config comfy_workdir "D:\path\to\ComfyUI"
-```
+## Settings
 
-localm then runs the first launcher script it finds there (`launch-comfyui`,
-`comfyui`, `run_nvidia_gpu`, `run_amd_gpu`, `run_cpu` or `run`, as `.bat` on
-Windows and `.sh` elsewhere) or, failing that, `main.py` with the folder's own
-`venv/` or `.venv/` interpreter. To name the command yourself, set
-`comfy_launch_cmd` to a full command line, which localm splits into arguments
-and starts directly:
+`localm config KEY VALUE` sets a value for images, music and video together. To set one for a single plugin, for example another folder
+for music, run `localm plugin config music workdir PATH`.
 
-```bash
-localm config comfy_launch_cmd "D:\path\to\launch-comfyui.bat"      # Windows
-localm config comfy_launch_cmd "/path/to/ComfyUI/venv/bin/python /path/to/ComfyUI/main.py"   # Linux/macOS
-```
+In Settings > Media, you set these for images, music and video separately. An empty field uses the shared value. Only **ComfyUI to use**,
+the launch timeout, **Suppress ComfyUI's web page on launch** and **Split media across GPUs** apply to all three there.
 
-A bare path to `main.py` is not a launch command: it is executed as a program
-rather than run by Python, so it will not start. If a launcher
-script expects to run from its own folder (common for batch scripts) and
-`comfy_workdir` is not set, localm runs it from the script's folder.
+| Setting | Key | Default |
+|---|---|---|
+| ComfyUI to use | `comfy_target` | `own`: localm's own, once it is installed. `user`: always yours. |
+| ComfyUI folder | `comfy_workdir` | - |
+| ComfyUI launch command | `comfy_launch_cmd` | Found in the folder |
+| ComfyUI API URL | `comfy_api_url` | `http://127.0.0.1:8188` |
+| ComfyUI launch timeout (s) | `comfy_launch_timeout` | 300 |
+| Suppress ComfyUI's web page on launch | `comfy_disable_auto_launch` | Off |
+| Remove ComfyUI's copy after generating | `comfy_delete_outputs` | Off. Always on in privacy mode. |
+| ComfyUI output folder | `comfy_output_dir` | `output` in the ComfyUI folder |
+| Fast GGUF dequant (fp16) | `comfy_fast_dequant` | On. Speeds up GGUF models of the FLUX type. |
+| Model weight dtype, for music and video | `comfy_float_type` | The workflow's own. The `fp8` choices need less memory. No effect on GGUF models. |
+| Split media across GPUs (experimental) | `comfy_gpu_placement` | Off. Puts text encoder and VAE on a second card. |
 
-localm resolves ComfyUI's URL for a generation in this order: the plugin's own
-ComfyUI API URL, then the `comfy_api_url` config key, then the `FLUX_API_URL`
-environment variable, then the default `http://127.0.0.1:8188`. With a
-localm-managed ComfyUI active, the first two are not used and it takes the place
-of the default. If ComfyUI is not on the default port, set one of these to match.
+The folder, command and address are not used while localm's own ComfyUI is installed and in use. The environment variable
+`FLUX_API_URL` still is: if it is set, localm uses that address in place of its own ComfyUI.
 
-To have localm clean up ComfyUI's duplicate output copy after each
-generation, set `comfy_delete_outputs` to `true`. localm's own ComfyUI needs
-nothing more. For your own ComfyUI, if its output folder is not the `output`
-folder inside the ComfyUI folder you configured, also set the
-`comfy_output_dir` config key (or `COMFY_OUTPUT_DIR` env var) to point at it.
-A file is deleted only when its content is what the generation produced;
-otherwise a warning says a copy may remain. In privacy mode a copy that cannot be
-removed fails the generation instead: the result is withheld ("Output withheld")
-and localm keeps no file of it. With this on, and in privacy mode, the
-input image of an img2img job is also removed from ComfyUI's input folder, whether
-the job succeeds, fails or is cancelled; if it cannot be, the job's message says so.
+## Copies that ComfyUI keeps
 
-## Performance notes
+ComfyUI saves its own copy of everything it makes. Normally localm leaves that copy alone.
 
-Quantized FLUX dev (Q8_0) generates in roughly 30 to 60 seconds on a 16 GB
-NVIDIA card with CUDA. Performance varies by hardware:
+In privacy mode, or with **Remove ComfyUI's copy after generating** on, localm removes it, along with the input picture. For this it must
+know the output folder. If yours is not `output` inside the ComfyUI folder, set `comfy_output_dir`.
 
-- **NVIDIA (CUDA):** 30-60 seconds (Q8_0)
-- **AMD (ROCm):** 60-120 seconds (cold start compiles GPU kernels; subsequent runs faster)
-- **Vulkan (universal):** varies by GPU model
-- **CPU (no GPU):** impractically slow - this workflow is not a realistic target on CPU alone; use a GPU
+If a copy cannot be removed in privacy mode, the job fails with "Output withheld" and localm keeps no file. See [privacy](privacy.md).
 
-These numbers are typical, not guaranteed. For AMD hardware, see the ROCm/HIP
-setup notes in [gpu-setup.md](gpu-setup.md).
+## Image options with ComfyUI
 
-## How localm drives it
+The options of [`localm image`](native-image.md) work here too, with these differences for the workflow localm brings:
 
-All frontends share the same pipeline:
+- **CFG** only counts together with a negative prompt. Its default is then 3.5.
+- **Guidance** always counts. Its default is 3.5.
+- **LoRA** takes the file name of one LoRA in ComfyUI's `loras` folder.
+- An input image sets the size of the result. `--size` together with `--image` is refused.
+- Steps, clip skip, sampler, scheduler, batch count, hires fix, masks, reference images, ControlNet, embeddings and **Upscale** are not
+  available. Set such things in the workflow.
 
-- `localm image "<prompt>"` - a core CLI command, always available (see
-  `localm image --help` for img2img, negative prompt, LoRA, and seed flags).
-- The `image` plugin: its Images page in the GUI (`localm gui`) and the
-  image-generation chat slash command - appears once the plugin is installed
-  and enabled.
-- The `coder` plugin's `generate_image` tool, invoked when you ask the agent
-  for an image (plugin-gated).
-- The `mcp` plugin's `generate_image` tool (`localm mcp`) (plugin-gated).
+## Use it from a program
 
-Features handled for you:
+`POST /api/imagine`, `POST /api/music` and `POST /api/video` take these fields for ComfyUI:
 
-- **VRAM handover**: before generation, localm unloads the LLM so FLUX gets
-  the full VRAM budget, then reloads it after ComfyUI releases its models.
-  The `localm image` CLI does this only when the `LOCALM_URL` environment
-  variable holds a running localm server, as its address
-  (`http://127.0.0.1:8642`) or its API base (`http://127.0.0.1:8642/v1`). It
-  authenticates with an API key the command can read, or, for a server with no
-  API key started from the same data folder, with that server's instance token
-  when `LOCALM_URL` uses the address the server registered. A refused or failed
-  unload prints one line naming the reason (for example `HTTP 403`).
-- **Fail-fast probe**: ComfyUI is probed before the LLM is unloaded, so an
-  unreachable server costs nothing. With `comfy_launch_cmd` set, localm
-  starts ComfyUI itself and waits for it to come up.
-- **Reproducibility**: the seed is applied to every sampler node and
-  reported back; a JSON sidecar with prompt, seed, guidance, and encoder
-  settings is written next to each output image (skipped in privacy mode;
-  the image's own PNG metadata is stripped in every mode, so the sidecar is
-  the only file that records the prompt).
-- **img2img**: pass an input image and a denoise strength; output
-  dimensions match the input.
-- Optional negative prompts, LoRA injection, and encoder overrides are
-  supported as tool parameters.
-- **Guidance controls**: `--guidance` is FLUX's own distilled guidance
-  embedding (applies whether or not you set a negative prompt); `--cfg` is the
-  classifier-free guidance scale, which only takes effect together with
-  `--negative` (the GUI's Images page has both, under Advanced). CLI:
-  `localm image "..." --negative "blurry" --cfg 3.5`.
-- **Abort on Ctrl-C**: interrupting a CLI generation tells ComfyUI to stop the
-  render and free its VRAM instead of leaving it running.
+| Field | Value |
+|---|---|
+| `images` | Up to 8 files: `{"Pose ref": "FILE"}`. The key is the title or number of the loader node, or `start_image` or `end_image`. |
+| `workflow_inputs` | Up to 64 settings: `{"6": {"shift": 8}}`. The first key is the number of the node. |
+| `model_overrides` | Model files: `{"12": {"unet_name": "FILE"}}` |
+| `lora_name` | Images only: the file name of a LoRA in ComfyUI's `loras` folder |
+| `lora_strength_model`, `lora_strength_clip` | Images only: its strengths. Defaults 1 and 0.5. |
 
-## Safety filtering
+- Files must be ones you uploaded or made with localm.
+- If a field sets the same thing as a normal option, such as `steps`, the normal option wins.
+- `GET /api/imagine/comfy-inputs`, `/api/music/comfy-inputs` and `/api/video/comfy-inputs` list what the workflow takes.
 
-The base FLUX weights ship without a safety filter and localm does not add
-one. If you need filtering, implement it at the ComfyUI pipeline level.
+With a key that is not the owner's, `workflow_inputs` takes prompt text and the usual size and sampling settings. Model files, paths
+and on/off switches are refused.
 
-## Custom workflows stay private
+## If it does not work
 
-The committed template, `localm/image_gen/flux_workflow.example.json`, uses
-the vanilla public FLUX stack (`flux1-dev-Q8_0.gguf`, `clip_l`,
-`t5xxl_fp8_e4m3fn`, `ae.safetensors`). To use your own models, encoders, or
-node graph, export your workflow from ComfyUI (Save -> API format) and
-upload it from the GUI's Images page (its Workflows panel - "Upload + use"),
-or from the CLI:
-
-```bash
-localm comfy workflow add image my_flux.json --use   # upload and select it
-localm comfy workflow list image                     # see what is uploaded and active
-localm comfy workflow use image --clear              # back to the built-in default
-```
-
-Either way the file is stored under the localm data folder, never in the repo,
-so which models you actually run never leaves your machine. This selected
-workflow takes precedence over everything below it, and governs `localm image`
-too, not just the GUI.
-
-The older method still works for a from-source checkout: drop the export at
-`localm/image_gen/flux_workflow.json` (it is **gitignored**). localm migrates
-it into the same private, update-surviving location the first time it starts
-and selects it automatically, as long as nothing else is already selected.
-There is no equivalent path inside a `pip install localm` (no reachable
-`localm/image_gen/` folder to write into) - use the Workflow card or the
-`localm comfy workflow` commands above instead.
-
-## Picking models per slot
-
-The Images page shows a **Models** panel for the active workflow: one dropdown
-per model file the workflow uses, labeled by the role it fills alongside the
-raw ComfyUI field name (e.g. "Diffusion model (UNet) (unet_name)"). A slot
-whose file is not installed in ComfyUI is called out, and if you already have
-a model of that kind registered in localm but ComfyUI is not offering it
-(wrong folder, for example), the panel says so and where to move it. With
-ComfyUI unreachable the panel falls back to listing what the workflow needs
-and which of your registered models could fill each slot, instead of going
-blank.
-
-Suggested host stack: Stability Matrix managing ComfyUI - on RDNA2 (RX 6xxx)
-combine it with the ROCm/HIP setup notes in [gpu-setup.md](gpu-setup.md).
+| What you see | What to do |
+|---|---|
+| "ComfyUI is not reachable" | Set `comfy_workdir`, or start ComfyUI yourself and check the address |
+| ComfyUI does not come up in time | The first start can take minutes. Raise `comfy_launch_timeout`. The message shows the last lines of ComfyUI's output. |
+| "ComfyUI accepted the request but returned no prompt_id" | Look at ComfyUI's own window. Usually a model file is missing or ComfyUI is too old for the workflow. |
+| "ComfyUI rejected the workflow" | The message names the node. Usually a model file is missing. |
+| A music job fails with `__func__` in the message | Update ComfyUI, or turn on `comfy_func_shim`, which works around the fault in a ComfyUI that localm starts |
+| A job stops after 30 minutes (images, music) or 60 minutes (video) | That is the limit. Use fewer steps or a shorter clip. |
