@@ -1240,18 +1240,18 @@ def _start_preload(console, engine) -> None:
     threading.Thread(target=_preload, daemon=True, name="preload").start()
 
 
-def _say_unused_card(console, self_host: str, port: int) -> None:
+def _say_unused_card(console, self_host: str, port: int, stopped: threading.Event) -> None:
     """Once ``(self_host, port)`` accepts a connection, say on *console* and in the log
-    that a graphics card of this PC is not used (``card_fit.notice``), from a daemon thread."""
+    that a graphics card of this PC is not used (``card_fit.notice``), from a daemon thread
+    that ends when the server is *stopped* before that."""
     import socket
 
     def look() -> None:
-        for _ in range(480):
+        while not stopped.wait(0.25):
             with contextlib.suppress(OSError), socket.create_connection((self_host, port), 0.5):
                 for line in card_fit.notice():
                     console.print(line, style="yellow", markup=False)
                 return
-            time.sleep(0.25)
     threading.Thread(target=look, daemon=True, name="card-fit").start()
 
 
@@ -1693,7 +1693,6 @@ def main(model, host, port, ctx, gpu_layers, no_browser, no_model, pull_spec, de
 
     # Preload.
     _start_preload(console, engine)
-    _say_unused_card(console, plan.self_host, plan.port)
     _url_label, _shown_url = _console_url_line(api_mode, plan.base_url, open_url)
     console.print(f"  [dim]{_url_label}:[/dim] [cyan]{show_url(_shown_url)}[/cyan]",
                   soft_wrap=True)
@@ -1710,6 +1709,7 @@ def main(model, host, port, ctx, gpu_layers, no_browser, no_model, pull_spec, de
 
     # Server start; everything above is released once serving ends.
     server_stopped = threading.Event()
+    _say_unused_card(console, plan.self_host, plan.port, server_stopped)
     release = functools.partial(_release_after_serving, app_face, mdns_advertiser,
                                 server_stopped)
     serve = functools.partial(_serve_then_release, app, plan, api_mode=api_mode,

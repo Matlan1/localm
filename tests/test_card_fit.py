@@ -458,11 +458,27 @@ def test_a_server_says_it_at_every_start_once_it_answers(unused, caplog):
                                                         len(said) == 2 and done.set()))
     with socket.socket() as server:
         server.bind(("127.0.0.1", 0))
-        gui._say_unused_card(console, "127.0.0.1", server.getsockname()[1])
+        gui._say_unused_card(console, "127.0.0.1", server.getsockname()[1], threading.Event())
         assert not done.wait(0.4) and not said
         server.listen()
         assert done.wait(20)
     assert said == LINES and LINES[0] in caplog.text
+
+
+def test_the_look_of_a_server_that_never_came_up_ends(unused, monkeypatch):
+    knocks, stopped = [], threading.Event()
+
+    def refused(*a):
+        knocks.append(a)
+        stopped.set()
+        raise ConnectionRefusedError
+    monkeypatch.setattr(socket, "create_connection", refused)
+    before = set(threading.enumerate())
+    gui._say_unused_card(None, "127.0.0.1", 1, stopped)
+    for thread in set(threading.enumerate()) - before:
+        thread.join(20)
+        assert not thread.is_alive()
+    assert len(knocks) == 1
 
 
 def test_doctor_names_the_reason_and_the_command(unused, capsys):
