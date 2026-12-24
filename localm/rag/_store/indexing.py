@@ -428,9 +428,10 @@ class _CollectionIndexing(_CollectionLeftOut):
         files = self._expand(paths, policy, not_indexed, keys)
         n_unread = len(not_indexed)
         before = self._left_out_state()
+        meta_dirty = keys.mark_documents()
         if not files:
             told = keys.tell([])
-            if roots_changed or self._left_out_state() != before:
+            if roots_changed or meta_dirty or self._left_out_state() != before:
                 self._save_meta()   # metadata only: this add indexed nothing
             return {"added": 0, "updated": 0, "skipped": 0, "failed": [],
                     "not_indexed": not_indexed, "truncated": [],
@@ -438,7 +439,6 @@ class _CollectionIndexing(_CollectionLeftOut):
                     "key_files_kept_for_owner": 0, **told}
 
         added = updated = skipped = 0
-        meta_dirty = False
         failed: list = []
         truncated: list = []
         prepared = prepared or {}
@@ -508,8 +508,6 @@ class _CollectionIndexing(_CollectionLeftOut):
             only = (keys.wanted_from_unchanged(key, f.name, digest, f.read_bytes)
                     if same else None)
             if same and only is None:
-                if keys.is_key_document(key) and not known.get(_KEY_FILE):
-                    known[_KEY_FILE] = meta_dirty = True
                 if known.pop("missing", None) is not None:
                     known.pop("missing_since", None)
                     meta_dirty = True

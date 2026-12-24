@@ -134,6 +134,15 @@ class KeyRun:
                   if root not in self.keys))
         return source in self._key_paths
 
+    def mark_documents(self) -> bool:
+        """Mark the documents of the collection that ``is_key_document`` names; whether
+        one was not marked yet."""
+        new = [entry for source, entry in self._block("docs").items()
+               if self.is_key_document(source) and not entry.get(_KEY_FILE)]
+        for entry in new:
+            entry[_KEY_FILE] = True
+        return bool(new)
+
     def is_kept_for_owner(self, source: str, name: str) -> bool:
         """Whether this run leaves the document *source* as it is because it is a key
         file or an archive holding some, and the run is not the owner's."""
@@ -176,13 +185,15 @@ class KeyRun:
             "hash": digest, "in": sorted(choice.taken & got), "left": left,
             "no_text": dict.fromkeys(sorted(choice.taken - got),
                                      NO_TEXT_IN_ARCHIVE_REASON),
-            "new": self._untold(set(left), before, "left")}
+            **self._untold(set(left), before, "left")}
 
     @staticmethod
-    def _untold(left: set, before: dict, name: str) -> list:
-        """The key files *left* out of a folder or archive that the owner was not told
-        of: not in the list *name* of its record *before*, or in its ``"new"``."""
-        return sorted((left - set(before.get(name) or ())) | (left & set(before.get("new") or ())))
+    def _untold(left: set, before: dict, name: str) -> dict:
+        """``{"new": names}``, the key files *left* out of a folder or archive that the
+        owner was not told of: not in the list *name* of its record *before*, or in its
+        ``"new"``. Empty when there are none."""
+        new = (left - set(before.get(name) or ())) | (left & set(before.get("new") or ()))
+        return {"new": sorted(new)} if new else {}
 
     def wanted_from_unchanged(self, source: str, name: str, digest: str,
                               read: Callable[[], bytes]) -> Optional[ArchiveKeys]:
@@ -269,7 +280,7 @@ class KeyRun:
             self._meta.setdefault(_LEFT_OUT, {})[root] = {
                 "keys": sorted(keys), "unread": _groups(own(self.unread.get(root, []))),
                 "read": _groups(own(read)),
-                "new": self._untold(set(keys) & out, before, "keys")}
+                **self._untold(set(keys) & out, before, "keys")}
         if not self.owner:
             return {}
         told = [self._block(_LEFT_OUT)[r] for r in self.keys] + [

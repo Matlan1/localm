@@ -217,7 +217,7 @@ class TestFolder:
         coll.resync()
         assert ".env" not in _left(coll)
 
-    def test_a_run_that_changes_nothing_keeps_the_search_cache(self, coll, docs):
+    def test_a_run_that_changes_nothing_keeps_the_search_cache(self, coll, docs, owner, other):
         from localm.rag._store.cache import _get_cached_collection_data
         coll.add_paths([docs])
         Collection("kb", base=coll.dir.parent).query("made")
@@ -225,6 +225,9 @@ class TestFolder:
         coll.add_paths([docs])
         coll.resync()
         assert before is not None and _get_cached_collection_data(coll.dir) is before
+        for policy in (other, owner, other, owner):
+            coll.resync(policy=policy)
+        assert _get_cached_collection_data(coll.dir) is before
 
 
 @pytest.fixture
@@ -266,6 +269,13 @@ class TestLinks:
         assert _names(c) == {"notes.md"}
         coll.add_paths([docs])
         assert _names(coll) == {"notes.md"} and "dev-config" in _left(coll)
+
+    def test_a_document_a_link_calls_a_key_file_later_is_closed(self, coll, docs, linked, other):
+        """Whoever's run meets the link first."""
+        coll.add_paths([docs / "dev-config"])
+        assert coll.open_view().query("SECRETVAL")
+        coll.add_paths([docs], policy=other)
+        assert coll.query("SECRETVAL") and not coll.open_view().query("SECRETVAL")
 
     @pytest.mark.parametrize("how", ["resync", "repair"])
     def test_another_keys_run_leaves_it_as_it_is(self, coll, docs, linked, other, how):
