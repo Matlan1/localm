@@ -1667,10 +1667,10 @@ def main(model, host, port, ctx, gpu_layers, no_browser, no_model, pull_spec, de
     """Open the localm web GUI - chat and the coder agent in your browser.
 
     \b
-    MODEL is optional; defaults to the first registered model. With no model
-    registered at all (or with --no-model), the GUI still opens so you can add
-    or switch models from the Models page (or pass --pull SPEC to start a
-    download immediately):
+    MODEL is optional; defaults to the model set in Settings (Model at start),
+    else the first registered one. With no model registered at all (or with
+    --no-model), the GUI still opens so you can add or switch models from the
+    Models page (or pass --pull SPEC to start a download immediately):
       localm gui
       localm gui gemma4-4b
       localm gui --no-model

@@ -81,7 +81,7 @@ localm run D:\hf-models\gemma-3-4b-it
 ### GUI
 
 ```bash
-localm gui                       # picks the first registered model, opens browser (or the app window with the desktop extra, see native-app.md)
+localm gui                       # the model set to load at the start, else the first registered one; opens browser (or the app window with the desktop extra, see native-app.md)
 localm gui mymodel               # or name one
 localm gui --no-model            # open model-less, straight to the Models page
 localm gui --no-browser          # start the server, open the URL yourself
@@ -100,6 +100,8 @@ localm gui --mmproj mmproj.gguf --device cuda:0   # projector file, explicit dev
 ```
 
 Chat, the coder agent, model management, and any enabled plugin tabs in one page. The model preloads in the background so the first reply is fast. See [docs/gui.md](gui.md) for details.
+
+Without a MODEL, `gui` and `serve` load the one set in Settings > Model > Model at start (`localm config start_model mymodel`; `:none` starts without a model, an empty value takes the first registered chat model). It follows a rename. When it is gone, the first one is loaded, and the console and the page say so. The start menu shows it, and starting from there without picking another model does the same.
 
 A second `localm gui` for the same project attaches to the server already running instead of starting another (`--new` or `--isolated` start one). A second `localm gui MODEL` whose MODEL is not the one the server holds switches that server to MODEL, the same way `localm run` does; if the server cannot load it, `gui` says why, opens the server as it is and exits 1. `--ctx`, `--gpu-layers`, `--mmproj` and `--device` are not applied to a running server, which loads models with its own settings; `gui` names the ones it did not apply. An attach cannot change the running server's address, transport or session mode, so a second `localm gui` with another `--port` or `--host`, a `--mode` other than the one the server records in, or `--pull`, `--insecure`, `--no-tls`, `--tls-cert`, `--tls-key` or `--qr` exits 1 and lists what it could not apply; drop the option or add `--new`. A second `localm serve` behaves the same way. `gui` and `serve` run in the foreground until Ctrl+C.
 
