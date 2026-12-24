@@ -3207,7 +3207,7 @@ const LIVE_RENDER_MS = 50;
 
 /** After a refusal that names a model the server did not switch to on its
  *  own: a button under the chat that selects offer.suggest and sends the
- *  conversation again, with offer.reason (why the server did not switch) shown
+ *  conversation again, with offer.why (why the server did not switch) shown
  *  beside it when present. Returns the row, or null when there is no chat to
  *  show it in. The row is not saved with the chat; a later re-render or
  *  another send removes it. */
@@ -3230,8 +3230,8 @@ function showMediaOffer(conv, offer) {
     runCompletion(conv);
   };
   row.appendChild(btn);
-  if (offer.reason) {
-    row.appendChild(el("div", "media-offer-why", offer.reason));
+  if (offer.why) {
+    row.appendChild(el("div", "media-offer-why", offer.why));
   }
   box.appendChild(row);
   box.scrollTop = box.scrollHeight;
@@ -3747,7 +3747,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
         : markNotSent(conv, "input_audio");
       saveConversations(conv);
       if (suggest && n) {
-        mediaOffer = { suggest, reason: askReasonText(e.routing) };
+        mediaOffer = { suggest, why: askReasonText(e.routing) };
         toast(t("chat.audio.rejectedSuggest", { model: modelName, suggest }), true);
       } else {
         toast(n
@@ -3792,7 +3792,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
       const n = markRefusedBy(conv, "image_url", modelName);
       saveConversations(conv);
       if (suggest && n) {
-        mediaOffer = { suggest, reason: askReasonText(e.routing) };
+        mediaOffer = { suggest, why: askReasonText(e.routing) };
         toast(t("chat.vision.rejectedSuggest", { model: modelName, suggest }), true);
       } else {
         toast(n
@@ -3817,7 +3817,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
         ? t("chat.input.refusedEarlier", { detail: e.detail || e.message })
         : t("chat.requestFailed", { message: e.message }), true);
       const suggest = !pinnedModel && e.routing && e.routing.suggested;
-      if (suggest) mediaOffer = { suggest, reason: askReasonText(e.routing) };
+      if (suggest) mediaOffer = { suggest, why: askReasonText(e.routing) };
     }
   } finally {
     signal.removeEventListener("abort", forwardAbort);
