@@ -285,6 +285,7 @@ class Schedules:
         self.show = show or self.to_ask.append
         self._made: list[str] = []
         self.set_up: list[str] = []
+        self._may_start = False         # a job set up here may run programs
         self.new_task("")
         self._unsaved: dict = {}
         self._lock = threading.RLock()
@@ -332,6 +333,7 @@ class Schedules:
             if saved is job:
                 self._remove_replaced(job)
             self.set_up.append(task)
+            self._may_start |= programs
         if saved.id in self._made:
             self.show(saved)
         return saved, saved is job
@@ -444,9 +446,12 @@ class Schedules:
         found |= {p for p in mine if _names(self._stopped, p)}
         while more := {p for p in mine - found if any(_names(texts[f], p) for f in found)}:
             found |= more
+        # A name that is an ordinary word counts there only when a job could start the script.
+        said = f"{self._request}\n{jobs}"
+        found = {p for p in found if not _names(said, p) and not (
+            _may_mean(said, p) and (self._may_start or not Path(p).stem.isalpha()))}
         while needed := {p for p in found if any(
-                _may_mean(text, p) for text in (self._request, jobs, *(t for f, t in texts.items()
-                                                                       if f not in found)))}:
+                _may_mean(text, p) for f, text in texts.items() if f not in found)}:
             found -= needed
         return sorted(found)
 
