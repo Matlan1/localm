@@ -541,6 +541,14 @@ export const REMEDIES = {
     { "to": "load.osPackageName", "says": [
       "{package} - on Debian/Ubuntu: sudo apt install {any}",
       "{package} - on Debian/Ubuntu: sudo apt install {any} (or your GPU vendor's Vulkan ICD/driver package)"] },
+    { "to": "load.otherBuild", "says": ["setup-llama installed the {any} runtime instead of {path}", "setup-llama installed {any}, not {path}"] },
+    { "to": "load.notStarted", "says": ["could not run setup-llama", "could not run its update"] },
+    { "to": "load.interrupted", "says": ["the replacement was interrupted"] },
+    { "to": "load.notInstalled", "says": ["{files} not installed at {path}"] },
+    { "to": "load.differs", "says": ["it still differs: updates the {any}", "it still differs"] },
+    { "to": "load.wrongVersion", "says": ["it reports {any}", "the installed uv reports {any}, not {path}"] },
+    { "to": "load.uvNotSwapped", "says": ["could not swap in the new uv"] },
+    { "to": "load.ended", "says": ["{package} exited {count}"] },
     { "to": "load.notTested", "says": ["the load test of the runtime could not be run"] },
     { "to": "load.notForThis", "says": ["runtime loaded but registered no compute backends (\"no backends are loaded\") - this build does not fit this machine"] },
     { "to": "load.noModel", "says": ["the runtime loaded but could not run a model"] },
@@ -549,7 +557,8 @@ export const REMEDIES = {
       "the runtime loaded but registered no GPU device (registered: {any})",
       "it loaded but registered no GPU device (registered: {any})"] },
     { "to": "load.driver", "says": ["the GPU driver libraries may be missing"] },
-    { "to": "load.otherCard", "says": ["the installed {backend} build was made for {any}, and this machine's card needs the one for {path}"] },
+    { "to": "load.otherCard", "says": ["the installed {backend} build was made for {any} cards, and this machine's card needs the one for {path} cards",
+      "the installed {backend} build was made for {any}, and this machine's card needs the one for {path}"] },
     { "to": "load.otherVersion", "says": ["the runtime does not match this build's struct layout"] }
   ],
   "parts": [
@@ -564,7 +573,7 @@ export const REMEDIES = {
     { "to": "parts.otherRecord", "says": ["the venv's install record is localm {any}, but localm {name} is installed"] },
     { "to": "parts.packages", "says": ["the venv does not have the dependencies localm {any} needs"] },
     { "to": "parts.missing", "says": ["{package} missing (wants {any})"] },
-    { "to": "parts.wrong", "says": ["{package} {version} (wants {any})"] },
+    { "to": "parts.wrong", "says": ["{package} {version} (wants the {any} build)", "{package} {version} (wants {any})"] },
     { "to": "parts.more", "says": ["and {count} more"] },
     { "to": "parts.runtimeIs", "says": ["the {backend} runtime is {any}, but localm {name} uses {path}"] },
     { "to": "parts.partIs", "says": ["the {any} is {why}, but localm {name} pins {path}"] },

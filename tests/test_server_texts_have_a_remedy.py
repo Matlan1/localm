@@ -16,6 +16,7 @@ import pytest
 from localm import settings_schema
 from localm.config import NET_OFF_DOWNLOAD_REMEDY, NET_OFF_REMEDY, NET_OFF_UPDATE_REMEDY, net_off_lead
 from localm.setup_llama import download, load_probe
+from localm.setup_llama.card_family import moved_card_note
 from localm.setup_llama.load_probe import _name_missing_dll
 from localm.updater_components import INTEL_TORCH_KEPT
 from localm.vc_runtime import describe_missing
@@ -380,30 +381,38 @@ def test_every_line_of_the_installed_parts_has_the_words_of_the_page():
 #: What the loader's test says of a build, taken from the functions that return it.
 LOAD_FUNCTIONS = {"setup_llama/load_probe.py": ("_informative_error_line", "_name_missing_dll", "_name_missing_shared_lib", "_made",
                                                 "_native_loads_ok", "_native_gpu_loads_ok"),
-                  "setup_llama/card_family.py": ("moved_card_note",)}
+                  "updater_components.py": ("_verify", "stage_uv", "_update_uv", "finish_pending"),
+                  "updater_runtime.py": ("finish_pending",)}
 
 
 def test_every_sentence_of_the_load_test_has_the_words_of_the_page():
     raw, seen = [], 0
     said = [describe_missing({"vcruntime140.dll": ["ggml.dll"], "vulkan-1.dll": ["ggml-vulkan.dll"]}),
             _name_missing_dll("x: vcruntime140.dll is missing (the Microsoft Visual C++ runtime; needed by a.dll)"),
-            load_probe._ABI_REJECT_PREFIX]
+            load_probe._ABI_REJECT_PREFIX, moved_card_note("amd-rocm", ("gfx120x", "gfx117x")), moved_card_note("cuda", ("x", "y"))]
     for name, functions in LOAD_FUNCTIONS.items():
         for fn in ast.walk(ast.parse((ROOT / "localm" / name).read_text(encoding="utf-8"))):
             if not (isinstance(fn, ast.FunctionDef) and fn.name in functions):
                 continue
             for node in ast.walk(fn):
                 value = node.value if isinstance(node, ast.Return) else None
+                if isinstance(node, ast.Assign) and ast.unparse(node.targets[0]) == "problem":
+                    value = node.value
                 if isinstance(node, ast.Raise) and isinstance(node.exc, ast.Call) and node.exc.args:
                     value = node.exc.args[0]
-                for one in value.elts if isinstance(value, ast.Tuple) else [value]:
+                options = [value]
+                while any(isinstance(one, ast.IfExp) for one in options):
+                    options = [part for one in options for part in ((one.body, one.orelse) if isinstance(one, ast.IfExp) else (one,))]
+                for one in value.elts if isinstance(value, ast.Tuple) else options:
                     text = text_of(one, "vulkan") if one is not None else None
+                    if text and " exited " in text:
+                        text = text_of(one, "7")
                     if text and " " in text.strip() and "C++ runtime) - vulkan" not in text:
                         said.append(text)
     for text in said:
         seen += 1
         left = text
-        for _, words in LOAD:
+        for _, words in (*LOAD, *PARTS):
             left = words.sub("", left)
         if re.search(r"[a-z]{3}", re.sub(r"vulkan|https?://\S+", "", left)):
             raw.append(left)
