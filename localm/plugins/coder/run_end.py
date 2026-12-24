@@ -102,8 +102,10 @@ class RunEnd:
         if facts.denied and self.end == NOT_FINISHED:
             said.append(f"not finished: {facts.denied} needed a yes and nobody could give it")
         if facts.never_written and self.end == NOT_FINISHED:
-            said.append(f"not finished: {', '.join(facts.never_written)} was cut off while it was written "
-                        "and does not exist")
+            one = len(facts.never_written) == 1
+            said.append(f"not finished: {', '.join(facts.never_written)} "
+                        + ("was cut off while it was written and does not exist" if one
+                           else "were cut off while they were written and do not exist"))
         if facts.red:
             said.append(f"tests fail: {'; '.join(facts.red)}")
         if facts.cut:

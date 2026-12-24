@@ -4217,7 +4217,7 @@ class _LoopMixin:
         self._add_user(f"[unfinished] {names}: your write_file was cut off and the file does not exist. Write the "
                        "rest now. If the task is done without it, begin your reply with [file not needed] and give "
                        "your final answer.")
-        msg = f"{names} was cut off and does not exist: asking the agent for the rest"
+        msg = f"cut off and not there: {names}; asking the agent for the rest"
         self._emit("info", text=msg)
         if interactive:
             _agent.print_warning(f"({msg})")

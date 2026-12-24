@@ -164,7 +164,8 @@ def test_a_task_with_five_dropped_files_is_asked_once_for_all_of_them(make):
         _cut(name), _call("write_file", path=f"other{i}.txt", content=f"{i}\n"))]
     answer = _run(agent, "Write five files", replies)
     assert len(_asked(agent)) == 1 and all(name in _asked(agent)[0] for name in names)
-    assert agent.last_run_ok is False and all(name in answer for name in names)
+    assert agent.last_run_ok is False
+    assert f"[not finished: {', '.join(names)} were cut off while they were written and do not exist]" in answer
 
 
 def test_a_file_dropped_after_the_question_is_not_asked_about_again(make):
