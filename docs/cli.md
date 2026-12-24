@@ -1246,7 +1246,11 @@ normal, including when it fails because something it calls is missing. Override 
 mid-session; turn it off with `--no-verify` or `/verify off`. When the check keeps
 failing, the agent is told (and told not to edit the check to force a pass); when the
 attempts run out or change nothing, the answer names the check that fails and the task
-does not count as finished. Sessions
+does not count as finished. A check has no time limit. One that prints nothing and uses
+no processor for 600 seconds is ended, and Stop ends a running one. An ended check gave
+no answer, which is not a failure: the agent is told so once, and the check runs again if
+the agent then changes something; otherwise the task ends as not finished and the answer
+says that the check did not finish. Sessions
 opened with a shared, scoped key never run a verify command - those sessions have no
 process execution at all. In the GUI the same three controls sit in the coder setup
 form: a verification command, a fix-attempt cap, and a skip-verification toggle.
