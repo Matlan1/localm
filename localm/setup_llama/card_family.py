@@ -202,17 +202,14 @@ def _has_kernels(target: Path) -> bool:
         hwdetect._discrete_first(archs)[0] in (runtime_kernel_targets(target) or ()))
 
 
-# The oldest compute capability (Turing) the CUDA 13 build has code for.
-_CUDA_13_FROM = (7, 5)
-
-
 def _runs_cuda_13() -> bool:
     """Whether the CUDA 13 build has code for the NVIDIA card of this machine; False also
     when its compute capability cannot be read."""
     import localm.setup_llama as _sl
+    from localm.hwdetect import _TURING
     from localm.setup_llama.cuda import _ver_tuple
     cap = _ver_tuple(_sl.nvidia_preflight().compute_capability)
-    return cap is not None and cap >= _CUDA_13_FROM
+    return cap is not None and cap >= _TURING
 
 
 # ------------------------------------------------------------------ the record of the cards

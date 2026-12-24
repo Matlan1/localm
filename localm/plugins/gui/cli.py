@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import atexit
-import contextlib
 import functools
 import sys
 import threading
@@ -1248,10 +1247,13 @@ def _say_unused_card(console, self_host: str, port: int, stopped: threading.Even
 
     def look() -> None:
         while not stopped.wait(0.25):
-            with contextlib.suppress(OSError), socket.create_connection((self_host, port), 0.5):
-                for line in card_fit.notice():
-                    console.print(line, style="yellow", markup=False)
-                return
+            try:
+                socket.create_connection((self_host, port), 0.5).close()
+            except OSError:
+                continue
+            for line in card_fit.notice():
+                console.print(line, style="yellow", markup=False)
+            return
     threading.Thread(target=look, daemon=True, name="card-fit").start()
 
 

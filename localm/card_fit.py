@@ -80,13 +80,13 @@ def _runtime(lib: Path, backend: str, det, cards: list, record: dict, key: list)
     card = _name(det, main if main in cards else cards[0])
     best = hwdetect.recommended_install_backend(det)
     fits = card, "", "", backend
-    moved = sl.moved_card(lib, backend) if maker in cards else None
+    foreign = sl.foreign_build(backend, det).replace(sl.CARD_AWAY, "")
+    other = sl.replacement_backend(backend) or foreign
+    moved = sl.moved_card(lib, backend) if maker in cards and not other else None
     if moved:
         fam = hwdetect.AMD_ROCM_FAMILIES.get(moved[0])
         return ((_name(det, maker, moved[1]), f"{fam.series} cards", _STOPS, backend) if fam
                 else (_name(det, maker), "another NVIDIA card", "", backend))
-    foreign = sl.foreign_build(backend, det).replace(sl.CARD_AWAY, "")
-    other = sl.replacement_backend(backend) or foreign
     if maker in cards and other:
         same = card_family._BACKEND_MAKER.get(other) == maker
         return _name(det, maker) if same else card, "another card", _STOPS, other

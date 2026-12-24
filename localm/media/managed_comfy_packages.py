@@ -159,7 +159,11 @@ def torch_args(site: Path, *, keep: bool = False) -> Optional[list]:
         stack = [n for n in hwdetect.TORCH_PIN_PACKAGES if n in installed]
         return [f"{n}!={installed[n]['version']}" for n in stack] + args[args.index("--index-url"):]
     pinned = [r for r in shared.updater_components._requirements_in(args) if "==" in r]
-    return args if pinned and shared.updater_components.unsatisfied(pinned, installed) else None
+    if not pinned or not shared.updater_components.unsatisfied(pinned, installed):
+        return None
+    # AMD's builds for two card families have the same version.
+    same = f"torch=={_torch(installed)}" in args
+    return ["--force-reinstall", "--no-deps", *args] if same else args
 
 
 def _of_another_maker(installed: Mapping, det) -> str:
@@ -174,14 +178,15 @@ def _of_another_maker(installed: Mapping, det) -> str:
 
 def _unfit(installed: Mapping, det, args: list) -> bool:
     """Whether the PyTorch among *installed* is for another maker's cards than the one of
-    *args*, or a CUDA line without code for a card that needs the newer one."""
+    *args*, or a CUDA line without code for the card: the older one for a card that needs
+    the newer, or the newer one for a card from before Turing."""
     from localm import hwdetect
 
     def line(text: str) -> int:
         return int(text[2:]) if text[2:].isdigit() and text.startswith("cu") else 0
     have, wanted = line(_torch(installed).partition("+")[2]), line(args[-1].rpartition("/")[2])
     return bool(_of_another_maker(installed, det)) or (
-        0 < have < hwdetect._CUDA_BLACKWELL_FIRST_LINE <= wanted)
+        0 < have and 0 < wanted and hwdetect.cuda_line_unfit(have, wanted))
 
 
 def torch_of_another_maker(root: Path, det) -> str:

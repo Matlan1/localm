@@ -42,8 +42,13 @@ def setup_card(yes: bool, later: bool) -> None:
             console.print("[red]The graphics cards of this PC could not be read.[/red] "
                           "'localm doctor' says why.")
             sys.exit(1)
-        console.print("[green]Nothing to set up:[/green] no part of LocaLM that it can "
-                      "replace was made for other hardware.")
+        idle = _idle_runtime()
+        if idle:
+            console.print(f"The installed runtime is '{idle}', which does not use your graphics "
+                          "card. If you want it used: localm setup-llama --backend auto --force")
+        else:
+            console.print("[green]Nothing to set up:[/green] no part of LocaLM that it can "
+                          "replace was made for other hardware.")
         _say_pytorch_that_stays()
         return
     why = (fit.sentence() if fit else
@@ -143,6 +148,14 @@ def _say_pytorch_that_stays() -> None:
     if maker and det.probe_ok:
         console.print(f"[yellow]The installed PyTorch was made for {card_fit.MADE_FOR[maker]} "
                       "and stays: HuggingFace models run on the processor.[/yellow]")
+
+
+def _idle_runtime() -> str:
+    """The installed backend when it uses no separate graphics card of this PC, else ""."""
+    from localm import hwdetect, setup_llama as sl
+    from localm.setup_llama.card_family import idle
+    backend, cards = sl.installed_backend() or "", hwdetect.separate_card_vendors(hwdetect.detect())
+    return backend if cards and idle(backend, cards) else ""
 
 
 def _comfyui_version() -> list:

@@ -340,6 +340,9 @@ AGAIN = "--reinstall-package=torch --reinstall-package=torchvision"
     ("cuda", [RTX], [(12, 0)], "cu132", False),
     ("cuda", [RTX], [(8, 9)], "cu126", False),
     ("cuda", [RTX], [(8, 9)], "cu130", False),
+    ("cuda", [RTX], [(6, 1)], "cu130", True),
+    ("cuda", [RTX], [(6, 1), (8, 9)], "cu130", False),
+    ("cuda", [RTX], [], "cu130", False),
     ("cuda", [RTX], [(8, 9)], "", False),
     ("cuda", [RTX], [(8, 9)], None, False),
 ])

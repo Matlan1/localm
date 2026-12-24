@@ -1121,6 +1121,8 @@ def installed_torch(venv: Optional[Path] = None) -> dict:
 # The maker of the cards the PyTorch builds with a label of these letters run on.
 _TORCH_MAKERS = {"cu": "nvidia", "rocm": "amd", "xpu": "intel"}
 _CUDA_BLACKWELL_FIRST_LINE = 128
+# The oldest compute capability the CUDA 13 builds have code for.
+_TURING = (7, 5)
 
 
 def torch_maker(version: str, cards: list) -> str:
@@ -1129,6 +1131,15 @@ def torch_maker(version: str, cards: list) -> str:
     label = version.partition("+")[2]
     maker = next((m for k, m in _TORCH_MAKERS.items() if label.startswith(k)), "")
     return maker if maker and maker not in cards else ""
+
+
+def cuda_line_unfit(have: int, wanted: int) -> bool:
+    """Whether a PyTorch of the CUDA line *have* (126 for cu126) has no code for the cards
+    of this machine, whose line is *wanted*."""
+    if have < _CUDA_BLACKWELL_FIRST_LINE <= wanted:
+        return True
+    caps = _cuda_compute_capabilities() if wanted < _CUDA_BLACKWELL_FIRST_LINE <= have else []
+    return bool(caps) and max(caps) < _TURING
 
 
 def _torch_line_args(line: str, installed: Optional[dict], backend: str,
@@ -1140,7 +1151,8 @@ def _torch_line_args(line: str, installed: Optional[dict], backend: str,
     cards of this machine is named for replacement:
       * a build for a maker without a card here; graphics inside the processor count as
         one only when there is no separate card
-      * a CUDA line older than cu128 where the Blackwell line is wanted
+      * a CUDA line older than cu128 where the Blackwell line is wanted, or a newer one
+        when every card is from before Turing
       * the processor build when *backend* names a maker."""
     have = (installed or {}).get("torch") or ""
     letters = re.sub(r"[^a-z].*", "", have)
@@ -1148,8 +1160,7 @@ def _torch_line_args(line: str, installed: Optional[dict], backend: str,
         other = backend in ("cuda", "sycl", "amd-rocm", "rocm", "hip")
     elif letters == "cu" and line.startswith("cu"):
         digits = re.sub(r"\D", "", have)
-        other = (line == _TORCH_BACKEND["cuda-blackwell"] and digits != ""
-                 and int(digits) < _CUDA_BLACKWELL_FIRST_LINE)
+        other = digits != "" and cuda_line_unfit(int(digits), int(line[2:]))
     else:
         d = det or detect()
         other = (letters in _TORCH_MAKERS and not line.startswith(letters)

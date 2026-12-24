@@ -19,7 +19,7 @@ from click.testing import CliRunner
 from localm import card_fit, hwdetect, updater, updater_components, updater_runtime
 from localm import setup_llama as sl
 from localm.cli import chat, main, maintenance, setup_card, update_prepare
-from localm.media import managed_comfy_packages
+from localm.media import managed_comfy_fresh, managed_comfy_packages
 from localm.media.managed_comfy_fresh import comfy_torch_spec
 from localm.plugins.gui import cli as gui
 from localm.setup_llama import card_family, runtime_dir
@@ -153,6 +153,7 @@ def test_when_it_speaks(install, marker, names, kw, had, words):
     ("cuda b1 for=cuda-12", (RX,), {**CHIP, "tools": ("nvidia",)}, None, "amd-rocm"),
     ("amd-rocm b1 for=gfx103x", (RTX, RX), CHIP, None, "amd-rocm"),
     ("amd-rocm b1 for=gfx103x", ("AMD Radeon 680M",), {"archs": ["gfx1035"]}, None, "hip"),
+    ("amd-rocm b1 for=gfx120x", (RYZEN,), {"archs": ["gfx1036"]}, None, "hip"),
     ("cpu b1", (RTX,), {}, [], "cuda"), ("sycl b1", (RTX, UHD), {}, ["intel"], "cuda")])
 def test_the_runtime_that_is_offered(install, marker, names, kw, had, backend):
     install.set(marker, *names, **kw)
@@ -479,6 +480,19 @@ def test_a_server_says_it_at_every_start_once_it_answers(unused, caplog):
     assert said == LINES and LINES[0] in caplog.text
 
 
+def test_a_console_that_is_gone_ends_the_look_of_a_server(unused, monkeypatch):
+    tries, ended = [], threading.Event()
+
+    def gone(*a, **kw):
+        tries.append(a)
+        raise OSError("the pipe is closed")
+    monkeypatch.setattr(threading, "excepthook", lambda args: ended.set())
+    monkeypatch.setattr(socket, "create_connection",
+                        lambda *a: SimpleNamespace(close=lambda: None))
+    gui._say_unused_card(SimpleNamespace(print=gone), "127.0.0.1", 1, threading.Event())
+    assert ended.wait(20) and len(tries) == 1
+
+
 def test_the_look_of_a_server_that_never_came_up_ends(unused, monkeypatch):
     knocks, stopped = [], threading.Event()
 
@@ -672,6 +686,18 @@ def test_a_pytorch_in_use_is_replaced_at_the_next_start(setup):
     assert done.exit_code == 0 and "Restart LocaLM to finish" in done.output
 
 
+@pytest.mark.parametrize("backend, names, words", [
+    ("cpu", (RX,), "The installed runtime is 'cpu', which does not use your graphics card."),
+    ("cpu", (UHD,), "Nothing to set up"), ("vulkan", (RX,), "Nothing to set up")])
+def test_a_runtime_beside_the_card_is_named_to_who_asks(setup, pc, monkeypatch, backend,  # noqa: F811
+                                                        names, words):
+    setup.fit = None
+    pc(*names)
+    monkeypatch.setattr(sl, "installed_backend", lambda: backend)
+    done = setup.call("--yes")
+    assert words in done.output and done.exit_code == 0 and setup.steps == []
+
+
 def test_nothing_to_set_up_and_cards_that_cannot_be_read(setup, pc):  # noqa: F811
     setup.fit = None
     pc(RX)
@@ -733,11 +759,13 @@ def test_comfyuis_pytorch_of_another_maker_is_exchanged_on_request_only(monkeypa
     assert mcp.torch_args(tmp_path) is None
 
 
-@pytest.mark.parametrize("have, index, replaced", [
-    ("cu126", "cu130", True), ("cu130", "cu130", False), ("cu126", "cu126", False),
-    ("cpu", "cu130", False)])
-def test_comfyuis_older_cuda_line_goes_for_a_card_that_needs_the_newer(monkeypatch, tmp_path, have,
-                                                                      index, replaced):
+@pytest.mark.parametrize("have, index, cap, replaced", [
+    ("cu126", "cu130", (12, 0), True), ("cu130", "cu130", (12, 0), False),
+    ("cu126", "cu126", (8, 9), False), ("cpu", "cu130", (12, 0), False),
+    ("cu130", "cu126", (6, 1), True), ("cu130", "cu126", (8, 9), False)])
+def test_comfyuis_cuda_line_without_code_for_the_card_goes(monkeypatch, tmp_path, have, index, cap,
+                                                          replaced):
+    monkeypatch.setattr(hwdetect, "_cuda_compute_capabilities", lambda: [cap])
     monkeypatch.setattr(hwdetect, "detect", lambda *a: _pc("NVIDIA GeForce RTX 5090"))
     monkeypatch.setattr(hwdetect, "pytorch_index_url", lambda which: f"https://x/whl/{index}")
     monkeypatch.setattr(managed_comfy_packages.shared.updater_components, "dists",
@@ -745,6 +773,22 @@ def test_comfyuis_older_cuda_line_goes_for_a_card_that_needs_the_newer(monkeypat
     args = managed_comfy_packages.torch_args(tmp_path)
     assert args == ([f"torch!=2.9.1+{have}", "--index-url", f"https://x/whl/{index}"]
                     if replaced else None)
+
+
+@pytest.mark.parametrize("have, forced", [("2.11.0+rocm7.13.0", True), ("2.9.1+cu126", False)])
+def test_comfyuis_amd_pytorch_of_another_family_is_replaced_by_the_same_version(monkeypatch, tmp_path,
+                                                                                have, forced):
+    det = _pc(RX, archs=["gfx1201"])
+    monkeypatch.setattr(hwdetect.sys, "platform", "win32")
+    monkeypatch.setattr(hwdetect, "detect", lambda *a: det)
+    wanted = managed_comfy_fresh.comfy_torch_install_args(comfy_torch_spec(det))
+    there = {r.split("==")[0]: {"version": r.split("==")[1]} for r in wanted if "==" in r}
+    there["torch"] = {"version": have}
+    library = next(n for n in there if n.startswith("rocm-sdk-libraries"))
+    uc = managed_comfy_packages.shared.updater_components
+    monkeypatch.setattr(uc, "dists", lambda site: {n: v for n, v in there.items() if n != library})
+    args = managed_comfy_packages.torch_args(tmp_path)
+    assert args == (["--force-reinstall", "--no-deps"] if forced else []) + wanted
 
 
 def test_which_cuda_13_builds_run_on(monkeypatch, tmp_path):
