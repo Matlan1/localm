@@ -344,7 +344,7 @@ test("the texts are there in every language with their placeholders", () => {
   const english = Object.fromEntries([...readFileSync(new URL("app/i18n-en.js", base), "utf8")
     .matchAll(/^ {2}"((?:coder\.schedule\.|jobs\.(?:waiting|byCoder))[^"]*)": (".*"),\r?$/gm)]
     .map((m) => [m[1], JSON.parse(m[2])]));
-  assert.equal(Object.keys(english).length, 28);
+  assert.equal(Object.keys(english).length, 42);
   const marks = (s) => [...s.matchAll(/\{\w+\}/g)].map((m) => m[0]).sort();
   for (const code of ["de", "es", "fr"]) {
     const texts = JSON.parse(readFileSync(new URL(`i18n/${code}.json`, base), "utf8"));
