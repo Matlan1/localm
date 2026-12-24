@@ -1580,7 +1580,7 @@ export function handleCoderEvent(s, ev) {
       const step = [...s.feedEl.querySelectorAll(".step")].find((n) => ev.call_id && n.dataset.callId === ev.call_id);
       if (step) warnStep(step, ev.why);
       flushAssistantBlock(s);
-      feedAppend(s, el("div", "feed-info", ev.text));
+      feedAppend(s, el("div", "feed-info", pageText(ev.text)));
       break;
     }
     case "earlier": {
