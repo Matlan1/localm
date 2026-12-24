@@ -1164,13 +1164,15 @@ def _checks_not_made(partly: list) -> list:
     if any(codes.SKIP_UNUSED in skipped or not skipped for _name, skipped in partly):
         out.append("checked in part: for image, video and music models, projectors and a few other kinds "
                    "localm cannot tell whether a file holds weights that nothing uses.")
-    for code, loader in ((codes.SKIP_OLD_LLAMA, "llama.cpp"), (codes.SKIP_OLD_TRANSFORMERS, "transformers")):
+    for code, loader, helps in (
+            (codes.SKIP_OLD_LLAMA, "llama.cpp", " An update of localm can bring a newer llama.cpp."),
+            (codes.SKIP_OLD_TRANSFORMERS, "transformers", "")):
         names = [name for name, skipped in partly if code in skipped]
         if names:
             one = len(names) == 1
             who = f"{', '.join(names)} {'was' if one else 'were'}" if len(names) <= _NAMED else _models(len(names))
             out.append(f"{who} not checked for weights that nothing uses, because the installed {loader} does not "
-                       f"know {'its' if one else 'their'} type yet. An update of localm can bring a newer {loader}.")
+                       f"support {'it' if one else 'them'} yet.{helps}")
     count = sum(codes.SKIP_NO_TRANSFORMERS in skipped for _name, skipped in partly)
     if count:
         out.append(f"{_models(count)} not checked for weights that nothing uses, because transformers "

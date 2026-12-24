@@ -106,17 +106,19 @@ def test_a_model_that_lacks_two_checks_is_counted_once_and_named_for_both(monkey
     assert [bool(f.hints) for f in result.findings] == [False, False, False, True]
 
 
-@pytest.mark.parametrize("code, loader", [(SKIP_OLD_LLAMA, "llama.cpp"), (SKIP_OLD_TRANSFORMERS, "transformers")])
-def test_a_model_too_new_for_its_loader_is_named_with_what_helps(monkeypatch, code, loader):
+@pytest.mark.parametrize("code, loader, helps", [
+    (SKIP_OLD_LLAMA, "llama.cpp", " An update of localm can bring a newer llama.cpp."),
+    (SKIP_OLD_TRANSFORMERS, "transformers", ""),
+])
+def test_a_model_too_new_for_its_loader_is_named_with_what_helps(monkeypatch, code, loader, helps):
     def _line(count):
         result = _overview(monkeypatch, **{f"m{i}": _partly(code) for i in range(count)})
         assert result.status == "ok" and result.findings[1].info and len(result.findings) == 2
         return result.findings[1].text
-    helps = f"type yet. An update of localm can bring a newer {loader}."
-    uses = f"not checked for weights that nothing uses, because the installed {loader} does not know"
-    assert _line(1) == f"m0 was {uses} its {helps}"
-    assert _line(3) == f"m0, m1, m2 were {uses} their {helps}"
-    assert _line(4) == f"4 models were {uses} their {helps}"
+    uses = f"not checked for weights that nothing uses, because the installed {loader} does not support"
+    assert _line(1) == f"m0 was {uses} it yet.{helps}"
+    assert _line(3) == f"m0, m1, m2 were {uses} them yet.{helps}"
+    assert _line(4) == f"4 models were {uses} them yet.{helps}"
 
 
 def test_a_gguf_llama_cpp_does_not_know_yet_is_told_apart(tmp_path, monkeypatch):
