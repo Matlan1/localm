@@ -105,13 +105,14 @@ def _embed_fn():
     try:
         from localm.debuglog import native_console_paused
         from localm.inference.embedder import get_embedder
+        from localm.memory.store import english_only as only_english
         with native_console_paused():
             emb = get_embedder()
         if emb is None:
             return None
 
         class _Quiet:
-            english_only = emb.english_only
+            english_only = only_english(emb.embed)
 
             def embed(self, texts):
                 with native_console_paused():
