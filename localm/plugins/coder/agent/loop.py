@@ -30,9 +30,10 @@ from localm.inference.backends.base import ContextCapacityExceededError
 from ..audit import SessionMode
 from .persistence import drop_created_and_deleted
 from . import cut_writes
+from .execution import denied_test
 from .. import project_checks
 from .. import run_baseline as _run_baseline
-from ..run_end import FINISHED, Facts, RunEnd, decide, no_run_order
+from ..run_end import FINISHED, Facts, RunEnd, decide, no_run_order, order_after
 from .constants import (
     _ACTION_VERBS, _IMPERATIVE_LEADS, _IMPERATIVE_ONLY_VERBS, _MAX_NOCALL_ESCALATIONS, _MAX_TOOL_REPAIRS,
     _NON_FILE_SUFFIXES, _STATEMENT_LINKS, _STATEMENT_PARTICIPLES, _STATEMENT_PREDICATES,
@@ -964,8 +965,8 @@ class _LoopMixin:
             self._session_title = task   # resume-listing display title
         # The raw request, before _with_episodes can prepend a lessons preamble.
         self._last_user_request = task
-        self._no_run_order = (no_run_order(task)
-                              or getattr(getattr(self, "parent", None), "_no_run_order", ""))
+        parent = getattr(self, "parent", None)
+        self._no_run_order = no_run_order(task) if parent is None else parent._no_run_order
         if getattr(self, "parent", None) is None:
             self._untrusted_in_context = False
         if record_request and getattr(self, "parent", None) is None:
@@ -1132,8 +1133,9 @@ class _LoopMixin:
         self._run_end = None               # per-run: see _settle_end
         self._last_test_run = None         # per-run: no test run seen yet
         self._tests_not_begun = ""
-        self._denied_tests = set()
         self._checks_refused = False
+        self._changed_at_task_start = {
+            p: self._session_tests.digest(p) for p in self._changed_by_commands(set())}
         self._session_tests.reset()
         self._verify_unproven = ""
         self._last_verify_state = None     # per-run: this run is unverified until
@@ -1204,7 +1206,7 @@ class _LoopMixin:
                     self._note_typed_request(queued)
                     self._record_typed_request(queued)
                     self._typed_now = queued
-                    self._no_run_order = no_run_order(queued) or self._no_run_order
+                    self._no_run_order = order_after(queued, self._no_run_order)
                     self._add_user(
                         "[user steering note - read this before continuing, it "
                         f"overrides earlier instructions where they conflict]\n{queued}"
@@ -2851,7 +2853,11 @@ class _LoopMixin:
         closing = "".join(getattr(st, "closing_notices", ()))
         if unfinished:
             self._break_off("the work is left open")
-        self._repeat_stale_reds(interactive)
+        st.quoted_calls = bool(refused)
+        if self._repeat_stale_reds(interactive):
+            self._stop_requested = False
+            self._break_off("stopped by the user")
+            self._user_stopped = True
         ended = self._settle_end("", st)
         not_run += closing + ended
         footer = self._grounding_footer()
@@ -3254,7 +3260,9 @@ class _LoopMixin:
         before = self._files_at_task_start
         files = [f["path"] for f in self._written_files()
                  if f.get("writes", 0) > before.get(f.get("path"), 0)]
-        return files + self._changed_by_commands({f["path"] for f in self._written_files()})
+        by_commands = self._changed_by_commands({f["path"] for f in self._written_files()})
+        return files + [p for p in by_commands if self._changed_at_task_start.get(p)
+                        != self._session_tests.digest(p)]
 
     def _break_off(self, reason: str) -> None:
         """The run stops before its end for *reason*; the first reason stays."""
@@ -3284,9 +3292,11 @@ class _LoopMixin:
         """What the run recorded, for ``run_end.decide``."""
         from .. import session_tests
         tests = self._session_tests
-        denied = dict.fromkeys(name for name, key, _r in self._denied_unconfirmed
-                               if key not in self._denied_tests
-                               or not (self._written_this_task() or st.possible_write))
+        changed = self._written_this_task()
+        denied = dict.fromkeys(
+            name for name, key, reason in self._denied_unconfirmed
+            if not (reason == "lenient" and getattr(st, "quoted_calls", False))
+            and not (denied_test(name, key) and (changed or st.possible_write)))
         stamp, red = tests.code_stamp(), []
         for run in tests.open_reds():
             said = run.label()
@@ -3302,7 +3312,9 @@ class _LoopMixin:
         return Facts(self._broke_off, self._user_stopped, ", ".join(denied),
                      tuple(dict.fromkeys(red)),
                      ", ".join(sorted(tests.deleted() - set(self.created_and_deleted_files()))),
-                     session_tests.cut_short(tests.last_run), getattr(st, "change_owed", False),
+                     session_tests.cut_short(tests.last_run),
+                     getattr(st, "change_owed", False) and self._change_still_owed(
+                         self._last_user_request or "", st),
                      passed, "" if passed else self._why_not_tested())
 
     def _tests_pass(self) -> bool:
@@ -3335,7 +3347,7 @@ class _LoopMixin:
             return ""
         if self._no_run_order:
             return f'your task says "{self._no_run_order}"'
-        if self._denied_tests:
+        if any(denied_test(name, key) for name, key, _r in self._denied_unconfirmed):
             return "running tests was not allowed"
         if self._checks_refused:
             return "running the project's checks was not allowed"
@@ -3344,25 +3356,29 @@ class _LoopMixin:
                 or (f"no test found for {', '.join(missing[:3])}" if missing else "")
                 or "no test ran after the last change")
 
-    def _repeat_stale_reds(self, interactive: bool) -> None:
+    def _repeat_stale_reds(self, interactive: bool) -> bool:
         """Run each failed test run once more when code or a test changed after it:
-        its test files when they are known, else its command when that is one plain
-        run that took at most ``_REPEAT_MAX_S`` seconds. A run that cannot be
-        repeated keeps the reason (``RedRun.why``)."""
+        its test files when they are known and it was a usual run, else its command
+        when that is one plain run that took at most ``_REPEAT_MAX_S`` seconds. A run
+        that cannot be repeated keeps the reason (``RedRun.why``). Returns whether
+        the person stopped the run meanwhile."""
         from ..session_tests import run_session_tests, test_file_kind
         from ..testcalls import repeatable
         from ..tools import shell
-        tests = self._session_tests
+        tests, ran = self._session_tests, False
         for red in tests.open_reds():
+            if ran and self.stop_pending:
+                break
             if (red.stamp == tests.code_stamp() or red not in tests.reds.values()
                     or not self._predone_checks_apply()):
                 continue
-            files = sorted(red.files) if all(map(test_file_kind, red.files)) else []
+            files = sorted(red.files) if red.usual and all(map(test_file_kind, red.files)) else []
             command = str(red.args.get("command") or "")
-            if not files and red.tool != "run_tests" and not repeatable(command, self.cwd):
-                continue
-            if not files and red.took > _REPEAT_MAX_S:
+            once_more = red.tool == "run_tests" or repeatable(command, self.cwd)
+            if once_more and not files and red.took > _REPEAT_MAX_S:
                 red.why = f"it takes {round(red.took / 60)} minutes"
+            once_more = once_more and red.took <= _REPEAT_MAX_S
+            if not files and not once_more:
                 continue
             label = ", ".join(files) or command or "run_tests"
             if self._verify_refusal(f"tests: {label}", interactive, "tests") is not None:
@@ -3371,12 +3387,14 @@ class _LoopMixin:
             self._emit("info", text=said)
             if interactive:
                 print_info(f"({said})")
+            ran = True
             if files:
                 outcome = run_session_tests(self.cwd, files, cancel=self._cancel_check)
                 tests.settle(outcome)
                 if outcome.state == "passed":
                     self._writes_were_tested()
-                continue
+                if not once_more or not outcome.unrun or self.stop_pending:
+                    continue
             began = time.monotonic()
             if red.tool == "run_tests":
                 result = shell.tool_run_tests(self.cwd, **red.args, _cancel=self._cancel_check,
@@ -3386,8 +3404,9 @@ class _LoopMixin:
                                               _privacy=self.mode == SessionMode.PRIVACY)
             self._note_test_run(ToolCall(red.tool, dict(red.args), "", 0, 0), result,
                                 time.monotonic() - began)
-            if self._session_tests.last_run and self._session_tests.last_run[0] == "passed":
+            if tests.last_run and tests.last_run[0] == "passed":
                 self._writes_were_tested()
+        return ran and self.stop_pending
 
     def _grounding_footer(self) -> str:
         """A factual line grounding the final answer in the session's own
@@ -3746,12 +3765,13 @@ class _LoopMixin:
         it runs tests. Returns whether it does."""
         import shlex
         from ..testcalls import runner_call
-        call = runner_call(cmd if isinstance(cmd, str) else shlex.join(cmd))
+        command = cmd if isinstance(cmd, str) else shlex.join(cmd)
+        call = runner_call(command)
         if call is None or code == 125:
             return call is not None
         state = "passed" if code == 0 else "did not finish" if code == 124 else "failed"
         self._session_tests.record(
-            "run_shell", {"command": call.part}, {"state": state, "detail": f"exit {code}"},
+            "run_shell", {"command": command}, {"state": state, "detail": f"exit {code}"},
             output, runner=call.runner)
         return True
 

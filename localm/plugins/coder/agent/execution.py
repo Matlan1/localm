@@ -270,6 +270,18 @@ def _call_key(call) -> str:
         return repr(getattr(call, "args", None))
 
 
+def denied_test(name: str, key: str) -> bool:
+    """True when the denied call with the tool *name* and the arguments *key*
+    (``_call_key``, also with a sub-agent's prefix) was a test run."""
+    if name.endswith("run_tests"):
+        return True
+    try:
+        args = json.loads(key[key.index("{"):])
+    except ValueError:
+        return False
+    return runner_call(str(args.get("command", ""))) is not None
+
+
 def _first_text_line(text: object, skip_diff_heads: bool = False) -> str:
     """The first line of *text* that holds more than white space, stripped; with
     *skip_diff_heads*, the first removed line of a unified diff (its ``-``
@@ -408,7 +420,6 @@ class _ExecutionMixin:
         _session_tests: Any
         _last_test_run: Optional[dict]
         _tests_not_begun: str
-        _denied_tests: set
         _no_run_order: str
         _last_test_run_at: float
         _test_jobs_read: set[str]
@@ -1916,8 +1927,6 @@ class _ExecutionMixin:
         self._remember_refusal(call)
         with self._denied_lock:
             self._denied_unconfirmed.append((call.name, _call_key(call), reason))
-            if call.name == "run_tests" or runner_call(str(call.args.get("command", ""))):
-                self._denied_tests.add(_call_key(call))
         self._audit.notice("confirmation_denied", result.output)
         self._emit("tool_result", tool=call.name, ok=False, summary=summary)
         return result
@@ -2435,7 +2444,7 @@ class _ExecutionMixin:
         ``lint``) may run, else the reason it does not (project_checks). A
         request to run nothing (``run_end.no_run_order``) refuses each of them."""
         from ..project_checks import NoRunOrder, refusal
-        if self._no_run_order:
+        if self._no_run_order and not (check == "lint" and "test" in self._no_run_order.lower()):
             return NoRunOrder(self._no_run_order)
         return refusal(self, check, label, interactive)
 
@@ -2687,12 +2696,13 @@ class _ExecutionMixin:
             self._test_jobs_read.add(job)
         run = read_test_run(call.name, command, result, self.cwd)
         typed = runner_call(command)
+        label = _RE_RUNNER.search(result.output or "")
         if run is None:
             if typed is not None and not typed.asks_only and not result.ok:
                 self._tests_not_begun = not_begun(typed, result.test_output or result.output or "")
             return
-        label = _RE_RUNNER.search(result.output or "")
-        runner = typed.runner if typed else label.group(1) if label else ""
+        named = typed or runner_call(label.group(1) if label else "")
+        runner = named.runner if named else label.group(1) if label else ""
         text = result.test_output or result.output or ""
         job = call.name == "check_shell_job"
         if job and self._last_test_run and not (
@@ -2702,7 +2712,7 @@ class _ExecutionMixin:
         if run["state"] != "passed" or call.name == "run_tests" or (
                 not job and typed is not None and typed.plain) or verdict(text) == PASSED:
             self._session_tests.record(
-                "run_shell" if job else call.name, {**call.args, "command": command}, run,
+                "run_shell" if job else call.name, {"command": command} if job else call.args, run,
                 result.output or "", text, runner=runner, took=took, seen_code=not job)
 
     def _post_tool_success(self, call: ToolCall, result: ToolResult,

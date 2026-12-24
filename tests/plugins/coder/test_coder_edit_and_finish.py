@@ -284,7 +284,7 @@ def test_code_written_into_the_reply_is_sent_back_to_be_written(tmp_path):
         result = agent.run_task("implement add and sub in calc.py")
     assert any("[code not written]" in t for t in _user_texts(agent))
     assert "def add" in (tmp_path / "calc.py").read_text(encoding="utf-8")
-    assert _final_answer(result) == "Wrote add to calc.py."
+    assert _final_answer(result) == "Wrote add to calc.py.\n\n[not tested: no test found for calc.py]"
     assert agent.last_run_ok is True
 
 
@@ -386,7 +386,7 @@ def test_a_change_request_answered_without_code_is_sent_back(tmp_path):
     ]):
         result = agent.run_task("implement add in calc.py")
     assert sum("[nothing written]" in t for t in _user_texts(agent)) == 1
-    assert _final_answer(result) == "Wrote add to calc.py."
+    assert _final_answer(result) == "Wrote add to calc.py.\n\n[not tested: no test found for calc.py]"
     assert agent.last_run_ok is True
 
 
@@ -411,7 +411,7 @@ def test_a_reply_that_stops_on_an_announced_step_is_sent_back(tmp_path):
         result = agent.run_task("set x to 2 in a.py")
     nudges = [t for t in _user_texts(agent) if "[unfinished]" in t]
     assert len(nudges) == 1 and "Let me run the tests." in nudges[0]
-    assert _final_answer(result) == "The change is complete: x is now 2."
+    assert _final_answer(result).startswith("The change is complete: x is now 2.\n\n[not tested: ")
     assert agent.last_run_ok is True
 
 

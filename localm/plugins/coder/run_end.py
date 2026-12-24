@@ -88,29 +88,75 @@ def decide(facts: Facts) -> RunEnd:
 
 
 _QUOTE_MAX = 80
-# An order starts its clause; "without running" may stand anywhere. What must not
-# run is everything: nothing named, or tests, code, commands in general.
-_NO_RUN_ORDER = re.compile(
-    r"(?:(?:^|[.!?;:,(\n-])\s*|\b(?:please|and|but|also|just|then|so|you)\s+)"
-    r"(?P<order>(?:do\s+not|don'?t|never|no\s+need\s+to)\s+"
-    r"(?:(?:ever|actually|also|even|try\s+to|attempt\s+to)\s+)?(?:run|execute|test)\b%s)"
-    r"|(?P<without>\bwithout\s+(?:running|executing|testing)\b%s)" % ((
-        r"(?=\s*(?:$|[.!?;:,)\n])"
-        r"|\s+(?:it|this|that|anything|(?:(?:any|the|your|my|our|all)\s+)?(?:unit\s+)?"
-        r"(?:tests?|test\s+suite|suite|code|commands?|programs?|scripts?))"
-        r"(?=\s*(?:$|[.!?;:,)\n]|\b(?:and|or|else|yet|now|again|for|until|before|here)\b)))",) * 2),
-    re.IGNORECASE)
+_TESTS = (r"(?:(?:any|all|some)\s+(?:of\s+)?)?(?:(?:the|your|my|our|these|those)\s+)?(?:unit\s+)?"
+          r"(?:tests?|test\s+suite|suite)|pytest|jest|vitest|unittest|(?:npm|cargo|go)\s+test")
+_EVERYTHING = (r"anything|(?:any|all)\s+(?:code|commands?|programs?|scripts?)|(?:the\s+)?code|commands|it"
+               r"|" + _TESTS)
+_ENDS = (r"(?=\s*(?:$|[.!?;:,)-]|\b(?:and|or|else|yet|now|again|until|here|at\s+all|because|as|since"
+         r"|for\s+(?:now|me)|before\s+I)\b))")
+_ORDER = re.compile(
+    r"(?:^|[,;:(-]\s?|\b(?:please|and|but|also|just|then|so|now)\s)"
+    r"(?P<order>(?:do\s?not|don't|never|no\sneed\sto)\s"
+    r"(?:(?:ever|actually|also|even|try\sto|attempt\sto|start\sor)\s)?(?:run|execute|test)\b"
+    r"(?:\s(?:" + _EVERYTHING + r"|(?P<them>them)))?" + _ENDS + ")", re.IGNORECASE)
+_WITHOUT = re.compile(r"\bwithout\s(?:running|executing|testing)(?:\s(?:" + _EVERYTHING + r"))?" + _ENDS,
+                      re.IGNORECASE)
+# A sentence that starts so states or asks something or sets a condition.
+_NO_ORDER = re.compile(r"(?:if|when|whenever|while|unless|once|why|how|what|where|who|does|is|are)\b",
+                       re.IGNORECASE)
+# Before "without ...": the sentence tells the agent what to do, and nothing in it
+# describes what a program or a user does.
+_DESCRIBES = re.compile(
+    r"\b(?:that|which|who|so|if|when|where|can|could|should|will|would|may|to|lets?|allows?|supports?"
+    r"|option|flag|switch|mode|button|way|able|possible|passes|works|runs|shows|exits)\b", re.IGNORECASE)
+_LOG_LINE = re.compile(r"(?:[>|#$]|\d{4}-\d\d|\[|(?:\w+\s)?(?:ERR!|error|warning|warn|info|debug)\b)",
+                       re.IGNORECASE)
+_LIFTS = re.compile(
+    r"(?:^|[,.;:!]\s?|\b(?:now|please|and|then|ok|okay|can)\s)(?:re-?)?run\s(?:\S+\s){0,3}?"
+    r"(?:tests?|suite|pytest|it|them|everything)\b", re.IGNORECASE)
+
+
+def _own_sentences(request: str) -> list[str]:
+    """The sentences of *request* without code blocks, quoted text and log lines,
+    each with single spaces."""
+    text = re.sub(r"```.*?(?:```|\Z)", "\n", str(request or ""), flags=re.DOTALL)
+    found = []
+    for line in text.replace("\u2019", "'").splitlines():
+        line = " ".join(line.split())
+        if line and not _LOG_LINE.match(line):
+            line = re.sub(r'"[^"]*"', '""', line).replace("`", "")
+            found += re.split(r"(?<=[.!?]) ", line)
+    return found
 
 
 def no_run_order(request: str) -> str:
-    """The words with which *request* says to run nothing, up to the end of their
-    sentence and at most 80 characters, else "". An order about one named thing
-    ("do not run the migrations") and a statement ("the tests don't run on
+    """The words with which *request* says to run nothing or no tests, up to the
+    end of their sentence and at most 80 characters, else "". An order about one
+    named thing ("do not run the migrations"), a condition, a description ("shows
+    the plan without executing commands") and a statement ("the tests don't run on
     Windows") are none."""
-    text = str(request or "")
-    found = _NO_RUN_ORDER.search(text)
-    if found is None:
-        return ""
-    start = max(found.start("order"), found.start("without"))
-    words = " ".join(re.split(r"(?<=[.!?])\s|\n", text[start:], maxsplit=1)[0].split())
-    return words if len(words) <= _QUOTE_MAX else words[:_QUOTE_MAX - 3].rstrip() + "..."
+    from .agent.constants import _ACTION_VERBS
+    for sentence in _own_sentences(request):
+        if _NO_ORDER.match(sentence):
+            continue
+        found = _ORDER.search(sentence)
+        if found and found["them"] and not re.search(r"\btests?\b", sentence[:found.start()]):
+            found = None
+        start = found.start("order") if found else -1
+        if found is None and (found := _WITHOUT.search(sentence)):
+            lead = sentence[:found.start()]
+            told = {w.strip(",:").lower() for w in lead.split()[:3]} & _ACTION_VERBS
+            start = found.start() if told and not _DESCRIBES.search(lead) else -1
+        if start >= 0:
+            words = sentence[start:].lstrip("- ")
+            return words if len(words) <= _QUOTE_MAX else words[:_QUOTE_MAX - 3].rstrip() + "..."
+    return ""
+
+
+def order_after(message: str, order: str) -> str:
+    """The order to run nothing that holds after the person's further *message*:
+    its own, none when it asks to run the tests, else *order*."""
+    own = no_run_order(message)
+    if own or not any(_LIFTS.search(sentence) for sentence in _own_sentences(message)):
+        return own or order
+    return ""

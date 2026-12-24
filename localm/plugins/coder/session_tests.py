@@ -68,7 +68,8 @@ class RedRun:
     """A test run that failed: the *tool* and *args* that ran it and its
     *runner*, the failing tests by *names* and the test *files* they are in
     (both may be empty), the state of the code it saw (*stamp*, "" when not
-    known), how long it *took* in seconds and *why* it was not run again."""
+    known), how long it *took* in seconds and *why* it was not run again. *usual*
+    is True when its runner called alone runs these tests too (``odd_words``)."""
     tool: str
     args: dict
     runner: str
@@ -77,6 +78,7 @@ class RedRun:
     detail: str = ""
     stamp: str = ""
     took: float = 0.0
+    usual: bool = True
     why: str = ""
 
     def label(self) -> str:
@@ -182,6 +184,10 @@ class SessionTests:
         parts = [self._text(rel)] + [self._text(p) for p in sorted(self.written())]
         return _digest("\x00".join(parts))
 
+    def digest(self, rel: str) -> str:
+        """A digest of the text of the project file *rel*."""
+        return _digest(self._text(rel))
+
     def code_stamp(self) -> str:
         """A digest of the code and test files this run has written, "" when it
         has written none."""
@@ -191,13 +197,15 @@ class SessionTests:
 
     def _settle_reds(self, key: str, runner: str, files: set, folders: list,
                      languages: set, narrowed: bool, ids: set) -> None:
-        """Forget what a finished run ran again: the same command, every run of the
-        same *runner* when it ran everything, the test files it covers, and the
-        single tests (*ids*) a green one names."""
+        """Forget what a finished run ran again: the same command, and of the
+        *usual* runs every one of the same *runner* when it ran everything, the
+        test files it covers, and the single tests (*ids*) a green one names."""
         for old, red in list(self.reds.items()):
-            if old == key or (red.runner == runner and runner
+            if old == key or (red.usual and red.runner == runner and runner
                               and not (narrowed or files or folders)):
                 del self.reds[old]
+                continue
+            if not red.usual:
                 continue
             gone = set() if narrowed else {
                 f for f in red.files if self._covers(f, files, folders, languages)}
@@ -237,26 +245,33 @@ class SessionTests:
     def _named(self, tool: str, args: dict, output: str) -> tuple[set, list, set]:
         """``(files, folders, from_output)``: the test files the call names, the
         folders it names, and the test files its output mentions."""
+        from .testcalls import entered_folder
+        base = self.cwd
         if tool == "run_tests":
             given = f"{args.get('path') or ''} {args.get('extra_args') or ''}"
         else:
-            given = str(args.get("command") or "")
+            base, given = entered_folder(str(args.get("command") or ""), self.cwd)
+            base = base or self.cwd
+        within = base.resolve().relative_to(self.cwd.resolve())
         files, folders = set(), []
         for token in re.split(r"\s+", given.replace("::", " ")):
             token = token.strip("\"'")
             if not token or token.startswith("-"):
                 continue
-            target = self.cwd / token
+            target = base / token
             if target.is_dir() and target.resolve() != self.cwd.resolve():
                 folders.append(target.resolve())
             for found in _FILE_NAME.findall(token):
-                if test_file_kind(found) and (self.cwd / found).is_file():
-                    files.add(Path(found).as_posix())
+                if test_file_kind(found) and (base / found).is_file():
+                    files.add((within / found).as_posix())
+        if not files and not folders and within.parts:
+            folders.append(base.resolve())
         failing = "\n".join(ln for ln in (output or "").splitlines()
                             if _FAILURE_LINE.search(ln) and "PASSED" not in ln)
         seen = {
-            Path(found).as_posix() for found in _FILE_NAME.findall(failing)
-            if test_file_kind(found) and (self.cwd / found).is_file()}
+            (within / found).as_posix() for found in _FILE_NAME.findall(failing)
+            if test_file_kind(found) and (base / found).is_file()}
+        self._within = within
         return files, folders, seen - files
 
     @staticmethod
@@ -289,6 +304,19 @@ class SessionTests:
             text = text[min(starts):] if starts else text
         return "::" in text or bool(_FILTER_FLAG.search(text))
 
+    def _unusual(self, tool: str, args: dict, picks: bool = False) -> bool:
+        """True when the run may have left out tests of the files, folders or
+        project it names (``testcalls.odd_words``). With *picks*, whether it may
+        have run tests the runner called alone leaves out."""
+        from .testcalls import entered_folder, odd_words
+        if tool == "run_tests":
+            base, command = self.cwd, f"pytest {args.get('path') or ''} {args.get('extra_args') or ''}"
+        else:
+            base, command = entered_folder(str(args.get("command") or ""), self.cwd)
+        return base is None or any(
+            "::" in word or word.startswith("-") or not (base / word).exists()
+            for word in odd_words(command, picks))
+
     def _covers(self, rel: str, files: set, folders: list, languages: set) -> bool:
         """True when a run of *languages* that named *files* and *folders* ran
         every test of the file *rel*; a run that named nothing ran the files of
@@ -320,27 +348,29 @@ class SessionTests:
         files, folders, mentioned = self._named(tool, args, output)
         if run["state"] not in ("passed", "failed"):
             return
-        filtered, languages = self._filtered(tool, args), self._languages(tool, args, output)
+        unusual, languages = self._unusual(tool, args), self._languages(tool, args, output)
+        from .testcalls import without_display
         given = " ".join(str(args.get(k) or "") for k in ("command", "path", "extra_args")).split()
-        key = f"{tool} {' '.join(given)}"
+        key = f"{tool} {without_display(' '.join(given))}"
         passed = run["state"] == "passed"
         self._settle_reds(key, runner, files, folders, languages,
-                          filtered or (not passed and bool(_STOPS_EARLY.search(" ".join(given)))),
+                          unusual or (not passed and bool(_STOPS_EARLY.search(" ".join(given)))),
                           {w.strip("\"'") for w in given if "::" in w} if passed else set())
-        self.ran_all = passed and not (filtered or files or folders)
+        self.ran_all = passed and not (unusual or files or folders)
         if not passed:
             from .failure_report import failing_ids
-            names = set(failing_ids(complete or output or ""))
+            names = {(self._within / n).as_posix() if "::" in n else n
+                     for n in failing_ids(complete or output or "")}
             named = {n.split("::", 1)[0] for n in names if "::" in n}
             self.reds[key] = RedRun(
                 tool, dict(args), runner, names,
                 {f for f in named if (self.cwd / f).is_file()} or mentioned or files,
                 run.get("detail", ""), self.code_stamp() if seen_code else "?",
-                took)
+                took, not self._unusual(tool, args, picks=True))
             if not self.code_stamp():
                 self.failed_before |= names or self.reds[key].files
         if passed:
-            if filtered:
+            if self._filtered(tool, args):
                 return
             for rel in list(self.state) + sorted(files):
                 if self._covers(rel, files, folders, languages):
@@ -395,20 +425,22 @@ class SessionTests:
         """Remember the outcome of the pre-done run of *outcome.files*. A run
         that passed, failed or did not finish becomes ``last_run``, with the
         output of its failing runs when it failed."""
-        self.result = {"state": outcome.state, "files": list(outcome.files),
+        ran = [f for f in outcome.files if f not in outcome.unrun]
+        self.ran_all = False
+        self.result = {"state": outcome.state, "files": ran or list(outcome.files),
                        "unrun": list(outcome.unrun)}
         if outcome.state in ("passed", "failed", "unfinished"):
             failed = "\n\n".join(text for _members, _code, text in outcome.failed_runs)
             self.last_run = (outcome.state, failed or outcome.output or "", None)
         if outcome.state in ("passed", "failed"):
             from .failure_report import failing_ids
-            self._settle_reds("", "", set(outcome.files), [], set(), False, set())
+            self._settle_reds("", "", set(ran), [], set(), False, set())
             for members, code, text in outcome.failed_runs:
                 names = set(failing_ids(text))
                 hit = {n.split("::", 1)[0] for n in names} & set(members)
                 self.reds[f"own {' '.join(members)}"] = RedRun(
                     "", {}, "", names, hit or set(members), f"exit {code}", self.code_stamp())
-        for rel in outcome.files:
+        for rel in ran:
             if outcome.state == "passed":
                 self.state[rel] = "passed"
                 self.passed_digest[rel] = self._stamp(rel)
@@ -612,6 +644,7 @@ def run_session_tests(cwd: Path, files: list[str],
             outputs.append(f"{members}: stopped by the tool after {TEST_IDLE_TIMEOUT_S}s "
                            f"without output{_partial_on_timeout(result)}")
         elif shell._collected_nothing(cmd, result.returncode, text):
+            outcome.unrun += members
             outputs.append(f"{members}: collected no tests")
         elif result.returncode == 0:
             states.append("passed")

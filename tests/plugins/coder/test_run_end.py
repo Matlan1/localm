@@ -13,9 +13,9 @@ import pytest
 
 from localm.plugins.coder.agent import loop
 from localm.plugins.coder.run_end import (
-    FINISHED, NO_CHANGE, NOT_FINISHED, STOPPED, TESTS_FAIL, Facts, decide, no_run_order)
-from localm.plugins.coder.session_tests import SessionTests, cut_short
-from localm.plugins.coder.testcalls import not_begun, repeatable, runner_call
+    FINISHED, NO_CHANGE, NOT_FINISHED, STOPPED, TESTS_FAIL, Facts, decide, no_run_order, order_after)
+from localm.plugins.coder.session_tests import SessionRun, SessionTests, cut_short
+from localm.plugins.coder.testcalls import not_begun, odd_words, repeatable, runner_call
 from tests.plugins.coder.test_loose_call_format import _agent, _Backend, _texts, _xml
 
 _PY = Path(sys.executable).as_posix()
@@ -69,10 +69,35 @@ def test_every_place_that_fails_a_run_names_its_reason():
     ("Fix add without running the e2e suite.", ""),
     ("Do not run the migrations, fix the guard in db.py and run the tests.", ""),
     ("Error: do not run this script as root", ""), ("run the tests and fix them", ""),
+    ("Don\u2019t run the tests", "Don't run the tests"),
+    ("do not run any of the tests", "do not run any of the tests"),
+    ("do not run `pytest`", "do not run pytest"),
+    ("no tests needed, don't run them", "don't run them"),
+    ("- fix add\n- do not run the tests", "do not run the tests"),
+    ("Add a --dry-run flag that shows the plan without executing commands.", ""),
+    ("The CI passes without running the tests, find out why and fix it", ""),
+    ("Add an option to build without running the tests", ""),
+    ("If the input is empty, do not run.", ""),
+    ("Fix a.py\n```\n# safe, do not execute\n```", ""), ("npm ERR! Please do not run this.", ""),
+    ('Print "do not run the tests" when x is set.', ""),
 ])
 def test_an_order_to_run_nothing(request_text, words):
     said = no_run_order(request_text)
     assert said == words if words is not None else (len(said) <= 80 and said.endswith("..."))
+
+
+@pytest.mark.parametrize("message, order", [
+    ("ok, now run the tests and fix what fails", ""), ("also rename b", "Do not run it."),
+    ("the tests do not run here", "Do not run it."), ("do not run anything", "do not run anything")])
+def test_a_further_message_can_lift_the_order(message, order):
+    assert order_after(message, "Do not run it.") == order
+
+
+def test_a_long_run_of_blank_lines_is_read_quickly():
+    import time
+    began = time.perf_counter()
+    no_run_order("fix it" + " \n" * 20_000 + "x")
+    assert time.perf_counter() - began < 2
 
 
 # --------------------------------------------------------------------------- #
@@ -104,6 +129,8 @@ _BOTH = "FAILED test_a.py::test_x - x\nFAILED test_b.py::test_x - x\n2 failed in
     ("pytest -x", "failed", "FAILED test_a.py::test_x - x",
      ["test_x in test_a.py, test_x in test_b.py", "test_x in test_a.py"]),
     ("pytest", "did not finish", "", ["test_x in test_a.py, test_x in test_b.py"]),
+    ("pytest --ignore=test_a.py", "passed", "", ["test_x in test_a.py, test_x in test_b.py"]),
+    ("RUN_FEW=1 pytest", "passed", "", ["test_x in test_a.py, test_x in test_b.py"]),
 ])
 def test_what_a_later_run_clears(tmp_path, command, state, output, left):
     _store_, ran = _store(tmp_path)
@@ -118,6 +145,50 @@ def test_a_green_run_of_another_runner_clears_nothing(tmp_path):
     assert ran("cargo test --all", "passed", runner="cargo") == []
 
 
+@pytest.mark.parametrize("red, green, runner, cleared", [
+    ("go test ./...", "go test -run TestB ./...", "go", False), ("cargo test", "cargo test parser", "cargo", False),
+    ("python -m unittest test_a", "python -m unittest test_b", "unittest", False),
+    ("mvn test", "mvn test -Dtest=X", "mvn", False), ("npm test", "npm test -- calc", "npm test", False),
+    ("go test -run TestB ./...", "go test ./...", "go", True), ("cargo test", "cargo test --all", "cargo", True),
+    ("pytest --runslow", "pytest", "pytest", False), ("pytest -m slow", "pytest", "pytest", False),
+    ("pytest -m slow -v", "pytest -m slow", "pytest", True), ("CI=true npm test", "npm test", "npm test", True)])
+def test_a_part_of_the_tests_clears_no_other_part(tmp_path, red, green, runner, cleared):
+    store, ran = _store(tmp_path)
+    ran(red, "failed", "no names", runner=runner)
+    assert (ran(green, "passed", runner=runner) == []) is cleared
+
+
+@pytest.mark.parametrize("green", ["pytest sub", "cd sub && pytest", "pytest", "pytest sub/test_s.py"])
+def test_a_red_run_in_a_folder_is_cleared_by_any_way_to_run_its_tests(tmp_path, green):
+    store, ran = _store(tmp_path)
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "test_s.py").write_text("def test_x(): pass\n", encoding="utf-8")
+    assert ran("cd sub && pytest", "failed", "FAILED test_s.py::test_x - x") == ["test_x in sub/test_s.py"]
+    assert ran("cd sub && pytest -k other", "passed") != [] and ran(green, "passed") == []
+
+
+@pytest.mark.parametrize("command", ["RUN_SLOW=1 pytest test_a.py", "pytest --runslow test_a.py"])
+def test_a_green_run_with_an_option_of_the_project_counts_for_its_files(tmp_path, command):
+    store, ran = _store(tmp_path)
+    ran("pytest test_a.py", "failed", "FAILED test_a.py::test_x - x")
+    ran(command, "passed")
+    assert store.to_rerun([]) == []
+
+
+def test_the_own_run_clears_only_what_it_ran(tmp_path):
+    store, ran = _store(tmp_path)
+    ran("pytest", "failed", _BOTH)
+    store.settle(SessionRun("passed", ["test_a.py", "test_b.py"], unrun=["test_a.py"]))
+    assert [red.label() for red in store.open_reds()] == ["test_x in test_a.py"]
+    assert store.state["test_a.py"] == "failed" and not store.ran_all
+
+
+def test_unknown_words_of_a_command_are_named():
+    assert odd_words('"C:/x y/python.exe" -m pytest -q -n 4 --tb short') == []
+    assert odd_words("pytest --runslow -k a", picks=True) == ["--runslow"]
+    assert odd_words('bash -c "pytest"') != [] and odd_words("docker compose run web pytest") != []
+
+
 def test_a_red_test_whose_file_is_gone_is_no_open_red(tmp_path):
     store, ran = _store(tmp_path)
     ran("pytest", "failed", "FAILED test_a.py::test_x - x")
@@ -128,7 +199,8 @@ def test_a_red_test_whose_file_is_gone_is_no_open_red(tmp_path):
 @pytest.mark.parametrize("command, once_more", [
     ("pytest -q", True), ("cd sub && pytest", True), ("uv run pytest", True),
     ("git stash && pytest", False), ("cd .. && pytest", False), ("pytest | tail", False),
-    ("pytest a.py && pytest b.py", False), ("python app.py", False)])
+    ("pytest a.py && pytest b.py", False), ("python app.py", False), ("make test", True),
+    ("make deploy check", False), ("mvn clean deploy test", False), ('bash -c "rm x && pytest"', False)])
 def test_only_one_plain_run_is_repeated(tmp_path, command, once_more):
     assert repeatable(command, tmp_path) is once_more
 
@@ -215,6 +287,83 @@ def test_a_red_that_took_too_long_is_not_repeated(tmp_path, monkeypatch):
     assert ", last seen failing before the last change; not run again: it takes 0 minutes]" in answer
 
 
+_UNIT = ("import unittest\nfrom calc import add\n\n\nclass T(unittest.TestCase):\n"
+         "    def test_a(self):\n        self.assertEqual(add(1, 2), 3)\n")
+
+
+def test_a_stale_run_tests_call_without_a_known_file_is_run_once_more(tmp_path):
+    agent, answer, _ = _go(tmp_path, [_xml("run_tests", runner="unittest"), _write(_RIGHT), "Fixed."],
+                           files={"calc.py": _WRONG, "test_u.py": _UNIT})
+    assert agent.last_run_ok and "[tests pass]" in answer
+
+
+def test_a_red_background_run_is_run_once_more(tmp_path):
+    from localm.plugins.coder.parser import ToolCall
+    from localm.plugins.coder.tools import ToolResult
+    agent, _, _ = _go(tmp_path, ["Nothing to do."], "what does calc.py do?",
+                      files={"calc.py": _RIGHT, "tests.py": _SCRIPT})
+    command = f'"{_PY}" tests.py'
+    agent._note_test_run(
+        ToolCall("check_shell_job", {"job_id": "j1"}, "", 0, 0),
+        ToolResult(ok=False, output="<exit_code>1</exit_code>", test_command=command,
+                   test_output="1 failed in 0.1s", test_started=1.0))
+    assert len(agent._session_tests.open_reds()) == 1
+    assert agent._repeat_stale_reds(False) is False and agent._session_tests.open_reds() == []
+
+
+def test_a_wrong_fix_is_not_hidden_by_a_repeat_without_the_options(tmp_path):
+    slow = ("import os\nimport pytest\nfrom calc import add\n\n\n"
+            "@pytest.mark.skipif('SLOW' not in os.environ, reason='slow')\n"
+            "def test_add():\n    assert add(1, 2) == 3\n\n\ndef test_ok():\n    pass\n")
+    (tmp_path / "conftest.py").write_text(
+        "import os\n\n\ndef pytest_addoption(parser):\n    parser.addoption('--runslow', action='store_true')\n"
+        "\n\ndef pytest_configure(config):\n    if config.getoption('--runslow'):\n"
+        "        os.environ['SLOW'] = '1'\n", encoding="utf-8")
+    agent, answer, _ = _go(tmp_path, [_sh(_PYTEST + " --runslow test_calc.py"), _write(_WRONG + "\n"), "Fixed."],
+                           files={"calc.py": _WRONG, "test_calc.py": slow})
+    assert not agent.last_run_ok and "[tests fail: test_add in test_calc.py" in answer
+
+
+def test_a_stop_during_the_repeat_ends_the_run_as_stopped(tmp_path, monkeypatch):
+    from localm.plugins.coder.tools import shell
+    real, ran = shell.tool_run_shell, []
+
+    def stopping(cwd, command, **kwargs):
+        ran.append(command)
+        if len(ran) > 2:
+            agent.request_stop()
+        return real(cwd, command, **{k: v for k, v in kwargs.items() if k != "_cancel"})
+    monkeypatch.setattr(shell, "tool_run_shell", stopping)
+    other = _SCRIPT.replace("1 failed", "2 failed")
+    for name, text in {"calc.py": _WRONG, "a_tests.py": _SCRIPT, "b_tests.py": other}.items():
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    agent = _agent(tmp_path, _Backend([
+        _xml("read_file", path="calc.py"), _sh(f'"{_PY}" a_tests.py'), _sh(f'"{_PY}" b_tests.py'),
+        _write(_RIGHT), "Fixed."]))
+    agent.run_task("fix add in calc.py")
+    assert agent._run_end.end == STOPPED and len(ran) == 3
+
+
+def test_a_change_made_after_the_reminder_counts(tmp_path):
+    shown = "```python\ndef sub(a, b):\n    return a - b\n```\n"
+    agent, answer, _ = _go(tmp_path, [shown, shown, _write(_RIGHT + "\n\n" + "def sub(a, b):\n    return a - b\n"),
+                                      "sub is there."],
+                           "implement sub in calc.py", files={"calc.py": _RIGHT})
+    assert agent.last_run_ok and "no file changed" not in answer
+
+
+def test_what_someone_else_changed_is_not_this_tasks_change(tmp_path):
+    import subprocess
+    for args in (["init", "-q"], ["add", "-A"]):
+        subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True)
+    agent, _, backend = _go(tmp_path, [_sh("git status"), "Clean.", "It adds."], "is the tree clean?",
+                            files={"calc.py": _RIGHT, "test_calc.py": _TEST})
+    (tmp_path / "calc.py").write_text(_WRONG, encoding="utf-8")
+    before = len(backend.calls)
+    answer = agent.run_task("what does calc.py do?")
+    assert agent.last_run_ok and len(backend.calls) == before + 1 and "[tests" not in answer
+
+
 def test_a_document_makes_no_red_stale(tmp_path):
     agent, answer, _ = _go(
         tmp_path, [_sh(f'"{_PY}" tests.py'), _write("red\n", "README.md"), "Noted."],
@@ -261,16 +410,17 @@ def test_a_cut_off_test_run_is_no_good_end_until_a_later_one_is_green(tmp_path):
 
 
 def test_a_denied_call_is_not_finished_unless_it_only_was_the_test(tmp_path):
-    def deny(agent, call):
-        agent._denied_unconfirmed.append((call, "{}", "unconfirmable"))
+    def deny(agent, call, command):
+        agent._denied_unconfirmed[:] = [(call, '{"command": "%s"}' % command, "unconfirmable")]
     from types import SimpleNamespace
     agent, _, _ = _go(tmp_path, [_write(_RIGHT), "Fixed."], files={"calc.py": _WRONG})
     st = SimpleNamespace(possible_write=False)
-    deny(agent, "run_shell")
+    deny(agent, "run_shell", "deploy.sh")
     assert decide(agent._run_facts(st)).end == NOT_FINISHED
-    agent._denied_tests = {"{}"}
-    ended = decide(agent._run_facts(st))
-    assert ended.ok and "[not tested: running tests was not allowed]" in ended.notes()
+    for call in ("run_shell", "sub-agent fixer:run_shell"):
+        deny(agent, call, "pytest -q")
+        ended = decide(agent._run_facts(st))
+        assert ended.ok and "[not tested: running tests was not allowed]" in ended.notes()
 
 
 @pytest.mark.parametrize("check, end, said", [

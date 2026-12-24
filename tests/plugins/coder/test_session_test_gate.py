@@ -367,8 +367,8 @@ def test_a_filtered_green_run_does_not_hide_a_failed_test_from_the_end_check(tmp
         "Done.",
         _call("write_file", path="mod.py", content=_PASSING_MOD),
     ])
-    assert _runs(tmp_path) == 3
-    assert "FAILED" not in result
+    assert _runs(tmp_path) == 2
+    assert "FAILED" not in result and "[tests pass]" in result
 
 
 def test_a_weakened_test_is_refused_even_when_the_project_check_passes(tmp_path):

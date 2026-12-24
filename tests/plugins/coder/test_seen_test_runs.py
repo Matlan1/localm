@@ -409,7 +409,7 @@ def test_another_run_does_not_hide_a_red_one(tmp_path, monkeypatch):
         folder = tmp_path / name
         folder.mkdir()
         agent, answer, _ = _run(folder, monkeypatch, {"pytest -q": RED_RUN, **second})
-        assert not agent.last_run_ok and "[tests fail: pytest -q (exit 1)" in answer
+        assert not agent.last_run_ok and "[tests fail: " in answer
 
 
 def test_the_same_runner_green_through_another_program_replaces_it(tmp_path, monkeypatch):

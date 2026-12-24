@@ -337,19 +337,99 @@ def runner_call(command: str) -> Optional[RunnerCall]:
                       lead=parts[0], before=tuple(separators[:at]))
 
 
+# Options that change what a run prints or how it runs, not which tests it runs.
+_SHOWS_ONLY = re.compile(r"-[qvsl]+|-r(?!un)\w+|--(?:verbose|quiet|silent|showlocals|no-header|no-summary"
+                         r"|nologo|nocapture)|--(?:tb|color|durations|capture|reporter)(?:=.*)?")
+_SAME_TESTS = re.compile(
+    r"--?(?:x|exitfirst|race|cover|all|workspace|all-features|release|no-fail-fast|ci|coverage"
+    r"|runInBand|no-cache|no-cov|passWithNoTests|B|batch-mode)|--"
+    r"|--?(?:maxfail|timeout|cov|cov-report|basetemp|dist|count|numprocesses|bail"
+    r"|watch|watchAll)(?:=.*)?|-[npW]\S*")
+_TAKES_WORD = frozenset({"--tb", "--color", "--durations", "--capture", "--reporter", "--maxfail",
+                         "--timeout", "--cov-report", "--basetemp", "--dist", "-n", "-p", "-W",
+                         "--numprocesses"})
+# Options that pick some of the tests a run without them has.
+_PICKS = re.compile(r"-k|-t|-run|--(?:lf|last-failed|ff|failed-first|sw|stepwise|testNamePattern"
+                    r"|test-name-pattern|grep|filter|deselect|ignore|tests)(?:=.*)?|-(?:run|Dtest)=.*")
+_PICKS_WORD = frozenset({"-k", "-t", "-run", "--testNamePattern", "--test-name-pattern", "--grep",
+                         "--filter", "--deselect", "--ignore", "--tests"})
+# Words that may stand before the runner, and variables, that leave the tests the same.
+_BEFORE_RUNNER = re.compile(
+    r"(?:python|pypy)[\d.]*|py|-[mBu]|uv|uvx|poetry|pdm|pipenv|hatch|rye|npx|bunx|pnpx|npm|pnpm|yarn"
+    r"|bun|run|exec|go|cargo|dotnet|mvn|mvnw|gradle|gradlew|make|just|node|clean|winpty|manage\.py")
+_SAME_VARIABLES = re.compile(r"(?:CI|PYTHONPATH|PYTHONDONTWRITEBYTECODE|NO_COLOR|FORCE_COLOR)=.*")
+_BUILDS = _MAKES | {"mvn", "mvnw", "gradle", "gradlew"}
+
+
+def _split_at_runner(words: list[str]) -> tuple[list[str], list[str]]:
+    """*words* before the word that names the test run, and after it; all of them
+    before when none does."""
+    for i, word in enumerate(words):
+        name = _name(word)
+        if (name in _RUNNERS or name in _MODULES or name in ("test", "tests", "check", "t", "--test")
+                or _TEST_SCRIPT.match(name) or _TEST_TASK.match(name)):
+            return words[:i], words[i + 1:]
+    return words, []
+
+
+def odd_words(command: str, picks: bool = False) -> list[str]:
+    """The words of the test run *command* that may make it run other tests than
+    its runner called alone: options and variables not known to leave the tests
+    the same, and free words such as a test name or a path. With *picks*, what
+    only picks some of the same tests is left out."""
+    call = runner_call(command)
+    if call is None:
+        return [command]
+    words = _WORD.findall(call.part)
+    before, after = _split_at_runner(words)
+    if before == words:
+        return words
+    odd = [w for w in before if not (_BEFORE_RUNNER.fullmatch(_name(w)) or _SAME_VARIABLES.match(w))]
+    skip = False
+    for word in after:
+        if skip:
+            skip = False
+        elif _SHOWS_ONLY.fullmatch(word) or _SAME_TESTS.fullmatch(word):
+            skip = word in _TAKES_WORD
+        elif _PICKS.fullmatch(word):
+            skip = word in _PICKS_WORD
+            odd += [] if picks else [word]
+        elif word not in (".", "./", "./...", "run", "discover") and (
+                not picks or word.startswith("-")):
+            odd.append(word.strip("\"'"))
+    return odd
+
+
+def without_display(command: str) -> str:
+    """*command* without the options that only change what a test run prints."""
+    return " ".join(w for w in _WORD.findall(command) if not _SHOWS_ONLY.fullmatch(w))
+
+
+def entered_folder(command: str, cwd: Path) -> tuple[Optional[Path], str]:
+    """The folder a ``cd <folder> &&`` at the start of *command* enters and the
+    command after it: *cwd* when there is none, None for a folder outside it."""
+    found = re.match(r"\s*cd\s+(?:/d\s+)?(\"[^\"]*\"|'[^']*'|[^\s;&|]+)\s*(?:&&|;)\s*", command)
+    if found is None:
+        return Path(cwd), command
+    folder = (Path(cwd) / found.group(1).strip("\"'")).resolve()
+    inside = folder.is_relative_to(Path(cwd).resolve())
+    return folder if inside else None, command[found.end():]
+
+
 def repeatable(command: str, cwd: Path) -> bool:
     """True when *command* is one test run and nothing else, at most after a
-    ``cd`` into a folder of *cwd*, so running it again does only that."""
-    call = runner_call(command)
-    if call is None or not call.own_exit or call.several or not call.last:
+    ``cd`` into a folder of *cwd*, so running it again does only that. A command
+    line given to a shell and a build with another target than its tests are not."""
+    folder, rest = entered_folder(command, cwd)
+    call = runner_call(rest)
+    if folder is None or call is None or not call.own_exit or call.several or call.before \
+            or not call.last:
         return False
-    if not call.before:
-        return True
-    words = _WORD.findall(call.lead)
-    if call.before != ("&&",) or len(words) != 2 or words[0].lower() != "cd":
+    names = [_name(w) for w in _WORD.findall(call.part) if not w.startswith("-")]
+    if _SHELLS.keys() & set(names):
         return False
-    folder = (Path(cwd) / words[1].strip("\"'")).resolve()
-    return folder.is_relative_to(Path(cwd).resolve())
+    return not _BUILDS & set(names) or {n for n in names if "=" not in n} <= (
+        _BUILDS | {"test", "tests", "check"})
 
 
 def is_test_command(command: str) -> bool:

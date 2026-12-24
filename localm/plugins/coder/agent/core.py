@@ -455,13 +455,13 @@ class Agent(
         # test command), as {"state", "detail"}; None when none ran.
         self._last_test_run: Optional[dict] = None
         self._tests_not_begun = ""         # why the last test command began no test
-        # Keys of the denied calls that were test runs (_denied_unconfirmed).
-        self._denied_tests: set[str] = set()
         self._checks_refused = False       # a check of the project was not allowed to run
         self._no_run_order = ""            # run_end.no_run_order of the request
         self._broke_off = ""               # why the run stopped before its end
         self._run_end: Any = None          # run_end.RunEnd once the run has ended
         self._files_at_task_start: dict[str, int] = {}
+        # What commands had changed when the task started: {path: digest}.
+        self._changed_at_task_start: dict[str, str] = {}
         self._last_test_run_at = 0.0       # time.time() when it ended
         # Per-run: which tests failed, which the run wrote, and what a failing
         # test asserted (see session_tests.py).

@@ -432,7 +432,7 @@ def test_failures_the_build_lets_pass_are_named_after_the_check(tmp_path, monkey
     agent, answer, _, _ = _session(
         tmp_path, monkeypatch, [_write(), "All tests pass."], [(0, failing)],
         verify_cmd=["/bin/mvn", "-B", "test"])
-    assert not agent.last_run_ok and "tests failed: the project's build lets" in answer
+    assert not agent.last_run_ok and "[tests fail: /bin/mvn -B test (the project's build lets" in answer
 
 
 def test_a_check_the_person_typed_keeps_its_exit_code(tmp_path, monkeypatch, go_command):
