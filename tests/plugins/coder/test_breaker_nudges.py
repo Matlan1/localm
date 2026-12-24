@@ -283,7 +283,7 @@ def test_a_repeat_nudge_goes_out_on_the_example_paths_too(tmp_path):
     agent._messages = [{"role": "user", "content": TASK}]
     agent._send_example_back(False, "[loop] the nudge")
     assert agent._messages[-1]["content"].endswith("[loop] the nudge")
-    st = type("St", (), {})()
+    st = type("St", (), {"verify_answer": ""})()
     assert agent._handle_no_tool_calls("Same again.", False, st, examples=True,
                                        nudge="[loop] again") == (False, "")
     assert [m["content"] for m in agent._messages[-2:]] == ["Same again.", "[loop] again"]

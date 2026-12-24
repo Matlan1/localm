@@ -2391,8 +2391,7 @@ class _LoopMixin:
         of every session older than ``cut_writes.MAX_AGE_S``
         (``cut_writes.prune``)."""
         from localm.audit import automatic_write_allowed
-        if self.mode == SessionMode.PRIVACY or not automatic_write_allowed(
-                "coder", cwd=self.cwd):
+        if self._private() or not automatic_write_allowed("coder", cwd=self.cwd):
             return None
         try:
             from localm.config import home_dir
