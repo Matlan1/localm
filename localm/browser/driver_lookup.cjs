@@ -9,13 +9,21 @@ delete process.env.NODE_OPTIONS;
 if (token) {
   const dns = require("dns");
   const net = require("net");
-  const ask = (host) => new Promise((resolve) => {
-    let text = "";
-    const socket = net.connect(Number(port), "127.0.0.1", () => socket.write(`${token} ${host}\n`));
-    socket.on("data", (chunk) => { text += chunk; });
-    socket.on("error", () => resolve([]));
-    socket.on("close", () => resolve(text.split("\n").filter(Boolean)));
-  });
+  // Questions for a host that is being asked for already share that answer: the
+  // driver asks for IPv4 and for IPv6 at the same time.
+  const asking = new Map();
+  const ask = (host) => {
+    if (!asking.has(host)) {
+      asking.set(host, new Promise((resolve) => {
+        let text = "";
+        const socket = net.connect(Number(port), "127.0.0.1", () => socket.write(`${token} ${host}\n`));
+        socket.on("data", (chunk) => { text += chunk; });
+        socket.on("error", () => resolve([]));
+        socket.on("close", () => resolve(text.split("\n").filter(Boolean)));
+      }).finally(() => asking.delete(host)));
+    }
+    return asking.get(host);
+  };
   const lookup = async (host, options) => {
     const want = typeof options === "object" && options ? options : { family: options };
     const family = Number(String(want.family || 0).replace("IPv", ""));
