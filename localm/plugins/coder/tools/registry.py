@@ -768,8 +768,8 @@ TOOL_REGISTRY: dict[str, ToolDef] = {
         ),
         params={},
     ),
-    # Not destructive: the job is off until the user turns it on (schedules.py), so
-    # there is nothing for a confirmation to decide.
+    # Not destructive: whether the job waits for the user is decided by their own
+    # answer (schedule_choices.py), and no confirmation or auto-approve counts for it.
     "schedule_job": ToolDef(
         name="schedule_job",
         fn=tool_schedule_job,
@@ -777,8 +777,8 @@ TOOL_REGISTRY: dict[str, ToolDef] = {
             "Do something again and again at set times: every morning, each Friday, "
             "every 30 minutes. Whenever the user asks for that, call this. A coder does "
             "the task at each of those times, so write no script for it, and use no other "
-            "scheduler (schtasks, cron) unless the user names it. The user sees a card "
-            "and turns the job on; until then say that it waits for them."
+            "scheduler (schtasks, cron) unless the user names it. The user sees a card; "
+            "the result says whether the job waits for them to turn it on or is on."
         ),
         params={
             "name": {"type": "string", "description": "Short name of the job", "required": True},

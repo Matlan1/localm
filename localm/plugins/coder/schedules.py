@@ -2,9 +2,10 @@
 """Scheduled jobs the coder sets up for the user.
 
 The model asks with the ``schedule_job`` tool, and :class:`Schedules` turns the wish
-into a job of the Jobs plugin that is off until the user turns it on: on the card of
-a page session, or at the question of a terminal session. In a private session the
-job is kept in memory only and saved when the user turns it on.
+into a job of the Jobs plugin. It is off until the user turns it on, on the card of a
+page session or at the question of a terminal session, or on at once where the user
+chose that (:mod:`.schedule_choices`). In a private session the job is kept in memory
+only and saved when the user turns it on.
 """
 
 from __future__ import annotations
