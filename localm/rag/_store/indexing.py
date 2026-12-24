@@ -10,7 +10,7 @@ from collections import namedtuple
 import stat as _stat
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable, Optional, Union
+from typing import TYPE_CHECKING, Callable, Iterable, Optional
 
 from localm.debuglog import logger as _log
 from localm.pathsafe import resolve_keeping_mapped_drive
@@ -397,10 +397,10 @@ class _CollectionIndexing(_CollectionLeftOut):
                           allow_vector_loss: bool = False,
                           model_name: Optional[str] = None,
                           prepared: Optional[dict] = None,
-                          key_files: Union[bool, dict] = False) -> dict:
+                          key_files: bool = False, named_keys: Iterable[str] = ()) -> dict:
         """The add_paths read-modify-write body. MUST run under
         _collection_lock(self.name) after a fresh _load() (see add_paths).
-        *key_files*: see ``add_paths``.
+        *key_files*, *named_keys*: see ``add_paths``.
 
         *prepared* is ``_prepare_model_reads``' answer: a file in it whose size
         and mtime are unchanged takes its hash and reading from there instead
@@ -411,7 +411,9 @@ class _CollectionIndexing(_CollectionLeftOut):
         # confine_index_path returns the RESOLVED path it validated, and that is
         # what the walk below starts from, rather than the caller's original
         # string. With no policy it enforces only the hard floor.
-        paths = [_st.confine_index_path(p, policy) for p in paths]  # raises ValueError
+        typed, paths = paths, [_st.confine_index_path(p, policy) for p in paths]  # raises ValueError
+        named = {*named_keys, *(str(p) for t, p in zip(typed, paths, strict=True)
+                                if Path(t).name != p.name and is_key_file(Path(t)))}
         # Persist the FOLDER roots now that confinement has accepted them, and
         # before the expand, so an add that finds no indexable file still records
         # the folder.
@@ -419,7 +421,7 @@ class _CollectionIndexing(_CollectionLeftOut):
         not_found = [str(p) for p in paths if not _is_file_or_dir(p)]
         not_indexed: list = []
         owner = by_owner(policy)
-        keys = KeyRun(self, owner, key_files)
+        keys = KeyRun(self, owner, key_files, named)
         files = self._expand(paths, policy, not_indexed, keys)
         n_unread = len(not_indexed)
         before = self._left_out_state()
@@ -427,7 +429,6 @@ class _CollectionIndexing(_CollectionLeftOut):
             told = keys.tell([])
             if roots_changed or self._left_out_state() != before:
                 self._save_meta()   # metadata only: this add indexed nothing
-            self._note_looked(keys.keys)
             return {"added": 0, "updated": 0, "skipped": 0, "failed": [],
                     "not_indexed": not_indexed, "truncated": [],
                     "not_found": not_found, "chunks": len(self._chunks),
@@ -504,6 +505,8 @@ class _CollectionIndexing(_CollectionLeftOut):
             only = (keys.wanted_from_unchanged(key, f.name, digest, f.read_bytes)
                     if same else None)
             if same and only is None:
+                if keys.is_key_document(key) and not known.get(_KEY_FILE):
+                    known[_KEY_FILE] = meta_dirty = True
                 if known.pop("missing", None) is not None:
                     known.pop("missing_since", None)
                     meta_dirty = True
@@ -524,19 +527,19 @@ class _CollectionIndexing(_CollectionLeftOut):
                 return _extract(f, data, choice, describe, transcribe, say)
 
             outcome, choice = keys.read(key, f.name, digest, ready, only, f.read_bytes, extract)
-            keys.note(key, digest, outcome, choice)
-            if only is not None and isinstance(outcome, NoTextToIndex):
-                skipped += 1
-                _finished(index)
-                continue
             if isinstance(outcome, ExtractError):
+                keys.note(key, digest, outcome, choice)
+                if only is not None and isinstance(outcome, NoTextToIndex):
+                    skipped += 1
+                    _finished(index)
+                    continue
                 if outcome.remember:
                     self._remember_tried(key, stat.st_size, digest, outcome)
                     meta_dirty = True
                 if isinstance(outcome, NoTextToIndex):
                     not_indexed.append({"path": key, "reason": outcome.reason})
                     _finished(index, f"skip {f.name}: {outcome.reason}")
-                    if owner and known is None and is_key_file(f):
+                    if owner and known is None and (keys.is_key_document(key) or is_key_file(f)):
                         self._meta.setdefault(_CHOSEN_KEYS, {})[key] = outcome.reason
                 else:
                     failed.append({"path": key, "error": str(outcome)})
@@ -544,7 +547,6 @@ class _CollectionIndexing(_CollectionLeftOut):
                 continue
             text = outcome
             meta_dirty |= self._forget_tried(key)
-            (self._meta.get(_CHOSEN_KEYS) or {}).pop(key, None)
             self._note_cut_short(text, key, f.name, truncated, say)
             new_chunks = chunk_text(text)
             # Heuristic-first format label; the LLM tie-break is consulted only
@@ -559,6 +561,9 @@ class _CollectionIndexing(_CollectionLeftOut):
                 new_chunks, f"[{index}/{len(files)}]", f.name, embed_fn=embed_fn,
                 embed_broken=embed_broken, model_name=model_name, say=say,
                 keep_vectors=key in guarded)
+            # After _embed_doc, which saves and raises when the vectors do not fit.
+            keys.note(key, digest, outcome, choice)
+            (self._meta.get(_CHOSEN_KEYS) or {}).pop(key, None)
 
             # Replace any previous chunks (and vectors) for this document
             if known:
@@ -570,7 +575,8 @@ class _CollectionIndexing(_CollectionLeftOut):
                 "mtime": stat.st_mtime, "size": stat.st_size,
                 "hash": digest,
                 "chunks": len(new_chunks) + (known["chunks"] if only is not None else 0),
-                **({_KEY_FILE: True} if keys.is_key_document(key) else {}),
+                **({_KEY_FILE: True} if keys.is_key_document(key)
+                   or known and known.get(_KEY_FILE) else {}),
             }
             _finished(index, f"indexed {f.name} ({count_noun(len(new_chunks), 'chunk')})")
 
@@ -588,7 +594,6 @@ class _CollectionIndexing(_CollectionLeftOut):
             # and rebuilt a docs map for. Mirrors the no-indexable-files early
             # return above.
             self._save_meta()
-        self._note_looked(keys.keys)
         return {"added": added, "updated": updated, "skipped": skipped,
                 "failed": failed, "not_indexed": not_indexed, "truncated": truncated,
                 "not_found": not_found, "chunks": len(self._chunks),
@@ -650,7 +655,7 @@ class _CollectionIndexing(_CollectionLeftOut):
                              on_progress: Optional[ProgressFn] = None,
                              policy: Optional[dict] = None,
                              force: bool = False,
-                             key_files: Union[bool, dict] = False) -> dict:
+                             key_files: bool = False) -> dict:
         """Read, WITHOUT the collection locks, the files under *paths* whose
         reading asks a model (images, PDFs and archives with
         *describe_image_fn*, audio with *transcribe_audio_fn*), so a long
@@ -818,12 +823,12 @@ class _CollectionIndexing(_CollectionLeftOut):
 
             outcome, choice = keys.read(key, filename, digest, prepared.get(digest), only,
                                         lambda d=data: d, extract, whole=not owner)
-            keys.note(key, digest, outcome, choice)
-            if only is not None and isinstance(outcome, NoTextToIndex):
-                skipped += 1
-                _finished(n_done, f"skip {filename} (unchanged)")
-                continue
             if isinstance(outcome, ExtractError):
+                keys.note(key, digest, outcome, choice)
+                if only is not None and isinstance(outcome, NoTextToIndex):
+                    skipped += 1
+                    _finished(n_done, f"skip {filename} (unchanged)")
+                    continue
                 if outcome.remember:
                     self._remember_tried(key, len(data), digest, outcome)
                 if isinstance(outcome, NoTextToIndex):
@@ -847,6 +852,8 @@ class _CollectionIndexing(_CollectionLeftOut):
                 new_chunks, f"[{n_done}/{n_total}]", filename, embed_fn=embed_fn,
                 embed_broken=embed_broken, model_name=model_name, say=say,
                 keep_vectors=key in guarded)
+            # After _embed_doc, which saves and raises when the vectors do not fit.
+            keys.note(key, digest, outcome, choice)
 
             if known:
                 updated += 1

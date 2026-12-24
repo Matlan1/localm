@@ -248,7 +248,9 @@ localm process's own permissions rather than a sandbox:
   NOT specially excluded from that confinement - if it falls within an allowed
   folder, its contents are indexable like any other file, on the reasoning that
   the owner already has direct filesystem access to their own data; this is a
-  deliberate choice for a local, single-user tool, not an oversight.
+  deliberate choice for a local, single-user tool, not an oversight. Its files that
+  hold keys, settings or jobs (`config.json`, `sessions.json`, `jobs` and others)
+  count as key files.
   The `localm rag` CLI is not bound by that folder policy (a local user can already read
   their own files) but it refuses the same credential folders, UNC and device paths,
   and mapped network drives when that setting is off.

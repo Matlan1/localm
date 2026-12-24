@@ -46,7 +46,7 @@ import re
 import time
 from pathlib import Path
 
-from typing import Any, Callable, Optional, Union
+from typing import Any, Callable, Optional
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -97,9 +97,8 @@ class RagCreateRequest(BaseModel):
 class RagAddRequest(BaseModel):
     paths: list[str] = Field(default_factory=list)
     # Files that look like keys, passwords or certificates, in the folders and
-    # archives of ``paths``: false leaves them out, true adds all of them, a list
-    # adds these entries of the collection's ``left_out.keys``. Owner only.
-    key_files: Union[bool, list[str]] = False
+    # archives of ``paths``: false leaves them out, true adds them. Owner only.
+    key_files: bool = False
     embed: bool = True            # try embeddings; degrades to lexical-only
     reindex: bool = False         # force re-index even unchanged files (repair)
     # A re-index that would remove the embeddings the collection has (no
@@ -1136,14 +1135,6 @@ async def rag_add(name: str, req: RagAddRequest, request: Request):
         # Bounds the number of top-level paths, not the files within a directory
         # tree. Mirrors /upload's 50-file cap.
         raise HTTPException(400, "Too many paths in one request (max 50)")
-    listed = req.key_files if isinstance(req.key_files, list) else []
-    if listed:
-        listing = await _get_collection_off_loop(name)
-        try:
-            listing.check_listed_keys(listed)
-        except ValueError as e:
-            raise HTTPException(400, str(e)) from e
-        paths += [Path(p) for p in listed]
     if not paths:
         raise HTTPException(400, "No paths given")
     # Confinement runs before anything touches the filesystem, so an out-of-policy
@@ -1159,11 +1150,13 @@ async def rag_add(name: str, req: RagAddRequest, request: Request):
     # for the owner/ADMIN and for any key that never had one set.
     from localm.rag.store import (confine_index_path, indexing_policy,
                                   ConfinementError)
+    from localm.rag.extract import is_key_file
     from localm.inference.http_server import effective_rag_roots
     policy = indexing_policy(key_roots=effective_rag_roots(request), owner=owner)
     addable: list[str] = []
     blocked: list[str] = []
     confined: list[Path] = []
+    named_keys: list[str] = []
     missing: list[str] = []
 
     def _check() -> None:
@@ -1176,6 +1169,8 @@ async def rag_add(name: str, req: RagAddRequest, request: Request):
                 continue
             # Existence is only probed on paths that passed confinement.
             confined.append(rp)
+            if is_key_file(p):
+                named_keys.append(str(rp))
             if not rp.exists():
                 missing.append(str(rp))
 
@@ -1219,7 +1214,8 @@ async def rag_add(name: str, req: RagAddRequest, request: Request):
                 describe_image_fn=_describer_with_notes(self_describe, _job_progress(job)),
                 transcribe_audio_fn=_transcriber_reporting(self_transcribe, _job_progress(job)),
                 policy=policy, force=req.reindex, allow_vector_loss=req.confirm,
-                key_files=req.key_files, on_progress=_job_progress(job))
+                key_files=req.key_files, named_keys=named_keys,
+                on_progress=_job_progress(job))
         except (ValueError, CollectionLockedError) as e:
             # e.g. an embedding-model dimension change, or another process still
             # writing this collection: report on the stream rather than crash.
@@ -1235,34 +1231,6 @@ async def rag_add(name: str, req: RagAddRequest, request: Request):
 
     from localm.inference.http_server import principal_id
     job = jobs.start_fn("rag-index", _index, owner=principal_id(request))
-    return {"job_id": job.id}
-
-
-@_router.post("/api/rag/collections/{name}/look")
-async def rag_look(name: str, request: Request):
-    """Look through the collection's folders again and record what they hold that
-    it does not (``left_out`` of the detail route). Indexes nothing. Owner only.
-    Runs as a background job."""
-    from localm.rag import CollectionLockedError
-    import localm.inference.http_server as _hs
-    if not _hs.caller_is_operator(request):
-        raise HTTPException(403, "Only the owner can see what was left out.")
-    coll = _get_collection_unloaded(name)
-    jobs = _require_jobs(request)
-    from localm.rag.store import indexing_policy, left_out_sentence
-    policy = indexing_policy(owner=True)
-
-    def _look(job):
-        try:
-            left = coll.look(policy=policy, on_progress=_job_progress(job))["keys"]
-        except (ValueError, CollectionLockedError) as e:
-            job.push({"type": "line", "text": f"error: {e}"})
-            return False
-        n = sum(len(k.get("members") or [k]) for k in left)
-        job.push({"type": "line", "text": f"done: {left_out_sentence(n)}"})
-        return True
-
-    job = jobs.start_fn("rag-look", _look, owner=_hs.principal_id(request))
     return {"job_id": job.id}
 
 

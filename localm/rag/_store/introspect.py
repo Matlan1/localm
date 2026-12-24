@@ -212,7 +212,7 @@ class _CollectionIntrospection:
         if stats is None:
             return None
         return {**stats, "docs": cls._docs_from_meta(meta),
-                "left_out": _CollectionLeftOut._left_out_from_meta(meta, coll_dir)}
+                "left_out": _CollectionLeftOut._left_out_from_meta(meta)}
 
     @staticmethod
     def _doc_is_host_path(doc_key: str) -> bool:

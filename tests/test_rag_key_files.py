@@ -130,9 +130,9 @@ class TestFolder:
 
     def test_adding_one_and_adding_all_from_the_list(self, coll, docs, owner):
         coll.add_paths([docs], policy=owner)
-        coll.add_paths([], key_files=[str((docs / ".env").resolve())], policy=owner)
+        coll.add_paths([docs / ".env"], policy=owner)
         assert ".env" in _names(coll) and set(_left(coll)) == {"id_rsa", "passwords.txt"}
-        coll.add_paths([], key_files=[k["path"] for k in coll.left_out()["keys"]], policy=owner)
+        coll.add_paths([k["path"] for k in coll.left_out()["keys"]], policy=owner)
         assert _left(coll) == {} and "id_rsa" in _names(coll)
 
     def test_key_files_true_takes_them_all_at_once(self, coll, docs):
@@ -153,7 +153,7 @@ class TestFolder:
         (docs / "vault.kdbx").write_bytes(b"\x03\xd9\xa2\x9a\x00\xff" * 40)
         coll.add_paths([docs])
         assert "vault.kdbx" in _left(coll)
-        coll.add_paths([], key_files=[str((docs / "vault.kdbx").resolve())])
+        coll.add_paths([docs / "vault.kdbx"])
         for _ in range(2):
             assert "vault.kdbx" not in _left(coll)
             assert [(g["n"], [Path(n).name for n in g["names"]])
@@ -179,7 +179,7 @@ class TestFolder:
         assert "x.pem" not in _left(coll)
         assert {"reason": "in a folder on the denied list", "n": 1,
                 "names": [str(docs / "no" / "x.pem")]} in coll.left_out()["other"]
-        coll.add_paths([], key_files=[k["path"] for k in coll.left_out()["keys"]], policy=policy)
+        coll.add_paths([k["path"] for k in coll.left_out()["keys"]], policy=policy)
         assert _left(coll) == {}
 
     def test_a_folder_inside_an_added_one_is_counted_once(self, coll, docs):
@@ -211,10 +211,10 @@ class TestFolder:
                 raise PermissionError("made up")
             return real(path)
         monkeypatch.setattr(indexing, "_sha256_file", sha)
-        res = coll.add_paths([], key_files=[gone, unreadable])
+        res = coll.add_paths([gone, unreadable])
         assert res["not_found"] == [gone] and [f["path"] for f in res["failed"]] == [unreadable]
         assert "passwords.txt" in _left(coll)
-        coll.look()
+        coll.resync()
         assert ".env" not in _left(coll)
 
     def test_a_run_that_changes_nothing_keeps_the_search_cache(self, coll, docs):
@@ -222,11 +222,9 @@ class TestFolder:
         coll.add_paths([docs])
         Collection("kb", base=coll.dir.parent).query("made")
         before = _get_cached_collection_data(coll.dir)
-        at = coll.left_out()["at"]
         coll.add_paths([docs])
         coll.resync()
         assert before is not None and _get_cached_collection_data(coll.dir) is before
-        assert coll.left_out()["at"] > at
 
 
 @pytest.fixture
@@ -247,8 +245,27 @@ class TestLinks:
             coll.add_paths([linked / ".env"], policy=other)
         coll.add_paths([linked])
         assert set(_left(coll)) == {"dev-config"} and coll.documents() == []
-        coll.add_paths([], key_files=[k["path"] for k in coll.left_out()["keys"]])
+        coll.add_paths([k["path"] for k in coll.left_out()["keys"]])
         assert coll.query("SECRETVAL") and not coll.open_view().query("SECRETVAL")
+
+    @pytest.mark.parametrize("had_it", [False, True])
+    def test_one_the_owner_names_is_only_the_owners(self, coll, docs, linked, had_it):
+        if had_it:
+            coll.add_paths([docs / "dev-config"])
+            assert coll.open_view().query("SECRETVAL")
+        coll.add_paths([linked / ".env"])
+        assert _names(coll) == {"dev-config"}
+        assert coll.query("SECRETVAL") and not coll.open_view().query("SECRETVAL")
+        (docs / "dev-config").write_text("printer NEWVAL", encoding="utf-8")
+        coll.resync()
+        assert coll.query("NEWVAL") and not coll.open_view().query("NEWVAL")
+
+    def test_a_named_one_without_text_leaves_the_list(self, coll, docs, linked):
+        (docs / "dev-config").write_bytes(b"\x03\xd9\xa2\x9a\x00\xff" * 40)
+        coll.add_paths([linked])
+        assert set(_left(coll)) == {"dev-config"}
+        coll.add_paths([linked / ".env"])
+        assert _left(coll) == {}
 
     def test_a_link_to_a_key_file_counts_as_one(self, coll, docs):
         (docs / "in").mkdir()
@@ -268,7 +285,7 @@ class TestArchives:
         assert f"{FAKE}a.md" in _text(coll)
         assert "id_rsa" not in _text(coll) and "server.pem" not in _text(coll)
         assert _left(coll)[name] == [".env", "id_rsa", "sub/server.pem"]
-        coll.add_paths([], key_files=[str((docs / name).resolve())])
+        coll.add_paths([docs / name], key_files=True)
         assert name not in _left(coll)
         for member in ("id_rsa", ".env", "sub/server.pem"):
             assert f"{FAKE}{member}" in _text(coll)
@@ -340,7 +357,7 @@ class TestArchives:
             z.writestr("vault.kdbx", b"\x03\xd9\xa2\x9a\x00\xff" * 40)
         coll.add_paths([docs / "b.zip"])
         path = str((docs / "b.zip").resolve())
-        res = coll.add_paths([], key_files=[path])
+        res = coll.add_paths([path], key_files=True)
         gone = {"path": f"{path}: vault.kdbx", "reason": "key file in an archive, no text could be read"}
         assert res["not_indexed"] == [gone] and res["skipped"] == 1
         with zipfile.ZipFile(docs / "b.zip", "a") as z:
@@ -363,6 +380,25 @@ class TestArchives:
             assert [_text(coll).count(t) for t in ("a red bicycle", "ordinary text", FAKE)] == [1] * 3
             assert [bool(v) for v in coll._vectors] == [True, False]
             assert coll.docs()[0]["chunks"] == 2
+
+    @pytest.mark.parametrize("upload", [False, True])
+    def test_a_key_file_refused_with_its_vectors_is_still_listed(self, coll, docs, upload):
+        """Another embedding model: the add is refused, and works later."""
+        data = _zip(docs / "b.zip", "a.md", "id_rsa").read_bytes()
+
+        def add(dim, **kw):
+            kw["embed_fn"] = lambda texts: [[1.0] * dim for _ in texts]
+            if upload:
+                return coll.add_uploads([{"filename": "b.zip", "data": data}], **kw)
+            return coll.add_paths([docs / "b.zip"], **kw)
+
+        add(3)
+        with pytest.raises(ValueError, match="dim"):
+            add(4, key_files=True)
+        coll._load(use_cache=False)
+        assert list(_left(coll).values()) == [["id_rsa"]] and "id_rsa" not in _text(coll)
+        assert add(3, key_files=True)["updated"] == 1
+        assert f"{FAKE}id_rsa" in _text(coll) and _left(coll) == {}
 
     def test_a_file_that_is_no_archive_any_more(self, coll, docs):
         _zip(docs / "b.foo", "a.md", "id_rsa")
@@ -439,6 +475,20 @@ class TestResync:
         assert coll.resync(policy=owner)["new_left_out_keys"] is True
         assert coll.resync(policy=owner)["new_left_out_keys"] is False
 
+    @pytest.mark.parametrize("where", ["folder", "archive"])
+    def test_an_owners_run_elsewhere_does_not_use_up_what_another_key_met(
+            self, coll, docs, owner, other, where):
+        _zip(docs / "b.zip", "a.md")
+        coll.add_paths([docs], policy=owner)
+        if where == "folder":
+            (docs / "new.pem").write_text(FAKE, encoding="utf-8")
+        else:
+            _zip(docs / "b.zip", "a.md", "new.pem")
+        coll.resync(policy=other)
+        assert coll.add_paths([docs / "notes.md"], policy=owner)["new_left_out_keys"] is False
+        assert coll.resync(policy=owner)["new_left_out_keys"] is True
+        assert coll.resync(policy=owner)["new_left_out_keys"] is False
+
     def test_added_with_key_files_a_later_one_is_still_only_listed(self, coll, docs):
         coll.add_paths([docs], key_files=True)
         (docs / "new.pem").write_text(FAKE, encoding="utf-8")
@@ -463,11 +513,11 @@ class TestCollectionsFromBefore:
         meta.write_text(json.dumps(data), encoding="utf-8")
         return Collection("kb", base=coll.dir.parent, cache=False)
 
-    def test_says_that_nothing_is_recorded_until_a_look(self, old):
+    def test_says_that_nothing_is_recorded_until_a_resync(self, old):
         assert old.left_out()["recorded"] is False
         before = sorted(old.documents())
-        left = old.look()
-        assert left["recorded"] is True and set(_left(old)) == {".env", "id_rsa"}
+        old.resync()
+        assert old.left_out()["recorded"] is True and set(_left(old)) == {".env", "id_rsa"}
         assert sorted(old.documents()) == before
 
     @pytest.mark.parametrize("how", ["resync", "repair", "changed", "add"])
@@ -486,26 +536,12 @@ class TestCollectionsFromBefore:
         assert f"{FAKE}id_rsa" in _text(old) and f"{FAKE}.env" in _text(old)
         assert "b.zip" not in _left(old)
 
-    def test_a_look_lists_new_archives_and_forgets_files_that_are_gone(self, old, docs):
-        _zip(docs / "late.zip", "a.md", "id_rsa")
-        old.look()
-        assert _left(old)["late.zip"] == ["id_rsa"] and "late.zip" not in _names(old)
-        (docs / "late.zip").unlink()
-        (docs / ".env").unlink()
-        old.look()
-        assert set(_left(old)) == {"id_rsa"}
-
-    @pytest.mark.parametrize("block,value", [
-        ("archive_keys", {"x": 5}), ("archive_keys", ["x"]), ("archive_keys", {"x": {"left": 3}}),
-        ("left_out", {"R": {"keys": 5}}), ("left_out", {"R": {"keys": [{}], "read": {"a": 4}}}),
-        ("left_out", {"R": {"unread": {"a": {"n": "x"}}}}), ("chosen_keys", 5),
-        ("chosen_keys", {"a": None})])
-    def test_an_odd_value_in_meta_is_dropped(self, coll, docs, block, value):
+    @pytest.mark.parametrize("block", ["archive_keys", "left_out", "chosen_keys"])
+    def test_a_block_that_is_no_object_is_dropped(self, coll, docs, block):
         coll.add_paths([docs])
         meta = coll.dir / "meta.json"
         data = json.loads(meta.read_text("utf-8"))
-        root = str(docs.resolve())
-        data[block] = ({root: value["R"]} if isinstance(value, dict) and "R" in value else value)
+        data[block] = ["x"]
         meta.write_text(json.dumps(data), encoding="utf-8")
         assert Collection.peek_detail("kb", coll.dir.parent) is not None
         c = Collection("kb", base=coll.dir.parent, cache=False)
@@ -781,30 +817,9 @@ class TestRoutes:
         assert "4 files that look like keys, passwords or certificates were left out" in log
         listed = [k["path"] for k in _detail(app, "owner")["left_out"]["keys"]]
         assert len(listed) == 4
-        _post(app, "owner", "add", key_files=listed, embed=False)
+        _post(app, "owner", "add", paths=listed, key_files=True, embed=False)
         d = _detail(app, "owner")
         assert d["left_out"]["keys"] == [] and d["n_docs"] == 5
-
-    def test_a_path_not_on_the_list_is_refused_and_nothing_is_added(self, app, docs):
-        body = _post(app, "owner", "add", 400, key_files=[str(docs / ".env")])
-        assert ".env" in body["detail"] and _detail(app, "owner")["n_docs"] == 0
-
-    def test_more_than_fifty_from_the_list(self, app, docs):
-        for i in range(60):
-            (docs / f"k{i}.pem").write_text(FAKE, encoding="utf-8")
-        _post(app, "owner", "add", paths=[str(docs)], embed=False)
-        listed = [k["path"] for k in _detail(app, "owner")["left_out"]["keys"]]
-        _post(app, "owner", "add", key_files=listed, embed=False)
-        assert _detail(app, "owner")["n_docs"] == 64
-
-    def test_look_records_and_indexes_nothing(self, app, docs):
-        _post(app, "owner", "add", paths=[str(docs)], embed=False)
-        (docs / "later.pem").write_text(FAKE, encoding="utf-8")
-        (docs / "later.md").write_text("later", encoding="utf-8")
-        _post(app, "owner", "look")
-        d = _detail(app, "owner")
-        assert any(k["path"].endswith("later.pem") for k in d["left_out"]["keys"])
-        assert d["n_docs"] == 1
 
     def test_another_key_gets_the_same_sentence_with_and_without_key_files(self, app, docs):
         clean = docs.parent / "clean"
@@ -822,7 +837,6 @@ class TestRoutes:
         d = _detail(app, "other")
         assert "left_out" not in d and {k for doc in d["docs"] for k in doc} == {"path", "chunks"}
         _post(app, "other", "add", 403, paths=[str(docs)], key_files=True)
-        _post(app, "other", "look", 403)
         _post(app, "other", "add", 400, paths=[str(docs / "passwords.txt")])
         hits = _post(app, "other", "query", query="MADE UP NOT KEY id_rsa passwords", k=20)
         assert "id_rsa" not in json.dumps(hits["hits"])
@@ -835,6 +849,11 @@ class TestRoutes:
             other = _post(app, "other", "query", query=text, k=20)["hits"]
             assert not [h for h in other if h["source"].endswith(".env")]
         assert [h["source"] for h in _post(app, "owner", "query", query="hunter2")["hits"]]
+
+    def test_a_link_the_owner_names_stays_closed_to_another_key(self, app, linked):
+        _post(app, "owner", "add", paths=[str(linked / ".env")], embed=False)
+        assert _post(app, "owner", "query", query="SECRETVAL")["hits"]
+        assert _post(app, "other", "query", query="SECRETVAL")["hits"] == []
 
     def test_another_key_may_not_index_the_collections_themselves(self, app, docs, tmp_path):
         _post(app, "owner", "add", paths=[str(docs)], key_files=True, embed=False)

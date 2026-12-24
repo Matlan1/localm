@@ -8,6 +8,7 @@ embedding support, so vectors can never be assumed).
 
 from __future__ import annotations
 
+import copy
 import math
 import re
 from collections import Counter
@@ -123,42 +124,12 @@ def _idf(n: int, count: int) -> float:
     return math.log(1 + (n - count + 0.5) / (count + 0.5))
 
 
-class _VisiblePostings:
-    """The postings of a ``BM25.visible`` index, worked out per term asked for."""
-
-    def __init__(self, postings: dict, place: list[int]) -> None:
-        self._postings, self._place = postings, place
-
-    def get(self, term: str):
-        return [(self._place[i], f) for i, f in self._postings.get(term, ())
-                if self._place[i] >= 0] or None
-
-    def __contains__(self, term: str) -> bool:
-        return any(self._place[i] >= 0 for i, _ in self._postings.get(term, ()))
-
-    def __getitem__(self, term: str):
-        found = self.get(term)
-        if found is None:
-            raise KeyError(term)
-        return found
-
-
-class _VisibleIdf:
-    """The idf table of a ``BM25.visible`` index, worked out per term asked for."""
-
-    def __init__(self, postings: _VisiblePostings, n: int) -> None:
-        self._postings, self._n = postings, n
-
-    def get(self, term: str):
-        found = self._postings.get(term)
-        return None if found is None else _idf(self._n, len(found))
-
-    def __getitem__(self, term: str) -> float:
-        return _idf(self._n, len(self._postings[term]))
-
-
 class BM25:
     """Index a list of texts once; score queries against all of them."""
+
+    # In a ``visible`` index: the place of each text of the shared postings, -1 for
+    # a text that is not visible.
+    _place: list[int] | None = None
 
     def __init__(self, texts: list[str],
                  stop_words: frozenset[str] | None = None) -> None:
@@ -185,17 +156,27 @@ class BM25:
     def visible(self, keep: list[int]) -> BM25:
         """This index as built from the texts *keep* (ascending) alone, sharing its
         postings."""
-        out = object.__new__(BM25)
-        place = [-1] * self._n
+        out = copy.copy(self)
+        out._place = [-1] * self._n
         for new, old in enumerate(keep):
-            place[old] = new
-        out._stop_words = self._stop_words
+            out._place[old] = new
         out._lengths = [self._lengths[i] for i in keep]
         out._n = len(keep)
         out._avg_len = (sum(out._lengths) / out._n) if out._n else 0.0
-        out._postings = _VisiblePostings(self._postings, place)
-        out._idf = _VisibleIdf(out._postings, out._n)
+        out._idf = {}
         return out
+
+    def _texts_with(self, term: str) -> list[tuple[int, int]]:
+        """``(text, count)`` of each indexed text that holds *term*."""
+        found = self._postings.get(term) or []
+        if self._place is None:
+            return found
+        return [(self._place[i], f) for i, f in found if self._place[i] >= 0]
+
+    def _idf_of(self, term: str) -> float:
+        """The idf of the indexed *term*."""
+        return (self._idf[term] if self._place is None
+                else _idf(self._n, len(self._texts_with(term))))
 
     def scores(self, query: str) -> list[float]:
         """BM25 score of *query* against every indexed text, in index order."""
@@ -204,12 +185,10 @@ class BM25:
             return out
         terms = tokenize(query, self._stop_words)
         for term in terms:
-            idf = self._idf.get(term)
-            if idf is None:
-                continue
-            postings = self._postings.get(term)
+            postings = self._texts_with(term)
             if not postings:
                 continue
+            idf = self._idf_of(term)
             for i, f in postings:
                 denom = f + _K1 * (1 - _B + _B * self._lengths[i] / self._avg_len)
                 out[i] += idf * (f * (_K1 + 1)) / denom
@@ -262,7 +241,7 @@ class BM25:
         def distinctive(term: str) -> bool:
             variants = self._variants(term)
             return (len(term) >= 3 and term in counted and bool(variants)
-                    and max(len(self._postings[v]) for v in variants) <= most)
+                    and max(len(self._texts_with(v)) for v in variants) <= most)
 
         def runs(tokens: list[str], size: int):
             return zip(*(tokens[i:] for i in range(size)), strict=False)
@@ -283,7 +262,7 @@ class BM25:
         root = stem(term)
         return [v for v in {term} | {b + s for b in (root, root + "e")
                                      for s in ("", "s", "es", "d", "ed", "ing")}
-                if v in self._postings and stem(v) == root]
+                if stem(v) == root and self._texts_with(v)]
 
     def _match(self, query: str, docs: list[int]):
         """``(total weight, matched weight per doc, matched term count per doc)``
@@ -298,9 +277,9 @@ class BM25:
         total = 0.0
         for term in terms:
             variants = self._variants(term)
-            w = max((self._idf[v] for v in variants), default=unseen)
+            w = max((self._idf_of(v) for v in variants), default=unseen)
             total += w
-            hit = {i for v in variants for i, _ in self._postings[v] if i in weight}
+            hit = {i for v in variants for i, _ in self._texts_with(v) if i in weight}
             for i in hit:
                 weight[i] += w
                 count[i] += 1

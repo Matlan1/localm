@@ -8,9 +8,8 @@ from __future__ import annotations
 import json
 import os
 import re
-import time
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable, Optional, Union
+from typing import Callable, Iterable, Optional
 
 from localm.models_folder import secret_entries_in
 
@@ -23,19 +22,16 @@ from .confine import is_own_secret
 
 # meta.json blocks: what was left out per folder, the key files of each archive
 # ({"hash", "in", "left", "no_text"}), the chosen key files that hold no text
-# (path to reason), and whether a run that was not the owner's met new key files.
+# (path to reason). ``"new"`` in a record of the first two: a run that was not the
+# owner's met key files there that no owner's run did.
 _LEFT_OUT = "left_out"
 _ARCHIVES = "archive_keys"
 _CHOSEN_KEYS = "chosen_keys"
-_NEW_KEYS = "new_keys_for_owner"
 
 # Set in the docs entry of a file a key other than the owner's uploaded, and of
 # one that went in as a key file.
 _BY_KEY = "uploaded_by_key"
 _KEY_FILE = "key_file"
-
-# When each folder was last looked at. Not one of the files a snapshot is made of.
-_LOOKED_FILE = "looked.json"
 
 # Most names recorded per other reason.
 _MAX_NAMES = 50
@@ -70,38 +66,12 @@ def _is_key_name(name: str, text: str) -> bool:
     return is_secret_index_name(name) and not holds_no_key(name, text)
 
 
-def _strings(value) -> list:
-    return [v for v in value if isinstance(v, str)] if isinstance(value, list) else []
-
-
-def _dicts(value) -> dict:
-    """The entries of *value* that are objects, by string key."""
-    return ({k: v for k, v in value.items() if isinstance(v, dict)}
-            if isinstance(value, dict) else {})
-
-
-def _texts(value) -> dict:
-    return ({k: v for k, v in value.items() if isinstance(v, str)}
-            if isinstance(value, dict) else {})
-
-
 def tidy_left_out(meta: dict) -> dict:
-    """Bring the blocks of this module in *meta* into their shape, dropping what
-    does not fit it. Absent blocks stay absent. Returns *meta*."""
-    if _LEFT_OUT in meta:
-        meta[_LEFT_OUT] = {root: {"keys": _strings(rec.get("keys")), **{
-            part: {reason: {"n": g["n"], "names": _strings(g.get("names"))}
-                   for reason, g in _dicts(rec.get(part)).items()
-                   if type(g.get("n")) is int}
-            for part in ("unread", "read")}}
-            for root, rec in _dicts(meta[_LEFT_OUT]).items()}
-    if _ARCHIVES in meta:
-        meta[_ARCHIVES] = {
-            source: {"hash": str(rec.get("hash")), "in": _strings(rec.get("in")),
-                     "left": _strings(rec.get("left")), "no_text": _texts(rec.get("no_text"))}
-            for source, rec in _dicts(meta[_ARCHIVES]).items()}
-    if _CHOSEN_KEYS in meta:
-        meta[_CHOSEN_KEYS] = _texts(meta[_CHOSEN_KEYS])
+    """Drop the blocks of this module from *meta* that are not an object. Returns
+    *meta*."""
+    for name in (_LEFT_OUT, _ARCHIVES, _CHOSEN_KEYS):
+        if name in meta and not isinstance(meta[name], dict):
+            del meta[name]
     return meta
 
 
@@ -118,17 +88,18 @@ def _groups(items: list) -> dict:
 
 
 class KeyRun:
-    """The key files one add, upload, re-sync or look meets, and what becomes of
-    them. *key_files*: True takes all of them, a dict ``{archive: members}`` these
-    members. *owner* False takes none."""
+    """The key files one add, upload or re-sync meets, and what becomes of them.
+    *key_files* True takes all of them. *owner* False takes none. *named*: the
+    resolved paths of files the caller named as key files (see ``add_paths``)."""
 
     def __init__(self, coll: Optional[_CollectionLeftOut], owner: bool = True,
-                 key_files: Union[bool, dict] = False):
+                 key_files: bool = False, named: Iterable[str] = ()):
         self.owner = owner
         self._meta = coll._meta if coll is not None else {}
         self._from_text = coll._keys_in_text if coll is not None else dict
         self._in_text: Optional[dict] = None
-        self._key_files = key_files if owner else False
+        self._key_files = owner and key_files
+        self._named = named
         # Per walked folder: every key file met, and every entry left out unread.
         self.keys: dict[str, list] = {}
         self.unread: dict[str, list] = {}
@@ -150,15 +121,16 @@ class KeyRun:
         """Whether a key file a folder walk meets goes in: *key_files* takes it, it
         is in the collection, or it was chosen before."""
         return self.owner and (
-            self._key_files is True or str(path) in self._block("docs")
+            self._key_files or str(path) in self._block("docs")
             or str(path) in self._block(_CHOSEN_KEYS))
 
     def is_key_document(self, source: str) -> bool:
-        """Whether the file at *source* was met or listed as a key file. Ask only
-        after the folders are walked."""
+        """Whether the file at *source* was named, met or listed as a key file. Ask
+        only after the folders are walked."""
         if self._key_paths is None:
-            self._key_paths = {k for found in self.keys.values() for k in found} | {
-                k for rec in self._block(_LEFT_OUT).values() for k in rec["keys"]}
+            self._key_paths = set(self._named).union(
+                *self.keys.values(),
+                *(rec["keys"] for rec in self._block(_LEFT_OUT).values()))
         return source in self._key_paths
 
     def held(self, source: str) -> frozenset:
@@ -180,12 +152,8 @@ class KeyRun:
         members = archive_key_members(data, name)
         if members is None:
             return None
-        taken = self.held(source)
-        if self._key_files is True:
-            taken = members
-        elif self._key_files:
-            taken = taken | self._key_files.get(source, frozenset())
-        taken = frozenset(m for m in members & taken if "\n" not in m and "\r" not in m)
+        taken = members if self._key_files else members & self.held(source)
+        taken = frozenset(m for m in taken if "\n" not in m and "\r" not in m)
         return ArchiveKeys(taken, members - taken)
 
     def _record(self, source: str, digest: str, choice: ArchiveKeys, text: str,
@@ -195,12 +163,21 @@ class KeyRun:
         before = self._block(_ARCHIVES).get(source) or {}
         got = frozenset(_MEMBER_RE.findall(text)) | (held - set(before.get("no_text") or ()))
         left = sorted(choice.left)
-        self._new = self._new or bool(set(left) - set(before.get("left") or ()))
         self.archives[source] = left
         self._meta.setdefault(_ARCHIVES, {})[source] = {
             "hash": digest, "in": sorted(choice.taken & got), "left": left,
             "no_text": dict.fromkeys(sorted(choice.taken - got),
-                                     NO_TEXT_IN_ARCHIVE_REASON)}
+                                     NO_TEXT_IN_ARCHIVE_REASON),
+            **self._met(before, set(left) - set(before.get("left") or ()))}
+
+    def _met(self, before: dict, new: set) -> dict:
+        """Take note of the *new* key files of a folder or archive whose record was
+        *before*. The owner is told of them and of the ones another key's run met;
+        such a run gets ``{"new": True}`` for the record instead."""
+        found = bool(new) or bool(before.get("new"))
+        if self.owner:
+            self._new = self._new or found
+        return {"new": True} if found and not self.owner else {}
 
     def wanted_from_unchanged(self, source: str, name: str, digest: str,
                               read: Callable[[], bytes]) -> Optional[ArchiveKeys]:
@@ -210,11 +187,9 @@ class KeyRun:
         if not self.owner or not maybe_archive(name):
             return None
         rec = self._block(_ARCHIVES).get(source)
-        if rec and rec["hash"] == digest and (
-                not rec["left"] or not self._key_files or (
-                    self._key_files is not True
-                    and not self._key_files.get(source, frozenset()) & set(rec["left"]))):
+        if rec and rec["hash"] == digest and not (rec["left"] and self._key_files):
             self.archives[source] = rec["left"]
+            self._new = rec.pop("new", False) or self._new
             return None
         held = self.held(source)
         try:
@@ -267,12 +242,11 @@ class KeyRun:
                 for source in self.archives
                 for member, reason in self._block(_ARCHIVES)[source]["no_text"].items()]
 
-    def tell(self, read: Optional[list]) -> dict:
+    def tell(self, read: list) -> dict:
         """Record what the walked folders hold that the collection does not, and
         return what the owner is told: ``left_out_keys``, ``new_left_out_keys`` and
         ``refused`` (see ``add_paths``); nothing for any other caller. *read*: the
-        ``{"path", "reason"}`` entries of the files that were read without success,
-        None to keep the recorded ones."""
+        ``{"path", "reason"}`` entries of the files that were read without success."""
         docs, chosen = self._block("docs"), self._block(_CHOSEN_KEYS)
         record = self._block(_LEFT_OUT)
         out = {k for found in self.keys.values() for k in found
@@ -280,7 +254,6 @@ class KeyRun:
         folders = set(record) | set(self.keys)
         for root, keys in self.keys.items():
             before = record.get(root) or {}
-            self._new = self._new or bool((set(keys) & out) - set(before.get("keys") or ()))
             inner = [r for r in folders if _below(r, root)]
 
             def own(items, root=root, inner=inner):
@@ -289,47 +262,21 @@ class KeyRun:
 
             self._meta.setdefault(_LEFT_OUT, {})[root] = {
                 "keys": sorted(keys), "unread": _groups(own(self.unread.get(root, []))),
-                "read": (_groups(own(read)) if read is not None
-                         else before.get("read") or {})}
+                "read": _groups(own(read)),
+                **self._met(before, (set(keys) & out) - set(before.get("keys") or ()))}
         if not self.owner:
-            if self._new:
-                self._meta[_NEW_KEYS] = True
             return {}
-        self._new = bool(self._meta.pop(_NEW_KEYS, False)) or self._new
         return {"left_out_keys": [{"path": k} for k in sorted(out)] + [
                     {"path": s, "members": left} for s, left in self.archives.items() if left],
                 "new_left_out_keys": self._new, "refused": self.refused}
-
-
-    def look(self, coll: _CollectionLeftOut, archives: list) -> None:
-        """Record in *coll*, loaded under its write lock, what this run's walks met.
-        *archives*: ``(source, content hash, key files in it or None)`` each."""
-        self._meta, self._from_text, self._in_text = coll._meta, coll._keys_in_text, None
-        for source, digest, members in archives:
-            rec = self._block(_ARCHIVES).get(source)
-            if members is None:
-                coll._drop_left_out(source)
-            elif not rec or rec["hash"] != digest:
-                held = self.held(source)
-                self._record(source, digest,
-                             ArchiveKeys(members & held, members - held), "", held)
-        coll._forget_left_out_gone(lambda k: not os.path.exists(k)
-                                   and any(_below(k, r) for r in self.keys))
-        self.tell(None)
 
 
 class _CollectionLeftOut:
     """Mixin of ``Collection``: the record of what was left out, and which
     documents hold key files."""
 
-    if TYPE_CHECKING:
-        dir: Path
-        _meta: dict
-        _chunks: list
-
-        def _atomic_write(self, filename: str, content: str) -> None:
-            """Provided by ``_CollectionFiles`` (files.py)."""
-            ...
+    _meta: dict
+    _chunks: list
 
     def _keys_in_text(self) -> dict:
         """``{source: members}``: the key files whose text this collection holds
@@ -373,37 +320,18 @@ class _CollectionLeftOut:
     def _left_out_state(self) -> list:
         """The blocks of this module as they are now, to compare with later."""
         return [json.dumps(self._meta.get(b)) for b in (
-            _LEFT_OUT, _ARCHIVES, _CHOSEN_KEYS, _NEW_KEYS)]
-
-    def _note_looked(self, roots) -> None:
-        """Store that *roots* were looked at now."""
-        if not roots:
-            return
-        at = {**self._looked(self.dir), **dict.fromkeys(roots, time.time())}
-        self._atomic_write(_LOOKED_FILE, json.dumps(at))
-
-    @staticmethod
-    def _looked(coll_dir: Path) -> dict:
-        """When each folder was last looked at; empty when that is not known."""
-        try:
-            at = json.loads((coll_dir / _LOOKED_FILE).read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return {}
-        return ({r: t for r, t in at.items() if isinstance(t, (int, float))}
-                if isinstance(at, dict) else {})
+            _LEFT_OUT, _ARCHIVES, _CHOSEN_KEYS)]
 
     def left_out(self) -> dict:
         """What the indexed folders and archives hold that this collection does
         not: ``keys``, the files that look like keys, passwords or certificates
         (``{"path"}``, plus ``members`` for the ones inside an archive);
         ``other``, ``{"reason", "n", "names"}`` per other reason with some of the
-        names; ``at``, when the folder looked at longest ago was looked at, None
-        when that is not known; and ``recorded``, False when a folder was not
-        looked at yet."""
-        return self._left_out_from_meta(self._meta, self.dir)
+        names; and ``recorded``, False when a folder was not looked at yet."""
+        return self._left_out_from_meta(self._meta)
 
-    @classmethod
-    def _left_out_from_meta(cls, meta: dict, coll_dir: Path) -> dict:
+    @staticmethod
+    def _left_out_from_meta(meta: dict) -> dict:
         roots = meta.get("roots") if isinstance(meta.get("roots"), dict) else {}
         docs = meta.get("docs") if isinstance(meta.get("docs"), dict) else {}
         meta = tidy_left_out({k: meta[k] for k in (_LEFT_OUT, _ARCHIVES, _CHOSEN_KEYS)
@@ -428,32 +356,11 @@ class _CollectionLeftOut:
         for source, rec in archives.items():
             for member, reason in rec["no_text"].items():
                 add(reason, 1, [f"{source}: {member}"])
-        looked = cls._looked(coll_dir)
         return {"keys": [{"path": k} for k in sorted(keys)] + [
                     {"path": source, "members": rec["left"]}
                     for source, rec in sorted(archives.items()) if rec["left"]],
                 "other": sorted(other.values(), key=lambda g: (-g["n"], g["reason"])),
-                "at": min((looked[r] for r in records if r in looked), default=None),
                 "recorded": len(records) == len(roots)}
-
-    def _listed_members(self, key_files: Union[bool, list]) -> Union[bool, dict]:
-        """*key_files* of ``add_paths`` as ``{path: key files wanted from that
-        archive}``, or the bool it is."""
-        if isinstance(key_files, bool):
-            return key_files
-        archives = self._meta.get(_ARCHIVES) or {}
-        return {path: frozenset(archives[path]["left"] if path in archives else ())
-                for path in key_files}
-
-    def check_listed_keys(self, entries: list) -> None:
-        """Raises ``ValueError`` naming the first of *entries* that is not the
-        path of a file ``left_out()`` lists under ``keys``, or is an upload."""
-        listed = {k["path"] for k in self.left_out()["keys"]}
-        for entry in entries:
-            if entry not in listed:
-                raise ValueError(f"Not in the list of files left out: {entry}")
-            if entry.startswith("upload:"):
-                raise ValueError(f"Uploaded files are not kept, upload it again: {entry}")
 
     def _drop_left_out(self, source: str) -> bool:
         """Drop what is recorded about the document or file *source*; whether there
