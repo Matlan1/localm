@@ -5825,6 +5825,22 @@ LAST_KEY_NETWORK_DETAIL = (
     "restart the server bound to 127.0.0.1 first.")
 
 
+#: On the 409 for a removal that would lock everybody out: what demands a key,
+#: ``auth.require_auth_source``.
+LAST_KEY_HEADER = "X-Localm-Last-Key"
+
+
+def last_key_refusal(source: str) -> HTTPException:
+    """The 409 for removing the last API key while *source*
+    (``auth.require_auth_source``) refuses everyone without one."""
+    what = ("the environment variable LOCALM_REQUIRE_AUTH" if source == "environment"
+            else "the setting Require an API key")
+    return HTTPException(
+        409, f"This is the last API key, and {what} refuses everyone while there is "
+             "none. Set a new key instead, or switch that off first.",
+        headers={LAST_KEY_HEADER: source})
+
+
 CONFIG_UNREADABLE_HEADER = "X-Localm-Config-Unreadable"
 
 
@@ -10777,7 +10793,9 @@ def run_advertised(app, host: str, port: int, *, mode: str,
 
     Turns on the Host header guard (``app.state.host_header_guard``,
     ``security.HostHeaderGuard``) and records *ssl_certfile* in
-    ``app.state.tls_certfile`` for it.
+    ``app.state.tls_certfile`` for it. On a loopback bind, also keeps a
+    ``LocalDoor`` in ``app.state.local_door``, which the first request for the page
+    opens and the end of serving closes.
     """
     from localm import instances, portmux
     from localm.config import home_dir
@@ -10788,6 +10806,10 @@ def run_advertised(app, host: str, port: int, *, mode: str,
     remount_gui = os.environ.pop(_GUI_MOUNTED_ENV, None) == "1"
     app.state.host_header_guard = True
     app.state.tls_certfile = ssl_certfile
+    if _is_loopback_host(host):
+        from localm.local_door import LocalDoor, token_for
+        app.state.local_door = LocalDoor(port, token_for(app),
+                                         "https" if ssl_certfile else "http")
     if log_level is None:
         from localm.debuglog import uvicorn_log_level
         log_level = uvicorn_log_level()
@@ -10822,6 +10844,8 @@ def run_advertised(app, host: str, port: int, *, mode: str,
             # process here: the caller's own finally still closes a tray icon
             # and an mDNS advertisement.
             _announce_stopping()
+            if getattr(app.state, "local_door", None) is not None:
+                app.state.local_door.close()
             _stopping_announced.clear()
             _shutdown_teardown(
                 instance_id=getattr(getattr(app, "state", None),

@@ -31,6 +31,8 @@ appearing to ask.
 Nothing trusts ``request.client.host`` for a security decision - the
 loopback/network split is made from the configured bind host (see ``gui/web.py``
 and ``http_server.py``'s ``bind_host`` gates) - and no such check may be added.
+``visitor_address`` tells the management log where a request came from; it is not
+such a check either.
 """
 
 from __future__ import annotations
@@ -631,6 +633,8 @@ def _run_uvicorn_on_socket(uvicorn, app, host, port, *, log_level,
 
     Either server is stoppable by _request_stop, from any thread, while it
     serves, and a Ctrl+C (KeyboardInterrupt) ends either one normally."""
+    global _direct
+    _direct = True
     config_kwargs = dict(app=app, log_level=log_level,
                          timeout_graceful_shutdown=GRACEFUL_SHUTDOWN_TIMEOUT,
                          http=_http_protocol_ignoring_closed_connections())
@@ -1034,6 +1038,24 @@ async def _open_upstream(internal_port):
     return None
 
 
+# The address of every visitor whose connection is being relayed, under the port of
+# the relay's own connection to the internal uvicorn.
+_visitors: dict[int, str] = {}
+# True once uvicorn listens on the public port itself, without the relay.
+_direct = False
+
+
+def visitor_address(request) -> str:
+    """The IP address whose connection brought *request*, or "" when that is not
+    known: the connection is gone, or the request has an ``X-Forwarded-For`` header,
+    by which uvicorn replaces ``request.client``. For a proxy that sends no such
+    header, the address of the proxy. For a log only."""
+    if request.client is None or "x-forwarded-for" in request.headers:
+        return ""
+    host = request.client.host if _direct else _visitors.get(request.client.port, "")
+    return host.removeprefix("::ffff:").partition("%")[0]
+
+
 async def _relay(first, c_reader, c_writer, internal_port) -> None:
     """Transparently pipe a connection to the internal uvicorn. The already
     consumed first byte is written through first so the stream is intact. Generic
@@ -1043,6 +1065,8 @@ async def _relay(first, c_reader, c_writer, internal_port) -> None:
     if upstream is None:
         return
     u_reader, u_writer = upstream
+    inner = (u_writer.get_extra_info("sockname") or (None, 0))[1]
+    _visitors[inner] = (c_writer.get_extra_info("peername") or ("",))[0]
     try:
         u_writer.write(first)
         await u_writer.drain()
@@ -1051,6 +1075,7 @@ async def _relay(first, c_reader, c_writer, internal_port) -> None:
             _pump(u_reader, c_writer),
         )
     finally:
+        _visitors.pop(inner, None)
         _safe_close(u_writer)
 
 

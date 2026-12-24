@@ -2,11 +2,10 @@
 rem ===========================================================================
 rem  LocaLM - roll back a bad update, even when localm will not start.
 rem
-rem  Double-click this to restore the PREVIOUS localm version from the last
-rem  update's backup. Use it when an update left localm broken or misbehaving and
-rem  `localm update --rollback` will not run because the new build will not start.
-rem
-rem  It also undoes an update that was interrupted.
+rem  Double-click this to undo an update that was interrupted, or to put back a
+rem  backup that an older version left. A finished update keeps no backup:
+rem  `localm update --rollback` goes back to the previous version, and when localm
+rem  does not start, run setup again.
 rem
 rem  Optional args pass straight through:  --yes  (skip the confirmation prompt and
 rem  the key press at the end)

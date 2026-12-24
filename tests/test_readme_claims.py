@@ -4,19 +4,16 @@ each other, mirroring tests/test_tls_doc_consistency.py's whitespace-collapse
 approach for hard-wrapped prose and tests/test_readme_license.py's real-file
 reads.
 
-Three overclaims this pins:
+Three claims this pins:
 
-1. README.md said Multi-Token Prediction "just engages when it can" - it is
-   off by default (config.DEFAULT_CONFIG["mtp_enabled"]) and needs
-   `localm bench-mtp` plus a Settings toggle.
-2. README.md and docs/privacy.md both said "every [other] outbound request"
-   goes through the network policy - several fixed-destination requests
-   (bug-report upload, ComfyUI, embedding/Whisper downloads, the update
-   check) deliberately do not call netpolicy.check_url at all.
-3. docs/privacy.md's privacy-mode table implied privacy mode writes
-   NOTHING - four kinds of explicit user data (scheduled job results,
-   RAG collections, the prompt library, GUI uploads) are written in every
-   session mode, privacy included.
+1. Multi-Token Prediction is off by default (config.DEFAULT_CONFIG["mtp_enabled"]),
+   and docs/model-tuning.md says so and names `localm bench-mtp`.
+2. Several fixed-destination requests (bug-report upload, ComfyUI, embedding and
+   Whisper downloads, the update check) do not go through the network policy, so no
+   page says that every outbound request does.
+3. Four kinds of user data (scheduled job results, RAG collections, the prompt
+   library, GUI uploads) are written in every session mode, privacy included, and
+   docs/privacy.md names them.
 """
 
 import re
@@ -26,6 +23,7 @@ from localm.config import DEFAULT_CONFIG
 
 _ROOT = Path(__file__).resolve().parents[1]
 _README = _ROOT / "README.md"
+_TUNING_DOC = _ROOT / "docs" / "model-tuning.md"
 _NETWORK_DOC = _ROOT / "docs" / "network.md"
 _PRIVACY_DOC = _ROOT / "docs" / "privacy.md"
 
@@ -45,21 +43,16 @@ def _raw(path: Path) -> str:
 # --------------------------------------------------------------------------- #
 
 def test_mtp_is_off_by_default_in_code():
-    """The claim this test binds the README to."""
+    """The claim this test binds docs/model-tuning.md to."""
     assert DEFAULT_CONFIG["mtp_enabled"] is False
 
 
-def test_readme_does_not_claim_mtp_just_engages_with_no_setup():
-    assert "it just engages when it can" not in _raw(_README)
-
-
-def test_readme_mtp_claim_says_off_by_default_and_points_at_bench_mtp():
-    doc = _collapsed(_README)
-    idx = doc.find("Multi-Token Prediction")
-    assert idx != -1, "README no longer mentions Multi-Token Prediction at all"
-    window = doc[idx:idx + 400]
-    assert "off by default" in window
-    assert "bench-mtp" in window
+def test_tuning_page_says_mtp_is_off_by_default_and_points_at_bench_mtp():
+    doc = _raw(_TUNING_DOC)
+    row = re.search(r"^\|[^|]*\| `mtp_enabled` \| (\w+) \|", doc, re.M)
+    assert row, "docs/model-tuning.md has no row for mtp_enabled"
+    assert row.group(1) == "off"
+    assert "localm bench-mtp" in doc
 
 
 # --------------------------------------------------------------------------- #

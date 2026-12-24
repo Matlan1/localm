@@ -2,35 +2,24 @@
 
 <!-- What does this change, and why? -->
 
-## Checklist
+## Checks
 
-- [ ] `python scripts/check_hygiene.py` passes (no em/en dashes, no personal
-      disclosure, no machine-absolute paths in code)
-- [ ] Its `[Unreleased]` WARNINGS, if any, are understood before merging:
-      a DROPPED line must be one you meant to remove or reword, not a sibling PR's
-      bullet lost around a rebase; a DUPLICATED bullet is usually one restored that
-      was never actually lost, so delete the extra copy, not every copy
-- [ ] The tests for the changed area pass (`python scripts/affected_tests.py --why` lists them; run with `-m "not integration"`)
-- [ ] `ruff check .` reviewed (no new lint regressions)
-- [ ] Defaults are project-relative or user-config; no absolute or
-      machine-specific paths
-- [ ] No personal disclosure in tracked files: usernames, email, hostnames,
-      secrets, private paths
-- [ ] Docs updated if behaviour, CLI, or the plugin contract changed
+<!-- How to run them: docs/development.md -->
 
-## Feature correctness
+- [ ] The tests for the changed area pass. `python scripts/affected_tests.py --why` lists them; run them with `-m "not integration"`.
+- [ ] A bug fix has a test that fails without the fix.
+- [ ] `python scripts/check_hygiene.py`, `ruff check .` and `basedpyright` pass.
+- [ ] `npm test` passes, if the change touches the web page or `tests-js`.
+- [ ] The docs match, if behavior, a command or the plugin contract changed.
+- [ ] `CHANGELOG.md` has a line under `## [Unreleased]`, if users will notice the change. No other line there was lost or doubled.
+- [ ] No absolute paths, user names, email addresses, host names or secrets in the changed files.
 
-<!-- Cross-cutting invariants not visible from a diff and not caught by CI.
-     Delete rows that don't apply. Detail: docs/plugins.md "Before you ship a
-     plugin". (Manifest conformance and client_entry serving are already
-     enforced by tests/test_builtin_plugins_contract.py, so they're not listed
-     here.) -->
+## Feature checks
 
-- [ ] New HTTP routes are scope-gated (`host.mount_router` / `require_scope`),
-      not mounted on the bare app
-- [ ] Session-derived disk writes are gated on `effective_mode()` - privacy mode
-      leaves no traces unless explicitly toggled (localm/audit.py)
-- [ ] No personal model/encoder/workflow choices hardcoded or committed (tracked
-      `*.example.json` + a gitignored override)
-- [ ] A new or changed plugin enables and disables without a server restart
-- [ ] The behaviour change is covered by a test that fails before the fix
+<!-- CI does not catch these. Delete the lines that do not apply.
+     Plugins: see also "Before you ship a plugin" in docs/plugins.md. -->
+
+- [ ] New HTTP routes need a scope (`host.mount_router` or `require_scope`).
+- [ ] What a session writes to disk depends on `effective_mode()`, so privacy mode leaves nothing behind.
+- [ ] No personal model, encoder or workflow choice is committed as a default.
+- [ ] A new or changed plugin can be turned on and off without a server restart.

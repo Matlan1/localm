@@ -1,287 +1,328 @@
-# Native image generation
+# Make images
 
-localm generates images without ComfyUI through its built-in native backend, which
-runs [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) (MIT) in a
-separate worker process. It needs no Python ML stack and works on CPU and on Vulkan,
-CUDA, ROCm and Metal GPUs.
+LocaLM makes images from text on your own computer. It brings its own image engine,
+[stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp), so you need no other program. If you already use
+ComfyUI, it can [use that instead](#built-in-engine-or-comfyui).
 
-## Which backend runs
+If you do not see a setting named here, choose **Advanced** at the top of the Settings page.
 
-Settings > Media > Image > **Generation backend** (config `plugins.image.backend`):
+## Your first image
 
-| Value | Behaviour |
+Images are a plugin that you install once. On the **Plugins** page, install **image**, or run:
+
+```bash
+localm plugin install image
+```
+
+Then open **Images**, type a prompt and press **Generate**. If you have no image model yet, localm offers to download a small one.
+
+In a terminal, download that model first:
+
+```bash
+localm pull Green-Sky/SD-Turbo-GGUF:sd_turbo-f16-q8_0.gguf --type diffusion-unet
+localm image "a red fox in snow, photographic" -o fox.png
+```
+
+In a chat, on the page or in `localm run`, type `/generate-image a red fox in snow`.
+
+### What is downloaded
+
+| Download | Size | When |
+|---|---|---|
+| SD-Turbo, the starter model | 2 GB | When you accept the offer or pull it |
+| The engine for the processor, Vulkan or a Mac | 20 to 50 MB | With your first image |
+| The engine for AMD (ROCm) | about 300 MB | With your first image |
+| The engine for NVIDIA (CUDA) | about 1 GB | With your first image |
+
+SD-Turbo is quick and makes 512x512 images. For better pictures, [pick a larger model](#use-a-better-model).
+
+To install the engine ahead of time, or to see which one you have:
+
+```bash
+localm setup-sdcpp
+localm setup-sdcpp --status
+```
+
+## Where your images go
+
+| Started from | Kept in |
 |---|---|
-| `auto` (default) | ComfyUI when it is set up (localm's managed ComfyUI is installed, `comfy_target` is `user`, `FLUX_API_URL` is set, a ComfyUI address, launcher or folder is configured, or a ComfyUI answers at the configured address), otherwise native. The job log says which one ran and why. |
-| `native` | Always the native backend. |
-| `comfy` | Always ComfyUI. |
+| The Images page, a chat | **History** on the Images page (`gui_images` in the [data folder](data.md)) |
+| `localm image` | The file you name with `-o`, otherwise `image_<date>_<time>.png` in the current folder |
 
-An explicit choice is never swapped for the other backend: if it cannot run, the
-generation fails and says why. The choice applies everywhere an image is generated:
-the Images page, `POST /api/imagine`, `POST /v1/images/generations`, `localm image`,
-the chat `/generate-image` command, the coder agent's image tool and the MCP
-`generate_image` tool.
+In privacy mode, the default, images are not kept. The page lists them below the result instead of in **History** and deletes them
+when localm stops, so download or move the ones you want. `localm image` without `-o` asks whether to save the result. In `localm run`, `/save-media` keeps the last one.
 
-## First use
+To keep generated images, music and videos in privacy mode too:
 
-1. **Runtime.** The first native generation installs the runtime into
-   `<data dir>/runtimes/sdcpp/` (about 30 MB for Vulkan or CPU, about 250 MB for ROCm,
-   about 900 MB for CUDA including its CUDA runtime). The download goes through the
-   network policy like a model pull and is checked against a pinned sha256. To install
-   it ahead of time, or offline-prepare a machine:
+```bash
+localm config privacy_keep media
+```
 
-   ```bash
-   localm setup-sdcpp                  # auto: the best build for this machine
-   localm setup-sdcpp --backend vulkan # or cpu, cuda, rocm, metal
-   localm setup-sdcpp --status
-   ```
+[Privacy](privacy.md) has the details. In the other modes, a `.json` file with the prompt and settings is saved next to each image.
 
-   `auto` picks Metal on Apple Silicon, CUDA for an NVIDIA card of compute capability
-   6.1 (Pascal) or newer on Windows, ROCm for an AMD card the ROCm build has kernels for
-   when hipBLAS is available (the ROCm PyTorch wheels in localm's venv, or a system
-   ROCm), CPU when no GPU is found, and Vulkan otherwise. A build that does not load on
-   this machine falls back to Vulkan, then CPU, and says so. With only the CPU build
-   installed (for example after `--backend cpu`), a generation on `auto` installs the
-   recommended GPU build; when that download fails or is refused, it keeps the CPU build
-   and says so.
+## Use a better model
 
-   **Where upstream publishes no build for the GPU, it runs on Vulkan and localm says
-   so.** The pinned upstream release publishes CUDA for Windows only, and no SYCL
-   (Intel) build for any platform; its Linux archives are CPU, Vulkan and ROCm. So `auto`
-   installs Vulkan for NVIDIA on Linux, for Intel, for an NVIDIA card older than compute
-   capability 6.1 and for an AMD card the ROCm build has no kernels for (it is built for
-   RX 5000 and newer on Windows, Vega and newer on Linux), and `localm setup-sdcpp` and
-   `localm setup-sdcpp --status` print the reason. `localm setup-sdcpp --backend cuda`
-   on Linux fails with "stable-diffusion.cpp publishes no 'cuda' build for this platform
-   (available: cpu, vulkan, rocm)" and the same reason.
+The easiest way is a ready-made workflow. On the Images page, under **Workflow**, choose **FLUX.1 schnell** and press **Apply**.
+localm offers to download the four files it needs, about 12 GB together. [Saved workflows](native-workflows.md) explains that card.
 
-2. **Model.** With no model set, the Images page offers to download the recommended
-   one (SD-Turbo, about 2 GB). From the command line:
+You can also download any model in the table below, as `.gguf` or `.safetensors`:
 
-   ```bash
-   localm pull Green-Sky/SD-Turbo-GGUF:sd_turbo-f16-q8_0.gguf --type diffusion-unet
-   ```
+```bash
+localm pull OWNER/REPO:FILE --type diffusion-unet
+```
 
-   Any model stable-diffusion.cpp supports works: SD 1.x/2.x and SDXL checkpoints,
-   SD3, FLUX, Z-Image, Qwen Image, Qwen-Image 2.1 and more, as GGUF, safetensors or ckpt. Pick it in
-   the **Model** dropdown on the Images page (for the next generation) or set
-   **Native model** in Settings (a registered model or a file path). A model that comes
-   as separate parts (a FLUX, Chroma, SD3, SDXL, Qwen-Image, Qwen-Image 2.1 or Z-Image diffusion model)
-   is recognised from the file, and its text encoders and VAE are taken from your
-   registered models: the CLIP-L, T5 or LLM encoder and the VAE that fit that family.
-   Choose a component yourself (on the page or in Settings) to override the pick; a
-   missing one is offered as a download before generating. A full checkpoint (SD 1.x,
-   2.x, SDXL) loads on its own.
+Then pick it under **Model** on the Images page. The chat on the page uses this choice too. For `localm image` and the chat in
+`localm run`, set it as the default:
 
-   A `.gguf` or `.safetensors` image model whose family localm cannot tell from its
-   header is refused before anything loads when you have not chosen a text encoder for
-   it, with what the header shows (its GGUF architecture and input channels): localm
-   cannot pair the parts it needs. Choose a model of a family listed here, update
-   localm, use the ComfyUI backend, or choose its text encoder yourself: the file is
-   then passed to stable-diffusion.cpp with the parts you chose, which detects the
-   family itself (some families it knows are not listed here), and the job log says
-   localm does not recognise it.
+```bash
+localm plugin config image native_model NAME
+```
+
+Most of these files hold only the image model itself. It also needs text encoders, which read the prompt, and a VAE, which produces
+the final picture. localm picks fitting ones from your installed models and offers most missing ones as a download. A full checkpoint
+has them built in.
+
+| Model family | Also needs | Steps | CFG | Size |
+|---|---|---|---|---|
+| Stable Diffusion 1.x | CLIP-L, VAE | 25 | 7 | 512x512 |
+| Stable Diffusion 2.x | OpenCLIP-H, VAE | 25 | 7 | 768x768 |
+| SDXL | CLIP-L, CLIP-G, VAE | 25 | 6 | 1024x1024 |
+| SD3 | CLIP-L, CLIP-G, T5-XXL, VAE | 28 | 4.5 | 1024x1024 |
+| FLUX.1 | CLIP-L, T5-XXL, VAE | 20 (schnell: 4) | 1 | 1024x1024 |
+| FLUX.2 | LLM, VAE | 28 | 1 | 1024x1024 |
+| Chroma | T5-XXL, VAE | 26 | 4 | 1024x1024 |
+| Qwen-Image | LLM (Qwen2.5-VL 7B), VAE | 20 | 2.5 | 1024x1024 |
+| [Qwen-Image 2.1](#qwen-image-21) | LLM (Qwen3-VL 8B), VAE | 40 | 6 | 1024x1024 |
+| Z-Image | LLM (Qwen3 4B), VAE | 9 | 1 | 1024x1024 |
+| Ovis-Image | LLM, VAE | 20 | 5 | 1024x1024 |
+| Anima | LLM, VAE | 30 | 4 | 1024x1024 |
+| ERNIE-Image | LLM, VAE | 20 | 4 | 1024x1024 |
+
+Steps, CFG and size are what localm uses when you set nothing.
 
 ### Qwen-Image 2.1
 
-Qwen-Image 2.1 (for example `leejet/Qwen-Image-2.1-GGUF`) is its own family, recognised
-from the file's tensors whatever the file is called. It needs:
+The parts of the older Qwen-Image do not fit this model. After you pick a Qwen-Image 2.1 file, such as one from
+`leejet/Qwen-Image-2.1-GGUF`, localm offers the first two parts. The third is only needed to edit pictures.
 
-| Part | Download |
+```bash
+localm pull Qwen/Qwen3-VL-8B-Instruct-GGUF:Qwen3VL-8B-Instruct-Q4_K_M.gguf --type text-encoder
+localm pull Comfy-Org/Qwen-Image-2.1:vae/qwen_image_2.1_vae_bf16.safetensors --type vae
+localm pull Qwen/Qwen3-VL-8B-Instruct-GGUF:mmproj-Qwen3VL-8B-Instruct-F16.gguf --type mmproj
+```
+
+## Options
+
+Leave a field empty to use the model's own value. Most are under **Advanced** on the page.
+
+| On the page | `localm image` | What it does |
+|---|---|---|
+| Negative prompt | `--negative` | What to keep out of the image. No effect at CFG 1. |
+| CFG | `--cfg` | How closely to follow the prompt. Above 1, each step takes about twice as long. |
+| Guidance | `--guidance` | The same idea for FLUX models. |
+| Size | `--size 768x512` | 64 to 2048 pixels per side, in multiples of 8 |
+| Seed | `--seed` | The same seed and settings give the same image. Random by default. |
+| Input image path | `--image` | Start from this picture |
+| Denoise | `--denoise` | With an input image: 0 keeps it, 1 replaces it. Default 0.75. |
+| LoRAs | `--lora NAME` | Up to 8 installed LoRAs, each with a strength. The command takes one. |
+| Steps | - | 1 to 200 |
+| Clip skip | - | 1 to 12 |
+| Batch count | - | 1 to 16 images in one go, each with the next seed |
+| Sampler, Scheduler | - | The method used for the steps |
+| Hires fix | - | See [larger images](#make-an-image-larger) |
+
+If CFG is 1 and you want a negative prompt, set CFG to about 3.
+
+In the terminal, `--image` takes any picture. On the page, the input image must be one that localm made or that you uploaded: press
+**use as input** in **History**, or upload a file under Settings > System > Upload files and enter its name.
+
+**Enhance prompt** asks your chat model to turn a short idea into a full prompt that suits the image model. **Undo** brings yours back.
+
+## Change a picture
+
+These are on the Images page, under the input image. They need the built-in engine, except for the plain input image.
+
+| To do this | Use | Works with |
+|---|---|---|
+| Make a variation of a picture | The input image, with a lower **Denoise** for smaller changes | Every model |
+| Repaint a part (inpaint) | **Paint mask**: paint the part white. **Load image file** opens a picture from your disk. | Every model |
+| Extend the picture (outpaint) | **Paint mask**, then **Extend canvas** | Every model |
+| Edit by describing the change | **Reference images**, up to 4 | FLUX.1 Kontext, FLUX.2, Qwen-Image, Z-Image, Anima, instruct-pix2pix |
+| Follow the outlines or pose of a picture | **ControlNet**, with a control image | Stable Diffusion 1.x, 2.x, SDXL |
+| Use a trained word or style | **Embeddings**; its trigger word must be in the prompt or the negative prompt | Stable Diffusion 1.x, 2.x, SDXL |
+
+ControlNet can turn a photo into outlines first: choose **edge map (canny)**. Its strength is 0.9 unless you change it.
+
+ControlNets, embeddings and LoRAs must be installed with the right type:
+
+```bash
+localm pull OWNER/REPO:FILE --type controlnet      # or textual-inversion, or lora
+```
+
+For Qwen-Image editing, also install the vision file (`mmproj`) that belongs to its text encoder. Without it, Qwen-Image follows the
+reference less closely, and Qwen-Image 2.1 refuses the job.
+
+## Make an image larger
+
+**Hires fix** makes the image, enlarges it and refines it in a second pass. Turn it on under **Advanced**. Empty fields use
+values that suit the model:
+
+| Field | Default | Range |
+|---|---|---|
+| Hires upscaler | Lanczos | Lanczos, nearest, six latent methods, or an upscaler model |
+| Hires scale | 2 for 512-pixel models, 1.5 for larger ones | 1 to 4, at most 4096 pixels per side |
+| Hires steps | The same as the image | 0 to 150 |
+| Hires denoise | 0.35, or 0.55 with a latent method | 0.05 to 1 |
+
+**Upscale** enlarges an image you already have. Open it in **History**. It needs an upscaler model, such as a RealESRGAN file:
+
+```bash
+localm pull OWNER/REPO:FILE --type upscaler
+```
+
+## Repeat or share the settings
+
+- **reuse settings** on an image in History fills the form with its settings.
+- **Import parameters from image** reads them from a file: the `.json` next to a localm image, or a PNG made with A1111, Forge or
+  ComfyUI. A message names what could not be applied.
+
+Images from localm carry no hidden data by default, so a shared file does not reveal your prompt. To store the prompt and settings
+inside each PNG and import them from there, turn on **Embed generation parameters in the PNG** in Settings > Media > Image. This never
+happens in privacy mode.
+
+## Built-in engine or ComfyUI
+
+**Generation backend** in Settings > Media > Image decides which engine is used. **Video** has the same setting, and **Music** calls
+it **Music backend**.
+
+| Value | What is used |
 |---|---|
-| LLM text encoder: Qwen3-VL-8B | `localm pull Qwen/Qwen3-VL-8B-Instruct-GGUF:Qwen3VL-8B-Instruct-Q4_K_M.gguf --type text-encoder --sha256 67d1659bfe71b89d50b45a4ad1a9e5b997e5bb16ce5da66a6a6167abd569e9e2` |
-| VAE: the Qwen-Image 2.1 VAE | `localm pull Comfy-Org/Qwen-Image-2.1:vae/qwen_image_2.1_vae_bf16.safetensors --type vae --sha256 bb21f7473051e1ac368515dd3f2e15cd44d7a11748ee8823e1ddca3e4876b7c9` |
-| LLM vision encoder (editing only): the Qwen3-VL-8B mmproj | `localm pull Qwen/Qwen3-VL-8B-Instruct-GGUF:mmproj-Qwen3VL-8B-Instruct-F16.gguf --type mmproj --sha256 ca524100ebf825c9a870db1c580d03879e0da0ab2541697e2458e64891cf9d38` |
+| `auto` (default) | ComfyUI if you have one set up, otherwise the built-in engine |
+| `native` | Always the built-in engine |
+| `comfy` | Always ComfyUI |
 
-The Qwen-Image parts (the Qwen2.5-VL encoder and the 16-channel Qwen-Image VAE) do not
-fit and are never picked for it. Reference images (editing) need the vision encoder; a
-job with reference images and no vision encoder is refused with the download. Defaults:
-40 steps, CFG 6, 1024x1024 (the model also makes images up to 2048x2048, which takes
-several times longer and needs a GPU with 16 GB or more). The model can output transparent
-images when the prompt asks for one (the PNG keeps the alpha channel).
+`auto` counts ComfyUI as set up if one of these is true:
+
+- [localm's own ComfyUI](managed-comfyui.md) is installed and in use.
+- A ComfyUI address, launch command or folder is in the settings, or `FLUX_API_URL` is set.
+- A ComfyUI answers at the usual address, `http://127.0.0.1:8188`.
+
+The choice applies to the page, the terminal, the chat, the API, the coding agent and MCP. The log of each job says which engine ran.
+With `native` or `comfy`, a job that cannot run there fails with the reason.
+
+```bash
+localm plugin config image backend native
+```
+
+[Use your own ComfyUI](flux-setup.md) covers the other side.
+
+### Which build of the engine
+
+localm picks the build for your card. To choose another, set **Native runtime** (`native_runtime`).
+
+| Graphics card | Windows | Linux |
+|---|---|---|
+| NVIDIA, GTX 10 series or newer | CUDA | Vulkan |
+| AMD, RX 5000 or newer (Linux: also Vega) | ROCm or Vulkan | ROCm or Vulkan |
+| Intel, and older cards | Vulkan | Vulkan |
+| None | Processor | Processor |
+
+Macs with Apple Silicon use Metal. There is no build for Intel Macs or for ARM computers with Windows or Linux.
+
+ROCm needs libraries that come with [PyTorch for AMD](gpu-setup.md#huggingface-transformers-pytorch) or a system ROCm. If they are
+missing, localm uses Vulkan. ROCm is worth the setup for large images: with Vulkan, the largest possible size can be lower.
+
+## Memory and speed
+
+The image model and your chat model share the graphics card. Two settings decide what happens. Images, video and music each have their
+own, in Settings > Media or with `localm plugin config image KEY VALUE`:
+
+| Setting | Key | Values |
+|---|---|---|
+| **Media VRAM swap** | `swap_policy` | `auto` (default): unload the chat model only if the image model does not fit beside it. `always`: always unload it. `never`: leave it loaded. |
+| **Reload chat model after generating** | `reload_after` | On (default): the chat model comes back after each job. Off: the image model stays loaded, which is faster for many images in a row. |
+
+The image model is unloaded after 10 minutes without a job.
+
+Close games and other programs that use video memory. A model that does not fit runs partly from normal memory, which is slower.
+
+`localm image`, `localm music` and `localm video` do not touch the chat model of a running server. To let them unload it, set its
+address. If the server needs a key, set `LOCALM_API_KEY` too.
+
+```bash
+export LOCALM_URL=http://127.0.0.1:8642          # Windows: $env:LOCALM_URL = "http://127.0.0.1:8642"
+```
 
 ## Settings
 
-| Setting | Meaning |
+In Settings > Media > Image, or with `localm plugin config image KEY VALUE`:
+
+| Setting | Key | Default |
+|---|---|---|
+| Generation backend | `backend` | `auto` |
+| Native model | `native_model` | SD-Turbo, once downloaded |
+| Native runtime | `native_runtime` | `auto`. Also `cpu`, `vulkan`, `cuda`, `rocm`, `metal`. |
+| Native sampling steps, CFG scale, sampler | `native_steps`, `native_cfg_scale`, `native_sample_method` | The model's own |
+| Native VAE and text encoders | `native_vae`, `native_clip_l`, `native_clip_g`, `native_t5xxl`, `native_llm` | Picked from your models |
+| Embed generation parameters in the PNG | `native_embed_params` | Off |
+
+A model is given as its name in localm or as a file path. Network paths are refused. Only the owner can see or change the model
+settings.
+
+## Use it from a program
+
+Programs written for OpenAI can use [`POST /v1/images/generations`](server-api.md). As long as you have made no key, it works without
+one.
+
+`POST /api/imagine` offers every option of the page. It starts a job and returns its id:
+
+```bash
+curl http://127.0.0.1:8642/api/imagine \
+  -H "Authorization: Bearer YOUR_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"prompt": "a red fox in snow", "size": "768x512", "seed": 7}'
+```
+
+This and the routes below always need a [key](security.md) with the `image` scope, on this computer too. `localm key generate` makes one
+that has every scope. As soon as a key exists, your other programs need one as well.
+
+| Request | What it does |
 |---|---|
-| Native model | A checkpoint or a diffusion model, recognised from the file. Blank: the recommended model once downloaded. |
-| Native runtime | `auto`, `cpu`, `vulkan`, `cuda`, `rocm`, `metal`. |
-| Embed generation parameters in the PNG | Off by default. See [Parameters in the PNG](#parameters-in-the-png). |
-| Native sampling steps, CFG scale, sampler | Blank uses the model's recommended values (SD-Turbo: 2 steps, CFG 1), else the model family's (FLUX.1 dev: 20 steps, CFG 1; schnell: 4 steps), else stable-diffusion.cpp's defaults (20 steps, CFG 7). |
-| Native VAE, CLIP-L, CLIP-G, T5-XXL, LLM | Model parts. Blank: picked from the registered models that fit the model's family. |
+| `GET /api/jobs/{job_id}/events` | Follow the job. The event of type `image` has the file name. |
+| `GET /api/imagine/file/{name}` | Get the image. `DELETE` removes it. |
+| `POST /api/imagine/file/{name}/upscale` | Enlarge it: `{"upscaler": "NAME"}` |
+| `POST /api/imagine/file/{name}/move`, `/rename` | `{"dest": "FOLDER"}`, `{"new_name": "NAME"}` |
+| `GET /api/imagine/history` | List your images |
 
-Paths and model names are owner-only settings: a key without admin rights can neither
-set nor read them, and the Images page and job log show only a model's file name. Network
-(UNC) and device paths are refused.
+Fields of `POST /api/imagine`, all optional except `prompt`:
 
-## What it does and does not do
+| Field | Value |
+|---|---|
+| `prompt`, `negative_prompt` | Text |
+| `size` | `"768x512"` |
+| `seed`, `steps`, `cfg`, `guidance`, `clip_skip`, `denoise` | Numbers, as in [Options](#options) |
+| `batch` | 1 to 16 |
+| `sample_method`, `scheduler` | A name such as `euler`, `dpm++2m`, `karras`. A wrong name returns the full list. |
+| `input_image` | Path of an uploaded or generated file |
+| `input_image_data` | The input image itself, as a data URL. Use one of the two. |
+| `mask` | Data URL. White is repainted, black is kept. |
+| `ref_images` | Up to 4 data URLs |
+| `control` | `{"model": "NAME", "image": "DATA URL", "strength": 0.9, "preprocess": "none"}`, or `"canny"` |
+| `embeddings` | Up to 16 installed names |
+| `loras` | Built-in engine only. Up to 8: `[{"name": "NAME", "strength": 0.8}]`, strength -4 to 4 |
+| `native_models` | Models for this job: `{"model": "NAME", "vae": "NAME"}`. Other keys: `clip_l`, `clip_g`, `t5xxl`, `llm`, `llm_vision`. |
+| `hires` | `{}` for the suggested values, or `upscaler`, `model`, `scale`, `steps`, `denoise` |
+| `images`, `workflow_inputs`, `model_overrides`, `lora_name` | For [ComfyUI](flux-setup.md) |
 
-- txt2img and img2img (the input image is resized to the requested size; without a
-  size, its own size, scaled down to fit 2048 pixels per side with its aspect ratio
-  kept, rounded down to a multiple of 8). Size: 64 to 2048 pixels per
-  side, multiples of 8.
-- Progress (loading, each sampling step, decoding) streams to the job log, the CLI
-  and the MCP progress notifications. Stop cancels a running model load or
-  generation; the first-use runtime download runs to completion.
-- **Live preview.** The Images and Video pages show a small picture of the image taking
-  shape, refreshed about eight times per run (every few sampling steps), under the job
-  log. It is a quick projection of the model's latent, so it looks rough and washed out
-  before the final decode. The preview lives in memory only: it is never saved, never
-  written to the job history, and exists in privacy mode too.
-- **VRAM shared with other programs.** On Windows the ROCm and Vulkan runtimes cannot see
-  the VRAM other programs hold (the desktop, a browser, a game, a loaded chat model). Before
-  each model load localm measures the VRAM free on the whole card, shows it in the job log
-  ("Free VRAM: 13.9 of 16.0 GB.") and gives the runtime that budget, so a model that does
-  not fit next to the other programs keeps part of its weights in RAM and streams them in,
-  instead of Windows paging it to system memory, which made each step many times slower on
-  ROCm and made Vulkan fail. The budget is taken when the model loads (after the previous
-  model's VRAM has been released), so VRAM freed later is used from the next load on;
-  close other GPU programs before generating for the fastest runs. When the free VRAM
-  cannot be measured, the job log says so and the runtime uses its own reading. When so
-  little VRAM is free that the runtime cannot run any part of the model within the budget,
-  the job log says so, the model is loaded again without the budget and the image is
-  generated; Windows may then move part of it to system memory, which is slower.
-- **Flash attention on ROCm.** Images on the ROCm runtime use the runtime's flash attention,
-  which is faster and needs less VRAM there; on Vulkan it is much slower, so it stays off.
-- **Warnings that were recovered from.** A decode that does not fit in VRAM is retried in
-  tiles (half the image size, then half again) and succeeds; the job log then shows one line
-  ("Not enough VRAM to decode in one piece; decoding in tiles.") instead of the runtime's
-  failure messages from before the retry. Warnings that are not followed by a recovery are shown unchanged, and every raw
-  line is in the debug log.
-- **Steps and clip skip per image.** The Images Advanced fold takes Steps and Clip skip
-  for the next image; the placeholder shows the step count the picked model's family
-  uses. Blank keeps the Settings value, then the model's recommended value, then the family default.
-- **Negative prompt and CFG 1.** Models that default to CFG 1 (FLUX.1 dev and schnell, Z-Image,
-  FLUX.2) skip the second, negative-prompt pass, so a negative prompt changes nothing there. The
-  job log says so when you give one at CFG 1; set CFG to about 3 to apply it, at roughly twice
-  the time per step.
-- The chat model is unloaded first when the image model needs the VRAM (Media VRAM
-  swap setting) and reloaded afterwards. The worker keeps its model loaded between
-  generations and exits after 10 minutes without one, when VRAM is handed back, or
-  when the server stops.
-- The PNG carries no embedded metadata. A `.json` sidecar with the prompt and
-  settings is written next to it except in privacy mode.
-- LoRAs: the Images page takes one or more registered LoRAs with a strength each. A
-  LoRA made for another family than the model's (a FLUX LoRA on Qwen-Image 2.1, say) is
-  refused before anything loads; a LoRA whose family localm cannot tell from its file is
-  applied, and the job log and the sidecar say it could not be checked. ComfyUI workflow model picks
-  are refused with a reason rather than ignored. Per-component GPU placement applies to ComfyUI only; with
-  it turned on, a native job says so and loads each model on one GPU.
+Images are sent as PNG, JPEG or WebP, 8 to 4096 pixels per side.
 
-## Batch, sampler, hires fix and upscaling
+## Limits
 
-These controls sit behind the Advanced fold of the Images page (the sampler and
-scheduler also on the Video page); an empty field uses the model's own default.
-
-- **Batch count** makes up to 16 images in one job. Image `i` uses seed `seed + i`
-  and is saved with its own sidecar as soon as it is made, so a Stop part-way keeps
-  the images already finished. `POST /api/imagine` takes `batch`.
-- **Sampler and scheduler** are chosen by the names stable-diffusion.cpp reports
-  (`euler`, `euler_a`, `dpm++2m`, ... and `discrete`, `karras`, `simple`, ...); the
-  request fields are `sample_method` and `scheduler`. A name outside the list is a 400.
-- **Hires fix** generates the image, scales it up, and samples it again. The request
-  field `hires` takes `upscaler` (`latent`, `latent-nearest`, `latent-nearest-exact`,
-  `latent-antialiased`, `latent-bicubic`, `latent-bicubic-antialiased`, `lanczos`,
-  `nearest`, or `model` with `model` naming a registered upscaler), `scale` (1 to 4),
-  `steps` (0 keeps the job's steps) and `denoise` (0.05 to 1). Each side of the final
-  image is limited to 4096 pixels.
-
-  Every field you leave out takes the selected model's suggestion, which refines the
-  picture rather than painting a new one: the `lanczos` upscaler, scale 2 for a model
-  made for images up to 640 pixels (SD 1.x, and the SD-Turbo model localm recommends) and
-  1.5 for larger ones (SDXL, FLUX and the other 1024-pixel families, and SD 2.x at 768,
-  which also covers an SD-Turbo file other than the recommended one), the job's steps, and
-  denoise 0.35. With a latent upscaler and no denoise given, the denoise is 0.55, since
-  a latent upscale needs more denoising to come out clean. A model localm cannot place
-  in a family gets `lanczos`, 2 and 0.35. A suggested scale is lowered when the result
-  would pass 4096 pixels; a scale you set is used as given. `"hires": {}` turns the pass
-  on with every suggested value. The sidecar records the values the job used.
-
-  On the Images page the suggestion is shown as the upscaler's first choice and as the
-  scale and denoise placeholders, and follows the model you pick. A value you type is
-  always sent as typed and never replaced when the model changes; **Use suggested
-  values** fills the fields with the current suggestion, replacing what is there.
-- **Upscale a gallery image** with a registered upscaler model: the detail view of an
-  image has an Upscale action (`POST /api/imagine/file/{name}/upscale` with
-  `{"upscaler": "<registered name>"}`), which saves a new gallery image (held like the
-  others in privacy mode) at the model's
-  scale (4x for RealESRGAN x4) and keeps the original's settings in its sidecar.
-- **Upscaler models** are ESRGAN / RealESRGAN files registered with the type `upscaler`
-  (`localm pull <repo>:<file> --type upscaler`, or `localm set-type <name> upscaler`).
-  Files in a ComfyUI `upscale_models` folder and CivitAI upscalers register with that
-  type.
-- **Reuse settings** on a gallery image restores the model and its components, LoRAs,
-  size, sampler, scheduler and hires settings. **Import parameters from image** does the
-  same from a localm image or sidecar; a sampler or scheduler name from another tool is
-  applied only when it is one of the names above, and is reported otherwise.
-
-## Inpaint, outpaint, reference images, ControlNet and embeddings
-
-These sit under the input image field of the Images page (native backend only). Images
-picked here stay in the page and go to the server with the next generation; they are not
-saved anywhere else.
-
-- **Mask (inpaint / outpaint).** *Paint mask* opens the input image (a gallery image set
-  with *use as input*, or a file loaded with *Load image file*) in an editor: paint
-  the area to repaint in white with the brush, take paint off with the eraser, *Invert* or
-  *Clear* the mask, and *Extend canvas* by a number of pixels on any side to outpaint (the
-  new border is filled from the image's edge and repainted; Denoise is set to 1 when it is
-  empty). The mask works with every model; a dedicated inpainting model (an SD 1.x/2.x/XL
-  inpainting checkpoint or FLUX.1 Fill) also gets the masked image as its input. Request
-  fields: `input_image_data` (the base image as a data URL, instead of the `input_image`
-  path) and `mask` (white repaints, black keeps; resized to the base image).
-- **Reference images** (up to 4) feed edit models: FLUX.1 Kontext, FLUX.2, Qwen-Image-Edit,
-  Qwen-Image 2.1, and other Qwen-Image, Z-Image and Anima models, or an instruct-pix2pix model. Describe the
-  change in the prompt. A model that does not take them is refused with a reason. Request
-  field: `ref_images` (data URLs). Qwen-Image-Edit reads them through its Qwen2.5-VL text
-  encoder's vision tower: a GGUF text encoder needs the matching mmproj file registered (type
-  `mmproj`), which the page picks as the *LLM vision encoder* (request slot `llm_vision` in
-  `native_models`); without it the job says the edit follows the images less closely.
-- **ControlNet** for Stable Diffusion 1.x, 2.x and SDXL models: pick a registered ControlNet,
-  choose a control image, and optionally its strength (default 0.9) and *edge map (canny)* to
-  turn a photo into edges first. The ControlNet loads with the model, so switching it reloads
-  the model. Request field: `control` (`{"model", "image", "strength", "preprocess"}`,
-  preprocess `none` or `canny`).
-- **Embeddings (textual inversion)** for Stable Diffusion 1.x, 2.x and SDXL: each registered
-  embedding is listed with its trigger word (its file name without the extension); *+ prompt*
-  and *+ negative* add the word, and an embedding is used when its word is in the prompt or
-  negative prompt. Request field: `embeddings` (registered names).
-- **Model types.** ControlNets register as `controlnet` and embeddings as `textual-inversion`:
-  files in a ComfyUI `controlnet` / `embeddings` folder (StabilityMatrix `ControlNet` /
-  `Embeddings`), CivitAI ControlNets and textual inversions, and a lone `.safetensors` file
-  whose header reads as one. Only `.safetensors` and `.gguf` files are read. A request names
-  them by registered name only, never by path. The sidecar records the ControlNet, its
-  strength and preprocessing, the embeddings, and that a mask or reference images were used
-  (not the images themselves).
-
-## Parameters in the PNG
-
-By default a generated PNG carries no metadata, so a shared or moved image reveals nothing.
-Settings > Media > Image > **Embed generation parameters in the PNG** (`plugins.image.native.embed_params`,
-off by default) writes the prompt, negative prompt, seed, steps, CFG, guidance, size, model,
-model parts and LoRAs into each new native image, as an A1111-style `parameters` text chunk (other
-tools can read it) and a `localm` chunk with the full record. The init-image path, timings and
-runtime are never embedded. Privacy mode never embeds, whatever the setting says, and the
-setting does not apply to images made through ComfyUI.
-
-**Import parameters from image** (Images page, under the prompt) reads a PNG or a localm `.json`
-sidecar and fills the prompt, negative prompt, seed, guidance, CFG, denoise, size and, on the
-native backend, the model and LoRAs. It understands localm images and sidecars, A1111/Forge
-`parameters` and ComfyUI `prompt` chunks. A model or LoRA is matched against your registered
-ones by name or file name; anything that cannot be applied (an unregistered model, or steps and
-sampler, which are Settings values) is named in the message instead of being dropped silently.
-The file is read in memory and not stored.
-
-## Enhance prompt
-
-The **Enhance prompt** button under the prompt on the Images, Video and Music pages asks the
-loaded chat model to expand a short idea. The instruction depends on the model that will
-generate: tag lists for Stable Diffusion 1.x, 2.x and SDXL, descriptive sentences for the other
-image families, motion and camera wording for video, and style tags for music. The result
-replaces the text in the field, still editable, and **Undo** restores your original. With no chat
-model loaded the button says so and changes nothing; it never loads a model itself.
-
-## Tested hardware
-
-Tested on Windows with an AMD Radeon RX 6900 XT (Vulkan and ROCm) and on CPU. The
-NVIDIA CUDA, macOS Metal and Linux builds come from the same upstream release but
-have not been tested on real hardware by the localm project.
+- An input image is resized to the size you ask for, which can distort it. Without a size it keeps its own, up to 2048 pixels per side.
+- A LoRA made for another model family is refused.
+- Many options, such as steps, batch count, hires fix and masks, do not work with ComfyUI.
+  [Use your own ComfyUI](flux-setup.md) lists them.
+- localm does not filter what is generated. Keep that in mind if children or a team use it.
+- An image for **Upscale** can have up to 4096 pixels per side.
+- The project has tested the engine on Windows with an AMD card and on the processor. The CUDA, Metal and Linux builds are untested.
