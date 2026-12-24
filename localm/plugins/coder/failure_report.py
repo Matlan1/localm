@@ -25,7 +25,7 @@ _PYTEST_SUMMARY = re.compile(
     r"[^\n]*? in [\d.]+s[^=\n]*?)\s*=*\s*$")
 _PYTEST_KEY = re.compile(r"^(?:>|E\s|\S+\.\w+:\d+)")
 _PYTEST_SHORT = re.compile(r"^(?:FAILED|ERROR) (?!\()(\S+)")
-_UNITTEST_ITEM = re.compile(r"^(?:FAIL|ERROR): (\S+ \(.+\)|\S+)$")
+_UNITTEST_ITEM = re.compile(r"^(?:FAIL|ERROR): (\S.*)$")
 _UNITTEST_RULE = re.compile(r"^(?:={70}|-{70})$")
 _UNITTEST_SUMMARY = re.compile(r"^FAILED \((.+)\)$")
 
@@ -38,6 +38,7 @@ _NODE_COUNT = re.compile(r"^\s*(?:ℹ|#)\s*(tests|suites|pass|fail|cancelled|ski
 _JEST_ITEM = re.compile(r"^\s*● (?!Console)(.+)$")
 _JEST_END = re.compile(r"^(?:Test Suites:|Tests:|Snapshots:)")
 _JEST_SUMMARY = re.compile(r"^\s*(Tests:.*|Test Files\s+.*|Tests\s+\d+.*)$")
+_GO_FAIL = re.compile(r"^(?:\s*--- FAIL: |FAIL\t)(\S+)", re.MULTILINE)
 _VITEST_ITEM = re.compile(r"^\s*FAIL {1,4}(\S.*>.*|\S+\.\w+.*)$")
 _MOCHA_GROUP = re.compile(r"^\s*\d+ failing\s*$")
 _MOCHA_ITEM = re.compile(r"^\s{2,}\d+\) (.+)$")
@@ -304,11 +305,12 @@ def failure_report(text: str, total: int = TOTAL_BUDGET) -> str:
 
 def failing_ids(text: str) -> frozenset:
     """The names of the failing tests in the run output *text*: the ids pytest
-    lists in its short summary, else the names of the failure sections. Empty
-    when the output holds no recognisable failing test."""
+    lists in its short summary, else the names of the failure sections, else the
+    tests and packages go reports. Empty when the output holds no recognisable
+    failing test."""
     parsed = _parse((text or "").strip())
     names = [n for n in parsed.names if n]
-    return frozenset(names or (n for n, _ in parsed.sections))
+    return frozenset(names or [n for n, _ in parsed.sections] or _GO_FAIL.findall(text or ""))
 
 
 MAX_FIX_ROUNDS = 8

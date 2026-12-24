@@ -14,7 +14,7 @@ import pytest
 from localm.plugins.coder.agent.execution import read_test_run
 from localm.plugins.coder.failure_report import failing_ids, failure_report
 from localm.plugins.coder.testcalls import (
-    is_test_command, never_started, runner_call, runs_tests, verdict)
+    is_test_command, may_run_tests, never_started, runner_call, runs_tests, verdict)
 from localm.plugins.coder.testrunners import TEST_IDLE_TIMEOUT_S
 from localm.plugins.coder.tools import shell
 from localm.plugins.coder.tools.base import SubprocessResult
@@ -40,7 +40,13 @@ _PY = Path(sys.executable).as_posix()
     ("node --test", "node --test"), ("node --import tsx --test tests/", "node --test"),
     ("npm run test:unit", "npm test:unit"), ("npm --prefix web test", "npm test"),
     ("npm run -s test", "npm test"), ("make test", "make test"),
-    ("make -C sub check", "make test"),
+    ("make -C sub check", "make test"), ("make -k test", "make test"),
+    ("uvx pytest -q", "pytest"), ("uv tool run pytest", "pytest"), ("pipx run pytest", "pytest"),
+    ("coverage run --source pkg -m pytest", "pytest"), ("timeout -s KILL 60 pytest", "pytest"),
+    ("docker compose exec web pytest -q", "pytest"), ("docker run --rm -e A=1 img pytest", "pytest"),
+    ("sudo pytest", "pytest"), ('bash -lc "cd a && npx jest"', "jest"),
+    ("cmd /c pytest -q", "pytest"), (r"& .\.venv\Scripts\python.exe -m pytest", "pytest"),
+    ("(pytest -q)", "pytest"), ('pytest -k "a|b"', "pytest"),
 ])
 def test_a_runner_started_by_another_program_is_seen(command, runner):
     call = runner_call(command)
@@ -49,14 +55,15 @@ def test_a_runner_started_by_another_program_is_seen(command, runner):
 
 @pytest.mark.parametrize("command", [
     "pytest -q", "cd api && python -m pytest", "npm test", "npm t", "go test ./...",
-    "python tests.py", r"C:\x\.venv\Scripts\pytest.exe -q", 'pytest -k "a|b"'])
+    "python tests.py", r"C:\x\.venv\Scripts\pytest.exe -q"])
 def test_a_known_runner_called_directly_is_plain(command):
     call = runner_call(command)
     assert call is not None and call.own_exit and call.plain
 
 
 @pytest.mark.parametrize("command", [
-    "pytest -q | tail -5", "pytest || true", "pytest -q; echo done", "npx jest && echo ok"])
+    "pytest -q | tail -5", "pytest || true", "pytest -q; echo done", "npx jest && echo ok",
+    "pytest a.py; pytest b.py", "pytest a.py\npytest b.py"])
 def test_the_exit_code_of_a_longer_command_is_not_the_runners(command):
     assert runs_tests(command) and not is_test_command(command)
 
@@ -64,10 +71,18 @@ def test_the_exit_code_of_a_longer_command_is_not_the_runners(command):
 @pytest.mark.parametrize("command", [
     "echo pytest", "pip install pytest", "uv add pytest", "uv pip install pytest",
     "npm install jest", "npx jest --watch", "npx vitest watch", "npm run test:watch",
+    "npm run test:server", "npm run test-server", "npm run test:dev", "npx vitest dev",
+    "npx vitest -w", "npx jest --watchAll=true", "docker exec web ls tests", "bash run.sh",
     "git commit -m 'pytest; done'", 'python -c "import pytest"', "cat tests.py",
     "node app.js --test", "make install", "docker build -t test .", "", "x" * 40_000])
 def test_other_commands_are_no_test_run(command):
     assert not runs_tests(command)
+
+
+def test_a_runner_after_an_unknown_program_may_be_a_test_run():
+    assert may_run_tests("mytool --fast pytest -q") and not runs_tests("mytool --fast pytest -q")
+    for command in ("pip install pytest", "echo pytest", "git commit -m 'run pytest'", "ls"):
+        assert not may_run_tests(command)
 
 
 # --------------------------------------------------------------------------- #
@@ -101,43 +116,78 @@ def test_the_readers_take_long_lines_in_time():
     began = time.perf_counter()
     for piece in ("1 a, ", "=", "Tests: 1 a, ", '"a', "a=", "FAIL: a (", "==\n"):
         text = piece * (300_000 // len(piece))
-        for read in (verdict, never_started, runner_call, failing_ids):
+        for read in (verdict, runner_call, failing_ids,
+                     lambda t: never_started(runner_call("pytest"), "4", t)):
             read(text)
     assert time.perf_counter() - began < 20
 
 
-@pytest.mark.parametrize("command, output", [
-    ("pytest --covv", "python -m pytest: error: unrecognized arguments: --covv"),
-    ("pytest tests/x.py", "ERROR: file or directory not found: tests/x.py\n\nno tests ran in 0.00s"),
-    ("pytest", "no tests ran in 0.01s"),
-    ("python -m pytest", "C:/py thon/python.exe: No module named pytest"),
-    ("npm test", 'npm error Missing script: "test"'),
-    ("uv run pytest", "error: Failed to spawn: `pytest`"),
-    ("make test", "make: *** No rule to make target 'test'.  Stop."),
+_USAGE = ("ERROR: usage: python -m pytest [options]\n"
+          "python -m pytest: error: unrecognized arguments: --covv")
+
+
+@pytest.mark.parametrize("command, code, output", [
+    ("pytest --covv", 4, _USAGE),
+    ("pytest tests/x.py", 4, "ERROR: file or directory not found: tests/x.py\n\nno tests ran in 0.00s"),
+    ("pytest", 5, "no tests ran in 0.01s"),
+    ("python -m pytest", 1, "C:/py thon/python.exe: No module named pytest"),
+    ("npm test", 1, 'npm error Missing script: "test"'),
+    ("uv run pytest", 2, "error: Failed to spawn: `pytest`"),
+    ("make test", 2, "make: *** No rule to make target 'test'.  Stop."),
 ])
-def test_a_run_that_started_no_test_is_no_red_run(tmp_path, monkeypatch, command, output):
+def test_a_run_that_started_no_test_is_no_red_run(tmp_path, monkeypatch, command, code, output):
     monkeypatch.setattr(shell, "run_subprocess", lambda *a, **k: SubprocessResult(
-        ok=False, returncode=4, stdout="", stderr=output))
+        ok=False, returncode=code, stdout="", stderr=output))
     result = shell.tool_run_shell(tmp_path, command)
     assert not result.ok and read_test_run("run_shell", command, result) is None
 
 
 def test_a_missing_program_started_no_test_in_any_language(tmp_path):
     call = runner_call("nosetests -q")
-    assert never_started('Der Befehl "nosetests" wurde nicht gefunden.', call, tmp_path)
+    said = 'Der Befehl "nosetests" wurde nicht gefunden.'
+    assert never_started(call, "1", said, tmp_path)
+    after_a_step = runner_call("call env\\activate.bat && nosetests -q")
+    assert not never_started(after_a_step, "1", said, tmp_path)
 
 
-@pytest.mark.parametrize("output", [
-    "ModuleNotFoundError: No module named 'pytest'\n1 error in 0.20s",
-    "ImportError while loading conftest 'conftest.py'.",
-    "npm error code 1\nnpm error command failed"])
-def test_a_run_the_project_broke_stays_red(tmp_path, monkeypatch, output):
+@pytest.mark.parametrize("command, code, output", [
+    ("pytest", 1, "ModuleNotFoundError: No module named 'pytest'\n1 error in 0.20s"),
+    ("pytest", 4, "ImportError while loading conftest 'conftest.py'."),
+    ("pytest", 3, "INTERNALERROR> ValueError\n\nno tests ran in 0.01s"),
+    ("npm test", 1, "npm error code 1\nnpm error command failed"),
+    ("python tests.py", 2, "usage: tool [-h]\ntool: error: unrecognized arguments: --new"),
+    ("python tests.py", 1, "'ffmpeg' is not recognized as an internal or external command\n"
+                           "AssertionError"),
+])
+def test_a_run_the_project_broke_stays_red(tmp_path, monkeypatch, command, code, output):
     monkeypatch.setattr(shell, "run_subprocess", lambda *a, **k: SubprocessResult(
-        ok=False, returncode=1, stdout=output, stderr=""))
-    result = shell.tool_run_shell(tmp_path, f'"{_PY}" -m pytest')
-    monkeypatch.setattr("localm.plugins.coder.verify._missing_program", lambda *a: None)
-    assert read_test_run("run_shell", "python -m pytest", result, tmp_path) == {
-        "state": "failed", "detail": "exit 1"}
+        ok=False, returncode=code, stdout=output, stderr=""))
+    result = shell.tool_run_shell(tmp_path, command)
+    assert read_test_run("run_shell", command, result) == {
+        "state": "failed", "detail": f"exit {code}"}
+
+
+@pytest.mark.parametrize("code, output, state", [
+    (4, _USAGE, None), (3, "INTERNALERROR> ValueError\n\nno tests ran in 0.01s", "failed"),
+    (1, "1 failed in 0.10s", "failed")])
+def test_run_tests_is_read_the_same_way(tmp_path, monkeypatch, code, output, state):
+    (tmp_path / "test_a.py").write_text("def test_a(): pass\n", encoding="utf-8")
+    monkeypatch.setattr(shell, "run_subprocess", lambda *a, **k: SubprocessResult(
+        ok=False, returncode=code, stdout=output, stderr=""))
+    result = shell.tool_run_tests(tmp_path, runner="pytest")
+    run = read_test_run("run_tests", "", result)
+    assert (run and run["state"]) == state
+
+
+def test_of_several_runs_only_a_failure_is_known(tmp_path, monkeypatch):
+    said = {"text": "1 failed in 0.1s\n1 passed in 0.1s"}
+    monkeypatch.setattr(shell, "run_subprocess", lambda *a, **k: SubprocessResult(
+        ok=True, returncode=0, stdout=said["text"], stderr=""))
+    command = "pytest a.py; pytest b.py"
+    run = read_test_run("run_shell", command, shell.tool_run_shell(tmp_path, command))
+    assert run == {"state": "failed", "detail": "", "counts": False}
+    said["text"] = "1 passed in 0.1s"
+    assert read_test_run("run_shell", command, shell.tool_run_shell(tmp_path, command)) is None
 
 
 def test_a_piped_run_is_read_from_its_result_line(tmp_path, monkeypatch):
@@ -179,6 +229,14 @@ def test_every_failing_unittest_is_named_from_the_whole_output(tmp_path):
     assert len(names) == 60 and "test_7 (__main__.T.test_7)" in names
     report = failure_report(result.test_output)
     assert report.startswith("failures=60") and "AssertionError: 0 != -1" in report
+
+
+def test_failing_tests_of_go_and_named_subtests():
+    go = "--- FAIL: TestA (0.00s)\n    --- FAIL: TestA/case_1 (0.00s)\nFAIL\nFAIL\tx/a\t0.02s"
+    assert failing_ids(go) == {"TestA", "TestA/case_1", "x/a"}
+    rule = "=" * 70
+    sub = f"{rule}\nFAIL: test_s (m.T.test_s) [case 0]\n{'-' * 70}\nAssertionError: 1\n\nFAILED (failures=1)"
+    assert failing_ids(sub) == {"test_s (m.T.test_s) [case 0]"}
 
 
 @pytest.mark.parametrize("text", [
@@ -237,10 +295,34 @@ def test_a_run_that_started_no_test_leaves_the_last_one(tmp_path, monkeypatch):
     assert agent.last_run_ok and "last test run: passed" in answer
 
 
+def test_a_red_run_with_a_quoted_pipe_fails_no_task(tmp_path, monkeypatch):
+    agent, answer, _ = _run(tmp_path, monkeypatch, {'pytest -k "a|b"': RED_RUN}, "Fehlt noch.")
+    assert agent.last_run_ok and "last test run: FAILED (exit 1)" in answer
+
+
+def test_a_green_run_tests_clears_the_red_one_before(tmp_path, monkeypatch):
+    (tmp_path / "test_a.py").write_text("def test_a(): pass\n", encoding="utf-8")
+    outcomes = [RED_RUN, GREEN_RUN]
+
+    def run(argv, cwd, **_):
+        code, text = outcomes.pop(0)
+        return SubprocessResult(ok=code == 0, returncode=code,
+                                stdout=text + ("\nFAILED test_a.py::test_a" if code else ""))
+    monkeypatch.setattr(shell, "run_subprocess", run)
+    backend = _Backend([_xml("run_tests", runner="pytest"),
+                        _xml("write_file", path="a.py", content="x = 1\n"),
+                        _xml("run_tests", runner="pytest"), "All done."])
+    agent = _agent(tmp_path, backend)
+    answer = agent.run_task("write a.py")
+    assert agent._session_tests.state.get("test_a.py") == "passed"
+    assert agent.last_run_ok and not outcomes and "last test run: passed" in answer
+
+
 @pytest.mark.parametrize("command, outcome, tested", [
     ("python tests.py", (0, "Ran 1 test in 0.0s\n\nOK"), True),
     ("uv run pytest", GREEN_RUN, True),
-    ("pytest -q | tail -1", (0, "1 failed in 0.10s"), False),
+    ("mytool pytest -q", GREEN_RUN, True),
+    ("pytest -rA", (0, "1 failed in 0.02s\n1 passed in 0.10s"), True),
     ("pip install pytest", (0, "Successfully installed pytest"), False),
 ])
 def test_only_a_test_run_answers_the_request_to_verify(tmp_path, monkeypatch, command, outcome, tested):
@@ -269,3 +351,22 @@ def test_a_finished_background_run_is_read_once(tmp_path):
     agent._last_test_run = None
     agent._note_test_run(call, result)
     assert agent._last_test_run is None
+
+
+def test_a_green_background_run_never_replaces_the_last_run(tmp_path):
+    from localm.plugins.coder.parser import ToolCall
+    from localm.plugins.coder.tools import ToolResult
+    agent = _agent(tmp_path, _Backend(["Done."]))
+
+    def finished(job_id, code, text):
+        result = ToolResult(ok=code == 0, output=f"<exit_code>{code}</exit_code>",
+                            test_command="pytest -q", test_output=text)
+        agent._note_test_run(ToolCall(name="check_shell_job", args={"job_id": job_id}, raw="",
+                                      start=0, end=0), result)
+        return agent._last_test_run
+    red = {"state": "failed", "detail": "exit 1"}
+    agent._last_test_run, agent._last_test_runner = dict(red), "pytest"
+    assert finished("j1", *GREEN_RUN) == red
+    assert finished("j2", *RED_RUN) == red
+    agent._last_test_run = {"state": "passed", "detail": ""}
+    assert finished("j3", *RED_RUN) == {**red, "counts": False}
