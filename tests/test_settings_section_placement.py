@@ -51,7 +51,7 @@ GROUP_PLACEMENT = {
     "Timeouts": ("model", "Timeouts & limits"),
     "Chat": ("model", "Generation defaults"),
     "Models": ("model", "Model Library & Sources"),
-    "Embeddings": ("model", "Embeddings"),
+    "Embeddings": ("model", "Embeddings (search by meaning)"),
     "Server": ("server", "Server"),
     "Network": ("server", "Outbound access"),
     "Security": ("security", "Access"),
