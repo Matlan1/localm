@@ -38,10 +38,8 @@ from .. import project_checks
 from .. import run_baseline as _run_baseline
 from ..hooks import Objections
 from ..session_tests import is_code
-from ..run_end import (
-    FINISHED, NOT_FINISHED, TESTS_FAIL, Facts, RunEnd, Said, changed_after_failing, decide, named_order, no_run_order,
-    order_after, reason,
-)
+from ..run_end import FINISHED, Facts, RunEnd, Said, changed_after_failing, decide, no_run_order, order_after, reason
+from ..run_end import NOT_FINISHED, TESTS_FAIL, named_order
 from .constants import (
     _ACTION_VERBS, _IMPERATIVE_LEADS, _IMPERATIVE_ONLY_VERBS, _MAX_NOCALL_ESCALATIONS, _MAX_TOOL_REPAIRS,
     _NON_FILE_SUFFIXES, _STATEMENT_LINKS, _STATEMENT_PARTICIPLES, _STATEMENT_PREDICATES,
@@ -1183,29 +1181,29 @@ class _LoopMixin:
             return None
         from ..failure_report import failing_ids
         from ..session_tests import SessionRun, cut_short, keep_fixing_request, tests_feedback, unfinished_feedback
-        from ..verify import command_line
         tests, told = self._session_tests, None
         tests.fixing = True
         self._add_user(keep_fixing_request(self._last_user_request or ""))
         before = tests.open_reds()
         for red in before:
             red.why, red.ended = "", None
+        cut = tests.last_run if cut_short(tests.last_run) else None
         self._feedback_joined = True
         try:
-            if before and self.verify_cmd is not None:
+            if before:
                 st.verify_checked_at = -1
-                told = self._run_verify_gate("", interactive, st)
+                told = self._run_verify_gate("", interactive, st) or self._run_session_tests_gate("", interactive, st)
             checked = [] if told is None else [id(red) for red in tests.open_reds() if red.ended is not None]
-            cut = tests.last_run if told is None and cut_short(tests.last_run) else None
-            said_no = self._no_run_order or project_checks.declined(self)
+            again_cut = bool(told and cut_short(tests.last_run))
             for red in tests.open_reds():
-                if (red.ended is None and self.verify_cmd and not said_no
-                        and red.args.get("command") == command_line(self.verify_cmd)):
-                    red.why = "the check could not run again"
-                elif red.ended is None and red.tool and not self._user_stopped:
+                if red.ended is None and red.tool and not (red.why or again_cut or self._user_stopped):
                     self._repeat_test_run(red, interactive)
             if self._user_stopped:
                 return told[1] if told and told[0] else self._finish_answer("", interactive, st)[1]
+            if tests.cut is None or again_cut:
+                cut = None
+            elif cut_short(tests.last_run):
+                cut = tests.last_run
             tests.last_run = cut or tests.last_run
             if told is None and not cut and not tests.open_reds():
                 self._emit("info", text="nothing fails any more")
@@ -4042,10 +4040,11 @@ class _LoopMixin:
     def _note_check_run(self, cmd, outcome, began: dict) -> bool:
         """Take the run of the session's check *cmd* with its *outcome*, *began* being
         the files before it, into the run's own tests when it runs tests. Returns whether it does."""
+        import shlex
         from ..testcalls import runner_call
-        from ..verify import command_line, stopped, unproven
+        from ..verify import stopped, unproven
         code, output = outcome
-        command = command_line(cmd)
+        command = cmd if isinstance(cmd, str) else shlex.join(cmd)
         call = runner_call(command)
         if call is None or code == 125:
             return call is not None
@@ -4178,6 +4177,8 @@ class _LoopMixin:
             self._report_not_checked(st, refusal, (
                 f"the tests of this run were not run: they run code the project "
                 f"controls and {refusal} - nothing was actually verified"))
+            for red in tests.open_reds():
+                red.why = red.why if red.tool else "it was not allowed"
             if not reds:
                 return None
         elif files:
@@ -4210,8 +4211,7 @@ class _LoopMixin:
             st.session_tests_settled = True
             if not getattr(st, "session_tests_cut_told", False) and self._task_turns_left():
                 st.session_tests_cut_told = True
-                self._add_assistant(response)
-                self._add_user(unfinished_feedback(outcome))
+                self._add_gate_feedback(response, unfinished_feedback(outcome))
                 msg = ("the tests of this run were stopped by the tool before they "
                        "finished: telling the agent it is a tool limit, not a failure")
                 self._emit("info", text=msg)
@@ -4236,8 +4236,7 @@ class _LoopMixin:
         if self._task_turns_left() and rounds.ask_again(failing):
             st.session_tests_retries = rounds.asked
             st.asked_at, st.fix_attempts = self._work_done(), rounds.asked
-            self._add_assistant(response)
-            self._add_user(tests_feedback(outcome) + tests.old_failures_note())
+            self._add_gate_feedback(response, tests_feedback(outcome) + tests.old_failures_note())
             msg = (f"the tests of this run failed; asking for a fix "
                    f"(round {rounds.asked}, {len(failing)} failing)")
             self._emit("info", text=msg)

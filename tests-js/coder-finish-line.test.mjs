@@ -118,6 +118,15 @@ test("the icon is decoration, the words are read", () => {
   assert.equal(s.feedEl.querySelector(".feed-final").textContent.trim(), "Tests fail: test_a 1 turn, 1 tokens");
 });
 
+test("a resumed session and the export name the click", () => {
+  const s = session();
+  page.handleCoderEvent(s, { type: "history", role: "user", text: "Keep fixing", keep_fixing: true });
+  assert.match(s.feedEl.lastElementChild.textContent, /Keep fixing/);
+  const out = page.coderLogToMarkdown([RED, { type: "keep_fixing", id: "one" }, { type: "keep_fixing", id: null, started: true },
+                                       { type: "keep_fixing", id: null }], "# t");
+  assert.equal(out.match(/\*\*.*\*\*: Keep fixing/g).length, 1);
+});
+
 test("the button stands on the newest line while the server offers it", () => {
   const s = session();
   page.handleCoderEvent(s, RED);

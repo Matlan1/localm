@@ -9,8 +9,9 @@ import time
 import pytest
 
 import localm.plugins.coder.cli.repl as repl
+from localm.plugins.coder.project_checks import NoRunOrder
 from localm.plugins.coder.run_end import named_order, no_run_order, order_after
-from localm.plugins.coder.sessions import CoderSession
+from localm.plugins.coder.sessions import CoderSession, recap_rows
 from tests.plugins.coder.test_loose_call_format import _agent, _Backend, _xml
 from tests.plugins.coder.test_run_end import _PY, _PYTEST, _RIGHT, _RUN, _TEST, _WRONG, _go, _sh, _write
 
@@ -103,15 +104,48 @@ def test_a_run_that_was_cut_off_is_not_started_again(tmp_path):
     assert "stopped them before they finished" in messages[0] and _runs(tmp_path) == 0
 
 
-def test_a_cut_run_beside_a_red_one_is_told_and_stays_open(tmp_path):
-    slow = "import time\n\n\ndef test_slow():\n    print('waiting')\n    time.sleep(20)\n"
+@pytest.mark.parametrize("repaired", [True, False])
+def test_a_red_run_of_localm_itself_runs_again(tmp_path, repaired):
+    agent, _answer, backend = _go(tmp_path, [_OTHER_WRONG, *["Done."] * 4], files=_FILES)
+    (red,) = agent._session_tests.open_reds()
+    assert red.tool == "" and _runs(tmp_path) == 1
+    if repaired:
+        _repair(tmp_path)
+    asked = len(backend.calls)
+    answer, messages = _click(agent, backend, ["I cannot."] * 4)
+    assert _runs(tmp_path) == 2 and len(backend.calls) == asked + (not repaired)
+    assert agent.last_run_ok == repaired
+    if repaired:
+        assert answer.startswith("Nothing fails any more.") and "[tests pass]" in answer
+    else:
+        assert "(test_calc.py) were run and they fail:\ntest_calc.py (exit 1):" in messages[0]
+        assert "[tests fail: test_add in test_calc.py, after 1 attempt to fix it]" in answer
+
+
+def test_a_no_to_the_checks_of_the_project_holds_for_localms_own_run(tmp_path):
+    agent, _answer, backend = _go(tmp_path, [_OTHER_WRONG, *["Done."] * 4], files=_FILES)
+    agent._verify_refusal = lambda *_args: "the user declined to run it"
+    answer, _messages = _click(agent, backend, ["I see."] * 4)
+    assert _runs(tmp_path) == 1 and "not run again: it was not allowed" in answer
+
+
+# It sleeps while slow.txt is there.
+_SLOW = ("import os\nimport time\n\n\ndef test_slow():\n    print('waiting')\n"
+         "    if os.path.exists('slow.txt'):\n        time.sleep(20)\n")
+
+
+@pytest.mark.parametrize("check, settled", [(None, False), ([*_CHECK, "test_calc.py"], False), (_CHECK, True)])
+def test_a_cut_run_beside_a_red_one_stays_open_until_its_tests_ran(tmp_path, check, settled):
     agent, _answer, backend = _go(
-        tmp_path, [_RUN, _sh(f"{_PYTEST} -s slow_test.py", timeout=3), *["Red."] * 4], _ASK,
-        {**_FILES, "slow_test.py": slow})
+        tmp_path, [_sh(f"{_PYTEST} test_calc.py"), _sh(f"{_PYTEST} -s slow_test.py", timeout=3), *["Red."] * 4],
+        _ASK, {**_FILES, "slow_test.py": _SLOW, "slow.txt": ""}, verify_cmd=check)
     _repair(tmp_path)
+    (tmp_path / "slow.txt").unlink()
+    asked = len(backend.calls)
     answer, messages = _click(agent, backend, ["I see."] * 4)
-    assert "stopped them before they finished" in messages[0]
-    assert "[the tests did not finish" in answer and not agent.last_run_ok
+    assert ("stopped them before they finished" in messages[0]) != settled
+    assert ("[the tests did not finish" in answer) != settled
+    assert agent.last_run_ok == settled and len(backend.calls) == asked + (not settled)
 
 
 def test_a_red_test_whose_file_is_gone_is_not_called_cut_off(tmp_path):
@@ -125,27 +159,42 @@ def test_a_red_test_whose_file_is_gone_is_not_called_cut_off(tmp_path):
 
 def test_the_end_names_the_refusal_of_a_check(tmp_path):
     agent, _answer, backend = _go(tmp_path, [_OTHER_WRONG, *["Done."] * 4], files=_FILES, verify_cmd=_CHECK)
-    agent._no_run_order = "Do not run pytest."
+    agent._no_run_order = no_run_order("Do not run pytest.")
     answer, _messages = _click(agent, backend, ["I see."] * 4)
     assert "not run again: you said no to running it" in answer
 
 
-@pytest.mark.parametrize("task, more, stays", [
-    ("Do not run anything yet. Never run pytest.", "", "Never run pytest."),
-    ("Do not run the tests yet, and never run pytest", "", "Do not run the tests yet, and never run pytest"),
-    ("Do not run anything yet, first look at every file of the old import and its notes, and never run pytest.",
-     "", "...old import and its notes, and never run pytest."),
-    ("Do not run pytest.", "Do not run anything yet.", "Do not run pytest."),
-    ("Do not run pytest.", "Now run the tests.", "")])
-def test_an_order_that_names_a_program_outlasts_a_general_one(task, more, stays):
-    assert named_order(order_after(more, no_run_order(task))) == stays
+_LONG = "Do not run anything yet, first look at every file of the old import and its notes, and never run pytest."
 
 
-@pytest.mark.parametrize("order, stays", [
-    ("Do not run anything.", ""), ("Don't run the tests", ""), ("", ""),
-    ("Do not run pytest.", "Do not run pytest."), ("never run npm test", "never run npm test")])
-def test_only_an_order_with_a_program_in_it_stays(order, stays):
+@pytest.mark.parametrize("task, more, holds, tests, stays", [
+    ("Do not run anything.", "", "Do not run anything.", False, ""),
+    ("Don't run the tests", "", "Don't run the tests", True, ""), ("", "", "", False, ""),
+    ("never run npm test", "", "never run npm test", True, "never run npm test"),
+    ("Do not run anything yet, just explain why pytest fails", "",
+     "Do not run anything yet, just explain why pytest fails", False, ""),
+    ("Do not run the tests yet, I want to read the pytest output", "",
+     "Do not run the tests yet, I want to read the pytest output", True, ""),
+    ("Do not run pytest. Do not run anything yet.", "", "Do not run anything yet.", False, "Do not run pytest."),
+    ("Do not run the tests yet, and never run pytest", "", "Do not run the tests yet, and never run pytest", True,
+     "never run pytest"),
+    (_LONG, "", _LONG[:77] + "...", False, "never run pytest."),
+    ("Do not run pytest.", "stop, do not run anything", "do not run anything", False, "Do not run pytest."),
+    ("Do not run anything.", "and never run pytest", "Do not run anything.", False, "never run pytest"),
+    ("Do not run pytest.", "Now run the tests.", "", False, "")])
+def test_a_general_and_a_named_order_hold_together(task, more, holds, tests, stays):
+    order = order_after(more, no_run_order(task))
+    assert (str(order), order.tests if order else False) == (holds, tests)
     assert named_order(order) == stays
+    assert named_order(order_after("do not run anything", named_order(order))) == stays
+
+
+@pytest.mark.parametrize("more, allowed", [("", True), ("stop, do not run anything", False)])
+def test_a_later_order_to_run_nothing_stops_the_linter_too(tmp_path, more, allowed):
+    agent, _answer, _backend = _go(tmp_path, ["Done."] * 3, "fix add in calc.py but do not run pytest", _FILES)
+    agent._no_run_order = order_after(more, agent._no_run_order)
+    refusal = agent._verify_refusal("lint: calc.py", False, "lint")
+    assert isinstance(refusal, NoRunOrder) != allowed
 
 
 @pytest.mark.parametrize("words, runs", [("Do not touch calc.py yet, just run the tests.", 2),
@@ -307,6 +356,48 @@ def test_stop_during_the_first_test_run_ends_it(tmp_path):
     _settled(session)
     assert len(session.agent.backend.calls) == asked and session._fix_id is None
     assert [e["end"] for e in session.history if e["type"] == "final"][-1] == "stopped"
+
+
+@pytest.mark.parametrize("work", ["set_cwd", "undo", "compact"])
+def test_nothing_starts_while_the_session_itself_changes(tmp_path, monkeypatch, work):
+    (tmp_path / "old").mkdir()
+    (tmp_path / "new").mkdir()
+    session = _session(tmp_path / "old", [_RUN, "Red.", "Four."])
+    offer, seen = session._fix_id, []
+
+    def _slow(*_args):
+        seen.append((session.keep_fixing(offer), session.send_message("what is 2 + 2?"), session.busy))
+        seen.append(len(session.agent.backend.calls))
+    monkeypatch.setattr(session.agent, work, _slow)
+    getattr(session, work)(*[tmp_path / "new"] * (work == "set_cwd"))
+    _settled(session)
+    assert seen == [(False, "queued", True), 2]
+    assert [e["end"] for e in session.history if e["type"] == "final"] == ["tests fail", "finished"]
+
+
+def test_plan_mode_switched_off_during_other_work_gives_the_offer_back(tmp_path, monkeypatch):
+    session = _session(tmp_path, [_RUN, "Red."])
+
+    def _toggle():
+        for on in (True, False):
+            session.agent.set_plan_mode(on)
+            session.say_offer()
+        assert session._fix_id is None
+        return False
+    monkeypatch.setattr(session.agent, "compact", _toggle)
+    session.compact()
+    assert session._fix_id
+
+
+def test_the_records_call_the_click_keep_fixing(tmp_path):
+    session = _session(tmp_path, [_RUN, "Red.", "I cannot.", "I cannot."])
+    assert session.keep_fixing(session._fix_id)
+    _settled(session)
+    rows = recap_rows(session.agent._messages, {"run_tests"})
+    assert [row for row in rows if row["role"] == "user"] == [
+        {"role": "user", "text": _ASK}, {"role": "user", "text": "Keep fixing", "keep_fixing": True}]
+    text = session.agent._write_session_markdown(tmp_path / "out.md").read_text(encoding="utf-8")
+    assert "**You**: Keep fixing\n" in text and "[keep fixing]" not in text
 
 
 def test_the_route_starts_the_run_once(tmp_path, monkeypatch):

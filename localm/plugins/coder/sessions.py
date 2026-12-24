@@ -13,6 +13,7 @@ queue into the event loop.
 
 from __future__ import annotations
 
+import functools
 import queue
 import threading
 import time
@@ -34,6 +35,7 @@ from .agent.checkpoint import STATE_FINISHED, checkpoint_state, register_live_ch
 from .agent.persistence import drop_created_and_deleted
 from .providers import in_payers_environment
 from .run_end import end_of
+from .session_tests import KEEP_FIXING
 from .turn_limit import FOR_PAGE
 from .parser import results_follow, strip_calls_made
 from .verify import VerifyCommand as _VerifyCommand, command_text as _verify_text
@@ -278,8 +280,27 @@ def recap_rows(messages: list, tool_names: set, schemas: Optional[dict] = None) 
             text = _tool_only_recap(calls, malformed)
             if not text:
                 continue
-        rows.append({"role": role, "text": text[:4000]})
+        rows.append({"role": role, "text": text[:4000]} if not text.startswith(KEEP_FIXING)
+                    else {"role": role, "text": "Keep fixing", "keep_fixing": True})
     return rows
+
+
+def _holds_busy(refused):
+    """For a method that changes the session itself: it returns *refused* while a task
+    runs, and no task starts while it works; what is sent meanwhile runs after it."""
+    def holds(method):
+        @functools.wraps(method)
+        def held(self, *args):
+            with self._lock:
+                if self.busy:
+                    return refused
+                self.busy = True
+            try:
+                return method(self, *args)
+            finally:
+                self._free()
+        return held
+    return holds
 
 
 class CoderSession:
@@ -908,6 +929,18 @@ class CoderSession:
         self._thread = threading.Thread(target=_run, daemon=True)
         self._thread.start()
 
+    def _free(self) -> None:
+        """Give back ``busy`` after work that was no task, and run what was sent
+        meanwhile."""
+        with self._lock:
+            self.busy = False
+        leftover = self.agent._drain_queued()
+        if leftover and not self.closed:
+            self._push({"type": "info",
+                        "text": "running queued message(s) as a follow-up"})
+            self.send_message("\n\n".join(leftover), _echo=False)
+        self.say_offer()
+
     def run_estimate(self, task: str) -> dict:
         """One planning turn on this session, claimed like an ordinary task.
 
@@ -933,13 +966,7 @@ class CoderSession:
         try:
             result = estimate_task(self.agent, task)
         finally:
-            with self._lock:
-                self.busy = False
-            leftover = self.agent._drain_queued()
-            if leftover and not self.closed:
-                self._push({"type": "info",
-                            "text": "running queued message(s) as a follow-up"})
-                self.send_message("\n\n".join(leftover), _echo=False)
+            self._free()
         self.push_estimate(task, result)
         return result
 
@@ -958,22 +985,18 @@ class CoderSession:
             "total_tokens": result.get("total_tokens"),
         })
 
+    @_holds_busy(None)
     def undo(self) -> Optional[str]:
         """Revert the last undoable file operation. None when nothing to undo."""
-        with self._lock:
-            if self.busy:
-                return None
         undone = self.agent.undo()
         if undone is not None:
             self._drop_offer()
         return undone
 
+    @_holds_busy(False)
     def compact(self) -> bool:
         """Summarise old conversation history. False when nothing to compact
         or the agent is mid-task."""
-        with self._lock:
-            if self.busy:
-                return False
         return self.agent.compact()
 
     # ------------------------------------------------------------------ #
@@ -1058,6 +1081,7 @@ class CoderSession:
         return new
 
     @in_payers_environment
+    @_holds_busy(False)
     def set_cwd(self, cwd: Path) -> bool:
         """Move a live session to another project directory (the REPL's /cd).
 
@@ -1068,9 +1092,6 @@ class CoderSession:
         The CALLER owns the UNC/device refusal and must run this off the event
         loop, since it scans the project tree.
         """
-        with self._lock:
-            if self.busy:
-                return False
         self.agent.set_cwd(cwd)
         self.cwd = cwd
         self._drop_offer()
@@ -1327,7 +1348,7 @@ class CoderSession:
         import localm.plugins.coder.agent as _agent
         tool_names = set(_agent.TOOL_REGISTRY) - self.agent.disabled_tools
         for row in recap_rows(self.agent._messages, tool_names, self.agent._call_schemas()):
-            self._push({"type": "history", "role": row["role"], "text": row["text"]})
+            self._push({"type": "history", **row})
         return True
 
     def info(self) -> dict:

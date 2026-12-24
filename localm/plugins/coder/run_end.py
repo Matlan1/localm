@@ -220,44 +220,55 @@ def _own_sentences(request: str) -> list[str]:
     return found
 
 
-def no_run_order(request: str) -> str:
+class Order(str):
+    """The words of an order to run nothing. *tests* is True when it is about tests only,
+    *named* are the words of an order that holds with it and names a test program."""
+    tests: bool
+    named: str
+
+    def __new__(cls, words: str = "", tests: bool = False, named: str = ""):
+        self = super().__new__(cls, words)
+        self.tests, self.named = tests, named
+        return self
+
+
+def no_run_order(request: str) -> Order:
     """The words with which *request* says to run nothing or no tests, up to the
     end of their sentence and at most 80 characters, else "". An order about one
     named thing ("do not run the migrations"), a condition, "without ..." and a
-    statement ("the tests don't run on Windows") are none. One that names a
-    test program goes before a general one."""
-    for sentence in sorted(_own_sentences(request), key=lambda words: not named_order(words)):
+    statement ("the tests don't run on Windows") are none. One about everything goes
+    before one about tests only."""
+    orders, named = [], ""
+    for sentence, found in [(s, m) for s in _own_sentences(request) for m in _ORDER.finditer(s)]:
         if _NO_ORDER.match(sentence):
             continue
-        found = _ORDER.search(sentence)
-        if found and found["them"] and not re.search(
+        if found["them"] and not re.search(
                 r"\b(?:tests?|suite)\b", sentence[:found.end()], re.IGNORECASE):
-            found = None
-        if found and _FEATURE.search(sentence[:found.start()]) and not re.search(
-                r"test|suite|vitest|jest", found.group(), re.IGNORECASE):
             continue
-        if found and re.search(r"\bonly\b.*test", sentence[found.end():], re.IGNORECASE):
+        tests = bool(re.search(r"test|suite|jest", found["order"], re.IGNORECASE))
+        if _FEATURE.search(sentence[:found.start()]) and not tests:
             continue
-        if found:
-            words = sentence[found.start("order"):]
-            named = _PROGRAM.search(words)
-            if named and named.end() > _QUOTE_MAX - 3:
-                words = "..." + words[named.start() - 40:]
-            return words if len(words) <= _QUOTE_MAX else words[:_QUOTE_MAX - 3].rstrip() + "..."
-    return ""
+        if re.search(r"\bonly\b.*test", sentence[found.end():], re.IGNORECASE):
+            continue
+        words = sentence[found.start("order"):]
+        words = words if len(words) <= _QUOTE_MAX else words[:_QUOTE_MAX - 3].rstrip() + "..."
+        orders.append((tests, words))
+        named = named or (words if _PROGRAM.search(found["order"]) else "")
+    tests, words = min(orders, key=lambda order: order[0], default=(False, ""))
+    return Order(words, tests, named)
 
 
-def named_order(order: str) -> str:
-    """*order* (:func:`no_run_order`) when it names a test program, else "": a request to
-    keep fixing lifts a general one."""
-    return order if _PROGRAM.search(order) else ""
+def named_order(order: Order) -> Order:
+    """What is left of *order* when the person asks to keep fixing: the part that names a
+    test program."""
+    return Order(order.named, True, order.named)
 
 
-def order_after(message: str, order: str) -> str:
+def order_after(message: str, order: Order) -> Order:
     """The order to run nothing that holds after the person's further *message*:
-    its own, none when it asks to run the tests, else *order*. A general one does not
-    replace one that names a test program."""
+    its own, and *order* with it unless the message asks to run the tests."""
     own = no_run_order(message)
-    if own or not any(_LIFTS.search(sentence) for sentence in _own_sentences(message)):
-        return named_order(own) or named_order(order) or own or order
-    return ""
+    if any(_LIFTS.search(sentence) for sentence in _own_sentences(message)):
+        return own
+    first = order if order and (not own or own.tests and not order.tests) else own
+    return Order(first, first.tests, own.named or order.named)

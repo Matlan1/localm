@@ -1536,7 +1536,7 @@ export function handleCoderEvent(s, ev) {
       // role-styled text, no streaming.
       flushAssistantBlock(s);
       addMessageRow(s.feedEl, ev.role === "assistant" ? "assistant" : "user",
-                    ev.text || "");
+                    ev.keep_fixing ? t("coder.final.keepFixing") : ev.text || "");
       break;
     }
     case "replay_done": {
@@ -2737,6 +2737,8 @@ export function coderLogToMarkdown(log, header) {
   for (const ev of log) {
     if (ev.type === "user") {
       lines.push(`**${t("coder.export.you")}${ev.queued ? t("coder.export.queuedSuffix") : ""}**: ${ev.text}`, "");
+    } else if (ev.type === "keep_fixing" && ev.started) {
+      lines.push(`**${t("coder.export.you")}**: ${t("coder.final.keepFixing")}`, "");
     } else if (ev.type === "tool_call") {
       lines.push(`- \`${ev.tool}\` ` +
         JSON.stringify(slimArgs(ev.args)).slice(0, 200));
