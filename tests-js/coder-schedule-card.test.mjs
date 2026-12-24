@@ -11,6 +11,7 @@ const JOB = {
   id: "j1", name: "Morning tests", task: "Run the tests", folder: "D:\\shop", scope: null,
   programs: true, when: { kind: "daily", time: "09:00" }, paid: null, private: false,
   stored: true, on: false, ran_at: null, next_run: null, running: null,
+  started: false, why: null, replaces: null, answer: { choice: "ask", of: "all", chosen: true },
 };
 const NEXT = Date.UTC(2026, 11, 28, 8, 0) / 1000;
 const settle = () => new Promise((r) => setTimeout(r, 20));
@@ -45,6 +46,10 @@ const STATES = [
   ["private", { stored: false, private: true }, /^Off until .* saved only when you turn it on\.$/, ["on", "remove"]],
   ["on, never ran", { on: true, next_run: NEXT }, /^On\. First run: .*28/, ["off", "run", "remove"]],
   ["on, has run", { on: true, next_run: NEXT, ran_at: 5 }, /^On\. Next run: .*28/, ["off", "run", "remove"]],
+  ["on without asking", { on: true, next_run: NEXT, started: true }, /^Turned on without asking\. First run: .*28/,
+    ["off", "run", "remove"]],
+  ["waiting for a reason", { why: "outside" }, /^Off until .* may have read a web page .*so it asks\.$/, ["on", "remove"]],
+  ["in place of another", { replaces: "Small" }, /^Off until .* takes the place of the job "Small"/, ["on", "remove"]],
   ["running", { on: true, next_run: NEXT, running: 185 }, /running, 3 min$/, ["off", "remove"]],
 ];
 for (const [name, change, state, actions] of STATES) {

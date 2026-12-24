@@ -630,7 +630,7 @@ someone who uses your server with a key that has the `coder` scope but not `code
 | `run_shell_background` | Start a background job | yes | no |
 | `check_shell_job` | State, addresses and output of a background job | no | no |
 | `kill_shell_job` | Stop a background job or sub-agent | yes | no |
-| `schedule_job` | Set up a [scheduled job](jobs.md#jobs-the-coder-sets-up) that is off until you turn it on | no | no |
+| `schedule_job` | Set up a [scheduled job](jobs.md#jobs-the-coder-sets-up). It waits until you turn it on, or starts as you [chose](jobs.md#how-much-the-coder-may-schedule-on-its-own) | no | no |
 | `run_tests` | Run the project's tests | yes | no |
 | `git_commit` | Commit files, or every change including new files | yes | no |
 | `git_create_branch` | Create a branch | yes | no |

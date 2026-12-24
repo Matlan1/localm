@@ -1,0 +1,155 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// "When the coder schedules work": the question on a job's card, the list in Settings and
+// the choice in the window that starts a session.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { loadApp } from "./harness.mjs";
+
+const settle = () => new Promise((r) => setTimeout(r, 20));
+const DATA = { general: "ask", on: 0, jobs: true, folders: [
+  { folder: "D:\\shop", choice: "start", state: "ok" }, { folder: "D:\\old", choice: "risky", state: "missing" },
+  { folder: "D:\\new", choice: "start", state: "replaced" }] };
+
+/** The page with a server that answers `reply(method, url, body)`; what was sent is in `sent`. */
+function page(reply = () => DATA) {
+  const { window } = loadApp();
+  const sent = [];
+  window.fetch = async (url, opts = {}) => {
+    const [method, body] = [opts.method || "GET", opts.body && JSON.parse(opts.body)];
+    if (method !== "GET") sent.push([method, String(url), body]);
+    const got = reply(method, String(url), body);
+    return { ok: !got.detail, status: got.detail ? 400 : 200, statusText: "", json: async () => got };
+  };
+  return { window, sent };
+}
+
+function question(answer, reply) {
+  const { window, sent } = page(reply);
+  let saved = 0;
+  const q = window.scheduleQuestion("j1", () => "D:\\shop", () => { saved += 1; });
+  window.document.body.appendChild(q.box);
+  q.show(answer);
+  return { q, box: q.box, sent, saved: () => saved, radio: (v) => q.box.querySelector(`input[value="${v}"]`),
+    save: async () => { q.box.querySelector("button").click(); await settle(); } };
+}
+const NEW = { choice: "ask", of: "all", chosen: false };
+
+test("the question is open until the user has chosen, then one line with the answer", () => {
+  const fresh = question(NEW);
+  assert.equal(fresh.box.open, true);
+  assert.equal(fresh.box.querySelector("summary").textContent, "Next time, should the coder ask you first?");
+  assert.equal(fresh.radio("ask").checked, true);
+  for (const [of, said] of [["folder", "this folder"], ["all", "all folders"], ["D:\\", "D:\\"]]) {
+    const { box } = question({ choice: "risky", of, chosen: true });
+    assert.equal(box.open, false);
+    assert.equal(box.querySelector("summary").textContent,
+      `When the coder schedules work: Ask me only for risky ones (${said})`);
+  }
+  assert.equal(question(null).box.hidden, true, "nobody is asked who may not answer");
+});
+
+test("an answer is kept for this folder or for all folders", async () => {
+  const { radio, box, sent, saved, save } = question(NEW);
+  radio("start").checked = true;
+  await save();
+  assert.deepEqual(sent, [["PUT", "/api/coder/schedule-choices", { folder: "D:\\shop", choice: "start" }]]);
+  box.querySelector("select").value = "all";
+  await save();
+  assert.deepEqual(sent[1], ["PATCH", "/v1/config", { coder_schedules: "start" }]);
+  assert.equal(saved(), 2);
+  assert.match(box.textContent, /Saved\. It counts from the next job on\./);
+});
+
+test("a failed save names the reason and the button comes back", async () => {
+  const { box, saved, save } = question(NEW, () => ({ detail: "disk full" }));
+  await save();
+  assert.match(box.textContent, /Not saved: disk full/);
+  assert.equal(box.querySelector("button").disabled, false);
+  assert.equal(saved(), 0);
+});
+
+test("reading the card again keeps what was picked and not saved yet", () => {
+  const { q, radio, box } = question(NEW);
+  radio("start").checked = true;
+  radio("start").dispatchEvent(new box.ownerDocument.defaultView.Event("change", { bubbles: true }));
+  q.show(NEW);
+  assert.equal(radio("start").checked, true);
+});
+
+async function settings(data, choice) {
+  const { window, sent } = page((method, url, body) => (method === "GET" ? data
+    : url.endsWith("turn-off") ? { ...data, on: 0 }
+      : { ...data, folders: data.folders.filter((f) => f.folder !== body.folder || body.choice) }));
+  window.noteGeneralAnswer(choice);
+  const box = window.buildScheduleAnswers();
+  window.document.body.appendChild(box);
+  await settle();
+  const press = async (text) => {
+    [...box.querySelectorAll("button")].find((b) => b.textContent === text).click();
+    await settle();
+  };
+  return { box, sent, press };
+}
+
+test("Settings lists the folders with their own answer; each can be changed or dropped", async () => {
+  const { box, sent, press } = await settings(DATA);
+  assert.equal(box.querySelector("summary").textContent, "Folders with their own answer (3)");
+  assert.deepEqual([...box.querySelectorAll(".sched-path")].map((n) => n.textContent), ["D:\\shop", "D:\\old", "D:\\new"]);
+  assert.match(box.textContent, /Folder not found.*This folder was replaced since you chose/);
+  const select = box.querySelector("select");
+  assert.equal(select.value, "start");
+  select.value = "ask";
+  select.onchange();
+  await settle();
+  await press("Use the general answer");
+  assert.deepEqual(sent.map((s) => s[2]), [{ folder: "D:\\shop", choice: "ask" }, { folder: "D:\\shop", choice: null }]);
+  assert.equal(box.querySelectorAll(".sched-path").length, 2);
+});
+
+test("after 'Ask me first' the jobs that are on can be turned off or left", async () => {
+  const on = { ...DATA, folders: [], on: 3 };
+  assert.equal((await settings(on, "start")).box.textContent, "", "only right after that answer");
+  const left = await settings(on, "ask");
+  assert.match(left.box.textContent, /^3 jobs the coder made are on\./);
+  await left.press("Keep them on");
+  assert.equal(left.box.textContent, "");
+  assert.deepEqual(left.sent, []);
+  const off = await settings(on, "ask");
+  await off.press("Turn them off");
+  assert.deepEqual(off.sent.map((s) => s.slice(0, 2)), [["POST", "/api/coder/schedule-choices/turn-off"]]);
+  assert.equal(off.box.textContent, "");
+});
+
+test("answers that cannot be read are said, and nothing shows to who may not see them", async () => {
+  assert.match((await settings({ ...DATA, folders: null })).box.textContent, /could not be read, so every job waits/);
+  assert.equal((await settings({ detail: "Owner only" })).box.textContent, "");
+});
+
+test("the window that starts a session has the folder's answer and keeps only a change", async () => {
+  const answer = { choice: "start", of: "folder", chosen: true };
+  const { window, sent } = page((method) => (method === "GET" ? { ...DATA, answer } : DATA));
+  const box = window.document.getElementById("setup-schedules");
+  await window.showFolderAnswer("D:\\shop");
+  const select = box.querySelector("select");
+  assert.equal(box.hidden, false);
+  assert.equal(select.value, "start");
+  assert.equal(select.options[0].textContent, "General answer: Ask me first");
+  await window.keepFolderAnswer("D:\\shop");
+  assert.deepEqual(sent, [], "nothing was changed");
+  select.value = "";
+  await window.keepFolderAnswer("D:\\other");
+  assert.deepEqual(sent, [], "another folder was typed since");
+  await window.keepFolderAnswer("D:\\shop");
+  assert.deepEqual(sent.map((s) => s[2]), [{ folder: "D:\\shop", choice: null }]);
+  await window.showFolderAnswer("");
+  assert.equal(box.hidden, true);
+});
+
+test("without the Jobs plugin or for a key the window shows no such choice", async () => {
+  for (const got of [{ ...DATA, jobs: false }, { detail: "Owner only" }]) {
+    const { window } = page(() => ({ answer: { choice: "ask", of: "all", chosen: false }, ...got }));
+    await window.showFolderAnswer("D:\\shop");
+    assert.equal(window.document.getElementById("setup-schedules").hidden, true);
+  }
+});

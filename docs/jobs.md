@@ -119,7 +119,8 @@ A run in which the project's tests fail is marked `tests fail`. One that did not
 ## Jobs the coder sets up
 
 Ask the [coding agent](coder.md) for something regular, for example "every morning at 9, run the tests and write the result to a
-file". It sets up a coding job for the folder of the session. The job is off until you turn it on:
+file". It sets up a coding job for the folder of the session. The job is off until you turn it on, unless you [choose
+otherwise](#how-much-the-coder-may-schedule-on-its-own):
 
 - **On the page** a card shows when it runs, how its task begins, and whether it may run programs or can cost money.
   **Details** shows the whole task and the folder. Press **Turn on**, or **Remove**. A job that is on also has **Turn off** and **Run now**.
@@ -137,6 +138,37 @@ set up 5 jobs. No more are added while 20 jobs of the agent are on or waiting. F
 - It belongs to the key of the session, and works with the local model that is loaded when it runs.
 - The agent cannot do this in a single task, a dry run, patch mode, a scheduled job, a sub-agent or over MCP, nor with a key that
   lacks `coder:full` or `jobs`.
+
+### How much the coder may schedule on its own
+
+Without your choice, every job of the agent waits for you. **When the coder schedules work** changes that:
+
+| Answer | What starts without a question |
+|---|---|
+| **Ask me first** | Nothing |
+| **Ask me only for risky ones** | Jobs that only read and change files. One that can run programs or cost money waits |
+| **Start without asking** | Every job. A project you downloaded could get the agent to set one up |
+
+You answer on the card of a job, in the terminal after you turned a job on, in the window that starts a session, or in **Settings >
+Plugins > Coder**. The answer counts for one folder or for all folders:
+
+- A folder's own answer wins.
+- A folder without one follows the general answer. When a folder above it is stricter, it follows that one. "Start without asking"
+  does not reach the folders inside a folder.
+- An answer counts for jobs set up from then on. After **Ask me first**, Settings offers to turn off the jobs that are on.
+
+A job that starts without a question still shows its card, with **Turn off** and **Remove**, and its first run is a later one.
+
+Whatever you chose, a job waits when:
+
+- the agent may have read a web page or other outside content in this conversation, also before you continued it later;
+- it would work in your home folder, on a whole drive, or in the folder with LocaLM's data;
+- the folder was replaced by another one since you answered;
+- it has other rights than the same job that is on already. If you turn it on, the other one is turned off;
+- your answer cannot be read;
+- the session is private, or belongs to a key that is not the owner's.
+
+A project's files cannot give an answer, and LocaLM asks you before the agent changes the file with your answers.
 
 ## Memory jobs
 
