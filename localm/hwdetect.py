@@ -1125,12 +1125,15 @@ _CUDA_BLACKWELL_FIRST_LINE = 128
 
 def _torch_line_args(line: str, installed: Optional[dict], backend: str,
                      det: Detection | None, extra: str = "") -> str:
-    """The arguments that install the PyTorch build *line* (a ``_TORCH_BACKEND`` value)
-    where *installed* (:func:`installed_torch`) is there. uv takes any installed torch for
-    the one asked for, so one that cannot run on the cards of this machine is named for
-    replacement: a build for a maker that has no card here (graphics inside the processor
-    count only without a separate card), a CUDA line older than cu128 where the Blackwell line is wanted, and the processor build when *backend* names a
-    maker. *extra* are further requirements."""
+    """The arguments that install the PyTorch build *line* (a ``_TORCH_BACKEND`` value),
+    with *extra* requirements, where *installed* (:func:`installed_torch`) is there.
+
+    uv takes any installed torch for the one asked for, so one that does not run on the
+    cards of this machine is named for replacement:
+      * a build for a maker without a card here; graphics inside the processor count as
+        one only when there is no separate card
+      * a CUDA line older than cu128 where the Blackwell line is wanted
+      * the processor build when *backend* names a maker."""
     have = (installed or {}).get("torch") or ""
     letters = re.sub(r"[^a-z].*", "", have)
     if letters == "cpu":

@@ -58,6 +58,8 @@ def pc(monkeypatch):
     ("cuda", ("Intel Arc B580 Graphics",), {}, "sycl"),
     ("amd-rocm", (RTX,), {}, "cuda"),
     ("amd-rocm", (RTX,), {"tools": ("amd",)}, "cuda"),
+    ("cuda", (RX,), {"archs": ["gfx1201"], "tools": ("nvidia",)}, "amd-rocm"),
+    ("amd-rocm", (), {"tools": ("amd",)}, "away"),
     ("hip", (RTX, UHD), {}, "cuda"),
     ("sycl", (RTX,), {}, "cuda"),
     ("amd-rocm", ("AMD Radeon RX 580",), {}, "vulkan"),
