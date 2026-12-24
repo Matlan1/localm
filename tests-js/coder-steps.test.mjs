@@ -135,6 +135,8 @@ const LINES = [
   ["write_file", { file_path: "a.py" }, { ok: false, outcome: "not_run", why: { code: "plan_mode" } }, "write_file  not run: plan mode is on"],
   ["read_file", { path: "/p/src/a.py" }, {}, "Read src/a.py"],
   ["read_file", { path: "/pp/a.py" }, {}, "Read /pp/a.py"],
+  ["browser_navigate", { url: "x.org" }, { ok: false, outcome: "not_run", summary: "not run: Network access is off. Turn it on in Settings > Server & network > Network access, or run: localm config net_mode ask." },
+    "Open x.org  not run: Network access is off. Turn it on in Settings > Server & network > Network access."],
   ["tickets_create", { path: "x" }, {}, "tickets_create x"],
   ["tickets_create", {}, { ok: false, outcome: "failed", summary: "ERROR: no such board" }, "tickets_create  no such board"],
   ["read_file", { path: "a" }, { ok: false, outcome: "not_run", why: { code: "brand_new" }, summary: "not run: the moon is full" }, "Read a  not run: the moon is full"],

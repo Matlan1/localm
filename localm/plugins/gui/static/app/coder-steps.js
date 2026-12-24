@@ -12,6 +12,7 @@
 import { el } from "./helpers.js";
 import { hasKey, t, tn } from "./i18n.js";
 import { iconEl } from "./icons.js";
+import { pageText } from "./remedies.js";
 
 const slashes = (path) => String(path ?? "").replace(/\\/g, "/").replace(/^(\.\/)+(?=.)/, "");
 /** *path* as seen from the project folder *cwd*, unchanged outside of it. */
@@ -130,7 +131,7 @@ function whyText(why) {
   return why?.code && hasKey(key) ? t(key, why) : "";
 }
 
-const serverWords = (end) => oneLine(String(end.summary || "").replace(/^ERROR: /, ""));
+const serverWords = (end) => oneLine(pageText(String(end.summary || "").replace(/^ERROR: /, "")));
 
 const filesOf = (call, end) => (end?.files || []).map((f) => inProject(slashes(f), call.cwd));
 
