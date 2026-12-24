@@ -42,10 +42,10 @@ from .. import data_guard, shell_guard
 from ..providers import in_payers_environment
 from ..parser import ToolCall
 from ..run_end import reason
-from ..testresults import FAILED, NONE, NOT_BUILT, UNSURE
+from ..testresults import FAILED, NONE, NOT_BUILT, RAN, UNSURE, _by_any_tool
 from ..testcalls import (
     PASSED, RED, RunnerCall, cut_off_before, all_skipped, may_run_tests, never_started, not_begun, only_tests,
-    runner_call, unknown_run, verdict)
+    runner_call, shows_failure, unknown_run, verdict)
 from ..tools import ToolResult
 from ..tools.base import (
     CAPTURED, DECLINED, DONE, FAILED as CALL_FAILED, NOT_RUN, NOTHING, because,
@@ -2886,8 +2886,8 @@ class _ExecutionMixin:
     def _files_before_tests(self, call: ToolCall) -> Optional[dict]:
         """The project's files (``SessionTests.look``) when *call* is about to run
         tests, else None. They are kept for a background job."""
-        if call.name != "run_tests" and not (call.name in _SHELL_EXEC_TOOLS and may_run_tests(
-                str(call.args.get("command", "")))):
+        if call.name not in ("run_tests", "run_shell_background") and not (
+                call.name in _SHELL_EXEC_TOOLS and may_run_tests(str(call.args.get("command", "")))):
             return None
         files = self._session_tests.look()
         if call.name == "run_shell_background":
@@ -2924,17 +2924,15 @@ class _ExecutionMixin:
             began = tests.look()
         cut = (result.output or "").lstrip().startswith(("Command killed", "Command timed out"))
         if run is None and call.name != "run_tests" and typed is None and (code or cut):
-            said = unknown_run(command, code, result.test_output or result.output or "")
+            printed = result.test_output or result.output or ""
+            said, late = unknown_run(command, code, printed), job and result.test_started <= self._last_test_run_at
             if said == RED:
                 run = {"state": "failed", "detail": f"exit {code}"}
-            elif said and job and result.test_started <= self._last_test_run_at:
+            elif said and not late:
+                tests.unclear[command] = "cut off" if cut else "not known"
+                self._last_test_run_at = time.time()
                 return
-            elif said:
-                self._last_test_run, self._last_test_run_at = {"state": "unknown", "detail": f"`{command[:60]}`"}, time.time()
-                self._tests_not_begun = reason("not known", command[:60])
-                tests.record("run_shell" if job else call.name, args, {"state": "unknown"}, result.output or "", began=began)
-                return
-            elif code == "0" and tests.ended_well(command):
+            elif code == "0" and not (said or late or shows_failure(printed)) and tests.ended_well(command):
                 self._last_test_run, self._last_test_run_at = {"state": "unknown", "detail": ""}, time.time()
         if run is None:
             text = result.test_output or result.output or ""
@@ -2943,6 +2941,7 @@ class _ExecutionMixin:
                     self._tests_not_begun = not_begun(typed, text) if typed else reason("skipped")
             elif not job and may_run_tests(command):
                 self._last_test_run, self._last_test_run_at = {"state": "unknown", "detail": ""}, time.time()
+                self._tests_not_begun = ""
                 tests.record(call.name, args, {"state": "unknown"}, result.output or "", began=began)
             return
         named = typed or runner_call(label.group(1) if label else "")
@@ -2954,10 +2953,11 @@ class _ExecutionMixin:
         if run["state"] == "passed" and all_skipped(text):
             self._tests_not_begun = reason("skipped")
             return
-        self._last_test_run, self._last_test_run_at = run, time.time()
         if run["state"] == "passed" and call.name != "run_tests" and verdict(text) != PASSED and (
-                job or typed is None or not typed.plain):
-            run = {"state": "unknown"}
+                job or typed is None or not typed.plain) and not (
+                typed and typed.own_exit and _by_any_tool(text)[0] == RAN):
+            run = {"state": "unknown", "detail": ""}
+        self._last_test_run, self._last_test_run_at = run, time.time()
         tests.record("run_shell" if job else call.name, args, run, result.output or "", text,
                      runner=runner, took=took, began=began)
         self._tests_not_begun = ""

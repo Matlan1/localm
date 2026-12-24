@@ -80,7 +80,7 @@ def _run_goal_loop(agent: Agent, task: str, until_cmd: str, max_iters: int,
         if code == 0:
             print_success(
                 f"Goal met: `{shown}` exited 0 after {attempt} iteration(s).")
-            agent.goal_met()
+            response = agent.goal_met(response, shown)
             state, why = _unproven(until_cmd, code, output)
             if state:
                 print_warning(f"The goal command ended well, but {SAID[state]}: {why}.")
