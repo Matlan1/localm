@@ -5,6 +5,7 @@ that has to be read out of an English sentence."""
 
 import json
 import re
+import subprocess
 import threading
 import time
 from concurrent.futures import Future
@@ -20,6 +21,7 @@ from localm.plugins.coder import run_end
 from localm.plugins.coder.confirm import mark_unanswered
 from localm.plugins.coder.parser import ToolCall
 from localm.plugins.coder.tools import ToolResult
+from localm.plugins.coder.tools.browser import tool_browser_close
 
 
 class _Stub:
@@ -357,6 +359,16 @@ def test_a_file_that_was_not_there_is_told_as_created(tmp_path):
     assert (new["files"], new["created"]) == (["new.md"], ["new.md"])
     old = _end(tmp_path, _call("write_file", path="empty.md", content="x\n"))
     assert old["files"] == ["empty.md"] and "created" not in old
+
+
+def test_nothing_to_do_says_what_there_was_not(tmp_path):
+    for command in (["init", "-q"], ["config", "user.name", "x"], ["config", "user.email", "x@x"]):
+        subprocess.run(["git", *command], cwd=tmp_path, check=True, capture_output=True)
+    (tmp_path / ".gitignore").write_text("*\n", encoding="utf-8")
+    commit = _end(tmp_path, _call("git_commit", message="x"))
+    assert (commit["outcome"], commit["why"]) == ("nothing", {"code": "nothing_to_commit"}), commit
+    closed = tool_browser_close(tmp_path, _session=SimpleNamespace(browser_enabled=True, job_owner="nobody"))
+    assert (closed.outcome, closed.why) == ("nothing", {"code": "no_browser"})
 
 
 def test_a_change_tool_that_reports_success_without_a_change_changed_nothing(tmp_path, monkeypatch):

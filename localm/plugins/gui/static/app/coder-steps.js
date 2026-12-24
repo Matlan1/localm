@@ -214,7 +214,7 @@ export function foldWords(steps) {
     for (const { text, tone } of words.notes) {
       if (tone !== "bad" && tone !== "warn") continue;
       const said = kind === "tests" || !words.what ? text : `${words.what}: ${text}`;
-      const mended = steps.slice(at + 1).some((later) => later.end && same(later, step)
+      const mended = steps.slice(at + 1).some((later) => same(later, step)
         && !troubled(stepWords(later).notes));
       (mended ? earlier : tone === "bad" ? bad : warn).push(said);
     }
