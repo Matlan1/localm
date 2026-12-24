@@ -33,6 +33,7 @@ from .diffutil import (
 from .agent.checkpoint import STATE_FINISHED, checkpoint_state, register_live_checkpoint_ids
 from .agent.persistence import drop_created_and_deleted
 from .providers import in_payers_environment
+from .run_end import end_of
 from .parser import results_follow, strip_calls_made
 from .verify import VerifyCommand as _VerifyCommand, command_text as _verify_text
 
@@ -787,6 +788,7 @@ class CoderSession:
                     "type": "final",
                     "text": final,
                     "ok": self.agent.last_run_ok,
+                    "end": end_of(self.agent),
                     # "passed"/"failed"/"inconclusive"/null. Separate from
                     # "ok": a check that could not run is neither.
                     "verify_state": self.agent.last_verify_state,

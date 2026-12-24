@@ -3649,7 +3649,6 @@ export async function renderKeptJobs(box, exclude, onDone) {
     box.appendChild(el("div", "sub", t("coder.jobs.noneKept")));
   }
   for (const j of kept) box.appendChild(buildCoderJobRow(j, onDone));
-  box.appendChild(el("div", "sub", t("coder.jobs.cliHint")));
 }
 
 /** The card shown when a background job of this session opened a port: what

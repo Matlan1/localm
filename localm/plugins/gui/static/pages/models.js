@@ -2789,9 +2789,7 @@ export async function updateApply() {
       if (out) {
         out.textContent = (d.restarting
           ? t("settings.update.updatedRestarting", { version })
-          : (d.klass === "setup"
-            ? t("settings.update.updatedSetup", { version })
-            : t("settings.update.updatedPlain", { version }))) + _updateExtras(d);
+          : t("settings.update.updatedPlain", { version })) + _updateExtras(d);
       }
       if (btn) btn.hidden = true;
       _overlayAfterUpdate(d, before);
@@ -2906,9 +2904,7 @@ async function _postSelectedVersion(rel, extra) {
       if (out) {
         out.textContent = (d.restarting
           ? t("settings.update.installedRestarting", { version })
-          : (d.klass === "setup"
-            ? t("settings.update.updatedSetup", { version })
-            : t("settings.update.updatedPlain", { version })))
+          : t("settings.update.updatedPlain", { version }))
           + (d.data_backup ? "  " + t("settings.update.dataBackup", { path: d.data_backup }) : "")
           + _updateExtras(d);
       }

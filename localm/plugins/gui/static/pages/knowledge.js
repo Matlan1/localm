@@ -276,7 +276,6 @@ export async function refreshEmbeddingPanel() {
 }
 
 const RERANKER_SPEC = "ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF:qwen3-reranker-0.6b-q8_0.gguf";
-const RERANKER_PULL_HINT = `localm pull ${RERANKER_SPEC}`;
 
 /** Download the suggested reranker through the Models page's pull route,
  *  streaming its progress into #kb-log, then repaint the Reranking card. */
@@ -346,7 +345,7 @@ export async function refreshRerankPanel() {
     text = t("knowledge.rerank.status.unusable", { note: st.note });
     color = "var(--yellow)";
   } else {
-    text = t("knowledge.rerank.status.noneInstalled", { command: RERANKER_PULL_HINT });
+    text = t("knowledge.rerank.status.noneInstalled");
     color = "var(--yellow)";
   }
   statusEl.textContent = text;

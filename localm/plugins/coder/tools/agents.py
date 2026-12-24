@@ -10,6 +10,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Optional
 
+from ..run_end import end_in, end_of, verdict
 from .base import ToolResult
 from .files import tool_read_file
 
@@ -473,9 +474,6 @@ def tool_spawn_agent(
     # False, so a failed child never counts toward the parent's failure breaker;
     # the child's own text carries the cause, and the summary must not claim an
     # outcome the child did not reach.
-    child_ok = getattr(child, "last_run_ok", True)
-    verdict = ("finished in" if child_ok else
-               "DID NOT COMPLETE its task, stopping after")
     denied = list(getattr(child, "denied_unconfirmed", None) or [])
     note = _override_note_line(child, name)
     if denied:
@@ -483,7 +481,7 @@ def tool_spawn_agent(
         note += f"[sub-agent '{name}': {describe_denied(denied)}]\n\n"
     return ToolResult.success(
         compose(note, untrusted_span(result_text)),
-        summary=f"sub-agent '{name}' {verdict} {turns_used} turn(s)"
+        summary=f"sub-agent '{name}' {verdict(end_of(child))} {turns_used} turn(s)"
                 + (f", {len(denied)} tool call(s) denied" if denied else ""),
     )
 
@@ -854,15 +852,11 @@ def tool_check_agent_job(cwd: Path, job_id: str) -> ToolResult:
     # "finished" would be a false ok.
     # The ToolResult itself stays a success - the POLL worked; it is the child
     # that did not - so a poll never counts toward the tool-failure breaker.
-    child_ok = result.get("ok", True)
-    if state == "killed":
-        verdict = "was stopped (kill_shell_job) after"
-    else:
-        verdict = ("finished in" if child_ok else
-                   "DID NOT COMPLETE its task, stopping after")
+    said = ("was stopped (kill_shell_job) after" if state == "killed"
+            else verdict(end_in(result)))
     from localm.textguard import compose, untrusted_span
     return ToolResult.success(
         compose("sub-agent '", untrusted_span(st["label"]),
-                f"' ({job_id}) {verdict} {result.get('turns', 0)} turn(s):\n\n",
+                f"' ({job_id}) {said} {result.get('turns', 0)} turn(s):\n\n",
                 body, warn),
         summary=f"{job_id}: {state}")

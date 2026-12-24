@@ -47,6 +47,7 @@ from ..providers import in_payers_environment
 from .. import child_limit
 from .. import delegated as _delegated
 from ..confirm import invoke_confirm
+from ..run_end import FINISHED, TESTS_FAIL, end_of
 from .base import ToolResult, _truncate
 from .git import (
     WORKTREE_PREFIX,
@@ -330,7 +331,7 @@ class _ChildOutcome:
 
     def __init__(self, name: str) -> None:
         self.name = name
-        # ok | error | timeout | interrupted | not_started | rejected. "timeout"
+        # ok | tests fail | error | timeout | interrupted | not_started | rejected. "timeout"
         # means the child was RUNNING when the batch deadline expired and was
         # abandoned; "interrupted" means it was running when Ctrl+C ended the
         # parent's wait, and was stopped and abandoned; "not_started" means it
@@ -530,7 +531,7 @@ def _run_one_child(parent: Any, spec: dict, child_cwd: Path, branch: str,
     # parent state.
     outcome.publish(
         turns=getattr(child, "turns", 0),
-        status="ok" if getattr(child, "last_run_ok", True) else "error",
+        status={FINISHED: "ok", TESTS_FAIL: TESTS_FAIL}.get(end_of(child), "error"),
         errors=list(getattr(child, "_error_trace", None) or []),
         denied=list(getattr(child, "_denied_unconfirmed", None) or []),
         detail=detail,
@@ -934,7 +935,7 @@ def tool_dispatch_parallel(
 
     from localm.textguard import compose
     return ToolResult(
-        ok=any(o.status == "ok" for o in outcomes),
+        ok=any(o.status in ("ok", TESTS_FAIL) for o in outcomes),
         output=compose(degraded, residency_note, _render_report(outcomes, repo)),
         summary=_render_summary(outcomes),
     )
@@ -942,7 +943,9 @@ def tool_dispatch_parallel(
 
 def _render_summary(outcomes: list[_ChildOutcome]) -> str:
     done = sum(1 for o in outcomes if o.status == "ok")
-    return (f"dispatch_parallel: {done}/{len(outcomes)} child(ren) finished; "
+    red = sum(1 for o in outcomes if o.status == TESTS_FAIL)
+    return (f"dispatch_parallel: {done}/{len(outcomes)} child(ren) finished"
+            + (f", {red} with failing tests; " if red else "; ") +
             "diffs returned for review, nothing merged")
 
 

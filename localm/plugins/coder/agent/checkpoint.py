@@ -21,7 +21,7 @@ def _project_digest(cwd) -> str:
     import hashlib
     import os
     key = os.path.normcase(str(Path(cwd).resolve()))
-    return hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
+    return hashlib.sha256(key.encode("utf-8", "surrogatepass")).hexdigest()[:16]
 
 def _project_dir_for(cwd) -> Path:
     """The directory holding EVERY saved checkpoint for this project - one file

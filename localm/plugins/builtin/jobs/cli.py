@@ -342,6 +342,12 @@ def _say_stopped(name: str) -> NoReturn:
     sys.exit(130)
 
 
+def _say_tests_fail(name: str) -> NoReturn:
+    """Say that the run ended with failing tests and exit 3."""
+    _safe_echo(f"Tests fail in this run of {name}.", err=True)
+    sys.exit(3)
+
+
 def _say_stopping(name: str) -> None:
     """Say that the stop was taken but the run has not ended yet."""
     _safe_echo(f"Stopping {name}. It ends once its current step is finished.")
@@ -494,9 +500,11 @@ def job_run(job_id):
             if result.get("status") == "stopped":
                 _safe_echo(result.get("output", ""))
                 _say_stopped(job.name)
-            if result.get("status") in ("ok", "skipped"):
+            if result.get("status") in ("ok", "skipped", "tests fail"):
                 _safe_echo(result.get("output", ""))
                 _echo_routing(result)
+                if result["status"] == "tests fail":
+                    _say_tests_fail(job.name)
                 return
             _safe_echo(f"Job failed: {result.get('error')}", err=True)
             sys.exit(1)
@@ -516,9 +524,11 @@ def job_run(job_id):
     if result.get("status") == "stopped":
         _safe_echo(result.get("output", ""))
         _say_stopped(job.name)
-    if result.get("status") in ("ok", "skipped"):
+    if result.get("status") in ("ok", "skipped", "tests fail"):
         _safe_echo(result.get("output", ""))
         _echo_routing(result)
+        if result["status"] == "tests fail":
+            _say_tests_fail(job.name)
     else:
         _safe_echo(f"Job failed: {result.get('error')}", err=True)
         sys.exit(1)
