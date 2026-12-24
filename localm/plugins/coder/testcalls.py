@@ -11,6 +11,7 @@ prints, and :func:`never_started` tells a run that began no test.
 from __future__ import annotations
 
 import re
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
@@ -49,7 +50,8 @@ _STARTERS: dict[str, frozenset] = {
     **{n: frozenset({"run"}) for n in ("uv", "poetry", "pipenv", "pdm", "hatch", "rye",
                                        "conda", "mamba", "micromamba", "pipx", "coverage")},
     **{n: frozenset() for n in ("npx", "bunx", "pnpx", "uvx", "env", "cross-env", "time", "nice",
-                                "sudo", "winpty", "xvfb-run", "timeout")},
+                                "sudo", "winpty", "xvfb-run", "timeout", "nohup", "stdbuf",
+                                "ionice")},
     "npm": frozenset({"exec", "x"}), "pnpm": frozenset({"exec", "dlx"}),
     "yarn": frozenset({"exec", "dlx"}), "bun": frozenset({"x"}),
 }
@@ -93,13 +95,16 @@ class RunnerCall:
     of the command is the runner's, *plain* when the command is nothing but a
     known runner called directly, after ``&&`` parts at most. *several* is True
     when another part of the command runs tests too, *alone* when the command
-    has no other part."""
+    has no other part. *lead* is the first part of the command and *before* the
+    separators between it and the run."""
     runner: str
     part: str
     own_exit: bool
     plain: bool
     several: bool = False
     alone: bool = False
+    lead: str = ""
+    before: tuple[str, ...] = ()
 
 
 def _split(command: str) -> tuple[list[str], list[str]]:
@@ -178,7 +183,9 @@ def _runner(words: list[str]) -> Optional[str]:
     if name in _SHELLS:
         for i, word in enumerate(rest[:-1]):
             flag = word.lower()
-            if flag == _SHELLS[name] or (_SHELLS[name] == "-c" and re.fullmatch(r"-\w*c", flag)):
+            if (flag == _SHELLS[name] or (_SHELLS[name] == "-c" and re.fullmatch(r"-\w*c", flag))
+                    or (_SHELLS[name] == "-command" and re.fullmatch(r"-c[a-z]*", flag)
+                        and "-command".startswith(flag))):
                 inner = rest[i + 1] if rest[i + 1][:1] in "\"'" else " ".join(rest[i + 1:])
                 call = runner_call(inner.strip("\"'"))
                 return call.runner if call else None
@@ -217,6 +224,8 @@ def _runner(words: list[str]) -> Optional[str]:
     if name in _MAKES:
         targets = [w for w in rest if not w.startswith("-") and not w.isdigit()]
         return f"{name} test" if {"test", "tests", "check"} & set(targets) else None
+    if "--" in rest and not _NAMES_ONLY.match(name):
+        return _runner(rest[rest.index("--") + 1:])
     return test_program(" ".join(words))
 
 
@@ -254,7 +263,7 @@ def runner_call(command: str) -> Optional[RunnerCall]:
     own_exit = last and "||" not in separators and (not several or set(separators) == {"&&"})
     return RunnerCall({"py.test": "pytest"}.get(runner, runner), parts[at], own_exit=own_exit,
                       plain=last and _is_plain(parts, separators), several=several,
-                      alone=len(parts) == 1)
+                      alone=len(parts) == 1, lead=parts[0], before=tuple(separators[:at]))
 
 
 def is_test_command(command: str) -> bool:
@@ -317,14 +326,46 @@ def _said_not_started(call: RunnerCall, code: str, text: str) -> bool:
             r"^ERROR: (?:usage: |file or directory not found: )", text, re.MULTILINE)):
         return "INTERNALERROR" not in text
     program = re.escape(call.runner.split()[0])
+    named = "(?:" + "|".join([program, *(re.escape(n) for n in _STARTERS)]) + ")"
     return any(re.search(pattern, text, re.MULTILINE) for pattern in (
         rf"^(?!\w*Error\b).*: No module named {program}\s*$",
         rf"^(?:error: )?Failed to spawn: `{program}`", rf"^Command not found: {program}\s*$",
-        rf"^(?:\S+: )?(?:line \d+: )?{program}: (?:command )?not found\s*$",
-        rf"^'\"?{program}\"?' is not recognized as an internal or external command",
+        rf"^(?:\S+: )?(?:line \d+: )?{named}: (?:command )?not found\s*$",
+        rf"^'\"?{named}\"?' is not recognized as an internal or external command",
+        rf"^{named} ?: [\s\S]{{0,2000}}?(?:PSSecurityException|CommandNotFoundException)",
+        rf"^{named}: (?:The term '{named}' is not recognized|File .* cannot be loaded)",
         r"^npm (?:error|ERR!) (?:Missing script: |could not determine executable to run)"
         if program in ("npm", *_JS_RUNNERS) else r"(?!)",
         r"No rule to make target ['`]?(?:tests?|check)\b" if program in _MAKES else r"(?!)"))
+
+
+def _folder_missing(call: RunnerCall, cwd: Path) -> bool:
+    """True when the command starts with ``cd`` into a folder that does not
+    exist and only ``&&`` joins it to the test run."""
+    if not call.before or set(call.before) != {"&&"}:
+        return False
+    words = [w for w in _WORD.findall(call.lead) if w.lower() != "/d"]
+    if len(words) != 2 or words[0].lower() not in ("cd", "chdir", "pushd"):
+        return False
+    folder = words[1].strip("\"'")
+    return not re.search(r"[~$%*?]|^-$", folder) and not (cwd / folder).is_dir()
+
+
+def _cmd_stops_before(call: RunnerCall, cwd: Path) -> bool:
+    """True when cmd.exe ends the command before it reaches the test run *call*:
+    a ``;`` stands before the run, which cmd.exe takes for an argument of the
+    first part, or the first part and all up to the run are joined by ``&&`` and
+    it starts with a word cmd.exe runs no program for (``CI=true``, ``$env:CI``,
+    ``export``)."""
+    if not set(call.before) <= {"&&", ";"}:
+        return False
+    words = _WORD.findall(call.lead)
+    if ";" in call.before or not words:
+        return True
+    if _ASSIGNMENT.match(words[0]) or words[0][:1] == "$" or words[0] in ("export", "source", "."):
+        return True
+    from .verify import _missing_program
+    return _missing_program(call.lead, cwd) is not None
 
 
 def never_started(call: RunnerCall, code: str, text: str, cwd: Optional[Path] = None) -> bool:
@@ -332,11 +373,18 @@ def never_started(call: RunnerCall, code: str, text: str, cwd: Optional[Path] = 
     *text*, began no test: its runner or script does not exist, an option or a
     path is wrong, or nothing was collected. False when *text* has a result
     line (:func:`verdict`). With *cwd*, a command that is nothing but the run is
-    also looked up on the PATH."""
+    also looked up on the PATH, and on Windows the part a command starts with;
+    a ``cd`` before the run into a missing folder counts too."""
     text = _ANSI.sub("", text or "")
     if verdict(text):
         return False
     if _said_not_started(call, code, text):
         return True
+    if cwd is None:
+        return False
+    if _folder_missing(call, Path(cwd)):
+        return True
+    if sys.platform == "win32":
+        return _cmd_stops_before(call, Path(cwd))
     from .verify import _missing_program
-    return cwd is not None and call.alone and _missing_program(call.part, Path(cwd)) is not None
+    return call.alone and _missing_program(call.part, Path(cwd)) is not None

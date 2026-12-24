@@ -44,6 +44,12 @@ _PY = Path(sys.executable).as_posix()
     ("uvx pytest -q", "pytest"), ("uv tool run pytest", "pytest"), ("pipx run pytest", "pytest"),
     ("coverage run --source pkg -m pytest", "pytest"), ("timeout -s KILL 60 pytest", "pytest"),
     ("docker compose exec web pytest -q", "pytest"), ("docker run --rm -e A=1 img pytest", "pytest"),
+    ("CI=true npm test", "npm test"), ("timeout 120 pytest", "pytest"),
+    ("python -X utf8 -m pytest", "pytest"), ("$env:CI='true'; npm test", "npm test"),
+    ("$env:CI = 'true'; $env:A='1'; pytest -q", "pytest"), ("export CI=true; npm test", "npm test"),
+    ("npx cross-env CI=1 jest", "jest"), ("doppler run -- pytest", "pytest"),
+    ('pwsh -NoProfile -c "npm test"', "npm test"), ('cmd /c "set CI=true && npm test"', "npm test"),
+    ("powershell -Command \"$env:CI='true'; npm test\"", "npm test"),
     ("sudo pytest", "pytest"), ('bash -lc "cd a && npx jest"', "jest"),
     ("cmd /c pytest -q", "pytest"), (r"& .\.venv\Scripts\python.exe -m pytest", "pytest"),
     ("(pytest -q)", "pytest"), ('pytest -k "a|b"', "pytest"),
@@ -54,7 +60,7 @@ def test_a_runner_started_by_another_program_is_seen(command, runner):
 
 
 @pytest.mark.parametrize("command", [
-    "pytest -q", "cd api && python -m pytest", "npm test", "npm t", "go test ./...",
+    "pytest -q", "cd api && python -m pytest", "set CI=true && npm test", "npm test", "npm t", "go test ./...",
     "python tests.py", r"C:\x\.venv\Scripts\pytest.exe -q"])
 def test_a_known_runner_called_directly_is_plain(command):
     call = runner_call(command)
@@ -148,6 +154,36 @@ def test_a_missing_program_started_no_test_in_any_language(tmp_path):
     assert never_started(call, "1", said, tmp_path)
     after_a_step = runner_call("call env\\activate.bat && nosetests -q")
     assert not never_started(after_a_step, "1", said, tmp_path)
+
+
+_NO_PROGRAM = "is not recognized as an internal or external command"
+
+
+@pytest.mark.parametrize("command, windows, elsewhere", [
+    ("$env:CI='true'; npm test", True, False), ("CI=true npm test", True, False),
+    ("export CI=true && npm test", True, False), (". venv/activate && pytest", True, False),
+    ("cd web; npm test", True, False), ("cd web && npm test", False, False),
+    ("cd nowhere && npm test", True, True), ('cd "no where" && npm test', True, True),
+    ("cd $HOME/x && npm test", False, False),
+])
+def test_what_stops_a_command_before_its_test_run(tmp_path, monkeypatch, command, windows, elsewhere):
+    (tmp_path / "web").mkdir()
+    monkeypatch.setattr("localm.plugins.coder.verify._missing_program", lambda *a: None)
+    for platform, stopped in (("win32", windows), ("linux", elsewhere)):
+        monkeypatch.setattr("localm.plugins.coder.testcalls.sys.platform", platform)
+        assert never_started(runner_call(command), "1", "some error", tmp_path) is stopped
+        assert not never_started(runner_call(command), "1", "1 failed in 0.1s", tmp_path)
+
+
+@pytest.mark.parametrize("command, output", [
+    ("cd web && npx jest", f"'npx' {_NO_PROGRAM},\noperable program or batch file."),
+    ("cd web && npm test", "/bin/sh: 1: npm: not found"),
+    ('powershell -c "npm test"', "npm : File C:\\n\\npm.ps1 cannot be loaded\n"
+                                 "    + FullyQualifiedErrorId : UnauthorizedAccess, PSSecurityException"),
+    ('pwsh -c "npx jest"', "npx: The term 'npx' is not recognized as a name of a cmdlet"),
+])
+def test_a_missing_starter_started_no_test(command, output):
+    assert never_started(runner_call(command), "1", output)
 
 
 @pytest.mark.parametrize("command, code, output", [
