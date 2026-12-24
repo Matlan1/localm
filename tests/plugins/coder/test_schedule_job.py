@@ -568,7 +568,9 @@ def test_the_answer_names_the_scripts_only_the_systems_scheduler_needed(proj, re
 def test_a_file_that_was_there_before_the_task_is_never_named(proj, before):
     for name, text in before.items():
         (proj / name).write_text(text, encoding="utf-8")
-    left = _left(proj, [_write("collect.bat", "echo new\n"), _write("set_up.ps1", _SETS_UP), _job()])
+    reads = ["<tool_call>\n" + json.dumps({"name": "read_file", "args": {"path": name}}) + "\n</tool_call>" for name in before]
+    left = _left(proj, [*reads, _write("collect.bat", "echo new\n"), _write("set_up.ps1", _SETS_UP), _job()])
+    assert (proj / "collect.bat").read_text(encoding="utf-8") == "echo new\n"
     assert left == ("" if "set_up.ps1" in before else "set_up.ps1")
 
 
