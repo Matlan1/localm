@@ -114,6 +114,7 @@ def test_a_model_too_new_for_its_loader_is_named_with_what_helps(monkeypatch, co
     def _line(count):
         result = _overview(monkeypatch, **{f"m{i}": _partly(code) for i in range(count)})
         assert result.status == "ok" and result.findings[1].info and len(result.findings) == 2
+        assert bool(result.findings[1].hints) is bool(result.findings[1].page_hint) is (count > 3)
         return result.findings[1].text
     uses = f"not checked for weights that nothing uses, because the installed {loader} does not support"
     assert _line(1) == f"m0 was {uses} it yet.{helps}"
@@ -125,6 +126,12 @@ def test_a_gguf_llama_cpp_does_not_know_yet_is_told_apart(tmp_path, monkeypatch)
     monkeypatch.setattr(unread_tensors, "ask_loader", lambda path: unread_tensors.LoaderAnswer("unknown_model", reason="r"))
     report = model_scan.scan_model_path(write_gguf(tmp_path / "m.gguf", basic_tensors()))
     assert report.skipped == [SKIP_OLD_LLAMA]
+
+
+def test_a_file_with_two_names_is_one_model_in_the_sentence_that_names_it(monkeypatch):
+    monkeypatch.setattr(model_scan, "scan_registered", lambda **k: [(["alpha", "beta"], None, _partly(SKIP_OLD_LLAMA))])
+    texts = [f.text for f in diagnostics.check_model_integrity().findings]
+    assert texts[0].startswith("nothing found in 1 model,") and texts[1].startswith("alpha was not checked")
 
 
 def test_a_long_reason_becomes_one_sentence_and_a_short_one_stays_whole(monkeypatch):
@@ -237,7 +244,7 @@ def test_a_gguf_inside_a_model_folder_is_named(tmp_path, monkeypatch):
     (tmp_path / "x" / "config.json").write_text("{}")
     write_gguf(tmp_path / "x" / "extra.gguf", basic_tensors())
     report = model_scan.scan_model_path(tmp_path / "x")
-    assert len(report.not_judged) == 1 and report.not_judged[0].startswith("extra.gguf: GGUF in a model folder")
+    assert len(report.not_judged) == 1 and report.not_judged[0].startswith("extra.gguf is a GGUF file inside a model folder; whether it holds")
 
 
 @pytest.mark.parametrize("identity, code", [(unread_tensors.NO_LLAMA, SKIP_NO_LLAMA), ("llama.cpp cpu/b1/2/3", SKIP_BAD_LLAMA)])
@@ -312,15 +319,39 @@ def test_an_old_result_its_loader_cannot_finish_now_is_asked_about_once(tmp_path
     assert model_scan.scan_registered()[0][2] == rec
 
 
+@pytest.mark.parametrize("status, skipped, verdict", [("unavailable", [SKIP_BAD_LLAMA], "partial"), ("accepted", [], "clean")])
+def test_a_runtime_that_could_not_be_used_is_asked_again_by_the_next_scan(tmp_path, monkeypatch, status, skipped, verdict):
+    answers = [unread_tensors.LoaderAnswer("unavailable", reason="r"), unread_tensors.LoaderAnswer(status, reason="r")]
+    monkeypatch.setattr(unread_tensors, "loader_identity", lambda: "llama.cpp cpu/b1/2/3")
+    monkeypatch.setattr(unread_tensors, "ask_loader", lambda path: answers.pop(0))
+    _register("m", write_gguf(tmp_path / "m.gguf", basic_tensors()))
+    assert model_scan.scan_registered()[0][2]["skipped"] == [SKIP_BAD_LLAMA]
+    _no_reading(monkeypatch)
+    (_n, _p, rec), = model_scan.scan_registered()
+    assert (rec["skipped"], rec["verdict"], answers) == (skipped, verdict, [])
+    assert load_registry()["m"][model_scan.INTEGRITY_KEY] == rec
+
+
+def test_a_folder_transformers_could_not_be_asked_about_is_asked_again(tmp_path, monkeypatch):
+    answers = [unread_tensors.FolderAnswer("unavailable", reason="no torch"), unread_tensors.FolderAnswer("answered")]
+    monkeypatch.setattr(unread_tensors, "ask_transformers", lambda folder: answers.pop(0))
+    write_st(tmp_path / "x" / "model.safetensors", TENSORS)
+    (tmp_path / "x" / "config.json").write_text("{}")
+    _register("x", tmp_path / "x")
+    assert model_scan.scan_registered()[0][2]["skipped"] == [SKIP_NO_TRANSFORMERS]
+    _no_reading(monkeypatch)
+    assert model_scan.scan_registered()[0][2]["verdict"] == "clean" and answers == []
+
+
 def test_a_file_replaced_while_its_old_result_is_renewed_is_scanned_in_full(tmp_path, monkeypatch):
     path = write_st(tmp_path / "ae.safetensors", TENSORS)
     _store_old("ae", path, verdict="clean", not_judged=[])
-    real = model_scan._with_skip_codes
+    real = model_scan._with_loader_asked
 
     def _replaced(rec, p):
         write_st(path, TENSORS, trailing=b"PK\x03\x04" + bytes(32))
         return real(rec, p)
-    monkeypatch.setattr(model_scan, "_with_skip_codes", _replaced)
+    monkeypatch.setattr(model_scan, "_with_loader_asked", _replaced)
     assert model_scan.scan_registered()[0][2]["verdict"] == "findings"
 
 

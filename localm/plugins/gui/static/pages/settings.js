@@ -4362,7 +4362,8 @@ function renderDoctorCheck(check) {
   if (check.summary) {
     box.appendChild(el("div", "sub" + (lead && findings.length > 1 ? sign(lead) : ""), check.summary));
   }
-  for (const f of findings) {
+  // The line in `summary` keeps its hints under it, wherever it stands in the list.
+  for (const f of lead ? [lead, ...findings.filter((x) => x !== lead)] : findings) {
     if (f !== lead) {
       box.appendChild(el("div", "doctor-check-hint" + sign(f), f.note ? `${f.text} (${f.note})` : f.text));
     }

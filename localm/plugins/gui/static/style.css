@@ -1992,7 +1992,7 @@ input.auto-detected, select.auto-detected { color: var(--text-dim); font-style: 
 .doctor-line-fail::before { content: "\2717"; color: var(--red); }
 .doctor-line-warn::before { content: "!"; color: var(--yellow); }
 .doctor-line-ok::before { content: "\2713"; color: var(--green); }
-.doctor-line-info::before { content: "i"; }
+.doctor-line-info::before { content: "i"; content: "i" / ""; }
 /* Settings page per-media-subsection badge (.job-state pill, docs/gui-design.md
    rule 6) - spacing only, sits inline after the subsection's <h4>. */
 .comfy-status-badge { margin-left: 12px; }

@@ -1067,7 +1067,7 @@ def check_model_integrity(on_progress: Optional[Callable] = None) -> CheckResult
         else:
             ok += 1
             if verdict == "partial":
-                partly.append((label, rec.get("skipped") or []))
+                partly.append((names[0], rec.get("skipped") or []))
     if missing:
         warned.append(Finding(
             WARN, f"{_models(len(missing))} not checked, because the files were not found: "
@@ -1158,10 +1158,13 @@ def _runtime_not_asked(partly: list) -> list:
 
 def _checks_not_made(partly: list) -> list:
     """The information lines on checks the partly checked models did not get because localm
-    cannot make them. *partly* has the name and the ``skipped`` codes of each."""
+    cannot make them; the last one says how to see which models are meant, unless all are
+    named. *partly* has the name and the ``skipped`` codes of each."""
     from localm.model_manager import template_lint as codes
     out = []
+    all_named = True
     if any(codes.SKIP_UNUSED in skipped or not skipped for _name, skipped in partly):
+        all_named = False
         out.append("checked in part: for image, video and music models, projectors and a few other kinds "
                    "localm cannot tell whether a file holds weights that nothing uses.")
     for code, loader, helps in (
@@ -1170,24 +1173,26 @@ def _checks_not_made(partly: list) -> list:
         names = [name for name, skipped in partly if code in skipped]
         if names:
             one = len(names) == 1
+            all_named = all_named and len(names) <= _NAMED
             who = f"{', '.join(names)} {'was' if one else 'were'}" if len(names) <= _NAMED else _models(len(names))
             out.append(f"{who} not checked for weights that nothing uses, because the installed {loader} does not "
                        f"support {'it' if one else 'them'} yet.{helps}")
     count = sum(codes.SKIP_NO_TRANSFORMERS in skipped for _name, skipped in partly)
     if count:
+        all_named = False
         out.append(f"{_models(count)} not checked for weights that nothing uses, because transformers "
                    "is not installed or could not be used.")
     formats = [{c[len(codes.SKIP_FORMAT):] for c in skipped if c.startswith(codes.SKIP_FORMAT)}
                for _name, skipped in partly]
     count = sum(1 for f in formats if f)
     if count:
+        all_named = False
         out.append(f"some weights of {_count(count, 'model')} were not searched for hidden data: localm has no check for "
                    f"their format ({', '.join(sorted(set().union(*formats)))}).")
-    if not out:
-        return []
     lines = [Finding(OK, text, info=True) for text in out]
-    lines[-1] = Finding(OK, out[-1], info=True, page_hint=WHICH_MODELS,
-                        hints=("which ones: localm list, column Scan; more about one: localm scan NAME",))
+    if not all_named:
+        lines[-1] = Finding(OK, out[-1], info=True, page_hint=WHICH_MODELS,
+                            hints=("which ones: localm list, column Scan; more about one: localm scan NAME",))
     return lines
 
 

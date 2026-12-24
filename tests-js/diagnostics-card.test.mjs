@@ -407,3 +407,11 @@ test("the line on models checked in part names the way on the page, not terminal
   assert.deepEqual(hints, ["checked in part",
     "Which ones: the Models page, with Show model scan marks switched on (Settings > Model). More about one: its info button there."]);
 });
+
+test("the hints of the line on top stand under it when another line came first", () => {
+  const win = load();
+  const findings = [{ status: "ok", text: "spawn works" }, { status: "warn", text: "a switch is set", hints: ["remove it"] }];
+  win.renderDoctorReport(body({ report: { verdict: "warn", checks: [check("worker_spawn", "warn", "a switch is set", findings)] } }));
+  const lines = [...rows(win)[0].children].slice(1).map((n) => n.textContent);
+  assert.deepEqual(lines, ["a switch is set", "remove it", "spawn works"]);
+});

@@ -28,7 +28,7 @@ from .gguf import (PRISMML_TYPES, _fmt_bytes, _starts_with_gguf_magic, scan_gguf
                    split_gguf_parts)
 from .gguf_dead_bytes import NO_RULE
 from .template_lint import (LINT_MAX_TEMPLATES, SCANNER_VERSION, SEVERITY_HIGH, SEVERITY_MEDIUM,
-                            SKIP_FORMAT, SKIP_UNUSED,
+                            SKIP_BAD_LLAMA, SKIP_FORMAT, SKIP_NO_TRANSFORMERS, SKIP_UNUSED,
                             VERDICT_CLEAN, VERDICT_FINDINGS, VERDICT_INCOMPLETE,
                             VERDICT_PARTIAL, Finding, ScanReport, exception_reason, lint_all_into)
 from .weight_scan import (PICKLE_SUFFIXES, SAFETENSORS_SUFFIXES, scan_checkpoint,
@@ -361,8 +361,10 @@ def _check_unused(path: Path, parts: list, report: ScanReport) -> None:
         report.skip(SKIP_UNUSED, f"{path.name} is a single weight file; {unread_tensors.CANNOT_TELL}")
         return
     _check_unread_weights(path, report)
-    if ggufs := [p.relative_to(path).as_posix() for p in parts if _weight_kind(p) == "gguf"]:
-        report.skip(SKIP_UNUSED, f"{folder_code.listed(ggufs)}: GGUF in a model folder; {unread_tensors.CANNOT_TELL}")
+    for part in parts:
+        if _weight_kind(part) == "gguf":
+            report.skip(SKIP_UNUSED, f"{part.relative_to(path).as_posix()} is a GGUF file inside a model folder; "
+                        f"{unread_tensors.CANNOT_TELL}")
 
 
 def _tensor_names(path: Path) -> list:
@@ -799,12 +801,14 @@ def not_covered() -> list[str]:
     return out
 
 
-def _lacks_skip_codes(rec: dict, path: Path) -> bool:
-    """Whether *rec*, a fresh record with nothing found, was stored by a localm that did not
-    record which check a note is about, or that a single weight file and a GGUF inside a model
-    folder did not get every check."""
+def _ask_loader_again(rec: dict, path: Path) -> bool:
+    """Whether the loader of the model at *path* has to be asked again although its record *rec* is
+    fresh and has nothing found: llama.cpp or transformers could not be used the last time, or a
+    localm stored it that did not record which check a note is about, or that a single weight file
+    and a GGUF inside a model folder did not get every check."""
     if "skipped" in rec:
-        return False
+        return rec["verdict"] == VERDICT_PARTIAL and (
+            SKIP_BAD_LLAMA in rec["skipped"] or SKIP_NO_TRANSFORMERS in rec["skipped"])
     if rec["verdict"] == VERDICT_CLEAN:
         if path.is_dir():
             return any(_weight_kind(p) == "gguf" for p in _folder_weights(path))
@@ -812,8 +816,8 @@ def _lacks_skip_codes(rec: dict, path: Path) -> bool:
     return rec["verdict"] == VERDICT_PARTIAL
 
 
-def _with_skip_codes(rec: dict, path: Path) -> dict:
-    """*rec* (``_lacks_skip_codes``) with the question about weights nothing uses asked again and
+def _with_loader_asked(rec: dict, path: Path) -> dict:
+    """*rec* (``_ask_loader_again``) with the question about weights nothing uses asked again and
     what the scan of the file's bytes said kept, with its time and its stamp. Reads headers only."""
     report = ScanReport(path=str(path))
     for line in rec.get("not_judged") or []:
@@ -835,8 +839,8 @@ def scan_registered(names: Optional[Iterable[str]] = None, *,
     once, and store each result on every entry of that path.
 
     With *use_stored*, a path whose stored result is still fresh (same scanner,
-    same file stamps) and not ``outdated`` is not read again; one an older localm
-    stored without ``skipped`` codes gets them (``_with_skip_codes``). *on_progress* is called while a path is
+    same file stamps) and not ``outdated`` is not read again; where ``_ask_loader_again``
+    says so, only its loader is asked again. *on_progress* is called while a path is
     read, as ``(first_name, index, count, bytes_done, bytes_total)`` with
     *index* counting from 1 over the *count* paths.
     *on_result* is called per path with ``(first_name, path, report_or_None,
@@ -875,8 +879,8 @@ def scan_registered(names: Optional[Iterable[str]] = None, *,
                 if rec is not None and not rec.get("outdated"):
                     break
                 rec = None
-        if rec is not None and _lacks_skip_codes(rec, p):
-            rec = _with_skip_codes(rec, p)
+        if rec is not None and _ask_loader_again(rec, p):
+            rec = _with_loader_asked(rec, p)
             if stamp_current(p, rec["stamp"]):
                 _store_or_warn(entry_names, rec)
             else:
