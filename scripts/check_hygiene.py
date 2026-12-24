@@ -2934,22 +2934,23 @@ def _run_checks(tracked: list[Path], workers: int) -> dict:
 #   changelog                             when CHANGELOG.md or VERSION differs
 #   page precache                         when a file of the page differs
 #   import direction                      the imports of the files that differ
-#   import counts                         the files that differ, in T and in M
+#   import counts                         the files that differ, in T and in M; both
+#                                         over all of localm when the map, the root
+#                                         or a module the root imports differs
 #   keys of a route                       the tests that differ; all when the routes do
 #   release manifest                      when a file is new or gone, or a .md or
 #                                         .gitignore differs
 # When there is no M, or the running script is not the one in both T and M, every
 # check runs over the whole of T.
 _SCRIPT = "scripts/check_hygiene.py"
-_DIFF = ("diff-tree", "-r", "--root", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color")
+_DIFF = ("diff-tree", "-r", "--root", "--no-renames", "--no-ext-diff")
 
 
 def _added_lines(*args: str, given: str = "") -> list[tuple[str, str, int, str]]:
     """(commit, path, line number, line) for each line the commits in *args*, or in
     *given* with --stdin, add. The commit is empty without --stdin. A merge adds what
     none of its parents has. Paths _scannable refuses are left out."""
-    out = _git_text(*_DIFF, "-c", "-p", "-U0", "--text", "--src-prefix=a/", "--dst-prefix=b/",
-                    *args, "--", ".", *(f":(exclude,icase)*{ext}" for ext in sorted(_BINARY_EXTS)),
+    out = _git_text(*_DIFF, "-c", "-p", "-U0", "--text", *args, "--", ".", *(f":(exclude,icase)*{ext}" for ext in sorted(_BINARY_EXTS)),
                     given=given)
     added: list[tuple[str, str, int, str]] = []
     commit, rel, number, parents, in_hunk = "", "", 0, 1, False
@@ -3037,13 +3038,8 @@ def _check_changes(base: _CommitFiles) -> dict:
     localm = REPO / "localm"
     modules = {p for p in changed if p.suffix == ".py" and localm in p.parents}
     imports = bool(modules) or bool(names & {_LAYERING_MAP, _IMPORT_BASELINE})
-
-    def units() -> set[str]:
-        return _layering_units(localm, _commit_paths(localm))
-
-    whole = (_LAYERING_MAP in names or units() != _in_commit(base, units)
-             or any(_import_unit(_module_name(p, localm)) in ("<root>", *_ROOT_IMPORTS)
-                    for p in modules))
+    whole = _LAYERING_MAP in names or any(
+        _import_unit(_module_name(p, localm)) in ("<root>", *_ROOT_IMPORTS) for p in modules)
     manifest = new.keys() != old.keys() or any(
         rel.endswith((".md", ".gitignore")) for rel in names)
     return {

@@ -53,11 +53,11 @@ TREE = {
     "README.md": "Text.\n",
     "docs/layering.toml": "".join(
         f'[[tier]]\nname = "{name}"\nrole = "r"\nunits = {json.dumps(units)}\n' for name, units in
-        (("top", ["app"]), ("middle", ["core", "plugins", "voice"]), ("low", ["util", "base", "debuglog"]))),
+        (("top", ["app"]), ("middle", ["core", "plugins", "voice", "procs"]), ("low", ["util", "base", "debuglog"]))),
     ".github/hygiene-import-baseline.json": json.dumps(
         {"deferred_up_imports": {"base -> core": 1, "util -> core": 1},
          "builtin_plugin_imports": {"localm/app/start.py -> chat": 1}}),
-    "localm/__init__.py": "name = 1\n",
+    "localm/__init__.py": "from localm import debuglog\n",
     "localm/app/__init__.py": "",
     "localm/app/start.py": "from localm.core import value\nimport localm.plugins.builtin.chat\n",
     "localm/app/routes.py": ROUTES,
@@ -66,6 +66,7 @@ TREE = {
     "localm/base/one.py": "def late():\n    import localm.core\n",
     "localm/base/two.py": "two = 2\n",
     "localm/debuglog.py": "import logging\n",
+    "localm/procs.py": "from localm.util import low\n",
     "localm/voice.py": "def say():\n    return 1\n",
     "localm/plugins/__init__.py": "",
     "localm/plugins/builtin/chat/__init__.py": "chat = 1\n",
@@ -172,9 +173,11 @@ MISTAKES = {
     "file with a counted import deleted": {"localm/base/one.py": None},
     "map and imports changed": {"docs/layering.toml": TREE["docs/layering.toml"].replace('"util", ', "").replace(
         '"core", ', '"core", "util", ')},
+    "map makes a count wrong": {"docs/layering.toml": TREE["docs/layering.toml"].replace('"base", ', "").replace(
+        '["app"]', '["app", "base"]')},
     "root imports more": {"localm/__init__.py": "from localm import debuglog, util\n"},
-    "what the root imports imports": {"localm/debuglog.py": "from localm.util import low\n",
-                                      "localm/__init__.py": "from localm import debuglog\n"},
+    "root imports what imports more": {"localm/__init__.py": "from localm import debuglog, procs\n"},
+    "what the root imports imports": {"localm/debuglog.py": "from localm.util import low\n"},
     "count changed alone": edited(".github/hygiene-import-baseline.json", '"util -> core": 1', '"util -> core": 2'),
     "plugin imported from outside": {"localm/core/more.py": "import localm.plugins.builtin.chat\n"},
     "print in a child process": {"localm/voice.py": "def say():\n    console.print(1)\n"},
@@ -341,7 +344,9 @@ def test_a_changelog_line_lost_against_a_newer_master_is_refused(repo, capsys):
     repo.publish(repo.commit("release"))
     repo.write({"CHANGELOG.md": TREE["CHANGELOG.md"]})
     repo.commit("the branch's own copy")
-    code, found, _ = repo.upload(capsys)
+    lost = repo.git("rev-parse", "HEAD")
+    repo.git("switch", "-q", "--detach", before)
+    code, found, _ = repo.upload(capsys, lost)
     assert code == 1 and "fifth" in found[0]
     assert repo.upload(capsys, before)[0] == 0
 
@@ -363,7 +368,8 @@ def test_a_wrong_count_on_master_does_not_refuse_its_repair(repo, capsys):
     ("docs/caf\u00e9 one.md", f"x\n{TOKEN}\n", "docs/caf\u00e9 one.md:2: disclosure"),
     ("docs/plus.md", f"++ b/{TOKEN} x\n-- a/x\n", "docs/plus.md:1: disclosure"),
     ("docs/latin.txt", f"{TOKEN} caf".encode() + b"\xe9\r\n", "docs/latin.txt:1: disclosure"),
-], ids=["changed file", "new file", "internal", "internal and empty", "letters in the name", "like a diff", "latin"])
+    ("docs/zero.txt", f"{TOKEN}\0\n", "docs/zero.txt:1: disclosure"),
+], ids=["changed file", "new file", "internal", "internal and empty", "letters in the name", "like a diff", "latin", "zero byte"])
 def test_what_a_later_commit_takes_out_again_is_refused(repo, capsys, rel, text, named):
     repo.write({rel: text})
     bad = repo.commit("in")
@@ -394,9 +400,12 @@ def test_a_secret_that_only_a_merge_brought_in_is_refused(repo, capsys):
 
 @pytest.mark.parametrize("key,value", [
     ("diff.noprefix", "true"), ("diff.mnemonicPrefix", "true"), ("color.ui", "always"), ("diff.renames", "copies"),
-    ("diff.external", "false"), ("core.quotePath", "false"), ("diff.algorithm", "patience"), ("grep.fullName", "true")])
-def test_settings_of_git_change_nothing(repo, capsys, key, value):
-    repo.git("config", key, value)
+    ("diff.external", "false"), ("GIT_EXTERNAL_DIFF", "true"), ("core.quotePath", "false"), ("diff.algorithm", "patience"), ("grep.fullName", "true")])
+def test_settings_of_git_change_nothing(repo, capsys, monkeypatch, key, value):
+    if key.isupper():
+        monkeypatch.setenv(key, value)
+    else:
+        repo.git("config", key, value)
     repo.write({"docs/caf\u00e9.md": f"{TOKEN}\n"})
     repo.commit()
     repo.write({"docs/caf\u00e9.md": None, "docs/b.md": f"{DASH}\n", "tests/test_routes.py": MISTAKES[
@@ -482,18 +491,21 @@ def test_workers_do_not_share_the_reader_of_their_parent(repo, monkeypatch):
     of_parent.wait()
 
 
-def test_a_reader_that_does_not_start_is_no_missing_file(repo, capsys, monkeypatch):
-    repo.write({"localm/voice.py": f"x = '{DASH}'\n"})
-    commit = repo.commit()
-    real = subprocess.Popen
+def test_a_reader_that_does_not_start_once_is_no_missing_file(repo, capsys, monkeypatch):
+    repo.write({"README.md": "Other.\n"})
+    repo.commit()
+    repo.git("update-ref", "-d", "refs/remotes/origin/master")
+    real, failed = subprocess.Popen, []
 
     def popen(cmd, *a, **k):
-        if "cat-file" in cmd:
+        if "cat-file" in cmd and not failed:
+            failed.append(cmd)
             raise OSError("no memory")
         return real(cmd, *a, **k)
     monkeypatch.setattr(repo.ch.subprocess, "Popen", popen)
-    code, _, err = repo.upload(capsys, commit)
-    assert code == 1 and "no memory" in err
+    code, _, err = repo.upload(capsys)
+    assert failed and code == 1 and "could not check" in err and "no memory" in err
+    assert repo.upload(capsys)[0] == 0
 
 
 def test_a_commit_origin_has_already_is_not_checked_again(repo, capsys):
@@ -609,6 +621,9 @@ def test_the_hook_runs_a_script_that_does_not_know_uploads(repo):
         assert "old ['--jobs', '2', '--push']" in r.stdout + r.stderr
         assert bool(r.returncode) == bool(code)
     assert os.listdir(origin / "refs" / "heads") == ["work"]
+    for args in (("work",), ("--delete", "work")):
+        r = push(repo, "origin", *args)
+        assert r.returncode == 0 and "old" not in r.stdout + r.stderr
 
 
 def test_installing_takes_the_old_commit_hook_away(repo, capsys):
