@@ -103,5 +103,5 @@ Fixes, translations and ideas are welcome. Start with [CONTRIBUTING.md](https://
 
 ## License
 
-LocaLM is free software under the [GNU Affero General Public License, version 3 or later](LICENSE). If you pass it on, or run a
-changed version as a network service, you must offer its users the complete source code under the same license.
+LocaLM is free software under the [GNU Affero General Public License, version 3 or later](LICENSE) (`AGPL-3.0-or-later`). If you
+pass it on, or run a changed version as a network service, you must offer its users the complete source code under the same license.

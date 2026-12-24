@@ -196,8 +196,8 @@ localm config main_gpu_index 1
 Hugging Face models then use this card too, and the processor for what does not fit. Without a choice they are spread over all
 cards.
 
-In the page, both are under **Settings > Model > Live tuning** (Advanced view) as **Main GPU** and **Split across GPUs**. They
-appear when the computer has more than one card.
+In the page, both are under **Settings > Model > Live tuning (apply now)** (Advanced view) as **Main GPU** and **Split across
+GPUs**. They appear when the computer has more than one card.
 
 - With the `vulkan` and `sycl` builds, use the numbers the page shows. Those of `localm gpus` can differ.
 - `gpu_split_indices` counts for Hugging Face models too, and goes before `main_gpu_index`.
@@ -230,7 +230,8 @@ localm config max_resident_models ""            # no limit again
 If another LocaLM on the same computer holds the video memory, its model is only unloaded after you agreed.
 
 One loaded model can answer up to four requests at once. They share its context window. **Parallel requests**
-(`parallel_slots`, Advanced view) changes the number, from 1 to 16.
+(`parallel_slots`, Advanced view) changes the number, from 1 to 16. It is lowered to one that divides the batch size, so in
+practice you get 1, 2, 4, 8 or 16.
 
 ## Unload models
 

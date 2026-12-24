@@ -170,8 +170,8 @@ Intel Macs always use the processor. They get an older llama.cpp version, becaus
 
 Setup installs `cpu`. Start with a small model, such as `llama3.2-1b` or `llama3.2-3b`.
 
-If you have a card and want to keep it free, leave the build as it is. Set **Settings > Model > Graphics card** (Basic view) to
-**Do not use it**, or start one GGUF model with `-g 0`:
+If you have a card and want to keep it free, leave the build as it is. Under **Settings > Model** (Basic view), set
+**Graphics card** to **Do not use it**, or start one GGUF model with `-g 0`:
 
 ```bash
 localm run llama3.2-3b --no-server -g 0

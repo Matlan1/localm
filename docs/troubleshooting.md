@@ -215,7 +215,7 @@ The files are in `logs/` in the [data folder](data.md):
 | `hang_DATE_TIME_PID.log` | What the server was doing when it froze. Not written in privacy mode, unless you keep diagnostics (below). |
 | `launcher.log` | Errors of the launcher |
 
-To get them from the page, use **Settings > System > Logs > Export logs to a folder**. **Recent errors** on the same page lists
+To get them from the page, press **Export logs to a folder** under **Settings > System > Logs**. **Recent errors** on the same page lists
 the last five messages.
 
 With privacy mode on, the debug log contains no chat text. If chat, server and coder all use another mode, it also contains your
