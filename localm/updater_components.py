@@ -534,9 +534,10 @@ def amd_builds(venv: Path, wanted: list, locked: dict) -> tuple:
     there = {*names, *dists(site)}
     if any(n.startswith("rocm-sdk-device-") for n in there):
         return "", []
+    versions = {(dists(site).get("rocm") or {}).get("version"), *(v for n, v in wanted if _canon(n) == "rocm")}
     amd = [(w, url) for n, w in zip(names, wanted, strict=True) for url in [locked.get((n, w[1]), "")]
-           if n.startswith("rocm") or (n in hwdetect.TORCH_PIN_PACKAGES and "+rocm" in w[1]
-                                       and ("rocm" in there or url.startswith(hwdetect._AMD_WHEELS)))]
+           if n == "rocm" or n.startswith("rocm-sdk-") or (n in hwdetect.TORCH_PIN_PACKAGES and (
+               url.startswith(hwdetect._AMD_WHEELS) or w[1].partition("+rocm")[2] in versions - {None, ""}))]
     built = hwdetect.amd_torch_built_for(site)
     found = {hwdetect.amd_rocm_index(f) for f in ([built] if built else hwdetect.AMD_ROCM_FAMILIES)
              if built or any(n.startswith(_AMD_LIBRARIES) and not amd_libraries_left([n], f)

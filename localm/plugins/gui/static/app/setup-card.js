@@ -131,12 +131,16 @@ function _words(kind) {
     return [t("setupCard.title.running", { card: _card() }),
       step + t("setupCard.running.goOn"), ""];
   }
+  if (kind === "ready" && last?.status === "left") {
+    return [t("setupCard.title.ready"), t("setupCard.ready.left", { card: _card(), part: _part(last.part) }),
+      pageText(last.detail)];
+  }
   if (kind === "ready") {
     return [t("setupCard.title.ready"), t(ready.includes("pytorch") ? "setupCard.ready.minutes"
       : "setupCard.ready.seconds", { card: _card() }), ""];
   }
   // ComfyUI comes after all other parts.
-  const key = last.part === "comfyui" ? "comfyui" : last.when === "prepare" ? "prepare" : last.backend && last.part !== "runtime" ? "exchangeRest" : "exchange";
+  const key = last.part === "comfyui" ? "comfyui" : last.when === "prepare" ? (last.backend ? "prepareRest" : "prepare") : last.backend && last.part !== "runtime" ? "exchangeRest" : "exchange";
   return [t("setupCard.title.failed", { card: _card() }), t(`setupCard.failed.${key}`,
     { part: _upper(last.part ? _part(last.part) : t("setupCard.part.runtime")) }), pageText(last.detail)];
 }

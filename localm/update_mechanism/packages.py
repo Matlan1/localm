@@ -131,6 +131,11 @@ def changes(output: str) -> tuple:
 
 # ------------------------------------------------------ the files of a package
 
+def _not_complete(name: str, why: str, venv: Path) -> Refused:
+    return Refused(f"the package {name} is not complete ({why}), so it cannot be replaced "
+                   f"safely. {mover.way_out(venv)}".rstrip())
+
+
 def _records(site: Path, base: Path, folder: str, name: str) -> dict:
     """``{path in the venv: (stated hash, stated size or None)}`` of the files of the
     distribution *folder* in *site*: its RECORD and everything in its own folder, None
@@ -140,10 +145,9 @@ def _records(site: Path, base: Path, folder: str, name: str) -> dict:
     try:
         rows = shared.updater_components.record_rows(site, folder)
     except (OSError, ValueError, csv.Error) as e:
-        raise Refused(f"the package {name} is not complete ({e}), so it cannot be replaced "
-                      f"safely. {mover.SETUP_REPAIRS}") from None
+        raise _not_complete(name, str(e), base) from None
     if not rows:
-        raise Refused(f"the package {name} has an empty list of its files (RECORD)")
+        raise _not_complete(name, "its RECORD is empty", base)
     found: dict = {}
     for row in rows:
         text = row[0].replace("\\", "/") if os.name == "nt" else row[0]
@@ -329,8 +333,7 @@ def _leaving(venv: Path, site: Path, removed: list) -> list:
     for name in sorted(set(wanted)):
         have = _infos(site, [name])
         if not have:
-            raise Refused(f"the package {name} is not complete (its METADATA is missing), so it "
-                          f"cannot be replaced safely. {mover.SETUP_REPAIRS}")
+            raise _not_complete(name, "its METADATA is missing", venv)
         if len(have) != wanted.count(name):
             raise Refused(f"the package {name} is there more than once, so it cannot be replaced "
                           "safely")

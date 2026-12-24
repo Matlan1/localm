@@ -111,6 +111,19 @@ test("a restart names what it ends and asks first", async () => {
   assert.equal(waits.length, 1);
 });
 
+test("a runtime that is ready without PyTorch is used, and the rest offered again", async () => {
+  const last = { status: "left", when: "prepare", part: "pytorch", code: "space", backend: "cuda",
+    detail: "the setup needs 10 GB, and 8 GB are free" };
+  const p = await page(state({ last, ready: ["runtime"] }));
+  assert.match(p.box().textContent, /The runtime for your RX 9070 XT is downloaded, PyTorch for HuggingFace models is not\./);
+  assert.match(p.box().textContent, /8 GB are free/);
+  assert.deepEqual(buttons(p.box()), ["Restart now", "Later"]);
+  p.s = state({ needed: { ...NEEDED, made_for: "", parts: [NEEDED.parts[1]] }, last: { ...last, status: "failed" } });
+  await p.w.pollSetupCard();
+  assert.match(p.box().textContent, /could not be downloaded\. The runtime for models is done and uses your card\..*8 GB are free/);
+  assert.deepEqual(buttons(p.box()), ["Try again", "Not now"]);
+});
+
 test("a failure says what was changed, the reason and offers another try", async () => {
   const last = { status: "failed", when: "prepare", part: "pytorch", code: "other", detail: "No connection to repo.amd.com." };
   const p = await page(state({ last }));

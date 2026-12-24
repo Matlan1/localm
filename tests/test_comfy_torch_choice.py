@@ -487,10 +487,36 @@ def test_a_broken_amd_package_of_an_unknown_family_is_not_guessed(tmp_path, monk
 
 
 @pytest.mark.parametrize("version", ["2.9.0+rocm7.2", "2.9.1+cu126"])
+def test_a_pytorch_that_is_not_amds_own_keeps_its_way_beside_a_rocm_left_over(tmp_path, version):
+    from localm.update_mechanism import steps_packages
+    for name in ("rocm", GFX103):
+        info = tmp_path / "Lib" / "site-packages" / f"{name.replace('-', '_')}-7.13.0.dist-info"
+        info.mkdir(parents=True)
+        (info / "METADATA").write_text(f"Name: {name}\nVersion: 7.13.0\n", encoding="utf-8")
+    assert steps_packages._amd_builds(REPO, tmp_path, [("torch", version), ("rocm-docs-core", "1.0")]) == (
+        "https://repo.amd.com/rocm/whl/gfx103X-all/", [])
+
+
+@pytest.mark.parametrize("version", ["2.9.0+rocm7.2", "2.9.1+cu126"])
 def test_a_pytorch_that_is_not_amds_own_keeps_its_way(tmp_path, version):
     from localm.update_mechanism import steps_packages
     (tmp_path / "Lib" / "site-packages").mkdir(parents=True)
     assert steps_packages._amd_builds(REPO, tmp_path, [("torch", version)]) == ("", [])
+
+
+def test_the_other_packages_are_put_back_before_amds_are_refused(tmp_path, monkeypatch):
+    from localm.update_mechanism import mover, steps_packages
+    (tmp_path / ".venv" / "Lib" / "site-packages").mkdir(parents=True)
+    (tmp_path / ".venv" / "pyvenv.cfg").write_text("home = x\n", encoding="utf-8")
+    (tmp_path / "uv.lock").write_bytes((REPO / "uv.lock").read_bytes())
+    monkeypatch.setattr(mover, "work_folder", lambda root, update_id: tmp_path)
+    monkeypatch.setattr(steps_packages, "_until_free", lambda *a: None)
+    monkeypatch.setattr(steps_packages, "_keep_edits", lambda *a: None)
+    ran = []
+    with pytest.raises(mover.Refused, match="does not say which AMD cards"):
+        steps_packages.reinstall(tmp_path, "x", mover.PACKAGES, [("rocm", "7.13.0"), ("a-package", "1.0")],
+                                 "uv", env={}, run=lambda argv, cwd, env: ran.append(argv) or (0, ""))
+    assert len(ran) == 1 and (tmp_path / "other.txt").read_text(encoding="utf-8") == "a-package===1.0\n"
 
 
 def test_amds_packages_per_chip_keep_their_way(tmp_path):

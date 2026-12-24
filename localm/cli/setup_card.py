@@ -233,7 +233,7 @@ def _run(what: str, *args: str, also: int = 0) -> int:
 def _pytorch_to_replace(fit, det, models: bool) -> tuple:
     """Whether the PyTorch of LocaLM (never without *models*) and the one of ComfyUI are
     replaced: one made for another maker, or for other cards of the same, and LocaLM's also
-    where there is none. Unless *fit* names
+    where there is none and *fit* names no other part. Unless *fit* names
     a new runtime, one that runs on another card of this PC stays."""
     from localm import hwdetect, setup_llama as sl, updater, updater_components as uc
     from localm.media import managed_comfy, managed_comfy_packages
@@ -249,7 +249,7 @@ def _pytorch_to_replace(fit, det, models: bool) -> tuple:
                    and sl.installed_backend() not in (None, "custom"))
     return ours and bool(uc.plan_torch_for_card(
         updater.repo_root(), fit.backend if new else None,
-        new_maker=new or _no_pytorch())["update"]), comfy
+        new_maker=new or (fit is None and _no_pytorch()))["update"]), comfy
 
 
 def _no_pytorch() -> bool:

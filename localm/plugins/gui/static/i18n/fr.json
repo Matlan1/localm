@@ -5003,6 +5003,8 @@
   "setupCard.running.goOn": "Vous pouvez continuer à utiliser LocaLM pendant ce temps.",
   "setupCard.ready.minutes": "Tout est téléchargé pour votre {card}. LocaLM sera indisponible quelques minutes, le temps de remplacer PyTorch.",
   "setupCard.ready.seconds": "Tout est téléchargé pour votre {card}. LocaLM sera indisponible quelques secondes.",
+  "setupCard.ready.left": "Le moteur pour votre {card} est téléchargé, mais pas {part}. LocaLM sera indisponible quelques secondes. Vous pourrez ensuite réessayer le reste.",
+  "setupCard.failed.prepareRest": "{part} : le téléchargement a échoué. Le moteur des modèles est prêt et utilise votre carte.",
   "setupCard.failed.prepare": "{part} : le téléchargement a échoué. Rien n'a été modifié, tout fonctionne comme avant.",
   "setupCard.failed.exchangeRest": "{part} : le remplacement a échoué. Le moteur des modèles est prêt, tout le reste est comme avant.",
   "setupCard.failed.exchange": "{part} : le remplacement a échoué. Tout est comme avant.",

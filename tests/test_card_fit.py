@@ -763,6 +763,8 @@ def test_a_missing_pytorch_is_asked_for_again_beside_a_runtime_that_fits(stacks,
                         lambda tree, backend, venv: hwdetect.torch_pip_args(backend, hwdetect.detect()))
     assert ASKS_FOR_BOTH(None, hwdetect.detect(), True) == (asked, False)
     assert ASKS_FOR_BOTH(None, hwdetect.detect(), False) == (False, False)
+    # It does not come along unasked when only ComfyUI's PyTorch is for other cards.
+    assert ASKS_FOR_BOTH(card_fit.Misfit("X", comfy="amd"), hwdetect.detect(), True)[0] is False
 
 
 def test_the_setup_says_that_pytorch_is_missing(setup):

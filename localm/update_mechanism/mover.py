@@ -43,10 +43,6 @@ _MARK = re.compile(r"([+-])([0-9]{1,9})")
 _TOP = frozenset(n.casefold() for n in shared.apply_update.NEVER_TOUCH) | {FOLDER}
 
 
-#: What to do about a Python package that is not complete.
-SETUP_REPAIRS = "Run localm's setup again, which repairs that."
-
-
 class Refused(Exception):
     """The step cannot be made; nothing was changed."""
 
@@ -259,6 +255,12 @@ class Area:
         disk.prune(folder, stop)
 
 
+def way_out(venv) -> str:
+    """The sentence that says what repairs the environment *venv*, "" for one that is neither
+    localm's nor ComfyUI's."""
+    return {VENVS[PACKAGES]: SETUP_REPAIRS, VENVS[VENV]: COMFY_REPAIRS}.get(Path(venv).name, "")
+
+
 def venv_of(root, step: str = "packages") -> Path:
     """The venv the package step *step* of *root* changes, with a link to it followed.
     Raises :class:`Refused` when there is none."""
@@ -332,6 +334,9 @@ FILES, PACKAGES = "files", "packages"
 TREE, WHOLE, VENV, UV = "tree", "whole", "venv", "uv"
 #: The venv of each package step, and the folder of each other step, below the root.
 VENVS = {PACKAGES: ".venv", VENV: "venv"}
+#: What to do about a Python package of localm that is not complete, and about one of ComfyUI.
+SETUP_REPAIRS = "Run localm's setup again, which repairs that."
+COMFY_REPAIRS = "Reinstall it: 'localm comfy remove' then 'localm comfy setup'."
 BASES = {UV: ".uv", TREE: "", WHOLE: ""}
 #: The steps a plan can be of.
 STEPS = (FILES, *VENVS, *BASES)

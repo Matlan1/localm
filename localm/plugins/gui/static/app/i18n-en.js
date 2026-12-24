@@ -5404,6 +5404,8 @@ export const I18N_EN = {
   "setupCard.running.goOn": "You can go on using LocaLM meanwhile.",
   "setupCard.ready.minutes": "Everything for your {card} is downloaded. LocaLM is away for a few minutes while it exchanges PyTorch.",
   "setupCard.ready.seconds": "Everything for your {card} is downloaded. LocaLM is away for a few seconds.",
+  "setupCard.ready.left": "The runtime for your {card} is downloaded, {part} is not. LocaLM is away for a few seconds. After that you can try the rest again.",
+  "setupCard.failed.prepareRest": "{part} could not be downloaded. The runtime for models is done and uses your card.",
   "setupCard.failed.prepare": "{part} could not be downloaded. Nothing was changed, everything works as before.",
   "setupCard.failed.exchangeRest": "{part} could not be exchanged. The runtime for models is done, everything else is as it was.",
   "setupCard.failed.exchange": "{part} could not be exchanged. Everything is as it was.",
