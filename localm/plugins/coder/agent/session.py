@@ -594,11 +594,10 @@ class _SessionMixin:
             if isinstance(content, str):
                 message["content"] = without(content)
         self._session_title = without(self._session_title)
-        self._pinned_requests = [without(r) for r in self._pinned_requests]
-        self._durable_notes = [without(n) for n in self._durable_notes]
+        for name in ("_pinned_requests", "_durable_notes", "_pending_undo_notes"):
+            self.__dict__[name] = [without(text) for text in self.__dict__.get(name, ())]
         self.set_todos([{**t, "text": without(t["text"])} for t in self.get_todos()])
-        page = self.__dict__.get("page")
-        if page is not None:
+        if page := self.__dict__.get("page"):
             page.rewrite_shown(without)
         self._restart_record()
         # The saved session holds the text too.

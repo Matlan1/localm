@@ -4,6 +4,7 @@ when it is resumed."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 from typing import Any, Callable
 
@@ -44,6 +45,15 @@ def _slim(kind: str, event: dict) -> dict:
                              if isinstance(event.get(k), _TYPES.get(k, str))}}
 
 
+def _without_the_change(call: dict) -> dict:
+    """The step *call* with a short mark for each argument that its diff shows
+    instead: equal calls stay equal."""
+    marks = {k: hashlib.sha256(v.encode("utf-8", "replace")).hexdigest()[:16]
+             for k, v in (call.get("args") or {}).items()
+             if k in ("content", "old", "new", "diff") and isinstance(v, str)}
+    return {**call, "args": {**call["args"], **marks}} if marks else call
+
+
 def _drawn(events: list[dict]) -> list[dict]:
     """*events* of a session as kept ones: streamed text joined to one event, a
     question and its answer to one, in the place of the question."""
@@ -64,15 +74,18 @@ def _drawn(events: list[dict]) -> list[dict]:
         if kind == "confirm_resolved":
             question, place = asked.pop(event.get("confirm_id"), (None, {}))
             if question is not None:
-                # The step holds the change it was asked about already.
-                diff = None if question.get("call_id") in changes else question.get("diff")
-                place.update(_slim("asked", {**question, **event, "diff": diff}))
+                # The change only where the step does not hold it.
+                answered = {**question, **event}
+                if question.get("call_id") in changes:
+                    answered = {**_without_the_change(answered), "diff": None}
+                place.update(_slim("asked", answered))
             continue
         if streamed.strip():
             out.append({"type": "assistant_text", "text": streamed})
         streamed = ""
         if kind == "tool_call" and event.get("diff"):
             changes.add(event.get("call_id"))
+            event = event if event.get("kept") else _without_the_change(event)
         if kind == "confirm_request":
             place: dict = {}
             out.append(place)
@@ -86,8 +99,8 @@ def _drawn(events: list[dict]) -> list[dict]:
 
 def kept(events: list[dict], limit: int = KEPT_MAX, cut: bool = False) -> list[dict]:
     """What is saved of *events*: whole tasks, the newest first, up to *limit*
-    characters; of a last task that is larger alone, its end. *cut* is True when
-    older events are gone already."""
+    characters; of a last task that is larger alone, its request and its end. *cut*
+    is True when older events are gone already."""
     drawn = _drawn(events)
     start, room = len(drawn), limit
     while start:
@@ -97,11 +110,10 @@ def kept(events: list[dict], limit: int = KEPT_MAX, cut: bool = False) -> list[d
         start -= 1
     if start == 0 and not cut:
         return drawn
-    rest = drawn[start:]
-    task = next((i for i, e in enumerate(rest) if e["type"] == "user" and not e.get("queued")), None)
-    if task is not None:
-        rest = rest[task:]
-    # A result whose call is not kept would stand there without what it was for.
+    tasks = [i for i, e in enumerate(drawn) if e["type"] == "user" and not e.get("queued")]
+    whole = [i for i in tasks if i >= start]
+    rest = drawn[whole[0]:] if whole else [*(drawn[i] for i in tasks[-1:]), *drawn[start:]]
+    # Without the results whose call is not kept.
     calls = {e.get("call_id") for e in rest if e["type"] == "tool_call"}
     return [{"type": "earlier"},
             *(e for e in rest if e["type"] != "tool_result" or e.get("call_id") in calls)]

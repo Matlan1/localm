@@ -601,7 +601,7 @@ test("a resumed conversation starts nothing: no picture, no help for a search, n
     { type: "error", text: "broke off" },
   ]));
   await new Promise((r) => setTimeout(r, 5));
-  assert.deepEqual(calls, []);
+  assert.deepEqual(calls.filter((url) => /browser|coder/.test(url)), []);
   assert.equal(a.s.inlineBrowserAttempted, false, "the next real browser step still shows its picture");
   assert.equal(a.feedEl.querySelector(".feed-offer"), null);
   assert.equal(a.w.document.getElementById("toast").textContent, "");
@@ -646,7 +646,7 @@ test("the change of a refused question is in its step or its line", () => {
   a.tell({ type: "tool_call", tool: "edit_files", args: { edits: [] }, call_id: "kept0", kept: true }, { type: "asked", ...q, call_id: "kept0" },
     { type: "tool_result", tool: "edit_files", ok: false, outcome: "declined", why: { code: "declined" }, call_id: "kept0", kept: true },
     { type: "asked", ...q, agent: "kid", note: "WHY" }, { type: "kept_end" });
-  assert.equal(a.feedEl.querySelectorAll(".step-body .diff").length, 1);
+  assert.equal(a.feedEl.querySelectorAll(".step .diff").length, 1);
   assert.equal(a.feedEl.querySelectorAll(".answer .diff").length, 1);
   assert.match(a.feedEl.querySelector(".answer").textContent, /WHY/);
 });

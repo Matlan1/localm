@@ -8,6 +8,8 @@ import json
 import pytest
 
 from localm.plugins.coder import kept_page
+from localm.plugins.coder.backends import anthropic_api
+from localm.plugins.coder.backends.record import ProviderRecord
 from localm.plugins.coder.parser import ToolCall
 from localm.plugins.coder.sessions import CoderSession
 
@@ -80,8 +82,10 @@ def test_a_resumed_conversation_shows_the_same_events(open_session):
     was = [e for e in live.history if e["type"] in ("tool_call", "tool_result")]
     now = [e for e in shown if e["type"] in ("tool_call", "tool_result")]
     for before, after in zip(was, now, strict=True):
-        for field in set(after) - {"kept", "call_id"}:
+        for field in set(after) - {"kept", "call_id", "args"}:
             assert after[field] == before[field], field
+        if "diff" not in after:
+            assert after.get("args") == before.get("args")
         assert after["call_id"] != before["call_id"]
     assert [e["outcome"] for e in now[1::2]] == ["done", "failed", "not_run"]
     assert "+2" in now[0]["diff"]
@@ -159,7 +163,10 @@ def test_what_the_user_has_forgotten_is_in_no_kept_step(open_session, monkeypatc
     session.agent._pinned_requests = ["my dog is Rex"]
     session.agent._durable_notes = ["my dog is Rex"]
     session.agent.set_todos([{"text": "my dog is Rex", "status": "pending"}])
-    session.persist_checkpoint()
+    session.agent.__dict__["_pending_undo_notes"] = ["my dog is Rex"]
+    record = session.agent.__dict__["_provider_rec"] = ProviderRecord(anthropic_api.API)
+    record.items = [{"role": "user", "content": "my dog is Rex"}]
+    assert "Rex" in json.dumps(_saved(session)["provider_record"])
     monkeypatch.setattr(session.agent, "_provider_record", lambda: object())
     monkeypatch.setattr(session.agent, "_memory", "")
     session.agent._forget_in_history("- my dog is Rex\n- user\n")
@@ -168,6 +175,20 @@ def test_what_the_user_has_forgotten_is_in_no_kept_step(open_session, monkeypatc
     assert "Rex" not in whole and "Rex" not in json.dumps(session.history)
     assert saved[-2]["args"] == {"note": "[forgotten]", "all": ["[forgotten]"]}
     assert [e["type"] for e in saved[-2:]] == ["tool_call", "history"]
+
+
+def test_a_change_is_kept_once_and_equal_calls_stay_equal():
+    def write(cid, content, **more):
+        return {"type": "tool_call", "tool": "write_file", "args": {"path": "a", "content": content}, "call_id": cid, **more}
+    ask = {"type": "confirm_request", "confirm_id": "q", "tool": "write_file", "args": {"path": "a", "content": "ONE"},
+           "diff": "+1", "call_id": "1"}
+    once = kept_page.kept([write("1", "ONE", diff="+1"), ask, {"type": "confirm_resolved", "confirm_id": "q", "approved": True},
+                           write("2", "ONE", diff="+1"), write("3", "TWO", diff="+2"), write("4", "whole")])
+    first, asked, second, third, plain = once
+    assert "ONE" not in json.dumps(once) and first["args"]["path"] == "a"
+    assert first["args"] == second["args"] == asked["args"] != third["args"]
+    assert plain["args"]["content"] == "whole"
+    assert kept_page.kept([{**e, "kept": True} for e in once]) == once
 
 
 def test_forgetting_finds_an_entry_the_stream_split(open_session):
@@ -309,11 +330,12 @@ def test_the_limit_keeps_whole_tasks_the_newest_first():
     assert [e["text"] for e in cut if e["type"] == "user"] == ["b", "c"] and cut[0] == {"type": "earlier"}
     assert kept_page.kept(cut + task("d", 2), int(size * 2.5))[0] == {"type": "earlier"}
     long = kept_page.kept(task("e", 50), 5 * size)
-    assert long[0] == {"type": "earlier"} and long[1]["type"] == "tool_call"
+    assert long[:2] == [{"type": "earlier"}, {"type": "user", "text": "e"}] and long[2]["type"] == "tool_call"
+    assert kept_page.kept(long, 5 * size)[:2] == long[:2]
     assert long[-1]["call_id"] == "e49" and len(json.dumps(long)) < 6 * size
     note = {"type": "user", "text": "note", "queued": True}
     noted = kept_page.kept([*task("e", 50), note, *task("f", 1)[1:]], 5 * size)
-    assert noted[1]["type"] == "tool_call" and note in noted[2:]
+    assert noted[1]["text"] == "e" and noted[2]["type"] == "tool_call" and note in noted[3:]
     huge = [{"type": "user", "text": "big"}, {"type": "tool_call", "tool": "write_file", "args": {"content": "x" * 999}, "call_id": "h"},
             {"type": "tool_result", "tool": "write_file", "call_id": "h", "ok": True}, {"type": "final", "ok": False}]
-    assert kept_page.kept(huge, 500) == [{"type": "earlier"}, {"type": "final", "ok": False}]
+    assert kept_page.kept(huge, 500) == [{"type": "earlier"}, huge[0], {"type": "final", "ok": False}]

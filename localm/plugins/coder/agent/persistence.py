@@ -654,8 +654,7 @@ class _PersistenceMixin:
             "pinned_requests": list(getattr(self, "_pinned_requests", [])),
             "pinned_requests_dropped": int(getattr(self, "_pinned_requests_dropped", 0) or 0),
         }
-        page = self.__dict__.get("page")
-        if page is not None:
+        if page := self.__dict__.get("page"):
             # What the page showed (kept_page.kept). An older build ignores it.
             try:
                 data["page"] = page.kept_events()
@@ -663,7 +662,7 @@ class _PersistenceMixin:
                 logger.warning("the steps the page showed are not saved with "
                                "this conversation", exc_info=True)
         record = self.__dict__.get("_provider_rec")
-        if record is not None and record.items:
+        if record is not None and record.items and not record._stale:
             data["provider_record"] = {"inputs": self._instruction_inputs(),
                                        "record": record.to_dict()}
         p = self._checkpoint_path
@@ -763,7 +762,7 @@ class _PersistenceMixin:
                             self._legacy_checkpoint_path):
             data = _read_checkpoint(legacy_path)
             if data is not None:
-                # A file in the project folder may come from somebody else.
+                # Without the steps that a file in the project folder names.
                 data.pop("page", None)
                 self._checkpoint_id = migrate_legacy_checkpoint(
                     self.cwd, legacy_path, data)
