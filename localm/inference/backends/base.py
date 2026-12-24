@@ -879,6 +879,9 @@ class BaseBackend(ABC):
     # model to find out for sure). GGUF is text-only; HF may be multimodal.
     can_be_multimodal: bool = False
 
+    # What a load says about the context size it was given; empty for nothing.
+    context_note: str = ""
+
     @property
     def supports_images(self) -> bool:
         """True when this backend, in its current state, can actually see

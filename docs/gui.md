@@ -149,13 +149,13 @@ Registered models are tabbed by type - **All, LLMs, Embedding, Diffusion, Encode
 
 Everything here is stored in `config.json` in the data directory; each card saves on its own. **Basic | Advanced | Custom** at the top chooses what the page shows:
 
-- **Basic:** the settings most people need. The end of each section says how many more there are in Advanced.
+- **Basic:** the settings most people need. The end of each section says how many more there are in Advanced. Seven of them are a choice in words here and numbers or several fields in Advanced: context size, graphics card, faster replies (MTP), freeing the memory when idle, switching the model, style of replies (temperature) and the longest reply. Both are the same setting. A value Basic has no words for shows as "As set in Advanced: ..." and stays until you choose another one.
 - **Advanced:** everything.
 - **Custom:** your own choice. **Edit** shows every setting and card with a tick box; **Done** leaves the ticked ones, all on one page.
 
 **Explanations** beside it chooses how much text stands under each setting: **Off** (labels only), **Short** (one line, with **More** for the full text) or **Detailed**. A new install starts with Short.
 
-The search box matches a term against every setting in every view, and a link from another page always shows the setting it leads to; what is not part of your view is marked. A setting with an unsaved change stays visible until you save it. The owner's view is saved on the server, so it is the same in every browser; any other key starts with Advanced and Detailed and keeps its choice in the browser. A new install starts in Basic, an install updated from a version without the views in Advanced.
+The search box matches a term against every setting in every view (a setting with a form in Basic shows once), and a link from another page always shows the setting it leads to; what is not part of your view is marked. A setting with an unsaved change stays visible until you save it. The owner's view is saved on the server, so it is the same in every browser; any other key starts with Advanced and Detailed and keeps its choice in the browser. A new install starts in Basic, an install updated from a version without the views in Advanced.
 
 The settings are grouped into seven sections:
 

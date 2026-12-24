@@ -263,6 +263,8 @@ export function setupPerfCard() {
     }
     touched.gl = false;
     touched.ctx = false;
+    // The settings above show the values saved here.
+    if (typeof window.refreshSettingsPage === "function") window.refreshSettingsPage();
     await reloadActiveModelAfterSave();
   };
   const reload = $("perf-reload");
