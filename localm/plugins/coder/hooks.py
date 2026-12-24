@@ -391,7 +391,7 @@ class Objections:
                     self._open.pop(key, None)
                 if objection.strip():
                     where, line = f"in {file}" if file else f"after {tool}", objection.strip().splitlines()[0][:200]
-                    said.append(neutralise(f"your check {command} reports a problem {where}: {line}"))
+                    said.append(neutralise(" ".join(f"your check {command} reports a problem {where}: {line}".split())))
                     if wrote:
                         self._open[key] = said[-1]
         return said

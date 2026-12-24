@@ -296,6 +296,10 @@ test("a status delta's args reach the localized label during a reply", async () 
 test("statusLabel keeps the server text when a status code's args are missing", async () => {
   const window = await loadGerman();
   assert.equal(window.statusLabel(BESIDE_EN, "loading_beside"), BESIDE_EN);
+  const label = window.statusLabel("en", "loading_routed", { model: "b", current: "a",
+    needs: "image input, audio input", caps: "vision,audio_input" });
+  assert.ok(label.includes(`${DE["chat.routed.cap.vision"]}, ${DE["chat.routed.cap.audio_input"]}`), label);
+  assert.doesNotMatch(label, /input/);
   assert.equal(window.statusLabel(BESIDE_EN, "loading_beside", { model: "b" }), BESIDE_EN);
   assert.equal(window.statusLabel("Loading model...", "loading_model"), "Modell wird geladen…");
 });

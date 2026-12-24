@@ -15,7 +15,7 @@ import { fitTable } from "../app/table-fit.js";
 import { refreshModels, scanMarkShown, setScanMarkSettings, showKeyGate, switchModel, toastLoadFailure, toastLoadResult } from "../app/models-sidebar.js";
 import { deleteInterrupted, findInterrupted, interruptedState, loadInterrupted, onInterruptedChange, renderInterrupted, setResumeHandler, startResume } from "../app/interrupted-pulls.js";
 import { PLAIN_RELOAD_KEYS, backendOverrideNote, caps, capsLoaded, refreshBackendInfo, refreshPerfEstimate, reloadWithToasts } from "../app/settings-perf.js";
-import { failureText, mayDo, pageText, updateText } from "../app/remedies.js";
+import { failureText, mayDo, pageText, partsText, updateText } from "../app/remedies.js";
 import { onSetupCard, setupCardUpdateLine } from "../app/setup-card.js";
 
 /* ================================================================ */
@@ -3102,8 +3102,8 @@ export async function updatePartsCheck() {
     for (const id of ["update-parts-help", "update-repair-actions"]) {
       if ($(id)) $(id).hidden = !differs;
     }
-    if (list) list.replaceChildren(...(differs ? d.problems || [] : []).map(item));
-    const notes = steps.map((s) => pageText(s.note));
+    if (list) list.replaceChildren(...(differs ? d.problems || [] : []).map((p) => item(partsText(p))));
+    const notes = steps.map((s) => partsText(s.note));
     const away = kept && t("said.runtimeCardAway", { backend: kept.backend, name: kept.build });
     if (away && !notes.some((note) => note.includes(away))) notes.push(`${away} ${t("said.runtimeCardBack")}`);
     if ($("update-parts-steps-head")) $("update-parts-steps-head").hidden = !notes.length;

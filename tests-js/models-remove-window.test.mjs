@@ -56,7 +56,7 @@ test("a file of localm's own: the window says it is deleted, without boxes", asy
   await s.win.refreshModelsPage();
   await s.open("a");
   assert.equal(s.modal.querySelector("#modal-title").textContent, "Remove 'a'?");
-  assert.deepEqual(s.said(), ["Deleted from your disk: /m/localm/own.gguf (10 B)"]);
+  assert.deepEqual(s.said(), ["Will be deleted from your disk: /m/localm/own.gguf (10 B)"]);
   assert.equal(s.boxes().length, 0);
   await s.answer(".btn-danger");
   assert.deepEqual(s.sent, [{ u: "/api/models/remove", body: { models: ["a"] } }]);
@@ -67,11 +67,11 @@ test("a shared file stays unless the first box is ticked, and the line says so",
   const s = setup({ plans: { b: THEIRS } });
   await s.win.refreshModelsPage();
   await s.open("b");
-  assert.deepEqual(s.said(), ["Only taken off the list, the file stays: /m/theirs.gguf (20 B)"]);
+  assert.deepEqual(s.said(), ["Will only be taken off the list, the file stays: /m/theirs.gguf (20 B)"]);
   const [also, always] = s.boxes();
   assert.deepEqual([also.checked, always.checked, always.disabled], [false, false, true]);
   s.tick(also, true);
-  assert.deepEqual(s.said(), ["Deleted from your disk: /m/theirs.gguf (20 B)"]);
+  assert.deepEqual(s.said(), ["Will be deleted from your disk: /m/theirs.gguf (20 B)"]);
   s.tick(always, true);
   await s.answer(".btn-danger");
   assert.deepEqual(s.sent[0].body, { models: ["b"], delete_file: true, always: true });
@@ -82,7 +82,7 @@ test("always only ticks both boxes the next time, and unticking the second ends 
   await s.win.refreshModelsPage();
   await s.open("b");
   assert.deepEqual(s.boxes().map((b) => b.checked), [true, true]);
-  assert.match(s.said()[0], /^Deleted from your disk/);
+  assert.match(s.said()[0], /^Will be deleted from your disk/);
   s.tick(s.boxes()[1], false);
   await s.answer(".btn-danger");
   assert.deepEqual(s.sent[0].body, { models: ["b"], delete_file: true, always: false });
@@ -108,9 +108,9 @@ test("several at once: one window, deleted files first, one line per file", asyn
   button.onclick({ currentTarget: button });
   await wait();
   assert.equal(s.modal.querySelector("#modal-title").textContent, "Remove 4 models?");
-  assert.deepEqual(s.said(), ["Deleted from your disk: /m/localm/own.gguf (10 B)",
-    "Only taken off the list, the file stays: /m/theirs.gguf (20 B)",
-    "Only taken off the list, there is no file: /m/x"]);
+  assert.deepEqual(s.said(), ["Will be deleted from your disk: /m/localm/own.gguf (10 B)",
+    "Will only be taken off the list, the file stays: /m/theirs.gguf (20 B)",
+    "Will only be taken off the list, as the file is missing: /m/x"]);
   await s.answer(".btn-danger");
   assert.deepEqual(s.sent[0].body, { models: ["b", "a", "a2", "gone"] });
   assert.match(s.toast(), /Removed 4 models/);

@@ -574,21 +574,22 @@ export async function applyImportedParams(result) {
   put("img-cfg", p.cfg);
   put("img-denoise", p.denoise);
   put("img-size", p.width && p.height ? `${p.width}x${p.height}` : null);
-  if (!own && (p.prompt === undefined || p.prompt === null)) skipped.push("prompt");
-  if (p.steps !== undefined && p.steps !== null && !put("img-steps", p.steps)) skipped.push("steps");
+  if (!own && (p.prompt === undefined || p.prompt === null)) skipped.push(t("images.promptLabel"));
+  if (p.steps !== undefined && p.steps !== null && !put("img-steps", p.steps)) skipped.push(t("mediaGallery.stepsLabel"));
   if (!own && p.clip_skip !== undefined && p.clip_skip !== null && !put("img-clip-skip", p.clip_skip)) {
-    skipped.push("clip skip");
+    skipped.push(t("images.clipSkipLabel"));
   }
   if (own) {
     imageGen.set(p);
   } else {
     /* A foreign tool names samplers its own way; only a name this build offers is applied. */
-    for (const [value, id, key] of [[p.sample_method || p.sampler, "img-sampler", "sampler"],
-                                    [p.scheduler, "img-scheduler", "scheduler"]]) {
+    for (const [value, id, key] of [
+      [p.sample_method || p.sampler, "img-sampler", "nativeModels.sampler"],
+      [p.scheduler, "img-scheduler", "nativeModels.scheduler"]]) {
       if (!value) continue;
       const node = $(id);
       if (node && [...node.options].some((o) => o.value === value)) node.value = value;
-      else skipped.push(key);
+      else skipped.push(t(key));
     }
   }
   if (imageBackend.active === "native") {
@@ -596,9 +597,11 @@ export async function applyImportedParams(result) {
       const name = await imageModelPicker.matchModel(p.model);
       if (name) {
         await imageModelPicker.setModels(own ? { ...(p.components || {}), model: name } : { model: name });
-        if (imageModelPicker.state.models.model !== name) skipped.push(`model ${p.model}`);
+        if (imageModelPicker.state.models.model !== name) {
+          skipped.push(t("images.import.modelNamed", { name: p.model }));
+        }
       } else {
-        skipped.push(`model ${p.model}`);
+        skipped.push(t("images.import.modelNamed", { name: p.model }));
       }
     }
     if (p.loras && p.loras.length) {
@@ -610,7 +613,7 @@ export async function applyImportedParams(result) {
       imageModelPicker.setLoras(kept);
     }
   } else {
-    if (p.model) skipped.push("model");
+    if (p.model) skipped.push(t("nativeModels.model"));
     if (p.loras && p.loras.length) skipped.push("LoRA");
   }
   revealFilledAdvanced($("view-images"));

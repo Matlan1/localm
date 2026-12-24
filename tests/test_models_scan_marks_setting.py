@@ -34,7 +34,7 @@ def test_the_marks_start_off_and_the_unsafe_flag_on_in_the_models_group():
     assert cfg.DEFAULT_CONFIG["models_show_unsafe_flag"] is True
     fields = {f.key: f for f in ss.CORE_FIELDS}
     assert fields["models_show_scan_marks"].label == "Show model scan marks"
-    assert fields["models_show_unsafe_flag"].label == "Show models flagged unsafe"
+    assert fields["models_show_unsafe_flag"].label == "Always mark unsafe files"
     assert {fields[k].group for k in ("models_show_scan_marks", "models_show_unsafe_flag")} == {"Models"}
 
 

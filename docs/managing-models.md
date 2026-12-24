@@ -88,7 +88,7 @@ localm config net_allow_model_downloads true
 
 On the page, use **Find models**. An empty search shows the most downloaded ones. **Types** and **Format** narrow the results.
 
-- For a GGUF repository, press **files**, then **pull** next to the file you want.
+- For a GGUF repository, press **files**, then **choose** next to the file you want.
 - For a Safetensors repository, press **add full repo**.
 
 Both fill in the **Add a model** card. Press **Add** there to start the download.

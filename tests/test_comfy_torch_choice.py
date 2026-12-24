@@ -246,6 +246,44 @@ def test_intels_triton_goes_with_intels_pytorch(installed, coming, gone):
     assert packages.leaving({n: {"version": v} for n, v in installed.items()}, coming) == gone
 
 
+GFX103, GFX120 = "rocm-sdk-libraries-gfx103x-all", "rocm-sdk-libraries-gfx120x-all"
+
+
+@pytest.mark.parametrize("installed,coming,gone", [
+    ({"torch": ROCM, GFX103: "7.13.0", GFX120: "7.13.0"}, {"torch": ROCM, GFX103: "7.13.0"}, [GFX120]),
+    ({"torch": ROCM, GFX120: "7.13.0"}, {"torch": ROCM, GFX120: "7.13.0"}, []),
+    ({"torch": ROCM, GFX120: "7.13.0"}, {"aiohttp": "3.0"}, [])])
+def test_the_library_of_another_amd_family_goes_with_its_pytorch(installed, coming, gone):
+    assert packages.leaving({n: {"version": v} for n, v in installed.items()}, coming) == gone
+
+
+@pytest.mark.parametrize("built,gone", [("gfx103x", [GFX120]), ("gfx120x", [GFX103]), ("", []), ("gfx117x", [])])
+def test_only_the_library_of_the_fetched_family_stays(built, gone):
+    assert uc.amd_libraries_left(["torch", "rocm-sdk-core", GFX103, GFX120], built) == gone
+
+
+@pytest.mark.parametrize("staged", [True, False])
+def test_the_fetched_pytorch_says_which_library_goes(monkeypatch, tmp_path, staged):
+    from types import SimpleNamespace
+
+    from localm import pyinstall
+    from localm.update_mechanism import packages as staging
+    for folder, names in (("venv", (GFX103, GFX120)), ("stage", ("rocm",))):
+        for name in names:
+            info = tmp_path / folder / "Lib" / "site-packages" / f"{name.replace('-', '_')}-7.13.0.dist-info"
+            info.mkdir(parents=True)
+            (info / "METADATA").write_text(f"Name: {name}\nVersion: 7.13.0\n" + (
+                "Requires-Dist: rocm-sdk-libraries-gfx103X-all==7.13.0; extra == \"libraries\"\n"
+                if name == "rocm" else ""), encoding="utf-8")
+    told = []
+    monkeypatch.setattr(pyinstall, "check_command", lambda argv, tree: None)
+    monkeypatch.setattr(staging, "stage_leaving", lambda root, update_id, names: told.append(names))
+    future = SimpleNamespace(uv="uv", tree=tmp_path, root=tmp_path, id="x", stage=tmp_path / "stage",
+                             venv=tmp_path / "venv", staged=staged, add=lambda argv: True)
+    uc.fetch_pytorch(future, [["pip", "install", "torch"]], lambda line: None)
+    assert told == ([[GFX120]] if staged else [])
+
+
 def test_the_switch_takes_intels_triton_out(tmp_path, machine, monkeypatch):
     """The real preparation of the update, with a stand-in for pip."""
     import zipfile

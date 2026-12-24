@@ -1294,7 +1294,17 @@ details[open] > summary > .step-open svg { transform: rotate(90deg); }
 .coder-job .job-addresses a:hover { text-decoration: underline; }
 .job-port-card .job-scope, .job-port-card .job-decided { margin-top: 8px; }
 .job-port-card .job-scope select { margin-left: 4px; }
-.job-port-card .title .name { font-family: var(--mono); color: var(--yellow); }
+:is(.job-port-card, .schedule-card) .title .name { font-family: var(--mono); color: var(--yellow); }
+.schedule-card .inner { overflow-wrap: anywhere; }
+.schedule-card .sched-state { margin-top: 6px; font-weight: 600; }
+.sched-task {
+  margin-top: 6px; line-height: 1.45; overflow: hidden;
+  display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical;
+}
+.schedule-card .buttons, .schedule-card .think-block, .schedule-card .sched-problem { margin: 10px 0 0; }
+.schedule-card .buttons { flex-wrap: wrap; }
+.schedule-card .buttons button { overflow-wrap: normal; }
+.schedule-card .think-block > div { line-height: 1.5; white-space: pre-wrap; }
 .confirm-card pre.diff { background: var(--code-bg); overflow: auto; font-family: var(--mono); }
 .diff .add { color: var(--green); }
 .diff .del { color: var(--red); }
@@ -1455,9 +1465,21 @@ details[open] > summary > .step-open svg { transform: rotate(90deg); }
   max-width: var(--thread-max);
   margin: 4px auto 14px;
   padding: 0 24px;
-  font-size: 13px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+  min-height: 28px;
+  font-size: 12px;
   color: var(--text-dim);
 }
+.feed-final b { max-width: calc(100% - 23px); overflow-wrap: anywhere; font-size: 13px; font-weight: 600; color: var(--text); }
+.feed-final .ic svg { display: block; width: 15px; height: 15px; }
+.feed-final [data-icon-name="check"] { color: var(--green); }
+.feed-final [data-icon-name="close"] { color: var(--red); }
+.feed-final [data-icon-name="warning"] { color: var(--yellow); }
+.feed-final button { height: 26px; padding: 0 10px; font-size: 12px; }
+@media (pointer: coarse) { .feed-final button { height: 40px; } }
 
 /* ---------------- toast + misc ---------------- */
 
