@@ -68,6 +68,8 @@ _REPEAT_MAX_S = 120
 _SPLIT_ADVICE = ("To change an existing file, use edit_file on the parts that change. "
                  "For a new long file, write the first part with write_file, then add "
                  "each next part with edit_file.")
+_SHORTER_ANSWER = ("Give a shorter answer. An answer in words stays here in the reply; only code, or a "
+                   "text the user wants as a file, goes into a file. For such a file: " + _SPLIT_ADVICE)
 
 # The look-behind keeps a long row of dots linear. See test_reading_a_long_request_stays_fast.
 _RE_CLAUSE_SPLIT = re.compile(r"[,!?:;\n]+|(?<!\.)\.+(?=\s|$)")
@@ -2289,11 +2291,11 @@ class _LoopMixin:
     def _cut_answer_turn(self, response: str, interactive: bool, st) -> tuple[bool, str]:
         """Answer a reply with no call that the length limit cut: the limit
         grows (``_raise_reply_limit``) and the model is asked to send the reply
-        again, whole; when it cannot grow, to answer shorter and put long text
-        into a file in parts. A reply cut because the context window could not
-        grow (``_cut_by_window``) leaves the limit as it is and asks for a
-        shorter answer in parts. Counts toward ``_MAX_TOOL_REPAIRS`` unless the
-        limit grew within a known window. Returns ``(False, "")``."""
+        again, whole; when it cannot grow, to answer shorter (``_SHORTER_ANSWER``).
+        A reply cut because the context window could not grow (``_cut_by_window``)
+        leaves the limit as it is and asks for a shorter answer too. Counts toward
+        ``_MAX_TOOL_REPAIRS`` unless the limit grew within a known window. Returns
+        ``(False, "")``."""
         if self._cut_by_window():
             st.cut_answer_count += 1
             self._add_assistant(response)
@@ -2307,9 +2309,7 @@ class _LoopMixin:
                     "hold it. The model was told.")
             self._add_user(
                 "[reply length] Your reply was cut off: the context window could not "
-                "grow to hold it, there is no more memory for it. Give a shorter "
-                "answer. Code or other long text goes into a file, not into the "
-                "reply. " + _SPLIT_ADVICE)
+                "grow to hold it, there is no more memory for it. " + _SHORTER_ANSWER)
             return (False, "")
         before = self._reply_limit_in_force()
         now, ceiling, measured = self._raise_reply_limit()
@@ -2341,9 +2341,7 @@ class _LoopMixin:
         why = (f" ({ceiling})" if ceiling else
                " (the limit this run was given)" if before else "")
         limit = f" One reply can be at most {before} tokens long{why}." if before else ""
-        self._add_user(
-            f"{head}{limit} Give a shorter answer. Code or other long text goes "
-            "into a file, not into the reply. " + _SPLIT_ADVICE)
+        self._add_user(f"{head}{limit} {_SHORTER_ANSWER}")
         return (False, "")
 
     def _cut_target_state(self, path: str):
