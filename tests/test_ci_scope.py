@@ -62,9 +62,11 @@ def test_a_job_is_needed_for_the_files_it_looks_at(cs, changed, expected):
         (key, system) for key, job in cs.JOBS.items() for system in job.systems} - expected - {("lint", LINUX)}
 
 
-def test_the_workflow_itself_needs_every_job(cs):
-    decisions = cs.decide([".github/workflows/ci.yml"], False, lambda wanted: {})
+@pytest.mark.parametrize("path", [".github/workflows/ci.yml", "scripts/ci_scope.py"])
+def test_the_workflow_and_this_script_need_every_job_and_end_every_green(cs, path):
+    decisions = cs.decide([path], False, lambda wanted: {})
     assert _systems(decisions, "not needed") == set()
+    assert all(job.ends_a_green(path, system) for job in cs.JOBS.values() for system in job.systems)
 
 
 def test_the_label_needs_the_gui_tests_and_the_optional_stacks_and_counts_no_earlier_green(cs):
@@ -86,7 +88,9 @@ def _green(cs, runs, changed_since, changed=(GUI,)):
     commit first; *changed_since* maps a commit to the files that differ to the head."""
     listed = {"workflow_runs": [
         {"id": f"{sha}-{i}", "head_sha": sha * 40, "head_branch": "topic", "event": "pull_request",
-         "head_repository": {"full_name": "o/r"}} for sha, found in runs.items() for i in range(len(found))]}
+         "head_repository": {"full_name": "o/r"}, "run_number": 1000 * (len(runs) - at) - i}
+        for at, (sha, found) in enumerate(runs.items()) for i in range(len(found))]}
+    listed["workflow_runs"].reverse()
     asked = []
 
     def api(path):
@@ -114,7 +118,7 @@ def test_a_green_holds_until_a_file_the_job_looks_at_changes(cs):
 
 
 @pytest.mark.parametrize("jobs", [
-    [], [{**_LINT, "conclusion": "failure"}], [{**_LINT, "conclusion": "cancelled"}], [{**_LINT, "conclusion": None}],
+    [], [{**_LINT, "conclusion": "cancelled"}], [{**_LINT, "conclusion": None}],
     [{**_LINT, "conclusion": "skipped", "steps": []}], [{**_LINT, "steps": []}], [{**_LINT, "steps": None}],
     [_job("Lint (ruff)", "Type check (basedpyright, baseline ratchet)", step_conclusion="skipped")],
     [_job("Lint", "Type check (basedpyright, baseline ratchet)")],
@@ -129,6 +133,59 @@ def test_an_older_green_holds_when_the_newer_runs_skipped_the_job(cs):
     runs = {"c": [[{**_LINT, "conclusion": "skipped", "steps": []}]], "b": [[], [_LINT]]}
     assert _green(cs, runs, {"c": [], "b": ["tests/test_a.py"]}, ["docs/a.md"])[0]["lint"] == {LINUX: "green at " + "b" * 40}
     assert _systems(_green(cs, runs, {"c": [], "b": ["localm/a.py"]}, ["docs/a.md"])[0]) == {("lint", LINUX)}
+
+
+@pytest.mark.parametrize("conclusion", ["failure", "timed_out", "startup_failure"])
+@pytest.mark.parametrize("runs,since", [
+    ({"b": [["red"], ["green"]]}, {"b": []}), ({"h": [["red"], ["green"]]}, {}),
+    ({"c": [["red"]], "b": [["green"]]}, {"c": ["docs/a.md"], "b": ["docs/a.md"]}),
+    ({"c": [["red"]], "b": [[], ["green"]], "a": [["green"]]}, {"c": [], "b": [], "a": []})])
+def test_a_later_red_of_the_same_files_outweighs_every_earlier_green(cs, runs, since, conclusion):
+    jobs = {"green": _LINT, "red": {**_LINT, "conclusion": conclusion}}
+    runs = {sha: [[jobs[j] for j in found] for found in all_] for sha, all_ in runs.items()}
+    assert _systems(_green(cs, runs, since, ["docs/a.md"])[0]) == {("lint", LINUX)}
+
+
+def test_a_green_after_a_red_counts_and_so_does_one_whose_files_are_back(cs):
+    red = {**_LINT, "conclusion": "failure"}
+    assert _systems(_green(cs, {"b": [[_LINT], [red]]}, {"b": []}, ["docs/a.md"])[0]) == set()
+    back = _green(cs, {"c": [[red]], "b": [[_LINT]]}, {"c": ["localm/a.py"], "b": []}, ["docs/a.md"])[0]
+    assert back["lint"] == {LINUX: "green at " + "b" * 40}
+
+
+def test_one_system_red_does_not_cost_the_other_its_green(cs):
+    runs = {"b": [[{**_GUI_WINDOWS, "conclusion": "failure"}, _GUI_LINUX, _LINT]]}
+    assert _systems(_green(cs, runs, {"b": []})[0]) == {("gui-tests", WINDOWS)}
+
+
+@pytest.mark.parametrize("path", [
+    "localm/a.py", "localm/plugins/gui/static/app/chat.js", ".github/basedpyright-baseline.json",
+    ".github/requirements/torch-cpu.txt", ".github/workflows/docs.yml", "pyproject.toml", "uv.lock",
+    "tests/conftest.py", "tests/_real_gguf.py"])
+def test_what_the_lint_job_reads_ends_its_green(cs, path):
+    assert cs.JOBS["lint"].ends_a_green(path, LINUX)
+
+
+def _steps(key):
+    jobs = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))["jobs"]
+    return "\n".join(str(step.get("run", "")) for step in jobs[key]["steps"])
+
+
+def test_every_test_file_a_job_names_ends_its_green(cs):
+    named = {key: re.findall(r"(?:tests|tests-js|tools)/[\w./-]+\.(?:py|mjs)", _steps(key)) for key in cs.JOBS}
+    assert len(named["lint"]) >= 3 and len(named["proxy-tests"]) == 5 and len(named["voice-stack"]) == 4
+    # The optional stacks run whatever test file needs a package; they are needed for the packages alone.
+    missed = [(key, path) for key, paths in named.items() for path in paths
+              if not cs.JOBS[key].ends_a_green(path, LINUX)]
+    assert missed == []
+
+
+def test_what_npm_test_runs_ends_the_green_of_the_gui_tests(cs):
+    script = json.loads((REPO_ROOT / "package.json").read_text(encoding="utf-8"))["scripts"]["test"]
+    folders = set(re.findall(r"([\w./-]+/)[\w*.-]*\.mjs", script))
+    assert "tools/bugreport-proxy/" in folders
+    assert all(cs.JOBS["gui-tests"].ends_a_green(f"{folder}x.test.mjs", WINDOWS) for folder in folders)
+    assert not cs.JOBS["gui-tests"].looks_at("tools/bugreport-proxy/worker.js", WINDOWS)
 
 
 def test_the_head_itself_counts_and_the_search_ends_when_every_job_is_found(cs):

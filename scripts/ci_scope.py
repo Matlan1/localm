@@ -8,8 +8,9 @@ runs on, the answer is one of
 
   run                   the job runs
   not needed            the pull request changes no file the job looks at
-  green at <commit>     the job succeeded at that commit of this pull request, and
-                        no file it looks at differs between there and the head
+  green at <commit>     the job succeeded at that commit of this pull request, no
+                        file it looks at differs between there and the head, and
+                        it did not fail in a later run
 
 A pull request with the `full-ci` label runs a job again however green it was. When
 the earlier runs cannot be read, nothing counts as green.
@@ -62,6 +63,7 @@ class Job:
     files: re.Pattern[str]
     systems: tuple[str, ...] = (LINUX,)
     linux_files: re.Pattern[str] | None = None    # files that count on Linux only
+    also: re.Pattern[str] | None = None           # files that only end an earlier green
     always: bool = False                          # needed whatever the pull request changes
     labelled: bool = False                        # needed on every pull request with the label
 
@@ -69,17 +71,21 @@ class Job:
         return bool(self.files.match(path) or (
             system == LINUX and self.linux_files and self.linux_files.match(path)))
 
+    def ends_a_green(self, path: str, system: str) -> bool:
+        return self.looks_at(path, system) or bool(self.also and self.also.match(path))
+
 
 JOBS: dict[str, Job] = {
     "gui-tests": Job(
         "GUI tests (jsdom, {os})", "GUI tests (jsdom)",
         re.compile(r"localm/plugins/gui/static/|localm/plugins/builtin/[^/]+/static/"
                    r"|localm/plugins/builtin/[^/]+/[^/]+\.(toml|json)$|localm/settings_schema\.py$"
-                   r"|tests-js/|package\.json|package-lock\.json|\.github/workflows/ci\.yml"),
-        systems=(WINDOWS, LINUX), linux_files=re.compile(r"CHANGELOG\.md$"), labelled=True),
+                   r"|tests-js/|package\.json|package-lock\.json|\.github/workflows/ci\.yml|scripts/ci_scope\.py"),
+        systems=(WINDOWS, LINUX), linux_files=re.compile(r"CHANGELOG\.md$"),
+        also=re.compile(r"tools/bugreport-proxy/"), labelled=True),
     "lint": Job(
         "Lint (ruff)", "Type check (basedpyright, baseline ratchet)",
-        re.compile(r"localm/|\.github/|pyproject\.toml|uv\.lock|tests/conftest\.py|tests/_|tests/test_appface_qt_"
+        re.compile(r"localm/|\.github/|scripts/ci_scope\.py|pyproject\.toml|uv\.lock|tests/conftest\.py|tests/_|tests/test_appface_qt_"
                    r"|tests/test_gui_ctrl_c_window\.py|tests/test_browser_lookup\.py"),
         always=True),
     "native-decode": Job(
@@ -87,22 +93,24 @@ JOBS: dict[str, Job] = {
         "A real prompt decode survives the abort callback",
         re.compile(r"localm/inference/backends/llamacpp/|localm/inference/backends/gguf\.py"
                    r"|localm/inference/backends/base\.py|tests/test_abort_callback_real_gguf\.py"
-                   r"|tests/_real_gguf\.py|pyproject\.toml|uv\.lock|\.github/workflows/ci\.yml"),
+                   r"|tests/_real_gguf\.py|pyproject\.toml|uv\.lock|\.github/workflows/ci\.yml|scripts/ci_scope\.py"),
         systems=(WINDOWS, LINUX)),
     "optional-stacks": Job(
         "optional stacks (tests that need torch, transformers, ... must run, not skip)",
         "Run every test file that gates on one of these packages",
-        re.compile(r"pyproject\.toml|uv\.lock|\.github/requirements/|\.github/workflows/ci\.yml"), labelled=True),
+        re.compile(r"pyproject\.toml|uv\.lock|\.github/requirements/|\.github/workflows/ci\.yml|scripts/ci_scope\.py"),
+        labelled=True),
     "proxy-tests": Job(
         "update proxy tests", "Proxy tests",
         re.compile(r"tools/bugreport-proxy/|tests-js/bugreport-proxy-worker\.test\.mjs|localm/bugreport/assembly\.py"
                    r"|scripts/report_issue\.(py|ps1)|report-issue\.sh|tests/fixtures/bugreport_contract/"
-                   r"|\.github/workflows/ci\.yml")),
+                   r"|\.github/workflows/ci\.yml|scripts/ci_scope\.py")),
     "voice-stack": Job(
         "voice stack (real decode, newest allowed PyAV and faster-whisper)",
         "Real decode tests (nothing may be skipped)",
         re.compile(r"localm/voice\.py|localm/inference/media\.py|localm/plugins/builtin/voice/"
-                   r"|tests/_voice_stack\.py|tests/test_voice_|pyproject\.toml|uv\.lock|\.github/workflows/ci\.yml")),
+                   r"|tests/_voice_stack\.py|tests/test_voice_|pyproject\.toml|uv\.lock|\.github/workflows/ci\.yml"
+                   r"|scripts/ci_scope\.py")),
 }
 
 
@@ -112,37 +120,50 @@ def needed(changed: list[str], full_ci: bool) -> set[tuple[str, str]]:
             if job.always or (full_ci and job.labelled) or any(job.looks_at(path, system) for path in changed)}
 
 
-def _did_its_work(job: Job, system: str, jobs: list[dict]) -> bool:
-    """Whether *jobs*, those of one run, hold *job* on *system* green with its own step run."""
-    return any(found.get("name") == job.name.replace("{os}", system) and found.get("conclusion") == "success"
-               and any(step.get("name") == job.step and step.get("conclusion") == "success"
-                       for step in found.get("steps") or [])
-               for found in jobs)
+def _outcome(job: Job, system: str, jobs: list[dict]) -> bool | None:
+    """How *job* on *system* ended in the run that *jobs* belong to: True for green
+    with its own step run, False for red, None when it did not run to an end."""
+    for found in jobs:
+        if found.get("name") != job.name.replace("{os}", system):
+            continue
+        if found.get("conclusion") not in ("success", "skipped", "cancelled", "neutral", None):
+            return False
+        if found.get("conclusion") == "success" and any(
+                step.get("name") == job.step and step.get("conclusion") == "success"
+                for step in found.get("steps") or []):
+            return True
+    return None
 
 
 def still_green(wanted: set[tuple[str, str]], event: dict, repo: str, api=tests_since._api,
                 commits=tests_since._commits, differ=tests_since.narrowed) -> dict[tuple[str, str], str]:
     """``{(job, system): commit}`` of *wanted*: the newest commit of the pull request
-    where the job was green and since which no file it looks at changed."""
+    where the job was green and since which no file it looks at changed. A job
+    that was red in a later run of the same files is left out."""
     head = event["pull_request"]["head"]["sha"]
     runs = tests_since._runs_by_commit(event, repo, api, None)
     green: dict[tuple[str, str], str] = {}
+    red: set[tuple[str, str]] = set()
     read = 0
     for sha in commits(head):
         if sha not in runs:
             continue
         since = [] if sha == head else differ(sha, head)
-        open_ = {(key, system) for key, system in wanted - set(green)
-                 if not any(JOBS[key].looks_at(path, system) for path in since)}
-        for run in runs[sha]:
+        open_ = {(key, system) for key, system in wanted - set(green) - red
+                 if not any(JOBS[key].ends_a_green(path, system) for path in since)}
+        for run in sorted(runs[sha], key=lambda run: run.get("run_number") or 0, reverse=True):
             if not open_ or read >= _RUNS:
                 break
             read += 1
             jobs = tests_since._jobs(run, repo, api)
             for key, system in sorted(open_):
-                if _did_its_work(JOBS[key], system, jobs):
-                    green[key, system] = sha
+                ended = _outcome(JOBS[key], system, jobs)
+                if ended is not None:
                     open_.discard((key, system))
+                    if ended:
+                        green[key, system] = sha
+                    else:
+                        red.add((key, system))
     return green
 
 

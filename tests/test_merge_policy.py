@@ -226,7 +226,8 @@ def test_only_a_named_commit_lifts_the_label_for_a_release(mp, tmp_path, base, c
     since.write_text(json.dumps({"base": base, "also": []}), encoding="utf-8")
     results = [a for job, res in GREEN_UNLABELLED.items() for a in ("--result", f"{job}={res}")]
     assert mp.main(["--full-ci", "false", "--mutation-modules", "[]", "--files", "VERSION",
-                    "--version", "1.2.3", "--since", str(since), *results]) == code
+                    "--version", "1.2.3", "--since", str(since), "--scope", json.dumps(SCOPE),
+                    *results]) == code
 
 
 @pytest.mark.parametrize("version, code", [
@@ -235,7 +236,7 @@ def test_only_a_named_commit_lifts_the_label_for_a_release(mp, tmp_path, base, c
 def test_only_a_beta_needs_no_label(mp, version, code):
     results = [a for job, res in GREEN_UNLABELLED.items() for a in ("--result", f"{job}={res}")]
     assert mp.main(["--full-ci", "false", "--mutation-modules", "[]", "--files", "VERSION",
-                    "--version", version, *results]) == code
+                    "--version", version, "--scope", json.dumps(SCOPE), *results]) == code
 
 
 @pytest.mark.parametrize("version, ok", [("1.2.3b1\n", True), ("1.2.3\n", False)])

@@ -132,6 +132,7 @@ CATEGORIES: dict[str, tuple[str, ...]] = {
         "scripts/run_affected_tests.py",
         "scripts/tests_since.py",
         "scripts/merge_policy.py",
+        "scripts/ci_scope.py",
         "scripts/check_coverage_floors.py",
     ),
 }
