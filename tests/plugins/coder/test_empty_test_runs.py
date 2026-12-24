@@ -183,6 +183,20 @@ CASES = [
         "Chrome 120: Executed 3 of 3 (1 FAILED) (0.1 secs)\n", "  1 test failed\n",
         "Test Suites: 1 failed, 1 passed, 2 total\nTests:       3 passed, 3 total\n",
         " Test Files  1 failed | 1 passed (2)\n", "# tests 3\n# pass  2\n# fail  1\n")],
+    *[("make", RAN, line + "5 passed in 0.12s\n") for line in (
+        "Timeout: 30\n", "Fail: 1\n", "Failed: 2\nretry\n", "FAIL\n", "# ERROR: 5\n", "Ok: 3\nuploading\nTimeout: 30\n")],
+    *[("js", RAN, line + "Tests:       5 passed, 5 total\n") for line in (
+        "Timeout: 30\n", "3 failed\nretrying\n", "3 tests failed\nretrying\n", "2 failing\n", "max fail 3\n")],
+    ("make", UNREAD, "Timeout: 30\nall good\n"), ("make", UNREAD, "3 failed\nretrying\nall good\n"),
+    *[("js", FAILED, line) for line in (
+        "  2 failed\n  5 passed (3.1s)\n", "  1 failed\n    a.spec.ts:3:1 \u203a x\n",
+        "  1 failed\n    [chromium] \u203a a.spec.ts:3:1 \u203a x\n  1 flaky\n    b.spec.ts\n  2 passed (1.2m)\n",
+        "  2 passing (8ms)\n  1 pending\n  1 failing\n", "\u2139 pass 2\n\u2139 fail 1\n")],
+    *[("make", FAILED, line) for line in (
+        "Ok:                 2\nExpected Fail:      0\nFail:               0\nTimeout:            1\n",
+        "Total tests: 3\n     Passed: 2\n     Failed: 1\n",
+        "# TOTAL: 3\n# PASS:  2\n# SKIP:  0\n# XFAIL: 0\n# FAIL:  1\n",
+        "--- FAIL: TestA (0.00s)\nFAIL\nFAIL\tx/pkg\t0.01s\nok  \ty/pkg\t0.02s\nFAIL\n")],
     *[("make", RAN, line) for line in (
         "test cases: 3 | 3 passed | 0 failed\n", "100%: Checks: 3, Failures: 0, Errors: 0\n3 tests passed\n",
         "Ok:                 2\nFail:               0\n", "# PASS:  2\n# FAIL:  0\n",

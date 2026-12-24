@@ -248,15 +248,24 @@ _RAN_SIGN = re.compile(
 _TAP_LINE = re.compile(r"^[ \t]*(?:not )?ok \d+\b.*$", re.M)
 _TAP_RAN = re.compile(r"^[ \t]*(?:not )?ok [1-9]\d*\b(?!.*#[ \t]*(?:SKIP|TODO))", re.M | re.IGNORECASE)
 _PASS_0 = re.compile(r"^\S{1,4} pass[ \t]+0[ \t]*$", re.M)
-# Result lines that count failed tests, of the tools without a reader of their own too.
+# Result lines that count failed tests and name their tool, or stand in its summary: of meson, dotnet,
+# automake, node, mocha and Playwright.
 _FAILED_LINE = re.compile(
     r"^[ \t]*(?:not ok \d+\b(?!.*#[ \t]*(?:SKIP|TODO))|\[  FAILED  \] [1-9]\d* tests?, listed below"
-    r"|(?:# (?:FAIL|XPASS|ERROR)|Fail|Failed|Unexpected Pass|Timeout): +[1-9]\d*[ \t]*$"
-    r"|[1-9]\d* (?:tests? )?failed[ \t]*$|\d+ specs?, [1-9]\d* failure|\d+ Tests [1-9]\d* Failures"
-    r"|(?:Test Suites:|Test Files|Tests:?)[ \t]+[1-9]\d* failed|\S{1,4} fail[ \t]+[1-9])"
+    r"|\d+ specs?, [1-9]\d* failure|\d+ Tests [1-9]\d* Failures"
+    r"|(?:Test Suites:|Test Files|Tests:?)[ \t]+[1-9]\d* failed)"
+    r"|^Ok: +\d+ *\n(?:[A-Z][a-zA-Z ]*: +\d+ *\n){0,5}(?:Fail|Unexpected Pass|Timeout): +[1-9]"
+    r"|^Total tests: \d+\s*\n(?: *(?:Passed|Skipped): +\d+ *\n){0,2} *Failed: +[1-9]"
+    r"|^# PASS: +\d+ *\n(?:# [A-Z]+: +\d+ *\n){0,4}# (?:FAIL|XPASS|ERROR): +[1-9]"
+    r"|^(\S{1,4}) pass[ \t]+\d+[ \t]*\n\1 fail[ \t]+[1-9]"
+    r"|^[ \t]*\d+ passing\b.*\n(?:[ \t]*\d+ pending[ \t]*\n)?[ \t]*[1-9]\d* failing\b"
+    r"|^[ \t]*[1-9]\d* failed[ \t]*\n(?: {4}\S.*\u203a |(?:(?: {4}|[ \t]*\d+ (?:flaky|skipped|interrupted|did not run)).*\n)"
+    r"{0,50}[ \t]*\d+ passed \([\d.]+(?:ms|[smh])\))"
     r"|\btest cases: +\d+ \| +(?:\d+ passed \| +)?[1-9]\d* failed|%: Checks: \d+, (?:Failures: [1-9]|Failures: 0, Errors: [1-9])"
     r"|\bFailed: +[1-9]\d*, Passed:|\bExecuted \d+ of \d+ \([1-9]\d* FAILED\)"
     r"|tests passed, [1-9]\d* tests failed out of", re.M)
+# Lines about a failure that any program may print: they count only without a total line of passed tests.
+_LOOSE_LINE = re.compile(r"^[ \t]*(?:[1-9]\d* (?:tests? failed|failing)|\S{1,4} fail[ \t]+[1-9]\d*|FAIL)[ \t]*$", re.M)
 # Total lines that count no test at all.
 _ZERO_LINE = re.compile(
     r"^(?:\[=+\] 0 tests from 0 test|=* ?no tests ran in |0 Tests 0 Failures|# tests[ \t]+0[ \t]*$"
@@ -275,14 +284,16 @@ def _by_any_tool(text: str) -> tuple[str, str]:
     """What the output of a program that starts other test tools says, by the
     readers of all of them. ``unsure`` when a tool says that it ran nothing and
     no other shows a test that ran."""
-    from .testcalls import RED, verdict
+    from .testcalls import PASSED, RED, verdict
     others = _TAP_LINE.sub("", text)
     found = [reader(others) for name, reader in _READERS.items()
              if name not in ("js", "make") and (name != "dotnet" or "dotnet test" in text)]
-    if any(state == FAILED for state, _ in found) or _FAILED_LINE.search(text) or verdict(
-            _LOG_LINE.sub("", text)) == RED:
+    said = verdict(_LOOSE_LINE.sub("", _LOG_LINE.sub("", text)))
+    ran = any(state == RAN for state, _ in found)
+    if any(state == FAILED for state, _ in found) or _FAILED_LINE.search(text) or said == RED or (
+            _LOOSE_LINE.search(text) and said != PASSED and not ran):
         return FAILED, _ALLOWED
-    if any(state == RAN for state, _ in found) or _RAN_SIGN.search(text) or (
+    if ran or _RAN_SIGN.search(text) or (
             _TAP_RAN.search(text) and not _PASS_0.search(text)):
         return RAN, ""
     if _JS_NONE.search(text) or _ZERO_LINE.search(text) or any(state == NONE for state, _ in found):
