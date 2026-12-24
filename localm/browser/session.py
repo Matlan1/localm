@@ -827,7 +827,10 @@ class BrowserSession:
         changed: dict = {}
         for _ in range(_MAX_REDIRECTS):
             try:
-                response = await route.fetch(url=current, max_redirects=0, **changed)
+                if changed and self._ctx is not None:
+                    response = await self._ctx.request.fetch(current, max_redirects=0, **changed)
+                else:
+                    response = await route.fetch(url=current, max_redirects=0)
             except Exception as exc:                 # noqa: BLE001
                 _log(logging.DEBUG, "browser %s fetch failed for %s: %s",
                      self.session_id, current, exc, urls=(current, url))
@@ -849,7 +852,7 @@ class BrowserSession:
             if len(self.state.requests) < _LOG_CAP:
                 self.state.requests.append(target)
             if self._becomes_get(response.status, changed.get("method", request.method)):
-                changed = {"method": "GET", "post_data": b"", "headers": {
+                changed = {"method": "GET", "headers": {
                     k: v for k, v in request.headers.items() if not k.startswith("content-")}}
             current = target
         self._refuse(current, "too many redirects")
@@ -859,7 +862,7 @@ class BrowserSession:
     def _becomes_get(status: int, method: str) -> bool:
         """Whether a browser follows a redirect of *status* after *method* with a GET
         without a body. 307 and 308 keep both."""
-        return (status == 303 and method != "HEAD"
+        return (status == 303 and method not in ("GET", "HEAD")
                 or status in (301, 302) and method == "POST")
 
     @staticmethod

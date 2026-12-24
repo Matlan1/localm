@@ -82,6 +82,19 @@ def _policy_url(url: str, scheme: str) -> str:
     return mapped + url[len(scheme):] if mapped else url
 
 
+#: A last label that makes a browser read the whole host as an IPv4 address.
+_NUMBER_LABEL_RE = re.compile(r"\d+|0x[0-9a-f]*")
+
+
+def _reads_differently(host: str) -> bool:
+    """Whether a browser may take *host* for another one than netpolicy does: it decodes
+    ``%31`` to ``1``, and it reads a host that ends in a number as an IPv4 address, in
+    spellings ``netpolicy._literal_ipv4`` does not know."""
+    return "%" in host or (":" not in host
+                           and _NUMBER_LABEL_RE.fullmatch(host.rpartition(".")[2]) is not None
+                           and netpolicy._literal_ipv4(host) is None)
+
+
 def decide(url: str, *, extra_deny: Iterable[str] = (),
            extra_allow: Iterable[str] = ()) -> Optional[str]:
     """Return None to allow *url*, or a string reason to refuse it.
@@ -105,6 +118,9 @@ def decide(url: str, *, extra_deny: Iterable[str] = (),
     try:
         netpolicy.check_url(url)
         host = netpolicy.check_url_shape(url)
+        if _reads_differently(host):
+            return (f"'{host}' is an unusual way to write an address. LocaLM cannot tell "
+                    "where it leads, so it is not opened.")
         for pattern in netpolicy._domain_list(list(extra_deny)):
             if netpolicy._host_matches(host, pattern):
                 return f"'{host}' is on the browser deny list"

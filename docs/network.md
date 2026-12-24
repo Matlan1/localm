@@ -238,8 +238,8 @@ With this plugin the coding agent can control a real browser: open pages, click,
 
 - Every request of a page is checked against this policy, pictures, scripts and redirects included. Refused ones are shown with the
   reason.
-- LocaLM looks each name up itself and gives the browser only addresses it has checked. A site that changes its address in between
-  is refused.
+- LocaLM looks each name up itself and gives the browser only addresses it has checked. A site that changes
+  to an address inside your network in between is refused.
 - WebSocket connections are refused.
 - In `ask` mode, opening a page, clicking and filling in ask first. Reading does not.
 - It starts with an empty profile, so it is not signed in anywhere. **Browser to drive** (`browser_engine`) can use a Chrome, Chromium,

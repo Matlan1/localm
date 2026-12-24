@@ -99,6 +99,9 @@ _PAGES = {
 #: Worker test files by path, as (content type, text); set by the worker tests.
 _WORKER_FILES: dict = {}
 
+#: Redirect targets by path, set by a test.
+_REDIRECTS: dict = {}
+
 #: Seconds the origin takes to answer /slow.png.
 _SLOW_SECONDS = 8
 
@@ -121,6 +124,8 @@ class _Recorder(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):                                # noqa: N802
         type(self).seen.append(self.path)
+        if self.headers.get("Content-Type") or self.headers.get("Content-Length"):
+            type(self).seen.append("a GET with a body's headers")
         port = self.server.server_address[1]
         # Redirect fixtures. Without a 3xx in the fixture's value space, no test
         # here can express a redirect bypass at all.
@@ -129,6 +134,7 @@ class _Recorder(http.server.BaseHTTPRequestHandler):
             "/chain-1":      "http://localhost:%d/chain-2" % port,
             "/chain-2":      "http://127.0.0.1:%d/TARGET" % port,
             "/redir-ok":     "http://localhost:%d/index.html" % port,
+            **_REDIRECTS,
         }
         if self.path in hops:
             self.send_response(302)
@@ -930,6 +936,21 @@ def test_an_address_that_changes_after_the_check_is_refused_with_its_reason(
     assert _Recorder.seen == []
 
 
+@pytest.mark.parametrize("host", ["127.0.0.1", "%31%32%37.0.0.1", "127.0.0.1%2e", "0x7f.0x.0x.1"])
+def test_a_redirect_to_this_computer_is_refused_however_it_is_written(
+        browser, origin, monkeypatch, host):
+    """The first page has a public name; only its connection leads to the test's server."""
+    from localm.browser import netgate
+    port, real = origin.server_address[1], netgate.addresses
+    monkeypatch.setattr(netgate, "addresses", lambda name, **kw: (
+        ("http://site.test/", ["127.0.0.1"], None) if name == "site.test" else real(name, **kw)))
+    monkeypatch.setitem(_REDIRECTS, "/to-this-computer", f"http://{host}:{port}/index.html")
+    _set(net_mode="allow")
+    res = browser().navigate(f"http://site.test:{port}/to-this-computer")
+    assert res["ok"] is False and res["refused"], res
+    assert _Recorder.seen == ["/to-this-computer"]
+
+
 def test_a_form_is_sent_once_and_the_next_page_is_fetched(browser, origin):
     port = origin.server_address[1]
     _set(net_mode="allow", net_allow_private=True)
@@ -938,3 +959,4 @@ def test_a_form_is_sent_once_and_the_next_page_is_fetched(browser, origin):
     b.click("#b")
     assert _wait_for("/home-after-login"), _Recorder.seen
     assert [p for p in _Recorder.seen if p.startswith("POST")] == ["POST /login"]
+    assert "a GET with a body's headers" not in _Recorder.seen

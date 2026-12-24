@@ -72,6 +72,22 @@ def test_a_host_nobody_knows_has_no_address_and_no_reason(cfg_home, names):
     assert netgate.addresses("nowhere.test") == ("http://nowhere.test/", [], None)
 
 
+@pytest.mark.parametrize("private", [False, True])
+@pytest.mark.parametrize("host", ["%31%32%37.0.0.1", "127.0.0.1%2e", "0x7f.0x.0x.1", "0x",
+                                  "%31%36%39.254.169.254", "l%6fcalhost", "site.0x", "127.0.0.08"])
+def test_an_address_only_the_browser_would_recognise_is_refused(cfg_home, host, private):
+    import localm.config as cfg
+    cfg.save_config({**cfg.load_config(), "net_allow_private": private})
+    assert "unusual way to write an address" in netgate.decide(f"http://{host}:81/")
+
+
+@pytest.mark.parametrize("host", ["93.184.215.14", "1572394766", "[2606:2800:21f:cb07::1]",
+                                  "[::ffff:93.184.215.14]", "site1.test", "a.1a.test"])
+def test_ordinary_addresses_and_names_stay_allowed(cfg_home, names, host):
+    names["site1.test"] = names["a.1a.test"] = [[_PUBLIC]]
+    assert netgate.decide(f"http://{host}/") is None
+
+
 def test_the_browsers_own_lists_count(cfg_home, names):
     names["site.test"] = [[_PUBLIC]]
     assert "deny list" in netgate.addresses("site.test", extra_deny=["site.test"])[2]
@@ -242,7 +258,7 @@ class _Route:
 @pytest.mark.parametrize("status, method, follows_with", [
     (302, "POST", "GET"), (301, "POST", "GET"), (303, "POST", "GET"), (303, "PUT", "GET"),
     (307, "POST", None), (308, "POST", None), (302, "GET", None), (302, "PUT", None),
-    (303, "HEAD", None),
+    (303, "HEAD", None), (303, "GET", None),
 ])
 def test_a_redirect_is_followed_as_a_browser_follows_it(monkeypatch, status, method,
                                                         follows_with):
@@ -251,6 +267,12 @@ def test_a_redirect_is_followed_as_a_browser_follows_it(monkeypatch, status, met
     monkeypatch.setattr(netgate, "decide_async", allowed)
     sess = bsession.BrowserSession("t-redirect")
     route = _Route((status, "/home"), (302, "/end"), (200, None))
+    plain: list = []
+
+    async def without_the_form(url, **kw):
+        plain.append((url, kw["method"], kw["headers"]))
+        return await route.fetch(**kw)
+    sess._ctx = SimpleNamespace(request=SimpleNamespace(fetch=without_the_form))
     request = SimpleNamespace(url="http://site.test/login", method=method, headers={
         "accept": "text/html", "content-type": "application/x-www-form-urlencoded"})
     asyncio.run(sess._route(route, request))
@@ -258,7 +280,5 @@ def test_a_redirect_is_followed_as_a_browser_follows_it(monkeypatch, status, met
     first, second, third = route.fetched
     assert "method" not in first
     assert second.get("method") == follows_with
-    if follows_with:
-        assert second["post_data"] == third["post_data"] == b""
-        assert second["headers"] == third["headers"] == {"accept": "text/html"}
-        assert third["method"] == "GET"
+    assert plain == ([(f"http://site.test/{page}", "GET", {"accept": "text/html"})
+                      for page in ("home", "end")] if follows_with else [])
