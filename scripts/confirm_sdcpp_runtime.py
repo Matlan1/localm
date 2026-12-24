@@ -29,7 +29,7 @@ WHAT IT CHECKS (each recorded in the receipt with status PASS / FAIL / SKIP and 
                    own verify_abi passes for the candidate commit
   device_<b>       the runtime registers a compute device for that backend (any
                    device for cpu, a non-CPU device for a GPU backend)
-  generate_<b>     (a GPU backend; cpu only when it is the only one run) one
+  generate_<b>     (cpu only on a machine without a graphics card) one
                    small image is generated through localm's native image
                    backend (SD-Turbo, 256x256, the product's own step count) and is
                    checked for size, contrast and saturation
@@ -698,7 +698,7 @@ def receipt_candidate(cand: dict) -> dict:
 #  Hardware and backends                                                       #
 # --------------------------------------------------------------------------- #
 
-_NO_CPU_PICTURE = "no picture is made on the processor when a GPU backend is run too"
+_NO_CPU_PICTURE = "no picture is made on the processor of a machine with a graphics card"
 
 
 def choose_backends(available: list, gpu_state: str, recommended: str) -> list:
@@ -1242,7 +1242,7 @@ def confirm(tag: str | None, current: bool, workdir: Path, *, keep: bool = False
         runner = child_runner or run_child
         for backend in run_backends:
             print(f"=== {backend} @ {cand['tag']} ===", flush=True)
-            pictures = backend != "cpu" or run_backends == ["cpu"]
+            pictures = backend != "cpu" or det.gpu_state != "found"
             spec = {"backend": backend, "tag": cand["tag"], "commit": cand["commit"],
                     "override": override, "home": env["LOCALM_HOME"],
                     "model": model["path"] if model and pictures else None,
