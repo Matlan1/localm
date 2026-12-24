@@ -254,3 +254,106 @@ def test_the_terminal_asks(proj, monkeypatch, capsys, mode, answer, left):
     assert ("this window alone does not start it" in said) is (answer == "y")
     assert len(asked) == 2 and not agent.schedules.to_ask
     assert [(j.enabled, j.waiting) for j in JobStore().list()] == ([] if left is None else [left])
+
+
+@pytest.mark.parametrize("mode", [SessionMode.LOG, SessionMode.PRIVACY])
+def test_other_rights_take_the_place_of_a_waiting_job(proj, mode):
+    agent = _agent(proj, Schedules(), mode=mode)
+    _ask(agent)
+    _ask(agent, programs=True)
+    first, second = agent.schedules.to_ask
+    assert agent.schedules.get(first.id) is None
+    assert agent.schedules.get(second.id)["programs"] is True
+    agent.schedules.turn(second.id, True)
+    assert _ask(agent).ok
+    assert [j.allow_shell for j in JobStore().list() if j.enabled] == [True], "one turned on stays"
+
+
+def test_two_private_sessions_save_one_job(proj):
+    sessions = [_agent(proj, Schedules(), mode=SessionMode.PRIVACY).schedules for _ in range(2)]
+    ids = []
+    for schedules in sessions:
+        _ask(_agent(proj, schedules, mode=SessionMode.PRIVACY))
+        ids.append(schedules.to_ask[0].id)
+    sessions[0].turn(ids[0], True)
+    with pytest.raises(Refused, match="on the Jobs page already"):
+        sessions[1].turn(ids[1], True)
+    assert len(JobStore().list()) == 1 and sessions[1].unsaved()
+
+
+def test_the_users_own_click_has_no_limit(proj):
+    schedules = Schedules()
+    _ask(_agent(proj, schedules))
+    for i in range(IN_ALL):
+        JobStore().add(Job(name="n", prompt=f"old {i}", by_coder=True))
+    assert schedules.turn(schedules.to_ask[0].id, True)["on"]
+
+
+@pytest.mark.parametrize("answer", ["y", "", "r"])
+def test_the_terminal_says_that_a_job_is_gone(proj, monkeypatch, capsys, answer):
+    agent = _agent(proj, Schedules())
+    _ask(agent)
+
+    def read(prompt):
+        for job in JobStore().list():
+            JobStore().remove(job.id)
+        return answer
+    monkeypatch.setattr(job_prompt, "_read", read)
+    job_prompt.ask_schedules(agent)
+    said = capsys.readouterr().out
+    assert "This job was removed." in said and "First run" not in said and "enable" not in said
+
+
+def test_a_review_that_costs_money_is_said(proj, monkeypatch):
+    import localm.config as cfg
+    monkeypatch.setattr("localm.plugins.builtin.jobs.runner.reviewer_key_source",
+                        lambda job, changes=None: "own" if job.allow_shell else None)
+    cfg.update_config(lambda c: c.update(coder_review=True, coder_reviewer="anthropic", coder_mode="full"))
+    paid = {}
+    for mode in (SessionMode.LOG, SessionMode.PRIVACY):
+        for programs in (True, False):
+            schedules = Schedules()
+            _ask(_agent(proj, schedules, mode=mode), programs=programs, task=f"{mode} {programs}")
+            paid[mode.value, programs] = schedules.get(schedules.to_ask[0].id)["paid"]
+    assert paid == {("log", True): "Anthropic", ("log", False): None,
+                    ("privacy", True): None, ("privacy", False): None}
+
+
+@pytest.mark.parametrize("line", ["set it up", "/resume"])
+def test_the_prompt_asks_after_a_turn_and_after_a_command(proj, monkeypatch, line):
+    from localm.plugins.coder.cli import repl
+    agent = _agent(proj, Schedules())
+    lines = iter([line, "exit"])
+    asked = []
+    monkeypatch.setattr(repl, "_setup_readline", lambda agent: None)
+    monkeypatch.setattr(repl, "_read_input", lambda: (next(lines), []))
+    monkeypatch.setattr(repl, "_handle_command", lambda text, agent: _ask(agent) and False)
+    monkeypatch.setattr(agent, "chat", lambda text: _ask(agent))
+    monkeypatch.setattr(job_prompt, "_read", lambda prompt: asked.append(prompt) or "")
+    repl._repl(agent)
+    assert len(asked) == 1 and "Turn it on?" in asked[0]
+
+
+@pytest.mark.parametrize("extra, answers, offered", [
+    ([], True, True), ([], False, False), (["do it"], True, False),
+    (["--patch-mode", "-"], True, False), (["--dry-run"], True, False),
+])
+def test_a_terminal_session_offers_it_when_somebody_answers(proj, monkeypatch, extra, answers, offered):
+    from click.testing import CliRunner
+
+    from localm.plugins.coder.cli import _main
+    built = []
+
+    class Built(Exception):
+        pass
+
+    def build(backend, work_dir, **kwargs):
+        built.append(_agent(proj, kwargs["schedules"], dry_run=kwargs["dry_run"]))
+        raise Built
+    monkeypatch.setattr(_main, "build_agent", build)
+    monkeypatch.setattr(_main, "_make_backend", lambda *a, **k: _StubBackend(), raising=False)
+    monkeypatch.setattr(job_prompt, "can_ask", lambda **_kw: answers)
+    result = CliRunner().invoke(_main.main, ["-m", "stub-model", "--url", "http://127.0.0.1:9/v1",
+                                             "--cwd", str(proj), *extra])
+    assert isinstance(result.exception, Built), (result.output, result.exception)
+    assert ("schedule_job" not in built[0].disabled_tools) is offered

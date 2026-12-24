@@ -128,6 +128,16 @@ def test_a_run_records_no_more_than_the_session_did(tmp_path, today, session, ru
     assert runner.coder_mode(_job(session_mode=session), tmp_path) == run
 
 
+def test_a_private_job_runs_privately(tmp_path, monkeypatch):
+    from tests.test_jobs_project_privacy_pin import _capture_agent
+    cfg.update_config(lambda c: c.update(mode="full", coder_mode="full"))
+    run, captured = _capture_agent(monkeypatch)
+    job = _job(session_mode="privacy")
+    job.cwd = str(tmp_path)
+    assert run.run_job(job, engine=None)["status"] == "ok"
+    assert captured["mode"] == SessionMode.PRIVACY
+
+
 def test_add_checks_under_the_lock_and_saves_nothing_on_a_refusal():
     store = JobStore()
     first = store.add(_job())

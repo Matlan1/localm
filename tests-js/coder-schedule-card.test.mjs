@@ -28,7 +28,7 @@ async function cardFor(answer) {
     return { ok: status < 300, status, statusText: "status " + status, json: async () => got };
   };
   const card = window.buildScheduleCard({ info: { id: "sid1" } },
-    { type: "coder_schedule", job_id: "j1", name: "Morning tests" });
+    { type: "coder_schedule", job_id: "j1", name: "Morning tests", when: JOB.when });
   window.document.body.appendChild(card);
   await settle();
   return { window, card, calls };
@@ -127,8 +127,24 @@ test("a card that cannot be read keeps its name and offers nothing", async () =>
   const { card } = await cardFor(() => ({ status: 409, detail: "The Jobs plugin is switched off." }));
   assert.equal(seen(card, ".title"), "New scheduled job: Morning tests");
   assert.equal(seen(card, ".sched-problem"), "The job could not be read: The Jobs plugin is switched off.");
+  assert.match(seen(card, ".sched-what"), /^Every day at/);
   assert.deepEqual(buttons(card), []);
   assert.ok(card.querySelector("details").hidden);
+});
+
+test("a card that could be read once loses its buttons while it cannot, and gets them back", async () => {
+  let answer = JOB;
+  const { window, card } = await cardFor(() => answer);
+  answer = { status: 409, detail: "off" };
+  window.dispatchEvent(new window.Event("focus"));
+  await settle();
+  assert.deepEqual(buttons(card), []);
+  assert.equal(card.querySelector("details").hidden, false);
+  answer = JOB;
+  window.dispatchEvent(new window.Event("focus"));
+  await settle();
+  assert.deepEqual(buttons(card), ["on", "remove"]);
+  assert.ok(card.querySelector(".sched-problem").hidden);
 });
 
 test("the card follows a change made elsewhere when the window gets the focus", async () => {
@@ -151,6 +167,46 @@ test("name, task and folder stay text", async () => {
   const { card } = await cardFor(() => ({ ...JOB, name: evil, task: evil, folder: evil, scope: evil }));
   assert.equal(card.querySelector("img"), null);
   assert.equal(seen(card, ".name"), evil);
+});
+
+test("a feed that is read again draws its cards again", async () => {
+  const { window } = loadApp({ fetchImpl: async (url, opts = {}) => (/\/events/.test(String(url))
+    ? { ok: true, status: 200, body: { getReader: () => ({ read: () => new Promise(() => {}), cancel() {} }) }, opts }
+    : { ok: true, status: 200, statusText: "", json: async () => JOB, text: async () => "" }) });
+  for (const id of ["a", "b", "c", "d"]) {
+    window.__info = { id, cwd: "Z:/" + id, busy: false };
+    window.registerSession(window.__info, { replay: false });
+  }
+  window.activateSession("a");
+  await settle();
+  const s = window.eval("coder").sessions.get("a");
+  const event = { type: "coder_schedule", job_id: "j1", name: "n", when: JOB.when };
+  window.handleCoderEvent(s, event);
+  assert.equal(s.feedEl.querySelectorAll(".schedule-card").length, 1);
+  window.activateSession("d");
+  await settle();
+  window.activateSession("a");
+  await settle();
+  window.handleCoderEvent(s, event);
+  await settle();
+  assert.equal(s.feedEl.querySelectorAll(".schedule-card").length, 1);
+});
+
+test("a new card has the earlier ones read again", async () => {
+  const { window } = loadApp();
+  let gone = false;
+  window.fetch = async (url) => ({ ok: true, status: 200,
+    json: async () => (gone && String(url).endsWith("/j1") ? { gone: true } : JOB) });
+  const s = { info: { id: "sid1" }, feedEl: window.document.createElement("div"), confirmCards: new Map(), log: [] };
+  window.document.body.appendChild(s.feedEl);
+  window.handleCoderEvent(s, { type: "coder_schedule", job_id: "j1", name: "n" });
+  await settle();
+  gone = true;
+  window.handleCoderEvent(s, { type: "coder_schedule", job_id: "j2", name: "n" });
+  await settle();
+  const [first, second] = s.feedEl.querySelectorAll(".schedule-card");
+  assert.equal(seen(first, ".sched-state"), "This job was removed.");
+  assert.deepEqual(buttons(second), ["on", "remove"]);
 });
 
 test("one event more for the same job makes no second card", async () => {

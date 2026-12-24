@@ -100,3 +100,22 @@ def test_a_job_that_cannot_be_saved_is_told(app, tmp_path, monkeypatch):  # noqa
         r = client.post(url, headers=OWNER, json={"on": True})
         assert (r.status_code, r.json()["detail"]) == (500, "disk full")
         assert session.holds_job_card() and not client.get(url, headers=OWNER).json()["on"]
+
+
+@pytest.mark.parametrize("scopes, body, offered", [
+    (None, {}, True), (["admin"], {}, True), (["coder:full", "jobs"], {}, True),
+    (["coder:full"], {}, False), (["coder", "jobs"], {}, False),
+    (None, {"dry_run": True}, False), (None, {"patch_mode": True}, False),
+])
+def test_which_page_session_gets_the_tool(app, tmp_path, scopes, body, offered):  # noqa: F811
+    from localm.auth import _hash_key
+    headers = OWNER if scopes is None else _key(scopes, privileged=True)
+    with TestClient(app) as client:
+        r = client.post("/api/coder/sessions", headers=headers, json={"cwd": str(tmp_path), **body})
+        assert r.status_code == 200, r.text
+        session = app.state.coder_sessions.get(r.json()["id"])
+        assert ("schedule_job" not in session.agent.disabled_tools) is offered
+        if offered:
+            key = None if scopes is None else _hash_key(headers["Authorization"].split()[1])
+            assert session.agent.schedules.owner == key
+        client.delete(f"/api/coder/sessions/{session.id}", headers=headers)
