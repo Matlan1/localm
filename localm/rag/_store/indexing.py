@@ -524,8 +524,6 @@ class _CollectionIndexing(_CollectionLeftOut):
             if tried is not None:
                 self._report_tried(tried, key, f.name, not_indexed, failed,
                                    lambda line, i=index: _finished(i, line))
-                if "reason" in tried and known is None:
-                    self._note_chosen(keys, f, tried["reason"])
                 continue
             def extract(choice, data, f=f, index=index):
                 say(f"[{index}/{len(files)}] reading {f.name}...")
@@ -544,8 +542,8 @@ class _CollectionIndexing(_CollectionLeftOut):
                 if isinstance(outcome, NoTextToIndex):
                     not_indexed.append({"path": key, "reason": outcome.reason})
                     _finished(index, f"skip {f.name}: {outcome.reason}")
-                    if known is None:
-                        self._note_chosen(keys, f, outcome.reason)
+                    if owner and known is None and (keys.is_key_document(key) or is_key_file(f)):
+                        self._meta.setdefault(_CHOSEN_KEYS, {})[key] = outcome.reason
                 else:
                     failed.append({"path": key, "error": str(outcome)})
                     _finished(index, f"failed {f.name}: {outcome}")
@@ -603,12 +601,6 @@ class _CollectionIndexing(_CollectionLeftOut):
                 "failed": failed, "not_indexed": not_indexed, "truncated": truncated,
                 "not_found": not_found, "chunks": len(self._chunks),
                 "key_files_kept_for_owner": kept_for_owner, **told}
-
-    def _note_chosen(self, keys: KeyRun, f: Path, reason: str) -> None:
-        """Record that the owner chose *f*, when it is a key file, though it holds no
-        text (*reason*)."""
-        if keys.owner and (keys.is_key_document(str(f)) or is_key_file(f)):
-            self._meta.setdefault(_CHOSEN_KEYS, {})[str(f)] = reason
 
     def _tried_before(self, key: str, size: int, digest: str) -> Optional[dict]:
         """The recorded outcome of an earlier reading of document *key* when it

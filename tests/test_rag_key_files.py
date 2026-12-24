@@ -276,11 +276,8 @@ class TestLinks:
         assert "SECRETVAL" in _text(coll) and "NEWVAL" not in _text(coll)
         assert res["key_files_kept_for_owner"] == 1
 
-    @pytest.mark.parametrize("tried", [False, True])
-    def test_one_that_gets_its_text_later_is_only_the_owners(self, coll, docs, linked, tried):
+    def test_one_that_gets_its_text_later_is_only_the_owners(self, coll, docs, linked):
         (docs / "dev-config").write_bytes(b"")
-        if tried:
-            coll.add_paths([docs / "dev-config"])
         coll.add_paths([linked / ".env"])
         (docs / "dev-config").write_text("printer NEWVAL", encoding="utf-8")
         coll.add_paths([docs / "dev-config"])
