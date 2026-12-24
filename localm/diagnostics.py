@@ -1074,7 +1074,8 @@ def check_model_integrity(on_progress: Optional[Callable] = None, again: str = "
             text = f"the integrity scan found {_count(count, 'thing') + ' to check' if medium else _count(count, 'problem')}: "
             line = Finding(WARN if medium else FAIL, f"model {label}: {text}{first}", hints=(f"details and what to do: localm scan {names[0]}; keep it as it "
                      f"is: localm scan {names[0]} --keep-anyway",),
-                page=_page("check" if medium else "problem", model, text + (found or [""])[0],
+                page=_page("check" if medium else "problem", model, text + (found or [""])[0]
+                           + ("; not everything could be checked" if rec.get("incomplete") else ""),
                            whole if len(whole) > 1 else []))
             (warned if medium else failed).append(line)
         elif verdict == "incomplete":

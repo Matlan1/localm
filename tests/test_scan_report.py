@@ -680,6 +680,7 @@ def test_a_finding_stays_when_the_file_cannot_be_read_again(tmp_path, monkeypatc
         path=str(p), incomplete=["bad.gguf: the file could not be read (PermissionError)"]))
     line = diagnostics.check_model_integrity(again="bad").findings[0]
     assert line.status == "fail" and line.text.endswith(found["findings"][0]["message"])
+    assert line.page["text"].endswith("; not everything could be checked")
     assert [b["text"] for b in line.page["box"]] == [
         found["findings"][0]["message"], "not checked: the file could not be read (PermissionError)"]
     now = load_registry()["bad"]
