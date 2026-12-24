@@ -310,10 +310,13 @@ class TestLook:
         coll.look()
         assert _left(coll) == listed and coll.left_out()["at"] == at
 
-    def test_what_a_look_showed_is_not_new_any_more(self, coll, docs):
+    @pytest.mark.parametrize("met_by_another_key", [False, True])
+    def test_what_a_look_showed_is_not_new_any_more(self, coll, docs, other, met_by_another_key):
         coll.add_paths([docs])
         (docs / "later.pem").write_text(FAKE, encoding="utf-8")
         _zip(docs / "b.zip", "a.md", "id_rsa")
+        if met_by_another_key:
+            coll.resync(policy=other)
         coll.look()
         assert coll.resync()["new_left_out_keys"] is False
 
@@ -347,6 +350,9 @@ class TestLook:
         coll.resync(prune_missing=True)
         assert str(z) not in coll._closed_sources() and "b.zip" not in _left(coll)
         assert "b.zip" in _names(coll) if then == "changed" else "b.zip" not in _names(coll)
+        _zip(z, "a.md", "id_rsa")
+        coll.resync()
+        assert _left(coll)["b.zip"] == ["id_rsa"] and f"{FAKE}id_rsa" not in _text(coll)
 
     def test_a_collection_deleted_meanwhile_stays_deleted(self, coll, docs, monkeypatch):
         import shutil
