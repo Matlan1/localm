@@ -42,6 +42,16 @@ def main() -> None:
     """Manage scheduled recurring jobs (run a chat/coder prompt on a schedule)."""
 
 
+def _stop_the_coder(by_its_tool: bool = False) -> None:
+    """Refuse a change of the jobs that the coder started without the user being
+    asked (``coder_started.stop_unasked_change``). *by_its_tool* True: the refusal
+    names the coder's own tool instead of the plain command."""
+    from localm.coder_started import stop_unasked_change
+    ends = {"instead": "Use schedule_job if you have it, otherwise tell the user what to "
+                       "schedule."} if by_its_tool else {}
+    stop_unasked_change("LocaLM's scheduled jobs", **ends)
+
+
 def _store():
     from localm.plugins.builtin.jobs.store import JobStore
     return JobStore()
@@ -101,6 +111,7 @@ def _fmt_ts(ts) -> str:
 def job_add(name, prompt, cron, every, coder, memory, rag, collection, cwd,
             scope, allow_shell, model, disabled):
     """Add a new scheduled job."""
+    _stop_the_coder(by_its_tool=True)
     from localm.plugins.builtin.jobs.store import Job, cwd_unc_error
 
     # The THIRD write path into `model`, after POST and PUT /api/jobs. Checking
@@ -174,7 +185,7 @@ def job_list():
         return
     for j in jobs:
         sched = _fmt_schedule(j.schedule_kind, j.schedule)
-        state = "enabled" if j.enabled else "disabled"
+        state = "enabled" if j.enabled else "waits for you" if j.waiting else "disabled"
         last = j.last_status or "never run"
         running = "  running" if claim_is_live(j.claim) else ""
         click.echo(f"  {j.id}  {j.name}  [{j.task_kind}, {sched}, {state}]  "
@@ -200,7 +211,10 @@ def job_show(job_id):
 
     click.echo(f"Job {d['id']}  ({d['name']})")
     click.echo(f"  kind:        {d['task_kind']}")
-    click.echo(f"  state:       {'enabled' if d['enabled'] else 'disabled'}")
+    state = "enabled" if d["enabled"] else "waits for you" if d["waiting"] else "disabled"
+    click.echo(f"  state:       {state}")
+    if d["by_coder"]:
+        click.echo("  set up by:   the coder")
     click.echo(f"  schedule:    {_fmt_schedule(d['schedule_kind'], d['schedule'])}")
     click.echo(f"  model:       {d['model'] or '(default)'}")
     # Printed unconditionally rather than only for task_kind == 'coder'/'rag':
@@ -463,6 +477,7 @@ def job_run(job_id):
     """
     from localm.plugins.builtin.jobs.runner import run_job
 
+    _stop_the_coder(by_its_tool=True)
     store = _store()
     job = store.get(job_id)
     if job is None:
@@ -569,6 +584,7 @@ def job_results(job_id, limit, offset):
 @click.argument("job_id")
 def job_remove(job_id):
     """Remove a job (and its stored results)."""
+    _stop_the_coder()
     if _store().remove(job_id):
         click.echo(f"Removed job {job_id}.")
     else:
@@ -591,6 +607,7 @@ def job_disable(job_id):
 
 
 def _set_enabled(job_id: str, on: bool) -> None:
+    _stop_the_coder(by_its_tool=on)
     try:
         _store().update(job_id, enabled=on)
     except KeyError:

@@ -79,6 +79,7 @@ from ..runner import (
     warn_unfinished_background as _warn_unfinished_background,
 )
 from ..run_end import TESTS_FAIL, end_of
+from ..schedules import Schedules
 from ..display import (
     console,
     print_banner,
@@ -525,6 +526,7 @@ def main(
     if output_format == "jsonl":
         from ..eventstream import JsonlEventWriter
         events = JsonlEventWriter(sys.stdout)
+    asks_about_jobs = job_prompt.can_ask(ci=ci, output_format=output_format)
     agent = build_agent(
         backend, work_dir,
         task=task,
@@ -542,6 +544,7 @@ def main(
         on_event=events,
         allow_network=allow_network,
         language_context=language_context,
+        schedules=Schedules() if asks_about_jobs and not task and not patch_mode else None,
     )
     if events is not None:
         # The close-time reflection runs synchronously, so a one-shot process
@@ -549,7 +552,6 @@ def main(
         agent.reflect_in_background = False
         agent.share_child_events = True
     agent.job_host = _job_host(backend, provider, own_server=force_new)
-    asks_about_jobs = job_prompt.can_ask(ci=ci, output_format=output_format)
     agent.job_questions = asks_about_jobs
     if asks_about_jobs and not yes:
         from ..turn_limit import ask_on_terminal

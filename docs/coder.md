@@ -89,10 +89,12 @@ In a session, on the page or in the terminal:
 In the terminal, answer `y` or `n`. Any other text is a no, and the agent reads it as advice. `a` allows the tool for the rest of the
 session. For commands it covers only that exact command, for web pages only that site.
 
-On the page, use **Approve** or **Reject**. The box **always allow ... this session** allows the whole tool: ticked for a command,
-it allows every later command in this session.
+On the page, the main button says what will happen: **Run** for a command, **Apply change** for a file, **Approve** for other tools.
+The button beside it is the no. The box below allows more than this one call, and says what: ticked for a command, every later
+command in this session runs without a question. A command that reaches LocaLM's own data or stops a server you kept is
+still asked about.
 
-A card on the page waits until you answer. To reject unanswered cards after some time, set **Coder approval timeout (s)** in
+A question on the page waits until you answer. To reject unanswered questions after some time, set **Coder approval timeout (s)** in
 Settings > Plugins > Coder.
 
 ### When it does not ask
@@ -124,6 +126,9 @@ output of an MCP tool. In a single task without `--yes`, file changes, commands 
 
 Changes to LocaLM's own keys, settings and jobs always need your approval of that exact action. If nobody can answer, they are
 denied. This catches the usual ways. A program that works around it on purpose is not stopped.
+
+The agent cannot add, turn on or run a job with `localm job` in a command of its own. It has a tool for that, and
+[you turn the job on](jobs.md#jobs-the-coder-sets-up).
 
 ### What it refuses
 
@@ -596,7 +601,7 @@ the rest. **controls** changes the model, auto-approve, scope, check and folder 
 
 ### Built-in tools
 
-The agent ships 49 built-in tools. "Confirms" means it asks before running the tool. "Restricted" means the tool is available to
+The agent ships 50 built-in tools. "Confirms" means it asks before running the tool. "Restricted" means the tool is available to
 someone who uses your server with a key that has the `coder` scope but not `coder:full`.
 
 | Tool | What it does | Confirms | Restricted |
@@ -625,6 +630,7 @@ someone who uses your server with a key that has the `coder` scope but not `code
 | `run_shell_background` | Start a background job | yes | no |
 | `check_shell_job` | State, addresses and output of a background job | no | no |
 | `kill_shell_job` | Stop a background job or sub-agent | yes | no |
+| `schedule_job` | Set up a [scheduled job](jobs.md#jobs-the-coder-sets-up) that is off until you turn it on | no | no |
 | `run_tests` | Run the project's tests | yes | no |
 | `git_commit` | Commit files, or every change including new files | yes | no |
 | `git_create_branch` | Create a branch | yes | no |

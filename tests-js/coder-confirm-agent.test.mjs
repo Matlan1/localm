@@ -20,8 +20,8 @@ test("a child's approval card names the sub-agent that is asking", () => {
   assert.ok(asker, "no attribution line on a sub-agent's approval card");
   assert.equal(asker.textContent, "sub-agent child1 is asking");
   assert.equal(asker.querySelector(".name").textContent, "child1");
-  // The card still names the tool being approved.
-  assert.equal(card.querySelector(".title .name").textContent, "run_shell");
+  // The card still says what is asked.
+  assert.equal(card.querySelector(".title").textContent, "Run this command?");
 });
 
 test("FIRES-CONTROL: the session's own prompt carries no attribution line", () => {
@@ -30,7 +30,7 @@ test("FIRES-CONTROL: the session's own prompt carries no attribution line", () =
   const card = window.buildConfirmCard(session(), request());
   assert.equal(card.querySelector(".asker"), null,
                "the user's own action was attributed to a sub-agent");
-  assert.equal(card.querySelector(".title .name").textContent, "run_shell");
+  assert.equal(card.querySelector(".title").textContent, "Run this command?");
 });
 
 test("an exact approval card offers no always-allow box, any other card does", () => {
@@ -39,7 +39,7 @@ test("an exact approval card offers no always-allow box, any other card does", (
   const exact = window.buildConfirmCard(
     s, request({ tool: "run_hook", args: { hook: "pre_tool_use hook #1" }, exact: true }));
   assert.equal(exact.querySelector(".always-allow"), null);
-  assert.equal(exact.querySelector(".title .name").textContent, "run_hook");
+  assert.equal(exact.querySelector(".title").textContent, "Run this project's hook?");
   const plain = window.buildConfirmCard(s, request({ confirm_id: "c2" }));
   assert.ok(plain.querySelector(".always-allow input[type=checkbox]"));
 });

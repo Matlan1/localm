@@ -105,26 +105,48 @@ const BAD_NEWS = new Set(["agent_failed", "agent_not_finished", "agent_stopped",
 const NO_MATTER = new Set(["nothing_to_commit", "no_browser", "already_running"]);
 const UNSURE_NEWS = new Set(["agent_tests_fail", "agents_tests_fail", "tests_unclear"]);
 
+// A character that cannot be seen or that turns the direction of writing, but not
+// the joiner inside an emoji of several parts.
+const UNSEEN = /(?!(?<=[\p{Extended_Pictographic}\p{Emoji_Modifier}\u{fe0f}])\u{200d}\p{Extended_Pictographic})[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
+
+/** *text* with every character that cannot be seen written out as its number. */
+export const seen = (text) => String(text ?? "").replace(/\r\n/g, "\n").replace(UNSEEN, (c) => (c === "\n" || c === "\t" ? c
+  : `\\u${c.codePointAt(0) > 0xffff ? `{${c.codePointAt(0).toString(16)}}` : c.codePointAt(0).toString(16).padStart(4, "0")}`));
+
 const LINE_MAX = 160;
 const oneLine = (text) => {
-  const [line, ...more] = String(text ?? "").trim().split("\n").map((l) => l.trim());
+  const [line, ...more] = seen(text).trim().split("\n").map((l) => l.trim());
   if (line.length > LINE_MAX) return line.slice(0, LINE_MAX - 1) + "\u2026";
   return more.length ? line + " \u2026" : line;
 };
 
-/** Lines a unified diff adds and removes, over all its files. */
-export function diffCounts(diff) {
-  let added = 0, removed = 0, oldLeft = 0, newLeft = 0;
-  for (const line of String(diff || "").split("\n")) {
+/** The lines of a unified diff, each as [line, kind]: "add", "del", "hunk",
+ *  "head" between two hunks, "" for a line that stays. */
+function diffLines(diff) {
+  let oldLeft = 0, newLeft = 0;
+  return String(diff || "").split("\n").map((line) => {
     if (oldLeft <= 0 && newLeft <= 0) {
       const hunk = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/.exec(line);
       if (hunk) { oldLeft = Number(hunk[1] ?? 1); newLeft = Number(hunk[2] ?? 1); }
-    } else if (line.startsWith("+")) { added++; newLeft--; }
-    else if (line.startsWith("-")) { removed++; oldLeft--; }
-    else if (!line.startsWith("\\")) { oldLeft--; newLeft--; }
-  }
-  return { added, removed };
+      return [line, line.startsWith("@@") ? "hunk" : "head"];
+    }
+    if (line.startsWith("+")) { newLeft--; return [line, "add"]; }
+    if (line.startsWith("-")) { oldLeft--; return [line, "del"]; }
+    if (!line.startsWith("\\")) { oldLeft--; newLeft--; }
+    return [line, ""];
+  });
 }
+
+/** Lines a unified diff adds and removes, over all its files. */
+export function diffCounts(diff) {
+  const kinds = diffLines(diff).map(([, kind]) => kind);
+  return { added: kinds.filter((k) => k === "add").length, removed: kinds.filter((k) => k === "del").length };
+}
+
+/** The files a unified diff changes. */
+export const diffFiles = (diff) => diffLines(diff)
+  .filter(([line, kind]) => kind === "head" && line.startsWith("+++ "))
+  .map(([line]) => line.slice(4).replace(/^b\//, ""));
 
 /** The server's reason in the language of the page, "" without one. */
 function whyText(why) {
@@ -191,8 +213,9 @@ export function stepWords({ call, end, over }) {
 }
 
 /** The folded line of *steps* ({call, end, over}): `text`, what was done, and
- *  `notes`, what failed, did not run or stays unchecked. */
-export function foldWords(steps) {
+ *  `notes`, what failed, did not run or stays unchecked, with what came of the
+ *  questions among them that belong to no step (*answers*, {text, tone}). */
+export function foldWords(steps, answers = []) {
   const read = new Set(), changed = new Set();
   const patches = steps.filter((s) => s.end?.outcome === "captured").length;
   let unnamed = 0, ran = 0, other = 0, searched = false, tests = false, web = false;
@@ -225,6 +248,7 @@ export function foldWords(steps) {
       (mended ? earlier : tone === "bad" ? bad : warn).push(said);
     }
   });
+  for (const { text, tone } of answers) if (tone) (tone === "bad" ? bad : warn).push(text);
   const parts = [];
   if (read.size) parts.push(tn("coder.fold.read", read.size));
   if (searched) parts.push(t("coder.fold.search"));
@@ -253,15 +277,15 @@ export function foldWords(steps) {
 const noteEls = (notes) => notes.map((n) => el("span", `note${n.tone ? " " + n.tone : ""}`, n.text));
 const chevron = () => iconEl("chevron-right", "step-open");
 
-/** A unified diff, its added and removed lines coloured. */
+/** A unified diff, its added and removed lines coloured and what cannot be seen
+ *  in it written out. */
 export function renderDiff(text) {
   const pre = el("pre", "diff");
-  for (const line of (text || "").split("\n")) {
-    let cls = "";
-    if (line.startsWith("+") && !line.startsWith("+++ ")) cls = "add";
-    else if (line.startsWith("-") && !line.startsWith("--- ")) cls = "del";
-    else if (line.startsWith("@@")) cls = "hunk";
-    pre.appendChild(el("span", cls, line + "\n"));
+  for (const [line, kind] of diffLines(seen(text))) {
+    // A diff without hunks, such as a patch the model wrote, by its first character.
+    const loose = kind === "head" && !/^(\+\+\+|---) /.test(line)
+      ? { "+": "add", "-": "del" }[line[0]] || "" : kind;
+    pre.appendChild(el("span", loose === "head" ? "" : loose, line + "\n"));
   }
   return pre;
 }
@@ -277,21 +301,24 @@ export function slimArgs(args) {
 }
 
 /** The name of the argument *name* in the language of the page, for the frequent ones. */
-const argName = (name) => (hasKey(`coder.arg.${name}`) ? t(`coder.arg.${name}`) : name);
+export const argName = (name) => (hasKey(`coder.arg.${name}`) ? t(`coder.arg.${name}`) : name);
 
-/** What an opened step shows: the tool, every argument, the change, the output. */
-function stepBody(call, end) {
+/** What an opened step shows: what was said in its question (*asked*), the
+ *  tool, every argument, the change, the output. */
+function stepBody(call, end, asked = []) {
   const body = el("div", "step-body");
   const list = el("dl");
-  const row = (name, value) => list.append(el("dt", "", name), el("dd", "", value));
+  const row = (name, value) => list.append(el("dt", "", seen(name)), el("dd", "", seen(value)));
   const took = typeof end?.duration_s === "number"
     ? t("coder.tool.duration", { duration: end.duration_s.toFixed(1) }) : "";
   row(t("coder.step.tool"), call.tool + took);
   const diff = end?.diff || call.diff;
+  const plan = asked.some((n) => n.classList.contains("plan-body"));
   for (const [name, value] of Object.entries((diff ? slimArgs(call.args) : call.args) || {})) {
+    if (plan && name === "plan") continue;
     row(argName(name), typeof value === "string" ? value : JSON.stringify(value, null, 1));
   }
-  body.appendChild(list);
+  body.append(...asked, list);
   if (diff) body.appendChild(renderDiff(diff));
   if (end?.diff_left_out) body.append(el("div", "step-label", tn("coder.step.leftOut", end.diff_left_out)));
   if (end?.output) body.append(el("div", "step-label", t("coder.step.output")), el("pre", "tool-output", end.output));
@@ -323,8 +350,8 @@ export function drawStep(node, end = node.step.end, over = false) {
     if (what) line.append(" ", el("code", "", what));
   }
   if (running) line.append(" \u2026");
-  node.firstChild.replaceChildren(line, ...noteEls(notes), chevron());
-  node.lastChild.replaceWith(stepBody(call, end));
+  node.firstChild.replaceChildren(line, ...noteEls(node.told ? [...notes, node.told] : notes), chevron());
+  node.lastChild.replaceWith(stepBody(call, end, node.asked));
 }
 
 /** An open run of steps. Its folded line is hidden until foldSteps(). */
@@ -335,18 +362,46 @@ export function newSteps() {
   return node;
 }
 
+/** The line of a question that belongs to no step: *text*, what came of it
+ *  (*said*: {text, tone}), and when opened *content*, what the question showed.
+ *  Without *text*, what came of it is the whole line. */
+export function newAnswer(text, said, content) {
+  const node = el("details", "answer");
+  const body = el("div", "step-body");
+  body.append(...content);
+  const summary = el("summary");
+  summary.append(...(text ? [el("span", "step-line", text)] : []), ...noteEls([said]), chevron());
+  node.append(summary, body);
+  node.said = { ...said, text: text ? `${text}: ${said.text}` : said.text };
+  return node;
+}
+
 export const stepsOf = (group) => [...group.lastChild.children].filter((n) => n.classList.contains("step"));
 
 /** Whether *group* holds a question that waits for an answer. */
 export const asksInside = (group) => !!group.querySelector(".confirm-card:not(.answered)");
 
+/** Give the keyboard that an answered question had to the line *summary*. Until
+ *  it goes on from there, `rests` tells that nobody chose this place. */
+export function restOn(summary) {
+  summary.focus({ preventScroll: true });
+  summary.rests = true;
+  const left = () => {
+    // The browser's window lost the keyboard, the line did not.
+    if (document.activeElement === summary) return;
+    summary.rests = false;
+    summary.removeEventListener("blur", left);
+  };
+  summary.addEventListener("blur", left);
+}
+
 /** Whether somebody is reading in *group*: something in it is open, the
- *  keyboard stands in it (an answered question does not count, it keeps the
- *  focus of the click), or text of it is marked. */
+ *  keyboard stands in it (not where an answered question left it), or text of
+ *  it is marked. */
 export function beingRead(group) {
   const at = document.activeElement;
   if (group.lastChild.querySelector("details[open]")
-    || (group.contains(at) && !at.closest(".confirm-card.answered"))) return true;
+    || (group.contains(at) && !at.rests)) return true;
   const marked = document.getSelection?.();
   return !!marked && !marked.isCollapsed
     && (group.contains(marked.anchorNode) || group.contains(marked.focusNode));
@@ -359,10 +414,11 @@ export function foldSteps(group) {
   const steps = stepsOf(group).map((n) => n.step);
   if (!group.classList.contains("running") || steps.length < 2 || asksInside(group)
     || steps.some((step) => !step.end && !step.over)) return;
-  const { text, notes } = foldWords(steps);
+  const answers = [...group.lastChild.children].filter((n) => n.said).map((n) => n.said);
+  const { text, notes } = foldWords(steps, answers);
   const read = beingRead(group);
   group.firstChild.replaceChildren(el("span", "step-line", text), ...noteEls(notes), chevron());
   group.classList.remove("running");
-  if (!read && group.contains(document.activeElement)) group.firstChild.focus({ preventScroll: true });
+  if (!read && group.contains(document.activeElement)) restOn(group.firstChild);
   group.open = read;
 }

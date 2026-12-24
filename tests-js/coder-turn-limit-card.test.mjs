@@ -28,6 +28,15 @@ function app() {
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
+/** The line that an answered card left in the feed it stood in. */
+const left = (feed) => feed.querySelector(".answer:last-child > summary").textContent;
+
+function shown(window, s, ev) {
+  const feed = window.document.createElement("div");
+  feed.append(window.buildConfirmCard(s, ev));
+  return { feed, card: feed.firstChild };
+}
+
 function buttons(card) {
   const [extend, unlimited, stop] = card.querySelectorAll(".turn-limit-actions button");
   return { extend, unlimited, stop, input: card.querySelector(".turn-limit-input") };
@@ -42,10 +51,10 @@ test("a turn_limit request renders the turn-limit card, not an approval card", (
   assert.equal(buttons(card).input.value, "40");
 });
 
-test("Continue posts the number typed, and the card says so", async () => {
+test("Continue posts the number typed, and the line it leaves says so", async () => {
   const { window, posts } = app();
   const s = session();
-  const card = window.buildConfirmCard(s, request());
+  const { feed, card } = shown(window, s, request());
   const b = buttons(card);
   b.input.value = "15";
   b.extend.click();
@@ -54,22 +63,22 @@ test("Continue posts the number typed, and the card says so", async () => {
   assert.match(posts[0].url, /\/api\/coder\/sessions\/sid1\/confirm$/);
   assert.deepEqual(posts[0].body, { confirm_id: "t1", approved: true, extend_by: 15 });
   assert.ok(card.classList.contains("answered"));
-  assert.match(card.querySelector(".title").textContent, /15 more turns/);
+  assert.match(left(feed), /15 more turns/);
 });
 
 test("No limit posts 0 and Stop posts a rejection", async () => {
   const { window, posts } = app();
   const s = session();
-  const first = window.buildConfirmCard(s, request());
-  buttons(first).unlimited.click();
+  const first = shown(window, s, request());
+  buttons(first.card).unlimited.click();
   await tick(); await tick();
   assert.deepEqual(posts[0].body, { confirm_id: "t1", approved: true, extend_by: 0 });
-  assert.match(first.querySelector(".title").textContent, /no turn limit/);
-  const second = window.buildConfirmCard(s, request({ confirm_id: "t2" }));
-  buttons(second).stop.click();
+  assert.match(left(first.feed), /no turn limit/);
+  const second = shown(window, s, request({ confirm_id: "t2" }));
+  buttons(second.card).stop.click();
   await tick(); await tick();
   assert.deepEqual(posts[1].body, { confirm_id: "t2", approved: false });
-  assert.match(second.querySelector(".title").textContent, /Stopped at the turn limit/);
+  assert.match(left(second.feed), /Stopped at the turn limit/);
 });
 
 for (const bad of ["-3", "", "  ", "2.5"]) {
@@ -88,10 +97,10 @@ for (const bad of ["-3", "", "  ", "2.5"]) {
 test("a confirm_resolved from the server (another tab, a timeout) resolves the card", () => {
   const { window } = app();
   const s = session();
-  const card = window.buildConfirmCard(s, request());
+  const { feed, card } = shown(window, s, request());
   window.resolveConfirmCard(s, "t1", false, true, null, null);
   assert.ok(card.classList.contains("answered"));
-  assert.match(card.querySelector(".title").textContent, /No answer/);
+  assert.match(left(feed), /No answer/);
 });
 
 test("the turn-limit lines of a final text are notes, apart from the model's reply", () => {
