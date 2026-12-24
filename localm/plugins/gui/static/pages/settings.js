@@ -5,7 +5,7 @@
 // --- ES module imports ---
 import { pickDirectory, pickFile } from "../app/picker.js";
 import { pluginActive, signOutSession } from "../app/init.js";
-import { $, applyChatBackground, authHeaders, clearImageProxyCache, confirmDanger, confirmDangerAsync, copyTextWithFeedback, el, fileToAvatarDataUri, fileToBackgroundDataUri, openModal, pluginEntry, promptText, refreshCsrf, reloadApp, safeAvatarImageSrc, SHELL_TOKEN, showInlineError, streamJob, toast, whileBusy } from "../app/helpers.js";
+import { $, applyChatBackground, authHeaders, clearImageProxyCache, confirmDanger, confirmDangerAsync, copyTextWithFeedback, el, fileToAvatarDataUri, fileToBackgroundDataUri, keepReason, openModal, pluginEntry, promptText, refreshCsrf, reloadApp, safeAvatarImageSrc, SHELL_TOKEN, showInlineError, streamJob, toast, whileBusy } from "../app/helpers.js";
 import { chat, refreshCtxLimit } from "../app/chat.js";
 import { buildServicesList } from "../app/search-services.js";
 import { onLanguageReload, t, tn, tOr, tOrFirst } from "../app/i18n.js";
@@ -3899,7 +3899,7 @@ export async function renderManagedComfyPanel(host, toggleFields) {
         // Keep a short TAIL, not just the last line: update_managed_comfy's failure
         // messages are long sentences and the console wraps them, so the final line
         // alone is often a fragment ("...comfy setup'.") with the actual reason lost.
-        if (line && line.trim()) { tail.push(line.trim()); if (tail.length > 6) tail.shift(); }
+        keepReason(tail, line);
         ulog.scrollTop = ulog.scrollHeight;
       });
       indicator.stop();

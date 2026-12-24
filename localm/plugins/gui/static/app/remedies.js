@@ -35,7 +35,9 @@ export const REMEDIES = {
     { "to": "remedy.runtimeChoose", "may": "settings", "says": [
       "Re-provision a backend that fits: localm setup-llama --backend vulkan --force (any GPU, no vendor toolkit) localm setup-llama --backend cpu --force (no GPU) localm setup-llama --backend cuda --force (NVIDIA) localm setup-llama --backend amd-rocm --force (AMD gfx103X, Windows)"] },
     { "to": "remedy.runtimeBackend", "may": "settings", "says": [
-      "Install the runtime for your card with: localm setup-llama --backend {backend} --force"] },
+      "Install the runtime for your card with: localm setup-llama --backend {backend} --force",
+      "Retry with localm setup-llama --backend {backend} --force",
+      "localm setup-llama --backend {backend} --force"] },
     { "to": "said.runtimeCardBack", "may": "settings", "says": [
       "When the card is back: localm setup-llama --backend {backend} --force"] },
     { "to": "", "says": [
@@ -59,6 +61,7 @@ export const REMEDIES = {
       "Run 'localm setup-llama --force' to install one that has {any}, or leave {any} out"] },
     { "to": "remedy.runtimeReinstall", "may": "settings", "says": [
       "Repair it with: localm setup-llama --force",
+      "localm setup-llama --force",
       "Install it again: localm setup-llama",
       "Fix it by re-provisioning a matching prebuilt: localm setup-llama --force or point LLAMA_CPP_LIB at a compatible build",
       "Run 'localm setup-llama --force' to reprovision the GPU runtime and restore GPU-accelerated embedding",
@@ -114,6 +117,97 @@ export const REMEDIES = {
       "Turn it on in Settings > Server & network > Network access, or turn on \"Check for updates even when network access is off\" in Settings > System > Updates; or run: localm config net_mode ask (or: localm config update_ignore_net_policy true)"] },
     { "to": "remedy.gatedRepo", "may": "owner", "says": [
       "; for a private or gated repo set a token with `localm config hf_token hf_xxx` and accept the repo's terms on huggingface.co"] },
+    { "to": "remedy.runtimeKeepOrRetry", "may": "settings", "says": [
+      "'localm doctor' and Settings show this until it changes. Retry your choice: localm setup-llama --backend {backend} --force - or keep {backend}: localm setup-llama --backend {backend}"] },
+    { "to": "remedy.runtimeNetwork", "may": "settings", "says": [
+      "If your network blocks or filters this download (common on a corporate network), download the archive yourself through a browser and use --from <extracted-dir>, or point --url at a mirror your network allows. Retry the same command once the cause is fixed: localm setup-llama --backend {backend}"] },
+    { "to": "remedy.runtimeAgain", "may": "settings", "says": [
+      "Fix the cause and retry with: localm setup-llama --backend {backend} --force - or provide your own build with --from <build dir>. See docs/gpu-setup.md",
+      "Fix the cause, then run: localm setup-llama --backend {backend} --force"] },
+    { "to": "remedy.runtimeLater", "may": "settings", "says": [
+      "To retry later: localm setup-llama --backend {backend} --force",
+      "Retry later: localm setup-llama --backend {backend} --force"] },
+    { "to": "remedy.runtimeOrVulkan", "may": "settings", "says": [
+      "Retry with localm setup-llama --backend {backend} --force, or use --backend vulkan"] },
+    { "to": "remedy.runtimeMove", "may": "settings", "says": [
+      "Move it with: localm setup-llama --rollback (previous build), localm setup-llama --tag default (the build localm ships and confirmed), or localm setup-llama --tag latest (track upstream)"] },
+    { "to": "remedy.runtimeOther", "may": "settings", "says": [
+      "Please report it. To try another build meanwhile: localm setup-llama --tag <release> (for example --tag {tag})"] },
+    { "to": "remedy.runtimeTested", "may": "settings", "says": [
+      ", or run 'localm setup-llama --tag default' for localm's confirmed build",
+      "; the build localm pins is installed by localm setup-llama --backend hip --tag default",
+      "Go back with: localm setup-llama --tag {any} ({any})"] },
+    { "to": "remedy.runtimeSetBuild", "may": "settings", "says": [
+      "Set one with localm setup-llama --tag <tag>",
+      ": to choose again, run 'localm setup-llama --tag {any}'"] },
+    { "to": "remedy.runtimeClose", "may": "settings", "says": [
+      "Close anything using the runtime (a running `localm serve` or `localm gui`, a Python session that imported localm, another setup-llama) and run the same command again"] },
+    { "to": "remedy.diagnostics", "may": "settings", "says": [
+      " - run 'localm doctor' to check hardware detection if you do have a supported GPU",
+      "Run 'localm doctor' to check whether venv creation is broken on this machine",
+      "Check with: localm doctor",
+      "Run localm doctor to check"] },
+    { "to": "remedy.report", "says": [
+      "Please report it with 'localm bug-report'",
+      "localm bug-report sends the details to the maintainer"] },
+    { "to": "remedy.redistributable", "says": [
+      ": run 'localm setup-llama', which offers to install it",
+      "; run 'localm setup-llama', which offers to install it"] },
+    { "to": "remedy.repairAfter", "may": "settings", "says": [
+      "once the update has finished, run: localm integrity --repair",
+      "once it has finished, run: localm integrity --repair"] },
+    { "to": "remedy.repairFiles", "may": "settings", "says": [
+      ", then run: localm integrity --repair",
+      "; then run: localm integrity --repair",
+      "localm integrity --repair",
+      "; run localm update --repair to bring every part to the installed version",
+      "; run `localm update --repair` again",
+      "To repair the packages: localm update --repair"] },
+    { "to": "remedy.launcher", "may": "settings", "says": [
+      "Close every LocaLM window and run `localm make-launcher --force` again",
+      ": close every LocaLM window and run `localm make-launcher --force` again"] },
+    { "to": "remedy.versions", "may": "settings", "says": [
+      " (Settings > System > Updates > Choose a version, or 'localm update --to <version>')",
+      "localm update --list shows the releases you can install"] },
+    { "to": "remedy.comfySetup", "may": "settings", "says": [
+      "Run 'localm comfy setup' first",
+      "To set it up: localm comfy setup"] },
+    { "to": "remedy.comfyAgain", "may": "settings", "says": [
+      "Reinstall it: 'localm comfy remove' then 'localm comfy setup'",
+      "Remove it first (localm comfy remove), then run setup again",
+      " (to install it: localm comfy remove, then localm comfy setup)"] },
+    { "to": "remedy.comfyFresh", "may": "settings", "says": [
+      " - clear your ComfyUI folder setting (Settings -> Media, or comfy_workdir in config) and run 'localm comfy setup' again to install a fresh, hardware-matched ComfyUI instead"] },
+    { "to": "remedy.comfyPackages", "may": "settings", "says": [
+      "To switch: localm comfy update --reinstall-requirements (downloads several GB)"] },
+    { "to": "remedy.comfyRestart", "may": "settings", "says": [
+      " (run: localm comfy restart)"] },
+    { "to": "remedy.comfyStop", "may": "settings", "says": [
+      "Stop it with: localm comfy stop, then try again"] },
+    { "to": "remedy.adapterAttach", "may": "models", "says": [
+      "Attach it with 'localm adapter attach'",
+      "Attach it to its base model with 'localm adapter attach <adapter> <base>' and run the base model"] },
+    { "to": "remedy.adapterDetach", "may": "models", "says": [
+      "Detach it with 'localm adapter detach' or restore the file"] },
+    { "to": "remedy.roleLater", "may": "models", "says": [
+      " - registering it as 'unknown'. Run it by name, or set its type later: localm set-type <name> <type>"] },
+    { "to": "remedy.otherName", "may": "models", "says": [
+      "Pull with another name (--name), or remove the registration first (localm rm {name}, which keeps that file)",
+      "Retry with a different -n name, or 'localm alias' it in"] },
+    { "to": "remedy.interrupted", "may": "models", "says": [
+      "Delete its saved data with localm pull --delete-interrupted {any} and pull the model again to download the current version"] },
+    { "to": "remedy.tryChat", "says": [
+      "Try it: localm run <model>"] },
+    { "to": "remedy.noRollback", "may": "settings", "says": [
+      "localm setup-llama --rollback will not offer this build later"] },
+    { "to": "remedy.runtimePinned", "may": "settings", "says": [
+      " - setup-llama and localm update will keep this build until you run localm setup-llama --tag {tag} (back to localm's confirmed {tag})"] },
+    { "to": "remedy.updateThenRuntime", "may": "settings", "says": [
+      "Update localm and re-run 'localm setup-llama --force' to move forward again"] },
+    { "to": "remedy.repairLater", "may": "settings", "says": [
+      "; keep both and run `localm update --repair` again once the programs that use the files are closed"] },
+    { "to": "remedy.integrityShows", "may": "settings", "says": [
+      "localm doctor shows which parts disagree"] },
     { "to": "remedy.setting", "key": "net_allow", "group": "server", "may": "owner", "says": [
       "Add it in Settings > Server & network > Allowed domains, or run: localm config net_allow \"{any}\""] },
     { "to": "remedy.setting", "key": "civitai_api_key", "group": "model", "may": "owner", "says": [
@@ -156,7 +250,16 @@ export const REMEDIES = {
       " with `localm config {key} <value>` or",
       " (or: localm plugin install {plugin}, then localm plugin enable {plugin})",
       " (e.g. `localm run {name}`, or pick it in the GUI)",
-      " (localm plugin install {plugin})"] }
+      " (localm plugin install {plugin})",
+      " Or provision from a local build: localm setup-llama --from <build-dir>",
+      " To install without this download, provision from a local build with 'localm setup-llama --from <build-dir>' or '--url <archive-url>'",
+      ", or provision from a local build with 'localm setup-llama --from <build-dir>' / '--url <archive-url>'",
+      ", or provision from a local build with 'localm setup-llama --from <build-dir>'",
+      " You can provide a local build with: localm setup-llama --from <build dir>, or see docs/gpu-setup.md",
+      ", or run `localm setup-llama --from <dir>` (or `--url <archive>`) again with the newer build",
+      " Run localm models for GGUF shortcuts",
+      " `localm gui` still works (Task Manager may then show python.exe)",
+      "; run 'localm gui' directly"] }
   ],
   "starts": [
     { "to": "said.runtimeCardAway", "says": [
@@ -437,7 +540,7 @@ export function remedyPattern(says, to) {
       const name = seen.has(gap) ? "?:" : `?<${gap}>`;
       seen.add(gap);
       return `(${name}${REMEDIES.gaps[gap]})`;
-    }).replace(/\s+/g, "\\s+");
+    }).replace(/\s+/g, "\\s+").replace(/^\\s\+/, to ? "\\s+" : "\\s*");
   return new RegExp(src + (to ? "(?:\\.(?!\\w)|(?=[,;:)\\]]|\\s*(?:\\n|$)))" : "\\.?(?!\\w)"), "g");
 }
 
@@ -485,7 +588,8 @@ function _swap(text, patterns) {
       const rest = gaps.rest || "";
       const after = found.at(-1)[found.at(-2) + found[0].length] || "";
       const stop = found[0].endsWith(".") ? "." : "";
-      if (!remedy.to) return stop;
+      // Nothing is left of a sentence of its own; of the end of another one, its full stop.
+      if (!remedy.to) return /(^|[.!?\n])\s*$/.test(found.at(-1).slice(0, found.at(-2))) ? "" : stop;
       const said = (/^[^\w'{]/.test(says) ? ". " : "") + _sentence(remedy, gaps)
         + (rest && ` ${rest[0].toUpperCase()}${rest.slice(1)}.`);
       return !stop && /[,;:)]/.test(after) ? said.replace(/\.$/, "") : said;
