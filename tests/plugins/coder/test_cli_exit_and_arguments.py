@@ -141,14 +141,14 @@ class TestEpisodeArchiveExitCodes:
         assert r.exit_code == 1, r.output
         assert "No archived episode with id nope" in r.output
 
-        real_read = Path.read_text
+        real_read = Path.read_bytes
 
         def locked(self, *a, **k):
             if self.name == store.archive_path.name:
                 raise PermissionError("locked by another process")
             return real_read(self, *a, **k)
 
-        monkeypatch.setattr(Path, "read_text", locked)
+        monkeypatch.setattr(Path, "read_bytes", locked)
         r = _invoke(proj, "--restore-episode", "nope", with_model=False)
         assert r.exit_code == 3, r.output
         assert "Could not read the episode archive" in _flat(r.output)

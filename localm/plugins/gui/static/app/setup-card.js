@@ -35,9 +35,9 @@ export async function pollSetupCard() {
     if (r.ok) next = await r.json();
   } catch { /* transient */ }
   if (next) {
-    const before = setupCardKey();
+    const before = setupCardKey() + setupCardUpdateLine();
     _setup = next;
-    if (setupCardKey() !== before) _drawers.forEach((draw) => draw());
+    if (setupCardKey() + setupCardUpdateLine() !== before) _drawers.forEach((draw) => draw());
     for (const log of document.querySelectorAll(".setup-card-log")) {
       if (log.textContent !== next.running?.log) log.textContent = next.running?.log || "";
     }
@@ -61,6 +61,11 @@ function _sayDone() {
     sessionStorage.removeItem(ASKED);
   } catch { return; }
   if (_setup.last?.status === "done" && !_setup.needed) toast(t("setupCard.done", { card: _card() }));
+}
+
+/** What stands below an update that exchanges the runtime for this card, "" for none. */
+export function setupCardUpdateLine() {
+  return _setup?.needed?.update_brings ? t("setupCard.updateBrings", { card: _card() }) : "";
 }
 
 /** What there is to show: "running", "ready", "failed", "offer" or "" for nothing. */
@@ -130,7 +135,8 @@ function _words(kind) {
     return [t("setupCard.title.ready"), t(ready.includes("pytorch") ? "setupCard.ready.minutes"
       : "setupCard.ready.seconds", { card: _card() }), ""];
   }
-  const key = last.when === "prepare" ? "prepare" : last.backend && last.part !== "runtime" ? "exchangeRest" : "exchange";
+  // ComfyUI comes after all other parts.
+  const key = last.part === "comfyui" ? "comfyui" : last.when === "prepare" ? "prepare" : last.backend && last.part !== "runtime" ? "exchangeRest" : "exchange";
   return [t("setupCard.title.failed", { card: _card() }), t(`setupCard.failed.${key}`,
     { part: _upper(last.part ? _part(last.part) : t("setupCard.part.runtime")) }), pageText(last.detail)];
 }
