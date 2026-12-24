@@ -3780,7 +3780,7 @@
   "settings.simple.idle.minutes15": "Nach 15 Minuten",
   "settings.simple.idle.hour": "Nach 1 Stunde",
   "settings.simple.idle.seconds": "nach {count} Sekunden",
-  "settings.simple.switch.label": "Modell selbst wechseln",
+  "settings.simple.switch.label": "Modell von selbst wechseln",
   "settings.simple.switch.help": "Wann LocaLM mit einem anderen Ihrer Modelle antworten darf.",
   "settings.simple.switch.off": "Nie",
   "settings.simple.switch.image": "Nur für Bilder und Ton, die das Modell nicht lesen kann",
