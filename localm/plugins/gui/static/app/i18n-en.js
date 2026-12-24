@@ -1976,7 +1976,7 @@ export const I18N_EN = {
   "settings.simple.context.startNoMax": "starts at {start} tokens, no upper limit",
   "settings.simple.gpu.label": "Graphics card",
   "settings.simple.gpu.short": "Automatic puts as much of a model on the graphics card as fits. Without it replies are much slower, and nearly the whole card stays free for a game.",
-  "settings.simple.gpu.help": "Automatic puts as much of a model on the graphics card as fits. Without it replies are much slower, and nearly the whole card stays free for a game. Counts for chat models in GGUF format, for speech and for the search in Knowledge. Pictures, music, video and Hugging Face models still use the card.",
+  "settings.simple.gpu.help": "Automatic puts as much of a model on the graphics card as fits. Without it replies are much slower, and nearly the whole card stays free for a game. Counts for chat models in GGUF format, for speech and for the search in Knowledge. Pictures, music, video and Hugging Face models still use the card. If the search has its own number of GPU layers in Advanced, that one counts for it.",
   "settings.simple.gpu.automatic": "Automatic",
   "settings.simple.gpu.off": "Do not use it",
   "settings.simple.gpu.all": "all layers",

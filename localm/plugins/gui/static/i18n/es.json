@@ -3855,7 +3855,7 @@
   "settings.simple.context.startNoMax": "empieza con {start} tokens, sin límite",
   "settings.simple.gpu.label": "Tarjeta gráfica",
   "settings.simple.gpu.short": "Automático pone en la tarjeta gráfica todo lo que quepa de un modelo. Sin ella las respuestas son mucho más lentas, y casi toda la tarjeta queda libre para un juego.",
-  "settings.simple.gpu.help": "Automático pone en la tarjeta gráfica todo lo que quepa de un modelo. Sin ella las respuestas son mucho más lentas, y casi toda la tarjeta queda libre para un juego. Vale para modelos de chat en formato GGUF, para la voz y para la búsqueda en Conocimiento. Imágenes, música, vídeo y los modelos de Hugging Face siguen usando la tarjeta.",
+  "settings.simple.gpu.help": "Automático pone en la tarjeta gráfica todo lo que quepa de un modelo. Sin ella las respuestas son mucho más lentas, y casi toda la tarjeta queda libre para un juego. Vale para modelos de chat en formato GGUF, para la voz y para la búsqueda en Conocimiento. Imágenes, música, vídeo y los modelos de Hugging Face siguen usando la tarjeta. Si la búsqueda tiene en Avanzado su propio número de capas de GPU, para ella vale ese.",
   "settings.simple.gpu.automatic": "Automático",
   "settings.simple.gpu.off": "No usarla",
   "settings.simple.gpu.all": "todas las capas",

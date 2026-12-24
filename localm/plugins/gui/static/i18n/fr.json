@@ -3855,7 +3855,7 @@
   "settings.simple.context.startNoMax": "commence à {start} tokens, sans limite",
   "settings.simple.gpu.label": "Carte graphique",
   "settings.simple.gpu.short": "Automatique place sur la carte graphique tout ce qui tient d'un modèle. Sans elle, les réponses sont bien plus lentes, et presque toute la carte reste libre pour un jeu.",
-  "settings.simple.gpu.help": "Automatique place sur la carte graphique tout ce qui tient d'un modèle. Sans elle, les réponses sont bien plus lentes, et presque toute la carte reste libre pour un jeu. Vaut pour les modèles de chat au format GGUF, pour la voix et pour la recherche dans Connaissances. Images, musique, vidéo et modèles Hugging Face utilisent toujours la carte.",
+  "settings.simple.gpu.help": "Automatique place sur la carte graphique tout ce qui tient d'un modèle. Sans elle, les réponses sont bien plus lentes, et presque toute la carte reste libre pour un jeu. Vaut pour les modèles de chat au format GGUF, pour la voix et pour la recherche dans Connaissances. Images, musique, vidéo et modèles Hugging Face utilisent toujours la carte. Si la recherche a son propre nombre de couches GPU dans Avancé, c'est lui qui compte pour elle.",
   "settings.simple.gpu.automatic": "Automatique",
   "settings.simple.gpu.off": "Ne pas l'utiliser",
   "settings.simple.gpu.all": "toutes les couches",

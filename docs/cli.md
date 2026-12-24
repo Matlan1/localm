@@ -699,7 +699,7 @@ localm config language de                        # interface language: en (defau
 
 ### Dynamic context window
 
-The context window starts at `n_ctx` (default 4096; a value you save is held to the length each model was trained for, `--ctx` is not) and grows automatically when a conversation outgrows it, in `n_ctx_grow` steps (default 4096), up to `n_ctx_max` (default 16384). Small windows load fast; long chats get room when they need it; the ceiling keeps VRAM use predictable.
+The context window starts at `n_ctx` (default 4096; a value you save is held to the length each model was trained for; `--ctx` is not, nor is `n_ctx_max` with `ctx_auto` off) and grows automatically when a conversation outgrows it, in `n_ctx_grow` steps (default 4096), up to `n_ctx_max` (default 16384). Small windows load fast; long chats get room when they need it; the ceiling keeps VRAM use predictable.
 
 ```bash
 localm config n_ctx_max 32768    # raise the ceiling

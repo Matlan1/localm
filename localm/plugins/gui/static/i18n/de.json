@@ -3762,7 +3762,7 @@
   "settings.simple.context.startNoMax": "beginnt mit {start} Token, ohne Obergrenze",
   "settings.simple.gpu.label": "Grafikkarte",
   "settings.simple.gpu.short": "Automatisch legt so viel von einem Modell auf die Grafikkarte, wie passt. Ohne sie sind Antworten viel langsamer, und fast die ganze Karte bleibt frei für ein Spiel.",
-  "settings.simple.gpu.help": "Automatisch legt so viel von einem Modell auf die Grafikkarte, wie passt. Ohne sie sind Antworten viel langsamer, und fast die ganze Karte bleibt frei für ein Spiel. Gilt für Chat-Modelle im GGUF-Format, für Sprache und für die Suche in Wissen. Bilder, Musik, Video und Hugging-Face-Modelle nutzen die Karte weiterhin.",
+  "settings.simple.gpu.help": "Automatisch legt so viel von einem Modell auf die Grafikkarte, wie passt. Ohne sie sind Antworten viel langsamer, und fast die ganze Karte bleibt frei für ein Spiel. Gilt für Chat-Modelle im GGUF-Format, für Sprache und für die Suche in Wissen. Bilder, Musik, Video und Hugging-Face-Modelle nutzen die Karte weiterhin. Hat die Suche unter Erweitert eine eigene Zahl von GPU-Layern, gilt für sie diese.",
   "settings.simple.gpu.automatic": "Automatisch",
   "settings.simple.gpu.off": "Nicht verwenden",
   "settings.simple.gpu.all": "alle Layer",
