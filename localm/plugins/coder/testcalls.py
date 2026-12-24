@@ -570,6 +570,13 @@ def _working_parts(command: str) -> list[str]:
 _TEST_WORD = re.compile(r"(?<![A-Za-z])(?:[Tt]ests?|TESTS?|[Ss]pecs?)(?![a-z])|(?<=[a-z])(?:Tests?|Specs?)(?![a-z])")
 
 
+def speaks_of_tests(command: str) -> bool:
+    """True when *command* runs tests or may do so (:func:`may_run_tests`), or a part of
+    it that does more than print, fetch or move something has "test" or "spec" as a word
+    of its own (``make test-integration``, ``bash run_tests.sh``)."""
+    return may_run_tests(command) or any(map(_TEST_WORD.search, _working_parts(command)))
+
+
 def unknown_run(command: str, code: str, text: str) -> str:
     """What the output *text* of *command*, in which :func:`runner_call` finds no test
     run, says about tests: ``failed`` when it ended with an error (*code*, "" when it
@@ -579,13 +586,11 @@ def unknown_run(command: str, code: str, text: str) -> str:
     from .failure_report import counted_failures
     from .testresults import FAILED, _by_any_tool
     text = _ANSI.sub("", (text or "").replace("\r\n", "\n"))
-    parts = _working_parts(command)
-    if not parts or runner_call(command) is not None:
+    if not _working_parts(command) or runner_call(command) is not None:
         return ""
     if code not in ("0", "") and counted_failures(text):
         return RED
-    says_test = any(map(_TEST_WORD.search, parts))
-    return "unknown" if says_test and (code != "0" or _by_any_tool(text)[0] == FAILED) else ""
+    return "unknown" if speaks_of_tests(command) and (code != "0" or _by_any_tool(text)[0] == FAILED) else ""
 
 
 # Result lines of pytest, unittest, jest, vitest, node:test, mocha, go and cargo.

@@ -8,7 +8,7 @@ import pytest
 
 from localm.plugins.coder.failure_report import failing_ids
 from localm.plugins.coder.parser import ToolCall
-from localm.plugins.coder.testcalls import RED, may_run_tests, only_tests, runner_call, unknown_run
+from localm.plugins.coder.testcalls import RED, may_run_tests, only_tests, runner_call, speaks_of_tests, unknown_run
 from localm.plugins.coder.tools.base import ToolResult
 from tests.plugins.coder.test_what_a_test_run_proves import _Project
 
@@ -149,6 +149,14 @@ def test_the_check_of_the_project_is_read_by_its_output(project):
 def test_an_unknown_run_never_says_passed():
     assert {unknown_run("bash run_tests.sh", code, "==== 4 passed in 0.1s ====\n") for code in ("0", "1", "")} == {"", "unknown"}
     assert unknown_run("bash x.sh", "1", _PYTEST_RED) == RED and unknown_run("pytest", "1", _PYTEST_RED) == ""
+
+
+def test_which_commands_speak_of_tests():
+    for command in ("pytest -q", "make test-integration", "bash run_tests.sh", "sbt test", "./runTests", "pytest-3 -q", 'bash -c "make test-api"'):
+        assert speaks_of_tests(command), command
+    for command in ("python check_all.py", "del run_tests.bat", "cat test.log", "make > test.log", "python latest.py",
+                    'schtasks /create /tr "pytest"', "pytest --version", ""):
+        assert not speaks_of_tests(command), command
 
 
 @pytest.mark.parametrize("line, names", [
