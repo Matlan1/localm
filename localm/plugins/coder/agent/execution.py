@@ -33,10 +33,10 @@ from ..display import (
     search_question,
 )
 from ..diffutil import (
-    compute_multifile_diff, unified_diff_lines,
+    compute_multifile_diff, compute_tool_diff, unified_diff_lines,
     read_old_content_checked, resolve_new_content,
 )
-from ..confirm import consume_unanswered, invoke_confirm
+from ..confirm import consume_unanswered, current_asker, invoke_confirm
 from .. import data_guard, shell_guard
 from ..providers import in_payers_environment
 from ..parser import ToolCall
@@ -3021,9 +3021,12 @@ class _ExecutionMixin:
         if question is not None and call.name == "web_search":
             question.choice = confirm_search()
             return bool(question.choice)
+        # A sub-agent asks through its parent's terminal and may work in a
+        # folder of its own.
+        cwd = Path(getattr(current_asker(), "cwd", None) or self.cwd)
         if call.name in ("write_file", "edit_file"):
             path_arg = call.args.get("path", "")
-            old_content, readable = read_old_content_checked(self.cwd, path_arg)
+            old_content, readable = read_old_content_checked(cwd, path_arg)
             if not readable:
                 # A consent surface: old_content is "" because the file could not be
                 # READ, not because it is new, and print_diff_preview renders "" as
@@ -3046,7 +3049,7 @@ class _ExecutionMixin:
         if call.name == "edit_files":
             targets = dict.fromkeys(_call_target_paths(call.name, call.args))
             label = ", ".join(targets) if targets else "files"
-            diff = compute_multifile_diff(self.cwd, call.args.get("edits"))
+            diff = compute_multifile_diff(cwd, call.args.get("edits"))
             if diff:
                 from ..display import console as _con
                 from rich.syntax import Syntax
@@ -3056,8 +3059,11 @@ class _ExecutionMixin:
 
         if call.name == "patch_file":
             path_arg = call.args.get("path", "")
-            patch    = call.args.get("diff", "")
-            # The patch is already a unified diff - display it directly
+            # What the patch does to the file it names in *path*; its own text
+            # when that cannot be worked out.
+            patch = compute_tool_diff(
+                "patch_file", call.args, read_old_content_checked(cwd, path_arg)[0],
+            ) or call.args.get("diff", "")
             from ..display import console as _con
             from rich.syntax import Syntax
             _con.print()

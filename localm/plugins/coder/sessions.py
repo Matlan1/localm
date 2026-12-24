@@ -28,7 +28,7 @@ from .diffutil import (
     compute_multifile_diff,
     compute_search_replace_diff,
     compute_tool_diff,
-    read_old_content,
+    read_old_content_checked,
 )
 from .agent.checkpoint import STATE_FINISHED, checkpoint_state, register_live_checkpoint_ids
 from .agent.persistence import drop_created_and_deleted
@@ -505,6 +505,10 @@ class CoderSession:
             from types import SimpleNamespace
             call = SimpleNamespace(name=event["tool"], args=event.get("args", {}))
             diff = self._diff_preview(call)
+            if not diff and call.name == "patch_file":
+                # Nothing is approved on a tool row: a patch that does not apply
+                # is shown as the model wrote it.
+                diff = str(call.args.get("diff") or "")
             if diff:
                 event = {**event, "diff": diff}
         self._push(event)
@@ -566,10 +570,10 @@ class CoderSession:
         if self.closed or bool(getattr(asker, "stop_pending", False)):
             pending.approved = False
             pending.answered.set()
-        answered = pending.answered.wait(timeout=_confirm_timeout())
+        pending.answered.wait(timeout=_confirm_timeout())
         with self._lock:
             self._pending.pop(pending.id, None)
-        return answered
+            return pending.answered.is_set()
 
     def _confirm(self, call, agent: Optional[str] = None) -> bool:
         """
@@ -708,32 +712,41 @@ class CoderSession:
         return pending.run_checks, pending.remember
 
     def _diff_preview(self, call) -> Optional[str]:
-        """Unified diff of what a write/edit/patch call would change, or None."""
+        """Unified diff of what a write/edit/patch call would change, in the
+        folder of the agent that asks for it (a sub-agent may work in one of its
+        own), or None: nothing would change, the patch does not apply, or the
+        file's present text cannot or may not be read."""
+        from .confirm import current_asker
         try:
-            if call.name == "patch_file":
-                return compute_tool_diff(call.name, call.args, "")
+            asker = current_asker() or self.agent
+            cwd = Path(getattr(asker, "cwd", None) or self.cwd)
+            restricted = bool(getattr(asker, "restricted", False))
             # edit_files spans several files, so it has no single old_content;
             # without a per-file diff the GUI approval card gets diff: null and
             # falls back to a raw JSON dump of the args.
             if call.name == "edit_files":
-                return compute_multifile_diff(self.cwd, call.args.get("edits"))
+                return compute_multifile_diff(cwd, call.args.get("edits"))
             if call.name == "search_replace":
                 return compute_search_replace_diff(
-                    self.cwd, str(call.args.get("pattern", "")),
+                    cwd, str(call.args.get("pattern", "")),
                     str(call.args.get("replacement", "")),
                     str(call.args.get("glob") or "**/*"),
-                    restricted=bool(getattr(self.agent, "restricted", False)))
+                    restricted=restricted)
             path_arg = call.args.get("path", "")
-            if not path_arg or call.name not in ("write_file", "edit_file"):
+            if not path_arg or call.name not in ("write_file", "edit_file", "patch_file"):
                 return None
             # A network or device path is never opened for a preview.
             if is_unc_or_device_path(str(path_arg)):
                 return None
             # A restricted session is shown only what its read_file reads.
-            if (getattr(self.agent, "restricted", False)
-                    and self.agent._unasked_read_target(str(path_arg)) is None):
+            if restricted and asker._unasked_read_target(str(path_arg)) is None:
                 return None
-            old_text = read_old_content(self.cwd, path_arg)
+            if getattr(asker, "patch_mode", False) is True:
+                old_text, readable = asker._patch_overlay.read(path_arg), True
+            else:
+                old_text, readable = read_old_content_checked(cwd, path_arg)
+            if not readable:
+                return None
             return compute_tool_diff(call.name, call.args, old_text)
         except Exception:
             return None
@@ -1341,7 +1354,8 @@ class CoderSession:
                        extend_by: Optional[int] = None,
                        search_choice: Optional[str] = None,
                        remember: bool = False) -> bool:
-        """Resolve a pending confirmation. False if id doesn't match.
+        """Resolve a pending confirmation. False if id doesn't match or it has
+        an answer already: the first one stays.
 
         ``always_allow`` (only honoured on approval) whitelists the tool for
         the rest of the session - later calls skip the confirmation flow. It
@@ -1366,40 +1380,37 @@ class CoderSession:
         start."""
         with self._lock:
             pending = self._pending.get(confirm_id)
-        if pending is None:
-            return False
-        # A plan approval and a turn-limit question are never made automatic.
-        if (approved and always_allow and not pending.exact
-                and pending.tool not in ("exit_plan_mode", "turn_limit", "project_checks")):
-            self.allowed_tools.add(pending.tool)
-        pending.approved = approved
-        pending.verdict = None
-        pending.feedback = ""
-        pending.extend_by = None
-        pending.search_choice = (search_choice or "") if (
-            pending.search_offer and approved) else ""
-        if pending.tool == "project_checks":
-            pending.run_checks = bool(approved)
-            pending.remember = bool(remember) and self.principal is None
-        if pending.tool == "turn_limit" and approved and extend_by is not None:
-            pending.extend_by = int(extend_by)
-        if pending.tool == "exit_plan_mode":
-            if approved and verdict == "autorun":
-                pending.verdict = "autorun"
-            elif not approved:
-                pending.verdict = "revise"
-                pending.feedback = (feedback or "").strip()
-        pending.answered.set()
-        return True
+            if pending is None or pending.answered.is_set():
+                return False
+            # A plan approval and a turn-limit question are never made automatic.
+            if (approved and always_allow and not pending.exact
+                    and pending.tool not in ("exit_plan_mode", "turn_limit", "project_checks")):
+                self.allowed_tools.add(pending.tool)
+            pending.approved = approved
+            pending.search_choice = (search_choice or "") if (
+                pending.search_offer and approved) else ""
+            if pending.tool == "project_checks":
+                pending.run_checks = bool(approved)
+                pending.remember = bool(remember) and self.principal is None
+            if pending.tool == "turn_limit" and approved and extend_by is not None:
+                pending.extend_by = int(extend_by)
+            if pending.tool == "exit_plan_mode":
+                if approved and verdict == "autorun":
+                    pending.verdict = "autorun"
+                elif not approved:
+                    pending.verdict = "revise"
+                    pending.feedback = (feedback or "").strip()
+            pending.answered.set()
+            return True
 
     def stop(self) -> None:
         """Request the agent to stop at the next safe point; unblock confirms."""
         self.agent.request_stop()
         with self._lock:
-            pendings = list(self._pending.values())
-        for pending in pendings:
-            pending.approved = False
-            pending.answered.set()
+            for pending in self._pending.values():
+                pending.approved = False
+                pending.verdict = pending.run_checks = None
+                pending.answered.set()
 
     def hold_for_job_card(self, job_id: str) -> None:
         """Keep this session open for the card that asks what to do with the
