@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 
-import { loadApp, runScript } from "./harness.mjs";
+import { loadApp, loadAppWithPages, runScript } from "./harness.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const staticDir = join(here, "..", "localm", "plugins", "gui", "static");
@@ -19,8 +19,8 @@ const COMMAND = /localm (?:[a-z]+-)?(?:setup|pull|add|config|plugin|rerank|list|
 const SAMPLE = { version: "0.3.8", backend: "cuda", tag: "latest", plugin: "voice", spec: "owner/repo:file.gguf", name: "my model",
   type: "embedding", any: "x", count: "12", key: "net_mode", rest: "Send the clip as WAV" };
 
-async function page(lang = "en", may = ALL, network_bind = false) {
-  const { window } = loadApp();
+async function page(lang = "en", may = ALL, network_bind = false, load = loadApp) {
+  const { window } = load();
   window.fetch = (url) => Promise.resolve({ ok: true, status: 200, text: async () => "",
     json: async () => LANGS[(/i18n\/(\w+)\.json/.exec(String(url)) || [])[1]] || {} });
   await runScript(window, `window.__p = { applyLanguage, checkText, jobStatusWord, keepReason, pageText, failureText, partsText, scanText, updateText, REMEDIES, setRights, toast, showInlineError,
@@ -182,7 +182,7 @@ const NOTES = [
 ];
 
 test("what the scan says of one model is in the page's language, and a quote from the model stays", async () => {
-  const window = await page("de");
+  const window = await page("de", ALL, false, loadAppWithPages);
   const p = window.__p;
   const quote = "'nothing found; two tensors overlap in the data section $& {name}'";
   const lines = [
@@ -204,7 +204,7 @@ test("what the scan says of one model is in the page's language, and a quote fro
   ];
   for (const [written, said] of lines) assert.equal(p.scanText(written), said);
   const integrity = { state: "fresh", verdict: "findings", severity: "high", findings: [lines[0][0]] };
-  window.fetch = async () => ({ ok: true, status: 200, json: async () => ({ name: "m", integrity }) });
+  window.fetch = async () => ({ ok: true, status: 200, json: async () => ({ name: "m", aliases: [], integrity }) });
   await window.showModelDetail("m");
   const shown = [...window.document.querySelectorAll("#modal .sub")].map((line) => line.textContent);
   assert.equal(shown[0], lines[0][1]);
