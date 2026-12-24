@@ -451,6 +451,8 @@ def test_every_place_is_called_what_the_page_calls_it(lang):
     for name, keys in PLACES.items():
         for key in keys:
             assert CATALOGS[lang][key] in CATALOGS[lang]["remedy." + name], (name, key)
+    for key in PLACES["runtimeInstall"]:
+        assert CATALOGS[lang][key] in CATALOGS[lang]["parts.cardBack"], key
 
 
 def test_every_setting_of_a_remedy_has_the_right_and_the_place_it_names():
