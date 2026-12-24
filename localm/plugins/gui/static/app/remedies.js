@@ -15,7 +15,8 @@ import { hasKey, t } from "./i18n.js";
  *  needs (see setRights); `key` is a setting and `group` its place in Settings.
  *  A gap in braces takes only what GAPS allows, a space any run of white space.
  *  `starts` are the sentences in front of an ending that always say the same, as
- *  they stand once the endings are replaced. The object is plain JSON. */
+ *  they stand once the endings are replaced; `checks` are the lines of the self-checks
+ *  and of the model scan. The object is plain JSON. */
 export const REMEDIES = {
   "gaps": {
     "backend": "(?:amd-rocm|vulkan|cuda|hip|sycl|metal|cpu|auto)",
@@ -27,6 +28,7 @@ export const REMEDIES = {
     "any": "[^\\n]{1,300}?",
     "count": "\\d+",
     "key": "[a-z][a-z0-9_]*",
+    "why": "[^\\n]{0,300}?",
     "rest": "[^\\n]{1,300}?"
   },
   "list": [
@@ -258,6 +260,149 @@ export const REMEDIES = {
       "Failed to load '{name}'"] },
     { "to": "said.onlyTrusted", "says": [
       "Only do that for a model you obtained from a source you trust"] }
+  ],
+  "checks": [
+    { "to": "check.nameLibrary", "says": [
+      "llama.cpp library"] },
+    { "to": "check.nameKernels", "says": [
+      "GPU kernels"] },
+    { "to": "check.nameAbi", "says": [
+      "Native ABI"] },
+    { "to": "check.nameSpawn", "says": [
+      "Worker process spawn"] },
+    { "to": "check.nameVenv", "says": [
+      "Nested venv creation"] },
+    { "to": "check.nameHf", "says": [
+      "HF (transformers) backend"] },
+    { "to": "check.nameScan", "says": [
+      "Model integrity scan"] },
+    { "to": "check.libFound", "says": [
+      "{name} found in {any}"] },
+    { "to": "check.libMissing", "says": [
+      "llama binary dir not found - GGUF backend unavailable"] },
+    { "to": "check.libNone", "says": [
+      "binary dir found ({any}) but no llama .dll/.so/.dylib - contents: [{why}]"] },
+    { "to": "check.libUnread", "says": [
+      "{name} in {any} cannot be read (corrupt?)"] },
+    { "to": "check.libEmpty", "says": [
+      "{name} in {any} is empty (0 bytes) - corrupt"] },
+    { "to": "check.libSmall", "says": [
+      "{name} found in {any} but is suspiciously small ({count} bytes, expected multiple MB) - it may be truncated/corrupt"] },
+    { "to": "check.blas", "says": [
+      "{any} - GPU matrix ops will crash the native process"] },
+    { "to": "check.envIgnored", "says": [
+      "LLAMA_CPP_LIB={any} does not hold the llama library; it is ignored and the runtime below is used"] },
+    { "to": "check.kernelsOk", "says": [
+      "the ROCm runtime has kernels for your GPU ({any})"] },
+    { "to": "check.kernelsBad", "says": [
+      "the ROCm runtime has no GPU kernels for your GPU ({any}); it was built for {any}, so a model load on this GPU aborts"] },
+    { "to": "check.kernelsUnknown", "says": [
+      "could not check that the ROCm runtime has kernels for your GPU"] },
+    { "to": "check.kernelsUnused", "says": [
+      "{name}: no kernels in this runtime; an integrated GPU, not used for models while a discrete GPU is present"] },
+    { "to": "check.kernelsGuessed", "says": [
+      "the HIP runtime did not report which GPUs are integrated; taken from the architecture name: {any}"] },
+    { "to": "check.abiOk", "says": [
+      "native ABI: struct layout matches this build"] },
+    { "to": "check.abiBad", "says": [
+      "native ABI MISMATCH - the runtime's struct layout differs from this build; loading is refused to avoid memory corruption"] },
+    { "to": "check.abiSkipped", "says": [
+      "native ABI check skipped (LOCALM_SKIP_ABI_CHECK set)"] },
+    { "to": "check.abiUnknown", "says": [
+      "native ABI not verified"] },
+    { "to": "check.abiNoRuntime", "says": [
+      "not checked - there is no healthy llama.cpp library to check against"] },
+    { "to": "check.spawnOk", "says": [
+      "background worker spawn: OK (model loads and voice transcription use this)"] },
+    { "to": "check.spawnBad", "says": [
+      "background worker spawn FAILED{why} - GGUF model loads and voice transcription will fail even though the runtime above checks out"] },
+    { "to": "check.checkFailed", "says": [
+      "background worker spawn check errored: {any}",
+      "venv-creation check errored: {any}"] },
+    { "to": "check.venvOk", "says": [
+      "venv creation: OK (the managed-ComfyUI installer uses this)"] },
+    { "to": "check.venvBad", "says": [
+      "venv creation FAILED{why} - managed ComfyUI setup ('localm comfy setup') will fail even though the runtime above checks out",
+      "venv creation FAILED{why} - the venv was created but has no working pip; managed ComfyUI setup ('localm comfy setup') will fail even though the runtime above checks out"] },
+    { "to": "check.hfOk", "says": [
+      "HF backend (transformers): AutoTokenizer / AutoProcessor / AutoModelForCausalLM load OK"] },
+    { "to": "check.hfAbsent", "says": [
+      "not installed - the HF backend is optional (torch + transformers)",
+      "{name} is not installed - the HF backend is optional (torch + transformers)"] },
+    { "to": "check.hfBad", "says": [
+      "HF backend (transformers) is installed but UNUSABLE - every HF model load will fail: {any}"] },
+    { "to": "check.hfSlow", "says": [
+      "HF backend (transformers) not verified - a spawned model worker did not {any} within {count}s and was stopped"] },
+    { "to": "check.hfUnknown", "says": [
+      "HF backend (transformers) not verified - the check itself errored"] },
+    { "to": "check.hfNote", "says": [
+      "in a spawned model worker"] },
+    { "to": "check.hfMayHang", "says": [
+      "an HF model load may hang at the same point"] },
+    { "to": "check.hfOwnProcess", "says": [
+      "HF models load in a separate worker process, so this can fail even where `{any}` works in a terminal"] },
+    { "to": "check.scanMissing", "says": [
+      "{count} model was not checked, because the files were not found",
+      "{count} models were not checked, because the files were not found"] },
+    { "to": "check.scanUnread", "says": [
+      "{count} other model has not been checked yet",
+      "{count} other models have not been checked yet"] },
+    { "to": "check.scanOtherKind", "says": [
+      "{count} model is of a kind the scan does not check",
+      "{count} models are of a kind the scan does not check"] },
+    { "to": "check.scanClean", "says": [
+      "nothing found in {count} model",
+      "nothing found in {count} models",
+      "nothing found in {count} other model",
+      "nothing found in {count} other models"] },
+    { "to": "check.scanPartly", "says": [
+      "nothing found in {count} model, checked only in part",
+      "nothing found in {count} models, {count} of them checked only in part",
+      "nothing found in {count} other model, checked only in part",
+      "nothing found in {count} other models, {count} of them checked only in part"] },
+    { "to": "check.scanNothingPartly", "says": [
+      "nothing found, checked only in part"] },
+    { "to": "check.scanNoWork", "says": [
+      "Nothing to do"] },
+    { "to": "check.scanNothing", "says": [
+      "nothing found"] },
+    { "to": "check.scanNoModels", "says": [
+      "model integrity: no registered model has files to scan"] },
+    { "to": "check.scanFailed", "says": [
+      "could not scan the registered models for hidden data"] },
+    { "to": "check.scanFailedWhy", "says": [
+      "could not scan the registered models for hidden data ({any})"] },
+    { "to": "check.scanUnfinished", "says": [
+      "the integrity scan could not check everything"] },
+    { "to": "check.scanNotAll", "says": [
+      "not everything could be checked"] },
+    { "to": "check.scanToCheck", "says": [
+      "the integrity scan found {count} thing to check",
+      "the integrity scan found {count} things to check"] },
+    { "to": "check.scanProblems", "says": [
+      "the integrity scan found {count} problem",
+      "the integrity scan found {count} problems"] },
+    { "to": "check.scanUnusedKinds", "says": [
+      "checked in part: for image, video and music models, projectors and a few other kinds localm cannot tell whether a file holds weights that nothing uses"] },
+    { "to": "check.scanNoRuntime", "says": [
+      "{count} model was not checked for weights that nothing uses, because the llama.cpp runtime is not installed",
+      "{count} models were not checked for weights that nothing uses, because the llama.cpp runtime is not installed"] },
+    { "to": "check.scanBadRuntime", "says": [
+      "{count} model was not checked for weights that nothing uses, because the llama.cpp runtime could not be used",
+      "{count} models were not checked for weights that nothing uses, because the llama.cpp runtime could not be used"] },
+    { "to": "check.scanNoTransformers", "says": [
+      "{count} model was not checked for weights that nothing uses, because transformers is not installed or could not be used",
+      "{count} models were not checked for weights that nothing uses, because transformers is not installed or could not be used"] },
+    { "to": "check.scanTooOld", "says": [
+      "{any} was not checked for weights that nothing uses, because the installed llama.cpp does not support it yet",
+      "{any} were not checked for weights that nothing uses, because the installed llama.cpp does not support them yet",
+      "{any} was not checked for weights that nothing uses, because the installed transformers does not support it yet",
+      "{any} were not checked for weights that nothing uses, because the installed transformers does not support them yet"] },
+    { "to": "check.scanUpdateHelps", "says": [
+      "An update of localm can bring a newer llama.cpp"] },
+    { "to": "check.scanFormats", "says": [
+      "some weights of {count} model were not searched for hidden data: localm has no check for their format ({any})",
+      "some weights of {count} models were not searched for hidden data: localm has no check for their format ({any})"] }
   ]
 };
 
@@ -291,6 +436,7 @@ const _patterns = (list) => list.flatMap((remedy) =>
   // An ending goes before the ones it contains.
   .sort((a, b) => b.says.length - a.says.length);
 const _PATTERNS = [..._patterns(REMEDIES.list), ..._patterns(REMEDIES.starts)];
+const _CHECKS = _patterns(REMEDIES.checks);
 
 const _camel = (key) => key.replace(/_(\w)/g, (_whole, c) => c.toUpperCase());
 
@@ -312,9 +458,18 @@ function _sentence(remedy, gaps) {
  *  by the page's sentence, everything else as it is. Never for a model's answer, a file's
  *  content or what a person typed. */
 export function pageText(text) {
-  let out = String(text ?? "");
-  if (!/localm|pip install|_mode to /.test(out)) return out;
-  for (const { remedy, says, pattern } of _PATTERNS) {
+  const out = String(text ?? "");
+  return /localm|pip install|_mode to /.test(out) ? _swap(out, _PATTERNS) : out;
+}
+
+/** A line of the self-checks or of the model scan as the page says it. */
+export function checkText(text) {
+  return _swap(pageText(text), _CHECKS);
+}
+
+function _swap(text, patterns) {
+  let out = text;
+  for (const { remedy, says, pattern } of patterns) {
     out = out.replace(pattern, (...found) => {
       const gaps = typeof found.at(-1) === "object" ? found.pop() : {};
       const rest = gaps.rest || "";

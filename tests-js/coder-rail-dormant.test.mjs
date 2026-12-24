@@ -6,6 +6,8 @@ import { loadApp, loadAppWithPages } from "./harness.mjs";
 // async and awaits a settle tick before it returns.
 const settle = () => new Promise((r) => setTimeout(r, 0));
 
+const NOTE = "Sessions in privacy mode are never recorded and never appear here.";
+
 const PAYLOAD = {
   privacy_note: "Privacy-mode sessions are never recorded and never appear here.",
   projects: [
@@ -115,7 +117,7 @@ test("rail: the privacy note is the server's text and shows on a NON-empty list"
   await window.refreshDormant();
 
   const note = window.document.getElementById("coder-rail-note");
-  assert.equal(note.textContent, PAYLOAD.privacy_note);
+  assert.equal(note.textContent, NOTE);
   assert.ok(rail(window).querySelectorAll(".coder-session-item").length > 0,
     "this arm must be the NON-empty one - a note that only appears on an empty "
     + "list reads as an excuse for a short list rather than a property");
@@ -150,7 +152,7 @@ test("rail: a failed dormant fetch leaves what is already shown alone", async ()
   assert.equal(rail(window).querySelectorAll(".coder-session-item").length, before,
     "a failed refresh must not clear the rail");
   assert.equal(window.document.getElementById("coder-rail-note").textContent,
-    PAYLOAD.privacy_note, "and the note stays with the list it describes");
+    NOTE, "and the note stays with the list it describes");
 });
 
 test("rail: the side toggle persists the choice and reverts if the save fails", async () => {

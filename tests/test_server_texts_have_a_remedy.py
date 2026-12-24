@@ -64,6 +64,7 @@ def pattern(says, to="remedy"):
 PATTERNS = sorted(((says, pattern(says, remedy["to"])) for remedy in REMEDIES["list"] for says in remedy["says"]),
                   key=lambda entry: -len(entry[0]))
 STARTS = [(says, pattern(says)) for start in REMEDIES["starts"] for says in start["says"]]
+CHECKS = [(says, pattern(says)) for check in REMEDIES["checks"] for says in check["says"]]
 
 
 def swapped(text):
@@ -171,15 +172,34 @@ def test_every_ending_and_every_start_is_one_the_server_writes():
     assert not unused, f"no text of the server starts like this any more: {unused}"
 
 
+#: Lines of the self-checks the page shows as they are: a switch for LocaLM's own tests, and the
+#: lines on one model, whose finding is the scan's own text.
+RAW_CHECKS = re.compile(r"is set: worker processes started from this environment|^model |LLAMA_CPP_LIB=.* could not be checked")
+#: What the names in an f-string of the self-checks stand for.
+CHECK_SAMPLES = (*SAMPLES, "12", "['a.txt']", "is not installed", "2 models were",
+                 "HF backend (transformers) is installed but UNUSABLE - every HF model load will fail: ")
+
+
+def test_every_line_of_the_self_checks_has_the_words_of_the_page():
+    tree = ast.parse((ROOT / "localm" / "diagnostics.py").read_text(encoding="utf-8"))
+    lines = [node.args[1] for node in ast.walk(tree)
+             if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "Finding" and len(node.args) > 1]
+    said = [[text_of(line, sample) for sample in CHECK_SAMPLES] for line in lines if text_of(line, "")]
+    assert len(said) > 20
+    raw = [versions[0] for versions in said
+           if not RAW_CHECKS.search(versions[0]) and not any(p.search(swapped(v)) for v in versions for _, p in CHECKS)]
+    assert not raw, f"write these lines in static/app/remedies.js under checks: {raw}"
+
+
 @pytest.mark.parametrize("lang", sorted(CATALOGS))
 def test_every_remedy_has_its_words(lang):
     keys = {r["to"] for r in REMEDIES["list"] if r["to"]} | {"remedy.packagesElsewhere", "loadNotice.askOwner"}
-    keys |= {start["to"] for start in REMEDIES["starts"]}
+    keys |= {start["to"] for start in REMEDIES["starts"] + REMEDIES["checks"]}
     keys |= {"settings.field." + re.sub(r"_(\w)", lambda m: m.group(1).upper(), r["key"]) + ".label"
              for r in REMEDIES["list"] + REMEDIES["starts"] if "key" in r}
     for key in keys:
         assert CATALOGS[lang][key] and not command_in(CATALOGS[lang][key]), key
-    assert {k for k in CATALOGS[lang] if k.startswith(("remedy.", "said."))} <= keys
+    assert {k for k in CATALOGS[lang] if k.startswith(("remedy.", "said.", "check."))} <= keys
 
 
 #: The place a sentence names -> the texts it is written with on the page itself.
@@ -228,7 +248,7 @@ def test_every_setting_of_a_remedy_has_the_right_and_the_place_it_names():
 
 #: file: how many places in it draw a server's text without the swap. A number only gets smaller.
 #: The one in samplers.js is an element, no text.
-RAW_PLACES = {"app/coder.js": 12, "app/samplers.js": 1}
+RAW_PLACES = {"app/coder.js": 11, "app/samplers.js": 1}
 
 _DRAWS = re.compile(r"^[^\n]*?(?:textContent \+?=|\.title =|createTextNode\(|\bel\(|\.append\(|\bonLine\()(.*?);(?=\s|$)", re.M | re.S)
 _SERVER_TEXT = re.compile(r"\b(?!voice\.)\w+\.(?:\w+_)?(?:detail|reason|error|warning|note|message|summary|blocked|line)\b")
@@ -239,7 +259,7 @@ def raw_places(script):
     found = []
     for drawn in _DRAWS.finditer(re.sub(r"^\s*(?://|\*|/\*).*$", "", script, flags=re.M)):
         # Without the gaps of a translated sentence, what goes through the swap and what is only asked for.
-        rest = re.sub(r"(?<!\$)\{ [^{}]*\}|pageText\((?:[^()]|\([^()]*\))*\)|\w[\w.]* \? |\"[^\"]*\"", "", drawn.group(1))
+        rest = re.sub(r"(?<!\$)\{ [^{}]*\}|(?:page|check)Text\((?:[^()]|\([^()]*\))*\)|\w[\w.]* \? |\"[^\"]*\"", "", drawn.group(1))
         if _SERVER_TEXT.search(rest):
             found.append(" ".join(drawn.group(0).split()))
     return found
