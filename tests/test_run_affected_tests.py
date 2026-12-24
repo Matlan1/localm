@@ -453,7 +453,7 @@ def test_a_wide_change_runs_in_full_and_its_pytest_status_is_the_job_status(
         monkeypatch.setattr(rat, "_run_pytest", run_pytest)
         assert rat.main([]) == pytest_status
         run_pytest.assert_called_once_with(
-            ["tests/test_a.py", "tests/sub/test_b.py", "-m", "not integration", "-n", "auto"])
+            ["tests/test_a.py", "tests/sub/test_b.py"], ["-m", "not integration", "-n", "auto"])
         text = summary.read_text(encoding="utf-8")
         assert "This change is wide" in text and "**2 test file(s)**" in text
 
