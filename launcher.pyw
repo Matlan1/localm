@@ -932,7 +932,7 @@ class Launcher(tk.Tk):
             row=2, column=3, padx=(8, 0), pady=(2, 0))
         self.require_box = ttk.Checkbutton(
             auth_card, variable=self.require_auth,
-            text="Require a key (demanded by the environment variable LOCALM_REQUIRE_AUTH)"
+            text="Require a key (LOCALM_REQUIRE_AUTH demands it)"
             if self._env_demands else "Require a key (server refuses to run without one)",
             state="disabled" if self._env_demands else "normal")
         self.require_box.grid(row=3, column=0, columnspan=4, sticky="w", pady=(8, 0))
