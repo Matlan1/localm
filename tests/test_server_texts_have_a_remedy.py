@@ -214,10 +214,11 @@ def test_every_setting_of_a_remedy_has_the_right_and_the_place_it_names():
 
 
 #: file: how many places in it draw a server's text without the swap. A number only gets smaller.
-RAW_PLACES = {"app/coder.js": 11}
+#: The one in samplers.js is an element, no text.
+RAW_PLACES = {"app/coder.js": 12, "app/samplers.js": 1}
 
-_DRAWS = re.compile(r"^[^\n]*?(?:textContent \+?=|\.title =|createTextNode\(|\bel\()(.*?);(?=\s|$)", re.M | re.S)
-_SERVER_TEXT = re.compile(r"\b(?!voice\.)\w+\.(?:\w+_)?(?:detail|reason|error|warning|note|message|summary|blocked)\b")
+_DRAWS = re.compile(r"^[^\n]*?(?:textContent \+?=|\.title =|createTextNode\(|\bel\(|\.append\(|\bonLine\()(.*?);(?=\s|$)", re.M | re.S)
+_SERVER_TEXT = re.compile(r"\b(?!voice\.)\w+\.(?:\w+_)?(?:detail|reason|error|warning|note|message|summary|blocked|line)\b")
 
 
 def raw_places(script):
@@ -243,7 +244,9 @@ def test_every_place_that_draws_a_server_text_swaps_it():
     ('box.textContent = data.detail || "";', True), ('row.appendChild(el("p", "", report.note));', True),
     ('mic.title = `${x}: ${d.reason}`;', True),
     ('mic.title = ok\n  ? t("a.b")\n  : data.reason;', True), ('box.textContent = pageText(data.detail) || t("a.b");', False),
-    ('box.textContent = t("a.b", { message: e.message });', False), ('box.textContent = t("a.note");', False)])
+    ('box.textContent = t("a.b", { message: e.message });', False), ('box.textContent = t("a.note");', False),
+    ("err.append(state.error);", True), ("if (onLine) onLine(ev.line || ev.text);", True),
+    ("onLine(window.pageText(ev.line || ev.text));", False)])
 def test_a_raw_place_is_recognised(line, raw):
     assert bool(raw_places(line)) == raw
 

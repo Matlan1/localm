@@ -962,7 +962,7 @@ export async function installModelPackages(name, btn) {
       await readSSE(stream, (payload) => {
         let ev;
         try { ev = JSON.parse(payload); } catch { return; }
-        if (ev.type === "log" && ev.line) btn.title = ev.line;
+        if (ev.type === "log" && ev.line) btn.title = pageText(ev.line);
         if (ev.type === "end") end = ev;
       });
     }

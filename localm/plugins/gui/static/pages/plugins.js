@@ -282,7 +282,7 @@ export async function installPluginDeps(name, opts = {}) {
       await readSSE(stream, (payload) => {
         let ev;
         try { ev = JSON.parse(payload); } catch { return; }
-        if (ev.type === "log") lineEl.textContent = ev.line;
+        if (ev.type === "log") lineEl.textContent = pageText(ev.line);
         if (ev.type === "end") end = ev;
       });
     }

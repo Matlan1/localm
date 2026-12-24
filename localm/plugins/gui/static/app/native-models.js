@@ -223,7 +223,7 @@ export function createNativeModelPicker({ media, prefix, mountId, onData }) {
         };
         err.appendChild(dl);
       } else {
-        err.append(prev.error);
+        err.append(pageText(prev.error));
       }
       box.appendChild(err);
     }

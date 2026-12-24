@@ -115,7 +115,7 @@ export async function watchFrames(jobId, {
       }
       if (ev.type === "frame") { if (onFrame) onFrame(ev.data); }
       else if (ev.type === "line" && (ev.line || ev.text)) {
-        if (onLine) onLine(ev.line || ev.text);
+        if (onLine) onLine(window.pageText(ev.line || ev.text));
       } else if (ev.type === "end") {
         if (onEnd) onEnd(ev);
       }
