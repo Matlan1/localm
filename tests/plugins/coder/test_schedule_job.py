@@ -5,6 +5,7 @@ the user turns it on, on the page or in the terminal."""
 from __future__ import annotations
 
 import json
+import time
 import threading
 from pathlib import Path
 from unittest.mock import patch
@@ -15,7 +16,8 @@ from localm.audit import SessionMode
 from localm.plugins.builtin.jobs.store import Job, JobStore
 from localm.plugins.coder.agent import Agent
 from localm.plugins.coder.cli import job_prompt
-from localm.plugins.coder.schedules import IN_ALL, PER_SESSION, Refused, Schedules, time_line, when
+from localm.plugins.coder.schedules import (
+    IN_ALL, PER_SESSION, Refused, Schedules, _asks_again, time_line, when)
 from localm.plugins.coder.parser import ToolCall
 from tests.plugins.coder.test_data_guard import _StubBackend
 
@@ -90,12 +92,70 @@ def test_a_time_it_cannot_keep_is_refused_in_words(words):
     ("cron", "0 9 * * 1,0", {"kind": "weekly", "time": "09:00", "days": [0, 6]}),
     ("cron", "0 9 31 * *", {"kind": "monthly", "time": "09:00", "day": 31}),
     ("interval", 5400, {"kind": "minutes", "minutes": 90}),
-    ("interval", 90, {"kind": "other", "schedule": "90 s"}),
+    ("interval", 90, {"kind": "seconds", "seconds": 90}),
+    ("cron", "45 7 * * 1-5", {"kind": "weekly", "time": "07:45", "days": [0, 1, 2, 3, 4]}),
+    ("cron", "0 9 * * 7", {"kind": "weekly", "time": "09:00", "days": [6]}),
+    ("cron", "0 9 * * 0-6", {"kind": "daily", "time": "09:00"}),
+    ("cron", "* * * * *", {"kind": "minutes", "minutes": 1}), ("cron", "*/1 * * * *", {"kind": "minutes", "minutes": 1}),
     ("cron", "*/5 9-17 * * 1-5", {"kind": "other", "schedule": "*/5 9-17 * * 1-5"}),
     ("cron", "0 9 1 * 1", {"kind": "other", "schedule": "0 9 1 * 1"}),
 ])
 def test_the_card_reads_any_time_line(kind, schedule, said):
     assert when(Job(name="n", prompt="p", schedule_kind=kind, schedule=schedule)) == said
+
+
+def test_a_time_line_nobody_can_read_is_shown_as_it_is():
+    job = Job(name="n", prompt="p", schedule_kind="cron", schedule="0 9 * * *")
+    job.schedule = "0 9 * * xyz"
+    assert when(job) == {"kind": "other", "schedule": "0 9 * * xyz"}
+
+
+@pytest.mark.parametrize("sentence", [
+    "Why does cron run this every day?", "Do the tests run every night?", "How do I run this every night, please?",
+    "Can you explain what runs every night?", "Could you tell me how often the backup runs every week?",
+    "What does twice a day mean", "Every morning the build fails, why?", "Translate los lunes to English.",
+    "Warum läuft das jeden Tag?", "Wie oft läuft das jeden Tag?", "Gibt es einen Job, der jede Nacht läuft?",
+    "Kannst du mir erklären, was jede Nacht passiert?", "Est-ce que ça tourne chaque nuit ?",
+    "Fix the label le lundi in the calendar.", "¿Por qué se ejecuta esto cada día?", "¿Hay una tarea que corre cada noche?",
+    "Fix the job that runs every night.", "Write a script that runs every minute.",
+    "Make the job that runs every night faster.", "Don't create a job that runs every night.",
+    "The plugin can create jobs that run every night.", "Add a test for the job that runs every night.",
+    "How do I create a job that runs every night?", "Did you set up a job that runs every night?",
+    "Explain how to create a task that runs every day.", "Erstelle keinen Job, der jede Nacht läuft.",
+    "Mach den Job, der jede Nacht läuft, schneller.", "Corrige la tâche qui tourne chaque nuit.",
+])
+def test_a_question_about_regular_work_is_no_wish_for_it(sentence):
+    assert not _asks_again(sentence)
+
+
+@pytest.mark.parametrize("sentence", [
+    "Can you run the tests every morning?", "Every morning at 9, run the tests, ok?", "How about running it every night?",
+    "Is it possible to run the tests every night?", "Is the build ok? Run the tests every night.",
+    "I want to know what changed every morning.", "Check every day why the build fails.", "Once a day, check the links.",
+    "Kannst du die Tests immer montags laufen lassen?", "Räum montags den Ordner tmp auf.",
+    "Prüfe die Links einmal pro Woche.", "Gibt es eine Möglichkeit, die Tests jede Nacht laufen zu lassen?",
+    "Prüf jeden Tag, warum der Build fehlschlägt.", "Vérifie les liens une fois par semaine.",
+    "Lance les tests le lundi matin.", "Quand tu peux, lance les tests chaque nuit.", "Tu lances les tests chaque nuit ?",
+    "¿Puedes ejecutar las pruebas los lunes?", "Quita los archivos temporales cada noche.",
+    "Set up a job that runs the tests every night.", "Create a task that checks the links every Monday.",
+    "I need a job that cleans the logs every day.", "Schedule something that pings the site every hour.",
+    "I'd like a reminder that shows the open TODOs every morning.", "Add a check that runs every hour.",
+    "Can you set something up that runs the tests every night?",
+    "Richte einen Job ein, der jede Nacht die Tests startet.", "Ich will einen Job, der täglich aufräumt.",
+    "Ich brauche eine Aufgabe, die jeden Montag die Links prüft.",
+    "Leg bitte einen neuen Job an, der täglich um 8 die Logs prüft.",
+    "Crée une tâche qui lance les tests chaque nuit.", "J'ai besoin d'une tâche qui nettoie les logs chaque jour.",
+    "Crea una tarea que ejecute las pruebas cada noche.", "Necesito algo que revise los enlaces cada lunes.",
+])
+def test_a_wish_for_regular_work_counts_however_it_is_put(sentence):
+    assert _asks_again(sentence)
+
+
+@pytest.mark.parametrize("words", ["le lundi ", "the every day ", ", der jeden Tag ", "the that every day "])
+def test_a_very_long_request_is_read_at_once(words):
+    began = time.process_time()
+    assert not _asks_again(words * 20_000)
+    assert time.process_time() - began < 5
 
 
 @pytest.mark.parametrize("args, said", [
@@ -491,10 +551,14 @@ def test_a_file_for_the_systems_scheduler_brings_one_hint(proj, wish, text):
     assert [(proj / name).read_text(encoding="utf-8") for name in ("set_up.txt", "again.txt")] == [text] * 2
 
 
-@pytest.mark.parametrize("replies, hints", [
-    ([_write("a.bat", "echo x\n"), _SENDS, "Set up."], 1), ([_SENDS, _SENDS], 1), (["All done."], 0)])
-def test_an_answer_that_sends_the_user_to_the_systems_scheduler_brings_one_hint(proj, replies, hints):
-    _result, _agent_, read = _run(proj, "Jeden Freitag um 18 Uhr die TODO-Kommentare sammeln.", replies)
+_FRIDAYS = "Jeden Freitag um 18 Uhr die TODO-Kommentare sammeln."
+
+
+@pytest.mark.parametrize("wish, replies, hints", [
+    (_FRIDAYS, [_write("a.bat", "echo x\n"), _SENDS, "Set up."], 1), (_FRIDAYS, [_SENDS, _SENDS], 1),
+    (_FRIDAYS, ["All done."], 0), ("Can you collect the TODO comments every Friday at 6 pm?", [_SENDS, _SENDS], 1)])
+def test_an_answer_that_sends_the_user_to_the_systems_scheduler_brings_one_hint(proj, wish, replies, hints):
+    _result, _agent_, read = _run(proj, wish, replies)
     assert read.count("[not scheduled] Nothing is set up yet.") == hints
 
 

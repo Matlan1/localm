@@ -186,7 +186,6 @@ def test_every_tool_belongs_to_a_language_and_each_language_names_tools_that_are
 # Lists of test tools or linters outside the tables, by file and name, and what
 # each is for.
 _OTHER_LISTS = {
-    "run_end.py _TESTS": "words of a request that ask for tests",
     "schedules.py _COMMAND": "how a command line looks",
     "testcalls.py _BUILDS": "programs that build other things than tests",
     "testcalls.py _JS_MANAGERS": "how the words of a command are read",
@@ -196,6 +195,8 @@ _OTHER_LISTS = {
     "testcalls.py _RUNNERS": "how the words of a command are read",
     "testcalls.py _RUNNER_WORD": "how the words of a command are read",
     "testcalls.py _STARTERS": "programs that start the one named after them",
+    "testresults.py _NOT_BUILT": "how a build tool says that the code does not compile",
+    "testresults.py english_env": "programs that may start dotnet",
     "testresults.py _OWN": "test tool to the function that reads its command",
     "testresults.py _READERS": "test tool to the function that reads its output",
     "testrunners.py _PLANS": "test tool to the function that plans its run",

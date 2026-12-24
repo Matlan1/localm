@@ -1,25 +1,17 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""The CUDA runtime-LINE selection is driven by the GPU's own ARCHITECTURE
-(compute capability), not just the platform.
+"""The two CUDA lines on Windows x64: which files belong to each, the driver each needs,
+and that the line picked for the card reaches the download. Which build each card gets on
+each system: test_cuda_build_per_card.py.
 
-NVIDIA Blackwell (datacenter sm_100 / consumer+workstation sm_120, e.g. RTX
-50-series) is not supported by the 12.4-toolkit build's fatbin - upstream only
-added Blackwell kernels starting CUDA 12.8 - so a Blackwell card handed the 12.x
-build fails at inference time even though the DLL loads cleanly. Upstream ships
-a 13.x-toolkit build that does support it.
-
-These tests are entirely offline (no network, no real GPU) and drive the
-selection logic with a faked ``NvidiaInfo`` across a card-architecture x
-driver-capability matrix, including the unparseable and absent cases. NOT
-covered here: that an sm_120 card loads a model end to end, which needs real
-Blackwell hardware.
+Offline (no network, no real GPU), with a faked ``NvidiaInfo``, including the unparseable
+and absent cases.
 """
 
 from __future__ import annotations
 
 import pytest
 
-from localm import setup_llama as sl
+from localm import hwdetect, setup_llama as sl
 from localm.setup_llama.pins import _CUDA_TOOLKIT
 
 CUDA13 = "%d.%d" % sl._MIN_DRIVER_CUDA["cuda-13"]
@@ -28,12 +20,14 @@ W13 = _CUDA_TOOLKIT["win"]["cuda-13"]
 
 @pytest.fixture(autouse=True)
 def _gpu_device_registers(monkeypatch):
-    """The GPU-device load probe registers a GPU in every test here."""
+    """Windows x64, where the GPU-device load probe registers a GPU."""
+    monkeypatch.setattr(sl, "_platform_key", lambda: "win32")
+    monkeypatch.setattr(hwdetect, "machine_arch", lambda: "x64")
     monkeypatch.setattr(sl, "_native_gpu_loads_ok", lambda: (True, ""))
 
 
 # --------------------------------------------------------------------------- #
-# NvidiaInfo.cuda_line: architecture -> asset line, independent of the driver. #
+# NvidiaInfo.image_line: architecture -> container image, whatever the driver. #
 # --------------------------------------------------------------------------- #
 
 @pytest.mark.parametrize(
@@ -57,7 +51,7 @@ def _gpu_device_registers(monkeypatch):
 )
 def test_cuda_line_selected_from_architecture(compute_capability, expected_line):
     info = sl.NvidiaInfo(present=True, compute_capability=compute_capability)
-    assert info.cuda_line == expected_line
+    assert info.image_line == expected_line
 
 
 @pytest.mark.parametrize(
@@ -74,7 +68,7 @@ def test_cuda_line_selected_from_architecture(compute_capability, expected_line)
 )
 def test_cuda_line_bare_major_version_boundary(compute_capability, expected_line):
     info = sl.NvidiaInfo(present=True, compute_capability=compute_capability)
-    assert info.cuda_line == expected_line
+    assert info.image_line == expected_line
 
 
 @pytest.mark.parametrize(
@@ -100,20 +94,8 @@ def test_no_gpu_present_defaults_to_safe_line():
 
 
 # --------------------------------------------------------------------------- #
-# driver_ok is now PER-LINE: the same driver can be "ok" for cuda-12 and      #
-# "not ok" for cuda-13 - the critical safety property for Blackwell cards.    #
+# driver_ok: the driver against the build picked for the card.                 #
 # --------------------------------------------------------------------------- #
-
-def test_blackwell_card_with_only_12x_driver_is_not_driver_ok():
-    """The exact failure this feature must prevent: a Blackwell GPU (needs
-    cuda-13) whose driver only supports the 12.x line must be flagged as
-    driver-not-ok for the line it actually needs, NOT waved through because
-    12.4 happens to clear the (wrong) cuda-12 threshold."""
-    info = sl.NvidiaInfo(present=True, gpu_name="RTX 5090", driver_version="552.22",
-                         cuda_capability="12.4", compute_capability="12.0")
-    assert info.cuda_line == "cuda-13"
-    assert info.driver_ok is False
-
 
 def test_blackwell_card_with_13x_driver_is_driver_ok():
     info = sl.NvidiaInfo(present=True, gpu_name="RTX 5090", driver_version="571.96",
@@ -122,32 +104,12 @@ def test_blackwell_card_with_13x_driver_is_driver_ok():
     assert info.driver_ok is True
 
 
-def test_blackwell_card_with_13x_driver_below_pinned_patch_is_not_yet_ok():
-    """The cuda-13 minimum follows the 12.4 convention: match the PINNED asset's
-    own version, not just its major. A driver reporting 13.0 is therefore
-    treated as not-yet-ok and falls back to Vulkan."""
-    info = sl.NvidiaInfo(present=True, compute_capability="12.0", cuda_capability="13.0")
-    assert info.driver_ok is False
-
-
 def test_driver_ok_bare_major_driver_version_padded_not_prefix_compared():
-    """The same bare-major-version boundary as cuda_line's, but for the
-    driver side: _ver_tuple treats a bare major as its own short tuple ("13"
-    -> (13,)), and the comparison against a (major, minor) threshold pads
-    rather than letting Python's tuple ordering treat the shorter tuple as
-    smaller regardless of value. Padding with a trailing 0 reads a bare "13"
-    as the earliest possible 13.x, so it fails a minimum that needs a specific
-    minor (the pinned 13.x), while a bare major numerically higher than the whole
-    threshold still passes."""
-    # Bare "13" against the cuda-13 line's pinned (13, x) minimum: 13.0 does not
-    # clear the pinned 13.x - correctly not-ok, not waved through by a padding bug.
+    """A bare "13" reads as 13.0 in the comparison with a (major, minor) minimum: enough for
+    the 13.x build's machine code and for the 12.x line, a bare "12" is below 12.4."""
     assert sl.NvidiaInfo(present=True, compute_capability="12.0",
-                         cuda_capability="13").driver_ok is False
-    # No compute_capability set -> cuda-12 line, (12,4) minimum: bare "12"
-    # (== "12.0") does not clear 12.4 - correctly not-ok.
+                         cuda_capability="13").cuda_line == "cuda-13"
     assert sl.NvidiaInfo(present=True, cuda_capability="12").driver_ok is False
-    # Bare "13" against the cuda-12 line's (12,4) minimum: 13 > 12 on the
-    # major alone, so it clears regardless of the missing minor.
     assert sl.NvidiaInfo(present=True, cuda_capability="13").driver_ok is True
 
 
@@ -166,18 +128,8 @@ def test_unknown_driver_capability_never_blocks_even_on_blackwell():
 
 
 # --------------------------------------------------------------------------- #
-# End-to-end at the dialogue layer: a 12.x-only driver is never offered a     #
-# 13.x asset - it falls back to vulkan.                                       #
+# The dialogue.                                                               #
 # --------------------------------------------------------------------------- #
-
-def test_dialogue_blackwell_old_driver_falls_back_to_vulkan_not_cuda13(monkeypatch):
-    monkeypatch.setattr(sl.click, "confirm", lambda *a, **k: True)
-    info = sl.NvidiaInfo(present=True, gpu_name="RTX 5090", driver_version="552.22",
-                         cuda_capability="12.4", compute_capability="12.0")
-    backend, cudart, reason = sl._cuda_setup_dialogue(info, assume_yes=False)
-    assert (backend, cudart) == ("vulkan", False)
-    assert "cuda-13" in reason
-
 
 def test_dialogue_blackwell_new_driver_offers_cuda(monkeypatch):
     info = sl.NvidiaInfo(present=True, gpu_name="RTX 5090", driver_version="571.96",
@@ -207,7 +159,7 @@ def test_asset_match_cuda_entry_is_keyed_by_line():
     # Every other backend/platform is untouched by this restructuring.
     assert isinstance(sl._ASSET_MATCH["win32"]["vulkan"], list)
     linux = sl._ASSET_MATCH["linux"]["cuda"]
-    assert isinstance(linux, dict) and set(linux) == {"cuda-12", "cuda-13"}
+    assert isinstance(linux, dict) and set(linux) == {"cuda-12", "cuda-12-upstream", "cuda-13"}
 
 
 # --------------------------------------------------------------------------- #
@@ -312,12 +264,12 @@ def test_both_pinned_cuda_lines_share_the_same_upstream_tag():
     [
         ("RTX 3080", "8.6", "12.4", "cuda-12", True),
         ("RTX 3080", "8.6", "11.2", "cuda-12", False),
+        ("GTX 1080", "6.1", "12.2", "cuda-12", False),
         ("RTX 4090", "8.9", "12.4", "cuda-12", True),
         ("H100", "9.0", "12.4", "cuda-12", True),
-        ("B200", "10.0", CUDA13, "cuda-13", True),
-        ("B200", "10.0", "12.4", "cuda-13", False),      # arch needs 13.x, driver can't
         ("RTX 5090", "12.0", CUDA13, "cuda-13", True),
-        ("RTX 5090", "12.0", "12.4", "cuda-13", False),   # THE reported bug, exactly
+        ("RTX 5090", "12.0", "13.0", "cuda-13", True),
+        ("RTX 5090", "12.0", "12.9", "cuda-12", True),
         ("unknown NVIDIA GPU", "", "12.4", "cuda-12", True),
         ("unknown NVIDIA GPU", "N/A", "", "cuda-12", True),
     ],
@@ -439,7 +391,7 @@ def test_nvidia_preflight_handles_unsupported_compute_cap_field(monkeypatch):
 
 
 # --------------------------------------------------------------------------- #
-# A mixed-generation host: the newest GPU decides the line.                   #
+# A mixed-generation host.                                                     #
 # --------------------------------------------------------------------------- #
 
 @pytest.mark.parametrize("lines, expected", [
@@ -459,10 +411,10 @@ def test_newest_capability_picks_the_highest_parseable_level(lines, expected):
 
 @pytest.mark.parametrize("caps, expected_line", [
     ("8.6\n12.0\n", "cuda-13"),
-    ("12.0\n8.6\n", "cuda-13"),
+    ("12.0\n6.1\n", "cuda-12"),
     ("8.9\n8.6\n", "cuda-12"),
 ])
-def test_preflight_selects_the_line_from_the_newest_gpu(monkeypatch, caps, expected_line):
+def test_preflight_selects_the_line_from_every_gpu(monkeypatch, caps, expected_line):
     def fake_smi(*args):
         joined = " ".join(str(a) for a in args)
         if "compute_cap" in joined:
@@ -514,20 +466,6 @@ def test_a_table_without_exactly_one_pinned_toolkit_refuses(monkeypatch, names, 
         pins._pinned_cuda_toolkit("win", "13")
 
 
-@pytest.mark.parametrize("assume_yes", [True, False])
-def test_a_blackwell_driver_on_the_previous_13x_toolkit_gets_vulkan_not_a_broken_cuda(
-        monkeypatch, assume_yes):
-    major, minor = sl._MIN_DRIVER_CUDA["cuda-13"]
-    previous = f"{major}.{minor - 1}"
-    monkeypatch.setattr(sl.click, "confirm", lambda *a, **k: True)
-    info = sl.NvidiaInfo(present=True, gpu_name="RTX 5090", driver_version="580.00",
-                         cuda_capability=previous, compute_capability="12.0")
-    assert info.cuda_line == "cuda-13" and info.driver_ok is False
-    backend, cudart, reason = sl._cuda_setup_dialogue(info, assume_yes=assume_yes)
-    assert (backend, cudart) == ("vulkan", False)
-    assert f"needs CUDA {CUDA13} or newer" in reason
-
-
 def test_an_older_card_with_a_driver_on_the_previous_13x_toolkit_keeps_cuda_12():
     major, minor = sl._MIN_DRIVER_CUDA["cuda-13"]
     info = sl.NvidiaInfo(present=True, gpu_name="RTX 4090", driver_version="580.00",
@@ -536,21 +474,11 @@ def test_an_older_card_with_a_driver_on_the_previous_13x_toolkit_keeps_cuda_12()
     assert sl._cuda_setup_dialogue(info, assume_yes=True) == ("cuda", True, None)
 
 
-def test_the_update_reprovision_of_a_blackwell_cuda_install_tries_cuda_on_a_same_major_driver():
-    major, minor = sl._MIN_DRIVER_CUDA["cuda-13"]
-    info = sl.NvidiaInfo(present=True, gpu_name="RTX 5090", driver_version="580.00",
-                         cuda_capability=f"{major}.{minor - 1}", compute_capability="12.0")
-    assert info.driver_ok is False
-    assert sl._cuda_setup_dialogue(info, assume_yes=True, same_major_ok=True) == (
-        "cuda", True, None)
-
-
-def test_same_major_ok_never_hands_an_older_major_driver_the_13x_build(monkeypatch):
-    monkeypatch.setattr(sl.click, "confirm", lambda *a, **k: True)
-    info = sl.NvidiaInfo(present=True, gpu_name="RTX 5090", driver_version="560.00",
-                         cuda_capability="12.8", compute_capability="12.0")
+def test_same_major_ok_never_helps_a_driver_of_an_older_major_version():
+    info = sl.NvidiaInfo(present=True, gpu_name="GTX 1080", driver_version="520.00",
+                         cuda_capability="11.7")
     backend, cudart, reason = sl._cuda_setup_dialogue(info, assume_yes=True, same_major_ok=True)
-    assert (backend, cudart) == ("vulkan", False) and "cuda-13" in reason
+    assert (backend, cudart) == ("vulkan", False) and "cuda-12" in reason
 
 
 def test_only_a_reprovision_that_keeps_the_choice_allows_a_same_major_driver():
