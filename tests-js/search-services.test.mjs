@@ -711,9 +711,8 @@ test("coder: the list closed while it is being saved approves nothing", async ()
 
 test("coder: a search that failed at the own server offers the list", async () => {
   const a = await app({ order: ["exa"], ownAddress: "http://192.168.1.10:8080" });
-  const card = a.window.buildToolCard({ tool: "web_search", args: { query: "q" } });
-  card.dataset.callId = "k1";
-  a.window.handleCoderEvent({ info: { id: "s1" }, busy: true, confirmCards: new Map(), pendingCards: [card] },
+  const card = a.window.document.createElement("div");
+  a.window.handleCoderEvent({ info: { id: "s1" }, busy: true, confirmCards: new Map(), pendingCards: [], feedEl: card },
     { type: "tool_result", tool: "web_search", call_id: "k1", ok: false, summary: "ERROR", output: "x" });
   await tick(60);
   assert.deepEqual([...card.querySelectorAll(".search-offer button")].map((b) => b.textContent), ["Choose services"]);
@@ -721,9 +720,8 @@ test("coder: a search that failed at the own server offers the list", async () =
 
 test("coder: a search's result says who was busy and offers help, a reason never as markup", async () => {
   const a = await app({ order: ["parallel"] });
-  const card = a.window.buildToolCard({ tool: "web_search", args: { query: "q" }, call_id: "k1" });
-  card.dataset.callId = "k1";
-  const s = { info: { id: "s1" }, busy: true, confirmCards: new Map(), pendingCards: [card] };
+  const card = a.window.document.createElement("div");
+  const s = { info: { id: "s1" }, busy: true, confirmCards: new Map(), pendingCards: [], feedEl: card };
   a.window.handleCoderEvent(s, { type: "tool_result", tool: "web_search", call_id: "k1", ok: false,
     summary: "ERROR", output: "", notice: { ...BUSY, text: "<img src=x>", asked: [gone("parallel", "<b>P</b>", "bad_key")] } });
   await tick(60);

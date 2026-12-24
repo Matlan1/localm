@@ -164,14 +164,15 @@ def test_a_listed_test_stands_for_itself_with_all_of_its_cases(suite):
         "import pytest\nclass TestE:\n    @pytest.mark.parametrize('n', ['a::b', 'c'])\n"
         "    def test_e(self, n):\n        pass\n    def test_e2(self):\n        pass\n"
         "class TestF:\n    def test_f(self):\n        pass\n", encoding="utf-8")
+    (suite / "test_zeta.py").write_text("def test_z1():\n    pass\n\ndef test_z2():\n    pass\n", encoding="utf-8")
     ids = _shard_ids(suite, 1, 1, *_listed(
         suite, "test_eps.py::TestE::test_e", "test_eps.py::TestF", "test_beta.py::test_b2",
-        "test_alpha.py::test_a", "test_alpha.py", "test_gamma.py::test_g_integration"), "-n", "2")
-    assert ids["files"] == ["test_alpha.py", "test_beta.py", "test_eps.py", "test_gamma.py"]
+        "test_alpha.py::test_a", "test_zeta.py::test_z1", "test_zeta.py", "test_gamma.py::test_g_integration"), "-n", "2")
+    assert ids["files"] == ["test_alpha.py", "test_beta.py", "test_eps.py", "test_gamma.py", "test_zeta.py"]
     assert [i for i in ids["executed"] if "alpha" not in i] == [
         "test_beta.py::test_b2", "test_eps.py::TestE::test_e[a::b]", "test_eps.py::TestE::test_e[c]",
-        "test_eps.py::TestF::test_f"]
-    assert len(ids["executed"]) == 13
+        "test_eps.py::TestF::test_f", "test_zeta.py::test_z1", "test_zeta.py::test_z2"]
+    assert len(ids["executed"]) == 15
 
 
 @pytest.mark.parametrize("xdist", [(), ("-n", "2")])

@@ -28,7 +28,9 @@ A test file is selected when any of these holds:
     importing every module the package's modules import;
   - it is listed in _TREE_SCANNERS with a pattern a changed path matches (it
     lists a folder of the checkout instead of importing the changed file); when
-    nothing else selects it, its reason opens with SCAN_ONLY;
+    nothing else selects it, its reason opens with SCAN_ONLY. A change made
+    only of internal tools, docs pages and their tests (tool_change()) leaves
+    out most of these, and every reason opens with LINUX_ONLY;
   - it imports a changed dependency, names it in a string literal, imports a
     module that imports it (a function-local import and a literal
     import_module() target count; with --depth N, also that module's
@@ -268,6 +270,9 @@ _TREE_SCANNERS: dict[str, tuple[tuple[str, ...], str]] = {
     "tests/plugins/coder/test_step_outcomes.py": (
         ("localm/plugins/coder/agent/*.py",),
         "searches the coding agent's modules for the calls that tell the page of a tool call"),
+    "tests/plugins/coder/test_step_table.py": (
+        ("localm/plugins/coder/*.py",),
+        "searches every module of the coder for the reasons it gives the page"),
     "tests/plugins/coder/test_write_tool_callers.py": (
         _LOCALM_PY, "reads every localm/*.py for callers of the coder's write tools"),
     "tests/test_check_pins.py": (_LOCALM_PY, "greps every tracked localm/*.py for pin-shaped constants"),
@@ -544,6 +549,19 @@ _TEXT_SCANS: dict[str, str] = {
     "tests/test_third_party_notices.py": "searches the text of the GUI/vendor/* and localm/plugins/builtin/tts/static/vendor/*",
     "tests/test_time_sleep_replacements_are_thread_scoped.py": "parses the text of tests/*.py",
 }
+#: The files of scripts/ a release ships. Every other one is an internal tool.
+SHIPPED_SCRIPTS = frozenset(f"scripts/{name}" for name in (
+    "crash_recovery_watchdog.py", "report_issue.ps1", "report_issue.py", "rollback_update.py",
+    "setup_failure.py", "update_gate.bat", "update_gate.pyw", "update_gate.sh", "update_watchdog.py",
+    "verify_release.py"))
+#: The files of tests/ that belong to the internal tools.
+_TOOL_HELPERS = ("tests/_shard.py", "tests/_tree_walks.py")
+#: The scans a tool_change() keeps: the registry of these scans, and the check of how
+#: scripts write to the files of the CI runner.
+_TOOL_SCANS = frozenset({"tests/test_tree_scanners_registered.py", "tests/test_ci_runner_files.py"})
+#: Opens the reason of a test file selected by a change that tool_change() accepts:
+#: it runs on Linux only.
+LINUX_ONLY = "[linux] "
 #: Opens the reason of a test file that only _TREE_SCANNERS selects (--why).
 SCAN_ONLY = "[scan] "
 _ROOT_DECLARATIONS = ("dependencies", "optional-dependencies", "dev-dependencies")
@@ -592,6 +610,18 @@ def module_name(rel: str) -> str:
     return ".".join(parts)
 
 
+def _import_statements(tree: ast.AST):
+    """The import statements of *tree*, wherever a statement can stand."""
+    blocks = [tree]
+    while blocks:
+        block = blocks.pop()
+        for field in ("body", "orelse", "finalbody", "handlers", "cases"):
+            inner = getattr(block, field, None)
+            if isinstance(inner, list):
+                blocks += inner
+                yield from (node for node in inner if isinstance(node, (ast.Import, ast.ImportFrom)))
+
+
 def imported_names(source: str, own: str, is_package: bool) -> set[str]:
     """Every dotted name *source* imports: plain and from-imports (each
     imported attribute also as `module.attr`, so a submodule import resolves),
@@ -602,7 +632,7 @@ def imported_names(source: str, own: str, is_package: bool) -> set[str]:
     except (SyntaxError, ValueError):
         return set()
     out: set[str] = set()
-    for node in ast.walk(tree):
+    for node in ast.walk(tree) if "import_module" in source else _import_statements(tree):
         if isinstance(node, ast.Import):
             out.update(a.name for a in node.names)
         elif isinstance(node, ast.ImportFrom):
@@ -655,7 +685,8 @@ def plugin_extras(manifest: str) -> list[str]:
     return [e for e in extras if isinstance(e, str)]
 
 
-def route_prefixes(source: str) -> set[str]:
+@functools.cache
+def route_prefixes(source: str) -> frozenset[str]:
     """The static prefix of every literal or f-string route path a decorated
     handler in *source* registers. A prefix cut short by a placeholder that
     keeps fewer than two path segments (`/api/` of `/api/{media}/workflows`)
@@ -663,7 +694,7 @@ def route_prefixes(source: str) -> set[str]:
     try:
         tree = ast.parse(source)
     except (SyntaxError, ValueError):
-        return set()
+        return frozenset()
     out: set[str] = set()
     for node in ast.walk(tree):
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -688,7 +719,7 @@ def route_prefixes(source: str) -> set[str]:
                     continue
                 if len(prefix) > 1:
                     out.add(prefix)
-    return out
+    return frozenset(out)
 
 
 def _whole_file_name(name: str) -> re.Pattern[str]:
@@ -2107,7 +2138,43 @@ def select(changed: list[str], graph: Graph, depth: int = 0, base_ref: str = "HE
     return reasons
 
 
-def main(argv: list[str]) -> int:
+def _is_doc(rel: str) -> bool:
+    return rel.startswith("docs/") or rel == "mkdocs.yml" or ("/" not in rel and rel.endswith(".md"))
+
+
+def tool_change(changed: list[str], graph: Graph) -> bool:
+    """Whether *changed* is made only of internal tools (scripts/ without
+    SHIPPED_SCRIPTS, _TOOL_HELPERS, .github/, the recorded test times), docs
+    pages and the tests of internal tools: a test file that names or imports a
+    tool and imports nothing of localm, or names or imports one of *changed*."""
+    tools = [rel for rel in _tracked("scripts") if rel not in SHIPPED_SCRIPTS] + list(_TOOL_HELPERS)
+
+    def tests_a_tool(test: str) -> bool:
+        text = _read(test)
+        used = {rel for rel in tools if rel in {graph.sources.get(m) for m in graph.test_imports[test]}
+                or (Path(rel).name in text and _whole_file_name(Path(rel).name).search(text))}
+        product = any(m.split(".", 1)[0] == "localm" for m in graph.test_imports[test])
+        return bool(used & set(changed) if product else used)
+
+    def belongs(rel: str) -> bool:
+        if rel.startswith("scripts/"):
+            return rel not in SHIPPED_SCRIPTS
+        return (_is_doc(rel) or rel.startswith(".github/") or rel in _TOOL_HELPERS
+                or fnmatch.fnmatchcase(rel, "tests/shard_durations_*.json")
+                or (rel in graph.test_imports and tests_a_tool(rel)))
+    return bool(changed) and all(map(belongs, changed))
+
+
+def _without_scans(reasons: dict[str, list[str]], scanned: set[str], changed: list[str]) -> dict[str, list[str]]:
+    """*reasons* of a tool_change() without the test files that only read through
+    the changed .py files or through every tracked file. A scan of the folder of
+    a changed page, workflow or data file stays."""
+    text = [rel for rel in changed if not rel.endswith(".py")]
+    return {t: why for t, why in reasons.items() if t not in scanned or t in _TOOL_SCANS
+            or any(p != "*" and fnmatch.fnmatchcase(rel, p) for rel in text for p in _TREE_SCANNERS[t][0])}
+
+
+def main(argv: list[str], graph=Graph) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n", 1)[0])
     ap.add_argument("--base", default="origin/master",
                     help="ref the committed changes are diffed from (via merge-base)")
@@ -2126,15 +2193,14 @@ def main(argv: list[str]) -> int:
     # Every line is LF-terminated on every platform.
     sys.stdout.reconfigure(newline="\n")
     try:
-        return _run(args)
+        return _run(args, graph())
     except Exception:
         print(_FAILED)
         traceback.print_exc()
         return 1
 
 
-def _run(args) -> int:
-    graph = Graph()
+def _run(args, graph: Graph) -> int:
     if args.files is not None:
         changed, base_ref = sorted(f.replace("\\", "/") for f in args.files), "HEAD"
     elif args.only is not None:
@@ -2147,6 +2213,9 @@ def _run(args) -> int:
     scanned: set[str] = set()
     reasons = select(changed, graph, depth=args.depth, base_ref=base_ref, max_share=args.max_share,
                      held=held, reach=reach, forced=forced, scanned=scanned)
+    linux = tool_change(changed, graph)
+    if linux:
+        reasons = _without_scans(reasons, scanned, changed)
     selected = sorted(reasons)
     total = len(graph.test_files)
     share = len(selected) / total if total else 0.0
@@ -2156,7 +2225,7 @@ def _run(args) -> int:
         print(_TOO_WIDE)
     elif selected:
         for t in selected:
-            only = SCAN_ONLY if t in scanned else ""
+            only = (LINUX_ONLY if linux else "") + (SCAN_ONLY if t in scanned else "")
             print(f"{t}  # {only}{'; '.join(reasons[t])}" if args.why else t)
     else:
         print(_NOTHING_AFFECTED)

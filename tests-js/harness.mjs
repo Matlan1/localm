@@ -117,7 +117,7 @@ const APP_SCRIPTS = [
   "client-log", "helpers", "i18n-en", "i18n", "remedies", "icons", "picker", "theme", "logo", "tabs", "interrupted-pulls",
   "setup-card", "models-sidebar",
   "samplers", "chat", "media-gallery", "native-models", "native-workflows", "image-inputs", "workflow-fields", "bugreport-attachments", "cmdk", "table-fit", "settings-perf", "settings-views", "settings-simple", "search-services",
-  "coder-languages", "coder", "slash", "init",
+  "coder-languages", "coder-steps", "coder", "slash", "init",
 ];
 
 /**

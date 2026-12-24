@@ -1593,7 +1593,8 @@ Scope: `memory`. These routes exist while the plugin is active. In privacy mode 
 | `GET /forgotten` | Facts that were archived. Works in privacy mode. | `items` |
 | `POST /forgotten/{id}/restore` | Brings one back | `status`, `item` |
 
-- For `PUT`, `base` is the `text` you got before editing, and it is required (`422`). Facts added in the meantime are kept.
+- For `PUT`, `base` is the `text` you got before editing, and it is required (`422`). Facts added in the meantime are kept, and
+  facts you did not change are not touched. A line that begins with two spaces belongs to the fact above it.
 - An item has `id`, `text`, `importance`, `source`, `kind`, `uses` and `updated`. A correction has `id`, `action`,
   `proposed_text`, `target_id`, `target_text`, `confidence`, `created` and `target_updated`.
 - `embedder_missing` in the list names an embedding model that is not installed.

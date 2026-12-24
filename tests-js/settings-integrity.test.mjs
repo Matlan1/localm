@@ -149,7 +149,7 @@ test("only runtime files differing offers Repair, which installs the runtime aga
   await w2.integrityRepair();
   assert.equal(text(w2, "integrity-action-status"),
     "The native runtime was not repaired: network access is off, so the runtime cannot be "
-    + "downloaded. To repair it: turn it on; then run: localm integrity --repair");
+    + "downloaded. To repair it: turn it on. Then press \"Repair\" in Settings > System > Updates, under \"Integrity\".");
   await w2.integrityRepair();
   assert.equal(text(w2, "integrity-action-status"),
     "Failed: the release 1.0 has no build to repair from "

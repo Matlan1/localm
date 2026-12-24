@@ -5,7 +5,7 @@
 // --- ES module imports ---
 import { pickDirectory, pickFile } from "../app/picker.js";
 import { pluginActive, signOutSession } from "../app/init.js";
-import { $, applyChatBackground, authHeaders, clearImageProxyCache, confirmDanger, confirmDangerAsync, copyTextWithFeedback, el, fileToAvatarDataUri, fileToBackgroundDataUri, openModal, pluginEntry, promptText, refreshCsrf, reloadApp, safeAvatarImageSrc, SHELL_TOKEN, showInlineError, streamJob, toast, whileBusy } from "../app/helpers.js";
+import { $, applyChatBackground, authHeaders, clearImageProxyCache, confirmDanger, confirmDangerAsync, copyTextWithFeedback, el, fileToAvatarDataUri, fileToBackgroundDataUri, keepReason, openModal, pluginEntry, promptText, refreshCsrf, reloadApp, safeAvatarImageSrc, SHELL_TOKEN, showInlineError, streamJob, toast, whileBusy } from "../app/helpers.js";
 import { chat, refreshCtxLimit } from "../app/chat.js";
 import { buildServicesList } from "../app/search-services.js";
 import { onLanguageReload, t, tn, tOr, tOrFirst } from "../app/i18n.js";
@@ -18,7 +18,7 @@ import { openRemoveWindow } from "./models-remove.js";
 import { nativeModelSelect } from "../app/native-models.js";
 import { applyServerTtsConfig, browserVoiceOverride, caps, capsReady, clearBrowserVoiceOverride, refreshBackendInfo, refreshPerfEstimate, reloadActiveModelAfterSave, syncIndexSpaceHint, syncPerfCtxHelp, ttsProvider } from "../app/settings-perf.js";
 import { adoptSettingsView, applySettingsView, paintSettingsViewFoot, paintSettingsViewNote, revealSettings, settingItemName, settingsViewChanges, shortHelpFor, settingsViewStacked, setupSettingsViews, stackSettings, unstackSettings } from "../app/settings-views.js";
-import { checkText, pageText } from "../app/remedies.js";
+import { checkText, pageText, failureText } from "../app/remedies.js";
 
 /* ================================================================ */
 /*  Settings page                                                    */
@@ -3893,18 +3893,18 @@ export async function renderManagedComfyPanel(host, toggleFields) {
         return;
       }
       const tail = [];
-      const end = await streamJob(jobId, (line) => {
+      const end = await streamJob(jobId, (line, raw) => {
         indicator.onLine();
         ulog.textContent += line + "\n";
         // Keep a short TAIL, not just the last line: update_managed_comfy's failure
         // messages are long sentences and the console wraps them, so the final line
         // alone is often a fragment ("...comfy setup'.") with the actual reason lost.
-        if (line && line.trim()) { tail.push(line.trim()); if (tail.length > 6) tail.shift(); }
+        keepReason(tail, raw);
         ulog.scrollTop = ulog.scrollHeight;
       });
       indicator.stop();
       const ok = !!(end && end.status === "done");
-      const reason = tail.join(" ").trim();
+      const reason = failureText(tail);
       if (!ok) {
         // Rule 5: update_managed_comfy distinguishes states a user MUST be able to
         // tell apart - rolled back cleanly, rolled back but the patch re-apply

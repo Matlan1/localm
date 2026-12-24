@@ -201,15 +201,6 @@ def test_a_timed_out_approval_has_its_own_summary(tmp_path):
     assert agent._reject_run == 1
 
 
-def test_the_gui_matches_the_rejected_literal_python_emits():
-    from localm.plugins.coder.agent.execution import REJECTED_SUMMARY
-    js = Path(display.__file__).parents[1].joinpath(
-        "gui", "static", "app", "coder.js").read_text(encoding="utf-8")
-    assert f'const REJECTED_SUMMARY = "{REJECTED_SUMMARY}";' in js
-    assert js.count(f'"{REJECTED_SUMMARY}"') == 1
-    assert "ev.summary === REJECTED_SUMMARY" in js
-
-
 # --- the audit trail ---------------------------------------------------------
 
 def _balanced(events):
