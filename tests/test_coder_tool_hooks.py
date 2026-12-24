@@ -1267,7 +1267,10 @@ def test_an_objection_belongs_to_the_check_and_the_file(tmp_path):
     assert first.startswith("your check ") and "check_print" in first and "<|im_start|>" not in first
     assert first.split("check_print", 1)[1].split(" ", 1)[1].startswith("reports a problem in a.py: print "), first
     assert said == [first]
-    _write_file(agent, "./a.py", "x = 1  # TODO")
+    with patch("localm.plugins.coder.agent.print_warning"):
+        result = agent._execute_tool(_call("edit_file", {
+            "path": "./a.py", "old": "print(1)", "new": "x = 1  # TODO"}), interactive=False)
+    assert result.ok
     (second,) = agent._hook_objections.still_open()
     assert "check_todo" in second and " in a.py: " in second
     with patch("localm.plugins.coder.agent.print_warning"):
