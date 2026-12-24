@@ -127,7 +127,7 @@ async function runFrom() {
     const [status, body] = await new Promise((r) => { finish = r; });
     return { ok: status < 300, status, statusText: "", json: async () => body };
   };
-  got.toasts = () => [...window.document.querySelectorAll(".toast")].map((x) => x.textContent).join(" | ");
+  got.toasts = () => window.document.getElementById("toast").textContent;
   got.finish = async (status, body) => { finish([status, body]); await settle(); };
   return got;
 }
