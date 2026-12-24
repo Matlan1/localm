@@ -45,7 +45,7 @@ const NOTHING_INSTALLED = { installed: false, backend: null, current: null,
  *  `status` is what the job ends with. */
 function stubJobStream(window, status = "done", lines = ["Fetching release b10361 ..."]) {
   runScript(window, `streamJob = (id, onLine) => {
-    ${JSON.stringify(lines)}.forEach(onLine);
+    ${JSON.stringify(lines)}.forEach((line) => onLine(line, line));
     return Promise.resolve({ status: ${JSON.stringify(status)} });
   };`);
 }
@@ -365,7 +365,7 @@ test("Runtime: a failed provision shows the job's own reason and keeps the retry
   await flush();
   doc.getElementById("runtime-update-apply").click();
   await flush();
-  assert.match(doc.getElementById("runtime-update-status").textContent, /it is in use/);
+  assert.match(doc.getElementById("runtime-update-status").textContent, /The runtime is in use, so it was not replaced/);
   const btn = doc.getElementById("runtime-update-apply");
   assert.equal(btn.hidden, false, "the user has to be able to retry");
   assert.equal(btn.disabled, false);
@@ -503,7 +503,7 @@ test("Runtime: a failed rollback shows the job's reason and keeps the button", a
   await flush();
   doc.getElementById("runtime-rollback").click();
   await flush();
-  assert.match(doc.getElementById("runtime-update-status").textContent, /it is in use/);
+  assert.match(doc.getElementById("runtime-update-status").textContent, /The runtime is in use, so it was not replaced/);
   const btn = doc.getElementById("runtime-rollback");
   assert.equal(btn.hidden, false, "the user has to be able to retry");
   assert.equal(btn.disabled, false);
