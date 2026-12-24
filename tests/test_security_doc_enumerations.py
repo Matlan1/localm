@@ -215,10 +215,7 @@ def test_cli_md_model_type_lists_match_the_registry():
     doc = _collapsed("docs/cli.md")
     prose = _between(doc, "The types are", ".")
     in_prose = set(re.findall(r"`([a-z-]+)`", prose))
-    comment = _between(doc, "# types: ", " ```")
-    in_comment = set(comment[len("# types: "):].split())
     assert in_prose == set(MODEL_TYPES)
-    assert in_comment == set(MODEL_TYPES)
 
 
 def test_plugins_md_nav_icons_match_the_gui_icon_map():

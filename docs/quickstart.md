@@ -34,7 +34,7 @@ because the rest is worked out by the processor.
 You can also search Hugging Face on the same page. A mark on each file says whether it fits your graphics card. In file names, a
 part such as `Q4_K_M` or `Q8_0` is the compression: a lower number is smaller and loses some quality. `Q4_K_M` is a good start.
 
-[Managing models](cli.md#model-management) has the rest.
+[Managing models](managing-models.md) has the rest.
 
 ## 3. Ask something
 
@@ -79,7 +79,7 @@ them. Most plugins add their own page. In a terminal, `localm plugin setup` offe
 
 ## Where to go next
 
-- [The coding agent](cli.md#coding-agent)
+- [The coding agent](coder.md)
 - [Chat with your documents](rag.md)
 - [Make images](native-image.md)
 - [Use LocaLM on your phone](phone.md)

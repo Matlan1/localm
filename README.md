@@ -51,7 +51,7 @@ If your terminal does not find `localm`, run `.\localm.bat` (Windows) or `./loca
 ## What it does
 
 - **[Chat](docs/gui.md)** with streaming replies, attached files, pictures, and saved personas.
-- **[Coding agent](docs/cli.md#coding-agent)** that edits files, runs your tests, and shows you every change.
+- **[Coding agent](docs/coder.md)** that edits files, runs your tests, and shows you every change.
 - **[Images](docs/native-image.md), [video](docs/video.md) and [music](docs/native-music.md)** without extra software, or
   through ComfyUI.
 - **[Knowledge](docs/rag.md):** ask questions about your own documents and get answers with sources.
@@ -61,7 +61,7 @@ If your terminal does not find `localm`, run `.\localm.bat` (Windows) or `./loca
 - **[A server for other programs](docs/server-api.md)**, and [MCP](docs/mcp.md) in both directions.
 - **[Your phone](docs/phone.md)** as a second screen, over your own network.
 
-Chat, the server and phone access are always there. The rest are [plugins](docs/plugins.md): setup suggests a few, and you add
+Chat, the server and phone access are always there. The rest are [plugins](docs/using-plugins.md): setup suggests a few, and you add
 the others when you want them. The page is available in English, German, Spanish and French.
 
 <p align="center">

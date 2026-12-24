@@ -131,7 +131,7 @@ With a graphics card, part of the model probably runs on the processor if every 
 
 | What you see | What to do |
 |---|---|
-| The download stopped | Press **Resume** under **Interrupted downloads** on the Models page, or run `localm pull --resume`. See [interrupted downloads](cli.md#model-management). |
+| The download stopped | Press **Resume** under **Interrupted downloads** on the Models page, or run `localm pull --resume`. See [interrupted downloads](managing-models.md#interrupted-downloads). |
 | `Not enough disk space` | Free space, or remove a model with `localm rm MODEL`. |
 | `... is gated` | Accept the model's terms on its Hugging Face page and save your token, as shown below. |
 | `... was not found on Hugging Face, or needs a token` | Check the name. A private model needs your token. |
