@@ -1279,6 +1279,30 @@ def test_an_objection_belongs_to_the_check_and_the_file(tmp_path):
     assert result.ok and agent._hook_objections.still_open() == []
 
 
+def test_only_a_call_that_wrote_the_file_settles_an_objection(tmp_path):
+    """The hook accepts every call that is no write, and one that failed."""
+    argv = _py_hook(tmp_path, "check_writes", """\
+        if payload["tool"] == "write_file" and payload["ok"]:
+            sys.stderr.write("too long")
+            sys.exit(2)
+        """)
+    agent = _trusted_agent(_project(tmp_path, _hooks_toml(POST, argv, matcher="*")))
+    _write_file(agent, "a.py", "print(1)")
+    (objection,) = agent._hook_objections.still_open()
+    for name, args, works in (
+            ("read_file", {"path": "a.py"}, True),
+            ("read_file", {"path": "Q:/not/there.txt"}, False),
+            ("edit_file", {"path": "a.py", "old": "not in it", "new": "x"}, False),
+            ("search_replace", {"pattern": "print", "replacement": "p", "glob": "*.py", "dry_run": True}, True)):
+        with patch("localm.plugins.coder.agent.print_warning"):
+            assert agent._execute_tool(_call(name, args), interactive=False).ok is works, name
+        assert agent._hook_objections.still_open() == [objection], name
+    with patch("localm.plugins.coder.agent.print_warning"):
+        assert agent._execute_tool(_call("search_replace", {
+            "pattern": "print", "replacement": "p", "glob": "*.py"}), interactive=False).ok
+    assert agent._hook_objections.still_open() == []
+
+
 def test_an_objection_to_a_file_that_is_gone_is_settled(tmp_path):
     agent, _said = _objecting_agent(tmp_path)
     _write_file(agent, "a.py", "print(1)")

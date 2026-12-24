@@ -3429,7 +3429,8 @@ class _LoopMixin:
         is code or the session's check passed and is no test run."""
         tests = self._session_tests
         if not any(map(is_code, changed)):
-            known = self._verify_unproven or (reason("checks") if self._checks_refused else "")
+            known = self._verify_unproven or (reason("order", self._no_run_order) if self._no_run_order
+                                              else reason("checks") if self._checks_refused else "")
             return known if self._last_verify_state == "inconclusive" else ""
         if self._no_run_order:
             return reason("order", self._no_run_order)

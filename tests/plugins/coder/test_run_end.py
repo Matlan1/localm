@@ -890,6 +890,7 @@ _SKIPPED = "import pytest\n\n\n@pytest.mark.skip\ndef test_add():\n    pass\n"
 
 @pytest.mark.parametrize("files, check, group, note", [
     ({}, [_PY, "-m", "pytest", "-q"], "none", "[not tested: no test was found]"),
+    ({}, [_PY, "-m", "unittest"], "none", "[not tested: no test was found]"),
     ({"test_calc.py": _SKIPPED}, [_PY, "-m", "pytest", "-q"], "skipped", "[not tested: every test was skipped]"),
     ({}, ["npm-is-not-there", "test"], "broken", "[not tested: the test command could not run as written]")])
 def test_a_check_that_ran_no_test_is_no_failed_test(tmp_path, files, check, group, note):
@@ -937,3 +938,9 @@ def test_only_a_refused_check_is_called_not_allowed(tmp_path, monkeypatch, check
     assert agent.last_verify_state == "inconclusive" and note in answer, answer
     assert ("not allowed" in answer) == bool(refusal), answer
     assert bool(agent._run_end.tests()["why"]) == bool(refusal)
+
+
+def test_an_order_to_run_nothing_is_no_refused_check(tmp_path):
+    agent, answer, _ = _go(tmp_path, [_write("notes\n", "notes.txt"), *["Written."] * 3],
+                           "write notes.txt. Do not run anything.", verify_cmd="pytest -q")
+    assert "not allowed" not in answer and '[not tested: your task says "Do not run anything."]' in answer, answer

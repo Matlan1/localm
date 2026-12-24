@@ -2564,9 +2564,9 @@ class _ExecutionMixin:
             _agent.print_warning(w, to_stderr=not interactive)
             self._emit("info", text=w)
             self._audit.notice("tool_hook_failed", w)
-        named = [e for e in (call.args, *(call.args.get("edits") or ())) if isinstance(e, dict) and e.get("path")]
-        files = [change[0] for change in result.changes or ()] or [str(e["path"]) for e in named]
-        for said in self._hook_objections.take(report, call.name, files):
+        files = [change[0] for change in result.changes or ()] or _call_target_paths(call.name, call.args)
+        wrote = call.name in _MUTATING_TOOLS and (result.ok or result.changes) and not call.args.get("dry_run")
+        for said in self._hook_objections.take(report, call.name, files, bool(wrote or not files)):
             self._emit("info", text=said)
             _agent.print_warning(said, to_stderr=not interactive)
         if not report.feedback:

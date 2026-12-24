@@ -380,22 +380,25 @@ class Objections:
     def __init__(self, cwd: Path) -> None:
         self.cwd, self._open = Path(cwd), {}
 
-    def take(self, report: PostHookReport, tool: str, files: list) -> list[str]:
-        """Take the verdicts on a call of *tool* that wrote *files*: each ends what the
-        same hook said about the same file. Returns the sentences of the new objections."""
+    def take(self, report: PostHookReport, tool: str, files: list, wrote: bool) -> list[str]:
+        """The sentences of the objections to a call of *tool* on *files*. When it *wrote* them they
+        stay open, and each verdict ends what the same hook said about the same file."""
         said = []
         for label, (command, objection) in report.verdicts.items():
-            for file in [os.path.relpath(self.cwd / f, self.cwd).replace("\\", "/") for f in files] or [""]:
-                self._open.pop((label, file), None)
+            for file in [os.path.normpath(f).replace("\\", "/") for f in files] or [""]:
+                key = label, file and os.path.normcase(os.path.abspath(self.cwd / file))
+                if wrote:
+                    self._open.pop(key, None)
                 if objection.strip():
                     where, line = f"in {file}" if file else f"after {tool}", objection.strip().splitlines()[0][:200]
                     said.append(neutralise(f"your check {command} reports a problem {where}: {line}"))
-                    self._open[label, file] = said[-1]
+                    if wrote:
+                        self._open[key] = said[-1]
         return said
 
     def still_open(self) -> list[str]:
         """The objections nothing has settled, without those about a file that is gone."""
-        return [said for (_label, file), said in self._open.items() if (self.cwd / file).exists()]
+        return [said for (_label, path), said in self._open.items() if not path or os.path.exists(path)]
 
 
 class ToolHooks:
