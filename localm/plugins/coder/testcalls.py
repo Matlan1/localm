@@ -312,9 +312,9 @@ def _part_call(part: str) -> Optional[_Found]:
 
 def _is_plain(command: str) -> bool:
     """True when *command* has no pipe, ``;`` or line break, in quotes or not,
-    what follows its last ``&&`` starts with a known runner, and no ``&`` at its
-    end sends it to the background."""
-    return not any(c in command for c in "|;\r\n") and not (
+    what follows its last ``&&`` starts with a known runner, and no single ``&``
+    joins another command to it or, at its end, sends it to the background."""
+    return not any(c in command for c in "|;\r\n") and "&" not in _split(command.rstrip("&"))[1] and not (
         command.endswith("&") and sys.platform != "win32") and _known_runner(
         command.split("&&")[-1].strip())
 
@@ -342,103 +342,104 @@ def runner_call(command: str) -> Optional[RunnerCall]:
 
 
 # Options that change what a run prints or how it runs, not which tests it runs.
-_SHOWS_ONLY = re.compile(r"-[qvsl]+|-r(?!un)\w+|--(?:verbose|quiet|silent|showlocals|no-header|no-summary"
-                         r"|nologo|nocapture)|--(?:tb|color|durations|capture|reporter)(?:=.*)?")
 _SAME_TESTS = re.compile(
-    r"--?(?:x|exitfirst|race|cover|all|workspace|all-features|release|no-fail-fast|ci|coverage"
-    r"|runInBand|no-cache|no-cov|passWithNoTests|B|batch-mode)|--"
-    r"|--?(?:maxfail|timeout|cov|cov-report|basetemp|dist|count|numprocesses|bail"
-    r"|watch|watchAll)(?:=.*)?|-[npW]\S*")
-# Options with which a run rewrites the results it compares with.
-_UPDATES = re.compile(r"-u|--(?:\w+-)?update(?:-\w+)?|--updateSnapshot")
+    r"-[qvslBx]+|-r(?!un)\w+|-[npW]\S*|--|--?(?:verbose|quiet|silent|showlocals|no-header|no-summary|race|cover|all"
+    r"|disable-warnings|nologo|nocapture|exitfirst|workspace|all-features|release|no-fail-fast|ci|coverage"
+    r"|runInBand|no-cache|no-cov|passWithNoTests|batch-mode|strict-markers|strict-config)"
+    r"|--?(?:tb|color|durations|capture|reporter|maxfail|timeout|cov|cov-report|basetemp|dist|count"
+    r"|numprocesses|bail|junitxml|junit-xml|watch|watchAll)(?:=.*)?")
 _TAKES_WORD = frozenset({"--tb", "--color", "--durations", "--capture", "--reporter", "--maxfail",
                          "--timeout", "--cov-report", "--basetemp", "--dist", "-n", "-p", "-W",
                          "--numprocesses"})
-# Options that pick some of the tests a run without them has.
-_PICKS = re.compile(r"-k|-t|-run|--(?:lf|last-failed|ff|failed-first|sw|stepwise|testNamePattern"
-                    r"|test-name-pattern|grep|filter|deselect|ignore|tests)(?:=.*)?|-(?:run|Dtest)=.*")
-_PICKS_WORD = frozenset({"-k", "-t", "-run", "--testNamePattern", "--test-name-pattern", "--grep",
-                         "--filter", "--deselect", "--ignore", "--tests"})
 # Words that may stand before the runner, and variables, that leave the tests the same.
 _BEFORE_RUNNER = re.compile(
     r"(?:python|pypy)[\d.]*|py|-[mBuy]|--(?:yes|no-install)|uv|uvx|poetry|pdm|pipenv|hatch|rye|npx|bunx|pnpx|npm|pnpm|yarn"
     r"|bun|run|exec|go|cargo|dotnet|mvn|mvnw|gradle|gradlew|make|just|node|clean|winpty|manage\.py")
 _SAME_VARIABLES = re.compile(r"(?:CI|PYTHONPATH|PYTHONDONTWRITEBYTECODE|NO_COLOR|FORCE_COLOR)=.*")
 _BUILDS = _MAKES | {"mvn", "mvnw", "gradle", "gradlew"}
+# What may stand before a test run: entering a folder, setting a variable.
+_ENTERS = re.compile(r"\s*cd\s+(?:/d\s+)?(\"[^\"]*\"|'[^']*'|[^\s;&|]+)\s*(?:&&|;)\s*")
+_SETS = re.compile(r"\s*(?:set|export)\s+\"?([A-Za-z_]\w*=[^&;|\"\r\n]*)\"?\s*&&\s*")
+# Programs that pass on or shorten what a test run prints.
+_SHORTENS = re.compile(r"(?:tail|head|grep|findstr|Select-(?:Object|String))(?:\.exe)?(?=\s|$)", re.IGNORECASE)
 
 
 def _split_at_runner(words: list[str]) -> tuple[list[str], list[str]]:
-    """*words* before the word that names the test run, and after it; all of them
-    before when none does."""
+    """*words* before the word that names the test run, and after it (from it on
+    when it is a test file); all of them before when none does."""
     for i, word in enumerate(words):
         name = _name(word)
         if (name in _RUNNERS or name in _MODULES or name in ("test", "tests", "check", "t", "--test")
                 or _TEST_SCRIPT.match(name) or _TEST_TASK.match(name)):
-            return words[:i], words[i + 1:]
+            one_file = name.startswith("test_") or name.endswith("_test.py")
+            return words[:i], words[i if one_file else i + 1:]
     return words, []
 
 
-def odd_words(command: str, picks: bool = False) -> list[str]:
-    """The words of the test run *command* that may make it run other tests than
-    its runner called alone: options and variables not known to leave the tests
-    the same, and free words such as a test name or a path. With *picks*, what
-    only picks some of the same tests is left out."""
+def picking_words(command: str) -> Optional[list[str]]:
+    """The words of the test run in *command* that may change which tests it runs:
+    variables, options and what is run, such as a test file or a folder. [] when its
+    runner is called alone, None when *command* has no test run, more than one, or
+    one after more than ``&&``."""
     call = runner_call(command)
-    if call is None:
-        return [command]
-    words = _WORD.findall(_without_redirect(call.part))
-    before, after = _split_at_runner(words)
-    if before == words:
-        return words
-    odd = [w for w in before if not (_BEFORE_RUNNER.fullmatch(_name(w)) or _SAME_VARIABLES.match(w))]
+    if call is None or call.several or not set(call.before) <= {"&&"}:
+        return None
+    before, after = _split_at_runner(_WORD.findall(_without_redirect(call.part)))
+    kept = [w for w in before if not (_BEFORE_RUNNER.fullmatch(_name(w)) or _SAME_VARIABLES.match(w))]
     skip = False
     for word in after:
-        if skip:
-            skip = False
-        elif (_SHOWS_ONLY.fullmatch(word) or _SAME_TESTS.fullmatch(word) or _UPDATES.fullmatch(word)) \
-                and (word != "-p" or call.runner == "pytest"):
-            skip = word in _TAKES_WORD
-        elif _PICKS.fullmatch(word):
-            skip = word in _PICKS_WORD
-            odd += [] if picks else [word]
-        elif word not in (".", "./", "./...", "run", "discover") and (
-                not picks or word.startswith("-")):
-            odd.append(word.strip("\"'"))
-    return odd
-
-
-def without_display(command: str) -> str:
-    """*command* without the options that only change what a test run prints."""
-    return " ".join(w for w in _WORD.findall(command) if not _SHOWS_ONLY.fullmatch(w))
+        same = not skip and _SAME_TESTS.fullmatch(word) and (word != "-p" or call.runner == "pytest")
+        if not (skip or same or word in (".", "./", "./...", "run", "discover")):
+            kept.append(word.strip("\"'"))
+        skip = bool(same) and word in _TAKES_WORD
+    return kept
 
 
 def entered_folder(command: str, cwd: Path) -> tuple[Optional[Path], str]:
-    """The folder a ``cd <folder> &&`` at the start of *command* enters and the
-    command after it: *cwd* when there is none, None for a folder outside it."""
-    found = re.match(r"\s*cd\s+(?:/d\s+)?(\"[^\"]*\"|'[^']*'|[^\s;&|]+)\s*(?:&&|;)\s*", command)
-    if found is None:
-        return Path(cwd), command
-    folder = (Path(cwd) / found.group(1).strip("\"'")).resolve()
-    inside = folder.is_relative_to(Path(cwd).resolve())
-    return folder if inside else None, command[found.end():]
+    """The folder that ``cd <folder> &&`` at the start of *command* enters and the
+    command after it, with variables set there written before it: *cwd* when there
+    is no ``cd``, None for a folder outside it."""
+    folder, variables = Path(cwd), ""
+    while found := _ENTERS.match(command) or _SETS.match(command):
+        if found.re is _SETS:
+            variables += found.group(1).strip() + " "
+        else:
+            folder = (folder / found.group(1).strip("\"'")).resolve()
+        command = command[found.end():]
+    inside = folder.resolve().is_relative_to(Path(cwd).resolve())
+    return folder if inside else None, variables + command
 
 
-def repeatable(command: str, cwd: Path) -> bool:
-    """True when *command* is one test run and nothing else, at most after a
-    ``cd`` into a folder of *cwd*, so running it again does only that. A command
-    line given to a shell, a build with another target than its tests and a run that
-    updates its snapshots are not."""
+def _starts_tests(words: list[str]) -> bool:
+    """True when the program *words* starts with is a test runner, or starts one
+    through programs known to start the one named after them."""
+    while words:
+        if _direct_runner(words) is not None:
+            return True
+        if not _ASSIGNMENT.match(words[0]) and ("--" in words or _name(words[0]) not in {
+                *_STARTERS, "docker"} and words[1:3] != ["-m", "coverage"]):
+            return False
+        words = words[1:] if _ASSIGNMENT.match(words[0]) else _started_program(words) or []
+    return False
+
+
+def only_tests(command: str, cwd: Path) -> bool:
+    """True when *command* is one test run and nothing else: at most after a ``cd``
+    into a folder of *cwd* or a variable, and with its output shortened. One that
+    writes its output to a file, hands a line to a shell, runs another command
+    inside its words or builds another target than tests is not."""
     folder, rest = entered_folder(command, cwd)
     call = runner_call(rest)
-    if folder is None or call is None or not call.own_exit or call.several or call.before \
-            or not call.last:
+    parts, separators = _split(rest.strip())
+    if (folder is None or call is None or call.several or call.before or call.asks_only
+            or set(separators) - {"|"} or not all(map(_SHORTENS.match, parts[1:]))
+            or re.search(r"`|[$<>]\(", command)
+            or re.search(r">(?!\s*(?:&\d|/dev/null|nul)(?=\s|$))", re.sub(_QUOTED, "", rest), re.IGNORECASE)):
         return False
-    words = _WORD.findall(call.part)
-    names = [_name(w) for w in words if not w.startswith("-")]
-    if _SHELLS.keys() & set(names) or any(map(_UPDATES.fullmatch, words)):
-        return False
-    return not _BUILDS & set(names) or {n for n in names if "=" not in n} <= (
-        _BUILDS | {"test", "tests", "check"})
+    words = _WORD.findall(_without_redirect(parts[0]))
+    names = [_name(w) for w in words if not w.startswith("-") and not _ASSIGNMENT.match(w)]
+    return _starts_tests(words) and (
+        not _BUILDS & set(names) or set(names) <= _BUILDS | {"test", "tests", "check"})
 
 
 def is_test_command(command: str) -> bool:

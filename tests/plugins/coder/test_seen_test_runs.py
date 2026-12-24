@@ -438,9 +438,9 @@ def test_what_clears_a_red_run(tmp_path, monkeypatch, command, text, replaces):
             ok=code == 0, returncode=code, stdout=output, stderr=""))
         agent._note_test_run(ToolCall(name="run_shell", args={"command": line}, raw="", start=0, end=0),
                              shell.tool_run_shell(tmp_path, line))
-        return bool(agent._session_tests.open_reds()), agent._session_tests.state.get("test_a.py")
-    assert ran("pytest -q", 1, "FAILED test_a.py::test_a - x\n1 failed in 0.1s") == (True, "failed")
-    assert ran(command, 0, text) == ((False, "passed") if replaces else (True, "failed"))
+        return bool(agent._session_tests.open_reds())
+    assert ran("pytest -q", 1, "FAILED test_a.py::test_a - x\n1 failed in 0.1s") is True
+    assert ran(command, 0, text) is not replaces
 
 
 @pytest.mark.parametrize("command, text, ok", [
@@ -459,7 +459,6 @@ def test_a_failure_the_model_was_not_shown_is_named(tmp_path, monkeypatch):
     agent, answer, backend = _run(
         tmp_path, monkeypatch, {"pytest -q": (1, "\n".join([*lines, "1 failed, 9 passed in 9.0s"]))},
         "One test still fails, it failed before my change too.")
-    assert agent._session_tests.state == {}
     assert "[tests fail: test_old in test_old.py" in answer
 
 
@@ -477,7 +476,7 @@ def test_a_green_run_tests_clears_the_red_one_before(tmp_path, monkeypatch):
                         _xml("run_tests", runner="pytest"), "All done."])
     agent = _agent(tmp_path, backend)
     answer = agent.run_task("write a.py")
-    assert agent._session_tests.state.get("test_a.py") == "passed"
+    assert agent._session_tests.open_reds() == []
     assert agent.last_run_ok and not outcomes and "last test run: passed" in answer
 
 

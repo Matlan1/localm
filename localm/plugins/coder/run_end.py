@@ -99,16 +99,9 @@ _ORDER = re.compile(
     r"(?P<order>(?:do\s?not|don't|never|no\sneed\sto)\s"
     r"(?:(?:ever|actually|also|even|try\sto|attempt\sto|start\sor)\s)?(?:run|execute|test)\b"
     r"(?:\s(?:" + _EVERYTHING + r"|(?P<them>them|it)))?" + _ENDS + ")", re.IGNORECASE)
-_WITHOUT = re.compile(r"\bwithout\s(?:running|executing|testing)(?:\s(?:" + _EVERYTHING + r"))?" + _ENDS,
-                      re.IGNORECASE)
 # A sentence that starts so states or asks something or sets a condition.
 _NO_ORDER = re.compile(r"(?:if|when|whenever|while|unless|once|why|how|what|where|who|does|is|are)\b",
                        re.IGNORECASE)
-# Before "without ...": the sentence tells the agent what to do, and nothing in it
-# describes what a program or a user does.
-_DESCRIBES = re.compile(
-    r"\b(?:that|which|who|so|if|when|where|can|could|should|will|would|may|to|lets?|allows?|supports?"
-    r"|option|flag|switch|mode|button|way|able|possible|passes|works|runs|shows|exits)\b", re.IGNORECASE)
 _LOG_LINE = re.compile(r"(?:[>|#$]|\d{4}-\d\d|\[|(?:\w+\s)?(?:ERR!|error|warning|warn|info|debug)\b)",
                        re.IGNORECASE)
 _LIFTS = re.compile(
@@ -133,10 +126,8 @@ def _own_sentences(request: str) -> list[str]:
 def no_run_order(request: str) -> str:
     """The words with which *request* says to run nothing or no tests, up to the
     end of their sentence and at most 80 characters, else "". An order about one
-    named thing ("do not run the migrations"), a condition, a description ("shows
-    the plan without executing commands") and a statement ("the tests don't run on
-    Windows") are none."""
-    from .agent.constants import _ACTION_VERBS
+    named thing ("do not run the migrations"), a condition, "without ..." and a
+    statement ("the tests don't run on Windows") are none."""
     for sentence in _own_sentences(request):
         if _NO_ORDER.match(sentence):
             continue
@@ -146,13 +137,8 @@ def no_run_order(request: str) -> str:
             found = None
         if found and re.search(r"\bonly\b.*test", sentence[found.end():], re.IGNORECASE):
             continue
-        start = found.start("order") if found else -1
-        if found is None and (found := _WITHOUT.search(sentence)):
-            lead = sentence[:found.start()]
-            told = {w.strip(",:").lower() for w in lead.split()[:3]} & _ACTION_VERBS
-            start = found.start() if told and not _DESCRIBES.search(lead) else -1
-        if start >= 0:
-            words = sentence[start:].lstrip("- ")
+        if found:
+            words = sentence[found.start("order"):]
             return words if len(words) <= _QUOTE_MAX else words[:_QUOTE_MAX - 3].rstrip() + "..."
     return ""
 

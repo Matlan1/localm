@@ -321,7 +321,7 @@ def _failed_record(tmp_path: Path) -> SessionTests:
     record = SessionTests(tmp_path)
     record.record("run_shell", {"command": "pytest test_mod.py"}, {"state": "failed"},
                   "FAILED test_mod.py::test_value")
-    assert record.to_rerun([]) == ["test_mod.py"]
+    assert [red.failing for red in record.open_reds()] == [{"test_mod.py"}]
     return record
 
 
@@ -339,7 +339,7 @@ def test_a_green_run_that_did_not_run_a_failed_python_test_does_not_clear_it(
         tmp_path, tool, args, output):
     record = _failed_record(tmp_path)
     record.record(tool, args, {"state": "passed"}, output)
-    assert record.to_rerun([]) == ["test_mod.py"]
+    assert [red.failing for red in record.open_reds()] == [{"test_mod.py"}]
 
 
 @pytest.mark.parametrize("tool, args, output", [
@@ -353,7 +353,7 @@ def test_a_green_run_of_the_whole_python_suite_clears_a_failed_python_test(
         tmp_path, tool, args, output):
     record = _failed_record(tmp_path)
     record.record(tool, args, {"state": "passed"}, output)
-    assert record.to_rerun([]) == []
+    assert record.open_reds() == []
 
 
 def test_a_filtered_green_run_does_not_hide_a_failed_test_from_the_end_check(tmp_path):

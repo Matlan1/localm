@@ -30,9 +30,10 @@ from localm.inference.backends.base import ContextCapacityExceededError
 from ..audit import SessionMode
 from .persistence import drop_created_and_deleted
 from . import cut_writes
-from .execution import denied_test
+from .execution import _call_key, denied_test
 from .. import project_checks
 from .. import run_baseline as _run_baseline
+from ..session_tests import is_code
 from ..run_end import FINISHED, Facts, RunEnd, decide, no_run_order, order_after
 from .constants import (
     _ACTION_VERBS, _IMPERATIVE_LEADS, _IMPERATIVE_ONLY_VERBS, _MAX_NOCALL_ESCALATIONS, _MAX_TOOL_REPAIRS,
@@ -897,7 +898,7 @@ class _LoopMixin:
 
         def _drain_queued(self) -> list: ...
 
-        def _note_test_run(self, call: ToolCall, result: ToolResult, took: float = 0.0) -> None: ...
+        def _execute_tool(self, call: ToolCall, interactive: bool) -> ToolResult: ...
 
         checks_asker: Any
 
@@ -1133,8 +1134,7 @@ class _LoopMixin:
         self._checks_refused = False
         self._files_at_task_start = {f["path"]: f["writes"]
                                      for f in self._written_files(keep_gone=True)}
-        self._changed_at_task_start = {
-            p: self._session_tests.digest(p) for p in self._changed_by_commands(set())}
+        self._refused_tests = set()
         self._session_tests.reset()
 
     def _loop(self, interactive: bool) -> str:
@@ -1634,7 +1634,10 @@ class _LoopMixin:
             raise
 
         else:
-            final_response = self._settle_end(final_response, st)
+            said = self._settle_end("", st)
+            final_response += said
+            if said and interactive and self.on_event is None:
+                _agent.print_warning(said.strip())
             if not self._last_run_ok:
                 final_response = self._close_unanswered_end(final_response, interactive)
             if not self._last_run_ok and not self._user_stopped:
@@ -2871,10 +2874,11 @@ class _LoopMixin:
         if unfinished:
             self._break_off("the work is left open")
         st.quoted_calls = bool(refused)
-        if self._repeat_stale_reds(interactive):
-            self._stop_requested = False
-            self._break_off("stopped by the user")
-            self._user_stopped = True
+        self._session_tests.look()
+        for red in self._session_tests.open_reds():
+            if (red.tool and not red.why and self._session_tests.moved(red.ended)
+                    and self._predone_checks_apply() and not self._user_stopped):
+                self._repeat_test_run(red, interactive)
         ended = self._settle_end("", st)
         not_run += closing + ended
         footer = self._grounding_footer()
@@ -3271,16 +3275,6 @@ class _LoopMixin:
             "constrained sampling"))
         return (False, "")
 
-    def _written_this_task(self) -> list[str]:
-        """The files this task's tools wrote and the ones commands changed, as far
-        as the git work tree shows them (``_changed_by_commands``)."""
-        before = self._files_at_task_start
-        files = [f["path"] for f in self._written_files()
-                 if f.get("writes", 0) > before.get(f.get("path"), 0)]
-        by_commands = self._changed_by_commands({f["path"] for f in self._written_files()})
-        return files + [p for p in by_commands if self._changed_at_task_start.get(p)
-                        != self._session_tests.digest(p)]
-
     def _break_off(self, reason: str) -> None:
         """The run stops before its end for *reason*; the first reason stays."""
         self._broke_off = self._broke_off or reason
@@ -3307,126 +3301,92 @@ class _LoopMixin:
 
     def _run_facts(self, st) -> Facts:
         """What the run recorded, for ``run_end.decide``."""
-        from .. import session_tests
+        from ..session_tests import cut_short
         tests = self._session_tests
-        changed = self._written_this_task()
+        tests.look()
+        changed, red = tests.changed(), []
         denied = dict.fromkeys(
             name for name, key, reason in self._denied_unconfirmed
             if not (reason == "lenient" and getattr(st, "quoted_calls", False))
-            and not (denied_test(name, key) and (changed or st.possible_write)))
-        stamp, red = tests.code_stamp(), []
+            and not (denied_test(name, key, self.cwd) and (changed or st.possible_write)))
         for run in tests.open_reds():
-            said = run.label()
-            if stamp and (run.names or run.files) and (run.names or run.files) <= tests.failed_before:
+            said, tested = run.label(), run.names or run.failing
+            if tested and tested <= tests.failed_before and any(map(is_code, changed)):
                 said += " (was already failing before this task)"
-            if run.stamp != stamp:
-                said += (", last seen failing in an earlier run" if run.stamp == "?"
+            if tests.moved(run.ended):
+                said += (", last seen failing in an earlier run" if run.ended is None
                          else ", last seen failing before the last change")
                 said += f"; not run again: {run.why}" if run.why else ""
             elif attempts := getattr(st, "fix_attempts", 0):
                 said += f", after {attempts} attempt{'s' if attempts != 1 else ''} to fix it"
             red.append(said)
-        passed = self._tests_pass()
+        passed = tests.passes()
         return Facts(self._broke_off, self._user_stopped, ", ".join(denied),
                      tuple(dict.fromkeys(red)),
                      ", ".join(sorted(tests.deleted() - set(self.created_and_deleted_files()))),
-                     session_tests.cut_short(tests.last_run),
+                     cut_short(tests.last_run),
                      getattr(st, "change_owed", False) and self._change_still_owed(
                          self._last_user_request or "", st),
-                     passed, "" if passed else self._why_not_tested())
+                     passed, "" if passed else self._why_not_tested(changed))
 
-    def _tests_pass(self) -> bool:
-        """Whether the newest test run passed, came after the last change of code
-        and covers it: it ran everything, or every test file that was changed or
-        covers a changed file (``covering_tests``) passed and each of them has one."""
+    def _why_not_tested(self, changed: list[str]) -> str:
+        """Why the tests are not known to pass, "" when none of the *changed* files
+        is code."""
         tests = self._session_tests
-        if not tests.last_run or tests.last_run[0] != "passed":
-            return False
-        if not tests.code_stamp():
-            return True
-        if self._untested_code():
-            return False
-        from ..session_tests import covering_tests, test_file_kind
-        written = self._written_this_task()
-        covering, uncovered = covering_tests(self.cwd, written)
-        needed = [*covering, *(p for p in written if test_file_kind(p))]
-        return tests.ran_all or bool(needed) and not uncovered and all(
-            tests.state.get(rel) == "passed" for rel in needed)
-
-    def _untested_code(self) -> list[str]:
-        """The code files changed since the last test run that still exist."""
-        return sorted(p for p in self._unverified_writes | self._checked_untested
-                      if (self.cwd / p).exists())
-
-    def _why_not_tested(self) -> str:
-        """Why no test ran after the last change of code, "" when one did or no
-        code was changed."""
-        if not self._session_tests.code_stamp() or not self._untested_code():
+        if not any(map(is_code, changed)):
             return ""
         if self._no_run_order:
             return f'your task says "{self._no_run_order}"'
-        if any(denied_test(name, key) for name, key, _r in self._denied_unconfirmed):
+        last = tests.last_run[0] if tests.last_run else ""
+        if not last and (self._refused_tests or any(
+                denied_test(name, key, self.cwd) for name, key, _r in self._denied_unconfirmed)):
             return "running tests was not allowed"
-        if self._checks_refused:
+        if not last and self._checks_refused:
             return "running the project's checks was not allowed"
-        missing = self._session_tests.uncovered
+        later = tests.moved(tests.last_began, code=True) if last == "passed" else []
         return (self._verify_unproven or self._tests_not_begun
-                or (f"no test found for {', '.join(missing[:3])}" if missing else "")
+                or ("the result of the last test run could not be read" if last == "unknown" else "")
+                or (f"{', '.join(later[:3])} changed after the last test run began" if later else "")
+                or (f"no test found for {', '.join(tests.uncovered[:3])}" if tests.uncovered else "")
+                or ("the last test run was only a part of the tests" if last else "")
                 or "no test ran after the last change")
 
-    def _repeat_stale_reds(self, interactive: bool) -> bool:
-        """Run each failed test run once more when code or a test changed after it:
-        its test files when they are known and it was a usual run, else its command
-        when that is one plain run that took at most ``_REPEAT_MAX_S`` seconds. A run
-        that cannot be repeated keeps the reason (``RedRun.why``). Returns whether
-        the person stopped the run meanwhile."""
-        from ..session_tests import run_session_tests, test_file_kind
-        from ..testcalls import entered_folder, repeatable
-        from ..tools import shell
-        tests, ran = self._session_tests, False
-        for red in tests.open_reds():
-            if ran and self.stop_pending:
-                break
-            if (red.stamp == tests.code_stamp() or red not in tests.reds.values()
-                    or not self._predone_checks_apply()):
-                continue
-            command = str(red.args.get("command") or "")
-            by_file = red.usual and all(map(test_file_kind, red.files)) and entered_folder(
-                command, self.cwd)[0] in (self.cwd, self.cwd.resolve())
-            files = sorted(red.files) if by_file else []
-            once_more = red.tool == "run_tests" or repeatable(command, self.cwd)
-            if once_more and not files and red.took > _REPEAT_MAX_S:
-                red.why = f"it takes {round(red.took / 60)} minutes"
-            once_more = once_more and red.took <= _REPEAT_MAX_S
-            if not files and not once_more:
-                continue
-            label = ", ".join(files) or command or "run_tests"
-            if self._verify_refusal(f"tests: {label}", interactive, "tests") is not None:
-                continue
-            said = f"running the failed tests again, the code changed after them: {label}"
-            self._emit("info", text=said)
-            if interactive:
-                print_info(f"({said})")
-            ran = True
-            if files:
-                outcome = run_session_tests(self.cwd, files, cancel=self._cancel_check)
-                tests.settle(outcome)
-                if outcome.state == "passed":
-                    self._writes_were_tested()
-                if not once_more or not outcome.unrun or self.stop_pending:
-                    continue
-            began = time.monotonic()
-            if red.tool == "run_tests":
-                result = shell.tool_run_tests(self.cwd, **red.args, _cancel=self._cancel_check,
-                                              _changed=self._written_this_task())
-            else:
-                result = shell.tool_run_shell(self.cwd, **red.args, _cancel=self._cancel_check,
-                                              _privacy=self._private())
-            self._note_test_run(ToolCall(red.tool, dict(red.args), "", 0, 0), result,
-                                time.monotonic() - began)
-            if tests.last_run and tests.last_run[0] == "passed":
-                self._writes_were_tested()
-        return ran and self.stop_pending
+    def _repeat_test_run(self, run, interactive: bool) -> None:
+        """Run the test run *run* again as the tool call it was, through the gate of
+        every call of the model (``_execute_tool``). It is not run when it is more
+        than a test run, took longer than ``_REPEAT_MAX_S`` seconds or was refused in
+        this task; ``run.why`` then says so. A call nobody could allow is no denied
+        call of the model."""
+        from ..testcalls import only_tests
+        tests, call = self._session_tests, ToolCall(run.tool, dict(run.args), "", 0, 0)
+        refused = (run.tool, _call_key(call))
+        if run.took > _REPEAT_MAX_S:
+            run.why = f"it takes {round(run.took / 60)} minutes"
+        elif run.tool != "run_tests" and not only_tests(str(run.args.get("command")), self.cwd):
+            run.why = "its command does more than run tests"
+        elif self._no_run_order or project_checks.declined(self) or refused in self._refused_tests:
+            run.why = "you said no to running it"
+        if run.why:
+            return
+        said = f"running the {'failed ' if run.state == 'failed' else ''}tests again: {run.command()}"
+        self._emit("info", text=said)
+        if interactive:
+            print_info(f"({said})")
+        denied = len(self._denied_unconfirmed)
+        self._execute_tool(call, interactive)
+        if len(self._denied_unconfirmed) > denied:
+            run.why = "nobody could allow it"
+            del self._denied_unconfirmed[denied:]
+        elif refused in self._refused_tests:
+            run.why = "you said no to running it"
+        elif tests.runs.get(run.key) is run and not self.stop_pending:
+            run.why = "it gave no result that could be read"
+        if tests.last_run and tests.last_run[0] == "passed":
+            self._writes_were_tested()
+        if self.stop_pending:
+            self._stop_requested = False
+            self._break_off("stopped by the user")
+            self._user_stopped = True
 
     def _grounding_footer(self) -> str:
         """A factual line grounding the final answer in the session's own
@@ -3518,7 +3478,8 @@ class _LoopMixin:
         if (self.verify_cmd is not None and self._last_verify_state
                 and not self._verify_unproven):
             return []
-        return self._untested_code()
+        return sorted(p for p in self._unverified_writes | self._checked_untested
+                      if (self.cwd / p).exists())
 
     def _changed_by_commands(self, known: set) -> list[str]:
         """Paths a shell command of this session changed, from the git work
@@ -3707,6 +3668,7 @@ class _LoopMixin:
                 f"controls and {refusal} - nothing was actually verified"))
             return None
         self._emit("info", text=f"verification: running `{label}`")
+        began = self._session_tests.look()
         if interactive:
             print_info(f"(verification: running `{label}`)")
             with ActivitySpinner(f"Verifying with `{label}`..."):
@@ -3715,7 +3677,7 @@ class _LoopMixin:
             outcome = _verify.run_verify(cmd, self.cwd)
         code, output = outcome
         self._verify_unproven = ""
-        tests = self._note_check_run(cmd, code, output)
+        tests = self._note_check_run(cmd, code, output, began)
         # Whether the command STARTED is carried on the outcome, never inferred
         # from the exit code.
         did_not_start = _verify.launch_failed(outcome)
@@ -3780,9 +3742,9 @@ class _LoopMixin:
             f"{st.verify_retries} fix attempt(s)"))
         return self._finish_answer(response, interactive, st, unfinished=st.check_failed)
 
-    def _note_check_run(self, cmd, code: int, output: str) -> bool:
-        """Take the run of the session's check *cmd* into the run's own tests when
-        it runs tests. Returns whether it does."""
+    def _note_check_run(self, cmd, code: int, output: str, began: dict) -> bool:
+        """Take the run of the session's check *cmd*, *began* being the files before
+        it, into the run's own tests when it runs tests. Returns whether it does."""
         import shlex
         from ..testcalls import runner_call
         command = cmd if isinstance(cmd, str) else shlex.join(cmd)
@@ -3792,7 +3754,7 @@ class _LoopMixin:
         state = "passed" if code == 0 else "did not finish" if code == 124 else "failed"
         self._session_tests.record(
             "run_shell", {"command": command}, {"state": state, "detail": f"exit {code}"},
-            output, runner=call.runner)
+            output, runner=call.runner, began=began)
         return True
 
     def _work_done(self) -> tuple:
@@ -3886,38 +3848,55 @@ class _LoopMixin:
         tests = self._session_tests
         if getattr(st, "session_tests_settled", False):
             return None
-        if not tests.code_stamp():
+        tests.look()
+        if not any(map(is_code, tests.changed())):
             return None
         if getattr(st, "asked_at", None) == self._work_done():
             st.session_tests_settled = True
             return self._finish_answer(response, interactive, st)
-        files = tests.to_rerun(self._written_this_task())
-        if not files:
+        again, _files = tests.to_rerun()
+        for run in again:
+            if not self._user_stopped:
+                self._repeat_test_run(run, interactive)
+        if self._user_stopped:
+            return self._finish_answer(response, interactive, st)
+        files = tests.to_rerun()[1]
+        repeated = {run.key for run in again}
+        reds = [red for red in tests.open_reds() if red.tool and not tests.moved(red.ended)
+                and (red.failing or red.key in repeated)]
+        if not files and not reds:
             return None
         from ..session_tests import (SessionRun, run_session_tests, tests_feedback,
                                      unfinished_feedback)
-        label = "tests: " + ", ".join(files)
-        refusal = self._verify_refusal(label, interactive, "tests")
+        outcome = SessionRun("passed")
+        refusal = self._verify_refusal("tests: " + ", ".join(files), interactive, "tests") if files else None
         if refusal is not None:
-            st.session_tests_settled = True
+            st.session_tests_settled = not reds
             tests.settle(SessionRun("inconclusive", files, unrun=list(files)))
             self._report_not_checked(st, refusal, (
                 f"the tests of this run were not run: they run code the project "
                 f"controls and {refusal} - nothing was actually verified"))
-            return None
-        self._emit("info", text=f"running the tests of this run: {', '.join(files)}")
-        if interactive:
-            print_info(f"(running the tests of this run: {', '.join(files)})")
-            with ActivitySpinner("Running the tests of this run..."):
+            if not reds:
+                return None
+        elif files:
+            self._emit("info", text=f"running the tests of this run: {', '.join(files)}")
+            began = tests.look()
+            if interactive:
+                print_info(f"(running the tests of this run: {', '.join(files)})")
+                with ActivitySpinner("Running the tests of this run..."):
+                    outcome = run_session_tests(self.cwd, files, cancel=self._cancel_check)
+            else:
                 outcome = run_session_tests(self.cwd, files, cancel=self._cancel_check)
-        else:
-            outcome = run_session_tests(self.cwd, files, cancel=self._cancel_check)
-        tests.settle(outcome)
-        if outcome.state == "passed" and not any(
-                state == "failed" for state in tests.state.values()):
+            tests.settle(outcome, began)
+        if outcome.state == "passed" and not tests.open_reds():
             self._last_test_run = {"state": "passed", "detail": ""}
             self._last_test_run_at = time.time()
             self._writes_were_tested()
+        if reds:
+            outcome.state = "failed"
+            outcome.files = [*(red.command() for red in reds), *outcome.files]
+            outcome.failed_runs += [([red.command()], red.detail.removeprefix("exit "), red.text)
+                                    for red in reds]
         if outcome.state == "unfinished":
             st.session_tests_settled = True
             if not getattr(st, "session_tests_cut_told", False) and self._task_turns_left():
