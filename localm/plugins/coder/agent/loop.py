@@ -1159,9 +1159,14 @@ class _LoopMixin:
     def keep_fixing(self, *, interactive: bool = False) -> str:
         """Go on with the task of the last run until its tests pass: its record, its
         changed files and what the person refused stay, the turn limit and the fix
-        rounds are new. *interactive* is as for :meth:`run_task`."""
-        self._no_run_order = named_order(self._no_run_order)
-        return self._with_kept_report(self._loop(interactive=interactive, again=True))
+        rounds are new. *interactive* is as for :meth:`run_task`. A run that raises
+        leaves the end of the last one as it was."""
+        self._no_run_order, last = named_order(self._no_run_order), (self._run_end, self._broke_off)
+        try:
+            return self._with_kept_report(self._loop(interactive=interactive, again=True))
+        except Exception:
+            self._run_end, self._broke_off = last
+            raise
 
     def _start_fixing(self, interactive: bool, st) -> Optional[str]:
         """The first step of :meth:`keep_fixing`: the failing tests run again and the
@@ -3087,7 +3092,7 @@ class _LoopMixin:
             self._session_tests.look()
         for red in reds:
             if (red.tool and not red.why and self._session_tests.moved(red.ended)
-                    and self._predone_checks_apply() and not self._user_stopped):
+                    and (self._predone_checks_apply() or self._session_tests.fixing) and not self._user_stopped):
                 self._repeat_test_run(red, interactive)
         ended = self._settle_end("", st)
         not_run += closing + ended
@@ -4118,11 +4123,12 @@ class _LoopMixin:
 
         Returns None to go on, or the ``(should_break, final_response)`` pair
         ``_handle_no_tool_calls`` returns. Not run in plan mode, dry-run or patch
-        mode, in a restricted session, or when verification is off."""
-        if (self.verify_cmd is not None or self.verify_off or self.plan_mode
+        mode, in a restricted session, or when verification is off, unless the
+        person asked to keep fixing."""
+        tests = self._session_tests
+        if (self.verify_cmd is not None or self.verify_off and not tests.fixing or self.plan_mode
                 or self.restricted or self.dry_run or self.patch_mode):
             return None
-        tests = self._session_tests
         if getattr(st, "session_tests_settled", False):
             return None
         if tests.start is None:

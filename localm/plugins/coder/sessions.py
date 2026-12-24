@@ -403,6 +403,9 @@ class CoderSession:
         self._job_cards_lock = threading.Lock()
         self._lock = threading.Lock()
         self._thread: Optional[threading.Thread] = None
+        self._task_files: dict = {}        # path -> writes before the task of the last run
+        self._fix_open = False             # nothing happened since the last run ended
+        self._fix_id: Optional[str] = None     # the offer to keep fixing, see _say_offer
 
         # The exit-code oracle for this GUI session: an explicit command, else
         # the project's detected check. A RESTRICTED session gets none: those
@@ -806,10 +809,48 @@ class CoderSession:
                 return "queued"
             self.busy = True
 
+        self._drop_offer()
         # In the event stream (and replay buffer) so reloaded pages see it too
         if _echo:
             self._push({"type": "user", "text": text})
 
+        def _task():
+            self._task_files = {f["path"]: f["writes"] for f in self.agent.changed_files()}
+            return self.agent.run_task(text)
+        self._start(_task)
+        return "started"
+
+    def keep_fixing(self, offer: str) -> bool:
+        """Go on with the task of the last run until its tests pass. *offer* is the id of
+        the newest ``keep_fixing`` event; it starts one run. False, and nothing starts,
+        when it is not open any more."""
+        with self._lock:
+            if self.closed or self.busy or not offer or offer != self._fix_id or not self.agent.may_keep_fixing():
+                return False
+            self.busy, self._fix_id = True, None
+        self._fix_open = False
+        self._push({"type": "keep_fixing", "id": None, "started": True})
+        self._start(self.agent.keep_fixing)
+        return True
+
+    def _drop_offer(self) -> None:
+        """Take back the offer to keep fixing the tests of the last run."""
+        self._fix_open = False
+        self.say_offer()
+
+    def say_offer(self) -> None:
+        """Tell every page whether the newest end can be gone on with: an event
+        ``keep_fixing`` with the id ``keep_fixing()`` takes, or None once it is gone."""
+        with self._lock:
+            may = self._fix_open and not self.busy and not self.closed and self.agent.may_keep_fixing()
+            if may == bool(self._fix_id):
+                return
+            self._fix_id = uuid.uuid4().hex if may else None
+            self._push({"type": "keep_fixing", "id": self._fix_id})
+
+    def _start(self, work) -> None:
+        """Run *work*, which returns the agent's answer, on a thread of its own. The caller
+        holds ``busy``."""
         def _run():
             # This run's OWN result dict, captured at the point it is built so
             # persist_checkpoint() below always annotates it specifically -
@@ -818,8 +859,7 @@ class CoderSession:
             # already have replaced with its own.
             own_result: Optional[dict] = None
             try:
-                before = {f["path"]: f["writes"] for f in self.agent.changed_files()}
-                final = self.agent.run_task(text)
+                final = work()
                 payload = {
                     "type": "final",
                     "text": final,
@@ -833,7 +873,7 @@ class CoderSession:
                     "total_tokens": self.agent.total_tokens,
                     # The files this task wrote, not every file of the session.
                     "changed_files": [f["path"] for f in drop_created_and_deleted(self.agent.changed_files())
-                                      if f["writes"] != before.get(f["path"])],
+                                      if f["writes"] != self._task_files.get(f["path"])],
                     "untested": self.agent.untested_files(),
                 }
                 # Latch the same numbers for GET .../result BEFORE pushing, so
@@ -850,7 +890,7 @@ class CoderSession:
                 self._push({"type": "error", "text": f"{type(e).__name__}: {e}"})
             finally:
                 with self._lock:
-                    self.busy = False
+                    self.busy, self._fix_open = False, True
                 # Save the conversation so it can be resumed later. A run that
                 # ended normally was already kept as the finished checkpoint by
                 # the agent; this re-saves the current state after every task
@@ -863,10 +903,10 @@ class CoderSession:
                     self._push({"type": "info",
                                 "text": "running queued message(s) as a follow-up"})
                     self.send_message("\n\n".join(leftover), _echo=False)
+                self.say_offer()
 
         self._thread = threading.Thread(target=_run, daemon=True)
         self._thread.start()
-        return "started"
 
     def run_estimate(self, task: str) -> dict:
         """One planning turn on this session, claimed like an ordinary task.
@@ -923,7 +963,10 @@ class CoderSession:
         with self._lock:
             if self.busy:
                 return None
-        return self.agent.undo()
+        undone = self.agent.undo()
+        if undone is not None:
+            self._drop_offer()
+        return undone
 
     def compact(self) -> bool:
         """Summarise old conversation history. False when nothing to compact
@@ -1030,6 +1073,7 @@ class CoderSession:
                 return False
         self.agent.set_cwd(cwd)
         self.cwd = cwd
+        self._drop_offer()
         self._say_project_notes()
         self.verify_cmd = self.agent.verify_cmd
         self.verify_reason = (
