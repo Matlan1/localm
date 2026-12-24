@@ -45,6 +45,14 @@ def _command(*args: str) -> str:
     return (done.stdout.strip().splitlines() or [""])[-1]
 
 
+def _state() -> dict:
+    """What ``setup-card --state`` says. Raises as :func:`_command`, and ValueError."""
+    try:
+        return json.loads(_command("--state"))
+    except RecursionError as e:
+        raise ValueError("the answer is nested too deeply") from e
+
+
 def _ends(jobs, own) -> dict:
     """How much a restart would end: replies, busy coder tasks and jobs other than *own*."""
     manager = hs._coder_session_manager
@@ -84,7 +92,7 @@ def register(app: FastAPI, ctx) -> None:
 
     def look() -> None:
         try:
-            state["look"] = json.loads(_command("--state"))
+            state["look"] = _state()
             card_setup.hold()
         except (OSError, ValueError, subprocess.SubprocessError):
             state["look"] = {}
@@ -139,7 +147,7 @@ def register(app: FastAPI, ctx) -> None:
                 return {"status": "later"}
             seen = state["look"]
             if not (seen or body.restart or going()):
-                seen = state["look"] = json.loads(_command("--state"))
+                seen = state["look"] = _state()
             with lock:
                 job = going()
                 if hs.card_restart.is_set():

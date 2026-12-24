@@ -16,9 +16,12 @@ from types import SimpleNamespace
 import httpx
 import pytest
 from click.testing import CliRunner
+from fastapi.testclient import TestClient
 
 from localm import _version, card_setup, hwdetect, jobmanager, updater, updater_components
+from localm import updater_handoff
 from localm import setup_llama as sl
+from localm.bugreport import LocalmError
 from localm.cli import main, setup_card, update_prepare
 from localm.config import home_dir, load_config, update_config
 from localm.inference import http_server as hs
@@ -413,7 +416,6 @@ def page(app, pc, monkeypatch):  # noqa: F811
     monkeypatch.setattr(hs, "_enforce_request", lambda request, scope: None)
     server = Server(app)
     url = server.url + "/api/setup-card"
-    out.url = url
     out.post = lambda body=None: httpx.post(url, json=body or {}, timeout=60)
     out.get = lambda: httpx.get(url, timeout=60).json()
 
@@ -470,9 +472,19 @@ def test_a_click_makes_a_part_ready_again_that_is_gone(page, pc):
 
 
 def test_no_update_begins_during_the_exchange(page, monkeypatch):
+    begun = []
+
+    def prepare(*args, **kw):
+        begun.append(args)
+        raise LocalmError("not in a test")
+    monkeypatch.setattr(updater, "available", lambda: True)
+    monkeypatch.setattr(updater, "check", lambda: {"newer": True, "asset": {"id": 5}})
+    monkeypatch.setattr(updater_handoff, "prepare", prepare)
+    whole = TestClient(hs.create_app(None))
     hs.card_restart.set()
-    answer = httpx.post(page.url.replace("setup-card", "update/apply"), json={}, timeout=60)
-    assert answer.status_code == 409
+    assert whole.post("/api/update/apply").status_code == 409 and begun == []
+    hs.card_restart.clear()
+    assert whole.post("/api/update/apply").status_code == 200 and len(begun) == 1
 
 
 def test_nothing_to_set_up_starts_nothing(page):
@@ -542,12 +554,14 @@ def test_a_question_is_answered_while_a_slow_look_goes_on(page, monkeypatch):
 
 
 @pytest.mark.parametrize("ends", [subprocess.CalledProcessError(1, "setup-card"),
-                                  subprocess.TimeoutExpired("setup-card", 1)])
+                                  subprocess.TimeoutExpired("setup-card", 1), "", "[" * 100000])
 def test_a_look_that_cannot_be_made_is_a_sentence_and_starts_nothing(page, monkeypatch, ends):
     def fails(*args):
+        if isinstance(ends, str):
+            return ends
         raise ends
     monkeypatch.setattr(routes, "_command", fails)
-    for body in ({}, {"later": True}):
+    for body in ({},) if isinstance(ends, str) else ({}, {"later": True}):
         answer = page.post(body)
         assert answer.status_code == 503 and "graphics card" in answer.json()["detail"]
     assert page.started == []
