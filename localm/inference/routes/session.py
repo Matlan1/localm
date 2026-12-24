@@ -158,7 +158,8 @@ def register(app: FastAPI, ctx) -> None:
                 403,
                 "Missing or invalid CSRF token. Send the session's csrf token "
                 "(from GET /api/session) in the X-CSRF-Token header.")
-        from localm.auth import clear_api_key, removal_leaves_no_key
+        from localm.auth import clear_api_key, removal_leaves_no_key, require_auth_source
+        from localm.config import ConfigUnreadable, update_config
         if (_hs.network_bind_needs_key(request.app)
                 and removal_leaves_no_key(clear_all=True)):
             raise HTTPException(409, _hs.LAST_KEY_NETWORK_DETAIL)
@@ -172,8 +173,6 @@ def register(app: FastAPI, ctx) -> None:
             raise HTTPException(400, "'last_key' must be \"ask\" or \"open\".")
         demands = None
         if last_key and removal_leaves_no_key(clear_all=True):
-            from localm.auth import require_auth_source
-            from localm.config import ConfigUnreadable, update_config
             demands = await run_in_threadpool(require_auth_source)
             if demands and (last_key == "ask" or demands == "environment"):
                 raise _hs.last_key_refusal(demands)

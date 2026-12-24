@@ -207,9 +207,11 @@ def register(app: FastAPI, ctx) -> None:
             with _REVOKE_LOCK:
                 if ((needs_key or last_key == "ask")
                         and auth.removal_leaves_no_key(revoke_id=key_id)):
-                    demands = auth.require_auth_source() if not needs_key else None
-                    if needs_key or demands:
-                        return None, demands
+                    if needs_key:
+                        raise HTTPException(409, _hs.LAST_KEY_NETWORK_DETAIL)
+                    demands = auth.require_auth_source()
+                    if demands:
+                        raise _hs.last_key_refusal(demands)
                 key_hash = auth.key_hash_of(key_id)
                 done = auth.revoke_key(key_id, problems=problems)
             jobs = getattr(request.app.state, "jobs", None)
@@ -221,9 +223,6 @@ def register(app: FastAPI, ctx) -> None:
             revoked, ran = await run_in_threadpool(_revoke)
         except ConfigUnreadable as e:
             raise HTTPException(409, str(e)) from e
-        if revoked is None:
-            raise (_hs.last_key_refusal(ran) if ran
-                   else HTTPException(409, _hs.LAST_KEY_NETWORK_DETAIL))
         if not revoked:
             raise HTTPException(404, f"No such key: {key_id}")
         if not _hs.caller_is_operator(request):
