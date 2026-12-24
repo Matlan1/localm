@@ -64,6 +64,10 @@ _MAX_ENTRIES = 200_000
 # A flag that ends a run at its first failures.
 _STOPS_EARLY = re.compile(r"(?:^|\s)(?:-x|--exitfirst|--maxfail|--bail|-f|--failfast|--fail-fast)(?:[\s=]|$)")
 _NAMES_SHOWN = 3
+# Options of make that change neither what it runs nor whether it fails.
+_MAKE_SAME = re.compile(
+    r"(?<=\s)(?:-[jl](?:\s*\d+)?|--jobs(?:[= ]\d+)?|-[bBdkrRsSw]+|-O\w*"
+    r"|--(?:keep-going|silent|quiet|always-make|no-print-directory|output-sync(?:=\w+)?))(?=\s|$)")
 
 
 @dataclass
@@ -119,6 +123,25 @@ class TestRun:
     def command(self) -> str:
         """The command line that ran it, else its runner."""
         return " ".join(str(self.args.get("command") or self.runner or self.tool).split())
+
+
+def _make_key(command: str) -> str:
+    """What the *command* of make asks for, equal for commands that do the same: its
+    test targets, the folder and the Makefile it names, its variables and other
+    options."""
+    from .testcalls import _ASSIGNMENT, _WORD
+    found, option = [], ""
+    for word in _WORD.findall(_MAKE_SAME.sub("", command).strip("() ")):
+        named = re.fullmatch(r"-([Cf])(.*)|--(directory|file)(?:=(.*))?", word)
+        if named:
+            option = "f" if "f" in (named.group(1) or named.group(3))[:1] else "C"
+            word = named.group(2) or named.group(4) or ""
+        if option and word:
+            found.append(f"-{option} {os.path.normpath(word.strip(chr(34) + chr(39)))}")
+            option = ""
+        elif word in ("test", "tests", "check") or word.startswith("-") or _ASSIGNMENT.match(word):
+            found.append(word)
+    return " ".join(sorted(found))
 
 
 def _squash(line: str) -> str:
@@ -350,15 +373,6 @@ class SessionTests:
         return path.name.startswith("test") and all(
             (base / folder / "__init__.py").is_file() for folder in list(inside.parents)[:-1])
 
-    def _make_target(self, tool: str, call) -> str:
-        """What a run of make was asked for: its test targets with the folder and the
-        Makefile named in the command, or the target ``run_tests`` starts."""
-        if tool == "run_tests" or call is None:
-            from .testrunners import _makefile_target
-            return _makefile_target(self.cwd) or "test"
-        return " ".join(re.findall(
-            r"(?<!\S)(?:-[Cf]\s*\S+|--(?:directory|file)[= ]\S+|tests?(?!\S)|check(?!\S))", call.part))
-
     def record(self, tool: str, args: dict, run: dict, output: str,
                complete: str = "", runner: str = "", took: float = 0.0,
                began: Optional[dict] = _NOW) -> None:
@@ -371,13 +385,15 @@ class SessionTests:
         *began* the files (``look``) before it, None when not known."""
         from .failure_report import failing_ids
         from .testcalls import _ASSIGNMENT, entered_folder, run_words, runner_call
-        from .testresults import test_program
+        from .testresults import proves_nothing
+        from .testrunners import _makefile_target
         text, printed = complete or output or "", f"{output or ''}\n{complete}"
         ended = self.look()
         began = ended if began is _NOW else began
-        if tool == "run_tests" and runner == "make" and test_program(
-                f"make test {args.get('extra_args') or ''}") is None:
-            run = {"state": "unknown"}      # an option with which make runs nothing
+        asked = str(args.get("command") or f"{'make test' if runner == 'make' else runner} "
+                                           f"{args.get('extra_args') or ''}").strip()
+        if run["state"] == "passed" and proves_nothing(asked, text):
+            run = {"state": "unknown"}
         self.last_run, self.last_began = (run["state"], text, tool), began
         if run["state"] not in ("passed", "failed"):
             return
@@ -387,11 +403,16 @@ class SessionTests:
             everything = "./..." if runner.startswith("go") else ""
             command = f"pytest {args.get('path') or everything} {args.get('extra_args') or ''}"
         base, command = entered_folder(command, self.cwd)
-        call, words = runner_call(command), run_words(command)
+        call = runner_call(command)
         runner, base = runner or (call.runner if call else ""), base or self.cwd
+        by_make = re.fullmatch(r"make|(?:g?make|mingw32-make) test", runner)
+        if by_make:
+            runner, command = "make test", _MAKE_SAME.sub("", command)
+        words = run_words(command)
         what = " ".join(words[0]) if words else str(args)
-        if re.fullmatch(r"make|(?:g?make|mingw32-make) test", runner):
-            runner, what = "make test", f"{self._make_target(tool, call)} {what}"
+        if by_make and words:
+            what = _make_key(call.part if call and tool != "run_tests" else
+                             f"make {_makefile_target(self.cwd) or 'test'} {args.get('extra_args') or ''}")
         new = TestRun(tool, dict(args), runner, run["state"], f"{runner} {base} {what}", base,
                       shown=self._shown(printed, base),
                       detail=run.get("detail", ""), text=text, began=began,

@@ -56,7 +56,8 @@ def c_project(tmp_path, monkeypatch):
     return _Project(tmp_path, monkeypatch, "a.c", Makefile="test:\n\t./t\n")
 
 
-_WAYS = [{}, {"command": "make test"}, {"command": "mingw32-make test"}, {"command": "make check"}]
+_WAYS = [{}, {"command": "make test"}, {"command": "mingw32-make -s test"}, {"command": "make -j 4 test"},
+         {"extra_args": "-s"}, {"command": "(make  test)"}]
 
 
 @pytest.mark.parametrize("args", _WAYS)
@@ -68,7 +69,7 @@ def test_a_green_make_run_proves_the_change(c_project, args):
     assert not c_project.proven()
 
 
-@pytest.mark.parametrize("red, green", itertools.product(_WAYS[:3], repeat=2))
+@pytest.mark.parametrize("red, green", itertools.product(_WAYS, repeat=2))
 def test_a_green_make_run_takes_back_the_red_one(c_project, red, green):
     c_project.run("t: failed\nmake: *** [test] Error 1\n", code=2, **red)
     assert c_project.tests.open_reds()
@@ -90,11 +91,22 @@ def test_a_make_run_that_shows_no_passed_test_proves_nothing(c_project, args, ou
 
 
 @pytest.mark.parametrize("red, green", [
-    ("make test", "make check"), ("make -C a test", "make -C b test"), ("make -f a.mk test", "make test")])
+    ("make test", "make check"), ("make -C a test", "make -C b test"), ("make -f a.mk test", "make test"),
+    ('make -C "my app" test', 'make -C "my lib" test')])
 def test_another_target_or_folder_takes_no_red_run_back(c_project, red, green):
     c_project.run("t: failed\nmake: *** [test] Error 1\n", code=2, command=red)
     c_project.run(_DONE, command=green)
     assert c_project.tests.open_reds() and not c_project.proven()
+
+
+def test_a_folder_of_make_is_the_same_however_it_is_written(c_project):
+    ways = ["make -C a test", "make test -C a", "make -Ca test", "make -C ./a test", "make --directory=a test",
+            "make --directory a -j4 test"]
+    for red, green in zip(ways, ways[1:] + ways[:1], strict=True):
+        c_project.run("t: failed\n", code=2, command=red)
+        assert c_project.tests.open_reds()
+        c_project.run(_DONE, command=green)
+        assert not c_project.tests.open_reds(), (red, green)
 
 
 @pytest.mark.parametrize("file, command, empty, green", [

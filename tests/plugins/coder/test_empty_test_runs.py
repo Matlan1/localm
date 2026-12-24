@@ -16,7 +16,7 @@ import pytest
 
 from localm.plugins.coder import testresults, verify
 from localm.plugins.coder.agent.execution import read_test_run
-from localm.plugins.coder.testresults import FAILED, NONE, RAN, UNREAD, read_tests
+from localm.plugins.coder.testresults import FAILED, NONE, RAN, UNREAD, UNSURE, read_tests
 from localm.plugins.coder.tools import shell
 from localm.plugins.coder.tools.base import SubprocessResult
 from tests.plugins.coder.test_loose_call_format import _agent, _Backend, _xml
@@ -143,11 +143,29 @@ CASES = [
     ("js", RAN, "No tests found, exiting with code 0\n  Total:     14\n  Passed:    14\n"),
     ("js", RAN, "No tests found, exiting with code 0\nok  \tx/pkg\t0.01s\n"),
     ("js", UNREAD, "3 skipped\nall good\n"),
-    ("make", FAILED, "./t\nmake: [Makefile:2: test] Error 1 (ignored)\n"),
+    ("js", UNREAD, "Total: 12\nskipped every one\n"),
+    ("js", RAN, "Total: 12\nSucceeded: 10\nSkipped: 2\n"),
+    ("js", NONE, " Test Files  1 skipped (1)\n      Tests  1 skipped (1)\n"),
+    ("js", UNSURE, "\u2713 built in 1.20s\nNo test files found, exiting with code 0\n"),
+    ("js", UNSURE, "TAP version 13\n# tests 0\n# pass 0\n1..1\nok 1 a\n"),
+    ("make", UNSURE, "./t\nmake: [Makefile:2: test] Error 1 (ignored)\n"),
+    ("make", UNSURE, "./t\nmake: [Makefile:2: unit] Segmentation fault (core dumped) (ignored)\n"),
+    ("make", RAN, "rm old.log\nmake: [Makefile:2: test] Error 1 (ignored)\n"
+     "100% tests passed, 0 tests failed out of 5\n"),
+    ("make", RAN, "?   \tx/cmd\t[no test files]\n[==========] 3 tests ran.\n[  PASSED  ] 3 tests.\n"),
+    ("make", UNSURE, "  Determining projects to restore...\n./t\nall good\n"),
+    ("make", UNSURE, "for d in a b; do make -C $d test; done\nmake[1]: Nothing to be done for 'test'.\n"),
+    ("make", UNSURE, "Making check in src\n# TOTAL: 1\n# PASS:  0\n# SKIP:  1\n"),
+    ("make", RAN, "# TOTAL: 1\n# PASS:  1\n# SKIP:  0\n"),
+    ("make", UNSURE, "./t\nFAILED 1\nmake: [Makefile:3: test-unit] Error 1 (ignored)\n"),
+    ("make", UNSURE, "== 3 passed in 0.10s ==\n./t\nassertion failed\nmake: [test] Error 1 (ignored)\n"),
+    ("make", UNSURE, "python -m unittest\n\nRan 0 tests in 0.000s\n\nOK\n"),
+    ("js", RAN, "No tests found, exiting with code 0\nt/a.t .. ok\nAll tests successful.\n"),
+    ("js", RAN, "5 specs, 0 failures\n"), ("js", UNREAD, "3 specs, 0 failures, 3 pending specs\n"),
     ("make", FAILED, "FF.\n2 failed, 1 passed in 0.10s\nmake[1]: [check] Error 1 (ignored)\n"),
     ("make", RAN, "mkdir a\nmake: [Makefile:2: test] Error 1 (ignored)\n==== 3 passed in 0.10s ====\n"),
-    ("make", UNREAD, "make: [Makefile:9: clean] Error 1 (ignored)\n./t\nall good\n"),
-    ("make", NONE, "Running tests...\nTest project /x\nNo tests were found!!!\n"),
+    ("make", UNREAD, "cc -o t a.c\n./t\nall good\n"),
+    ("make", UNSURE, "Running tests...\nTest project /x\nNo tests were found!!!\n"),
     ("make", NONE, "make -C sub test\nmake[1]: Entering directory '/x/sub'\n"
      "make[1]: 'test' is up to date.\nmake[1]: Leaving directory '/x/sub'\n"),
     ("make", RAN, "go test ./...\nok  \tx/pkg\t0.01s\n?   \tx/cmd\t[no test files]\n"),
@@ -201,7 +219,7 @@ def test_an_output_nobody_can_read_is_never_called_empty(program):
     ("go run ./cmd test", None), ("dotnet run test", None), ("cargo +nightly test", "cargo"),
     ("go vet ./...", None), ("cargo build", None), ("gradle assemble", None),
     ("make test", "make"), (["C:/m/mingw32-make.exe", "check"], "make"), ("make -j 4 tests", "make"),
-    ("make -n test", None), ("make -Bn test", None), ("make -s test", None), ("make -v test", None),
+    ("make -n test", None), ("make -Bn test", None), ("make -s test", "make"), ("make -v test", None), ("make -i test", None),
     ("make -k -B test", "make"), ("bun test", None), ("pnpm -r test", None), ("npm t", "js"), ("make -C test", None), ("make", None), ("just test", None),
     ("npm test", "js"), (["C:/n/npm.CMD", "test", "--", "--passWithNoTests"], "js"),
     ("yarn run test", "js"), ("npm run test:unit", None), ("npm run build", None), ("npm install", None),

@@ -20,6 +20,7 @@ RAN = "ran"          # at least one test ran, now or in an unchanged earlier run
 NONE = "none"        # no test ran
 FAILED = "failed"    # tests failed although the program ended with exit code 0
 UNREAD = "unread"    # the output does not tell
+UNSURE = "unsure"    # the output casts doubt on the exit code 0
 
 _ALLOWED = "the project's build lets failing tests pass"
 
@@ -93,9 +94,10 @@ def _asks_js(name: str, words: list[str]) -> bool:
                               or name == "npm" and words[:1] in (["t"], ["tst"]))
 
 
-# Options of make, alone or joined (-Bn), with which it runs nothing or does not say so.
+# Options of make, alone or joined (-Bn), with which it runs nothing or ends with 0 whatever happens.
 _MAKE_TELLS_NOTHING = re.compile(
-    r"-[bBdeikprRSwL]*[nqtvhs]\w*|--(?:dry-run|just-print|recon|question|touch|version|help|silent|quiet)")
+    r"-[bBdekprRsSwL]*[inqtvh]\w*|--(?:dry-run|just-print|recon|question|touch|version|help|ignore-errors)")
+_MAKE_SILENT = re.compile(r"\s(?:-[bBdekprRSwL]*s\w*|--silent|--quiet)(?=\s|$)")
 
 
 def _asks_make(name: str, words: list[str]) -> bool:
@@ -242,44 +244,45 @@ def _ctest(text: str) -> tuple[str, str]:
 
 # A sign that a test ran, whichever tool ran it.
 _RAN_SIGN = re.compile(
-    r"\b[1-9]\d* (?:pass(?:ed|ing|es)?|fail(?:ed|ing|ures?)?|succeeded|specs?|assertions?"
-    r"|tests? (?:passed|ran|run|completed?))\b|\b(?:pass|fail)(?:ed)?:?[ \t]+[1-9]"
-    r"|^[ \t]*(?:(?:PASS|FAIL)\b|[\u2713\u2714\u221a\u2715\u2716\u00d7]|Ran [1-9])|\bExecuted [1-9]",
-    re.M | re.IGNORECASE)
+    r"\b[1-9]\d* (?:pass(?:ed|ing|es)?|fail(?:ed|ing|ures?)?|succeeded|specs?(?!.*pending)|assertions?"
+    r"|tests? (?:passed|ran|run|completed?))\b|^[ \t]*(?:PASS|FAIL)\b|^[ \t]*Ran [1-9]|\bExecuted [1-9]"
+    r"|\b(?:pass|fail|passed|failed|succeeded|success|successful)(?:[ \t]*\]|:)?[ \t]+[1-9]"
+    r"|^All tests (?:passed|successful)\b", re.M | re.IGNORECASE)
 # A result line of the Test Anything Protocol, and one of a test that ran.
 _TAP_LINE = re.compile(r"^[ \t]*(?:not )?ok \d+\b.*$", re.M)
 _TAP_RAN = re.compile(r"^[ \t]*(?:not )?ok [1-9]\d*\b(?!.*# (?:SKIP|TODO))", re.M | re.IGNORECASE)
-# The totals of node --test, in either of its two forms.
-_NODE_NONE = re.compile(r"^\S{1,4} pass 0[ \t]*$", re.M)
-# The words of jest, vitest and mocha for a run without tests.
-_JS_NONE = re.compile(r"^No tests? (?:files? )?found\b|^[ \t]*0 passing\b", re.M)
-# Those of jest, vitest, mocha and node --test for skipped tests.
-_JS_SKIPPED = re.compile(
-    r"^[ \t]*Tests:?[ \t]+(?:[1-9]\d* (?:skipped|todo)(?:, | \| |[ \t]+))+(?:\d+ total|\(\d+\))"
-    r"|^[ \t]*[1-9]\d* pending\b|^\S{1,4} (?:skipped|todo) [1-9]", re.M)
+_CHECK_MARK = re.compile(r"^[ \t]*[\u2713\u2714\u221a\u2715\u2716\u00d7]", re.M)
+# The words of jest, vitest, mocha and node --test for a run without tests, and for skipped tests.
+_JS_NONE = re.compile(
+    r"^No tests? (?:files? )?found\b|^[ \t]*0 passing\b|^\S{1,4} pass 0[ \t]*$"
+    r"|^[ \t]*Tests:?[ \t]+(?:[1-9]\d* (?:skipped|todo)(?:, | \| |[ \t]+))+(?:\d+ total|\(\d+\))", re.M)
+_JS_SKIPPED = re.compile(r"^[ \t]*[1-9]\d* pending\b|^\S{1,4} (?:skipped|todo) [1-9]|^[ \t]*Tests:?[ \t]", re.M)
 
 
 def _by_any_tool(text: str) -> tuple[str, str]:
     """What the output of a program that starts other test tools says, by the
-    readers of all of them: ``none`` only when no tool shows a test that ran."""
+    readers of all of them. ``unsure`` when a tool shows no test that ran and
+    another may have run some."""
     others = _TAP_LINE.sub("", text)
     found = [reader(others) for name, reader in _READERS.items() if name not in ("js", "make")]
     failed = [said for said in found if said[0] == FAILED]
     if failed:
         return failed[0]
-    if any(state == RAN for state, _ in found) or _RAN_SIGN.search(text) or (
-            _TAP_RAN.search(text) and not _NODE_NONE.search(text)):
+    if any(state == RAN for state, _ in found) or _RAN_SIGN.search(text):
         return RAN, ""
-    if _JS_NONE.search(text) or _NODE_NONE.search(text) or re.search(
-            r"^[ \t]*Tests:?[ \t]", text, re.M) and _JS_SKIPPED.search(text):
-        return NONE, ("every test was skipped" if _JS_SKIPPED.search(text)
-                      else "the test script found no tests")
-    return next((said for said in found if said[0] == NONE), (UNREAD, ""))
+    doubt = _CHECK_MARK.search(text) or _TAP_RAN.search(text)
+    if _JS_NONE.search(text):
+        return (UNSURE, "") if doubt else (NONE, "every test was skipped" if _JS_SKIPPED.search(text)
+                                           else "the test script found no tests")
+    if _TAP_RAN.search(text):
+        return RAN, ""
+    return (UNSURE, "") if any(state == NONE for state, _ in found) else (UNREAD, "")
 
 
-# make's line for a command of a test target that failed and is allowed to.
-_MAKE_IGNORED = re.compile(
-    r"^\S*make(?:\[\d+\])?: \[(?:[^\]\n]*[ :])?(?:tests?|check)\] Error \d+ \(ignored\)", re.M)
+# make's line for a command that failed and is allowed to, and words of a failure without a 0 beside them.
+_MAKE_IGNORED = re.compile(r"^\S*make(?:\[\d+\])?: .*\(ignored\)[ \t]*$", re.M)
+_TELLS_OF_FAILURE = re.compile(
+    r"(?<!\b0 )(?<!\b0 tests )\b(?:fail(?:ed|ures?|s)?|assertion)\b(?!:?[ \t]*0\b)", re.IGNORECASE)
 _MAKE_IDLE = re.compile(
     r"\S*make(?:\[\d+\])?: (?:Nothing to be done for [`']|[`'][^'\n]*' is up to date\.)")
 # Lines of make about itself: the folder it is in, and another make it starts.
@@ -288,14 +291,36 @@ _MAKE_ITSELF = re.compile(
 
 
 def _make(text: str) -> tuple[str, str]:
-    from .testcalls import PASSED, verdict
-    if _MAKE_IGNORED.search(text) and verdict(text) != PASSED:
+    from .testcalls import RED, verdict
+    other = _MAKE_IGNORED.sub("", text)
+    ignored = other != text
+    if ignored and verdict(text) == RED:
         return FAILED, _ALLOWED
+    if ignored and _TELLS_OF_FAILURE.search(other):
+        return UNSURE, ""
     said = _by_any_tool(text)
+    if said[0] != UNREAD:
+        return said
     lines = [ln for ln in text.split("\n") if ln.strip() and not _MAKE_ITSELF.match(ln)]
-    if said[0] == UNREAD and lines and all(map(_MAKE_IDLE.match, lines)):
+    idle = [ln for ln in lines if _MAKE_IDLE.match(ln)]
+    if idle and idle == lines:
         return NONE, "make had nothing to do"
-    return said
+    zero = re.search(r"^# PASS:[ \t]+0[ \t]*$|^Ran 0 tests in ", text, re.M)
+    return (UNSURE if ignored or zero or any(re.search(r"[`'](?:tests?|check)'", ln) for ln in idle)
+            else UNREAD), ""
+
+
+def proves_nothing(command: str, output: str) -> bool:
+    """True when *command*, a run of make or of a package's ``test`` script that
+    ended with exit code 0 and printed *output*, does not tell whether tests
+    passed."""
+    program = test_program(command)
+    if program is None:
+        return command.startswith("make ")
+    if program not in ("make", "js"):
+        return False
+    silent = program == "make" and _MAKE_SILENT.search(command) and output.strip() in ("", "(no output)")
+    return bool(silent) or read_tests(program, output)[0] == UNSURE
 
 
 def _rspec(text: str) -> tuple[str, str]:
@@ -332,8 +357,8 @@ _READERS = {"go": _go, "cargo": _cargo, "maven": _maven, "gradle": _gradle,
 def read_tests(program: Optional[str], output: str) -> tuple[str, str]:
     """``(state, reason)`` of the complete *output* of *program*
     (:func:`test_program`), which ended with exit code 0. *state* is ``ran``,
-    ``none``, ``failed`` or ``unread``; *reason* is a clause for ``none`` and
-    ``failed``, else "". A program without a reader is ``unread``."""
+    ``none``, ``failed``, ``unread`` or ``unsure``; *reason* is a clause for
+    ``none`` and ``failed``, else "". A program without a reader is ``unread``."""
     reader = _READERS.get(program or "")
     if reader is None:
         return UNREAD, ""
