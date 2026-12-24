@@ -119,7 +119,7 @@ def _runtime(lib: Path, backend: str, det, cards: list, record: dict, key: list)
 def _lacks_code(torch: str) -> bool:
     """Whether *torch* ("cu126") is a CUDA build without code for the NVIDIA cards of this PC."""
     line = re.fullmatch(r"cu(\d+)", torch)
-    wanted = hwdetect._CUDA_BLACKWELL_FIRST_LINE * (card_family.current_family("cuda") == "cuda-13")
+    wanted = hwdetect._CUDA_BLACKWELL_FIRST_LINE * hwdetect._cuda_is_blackwell()
     return bool(line) and hwdetect.cuda_line_unfit(int(line[1]), wanted)
 
 

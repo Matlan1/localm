@@ -26,7 +26,8 @@ If you do not see a setting named here, choose **Advanced** at the top of the Se
    With only **Chat persistence override** set, `/remember` works, but LocaLM does not learn from chats on the page by itself.
 
 3. Recommended: install the small model that compares meanings. Without it, memory mostly finds a fact only if your message shares
-   a word with it.
+   a word with it. This model understands English only. Facts in German, French or Spanish are found by a shared word. A long
+   word also counts when it begins or ends with the other one.
 
    ```bash
    localm setup-embeddings

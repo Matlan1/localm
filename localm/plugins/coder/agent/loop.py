@@ -3204,8 +3204,7 @@ class _LoopMixin:
         reported as not finished), or ``""``."""
         turns_left = self._task_turns_left() and not self.plan_mode
         hint = (self.schedules.after_answer(response)
-                if turns_left and getattr(self, "schedules", None) is not None
-                and not _is_question(request) else None)
+                if turns_left and getattr(self, "schedules", None) is not None else None)
         if hint:
             self._audit.notice("system_scheduler_named",
                                "the answer sends the user to the system's scheduler")

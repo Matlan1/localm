@@ -10,7 +10,7 @@ import pytest
 from localm.media.sdcpp import _child, pins
 
 # The digest of the release tag whose LOG_ calls _LIBRARY_LINES copies.
-_READ_TAG_DIGEST = "0d9e17113b616676"
+_READ_TAG_DIGEST = "6ceb5b56b9340f4d"
 SHORT = "Zqx"
 LONG = "Zqx vandermeulen harvest"
 
