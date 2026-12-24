@@ -4,8 +4,14 @@
 // streamJob() is stubbed in most tests here.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { loadApp, loadAppWithPages, runScript } from "./harness.mjs";
 
+const HERE = dirname(fileURLToPath(import.meta.url));
+const serverSources = () => readdirSync(join(HERE, "..", "localm"), { recursive: true })
+  .filter((f) => f.endsWith(".py")).map((f) => readFileSync(join(HERE, "..", "localm", f), "utf8"));
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
 function makeActivityFetch(responses) {
@@ -41,7 +47,7 @@ test("pollActivity: a single running operation shows its label and pct in the pi
 
   const pill = win.document.getElementById("activity-pill");
   assert.notEqual(pill.style.display, "none");
-  assert.match(pill.textContent, /Model pull qwen2\.5/);
+  assert.match(pill.textContent, /^Download qwen2\.5 42%$/);
   assert.match(pill.textContent, /42%/);
 });
 
@@ -142,7 +148,7 @@ test("reattachActivity: a running operation is reattached via streamJob and toas
 
   assert.deepEqual(Array.from(win.__streamJobCalls), ["j1"], "streamJob was called once, for the running job's id");
   const toastEl = win.document.getElementById("toast");
-  assert.match(toastEl.textContent, /Reattached to a running Model pull qwen2\.5/);
+  assert.match(toastEl.textContent, /Still running: Download qwen2\.5/);
 });
 
 test("reattachActivity: no running operations reattaches nothing and does not toast", async () => {
@@ -174,7 +180,7 @@ test("reattachActivity: multiple running operations reattach each and toast a su
 
   assert.deepEqual(Array.from(win.__streamJobCalls).sort(), ["j1", "j2"]);
   const toastEl = win.document.getElementById("toast");
-  assert.match(toastEl.textContent, /Reattached to 2 running operations/);
+  assert.match(toastEl.textContent, /2 tasks are still running/);
 });
 
 test("reattachActivity: a streamJob line is collected into the details modal's log", async () => {
@@ -376,7 +382,7 @@ test("renderActivityPill: a single failed poll does not flap the pill (routine a
   await win.pollActivity();   // index1 (the array's last entry repeats): one failure
 
   const pill = win.document.getElementById("activity-pill");
-  assert.match(pill.textContent, /Model pull/);
+  assert.match(pill.textContent, /Download a model/);
   assert.doesNotMatch(pill.textContent, /unknown/i, "one dropped poll must not yet claim the state is unknown");
 });
 
@@ -464,8 +470,40 @@ test("showActivityDetails: the modal notes staleness once reads have failed 3 ti
 
   const modalBody = win.document.getElementById("modal-body");
   assert.match(modalBody.textContent, /[Cc]ould not reach the server/);
-  assert.match(modalBody.textContent, /Model pull/, "the last known op list is still shown below the notice");
+  assert.match(modalBody.textContent, /Download a model/, "the last known op list is still shown below the notice");
 });
+
+test("every kind of work the server starts has a name on the page, in the language of the page", async () => {
+  const kinds = [...new Set(serverSources().flatMap((py) =>
+    [...py.matchAll(/\b(?:start_fn|start_cli)\(\s*"([a-z][a-z-]+)"/g)].map(([, kind]) => kind)))];
+  assert.ok(kinds.length > 15, `found ${kinds.length} kinds`);
+  const ops = kinds.map((kind, i) => ({ id: `j${i}`, kind, status: "done" }));
+  const { fetchImpl } = makeActivityFetch([ops]);
+  const { window: win } = loadAppWithPages({ fetchImpl });
+  await tick(); await tick(); await tick();
+  win.showActivityDetails();
+  const names = [...win.document.querySelectorAll("#modal-body .job-name")].map((n) => n.textContent);
+  assert.equal(names.length, kinds.length);
+  assert.deepEqual(kinds.filter((kind, i) => names[i] === kind), [], "add them to _WORK in models-sidebar.js");
+});
+
+for (const [op, name] of [
+  [{ kind: "pull", label: "Model pull org/some model" }, "Download org/some model"],
+  [{ kind: "pull", label: "Register D:/models/a.gguf" }, "Add D:/models/a.gguf"],
+  [{ kind: "model-convert", label: "Convert a" }, "Convert a"],
+  [{ kind: "speak", label: "Speak with Kokoro" }, "Read aloud with Kokoro"],
+  [{ kind: "comfy-update", label: "ComfyUI update" }, "Update ComfyUI"],
+  [{ kind: "scheduled-job", label: "Register the letters" }, "Register the letters"],
+  [{ kind: "something-new", label: "Something new" }, "Something new"],
+  [{}, "Task"],
+]) {
+  test(`activity: ${JSON.stringify(op)} reads "${name}"`, async () => {
+    const { fetchImpl } = makeActivityFetch([[{ id: "j1", status: "running", ...op }]]);
+    const { window: win } = loadApp({ fetchImpl });
+    await win.pollActivity();
+    assert.equal(win.document.getElementById("activity-pill").textContent, name);
+  });
+}
 
 test("a running operation in the phase 'queued' is shown as queued, in the pill and the list", async () => {
   const { fetchImpl } = makeActivityFetch([
@@ -474,7 +512,7 @@ test("a running operation in the phase 'queued' is shown as queued, in the pill 
   const { window: win } = loadAppWithPages({ fetchImpl });
   await tick(); await tick(); await tick();
 
-  assert.match(win.document.getElementById("activity-pill").textContent, /Image - queued/);
+  assert.match(win.document.getElementById("activity-pill").textContent, /Generate an image - queued/);
   win.showActivityDetails();
   const state = win.document.querySelector("#modal-body .job-state");
   assert.equal(state.textContent, "queued");
@@ -487,7 +525,7 @@ test("a running operation past the queue is shown as running", async () => {
   const { window: win } = loadAppWithPages({ fetchImpl });
   await tick(); await tick(); await tick();
 
-  assert.match(win.document.getElementById("activity-pill").textContent, /Image 30%/);
+  assert.match(win.document.getElementById("activity-pill").textContent, /Generate an image 30%/);
   win.showActivityDetails();
   assert.equal(win.document.querySelector("#modal-body .job-state").textContent, "running");
 });
@@ -543,14 +581,14 @@ test("stalls: a new stall is toasted once, shows the pill, and is listed in the 
   await win.pollActivity();
   const toastEl = win.document.getElementById("toast");
   const pill = win.document.getElementById("activity-pill");
-  assert.doesNotMatch(toastEl.textContent, /blocked/);
+  assert.doesNotMatch(toastEl.textContent, /frozen/);
   assert.equal(pill.style.display, "none");
 
   state.body = { operations: [], now: 1080, stalls: [STALL] };
   await win.pollActivity();
-  assert.match(toastEl.textContent, /^Server blocked 74 s: json\/encoder\.py:258 .* kept Python busy$/);
+  assert.match(toastEl.textContent, /^Server frozen for 74 s: json\/encoder\.py:258 .* was busy calculating, so nothing else could run$/);
   assert.notEqual(pill.style.display, "none");
-  assert.match(pill.textContent, /Server was blocked/);
+  assert.match(pill.textContent, /Server was frozen/);
 
   toastEl.textContent = "";
   await win.pollActivity();
@@ -573,7 +611,7 @@ test("stalls: a stall from a restarted server with a different id is toasted aga
   state.body = { operations: [], now: 5000,
     stalls: [{ ...STALL, id: "9-9-7", at: 4900, seconds: 12 }] };
   await win.pollActivity();
-  assert.match(toastEl.textContent, /Server blocked 12 s:/);
+  assert.match(toastEl.textContent, /Server frozen for 12 s:/);
 });
 
 test("stalls: a stall that ended long before the first read is listed but not toasted", async () => {
@@ -581,19 +619,19 @@ test("stalls: a stall that ended long before the first read is listed but not to
   const { window: win } = loadApp({ fetchImpl });
   await tick(); await tick(); await tick();
   await win.pollActivity();
-  assert.doesNotMatch(win.document.getElementById("toast").textContent, /blocked/);
+  assert.doesNotMatch(win.document.getElementById("toast").textContent, /frozen/);
   assert.equal(win.document.getElementById("activity-pill").style.display, "none");
   win.showActivityDetails();
-  assert.match(win.document.getElementById("modal-body").textContent, /Server blocked 74 s:/);
+  assert.match(win.document.getElementById("modal-body").textContent, /Server frozen for 74 s:/);
 });
 
 for (const [kind, cause, text] of [
-  ["gil", "thread-cpu", "Server blocked 12 s: BRIEF kept Python busy"],
-  ["gil", "blocked-native", "Server blocked 12 s: BRIEF held Python in native code"],
-  ["gil", "unproven-thread", "Server blocked 12 s: most likely BRIEF held Python"],
-  ["gil", "unseen", "Server blocked 12 s: what held it up could not be seen"],
-  ["system", "not-scheduled", "Server stood still 12 s: its whole process did not run (WHERE)"],
-  ["system", "python-idle", "Server stood still 12 s: no thread was running Python (WHERE)"],
+  ["gil", "thread-cpu", "Server frozen for 12 s: BRIEF was busy calculating, so nothing else could run"],
+  ["gil", "blocked-native", "Server frozen for 12 s: BRIEF held up everything else, inside a code library"],
+  ["gil", "unproven-thread", "Server frozen for 12 s: most likely BRIEF held up everything else"],
+  ["gil", "unseen", "Server frozen for 12 s: what held it up could not be seen"],
+  ["system", "not-scheduled", "Server frozen for 12 s: the computer did not let LocaLM run (WHERE)"],
+  ["system", "python-idle", "Server frozen for 12 s although nothing in it was busy (WHERE)"],
 ]) {
   test(`stalls: the notice of a ${cause} stall says what was read and no more`, async () => {
     const { fetchImpl, state } = makeStallFetch({ operations: [], now: 1000, stalls: [] });
@@ -615,10 +653,10 @@ test("stalls: an ongoing stall is not toasted until it has ended", async () => {
   const toastEl = win.document.getElementById("toast");
   state.body = { operations: [], now: 1050, stalls: [{ ...STALL, kind: "loop", ongoing: true }] };
   await win.pollActivity();
-  assert.doesNotMatch(toastEl.textContent, /blocked/);
+  assert.doesNotMatch(toastEl.textContent, /frozen/);
   state.body = { operations: [], now: 1090, stalls: [{ ...STALL, kind: "loop", ongoing: false }] };
   await win.pollActivity();
-  assert.match(toastEl.textContent, /json\/encoder\.py:258 .* kept its event loop busy/);
+  assert.match(toastEl.textContent, /json\/encoder\.py:258 .* kept it from answering requests/);
 });
 
 test("notes: a row that is a note to its reader is toasted once, said to be shown, and listed", async () => {

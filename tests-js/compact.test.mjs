@@ -300,7 +300,7 @@ test("compaction shows a Compacting status while the summary is written, then re
   win = window;
   runScript(window, "chat.ctxMax = 160;");
   await window.compactConversation(makeConv(20));
-  assert.match(seen || "", /Compacting conversation/);
+  assert.match(seen || "", /Summarising the conversation/);
   assert.equal(window.document.querySelector("#chat-messages .msg-status-indicator"), null);
 });
 

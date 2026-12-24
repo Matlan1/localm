@@ -354,7 +354,7 @@ test("a failed media runtime unload is said, and a server without the route show
   const box = window.document.getElementById("media-runtimes");
   await window.unloadMediaRuntimes(box.querySelector("button"));
   assert.match(window.document.getElementById("toast").textContent,
-    /Could not unload the media runtimes: Stopping the media runtimes timed out/);
+    /Could not stop the image, music and video programs: Stopping the media runtimes timed out/);
   assert.equal(box.hidden, true, "a 404 from an older server shows no rows");
 });
 

@@ -128,8 +128,8 @@ test("tn() selects the one/other form from Intl.PluralRules in both languages", 
   assert.equal(evalIn(en, 'tn("chat.share.imagesIn", 1)'), "1 image shared into chat");
   assert.equal(evalIn(en, 'tn("chat.share.imagesIn", 3)'), "3 images shared into chat");
   const de = (await loadIn("de")).window;
-  assert.equal(evalIn(de, 'tn("chat.share.imagesIn", 1)'), "1 Bild in den Chat geteilt");
-  assert.equal(evalIn(de, 'tn("chat.share.imagesIn", 3)'), "3 Bilder in den Chat geteilt");
+  assert.equal(evalIn(de, 'tn("chat.share.imagesIn", 1)'), "1 geteiltes Bild an die Unterhaltung angehängt");
+  assert.equal(evalIn(de, 'tn("chat.share.imagesIn", 3)'), "3 geteilte Bilder an die Unterhaltung angehängt");
 });
 
 test("tn() falls back to the .other form when the selected category is absent", async () => {
@@ -384,7 +384,7 @@ test("text painted by JS is redrawn when the language changes", async () => {
     `expected the English empty state, got ${JSON.stringify(blurb().slice(0, 120))}`);
   runScript(window, 'window.__p = applyLanguage("de");');
   await window.__p;
-  assert.ok(blurb().includes("Alles bleibt auf diesem Rechner"),
+  assert.ok(blurb().includes("Alles bleibt auf diesem Computer"),
     `the chat empty state must be rebuilt in German, got ${JSON.stringify(blurb().slice(0, 120))}`);
 });
 
@@ -919,7 +919,7 @@ test("the chat drawer's Max tokens field says what blank or 0 does, in every lan
     const { window } = await loadIn("en");
     const box = window.document.getElementById("p-max-tokens");
     const en = evalIn(window, 'I18N_EN["chat.maxTokens.title"]');
-    assert.match(en, /Blank or 0 uses Max tokens per reply/);
+    assert.match(en, /Blank or 0 uses "Max tokens per reply"/);
     assert.equal(box.getAttribute("title"), en);
     assert.equal(box.getAttribute("min"), "0", "0 is a value the field accepts");
     for (const [id, cat] of Object.entries(CATALOGS)) {

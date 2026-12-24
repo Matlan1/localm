@@ -580,8 +580,38 @@ export function isActivityBusy() {
   return _activityOps.some((op) => op.status === "running");
 }
 
+// What the page calls each kind of work. A kind without an entry shows the server's own words.
+const _WORK = {
+  "pull": "activity.work.pull", "model-convert": "activity.work.convert", "remove": "activity.work.remove",
+  "model-scan": "activity.work.scan", "embedding-warmup": "activity.work.embedStart",
+  "embedding-model-download": "activity.work.embedDownload", "embed-setup": "activity.work.embedSetup",
+  "rag-index": "activity.work.ragAdd", "rag-upload": "activity.work.ragAdd", "rag-look": "activity.work.ragLook",
+  "rag-reembed": "activity.work.ragRenew", "rag-repair": "activity.work.ragRepair",
+  "imagine": "activity.work.image", "music": "activity.work.music", "video": "activity.work.video",
+  "speak": "activity.work.speak", "voice-model-download": "activity.work.voiceDownload",
+  "browser": "activity.work.browser", "browser-download": "activity.work.browserDownload",
+  "comfy-setup": "activity.work.comfySetup", "comfy-update": "activity.work.comfyUpdate",
+  "runtime-update": "activity.work.runtime", "setup-card": "activity.work.setupCard",
+};
+// The server's labels that name a thing: what stands before its name.
+const _WORK_NAMED = {
+  "Model pull": "activity.work.pullNamed", "Register": "activity.work.registerNamed",
+  "Convert": "activity.work.convertNamed", "Speak with": "activity.work.speakNamed",
+};
+
 function activityLabel(op) {
-  return (op && (op.label || op.kind)) || "operation";
+  if (!op) return t("activity.work.other");
+  if (op.label && (op.note || op.kind === "scheduled-job")) return op.label;
+  const [, what, name] = /^(Model pull|Register|Convert|Speak with) (.+)$/s.exec(op.label || "") || [];
+  if (name) return t(_WORK_NAMED[what], { name });
+  if (_WORK[op.kind]) return t(_WORK[op.kind]);
+  return op.label || op.kind || t("activity.work.other");
+}
+
+function activityStateText(op) {
+  const state = activityState(op);
+  return ["running", "queued", "done", "failed", "cancelled", "interrupted"].includes(state)
+    ? t(`activity.state.${state}`) : state;
 }
 
 function activityState(op) {
@@ -605,7 +635,7 @@ function activityAge(op) {
     ? op.finished_at : op.created_at;
   const d = fmtDuration(_activityServerNow - stamp);
   if (!d) return "";
-  return op.status === "running" ? d : `${d} ago`;
+  return op.status === "running" ? d : t("activity.ago", { time: d });
 }
 
 // "2 running", "1 running, 1 queued" or "2 queued" for the running-status
@@ -613,7 +643,7 @@ function activityAge(op) {
 function activityCountText(ops) {
   const queued = ops.filter((op) => activityState(op) === "queued").length;
   const active = ops.length - queued;
-  return [active ? `${active} running` : "", queued ? `${queued} queued` : ""]
+  return [active ? tn("activity.countRunning", active) : "", queued ? tn("activity.countQueued", queued) : ""]
     .filter(Boolean).join(", ");
 }
 
@@ -688,7 +718,7 @@ function _buildActivityBody(body) {
     const row = el("div", "job-row");
     const head = el("div", "job-head");
     head.appendChild(el("span", "job-name", activityLabel(op)));
-    head.appendChild(el("span", "job-state st-" + op.status, activityState(op)));
+    head.appendChild(el("span", "job-state st-" + op.status, activityStateText(op)));
     const age = activityAge(op);
     if (age) head.appendChild(el("span", "sub", age));
     if (op.status === "running" && op.cancellable) {
