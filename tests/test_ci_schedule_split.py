@@ -144,7 +144,6 @@ def _scenario(event: str, schedule: str = "", labels: tuple = (), run_abi: bool 
               nightly: str = "", needed: str = '["ubuntu-latest"]') -> dict:
     """*needed*: what scripts/ci_scope.py wrote for each job on a pull request."""
     return {
-        "needs.mutation-scope.result": "success",
         **{f"needs.mutation-scope.outputs.{job.replace('-', '_')}": needed for job in SCOPED_JOBS},
         "github.event_name": event,
         "github.event.schedule": schedule,
@@ -166,8 +165,8 @@ def _ancestors(jobs: dict, name: str) -> set[str]:
     return found
 
 
-def _jobs_that_run(scenario: dict) -> set[str]:
-    """The jobs that start. An `if` without a status function carries an implicit
+def _jobs_that_run(scenario: dict, failed: str = "") -> set[str]:
+    """The jobs that start when the job *failed* fails. An `if` without a status function carries an implicit
     success(): every job before it in the needs chain must have run."""
     jobs = _load()["jobs"]
     ran: set[str] = set()
@@ -177,7 +176,8 @@ def _jobs_that_run(scenario: dict) -> set[str]:
                 continue
             ctx = dict(scenario)
             for need in _needs(job):
-                ctx[f"needs.{need}.result"] = "success" if need in ran else "skipped"
+                ctx[f"needs.{need}.result"] = (
+                    "skipped" if need not in ran else "failure" if need == failed else "success")
             cond = job.get("if")
             checks_status = re.search(r"(cancelled|always)\(\)", str(cond))
             if not checks_status and not _ancestors(jobs, name) <= ran:
@@ -288,8 +288,8 @@ def test_a_pull_request_starts_no_job_it_does_not_need():
     everything = _jobs_that_run(_scenario("pull_request"))
     assert SCOPED_JOBS <= everything
     assert _jobs_that_run(_scenario("pull_request", needed="[]")) == everything - SCOPED_JOBS
-    failed = {**_scenario("pull_request", needed=""), "needs.mutation-scope.result": "failure"}
-    assert not SCOPED_JOBS & _jobs_that_run(failed)
+    for needed in ("", '["ubuntu-latest"]'):
+        assert not SCOPED_JOBS & _jobs_that_run(_scenario("pull_request", needed=needed), failed="mutation-scope")
 
 
 @pytest.mark.parametrize("start", sorted(_DAILY_STARTS))

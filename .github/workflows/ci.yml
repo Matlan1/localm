@@ -1397,8 +1397,9 @@ jobs:
   # the NEWEST versions the extra allows, and runs the real decode tests on them.
   # A PyAV or faster-whisper release that breaks decoding shows up here on the
   # next nightly run. On a pull request it runs only when the pull request changes
-  # a voice file, pyproject.toml, uv.lock or this workflow. It is
-  # A real prompt decode through the slot scheduler on the pinned CPU runtime,
+  # a voice file, pyproject.toml, uv.lock or this workflow. merge-policy reads it.
+  #
+  # native-decode: a real prompt decode through the slot scheduler on the pinned CPU runtime,
   # with llama.cpp's abort callback installed and removed around it, on both
   # hosts. On a pull request it runs only when the change touches the GGUF
   # backend; a skipped test fails the step.
@@ -1485,7 +1486,6 @@ jobs:
           sys.exit(1 if tests == 0 or skipped else 0)
           PY
 
-  # one of the jobs merge-policy reads: a red one blocks the merge.
   voice-stack:
     name: voice stack (real decode, newest allowed PyAV and faster-whisper)
     runs-on: ubuntu-latest
