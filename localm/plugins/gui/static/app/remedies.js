@@ -613,8 +613,7 @@ export const REMEDIES = {
     { "to": "parts.runs", "says": ["localm {any} runs", "localm {any} is in place"] },
     { "to": "parts.ownFiles", "says": ["{count} file(s) that were your own are in {path}"] },
     { "to": "parts.notTidied", "says": [
-      "The package cache this update used could not be recorded",
-      "The parts of the update could not be ended",
+      "The package cache this update used could not be recorded", "The parts of the update could not be ended",
       "The record of the update could not be written",
       "The record of the update stays for now",
       "What the update replaced stays in {path}"] },
