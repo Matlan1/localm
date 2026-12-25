@@ -159,6 +159,10 @@ def test_the_card_reaches_the_model_process(tmp_path, monkeypatch):
     b.effective_gpu_layers = 99
     monkeypatch.setattr(gguf_backend, "_driver_card_for_worker",
                         lambda layers, gpus: (8, TOTAL))
+    monkeypatch.setattr(_loader, "gpu_memory_isolated", lambda: None)
+    monkeypatch.setattr(GgufBackend, "_free_total_vram_bytes",
+                        staticmethod(lambda: (None, None)))
+    monkeypatch.setattr(discover, "load_device_memory_isolated", lambda *a, **k: None)
     sent = []
 
     def spawn(*args, **kwargs):
@@ -171,3 +175,13 @@ def test_the_card_reaches_the_model_process(tmp_path, monkeypatch):
         b._load_native()
 
     assert sent[0]["driver_card"] == (8, TOTAL)
+
+
+def test_a_bus_number_two_boards_share_names_neither(monkeypatch):
+    lines = ("00000001:08:00.0, 100, 40\n00000002:08:00.0, 100, 90\n"
+             "00000000:09:00.0, 100, 70\n")
+    monkeypatch.setattr("localm.sysprog.find", lambda name: name)
+    monkeypatch.setattr("subprocess.Popen", lambda *a, **k: SimpleNamespace(
+        communicate=lambda timeout: (lines, ""), returncode=0, kill=lambda: None))
+
+    assert discover.nvidia_smi_used_by_bus() == {9: (100 * MIB, 30 * MIB)}
