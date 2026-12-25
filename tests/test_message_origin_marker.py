@@ -83,7 +83,7 @@ def test_the_marker_reaches_the_dicts_and_an_unmarked_row_is_untouched():
     assert back[2]["origin"] == "tool"
     assert back[3]["origin"] == "tool", "a multimodal-shaped row keeps it too"
     # An unmarked row is byte-for-byte the dict it always was: no key at all.
-    assert back[0] == {"role": "user", "content": QUESTION}
+    assert back[0].pop("learn") is True and back[0] == {"role": "user", "content": QUESTION}
     assert back[1] == {"role": "assistant", "content": "a"}
     # The field is request-only: a response message never grows an "origin" key.
     assert "origin" not in Message(role="assistant", content="x").model_dump()
@@ -98,7 +98,7 @@ def test_only_the_known_origin_is_accepted():
         {"role": "user", "content": "x"},
         {"role": "user", "content": "y", "origin": None}]).messages)
     assert back == [{"role": "user", "content": "x"},
-                    {"role": "user", "content": "y"}]
+                    {"role": "user", "content": "y", "learn": True}]
 
 
 # --------------------------------------------------------------------------- #
