@@ -97,7 +97,7 @@ _WEBRTC_SWITCH = "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"
 #: Preferences of an installed browser's throwaway profile: the same WebRTC policy (Chrome
 #: and Edge ignore the switch above), no filling in of forms and no saving of passwords.
 #: With those on, Chrome reports the fields of a page's forms to Google.
-#: See test_a_branded_browser_sends_no_webrtc_traffic_to_an_ip_literal and
+#: See test_webrtc_sends_nothing_to_an_ip_literal and
 #: test_an_installed_browser_asks_for_nothing_by_itself.
 _PROFILE_PREFERENCES = {
     "webrtc": {"ip_handling_policy": "disable_non_proxied_udp"},

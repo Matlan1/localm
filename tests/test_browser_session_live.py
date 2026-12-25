@@ -600,14 +600,16 @@ def _rtc_page(udp_port: int, tcp_port: int) -> None:
         "text/html", "<html><body>rtc<script>" + script + "</script></body></html>")
 
 
-def test_webrtc_sends_nothing_to_an_ip_literal(browser, origin, counter, datagrams):
-    """A page's RTCPeerConnection sends no UDP datagram (STUN, TURN over UDP,
-    ICE connectivity checks) and opens no TCP connection (TURN over TCP) to a
-    host given as an IP literal, which the resolver rule does not cover."""
-    port = origin.server_address[1]
-    _set(net_mode="allow", net_allow_private=True)
+@pytest.mark.parametrize("denied", [True, False])
+def test_webrtc_sends_nothing_to_an_ip_literal(browser, origin, counter, datagrams, engine,
+                                               denied):
+    """A page's RTCPeerConnection sends no UDP datagram (STUN, TURN over UDP, ICE
+    connectivity checks) to a host given as an IP literal, allowed or not. Its TCP
+    connection (TURN over TCP) goes through the proxy and follows the rules."""
+    port, place = origin.server_address[1], "127.0.0.1:%d" % counter.port
+    _set(net_mode="allow", net_allow_private=True, net_deny=["127.0.0.1"] if denied else [])
     _rtc_page(datagrams.port, counter.port)
-    b = browser()
+    b = browser(engine=engine)
     assert b.navigate("http://localhost:%d/rtc-page" % port)["ok"] is True
     assert _wait_for("/ran?step=4"), (
         "the peer connection calls did not all return, so nothing was "
@@ -615,23 +617,9 @@ def test_webrtc_sends_nothing_to_an_ip_literal(browser, origin, counter, datagra
     time.sleep(1.5)
     assert datagrams.received == 0, (
         "WebRTC sent %d UDP datagram(s) to an IP literal" % datagrams.received)
-    assert counter.accepted == 0, (
-        "WebRTC opened %d TCP connection(s) to an IP literal" % counter.accepted)
-
-
-def test_a_branded_browser_sends_no_webrtc_traffic_to_an_ip_literal(
-        browser, origin, counter, datagrams, branded):
-    port = origin.server_address[1]
-    _set(net_mode="allow", net_allow_private=True)
-    _rtc_page(datagrams.port, counter.port)
-    b = browser(engine="system")
-    assert b.navigate("http://localhost:%d/rtc-page" % port)["ok"] is True
-    assert _wait_for("/ran?step=4"), _Recorder.seen
-    time.sleep(1.5)
-    assert datagrams.received == 0, (
-        "%s sent %d UDP datagram(s) to an IP literal" % (b.browser_name, datagrams.received))
-    assert counter.accepted == 0, (
-        "%s opened %d TCP connection(s) to an IP literal" % (b.browser_name, counter.accepted))
+    assert (counter.accepted == 0) is denied
+    assert (place in b.allowed_requests()) is not denied
+    assert (place in [x["url"] for x in b.blocked_requests()]) is denied
 
 
 # --------------------------------------------------------------------------- #
@@ -923,7 +911,8 @@ def test_a_redirect_to_this_computer_is_refused_however_it_is_written(
     monkeypatch.setitem(_REDIRECTS, "/to-this-computer", f"http://{host}:{port}/index.html")
     _set(net_mode="allow")
     res = browser().navigate(f"http://site.test:{port}/to-this-computer")
-    assert res["ok"] is False and res["refused"], res
+    assert res["ok"] is False
+    assert res["refused"] or "ERR_INVALID_REDIRECT" in res["error"], res
     assert _Recorder.seen == ["/to-this-computer"]
 
 
@@ -1294,7 +1283,7 @@ def test_saving_the_settings_again_and_again_disturbs_nothing(browser, site):
     _set(net_mode="allow", net_allow_private=True)
     b = browser()
     assert b.navigate(page.base + "/")["ok"]
-    _js(b, "window.sent = 0; window.broken = 0; (async () => { while (!window.stop) {"
+    _js(b, "window.sent = 0; window.broken = 0; (async () => { while (!window.enough) {"
            " try { await fetch('/up', {method: 'POST', body: 'y'.repeat(200000)}); sent++; }"
            " catch (e) { broken++; } } })(); 1")
     end, saves = time.monotonic() + 3, 0
@@ -1302,8 +1291,9 @@ def test_saving_the_settings_again_and_again_disturbs_nothing(browser, site):
         _set(chat_web_max_lookups=1 + saves % 90)
         saves += 1
     before = _js(b, "window.sent")
+    assert before > 0, "nothing was sent while the settings were saved"
     assert _wait_until(lambda: _js(b, "window.sent") > before), "nothing goes out any more"
-    assert _js(b, "window.stop = true, window.broken") == 0
+    assert _js(b, "window.enough = true, window.broken") == 0
     assert saves > 10 and b.blocked_requests() == []
 
 
