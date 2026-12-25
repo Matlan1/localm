@@ -3737,6 +3737,7 @@ class _LoopMixin:
         acted = bool(answer and ((st.acted or st.plan_submitted or tests.last_run) and not asks
                                  or answer == "empty" and st.spoke))
         left = [p for p in self._open_edits() if p.sure and p.key not in self._not_needed]
+        later = tests.moved(st.checked_at, code=True) if (not_built := getattr(st, "not_built", "")) else []
         return Facts(self._broke_off, self._user_stopped, ", ".join(denied),
                      tuple(dict.fromkeys(red)),
                      tuple(sorted(tests.deleted() - set(self.created_and_deleted_files()))),
@@ -3751,7 +3752,9 @@ class _LoopMixin:
                      named=in_short([p for p in self._old_names(NAMES).places if p.key not in self._not_needed]),
                      no_job=self.schedules.missing() if getattr(st, "job_asked", False) and not st.nocall_declined else "",
                      by_check=by_check,
-                     unneeded=tuple(self.schedules.leftovers(self)) if self.schedules else ())
+                     unneeded=tuple(self.schedules.leftovers(self)) if self.schedules else (),
+                     not_built="" if later else not_built, not_checked=(*getattr(st, "not_checked", ()), *(
+                         [f"{' and '.join(st.built_by)} did not check the last changes in {', '.join(later[:3])}, and before them the code did not compile"] if later else ())))
 
     def _why_not_tested(self, changed: list[str]) -> str:
         """Why the tests are not known to pass, "" when none of the *changed* files
@@ -4538,7 +4541,7 @@ class _LoopMixin:
         if notes is None:
             notes = []
             st.closing_notices = notes
-        notes.append(text)
+        notes += [text] if text not in notes else []
         self._emit("info", text=text.strip(), **(vars(text) if isinstance(text, Said) else {}))
 
     def _run_late_gates(self, response, interactive, st, gated):
@@ -4674,15 +4677,17 @@ class _LoopMixin:
 
         Returns None to go on, or the ``(should_break, final_response)`` pair
         ``_handle_no_tool_calls`` returns."""
-        if (not self._predone_checks_apply() or getattr(st, "lint_settled", False)
+        broke = getattr(st, "not_built", "") and self._session_tests.look() and self._session_tests.moved(st.checked_at, code=True)
+        if (not self._predone_checks_apply() or getattr(st, "lint_settled", False) and not broke
                 or not self._task_turns_left()):
             return None
-        written = [f["path"] for f in self._files_changed_this_task(st)]
-        from ..predone_checks import Watch, configured_linters, lint_feedback, run_lint
+        written = [f["path"] for f in self._files_changed_this_task(st, keep_gone=True)]
+        from ..predone_checks import Watch, check_places, lint_feedback, run_checks
+        from ..session_tests import is_code
         from ..languages import LINTERS
         from ..run_end import changed_by_check
         from ..toolchains import using_context
-        if not written or not configured_linters(self.cwd):
+        if not written or not check_places(self.cwd, written):
             return None
         label = "lint: " + ", ".join(sorted(written))
         refusal = self._verify_refusal(label, interactive, "lint")
@@ -4703,20 +4708,26 @@ class _LoopMixin:
                        file=", ".join(files[:5]) + (f" (+{len(files) - 5})" if len(files) > 5 else ""))
             if interactive:
                 _agent.print_warning(f"({said})")
+        self._session_tests.look()
+        code = [*filter(is_code, written)]
+        compiled = bool(code) and all(map(self._session_tests._in_full, code))       # a green run of everything built it
+        st.checked_at = self._session_tests.now
         with using_context(self.language_context):
-            run = run_lint(self.cwd, written, cancel=self._cancel_check, wrote=wrote, may_start=lambda: not self.run_nothing,
+            run = run_checks(self.cwd, written, compiled=compiled, cancel=self._cancel_check, wrote=wrote, may_start=lambda: not self.run_nothing,
                            watch=self._in_this_folder()[-1].__dict__.setdefault("_lint_watch", Watch()),
                            task=(lambda rel: _run_baseline.start_text(self._lint_seen[0], self._changed_files, rel), self._lint_seen[1]),
                            before=lambda rel: self._start_text_of(st, rel), started=(
                 lambda name, files: print_info(
                     f"(running the project's linter: {name} over {', '.join(files)})"))
                 if interactive else None)
+        st.not_checked = tuple(note for note in dict.fromkeys(run.notes) if " did not check " in note or " was not started" in note)
+        st.not_built, st.built_by = "; ".join(sorted(run.broken)[:3]), [one.name for one in LINTERS if one.compiles == "build" and one.name in run.tools]
         for note in run.notes:
             self._emit("info", text=f"lint: {note}", **(vars(note) if isinstance(note, Said) else {}))
             if interactive:
                 print_info(f"(lint: {note})")
         if run.state != "failed" and not (run.once and self.verify_max_retries > 0):
-            if run.state in ("unavailable", "unfinished"):
+            if run.state == "unfinished" or run.state == "unavailable" and not compiled:
                 st.lint_settled = True
             return None
         rounds = self._fix_rounds(st, "lint_rounds") if run.findings else None
@@ -4725,7 +4736,7 @@ class _LoopMixin:
             msg = (f"the project's linter ({', '.join(run.tools)}) reports "
                    f"{len(run.findings)} problem(s); asking for a fix (round {rounds.asked})" if rounds else
                    "the project's linter names problems in lines this task did not change; telling the agent once")
-            self._emit("info", text=msg, code="lint_fix" if rounds else "lint_once", name=", ".join(run.tools if rounds else run.once),
+            self._emit("info", text=msg, code="lint_broken" if run.broken else "lint_fix" if rounds else "lint_once", name=", ".join(run.tools if rounds else run.once),
                        count=len(run.findings), round=rounds.asked if rounds else 0)
             if interactive:
                 _agent.print_warning(f"({msg})")

@@ -3077,7 +3077,9 @@ class _ExecutionMixin:
                 self._last_test_run, self._last_test_run_at = {"state": "unknown", "detail": ""}, time.time()
         if run is None:
             text = result.test_output or result.output or ""
-            if result.tests_state == NONE or typed and code and never_started(typed, code, text, self.cwd):
+            if call.name == "run_tests" and not result.ok and not result.output.startswith("<"):     # it could not start
+                self._tests_not_begun = reason("proved nothing", result.output.partition("\n")[0][:200])
+            elif result.tests_state == NONE or typed and code and never_started(typed, code, text, self.cwd):
                 if typed is not None and not typed.asks_only and not result.ok or all_skipped(text):
                     self._tests_not_begun = not_begun(typed, text) if typed else reason("skipped")
             elif not job and may_run_tests(command):

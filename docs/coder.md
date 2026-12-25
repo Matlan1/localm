@@ -782,3 +782,15 @@ Deno and Bun, not with make.
 
 A name that matches no test is reported and does not count as passed. A green run of some tests does not
 replace the run of all of them: the agent still owes that before it is done.
+
+## Compile check
+
+Before it is done, the agent has a change compiled where the project has a compiler: `tsc`, `go vet`, `cargo check`,
+`dotnet build`, Maven, Gradle and CMake, in every part of the project (`frontend/`, `backend/`). It is asked about like a
+linter, downloads nothing and changes no file of the project.
+
+If the changed files, or files that use what they declare, do
+not compile in Go, Rust, C#, F#, Java, Kotlin, C or C++, the run ends as not finished. Errors in other files, TypeScript errors and
+what could not be checked are named at the end.
+
+`localm coder doctor` shows for each language what runs its tests and checks, and what is missing.

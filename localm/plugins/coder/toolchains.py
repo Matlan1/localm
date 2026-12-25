@@ -782,6 +782,10 @@ class LanguageContext:
             if len(parts) > 1:
                 line += "; also " + ", ".join(parts[1:])
             line += "." + (" Write code this version accepts." if langs[0].version else "")
+            places = {lang.name: lang.shown for lang in languages.KNOWN if lang.tests_in}
+            tests = [f"{places[one.name]} in {next(e.tests_in for e in languages.KNOWN if e.name == one.name)}"
+                     for one in langs if one.name in places]
+            line += f"\nTests: {'; '.join(tests)}." if tests else ""
         parts_line = self.parts_line()
         return (line + ("\n" if line and parts_line else "") + parts_line)
 

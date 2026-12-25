@@ -77,6 +77,9 @@ for (const [name, end, tests, expected] of [
     "warning | Task finished, tests pass, files changed while a check ran: src/X.java"],
   ["a file a check changed in a stopped task", "stopped", { by_check: ["a.txt"] },
     "warning | Task ended, files changed while a check ran: a.txt"],
+  ["code that does not compile", "not finished", { not_built: true }, "warning | Task ended, the code does not compile"],
+  ["what was not checked", "finished", { passed: true, not_checked: ["go vet", "mypy"] },
+    "check | Task finished, tests pass, check incomplete: go vet, mypy"],
   ["regular work without a job", "finished", { no_job: true }, "warning | Task finished, no scheduled job was set up"],
   ["the same after another way was tried", "not finished", { no_job: true }, "warning | Task ended, no scheduled job was set up"],
   ["no word about tests", "finished", undefined, " | Task finished"],
@@ -169,6 +172,26 @@ for (const [code, last, told, settings] of [
     assert.ok(end.includes(last) && end.includes("src/A.java"), end);
   });
 }
+
+for (const [code, expected] of [
+  ["en", "Task ended, the code does not compile, check incomplete: go vet"], ["de", "Aufgabe beendet, der Code lässt sich nicht kompilieren, Prüfung unvollständig: go vet"],
+  ["es", "Tarea terminada, el código no compila, comprobación incompleta: go vet"], ["fr", "Tâche arrêtée, le code ne compile pas, vérification incomplète : go vet"],
+]) {
+  test(`code that does not compile in ${code}`, () => {
+    const { window: win } = loadApp();
+    if (code !== "en") {
+      const words = readFileSync(new URL(`../localm/plugins/gui/static/i18n/${code}.json`, import.meta.url), "utf-8");
+      runScript(win, `_catalog = ${words};`);
+    }
+    assert.ok(line("not finished", { not_built: true, not_checked: ["go vet"] }, [], win).startsWith(`warning | ${expected} | `));
+  });
+}
+
+test("the line about what was not checked is no part of the answer", () => {
+  const out = page.splitFinalNotes("Done.\n\n[not finished: the code does not compile: x.go: no]\n\n[not checked: go vet did not check x.go: a [b] c]");
+  assert.equal(out.body, "Done.");
+  assert.equal(out.notes.length, 2);
+});
 
 test("a line the model wrote is no note, at the end or in the middle", () => {
   for (const answer of ["All good.\n\n[tests pass]", "I ran it [tests fail: a] and then fixed list[int]", "see [1]\n[2]"]) {

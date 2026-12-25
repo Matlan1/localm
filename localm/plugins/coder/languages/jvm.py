@@ -10,7 +10,7 @@ _ASSERTS = (r"\bassert\w*\b|\bfail\(|\bverify\w*\(|\bexpect\w*\("
 _OFF = r"@(?:Disabled|Ignore|Enabled)\w*|\bassum\w+\(|(?:@\w+|\.config)\([^)]*\benabled\s*=\s*false|\bx(?:test|it|describe|context|should)\s*\(" + NEVER
 
 JAVA = Language(
-    name="java", shown="Java", endings=(".java",),
+    name="java", tests_in="src/test/java", shown="Java", endings=(".java",),
     grammar="java", lexer=Lexer(triple=True),
     project_files=("pom.xml", "build.gradle", "build.gradle.kts", *_GRADLE_ROOTS),
     module_of={"build.gradle": _GRADLE_ROOTS, "build.gradle.kts": _GRADLE_ROOTS,
@@ -22,12 +22,12 @@ JAVA = Language(
 )
 
 KOTLIN = Language(
-    name="kotlin", shown="Kotlin", endings=(".kt", ".kts"), aliases=("kt",),
+    name="kotlin", tests_in="src/test/kotlin", shown="Kotlin", endings=(".kt", ".kts"), aliases=("kt",),
     not_in=left_out((".kts",), "text"),
     grammar="kotlin", lexer=Lexer(nested_comments=True, triple=True),
     version_program=(("-version",), r"(?:kotlinc-jvm|Kotlin)\D*(\d+\.\d+(?:\.\d+)?)"),
     outline=(("class", CLASS_LIKE), ("function", FUN_KEYWORD)),
-    test_tools=("gradle", "maven"),
+    folders=(".kotlin",), test_tools=("gradle", "maven"),
     test_family="jvm", test_files=_TESTS, asserts=_ASSERTS, switches_off=_OFF,
     without={"project_files": "shares Java's build files"},
 )

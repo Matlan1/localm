@@ -156,9 +156,15 @@ class _Bench:
         return predone_checks.run_lint(self.folder, list(files), **kwargs)
 
 
+COMPILE_CHECKS = True
+_LINTERS = tuple(linter for linter in languages.LINTERS if not linter.compiles)
+
+
 @pytest.fixture
 def bench(tmp_path, monkeypatch):
+    """A project in which only the linters are looked for, not the compile checks."""
     bench = _Bench(tmp_path)
+    monkeypatch.setattr(languages, "LINTERS", _LINTERS)
     monkeypatch.setattr("localm.plugins.coder.tools.shell.resolve_tool", bench.tool)
     monkeypatch.setattr("localm.plugins.coder.tools.diagnostics.find_ruff", lambda: bench.tool("ruff"))
     monkeypatch.setattr("localm.plugins.coder.pyenv.find_any_python", lambda cwd: PythonLookup(bench.tool("python3")))
@@ -213,7 +219,10 @@ def test_a_linter_that_is_not_installed_is_named(bench, name):
     shutil.rmtree(bench.folder / "node_modules")
     run = bench.lint(file)
     assert run.state == "unavailable" and not bench.started
-    assert f"{name} did not check {file}: it is configured but not installed for this project" in run.notes
+    source = {"golangci-lint": "golangci-lint.run", "cargo": "rustup.rs", "rustfmt": "rustup.rs", "clang-format": "llvm.org", "clang-tidy": "llvm.org",
+              "gradle": "gradle.org", "maven": "maven.apache.org", "dotnet": "dotnet.microsoft.com"}.get(predone_checks._BY_NAME[name].start)
+    assert f"{name} did not check {file}: it is configured but not installed for this project" + (
+        f". It comes from {source}" if source else "") in run.notes
 
 
 @pytest.mark.parametrize("name", [*_CASES, *_FORMATTERS])
@@ -1074,7 +1083,7 @@ def test_the_reason_a_task_did_not_finish_does_not_repeat_what_changed_during_a_
     assert "a.py:1" in told and "files changed" not in told and told in result and "While eslint ran, files changed: b.txt." in result
 
 
-@pytest.mark.parametrize("linter", languages.LINTERS, ids=lambda linter: linter.name)
+@pytest.mark.parametrize("linter", _LINTERS, ids=lambda linter: linter.name)
 @pytest.mark.parametrize("answer", ["no", "run nothing", "yes"])
 def test_every_linter_needs_the_yes_for_the_checks_of_the_project(bench, linter, answer):
     settings, file, *_ = _CASES.get(linter.name) or _FORMATTERS[linter.name]
@@ -1431,7 +1440,8 @@ def test_the_person_is_asked_about_every_linter_that_runs_code_of_the_project(be
 def test_an_entry_is_complete(linter):
     assert linter.code in ("always", "never", "inside") and linter.over in ("files", "each", "folders", "project")
     assert set(linter.languages) <= {lang.name for lang in languages.KNOWN}
-    assert linter.files or linter.sections or linter.keys or linter.says
+    assert linter.files or linter.sections or linter.keys or linter.says or linter.name == "dotnet build"
+    assert linter.compiles in ("", "types", "build")
     assert not linter.formats or {"{file}", "{edition}"} & set(re.findall(r"\{\w+\}", " ".join(linter.args)))
     for pattern in (*linter.finding, *linter.says.values(), linter.idle, linter.stops, linter.skips, linter.count,
                     linter.names, linter.strict, *(pattern for pattern, _ in (*linter.unless, *linter.instead))):
@@ -1453,13 +1463,15 @@ def test_the_files_beside_the_table_are_in_the_installed_program():
 
 def test_the_linters_that_run_the_build_of_the_project():
     assert {linter.name for linter in languages.LINTERS if linter.builds} == {
-        "clippy", "checkstyle", "checkstyle (Maven)", "spotless", "spotless (Maven)", "ktlint", "detekt", "dotnet format"}
+        "clippy", "checkstyle", "checkstyle (Maven)", "spotless", "spotless (Maven)", "ktlint", "detekt", "dotnet format",
+        "cargo check", "dotnet build", "Maven compile", "Gradle compile", "CMake build"}
 
 
 def test_the_ids_stay_what_they_are():
     assert [linter.name for linter in languages.LINTERS] == [
         "ruff", "flake8", "mypy", "basedpyright", "pyright", "black", "eslint", "biome", "biome format", "prettier", "golangci-lint", "clippy", "rustfmt",
-        "checkstyle", "checkstyle (Maven)", "spotless", "spotless (Maven)", "ktlint", "detekt", "dotnet format", "fantomas", "clang-format", "clang-tidy"]
+        "checkstyle", "checkstyle (Maven)", "spotless", "spotless (Maven)", "ktlint", "detekt", "dotnet format", "fantomas", "clang-format", "clang-tidy",
+        "tsc", "go vet", "cargo check", "dotnet build", "Maven compile", "Gradle compile", "CMake build"]
 
 
 @pytest.mark.parametrize("existed, asked", [(True, 0), (False, 1)])

@@ -18,7 +18,7 @@ _ASSERTS = r"\b(?:EXPECT|ASSERT|CHECK|REQUIRE|TEST_ASSERT|BOOST_(?:TEST|CHECK|RE
 _OFF = r"\bGTEST_SKIP\b|\bDISABLED_\w+|^\s*#\s*if\s+0\b|\bSKIP\s*\(|\bTEST_IGNORE\w*\s*\(" + NEVER
 
 C = Language(
-    name="c", shown="C", endings=(".c", ".h"),
+    name="c", tests_in="test_*.c and tests/", shown="C", endings=(".c", ".h"),
     not_in=left_out((".h",), "counted", "text"),
     grammar="c", lexer=_LEXER,
     project_files=("CMakeLists.txt", "meson.build"),
@@ -31,7 +31,7 @@ C = Language(
 
 _CPP_FILES = (".cpp", ".cc", ".cxx", ".hpp", ".hh", ".hxx")
 CPP = Language(
-    name="cpp", shown="C++", endings=_CPP_FILES, aliases=("c++", "cxx", "cc"),
+    name="cpp", tests_in="test_*.cpp, *_test.cc and tests/", shown="C++", endings=_CPP_FILES, aliases=("c++", "cxx", "cc"),
     not_in={"text": (".cc", ".cxx", ".hpp", ".hh", ".hxx")},
     grammar="cpp", lexer=_LEXER,
     version_program=(("--version",), r"(?:g\+\+|clang|c\+\+|GCC)[^\n]*?(\d+\.\d+(?:\.\d+)?)"),

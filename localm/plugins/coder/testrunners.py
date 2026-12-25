@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional, Sequence, Union
 
 from . import languages
+from .languages.getting import comes_from
 from .testcalls import is_test_command, runs_tests  # noqa: F401
 from .toolchains import LanguageContext, active_context
 
@@ -293,7 +294,7 @@ def _cmake_plan(cwd: Path, ctx: Optional[LanguageContext], subdir: str = "") -> 
     cmake = _which("cmake", cwd)
     ctest = _which("ctest", cwd)
     if not cmake or not ctest:
-        raise NotRunnable("CMake is not installed (cmake and ctest are not on PATH).")
+        raise NotRunnable("CMake is not installed (cmake and ctest are not on PATH)." + comes_from("cmake"))
     only = (f" Ran only the tests of {subdir}/ (ctest --test-dir <build folder>/{subdir})."
             if subdir else "")
     presets = _presets(cwd)
@@ -353,7 +354,7 @@ def _cmake_plan(cwd: Path, ctx: Optional[LanguageContext], subdir: str = "") -> 
 def _meson_plan(cwd: Path, ctx: Optional[LanguageContext], subdir: str) -> TestPlan:
     meson = _which("meson", cwd)
     if not meson:
-        raise NotRunnable("meson is not installed (not on PATH).")
+        raise NotRunnable("meson is not installed (not on PATH)." + comes_from("meson"))
     for name in ("build", "builddir", "_build"):
         folder = cwd / name
         if (folder / "meson-private").is_dir():
@@ -609,7 +610,7 @@ def _maven_plan(cwd: Path, ctx: Optional[LanguageContext], subdir: str) -> TestP
     exe = _wrapper(cwd, "mvnw") or _which("mvn", cwd)
     if not exe:
         raise NotRunnable("Maven is not installed (mvn is not on PATH) and the "
-                          "project has no mvnw wrapper.")
+                          "project has no mvnw wrapper." + comes_from("mvn"))
     if subdir:
         return TestPlan("maven", (("test", (exe, "-B", "-ntp", "-pl", subdir, "-am",
                                             "-Dsurefire.failIfNoSpecifiedTests=false",
@@ -625,7 +626,7 @@ def _gradle_plan(cwd: Path, ctx: Optional[LanguageContext], subdir: str) -> Test
     exe = _wrapper(cwd, "gradlew") or _which("gradle", cwd)
     if not exe:
         raise NotRunnable("Gradle is not installed (gradle is not on PATH) and "
-                          "the project has no gradlew wrapper.")
+                          "the project has no gradlew wrapper." + comes_from("gradle"))
     tasks = _gradle_tasks(cwd, subdir)
     return TestPlan("gradle", (("test", (exe, *tasks, "--console=plain")),),
                     note=f"Ran subproject {subdir} from the root build ({tasks[0]})." if subdir else "",
@@ -665,7 +666,7 @@ def _gradle_tasks(cwd: Path, subdir: str, named: bool = False) -> list[str]:
 def _dotnet_plan(cwd: Path, ctx: Optional[LanguageContext], subdir: str) -> TestPlan:
     exe = (ctx.tool("csharp", "dotnet", cwd) if ctx is not None else None) or _which("dotnet", cwd)
     if not exe:
-        raise NotRunnable(".NET is not installed (dotnet is not on PATH).")
+        raise NotRunnable(".NET is not installed (dotnet is not on PATH)." + comes_from("dotnet"))
     return TestPlan("dotnet", (("test", (exe, "test")),))
 
 
@@ -675,7 +676,7 @@ def _make_plan(cwd: Path, ctx: Optional[LanguageContext], subdir: str) -> TestPl
     if not target:
         raise NotRunnable("The Makefile has no test or check target.")
     if not exe:
-        raise NotRunnable("make is not installed (not on PATH).")
+        raise NotRunnable("make is not installed (not on PATH)." + comes_from("make"))
     return TestPlan("make", (("test", (exe, target)),))
 
 

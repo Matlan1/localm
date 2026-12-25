@@ -120,7 +120,8 @@ const LINT_EVENTS = [
   { code: "lint_left", name: "clang-tidy", count: 1, problems: "a.c: warning: old [x]" },
   { code: "lint_left", name: "clang-tidy", count: 2, problems: "a.c: warning: old [x]; b.c: warning: older [y]" },
   { code: "lint_still", name: "ruff", count: 1, attempts: 2, problems: "a.c: warning: old [x]" },
-  { code: "lint_still", name: "flake8, mypy", count: 2, attempts: 3, problems: "a.c: warning: old [x]; b.c: warning: older [y]" }];
+  { code: "lint_still", name: "flake8, mypy", count: 2, attempts: 3, problems: "a.c: warning: old [x]; b.c: warning: older [y]" },
+  { code: "lint_broken", name: "go vet", count: 1, round: 1 }];
 const LINT_LINES = {
   en: [
     "The project's linters run over: a.c, b.c",
@@ -133,7 +134,8 @@ const LINT_LINES = {
     "clang-tidy names 1 problem in lines this task did not change: a.c: warning: old [x]",
     "clang-tidy names 2 problems in lines this task did not change: a.c: warning: old [x]; b.c: warning: older [y]",
     "Problems left after the attempts to fix them (2): 1 (ruff): a.c: warning: old [x]",
-    "Problems left after the attempts to fix them (3): 2 (flake8, mypy): a.c: warning: old [x]; b.c: warning: older [y]"],
+    "Problems left after the attempts to fix them (3): 2 (flake8, mypy): a.c: warning: old [x]; b.c: warning: older [y]",
+    "The code does not compile (go vet). The coder is asked to fix it (round 1)"],
   de: [
     "Die Linter des Projekts laufen über: a.c, b.c",
     "mypy hat a.py nicht geprüft: mypy: cannot start",
@@ -145,7 +147,8 @@ const LINT_LINES = {
     "clang-tidy nennt 1 Problem in Zeilen, die diese Aufgabe nicht geändert hat: a.c: warning: old [x]",
     "clang-tidy nennt 2 Probleme in Zeilen, die diese Aufgabe nicht geändert hat: a.c: warning: old [x]; b.c: warning: older [y]",
     "Nach den Reparaturversuchen (2) bleiben Probleme: 1 (ruff): a.c: warning: old [x]",
-    "Nach den Reparaturversuchen (3) bleiben Probleme: 2 (flake8, mypy): a.c: warning: old [x]; b.c: warning: older [y]"],
+    "Nach den Reparaturversuchen (3) bleiben Probleme: 2 (flake8, mypy): a.c: warning: old [x]; b.c: warning: older [y]",
+    "Der Code lässt sich nicht kompilieren (go vet). Der Coder soll es beheben (Runde 1)"],
   es: [
     "Los linters del proyecto revisan: a.c, b.c",
     "mypy no comprobó a.py: mypy: cannot start",
@@ -157,7 +160,8 @@ const LINT_LINES = {
     "clang-tidy señala 1 problema en líneas que esta tarea no cambió: a.c: warning: old [x]",
     "clang-tidy señala 2 problemas en líneas que esta tarea no cambió: a.c: warning: old [x]; b.c: warning: older [y]",
     "Problemas que quedan tras los intentos de corregirlos (2): 1 (ruff): a.c: warning: old [x]",
-    "Problemas que quedan tras los intentos de corregirlos (3): 2 (flake8, mypy): a.c: warning: old [x]; b.c: warning: older [y]"],
+    "Problemas que quedan tras los intentos de corregirlos (3): 2 (flake8, mypy): a.c: warning: old [x]; b.c: warning: older [y]",
+    "El código no compila (go vet). Se le pide al coder que lo corrija (intento 1)"],
   fr: [
     "Les linters du projet vérifient : a.c, b.c",
     "mypy n'a pas vérifié a.py : mypy: cannot start",
@@ -169,7 +173,8 @@ const LINT_LINES = {
     "clang-tidy signale 1 problème dans des lignes que cette tâche n'a pas modifiées : a.c: warning: old [x]",
     "clang-tidy signale 2 problèmes dans des lignes que cette tâche n'a pas modifiées : a.c: warning: old [x]; b.c: warning: older [y]",
     "Problèmes restants après les tentatives de correction (2) : 1 (ruff) : a.c: warning: old [x]",
-    "Problèmes restants après les tentatives de correction (3) : 2 (flake8, mypy) : a.c: warning: old [x]; b.c: warning: older [y]"]};
+    "Problèmes restants après les tentatives de correction (3) : 2 (flake8, mypy) : a.c: warning: old [x]; b.c: warning: older [y]",
+    "Le code ne compile pas (go vet). Le coder doit le corriger (tentative 1)"]};
 const LEFT = 7, STILL = 9;      // where the two lines of the final answer about one problem stand
 
 function pageIn(code) {

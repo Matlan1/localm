@@ -14,6 +14,7 @@ from typing import Any, Callable, Optional, Sequence, Union
 
 from localm.pathsafe import is_unc_or_device_path
 from .. import languages
+from ..languages.getting import comes_from
 from ..pyenv import find_any_python, find_project_python
 from ..langdetect import package_manager as _package_manager
 from .base import (
@@ -955,8 +956,25 @@ def _runner_path(name: str, cwd: Path) -> str:
         raise NotRunnable(
             f"{name} is not installed: it is not on PATH outside the project folder, so "
             f"the tests were not run. A {name} inside the project folder is never run; "
-            f"install {name} or put its folder on PATH.")
+            f"install {name} or put its folder on PATH." + comes_from(name))
     return found
+
+
+def runner_for(cwd: Path, entry) -> str:
+    """The test tool of the project in *cwd* for the language *entry*, by name. Raises ``testrunners.NotRunnable`` when
+    none can run. Starts no program."""
+    from ..testrunners import NotRunnable, tool_for
+    if entry.test_family == "python":
+        return "pytest or unittest of the project's Python"
+    if entry.test_family == "js":
+        if not _has_js_test_script(cwd):
+            raise NotRunnable("package.json has no test script")
+        _runner_path(manager := _package_manager(cwd), cwd)
+        return f"{manager} test"
+    tool, _plan = tool_for(cwd, f"x{entry.endings[0]}")
+    if tool in ("cargo", "go"):
+        _runner_path(tool, cwd)
+    return tool
 
 
 def resolve_tool(name: str, project: Optional[Path] = None) -> Optional[str]:

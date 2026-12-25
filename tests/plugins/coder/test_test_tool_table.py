@@ -22,6 +22,8 @@ from localm.plugins.coder import (languages, predone_checks, project_checks, rev
                                   session_tests, testcalls, testresults, testrunners)
 from tests.plugins.coder.test_language_table import CODER, as_text, lists_of
 
+COMPILE_CHECKS = True
+
 ROOT = Path(__file__).resolve().parents[3]
 ANSWERS = ROOT / "tests" / "fixtures" / "coder_test_tool_answers.json"
 
@@ -190,6 +192,7 @@ _OTHER_LISTS = {
     "testrunners.py picked": "the build tools whose test files are picked by the names of their classes",
     "langdetect.py package_manager": "names a packageManager field may give",
     "schedules.py _COMMAND": "how a command line looks",
+    "session_tests.py _COUNTED": "endings of the files whose change outdates a test run",
     "shell_guard.py _INTERPRETERS": "programs that run code they are given",
     "testcalls.py _CHECKS": "programs of a package script that run no tests",
     "testcalls.py _BUILDS": "programs that build other things than tests",

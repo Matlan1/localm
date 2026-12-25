@@ -1,0 +1,250 @@
+{
+ "tsc_one_error_ts7": {
+  "linter": "tsc",
+  "exit": 2,
+  "files": [
+   "a.ts"
+  ],
+  "output": "a.ts(1,33): error TS2322: Type 'string' is not assignable to type 'number'.\n",
+  "findings": [
+   "a.ts: TS2322: Type 'string' is not assignable to type 'number'."
+  ],
+  "left": []
+ },
+ "tsc_clean_ts7": {
+  "linter": "tsc",
+  "exit": 0,
+  "files": [
+   "x.ts"
+  ],
+  "output": "",
+  "findings": [],
+  "left": []
+ },
+ "tsc_refs_error_build_ts7": {
+  "linter": "tsc",
+  "exit": 2,
+  "files": [
+   "lib/a.ts"
+  ],
+  "output": "lib/a.ts(1,33): error TS2322: Type 'string' is not assignable to type 'number'.\n",
+  "findings": [
+   "lib/a.ts: TS2322: Type 'string' is not assignable to type 'number'."
+  ],
+  "left": []
+ },
+ "tsc_refs_error_build_no_emit_ts7": {
+  "linter": "tsc",
+  "exit": 2,
+  "files": [
+   "app/tsconfig.json",
+   "lib/a.ts"
+  ],
+  "output": "lib/a.ts(1,33): error TS2322: Type 'string' is not assignable to type 'number'.\napp/tsconfig.json(1,127): error TS6310: Referenced project '{root}/refs_error/lib' may not disable emit.\n",
+  "not_run": "it can only be checked by building it into files"
+ },
+ "go_vet_clean": {
+  "linter": "go vet",
+  "exit": 0,
+  "files": [
+   "x.go"
+  ],
+  "output": "",
+  "findings": [],
+  "left": []
+ },
+ "go_vet_two_errors": {
+  "linter": "go vet",
+  "exit": 1,
+  "files": [
+   "a/a.go",
+   "b/b.go"
+  ],
+  "output": "# example.com/x/b\nvet: b/b.go:3:24: cannot use 1 (untyped int constant) as bool value in return statement\n# example.com/x/a\nvet: a/a.go:3:23: cannot use \"text\" (untyped string constant) as int value in return statement\n",
+  "findings": [
+   "a/a.go: cannot use \"text\" (untyped string constant) as int value in return statement",
+   "b/b.go: cannot use 1 (untyped int constant) as bool value in return statement"
+  ],
+  "left": []
+ },
+ "go_vet_test_file_error": {
+  "linter": "go vet",
+  "exit": 1,
+  "files": [
+   "x_test.go"
+  ],
+  "output": "# example.com/x\n# [example.com/x]\nvet: ./x_test.go:5:28: undefined: nope\n",
+  "findings": [
+   "x_test.go: undefined: nope"
+  ],
+  "left": []
+ },
+ "go_vet_no_sum": {
+  "linter": "go vet",
+  "exit": 1,
+  "files": [
+   "x.go"
+  ],
+  "output": "x.go:3:8: missing go.sum entry for module providing package github.com/google/uuid (imported by example.com/x); to add:\n\tgo get example.com/x\n",
+  "not_run": "it would have to download something first (x.go:3:8: missing"
+ },
+ "go_vet_not_fetched": {
+  "linter": "go vet",
+  "exit": 1,
+  "files": [
+   "x.go"
+  ],
+  "output": "go: downloading github.com/google/uuid v1.6.0\nx.go:3:8: module lookup disabled by GOPROXY=off\n",
+  "not_run": "it would have to download something first (x.go:3:8: module "
+ },
+ "cargo_check_two_errors_short": {
+  "linter": "cargo check",
+  "exit": 101,
+  "files": [
+   "src/lib.rs",
+   "src/other.rs"
+  ],
+  "output": "    Checking x v0.1.0 ({root}/err2)\nsrc/other.rs:1:22: error[E0308]: mismatched types: expected `bool`, found integer\nsrc/lib.rs:2:21: error[E0308]: mismatched types: expected `i32`, found `&str`\nerror: could not compile `x` (lib) due to 2 previous errors\nwarning: build failed, waiting for other jobs to finish...\nerror: could not compile `x` (lib test) due to 2 previous errors\n",
+  "findings": [
+   "src/lib.rs: error[E0308]: mismatched types: expected `i32`, found `&str`",
+   "src/other.rs: error[E0308]: mismatched types: expected `bool`, found integer"
+  ],
+  "left": []
+ },
+ "cargo_check_warning": {
+  "linter": "cargo check",
+  "exit": 0,
+  "files": [
+   "x.rs"
+  ],
+  "output": "    Checking x v0.1.0 ({root}/warn)\nwarning: unused variable: `x`\n --> src/lib.rs:1:18\n  |\n1 | pub fn f() { let x = 1; }\n  |                  ^ help: if this is intentional, prefix it with an underscore: `_x`\n  |\n  = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default\n\nwarning: `x` (lib test) generated 1 warning (run `cargo fix --lib -p x --tests` to apply 1 suggestion)\nwarning: `x` (lib) generated 1 warning (1 duplicate)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.07s\n",
+  "findings": [],
+  "left": []
+ },
+ "cargo_check_not_fetched_offline": {
+  "linter": "cargo check",
+  "exit": 101,
+  "files": [
+   "x.rs"
+  ],
+  "output": "error: no matching package named `itoa` found\nlocation searched: crates.io index\nrequired by package `x v0.1.0 ({root}/dep)`\nnote: offline mode (via `--offline`) can sometimes cause surprising resolution failures\nhelp: if this error is too confusing you may wish to retry without `--offline`\n",
+  "not_run": "it would have to download something first (error: no matchin"
+ },
+ "dotnet_build_two_errors_no_summary": {
+  "linter": "dotnet build",
+  "exit": 1,
+  "files": [
+   "err2/A.cs",
+   "err2/B.cs"
+  ],
+  "output": "{root}/err2/B.cs(1,39): error CS0029: Cannot implicitly convert type 'int' to 'bool' [{root}/err2/x.csproj]\n{root}/err2/A.cs(1,38): error CS0029: Cannot implicitly convert type 'string' to 'int' [{root}/err2/x.csproj]\n\nBuild FAILED.\n\n{root}/err2/B.cs(1,39): error CS0029: Cannot implicitly convert type 'int' to 'bool' [{root}/err2/x.csproj]\n{root}/err2/A.cs(1,38): error CS0029: Cannot implicitly convert type 'string' to 'int' [{root}/err2/x.csproj]\n    0 Warning(s)\n    2 Error(s)\n\nTime Elapsed 00:00:01.06\n",
+  "findings": [
+   "err2/A.cs: CS0029: Cannot implicitly convert type 'string' to 'int'",
+   "err2/B.cs: CS0029: Cannot implicitly convert type 'int' to 'bool'"
+  ],
+  "left": []
+ },
+ "dotnet_build_warning": {
+  "linter": "dotnet build",
+  "exit": 0,
+  "files": [
+   "x.cs"
+  ],
+  "output": "{root}/warn/A.cs(1,40): warning CS0219: The variable 'unused' is assigned but its value is never used [{root}/warn/x.csproj]\n  x -> {root}/warn/bin/Debug/net10.0/x.dll\n\nBuild succeeded.\n\n{root}/warn/A.cs(1,40): warning CS0219: The variable 'unused' is assigned but its value is never used [{root}/warn/x.csproj]\n    1 Warning(s)\n    0 Error(s)\n\nTime Elapsed 00:00:01.14\n",
+  "findings": [],
+  "left": []
+ },
+ "dotnet_build_dependency_not_restored": {
+  "linter": "dotnet build",
+  "exit": 1,
+  "files": [
+   "x.cs"
+  ],
+  "output": "/usr/share/dotnet/sdk/10.0.404/Sdks/Microsoft.NET.Sdk/targets/Microsoft.PackageDependencyResolution.targets(266,5): error NETSDK1004: Assets file '{root}/dep/obj/project.assets.json' not found. Run a NuGet package restore to generate this file. [{root}/dep/x.csproj]\n\nBuild FAILED.\n\n/usr/share/dotnet/sdk/10.0.404/Sdks/Microsoft.NET.Sdk/targets/Microsoft.PackageDependencyResolution.targets(266,5): error NETSDK1004: Assets file '{root}/dep/obj/project.assets.json' not found. Run a NuGet package restore to generate this file. [{root}/dep/x.csproj]\n    0 Warning(s)\n    1 Error(s)\n\nTime Elapsed 00:00:00.27\n",
+  "not_run": "it would have to download something first (/usr/share/dotnet"
+ },
+ "maven_compile_two_errors": {
+  "linter": "Maven compile",
+  "exit": 1,
+  "files": [
+   "err2/src/main/java/p/A.java",
+   "err2/src/main/java/p/B.java"
+  ],
+  "output": "[INFO] Scanning for projects...\n[INFO] \n[INFO] --------------------------------< x:x >---------------------------------\n[INFO] Building x 1\n[INFO]   from pom.xml\n[INFO] --------------------------------[ jar ]---------------------------------\n[INFO] Loaded 25055 auto-discovered prefixes for remote repository central (prefixes-central.txt)\n[INFO] \n[INFO] --- resources:3.5.0:resources (default-resources) @ x ---\n[INFO] skip non existing resourceDirectory {root}/err2/src/main/resources\n[INFO] \n[INFO] --- compiler:3.16.0:compile (default-compile) @ x ---\n[INFO] Recompiling the module because of changed source code.\n[INFO] Compiling 2 source files with javac [debug release 21] to target/classes\n[INFO] -------------------------------------------------------------\n[ERROR] COMPILATION ERROR : \n[INFO] -------------------------------------------------------------\n[ERROR] {root}/err2/src/main/java/p/A.java:[4,24] incompatible types: java.lang.String cannot be converted to int\n[ERROR] {root}/err2/src/main/java/p/B.java:[4,28] incompatible types: int cannot be converted to boolean\n[INFO] 2 errors \n[INFO] -------------------------------------------------------------\n[INFO] ------------------------------------------------------------------------\n[ERROR] BUILD FAILURE\n[INFO] ------------------------------------------------------------------------\n[INFO] Total time:  0.748 s\n[INFO] Finished at: 2026-12-25T11:37:08Z\n[INFO] ------------------------------------------------------------------------\n[ERROR] Failed to execute goal org.apache.maven.plugins:maven-compiler-plugin:3.16.0:compile (default-compile) on project x: Compilation failure: Compilation failure: \n[ERROR] {root}/err2/src/main/java/p/A.java:[4,24] incompatible types: java.lang.String cannot be converted to int\n[ERROR] {root}/err2/src/main/java/p/B.java:[4,28] incompatible types: int cannot be converted to boolean\n[ERROR] -> [Help 1]\n[ERROR] \n[ERROR] To see the full stack trace of the errors, re-run Maven with the -e switch.\n[ERROR] Re-run Maven using the -X switch to enable full debug logging.\n[ERROR] \n[ERROR] For more information about the errors and possible solutions, please read the following articles:\n[ERROR] [Help 1] http://cwiki.apache.org/confluence/display/MAVEN/MojoFailureException\n",
+  "findings": [
+   "err2/src/main/java/p/A.java: incompatible types: java.lang.String cannot be converted to int",
+   "err2/src/main/java/p/B.java: incompatible types: int cannot be converted to boolean"
+  ],
+  "left": []
+ },
+ "maven_compile_test_error": {
+  "linter": "Maven compile",
+  "exit": 1,
+  "files": [
+   "broken/src/test/java/ATest.java"
+  ],
+  "output": "[INFO] Scanning for projects...\n[INFO] \n[INFO] --------------------------------< x:x >---------------------------------\n[INFO] Building x 1\n[INFO]   from pom.xml\n[INFO] --------------------------------[ jar ]---------------------------------\n[INFO] Loaded 25055 auto-discovered prefixes for remote repository central (prefixes-central.txt)\n[INFO] \n[INFO] --- resources:3.5.0:resources (default-resources) @ x ---\n[INFO] skip non existing resourceDirectory {root}/broken/src/main/resources\n[INFO] \n[INFO] --- compiler:3.16.0:compile (default-compile) @ x ---\n[INFO] No sources to compile\n[INFO] \n[INFO] --- resources:3.5.0:testResources (default-testResources) @ x ---\n[INFO] skip non existing resourceDirectory {root}/broken/src/test/resources\n[INFO] \n[INFO] --- compiler:3.16.0:testCompile (default-testCompile) @ x ---\n[WARNING] I/O error reading dependency state: {root}/broken/target/classes: {root}/broken/target/classes\n[INFO] Recompiling the module because of changed source code.\n[INFO] Compiling 1 source file with javac [debug release 21] to target/test-classes\n[INFO] -------------------------------------------------------------\n[ERROR] COMPILATION ERROR : \n[INFO] -------------------------------------------------------------\n[ERROR] {root}/broken/src/test/java/ATest.java:[2,16] cannot find symbol\n  symbol:   method nope()\n  location: class ATest\n[INFO] 1 error\n[INFO] -------------------------------------------------------------\n[INFO] ------------------------------------------------------------------------\n[ERROR] BUILD FAILURE\n[INFO] ------------------------------------------------------------------------\n[INFO] Total time:  0.777 s\n[INFO] Finished at: 2026-12-25T11:37:10Z\n[INFO] ------------------------------------------------------------------------\n[ERROR] Failed to execute goal org.apache.maven.plugins:maven-compiler-plugin:3.16.0:testCompile (default-testCompile) on project x: Compilation failure\n[ERROR] {root}/broken/src/test/java/ATest.java:[2,16] cannot find symbol\n[ERROR]   symbol:   method nope()\n[ERROR]   location: class ATest\n[ERROR] -> [Help 1]\n[ERROR] \n[ERROR] To see the full stack trace of the errors, re-run Maven with the -e switch.\n[ERROR] Re-run Maven using the -X switch to enable full debug logging.\n[ERROR] \n[ERROR] For more information about the errors and possible solutions, please read the following articles:\n[ERROR] [Help 1] http://cwiki.apache.org/confluence/display/MAVEN/MojoFailureException\n",
+  "findings": [
+   "broken/src/test/java/ATest.java: cannot find symbol"
+  ],
+  "left": []
+ },
+ "maven_compile_dependency_not_fetched_offline": {
+  "linter": "Maven compile",
+  "exit": 1,
+  "files": [
+   "x.java"
+  ],
+  "output": "[INFO] Scanning for projects...\n[INFO] \n[INFO] --------------------------------< x:x >---------------------------------\n[INFO] Building x 1\n[INFO]   from pom.xml\n[INFO] --------------------------------[ jar ]---------------------------------\n[INFO] Loaded 25055 auto-discovered prefixes for remote repository central (prefixes-central.txt)\n[WARNING] The POM for org.apache.commons:commons-lang3:jar:3.17.0 is missing, no dependency information available\n[INFO] ------------------------------------------------------------------------\n[ERROR] BUILD FAILURE\n[INFO] ------------------------------------------------------------------------\n[INFO] Total time:  0.208 s\n[INFO] Finished at: 2026-12-25T11:37:17Z\n[INFO] ------------------------------------------------------------------------\n[ERROR] Failed to execute goal on project x: Could not resolve dependencies for project x:x:jar:1\n[ERROR] dependency: org.apache.commons:commons-lang3:jar:3.17.0 (compile)\n[ERROR] \tCannot access central (https://repo.maven.apache.org/maven2) in offline mode and the artifact org.apache.commons:commons-lang3:jar:3.17.0 has not been downloaded from it before.\n[ERROR] -> [Help 1]\n[ERROR] \n[ERROR] To see the full stack trace of the errors, re-run Maven with the -e switch.\n[ERROR] Re-run Maven using the -X switch to enable full debug logging.\n[ERROR] \n[ERROR] For more information about the errors and possible solutions, please read the following articles:\n[ERROR] [Help 1] http://cwiki.apache.org/confluence/display/MAVEN/DependencyResolutionException\n",
+  "not_run": "it would have to download something first ([WARNING] The POM"
+ },
+ "gradle_classes_two_errors": {
+  "linter": "Gradle compile",
+  "exit": 1,
+  "files": [
+   "err2/src/main/java/p/A.java",
+   "err2/src/main/java/p/B.java"
+  ],
+  "output": "To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/9.9.3/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.\nDaemon will be stopped at the end of the build \n\n> Task :compileJava FAILED\n{root}/err2/src/main/java/p/B.java:4: error: incompatible types: int cannot be converted to boolean\n    boolean two() { return 1; }\n                           ^\n{root}/err2/src/main/java/p/A.java:4: error: incompatible types: String cannot be converted to int\n    int one() { return \"text\"; }\n                       ^\n2 errors\n\n[Incubating] Problems report is available at: {root}/err2/build/reports/problems/problems-report.html\n\nFAILURE: Build failed with an exception.\n\n* What went wrong:\nExecution failed for task ':compileJava' (registered by plugin class 'org.gradle.api.plugins.JavaBasePlugin').\n> Compilation failed; see the compiler output below.\n  {root}/err2/src/main/java/p/B.java:4: error: incompatible types: int cannot be converted to boolean\n      boolean two() { return 1; }\n                             ^\n  {root}/err2/src/main/java/p/A.java:4: error: incompatible types: String cannot be converted to int\n      int one() { return \"text\"; }\n                         ^\n  2 errors\n\n* Try:\n> Check your code and dependencies to fix the compilation error(s)\n> Run with --scan to get full insights from a Build Scan (powered by Develocity).\n\nBUILD FAILED in 3s\n1 actionable task: 1 executed\n",
+  "findings": [
+   "err2/src/main/java/p/A.java: incompatible types: String cannot be converted to int",
+   "err2/src/main/java/p/B.java: incompatible types: int cannot be converted to boolean"
+  ],
+  "left": []
+ },
+ "gradle_kotlin_classes_two_errors": {
+  "linter": "Gradle compile",
+  "exit": 1,
+  "files": [
+   "kerr2/src/main/kotlin/A.kt",
+   "kerr2/src/main/kotlin/B.kt"
+  ],
+  "output": "To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/9.9.3/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.\nDaemon will be stopped at the end of the build \n> Task :checkKotlinGradlePluginConfigurationErrors SKIPPED\n> Task :processResources NO-SOURCE\n\n> Task :compileKotlin FAILED\ne: {root}/kerr2/src/main/kotlin/A.kt:2:22 Return type mismatch: expected 'Int', actual 'String'.\ne: {root}/kerr2/src/main/kotlin/B.kt:2:26 Return type mismatch: expected 'Boolean', actual 'Int'.\n\n[Incubating] Problems report is available at: {root}/kerr2/build/reports/problems/problems-report.html\n\nFAILURE: Build failed with an exception.\n\n* What went wrong:\nExecution failed for task ':compileKotlin' (registered by plugin 'org.jetbrains.kotlin.jvm').\n> A failure occurred while executing org.jetbrains.kotlin.compilerRunner.btapi.BuildToolsApiCompilationWork\n   > Kotlin compiler: RETURN_TYPE_MISMATCH\n       Kotlin compiler error\n         Return type mismatch: expected 'Int', actual 'String'.\n         Location: {root}/kerr2/src/main/kotlin/A.kt:2\n\n* Try:\n> Run with --stacktrace option to get the stack trace.\n> Run with --info or --debug option to get more log output.\n> Run with --scan to get full insights from a Build Scan (powered by Develocity).\n> Get more help at https://help.gradle.org.\n\nBUILD FAILED in 6s\n1 actionable task: 1 executed\n",
+  "findings": [
+   "kerr2/src/main/kotlin/A.kt: Return type mismatch: expected 'Int', actual 'String'.",
+   "kerr2/src/main/kotlin/B.kt: Return type mismatch: expected 'Boolean', actual 'Int'."
+  ],
+  "left": []
+ },
+ "gradle_broken_config": {
+  "linter": "Gradle compile",
+  "exit": 1,
+  "files": [
+   "x.java"
+  ],
+  "output": "To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/9.9.3/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.\nDaemon will be stopped at the end of the build \n\n[Incubating] Problems report is available at: {root}/badcfg/build/reports/problems/problems-report.html\n\nFAILURE: Build failed with an exception.\n\n* Where:\nBuild file '{root}/badcfg/build.gradle' line: 1\n\n* What went wrong:\nScript compilation failed\n  Could not compile build file '{root}/badcfg/build.gradle'.\n    Location: {root}/badcfg/build.gradle:1\n> startup failed:\n  build file '{root}/badcfg/build.gradle': 1: Unexpected input: '{' @ line 1, column 9.\n     plugins { id 'java' \n             ^\n  \n  1 error\n\n\n* Try:\n> Run with --stacktrace option to get the stack trace.\n> Run with --info or --debug option to get more log output.\n> Run with --scan to get full insights from a Build Scan (powered by Develocity).\n> Get more help at https://help.gradle.org.\n\nBUILD FAILED in 2s\n",
+  "not_run": "Script compilation failed Could not compile build file '{roo"
+ },
+ "ctest_broken": {
+  "linter": "CMake build",
+  "exit": 2,
+  "files": [
+   "broken/ok.c"
+  ],
+  "output": "[ 25%] Building C object CMakeFiles/okp.dir/ok.c.o\n{root}/broken/ok.c: In function \u2018main\u2019:\n{root}/broken/ok.c:1:25: error: \u2018nope\u2019 undeclared (first use in this function)\n    1 | int main(void) { return nope; }\n      |                         ^~~~\n{root}/broken/ok.c:1:25: note: each undeclared identifier is reported only once for each function it appears in\ngmake[2]: *** [CMakeFiles/okp.dir/build.make:79: CMakeFiles/okp.dir/ok.c.o] Error 1\ngmake[1]: *** [CMakeFiles/Makefile2:90: CMakeFiles/okp.dir/all] Error 2\ngmake: *** [Makefile:101: all] Error 2\n",
+  "findings": [
+   "broken/ok.c: error: \u2018nope\u2019 undeclared (first use in this function)"
+  ],
+  "left": []
+ }
+}

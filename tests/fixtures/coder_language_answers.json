@@ -153,9 +153,9 @@
   "pom.xml": ["pom.xml"]
  },
  "skipped": {
-  "map": ["*.egg-info", ".dist", ".eggs", ".env", ".git", ".hg", ".idea", ".mypy_cache", ".next", ".nuxt", ".pytest_cache", ".ruff_cache", ".svn", ".tox", ".venv", ".vscode", "__pycache__", "build", "dist", "env", "node_modules", "target", "venv"],
-  "python_files": ["__pycache__", "build", "dist", "env", "node_modules", "target", "venv"],
-  "session_tests": [".git", ".localcoder", ".mypy_cache", ".pytest_cache", ".tox", ".venv", "__pycache__", "build", "dist", "env", "node_modules", "target", "venv"]
+  "map": ["*.egg-info", ".dist", ".eggs", ".env", ".git", ".hg", ".idea", ".kotlin", ".mypy_cache", ".next", ".nuxt", ".pytest_cache", ".ruff_cache", ".svn", ".tox", ".venv", ".vscode", "__pycache__", "build", "dist", "env", "node_modules", "target", "venv"],
+  "python_files": [".kotlin", "__pycache__", "build", "dist", "env", "node_modules", "target", "venv"],
+  "session_tests": [".git", ".kotlin", ".localcoder", ".mypy_cache", ".pytest_cache", ".tox", ".venv", "__pycache__", "build", "dist", "env", "node_modules", "target", "venv"]
  },
  "version_programs": {
   "c": [["--version"], "(?:gcc|clang|cc|GCC)[^\\n]*?(\\d+\\.\\d+(?:\\.\\d+)?)"],

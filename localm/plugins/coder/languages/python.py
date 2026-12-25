@@ -4,7 +4,7 @@
 from .spec import IDENT, USES, Language, left_out
 
 PYTHON = Language(
-    name="python", shown="Python", endings=(".py", ".pyi"),
+    name="python", tests_in="test_*.py and *_test.py", shown="Python", endings=(".py", ".pyi"),
     aliases=("py", "python3", "python2"),
     not_in=left_out((".pyi",), *USES),
     grammar="python",
