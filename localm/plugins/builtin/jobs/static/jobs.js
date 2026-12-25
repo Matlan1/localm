@@ -151,13 +151,11 @@ function confirmDangerous(title, message, confirmLabel, onConfirm) {
 }
 
 // --- schedule / time formatting -------------------------------------------
-function fmtSchedule(job) {
-  if (job.schedule_kind === "cron") return tr("jobs.cron", { expression: job.schedule });
-  const s = Number(job.schedule) || 0;
-  if (s % 86400 === 0 && s >= 86400) return tr("jobs.everyDays", { n: s / 86400 });
-  if (s % 3600 === 0 && s >= 3600) return tr("jobs.everyHours", { n: s / 3600 });
-  if (s % 60 === 0 && s >= 60) return tr("jobs.everyMinutes", { n: s / 60 });
-  return tr("jobs.everySeconds", { n: s });
+// The cell with the times of a job, in the words of the coder's card.
+function scheduleCell(job) {
+  const cell = el("td", "shrink-cell when-cell", window.scheduleText(job.when));
+  if (job.schedule_kind === "cron") cell.title = tr("jobs.cron", { expression: job.schedule });
+  return cell;
 }
 function fmtDuration(seconds) {
   const s = Math.max(0, Math.round(Number(seconds) || 0));
@@ -377,7 +375,7 @@ export function register(ctx) {
     }
     row.appendChild(stateTd);
 
-    row.appendChild(el("td", "mono shrink-cell", fmtSchedule(job)));
+    row.appendChild(scheduleCell(job));
 
     // Which collection a rag job re-syncs is the one thing that distinguishes
     // two otherwise identical rows, so show it rather than making the user open
@@ -431,7 +429,8 @@ export function register(ctx) {
     // Shortly after, the list shows the run with its Stop button.
     const shown = setTimeout(refresh, 500);
     try {
-      const res = await api(`/${encodeURIComponent(job.id)}/run`, { method: "POST" });
+      const start = () => api(`/${encodeURIComponent(job.id)}/run`, { method: "POST" });
+      const res = await (window.awaitRun ? window.awaitRun(start) : start());
       if (res && res.status === "stopped") {
         stopAsked.delete(job.id);
         toast(tr("jobs.stoppedToast", { name: job.name }));

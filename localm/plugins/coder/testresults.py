@@ -21,6 +21,9 @@ NONE = "none"        # no test ran
 FAILED = "failed"    # tests failed although the program ended with exit code 0
 UNREAD = "unread"    # the output does not tell
 UNSURE = "unsure"    # the output casts doubt on the exit code 0
+NOT_BUILT = "not built"    # the code does not compile
+SKIPPED = "every test was skipped"
+NO_SCRIPT = "package.json has no test script yet"
 
 _ALLOWED = "the project's build lets failing tests pass"
 # What a state says about a run with exit code 0, before its reason.
@@ -197,9 +200,12 @@ def _gradle(text: str) -> tuple[str, str]:
     return UNREAD, ""
 
 
+# "Failed!  - Failed: 1, Passed: 1, Skipped: 0, Total: 2, Duration: 6 ms - x.dll", in the language of the tool.
+_DOTNET_TOTAL = re.compile(r"^[ \t]*\S+![ \t]+[-:] [^:,\n]+: +(\d+), [^:,\n]+: +(\d+), [^:,\n]+: +\d+, [^:,\n]+: +\d+\b", re.M)
+
+
 def _dotnet(text: str) -> tuple[str, str]:
-    counts = [tuple(map(int, m)) for m in re.findall(
-        r"Failed: *(\d+), Passed: *(\d+), Skipped: *\d+, Total:", text)]
+    counts = [tuple(map(int, m)) for m in _DOTNET_TOTAL.findall(text)]
     if any(failed or passed for failed, passed in counts) or re.search(
             r"^[ \t]*(?:Passed|Failed|succeeded|failed): *[1-9]\d*[ \t]*$", text, re.M):
         return RAN, ""
@@ -215,6 +221,9 @@ def _dotnet(text: str) -> tuple[str, str]:
     if not said & {"test", "tests"} and re.search(
             r"Determining projects to restore|up-to-date for restore", text):
         return NONE, "the project has no test library"
+    # A started run ends with its counts, in every language: "Total tests: 2" and "  Passed: 2", or one line.
+    if ".NETCoreApp,Version=" in text and not re.search(r"^\S[^:\n]*: \d+[ \t]*\n +\S[^:\n]*: \d+", text, re.M):
+        return UNSURE, "dotnet shows no count of tests"
     return UNREAD, ""
 
 
@@ -262,14 +271,22 @@ _FAILED_LINE = re.compile(
     r"|^[ \t]*\d+ passing\b.*\n(?:[ \t]*\d+ pending[ \t]*\n)?[ \t]*[1-9]\d* failing\b"
     r"|^[ \t]*[1-9]\d* failed[ \t]*\n(?: {4}\S.*\u203a |(?:(?: {4}|[ \t]*\d+ (?:flaky|skipped|interrupted|did not run)).*\n)"
     r"{0,50}[ \t]*\d+ passed \([\d.]+(?:ms|[smh])\))", re.M)
-_FAILED_COUNT = re.compile(r"test cases: +\d+ \| +(?:\d+ passed \| +)?[1-9]\d* failed"
-                           r"|%: Checks: \d+, (?:Failures: [1-9]|Failures: 0, Errors: [1-9])|Failed: +[1-9]\d*, Passed:|Executed \d+ of \d+ \([1-9]\d* FAILED\)|tests passed, [1-9]\d* tests failed out of")
+_FAILED_COUNT = re.compile(
+    r"test cases: +\d+ \| +(?:\d+ passed \| +)?[1-9]\d* failed"
+    r"|%: Checks: \d+, (?:Failures: [1-9]|Failures: 0, Errors: [1-9])"
+    r"|Failed: +[1-9]\d*, Passed:"
+    r"|Executed \d+ of \d+ \([1-9]\d* FAILED\)"
+    r"|tests passed, [1-9]\d* tests failed out of")
 # Lines about a failure that any program may print: they count only without a total line of passed tests.
 _LOOSE_LINE = re.compile(r"^[ \t]*(?:[1-9]\d* (?:tests? failed|failing)|\S{1,4} fail[ \t]+[1-9]\d*|FAIL)[ \t]*$", re.M)
 # Total lines that count no test at all.
 _ZERO_LINE = re.compile(
     r"^(?:\[=+\] 0 tests from 0 test|=* ?no tests ran in |0 Tests 0 Failures|# tests[ \t]+0[ \t]*$"
     r"|# PASS:[ \t]+0[ \t]*$|Ran 0 tests in )", re.M)
+# The total lines of pytest and unittest for a run in which every test was skipped.
+_ALL_SKIPPED = re.compile(
+    r"^=* ?(?:\d+ (?:deselected|warnings?), )*[1-9]\d* skipped(?:, \d+ (?:deselected|warnings?))* in [\d.]+s"
+    r"|^Ran (\d+) tests? in .*\n+OK \(skipped=\1\)", re.M)
 # A line of a program's log that begins like pytest's line for a failed test.
 _LOG_LINE = re.compile(r"^ERROR (?!\S*\.py::)\S+::.*$", re.M)
 _CHECK_MARK = re.compile(r"^[ \t]*[\u2713\u2714\u221a\u2715\u2716\u00d7]", re.M)
@@ -277,6 +294,8 @@ _CHECK_MARK = re.compile(r"^[ \t]*[\u2713\u2714\u221a\u2715\u2716\u00d7]", re.M)
 _JS_NONE = re.compile(
     r"^No tests? (?:files? )?found\b|^[ \t]*0 passing\b|^\S{1,4} pass 0[ \t]*$"
     r"|^[ \t]*Tests:?[ \t]+(?:[1-9]\d* (?:skipped|todo)(?:, | \| |[ \t]+))+(?:\d+ total|\(\d+\))", re.M)
+# What the test script prints that npm init writes.
+_NPM_STUB = re.compile(r"^Error: no test specified[ \t]*$", re.M)
 _JS_SKIPPED = re.compile(r"^[ \t]*[1-9]\d* pending\b|^\S{1,4} (?:skipped|todo) [1-9]|^[ \t]*Tests:?[ \t]", re.M)
 
 
@@ -296,19 +315,21 @@ def _by_any_tool(text: str) -> tuple[str, str]:
     if ran or any(sign.search(text) for sign in (_RAN_COUNT, _RAN_WORD, _RAN_LINE)) or (
             _TAP_RAN.search(text) and not _PASS_0.search(text)):
         return RAN, ""
-    if _JS_NONE.search(text) or _ZERO_LINE.search(text) or any(state == NONE for state, _ in found):
+    if _JS_NONE.search(text) or _ZERO_LINE.search(text) or _ALL_SKIPPED.search(text) or any(state in (NONE, UNSURE) for state, _ in found):
         return UNSURE, "a tool in the output says that it ran no tests"
     return UNREAD, ""
 
 
 def _js(text: str) -> tuple[str, str]:
     said = _by_any_tool(text)
+    if said[0] == UNREAD and _NPM_STUB.search(text):
+        return NONE, NO_SCRIPT
     # The lines with which npm, pnpm and yarn show the script they start.
     scripts = re.findall(r"^[>$] .*$", text, re.M)
     if said[0] != UNSURE or not _JS_NONE.search(text) or _CHECK_MARK.search(text) or _TAP_RAN.search(
             text) or len(scripts) > 2 or any(re.search(r"&&|[;|]", script) for script in scripts):
         return said
-    return NONE, ("every test was skipped" if _JS_SKIPPED.search(text) else "the test script found no tests")
+    return NONE, (SKIPPED if _JS_SKIPPED.search(text) else "the test script found no tests")
 
 
 # make's line for a command that failed and is allowed to, but for the target clean, and what shows a failed test beside it.
@@ -328,7 +349,8 @@ _MAKE_ITSELF = re.compile(
     r"\S*make(?:\.exe)?(?:\[\d+\])?: (?:Entering|Leaving) directory |Making \S+ in \S+$"
     r"|(?:(?:for|cd) .*[\s;&(])?(?:\S*[/\\])?(?:g|mingw32-)?make(?:\.exe)?(?: |$)", re.IGNORECASE)
 # Options of make, alone or joined (-Bn): it runs nothing, ends with 0 whatever happens, or says nothing.
-_MAKE_RUNS_NOTHING = re.compile(r"-[bBdekpirRsSwL]*[nqtvh]\w*|--(?:dry-run|just-print|recon|question|touch|version|help)")
+_MAKE_RUNS_NOTHING = re.compile(
+    r"-[bBdekpirRsSwL]*[nqtvh]\w*|--(?:dry-run|just-print|recon|question|touch|version|help)")
 _MAKE_IGNORES = re.compile(r"-[bBdekprRsSwL]*i\w*|--ignore-errors")
 _MAKE_SILENT = re.compile(r"-[bBdekpirRSwL]*s\w*|--silent|--quiet")
 
@@ -348,8 +370,12 @@ def read_run(command: Union[list, tuple, str], output: str) -> tuple[str, str]:
     """:func:`read_tests` for *command*, an argument list or a typed command line
     that ended with exit code 0; ``unsure`` too when an option of make takes the
     meaning from its exit code."""
-    from .testcalls import _MAKES, _WORD, _name, _split
-    state, why = read_tests(test_program(command), output)
+    from .testcalls import _MAKES, _WORD, _name, _split, all_skipped
+    program = test_program(command)
+    state, why = read_tests(program, output)
+    text = _ANSI.sub("", (output or "").replace("\r\n", "\n"))
+    if program is None and _ALL_SKIPPED.search(text) and all_skipped(text):
+        return NONE, SKIPPED
     words = ([str(a) for a in command] if isinstance(command, (list, tuple))
              else _WORD.findall(_split(command)[0][-1]))
     if state not in (RAN, UNREAD) or not words or _name(words[0]) not in _MAKES - {"just"}:
@@ -361,6 +387,49 @@ def read_run(command: Union[list, tuple, str], output: str) -> tuple[str, str]:
     if any(map(_MAKE_SILENT.fullmatch, words)) and output.strip() in ("", "(no output)"):
         return UNSURE, "make was told to print nothing"
     return state, why
+
+
+# For each build tool the line that says that the code does not compile, those of tests that ran, and of failed ones.
+_NOT_BUILT = {
+    "cargo": (re.compile(r"^error: could not compile `", re.M), re.compile(r"^test result: ", re.M), None),
+    "go": (re.compile(r"^FAIL\t\S+ \[(?:build|setup) failed\]", re.M),
+           re.compile(r"^(?:--- (?:FAIL|PASS): |ok[ \t]+\S+[ \t]+(?:[\d.]+s|\(cached\)))", re.M),
+           re.compile(r"^--- FAIL: ", re.M)),
+    "maven": (re.compile(r"^\[ERROR\] COMPILATION ERROR", re.M), re.compile(r"^\[\w+\] Tests run: [1-9]", re.M),
+              re.compile(r"^\[ERROR\] Tests run: [1-9]", re.M)),
+    "gradle": (re.compile(r"^> Task :(?=\S* FAILED$)\S*[cC]ompile", re.M),
+               re.compile(r"^(?:> Task :\S*[tT]est|\d+ tests? completed, .*)$", re.M),
+               re.compile(r"^\d+ tests? completed, [1-9]\d* failed", re.M)),
+    # A line of MSBuild ends in the project file, unlike a compiler message that a test quotes.
+    "dotnet": (re.compile(r": error (?:CS|FS|BC)\d+: [^\n]*\.\w*proj(?:::[^\]\n]*)?\][ \t]*$", re.M), _DOTNET_TOTAL,
+               re.compile(r"^[ \t]*\S+![ \t]+[-:] [^:,\n]+: +[1-9]", re.M)),
+}
+# A part of a command line that only enters a folder or sets a variable.
+_ENTERS_ONLY = re.compile(r"[\s(]*(?:cd|pushd|export|set)\s")
+_NO_MATCH = re.compile(r"No tests matching pattern .* were executed|^> No tests found for given includes", re.M)
+
+
+def read_failed(command: Union[list, tuple, str], output: str) -> tuple[str, str]:
+    """``(state, reason)`` of the *output* of *command*, which ended with an exit
+    code other than 0: ``not built`` when the code or a part of it does not
+    compile, ``none`` when no test ran, ``("", "")`` for any other failure, and
+    when another program stands before the test run in a command line."""
+    from .testcalls import _split
+    if isinstance(command, str) and not all(map(_ENTERS_ONLY.match, _split(command)[0][:-1])):
+        return "", ""
+    program, text = test_program(command), _ANSI.sub("", (output or "").replace("\r\n", "\n"))
+    if program == "js" and _NPM_STUB.search(text) and _by_any_tool(text)[0] == UNREAD:
+        return NONE, NO_SCRIPT
+    if program not in _NOT_BUILT:
+        return "", ""
+    broken, tested, failed = _NOT_BUILT[program]
+    ran = tested.search(text)
+    if not ran and _NO_MATCH.search(text):
+        return NONE, "no test matches"
+    if not broken.search(text) or ran and failed is None:
+        return "", ""
+    return NOT_BUILT, ("the code does not compile, no test ran" if not ran else "a part of the code does not compile, "
+                       + ("and other tests failed" if failed and failed.search(text) else "its tests did not run"))
 
 
 def _rspec(text: str) -> tuple[str, str]:
@@ -414,7 +483,7 @@ def read_tests(program: Optional[str], output: str) -> tuple[str, str]:
 def english_env(command: Union[list, tuple, str, None],
                 base: Optional[dict] = None) -> Optional[dict]:
     """The environment for *command*: *base* (None for the inherited one), with
-    :data:`ENGLISH_OUTPUT` added when it runs dotnet's tests."""
-    if test_program(command) != "dotnet":
+    :data:`ENGLISH_OUTPUT` added when it runs dotnet's tests or may start them."""
+    if test_program(command) not in ("dotnet", "make", "js"):
         return base
     return {**(os.environ if base is None else base), **ENGLISH_OUTPUT}

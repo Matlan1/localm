@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The real make, rspec, phpunit, node, jest and vitest on small projects: one
-with a test, one without and one whose tests are all skipped. A program that is
-not installed is skipped by name; make and node are there on every Linux machine
-of GitHub."""
+with a test, one without and one whose tests are all skipped. The real cargo, go
+and ctest on projects without packages: green, with a failed test, and broken. A
+program that is not installed is skipped by name; make, node, cargo, go and cmake
+are there on every Linux machine of GitHub."""
 
 from __future__ import annotations
 
@@ -14,6 +15,7 @@ import sys
 import pytest
 
 from localm.plugins.coder import testresults
+from localm.plugins.coder.failure_report import failing_ids
 from localm.plugins.coder.tools import shell
 
 
@@ -68,3 +70,44 @@ def test_the_real_program_is_read_right(tmp_path, program):
             assert state == (testresults.UNREAD if program == "make" else testresults.RAN), result.output
         else:
             assert state == result.tests_state == testresults.NONE, (case, result.output)
+
+
+# Program: files of the project, the file with the code, and its text when the test
+# passes, fails and does not compile; the name of the failed test.
+_COMPILED = {
+    "cargo": ({"Cargo.toml": "[package]\nname = 'x'\nversion = '0.1.0'\nedition = '2021'\n"}, "src/lib.rs",
+              "#[test] fn adds() { assert_eq!(1, 1); }\n", "#[test] fn adds() { assert_eq!(1, 2); }\n",
+              "#[test] fn adds() { nope(); }\n", "adds"),
+    "go": ({"go.mod": "module example.com/x\n\ngo 1.20\n"}, "x_test.go",
+           "package x\nimport \"testing\"\nfunc TestAdds(t *testing.T) {}\n",
+           "package x\nimport \"testing\"\nfunc TestAdds(t *testing.T) { t.Fatal(\"no\") }\n",
+           "package x\nimport \"testing\"\nfunc TestAdds(t *testing.T) { nope() }\n", "TestAdds"),
+    "cmake": ({"CMakeLists.txt": "cmake_minimum_required(VERSION 3.16)\nproject(x C)\nenable_testing()\n"
+                                 "add_executable(app app.c)\nadd_test(NAME adds COMMAND app)\n"}, "app.c",
+              "int main(void) { return 0; }\n", "int main(void) { return 1; }\n", "int main(void) { return nope; }\n", "adds"),
+}
+
+
+@pytest.mark.parametrize("program", _COMPILED)
+def test_the_real_program_names_the_failed_test(tmp_path, monkeypatch, program):
+    if shutil.which(program) is None:
+        assert not (os.environ.get("GITHUB_ACTIONS") and sys.platform == "linux"), f"{program} is not installed"
+        pytest.skip(f"{program} is not installed")
+    for name, value in {"CARGO_NET_OFFLINE": "true", "GOPROXY": "off", "GOTOOLCHAIN": "local", "GOFLAGS": "-mod=mod"}.items():
+        monkeypatch.setenv(name, value)
+    files, file, green, red, broken, failed = _COMPILED[program]
+    for name, text in files.items():
+        (tmp_path / name).write_text(text, encoding="utf-8", newline="\n")
+    (tmp_path / file).parent.mkdir(exist_ok=True)
+
+    def run(text):
+        (tmp_path / file).write_text(text, encoding="utf-8", newline="\n")
+        return shell.tool_run_tests(tmp_path)
+    result = run(green)
+    assert result.ok and result.tests_ran, result.output
+    result = run(red)
+    assert not result.ok and failed in failing_ids(result.test_output), result.output
+    assert result.why["code"] == "tests_failed", result.output
+    result = run(broken)
+    assert not result.ok and result.why == {"code": "build_failed"}, result.output
+    assert failed not in failing_ids(result.test_output)

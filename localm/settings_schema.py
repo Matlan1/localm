@@ -419,8 +419,8 @@ CORE_FIELDS: list = [
                  "one. Blank pins nothing.",
                  group="Engine", applies=Applies.NEXT_LOAD, tier=Tier.CONFIG_WRITE),
     SettingField("model_autoswitch", Widget.SELECT, "Model autoswitch",
-                 "When LocaLM may switch to another of your models by itself. Pinned chats never "
-                 "switch.",
+                 "When LocaLM may switch to another of your models by itself. A "
+                 "chat that always uses the same model never switches.",
                  group="Models",
                  options=["off", "image", "ask", "loaded", "auto", "eager"], tier=Tier.CONFIG_WRITE),
     SettingField("idle_unload_seconds", Widget.NUMBER, "Idle model unload (s)",
@@ -1560,21 +1560,21 @@ CORE_FIELDS: list = [
     # owner="core": the artifact canvas is the GUI's own renderer and stays
     # visible on an install with no plugin beyond chat.
     SettingField("gui_preview_enabled", Widget.TOGGLE,
-                 "Preview generated pages in a sandboxed canvas",
-                 "Adds a canvas button to a self-contained HTML or SVG block "
-                 "in a reply, rendering it in a sandboxed frame with no "
-                 "network access and no access to this app. On by default.",
+                 "Preview of generated pages",
+                 "Adds a preview button to an HTML page or an SVG picture in a "
+                 "reply. It shows the finished page in a closed frame, without "
+                 "access to the network or to LocaLM. On by default.",
                  group="Chat", tier=Tier.OWNER),
     SettingField("gui_preview_owner_only", Widget.TOGGLE,
-                 "Restrict the preview canvas to owner sessions",
-                 "Offers the canvas button only to the owner, not to other "
-                 "API keys. The reply text itself is unchanged either way.",
+                 "Preview only for the owner",
+                 "Only the owner gets the preview button, other API keys do not. "
+                 "The reply itself stays the same.",
                  group="Chat", tier=Tier.OWNER),
     SettingField("canvas_allow_navigation", Widget.TOGGLE,
-                 "Let canvas artifacts open other pages",
-                 "Off by default: the canvas closes when an artifact tries to load "
-                 "another page. On lets it load any web page in the canvas, and "
-                 "that page's address can carry data out.",
+                 "Let the preview open other pages",
+                 "Off by default: the preview closes when its page tries to load "
+                 "another one. On: it may load any web page, and the address of "
+                 "that page can carry data out.",
                  group="Chat", tier=Tier.OWNER),
     # ---- Voice (plugin) ----
     SettingField("voice_stt_model", Widget.SELECT, "Speech-to-text model",

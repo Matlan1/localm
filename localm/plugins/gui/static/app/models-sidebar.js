@@ -580,8 +580,49 @@ export function isActivityBusy() {
   return _activityOps.some((op) => op.status === "running");
 }
 
+// The page's name for each kind of work the server lists without a label.
+const _WORK = {
+  "pull": "activity.work.pull", "model-convert": "activity.work.convert", "remove": "activity.work.remove",
+  "model-scan": "activity.work.scan", "embedding-warmup": "activity.work.embedStart",
+  "embedding-model-download": "activity.work.embedDownload", "embed-setup": "activity.work.embedSetup",
+  "rag-index": "activity.work.ragAdd", "rag-upload": "activity.work.ragAdd", "rag-look": "activity.work.ragLook",
+  "rag-reembed": "activity.work.ragRenew", "rag-repair": "activity.work.ragRepair",
+  "imagine": "activity.work.image", "music": "activity.work.music", "video": "activity.work.video",
+  "speak": "activity.work.speak", "voice-model-download": "activity.work.voiceDownload",
+};
+// The page's name for each label the server gives.
+const _WORK_LABELS = {
+  "Model scan": "activity.work.scanModels", "System diagnostics": "activity.work.diagnostics",
+  "Browser session": "activity.work.browser", "Browser session view": "activity.work.browserView",
+  "Agent browser view": "activity.work.browserAgentView", "Download the browser": "activity.work.browserDownload",
+  "ComfyUI setup": "activity.work.comfySetup", "ComfyUI update": "activity.work.comfyUpdate",
+  "llama.cpp runtime setup": "activity.work.runtime", "llama.cpp runtime update": "activity.work.runtimeUpdate",
+  "setup for the graphics card": "activity.work.setupCard",
+};
+// Labels that end in the name of a thing: what stands before the name.
+const _WORK_NAMED = {
+  "Model pull": "activity.work.pullNamed", "Register": "activity.work.registerNamed",
+  "Convert": "activity.work.convertNamed", "Speak with": "activity.work.speakNamed",
+};
+
+// A label the page does not know, such as the name of a scheduled job or a
+// note, is shown as it is.
 function activityLabel(op) {
-  return (op && (op.label || op.kind)) || "operation";
+  const label = (op && op.label) || "";
+  if (!label) {
+    const kind = op && op.kind;
+    return _WORK[kind] ? t(_WORK[kind]) : kind || t("activity.work.other");
+  }
+  if (op.note || op.kind === "scheduled-job") return label;
+  const [, what, name] = /^(Model pull|Register|Convert|Speak with) (.+)$/s.exec(label) || [];
+  if (name) return t(_WORK_NAMED[what], { name });
+  return _WORK_LABELS[label] ? t(_WORK_LABELS[label]) : label;
+}
+
+function activityStateText(op) {
+  const state = activityState(op);
+  return ["running", "queued", "done", "failed", "cancelled", "interrupted"].includes(state)
+    ? t(`activity.state.${state}`) : state;
 }
 
 function activityState(op) {
@@ -603,9 +644,12 @@ function activityAge(op) {
   // states, so a two-hour pull that finished 5s ago read as "2h 00m ago").
   const stamp = op.status !== "running" && typeof op.finished_at === "number"
     ? op.finished_at : op.created_at;
-  const d = fmtDuration(_activityServerNow - stamp);
-  if (!d) return "";
-  return op.status === "running" ? d : `${d} ago`;
+  const seconds = Math.round(_activityServerNow - stamp);
+  if (op.status === "running") return fmtDuration(seconds);
+  if (!(seconds >= 0)) return "";
+  if (seconds < 60) return t("activity.agoSeconds", { count: seconds });
+  if (seconds < 3600) return t("activity.agoMinutes", { count: Math.floor(seconds / 60) });
+  return t("activity.agoHours", { count: Math.floor(seconds / 3600) });
 }
 
 // "2 running", "1 running, 1 queued" or "2 queued" for the running-status
@@ -613,7 +657,7 @@ function activityAge(op) {
 function activityCountText(ops) {
   const queued = ops.filter((op) => activityState(op) === "queued").length;
   const active = ops.length - queued;
-  return [active ? `${active} running` : "", queued ? `${queued} queued` : ""]
+  return [active ? tn("activity.countRunning", active) : "", queued ? tn("activity.countQueued", queued) : ""]
     .filter(Boolean).join(", ");
 }
 
@@ -688,7 +732,7 @@ function _buildActivityBody(body) {
     const row = el("div", "job-row");
     const head = el("div", "job-head");
     head.appendChild(el("span", "job-name", activityLabel(op)));
-    head.appendChild(el("span", "job-state st-" + op.status, activityState(op)));
+    head.appendChild(el("span", "job-state st-" + op.status, activityStateText(op)));
     const age = activityAge(op);
     if (age) head.appendChild(el("span", "sub", age));
     if (op.status === "running" && op.cancellable) {

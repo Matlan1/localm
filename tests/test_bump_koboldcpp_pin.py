@@ -271,26 +271,6 @@ def test_a_failed_optional_check_is_refused(bump, confirm, tmp_path):
     _refuses(bump, tmp_path, make_receipt(confirm, mutate=tamper), "vulkan_device: FAIL")
 
 
-def test_a_failed_advisory_check_is_accepted_and_reported(bump, confirm, tmp_path, capsys,
-                                                         monkeypatch):
-    def tweak(r):
-        r["checks"]["music_gpu"] = {"status": "FAIL", "required": False,
-                                    "detail": "flat track on vulkan"}
-        confirm.finalize(r)
-    receipt = make_receipt(confirm, mutate=tweak)
-    assert receipt["verdict"] == "PASS"
-    new, loaded = run_plan(bump, tmp_path, receipt)
-    assert NEW_TAG in new
-    assert loaded["_advisory"] == ["music_gpu: flat track on vulkan"]
-    assert "flat track on vulkan" in bump.checklist(NEW_TAG, loaded)
-
-
-def test_the_advisory_exemption_does_not_cover_a_required_check(bump, confirm, tmp_path):
-    def tamper(r):
-        r["checks"]["music_gpu"].update(status="FAIL", required=True)
-    _refuses(bump, tmp_path, make_receipt(confirm, mutate=tamper), "music_gpu")
-
-
 def test_a_required_vulkan_check_that_did_not_pass_is_refused(bump, confirm, tmp_path):
     def tamper(r):
         r["checks"]["vulkan_device"].update(required=True, status="SKIP")

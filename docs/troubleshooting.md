@@ -122,7 +122,7 @@ With a graphics card, part of the model probably runs on the processor if every 
 
 | What you see | What to do |
 |---|---|
-| "stopped at the max-tokens limit" | Reply "continue", or raise **Max tokens** in the parameters of the chat. If that field is empty, raise **Max tokens per reply** under **Settings > Model** (0 means no limit). |
+| "stopped at the length limit" | Reply "continue", or raise **Max tokens per reply** in the parameters of the chat. If that field is empty, raise **Max tokens per reply** under **Settings > Model** (0 means no limit). |
 | "cut off - the reply stream ended before the model finished" | Reply "continue". |
 | "generation failed" | Ask again. If it repeats, look in the [log](#logs). |
 | `Prompt (... tokens) exceeds ...` | Start a new chat or shorten your message. If the message names **Context window (max)**, you can raise that setting. |

@@ -249,8 +249,8 @@ answers from your LocaLM, also when LocaLM listens only on this computer.
 In the page itself, text from a model is cleaned before it is shown. The browser is also told not to run scripts from it and not to
 send forms.
 
-The canvas, which shows a page the model wrote, does run that page's scripts. They run in a closed frame without access to LocaLM or
-the network. **Let canvas artifacts open other pages** (`canvas_allow_navigation`, off by default) lets the frame load any web page;
+The preview, which shows a page the model wrote, does run that page's scripts. They run in a closed frame without access to LocaLM or
+the network. **Let the preview open other pages** (`canvas_allow_navigation`, off by default) lets the frame load any web page;
 the address of such a page can carry data out.
 
 ## Models

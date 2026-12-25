@@ -159,7 +159,7 @@ test("renderChat: running, failed and denied events draw a card with their statu
   assert.equal(cards.length, 4);
   assert.deepEqual(cards.map((c) => c.dataset.status), ["running", "failed", "denied", "done"]);
   assert.match(cards[0].querySelector("summary").textContent, /Web search: r[\s\S]*in progress/);
-  assert.match(cards[1].querySelector("summary").textContent, /Page read: https:\/\/f\.example\/[\s\S]*failed/);
+  assert.match(cards[1].querySelector("summary").textContent, /Read a page: https:\/\/f\.example\/[\s\S]*failed/);
   assert.match(cards[1].textContent, /HTTP 500/);
   assert.match(cards[2].querySelector("summary").textContent, /denied/);
   assert.match(cards[2].textContent, /You declined this web request/);
@@ -168,7 +168,7 @@ test("renderChat: running, failed and denied events draw a card with their statu
   assert.equal(notices.length, 1);
   assert.match(notices[0].textContent, /Web lookups for this message were stopped/);
   assert.doesNotMatch(notices[0].textContent, /\[web search limit reached\]|Instruction to the model/);
-  assert.match(cards[3].querySelector("summary").textContent, /Page read: https:\/\/p\.example\/final/);
+  assert.match(cards[3].querySelector("summary").textContent, /Read a page: https:\/\/p\.example\/final/);
   assert.match(cards[3].textContent, /Page text \(truncated\)[\s\S]*PAGE BODY/);
   for (const c of cards) assert.equal(c.open, false, "every card starts collapsed");
 });
