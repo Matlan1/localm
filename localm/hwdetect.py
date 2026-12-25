@@ -437,7 +437,8 @@ def separate_card_vendors(det: Detection) -> list:
 # graphics inside a processor whose name carries no marker of AMD_ROCM_FAMILIES.
 _INTEL_CARD = re.compile(r"\barc\b.*\b(?!b3[79]0\b)[ab]\d{2,3}m?\b|\bxe max\b")
 _AMD_IN_PROCESSOR = re.compile(r"\bvega (?:\d|1[01])\b|\bvega (?:mobile )?series\b"
-                               r"|\bradeon(?: r[2-7](?:/r\d)*)? graphics\b")
+                               r"|\bradeon(?: r[2-7](?:/r\d)*)? graphics\b"
+                               r"|\bhd [6-8]\d{3}[dg]\b|\bcustom gpu 0(?:405|932)\b")
 
 
 def in_processor(label: str) -> bool:
@@ -453,12 +454,18 @@ def in_processor(label: str) -> bool:
 
 
 def separate_cards(det: Detection) -> list:
-    """The graphics cards of their own of *det* (:func:`separate_card_vendors`), by display
-    name, or by maker when none has a name."""
-    makers = separate_card_vendors(det)
-    named = [label for label in det.gpu_labels
-             if label_vendor(label) in makers and not in_processor(label)]
-    return named or [maker.upper() for maker in makers]
+    """The graphics cards of their own of *det*, by display name, or by maker
+    (:func:`separate_card_vendors`) when none has a name. When the driver reports only AMD
+    chips inside a processor, an AMD name counts where it is the name of a card."""
+    inside_only = bool(det.gpu_archs) and all(a in AMD_INTEGRATED_ARCHS for a in det.gpu_archs)
+    named = [label for label in det.gpu_labels if not in_processor(label) and not (
+        inside_only and label_vendor(label) == "amd" and not _names_amd_card(label))]
+    return named or [maker.upper() for maker in separate_card_vendors(det)]
+
+
+def _names_amd_card(label: str) -> bool:
+    return (amd_card_is_discrete(Detection(gpu_names=label))
+            or _AMD_OLDER.search(label.lower()) is not None)
 
 
 def _linux_probe_error() -> str:
