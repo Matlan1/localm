@@ -44,7 +44,8 @@ HYBRID = hwdetect.Detection(vendors=["nvidia", "intel"],
                         gpu_labels=["AMD Radeon 780M Graphics", "AMD Radeon RX 580 Series"]),
      ["AMD Radeon RX 580 Series"]),
     (hwdetect.Detection(vendors=["amd"], gpu_archs=["gfx1201"]), ["AMD"]),
-    (hwdetect.Detection(vendors=["nvidia"]), ["NVIDIA"]),
+    (hwdetect.Detection(vendors=["nvidia", "intel"],
+                        gpu_labels=["Intel(R) UHD Graphics 770"]), []),
     (hwdetect.Detection(), []),
 ])
 def test_separate_cards(det, cards):
