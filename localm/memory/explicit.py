@@ -4,15 +4,15 @@
 A message that asks to remember something ("remember that I love RPGs", "merk dir,
 dass ich Kaffee mag") is detected here without a model, so the fact is stored
 whether or not the model would have called a tool. Detection is a closed set of
-English and German phrasings: a recollection ("remember when we ...", "remember to
-buy milk", "do you remember ...") is not a request to store a fact.
+English, German, French and Spanish phrasings: a recollection ("remember when we ...",
+"remember to buy milk", "do you remember ...") is not a request to store a fact.
 """
 
 from __future__ import annotations
 
 import re
 from collections.abc import Iterator
-from typing import Optional
+from typing import Optional, Union
 
 _GREETING = r"(?:(?:hey|hi|hello|hallo|ok|okay|so|also|and|und)[,!.]?\s+)?"
 _ASKING = (
@@ -24,28 +24,80 @@ _LEAD = (
 )
 _EN_VERB = (
     r"(?P<verb>remember|memori[sz]e|make\s+a\s+note|note\s+down|keep\s+in\s+mind|"
-    r"don'?t\s+forget|do\s+not\s+forget)"
+    r"don['\u2019]?t\s+forget|do\s+not\s+forget)"
 )
 _DE_VERB = (
-    r"(?P<verb>merk'?\s+dir|merke\s+dir|dir\s+merken|vergiss\s+nicht|"
-    r"denk(?:e)?\s+(?:bitte\s+)?daran|erinnere\s+dich\s+daran|behalte\s+im\s+kopf|"
-    r"notiere\s+dir)"
+    r"(?P<verb>merk['\u2019]?\s+dir|merke\s+dir|dir\s+merken|merken\s+sie\s+sich|vergiss\s+nicht|"
+    r"vergessen\s+sie\s+(?:bitte\s+)?nicht|denk(?:e)?\s+(?:bitte\s+)?da?ran|"
+    r"denken\s+sie\s+(?:bitte\s+)?da?ran|erinnere\s+dich\s+daran|behalte\s+im\s+kopf|"
+    r"notiere?\s+dir|notieren\s+sie\s+sich)"
 )
 _EN_RE = re.compile(_LEAD + _EN_VERB + r"(?P<rest>(?=[\s:,]).*)$", re.IGNORECASE | re.DOTALL)
 _DE_RE = re.compile(_LEAD + _DE_VERB + r"(?P<rest>(?=[\s:,]).*)$", re.IGNORECASE | re.DOTALL)
+_DE_NEEDS_DASS = ("vergiss", "vergessen", "denk", "denke", "denken", "erinnere")
 _ASKED_RE = re.compile(r"^\s*" + _GREETING + _ASKING, re.IGNORECASE)
+
+_FR_POLITE = r"(?:s['\u2019]il\s+(?:te|vous)\s+pla[iî]t|stp|svp|bien)"
+_FR_RE = re.compile(
+    r"^\s*(?:(?:bonjour|salut|coucou|hey|ok|alors|bon|et)\s?[,!.]?\s+)?(?:" + _FR_POLITE + r",?\s+)?(?:"
+    r"(?P<ask>peux-tu|tu\s+peux|pourrais-tu|tu\s+pourrais|pouvez-vous|vous\s+pouvez|pourriez-vous|"
+    r"est-ce\s+que\s+(?:tu\s+peux|vous\s+pouvez))\s+(?:" + _FR_POLITE + r"\s+)?|"
+    r"(?:je\s+(?:veux|voudrais)|j['\u2019]aimerais)\s+que\s+(?:tu|vous)\s+)?"
+    r"(?P<verb>retien(?:s|nes)|reten(?:ez|ir|iez)|souviens[-\s]toi|souvenez[-\s]vous|(?:te|vous)\s+souvenir|"
+    r"te\s+souviennes|rappelle[-\s]toi|rappelez[-\s]vous|(?:te|vous)\s+rappeler|"
+    r"not(?:e|es|ez|er|iez)(?!\s*:)|pren(?:ds|ez)\s+note|(?:n['\u2019]\s?)?oublie[sz]?\s+pas|ne\s+pas\s+oublier|"
+    r"m[eé]moris(?:e|es|ez|er|iez)|gard(?:e|ez)\s+(?:en\s+t[eê]te|[aà]\s+l['\u2019]esprit))"
+    r"(?P<rest>(?=[\s:,]).*)$", re.IGNORECASE | re.DOTALL)
+_ES_RE = re.compile(
+    r"^\s*[¿¡]*\s*(?:(?:hola|oye|buenas|buenos\s+d[ií]as|vale|bueno|pues|ok|y)\s?[,!.]*\s+[¿¡]*)?"
+    r"(?:por\s+favor,?\s+)?(?:"
+    r"(?P<ask>puedes|podr[ií]as|puede|podr[ií]a|pueden|podr[ií]an)\s+(?:usted(?:es)?\s+)?(?:por\s+favor\s+)?|"
+    r"(?:quiero|quisiera|me\s+gustar[ií]a)\s+que\s+(?:usted\s+)?)?"
+    r"(?P<verb>recuerd(?:a|e|en|es)|record(?:ad|ar|á)|acu[eé]rd(?:ate|ese|ense)|acord(?:ate|arte|arse)|"
+    r"te\s+acuerdes|(?:apunt|anot)(?:a|e|en|ar|es|ad)|tom(?:a|e|ar)\s+nota|"
+    r"no\s+(?:te\s+|se\s+)?olvid(?:es|e|en|ar)|memori(?:za|ce|cen|zar|ces)|"
+    r"ten(?:er|ga|gan)?\s+(?:en\s+cuenta|presente))"
+    r"(?P<rest>(?=[\s:,]).*)$", re.IGNORECASE | re.DOTALL)
 
 _CONNECT_RE = re.compile(
     r"^(?:\s*(?:bitte|please)\b)?\s*(?P<punct>[:,])?\s*"
     r"(?:(?P<kw>that(?![\w'\u2019])|dass|daß|this(?=\s*:))[\s:,]*)?",
     re.IGNORECASE)
+_FR_CONNECT_RE = re.compile(
+    r"^(?:\s*,?\s*" + _FR_POLITE + r"\b\s*,?)*\s*(?:(?P<kw>que(?![\w\-])|qu['\u2019])|"
+    r"(?:ceci|cela|ça)?\s*(?P<punct>:)|,)?\s*", re.IGNORECASE)
+_ES_CONNECT_RE = re.compile(
+    r"^(?:\s*,?\s*(?:por\s+favor|porfa|bien)\b\s*,?)*\s*(?:(?P<kw>(?:de\s+)?que(?!\w))|"
+    r"(?:esto|eso|lo\s+siguiente)?\s*(?P<punct>:)|,)?\s*", re.IGNORECASE)
+# What follows the remember words when somebody recalls something, plans an errand or asks.
+_NO_FACT = {
+    "en": re.compile(r"^(?:to|when|what|who|where|why|how|if|whether|about|me|us)\b", re.IGNORECASE),
+    "de": re.compile(r"^(?:wie|was|wann|wo|wer|warum|als|ob)\b|^(?:[^\s.!?]+\s+){0,8}(?:zu\s+\w+n|\w+zu\w+en)\b",
+                     re.IGNORECASE),
+    "fr": re.compile(
+        r"^(?:(?:de\s+|d['\u2019])(?:(?:ne\s+pas|me|te|lui|leur|les?|la|y|en)\s+|[mltn]['\u2019])*"
+        r"(?!notre\b|votre\b)\w+(?:er|ir|re)\b|quand\b|lorsqu|comment\b|o[uù]\b|qui\b|pourquoi\b|"
+        r"ce\s+qu|s[i'\u2019]\b|(?:de\s+)?la\s+fois\b|(?:du|le)\s+jour\b)", re.IGNORECASE),
+    "es": re.compile(
+        r"^(?:(?:de\s+)?\w+(?:[aeií]r)(?:me|te|se|nos|l[aeo]s?)*\b|cu[aá]ndo\b|c[oó]mo\b|d[oó]nde\b|qu[eé]\b|"
+        r"qui[eé]n\b|si\b|(?:de\s+)?la\s+vez\b|(?:de\s+el|del|el)\s+d[ií]a\b)", re.IGNORECASE)}
+# A remember request without anything to save in it ("merk dir das").
+_ONLY_THIS_RE = re.compile(
+    r"^(?:this|that|it|these|das|dies|es|ceci|cela|ça|[cç]a|esto|eso|lo)?(?:\s+(?:bitte|please|gut))?$", re.IGNORECASE)
+# "that the build is broken", not "that script you wrote".
+_STATEMENT_RE = re.compile(r"^(?:(?i:the|an?|my|our|his|her|their|there|it|all|every|no|in|on|at)\b|[A-Z])")
 _FIRST_PERSON_RE = re.compile(
     r"^(?:i|i'm|i\u2019m|i've|i'll|i'd|my|me|we|we're|our|mine|ich|mein\w*|meine\w*|wir|unser\w*)\b",
     re.IGNORECASE)
 _RECOLLECTION_RE = re.compile(
     r"^(?:time|day|night|moment|one\s+time|summer|winter|trip|conversation|chat)\b",
     re.IGNORECASE)
-_ADDRESSES_ASSISTANT_RE = re.compile(r"^(?:you|du)\b", re.IGNORECASE)
+_ADDRESSES_ASSISTANT_RE = re.compile(
+    r"^(?:(?:you|du|tu|vous)\b|t['\u2019]|(?:(?:no|siempre|nunca|ya)\s+)?(?:tú|usted|vos|eres|estás|tienes|debes|"
+    r"puedes|vas\s+a|sabes|hablas|respondes|te)\b)", re.IGNORECASE)
+_FR_FIRST_PERSON_RE = re.compile(r"^(?:je|mon|ma|mes|moi|nous|notre|nos|on)\b|^j['\u2019]", re.IGNORECASE)
+_POLITE_END_RE = re.compile(
+    r"[,\s]+(?:s['\u2019]il\s+(?:te|vous)\s+pla[iî]t|stp|svp|merci|por\s+favor|porfa|gracias)$", re.IGNORECASE)
 _TASK_VERBS = (
     r"(?:fix|explain|add|summari[sz]e|rewrite|refactor|debug|review|translate|change|"
     r"update|improve|edit|delete|remove|run|test|check|continue|repeat|show|send|use|"
@@ -70,7 +122,7 @@ _PARAGRAPH_RE = re.compile("\\n[\\s\u200b-\u200d\u2060\ufeff]*\\n")
 _TERMINATOR_RE = re.compile(r"(?<![.!?])[.!?]+(?=\s|$)")
 _ABBREVIATIONS = frozenset((
     "e.g i.e z.b d.h u.a z.t v.a u.s.w etc vs bzw usw ca inc ltd co corp dr mr mrs ms "
-    "prof st jr sr nr tel str evtl ggf bspw approx no").split())
+    "prof st jr sr nr tel str evtl ggf bspw approx no mme mlle p.ex env bd sra srta dra ud uds p.ej avda núm pág aprox").split())
 # A sentence after the fact that is a task for the assistant ("Now write me a poem."),
 # not something about the user. Only wordings that can hardly be a statement count.
 _THING = r"(?:it|this|that|these|those|the|my|our|your|an?)"
@@ -87,12 +139,18 @@ _LATER_TASK_RE = re.compile(
     r"fasse?\b.*\bzusammen|(?:erkl\u00e4re?|\u00fcbersetze?|berechne|vergleiche?|korrigiere?)\s+(?:mir|uns|" + _DING + r")|"
     r"erkl\u00e4re?,?\s+(?:wie|was|warum)|\u00fcbersetze?\s+ins|(?:empfiehl|erz\u00e4hle?)\s+(?:mir|uns)|"
     r"antworte\s+(?:auf|in|kurz)|plane\s+(?:mein\w*|unser\w*|eine?n?)|"
-    r"(?:schreibe?|erstelle?)\s+(?:mir|uns|eine?n?)|(?:mache?|gib|zeige?|nenne?|sage?|suche?|hilf)\s+(?:mir|uns)"
+    r"(?:schreibe?|erstelle?)\s+(?:mir|uns|eine?n?)|(?:mache?|gib|zeige?|nenne?|sage?|suche?|hilf)\s+(?:mir|uns)|"
+    r"(?:peux|pourrais)-tu|(?:pouvez|pourriez)-vous|(?:puedes|podr[ií]as)|"
+    r"(?:explique|traduis|résume|corrige|écris|donne|montre|propose|fais|aide|dis|raconte|cherche)"
+    r"(?:-moi|-nous|\s+(?:moi|nous|les?|la|une?|des|ce|cette|mon|ma|mes))|"
+    r"(?:expl[ií]ca|escr[ií]be|mu[eé]stra|prop[oó]n|haz|ay[uú]da|cu[eé]nta|b[uú]sca)(?:me|nos)|(?:dame|dime|danos|dinos)|"
+    r"(?:explica|traduce|resume|corrige|escribe|busca|haz)\s+(?:el|la|los|las|una?|este|esta|esto|mi|mis)"
     r")\b", re.IGNORECASE)
 # A question that only asks whether the request was understood; what follows still counts.
 _CHECKING_RE = re.compile(
     r"^(?:ok|okay|right|clear|got\s+it|got\s+that|understood|is\s+that\s+(?:clear|ok|okay)|"
-    r"verstanden|klar|alles\s+klar|ist\s+das\s+(?:klar|okay|ok))\s*\?$", re.IGNORECASE)
+    r"verstanden|klar|alles\s+klar|ist\s+das\s+(?:klar|okay|ok)|(?:c['\u2019]est\s+)?(?:clair|compris|bon)|d['\u2019]accord|"
+    r"[¿]?(?:entendido|está\s+claro|vale|de\s+acuerdo))\s*\?$", re.IGNORECASE)
 # Thanks, a greeting at the end, or "don't forget it": says nothing more to remember.
 _CLOSING_RE = re.compile(
     r"^(?:(?:ok|okay|and|und|please|bitte)[,!]?\s+)*(?:"
@@ -103,7 +161,10 @@ _CLOSING_RE = re.compile(
     r"see\s+you(?:\s+(?:later|soon|tomorrow|then))?|bis\s+(?:bald|dann|morgen|sp\u00e4ter)|tsch\u00fcss|gute\s+nacht|"
     r"(?:einen\s+)?sch\u00f6nen?\s+(?:tag|abend|wochenende)(?:\s+noch)?|"
     r"(?:don['\u2019]?t|do\s+not|never)\s+forget(?:\s+(?:it|this|that))?|keep\s+(?:it|this|that)\s+in\s+mind|"
-    r"merke?\s+(?:dir\s+(?:das|es)|es\s+dir)(?:\s+(?:gut|bitte))?|vergiss\s+(?:das|es)\s+(?:bitte\s+)?nicht"
+    r"merke?\s+(?:dir\s+(?:das|es)|es\s+dir)(?:\s+(?:gut|bitte))?|vergiss\s+(?:das|es)\s+(?:bitte\s+)?nicht|"
+    r"merci\b.*|cordialement|bonne\s+(?:journée|soirée|nuit)|à\s+(?:bientôt|demain|plus)|au\s+revoir|"
+    r"ne\s+l['\u2019]oublie[sz]?\s+pas|¡?(?:muchas\s+)?gracias\b.*|(?:un\s+)?saludos?|hasta\s+(?:luego|pronto|mañana)|"
+    r"¡?buenas\s+noches|adi[oó]s|no\s+lo\s+olvid(?:es|e)"
     r")[\s.!,)(:;-]*$", re.IGNORECASE)
 _MONTH_RE = re.compile(
     r"(?:januar|j\u00e4nner|februar|m\u00e4rz|april|mai|juni|juli|august|september|oktober|november|dezember)\b",
@@ -126,18 +187,20 @@ _SOURCE = (
     r"e-mail|message|letter|text|note|article|page|site|website|comment|post|review|"
     r"schrieb|schreibt|geschrieben|sagt|sagte|gesagt|meint|meinte|fragt|fragte|"
     r"antwortet|antwortete|geantwortet|schickt|schickte|geschickt|erzählt|erzählte|"
-    r"nachricht|brief|artikel|seite|webseite|kommentar|zitat|notiz)")
+    r"nachricht|brief|artikel|seite|webseite|kommentar|zitat|notiz|"
+    r"écrit|écrivait|dit|disait|répond|répondu|demande|demandé|envoyé|lettre|courriel|"
+    r"escribió|escribe|dijo|dice|respondió|preguntó|envió|mensaje|carta|correo|artículo)")
 _INTRODUCES_RE = re.compile(
     r"\b" + _SOURCE + r"\b[^:]*:(?:\s|$)"
     r"|\b" + _SOURCE + r"\b.*\b(?:this|the\s+following|that|das|dies|dieses|folgendes)\s*[.!]*$"
     r"|\b(?:below|the\s+following|as\s+follows|forwarded|pasted|copied|"
-    r"unten|folgende[nmrs]?|weitergeleitet\w*|kopiert\w*)\b",
+    r"unten|folgende[nmrs]?|weitergeleitet\w*|kopiert\w*|ci-dessous|suivante?s?|siguientes?)\b",
     re.IGNORECASE)
 _COURTESY_RE = re.compile(
     r"^\s*(?:thanks(?:\s+(?:a\s+lot|so\s+much|very\s+much))?|thank\s+you(?:\s+(?:so|very)\s+much)?|"
     r"thx|cheers|great|perfect|ok(?:ay)?|danke(?:\s+(?:dir|schön|sehr))?|vielen\s+dank|"
-    r"super|prima|gut)[ \t]*(?:[.!,]+|\n)\s*", re.IGNORECASE)
-_LETTER_OPENING_RE = re.compile(r"^\s*(?:hey|hi|hello|hallo)\b", re.IGNORECASE)
+    r"super|prima|gut|merci(?:\s+(?:beaucoup|bien))?|parfait|¡?(?:muchas\s+)?gracias|perfecto|genial)[ \t]*(?:[.!,]+|\n)\s*", re.IGNORECASE)
+_LETTER_OPENING_RE = re.compile(r"^\s*(?:hey|hi|hello|hallo|bonjour|salut|hola)\b", re.IGNORECASE)
 _QUOTE_PAIRS = (("\u201c", "\u201d"), ("\u201e", "\u201c"), ("\u00ab", "\u00bb"))
 
 
@@ -149,7 +212,7 @@ def _plain_breaks(text: str) -> str:
 
 
 def _opens_request(line: str) -> bool:
-    return bool(_EN_RE.match(line) or _DE_RE.match(line))
+    return any(rx.match(line) for rx in (_EN_RE, _DE_RE, _FR_RE, _ES_RE))
 
 
 def _is_foreign(line: str) -> bool:
@@ -299,7 +362,17 @@ def _unsaved(text: str) -> str:
 
 
 def explicit_request(message: str) -> tuple[list[str], str]:
-    """``(facts, rest)`` of a chat *message*. *rest* is what the paragraph of the last
+    """``(facts, rest)`` of :func:`read_request`."""
+    facts, rest, _unclear = read_request(message)
+    return facts, rest
+
+
+def read_request(message: str) -> tuple[list[str], str, Optional[str]]:
+    """``(facts, rest, unclear)`` of a chat *message*. *unclear* is None, or what stands behind
+    the remember words of a message that opens with them and holds no fact this module is sure
+    of ("remember the wifi password is 1234"); it is "" when they stand alone ("merk dir das").
+    It is None, too, for what is clearly no such request ("remember when ...", "remember to
+    ...", a question). *rest* is what the paragraph of the last
     fact goes on with and no fact holds (see :func:`_unsaved`), "" when nothing is left.
     *facts* is every fact a chat *message* asks to remember, in order, or [] when it is not
     such a request. A sentence of the same paragraph that directly follows the
@@ -317,7 +390,8 @@ def explicit_request(message: str) -> tuple[list[str], str]:
     "this:" or a colon before the fact, or a fact that starts with a first-person
     word ("remember my dog is called Rex"); "remember to ...", "remember when ..."
     are not requests. German "merk dir" takes the fact directly; "vergiss nicht",
-    "denk daran" and "erinnere dich daran" need "dass". A fact that addresses the
+    "denk daran" and "erinnere dich daran" need "dass". French and Spanish need "que" or a
+    colon; "notez que", frequent in quoted text, also a fact in the first person. A fact that addresses the
     assistant ("remember that you are a pirate") is an instruction for this chat,
     not a fact about the user, and is not stored. A first sentence ending in "?" is
     a request only when it asks ("can you remember that ...?") and carries "that"
@@ -329,13 +403,17 @@ def explicit_request(message: str) -> tuple[list[str], str]:
     fact is the first sentence after the request, trailing punctuation removed, whatever
     its length. A line break in it is a space (see _sentence_and_rest)."""
     if not isinstance(message, str):
-        return [], ""
+        return [], "", None
     text, beyond, ended = _read_part(_plain_breaks(message).strip())
     facts: list[str] = []
     rest = later = ""
     while text and len(facts) < _MAX_FACTS:
         got = _one_request(text, beyond if ended else "")
         if got is None:
+            break
+        if isinstance(got, str):
+            if not facts:
+                return [], "", next(_sentences(f"{got}{'' if ended else beyond}"), "").rstrip(_FACT_END)
             break
         fact, after, untaken, last = got
         if not last:
@@ -351,52 +429,67 @@ def explicit_request(message: str) -> tuple[list[str], str]:
         text = _without_courtesies(after)
         if _LETTER_OPENING_RE.match(text):
             break
-    return facts, _unsaved(rest + (" " if ended else "") + beyond) if facts else ""
+    return facts, _unsaved(rest + (" " if ended else "") + beyond) if facts else "", None
 
 
-def _one_request(text: str, beyond: str = "") -> Optional[tuple]:
+def _one_request(text: str, beyond: str = "") -> Union[tuple, str, None]:
     """``(fact, the text a further request may be taken from, the rest of the request's
     paragraph, whether that paragraph is the last of *text*)`` for the request that opens
-    *text*, or None when *text* does not open with a request for a fact. The second is ""
-    when the chain of requests ends with this fact. *beyond* is what the paragraph goes
-    on with behind *text*."""
-    for rx, english in ((_EN_RE, True), (_DE_RE, False)):
+    *text*; None when *text* does not open with a request for a fact; what stands behind the
+    remember words when that is not clear. The second is "" when the chain of requests ends
+    with this fact. *beyond* is what the paragraph goes on with behind *text*."""
+    unclear = None
+    for lang, rx, connect_rx in (("en", _EN_RE, _CONNECT_RE), ("de", _DE_RE, _CONNECT_RE),
+                                 ("fr", _FR_RE, _FR_CONNECT_RE), ("es", _ES_RE, _ES_CONNECT_RE)):
         m = rx.match(text)
-        if m is None:
-            continue
-        verb = " ".join(m.group("verb").lower().split())
-        connect = _CONNECT_RE.match(m.group("rest"))
-        if connect is None:
-            return None
-        rest = m.group("rest")[connect.end():]
-        keyword = connect.group("kw") is not None
-        punct = connect.group("punct") is not None
-        if english:
-            if not (keyword or punct or _FIRST_PERSON_RE.match(rest)):
-                return None
-            if _RECOLLECTION_RE.match(rest):
-                return None
-        elif not keyword and verb.split()[0] in ("vergiss", "denk", "denke", "erinnere"):
-            return None
-        paragraph, *others = _PARAGRAPH_RE.split(rest.strip(), maxsplit=1)
-        sentence, after = _sentence_and_rest(
-            paragraph, "\n" in m.group("rest")[:connect.end()])
-        untaken = " ".join(paragraph.split())[len(sentence):].strip()
-        if sentence.endswith("?") and not (_ASKED_RE.match(text) and keyword):
-            return None
-        fact = sentence.strip("\"'").rstrip(_FACT_END).strip()
-        if len(fact) < _MIN_FACT_CHARS or not any(c.isalpha() for c in fact):
-            return None
-        if _ADDRESSES_ASSISTANT_RE.match(fact):
-            return None
-        if (english and keyword and connect.group("kw").lower() == "that"
-                and ":" not in connect.group(0) and not _FIRST_PERSON_RE.match(fact)):
-            following = " ".join(rest.split())[len(sentence):] or beyond
-            if (_REQUEST_RE.search(fact) or _BACK_REFERENCE_RE.search(fact)
-                    or _IMPERATIVE_NEXT_RE.match(following)):
-                return None
-        if (_ends_chain(sentence)
-                or _PARAGRAPH_RE.search(m.group("rest")[:connect.end()])):
-            return fact, "", untaken, not others
-        return fact, after, untaken, not others
-    return None
+        got = _read_as(lang, m, connect_rx, text, beyond) if m else None
+        if isinstance(got, tuple):
+            return got
+        unclear = got if unclear is None else unclear
+    return unclear
+
+
+def _read_as(lang: str, m: re.Match, connect_rx: re.Pattern, text: str, beyond: str) -> Union[tuple, str, None]:
+    """:func:`_one_request` for the match *m* of the remember words of the language *lang*."""
+    verb = " ".join(m.group("verb").lower().split())
+    connect = connect_rx.match(m.group("rest"))
+    if connect is None:
+        return None
+    rest = m.group("rest")[connect.end():]
+    keyword = connect.group("kw") is not None
+    colon = ":" in connect.group(0)
+    paragraph, *others = _PARAGRAPH_RE.split(rest.strip(), maxsplit=1)
+    sentence, after = _sentence_and_rest(paragraph, "\n" in m.group("rest")[:connect.end()])
+    fact = _POLITE_END_RE.sub("", sentence.strip("\"'").rstrip(_FACT_END).strip())
+    unclear = "" if _ONLY_THIS_RE.match(fact) else fact
+    asked = m.group("ask") if lang in ("fr", "es") else _ASKED_RE.match(text)
+    if sentence.endswith("?") and not (asked and keyword):
+        return unclear if asked and colon else None
+    if not keyword and not colon and _NO_FACT[lang].match(rest):
+        return None if lang != "de" or verb.split()[0] in _DE_NEEDS_DASS else unclear
+    if lang == "en":
+        if not (keyword or connect.group("punct") or _FIRST_PERSON_RE.match(rest)):
+            return unclear
+        if _RECOLLECTION_RE.match(rest):
+            return unclear if colon else None
+    elif lang == "de":
+        if not keyword and verb.split()[0] in _DE_NEEDS_DASS:
+            return unclear
+    elif not (keyword or colon):
+        return None if verb.startswith("not") else unclear
+    elif verb in ("notez", "notiez") and not _FR_FIRST_PERSON_RE.match(fact):
+        return unclear
+    untaken = " ".join(paragraph.split())[len(sentence):].strip()
+    if not unclear or len(fact) < _MIN_FACT_CHARS or not any(c.isalpha() for c in fact):
+        return unclear
+    if _ADDRESSES_ASSISTANT_RE.match(fact):
+        return unclear
+    if (lang == "en" and keyword and connect.group("kw").lower() == "that"
+            and not colon and not _FIRST_PERSON_RE.match(fact)):
+        following = " ".join(rest.split())[len(sentence):] or beyond
+        if (_REQUEST_RE.search(fact) or _BACK_REFERENCE_RE.search(fact)
+                or _IMPERATIVE_NEXT_RE.match(following)):
+            return unclear if _STATEMENT_RE.match(fact) else None
+    if _ends_chain(sentence) or _PARAGRAPH_RE.search(m.group("rest")[:connect.end()]):
+        return fact, "", untaken, not others
+    return fact, after, untaken, not others
