@@ -580,6 +580,111 @@ def _opens_a_port(job_id, session=None):
     return [e for e in seen if e.get("type") == "job_port"]
 
 
+def _changes(session):
+    return [(e["job_id"], e["state"]) for e in session.history if e["type"] == "job_changed"]
+
+
+def _until(value, expected, timeout=20.0):
+    """Wait until ``value()`` is *expected*, and a moment more for what is too many."""
+    deadline = time.monotonic() + timeout
+    while value() != expected and time.monotonic() < deadline:
+        time.sleep(0.05)
+    time.sleep(0.2)
+    assert value() == expected
+
+
+def test_the_page_is_told_once_that_a_job_was_kept_let_go_or_ended(app, tmp_path):
+    with TestClient(app) as client:
+        _sid, session = _gui_session(client, tmp_path)
+        (tmp_path / "other").mkdir()
+        _other, elsewhere = _gui_session(client, tmp_path / "other")
+        assert elsewhere is not session
+        job_id = _job_in(client, session, tmp_path)
+        for disposition in ("keep", "with_run"):
+            client.post(f"/api/coder/jobs/{job_id}/disposition", headers=OWNER,
+                        json={"disposition": disposition})
+        client.post(f"/api/coder/jobs/{job_id}/stop", headers=OWNER)
+        client.post(f"/api/coder/jobs/{job_id}/stop", headers=OWNER)
+        _until(lambda: _changes(session),
+               [(job_id, "running"), (job_id, "running"), (job_id, "killed")])
+        ended = client.post("/api/coder/jobs", headers=OWNER, json=_start_body(
+            tmp_path, owner=session.agent.job_owner, code="pass")).json()["id"]
+        _until(lambda: _changes(session)[3:], [(ended, "done")])
+        jobctl.set_disposition(_job_in(client, session, tmp_path), "keep")   # the terminal's way
+        _until(lambda: len(_changes(session)), 5)
+        assert _changes(elsewhere) == []
+
+
+class _Leftover:
+    """A program of a job that lives on until its second kill."""
+    pid = 4242
+
+    def __init__(self):
+        self.kills = 0
+
+    def kill(self):
+        self.kills += 1
+
+
+@pytest.mark.parametrize("ending", ["a second stop", "by itself"])
+def test_what_a_stop_left_running_is_told_and_stopped_again(app, tmp_path, monkeypatch, ending):
+    monkeypatch.setattr(bg, "_KILL_GRACE", 1.0)
+    program = _Leftover()
+    alive = lambda self: [program] if program.kills < 2 else []     # noqa: E731
+    with TestClient(app) as client:
+        _sid, session = _gui_session(client, tmp_path)
+        job_id = _job_in(client, session, tmp_path)
+        bg.get_registry().set_disposition(job_id, "keep")
+        monkeypatch.setattr(bg.ShellJob, "_surviving_descendants", alive)
+        url = f"/api/coder/jobs/{job_id}"
+        first = client.post(f"{url}/stop", headers=OWNER).json()
+        assert (first["state"], first["left"]) == ("killed", 1)
+        (listed,) = client.get("/api/coder/jobs", headers=OWNER).json()["jobs"]
+        assert (listed["left"], listed["disposition"]) == (1, "keep")
+        assert client.delete("/api/coder/jobs", headers=OWNER).json() == {"cleared": []}
+        _until(lambda: _changes(session), [(job_id, "running"), (job_id, "killed")])
+        if ending == "by itself":
+            program.kills = 2
+        again = client.post(f"{url}/stop", headers=OWNER)
+        assert again.status_code == 200
+        assert (again.json()["state"], again.json()["left"]) == ("killed", 0)
+        assert again.json()["outcome"] == ("killed" if ending == "a second stop" else "already killed")
+        assert program.kills == 2
+        _until(lambda: _changes(session)[2:], [(job_id, "killed")])
+        (listed,) = client.get("/api/coder/jobs", headers=OWNER).json()["jobs"]
+        assert listed["left"] == 0
+        assert client.delete("/api/coder/jobs", headers=OWNER).json() == {"cleared": [job_id]}
+
+
+def test_a_sub_agent_that_ends_tells_the_page_nothing(app, tmp_path):
+    class _Agentish(bg.BackgroundJob):
+        kind = "agent"
+
+        def _poll(self):
+            return 0
+
+    with TestClient(app) as client:
+        _sid, session = _gui_session(client, tmp_path)
+        job = bg.get_registry().submit(
+            lambda: _Agentish("look around", owner=session.agent.job_owner), kind="agent")
+        job.start_watcher()
+        assert _wait_state(job) == "done"
+        after = _job_in(client, session, tmp_path)
+        jobctl.set_disposition(after, "keep")
+        _until(lambda: _changes(session), [(after, "running")])
+
+
+def test_a_disabled_plugin_hears_of_no_change(app):
+    from localm.plugins.builtin.coder import plug
+    names = [fn.__name__ for fn in bg._change_listeners]
+    assert names.count(plug._push_job_changed.__name__) == 1
+    for fn in list(bg._change_listeners):
+        bg.remove_change_listener(fn)
+    job = bg.BackgroundJob("x")
+    bg._note_change(job)
+    assert bg._changed.empty(), "without a listener nothing is kept"
+
+
 def _reap(app):
     return app.state.coder_sessions.reap_idle(max_idle_s=0, now=time.time() + 60)
 

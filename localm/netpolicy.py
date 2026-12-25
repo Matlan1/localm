@@ -670,6 +670,52 @@ def _check_public_address(host: str) -> None:
                 "(set net_allow_private true to permit them).")
 
 
+def address_refusal(host: str, ip, allow_private: bool, *, literal: bool = False) -> Optional[str]:
+    """Why a connection to *ip* for *host* is refused, or None: with *allow_private* a
+    link-local or cloud-metadata address, else every address that is not public.
+    *literal* says that *host* itself is that address."""
+    if allow_private:
+        return (_link_local_refusal(host, None if literal else ip)
+                if is_link_local_or_metadata_ip(ip) else None)
+    if not _is_blocked_ip(ip):
+        return None
+    verb = "is" if literal and ":" not in host else "resolves to"
+    return (f"'{host}' {verb} the non-public address {ip}. "
+            "Requests to local/private networks are blocked "
+            "(set net_allow_private true to permit them).")
+
+
+def host_addresses(host: str, allow_private: bool, *, look_up: bool = True) -> Optional[list]:
+    """The addresses a connection to *host* may be made to, in dial order, from one
+    look-up; empty when it cannot be resolved, and None when it needs a look-up and
+    *look_up* is off. Raises NetworkPolicyError when the host is refused: a name with
+    any address that is not public, or, with *allow_private*, with none but
+    link-local and cloud-metadata ones."""
+    literal = True
+    try:
+        found = [_literal_ipv4(host) or ipaddress.ip_address(host)]
+    except ValueError:
+        if not look_up:
+            return None
+        literal = False
+        try:
+            infos = socket.getaddrinfo(host, None)
+        except (OSError, ValueError):
+            return []
+        found = list(dict.fromkeys(
+            ipaddress.ip_address(str(info[4][0]).partition("%")[0]) for info in infos))
+    usable, refused = [], None
+    for ip in found:
+        reason = address_refusal(host, ip, allow_private, literal=literal)
+        if reason is None:
+            usable.append(ip)
+        else:
+            refused = refused or reason
+    if refused is not None and not (allow_private and usable):
+        raise NetworkPolicyError(refused)
+    return [str(ip) for ip in _interleave_families(usable)[:_MAX_PINNED_ADDRESSES]]
+
+
 def is_link_local_host(host: str) -> bool:
     """True if *host* is (or resolves to) an address
     :func:`is_link_local_or_metadata_ip` flags (link-local 169.254.0.0/16 and

@@ -100,9 +100,9 @@ test("what only the question said is kept in the opened step, also after its res
 
 test("the box for later calls says what it allows", () => {
   const says = (tool, args) => app().ask(tool, args).querySelector(".always-allow").textContent.trim();
-  assert.equal(says("run_shell", { command: "ls" }), "run every command in this session without asking");
-  assert.equal(says("run_shell_background", { command: "ls" }), "run every background command in this session without asking");
-  assert.equal(says("edit_file", { path: "a" }), "allow every use of edit_file in this session without asking");
+  assert.equal(says("run_shell", { command: "ls" }), "Allow all commands in this session");
+  assert.equal(says("run_shell_background", { command: "ls" }), "Allow all background commands in this session");
+  assert.equal(says("edit_file", { path: "a" }), "Always allow edit_file in this session");
 });
 
 test("a plan approved with auto-run says so in its line, and the opened line holds the plan once", () => {
