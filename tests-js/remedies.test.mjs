@@ -513,7 +513,7 @@ test("the warning of a model that was not checked yet is in the page's language"
   for (const [lang, not_yet, now] of [["en", /although it has not been checked/, /although it is being checked/],
     ["de", /noch nicht auf versteckte Inhalte/, /gerade auf versteckte Inhalte/],
     ["es", /todav\u00eda no se ha comprobado/, /ahora mismo se est\u00e1 comprobando/],
-    ["fr", /pas encore \u00e9t\u00e9 v\u00e9rifi\u00e9/, /en cours de v\u00e9rification/]]) {
+    ["fr", /pas encore \u00e9t\u00e9 contr\u00f4l\u00e9/, /\(contenu cach\u00e9\) est en cours/]]) {
     const { __p: p } = await page(lang);
     for (const [why, says] of [["it has not been checked for hidden content yet", not_yet], ["it is being checked for hidden content right now", now]]) {
       const said = p.pageText(`loading model my.model-Q4 although ${why}${end}`);
