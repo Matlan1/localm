@@ -80,10 +80,12 @@ def _file(cwd: Path, path: Any) -> tuple[str, str | None]:
 
 def _usable(edits: Any) -> list[tuple[str, str, str]]:
     """Path, old and new text of each of *edits* that has all three."""
-    parts = [tuple(e.get(k) for k in ("path", "old", "new")) for e in edits if isinstance(e, dict)] \
-        if isinstance(edits, list) else []
-    return [(path, *(re.sub(r"\r\n?", "\n", text) for text in texts)) for path, *texts in parts
-            if all(isinstance(part, str) for part in (path, *texts))]
+    found: list[tuple[str, str, str]] = []
+    for edit in edits if isinstance(edits, list) else ():
+        path, old, new = [edit.get(k) if isinstance(edit, dict) else None for k in ("path", "old", "new")]
+        if isinstance(path, str) and isinstance(old, str) and isinstance(new, str):
+            found.append((path, re.sub(r"\r\n?", "\n", old), re.sub(r"\r\n?", "\n", new)))
+    return found
 
 
 def refused_edits(cwd: Path, edits: Any) -> dict[tuple[str, str], RefusedEdit]:
