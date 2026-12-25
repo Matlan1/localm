@@ -56,7 +56,7 @@ test("discover: sends the toggled formats and badges each result by format", asy
   assert.ok(gg.querySelector(".fmt-badge.fmt-gguf"), "the GGUF result carries a GGUF badge");
   assert.ok(hf.querySelector(".fmt-badge.fmt-hf"), "the HF result carries an HF badge");
   assert.ok(buttonByText(gg, "files"), "the GGUF result offers the per-quant file list");
-  assert.ok(buttonByText(hf, "add full repo"), "the HF result offers a whole-repo add");
+  assert.ok(buttonByText(hf, "choose all"), "the HF result offers a whole-repo add");
 });
 
 test("discover: HF add prefills a BARE owner/repo (no :file) into the Add box", async () => {
@@ -64,7 +64,7 @@ test("discover: HF add prefills a BARE owner/repo (no :file) into the Add box", 
   await window.discoverSearch();
 
   const hf = rowFor(window, "org/hf-only");
-  buttonByText(hf, "add full repo").click();
+  buttonByText(hf, "choose all").click();
 
   assert.equal(window.document.getElementById("pull-spec").value, "org/hf-only",
     "the pull spec is the bare repo id (a bare owner/repo pulls the full HF model)");
@@ -84,7 +84,7 @@ test("discover: shows the non-blocking HF-runtime hint when HF is on but no back
   assert.match(hint.textContent, /transformers|gpu/i, "the hint names the missing runtime");
   // The HF row is still pullable.
   const hf = rowFor(window, "org/hf-only");
-  assert.ok(buttonByText(hf, "add full repo"), "the HF model is still addable despite no runtime");
+  assert.ok(buttonByText(hf, "choose all"), "the HF model is still addable despite no runtime");
 });
 
 test("discover: hint stays hidden when the HF runtime IS available", async () => {

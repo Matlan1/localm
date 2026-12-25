@@ -308,7 +308,7 @@ test("an ACE-Step v1 checkpoint disables the other four slots and leaves them ou
   for (const slot of ["text_encoder", "vae", "lm", "vocoder"]) {
     assert.equal(mount.querySelector(`select[data-slot="${slot}"]`).disabled, true, slot);
   }
-  assert.match(mount.textContent, /inside the checkpoint/);
+  assert.match(mount.textContent, /included in the model file/);
   runScript(win, "globalThis.__c = JSON.stringify(musicModelPicker.choice());");
   assert.deepEqual(JSON.parse(win.__c), { native_models: { dit: "ace_step_v1_3.5b" } });
 });

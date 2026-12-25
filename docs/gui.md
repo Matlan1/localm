@@ -48,7 +48,7 @@ of operations. **Stop** ends one of them. A stopped download can be continued la
 Choose a model in the sidebar and type. The first message waits until the model is loaded. If you choose another model, the
 first one stays loaded when both fit in memory.
 
-You can write the next message while a reply is still running. It is sent afterwards. When a chat gets long, **compact** under the
+You can write the next message while a reply is still running. It is sent afterwards. When a chat gets long, **summarise** under the
 message box shortens the older messages.
 
 The search box above the chat list finds chats by title and text. Point at a chat to pin it or move it to a folder.
@@ -81,7 +81,7 @@ Press **parameters** under the message box. Blank fields use the defaults from *
 | **System prompt** | Instructions for this chat |
 | **Temperature** | Lower is more precise, higher is more varied |
 | **Web access** | The model may search the web and read pages. On unless **Network access** is off. |
-| **Pin this chat to** | Always answer with this model |
+| **Always use this model for this chat** | Even when a request needs something the model lacks |
 | **Memory** | Remind the model of what it knows about you ([memory](memory.md)) |
 | **Speak replies aloud** and **Voice** | See [voice](#voice) |
 | **Knowledge** | Answer from a collection of your documents |
@@ -135,7 +135,7 @@ Choose the voice for this browser under **parameters**. The default for all brow
 
 ### Preview a page or drawing
 
-If a reply contains a complete HTML page or an SVG drawing, its code block has a **canvas** button that shows it. The
+If a reply contains a complete HTML page or an SVG drawing, its code block has a **preview** button that shows it. The
 preview runs separately from LocaLM and has no network access. You can turn it off in **Settings > Model**.
 
 Pictures that a reply links from the web are not loaded unless you allow it. The setting is **Show remote images in
@@ -159,7 +159,7 @@ describe the task. It asks before it changes a file or runs a command, unless yo
 ## Models
 
 - **Find models** searches Hugging Face or CivitAI. A mark shows whether a file fits your graphics card.
-- **Add a model** downloads by name or link, or adds a file you already have. **Curated shortcuts** lists good first models.
+- **Add a model** downloads by name or link, or adds a file you already have. **Recommended models** lists good first models.
 - **My models** is your own list. Load, rename, inspect or remove models here.
 - **Interrupted downloads** appears when a download did not finish. **Resume** continues it.
 
