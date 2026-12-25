@@ -1623,6 +1623,10 @@ For a fact that is too long, the answer also has `too_long` with `chars` (its le
 When a chat uses memories, the reply has the header `X-Localm-Memory` with JSON of at most 4 KB: `n` (how many), `items`,
 `degrade` (why the search was limited) and `saved`.
 
+The items are the memories the model got. `fp` is a fingerprint of the stored text. A memory given in part has `of`, its length in
+characters, and `parts`, the ranges that were given. When these do not fit, `parts` is one range from 0 that is as long as all of
+them.
+
 | `degrade` | Meaning |
 |---|---|
 | `no_embedder` | No embedding model is installed |

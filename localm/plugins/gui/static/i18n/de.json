@@ -2855,6 +2855,8 @@
   "chat.memoryChip.used.one": "{count} Erinnerung für diese Antwort verwendet",
   "chat.memoryChip.used.other": "{count} Erinnerungen für diese Antwort verwendet",
   "chat.memoryChip.aria": "Gedächtnis verwendet: {count} - Gedächtnis öffnen",
+  "chat.memoryPart.one": "Von {count} Erinnerung hat das Modell nur einen Teil bekommen: {given} von {total} Zeichen.",
+  "chat.memoryPart.other": "Von {count} Erinnerungen hat das Modell nur einen Teil bekommen: {given} von {total} Zeichen.",
   "chat.edit.replaceDraft.body": "Das Nachrichtenfeld enthält Text oder Anhänge, die Sie noch nicht gesendet haben. Sie werden durch die gewählte Nachricht ersetzt.",
   "chat.edit.replaceDraft.confirm": "Ersetzen",
   "chat.edit.replaceDraft.title": "Inhalt des Nachrichtenfelds ersetzen?",

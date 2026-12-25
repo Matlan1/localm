@@ -113,7 +113,7 @@ class TestEndToEnd:
 
     def test_recall_output_is_fenced_and_labelled_as_data(self, mem_home):
         """Recalled text leaves this process into a client's prompt, so it
-        ships through render_memories - fenced and neutralised - not raw."""
+        ships through fit_facts - fenced and neutralised - not raw."""
         _store(mem_home).add(MemoryRecord(text="The user works on localm",
                                           source="user"))
         body = _text(_call(_server(), "memory_recall", {"query": "localm"}))

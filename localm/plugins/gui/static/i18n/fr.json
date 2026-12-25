@@ -3068,6 +3068,8 @@
   "chat.memoryChip.used.one": "{count} souvenir utilisé pour cette réponse",
   "chat.memoryChip.used.other": "{count} souvenirs utilisés pour cette réponse",
   "chat.memoryChip.aria": "Mémoire utilisée : {count} - ouvrir la mémoire",
+  "chat.memoryPart.one": "Le modèle n'a reçu qu'une partie de {count} souvenir : {given} caractères sur {total}.",
+  "chat.memoryPart.other": "Le modèle n'a reçu qu'une partie de {count} souvenirs : {given} caractères sur {total}.",
   "chat.edit.replaceDraft.body": "La zone de message contient du texte ou des pièces jointes non envoyés. Ils sont remplacés par le message choisi.",
   "chat.edit.replaceDraft.confirm": "Remplacer",
   "chat.edit.replaceDraft.title": "Remplacer le contenu de la zone de message ?",
