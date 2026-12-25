@@ -1011,7 +1011,8 @@ def _generate(s: dict, prompt: str, out_path: Path, *,
             cfg_scale = cfg if cfg is not None else (
                 blk.get("cfg_scale") if blk.get("cfg_scale") is not None
                 else (rec.cfg_scale if rec else (defaults.cfg_scale if defaults else None)))
-            named = defaults is not None and (steps, cfg_scale) == (defaults.steps, defaults.cfg_scale)
+            named = (defaults is not None and defaults.by_name
+                     and (steps, cfg_scale) == (defaults.steps, defaults.cfg_scale))
             method = sample_method or blk.get("sample_method") or None
             sched = scheduler or blk.get("scheduler") or None
             hires_payload = None
@@ -1079,7 +1080,7 @@ def _generate(s: dict, prompt: str, out_path: Path, *,
                 say(f"Generating {label}{width}x{height}"
                     + (f", {steps} steps" if steps else "")
                     + (f", CFG {float(cfg_scale):g}" if cfg_scale is not None else "")
-                    + (" (by the model's name)" if named and defaults.by_name else "")
+                    + (" (by the model's name)" if named else "")
                     + (f", hires x{hires['scale']:g}" if hires else "")
                     + f", seed {image_seed}...")
                 image_started = time.monotonic()
