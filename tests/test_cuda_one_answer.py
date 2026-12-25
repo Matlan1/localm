@@ -7,6 +7,8 @@ from __future__ import annotations
 import json
 import platform
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -141,6 +143,14 @@ def test_the_detection_reads_card_and_driver(monkeypatch):
     names = "AMD Radeon RX 9070 XT\n"
     det = hwdetect.detect()
     assert (det.cuda_caps, det.cuda_driver) == ([], "")
+
+
+def test_the_answer_needs_no_package():
+    asked = ("import sys; sys.path.insert(0, sys.argv[1]); from localm import cuda_fit; "
+             "print(cuda_fit.obstacle('win32', 'x64', [(8, 6)], '11.7').reason)")
+    run = subprocess.run([sys.executable, "-I", "-S", "-c", asked, str(REPO)], capture_output=True,
+                         text=True, timeout=60)
+    assert run.stdout.strip() == "driver", run.stderr
 
 
 def test_the_table_has_the_toolkits_of_the_pinned_files():
