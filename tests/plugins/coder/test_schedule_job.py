@@ -775,6 +775,18 @@ def test_each_way_past_localm_brings_the_hint_once_and_the_end_says_that_there_i
     assert (agent.last_run_ok, agent._run_end.tests()["no_job"]) == (finished, bool(end))
 
 
+@pytest.mark.parametrize("facts, end, notes", [
+    ({"no_job": "other"}, "not finished", "\n\n[not finished: no scheduled job was set up]"),
+    ({"no_job": "none"}, "finished", "\n\n[no scheduled job was set up]"),
+    ({"no_job": "other", "cut": "stopped"}, "tests fail", "\n\n[the tests did not finish: stopped]\n\n[no scheduled job was set up]"),
+    ({"no_job": "none", "change_owed": True}, "no file changed",
+     "\n\n[no scheduled job was set up]\n\n[no file changed, although the task asks for a change]")])
+def test_failing_tests_decide_first_and_the_missing_job_is_always_named(facts, end, notes):
+    from localm.plugins.coder.run_end import Facts, decide
+    ended = decide(Facts(**facts))
+    assert (ended.end, ended.notes()) == (end, notes)
+
+
 def _call(agent, **args):
     return agent._execute_tool(ToolCall(name="schedule_job", raw="", start=0, end=0, args=args), interactive=False).output
 

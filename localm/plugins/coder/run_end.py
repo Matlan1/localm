@@ -134,7 +134,7 @@ class RunEnd:
                         + (" was cut off while it was written and does not exist" if one
                            else " were cut off while they were written and do not exist"))
         if facts.no_job:
-            kept.append("no scheduled job was set up")
+            kept.append(_NO_JOB)
         if self.answer:
             kept.append(_ANSWER[self.answer])
         if kept and self.end == NOT_FINISHED:
@@ -154,8 +154,9 @@ class RunEnd:
             said[-1] += ", but " + changed_after_failing(facts.weaker)
         if self.end == FINISHED:
             said += kept
-        elif self.answer and self.end != NOT_FINISHED:
-            said.append(_ANSWER[self.answer])
+        elif self.end != NOT_FINISHED:
+            said += [_NO_JOB] if facts.no_job else []
+            said += [_ANSWER[self.answer]] if self.answer else []
         if self.end == NO_CHANGE:
             said.append("no file changed, although the task asks for a change")
         return "".join(f"\n\n[{line}]" for line in said)
@@ -203,6 +204,7 @@ def verdict(end: str) -> str:
                 end, "DID NOT COMPLETE its task, stopping after")
 
 
+_NO_JOB = "no scheduled job was set up"
 _ANSWER = {"cut": "the answer is cut off", "held": "the answer was held back by a content filter",
            "error": "the answer broke off with an error of the server", "empty": "there is no final answer"}
 _BROKEN = {"length": "cut", "model_context_window_exceeded": "cut", "content_filter": "held",
@@ -217,14 +219,16 @@ def broken_answer(text: str, finish: str) -> str:
 
 def decide(facts: Facts) -> RunEnd:
     """The end of a run with *facts*. The first that holds wins: stopped by the
-    person, broken off, a red or unfinished test run, a change that is owed, a
+    person, broken off, a red or unfinished test run, a job that is missing, a change that is owed, a
     broken answer when nothing else came of the run; any other run is finished."""
     if facts.stopped:
         end = STOPPED
-    elif facts.broke_off or facts.denied or facts.never_written or facts.no_job == "other":
+    elif facts.broke_off or facts.denied or facts.never_written:
         end = NOT_FINISHED
     elif facts.red or facts.cut:
         end = TESTS_FAIL
+    elif facts.no_job == "other":
+        end = NOT_FINISHED
     elif facts.change_owed:
         end = NO_CHANGE
     elif facts.answer and not (facts.delivered or facts.acted):

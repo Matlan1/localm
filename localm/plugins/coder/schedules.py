@@ -514,9 +514,9 @@ class Schedules:
                          "scheduler, run this command again.")
 
     def ran(self, command) -> None:
-        """*command* ran: one that uses the system's scheduler has set up what was asked for."""
+        """*command* ran: after one that uses the system's scheduler this task wants no job any more."""
         if _SYSTEMS_SCHEDULER.search(str(command)):
-            self.set_up.append(command)
+            self._set_up_before = -1
 
     def beside_file(self, text: str) -> Optional[str]:
         """What the model reads after it wrote *text*, which sets something up with the
