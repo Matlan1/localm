@@ -888,8 +888,8 @@ export async function refreshModelsPage() {
 }
 
 /** Ask the user to agree to the packages localm would install for *plan*
- *  (from /api/models/packages/plan). Resolves true only on Install. */
-function confirmPackages(name, plan) {
+ *  (from /api/models/packages/plan), under the text *intro*. Resolves true only on Install. */
+function confirmPackages(name, plan, intro) {
   return new Promise((resolve) => {
     let settled = false;
     let watch = null;
@@ -901,7 +901,7 @@ function confirmPackages(name, plan) {
       resolve(value);
     };
     openModal(t("models.packages.title", { name }), (body) => {
-      body.appendChild(el("p", "", t("models.packages.intro",
+      body.appendChild(el("p", "", t(intro,
                                      { packages: (plan.packages || []).join(", ") })));
       if ((plan.adds || []).length) {
         const list = el("ul", "packages-plan");
@@ -931,15 +931,17 @@ function confirmPackages(name, plan) {
 }
 
 /** List what installing the packages model *name* needs would add, ask, then
- *  install exactly that list on the host and follow its progress on *btn*. */
-export async function installModelPackages(name, btn) {
+ *  install exactly that list on the host and follow its progress on *btn*. With
+ *  *grammar* it is what an answer in a fixed format needs, whatever the model, and
+ *  *name* is only shown. Resolves true when all of it is installed. */
+export async function installModelPackages(name, btn, grammar = false) {
   const prevLabel = btn.textContent;
   btn.disabled = true;
   btn.textContent = t("models.packages.planning");
   let plan;
   try {
     const r = await fetch("/api/models/packages/plan", {
-      method: "POST", headers: authHeaders(), body: JSON.stringify({ model: name }),
+      method: "POST", headers: authHeaders(), body: JSON.stringify(grammar ? { grammar } : { model: name }),
     });
     plan = await r.json().catch(() => ({}));
     if (!r.ok) {
@@ -953,7 +955,7 @@ export async function installModelPackages(name, btn) {
     btn.disabled = false;
     btn.textContent = prevLabel;
   }
-  if (!(await confirmPackages(name, plan))) return;
+  if (!(await confirmPackages(name, plan, grammar ? "chat.grammar.packages" : "models.packages.intro"))) return;
   btn.disabled = true;
   btn.textContent = t("models.packages.working", { name });
   let end = null;
@@ -983,6 +985,7 @@ export async function installModelPackages(name, btn) {
     btn.textContent = prevLabel;
     refreshModelsPage();
   }
+  if (end && end.ok && grammar) return true;
   if (end && end.ok) toast(t("models.packages.toast", { name }));
   else if (end) toast(t("models.packages.failed", { message: end.error || "" }), true);
   else toast(t("models.packages.incomplete"), true);

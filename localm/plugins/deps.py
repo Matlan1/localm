@@ -219,7 +219,7 @@ def _unmet_dependencies(names: Iterable[str]) -> list:
 
 #: Said when there is neither uv nor pip to install with.
 NO_INSTALLER = ("Nothing was installed: uv, the installer localm uses, was not found. "
-                "Run setup again and pick install again / repair.")
+                "Start setup-gui in LocaLM's folder and choose \"Repair or reinstall\".")
 
 
 def _has_pip() -> bool:

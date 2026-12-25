@@ -17,7 +17,7 @@ import { openServicesWindow, searchWordsLines } from "./search-services.js";
 import { chatSamplers, parseSamplerHeader, unreportedSamplers } from "./samplers.js";
 import { execChatCommand, handleSlashSubmit } from "./slash.js";
 import { CORE_VIEWS, VIEWS, _applyActiveClasses, closeNav, showView } from "./tabs.js";
-import { pageText, setRights } from "./remedies.js";
+import { mayDo, pageText, setRights } from "./remedies.js";
 
 /* ================================================================ */
 /*  Settings: performance sliders (GPU layers + context) + VRAM est  */
@@ -3286,15 +3286,20 @@ const LIVE_RENDER_MS = 50;
  *  conversation again, with offer.why (why the server did not switch) shown
  *  beside it when present. Returns the row, or null when there is no chat to
  *  show it in. The row is not saved with the chat; a later re-render or
- *  another send removes it. */
+ *  another send removes it. With offer.grammar the button installs the grammar package first. */
 function showMediaOffer(conv, offer) {
   const box = $("chat-messages");
   if (!box) return null;
   const row = el("div", "media-offer");
   const btn = el("button", "btn-secondary routed-chip routed-suggest");
-  btn.appendChild(iconEl("models", "btn-ic"));
-  btn.appendChild(document.createTextNode(t("chat.routed.answerWith", { model: offer.suggest })));
-  btn.onclick = () => {
+  if (!offer.grammar) btn.appendChild(iconEl("models", "btn-ic"));
+  btn.appendChild(document.createTextNode(offer.grammar ? t("chat.grammar.install") : t("chat.routed.answerWith", { model: offer.suggest })));
+  btn.onclick = offer.grammar ? async () => {
+    if (!(await window.installModelPackages(t("chat.grammar").split(" (")[0], btn, true))) return;
+    if (!btn.isConnected || chat.busy) { toast(t("plugins.done.install", { name: "xgrammar" })); return; }
+    renderChat();
+    runCompletion(conv);
+  } : () => {
     row.remove();
     if (currentConv() !== conv || chat.busy) return;
     if ([...modelSelect.options].some((o) => o.value === offer.suggest)) {
@@ -3912,6 +3917,9 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
         : t("chat.requestFailed", { message: e.message }), true);
       const suggest = !pinnedModel && e.routing && e.routing.suggested;
       if (suggest) mediaOffer = { suggest, why: askReasonText(e.routing) };
+      else if (/xgrammar, is not installed/.test(e.detail) && mayDo("packages") && !modelCache.peer_routes?.[modelName]) {
+        mediaOffer = { grammar: true, why: `${pageText(e.detail)} ${t("chat.grammar.why")}` };
+      }
     }
   } finally {
     signal.removeEventListener("abort", forwardAbort);

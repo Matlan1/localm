@@ -217,6 +217,31 @@ def test_hf_validate_grammar_names_the_lazy_mode_not_the_missing_extra():
     assert GRAMMAR_UNSUPPORTED_MESSAGE not in str(ei.value)
 
 
+def test_only_a_missing_package_is_refused_as_one(monkeypatch):
+    """The page offers the install by this text, so a model whose grammar failed earlier,
+    with the package there, and an EXL2 model must not carry it."""
+    import importlib.util
+
+    from localm.inference.backends.base import GRAMMAR_PACKAGE_MISSING_MESSAGE
+    from localm.inference.backends.hf import HFBackend
+    from localm.plugins.builtin.exllama.backend import ExllamaBackend
+
+    def refusal(backend):
+        with pytest.raises(GrammarUnsupportedError) as err:
+            backend.validate_grammar(_GRAMMAR)
+        return str(err.value)
+
+    missing, failed = HFBackend.__new__(HFBackend), HFBackend.__new__(HFBackend)
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name, *a: None)
+    assert refusal(missing) == GRAMMAR_PACKAGE_MISSING_MESSAGE
+    assert GRAMMAR_UNSUPPORTED_MESSAGE in GRAMMAR_PACKAGE_MISSING_MESSAGE
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name, *a: object())
+    missing.validate_grammar(_GRAMMAR)
+    failed._grammar_unsupported = True
+    assert refusal(failed) == GRAMMAR_UNSUPPORTED_MESSAGE
+    assert refusal(ExllamaBackend.__new__(ExllamaBackend)) == GRAMMAR_UNSUPPORTED_MESSAGE
+
+
 def test_hf_chat_stream_refuses_lazy_even_when_validate_grammar_was_skipped():
     """Mirrors the image-rejection guarantee directly above it in chat_stream: ANY
     caller is refused, including one that never loaded the model or never called
