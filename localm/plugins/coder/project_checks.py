@@ -60,8 +60,9 @@ def folder_checks(cwd: Path, command, linters_only: bool = False) -> list[str]:
     and the project's linters. Starts no program of the project."""
     from .predone_checks import project_linters
     from .session_tests import runners_of
-    tests = [] if linters_only else [command] if command is not None else runners_of(cwd)
-    return list(dict.fromkeys([*map(check_name, tests), *project_linters(cwd)]))
+    tests = [] if linters_only else [(command, "")] if command is not None else runners_of(cwd)
+    names = [check_name(test) + (f" in {own}" if own else "") for test, own in tests]
+    return list(dict.fromkeys([*names, *project_linters(cwd)]))
 
 
 def _typed(agent, command) -> bool:

@@ -875,7 +875,7 @@ class SessionTests:
         began = ended if began is _NOW else began
         ran = {f for f in outcome.files if f not in outcome.unrun}
         self.result = {"state": outcome.state, "files": sorted(ran) or list(outcome.files),
-                       "unrun": list(outcome.unrun)}
+                       "unrun": list(outcome.unrun), "missing": list(outcome.missing)}
         if outcome.state in ("passed", "failed", "unfinished"):
             failed = "\n\n".join(text for _members, _code, text in outcome.failed_runs)
             self.last_run = (outcome.state, failed or outcome.output or "", None)
@@ -886,8 +886,7 @@ class SessionTests:
             self.cut = TestRun("", {}, "", outcome.state, f"own {outcome.files}", self.cwd, set(outcome.files),
                                text=outcome.output or "")
         from .failure_report import failing_ids
-        whole = [sorted(ran)] if outcome.state == "passed" else []
-        runs = [(members, 0, "") for members in outcome.passed_runs or whole]
+        runs = [(members, 0, "") for members in outcome.passed_runs or [sorted(ran)] * (outcome.state == "passed")]
         runs += outcome.failed_runs if outcome.state == "failed" else []
         for members, code, text in runs:
             names = set(failing_ids(text)) if code else set()
@@ -1014,6 +1013,7 @@ class SessionRun:
     detail: str = ""
     failed_runs: list = field(default_factory=list)
     passed_runs: list = field(default_factory=list)
+    missing: list = field(default_factory=list)      # what a package needs and does not have
 
 
 def _group(files: list[str]) -> tuple[dict[str, list[str]], list[str]]:
@@ -1041,16 +1041,18 @@ def _runs(cwd: Path, files: list[str]) -> tuple[dict[tuple[str, str], list[str]]
     return runs, other
 
 
-def _not_installed(folder: Path) -> bool:
-    """Whether the package in *folder* names packages it needs and none are installed there
-    or in a folder above."""
+def _not_installed(folder: Path) -> str:
+    """A package the one in *folder* needs, the one its test script starts if it names one,
+    when none are installed there or in a folder above; else ""."""
     try:
         package = json.loads((folder / "package.json").read_text(encoding="utf-8"))
-        needs = package.get("dependencies") or package.get("devDependencies")
-    except (OSError, ValueError, AttributeError, RecursionError):
-        return False
-    return bool(needs) and not any((above / "node_modules").is_dir() or (above / ".pnp.cjs").is_file()
-                                   for above in (folder, *folder.parents))
+        needs = [*package.get("devDependencies", {}), *package.get("dependencies", {})]
+        script = str(package["scripts"]["test"]).split()
+    except (OSError, ValueError, AttributeError, LookupError, TypeError, RecursionError):
+        return ""
+    if any((above / "node_modules").is_dir() or (above / ".pnp.cjs").is_file() for above in (folder, *folder.parents)):
+        return ""
+    return next((name for name in needs if name in script), needs[0] if needs else "")
 
 
 def _command(cwd: Path, kind: str, files: list[str], top: Optional[Path] = None):
@@ -1072,8 +1074,8 @@ def _command(cwd: Path, kind: str, files: list[str], top: Optional[Path] = None)
         return shell._append_caller_args(cmd, args), None
     if not (cwd / "package.json").exists() or not shell._has_js_test_script(cwd):
         return None, "the project has no npm test script"
-    if top not in (None, cwd) and _not_installed(cwd):
-        return None, "the packages it needs are not installed"
+    if top not in (None, cwd) and (needed := _not_installed(cwd)):
+        return None, f"{needed} is not installed"
     from .testrunners import NotRunnable
     try:
         cmd = shell._js_test_command(cwd, "yarn" if "yarn" in map(shell._package_manager, (cwd, top or cwd)) else "npm")
@@ -1093,10 +1095,12 @@ def _takes_files(cwd: Path) -> bool:
     return bool(re.search(r"\b(?:jest|vitest|mocha|ava)\b|\bnode\s.*--test\b", _last_command_of(str(script))))
 
 
-def runners_of(cwd: Path) -> list:
-    """The command that runs each kind of test file found under *cwd*, and each package below."""
-    found = (_command(Path(cwd) / own, kind, [], Path(cwd))[0] for kind, own in _runs(Path(cwd), _test_files(Path(cwd)))[0])
-    return [command for command in found if command]
+def runners_of(cwd: Path) -> list[tuple[list[str], str]]:
+    """The command that runs each kind of test file found under *cwd*, and each package
+    below, with the folder it runs in ("" for *cwd*)."""
+    found = ((_command(Path(cwd) / own, kind, [], Path(cwd))[0], own.replace("\\", "/"))
+             for kind, own in _runs(Path(cwd), _test_files(Path(cwd)))[0])
+    return [(command, own) for command, own in found if command]
 
 
 def run_session_tests(cwd: Path, files: list[str],
@@ -1116,6 +1120,7 @@ def run_session_tests(cwd: Path, files: list[str],
         cmd, reason = _command(at, kind, [Path(rel).relative_to(own).as_posix() for rel in members], cwd)
         if cmd is None:
             outcome.unrun += members
+            outcome.missing += [_not_installed(at)] if own and _not_installed(at) else []
             outputs.append(f"not run ({kind}): {reason}")
             continue
         try:

@@ -112,9 +112,11 @@ def test_a_package_that_passes_now_is_red_no_more(tmp_path, monkeypatch):
 
 def test_the_question_about_the_checks_names_the_script_of_a_package(tmp_path):
     _put(tmp_path, "test_a.py", "web/b.test.js")
-    assert "npm test" not in folder_checks(tmp_path, None)
+    assert not any("npm" in name for name in folder_checks(tmp_path, None))
     _package(tmp_path / "web", "node --test")
-    assert "npm test" in folder_checks(tmp_path, None)
+    _package(tmp_path / "app/ui", "node --test")
+    _put(tmp_path, "app/ui/c.test.js")
+    assert {"npm test in web", "npm test in app/ui"} <= set(folder_checks(tmp_path, None))
 
 
 @pytest.mark.parametrize("needs, there, runs", [
@@ -127,8 +129,25 @@ def test_a_package_whose_packages_are_not_installed_is_not_red(tmp_path, started
     if there:
         (tmp_path / there).mkdir()
     run = run_session_tests(tmp_path, ["vendor/x/u.test.js"])
-    assert bool(started) is runs and ("the packages it needs are not installed" in run.output) is not runs
-    assert run.state != "failed"
+    assert bool(started) is runs and ("vitest is not installed" in run.output) is not runs
+    assert run.state != "failed" and run.missing == ([] if runs else ["vitest"])
+
+
+@pytest.mark.skipif(not (shutil.which("node") and shutil.which("npm")), reason="needs node and npm")
+def test_the_last_line_names_what_a_package_misses(tmp_path):
+    code = "exports.add = (a, b) => a {} b;\n"
+    for name, script, needs in (("a", "node --test", {}), ("b", "vitest run", {"other": "1", "vitest": "1"})):
+        _put(tmp_path, f"packages/{name}/calc.js")
+        (tmp_path / f"packages/{name}/package.json").write_text(
+            json.dumps({"scripts": {"test": script}, "devDependencies": needs}), encoding="utf-8")
+        (tmp_path / f"packages/{name}/calc.test.js").write_text(
+            "const { add } = require('./calc.js');\nrequire('node:test')('adds', () => require('node:assert').equal(add(1, 2), 3));\n",
+            encoding="utf-8")
+    both = [f"packages/{name}/calc.js" for name in "ab"]
+    agent, answer, _backend = _go(tmp_path, [*(_xml("read_file", path=p) for p in both),
+                                             *(_write(code.format("+"), p) for p in both), *["Done."] * 6],
+                                  "fix add in packages/a and packages/b", {"calc.py": _RIGHT})
+    assert agent.last_run_ok and "[not tested: vitest is not installed]" in answer
 
 
 # --------------------------------------------------------------------------- #

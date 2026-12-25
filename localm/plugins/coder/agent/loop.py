@@ -3703,6 +3703,7 @@ class _LoopMixin:
             return reason("unknown change")
         unclear = [reason(why, command[:60]) for command, why in tests.unclear.items()]
         return (self._verify_unproven or (unclear[-1] if unclear else self._tests_not_begun)
+                or (reason("missing", *gone) if last == "passed" and tests.unproven and (gone := (tests.result or {}).get("missing")) else "")
                 or (reason("unread") if last == "unknown" else "")
                 or (reason("changed", *later) if later else "")
                 or (reason("uncovered", *tests.uncovered) if tests.uncovered else "")
