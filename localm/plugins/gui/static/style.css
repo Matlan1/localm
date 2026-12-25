@@ -1004,6 +1004,7 @@ pre:hover .canvas-btn { opacity: 1; }
 .composer .send:disabled { background: var(--border); cursor: default; }
 .composer .send.stop { background: var(--red); }
 
+.chat-not-allowed { max-width: var(--thread-max); margin: 6px auto; font-size: 15px; }
 .pin-mismatch {
   max-width: var(--thread-max);
   margin: 6px auto 0;
