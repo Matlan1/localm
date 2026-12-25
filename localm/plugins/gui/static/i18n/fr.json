@@ -4076,6 +4076,7 @@
   "settings.perf.followsCard": "Garder la carte choisie",
   "settings.perf.followsNumber": "Garder le numéro",
   "settings.perf.followsHelp": "Vaut pour « GPU principal » et « Répartir sur plusieurs GPU ». Une carte peut recevoir un autre numéro quand vous en déplacez ou en remplacez une. LocaLM vous le dit quand cela arrive. Enregistré immédiatement.",
+  "settings.perf.followsHelp.short": "Ce qui reste si les cartes changent de numéro.",
   "settings.perf.mainGpuLabel": "GPU principal",
   "settings.perf.maxResidentHelp": "Vide = la mémoire graphique libre décide : un modèle ne s'ajoute que s'il tient à coup sûr. Pour n'en garder vraiment qu'un, saisissez 1 et réglez « Décharger d'autres modèles pour faire de la place » sur « Toujours ». Enregistré immédiatement.",
   "settings.perf.maxResidentHelp.short": "Maximum de modèles chargés à la fois ; vide = ce qui tient.",

@@ -438,3 +438,16 @@ test("the news about numbers is in the language of the page", async () => {
     }
   }
 });
+
+test("the page asks again while the numbers of the cards are compared", async () => {
+  const p = await page(quiet({ comparing: true, moved: [] }));
+  const waits = [];
+  p.w.setTimeout = (f, ms) => (f.name === "pollSetupCard" && waits.push(ms), 0);
+  await p.w.pollSetupCard();
+  assert.equal(waits.at(-1), 2000);
+  p.s = quiet({ comparing: false, moved: [] });
+  await new Promise((r) => setTimeout(r, 30));
+  waits.length = 0;
+  await p.w.pollSetupCard();
+  assert.deepEqual(waits, []);
+});

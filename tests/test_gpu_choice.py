@@ -173,6 +173,17 @@ def test_something_else_in_the_settings_stops_nothing(pc, written):
     assert gpu_choice.unseen() == []
 
 
+def test_whatever_goes_wrong_a_load_goes_on(pc, monkeypatch, caplog):
+    def broken():
+        raise TypeError("no such reading")
+    pc.save(main_gpu_index=1)
+    monkeypatch.setattr(discover, "_cards_by_number", broken)
+    with caplog.at_level("WARNING", "localm"):
+        gpu_choice._settled = None
+        assert load_lease.lease_keys() == (load_lease.ALL_DEVICES,)
+    assert "TypeError: no such reading" in caplog.text
+
+
 def test_two_processes_at_once_come_to_the_same(pc):
     pc.save(main_gpu_index=1)
     cfg, cards = config.load_config(), {0: B, 1: A}
@@ -188,12 +199,12 @@ def test_the_terminal_says_it_once_and_the_page_until_it_is_read(pc):
     gpu_choice._settled = None
     assert discover.gpu_choice_lines() == [
         f"Your graphics cards have other numbers now. LocaLM keeps using your {B}: it is GPU 0 now and was GPU 1. "
-        "To use another: localm config main_gpu_index <number>"]
+        "Main GPU and Split across GPUs choose the card."]
     assert discover.gpu_choice_lines() == [] and len(gpu_choice.unseen()) == 1
     pc.cards = {0: C, 1: A}
     gpu_choice._settled = None
     assert discover.gpu_choice_lines() == [f"Your graphics cards have other numbers now. GPU 0 is your {C} now and "
-                                 f"was your {B}. To use another: localm config main_gpu_index <number>"]
+                                 f"was your {B}. Main GPU and Split across GPUs choose the card."]
 
 
 def test_a_load_uses_the_number_the_card_has_now(pc):

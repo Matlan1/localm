@@ -83,8 +83,8 @@ def settle(cards_now: Callable[[], Optional[dict]], runtime: object) -> None:
                 for text in map(sentence, unseen(cfg)):
                     logger.info("%s", text)
             _settled = (_chosen(cfg), cfg.get("gpu_choice_follows"), runtime)
-    except (OSError, ValueError, config.ConfigUnreadable) as e:
-        logger.warning("the saved GPU numbers could not be compared with the cards: %s", e)
+    except Exception as e:      # never stops the load it runs before
+        logger.warning("the saved GPU numbers could not be compared with the cards: %s: %s", type(e).__name__, e)
 
 
 def sentence(news: dict) -> str:
@@ -92,7 +92,7 @@ def sentence(news: dict) -> str:
     said = (f"LocaLM keeps using your {news['card']}: it is GPU {news['number']} now and was GPU {news['before']}."
             if "before" in news else
             f"GPU {news['number']} is your {news['card']} now and was your {news['was']}.")
-    return f"Your graphics cards have other numbers now. {said} To use another: localm config main_gpu_index <number>"
+    return f"Your graphics cards have other numbers now. {said} Main GPU and Split across GPUs choose the card."
 
 
 def unseen(cfg: Optional[dict] = None) -> list:

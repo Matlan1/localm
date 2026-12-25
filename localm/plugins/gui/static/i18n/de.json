@@ -3849,6 +3849,7 @@
   "settings.perf.followsCard": "Bei der gewählten Karte bleiben",
   "settings.perf.followsNumber": "Bei der Nummer bleiben",
   "settings.perf.followsHelp": "Gilt für „Haupt-Grafikkarte“ und „Auf mehrere Grafikkarten aufteilen“. Karten können andere Nummern bekommen, wenn Sie eine umstecken oder austauschen. LocaLM sagt Ihnen, wenn das passiert ist. Wird sofort gespeichert.",
+  "settings.perf.followsHelp.short": "Was bleibt, wenn Karten andere Nummern bekommen.",
   "settings.perf.mainGpuLabel": "Haupt-Grafikkarte",
   "settings.perf.maxResidentHelp": "Leer = der freie Grafikspeicher entscheidet: Ein Modell kommt nur dazu, wenn es sicher passt. Soll wirklich nur eines geladen sein, tragen Sie 1 ein und stellen Sie „Andere Modelle entladen, um Platz zu schaffen“ auf „Immer“. Wird sofort gespeichert.",
   "settings.perf.maxResidentHelp.short": "So viele Modelle bleiben höchstens geladen; leer = was passt.",

@@ -91,7 +91,8 @@ def after_start(app: FastAPI) -> None:
 
 def register(app: FastAPI, ctx) -> None:
     jobs, lock = ctx.jobs, threading.Lock()
-    state: dict = {"look": None, "looking": False, "job": None, "later": False, "of": None}
+    state: dict = {"look": None, "looking": False, "job": None, "later": False, "of": None,
+                   "comparing": False}
     app.state.card_setup = state
 
     def going():
@@ -101,7 +102,6 @@ def register(app: FastAPI, ctx) -> None:
 
     def look() -> None:
         try:
-            discover.settle_gpu_choice()
             state["look"] = _state()
             card_setup.hold()
         except (OSError, ValueError, subprocess.SubprocessError):
@@ -109,6 +109,12 @@ def register(app: FastAPI, ctx) -> None:
             logger.warning("could not tell what the graphics card needs", exc_info=True)
         finally:
             state["looking"] = False
+
+    def compare() -> None:
+        try:
+            discover.settle_gpu_choice()
+        finally:
+            state["comparing"] = False
 
     def look_soon() -> None:
         """Look in a thread when nobody did yet, or a setup has ended or the runtime or its
@@ -125,23 +131,26 @@ def register(app: FastAPI, ctx) -> None:
                     card_setup.note_end(*(("exchange", "comfyui") if job.kind == "comfy-update"
                                           else ("prepare", at or "runtime")), _log(job))
             if state["look"] is None and not state["looking"]:
-                state.update(looking=True, of=now)
+                state.update(looking=True, comparing=True, of=now)
                 threading.Thread(target=look, daemon=True, name="card-look").start()
+                threading.Thread(target=compare, daemon=True, name="card-numbers").start()
 
     @app.get("/api/setup-card", dependencies=[Depends(hs.require_scope(scopes.MODELS_READ))])
     async def setup_card_state(request: Request):
-        """``{owner, judged, card, later, needed, running, ready, exchanging, ends, last, moved}``.
+        """``{owner, judged, card, later, needed, running, ready, exchanging, ends, last, moved,
+        comparing}``. While ``comparing``, ``moved`` may still get news.
         ``judged`` is False until the cards and parts were looked at, in the background;
         ``ends`` (what a restart would end) is the owner's only."""
         def answer() -> dict:
             look_soon()
-            seen, job = state["look"] or {}, going()
+            comparing, found, job = state["comparing"], state["look"], going()
+            seen = found or {}
             progress = (job._last_progress or {}) if job else {}
             show, last = hs.path_formatter(request), card_setup.read().get("last")
             if last and last.get("detail"):
                 last = {**last, "detail": show(last["detail"])}
             needed, owner = seen.get("needed"), hs.caller_is_operator(request)
-            return {"owner": owner, "judged": state["look"] is not None,
+            return {"owner": owner, "judged": found is not None, "comparing": comparing,
                     "card": seen.get("card"), "later": state["later"] or seen.get("later", False), "needed": needed,
                     "driver": seen.get("driver", ""), "moved": gpu_choice.unseen() if owner else [],
                     "running": {**{k: progress.get(k) for k in ("part", "number", "of")},

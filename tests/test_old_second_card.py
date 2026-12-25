@@ -978,6 +978,7 @@ _MAY_READ_SAVED = {
     "vram.py": "ComfyUI and the picture engine",
     "cli/models.py": "shows the settings",
     "plugins/gui/routes/models/inventory.py": "shows the settings",
+    "gpu_choice.py": "keeps the saved choice itself up to the cards, an old one too",
     "discover.py::_device_choice_configured": "PyTorch and ComfyUI",
     "discover.py::resolve_preferred_device": "ComfyUI",
     "discover.py::listed_gpu_order": "PyTorch, and the wording of a warning",

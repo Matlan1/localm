@@ -43,7 +43,7 @@ export async function pollSetupCard() {
     }
     _sayDone();
   }
-  if (_setup && (_setup.running || !_setup.judged || _setup.exchanging) && !document.hidden
+  if (_setup && (_setup.running || !_setup.judged || _setup.exchanging || _setup.comparing) && !document.hidden
       && !window.__localmLocked) _timer = setTimeout(pollSetupCard, POLL_MS);
 }
 

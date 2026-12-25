@@ -3997,6 +3997,7 @@ export const I18N_EN = {
   "settings.perf.followsCard": "Keep the chosen card",
   "settings.perf.followsNumber": "Keep the number",
   "settings.perf.followsHelp": "For Main GPU and Split across GPUs. Cards can get other numbers when you move or replace one. LocaLM tells you when that happens. Saves immediately.",
+  "settings.perf.followsHelp.short": "What stays when your cards get other numbers.",
   "settings.perf.splitLabel": "Split across GPUs",
   "settings.perf.splitHelp":
     "Check one GPU to load a model on that GPU only, or 2 or more to spread a model too large for one card over them (overrides Main GPU); leave all unchecked for automatic placement. The checked cards are filled in the order you check them: the first one gets the first layers. Each card's share follows its free VRAM at load time, unless pinned below. Saves immediately; applies on the next model load.",
