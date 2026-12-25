@@ -17,7 +17,7 @@ const ALL = { owner: true, settings: true, models: true, plugins: true };
 const NONE = { owner: false, settings: false, models: false, plugins: false };
 const COMMAND = /localm (?:[a-z]+-)?(?:setup|pull|add|config|plugin|rerank|list|set|llama|embeddings)\b|pip install|(?:^|\s)--[a-z]/;
 const SAMPLE = { version: "0.3.8", backend: "cuda", tag: "latest", plugin: "voice", spec: "owner/repo:file.gguf", name: "my model",
-  type: "embedding", any: "x", count: "12", key: "net_mode", rest: "Send the clip as WAV" };
+  type: "embedding", any: "x", count: "12", files: "a.dll, b.dll", key: "net_mode", rest: "Send the clip as WAV" };
 
 async function page(lang = "en", may = ALL, network_bind = false, load = loadApp) {
   const { window } = load();
@@ -409,6 +409,22 @@ test("a toast, a line under a card, a live log and a sentence with a gap all say
   const lines = [];
   await p.streamJob("j", (l) => lines.push(l));
   assert.deepEqual(lines, [said]);
+});
+
+test("a damaged engine for pictures is told in the language of the page", async () => {
+  const { __p: p } = await page("de");
+  const files = "ggml-vulkan.dll, stable-diffusion.dll";
+  const what = `The native image and video runtime is damaged (missing or incomplete: ${files})`;
+  assert.equal(p.pageText(`${what}; localm downloads it again.`),
+    `Die Engine für Bilder und Videos ist beschädigt. Es fehlen oder sind unvollständig: ${files}. LocaLM lädt sie noch einmal herunter.`);
+  assert.equal(p.pageText(`The native image runtime is not available: ${what} and in use, so localm cannot replace it now. Start this job again when the other one has ended.`),
+    `${LANGS.de["said.engineMissing"].slice(0, -1)}: ${LANGS.de["said.engineBusy"]}`);
+  assert.equal(p.pageText(`The native video runtime is not available: The native image and video runtime is damaged again (missing or incomplete: ${files}), `
+    + "although localm had downloaded it again. A virus scanner may have removed the files. After a restart localm tries once more."),
+  `${LANGS.de["said.engineMissing"].slice(0, -1)}: ${LANGS.de["said.engineGone"].replace("{files}", files)}`);
+  assert.ok(p.pageText(`The native image and video runtime is damaged again (missing or incomplete: ${files}), although localm had downloaded it again. `
+    + "A virus scanner may have removed the files. After a restart localm tries once more. Until then localm uses the installed cpu runtime.")
+    .startsWith(LANGS.de["said.engineGone"].replace("{files}", files)));
 });
 
 test("what the model wrote and what a person typed keep their commands", async () => {
