@@ -160,16 +160,28 @@ def test_the_model_switch_asks_for_the_room_the_small_batch_needs(tmp_path, monk
     assert b.gpu_offload_needs() == (small, small)
 
 
-@pytest.mark.parametrize("free, compute", [(12000, 2300), (11000, 600), (9000, 2300)])
+@pytest.mark.parametrize("measure", [True, False])
+@pytest.mark.parametrize("free, compute", [(12000, 2300), (11000, 600), (9000, 600)])
 def test_the_page_shows_the_figure_of_the_batch_the_load_takes(tmp_path, monkeypatch, runtime,
-                                                               free, compute):
+                                                               free, compute, measure):
     b = _backend(tmp_path, monkeypatch)
     monkeypatch.setattr("localm.inference.engine.create_backend", lambda path, **k: b)
     monkeypatch.setattr("localm.config.load_config", lambda: {"n_ctx": 4096})
 
-    got = _measured.estimate_for_file(b.model_path, 4096, 99, 0, measure=True, free=free * MIB)
+    got = _measured.estimate_for_file(b.model_path, 4096, 99, 0, measure=measure,
+                                      free=free * MIB)
 
     assert got["overhead"] == compute * MIB + b._measured_extra_bytes(compute * MIB)
+
+
+def test_a_kept_figure_of_the_other_batch_is_not_shown(tmp_path, monkeypatch, runtime):
+    runtime.fails = (512,)
+    b = _backend(tmp_path, monkeypatch)
+    monkeypatch.setattr("localm.inference.engine.create_backend", lambda path, **k: b)
+    monkeypatch.setattr("localm.config.load_config", lambda: {"n_ctx": 4096})
+
+    assert _measured.estimate_for_file(b.model_path, 4096, 99, 0, measure=False,
+                                       free=11000 * MIB) is None
 
 
 def test_the_figure_of_a_running_load_uses_its_own_batch(tmp_path, monkeypatch, runtime):

@@ -244,7 +244,8 @@ def estimate_for_file(path: str, n_ctx: int, n_gpu_layers: int, n_cpu_moe: int, 
     carries ``moe_cpu_layers`` and, when room beyond the window is kept,
     ``room_ctx``. An *n_ctx* other than the configured one counts as a window
     the user set. *n_ubatch* is the micro batch of a running load (0: as large
-    as n_batch); with *measure* a load of every layer is read with its own."""
+    as n_batch); a planned load of every layer that does not fit *free* with a
+    large one is given with the small one."""
     from localm.config import load_config
     from localm.inference.engine import create_backend
     layers = 99 if n_gpu_layers is None or n_gpu_layers < 0 else min(int(n_gpu_layers), 99)
@@ -260,10 +261,14 @@ def estimate_for_file(path: str, n_ctx: int, n_gpu_layers: int, n_cpu_moe: int, 
             planned["moe_cpu_layers"] = budget.moe_cpu_layers
             if backend.context_room_tokens_kept:
                 planned["room_ctx"] = backend.context_room_tokens_kept
-    elif measure and free is not None and layers >= 99 and backend._may_shrink_ubatch():
-        budget = backend._auto_gpu_layers_budget(reading=(int(free), total))
-        if budget is not None and budget.layers >= layers:
-            n_ubatch = budget.n_ubatch
+    elif (not n_ubatch and free is not None and layers >= 99
+          and backend._may_shrink_ubatch()):
+        whole = backend._measure_params(layers, int(n_cpu_moe), int(n_ctx))
+        large = (None if whole is None else read(whole, int(n_ctx))[0] if measure
+                 else cached(whole, int(n_ctx)))
+        if (large is not None
+                and large.device + backend._measured_extra_bytes(large.compute) > free):
+            n_ubatch = backend._SMALL_UBATCH
     params = backend._measure_params(layers, int(n_cpu_moe), int(n_ctx), n_ubatch)
     if params is None:
         return None
