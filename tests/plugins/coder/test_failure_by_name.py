@@ -71,7 +71,7 @@ def test_a_change_after_the_test_passed_alone_opens_the_failure_again(rust):
 def test_the_test_that_failed_again_is_open_again(rust):
     rust.run(_cargo("tests::adds ok"), command="cargo test adds")
     rust.run(_cargo("tests::adds FAILED"), code=101, command="cargo test adds")
-    assert rust.tests.open_reds()
+    assert [red.command() for red in rust.tests.open_reds()] == ["cargo test", "cargo test adds"]
 
 
 @pytest.mark.parametrize("command, output", [
