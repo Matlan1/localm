@@ -41,6 +41,7 @@ from .. import run_baseline as _run_baseline
 from ..hooks import Objections
 from ..session_tests import is_code
 from ..left_behind import MAY, NAMES, LeftBehind
+from .. import textfile
 from ..left_open import Place, Source, in_short, open_places, question
 from ..run_end import FINISHED, Facts, RunEnd, Said, broken_answer, changed_after_failing, decide, no_run_order, order_after, reason
 from ..run_end import Order
@@ -582,7 +583,7 @@ def unfounded_code(text: str, cwd, read_target=None) -> list[tuple[str, list[str
         if path not in contents:
             try:
                 ok = path.is_file() and path.stat().st_size <= _UNFOUNDED_MAX_BYTES
-                contents[path] = (path.read_text(encoding="utf-8", errors="replace")
+                contents[path] = (textfile.read_text(path)
                                   if ok else None)
             except OSError:
                 contents[path] = None
@@ -2419,7 +2420,7 @@ class _LoopMixin:
             target = self._unasked_read_target(path) if path else None
             if target is None or not target.is_file():
                 return ""
-            body = target.read_text(encoding="utf-8", errors="replace")
+            body = textfile.read_text(target)
         except (OSError, ValueError) as e:
             from localm.debuglog import logger
             logger.debug("coder: the size of a cut call's file was not read: %r", e)
@@ -4988,8 +4989,7 @@ class _LoopMixin:
         if target is None:
             return ""
         try:
-            lines = target.read_text(encoding="utf-8",
-                                                errors="replace").split("\n")
+            lines = textfile.read_text(target).split("\n")
         except OSError:
             return ""
         for number, line in enumerate(lines, 1):

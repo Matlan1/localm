@@ -23,6 +23,7 @@ from typing import Callable, Iterable, NamedTuple, Optional
 from . import languages
 from .shown_tests import Shown, shown_tests
 from .testrunners import TEST_IDLE_TIMEOUT_S
+from . import textfile
 
 # The code whose covering tests are looked up: ending -> test family.
 _CODE_SUFFIXES = {ending: lang.test_family for lang in languages.ALL if lang.test_files for ending in lang.used_in("reminded")}
@@ -265,7 +266,7 @@ _ALWAYS_TRUE = re.compile(r"(?:assert[ (]*(?:[Tt]rue|1)|(?:self\.|Assert\.|Asser
 
 def _read(held: bytes) -> str:
     """The text of a file that holds *held*."""
-    return held.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")
+    return textfile.line_feeds(textfile.decode(held))
 
 
 def _is_test(rel: str) -> bool:
@@ -323,7 +324,7 @@ def test_file_kind(path: str, cwd: Optional[Path] = None) -> Optional[str]:
     kind, lang = languages.test_family(path), languages.of_file(path)
     if not kind and cwd is not None and lang and lang.test_inside:
         with contextlib.suppress(OSError):   # a file that is gone holds no tests
-            text = (cwd / path).read_text(encoding="utf-8", errors="replace")
+            text = textfile.read_text(cwd / path)
             kind = lang.test_family if re.search(lang.test_inside, text, re.MULTILINE) else ""
     return kind or None
 

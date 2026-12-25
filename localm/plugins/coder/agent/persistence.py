@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any, Optional
 import localm.plugins.coder.agent as _agent
 from localm.debuglog import logger
 from localm.storekit import atomic_write, replace_file
+from .. import textfile
 from ..indexer import ProjectMap
 from ..audit import SessionMode
 from ..backends.record import ProviderRecord
@@ -182,13 +183,13 @@ class _PersistenceMixin:
                 abs_path = self.cwd / entry["path"]
                 if entry["exists"]:
                     size = abs_path.stat().st_size
-                    new_text = (abs_path.read_bytes().decode("utf-8", errors="replace")
+                    new_text = (textfile.decode(abs_path.read_bytes())
                                 if size <= self._STATS_MAX_BYTES else None)
                 else:
                     new_text = ""
                 if new_text is not None and (
                         original is None or len(original) <= self._STATS_MAX_BYTES):
-                    old_text = (original.decode("utf-8", errors="replace")
+                    old_text = (textfile.decode(original)
                                 if original is not None else "")
                     added = removed = 0
                     matcher = difflib.SequenceMatcher(
@@ -221,11 +222,11 @@ class _PersistenceMixin:
             if entry is None:
                 continue
             original = entry["original"]
-            old_text = (original.decode("utf-8", errors="replace")
+            old_text = (textfile.decode(original)
                         if original is not None else "")
             abs_path = (self.cwd / key)
             try:
-                new_text = (abs_path.read_bytes().decode("utf-8", errors="replace")
+                new_text = (textfile.decode(abs_path.read_bytes())
                             if abs_path.is_file() else "")
             except Exception:
                 new_text = ""
@@ -493,7 +494,7 @@ class _PersistenceMixin:
             fp = self.cwd / p
             try:
                 if fp.is_file():
-                    text = fp.read_text(encoding="utf-8", errors="replace")[:4000]
+                    text = textfile.read_text(fp)[:4000]
                     body = "".join("+" + ln + "\n" for ln in text.splitlines())
                     parts.append(f"--- /dev/null\n+++ b/{p}\n{body}")
             except Exception:
@@ -946,7 +947,7 @@ class _PersistenceMixin:
                 return f"deleted {path} (file was new)", True
             path.parent.mkdir(parents=True, exist_ok=True)
             note = replace_file(path, old)
-            lines = len(old.decode("utf-8", errors="replace").splitlines())
+            lines = len(textfile.decode(old).splitlines())
             return (f"restored {path} ({lines} lines)" + (f" [not atomic] {note}" if note else ""),
                     True)
         except Exception as e:
