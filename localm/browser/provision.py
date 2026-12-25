@@ -238,6 +238,20 @@ def _stream_install(cmd: list, *, on_progress: ProgressCb, timeout: int,
     return proc.returncode, lines
 
 
+_INSTALL = ("playwright", "install", "chromium")
+
+
+def _keeping_others() -> dict:
+    """The environment in which playwright's installer removes no other build."""
+    return {**os.environ, "PLAYWRIGHT_SKIP_BROWSER_GC": "1"}
+
+
+def _remove_unused(python: str, kill: Callable[[subprocess.Popen], None]) -> None:
+    """Let the playwright of *python*, whose browser is there, remove the builds that no
+    playwright on this machine drives any more."""
+    _stream_install(selfcmd.module_argv(*_INSTALL, python=python), on_progress=None, timeout=60, kill=kill)
+
+
 def install_chromium(*, force: bool = False,
                      on_progress: ProgressCb = None,
                      should_cancel: Optional[Callable[[], bool]] = None,
@@ -262,6 +276,7 @@ def install_chromium(*, force: bool = False,
     raw Node stack trace for what is, from here, a policy refusal.
 
     The installer is killed, with *kill*, once *should_cancel* returns True.
+    Builds no playwright drives any more are removed once the new one is there.
 
     *force* is passed through as playwright's own ``--force``. NOTE this
     makes playwright remove the existing build BEFORE it redownloads, so a
@@ -294,13 +309,13 @@ def install_chromium(*, force: bool = False,
             ok=False,
             message=net_off_download_refusal("the browser was not downloaded"))
 
-    cmd = selfcmd.module_argv("playwright", "install", "chromium")
+    cmd = selfcmd.module_argv(*_INSTALL)
     if force:
         cmd.append("--force")
     try:
         returncode, lines = _stream_install(
             cmd, on_progress=on_progress, timeout=_INSTALL_TIMEOUT_S,
-            should_cancel=should_cancel, kill=kill)
+            should_cancel=should_cancel, kill=kill, env=_keeping_others())
     except OSError as e:
         return ProvisionResult(
             ok=False, message=f"Could not start the playwright installer: {e}")
@@ -326,43 +341,55 @@ def install_chromium(*, force: bool = False,
         return ProvisionResult(
             ok=False, message=f"Could not install Chromium: {reason}.{warning}{detail}")
 
+    if not force:
+        _remove_unused("", kill)
     return ProvisionResult(
         ok=True, message=f"Chromium installed at {chromium_executable_path()}.")
+
+def _failure(code: Optional[int], lines: list) -> str:
+    """Why the installer that printed *lines* and ended with *code* fetched nothing."""
+    causes = [found.group(1) for line in lines if (found := re.match(r"\s*\w*Error: (.+)", line))
+              and not found.group(1).startswith(("Failed to download", "Download failure"))]
+    if code is None or not causes:
+        return lines[-1] if code is None and lines else f"the installer ended with code {code}"
+    return causes[-1]
+
 
 def bring_along(installed_python: str, *, time_left: float, say: Callable[[str], None],
                 kill: Callable[[subprocess.Popen], None] = subprocess.Popen.kill) -> str:
     """For an update, run by the new version's interpreter: when the browser that the
     playwright of *installed_python* drives is there, fetch the one this interpreter's
     playwright drives, beside it, in at most *time_left* seconds (*kill* ends an installer that
-    takes longer). The installed one stays;
-    builds older than it are removed first, as playwright's installer does. Returns why
-    the new one is not there, "" when it is or none is wanted."""
+    takes longer). The installed one stays. Returns why the new one is not there, "" when it
+    is or none is wanted."""
     installed = launch_build_locations(installed_python)
     if not installed or not _all_finished(installed):
         return ""
+    if os.environ.get("PLAYWRIGHT_BROWSERS_PATH") == "0":
+        return "PLAYWRIGHT_BROWSERS_PATH=0 keeps it inside the packages, which the update replaces"
     wanted = launch_build_locations()
-    if not wanted or _all_finished(wanted):
+    if wanted is None:
+        return "the new version could not name the browser it needs"
+    if _all_finished(wanted):
         return ""
     if not download_allowed():
         return "network access is off"
-    from localm.install_manifest import _tree_size, human_size
-    size = sum(_tree_size(folder)[0] for folder in installed.values())
-    install = ("playwright", "install", "chromium")
     if time_left < 120:
         return "the update had no time left for the download"
+    from localm.install_manifest import _tree_size, human_size
+    size = sum(_tree_size(folder)[0] for folder in installed.values())
     try:
-        _stream_install(selfcmd.module_argv(*install, python=installed_python), on_progress=None, timeout=60,
-                        kill=kill)
         free = shutil.disk_usage(next(iter(installed.values())).parent).free
         if free < size * 1.5:
             return f"it needs about {human_size(int(size * 1.5))} and {human_size(free)} are free"
         say(f"Fetching the browser that belongs to the new version (about {human_size(size)} on the disk)...")
-        code, lines = _stream_install(selfcmd.module_argv(*install), timeout=int(min(time_left - 60, _INSTALL_TIMEOUT_S)),
+        code, lines = _stream_install(selfcmd.module_argv(*_INSTALL), timeout=int(min(time_left - 60, _INSTALL_TIMEOUT_S)),
                                       on_progress=lambda line: say(line) if line.strip() else None, kill=kill,
-                                      env={**os.environ, "PLAYWRIGHT_SKIP_BROWSER_GC": "1"})
+                                      env=_keeping_others())
+        if code == 0 and _all_finished(wanted):
+            _remove_unused(installed_python, kill)
+            return ""
     except OSError as e:
         return str(e)
-    if code == 0 and _all_finished(wanted):
-        return ""
     logger.warning("the browser for the new version was not fetched: %s", "\n".join(lines[-15:]))
-    return next((line.strip() for line in reversed(lines) if line.strip()), f"the installer ended with {code}")
+    return _failure(code, lines)
