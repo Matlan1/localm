@@ -881,7 +881,7 @@ class EngineCache:
             # no event loop for the probe to stall.
             v_info, probe_status = vram_capacity(
                 return_status=True, deadline=discover._GPU_PROBE_CLI_DEADLINE,
-                wait_for_inflight=True)
+                wait_for_inflight=True, llama=self._is_gguf(name))
             probe_ok = probe_status == discover.GPU_PROBE_OK
             shortfall = []
             if probe_ok and self._is_gguf(name):
