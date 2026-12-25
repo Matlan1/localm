@@ -1221,6 +1221,12 @@ def norm_rag_roots(roots) -> list:
     return out
 
 
+def can_chat(scope_list) -> bool:
+    """Whether a key holding *scope_list* may chat."""
+    from localm import scopes as S
+    return S.grants(set(scope_list or ()), S.CHAT)
+
+
 def list_keys() -> list:
     """Public metadata for every named key (never the hash); ``own_provider_keys``
     is the providers it saved a key for, or None when that file is unreadable."""
@@ -1228,7 +1234,8 @@ def list_keys() -> list:
     saved, read_ok = model_source_credentials.own_credential_names()
     return [
         {"id": r.get("id"), "name": r.get("name", ""),
-         "scopes": r.get("scopes", []), "created": r.get("created"),
+         "scopes": r.get("scopes", []), "can_chat": can_chat(r.get("scopes", [])),
+         "created": r.get("created"),
          "expires": r.get("expires"), "last_used": r.get("last_used"),
          "fs_access": norm_fs_access(r.get("fs_access", "none")),
          "rag_roots": norm_rag_roots(r.get("rag_roots", [])),
@@ -1317,9 +1324,54 @@ def create_key(name: str, scope_list, *, allow_privileged: bool = False,
         _save_keystore(records)
     _record_event("key_minted", principal=record["id"])
     return {"id": record["id"], "name": record["name"],
-            "scopes": record["scopes"], "expires": record["expires"],
+            "scopes": record["scopes"], "can_chat": can_chat(record["scopes"]),
+            "expires": record["expires"],
             "fs_access": record["fs_access"], "rag_roots": record["rag_roots"],
             "owner_provider_keys": record["owner_provider_keys"], "key": key}
+
+
+def set_key_chat(key_id: str, allowed: bool,
+                 problems: Optional[list] = None) -> Optional[dict]:
+    """Give the named key *key_id* the scope ``chat``, or take it away; nothing else
+    in its record changes. Returns ``{"id", "scopes", "can_chat"}``, or None when
+    there is no such key.
+
+    Counts for the key and for the browsers signed in with it from their next
+    request on; a reply that is being written is finished. The copy of the scopes
+    in the session store is corrected as well; when that fails, a sentence for the
+    caller is appended to *problems*.
+
+    The caller checks that the owner or an admin key asks. Raises ValueError when
+    *allowed* is False for a key that may chat through its scope ``admin``, and
+    ConfigUnreadable when the keystore cannot be read; nothing is written then."""
+    from localm import scopes as S
+    from localm import sessions
+    from localm.config import ensure_dirs
+    from localm.storekit import store_lock
+    ensure_dirs()
+    with _KEYSTORE_LOCK, store_lock(keystore_file()):
+        records = _load_keystore_for_write()
+        target = next((r for r in records if r.get("id") == key_id), None)
+        if target is None:
+            return None
+        held = set(target.get("scopes", []))
+        wanted = held | {S.CHAT} if allowed else held - {S.CHAT}
+        if can_chat(wanted) != allowed:
+            raise ValueError("This key has the scope admin, which allows everything, "
+                             "chatting included. Remove the key instead.")
+        if wanted != held:
+            target["scopes"] = S.normalize(wanted)
+            _save_keystore(records)
+    if wanted != held:
+        _record_event("key_changed", principal=key_id)
+    if sessions.set_scopes_by_key_hash(target.get("hash"), wanted) is None:
+        logger.warning("key %s was changed, but the copies of its scopes in the "
+                       "session store were not", key_id)
+        if problems is not None:
+            problems.append("The change counts now, but a note of it for browsers that are "
+                            "signed in with this key could not be saved. It only matters if "
+                            "you go back to an older version of LocaLM.")
+    return {"id": key_id, "scopes": S.normalize(wanted), "can_chat": allowed}
 
 
 def is_owner_identity(key_hash: Optional[str]) -> bool:

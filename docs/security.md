@@ -139,6 +139,9 @@ owner can grant them, and in the terminal `localm key create` needs `--allow-pri
 | `keys:admin` (owner) | Create and revoke keys |
 | `admin` (owner) | Everything, like the owner key |
 
+You can let an existing key chat, or stop it, with `localm key chat ID on` or `off`. The phone or browser that uses it stays
+signed in. For any other change, make a new key.
+
 A third-party plugin adds a scope with its own name. Embeddings and reranking work with any valid key.
 
 There is no sandbox. `coder:full`, `plugins:admin` and `admin` let the holder run programs as you, so give them only to people you

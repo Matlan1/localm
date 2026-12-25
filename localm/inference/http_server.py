@@ -5604,7 +5604,10 @@ def _valid_session(token):
     rather than each calling ``sessions.lookup()`` and re-deciding: a bare lookup
     returns a record that this function would REJECT (a key's session whose key has
     since been revoked or expired), so a second reader written against ``lookup``
-    would honour a session that auth already refuses everywhere else."""
+    would honour a session that auth already refuses everywhere else.
+
+    The ``scopes`` of a named key's session are the ones the key holds now, not the
+    ones recorded at sign-in."""
     if not token:
         return None
     from localm import sessions
@@ -5616,9 +5619,11 @@ def _valid_session(token):
         # owning key against the live keystore every request, so revoking or
         # expiring it cuts the session off (parity with the bearer path's
         # per-request verify()).
-        from localm.auth import key_hash_live
-        if not key_hash_live(rec.get("key_hash")):
+        from localm.auth import scopes_for_key_hash
+        held = scopes_for_key_hash(rec.get("key_hash"))
+        if held is None:
             return None
+        rec = {**rec, "scopes": sorted(held)}
     return rec
 
 
