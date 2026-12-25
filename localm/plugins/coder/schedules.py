@@ -475,7 +475,7 @@ class Schedules:
         if schedule_rights.plain(self._request) and programs is not False:
             if schedule_rights.only_files(task):
                 self._judged.add(key)
-                self.asked["programs"] = False
+                self.asked = {**(self.asked or {}), "programs": False}
                 return False, "files"
             ask = "words"
         elif programs is False and schedule_rights.starts(task):
@@ -483,7 +483,7 @@ class Schedules:
         if not ask or "asked" in self._judged:
             return programs, ""
         self._judged.add("asked")
-        self.asked["programs"] = None
+        self.asked = {**(self.asked or {}), "programs": None}
         return None, ask
 
     def _check(self, job, jobs: list):

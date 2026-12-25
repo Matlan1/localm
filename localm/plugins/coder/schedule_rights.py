@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import re
 
+from .mcp_launch import _BATCH, _SCRIPTS
+
 _LONGEST = 4000
 # Every word a task may have that is work on files alone, in the page's four languages.
 _FILE_WORDS = frozenset((
@@ -51,11 +53,12 @@ _MAY_START = re.compile(
     r"|ejecut|corre\b|correr|inici|lanz|arranc|prueb|guion|comando|descarg|sitio|página|respald|seguridad|env[ií]|recuerd|recordat"
     r"|mid[ea]|disco|ordenador)")
 _OTHER_LETTERS = re.compile(r"[^\W\d_a-zA-ZÀ-ɏ]")
+_SCRIPT_ENDING = "|".join(re.escape(ending) for ending in sorted({*_BATCH, *_SCRIPTS, ".exe"}))
 # A sentence, or a part after "and", that orders to start something.
 _STARTS = re.compile(
     r"(?i)(?:^|[.;:!?\n][ \t]*|\b(?:and|then|und|dann|et|puis|y|luego) )(?:please |then |bitte )?(?:"
     r"(?:run|execute|start|launch|starte|führe?|lancer?|exécuter?|démarrer?|ejecuta\w*|corre|lanza|inicia)\b[^.;:,\n]{0,40}?"
-    r"(?<![\w.])(?:tests?|suite|scripts?|build|programs?|linter|skripte?|programme?|commandes?|pruebas?|comandos?|programas?|\S+\.(?:sh|bat|cmd|ps1|py|js|exe))\b"
+    rf"(?<![\w.])(?:tests?|suite|scripts?|build|programs?|linter|skripte?|programme?|commandes?|pruebas?|comandos?|programas?|\S+(?:{_SCRIPT_ENDING}))\b"
     r"|(?:[^\W\d_]+ ){0,3}(?:tests?|skripte?|programme?) (?:ausführen|starten|laufen lassen)\b)")
 
 
