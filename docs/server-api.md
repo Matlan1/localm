@@ -1521,8 +1521,8 @@ Scope: `rag`. These routes exist while the plugin is active. [Knowledge](rag.md)
 | `POST /collections/{name}/upload` | Adds files you send. Runs as a job. |
 | `POST /collections/{name}/query` | Searches it |
 | `POST /collections/{name}/remove-doc` | Removes one document: `{"path"}` |
-| `GET /collections/{name}/gone` | What is no longer on this computer: `folders` (each with its `docs`), `docs`, and `unsure`, the folders that did not answer |
-| `POST /collections/{name}/remove-gone` | Removes the named `docs` and `folders`, each only when it is still gone. Answers `removed` and `kept`. |
+| `GET /collections/{name}/gone` | What is no longer on this computer: `folders` (each with its `docs`), `docs`, `drives`, the drives of these paths that are not there, and `unsure`, the folders that did not answer |
+| `POST /collections/{name}/remove-gone` | Removes the named `docs` and `folders`, each only when it is still gone. Answers `removed` and `kept`; 409 while another run works on the collection. |
 | `POST /collections/{name}/reembed` | Makes the vectors new with the current embedding model. Runs as a job. |
 | `POST /collections/{name}/repair` | Reads the documents again: `embed`, `confirm`. Runs as a job. Uploaded files cannot be read again. |
 | `POST /collections/{name}/look` | Looks for files that were left out. Owner. Runs as a job. |

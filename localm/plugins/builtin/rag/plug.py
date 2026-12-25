@@ -2053,12 +2053,13 @@ _DOCS_LOOK_S = 10.0
 @_router.get("/api/rag/collections/{name}/gone")
 async def rag_gone(name: str, request: Request):
     """What the collection holds that is no longer on disk: ``folders`` (``{"folder", "docs"}``),
-    ``docs`` (flagged by a re-sync and gone now) and ``unsure``, the folders that did not answer."""
+    ``docs`` (flagged by a re-sync and gone now), ``drives``, the roots of these paths that are not
+    there themselves, and ``unsure``, the folders that did not answer. Only the owner gets the
+    folders without documents and those that did not answer."""
     from localm.inference._threadpool_timeout import ThreadCallTimeout, run_in_threadpool_bounded
     from localm.rag.store import is_gone
     coll = await _get_collection_off_loop(name)
     _require_rag_confinement(name, request)
-    loop = asyncio.get_running_loop()
 
     async def look(folder: str) -> Optional[bool]:
         try:
@@ -2068,13 +2069,27 @@ async def rag_gone(name: str, request: Request):
 
     roots = coll.roots()
     states = dict(zip(roots, await asyncio.gather(*map(look, roots)), strict=True))
-    folders, unsure, flagged = await loop.run_in_executor(get_plugin_executor(), coll.gone_folders, states)
-    docs: list = []
+    folders, unsure, flagged = await asyncio.get_running_loop().run_in_executor(
+        get_plugin_executor(), coll.gone_folders, states)
+    import localm.inference.http_server as _hs
+    owner = _hs.caller_is_operator(request)
+    folders = {f: d for f, d in folders.items() if owner or d}
+    drives: list = []
+    looked: dict = {}
+
+    def look_at_docs() -> None:
+        drives.extend(a for a in sorted({Path(p).anchor for p in [*folders, *flagged]}) if is_gone(a))
+        for d in flagged:
+            looked[d] = is_gone(d)
+
     try:
-        await run_in_threadpool_bounded(lambda: docs.extend(d for d in flagged if is_gone(d)), timeout=_DOCS_LOOK_S)
+        await run_in_threadpool_bounded(look_at_docs, timeout=_DOCS_LOOK_S)
     except ThreadCallTimeout:
-        docs = []
-    return {"folders": [{"folder": f, "docs": d} for f, d in folders.items()], "docs": docs, "unsure": unsure}
+        pass   # the documents without an answer are named by their folders in *unsure*
+    states = {d: looked.get(d) for d in flagged}
+    unsure += sorted({str(Path(d).parent) for d, state in states.items() if state is None})
+    return {"folders": [{"folder": f, "docs": d} for f, d in folders.items()],
+            "docs": [d for d in flagged if states[d]], "drives": list(drives), "unsure": unsure if owner else []}
 
 
 @_router.post("/api/rag/collections/{name}/remove-gone")

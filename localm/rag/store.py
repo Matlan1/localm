@@ -639,41 +639,69 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
             self._drop_left_out(key)
 
     def folder_is_gone(self, folder: str) -> Optional[bool]:
-        """:func:`is_gone` for one of :meth:`roots`; None for a mount point without its drive too."""
+        """:func:`is_gone` for one of :meth:`roots`: True for a file in its place too, None for a
+        mount point without its drive too."""
         state = is_gone(folder)
-        return None if state is False and self._unmounted_reason(Path(folder)) else state
+        if state is False:
+            return None if self._unmounted_reason(Path(folder)) else not os.path.isdir(folder)
+        return state
 
     def gone_folders(self, states: dict) -> tuple[dict, list, list]:
         """``({folder: its documents}, folders that could not be looked at, documents to look at)``
         from *states*, the :meth:`folder_is_gone` answer for each of :meth:`roots`. The documents to look at
-        are those a re-sync flagged as missing, without the ones under the folders named before."""
-        docs = {os.path.normcase(d): d for d in self._meta.get("docs", {}) if not d.startswith("upload:")}
+        are those a re-sync flagged as missing, without the ones under the folders named before. A
+        folder inside one that is gone is not named again."""
+        docs = [d for d in self._meta.get("docs", {}) if not d.startswith("upload:")]
         gone, unsure = {}, []
         for root, state in states.items():
-            if state is False:
+            if state is False or any(_under(root, g) for g in gone):
                 continue
-            inside = Path(os.path.normcase(root))
-            under = [docs.pop(d) for d in list(docs) if Path(d).is_relative_to(inside)]
+            under = {d for d in docs if _under(d, root)}
+            docs = [d for d in docs if d not in under]
             if state:
                 gone[root] = sorted(under)
             else:
                 unsure.append(root)
-        return gone, unsure, sorted(d for d in docs.values() if self._meta["docs"][d].get("missing"))
+        return gone, unsure, sorted(d for d in docs if self._meta["docs"][d].get("missing"))
 
     def remove_gone(self, docs: list, folders: list) -> dict:
-        """Take *docs* and the record of *folders* out, each only when it is (still) gone. Returns
-        ``{"removed": number of documents, "kept": documents that are there or could not be looked at}``."""
-        known = self._meta.get("docs", {})
-        gone = {d for d in docs if d in known and is_gone(d)}
-        away = [f for f in folders if f in self.roots() and self.folder_is_gone(f)]
-        with _collection_lock(self.name), self._write_lock("a document removal"):
-            self._load(use_cache=False)
-            here = [d for d in dict.fromkeys(docs) if d in self._meta["docs"]]
-            self._drop_docs(gone.intersection(here))
-            for folder in away:
-                self._meta["roots"].pop(folder, None)
-            self._save()
-        return {"removed": len(gone.intersection(here)), "kept": [d for d in here if d not in gone]}
+        """Take *docs* and the records of *folders* out, each only when it is gone now. Returns
+        ``{"removed": number of documents, "kept": what is there, could not be looked at in time or
+        was uploaded}``; the records stay when anything is kept. Raises :class:`CollectionLockedError`
+        when another run of this process holds the collection for longer than _GONE_WAIT_S."""
+        lock = _collection_lock(self.name)
+        if not lock.acquire(timeout=_GONE_WAIT_S):
+            raise CollectionLockedError(self.name, None, _GONE_WAIT_S, same_process=True)
+        try:
+            with self._write_lock("a document removal"):
+                if not self.exists():
+                    return {"removed": 0, "kept": []}
+                self._load(use_cache=False)
+                end = time.monotonic() + _GONE_LOOK_S
+                here = [d for d in dict.fromkeys(docs) if d in self._meta["docs"]]
+                away = [f for f in dict.fromkeys(folders) if f in self.roots()]
+                looks = [(d, is_gone) for d in here] + [(f, self.folder_is_gone) for f in away]
+                kept = [p for p, look in looks
+                        if p.startswith("upload:") or time.monotonic() > end or not look(p)]
+                gone = set(here).difference(kept)
+                self._drop_docs(gone)
+                inside = [r for r in self.roots() if not kept and any(_under(r, f) for f in away)]
+                for root in inside:
+                    del self._meta["roots"][root]
+                if gone or inside:
+                    self._save()
+                return {"removed": len(gone), "kept": kept}
+        finally:
+            lock.release()
+
+
+#: Seconds a removal waits for another run on the collection, and seconds it looks at the files.
+_GONE_WAIT_S = 3.0
+_GONE_LOOK_S = 10.0
+
+
+def _under(path: str, folder: str) -> bool:
+    return Path(os.path.normcase(path)).is_relative_to(os.path.normcase(folder))
 
 
 def is_gone(path: str) -> Optional[bool]:

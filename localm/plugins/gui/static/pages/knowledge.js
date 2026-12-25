@@ -1193,38 +1193,51 @@ function lookedRow(box, name, left) {
   return row;
 }
 
-/** Fills *box* with what *name* holds that is no longer on this computer: a line to fold out
- *  for each folder and for single files, with a button that removes exactly that list. */
+let removingGone = false;
+
+/** Fills *box* with what *name* holds that is no longer on this computer: a line to fold out for each
+ *  drive that is not there, each folder and for single files, with a button that removes exactly that list. */
 async function paintGone(box, name) {
   const url = `/api/rag/collections/${encodeURIComponent(name)}/`;
   const ask = async (what, body) => {
     const r = await fetch(url + what, { method: body ? "POST" : "GET", headers: authHeaders(), body: body && JSON.stringify(body) });
     const data = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(data.detail || r.statusText || r.status);
+    if (!r.ok) throw new Error(r.status === 409 ? t("knowledge.gone.busy") : data.detail || r.statusText || r.status);
     return data;
   };
   const line = (said, docs, folders) => {
     const label = docs.length ? tn("knowledge.gone.remove", docs.length) : t("knowledge.gone.removeFolder");
     const remove = el("button", "btn-secondary btn-small", label);
     remove.onclick = async () => {
+      if (removingGone) return;
       if (await confirmDangerAsync(said, t("knowledge.gone.ask"), label)) {
+        removingGone = true;
         try {
           const { kept } = await ask("remove-gone", { docs, folders });
           toast(kept.length ? tn("knowledge.gone.kept", kept.length) : t("knowledge.removed"), kept.length > 0);
         } catch (e) { toast(t("knowledge.removeFailedMsg", { message: e.message }), true); }
+        removingGone = false;
         refreshKnowledgePage();
       }
-      kbInfoModal(name);
+      if ($("modal").style.display === "none") kbInfoModal(name);
     };
     const row = el("div", "kb-folder");
     row.append(foldOut(said, () => docs.map((path) => el("div", "log-entry", path))), remove);
     box.appendChild(row);
   };
-  const { folders = [], docs: files = [], unsure = [], error } = await ask("gone").catch((e) => ({ error: e.message }));
+  const { folders = [], docs: files = [], drives = [], unsure = [], error } = await ask("gone").catch((e) => ({ error: e.message }));
   if (error) box.appendChild(el("div", "sub", pageText(error)));
-  for (const { folder, docs } of folders) line(tn("knowledge.gone.folder", docs.length, { folder }), docs, [folder]);
-  if (files.length) line(tn("knowledge.gone.files", files.length), files, []);
+  for (const drive of drives) {
+    const away = folders.filter((f) => f.folder.startsWith(drive));
+    const docs = [...away.flatMap((f) => f.docs), ...files.filter((path) => path.startsWith(drive))];
+    if (away.length || docs.length) line(tn("knowledge.gone.drive", docs.length, { drive: drive.replace(/[\\/]+$/, "") }), docs, away.map((f) => f.folder));
+  }
+  const here = (path) => !drives.some((drive) => path.startsWith(drive));
+  for (const { folder, docs } of folders.filter((f) => here(f.folder))) line(tn("knowledge.gone.folder", docs.length, { folder }), docs, [folder]);
+  const single = files.filter(here);
+  if (single.length) line(tn("knowledge.gone.files", single.length), single, []);
   for (const folder of unsure) box.appendChild(el("div", "sub", t("knowledge.gone.unsure", { folder })));
+  if (box.childNodes.length) box.className = "kb-left";
 }
 
 export async function kbInfoModal(name) {
@@ -1274,7 +1287,7 @@ export async function kbInfoModal(name) {
     if (data.n_missing) {
       body.appendChild(warnLine(tn("knowledge.info.missingDocs", data.n_missing), "var(--yellow)"));
     }
-    if (data.n_missing || data.n_roots) paintGone(body.appendChild(el("div", "kb-left")), name);
+    if (data.n_missing || data.n_roots) paintGone(body.appendChild(el("div")), name);
     paintLeftOut(body, name, data);
     if (data.docs.length && data.left_out) body.appendChild(el("b", "", t("knowledge.info.documents")));
     for (const d of data.docs) {

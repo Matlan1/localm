@@ -10,12 +10,12 @@ const ok = (body, status = 200) => ({ ok: status < 400, status, statusText: "", 
 const NOTHING = { folders: [], docs: [], unsure: [] };
 
 /** The Info window of "kb", with *answers* to the look, one after another. */
-async function info({ answers = [NOTHING], detail = {}, removed = { removed: 1, kept: [] }, status = 200 } = {}) {
+async function info({ answers = [NOTHING], detail = {}, removed = { removed: 1, kept: [] }, status = 200, removeStatus = 200 } = {}) {
   const looks = [], removals = [];
   const { window: win } = loadAppWithPages({ fetchImpl: async (url, opts = {}) => {
     const u = String(url);
     if (u.endsWith("/api/rag/collections/kb/gone")) { looks.push(opts.method); return ok(answers[Math.min(looks.length, answers.length) - 1], status); }
-    if (u.endsWith("/api/rag/collections/kb/remove-gone")) { removals.push(JSON.parse(opts.body)); return ok(removed); }
+    if (u.endsWith("/api/rag/collections/kb/remove-gone")) { removals.push(JSON.parse(opts.body)); return ok(await removed, removeStatus); }
     if (u.endsWith("/api/rag/collections/kb")) return ok({ n_docs: 6, n_chunks: 6, n_roots: 1, docs: [], ...detail });
     if (u.endsWith("/api/rag/collections")) return ok({ collections: [{ name: "kb", n_docs: 6, n_chunks: 6 }] });
     return ok({});
@@ -67,11 +67,60 @@ test("a folder that is gone goes with its documents, an empty one too, and one t
   assert.deepEqual(removals, [{ docs: [], folders: ["E:\\old"] }, { docs: folders[0].docs, folders: ["D:\\boats"] }]);
 });
 
+test("a drive that is not connected is named once, for its folders and single files, and nothing else", async () => {
+  const folders = [{ folder: "E:\\Doku", docs: ["E:\\Doku\\a.txt"] }, { folder: "D:\\boats", docs: ["D:\\boats\\b.txt"] }];
+  const { body, press, removals } = await info({ answers: [{ folders, docs: ["E:\\c.txt", "D:\\d.txt"], drives: ["E:\\"], unsure: [] }] });
+  assert.deepEqual([...body.querySelectorAll(".kb-folder summary")].map((s) => s.textContent), [
+    "The drive E: is not connected. 2 documents came from it.",
+    "The folder D:\\boats is gone. 1 document came from it.", "1 document whose file is gone"]);
+  await press("Remove 2 documents");
+  assert.match(body.textContent, /If the drive is only unplugged/);
+  await press("Remove 2 documents");
+  assert.deepEqual(removals, [{ docs: ["E:\\Doku\\a.txt", "E:\\c.txt"], folders: ["E:\\Doku"] }]);
+});
+
+test("a second press while the first removal runs does nothing", async () => {
+  let end;
+  const { win, body, press, removals } = await info({ answers: [{ ...NOTHING, docs: ["D:\\a.txt"] }], removed: new Promise((r) => { end = r; }) });
+  await press("Remove 1 document");
+  await press("Remove 1 document");
+  runScript(win, 'kbInfoModal("kb");');
+  await settle();
+  await press("Remove 1 document");
+  assert.doesNotMatch(body.textContent, /Their text is removed/, "no question while the first removal runs");
+  end({ removed: 1, kept: [] });
+  await settle();
+  assert.equal(removals.length, 1);
+  await press("Remove 1 document");
+  assert.match(body.textContent, /Their text is removed/, "possible again when it has ended");
+});
+
+test("the failed sync of a collection whose folders are all gone names the box in the page's words", async () => {
+  const { win } = await info();
+  const said = win.pageText("Nothing was synced: x (y). If they are gone for good, localm removes them under \"info\" in the row of the collection on the Knowledge page.");
+  assert.equal(said, 'Nothing was synced: x (y). If they are gone for good, open "info" in the row of the collection on the Knowledge page. There you can remove them.');
+});
+
 test("what is there again stays, and the person is told", async () => {
   const { press, toast } = await info({ answers: [{ ...NOTHING, docs: ["a", "b", "c"] }], removed: { removed: 1, kept: ["a", "b"] } });
   await press("Remove 3 documents");
   await press("Remove 3 documents");
-  assert.match(toast(), /^2 documents stay, because their files are there again/);
+  assert.match(toast(), /^2 entries stay, because they are there again/);
+});
+
+test("a removal while a sync runs says so, and nothing opens over another window", async () => {
+  const busy = await info({ answers: [{ ...NOTHING, docs: ["a"] }], removed: { detail: "Collection 'kb' is being written by another thread" }, removeStatus: 409 });
+  await busy.press("Remove 1 document");
+  await busy.press("Remove 1 document");
+  assert.match(busy.toast(), /Another run is working on this collection, for example a sync\. Try again when it has ended\./);
+  let end;
+  const { win, body, press } = await info({ answers: [{ ...NOTHING, docs: ["a"] }], removed: new Promise((r) => { end = r; }) });
+  await press("Remove 1 document");
+  await press("Remove 1 document");
+  runScript(win, 'kbSearchModal("kb");');
+  end({ removed: 1, kept: [] });
+  await settle();
+  assert.ok(body.querySelector(".kb-search-input"), "the search the person opened stays");
 });
 
 test("a look that fails is said, and a collection without folders and missing files is not looked at", async () => {

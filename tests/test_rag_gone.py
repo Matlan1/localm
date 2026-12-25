@@ -4,14 +4,16 @@ folder that does not answer for a deleted one, and removed exactly as listed."""
 import errno
 import os
 import shutil
+import threading
 import time
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
 from localm.rag import store
 from localm.rag.store import Collection
-from tests.test_rag_confinement import rag_route_app  # noqa: F401
+from tests.test_rag_confinement import _scoped_rag_app, rag_route_app  # noqa: F401
 
 NAMES = [f"note{i}.txt" for i in range(1, 7)]
 
@@ -47,7 +49,7 @@ def _remove(client, **what):
 
 
 def test_nothing_is_gone_when_everything_is_there(kb):
-    assert _look(kb[0]) == {"folders": [], "docs": [], "unsure": []}
+    assert _look(kb[0]) == {"folders": [], "docs": [], "drives": [], "unsure": []}
 
 
 def test_missing_documents_are_removed_all_at_once_and_no_other(kb):
@@ -56,7 +58,7 @@ def test_missing_documents_are_removed_all_at_once_and_no_other(kb):
         (boats / name).unlink()
     Collection("kb").resync()
     gone = _look(client)
-    assert gone["folders"] == [] and [os.path.basename(d) for d in gone["docs"]] == NAMES[:4]
+    assert gone["folders"] == gone["drives"] == [] and [os.path.basename(d) for d in gone["docs"]] == NAMES[:4]
     (boats / NAMES[0]).write_text("back again", encoding="utf-8")
     there = str(boats / NAMES[5])
     answer = _remove(client, docs=[*gone["docs"], there, str(boats / "never indexed.txt")])
@@ -97,7 +99,7 @@ def test_a_folder_that_cannot_be_looked_at_is_not_gone(kb, monkeypatch, code, wi
     assert gone["folders"] == [] and gone["docs"] == [] and [os.path.basename(f) for f in gone["unsure"]] == ["boats"]
     answer = _remove(client, docs=[str(boats / n) for n in NAMES], folders=[str(boats)])
     monkeypatch.undo()
-    assert answer["removed"] == 0 and len(answer["kept"]) == 6
+    assert answer["removed"] == 0 and len(answer["kept"]) == 7 and len(_docs()) == 6
 
 
 def test_a_folder_that_answers_slowly_is_not_gone_and_holds_nothing(kb, monkeypatch):
@@ -129,3 +131,141 @@ def test_an_empty_mount_point_is_not_gone(kb, monkeypatch):
     gone = _look(client)
     assert [os.path.basename(f) for f in gone["unsure"]] == ["boats"] and gone["folders"] == [] and gone["docs"] == []
 
+
+def test_a_drive_that_is_not_there_is_named_for_its_folders_and_files(kb, monkeypatch):
+    client, boats, rivers = kb
+    (rivers / NAMES[0]).unlink()
+    Collection("kb").resync()
+    shutil.rmtree(boats)
+    drive, real = Path(boats).anchor, store.is_gone
+    monkeypatch.setattr(store, "is_gone", lambda path: True if path == drive else real(path))
+    gone = _look(client)
+    assert gone["drives"] == [drive] and len(gone["folders"]) == len(gone["docs"]) == 1
+    assert all(p.startswith(drive) for p in [gone["folders"][0]["folder"], *gone["docs"]])
+
+
+@pytest.mark.skipif(os.name != "nt", reason="only Windows has drive letters")
+def test_a_letter_without_a_drive_is_gone():
+    free = next((f"{c}:\\" for c in "QXYZWVUTSRPONMLKJIHG" if c not in {d[0] for d in os.listdrives()}), None)
+    if free is None:
+        pytest.skip("every letter has a drive")
+    assert store.is_gone(free) is True and store.is_gone(free + "docs") is True
+
+
+def test_a_file_that_comes_back_while_a_sync_runs_keeps_its_text(kb):
+    client, boats, _rivers = kb
+    names = [str(boats / n) for n in NAMES[:2]]
+    for name in names:
+        os.unlink(name)
+    lock, answer = store._collection_lock("kb"), {}
+    with lock:
+        press = threading.Thread(target=lambda: answer.update(_remove(client, docs=names)))
+        press.start()
+        time.sleep(0.7)
+        Path(names[0]).write_text("back again", encoding="utf-8")
+    press.join(30)
+    assert answer == {"removed": 1, "kept": names[:1]} and NAMES[0] in _docs() and NAMES[1] not in _docs()
+
+
+def test_a_removal_says_that_another_run_holds_the_collection(kb, monkeypatch):
+    client, boats, _rivers = kb
+    monkeypatch.setattr(store, "_GONE_WAIT_S", 0.2)
+    shutil.rmtree(boats)
+    held, done = threading.Event(), threading.Event()
+
+    def sync():
+        with store._collection_lock("kb"):
+            held.set()
+            done.wait(30)
+
+    run = threading.Thread(target=sync)
+    run.start()
+    held.wait(30)
+    answer = client.post("/api/rag/collections/kb/remove-gone", json={"folders": [str(boats)]})
+    done.set()
+    run.join(30)
+    assert answer.status_code == 409 and len(_docs()) == 6
+
+
+def test_a_deleted_collection_does_not_come_back(kb):
+    _client, boats, _rivers = kb
+    opened = Collection("kb")
+    docs = [d for d in opened._meta["docs"] if "boats" in d]
+    shutil.rmtree(boats)
+    store.delete_collection("kb")
+    assert opened.remove_gone(docs, [str(boats)]) == {"removed": 0, "kept": []}
+    assert not opened.exists() and not opened.dir.exists()
+
+
+def test_an_uploaded_text_is_never_removed_as_gone(kb):
+    Collection("kb").add_uploads([{"filename": "mine.txt", "data": b"only here"}])
+    key = next(d for d in Collection("kb")._meta["docs"] if d.startswith("upload:"))
+    assert Collection("kb").remove_gone([key], []) == {"removed": 0, "kept": [key]}
+    assert key in Collection("kb")._meta["docs"]
+
+
+def test_a_folder_that_is_back_stays_and_is_named(kb):
+    client, boats, _rivers = kb
+    assert _remove(client, folders=[str(boats)]) == {"removed": 0, "kept": [str(boats)]}
+    assert len(Collection("kb").roots()) == 2
+
+
+def test_what_was_not_looked_at_in_time_stays(kb, monkeypatch):
+    client, boats, _rivers = kb
+    monkeypatch.setattr(store, "_GONE_LOOK_S", -1)
+    docs = [str(boats / n) for n in NAMES]
+    shutil.rmtree(boats)
+    assert _remove(client, docs=docs, folders=[str(boats)]) == {"removed": 0, "kept": [*docs, str(boats)]}
+    assert len(_docs()) == 6 and len(Collection("kb").roots()) == 2
+
+
+def test_one_slow_file_hides_no_other_and_its_folder_is_named(kb, monkeypatch):
+    client, boats, rivers = kb
+    from localm.plugins.builtin.rag import plug
+    monkeypatch.setattr(plug, "_DOCS_LOOK_S", 1.0)
+    (boats / NAMES[0]).unlink()
+    (rivers / NAMES[0]).unlink()
+    Collection("kb").resync()
+    real = store.is_gone
+
+    def slow(path):
+        if "rivers" in path:
+            time.sleep(4)
+        return real(path)
+
+    monkeypatch.setattr(store, "is_gone", slow)
+    monkeypatch.setattr(plug, "_FOLDER_LOOK_S", 30.0)
+    monkeypatch.setattr(Collection, "folder_is_gone", lambda self, folder: False)
+    gone = _look(client)
+    assert gone["docs"] == [str(boats / NAMES[0])] and gone["unsure"] == [str(rivers)]
+
+
+def test_a_file_in_the_place_of_a_folder_and_a_folder_in_a_gone_one(kb):
+    client, boats, rivers = kb
+    (rivers / "deep").mkdir()
+    (rivers / "deep" / "x.txt").write_text("deep water", encoding="utf-8")
+    Collection("kb").add_paths([rivers / "deep"])
+    shutil.rmtree(rivers)
+    shutil.rmtree(boats)
+    boats.write_text("a file now", encoding="utf-8")
+    gone = _look(client)
+    assert {f["folder"]: len(f["docs"]) for f in gone["folders"]} == {str(boats): 6, str(rivers): 7}
+    for folder in gone["folders"]:
+        assert _remove(client, docs=folder["docs"], folders=[folder["folder"]])["kept"] == []
+    assert Collection("kb").roots() == [] and Collection("kb")._meta["docs"] == {}
+
+
+def test_another_key_sees_no_folder_that_holds_none_of_its_documents(tmp_path, monkeypatch):
+    app, home, key = _scoped_rag_app(tmp_path, monkeypatch)
+    for name in ("empty", "full", "away"):
+        (home / name).mkdir()
+        if name != "empty":
+            (home / name / "a.txt").write_text(name, encoding="utf-8")
+    Collection("kb").add_paths([home / name for name in ("empty", "full", "away")])
+    for name in ("empty", "full"):
+        shutil.rmtree(home / name)
+    real = Collection.folder_is_gone
+    monkeypatch.setattr(Collection, "folder_is_gone", lambda self, f: None if f.endswith("away") else real(self, f))
+    with TestClient(app) as client:
+        gone = client.get("/api/rag/collections/kb/gone", headers=key).json()
+    assert [os.path.basename(f["folder"]) for f in gone["folders"]] == ["full"] and gone["unsure"] == []
