@@ -171,9 +171,11 @@ def note(store: Path, names: Iterable[str], state: Optional[int], *, anew: bool 
             known, now = noted(store), _now()
             given = [n for n in names if anew or n not in known]
             for i, name in enumerate(given):
-                known[name] = (known.get(name, (now + i,))[0], state)
+                at, _before = known.get(name, (now + i, state))
                 if state is None:
-                    del known[name]
+                    known.pop(name, None)
+                else:
+                    known[name] = (at, state)
             for name in list(known)[:-_MAX_NOTED]:
                 if known.pop(name)[1] == UNREAD:
                     logger.warning("memory: a message in the saved chats is too long ago and is not learned from")

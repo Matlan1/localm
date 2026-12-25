@@ -721,6 +721,11 @@ GRAMMAR_UNSUPPORTED_MESSAGE = (
     "extra for HuggingFace-format models with: pip install 'localm[grammar]'"
 )
 
+# The same for a HuggingFace-format model that lacks nothing but the package. The GUI
+# offers to install it by the first sentence.
+GRAMMAR_PACKAGE_MISSING_MESSAGE = (
+    "The package for grammars, xgrammar, is not installed. " + GRAMMAR_UNSUPPORTED_MESSAGE)
+
 
 # Shown when the grammar extra is installed but xgrammar fails to load. A
 # distinct string from GRAMMAR_UNSUPPORTED_MESSAGE above, which names a

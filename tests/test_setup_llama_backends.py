@@ -12,6 +12,7 @@ import sys
 import pytest
 
 from localm import hwdetect, setup_llama as sl
+from localm.setup_llama import pins
 from tests._fake_https import patch_https_transport
 
 
@@ -1015,17 +1016,18 @@ def test_every_rocm_pin_matches_the_current_tag():
     # Match the lemonade-sdk naming (`-rocm-gfx<target>-`) specifically. A bare
     # "rocm" substring also catches upstream's own ggml-org asset
     # `llama-<tag>-bin-ubuntu-rocm-7.2-x64.tar.gz`, which is pinned against
-    # _PINNED_TAG and has nothing to do with _ROCM_TAG.
+    # _PINNED_TAG (Windows) or _HIP_LINUX_TAG (Linux) and has nothing to do with _ROCM_TAG.
     rocm = [k for k in sl._PINNED_FALLBACK_SHA256 if "-rocm-gfx" in k]
     assert rocm, "the pinned table should still carry the lemonade ROCm assets"
     stale = [k for k in rocm if sl._ROCM_TAG not in k]
     assert not stale, f"pinned ROCm assets for a tag other than {sl._ROCM_TAG}: {stale}"
-    # And upstream's OWN rocm assets must track _PINNED_TAG, so this test cannot
+    # And upstream's OWN rocm assets must track the tag of their system, so this test cannot
     # be satisfied by simply deleting entries.
     upstream_rocm = [k for k in sl._PINNED_FALLBACK_SHA256
                      if "rocm" in k and "-rocm-gfx" not in k]
     assert upstream_rocm, "upstream's own rocm assets should be pinned too"
-    assert all(sl._PINNED_TAG in k for k in upstream_rocm), upstream_rocm
+    assert sorted((k.split("-")[1], k.split("-")[3]) for k in upstream_rocm) == sorted(
+        [(sl._PINNED_TAG, "win"), (pins._HIP_LINUX_TAG, "ubuntu")]), upstream_rocm
 
 
 def test_every_amd_rocm_family_has_a_pin_for_the_current_tag():
