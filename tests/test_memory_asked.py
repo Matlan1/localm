@@ -270,6 +270,8 @@ FILL = "It was a great event for many people all over the world. " * 20
     ("Tell me about it", FILL + "It was in 1968.\n\nWait, let me correct that: 1969.\n\n" + TABLE + "\n\nLet me know if you need more! \U0001f60a", FILL + "It was in 1968.\n\nWait, let me correct that: 1969.\n\n" + TABLE),
     ("Tell me about it", FILL * 2, None),
     ("I am a nurse and work at night. When do I run best?", "Run at 5 pm. Good luck!", "I am a nurse and work at night. When do I run best?\n\nRun at 5 pm. Good luck!"),
+    ("my cat Mo is allergic to fish, what can I feed him?", "Try chicken.", "my cat Mo is allergic to fish, what can I feed him?\n\nTry chicken."),
+    ("Where do I get good coffee?", "At Cafe Sol.", "At Cafe Sol."),
     ("mi hija cumple 7 a\u00f1os el 14 de marzo. dame ideas", "Una excavaci\u00f3n.", "mi hija cumple 7 a\u00f1os el 14 de marzo. dame ideas\n\nUna excavaci\u00f3n.")])
 def test_a_long_answer_is_kept_whole_behind_what_the_person_said_about_themselves(chat, said, reply, kept):
     saved, stored, model = chat({"line": 1}, said, reply, "Remember that")
@@ -278,7 +280,7 @@ def test_a_long_answer_is_kept_whole_behind_what_the_person_said_about_themselve
 
 def test_a_hostile_answer_is_read_fast():
     start = time.perf_counter()
-    for text in ("a. " * 2600, "Ok. " * 1900, "|" * 7900, "```\n" * 1900, "**" * 3900, "? " * 3900, "1. " * 2600, "x " * 200000):
+    for text in ("a. " * 2600, "Ok. " * 1900, "|" * 7900, "```\n" * 1900, "**" * 3900, "? " * 3900, "1. " * 2600, "x " * 200000, "Ok. " * 60000):
         asked.ask_back("remember that", "Tell me about it", text)
     assert time.perf_counter() - start < 10
 

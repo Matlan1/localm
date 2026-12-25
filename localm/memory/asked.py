@@ -270,8 +270,10 @@ def ask_back(text: str, said: str, reply: str) -> str:
     flat = " ".join(own.split())
     states = "?" not in own and is_statement(flat) and without_tasks(flat) == flat
     wants = bool(_WANTS_RE.match(own))
-    if refers_back(text) == "said" or states and not hidden and not (reply and wants):
-        kept = "" if hidden else own.rstrip(" .!")
+    if refers_back(text) == "said":
+        kept = "" if hidden else _without_polite(own)
+    elif states and not hidden and not (reply and wants):
+        kept = own.rstrip(" .!")
     else:
         kept = _without_polite(reply)
         # Behind a statement only an answer that takes it up is kept, not "That sounds lovely".
@@ -280,6 +282,6 @@ def ask_back(text: str, said: str, reply: str) -> str:
             return ""
         if kept and not hidden and not wants and any(
                 _FIRST_PERSON_RE.search(x) and not x.endswith("?") and not _opens_request(x) and len(x.split()) > 3
-                for x in _sentences(flat)):
+                for x in re.split(r"(?<=[.!?;,])\s+", flat)):
             kept = f"{own}\n\n{kept}"
     return kept if len(kept) <= MAX_KEPT_CHARS else ""

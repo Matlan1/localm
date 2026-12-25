@@ -989,8 +989,8 @@ def test_the_header_stays_under_four_kilobytes_and_carries_each_text_once(ch):
                           strict=True):
         assert item["text"].endswith("...") and full.startswith(item["text"][:-3])
         assert len(item["text"]) > 8
-    [one] = [_header_for(plug._saved_header([facts[0]], ["saved"]))]
-    assert len(one) < 400
+    one = _header_for(plug._saved_header([facts[0]], ["saved"]))
+    assert len(one) < 4096 and (json.loads(one)["saved"]["text"] == facts[0]) == (len(json.dumps(facts[0])) <= 3002)
 
 
 def test_a_short_text_is_not_cut_and_an_oversized_id_cannot_break_the_header():
