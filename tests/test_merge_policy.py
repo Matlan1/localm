@@ -724,7 +724,8 @@ def test_the_label_alone_says_that_there_are_no_shards(gate):
     for path in gate.shards.glob("*/*"):
         path.unlink()
     assert gate("skipped", "true", GREEN_LABELLED)[0] == 0
-    assert gate("skipped")[0] == 1
+    status, lines = gate("skipped")
+    assert status == 1 and "- python-pr-gate-shard: skipped (the plan has tests to run)" in lines
 
 
 # --- the ci.yml job ----------------------------------------------------------
