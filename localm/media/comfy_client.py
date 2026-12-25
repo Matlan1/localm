@@ -2506,7 +2506,7 @@ def _launch_and_wait(api_url: str, launch_cmd: Optional[str],
             return False, ComfyNotRunning(
                 f"The server at {api_url} is not answering as ComfyUI: {redirect}. "
                 "Point localm at the address ComfyUI itself serves, without a proxy "
-                "that redirects.", "redirect", api_url, detail=redirect)
+                "that redirects.", "redirect", api_url)
         return False, ComfyNotRunning(
             f"ComfyUI is not reachable at {api_url}.\n"
             "Point localm at your ComfyUI install so it can start it for you:\n"
@@ -2658,7 +2658,7 @@ def _launch_and_wait(api_url: str, launch_cmd: Optional[str],
         f"ComfyUI did not come up within {launch_wait_text(wait_seconds)}. If it is "
         "just a slow first (ZLUDA / ROCm) start, raise 'ComfyUI launch timeout (s)' in "
         "Settings > Media (or run: localm config comfy_launch_timeout 600)."
-        f"{log_hint}", "tooSlow", api_url, seconds=int(wait_seconds), detail=redirect or tail)
+        f"{log_hint}", "redirect" if redirect else "tooSlow", api_url, seconds=int(wait_seconds), detail=tail)
 
 
 def launch_wait_text(seconds: float) -> str:

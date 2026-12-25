@@ -5304,7 +5304,7 @@
   "comfyCard.title.music": "Es wurde keine Musik erstellt: ComfyUI läuft nicht",
   "comfyCard.title.video": "Es wurde kein Video erstellt: ComfyUI läuft nicht",
   "comfyCard.why.held": "Die Adresse {url} ist von einem Programm belegt, das nicht als ComfyUI antwortet. Schließen Sie dieses Programm und versuchen Sie es noch einmal.",
-  "comfyCard.why.unsettled": "Das eigene ComfyUI von LocaLM ist nicht vollständig installiert.",
+  "comfyCard.why.unsettled": "Das eigene ComfyUI von LocaLM kann nicht gestartet werden: Die Einrichtung oder ein Update läuft noch oder wurde unterbrochen.",
   "comfyCard.why.redirect": "Die Adresse {url} leitet auf eine andere Adresse um und antwortet nicht als ComfyUI. Tragen Sie die Adresse von ComfyUI selbst bei „ComfyUI-API-URL“ ein.",
   "comfyCard.why.noStart": "LocaLM weiß nicht, wo Ihr ComfyUI liegt, und kann es deshalb nicht starten.",
   "comfyCard.why.noFile": "Der Ordner {folder} enthält keine Datei, mit der sich ComfyUI starten lässt.",

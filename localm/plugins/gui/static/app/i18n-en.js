@@ -5703,7 +5703,7 @@ export const I18N_EN = {
   "comfyCard.title.music": "No music was made: ComfyUI is not running",
   "comfyCard.title.video": "No video was made: ComfyUI is not running",
   "comfyCard.why.held": "The address {url} is in use by a program that does not answer as ComfyUI. Close that program, then try again.",
-  "comfyCard.why.unsettled": "LocaLM's own ComfyUI is not completely installed.",
+  "comfyCard.why.unsettled": "LocaLM's own ComfyUI cannot be started: its setup or an update is still running or was interrupted.",
   "comfyCard.why.redirect": "The address {url} redirects to another address and does not answer as ComfyUI. Enter the address of ComfyUI itself as \"ComfyUI API URL\".",
   "comfyCard.why.noStart": "LocaLM does not know where your ComfyUI is, so it cannot start it.",
   "comfyCard.why.noFile": "The folder {folder} contains no file that starts ComfyUI.",

@@ -46,6 +46,7 @@ export function createComfyCard(media, log, again = null) {
   let actions;
   log.parentElement.querySelector(".comfy-card")?.remove();
   const card = el("div", "load-notice comfy-card");
+  card.style.marginTop = "12px";
   card.setAttribute("role", "status");
 
   const say = (key, gaps) => card.appendChild(el("p", "", t(key, gaps)));
@@ -138,10 +139,9 @@ export function createComfyCard(media, log, again = null) {
     }
     if (!mayDo("settings")) say("loadNotice.askOwner");
     card.append(warning, actions);
-    const files = noStart && found.starters.join(", ");
-    const lines = noStart
-      ? [t("comfyCard.asked", { url: found.api_url }), t("comfyCard.files", { files }), t("comfyCard.elsewhere")]
-      : [[found.holder, found.pid].filter(Boolean).join(", "), pageText(found.detail)].filter(Boolean);
+    const lines = !noStart ? [[found.holder, found.pid].filter(Boolean).join(", "), pageText(found.detail)].filter(Boolean)
+      : [t("comfyCard.asked", { url: found.api_url }), ...(mayDo("settings")
+        ? [t("comfyCard.files", { files: found.starters.join(", ") }), t("comfyCard.elsewhere")] : [])];
     if (!lines.length) return;
     const box = el("details", "think-block");
     const inside = el("div");
