@@ -1724,7 +1724,7 @@ These routes need the [web page](#routes-of-the-web-page): start LocaLM with `lo
 | `POST /sessions` | Starts one. Only `cwd` (the folder) is required. |
 | `DELETE /sessions/{id}` | Ends it |
 | `POST /sessions/{id}/message` | Sends a task: `{"text"}` |
-| `GET /sessions/{id}/events` | Follows it, as server-sent events. `?replay=true` starts from the beginning. |
+| `GET /sessions/{id}/events` | Follows it, as server-sent events. New events carry a number, `seq`. `?replay=true` sends the earlier ones first, without numbers; the `seq` of `replay_done` is where they end. `?after=N` carries on after number N. If that is no longer possible, `reset` comes first, then the same as with `replay`. With either, the stream ends when you read so slowly that events were lost. |
 | `POST /sessions/{id}/confirm` | Answers a question: `confirm_id`, `approved`, `always_allow` and others |
 | `POST /sessions/{id}/stop` | Stops the current task |
 | `GET /sessions/{id}/result` | The result of the last task |

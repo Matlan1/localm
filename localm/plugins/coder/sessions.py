@@ -13,6 +13,8 @@ queue into the event loop.
 
 from __future__ import annotations
 
+import collections
+import contextlib
 import functools
 import queue
 import threading
@@ -87,19 +89,38 @@ def _joined_text(last: dict, event: dict) -> Optional[dict]:
     return {**event, "text": text} if len(text) <= _JOINED_MAX else None
 
 
-def _put_dropping_oldest(q: queue.Queue, event: dict) -> None:
-    """Put *event* on *q*, dropping its oldest event first when it is full."""
-    try:
-        q.put_nowait(event)
-    except queue.Full:
-        try:
-            q.get_nowait()
-        except queue.Empty:
-            pass
-        try:
-            q.put_nowait(event)
-        except queue.Full:
-            pass
+class EventQueue(queue.Queue):
+    """The events one stream has not sent yet, at most ``_QUEUE_MAX``. ``numbers``
+    holds the number of each, ``lost`` says that a full queue dropped its oldest.
+    *wake* is called after every put, from the thread that pushed."""
+
+    def __init__(self, wake: Optional[Callable[[], object]] = None) -> None:
+        super().__init__(maxsize=_QUEUE_MAX)
+        self.numbers: collections.deque[int] = collections.deque(maxlen=_QUEUE_MAX)
+        self.lost = False
+        self.wake = wake
+
+    def add(self, number: int, event: dict) -> None:
+        """Put *event*, dropping the oldest one first when the queue is full."""
+        if self.full():
+            self.lost = True
+            with contextlib.suppress(queue.Empty):
+                self.get_nowait()
+        self.numbers.append(number)
+        self.put_nowait(event)
+        if self.wake is not None:
+            self.wake()
+
+    def drain(self) -> list[tuple[int, dict]]:
+        """Every event waiting, with its number."""
+        out = []
+        while True:
+            try:
+                event = self.get_nowait()
+            except queue.Empty:
+                self.numbers.clear()
+                return out
+            out.append((self.numbers.popleft(), event))
 
 # How long a session may sit with no activity (no message, no token, no tool
 # call/result) before SessionManager.reap_idle() closes it. This is cleanup for
@@ -400,10 +421,14 @@ class CoderSession:
         self.checkpoint_degraded = False
         # Events pushed while no events stream is open wait here for the next
         # stream (subscribe() hands them over).
-        self.events: queue.Queue = queue.Queue(maxsize=_QUEUE_MAX)
-        # One queue per open events stream (subscribe()).
-        self._subscribers: list[queue.Queue] = []
+        self.events = EventQueue()
+        # One queue per open events stream (subscribe(), follow()).
+        self._subscribers: list[EventQueue] = []
         self._events_lock = threading.Lock()
+        # The number of the newest event, and the newest events as they were
+        # pushed, for a stream that carries on after a number (follow()).
+        self._number = 0
+        self._recent: collections.deque[tuple[int, dict]] = collections.deque(maxlen=_QUEUE_MAX)
         # Bounded replay buffer so a reloaded page can rebuild the feed.
         self.history: list = []
         self._history_cut = False
@@ -577,10 +602,10 @@ class CoderSession:
         self._push(event)
 
     def _push(self, event: dict) -> None:
-        """Record *event* in the history and put it on every open stream's
-        queue, or on ``events`` when no stream is open, dropping a queue's
-        oldest event when it is full. The history holds text that streams in
-        piece by piece in events of up to ``_JOINED_MAX`` characters."""
+        """Number *event*, record it in the history and put it on every open
+        stream's queue, or on ``events`` when no stream is open, dropping a
+        queue's oldest event when it is full. The history holds text that
+        streams in piece by piece in events of up to ``_JOINED_MAX`` characters."""
         self.last_activity_at = time.time()
         with self._events_lock:
             joined = _joined_text(self.history[-1], event) if self.history else None
@@ -592,11 +617,24 @@ class CoderSession:
                 for change in self._change_later.pop(event["confirm_id"], ()):
                     self.history[:] = [change(e) if e.get("confirm_id") == event["confirm_id"]
                                        else e for e in self.history]
+                    self._start_numbers_anew()
             if len(self.history) > _QUEUE_MAX:
                 del self.history[: _QUEUE_MAX // 10]
                 self._history_cut = True
-            for q in (self._subscribers or [self.events]):
-                _put_dropping_oldest(q, event)
+            self._number += 1
+            self._recent.append((self._number, event))
+            for q in (list(self._subscribers) or [self.events]):
+                try:
+                    q.add(self._number, event)
+                except RuntimeError:   # the stream's event loop is closed
+                    self._subscribers.remove(q)
+
+    def _start_numbers_anew(self) -> None:
+        """No stream may carry on after a number given so far: it gets the whole
+        history. For a history whose text was changed. Caller holds
+        ``_events_lock``."""
+        self._number += 1
+        self._recent.clear()
 
     def kept_events(self) -> list[dict]:
         """What the page showed, as it is saved beside the conversation."""
@@ -621,29 +659,65 @@ class CoderSession:
                 else:
                     events[i] = changed(event)
             self.history[:] = events
+            self._start_numbers_anew()
 
-    def subscribe(self, replay: bool = False) -> tuple[list, queue.Queue]:
+    def subscribe(self, replay: bool = False) -> tuple[list, EventQueue]:
         """A queue of its own for one events stream, which receives every event
         pushed after this call. Returns ``(snapshot, queue)``: with *replay* the
         snapshot is the history so far; without it, the events pushed while no
         stream was open. Each event reaches the stream once. A stream that
         subscribes after the session closed also gets a ``closed`` event. Pair
         with :meth:`unsubscribe`."""
-        q: queue.Queue = queue.Queue(maxsize=_QUEUE_MAX)
+        q = EventQueue()
         with self._events_lock:
-            waiting = []
-            while True:
-                try:
-                    waiting.append(self.events.get_nowait())
-                except queue.Empty:
-                    break
+            waiting = [event for _, event in self.events.drain()]
             snapshot = list(self.history) if replay else waiting
-            if self.closed and not any(e.get("type") == "closed" for e in snapshot):
-                q.put_nowait({"type": "closed"})
-            self._subscribers.append(q)
+            self._join(q, snapshot)
         return snapshot, q
 
-    def unsubscribe(self, q: queue.Queue) -> None:
+    def _join(self, q: EventQueue, sent: list[dict]) -> None:
+        """Add *q* to the open streams. One that joins a closed session and does
+        not find ``closed`` in *sent* gets it. Caller holds ``_events_lock``."""
+        if self.closed and not any(e.get("type") == "closed" for e in sent):
+            q.add(self._number, {"type": "closed"})
+        self._subscribers.append(q)
+
+    def follow(self, wake: Callable[[], object], *, replay: bool = False,
+               after: Optional[int] = None) -> tuple[list[tuple[Optional[int], dict]], EventQueue]:
+        """Like :meth:`subscribe`, with the number of each event, for one events
+        stream. Returns ``(first, queue)``: what to send at once, and the queue
+        of what comes later (read it with :meth:`take`); *wake* is called after
+        every put.
+
+        With *after*, ``first`` is every event numbered above it. When these are
+        not all kept any more, or text shown before was changed since, it is a
+        ``reset`` event and then the same as with *replay*: the history, whose
+        events have no number (None), and ``replay_done`` with the number of the
+        newest one. With neither, it is the events pushed while no stream was
+        open."""
+        q = EventQueue(wake)
+        with self._events_lock:
+            first: list[tuple[Optional[int], dict]] = [*self.events.drain()]
+            if after is not None and (
+                    after == self._number
+                    or bool(self._recent) and self._recent[0][0] - 1 <= after < self._number):
+                first = [(n, e) for n, e in self._recent if n > after]
+            elif replay or after is not None:
+                first = [] if after is None else [(None, {"type": "reset"})]
+                first += [(None, e) for e in self.history]
+                first.append((self._number, {"type": "replay_done"}))
+            self._join(q, [e for _, e in first])
+        return first, q
+
+    def take(self, q: EventQueue) -> tuple[list[tuple[int, dict]], bool]:
+        """The events waiting on *q*, a queue of :meth:`follow`, with their
+        numbers, and whether older ones were lost since the last call because
+        the reader was too slow."""
+        with self._events_lock:
+            lost, q.lost = q.lost, False
+            return q.drain(), lost
+
+    def unsubscribe(self, q: EventQueue) -> None:
         """Stop putting events on *q*. Unknown queues are ignored."""
         with self._events_lock:
             if q in self._subscribers:

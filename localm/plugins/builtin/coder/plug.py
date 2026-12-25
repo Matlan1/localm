@@ -4,7 +4,7 @@
 Routes (mounted by the engine, auto-scoped to the ``coder`` capability):
   GET    /api/coder/sessions                    - list live sessions + active model
   POST   /api/coder/sessions                    - start a session (optional model switch)
-  GET    /api/coder/sessions/{id}/events        - SSE event stream (?replay=true)
+  GET    /api/coder/sessions/{id}/events        - SSE event stream (?replay=true, ?after=N)
   POST   /api/coder/sessions/{id}/message       - send a task / steering message
   POST   /api/coder/sessions/{id}/keep-fixing   - go on until the tests pass
   POST   /api/coder/sessions/{id}/estimate      - plan a task without running it
@@ -73,11 +73,10 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import queue
 from pathlib import Path
 from typing import Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 
@@ -1273,30 +1272,44 @@ async def create_session(req: CreateSessionRequest, request: Request):
 
 
 @_session_router.get("/api/coder/sessions/{session_id}/events")
-async def session_events(session_id: str, request: Request, replay: bool = False):
+async def session_events(session_id: str, request: Request, replay: bool = False,
+                         after: int | None = Query(None, ge=0)):
     """SSE event stream. ``?replay=true`` first re-sends the session's
     event history (so a reloaded page rebuilds its feed), then goes live.
-    Every open stream receives every event (``CoderSession.subscribe``)."""
+    ``?after=N`` carries on after the event with that ``seq``; when that is not
+    possible a ``reset`` event and the whole history come instead. Every open
+    stream receives every event (``CoderSession.follow``). A reader so slow that
+    events were lost gets the later ones, or, with ``replay`` or ``after``, the
+    end of the stream."""
     session = request.state.coder_session
     loop = asyncio.get_running_loop()
 
+    def _frame(number, event) -> str:
+        shown = event if number is None else {**event, "seq": number}
+        return f"data: {json.dumps(shown, ensure_ascii=False)}\n\n"
+
     async def _stream():
-        snapshot, events = session.subscribe(replay=replay)
+        woken = asyncio.Event()
+        woken.set()
+        first, events = session.follow(lambda: loop.call_soon_threadsafe(woken.set),
+                                       replay=replay, after=after)
         try:
-            if replay:
-                for event in snapshot:
-                    yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
-                yield f"data: {json.dumps({'type': 'replay_done'})}\n\n"
+            for number, event in first:
+                yield _frame(number, event)
             while True:
                 try:
-                    event = await loop.run_in_executor(
-                        get_plugin_executor(), events.get, True, _KEEPALIVE_S)
-                except queue.Empty:
+                    await asyncio.wait_for(woken.wait(), _KEEPALIVE_S)
+                except TimeoutError:
                     yield ": keepalive\n\n"
                     continue
-                yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
-                if event.get("type") == "closed":
+                woken.clear()
+                waiting, lost = session.take(events)
+                if lost and (replay or after is not None):
                     return
+                for number, event in waiting:
+                    yield _frame(number, event)
+                    if event.get("type") == "closed":
+                        return
         finally:
             session.unsubscribe(events)
 
