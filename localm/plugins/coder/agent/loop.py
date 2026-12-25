@@ -3199,8 +3199,8 @@ class _LoopMixin:
 
         Four cases:
 
-        * the request asks for something regular and no job was set up: the agent is told
-          once which tool does it;
+        * the request asks for something regular and no job was set up (:meth:`_job_hint`):
+          the agent is told once which tool does it;
         * in a run nobody answers, a short question while a change is still owed:
           the agent is told once to find out for itself, and a second question
           stands as the answer;
@@ -3217,11 +3217,8 @@ class _LoopMixin:
         the final answer when the run ends with the case still open (it is then
         reported as not finished), or ``""``."""
         turns_left = self._task_turns_left() and not self.plan_mode
-        hint = (self.schedules.after_answer(response, _asks_a_question(response)) if turns_left
-                and getattr(self, "schedules", None) is not None else None)
+        hint = self._job_hint(response, st) if turns_left else ""
         if hint:
-            st.job_asked, st.nocall_response = True, response
-            self._audit.notice("not_scheduled", "regular work was asked for and no job is set up")
             self._add_assistant(response)
             self._add_user(hint)
             self._emit("info", text="LocaLM schedules jobs itself - asking the agent to set one up")
@@ -3321,6 +3318,16 @@ class _LoopMixin:
                 return (f'\n\n[not finished: the run ended on "{announced}" and '
                         "that step was never taken]")
         return ""
+
+    def _job_hint(self, response: str, st) -> str:
+        """What the agent is told once when it answers with *response* although the regular work asked
+        for has no job (``schedules.after_answer``), or ""."""
+        schedules = getattr(self, "schedules", None)
+        hint = schedules.after_answer(response, _asks_a_question(response)) if schedules is not None else ""
+        if hint:
+            st.job_asked, st.nocall_response = True, response
+            self._audit.notice("not_scheduled", "regular work was asked for and no job is set up")
+        return hint or ""
 
     def _change_still_owed(self, request: str, st) -> bool:
         """True when *request* tells the agent to change the project (an

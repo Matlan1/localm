@@ -117,6 +117,10 @@ _MAKES = re.compile(
     r"[ '’]+(?:job|task|reminder|check|something|aufgabe|erinnerung|prüfung|etwas|tâche|rappel|vérification"
     r"|quelque chose|tarea|trabajo|recordatorio|comprobación|algo)\b")
 _CLOCK = re.compile(r"(?i)[\s,]*(?:(?:at|um|à|a las?) )?[\d:.]*\s*(?:uhr|h|[ap]\.?m\b\.?)?[\s,]*")
+# A time of day in a request, in the same languages.
+_TIME_OF_DAY = re.compile(
+    r"(?i)\b(?:[01]?\d|2[0-3])(?::[0-5]\d| ?(?:uhr|[ap]\.?m)\b| (?:in the|de la) (?:morning|afternoon|evening|mañana|tarde|noche))"
+    r"|\b(?:at|um|à|a las?) (?:[01]?\d|2[0-3])(?:h|\b(?![%.,:]?\d))")
 # An answer that has the user set something up, and one that says it is not needed.
 _SET_UP = re.compile(
     r"(?i)\b(?:open|create|add|sets? up|configure|register|schedule|import|use|enter|öffnen?|erstellen?|legen?"
@@ -144,11 +148,12 @@ def _only_asks(sentence: str, before: str) -> bool:
     return bool(_ASKS_ANYWAY.match(sentence)) and not _SHOULD_BE.search(sentence)
 
 
-def _asks_again(request: str) -> bool:
+def _asks_again(request: str, at_a_time: bool = False) -> bool:
     """Whether *request* wants something done again and again, and does not only ask or tell
-    about a thing that happens so ("the daily report", "the job that runs every night")."""
+    about a thing that happens so ("the daily report", "the job that runs every night"). With
+    *at_a_time* only where the same sentence names a time of day."""
     for sentence in _SENTENCE.split(request):
-        sentence = sentence[:_LONGEST]
+        sentence = sentence[:_LONGEST] if not at_a_time or _TIME_OF_DAY.search(sentence[:_LONGEST]) else ""
         for again in itertools.islice(_AGAIN.finditer(sentence), _MOST_TIMES):
             before = sentence[:again.start()].strip()
             begins = before or _CLOCK.sub("", sentence[again.end():], count=1)
@@ -521,12 +526,13 @@ class Schedules:
                          "system's own scheduler, go on as you were.")
 
     def after_answer(self, text: str, asks: bool = False) -> Optional[str]:
-        """What the model reads after an answer while the regular work asked for has no job, or None,
-        also when it *asks* the user something and does not send them to the system's scheduler."""
+        """What the model reads after an answer while the regular work asked for has no job, or None. It
+        needs a sign that the model turned to the system's scheduler, or a time of day in the request
+        and an answer that *asks* the user nothing."""
         if self._wished() and any(_SCHEDULER_NAMES.search(part) and _SET_UP.search(part) and not _NOT.search(part)
                                   for part in _SENTENCE.split(text)):
             self._told.add("sent away")
-        hint = self._hint("answer", self._wished() and (not asks or "sent away" in self._told))
+        hint = self._hint("answer", self._wished() and (self._told or (not asks and _asks_again(self._request, True))))
         return hint and ("[not scheduled] Nothing is set up yet. " + hint + "Only if the user wants no such job, "
                          "begin your reply with [no tool needed] and give your answer again.")
 

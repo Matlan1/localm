@@ -727,10 +727,27 @@ _DAILY = "Every Friday at 18:00 collect the TODO comments in TODO.md."
     ("Le rapport est envoyé chaque lundi. Change le titre.", "Fait. Ouvrez le planificateur de tâches.", False),
     # It is asked for and there is no job, whatever the answer says.
     (_DAILY, "Collected. Your crontab entry needs no change.", True),
-    (_DAILY, "Collected. You do not need to add a cron job.", True)])
+    (_DAILY, "Collected. You do not need to add a cron job.", True),
+    # Without a time of day only a way past localm brings it.
+    ("Every Friday collect the TODO comments in TODO.md.", "Collected.", False),
+    ("Every 30 minutes write the file list to a.txt.", "Written.", False),
+    ("Every 30 minutes write the file list to a.txt.", "Written. Add a cron job for it.", True),
+    ("Show the sum for every day in the table.", "The table has it.", False)])
 def test_the_hint_after_an_answer_needs_a_wish_without_a_job(proj, wish, answer, hinted):
     _result, _agent_, read = _run(proj, wish, [answer, answer])
     assert ("[not scheduled]" in read) is hinted
+
+
+@pytest.mark.parametrize("sentence, named", [
+    ("On weekdays at 7:45, check the links.", True), ("Every morning at 9, run the tests.", True), ("Run it daily at 9am.", True),
+    ("On the first of every month at 8 in the morning run the tests.", True), ("Every night, run it by 11 p.m.", True),
+    ("Jeden Freitag um 18 Uhr die TODOs sammeln.", True), ("Jeden Montag 8:30 die Links prüfen.", True),
+    ("Lance les tests chaque matin à 9h30.", True), ("Lance les tests chaque jour à 9 h.", True),
+    ("Ejecuta las pruebas cada día a las 9.", True), ("Ejecuta las pruebas cada día, 8 de la mañana.", True),
+    ("Every 30 minutes, write the file list.", False), ("Run the tests every night.", False),
+    ("Every hour look at 10.5 percent of the files.", False), ("Fix it at 9:00. Every week, check the links.", False)])
+def test_a_time_of_day_counts_where_the_same_sentence_wants_it_again_and_again(sentence, named):
+    assert _asks_again(sentence) and _asks_again(sentence, True) is named
 
 
 _ENDS = "no scheduled job was set up"
@@ -744,6 +761,7 @@ _ENDS = "no scheduled job was set up"
     (False, ["Collected.", "All done."], 1, f"[{_ENDS}]", True),
     (False, ["The table has the sum.", "[no tool needed] The table has the sum of each Friday."], 1, "", True),
     (False, ["The table has the sum.", "[no tool needed]"], 1, "", True),
+    (False, ["At what time on Fridays?"], 0, "", True),
     (False, [_SENDS, _job(), "It waits for you."], 1, "", True),
     (True, [_CREATE, _CREATE, "It is set up."], 1, "", True)])
 def test_each_way_past_localm_brings_the_hint_once_and_the_end_says_that_there_is_no_job(

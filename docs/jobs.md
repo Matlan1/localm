@@ -133,7 +133,7 @@ hour an hour later.
 The agent can set up a job for every day, chosen weekdays, one day of the month, or every 15 minutes and longer. One session can
 set up 5 jobs. No more are added while 20 jobs of the agent are on or waiting. For anything else, use the Jobs page.
 
-When a task asks for something regular and it ends without a job, its last line says that no scheduled job was set up.
+When a task asks for something at set times and ends without a job, its last line says that no scheduled job was set up.
 
 - The job keeps the scope of the session and saves no more of its conversations than the session did. In a private session,
   the job itself is saved only when you turn it on.
