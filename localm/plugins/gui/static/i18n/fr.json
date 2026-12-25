@@ -2846,6 +2846,7 @@
   "activity.work.convert": "Convertir un modèle",
   "activity.work.convertNamed": "Convertir {name}",
   "activity.work.remove": "Retirer des modèles",
+  "activity.work.scanNew": "Vérification des nouveaux modèles",
   "activity.work.scan": "Chercher les modèles de ComfyUI",
   "activity.work.embedStart": "Charger le modèle d'embedding",
   "activity.work.embedDownload": "Télécharger le modèle d'embedding",

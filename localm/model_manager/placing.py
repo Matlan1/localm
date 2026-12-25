@@ -22,7 +22,7 @@ import secrets
 import stat as _stat
 import sys
 from pathlib import Path
-from typing import Iterable, NamedTuple, Optional
+from typing import Any, Callable, Iterable, NamedTuple, Optional
 
 from .. import models_folder
 from ..debuglog import logger
@@ -173,9 +173,10 @@ def move_new(src: Path, dest: Path) -> None:
     not work either, *dest* is looked at just before the rename.
 
     Returns only when the old name is gone. An old name that cannot be removed is raised
-    as the error, and the new one is taken away again."""
+    as the error, and the new one is taken away again. A file that the check of new models
+    reads is let go first (``found_scan.let_go``)."""
     try:
-        if _rename_exclusive(src, dest):
+        if _once_more_when_read(src, lambda: _rename_exclusive(src, dest)):
             return
     except OSError as e:
         if e.errno in (errno.EEXIST, errno.ENOTEMPTY):
@@ -200,6 +201,18 @@ def move_new(src: Path, dest: Path) -> None:
         if two_names(src, dest):
             os.unlink(dest)
         raise
+
+
+def _once_more_when_read(path: Path, change: Callable[[], Any]) -> Any:
+    """What *change*, which moves or replaces the file or folder *path*, returns. When it is
+    in use by the check of new models, that check lets it go and *change* runs once more."""
+    try:
+        return change()
+    except PermissionError:
+        from .found_scan import let_go
+        if not let_go(path):
+            raise
+        return change()
 
 
 def second_name(src: Path, dest: Path) -> None:
@@ -244,7 +257,7 @@ def put_over(src: Path, dest: Path, old: tuple | None) -> None:
     not."""
     if old is None or stamp(dest) != old or _is_others(dest):
         raise _exists(dest)
-    os.replace(src, dest)
+    _once_more_when_read(dest, lambda: os.replace(src, dest))
     note_own(dest)
 
 

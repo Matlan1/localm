@@ -368,7 +368,8 @@ folders it can read.
 
 ### localm list
 
-Lists your models. It also adds files you put into the models folder yourself, and marks missing ones.
+Lists your models. It also adds files you put into the models folder yourself, marks missing ones, and says how many new models
+are not checked for hidden data yet.
 
 ```bash
 localm list

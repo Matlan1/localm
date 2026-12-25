@@ -2585,6 +2585,7 @@ export const I18N_EN = {
   "activity.work.convert": "Convert a model",
   "activity.work.convertNamed": "Convert {name}",
   "activity.work.remove": "Remove models",
+  "activity.work.scanNew": "Check of new models",
   "activity.work.scan": "Look for ComfyUI models",
   "activity.work.embedStart": "Load the embedding model",
   "activity.work.embedDownload": "Download the embedding model",
