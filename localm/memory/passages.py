@@ -108,6 +108,7 @@ class _Fact:
         self.text = str(field("text") or "")
         self.about = {name: field(name) for name in ("id", "source", "kind") if field(name)}
         self.places = match.places
+        self.by_words = match.how == "word" and bool(match.places) and len(self.text) > 2 * WHOLE_CHARS
         self.long = len(self.text) > WHOLE_CHARS
         self.telling = telling_words(" ".join([self.text, *asked]))
         sentences = [_words(asked_text[a:b]) for asked_text in asked for a, b in parts(asked_text, 1)]
@@ -121,11 +122,11 @@ class _Fact:
         self._ranked: Optional[list[int]] = None
 
     def _is_clear(self, match: Match, sentences: list[set]) -> bool:
-        """Found by meaning (a long fact only with its places), or two different words of one
+        """Found with its places, a short fact by meaning, or two different words of one
         sentence of the message, a third of its words at least, stand in one part of the fact."""
         if match.how == "weak":
             return False
-        if match.how == "meaning" and (match.places or not self.long):
+        if match.places or (match.how == "meaning" and not self.long):
             return True
         held = [_words(self.text[a:b]) for a, b in parts(self.text)]
         small = small_words(self.telling)
@@ -141,7 +142,8 @@ class _Fact:
 
     def _order(self) -> list[int]:
         """The sentences in the order in which they are taken: the first, the matching ones,
-        those with rare words first, the ones after and before these, then all the others."""
+        those with rare words first, the ones after and before these, then all the others
+        unless the fact was found by words with their places."""
         if self._ranked is None:
             self.sentences = parts(self.text, 1)
             hits = [self._shared(self.words, _words(self.text[a:b])) for a, b in self.sentences]
@@ -154,7 +156,8 @@ class _Fact:
                       for found, (start, end) in zip(hits, self.sentences, strict=True)]
             self.matching = [i for i in sorted(range(len(weight)), key=lambda i: -weight[i]) if weight[i]]
             beside = [j for i in self.matching for j in (i + 1, i - 1) if 0 <= j < len(weight)]
-            self._ranked = list(dict.fromkeys([0, *self.matching, *beside, *range(len(weight))]))
+            every = [] if self.by_words else range(len(weight))
+            self._ranked = list(dict.fromkeys([0, *self.matching, *beside, *every]))
         return self._ranked
 
     def _written(self, taken: list[tuple[int, int]]) -> str:
@@ -171,11 +174,11 @@ class _Fact:
 
     def grow(self, fits, *, passages: bool = True) -> None:
         """Take the whole fact when *fits*, asked with a line and whether it is a part, allows
-        it, else, with *passages*, as many of its sentences as fit. The fact stays as it is
+        it and it was not found by words with their places, else, with *passages*, as many of its sentences as fit. The fact stays as it is
         when the sentence that matches best would not be among them."""
         whole = [(0, len(self.text))]
         line = self._written(whole)
-        if fits(line, False):
+        if not self.by_words and fits(line, False):
             self.taken, self.line = whole, line
             return
         if not passages:
