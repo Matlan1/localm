@@ -146,6 +146,11 @@ def test_the_detection_reads_card_and_driver(monkeypatch):
     assert (det.cuda_caps, det.cuda_driver) == ([], "")
 
 
+def test_where_no_build_has_code_no_driver_is_enough():
+    nothing = cuda_fit.pick(WIN, "x64", [(3, 5)], (14, 1)).needs
+    assert nothing == () and not cuda_fit.runs_with((14, 1), nothing) and not cuda_fit.runs_with(None, nothing)
+
+
 def test_the_answer_needs_no_package():
     asked = ("import sys; sys.path.insert(0, sys.argv[1]); from localm import cuda_fit; "
              "print(cuda_fit.obstacle('win32', 'x64', [(8, 6)], '11.7').reason)")
