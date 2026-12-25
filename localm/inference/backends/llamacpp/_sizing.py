@@ -629,12 +629,18 @@ class VramSizingMixin:
         answers None."""
         # One debug line per read, stating raw/source/corrected.
         from localm.debuglog import logger as _dbg
+        cls._no_room_thread.seen = False
         free_raw, total = cls._free_total_vram_bytes()
         src = "torch"
         if free_raw is None:
             from localm.inference.backends.llamacpp import _loader
             mem = _loader.gpu_memory_isolated()
             src = "isolated-probe"
+            if mem == _loader.NO_ROOM:
+                cls._no_room_thread.seen = True
+                _dbg.debug("free-vram read: the runtime answers 0 of 0 bytes, "
+                           "counted as no free video memory")
+                return 0
             if mem is None:
                 from localm.discover import load_device_memory_isolated
                 mem = load_device_memory_isolated()
@@ -655,6 +661,10 @@ class VramSizingMixin:
                        "corrected)")
             return None
         return cls._within_idle_cap(corrected if corrected is not None else free_raw, total)
+
+    # ``seen`` is True on a thread whose last :meth:`_free_vram_bytes` got
+    # ``_loader.NO_ROOM`` from the runtime.
+    _no_room_thread = threading.local()
 
     # ``(cap, held, source)`` of the last :meth:`_within_idle_cap` reading that
     # lowered a free figure, None when the last one did not.
@@ -816,6 +826,10 @@ class VramSizingMixin:
             return total
         from localm.inference.backends.llamacpp import _loader
         mem = _loader.gpu_memory_isolated()
+        if mem == _loader.NO_ROOM:
+            # The card's size as the driver reports it.
+            from localm.discover import list_gpus, load_gpu_total
+            return load_gpu_total(list_gpus())
         if mem is None:
             from localm.discover import load_device_memory_isolated
             mem = load_device_memory_isolated()
@@ -2064,6 +2078,10 @@ class VramSizingMixin:
         per-layer expert bytes are memoised per instance."""
         return self._vram_model_bytes(self._load_n_cpu_moe())
 
+    # ``{"port", "model"}`` of the other LocaLM that :meth:`_vram_holder_hint`
+    # last named for this load, else None.
+    held_by: Optional[dict] = None
+
     def _vram_holder_hint(self) -> str:
         """Best-effort: name a concrete live sibling localm instance holding
         VRAM on this same GPU device (port, model), found by asking the running
@@ -2102,11 +2120,9 @@ class VramSizingMixin:
                 None,
             )
             if holder is not None:
-                return (
-                    f"another localm instance (port {holder.get('port')}) is "
-                    f"running '{holder.get('model')}' - "
-                    f"POST /v1/models/unload on port {holder.get('port')} to free it."
-                )
+                self.held_by = {"port": holder.get("port"), "model": holder.get("model")}
+                return (f"another LocaLM on this computer (port {holder.get('port')}, "
+                        f"'{holder.get('model')}') holds the graphics card.")
             self_entry = gpu_registry.own_status()
             if (self_entry is not None and self_entry.get("model")
                     and int(self_entry.get("gpu_index", 0) or 0) == idx):
@@ -4061,6 +4077,11 @@ class VramSizingMixin:
         to the cross-process blindness that only affects a FREE reading, so
         the caveat is reported False for case (a)."""
         total = budget.total
+        if budget.free == 0 and getattr(self._no_room_thread, "seen", False):
+            hint = self._vram_holder_hint().rstrip(".")
+            return (f"the graphics runtime reads no free video memory on this card "
+                    f"(0 of 0 bytes: it is full, or its driver does not answer; it is read "
+                    f"again at the next load) - {hint}"), False
         kept = self.context_room_tokens_kept
         if kept and budget.moe_cpu_layers > 0:
             return (f"the KV cache for that context takes {budget.kv / 1024**3:.1f} of "
@@ -4530,6 +4551,7 @@ class VramSizingMixin:
         Records the decision in ``last_gpu_sizing`` (see
         :meth:`_record_gpu_sizing`)."""
         self.effective_n_cpu_moe = int(getattr(self, "n_cpu_moe", 0) or 0)
+        self.held_by = None
         placement = self._plan_gpu_placement()
         if placement is not None:
             return self._placement_gpu_layers(placement)

@@ -1270,9 +1270,15 @@ def _resolve_gpu_memory():
     return (gpus[0], mem_fn)
 
 
+# What gpu_memory answers for a GPU device that reports 0 of 0 bytes: the runtime
+# sees the card and cannot open it (no video memory left, or its driver fails).
+NO_ROOM = (0, 0)
+
+
 def gpu_memory() -> Optional[tuple]:
     """(free, total) VRAM bytes of the GPU compute device as the ACTIVE ggml
-    backend itself sees it (ggml_backend_dev_memory), or None when unavailable.
+    backend itself sees it (ggml_backend_dev_memory), :data:`NO_ROOM` when the
+    one GPU device reports 0 of 0 bytes, or None when unavailable.
 
     DO NOT CALL THIS DIRECTLY from a process that must not crash - use
     gpu_memory_isolated() below instead, which runs this exact query in a
@@ -1313,7 +1319,7 @@ def gpu_memory() -> Optional[tuple]:
     except Exception:
         return None
     if total.value <= 0:
-        return None
+        return NO_ROOM if free.value == 0 else None
     return (int(free.value), int(total.value))
 
 

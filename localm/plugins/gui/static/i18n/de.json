@@ -2709,6 +2709,7 @@
   "models.switch.doneToast": "Modell gewechselt zu {model}",
   "models.switch.layersOnGpu": "{offloaded}/{total} Layer auf der Grafikkarte, der Rest auf dem Prozessor",
   "models.switch.slower": "{parts} - langsamer",
+  "models.switch.heldBy": "Ein anderes LocaLM auf diesem Computer belegt die Grafikkarte (Port {port}, {model}).",
   "models.switch.loadFailedToast": "Das Modell ließ sich nicht laden: {message}",
   "models.unload.failedToast": "Nicht entladen: {message}",
   "web.ask.title": "Webzugriff erlauben?",

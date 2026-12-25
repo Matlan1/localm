@@ -2921,6 +2921,7 @@
   "models.switch.doneToast": "Modèle actif : {model}",
   "models.switch.layersOnGpu": "{offloaded}/{total} couches sur la carte graphique, le reste sur le processeur",
   "models.switch.slower": "{parts} - plus lent",
+  "models.switch.heldBy": "Un autre LocaLM de cet ordinateur occupe la carte graphique (port {port}, {model}).",
   "models.switch.loadFailedToast": "Échec du chargement du modèle : {message}",
   "models.unload.failedToast": "Échec du déchargement : {message}",
   "slash.heldNote": "Mode privé : ce résultat n'est pas conservé. Enregistrez-le avant de quitter LocaLM si vous voulez le garder.",
