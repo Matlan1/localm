@@ -204,7 +204,7 @@ test("Choose a version says it too, but not before a downgrade", async () => {
   }
 });
 
-const KEPT = "The runtime for models (cuda, b13361) was not updated: its graphics card was not in the PC.";
+const KEPT = "The runtime for models (cuda, b13361) was not updated: LocaLM did not find its graphics card.";
 const NOTE = "kept the cuda runtime b13361: no graphics card it can use is in this PC now. "
   + "When the card is back: localm setup-llama --backend cuda --force";
 const parts = (note, back) => ({ consistent: true, problems: [], last_steps: note ? [{ part: "update", note }] : [],
