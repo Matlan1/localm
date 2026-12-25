@@ -162,11 +162,12 @@ In privacy mode none of these are written, and:
 
 - The agent uses a model on another computer only if you typed `--online`, `--anthropic` or `--url`. A warning names the server. An
   address from a setting or from `LOCALCODER_URL` is refused.
-- On exit, lines that begin with `localm coder` or `localcoder` are removed from your PowerShell, bash and zsh history. A file that
-  cannot be cleaned is reported. An open bash or zsh writes its list when it closes. This session's line then goes with the next
-  privacy session.
-- Lines that start the agent in another way, such as `.\localm.bat coder`, `./localm.sh coder` or `python -m localm coder`, stay in the
-  history with the task you typed. Remove them yourself.
+- On exit, the commands that start the agent are removed from the history of PowerShell on Windows, bash and zsh: `localcoder`,
+  `localm coder` and `python -m localm coder`, also with a path, an ending such as `.bat` or `.sh`, and with `sudo` or `NAME=value` in
+  front. A file that cannot be cleaned is reported. An open bash or zsh writes its list when it closes. This session's command then
+  goes with the next privacy session.
+- When a task you typed on the command line may still stand in one of these files, LocaLM names the file. Examples are an alias, and
+  a task of several lines from an earlier session: bash without `HISTTIMEFORMAT` does not mark where such a command ends. It also looks into the history of fish, and of PowerShell on Linux and macOS, but changes nothing there. Remove it yourself.
 - What you type is also kept out of Python's own input history. `localm run` does the same.
 
 LocaLM cannot remove what the operating system records about started programs.
