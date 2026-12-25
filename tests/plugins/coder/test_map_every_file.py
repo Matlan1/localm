@@ -311,12 +311,20 @@ def test_every_file_is_listed_before_any_function(tmp_path):
 def test_a_project_of_an_unknown_language_says_what_is_there(tmp_path):
     root = _project(tmp_path, {f"m{n}.zig": "x" for n in range(3)})
     pm = ProjectMap.build(root)
-    assert "there are 3 .zig files, use tree" in pm.to_context_string()
-    assert "3 .zig files" in build_system_prompt(root, project_map=pm)
-    _project(root, {"README.md": "x", "a.py": "x"})
-    assert "(not listed: 3 .zig files; use tree to see them)" in ProjectMap.build(root).to_context_string()
-    _project(root, {f"b{n}.py": "x" for n in range(3)})
-    assert ".zig" not in ProjectMap.build(root).to_context_string()
+    assert "no source files of a language localm knows" in pm.to_context_string()
+    assert "(also here, not listed: 3 .zig; list_dir shows them)" in build_system_prompt(root, project_map=pm)
+
+
+def test_a_few_files_of_an_unknown_kind_are_named_beside_many_known_ones(tmp_path):
+    root = _project(tmp_path, {**{f"b{n}.py": "x" for n in range(9)}, "a.zig": "x", "b.zig": "x", ".hidden.zig": "x"})
+    assert "(also here, not listed: 2 .zig; list_dir shows them)" in ProjectMap.build(root).to_context_string()
+    _project(root, {"a.vue": "x", "a.r": "x", "a.pl": "x", "a.vbs": "x", "a.b\u00e4r": "x"})
+    text = ProjectMap.build(root, max_files=3).to_context_string()
+    assert "not listed: 2 .zig, 1 .pl, 1 .r, 1 .vbs, 2 of other kinds; list_dir" in text and len(text) <= _MAX_MAP_CHARS
+
+
+def test_a_map_without_files_of_an_unknown_kind_has_no_line_about_them(tmp_path):
+    assert "also here" not in ProjectMap.build(_project(tmp_path, {"a.py": "x", ".env": "x"})).to_context_string()
 
 
 def test_a_project_with_all_its_sources_left_out_says_so(tmp_path):
@@ -388,7 +396,7 @@ def test_counts_are_a_lower_bound_after_a_look_that_was_cut_short(tmp_path, monk
 def test_what_is_not_listed_is_brought_up_to_date_without_git(tmp_path):
     root = _project(tmp_path, {"a.py": "x", "m.zig": "x", "n.zig": "x", "build/b.py": "x"})
     pm = ProjectMap.build(root)
-    assert "2 .zig files" in pm.to_context_string() and "build/" in pm.to_context_string()
+    assert "2 .zig;" in pm.to_context_string() and "build/" in pm.to_context_string()
     for name in ("m.zig", "n.zig", "build/b.py"):
         (root / name).unlink()
     (root / "build").rmdir()

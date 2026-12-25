@@ -416,7 +416,7 @@ classes in them as far as there is room.
 - **In a git project** it lists the files that are in git, and new ones that git does not ignore. That holds when the folder is the top
   folder of the project.
 - **Left out everywhere:** hidden folders, installed packages and build output such as `node_modules` and `build`.
-- **The map says** which folders are left out, and when most files are of a kind LocaLM does not know.
+- **The map says what is left out:** the folders, and how many files are of a kind LocaLM does not know.
 
 ### Language and version
 

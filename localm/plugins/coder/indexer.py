@@ -439,7 +439,7 @@ class _Found:
     cap:      int                      # stop after this many files
     late:     Callable[[], bool]       # whether the time is up
     files:    list[str] = field(default_factory=list)        # below the root, with "/"
-    others:   dict[str, int] = field(default_factory=dict)   # ending -> files not known
+    others:   dict[str, int] = field(default_factory=dict)   # ending ("" for an odd one) -> files not known
     left_out: set[str] = field(default_factory=set)          # names of folders not entered
     capped:   bool = False             # stopped early
     by_git:   bool = False             # git listed the files
@@ -450,8 +450,9 @@ class _Found:
         if _is_indexable_ext(ending):
             self.files.append(name)
             self.capped = len(self.files) >= self.cap
-        elif _ENDING_RE.fullmatch(ending):
-            self.others[ending] = self.others.get(ending, 0) + 1
+        else:
+            kind = ending if _ENDING_RE.fullmatch(ending) else ""
+            self.others[kind] = self.others.get(kind, 0) + 1
         return not self.capped
 
 
@@ -1030,13 +1031,9 @@ class ProjectMap:
         shown_root = _display_cwd(self.root)
         notes = self._notes()
         if not self.files and not self.unindexed_paths:
-            kinds = self._unknown_kinds()
-            why = ("no source files of a language localm knows; there are "
-                   f"{kinds} files, use tree to see them" if kinds else "empty or no source files found")
+            why = "no source files of a language localm knows" if self.others else "empty or no source files found"
             return "\n".join([f"Working directory: {shown_root}", f"({why})", *notes])
 
-        if kinds := self._unknown_kinds():
-            notes.append(f"  (not listed: {kinds} files; use tree to see them)")
         if (self.truncated or self.look_cut) and not self.unindexed_paths:
             notes.append("  (index truncated - some files not shown)")
         header = f"## Codebase map  ({shown_root})"
@@ -1049,17 +1046,22 @@ class ProjectMap:
         self.truncated = True
         return self._render_two_tier(shown_root, notes)
 
-    def _unknown_kinds(self) -> str:
-        """How many files of which endings the map does not know, when one of them is
-        more frequent than all known source files together; else ""."""
-        most = sorted(self.others.items(), key=lambda kv: (-kv[1], kv[0]))[:4]
-        known = sum(f.lang in _SYMBOL_LANGS.values() for f in self.files) + sum(
-            os.path.splitext(path)[1].lower() in _SYMBOL_LANGS for path in self.unindexed_paths)
-        if not most or self.walk_capped or most[0][1] <= known:
-            return ""
-        return ", ".join(f"{n} {ending}" for ending, n in most)
+    def _other_files(self) -> list[str]:
+        """The line that says how many files are of a kind the map does not know, with
+        the four most frequent endings, if there are any."""
+        if not self.others:
+            return []
+        most = sorted((kv for kv in self.others.items() if kv[0]), key=lambda kv: (-kv[1], kv[0]))[:4]
+        rest = sum(self.others.values()) - sum(n for _ending, n in most)
+        kinds = [f"{n} {ending}" for ending, n in most] + ([f"{rest} of other kinds"] if rest else [])
+        least = "at least " if self.walk_capped or self.look_cut else ""
+        return [f"  (also here, not listed: {least}{', '.join(kinds)}; list_dir shows them)"]
 
     def _notes(self) -> list[str]:
+        """The lines that say which files and folders are not in the map, if any."""
+        return self._other_files() + self._folders_left_out()
+
+    def _folders_left_out(self) -> list[str]:
         """The line that says which folders are not in the map, if any."""
         names = sorted(self.left_out, key=lambda name: (name.startswith("."), name))
         if not names:
