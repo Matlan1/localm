@@ -6,7 +6,6 @@ and by ruff, through every tool that writes a file."""
 from __future__ import annotations
 
 import os
-import re
 import subprocess
 import sys
 import time
@@ -172,7 +171,7 @@ def test_every_error_of_rustfmt_is_read_with_its_words(monkeypatch):
     ([(2, "m"), (3, "m")], "b\nz", [(1, "m")], [(3, "m")]), ([(2, "m"), (2, "m")], "b\nz", [(1, "m")], [(2, "m")]),
     ([(4, "open")], "a\nlast", [(2, "open")], []), ([(9, "open")], "a\nlast", [(2, "open")], []),
     ([(2, "open")], "a\nlast", [(2, "open")], [(2, "open")]), ([(2, "found 5")], "b\nz", [(1, "found 4")], [(2, "found 5")]),
-    ([(1, "m")], "z\nb\nc\na", [(4, "m")], []), ([(1, "m")], "b\na\nz\nc\nend", [(2, "m")], []), ([(4, "m")], "a\nb\nc\nend\nlast", [(5, "m")], []),
+    ([(1, "m")], "z\nb\nc\na", [(4, "m")], [(1, "m")]), ([(1, "m")], "b\na\nz\nc\nend", [(2, "m")], []), ([(4, "m")], "a\nb\nc\nend\nlast", [(5, "m")], []),
     ([(3, "m x"), (4, "m y")], "import y\na\nb\nc\nend", [(4, "m x")], [(4, "m y")])])
 def test_which_errors_are_new(errors, before, had, new):
     assert versioncheck.new_errors(errors, "a\nb\nc\nend", before, lambda old: had) == new
@@ -290,28 +289,57 @@ def test_a_python_file_that_cannot_be_judged_gets_no_note_about_an_old_error(tmp
 _STRAY = "function one() {\n  return 1;\n}\n\n}\n"
 _SUMS = "module M\n\nlet add a b =\n    let sum = {0}\n    sum\n\nlet twice a =\n    let two = {1}\n    two\n"
 _GO = "package m\n\nfunc add(a, b int) int {{\n\tsum := {0}\n\treturn sum\n}}\n\nfunc twice(a int) int {{\n\ttwo := {1}\n\treturn two\n}}\n"
-_LET = "function a() {{\n  let q = {0};\n}}\nfunction b() {{\n  let q = {1};\n}}\n"
 _RUST_ROWS = "static T: &[i32] = &[\n" + "".join(f"  {n},\n" for n in range(9)) + "};\nfn f() {}\n"
 _TS_ROWS = "export const T = {\n" + "".join(f"  k{n}: 'word',\n" for n in range(9)) + "];\nlet q = 1;\n"
 
 
-@pytest.mark.parametrize("name, before, after, lines", [
-    *((name, _STRAY, _STRAY.replace(*change), ()) for name in ("a.js", "a.ts", "a.tsx") for change in (
+_EITHER = "this file had a syntax error before this edit ("
+
+
+@pytest.mark.parametrize("name, before, after, said", [
+    *((name, _STRAY, _STRAY.replace(*change), "") for name in ("a.js", "a.ts", "a.tsx") for change in (
         ("1;", "5;"), ("}\n\n}", "}\nfunction two() {\n  return 2;\n}\n\n}"))),
-    ("A.java", "class One {\n  int a = 1;\n}\n\n}\n", "class One {\n  int a = 5;\n}\n\n}\n", ()),
-    ("A.fs", _SUMS.format("", "a * 2"), _SUMS.format("a + b", ""), (9,)), ("A.fs", _SUMS.format("", ""), _SUMS.format("a + b", ""), ()),
-    ("a.go", _GO.format("", "a * 2"), _GO.format("a + b", ""), (10,)), ("a.ts", _LET.format("", "1"), _LET.format("1", ""), (5,)),
-    ("m.rs", _RUST_ROWS, _RUST_ROWS.replace("  5,", "  55555,"), ()), ("m.rs", _RUST_ROWS, _RUST_ROWS.replace("  5,", "  5,\n  77,"), ()),
-    ("w.ts", _TS_ROWS, _TS_ROWS.replace("k5:", "k55555:"), ()), ("w.ts", _TS_ROWS, _TS_ROWS.replace("  k5:", "  k77: 'word',\n  k5:"), ()),
-    ("m.rs", _RUST_ROWS.partition("}")[0], _RUST_ROWS.partition("}")[0] + "  77,\n", ()),
-    ("m.rs", _RUST_ROWS.partition("  0")[0], _RUST_ROWS.partition("  0")[0] + "  77,\n", ()), ("A.fs", "let q = \n", "let q = \nlet z = f (1)\n", ()),
-    ("a.kt", "fun q( { return 1 }\n", "fun q( { return 1 }\nfun z() { }\n", ()), ("a.go", "var q = (1\n", "var q = (1\nvar z = 1\n", ()),
-    *(("A.fsi", "module A\nval q: (int\nval b: int\n", text, ()) for text in (
-        "module A\nval q: (int\nval b: int\nval z: (int -> int)\n", "module A\nval q: (int\nval b: string\n", "module A\nval q: (int\nval d: int\nval b: int\n")),
-    ("A.fsi", "module A\nval q: int\n", "module A\nval q: (int\n", (2,))])
-def test_a_note_names_the_place_of_a_new_error_and_never_a_right_line(name, before, after, lines):
-    note = other_syntax_note(Path(name), after, before=before) or ""
-    assert tuple(int(line) for line in re.findall(r" at line (\d+) ", note)) == lines
+    ("A.java", "class One {\n  int a = 1;\n}\n\n}\n", "class One {\n  int a = 5;\n}\n\n}\n", ""),
+    ("A.fs", _SUMS.format("", ""), _SUMS.format("a + b", ""), ""), ("A.fs", _SUMS.format("", "a * 2"), _SUMS.format("a + b", ""), "(line 5 now)"),
+    ("a.go", _GO.format("", "a * 2"), _GO.format("a + b", ""), "(line 5 now)"),
+    ("m.rs", _RUST_ROWS, _RUST_ROWS.replace("  5,", "  55555,"), ""), ("m.rs", _RUST_ROWS, _RUST_ROWS.replace("  5,", "  5,\n  77,"), ""),
+    ("w.ts", _TS_ROWS, _TS_ROWS.replace("k5:", "k55555:"), ""), ("w.ts", _TS_ROWS, _TS_ROWS.replace("  k5:", "  k77: 'word',\n  k5:"), ""),
+    ("m.rs", _RUST_ROWS.partition("}")[0], _RUST_ROWS.partition("}")[0] + "  77,\n", ""),
+    ("A.fsi", "module A\nval q: (int\nval b: int\n", "module A\nval q: (int\nval b: string\n", ""), ("A.fsi", "module A\nval q: int\n", "module A\nval q: (int\n", "new"),
+    ("a.js", "let q = ;\nf();\n", "f(1);\nf(2);\nlet q = ;\nf();\n", ""), ("m.rs", "fn one() {\n  1\n}\nfn two() {\n  if a > {\n}\n", "fn two() {\n  if a > {\n}\n", "(its line is gone)")])
+def test_a_note_says_when_an_old_error_can_be_the_cause(name, before, after, said):
+    note = other_syntax_note(Path(name), after, before=before)
+    assert (note is None) is (not said) and (said in ("", "new") or f"{_EITHER}{said[1:]}" in note) and (said != "new" or _EITHER not in note)
+
+
+# A function with one line between its head and its end, by language.
+_ONE_LINE = {"a.js": "function {n}(a) {{\n  return a;\n}}\n", "a.ts": "function {n}(a) {{\n  return a;\n}}\n", "a.c": "int {n}(int a) {{\n  return a;\n}}\n",
+             "a.go": "func {n}(a int) int {{\n  return a\n}}\n", "a.rs": "fn {n}(a: i32) -> i32 {{\n  a\n}}\n", "a.kt": "fun {n}(a: Int): Int {{\n  return a\n}}\n",
+             "A.java": "class {n} {{\n  int a;\n}}\n"}
+
+
+@pytest.mark.parametrize("name", _ONE_LINE)
+def test_a_right_function_behind_an_old_bracket_is_never_called_a_new_error(name):
+    one, two, three, more = (_ONE_LINE[name].format(n=n) for n in ("One", "Two", "Three", "More"))
+    bad = two.replace("\n", "\n  foo(1\n", 1)
+    before = one + bad + three
+    for after in (one + bad, three + bad + one, one + bad + more + three, before + more, more + before):
+        assert _EITHER in (other_syntax_note(Path(name), after, before=before) or _EITHER)
+
+
+@pytest.mark.parametrize("name, word, let", [("r.js", "function", "let"), ("r.ts", "function", "let"), ("r.c", "int", "int"), ("r.cc", "int", "int")])
+def test_an_edit_that_repairs_the_old_error_and_writes_another_is_told(name, word, let):
+    text = f"{word} a() {{\n  {let} z = 1;\n%s  use(z);\n}}\n{word} two() {{\n  {let} q = %s;\n}}\n"
+    for repaired in ("1", ""):
+        note = other_syntax_note(Path(name), text % ("  }\n", repaired), before=text % ("", "")) or ""
+        assert "at line 5 (`}`)" in note and (_EITHER in note) is (not repaired)
+
+
+def test_an_old_error_between_two_far_edits_is_still_old():
+    old = "let one = 1;\n" + "".join(f"let a{n} = {n};\n" if n != 2000 else "let q = ;\n" for n in range(4000)) + "let last = 1;\n"
+    new = old.replace("one = 1", "one = 2").replace("last = 1", "last = 2")
+    assert other_syntax_note(Path("a.js"), new, before=old) is None
+    assert versioncheck.new_errors([(2002, "m")], new, old, lambda text: [(2002, "m")]) == []
 
 
 _THREE = "{0} one() {{\n  return 1;\n}}\n{0} two() {{\n  return 2;\n}}\n{0} three() {{\n  return 3;\n}}\n"
@@ -345,15 +373,3 @@ def test_a_long_file_with_an_old_error_is_compared_quickly():
     assert time.process_time() - began < 5
 
 
-def test_no_line_is_named_when_comparing_takes_too_long(monkeypatch):
-    before = "let q = ;\n"
-    after = before + "function z() { f(1) g(2); }\n"
-    assert other_syntax_note(Path("a.js"), after, before=before)
-    monkeypatch.setattr(syntaxcheck, "_COMPARE_S", -1.0)
-    assert other_syntax_note(Path("a.js"), after, before=before) is None
-
-
-def test_a_bracket_taken_away_is_a_new_error_although_no_line_was_written():
-    old = "int q( { return 1; }\nint a(void) {\n  return 1;\n}\nint b(void) { return 2; }\n"
-    note = other_syntax_note(Path("a.c"), old.replace("  return 1;\n}\n", "  return 1;\n"), before=old) or ""
-    assert "line 2 (`int a(void) {`)" in note and "int q(" not in note

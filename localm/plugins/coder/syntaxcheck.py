@@ -25,9 +25,8 @@ import re
 import subprocess
 import sys
 import tempfile
-import time
-from bisect import bisect_left
 from dataclasses import dataclass
+from itertools import pairwise
 from pathlib import Path
 from typing import Optional
 
@@ -36,14 +35,12 @@ from localm.debuglog import logger
 
 from . import grammars, languages
 from .toolchains import LanguageContext, PythonJudge, active_context
-from .uses import parsed
-from .versioncheck import MAPPED_MAX, line_map, new_errors, not_there, version_note
+from .versioncheck import line_map, new_errors, not_there, version_note
 
 TOOL_TIMEOUT_S = 10.0
 MAX_TREE_SITTER_BYTES = 2 * 1024 * 1024
 _NOTE_ERRORS = 3
 _COMPARED = 2000        # errors of a file that are compared with those it had
-_COMPARE_S = 2.0        # for finding what the parser left out
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _OWN = f"{sys.version_info[0]}.{sys.version_info[1]}"
 
@@ -139,14 +136,14 @@ def python_fallback_note(path: Path, text: str, judge: PythonJudge, before: Opti
     tree-sitter Python grammar, then localm's own Python, report about *text*,
     as a note that never orders a rewrite; None without an error that *before* had not."""
     target = judge.target or "the project's version"
-    found = _new_tree_errors("python", text, before)
+    found, cause = _new_tree_errors("python", text, before)
     if found == []:
         error = _compile_stage_error(text, str(path.name))
         return (f"Python {target} could not be checked here ({judge.reason}). "
                 f"localm's own Python {_OWN} reports {error}.") if error else None
     if found:
-        return (f"Python {target} could not be checked here ({judge.reason}). The "
-                f"tree-sitter parser (newest Python grammar) reports "
+        return (f"Python {target} could not be checked here ({judge.reason}). "
+                f"{cause or 'The '}{'the ' if cause else ''}tree-sitter parser (newest Python grammar) reports "
                 f"{_describe_errors(found, text)}. If this is valid Python {target}, "
                 "leave it as it is.")
     if found is None:
@@ -221,46 +218,25 @@ def _tree_sitter_errors(key: str, text: str, most: int = _NOTE_ERRORS) -> Option
     return sorted(found, key=lambda e: (e.line, e.column))
 
 
-def _new_tree_errors(key: str, text: str, before: Optional[str]) -> Optional[list[_Error]]:
-    """:func:`_tree_sitter_errors` of *text* that *before* did not have, by their place: those at a line the edit wrote, at the
-    line behind one, on both sides of lines it took out, and at the end of the file. Without one, the lines it wrote that the
-    grammar does not read beside one it read before, else, when there are fewer lines now, those it read before and reads no
-    more. No line is named when comparing takes too long or too much was written, or in an F# signature file that had an error."""
+def _new_tree_errors(key: str, text: str, before: Optional[str]) -> tuple[Optional[list[_Error]], str]:
+    """:func:`_tree_sitter_errors` of *text* without those that *before* had too, by what is reported and where, and the words
+    to put before them: "" when the edit wrote something else for each old one, else that an old one can be the cause as well."""
     errors = _tree_sitter_errors(key, text, _COMPARED)
     had = _tree_sitter_errors(key, before, _COMPARED) if errors and before else []
-    if had is None or len(had) == _COMPARED or had and key == "fsharp_signature":
-        return []
+    if had is None or len(had) == _COMPARED:
+        return [], ""
     if not errors or not had:
-        return errors and errors[:_NOTE_ERRORS]
+        return errors and errors[:_NOTE_ERRORS], ""
     old, new = (before or "").split("\n"), text.split("\n")
-    same, rows = line_map(old, new), range(len(new))
-
-    def said(found: list[_Error], lines: list[str]) -> list[tuple[int, str]]:      # the column of an error counts from the first word
-        return [(e.line, e.missing or f"at {e.column - len(lines[e.line - 1]) + len(lines[e.line - 1].lstrip())}") for e in found]
-    fresh = [errors[n] for n in not_there(said(errors, new), said(had, old), old, new, same)]
-
-    def beside(row: int, among: list[int]) -> list[int]:
-        """The last of the rows *among* before *row* and the first from it on."""
-        at = bisect_left(among, row)
-        return among[max(at - 1, 0):at + 1]
-    said_rows = [row for row in rows if new[row].strip()]
-    written = [row for row in rows if row not in same]
-    gaps = [row for row in rows if row in same and (row - 1 in same or not row) and same[row] != same.get(row - 1, -1) + 1]
-    near = {*written, *said_rows[-1:], *(at for row in written for at in beside(row + 1, said_rows) if at > row),
-            *(at for row in gaps for at in beside(row, said_rows))}
-    told = [e for e in fresh if e.line - 1 in near or e.line > len(new) - 1]
-    if told or len(old) + len(new) - 2 * len(same) > MAPPED_MAX:
-        return told[:_NOTE_ERRORS]
-    end = time.monotonic() + _COMPARE_S
-    try:
-        now, was = (parsed(key, source.encode("utf-8", "replace"), lambda: time.monotonic() > end, _COMPARE_S)[1] for source in (text, before or ""))
-    except TimeoutError:
-        return []
-    kept, dark = [row for row in said_rows if row in same], [row for row in said_rows if row in now]
-    moved = {old[row].strip() for row in was - set(same.values())}
-    lost = [row for row in dark if row not in same and new[row].strip() not in moved and any(same[at] not in was for at in beside(row, kept))] or [
-        row for row in dark if len(new) < len(old) and row in same and same[row] not in was]
-    return [_Error(row + 1, 0, "") for row in lost[:_NOTE_ERRORS]]
+    same = line_map(old, new)
+    fresh = [errors[n] for n in not_there(*([(e.line, e.missing or str(e.column)) for e in found] for found in (errors, had)), old, new, same)]
+    now, moved = {was: row for row, was in same.items()}, {line: row for row, line in enumerate(new) if row not in same and re.search(r"\w", line)}
+    stands = [row + 1 for e in had if (row := now.get(e.line - 1, moved.get(old[e.line - 1], -1))) >= 0]
+    kept = [(-1, -1), *sorted(now.items()), (len(old), len(new))]
+    if not stands and not any(was < e.line - 1 < then and after == row + 1 for (was, row), (then, after) in pairwise(kept) for e in had[:_NOTE_ERRORS]):
+        return fresh[:_NOTE_ERRORS], ""
+    where = f"line {stands[0]} now" if stands else "its line is gone"
+    return fresh[:_NOTE_ERRORS], f"this file had a syntax error before this edit ({where}), and that one or this edit can be the cause: "
 
 
 def _describe_errors(errors: list[_Error], text: str) -> str:
@@ -368,12 +344,12 @@ def other_syntax_note(path: Path, text: str,
                 note = version_note(language, path, text, ctx, before)
                 if note:
                     return note
-        errors = _new_tree_errors(key, text, before)
+        errors, cause = _new_tree_errors(key, text, before)
     except Exception as e:                                     # noqa: BLE001
         logger.warning("syntax check of %s failed: %s", path.name, e)
         return None
     if not errors:
         return None
-    return (f"[syntax check] the tree-sitter {_DISPLAY.get(key, key)} parser reports "
+    return (f"[syntax check] {cause}the tree-sitter {_DISPLAY.get(key, key)} parser reports "
             f"{_describe_errors(errors, text)} in {path.name}. If this is valid code "
             "(a macro, or syntax newer than the parser), leave it as it is.")

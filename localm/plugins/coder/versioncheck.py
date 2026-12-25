@@ -24,6 +24,7 @@ import shlex
 import subprocess
 import tempfile
 import threading
+from bisect import bisect_left
 from collections import Counter
 from itertools import pairwise
 from pathlib import Path
@@ -69,22 +70,30 @@ def _warn_once(exe: str, message: str) -> None:
         "version check: %s; no version note for this file", message)
 
 
-MAPPED_MAX = 4000        # lines in the middle of an edit that are compared one by one
-
-
 def line_map(old: list[str], new: list[str]) -> dict[int, int]:
-    """For each line of *new* that *old* has too, at a place that fits: its index in *new* and that in *old*."""
-    start, end, least = 0, 0, min(len(old), len(new))
-    while start < least and old[start] == new[start]:
-        start += 1
-    while end < least - start and old[-1 - end] == new[-1 - end]:
-        end += 1
-    same = {row: row for row in range(start)} | {len(new) - n: len(old) - n for n in range(1, end + 1)}
-    was, now = old[start:len(old) - end], new[start:len(new) - end]
-    if was and now and len(was) + len(now) <= MAPPED_MAX:
-        for block in difflib.SequenceMatcher(None, was, now).get_matching_blocks():
-            same.update({start + block.b + n: start + block.a + n for n in range(block.size)})
-    return same
+    """For each line of *new* that *old* has too, at a place that fits: its index in *new* and that in *old*. For more than
+    4,000 lines: the longest row of lines that both have once, and the equal lines before and behind each."""
+    if len(old) + len(new) <= 4000:
+        return {block.b + n: block.a + n for block in difflib.SequenceMatcher(None, old, new).get_matching_blocks() for n in range(block.size)}
+    was, now, at = Counter(old), Counter(new), {line: row for row, line in enumerate(old)}
+    tops: list[int] = []            # of each length the row of lines that ends first in *old*, and where it ends in *new*
+    ends: list[int] = []
+    links: dict[int, int] = {}
+    for row, line in enumerate(new):
+        if was[line] == now[line] == 1:
+            n = bisect_left(tops, at[line])
+            tops[n:n + 1], ends[n:n + 1], links[row] = [at[line]], [row], ends[n - 1] if n else -1
+    same, row = {-1: -1, len(new): len(old)}, ends[-1] if ends else -1
+    while row >= 0:
+        same[row], row = at[new[row]], links[row]
+    taken = set(same.values())
+    for step, rows in ((1, range(len(new))), (-1, range(len(new) - 1, -1, -1))):
+        for row in rows:
+            beside = same.get(row - step, -2) + step
+            if row not in same and 0 <= beside < len(old) and beside not in taken and old[beside] == new[row]:
+                same[row] = beside
+                taken.add(beside)
+    return {row: same[row] for row in same if 0 <= row < len(new)}
 
 
 def not_there(errors: list[tuple[int, str]], had: Iterable[tuple[int, str]], old: list[str], new: list[str],
