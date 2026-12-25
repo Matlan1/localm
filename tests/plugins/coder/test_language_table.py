@@ -166,6 +166,7 @@ def test_the_table_imports_nothing_that_reads_it():
 _OTHER_LISTS = {
     "agent/loop.py _SHELL_FENCE_LANGS": "names of a code block that holds shell commands",
     "compaction_claims.py _PATH": "how a file name looks in the model's text",
+    "grammars.py _PACKAGES": "grammar to its package; test_the_packages_are_those_localm_installs keeps it whole",
     "indexer.py extractors": "language to the function that finds its names",
     "mcp_launch.py _SCRIPTS": "files an interpreter runs, programs and scripts alike",
     "predone_checks.py _SCRATCH_SUFFIXES": "files a task may leave behind by mistake",
