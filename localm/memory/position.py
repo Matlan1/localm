@@ -28,8 +28,8 @@ _MAX_NOTED = 3000
 _NOTED_LOCK = threading.Lock()
 #: Where a message of the page is learned from: the saved chat, not read yet or read; not
 #: there, because a log holds it or it was passed over; there, but only by an asked pass (said
-#: while the memory did not learn by itself).
-UNREAD, READ, LOGGED, OFF = range(4)
+#: while the memory did not learn by itself); nowhere, for the same reason.
+UNREAD, READ, LOGGED, OFF, SILENT = range(5)
 
 
 def _now() -> float:
@@ -128,13 +128,14 @@ def move_all(store: Path) -> None:
 
 
 def pass_over(store: Path, *states: int) -> None:
-    """The messages of the page that are noted with one of *states* are learned from no more."""
+    """The messages of the page that are noted with one of *states* are learned from no more.
+    That one was said while the memory did not learn by itself stays known."""
     with _NOTED_LOCK:
         try:
             known = noted(store)
-            if any(state in states for _at, state in known.values()):
-                _save(store, {name: (at, LOGGED if state in states else state)
-                              for name, (at, state) in known.items()}, _noted_file(store))
+            if any(state in states for _at, state, _summed in known.values()):
+                _save(store, {name: (at, state if state not in states else SILENT if state == OFF else LOGGED, summed)
+                              for name, (at, state, summed) in known.items()}, _noted_file(store))
         except OSError as e:
             from localm.debuglog import logger
             logger.warning("memory: what to read from the saved chats could not be cleared: %s", e)
@@ -144,9 +145,9 @@ def _noted_file(store: Path) -> Path:
     return store.with_name(store.stem + ".chats.json")
 
 
-def noted(store: Path) -> dict[str, tuple[float, int]]:
-    """``{name: (when it was said, UNREAD, READ, LOGGED or OFF)}`` for the memory in the file
-    *store*, the oldest first. Raises OSError when the file is there and cannot be opened."""
+def noted(store: Path) -> dict[str, tuple[float, int, bool]]:
+    """``{name: (when it was said, UNREAD, READ, LOGGED, OFF or SILENT, whether a summary
+    holds it)}`` for the memory in the file *store*, the oldest first. Raises OSError when the file is there and cannot be opened."""
     from localm.storekit import retry_refused
     path = _noted_file(store)
     try:
@@ -157,8 +158,20 @@ def noted(store: Path) -> dict[str, tuple[float, int]]:
         from localm.debuglog import logger
         logger.warning("memory: %s is damaged; messages it named are not learned from", path.name)
         return {}
-    return {name: tuple(entry) for name, entry in (data.items() if isinstance(data, dict) else ())
-            if isinstance(entry, list) and len(entry) == 2 and _is_time(entry[0]) and entry[1] in range(4)}
+    return {name: (entry[0], entry[1], entry[2:] == [True])
+            for name, entry in (data.items() if isinstance(data, dict) else ())
+            if isinstance(entry, list) and len(entry) in (2, 3) and _is_time(entry[0]) and entry[1] in range(5)}
+
+
+def summed(store: Path, names: Iterable[str]) -> None:
+    """A summary holds the messages *names* now, or they are worth none."""
+    with _NOTED_LOCK:
+        try:
+            known = noted(store)
+            _save(store, {**known, **{n: (*known[n][:2], True) for n in names if n in known}}, _noted_file(store))
+        except OSError as e:
+            from localm.debuglog import logger
+            logger.warning("memory: could not note what is summarised, so it is summarised again: %s", e)
 
 
 def note(store: Path, names: Iterable[str], state: Optional[int], *, anew: bool = False) -> list[str]:
@@ -171,11 +184,11 @@ def note(store: Path, names: Iterable[str], state: Optional[int], *, anew: bool 
             known, now = noted(store), _now()
             given = [n for n in names if anew or n not in known]
             for i, name in enumerate(given):
-                at, _before = known.get(name, (now + i, state))
+                at, _before, in_summary = known.get(name, (now + i, state, False))
                 if state is None:
                     known.pop(name, None)
                 else:
-                    known[name] = (at, state)
+                    known[name] = (at, state, in_summary)
             for name in list(known)[:-_MAX_NOTED]:
                 if known.pop(name)[1] == UNREAD:
                     logger.warning("memory: a message in the saved chats is too long ago and is not learned from")

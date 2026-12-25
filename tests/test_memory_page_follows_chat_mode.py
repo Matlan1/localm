@@ -152,6 +152,32 @@ def test_the_name_of_a_message_is_noted_with_the_place_it_is_learned_from(server
     assert noted({"mode": "log", "chat_mode": None, "memory_auto_consolidate": True}) == position.LOGGED
 
 
+@pytest.mark.parametrize("first", ["log", "privacy", "privacy, passed over"])
+@pytest.mark.parametrize("named", [True, False])
+def test_an_answer_made_anew_keeps_that_learning_was_off(server, tmp_path, first, named):
+    from localm.memory import position
+    if not named and first != "log":
+        pytest.skip("only a named message is noted for the saved chats")
+    names = {"turns": ["n0"]} if named else {}
+
+    def ask(mode, learning, **more):
+        c = server(mode=mode, chat_mode="full", memory_auto_consolidate=learning)
+        r = c.post("/v1/chat/completions", headers={"Authorization": f"Bearer {OWNER_KEY}", **PAGE}, json={
+            "model": "standin", "messages": [{"role": "user", "content": ASK, **names, **more}]})
+        assert r.status_code == 200, r.text
+
+    ask(first.split(",")[0], False)
+    if "passed over" in first:
+        position.pass_over(plug._chat_store(None).path, position.OFF)
+    ask("log", True, again=True)
+    names = {"turns": ["n1"]} if named else {}
+    ask("log", True)
+    lines = [json.loads(line) for p in sorted((tmp_path / "sessions").glob("*.jsonl"), key=lambda p: p.stat().st_mtime)
+             for line in p.read_text(encoding="utf-8").splitlines()]
+    learned = [r["data"].get("learn", True) for r in sorted(lines, key=lambda r: r["t"]) if r["type"] == "user"]
+    assert learned == [*([False] if first == "log" else []), False, True]
+
+
 def test_with_a_server_log_a_page_turn_starts_the_pass(server):
     c = server(mode="log")
     _say(c, ASK, PAGE)

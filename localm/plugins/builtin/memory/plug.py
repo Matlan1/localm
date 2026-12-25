@@ -1195,10 +1195,10 @@ def _only_chats_are_kept() -> bool:
     return not automatic_write_allowed("server")
 
 
-def _saved_chats(store, *states: int, after: float | None = None) -> tuple[dict, list]:
+def _saved_chats(store, *states: int, to_sum: bool = False) -> tuple[dict, list]:
     """``({name: when it was said}, talks)``: the messages noted with one of *states*, and
-    ``owner_talks`` of the chat plugin for the chats that can hold them, or that changed
-    after *after*."""
+    ``owner_talks`` of the chat plugin for the chats that can hold them; with *to_sum*, only
+    for those that can hold one that is in no summary yet."""
     from localm.memory import position
     from localm.plugins.lookup import plugin_api
     try:
@@ -1207,12 +1207,12 @@ def _saved_chats(store, *states: int, after: float | None = None) -> tuple[dict,
         from localm.debuglog import logger
         logger.warning("memory: which messages to read from the saved chats cannot be read now: %s", e)
         return {}, []
-    names = {n: at for n, (at, state) in known.items() if state in states}
-    if not names:
+    names = {n: at for n, (at, state, _summed) in known.items() if state in states}
+    wanted = [at for n, at in names.items() if not (to_sum and known[n][2])]
+    if not wanted:
         return {}, []
     # A chat can have been stored for the last time before the end of the answer.
-    after = min(names.values()) if after is None else after
-    return names, plugin_api("chat", "plug").owner_talks(after - _LONGEST_ANSWER_MS)
+    return names, plugin_api("chat", "plug").owner_talks(min(wanted) - _LONGEST_ANSWER_MS)
 
 
 def _said_in(rows: list):
@@ -1688,38 +1688,40 @@ def _newest_text(rows, max_chars: int) -> str:
     return "\n".join(pieces)
 
 
-def _learned_chats(store, after: float | None = None, by_itself: bool = False) -> list[tuple]:
-    """``(when something was last said, chat, rows)`` of the owner's saved chats: the messages
-    that *store* learns from, with the replies to them; ``(said by the user, text)``, the
-    newest first. *by_itself* is as for :func:`_unread_chats_text`."""
+def _learned_chats(store, by_itself: bool = False, to_sum: bool = False) -> list[tuple]:
+    """``(when something was last said, chat, rows, names)`` of the owner's saved chats: the
+    messages that *store* learns from, with the replies to them; ``(said by the user, text)``,
+    the newest first; and their names. *to_sum* is as for :func:`_saved_chats`. *by_itself* is as for :func:`_unread_chats_text`."""
     from localm.memory import position
     names, talks = _saved_chats(store, position.UNREAD, position.READ, *([] if by_itself else [position.OFF]),
-                                after=after)
+                                to_sum=to_sum)
     out = []
     for chat, said, _parked in talks:
-        rows, last, kept = [], 0.0, False
+        rows, last, kept, held = [], 0.0, False, []
         for name, role, text in said:
             if role == "user" and (kept := name in names):
                 last = max(last, names[name])
+                held.append(name)
             if kept:
                 rows.insert(0, (role == "user", text))
         if rows:
-            out.append((last, chat, rows))
+            out.append((last, chat, rows, held))
     return out
 
 
 def _recent_chats_text(store, max_chars: int = 8000) -> str:
     """The newest that is learned from in the owner's saved chats, read before or not."""
     talks = sorted(_learned_chats(store), key=lambda talk: talk[0], reverse=True)
-    return _newest_text((row for _last, _chat, rows in talks for row in rows), max_chars)
+    return _newest_text((row for _last, _chat, rows, _names in talks for row in rows), max_chars)
 
 
 class _Talk(NamedTuple):
     """A conversation to summarise: its name in the memory, when something was last said in
-    it (seconds since 1970), and its text."""
+    it (seconds since 1970), its text, and the names of its messages in a saved chat."""
     stem: str
     last: Callable[[], float]
     text: Callable[[], str]
+    names: list = []
 
 
 def _logged_talks(by_itself: bool) -> list[_Talk]:
@@ -1728,9 +1730,13 @@ def _logged_talks(by_itself: bool) -> list[_Talk]:
             for f in (logs.glob("*.jsonl") if logs.is_dir() else ())]
 
 
-def _saved_talks(store, after: float, by_itself: bool) -> list[_Talk]:
-    return [_Talk("chat:" + chat, lambda last=last: last / 1000, lambda rows=rows: _newest_text(rows, 6000))
-            for last, chat, rows in _learned_chats(store, after * 1000, by_itself)]
+def _saved_talks(store, by_itself: bool) -> list[_Talk]:
+    """The saved chats with a message that is in no summary yet."""
+    from localm.memory import position
+    talks = _learned_chats(store, by_itself, to_sum=True)
+    known = position.noted(store.path) if talks else {}
+    return [_Talk("chat:" + chat, lambda last=last: last / 1000, lambda rows=rows: _newest_text(rows, 6000), names)
+            for last, chat, rows, names in talks if not all(known[n][2] for n in names if n in known)]
 
 
 _UNSET = object()
@@ -1866,8 +1872,8 @@ def _store_episodes(store, complete, embed_fn=_UNSET, now=None, errors=None,
         # watermark mtime but its stem was not yet summarised. Sorted by (mtime, stem)
         # for a total, stable oldest-first order even when mtimes tie.
         new_files = sorted(
-            (f for f in (_saved_talks(store, watermark, by_itself) if chats else _logged_talks(by_itself))
-             if f.last() > watermark
+            (f for f in (_saved_talks(store, by_itself) if chats else _logged_talks(by_itself))
+             if chats or f.last() > watermark
              or (f.last() == watermark and f.stem not in wm_stems)),
             key=lambda p: (p.last(), p.stem))
         if not new_files:
@@ -1878,6 +1884,8 @@ def _store_episodes(store, complete, embed_fn=_UNSET, now=None, errors=None,
         gens = 0                                   # real model generations this run (bounded)
         newest = watermark
         newest_stems = set(wm_stems)               # carry forward stems recorded at `watermark`
+        names_of = {f.stem: f.names for f in new_files}
+        summed: list = []                          # messages of saved chats that are done
         # This session's OWN existing episodes, keyed by source stem, so a resumed
         # session supersedes its earlier record instead of adding a duplicate. A stem
         # can map to several records, so this keeps a list and the supersede branch
@@ -1896,10 +1904,17 @@ def _store_episodes(store, complete, embed_fn=_UNSET, now=None, errors=None,
             file that ties `newest` ADDS its stem; a strictly-newer file resets the
             stem set to just itself (nothing else at that new mtime is done yet)."""
             nonlocal newest, newest_stems
+            summed.extend(names_of[stem])
             if mt > newest:
                 newest, newest_stems = mt, {stem}
             elif mt == newest:
                 newest_stems.add(stem)
+
+        def _keep_place() -> None:
+            _write_episodic_watermark(store, newest, newest_stems, failures, chats)
+            if summed:
+                from localm.memory import position
+                position.summed(store.path, summed)
 
         for f in new_files:
             mt = f.last()
@@ -1924,7 +1939,7 @@ def _store_episodes(store, complete, embed_fn=_UNSET, now=None, errors=None,
                 summ = summarize_session(complete, text)
             except BackgroundYield:
                 if allowed():
-                    _write_episodic_watermark(store, newest, newest_stems, failures, chats)
+                    _keep_place()
                 raise
             except ConsolidationModelError as e:
                 if errors is not None:
@@ -2001,7 +2016,7 @@ def _store_episodes(store, complete, embed_fn=_UNSET, now=None, errors=None,
             stored += 1
         if not allowed():
             return stored
-        _write_episodic_watermark(store, newest, newest_stems, failures, chats)
+        _keep_place()
         if stored > 0:
             logger.info("memory consolidation: stored %d episodic summary record(s)", stored)
         return stored
@@ -2199,7 +2214,11 @@ def _note_where(messages, ctx, at_the_end: bool) -> None:
         last = next((m for m in reversed(messages or []) if is_user_written(m)), {})
         names, learned, before = [n for n in last.get("turns") or [] if isinstance(n, str) and
                                   _TURN_NAME.match(n)], last.get("learn") is not False, None
-    state = (position.UNREAD if learned else position.OFF) if _only_chats_are_kept() else position.LOGGED
+        known = position.noted(_chat_store(None).path) if names and learned else {}
+        if any(known.get(n, (0, None))[1] in (position.OFF, position.SILENT) for n in names):
+            last["learn"] = False                    # the log's line holds these words, too
+    state = ((position.UNREAD if learned else position.OFF) if _only_chats_are_kept()
+             else position.LOGGED if learned else position.SILENT)
     if names and state != before:
         names = position.note(_chat_store(None).path, names, state, anew=at_the_end)
     if not at_the_end:

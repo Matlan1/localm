@@ -559,6 +559,28 @@ def test_the_list_of_what_to_read_holds_no_text_and_says_what_falls_out_unread(p
     assert sum("too long ago" in r.getMessage() for r in caplog.records) == 1        # t2; t1 was read
 
 
+def test_a_chat_that_is_stored_after_a_newer_one_was_summarised_gets_its_summary(page):
+    settled = plug.EPISODIC_SETTLE_SECONDS * 1000 + 60_000
+    page.answered(late := page.said(LONG))
+    page.now += 60_000
+    page.save("c1", "We want to repair the old piano in the living room before Easter.", wait=settled)
+    model = _learn()[1]
+    assert len(model.summed) == 1
+    page.store("late", late)
+    _learn(model)
+    assert len(model.summed) == 2 and "Danube" in model.summed[1]
+    page.store("c1", title="renamed", pinned=True)
+    assert len(_learn(model)[1].summed) == 2
+
+
+def test_the_note_of_an_earlier_build_without_a_summary_mark_is_read(page):
+    page.save("c1", NURSE)
+    path = position._noted_file(plug._chat_store(None).path)
+    path.write_text(json.dumps({n: e[:2] for n, e in json.loads(path.read_text(encoding="utf-8")).items()}),
+                    encoding="utf-8")
+    assert _learn()[1].read == ["User: " + NURSE]
+
+
 def test_what_is_learned_from_is_said(page, modes, monkeypatch, caplog):
     def said(principal=None):
         monkeypatch.setattr("localm.inference.http_server.memory_principal", lambda request: principal)

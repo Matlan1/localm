@@ -579,6 +579,23 @@ def memory_learns() -> bool:
     return bool(cfg.get("memory_enabled", True) and cfg.get("memory_auto_consolidate", True))
 
 
+def _learned_before(mark: str) -> bool:
+    """What the newest line of the session logs with *mark* says: whether the memory learned
+    by itself when the user wrote it. True when there is none."""
+    try:
+        logs = sorted(_sessions_dir().glob("*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True)
+        for path in logs:
+            text = path.read_text(encoding="utf-8", errors="replace")
+            for line in reversed(text.splitlines()) if mark in text else ():
+                if mark in line and (rec := json.loads(line))["type"] == "user" and rec["data"].get("mark") == mark:
+                    return rec["data"].get("learn") is not False
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        logger.warning("session log: whether the memory may learn from a message sent again could not be read, "
+                       "so it does not: %s", e)
+        return False
+    return True
+
+
 class AuditLog:
     """
     Append-only JSONL session log.
@@ -620,8 +637,11 @@ class AuditLog:
              learn: bool | None = None) -> None:
         """Record what the user wrote. *mark* (``memory.position.mark``) is what the memory
         knows the whole turn by, and *again* says that it was sent before. *learn* is what
-        :func:`memory_learns` said when the message came; None asks it now."""
+        :func:`memory_learns` said when the message came; None asks it now. A message that is
+        sent *again* stays what it was."""
         learn = memory_learns() if learn is None else learn
+        if learn and again and mark:
+            learn = _learned_before(mark)
         self._write("user", {"content": content[:2000], **({"mark": mark} if mark else {}),
                              **({"again": True} if again else {}),
                              **({} if learn else {"learn": False})})
