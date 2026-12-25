@@ -283,7 +283,10 @@ def _declaration_text(declaration: Any, at: int, data: bytes, starts: list[int])
     begin, start, body = starts[line - 1], declaration.start_byte, declaration.child_by_field_name("body")
     if start > begin and (at - begin > _MAX_REGEX_LINE or re.search(rb"[{};]", data[begin:start])):
         begin = start           # another statement stands before it in the line
-    end = body.start_byte if body is not None and body.start_byte > at else starts[line]
+    if body is not None and body.start_byte > at:
+        end = body.start_byte
+    else:                       # without the brace that closes what it lies in
+        end = declaration.end_byte if b"}" in data[declaration.end_byte:starts[line]] else starts[line]
     return _clip(data[begin:min(end, begin + 1000)].decode("utf-8", "replace").rstrip("{:= \r\n\t"))
 
 
@@ -371,8 +374,8 @@ def _parsed_entries(text: str, suffix: str, lang: str, seconds: float, values: b
     return _in_order(found | _by_pattern(text, lang, root, rows, starts, known, late), key, starts, late)
 
 
-def _outline_code(text: str, suffix: str, lang: str, seconds: float = _PARSE_S, values: bool = False) -> Outline:
-    """The outline of a file whose language is known, but for ``ast``."""
+def _outline_code(text: str, suffix: str, lang: str, seconds: float, values: bool = False) -> Outline:
+    """The outline of a file whose language is known, from its grammar within *seconds*, else from the regex scan."""
     lines, why = text.count("\n") + 1, ""
     if suffix in uses.GRAMMARS:
         try:
@@ -421,7 +424,7 @@ def outline_source(text: str, suffix: str) -> Outline:
         entries = _outline_python_ast(text)
         if entries is not None:
             return Outline(entries, "ast", lang, text.count("\n") + 1)
-    return _outline_code(text, suffix, lang)
+    return _outline_code(text, suffix, lang, _PARSE_S)
 
 
 def format_outline(outline: Outline, max_chars: int, from_line: int = 1) -> FormattedOutline:
