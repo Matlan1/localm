@@ -181,6 +181,7 @@ Nothing it reads is kept.
 - The server also keeps its own log. For chat and the coding agent it uses the more private of `mode` and their own mode. With
   `chat_mode = privacy`, chats stay out of it even if `mode` is `full`.
 - Requests from other programs follow `mode`.
+- What LocaLM remembers about you follows the chat mode. [Memory](memory.md#privacy) has the details.
 - The chat and coder modes count only for you, the owner. With a [limited key](security.md) the server logs everything by `mode`, the
   chat page included.
 
