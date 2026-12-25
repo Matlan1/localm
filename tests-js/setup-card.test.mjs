@@ -74,7 +74,7 @@ test("a card that ran with Vulkan and can have CUDA now", async () => {
   assert.match(p.box().textContent, /^LocaLM can now use your RTX 3060 with CUDAIt then usually reads long texts.*ran with Vulkan\.Setting it up downloads the runtime for models \(about 0\.8 GB\)/);
   assert.doesNotMatch(p.box().textContent, /not used|set up for Vulkan/);
   assert.deepEqual(buttons(p.box()), ["Set up for this card", "Not now"]);
-  for (const [lang, words] of [["de", /^LocaLM kann Ihre RTX 3060 jetzt mit CUDA nutzenDamit liest es/],
+  for (const [lang, words] of [["de", /^LocaLM kann Ihre RTX 3060 jetzt mit CUDA nutzenDamit liest LocaLM lange Texte/],
     ["es", /^LocaLM ya puede usar tu RTX 3060 con CUDAAsí suele leer/],
     ["fr", /^LocaLM peut maintenant utiliser votre RTX 3060 avec CUDAIl lit alors/]]) {
     const texts = JSON.parse(readFileSync(new URL(`../localm/plugins/gui/static/i18n/${lang}.json`, import.meta.url), "utf8"));
