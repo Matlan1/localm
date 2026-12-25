@@ -43,7 +43,7 @@ test("a kept backup is shown with its version, size and why it is kept", async (
   const doc = window.document;
   assert.equal(doc.getElementById("app-old-backup-block").hidden, false);
   assert.equal(doc.getElementById("update-old-backup-text").textContent,
-    "Backup of the update from localm 0.3.2, 12 MB, kept because it cannot be proven to be this install's.");
+    "Backup of the update from LocaLM 0.3.2, 12 MB, kept because it cannot be proven to be this install's.");
   assert.equal(doc.getElementById("update-old-backup-remove").hidden, false);
 });
 

@@ -790,7 +790,7 @@ test("Runtime: the check names a runtime loaded from an override", async () => {
   await flush();
   const status = doc.getElementById("runtime-update-status").textContent;
   assert.match(status, /Up to date/);
-  assert.match(status, /localm loads hip from the llama.cpp binary folder setting/);
+  assert.match(status, /LocaLM loads hip from the "llama.cpp binary folder" setting/);
 });
 
 test("Runtime: a finished provision keeps 'Runtime provisioned.' in front of the re-check's line", async () => {

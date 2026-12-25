@@ -312,7 +312,7 @@ localm config spec_source ""
 |---|---|---|---|
 | **Multi-Token Prediction (MTP)** | `mtp_enabled` | off | Uses the model's own head. |
 | **MTP draft tokens** | `mtp_draft_tokens` | 1 | Tokens guessed per step, 1 to 3. |
-| **Speculative drafting** | `spec_source` | follows MTP | `mtp`, `ngram`, `draft` or `off`. Goes before the MTP switch. |
+| **Drafts** | `spec_source` | follows MTP | `mtp`, `ngram`, `draft` or `off`. Goes before the MTP switch. |
 | **Draft tokens per step** | `spec_draft_tokens` | 8 | For `ngram` and `draft`, 1 to 16. |
 | **Draft model** | `spec_draft_model` | none | The small model for `draft`. |
 

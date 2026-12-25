@@ -429,7 +429,7 @@ syntax with another version and says so.
 ### Lessons from earlier sessions
 
 After a session the agent notes what it learned about the project, and uses it the next time. In privacy mode nothing is noted.
-These notes are in LocaLM's data folder, not in your project. Turn them off with **Coder episodic memory** in Settings > Plugins >
+These notes are in LocaLM's data folder, not in your project. Turn them off with **Coder learns from earlier sessions** in Settings > Plugins >
 Coder.
 
 On the page, **lessons** in the setup form lists them; you can forget, restore, merge and erase them. In a terminal:
