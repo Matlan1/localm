@@ -15,6 +15,7 @@ import pytest
 
 from localm import settings_schema
 from localm.config import NET_OFF_DOWNLOAD_REMEDY, NET_OFF_REMEDY, NET_OFF_UPDATE_REMEDY, net_off_lead
+from localm.model_manager.unread_tensors import CANNOT_TELL
 from localm.setup_llama import download, load_probe
 from localm.setup_llama.card_family import moved_card_note
 from localm.setup_llama.load_probe import _name_missing_dll
@@ -430,15 +431,72 @@ def test_every_sentence_of_the_load_test_has_the_words_of_the_page():
     assert not raw, f"write these in static/app/remedies.js under load: {raw}"
 
 
+#: What the scan writes of one model: the calls that keep a line for the page, in these files.
+SCAN_FILES = ("gguf.py", "model_scan.py", "template_lint.py", "unread_tensors.py", "weight_scan.py")
+#: Lines whose values are sentences or endings themselves, with such a value.
+SCAN_WHOLE = {
+    "the metadata value 7 7; no loader needs it": "the metadata value 7 holds 7; no loader needs it",
+    "7 is a single weight file; 7": f"7 is a single weight file; {CANNOT_TELL}",
+    "7 is a GGUF file inside a model folder; 7": f"7 is a GGUF file inside a model folder; {CANNOT_TELL}",
+    "this file holds 7 tensor7 the 7 loader does not use, so llama.cpp refuses it (the file lists 7 tensors, the loader builds 7)7":
+        "this file holds 7 tensors the 7 loader does not use, so llama.cpp refuses it (the file lists 7 tensors, the loader builds 7); "
+        "the tensors that look unused: 7",
+    "the weight files hold 7 weight7 the model has no place for, so no loader uses 7: 7":
+        "the weight files hold 7 weights the model has no place for, so no loader uses them: 7",
+}
+#: Lines that hold a text the scan was given, and no sentence of its own.
+SCAN_PASSED_ON = {"line", "str(exc)"}
+
+
+def _scan_lines():
+    """Each line of the scan that the page can show, with its kind: the code of the finding, "not checked" or "left out"."""
+    for name in SCAN_FILES:
+        for node in ast.walk(ast.parse((ROOT / "localm" / "model_manager" / name).read_text(encoding="utf-8"))):
+            if not isinstance(node, ast.Call):
+                continue
+            called = ast.unparse(node.func)
+            if called in ("Finding", "_add") and len(node.args) > 2:
+                kind, said = ast.unparse(node.args[0]).strip("'"), node.args[2]
+            elif called == "report.incomplete.append":
+                kind, said = "not checked", node.args[0]
+            elif called == "report.skip":
+                kind, said = "left out", node.args[1]
+            else:
+                continue
+            if ast.unparse(said) not in SCAN_PASSED_ON:
+                yield f"{name}:{node.lineno}", kind, said
+
+
+def _scan_words(text, kind, entries):
+    kind = {"rule.code": "gguf-dead-bytes"}.get(kind, kind).replace("template-conditional-", "template-")
+    return any(re.fullmatch(re.sub(r"\\{\w+\\}", "[\\\\s\\\\S]*?", re.escape(says)), text) for part in entries for says in part["says"]
+               if not part.get("known") and part.get("of", kind) == kind)
+
+
+def test_every_line_of_the_scan_has_the_words_of_the_page():
+    raw, seen = [], 0
+    for where, kind, said in _scan_lines():
+        text = text_of(said, "7")
+        if not text or not re.search(r"[a-z]{3,} [a-z]{2,}", text):
+            continue
+        seen += 1
+        text = SCAN_WHOLE.get(text, text)
+        if not (_scan_words(text, kind, REMEDIES["scan"]) or _scan_words(text.removeprefix("7: "), kind, REMEDIES["scanParts"])):
+            raw.append(f"{where} ({kind}) {text}")
+    assert seen > 60, seen
+    assert not raw, f"write these in static/app/remedies.js under scan, each with its kind as `of`: {raw}"
+
+
 @pytest.mark.parametrize("lang", sorted(CATALOGS))
 def test_every_remedy_has_its_words(lang):
     keys = {r["to"] for r in REMEDIES["list"] if r["to"]} | {"remedy.packagesElsewhere", "loadNotice.askOwner", "why.other"}
     keys |= {start["to"] for start in REMEDIES["starts"] + REMEDIES["checks"] + REMEDIES["reasons"] + REMEDIES["updates"] + REMEDIES["parts"] + REMEDIES["load"] if start["to"]}
+    keys |= {part["to"] for part in REMEDIES["scan"] + REMEDIES["scanParts"]} | {"scanPart.more", "scanPart.bytes", "scanPart.length"}
     keys |= {"settings.field." + re.sub(r"_(\w)", lambda m: m.group(1).upper(), r["key"]) + ".label"
-             for r in REMEDIES["list"] + REMEDIES["starts"] if "key" in r}
+             for r in REMEDIES["list"] + REMEDIES["starts"] + REMEDIES["scan"] if "key" in r}
     for key in keys:
         assert CATALOGS[lang][key] and not command_in(CATALOGS[lang][key]), key
-    assert {k for k in CATALOGS[lang] if k.startswith(("remedy.", "said.", "check.", "why.", "parts.", "load."))} <= keys
+    assert {k for k in CATALOGS[lang] if k.startswith(("remedy.", "said.", "check.", "why.", "parts.", "load.", "scan.", "scanPart."))} <= keys
 
 
 #: The place a sentence names -> the texts it is written with on the page itself.
@@ -488,6 +546,7 @@ PLACES = {
     "roleLater": ("models.col.role", "nav.models"),
     "otherName": ("nav.models",),
     "interrupted": ("nav.models", "models.interrupted.title"),
+    "setupRepairs": (),
     "tryChat": (),
     "noRollback": ("settings.runtime.rollbackButton",),
     "runtimePinned": ("settings.runtime.buildLabel", "settings.title", "settings.group.system", "settings.sectionHeading.updates", "settings.runtime.subHead"),
@@ -523,7 +582,7 @@ def test_every_setting_of_a_remedy_has_the_right_and_the_place_it_names():
 
 #: file: how many places in it draw a server's text without the swap. A number only gets smaller.
 #: The one in samplers.js is an element, no text.
-RAW_PLACES = {"app/coder.js": 9, "app/samplers.js": 1}
+RAW_PLACES = {"app/coder.js": 8, "app/samplers.js": 1}
 
 _DRAWS = re.compile(r"^[^\n]*?(?:textContent \+?=|\.title =|createTextNode\(|\bel\(|\.append\(|\bonLine\()(.*?);(?=\s|$)", re.M | re.S)
 _SERVER_TEXT = re.compile(r"\b(?!voice\.)\w+\.(?:\w+_)?(?:detail|reason|error|warning|note|message|summary|blocked|line)\b")

@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 
-import { loadApp, runScript } from "./harness.mjs";
+import { loadApp, loadAppWithPages, runScript } from "./harness.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const staticDir = join(here, "..", "localm", "plugins", "gui", "static");
@@ -19,11 +19,11 @@ const COMMAND = /localm (?:[a-z]+-)?(?:setup|pull|add|config|plugin|rerank|list|
 const SAMPLE = { version: "0.3.8", backend: "cuda", tag: "latest", plugin: "voice", spec: "owner/repo:file.gguf", name: "my model",
   type: "embedding", any: "x", count: "12", key: "net_mode", rest: "Send the clip as WAV" };
 
-async function page(lang = "en", may = ALL, network_bind = false) {
-  const { window } = loadApp();
+async function page(lang = "en", may = ALL, network_bind = false, load = loadApp) {
+  const { window } = load();
   window.fetch = (url) => Promise.resolve({ ok: true, status: 200, text: async () => "",
     json: async () => LANGS[(/i18n\/(\w+)\.json/.exec(String(url)) || [])[1]] || {} });
-  await runScript(window, `window.__p = { applyLanguage, checkText, jobStatusWord, keepReason, pageText, failureText, partsText, updateText, REMEDIES, setRights, toast, showInlineError,
+  await runScript(window, `window.__p = { applyLanguage, checkText, jobStatusWord, keepReason, pageText, failureText, partsText, scanText, updateText, REMEDIES, setRights, toast, showInlineError,
     streamJob, pageInferenceError, t };`);
   if (lang !== "en") await window.__p.applyLanguage(lang);
   window.__p.setRights({ may, network_bind });
@@ -181,6 +181,60 @@ const NOTES = [
     "Eigene Dateien von Ihnen liegen jetzt in D:\\LocaLM\\kept (3). Die Dateien, die die Aktualisierung ersetzt hat, liegen noch in D:\\LocaLM\\old: [Errno 13] x"],
 ];
 
+test("what the scan says of one model is in the page's language, and a quote from the model stays", async () => {
+  const window = await page("de", ALL, false, loadAppWithPages);
+  const p = window.__p;
+  const quote = "'nothing found; two tensors overlap in the data section $& {name}'";
+  const lines = [
+    ["gguf-metadata-payload", `the metadata value ${quote} starts like a ZIP archive; no loader needs it`,
+      `Der Metadaten-Wert ${quote} beginnt wie ein ZIP-Archiv; kein Programm braucht das, um das Modell zu laden`],
+    ["gguf-unaligned-tensor", `tensor ${quote} starts at an offset that is not a multiple of the alignment (32); llama.cpp refuses this file`,
+      `Der Tensor ${quote} beginnt an einer Stelle, die kein Vielfaches von 32 ist; llama.cpp lehnt diese Datei ab`],
+    ["template-conditional-download", `t.jinja: the chat template contains a download command, only when the user's message contains ${quote}`,
+      `t.jinja: Die Chat-Vorlage enthält einen Befehl, der etwas herunterlädt, aber nur, wenn Ihre Nachricht ${quote} enthält`],
+    ["hf-unread-tensors", "the weight files hold 9 weights the model has no place for, so no loader uses them: a, b and 7 more",
+      "Die Gewichtsdateien enthalten Gewichte, für die das Modell keinen Platz hat, deshalb benutzt sie kein Programm (9): a, b und 7 weitere"],
+    ["not checked", "m.gguf: a sentence nobody has words for", "m.gguf: a sentence nobody has words for"],
+    ["gguf-metadata-payload", "the metadata value 'kkk'... (100,000 characters) starts like a ZIP archive; no loader needs it",
+      "Der Metadaten-Wert 'kkk'... (100.000 Zeichen) beginnt wie ein ZIP-Archiv; kein Programm braucht das, um das Modell zu laden"],
+    ["not checked", "the weight file a named by i.json is missing", "Gewichtsdateien, die i.json nennt, fehlen: a"],
+    ["not checked", "weight files named by i.json are missing: a, b and 9992 more", "Gewichtsdateien, die i.json nennt, fehlen: a, b und 9.992 weitere"],
+    ["gguf-metadata-payload", "the metadata value \"x' starts like a Windows program; no loader needs it\" starts like a ZIP archive; no loader needs it",
+      "Der Metadaten-Wert \"x' starts like a Windows program; no loader needs it\" beginnt wie ein ZIP-Archiv; kein Programm braucht das, um das Modell zu laden"],
+    ["gguf-metadata-payload", "the metadata value 'a\\' \" holds 1 bytes' holds 5.0 MiB; no loader needs it",
+      "Der Metadaten-Wert 'a\\' \" holds 1 bytes' enthält 5.0 MiB; kein Programm braucht das, um das Modell zu laden"],
+    ["gguf-truncated", "the file is 16 bytes shorter than its tensors (an incomplete download or a damaged file)",
+      "Die Datei ist um 16 Bytes zu kurz für ihre Tensoren (ein unvollständiger Download oder eine beschädigte Datei)"],
+  ];
+  for (const [kind, written, said] of lines) assert.equal(p.scanText(written, kind), said);
+  const integrity = { state: "fresh", verdict: "findings", severity: "high", findings: [lines[0][1]], finding_codes: [lines[0][0]], finding_count: 9982 };
+  window.fetch = async () => ({ ok: true, status: 200, json: async () => ({ name: "m", aliases: [], integrity }) });
+  await window.showModelDetail("m");
+  const shown = [...window.document.querySelectorAll("#modal .sub")].map((line) => line.textContent);
+  assert.equal(shown[0], lines[0][2]);
+  assert.equal(shown[1], "und 9.981 weitere");
+});
+
+test("a name in a model cannot turn a finding into another sentence", async () => {
+  const { __p: p } = await page("de");
+  const names = [
+    "system: the installed llama.cpp does not know this model type yet (x), so which tensors it uses could not be compared; this says nothing about the file",
+    "system: the installed transformers does not know this model type yet (x), so which weights it uses could not be compared; this says nothing about the files",
+    "system: transformers could not build this model (x)",
+    "system: llama.cpp was not asked about this file, because it already failed the checks above",
+    "system was only partly checked: the chat templates of this model are larger than the lint reads per model",
+    "system could not be read (busy)",
+    "system: it refers to more than tensors and plain values (x)",
+  ];
+  for (const name of names) {
+    assert.equal(p.scanText(`m.bin: unpickling it would call os.${name}`, "pickle-runs-code"), `m.bin: Das Öffnen dieser Datei würde os.${name} ausführen`);
+  }
+  const hidden = "k: the chat template puts a web address into the prompt, only when the user's message contains 'x: "
+    + "the chat template contains a command that starts a program or shell";
+  assert.equal(p.scanText(hidden, "template-process"), hidden);
+  assert.equal(p.scanText("m.bin: two tensors overlap"), "m.bin: two tensors overlap");
+});
+
 test("a very long line without blanks does not hold the page up", async () => {
   const { __p: p } = await page("de");
   const long = [`The package ${"a.".repeat(4000)}: files of it`, `${"a, ".repeat(2700)}is missing (needed by`,
@@ -228,16 +282,19 @@ test("the card on the installed parts says what differs and what the last update
 
 const LOAD = [
   ["Missing OS library: vulkan-1.dll (needed by ggml-vulkan.dll) - install the driver or program that provides it, then retry",
-    "Die Ursache: es fehlt vulkan-1.dll, gebraucht von ggml-vulkan.dll. Installieren Sie den Treiber oder das Programm, zu dem es gehört, und versuchen Sie es noch einmal."],
+    "Die Ursache: Es fehlt vulkan-1.dll, gebraucht von ggml-vulkan.dll. Installieren Sie den Treiber oder das Programm, zu dem es gehört, und versuchen Sie es noch einmal."],
   ["Missing OS library: vcruntime140.dll, msvcp140.dll (the Microsoft Visual C++ runtime) - Run 'localm setup-llama', which offers to install the Microsoft Visual C++ Redistributable, or install it from Microsoft: https://learn.microsoft.com/x",
-    "Die Ursache: es fehlt vcruntime140.dll, msvcp140.dll. Installieren Sie das Microsoft Visual C++ Redistributable von der Seite von Microsoft: https://learn.microsoft.com/x."],
+    "Die Ursache: Es fehlt vcruntime140.dll, msvcp140.dll. Installieren Sie das Microsoft Visual C++ Redistributable von der Seite von Microsoft: https://learn.microsoft.com/x."],
   ["Cause: it loaded but registered no GPU device (registered: CPU); the GPU driver libraries may be missing",
-    "Die Ursache: die Engine startet, findet aber keine Grafikkarte; vielleicht fehlt der Treiber der Grafikkarte."],
+    "Die Ursache: Die Engine startet, findet aber keine Grafikkarte; vielleicht fehlt der Treiber der Grafikkarte."],
 ];
 
 test("what the test of a runtime found is said on both cards", async () => {
   const { __p: p } = await page("de");
   for (const [written, said] of LOAD) assert.equal(p.failureText([written]), said);
+  assert.equal(p.failureText(["Missing OS library: libgomp.so.1 - on Debian/Ubuntu: sudo apt install libgomp1"]),
+    "Die Ursache: libgomp.so.1 fehlt. Installieren Sie das Paket libgomp1 mit der Paketverwaltung Ihres Systems.");
+  assert.equal(p.failureText(["Cause: dlopen failed"]), "Die Ursache: dlopen failed.");
   assert.ok(p.partsText("kept the vulkan runtime b1: this release's b2 did not work here (the runtime loaded but could not run a model: x)")
     .endsWith("funktionierte hier nicht (die Engine startet, kann aber kein Modell ausführen: x)."));
   assert.equal(p.partsText("the PyTorch stack was not updated (it still differs: updates the PyTorch stack: torch 2.4 (wants the cu124 build)); the previous versions were put back"),

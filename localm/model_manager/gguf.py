@@ -4061,7 +4061,7 @@ def scan_gguf(path: Path, progress=None):
     Returns a ``template_lint.ScanReport``. Never raises for the file: one that
     cannot be read or parsed gives a report whose ``incomplete`` says why."""
     from .template_lint import (SEVERITY_HIGH, SEVERITY_MEDIUM, Finding, ScanReport,
-                                exception_reason, lint_all_into)
+                                exception_reason, from_file, lint_all_into)
 
     report = ScanReport(path=str(path))
     try:
@@ -4077,7 +4077,7 @@ def scan_gguf(path: Path, progress=None):
             for key, why in gguf_suspicious_metadata(layout).items():
                 report.findings.append(Finding(
                     "gguf-metadata-payload", SEVERITY_HIGH,
-                    f"the metadata value {key!r} {why}; no loader needs it"))
+                    f"the metadata value {from_file(key, True)} {why}; no loader needs it"))
             report.checked.append(f"metadata values checked: {len(layout.kv_values)}")
             _scan_gguf_data(f, layout, file_size, progress, report,
                             Finding, SEVERITY_HIGH, SEVERITY_MEDIUM)
@@ -4089,6 +4089,7 @@ def scan_gguf(path: Path, progress=None):
 def _scan_gguf_data(f, layout: GgufScanLayout, file_size: int, progress, report,
                     Finding, HIGH: str, MEDIUM: str) -> None:
     """The data-section half of ``scan_gguf``: fills *report*."""
+    from .template_lint import from_file
     align = layout.alignment
     if not layout.alignment_ok:
         report.findings.append(Finding(
@@ -4110,7 +4111,7 @@ def _scan_gguf_data(f, layout: GgufScanLayout, file_size: int, progress, report,
         if t.offset % align:
             report.findings.append(Finding(
                 "gguf-unaligned-tensor", MEDIUM,
-                f"tensor {t.name!r} starts at an offset that is not a multiple of the "
+                f"tensor {from_file(t.name, True)} starts at an offset that is not a multiple of the "
                 f"alignment ({align}); llama.cpp refuses this file"))
     unknown_types = sorted({str(t.ggml_type) for t in unknown
                             if t.ggml_type not in GGML_TYPE_BLOCKS})
@@ -4122,7 +4123,7 @@ def _scan_gguf_data(f, layout: GgufScanLayout, file_size: int, progress, report,
     if unsized:
         report.incomplete.append(
             f"{len(unsized)} tensor(s) could not be sized (no dimensions, or a first dimension "
-            f"that is not a whole number of blocks), for example {unsized[0]!r}, so the true end "
+            f"that is not a whole number of blocks), for example {from_file(unsized[0], True)}, so the true end "
             "of the tensor data could not be computed")
     ordered = sorted(sized, key=lambda e: e[0].offset)
     if unknown:
@@ -4207,7 +4208,7 @@ def _scan_tensor_data(f, regions, rules, report, advance, Finding, HIGH: str) ->
     """Read the tensors of *regions* (``(start, end, info)``) that have a rule in
     *rules* and add to *report* what the rules find, what was read, and the types
     that were not judged. *advance* is called with the bytes of each chunk read."""
-    from .template_lint import SKIP_FORMAT
+    from .template_lint import SKIP_FORMAT, from_file
     cap = _dead_bytes.MAX_HITS_PER_TENSOR
     stats: dict = {}
     for start, end, t in regions:
@@ -4249,7 +4250,7 @@ def _scan_tensor_data(f, regions, rules, report, advance, Finding, HIGH: str) ->
             else:
                 more = "at least " if entry["capped"] else ""
                 text = (f"{more}{count} {rule.name} block(s) hold {reason}; the first is in "
-                        f"tensor {tensor!r} at byte {offset}")
+                        f"tensor {from_file(tensor, True)} at byte {offset}")
             report.findings.append(Finding(rule.code, HIGH, text))
         if _dead_bytes.MEDIUM in entry["found"]:
             count = entry["found"][_dead_bytes.MEDIUM][0]

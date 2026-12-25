@@ -423,9 +423,8 @@ def test_explicit_fact_rejects(message):
     assert explicit_fact(message) is None
 
 
-def test_explicit_fact_is_cut_to_the_record_cap():
-    from localm.memory import MAX_TEXT_LEN
-    assert len(explicit_fact("remember that " + "word " * 500)) <= MAX_TEXT_LEN
+def test_explicit_fact_is_not_cut():
+    assert explicit_fact("remember that " + "word " * 500) == ("word " * 500).strip()
 
 
 @pytest.mark.parametrize("message", [

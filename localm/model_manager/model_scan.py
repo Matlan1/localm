@@ -32,7 +32,7 @@ from .template_lint import (LINT_MAX_TEMPLATES, SCANNER_VERSION, SEVERITY_HIGH, 
                             SKIP_BAD_LLAMA, SKIP_FORMAT, SKIP_NO_LLAMA, SKIP_NO_TRANSFORMERS,
                             SKIP_OLD_LLAMA, SKIP_OLD_TRANSFORMERS, SKIP_UNUSED,
                             VERDICT_CLEAN, VERDICT_FINDINGS, VERDICT_INCOMPLETE,
-                            VERDICT_PARTIAL, Finding, ScanReport, exception_reason, lint_all_into)
+                            VERDICT_PARTIAL, Finding, ScanReport, exception_reason, lint_all_into, from_file, readable)
 from .weight_scan import (PICKLE_SUFFIXES, SAFETENSORS_SUFFIXES, scan_checkpoint,
                           scan_safetensors)
 
@@ -283,7 +283,7 @@ def _scan_folder_code(folder: Path, report: ScanReport, unread: tuple = ()) -> N
         else:
             report.checked.append(f"calls in the folder's code that would matter if it ran: {shown}")
     if found.adapter_base:
-        report.checked.append(f"adapter: transformers fetches its base model {found.adapter_base!r} "
+        report.checked.append(f"adapter: transformers fetches its base model {from_file(found.adapter_base, True)} "
                               "from the Hugging Face Hub when it is not a local folder")
     unloaded = [*found.unloaded_files, *(p.relative_to(folder).as_posix() for p in unread)]
     if unloaded:
@@ -305,8 +305,8 @@ def _missing_shards(folder: Path, report: ScanReport) -> None:
                 RecursionError) as exc:
             report.incomplete.append(f"{index.name} could not be read ({type(exc).__name__})")
             continue
-        for name in missing:
-            report.incomplete.append(f"the weight file {name} named by {index.name} is missing")
+        if missing:
+            report.incomplete.append(f"weight files named by {index.name} are missing: {folder_code.listed(missing)}")
 
 
 def _check_unread_tensors(first_part: Path, report: ScanReport) -> None:
@@ -503,8 +503,9 @@ def stamp_current(path: Path, stamp) -> bool:
 
 
 def result_record(report: ScanReport, stamp: Optional[list]) -> dict:
-    """The dict stored on a registry entry for *report*."""
-    return {
+    """The dict stored on a registry entry for *report*, whose findings it puts in order: the worst first."""
+    report.findings.sort(key=lambda f: f.severity != SEVERITY_HIGH)
+    return _for_people({
         "scanner": SCANNER_VERSION,
         "hf_trust": _trust_setting(),
         "verdict": report.verdict,
@@ -519,7 +520,14 @@ def result_record(report: ScanReport, stamp: Optional[list]) -> dict:
         "not_judged": list(report.not_judged),
         "skipped": list(report.skipped),
         "loader": report.loader,
-    }
+    })
+
+
+def _for_people(rec: dict) -> dict:
+    """The valid record *rec* with every line ``readable`` and the worst findings first."""
+    return {**rec, "findings": sorted(({**f, "message": readable(f["message"])} for f in rec["findings"]),
+                                      key=lambda f: f.get("severity") != SEVERITY_HIGH),
+            **{part: [readable(line) for line in rec[part]] for part in ("incomplete", "not_judged") if part in rec}}
 
 
 def pending_record(stamp: Optional[list]) -> dict:
@@ -606,7 +614,7 @@ def integrity_state(entry: Optional[dict], path: Optional[Path] = None) -> tuple
     ``stale`` (another scanner version, or with *path* given the files changed
     since), ``pending`` (a scan started and did not finish), or ``fresh``.
     *record* is the stored dict for every state but ``missing`` and
-    ``unreadable``. A record with findings or an unfinished check of unchanged files stays
+    ``unreadable``, for ``fresh`` with its lines as ``_for_people`` gives them. A record with findings or an unfinished check of unchanged files stays
     ``fresh`` after the scanner, the loader or the own-code setting changed, and then carries
     ``outdated`` (True): only a result with nothing found goes ``stale`` for those. Never
     raises."""
@@ -617,7 +625,7 @@ def integrity_state(entry: Optional[dict], path: Optional[Path] = None) -> tuple
         return STATE_UNREADABLE, None
     if rec.get("scanner") != SCANNER_VERSION:
         if _keeps_a_problem(rec, path):
-            return STATE_FRESH, {**rec, "outdated": True}
+            return STATE_FRESH, {**_for_people(rec), "outdated": True}
         return STATE_STALE, rec
     if not _record_valid(rec):
         return STATE_UNREADABLE, None
@@ -627,11 +635,11 @@ def integrity_state(entry: Optional[dict], path: Optional[Path] = None) -> tuple
             or (path is not None and path.is_dir() and isinstance(rec.get("hf_trust"), bool)
                 and rec["hf_trust"] != _trust_setting())):
         if _keeps_a_problem(rec, path):
-            return STATE_FRESH, {**rec, "outdated": True}
+            return STATE_FRESH, {**_for_people(rec), "outdated": True}
         return STATE_STALE, rec
     if rec.get("verdict") == VERDICT_PENDING:
         return STATE_PENDING, rec
-    return STATE_FRESH, rec
+    return STATE_FRESH, _for_people(rec)
 
 
 def integrity_summary(entry: Optional[dict], path: Path) -> Optional[dict]:
@@ -652,6 +660,8 @@ def integrity_summary(entry: Optional[dict], path: Path) -> Optional[dict]:
             "verdict": rec["verdict"],
             "severity": rec.get("severity"),
             "findings": [f["message"] for f in rec["findings"]],
+            "finding_codes": [f["code"] for f in rec["findings"]],
+            "finding_count": rec.get("finding_count", len(rec["findings"])),
             "incomplete": [without_quoted_commands(line, path.name) for line in rec["incomplete"]],
             "not_judged": [without_quoted_commands(str(line), path.name) for line in rec.get("not_judged") or []],
             "scanned_at": rec.get("scanned_at"),
@@ -958,7 +968,7 @@ def _keep_findings(report: ScanReport, old: dict) -> dict:
     if asked and not report.incomplete:
         return {}
     codes = _record_codes(old) if report.incomplete else _record_codes(old) & _LOADER_FINDINGS
-    own = [(f.code, f.message) for f in report.findings]
+    own = [(f.code, readable(f.message)) for f in report.findings]
     report.findings[:0] = [Finding(f["code"], f.get("severity") or SEVERITY_HIGH, f["message"]) for f in old["findings"]
                            if f["code"] in codes and (f["code"], f["message"]) not in own]
     more = old["finding_count"] - len(old["findings"])
@@ -1445,11 +1455,13 @@ def print_report(name: str, record: dict, *, report: Optional[ScanReport] = None
     findings = report.findings if report is not None else [
         Finding(f.get("code", ""), f.get("severity", ""), f.get("message", ""))
         for f in record.get("findings") or [] if isinstance(f, dict)]
-    for f in findings:
+    for f in findings[:_STORED_FINDINGS]:
         mark = "[red]✗[/red]" if f.severity == SEVERITY_HIGH else "[yellow]![/yellow]"
-        console.print(f"    {mark} {escape(f.message)}")
+        console.print(f"    {mark} {escape(readable(f.message))}")
         if f.evidence:
             console.print(f"       [dim]{escape(f.evidence)}[/dim]")
+    if (more := record.get("finding_count", len(findings)) - _STORED_FINDINGS) > 0:
+        console.print(f"    and {more:,} more")
     said = without_quoted_commands if gui else str
     for line in record.get("incomplete") or []:
         console.print(f"    [yellow]![/yellow] not checked: {escape(said(line))}")

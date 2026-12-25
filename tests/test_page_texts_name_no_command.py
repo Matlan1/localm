@@ -26,7 +26,7 @@ ALLOWED = {
 }
 
 #: Running text in which a command's name follows the word localm.
-PROSE = re.compile(r"\bthis LocaLM key\b|\ba localm image\b|\blet localm run its\b")
+PROSE = re.compile(r"\bthis LocaLM key\b|\ba localm image\b|\blet (?:localm run its|LocaLM run)\b")
 
 COMMANDS = sorted(name for name in main.commands if not name.startswith("_"))
 _COMMAND = re.compile(

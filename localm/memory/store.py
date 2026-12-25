@@ -31,7 +31,7 @@ import re
 import threading
 import time
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, Iterable, Optional
 
 from localm.jsonl import UNDECODED_BYTE, read_lines, split_jsonl
 from localm.rag import BM25
@@ -48,6 +48,26 @@ from .record import MemoryRecord
 from .relevance import generic_tokens, lexical_match
 
 EmbedFn = Callable[[list[str]], list[list[float]]]
+
+
+class FactTooLong(ValueError):
+    """A text that is over MAX_TEXT_LEN: ``chars`` is its length, ``limit`` the most a
+    fact can have, ``begins`` its first words."""
+
+    def __init__(self, text: str):
+        self.chars, self.limit = len(text), MAX_TEXT_LEN
+        start = " ".join(text[:80].split())[:40]
+        whole = start.rpartition(" ")[0]
+        self.begins = whole if len(whole) > 15 else start
+        super().__init__(f"this text has {self.chars} characters, and one fact can have at "
+                         f"most {self.limit}. Shorten it or save it as several facts.")
+
+
+def check_length(text: str, before: str = "") -> None:
+    """Raise FactTooLong when *text* is over MAX_TEXT_LEN and longer than *before*, the
+    text it takes the place of."""
+    if len(text) > max(MAX_TEXT_LEN, len(before)):
+        raise FactTooLong(text)
 
 
 class EmbedderUnavailable(Exception):
@@ -139,7 +159,10 @@ class EmbeddedAhead:
 FORMAT_VERSION = 1
 
 # ---- bounds (DoS / poisoning / bloat) ------------------------------------- #
-MAX_TEXT_LEN = 500          # per-record text cap (truncate on store)
+MAX_TEXT_LEN = 500          # per-record text cap; a longer text is refused
+
+#: Vector files an older version made for the archive and for the pending corrections.
+SIDECAR_VECTORS = (".forgotten.vec.json", ".corrections.vec.json")
 
 N_MAX = 256                 # records per namespace; prune evicts the weakest
 K_CAP = 32                  # hard ceiling on a recall k
@@ -606,6 +629,21 @@ class MemoryStore:
     def _vec_file(self) -> Path:
         return self._file.with_suffix(".vec.json")
 
+    def _leftovers(self) -> list[Path]:
+        """Files of this namespace that nothing reads any more: the vectors of the
+        archive and the corrections, and temporary files of a write that was cut off."""
+        vectors = [self._file.with_suffix(suffix) for suffix in SIDECAR_VECTORS]
+        return [*(p for p in vectors if p.is_file()), *self._file.parent.glob(f"{self._file.stem}.*.tmp")]
+
+    def _remove(self, paths: Iterable[Path]) -> None:
+        """Delete *paths*; one that cannot be deleted is logged and the others still go."""
+        for path in paths:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError as exc:
+                from localm.debuglog import logger as _dbg
+                _dbg.warning("memory store %s: could not delete %s (%s)", self._file, path, exc)
+
     def _load(self) -> None:
         self._records = []
         self._telling_of: dict[str, frozenset] = {}
@@ -778,14 +816,17 @@ class MemoryStore:
         return list(vec)
 
     def add(self, record: MemoryRecord, *, embed_fn: Optional[EmbedFn] = None,
-            save: bool = True) -> MemoryRecord:
+            save: bool = True, any_length: bool = False) -> MemoryRecord:
+        """Store *record* and return it. Raises FactTooLong for a text over
+        MAX_TEXT_LEN unless *any_length*; nothing is stored then."""
         # Re-sync with the latest committed state under the lock before mutating,
         # so a concurrent add() elsewhere that finished first is not
         # read-stale-then-overwritten. save=False (a caller batching several
         # mutations, e.g. plug.py's _migrate_legacy) skips the reload - the caller
         # already loaded fresh once via store.lock() and must not have that
         # in-progress batch wiped.
-        record.text = record.text[:MAX_TEXT_LEN]
+        if not any_length:
+            check_length(record.text)
         embed_fn = self.embed_ahead(embed_fn, [record.text])
         with self._wlock('an add'):
             if save:
@@ -802,13 +843,16 @@ class MemoryStore:
         """Apply *fields* to the record *mem_id* and return it, or None when
         there is no such record. A changed ``text`` drops the record's vector; it
         gets one of the new text when *embed_fn* has one. Raises ValueError when ``text`` is given and is
-        empty after stripping; nothing is changed then."""
+        empty after stripping, and FactTooLong when it is another text than before, over
+        MAX_TEXT_LEN and longer than before; nothing is changed then."""
         if isinstance(fields.get("text"), str) and not fields["text"].strip():
             raise ValueError("a memory cannot be empty")
-        if isinstance(fields.get("text"), str):
-            wanted = fields["text"].strip()[:MAX_TEXT_LEN]
+        wanted = fields["text"].strip() if isinstance(fields.get("text"), str) else None
+        if wanted is not None:
             known = self.get(mem_id)
             if known is None or known.text != wanted:
+                if known is not None:
+                    check_length(wanted, known.text)
                 embed_fn = self.embed_ahead(embed_fn, [wanted])
             else:
                 embed_fn = None
@@ -818,10 +862,12 @@ class MemoryStore:
             rec = self.get(mem_id)
             if rec is None:
                 return None
+            if wanted is not None and wanted != rec.text:
+                check_length(wanted, rec.text)
             text_changed = False
             for key, val in fields.items():
                 if key == "text" and isinstance(val, str):
-                    val = val.strip()[:MAX_TEXT_LEN]
+                    val = val.strip()
                     text_changed = val != rec.text
                     rec.text = val
                     self._bm25 = None
@@ -839,6 +885,8 @@ class MemoryStore:
             return rec
 
     def delete(self, mem_id: str, *, save: bool = True) -> bool:
+        """Drop the record *mem_id*, and with it the temporary files of a write of this
+        namespace that was cut off, which can hold its text. False when there is none."""
         with self._wlock('a delete'):
             if save:
                 self._load()
@@ -849,6 +897,7 @@ class MemoryStore:
             removed = len(self._records) != before
             if removed and save:
                 self._save()
+                self._remove(self._file.parent.glob(f"{self._file.name}.*.tmp"))
             return removed
 
     def clear(self, *, include_forgotten: bool = False) -> None:
@@ -879,11 +928,12 @@ class MemoryStore:
                 self._forgotten_file().unlink(missing_ok=True)
                 self._corrections_file().unlink(missing_ok=True)
                 self._dismissed_file().unlink(missing_ok=True)
+            self._remove(self._leftovers())
 
     def remnants(self) -> list[str]:
         """Names of the parts of this namespace that still hold something on
         disk: any of "live records", "unreadable record lines", "forgotten
-        archive", "pending corrections", "dismissed corrections". Empty means
+        archive", "leftover files", "pending corrections", "dismissed corrections". Empty means
         genuinely nothing
         remains.
 
@@ -900,6 +950,8 @@ class MemoryStore:
             out.append("unreadable record lines")
         if self._forgotten_file().is_file():
             out.append("forgotten archive")
+        if self._leftovers():
+            out.append("leftover files")
         if self._corrections_file().is_file():
             out.append("pending corrections")
         if self._dismissed_file().is_file():
@@ -1042,12 +1094,19 @@ class MemoryStore:
         whether it is named there or not.
 
         A caller that holds ``lock()`` across the replace passes an ``embed_ahead``
-        result made before it took the lock."""
+        result made before it took the lock.
+
+        Raises FactTooLong, and changes nothing, when a record that is new or has
+        another text than the stored one is over MAX_TEXT_LEN and longer than that one."""
         for r in records:
-            r.text = (r.text or "").strip()[:MAX_TEXT_LEN]
+            r.text = (r.text or "").strip()
         embed_fn = self.embed_ahead(embed_fn, self.texts_to_embed(records, invalidate_ids))
         with self._wlock('a replace'):
             self._load()
+            known = {r.id: r.text.strip() for r in self._records}
+            for r in records:
+                if known.get(r.id) != r.text:
+                    check_length(r.text, known.get(r.id, ""))
             if invalidate_ids:
                 self.invalidate_vectors(invalidate_ids)
             self._records = list(records)
@@ -1826,7 +1885,7 @@ class MemoryStore:
                 corrs = self._load_corrections()
             except OSError:
                 return []
-        return [c.proposed_text.strip()[:MAX_TEXT_LEN] for c in corrs
+        return [c.proposed_text.strip() for c in corrs
                 if c.id == correction_id and c.action != "delete" and c.proposed_text]
 
     def resolve_correction(self, correction_id: str, accept: bool, *,
@@ -1841,7 +1900,8 @@ class MemoryStore:
         last-confirmed staleness resets, and remember the dismissed suggestion so
         consolidation does not re-propose it (see ``_load_dismissed``). In BOTH
         cases the pending entry is removed. Atomic. If the target vanished
-        meanwhile, the entry is simply dropped (nothing to apply)."""
+        meanwhile, the entry is simply dropped (nothing to apply). Accepting a text
+        over MAX_TEXT_LEN raises FactTooLong and changes nothing."""
         if embed_fn is not None:
             embed_fn = self.embed_ahead(
                 embed_fn, self._correction_texts(correction_id) if accept else [])
@@ -1866,6 +1926,8 @@ class MemoryStore:
             target = self.get(corr.target_id)
             outcome = "target_gone"
             if target is not None and accept:
+                if corr.action != "delete":
+                    check_length((corr.proposed_text or "").strip(), target.text)
                 # Archive the pre-change record so an accepted supersession is
                 # recoverable, never a silent hard delete. If the archive FAILS,
                 # abort: do NOT destroy the trusted record and do NOT report
@@ -1879,7 +1941,7 @@ class MemoryStore:
                     self._drop_vector(target.id)
                     outcome = "deleted"
                 else:
-                    target.text = (corr.proposed_text or "").strip()[:MAX_TEXT_LEN]
+                    target.text = (corr.proposed_text or "").strip()
                     target.updated = now
                     target.last_used = now
                     # Re-embed so semantic recall tracks the new text; if no embedder

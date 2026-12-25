@@ -136,3 +136,28 @@ with the key in camel case (`settings.field.nCtxMax.help`). The page shows the t
 - **Say shared things once,** in the text at the top of the section.
 
 Reasons that are worth keeping go into the docs or the pull request, not into a code comment.
+
+## 10. One word for one thing
+
+`tests-js/page-words.json` says what each thing is, its word in English, German, Spanish and French, and the words not used for it.
+`tests-js/page-words.test.mjs` finds an old word in a text of the page. If you add a new thing, add its word there first.
+
+- **Write from what the thing does,** in each language on its own. Do not translate the English word for word: look at what happens
+  after the click and say that.
+- **A button says what you do, with a verb:** "Show models", "Save". Not a direction such as "To the models page".
+- **Address:** German *Sie*, Spanish *tú*, French *vous*.
+- **Quotation marks:** German „so“, Spanish «así», French « ainsi ». The name of another setting or button always stands in them, written
+  exactly as on the page.
+- **A known technical word** may stand once in brackets behind the new one, so that the settings search still finds it:
+  "Änderungsstärke (Denoise)".
+- **Whole sentences.** Do not put a sentence together from pieces, and do not fill in an English word. The order of the words is
+  different in every language.
+- **LocaLM** in a sentence, `localm` only in commands and paths.
+
+Example values that stand in quotation marks, such as a word to type, go into `quoted` of `page-words.json`.
+
+`tests-js/page-words-open.json` lists the older texts that still have an old word. You do not have to correct them, and a text that is on
+the list never fails. A new use fails, and the message names the file, the key, the word and what to write instead. Correct the text then;
+do not add it to the list. To take corrected texts out of the list:
+
+    PAGE_WORDS_CLEAN=1 node --test tests-js/page-words.test.mjs

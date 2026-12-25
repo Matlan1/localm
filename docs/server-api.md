@@ -958,7 +958,7 @@ inspected.
 | `sha256`, `size_bytes` | Of the file |
 | `aliases` | Its other names |
 | `model_type` | Such as `llm`. `model_type_recorded` is `false` when this is only assumed. |
-| `integrity` | The result of the model scan: `state`, and `verdict` (`clean`, `partial`, `findings`, `incomplete`), `severity`, `findings`, `incomplete`, `not_judged`, `scanned_at`, `acknowledged` |
+| `integrity` | The result of the model scan: `state`, and `verdict` (`clean`, `partial`, `findings`, `incomplete`), `severity`, `findings`, `finding_codes` (the kind of each finding), `finding_count` (all of them; the first 20 are listed), `incomplete`, `not_judged`, `scanned_at`, `acknowledged` |
 | `adapters` | The LoRA adapters in use |
 | `peer_route` | Set when [another LocaLM](#use-a-model-another-localm-has-loaded) answers for it |
 
@@ -1141,6 +1141,7 @@ Scope: `keys:admin`.
 |---|---|
 | `GET /v1/keys` | Lists the keys, never their values |
 | `POST /v1/keys` | Makes a key |
+| `PATCH /v1/keys/{key_id}` | Lets a key chat with `{"chat": true}`, or stops it with `false`. Owner or `admin` only. |
 | `DELETE /v1/keys/{key_id}` | Removes a key |
 | `DELETE /v1/keys/{key_id}/provider-keys` | Deletes the Claude and OpenAI keys this key saved for itself. Owner only. |
 
@@ -1166,10 +1167,15 @@ The answer has the new key in `key`. It is shown only this once.
 - The first key made from the local page also makes an owner key and signs that browser in. The answer then has
   `owner_key_created`.
 - `warnings` says when a scope belongs to a plugin that is not ready.
+- `can_chat` in the answer says whether the key can chat. An empty list of scopes makes a key that cannot.
 
 `GET /v1/keys` returns `keys`, `presets`, `is_owner`, `may_grant_owner_keys` and `owner_key_warning` (the key file is there but
-empty). Each key has `id`, `name`, `scopes`, `created`, `expires`, `last_used`, `fs_access`, `rag_roots`,
+empty). Each key has `id`, `name`, `scopes`, `can_chat`, `created`, `expires`, `last_used`, `fs_access`, `rag_roots`,
 `owner_provider_keys` and `own_provider_keys` (the providers it saved a key for).
+
+**Letting a key chat** changes nothing else about it. It counts from the key's next request on, also in a browser that is signed in
+with the key. A reply that is being written is finished. The answer has `id`, `scopes` and `can_chat`. A key with `admin` can always
+chat, so stopping it is a `400`.
 
 **Removing a key** also ends what it runs: browser sessions, coder sessions, running jobs and open streams. The answer lists its
 `jobs` with `cancelled` and `ended`. An update of llama.cpp or ComfyUI and the removal of a model run to their end. A key that
@@ -1608,9 +1614,11 @@ Scope: `memory`. These routes exist while the plugin is active. In privacy mode 
 | `400` | The text is empty |
 | `404` | No such fact, correction or archived fact |
 | `409` | Another program is writing |
-| `413` | More than 64,000 characters, or more than 256 facts. A list that is already over 256 may be edited, but not made longer. |
+| `413` | More than 256 facts, or a fact over 500 characters. Nothing was saved. A longer one from an older version may stay or lose parts. A list that is already over 256 may be edited, but not made longer. |
 | `500` | The old value could not be archived, or the model gave no usable list |
 | `503` | No model is loaded |
+
+For a fact that is too long, the answer also has `too_long` with `chars` (its length), `limit` and `begins` (its first words).
 
 When a chat uses memories, the reply has the header `X-Localm-Memory` with JSON of at most 4 KB: `n` (how many), `items`,
 `degrade` (why the search was limited) and `saved`.
@@ -1625,7 +1633,8 @@ When a chat uses memories, the reply has the header `X-Localm-Memory` with JSON 
 | `query_embed_failed` | This message could not be embedded |
 
 `saved` says what became of a "remember this". It is `{"text", "status"}`, or `{"status", "facts": [...]}` for several facts.
-`status` is `saved`, `exists`, `full`, `failed` or `off`.
+`status` is `saved`, `exists`, `full`, `too_long`, `failed` or `off`. `too_long` comes with `chars` and `limit`. `rest` with a `text` is what
+the message went on with after the fact and was not saved, up to the next question or task for the model.
 
 ## Web search routes (web plugin)
 

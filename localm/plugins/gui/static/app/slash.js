@@ -245,7 +245,8 @@ export const CHAT_ALIASES = { imagine: "generate-image", music: "generate-music"
 /** Run chat command *cmd* with *arg*. Returns false for a name that is not a
  *  chat command. While a reply streams every command is refused with the
  *  "wait for the current reply" toast, whether it was typed and sent or picked
- *  from the slash menu. */
+ *  from the slash menu. "refused" is returned for one that cannot be carried out now
+ *  (no model for /web, no open chat for /folder). */
 export function execChatCommand(cmd, arg) {
   cmd = CHAT_ALIASES[cmd] || cmd;
   if (!CHAT_COMMANDS.some((c) => c.cmd === cmd)) return false;
@@ -254,7 +255,10 @@ export function execChatCommand(cmd, arg) {
     case "generate-image": runImagineInChat(arg); return true;
     case "generate-music": runMusicInChat(arg); return true;
     case "generate-video": runVideoInChat(arg); return true;
-    case "web": runWebInChat(arg); return true;
+    case "web":
+      if (arg && refuseWithoutModel()) return "refused";
+      runWebInChat(arg);
+      return true;
     case "clear": {
       const conv = currentConv();
       if (conv) {
@@ -304,7 +308,7 @@ export function execChatCommand(cmd, arg) {
     }
     case "folder": {
       const conv = currentConv();
-      if (!conv) return true;
+      if (!conv) return "refused";
       if (arg) conv.folder = arg;
       else delete conv.folder;
       saveConversations(conv);
@@ -419,15 +423,23 @@ export function attachSlashMenu(textarea, commands, execute) {
 
 /** Intercept "/cmd arg" on submit. Returns true when handled (not for the model).
  *  The "needs the X plugin" hint is given only to the chat composer
- *  (*execute* is execChatCommand), for the command an alias stands for. */
-export function handleSlashSubmit(text, execute) {
+ *  (*execute* is execChatCommand), for the command an alias stands for. A command
+ *  that is not carried out goes back into *box*, the message box it was typed in. */
+export function handleSlashSubmit(text, execute, box = null) {
   if (!text.startsWith("/")) return false;
-  const space = text.indexOf(" ");
+  const space = text.search(/\s/);
+  const giveBack = () => {
+    if (!box || box.value) return;
+    box.value = text;
+    box.dispatchEvent(new window.Event("input", { bubbles: true }));
+  };
   const cmd = (space === -1 ? text.slice(1) : text.slice(1, space)).toLowerCase();
   const arg = space === -1 ? "" : text.slice(space + 1).trim();
   const hint = execute === execChatCommand ? pluginSuggestion(CHAT_ALIASES[cmd] || cmd) : null;
-  if (hint) { toast(hint, true); return true; }
-  if (!execute(cmd, arg)) {
+  if (hint) { giveBack(); toast(hint, true); return true; }
+  const done = execute(cmd, arg);
+  if (done !== true) giveBack();
+  if (!done) {
     toast(t("slash.unknownCommand", { cmd }), true);
   }
   return true;   // never send slash input to the model

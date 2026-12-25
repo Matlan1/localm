@@ -39,7 +39,7 @@ if code:
     # a failed install leaves a package only partly there
     info = Path(".venv/Lib/site-packages/aaa-1.0.dist-info")
     info.mkdir(parents=True, exist_ok=True)
-    (info / "METADATA").write_text("Name: aaa")
+    (info / "METADATA").write_text("Name: aaa\nVersion: 1.0\n")
     (info / "RECORD").write_text("aaa/__init__.py,,9")
 sys.exit(code)
 '''
@@ -165,7 +165,7 @@ def test_sh_half_installed_packages_are_looked_for_only_when_something_can_be_br
         tmp_path, monkeypatch, repair, extra):
     info = tmp_path / "clone" / ".venv" / "Lib" / "site-packages" / "aaa-1.0.dist-info"
     info.mkdir(parents=True)
-    (info / "METADATA").write_text("Name: aaa", encoding="utf-8")
+    (info / "METADATA").write_text("Name: aaa\nVersion: 1.0\n", encoding="utf-8")
     (info / "RECORD").write_text("aaa/__init__.py,,9", encoding="utf-8")
     if repair:
         monkeypatch.setenv("LOCALM_SETUP_REPAIR", repair)
@@ -428,7 +428,7 @@ def _gui(tmp_path, monkeypatch, plan: list, answers: list):
         if code:
             info = tmp_path / ".venv" / "Lib" / "site-packages" / "aaa-1.0.dist-info"
             info.mkdir(parents=True, exist_ok=True)
-            (info / "METADATA").write_text("Name: aaa", encoding="utf-8")
+            (info / "METADATA").write_text("Name: aaa\nVersion: 1.0\n", encoding="utf-8")
             (info / "RECORD").write_text("aaa/__init__.py,,9", encoding="utf-8")
         collect.extend(message.splitlines())
         return code

@@ -42,6 +42,9 @@ nothing from the coding agent either, set **Coder persistence override** to **Ke
 
 Each server also sees your IP address and the time.
 
+Hugging Face's download library can send Hugging Face a report after a large transfer: your system, the size and the outcome,
+not the name of the model. LocaLM switches these reports off. To send them, set `HF_HUB_DISABLE_TELEMETRY=0` yourself.
+
 Session modes control your disk. They do not make requests invisible to your network or to the server that is asked. To stay
 offline, set **Settings > Server & network > Network access** to **Off**. [Internet access](network.md) explains what off still allows.
 
@@ -147,7 +150,7 @@ Outside privacy mode:
 | What | Where |
 |---|---|
 | Log of the session | `sessions/` |
-| The session itself, to continue it. With an online model, this includes what was sent and received. | `checkpoints/`, the last 5 finished ones per project |
+| The session itself, to continue it. It includes what the Coder page showed: your messages, the replies, and each step with its output and the lines of files it changed. With an online model, this includes what was sent and received. | `checkpoints/`, the last 5 finished ones per project |
 | Lessons from earlier sessions, if **Coder episodic memory** is on. Until a lesson is made, the task, changes and errors it is made from. | `coder/episodes/`, `coder/pending_lessons/` |
 | A map of the project's files | `checkpoints/` |
 | The list of projects you worked in. **Remember projects you have coded in** turns it off. | `coder-projects.json` |

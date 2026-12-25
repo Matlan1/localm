@@ -40,7 +40,7 @@ def test_every_record_localm_writes_is_valid_and_reads_back_as_fresh(name):
     rec = _record(REPORTS[name])
     assert model_scan._record_valid(rec), rec
     state, stored = model_scan.integrity_state({model_scan.INTEGRITY_KEY: rec})
-    assert state == model_scan.STATE_FRESH and stored is rec
+    assert state == model_scan.STATE_FRESH and stored == rec
 
 
 def test_the_record_written_while_a_scan_runs_is_valid_and_pending():
