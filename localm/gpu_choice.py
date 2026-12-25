@@ -32,9 +32,10 @@ def _chosen(cfg: dict) -> list:
 def _state(cfg: dict) -> dict:
     """``gpu_choice`` of *cfg*, {} when it is not what localm writes there."""
     state = cfg.get("gpu_choice")
-    good = isinstance(state, dict) and isinstance(state.get("names"), dict) and all(
-        isinstance(x, dict) and {"number", "card"} < x.keys() for x in state.get("news", []))
-    return dict(state) if good else {}
+    if isinstance(state, dict) and isinstance(state.get("names"), dict) and all(
+            isinstance(x, dict) and {"number", "card"} < x.keys() for x in state.get("news", [])):
+        return dict(state)
+    return {}
 
 
 def _compare(cfg: dict, cards: dict) -> None:
