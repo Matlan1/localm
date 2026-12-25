@@ -377,7 +377,7 @@ class TestTheSingleReplyPath:
     def test_a_compute_buffer_that_tips_the_charge_over_still_reaches_the_full_window(
             self, tmp_path, monkeypatch):
         llm = self._llm(tmp_path, 8202, monkeypatch)
-        llm.measure_compute_buffer = lambda n: 50_000_000
+        llm.measure_compute_buffer = lambda n: 50_000_000 if n > 4096 else 1_000_000
         api, _cp, created = _capacity_api(llm)
         out = _generate(llm, api, prompt=list(range(1, 301)), max_new_tokens=4096)
         assert len(out) == 4096
