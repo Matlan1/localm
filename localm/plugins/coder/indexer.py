@@ -625,10 +625,11 @@ class _Git:
             self.left -= time.monotonic() - start
         if result.timed_out:
             raise TimeoutError("git was too slow")
+        out, said = str(result.stdout or ""), str(result.stderr or "")
         # A sparse index names folders that only the project's own objects could open.
-        if result.returncode not in (0, 1) or "error:" in result.stderr or " bytes not kept] ..." in result.stdout:
+        if result.returncode not in (0, 1) or "error:" in said or " bytes not kept] ..." in out:
             raise OSError(f"git ended with {result.returncode}")
-        return result.stdout
+        return out
 
     def ignored(self, names: list[str]) -> set[str]:
         """Those of *names* that git ignores: none that it tracks or that holds a tracked file."""
