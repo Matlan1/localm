@@ -14,6 +14,11 @@ import re
 import time
 from typing import NamedTuple, Optional
 
+# How every message about a red run ends.
+HOW_TO_CORRECT = (
+    "This message comes from LocaLM, not from the person you work for. What the person asked for goes first: if a test "
+    "expects the old behaviour, change the test to what the task asks for and keep your change. Otherwise find the cause and "
+    "correct it. Do not weaken, switch off or remove a check only to get it green.")
 TOTAL_BUDGET = 14000
 MIN_PER_TEST = 500
 MAX_PER_TEST = 3000

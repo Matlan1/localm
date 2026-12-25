@@ -29,6 +29,8 @@ for (const [name, end, tests, expected] of [
     "warning | Task finished, not tested: pytest is not installed"],
   ["green, a changed test", "finished", { passed: true, weaker: ["test_calc.py"] },
     "warning | Task finished, tests pass, but test_calc.py was changed after it failed"],
+  ["green, a changed expectation", "finished", { passed: true, expects: ["a.c:3"] },
+    "check | Task finished, tests pass, what a failed test expects was changed in a.c:3: check that it is what you asked for"],
   ["green, two changed tests", "finished", { passed: true, weaker: ["test_a.py", "test_b.py"] },
     "warning | Task finished, tests pass, but test_a.py and test_b.py were changed after they failed"],
   ["green, five changed tests", "finished", { passed: true, weaker: ["a", "b", "c", "d", "e"] },

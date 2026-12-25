@@ -3672,7 +3672,7 @@ class _LoopMixin:
                      tuple(f for f in tests.weakened() if (self.cwd / f).is_file()),
                      tuple(f for f in self._never_written() if Place(f).key not in self._not_needed),
                      answer, delivered, acted,
-                     in_short(left), any(map(self._was_asked, left)), unnamed=tests.unnamed,
+                     in_short(left), any(map(self._was_asked, left)), unnamed=tests.unnamed, expects=tests.expects(),
                      named=in_short([p for p in self._old_names(NAMES).places if p.key not in self._not_needed]),
                      no_job=self.schedules.missing() if getattr(st, "job_asked", False) and not st.nocall_declined else "")
 
@@ -4157,7 +4157,7 @@ class _LoopMixin:
         its output shows failed ones. Returns whether it does."""
         import shlex
         from ..testcalls import RED, runner_call, shows_failure, unknown_run
-        from ..verify import stopped, unproven
+        from ..verify import FoundCommand, stopped, unproven
         code, output = outcome
         command = cmd if isinstance(cmd, str) else shlex.join(cmd)
         call = runner_call(command)
@@ -4171,7 +4171,7 @@ class _LoopMixin:
         self._last_test_run, self._last_test_run_at = {"state": state, "detail": f"exit {code}" if code else ""}, time.time()
         self._session_tests.record(
             "run_shell", {"command": command}, {"state": state, "detail": f"exit {code}"},
-            output, runner=call.runner if call else "", began=began)
+            output, runner=call.runner if call else "", began=began, found=not isinstance(cmd, str) or isinstance(cmd, FoundCommand))
         if state == "passed":
             self._note_only_checks(command, before)
         return True
@@ -4234,6 +4234,8 @@ class _LoopMixin:
                 or self.patch_mode or getattr(st, "weakened_refused", False)
                 or not self._task_turns_left()):
             return None
+        if self._session_tests.baseline:
+            self._session_tests.look()
         weakened = self._session_tests.weakened()
         if not weakened:
             return None
@@ -4251,7 +4253,8 @@ class _LoopMixin:
 
     def _run_session_tests_gate(self, response, interactive, st):
         """The pre-done check of a run that has no project check (``verify_cmd``), with
-        one only for the test files whose last run was localm's own and failed:
+        one only for the test files whose last run was localm's own and failed, and those of which
+        the check, which passed, does not show that they ran:
         the test files this run wrote, those that cover the files it changed and
         those whose last run failed run again with the language's own runner,
         when this task changed code or a test. A red result is fed back while the
@@ -4262,9 +4265,14 @@ class _LoopMixin:
         ``_handle_no_tool_calls`` returns. Not run in plan mode, dry-run or patch
         mode, in a restricted session, or when verification is off, unless the
         person asked to keep fixing."""
+        from ..session_tests import (SessionRun, others_feedback, run_session_tests, test_file_kind, tests_feedback,
+                                     unfinished_feedback)
         tests = self._session_tests
         own = {f for red in tests.open_reds() if not red.tool for f in red.failing}
-        if (self.verify_cmd is not None and not own or self.verify_off and not tests.fixing or self.plan_mode
+        once: list[str] = []
+        if self.verify_cmd is not None and self._last_verify_state == "passed" and not tests.passes():
+            once = [f for f in tests.unproven if (self.cwd / f).is_file() and test_file_kind(f, self.cwd)]
+        if (self.verify_cmd is not None and not own and not once or self.verify_off and not tests.fixing or self.plan_mode
                 or self.restricted or self.dry_run or self.patch_mode):
             return None
         if getattr(st, "session_tests_settled", False):
@@ -4284,13 +4292,12 @@ class _LoopMixin:
         if self._user_stopped:
             return self._finish_answer(response, interactive, st)
         files = [f for f in tests.to_rerun()[1] if self.verify_cmd is None or f in own]
+        files += [f for f in once if f not in files]
         repeated = {run.key for run in again}
         reds = [red for red in tests.open_reds() if red.tool and not tests.moved(red.ended)
                 and (red.failing or red.key in repeated)]
         if not files and not reds:
             return None
-        from ..session_tests import (SessionRun, others_feedback, run_session_tests, tests_feedback,
-                                     unfinished_feedback)
         outcome = SessionRun("passed")
         refusal = self._verify_refusal("tests: " + ", ".join(files), interactive, "tests") if files else None
         if refusal is not None:
@@ -4317,6 +4324,10 @@ class _LoopMixin:
                 self._break_off("stopped by the user")
                 self._user_stopped = True
                 return self._finish_answer(response, interactive, st)
+            red_alone = sorted({f for members, *_ in outcome.failed_runs for f in members})
+            if red_alone and set(red_alone) <= set(once):
+                outcome.leave(red_alone, "the check passed, but run alone it fails")
+                outcome.state, outcome.failed_runs = "passed" if set(files) - set(outcome.unrun) else "inconclusive", []
             tests.settle(outcome, began)
             if tests.last_run and tests.last_run[2] is None:
                 self._tests_not_begun = ""

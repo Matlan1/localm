@@ -393,7 +393,7 @@ def runner_call(command: str) -> Optional[RunnerCall]:
 # Options that change what a run prints or when it stops, not its result.
 _SHOWS_ONLY = re.compile(
     r"-[qvslxB]+|-r(?!un)\w+|--|--?(?:verbose|quiet|silent|showlocals|no-header|no-summary|disable-warnings"
-    r"|nologo|nocapture|exitfirst|batch-mode)|--(?:tb|color|durations|capture|reporter|maxfail)(?:=.*)?")
+    r"|nologo|nocapture|exitfirst|batch-mode)|--(?:tb|color|durations|capture|reporter|maxfail|console)(?:=.*)?")
 # Options that can change the result, not which tests run.
 _SAME_TESTS = re.compile(
     r"-[nW]\S*|--?(?:race|cover|all|workspace|all-features|release|no-fail-fast|ci|coverage|runInBand|no-cache"

@@ -276,6 +276,55 @@ def lines_only_in(text: str, other: str, rel: str, what: str) -> list[str]:
     return found
 
 
+# A value: a number, a text, a truth value, nothing, a constant.
+_VALUE = r"""-?\b\d[\w.]*|(?P<q>["'`])(?:\\.|(?!(?P=q))[^\\])*(?P=q)|\b(?:[Tt]rue|TRUE|[Ff]alse|FALSE|None|NULL|null|nullptr|nil)\b""" \
+         r"|\b(?!ANY\b)[A-Z][A-Z\d_]+\b|\b[A-Z]\w*(?:(?:::|\.)[A-Z]\w*)+\b"
+_VALUE_OR_BRACKET = re.compile(rf"(?P<value>{_VALUE})|(?P<open>[(\[{{])|(?P<close>[)\]}}])")
+# What a value may stand in as the expected one: an assertion, a comparison, a condition, a list, a wrapper.
+_HOLDS = re.compile(r"(?i)(?:\w*(?:assert|expect|require|check|equal|fail)\w*|(?:to|should)?_?(?:be|is|eq|that)|deepeq\w*|if|and|or|not|test|it"
+                    r"|ok|err|some|of|\w*list(?:of)?|set(?:of)?|tuple|vec|array\w*|fatal\w*|error\w*)!?")
+_LISTS = re.compile(r"#(?:\s*[,:]\s*#)+|([\[{])\s*#?\s*(?=[\]}])|\b(?:Ok|Err|Some)\(\s*(?:#|\(\)|)\s*\)")
+_NOTHING = r"(?:None|nil|null|nullptr|NULL)\b"
+# A comparison that another value can make easier to meet: a bound, a tolerance, a part of a text, "not equal".
+_LOOSE = re.compile(r"(?<![-=<>|])[<>](?![<>])|[<>]=|\b(?:in|rel|abs|places|delta|eps\w*|near)\b|(?i:tol\w*\s*=|not_?equal|_ne\b|(?:almost|close|near|greater"
+                    r"|less|range|between|within|contain|includ|match|start|end|prefix|suffix|has|throw|rais)\w*[(!])")
+
+
+def _what_it_checks(line: str) -> str:
+    """The assertion *line* with ``#`` for each value it expects. One that goes into what is checked stays."""
+    line = re.sub(r"(?i)\b((?:assert|expect)\w*?[._]?(?:is)?_?|is[._])(?:true|false)\b|\b(is_)(?:ok|err)\b", r"\1\2#", line)
+    said, at, holds = "", 0, []
+    for m in _VALUE_OR_BRACKET.finditer(line):
+        before, after = line[:m.start()], line[m.end():]
+        said, at, word = said + line[at:m.start()], m.end(), m.group(0)
+        if m.group("open"):
+            name = re.search(r"[\w!]+\s*$", before)
+            holds.append(word == "{" or not name or word == "(" and bool(_HOLDS.fullmatch(name.group(0).strip()))
+                         or word == "[" and name.group(0).strip() in ("vec!", "return", "equal", "is", "in"))
+        elif m.group("close"):
+            holds = holds[:-1]
+        elif all(holds) and not re.search(r"(?:[-+*/%^~]|(?<!&)&)\s*$", before) and not re.match(r"\s*(?:[-+*/%^(\[]|[.:]\w)", after):
+            word = "#"
+        said += word
+    said, before = said + line[at:], ""
+    while said != before:
+        said, before = _LISTS.sub(lambda m: m.group(1) or "#", said), said
+    return re.sub(r"\bis (?=#)", "== ", said)
+
+
+def _expects_other(old: str, new: str) -> bool:
+    """Whether the assertion *new* checks the same as *old*, as strictly, and only expects another value."""
+    old, new = (_squash(line)[:1000] for line in (old, new))
+    condition = old.startswith("if")            # a branch that fails the test
+    exact, other = ("!=", "==") if condition else ("==", "!=")
+    old = re.sub(rf"(?:{other}=?|{'(?!)' if condition else 'is not'}) (?={_NOTHING})", f"{exact} ", old)
+    if not re.search(r"[=!<>]=|[<>]|\b(?:in|is)\b", new):
+        new = re.sub(r"(\bassert(?:!\(|(?!!)\s*\(?)\s*)(?:not\s+|!)", r"\1", new)
+    was, now = map(_what_it_checks, (old, new))
+    checked = [w for w in re.findall(r"[A-Za-z_]\w*", was) if w == "err" or not _HOLDS.fullmatch(w)]
+    return was == now and bool(checked) and not _LOOSE.search(was) and other not in was
+
+
 def test_file_kind(path: str, cwd: Optional[Path] = None) -> Optional[str]:
     """The test family (``python``, ``js``, ``go`` ...) of a file that is named like a test file; with *cwd*, the folder
     *path* is relative to, also of one whose text holds tests (``Language.test_inside``). None for any other file."""
@@ -516,14 +565,15 @@ class SessionTests:
 
     def record(self, tool: str, args: dict, run: dict, output: str,
                complete: str = "", runner: str = "", took: float = 0.0,
-               began: Optional[dict] = _NOW) -> None:
+               began: Optional[dict] = _NOW, found: bool = False) -> None:
         """Take in one test run (*run* is ``agent.execution.read_test_run``'s
         answer, or has the state ``unknown`` when its result could not be read).
 
         *output* is what the model was shown; the run's state and *complete*, all
         it printed, become ``last_run`` (*output* when *complete* is empty).
         *runner* names what ran the tests, *took* is its time in seconds and
-        *began* the files (``look``) before it, None when not known."""
+        *began* the files (``look``) before it, None when not known. *found* is True for the command localm found for
+        the project, which runs all its tests whatever its words are."""
         from .failure_report import failing_ids, named_failures
         from .testcalls import _ASSIGNMENT, _split, entered_folder, run_words, runner_call
         from .shown_tests import shown_tests
@@ -586,6 +636,8 @@ class SessionTests:
         new.place = None if words is None or moved else tuple(sorted(place))
         if call and tool != "run_tests" and _BUILDS_NOTHING.search(call.part) and self._changed_since_built():
             new.part, new.own_way = True, False
+        if found and not new.files:
+            new.files, new.folders, new.part, new.own_way = set(), [], False, bool(by_make)
         if new.state == "did not finish":
             self.cut = new
             return
@@ -618,7 +670,7 @@ class SessionTests:
         new.early = bool(early)
         self._take(new)
         for rel in list(self.baseline) if new.state == "passed" and not new.part else ():
-            if self._covers(new, rel) and not self._removed(rel):
+            if self._covers(new, rel) and not any(self._checks_since(rel)):
                 self.baseline.pop(rel)
 
     def _changed_since_built(self) -> bool:
@@ -794,24 +846,42 @@ class SessionTests:
                 del self.runs[key]
         self.runs[new.key] = new
 
-    def _removed(self, rel: str) -> list[str]:
+    def _checks_since(self, rel: str) -> tuple[list[str], list[str]]:
+        """What became of the assertions the test file *rel* had when it failed: the lines that are gone, with
+        ``switched off by: <line>``, and those of now that only expect another value than they did. One that does so in
+        a task that changed no code is gone: nothing but the test made it hold."""
         before = self.baseline.get(rel)
         if before is None:
-            return []
+            return [], []
         text = self._text(rel)
-        return lines_only_in(before, text, rel, "asserts") + [
-            f"switched off by: {line}" for line in lines_only_in(text, before, rel, "switches_off")]
+        gone, came = ([part for line in lines_only_in(a, b, rel, "asserts") for part in re.split(r"(?<=;)\s+", line)]
+                      for a, b in ((before, text), (text, before)))
+        lost, other = [], []
+        coded = any(is_code(p) and not test_file_kind(p) for p in self.changed())
+        for line in [line for line in gone if line in came]:
+            gone.remove(line)
+            came.remove(line)
+        for line in gone:
+            now = next((new for new in came if coded and _expects_other(line, new)), "")
+            if now:
+                came.remove(now)
+                other.append(now)
+            else:
+                lost.append(line)
+        return lost + [f"switched off by: {line}" for line in lines_only_in(text, before, rel, "switches_off")], other
 
     def weakened(self) -> dict[str, list[str]]:
         """``{file: lines}`` for every test that failed in this run and now lacks
         an assertion it had when it failed (the removed lines) or was switched
         off since (``switched off by: <line>``)."""
-        found = {}
-        for rel in sorted(self.baseline):
-            removed = self._removed(rel)
-            if removed:
-                found[rel] = removed
-        return found
+        return {rel: lost for rel in sorted(self.baseline) if (lost := self._checks_since(rel)[0])}
+
+    def expects(self) -> tuple[str, ...]:
+        """``file:lines`` of every test that failed in this run, lost nothing and now expects other values, at those."""
+        from .left_open import Place, in_short
+        found = {rel: self._checks_since(rel) for rel in sorted(self.baseline)}
+        return in_short([Place(rel, number) for rel, (lost, other) in found.items() if other and not lost
+                         for number, line in enumerate(self._text(rel).splitlines(), 1) if any(part in line for part in other)])
 
     def _green(self, rel: str, named: bool = False) -> bool:
         """Whether a run of the whole test file *rel* passed and no code changed
@@ -850,6 +920,7 @@ class SessionTests:
         """Whether the tests are proven to pass: the newest run passed, no code, test
         or configuration file changed since it began, no failure is open, and every
         changed file has test files that are all green or was tested ``_in_full``."""
+        self.unproven = []
         if (not self.whole or self.unclear or not self.last_run or self.last_run[0] != "passed"
                 or self.reds() or self.left or self.moved(self.last_began, code=True)):
             return False
@@ -896,6 +967,11 @@ class SessionTests:
         for members, code, text in runs:
             names = set(failing_ids(text)) if code else set()
             hit = {n.split("::", 1)[0] for n in names} & set(members) or set(members)
+            for rel in hit:
+                if code:
+                    self.baseline.setdefault(rel, self._text(rel))
+                elif not any(self._checks_since(rel)):
+                    self.baseline.pop(rel, None)
             self._take(TestRun(
                 "", {}, "", outcome.state, f"own {members}", self.cwd, set(members), names=names,
                 unnamed=not code and set(members) <= outcome.unnamed, failing=hit if code else set(), detail=f"exit {code}", text=text, began=began, ended=ended))
@@ -1187,7 +1263,7 @@ def run_session_tests(cwd: Path, files: list[str], cancel: Optional[Callable[[],
     (``own_run``). A file of which nothing is known then is listed in ``unrun``. *changed* are the files the task changed."""
     from . import own_run
     from .testcalls import PASSED, all_skipped, verdict
-    from .testresults import FAILED, NONE, UNSURE, read_failed, read_run, test_env, test_program
+    from .testresults import FAILED, NONE, RAN, UNSURE, read_failed, read_run, test_env, test_program
     from .tools import shell
     from .tools.base import _partial_on_timeout, run_subprocess
     groups, other = _group(cwd, files)
@@ -1237,7 +1313,7 @@ def run_session_tests(cwd: Path, files: list[str], cancel: Optional[Callable[[],
             outputs.append(outcome.leave(members, why or "every test was skipped"))
         elif not result.returncode and state != FAILED:
             named = own_run.shown_files(members, text) or (
-                members if len(members) == 1 and (kind == "python" or _takes_files(cwd)) and verdict(text) == PASSED and not re.search(
+                members if len(members) == 1 and (kind == "python" or _takes_files(cwd)) and (state == RAN or verdict(text) == PASSED) and not re.search(
                     rf"\u2193.*{re.escape(Path(members[0]).name)}", text) else [])
             if left := [m for m in members if m not in named]:
                 outputs.append(outcome.leave(left, "nothing shows that it ran"))
@@ -1267,12 +1343,12 @@ def weakened_feedback(weakened: dict[str, list[str]]) -> str:
         if len(removed) > _MAX_SHOWN:
             lines.append(f"    ... and {len(removed) - _MAX_SHOWN} more")
     return (
-        "[tests weakened] A test of yours failed earlier in this task, and it now "
-        "checks less (assertions removed, or the test switched off):\n"
+        "[tests weakened] This message comes from LocaLM, not from the person you work for. A test failed earlier in "
+        "this task, and it now checks less (assertions removed, or the test switched off):\n"
         + "\n".join(lines) + "\n"
-        "A failing assertion shows what the code does wrong. Fix the code so the "
-        "assertion holds. Keep the assertion unless it was wrong; if it was, say "
-        "in your answer why it was wrong and what the right one is.")
+        "What the person asked for goes first: keep the change that was asked for. If the test expects the old behaviour, "
+        "write the check so that it expects what the task asks for. If the check still fits the task, put it back and correct "
+        "the code so that it holds. If it was wrong or is not needed any more, change nothing and say why in your answer.")
 
 
 def unfinished_feedback(outcome: SessionRun) -> str:
@@ -1301,7 +1377,7 @@ def tests_feedback(outcome: SessionRun) -> str:
     """The message that hands the model the red result of the pre-done run: for
     each failing run its summary line and every failing test with its own
     assertion and traceback (:func:`failure_report`)."""
-    from .failure_report import TOTAL_BUDGET, failure_report
+    from .failure_report import HOW_TO_CORRECT, TOTAL_BUDGET, failure_report
     runs = outcome.failed_runs
     if runs:
         share = TOTAL_BUDGET // len(runs)
@@ -1313,14 +1389,14 @@ def tests_feedback(outcome: SessionRun) -> str:
     return (
         f"[tests] Before finishing, the tests of this task ({', '.join(outcome.files)}) "
         f"were run and they fail:\n{report}\n\n"
-        "Diagnose the real cause and fix the code. Do not remove or loosen an "
-        "assertion to make a test pass." + (f"\n\nTests of other files failed too: {_others(outcome)}" if outcome.others else ""))
+        + HOW_TO_CORRECT + (f"\n\nTests of other files failed too: {_others(outcome)}" if outcome.others else ""))
 
 
 def _others(outcome: SessionRun) -> str:
     more = len(outcome.others) - _MAX_SHOWN
     return (f"{', '.join(outcome.others[:_MAX_SHOWN])}{f' and {more} more' if more > 0 else ''}. They may have failed before this "
-            "task. Repair them only if your change broke them, and do not edit, skip or delete them otherwise.")
+            "task. Repair them only if your change broke them; when the task itself asks for something they do not expect yet, change "
+            "them to what it asks for. Do not edit, skip or delete them otherwise.")
 
 
 def others_feedback(outcome: SessionRun) -> str:

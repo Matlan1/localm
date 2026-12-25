@@ -58,7 +58,7 @@ REASONS = {
 
 
 def changed_after_failing(files) -> str:
-    """The sentence about the test *files* that failed and lost or changed an assertion since."""
+    """The sentence about the test *files* that failed and lost an assertion since."""
     shown = ", ".join([*files[:3], *([f"{len(files) - 3} more"] if len(files) > 3 else [])]).rsplit(", ", 1)
     return f"{' and '.join(shown)} {'was changed after it' if len(files) == 1 else 'were changed after they'} failed"
 
@@ -75,7 +75,8 @@ class Facts:
     """What a run recorded. *broke_off* says why it stopped before its end, ""
     when it did not, and *denied* names the calls nobody could allow. *red* holds a phrase for every test run that failed and was
     not green since (parts: the *tests* by name, *old* when they failed before the task, *stale* when a file changed
-    since), *deleted* the test files that failed and are gone, *weaker* those that lost or changed an assertion since.
+    since), *deleted* the test files that failed and are gone, *weaker* those that lost an assertion since and
+    *expects* those that lost none and expect other values.
     *cut* says how the last test run was stopped before its end.
     *change_owed* is True when the task asks for a change and nothing that can
     make one ran. *tests_pass* and *not_tested* (a reason) describe the state of
@@ -107,6 +108,7 @@ class Facts:
     named: tuple[str, ...] = ()
     no_job: str = ""
     unnamed: bool = False
+    expects: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -164,6 +166,9 @@ class RunEnd:
                 said.append(f"not tested: {facts.not_tested}")
         if self.end == FINISHED and said and facts.weaker:
             said[-1] += ", but " + changed_after_failing(facts.weaker)
+        if self.end == FINISHED and said and facts.expects:
+            said[-1] += (f", with what a failed test expects changed in {', '.join(facts.expects)}: "
+                         "check that it is what you asked for")
         if self.end == FINISHED:
             said += kept
         elif self.end != NOT_FINISHED:
@@ -178,14 +183,14 @@ class RunEnd:
 
     def tests(self) -> dict:
         """What the run knows about its tests, for a page: *red* (the parts of each), *cut*, *gone*
-        and *weaker* (files), *passed*, *unnamed* (it is not known which passed), and *why* it is not tested (its parts and its *text*);
+        and *weaker* (files), *passed*, *expects* (files), *unnamed* (it is not known which passed), and *why* it is not tested (its parts and its *text*);
         *answer* is what is wrong with the final answer, *left* where refused edits are missing."""
         facts, why = self.facts, self.facts.not_tested
         short = [name.split("::", 1)[-1] for red in facts.red for name in vars(red)["tests"]]
         red = [{**vars(red), "tests": [tail if short.count(tail := name.split("::", 1)[-1]) == 1 else name
                                        for name in vars(red)["tests"]]} for red in facts.red]
         return {"red": red, "cut": bool(facts.cut),
-                "gone": list(facts.deleted), "weaker": list(facts.weaker), "passed": facts.tests_pass, "unnamed": facts.tests_pass and facts.unnamed,
+                "gone": list(facts.deleted), "weaker": list(facts.weaker), "expects": list(facts.expects), "passed": facts.tests_pass, "unnamed": facts.tests_pass and facts.unnamed,
                 "answer": self.answer, "left": list(facts.left), "named": list(facts.named), "no_job": bool(facts.no_job),
                 "why": {"text": str(why), **getattr(why, "__dict__", {})} if why else None}
 

@@ -107,5 +107,6 @@ def render_reviewer_note(flags: dict) -> str:
         "This diff also touches file(s) a passing check cannot vouch for on "
         "its own - a rewritten test's assertions, or a loosened CI/lint gate, "
         "can make a green run mean nothing: " + ", ".join(names) + ". "
-        "Scrutinize those hunks specifically for a weakened check."
+        "Scrutinize those hunks specifically for a weakened check. One that now "
+        "expects what the task asks for is not weakened."
     )

@@ -53,6 +53,8 @@ _SCRIPT = ("import sys\nfrom calc import add\nif add(1, 2) != 3:\n    print('1 f
     (Facts(tests_pass=True, weaker=("a", "b")), FINISHED, "[tests pass, but a and b were changed after they failed]"),
     (Facts(tests_pass=True, weaker=("a", "b", "c", "d", "e")), FINISHED,
      "[tests pass, but a, b, c and 2 more were changed after they failed]"),
+    (Facts(tests_pass=True, expects=("a.c:3,4",)), FINISHED,
+     "[tests pass, with what a failed test expects changed in a.c:3,4: check that it is what you asked for]"),
     (Facts(), FINISHED, ""),
 ])
 def test_the_end_and_what_it_says(facts, end, notes):
@@ -845,7 +847,7 @@ def test_the_parts_a_page_gets():
     red = Said("a in t.py (was already failing before this task)", tests=["a"], old=True, stale=False)
     ended = decide(Facts(red=(red,), cut="stopped", deleted=("t.py",), named=("u.py:2",), not_tested=reason("uncovered", "a", "b", "c", "d")))
     assert ended.tests() == {
-        "red": [{"tests": ["a"], "old": True, "stale": False}], "cut": True, "gone": ["t.py"], "weaker": [],
+        "red": [{"tests": ["a"], "old": True, "stale": False}], "cut": True, "gone": ["t.py"], "weaker": [], "expects": [],
         "passed": False, "unnamed": False, "answer": "", "left": [], "named": ["u.py:2"], "no_job": False, "why": {"text": "no test found for a, b, c", "group": "uncovered", "names": ("a", "b", "c", "d")}}
     assert decide(Facts()).tests()["why"] is None
 

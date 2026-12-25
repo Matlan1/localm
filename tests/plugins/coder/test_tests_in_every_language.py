@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from localm.plugins.coder import languages, own_run, project_checks
+from localm.plugins.coder import languages, own_run, project_checks, verify
 from localm.plugins.coder.review_guard import classify_sensitive_changes
 from localm.plugins.coder.run_end import end_of
 from localm.plugins.coder.session_tests import (
@@ -718,6 +718,105 @@ def test_the_end_says_no_more_than_the_tool_shows(tmp_path, monkeypatch, files, 
     assert agent.last_run_ok and f"[{end}]" in answer and end_of(agent) == "finished"
     assert agent._run_end.tests()["passed"] is True and agent._run_end.tests()["unnamed"] is unnamed
     assert ("session tests passed:" in answer) is (not unnamed and not calls) and ("last test run: passed" in answer) is not unnamed
+
+
+_RING = {"Makefile": "test:\n\t./t\n", "ring.h": "int put(int x);\n", "ring.c": '#include "ring.h"\nint put(int x) { return -1; }\n',
+         "test_ring.c": '#include "ring.h"\nint main(void) {\n\tassert(put(9) == -1);\n\tassert(take(&v) == 0 && v == 0);\n}\n'}
+_RING_RED = (2, "t: test_ring.c:3: main: Assertion `put(9) == -1' failed.\nmake: *** [Makefile:2: test] Aborted\n")
+_GO_F = {**_GO, "a.go": "package x\n\nfunc f() int { return 1 }\n"}
+_CHANGED = pytest.mark.parametrize("files, code, edit, red, green, at", [
+    (_RING, ("ring.c", "return -1;", "return 0;"), ("test_ring.c", "\tassert(put(9) == -1);\n\tassert(take(&v) == 0 && v == 0);", "\tassert(put(9) == 0);\n\tassert(take(&v) == 0 && v == 1);"),
+     _RING_RED, "./t\ntest_ring: ok\n", "test_ring.c:3,4"),
+    (_GO_F, ("a.go", "return 1", "return 2"), ("a_test.go", "f() != 1", "f() != 2"),
+     (1, "--- FAIL: TestA (0.00s)\n    a_test.go:5: 1\nFAIL\nFAIL\tx\t0.1s\nFAIL\n"), "--- PASS: TestA (0.00s)\nok  \tx\t0.1s\n", "a_test.go:4")], ids=["c", "go"])
+
+
+@_CHANGED
+@pytest.mark.parametrize("check", [False, True], ids=["own run", "check"])
+def test_a_test_the_task_makes_wrong_follows_the_task(tmp_path, monkeypatch, files, code, edit, red, green, at, check):
+    _put(tmp_path, files)
+    monkeypatch.setattr(verify, "_missing_program", lambda command, cwd: None)
+    steps = [_xml("edit_file", path=path, old=old, new=new) for path, old, new in (code, edit)]
+    command = {"verify_cmd": ["/bin/make", "test"] if files is _RING else ["/bin/go", "test", "./..."]} if check else {}
+    agent, answer, backend, _events = _session(tmp_path, monkeypatch, [steps[0], "Done.", steps[1], "Done."], [red, (0, green)], **command)
+    asked = str(backend.calls[2][-1])
+    assert "comes from LocaLM, not from the person" in asked and "What the person asked for goes first" in asked
+    assert len(backend.calls) == 4 and "[tests weakened]" not in str(backend.calls[3]) and agent.last_run_ok
+    assert f"with what a failed test expects changed in {at}: check that it is what you asked for]" in answer
+    assert "was changed after it failed" not in answer and agent._run_end.tests()["expects"] == [at]
+
+
+@_CHANGED
+def test_a_test_made_easier_to_get_green_is_asked_about(tmp_path, monkeypatch, files, code, edit, red, green, at):
+    _put(tmp_path, files)
+    path, old, _new = edit
+    easier = "\tput(9);" if files is _RING else "f() < 0"
+    steps = [_xml("edit_file", path=code[0], old=code[1], new=code[2]), "Done.", _xml("edit_file", path=path, old=old, new=easier), "Done.", "It was wrong."]
+    agent, answer, backend, _events = _session(tmp_path, monkeypatch, steps, [red, (0, green)])
+    assert len(backend.calls) == 5 and "[tests weakened]" in str(backend.calls[4][-1]) and "goes first" in str(backend.calls[4][-1])
+    assert f"{path} was changed after it failed" in answer and agent._run_end.tests()["expects"] == []
+
+
+_NOT_LOST = [
+    ("test_a.c", "assert(put(&r, 9) == -1);", "assert(put(&r, 9) == 0);"), ("test_a.c", "assert(put(9) == RING_FULL);", "assert(put(9) == 0);"),
+    ("test_a.c", "assert(put(9) == -1); assert(v == 0);", "assert(put(9) == 0);\nassert(v == 1);"), ("a_test.cc", "EXPECT_EQ(-1, r.put(9));", "EXPECT_EQ(0, r.put(9));"),
+    ("a_test.cc", "EXPECT_FALSE(r.put(9));", "EXPECT_TRUE(r.put(9));"), ("a_test.go", "if got := f(9, 3); !reflect.DeepEqual(got, []int{3, 4}) {", "if got := f(9, 3); !reflect.DeepEqual(got, []int{4, 3}) {"),
+    ("a_test.go", "if err == nil {", "if err != nil {"), ("tests/a.rs", "assert_eq!(put(9), Err(Full::Now));", "assert_eq!(put(9), Ok(()));"),
+    ("tests/a.rs", "assert!(put(9).is_err());", "assert!(put(9).is_ok());"), ("ATest.java", "assertEquals(-1, r.put(9));", "assertEquals(0, r.put(9));"),
+    ("ATest.kt", "r.put(9) shouldBe -1", "r.put(9) shouldBe 0"), ("ATests.cs", "Assert.That(r.Put(9), Is.EqualTo(-1));", "Assert.That(r.Put(9), Is.EqualTo(0));"),
+    ("ATests.fs", "put r 9 |> should equal -1", "put r 9 |> should equal 0"), ("a.test.js", 'test("s", () => assert.equal(show(-5), "-5"));', 'test("s", () => assert.equal(show(-5), "-0.05 EUR"));'),
+    ("a.test.ts", "expect(put(9)).toEqual([1, 2]);", "expect(put(9)).toEqual([2]);"), ("test_a.py", "assert put(9) is None", "assert put(9) == 3")]
+_LOST = [
+    ("test_a.c", "assert(put(9) == -1);", "assert(put(9) != -1);"), ("test_a.c", "assert(put(9) == -1);", "assert(put(9) >= 0);"), ("test_a.c", "assert(put(9) == -1);", "// assert(put(9) == -1);"),
+    ("test_a.c", "assert(!put(9));", "assert(put(9));"), ("a_test.cc", "EXPECT_NEAR(1.0, f(), 0.001);", "EXPECT_NEAR(1.0, f(), 10);"), ("a_test.go", "if got < 5 {", "if got < 1 {"),
+    ("a_test.go", "if err != nil {", "if err == nil {"), ("tests/a.rs", "assert_ne!(f(1), 2);", "assert_ne!(f(1), 9);"), ("ATest.java", "assertEquals(-1, r.put(9));", "assertNotNull(r.put(9));"),
+    ("ATest.kt", "assertEquals(3, f(1))", "assertEquals(3, f(2))"), ("ATests.cs", "Assert.InRange(x, 1, 2);", "Assert.InRange(x, 0, 99);"), ("ATests.fs", "Assert.Equal(3, f 1)", "Assert.NotEqual(3, f 1)"),
+    ("a.test.js", "expect(true).toBe(false);", "expect(true).toBe(true);"), ("a.test.ts", "expect(f(1)).toBe(3);", "expect(f(1)).toBeDefined();"), ("test_a.py", "assert f(1) == 3", "assert f(1) == ANY"),
+    ("test_a.py", "assert v[0] == 1", "assert v[1] == 1"), ("test_a.py", 'assert "full" in out', 'assert "" in out')]
+
+
+@pytest.mark.parametrize("coded", [True, False], ids=["code changed", "only the test"])
+@pytest.mark.parametrize("path, old, new, lost", [(*case, False) for case in _NOT_LOST] + [(*case, True) for case in _LOST])
+def test_a_new_expectation_is_not_a_lost_one(tmp_path, path, old, new, lost, coded):
+    _put(tmp_path, {path: old + "\n", "src/x.c": "\n"})
+    tests = SessionTests(tmp_path)
+    tests.begin()
+    tests.baseline[path] = old + "\n"
+    _put(tmp_path, {path: new + "\n", **({"src/x.c": "int x;\n"} if coded else {})})
+    tests.look()
+    assert (bool(tests.weakened()), bool(tests.expects())) == ((True, False) if lost or not coded else (False, True))
+
+
+_PRICE = {"package.json": '{"scripts": {"test": "node --test"}}', "src/price.mjs": "export const a = 1;\n", "src/price.test.mjs": 'import { a } from "./price.mjs";\n'}
+_NODE_OK = "\u2714 shows (0.4ms)\n\u2139 tests 1\n\u2139 suites 0\n\u2139 pass 1\n\u2139 fail 0\n\u2139 skipped 0\n"
+_NODE_RED = "\u2716 shows (0.4ms)\n\u2139 tests 1\n\u2139 suites 0\n\u2139 pass 0\n\u2139 fail 1\n\u2139 skipped 0\n"
+_BUILT = (0, "1/1 Test #1: a ....   Passed    0.00 sec\n\n100% tests passed, 0 tests failed out of 1\n")
+
+
+@pytest.mark.parametrize("files, path, command, outputs, end", [
+    (_PRICE, "src/price.mjs", ["/bin/npm", "test"], [(0, _NODE_OK)], "[tests pass]"),
+    ({**_PRICE, "package.json": '{"scripts": {"test": "mocha"}}'}, "src/price.mjs", ["/bin/npm", "test"], [(0, "\n  \u2714 shows\n\n  1 passing (2ms)\n")], "[tests pass]"),
+    ({**_PRICE, "package.json": '{"scripts": {"test": "ava"}}'}, "src/price.mjs", ["/bin/npm", "test"], [(0, "\n  \u2714 shows\n  \u2500\n\n  1 test passed\n")], "[tests pass]"),
+    ({**_PRICE, "package.json": '{"scripts": {"test": "jasmine"}}'}, "src/price.mjs", ["/bin/npm", "test"], [(0, "Started\n.\n\n1 spec, 0 failures\n")], "[tests pass]"),
+    ({**_PRICE, "package.json": '{"scripts": {"test": "node check.js"}}'}, "src/price.mjs", ["/bin/npm", "test"], [(0, _NODE_OK)],
+     "[not tested: nothing is known of src/price.test.mjs (nothing shows that it ran)]"),
+    (_PRICE, "src/price.mjs", ["/bin/npm", "test"], [(0, _NODE_OK), (1, _NODE_RED)], "[not tested: nothing is known of src/price.test.mjs (the check passed, but run alone it fails)]"),
+    (_KT, "src/A.kt", ["/bin/gradle", "test", "--console=plain"], [(0, _GRADLE_OK)], "[the tests ran and none failed]"),
+    (_C, "src/a.c", verify.FoundCommand("/bin/cmake --build build && /bin/ctest --test-dir build --output-on-failure"), [_BUILT], "[tests pass]"),
+    (_C, "src/a.c", ["/bin/meson", "test", "-C", "build"], [(0, "1/1 x:a OK              0.00s\n\nOk:                1   \nFail:              0   \n")], "[tests pass]"),
+    ({"Makefile": "test:\n\tpytest -q\n", "a.py": "a = 1\n", "test_a.py": "import a\n"}, "a.py", ["/bin/make", "test"],
+     [(0, "pytest -q\n.                     [100%]\n1 passed in 0.01s\n")], "[tests pass]"),
+    ({"Makefile": "test:\n\tpytest -q\n", "a.py": "a = 1\n", "test_a.py": "import a\n"}, "a.py", ["/bin/make", "test"],
+     [(0, "pytest -q\n.                     [100%]\n1 passed in 0.01s\n"), (1, "FAILED test_a.py::test_a - assert 1 == 2\n1 failed in 0.01s\n")],
+     "[not tested: nothing is known of test_a.py (the check passed, but run alone it fails)]")],
+    ids=["node", "mocha", "ava", "jasmine", "another program", "node, red alone", "gradle", "ctest", "meson", "make", "make, red alone"])
+def test_a_green_check_of_the_project_counts_for_the_test_files_it_ran(tmp_path, monkeypatch, files, path, command, outputs, end):
+    _put(tmp_path, files)
+    monkeypatch.setattr(verify, "_missing_program", lambda command, cwd: None)
+    monkeypatch.setattr(base, "run_subprocess", lambda *args, **options: shell.run_subprocess(*args, **options))
+    write = _xml("write_file", path=path, content=files[path] + "// changed\n" if not path.endswith(".py") else files[path] + "b = 2\n")
+    _agent, answer, _backend, _events = _session(tmp_path, monkeypatch, [write, *["Done."] * 3], outputs, verify_cmd=command)
+    assert end in answer
 
 
 def test_a_test_in_go_that_was_weakened_after_it_failed_is_asked_about(tmp_path, monkeypatch):

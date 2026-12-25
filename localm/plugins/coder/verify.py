@@ -201,14 +201,13 @@ def command_text(command: VerifyCommand) -> str:
 def verify_feedback(until_cmd: VerifyCommand, code: int, output: str) -> str:
     """The failure message fed back to the model for another fix attempt.
 
-    Carries the anti-gaming instruction: every feedback message tells the model
-    not to weaken the check."""
-    from .failure_report import failure_report
+    Ends with ``failure_report.HOW_TO_CORRECT``."""
+    from .failure_report import HOW_TO_CORRECT, failure_report
     report = failure_report(output)
     return (
         f"The verification command `{command_text(until_cmd)}` failed with exit "
         f"code {code}. Output:\n{report}\n\n"
-        "Diagnose the real cause and fix it. Do not modify the check itself."
+        f"{HOW_TO_CORRECT}"
     )
 
 
