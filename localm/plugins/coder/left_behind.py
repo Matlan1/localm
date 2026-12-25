@@ -20,8 +20,11 @@ _SHOWN = 12             # places named after an edit
 _OTHERS = 40            # files without a label that are looked at for another thing with the name
 NAMES, MAY = "names the removed one", "may mean the removed one"
 _SELF = frozenset({"", "this", "self", "cls", "static", "super", "base", "parent"})
-_NAMESPACE = re.compile(rb"^\s*namespace\s+(?:[\w\\]*\\)?(\w+)", re.M)
+_NAMESPACE = re.compile(rb"^\s*(?:namespace|package)\s+(?:[\w.\\:]*[.\\:])?(\w+)", re.M)
 _IMPORTS = re.compile(r"\b(?:import|from|use|using|include|require\w*)\b")
+_WORDS = re.compile(r"[a-z0-9][A-Z]|[A-Za-z0-9]_[A-Za-z0-9]")        # in a name of two or more words
+_PROSE = re.compile(r"\.(?:md|markdown|txt|rst|adoc|log|csv|lock)$")
+_HEADED = ("c", "cpp")                                               # a function has a head and a body there
 
 
 class Spot(NamedTuple):
@@ -34,44 +37,55 @@ class Spot(NamedTuple):
 
 @dataclass
 class Gone:
-    """The *name* the file *path* no longer declares, the class it belonged to (*owner*), what others call that by
-    (*labels*), the names the file declares since (*new*), the *spots* that still mean it, where another thing with the name is declared (*others*, in *classes*) and how many
-    more files have the word (*more*). *cut*: not every file was looked at."""
+    """The *name* the file *path* no longer declares (*head*: only announced there), the class it belonged to (*owner*),
+    what others call that or its place by (*labels*), the names the file declares since (*new*), the *spots* that still
+    mean it, the files that declare the same now (*homes*) or another thing with the name (*others*, in *classes*), and
+    how many more files have the word (*more*). *cut*: not every file was looked at."""
     name: str
     path: str
     owner: str
+    head: bool
     labels: frozenset[str]
     new: tuple[str, ...] = ()
     spots: list[Spot] = field(default_factory=list)
+    homes: list[str] = field(default_factory=list)
     others: list[str] = field(default_factory=list)
     classes: frozenset[str] = frozenset()
     more: int = 0
     cut: bool = False
 
 
+Declared = Counter[tuple[str, str, bool]]
+Files = Iterable[tuple[str, Callable[..., Optional[bytes]]]]
+
+
 def _plain(word: str) -> str:
     return word.strip("_$").lower()
 
 
-def gone(path: str, before: str, after: str, late: Callable[[], bool]) -> list[Gone]:
+def _place(path: str, data: bytes) -> frozenset[str]:
+    """What others call the place of a thing outside of a class by: its namespace or package, else its file."""
+    return frozenset(_plain(m.decode()) for m in _NAMESPACE.findall(data)) or frozenset({_plain(Path(path).stem)})
+
+
+def gone(path: str, before: str, after: str, late: Callable[[], bool]) -> tuple[list[Gone], Declared]:
     """The names *path* declared with the text *before* and declares less often with *after*, without those it
-    imports now. None for a file that cannot be read as code, or worse than before."""
+    imports now, and what it declares since. Nothing for a file that cannot be read as code, or worse than before."""
     ending, data, new = Path(path).suffix.lower(), before.encode("utf-8", "replace"), after.encode("utf-8", "replace")
+    now = uses.declared(new, ending, late, _READ_S)
     had = uses.declared(data, ending, late, _READ_S)
-    now = uses.declared(new, ending, late, _READ_S) if had else None
-    if not had or now is None or now[1] > had[1]:
-        return []
-    left = Counter(name for _owner, name in had[0].elements())
-    left.subtract(name for _owner, name in now[0].elements())
-    found: dict[str, Gone] = {}
-    for owner, name in had[0] - now[0]:
+    if had is None or now is None or now[1] > had[1]:
+        return [], Counter()
+    left = Counter(name for _owner, name, _head in had[0].elements())
+    left.subtract(name for _owner, name, _head in now[0].elements())
+    came, found = now[0] - had[0], {}
+    for owner, name, head in had[0] - now[0]:
         if left[name] > 0 and len(name) > 2 and name != owner and not name.startswith("__") and not any(
                 use.word == "import" for use in uses.find(new, ending, name, late, _READ_S)[0]):
-            near = {owner} if owner else {Path(path).stem, *(m.decode() for m in _NAMESPACE.findall(data)),
-                                          *([Path(path).parent.name] if ending == ".go" else [])}
-            fresh = sorted({n for o, n in now[0] - had[0] if o == owner})
-            found.setdefault(name, Gone(name, path, owner, frozenset(map(_plain, near)), tuple(fresh[:3])))
-    return list(found.values())
+            fresh = sorted({other for around, other, _head in came if around == owner})
+            found.setdefault(name, Gone(name, path, owner, head, frozenset({_plain(owner)}) if owner else _place(path, data),
+                                        tuple(fresh[:3])))
+    return list(found.values()), came
 
 
 def _names_one(data: bytes, ending: str, labels: Iterable[str], late: Callable[[], bool]) -> bool:
@@ -82,27 +96,40 @@ def _names_one(data: bytes, ending: str, labels: Iterable[str], late: Callable[[
                for use in uses.find(data, ending, word.decode("utf-8", "replace"), late, _READ_S)[0])
 
 
-def _means(one: Gone, use: uses.Use, others: set[str], own: bool, alias: bool) -> str:
-    """What the place *use* has to do with *one*; "" when it is something else. *others* are the classes that
-    declare the name too, *own* says whether the file declares or imports another thing with the name, *alias*
-    whether what stands before it is another word for a label there."""
+class _Here(NamedTuple):
+    """What a file says about the name in it: whether it holds a label (*near*), declares or imports another
+    thing with the name (*own*), was read as *code*, and its *imports*."""
+    near: bool
+    own: bool
+    code: bool
+    imports: list[str]
+
+
+def _means(one: Gone, use: uses.Use, path: str, here: _Here) -> str:
+    """What the place *use* has to do with *one*; "" when it is something else."""
     before, where = _plain(use.before), {_plain(part) for part in use.where.split(".")}
-    if before in one.labels or alias or use.word == "import" and any(label in use.line_text.lower() for label in one.labels):
+    line = use.line_text.lower()
+    if before in one.labels or use.word == "import" and any(label in line for label in one.labels) or before and any(
+            label in said and re.search(rf"\bas\s+{re.escape(use.before.lower())}\b", said) for said in here.imports for label in one.labels):
         return NAMES
-    if before in others or before in _SELF and (own or where & others - one.labels):
+    if before in one.classes or before in _SELF and (here.own or where & one.classes - one.labels):
         return ""
-    if use.kind == uses.TEXT or not one.owner and before not in _SELF:
-        return ""
-    if one.owner and before in _SELF and where & one.labels:
+    if use.kind != uses.TEXT and one.owner and before in _SELF and where & one.labels:
         return NAMES
+    if not one.others and _WORDS.search(one.name.strip("_")) and (          # nothing else has this name
+            use.kind == uses.CALLED or before or use.word in ("import", "type", "base", "attribute")
+            if use.kind != uses.TEXT else not here.code and not _PROSE.search(path)):
+        return MAY
+    if not here.near or use.kind == uses.TEXT or not one.owner and before not in _SELF:
+        return ""
     return MAY if before or use.kind == uses.CALLED or not one.owner else ""
 
 
-def look(found: list[Gone], files: Iterable[tuple[str, Callable[..., Optional[bytes]]]], late: Callable[[], bool]) -> None:
+def look(found: list[Gone], files: Files, came: set[tuple[str, str]], late: Callable[[], bool]) -> None:
     """Fill in where each of *found* is still meant in *files*: names with a function that gives a file's text when it
-    holds what it is asked for. Looked at closely are only the files that also hold a label."""
-    kept: dict[str, list[tuple[str, uses.Use, bool, bool]]] = {one.name: [] for one in found}
-    others: dict[str, dict[str, set[str]]] = {one.name: {} for one in found}        # name -> file -> classes there
+    holds what it is asked for. *came* are the names, with their file, that the task has declared outside of a class."""
+    kept: dict[str, list[tuple[str, uses.Use, _Here, bool]]] = {one.name: [] for one in found}
+    places: dict[str, frozenset[str]] = {}
     words = [(one, one.name.lower().encode()) for one in found]
     for path, read in files:
         ending = Path(path).suffix.lower()
@@ -113,40 +140,48 @@ def look(found: list[Gone], files: Iterable[tuple[str, Callable[..., Optional[by
         if ".min." in path or _SKIP_DIRS & set(path.split("/")[:-1]):
             continue
         try:
-            data = read(lambda data, code: code == "utf-8" and any(word in data.lower() for _one, word in words))
+            data = read(lambda data, code: code == "utf-8" and any(word in data.lower() for _one, word in words)) or b""
         except (OSError, ValueError):
             continue
-        small = data.lower() if data else b""
-        here = [one for one, word in words if word in small and uses.pattern(one.name, ending).search(data or b"")]
-        near = {one.name for one in here if any(label.encode() in small for label in one.labels)}
-        there = uses.declared(data, ending, late, _READ_S) if data and (near or any(one.more < _OTHERS for one in here)) else None
+        small = data.lower()
+        here = [one for one, word in words if word in small and uses.pattern(one.name, ending).search(data)]
+        close = [one for one in here if any(label.encode() in small for label in one.labels)]
+        there = uses.declared(data, ending, late, _READ_S) if close or any(one.more < _OTHERS for one in here) else None
         for one in here:
-            classes = {_plain(owner) for owner, name in (there[0] if there else ()) if name == one.name} - one.labels
-            if classes - ({""} if path == one.path or not one.owner and _plain(Path(path).stem) in one.labels else set()):
-                others[one.name][path] = classes
+            owners = {(owner, head) for owner, name, head in (there[0] if there else ()) if name == one.name}
+            same = {head for owner, head in owners if _plain(owner) == _plain(one.owner)}
+            headed = uses.GRAMMARS.get(ending, ("",))[0] in _HEADED and bool(same) and one.head not in same
+            if one.head in same and (one.owner or path == one.path or (one.name, path) in came):
+                one.homes.append(path)
+                places[path] = _place(path, data)
+            elif owners and not headed:
+                one.others.append(path)
+                one.classes |= {_plain(owner) for owner, _head in owners} - {""}
             try:
-                if one.name in near and _names_one(data or b"", ending, one.labels, late):
-                    places = [use for use in uses.find(data or b"", ending, one.name, late, _READ_S)[0] if use.kind != uses.COMMENT]
-                    own = "" in classes or any(use.word == "import" and _IMPORTS.search(use.line_text) and not any(
-                        label in use.line_text.lower() for label in one.labels) for use in places)
-                    said = [line.lower() for line in (data or b"").decode("utf-8", "replace").splitlines() if _IMPORTS.search(line)]
-                    kept[one.name] += [(path, use, own, bool(use.before) and any(
-                        label in line and re.search(rf"\bas\s+{re.escape(use.before.lower())}\b", line) for line in said for label in one.labels))
-                        for use in places]
-                else:
+                near = one in close and _names_one(data, ending, one.labels, late)
+                if not near and not _WORDS.search(one.name.strip("_")):
                     one.more += 1
+                    continue
+                found_here, code = uses.find(data, ending, one.name, late, _READ_S)
             except TimeoutError:
                 one.cut = True
-    for one in found:
-        one.classes |= {name for there in others[one.name].values() for name in there} - {""}
-        spots: dict[tuple[str, int], Spot] = {}
-        for path, use, own, alias in kept[one.name]:
-            if use.kind == uses.DECLARED and _plain(use.before or use.where.rpartition(".")[2]) not in one.labels:
                 continue
-            if means := _means(one, use, set(one.classes), own, alias):
+            own = ("", one.head) in owners and not headed or any(use.word == "import" and _IMPORTS.search(use.line_text) and not any(
+                label in use.line_text.lower() for label in one.labels) for use in found_here)
+            imports = [line.lower() for line in data.decode("utf-8", "replace").splitlines() if _IMPORTS.search(line)] if near else []
+            kept[one.name] += [(path, use, _Here(near, own, code, imports), headed) for use in found_here if use.kind != uses.COMMENT]
+    for one in found:
+        spots: dict[tuple[str, int], Spot] = {}
+        for path, use, about, headed in kept[one.name]:
+            if use.kind == uses.DECLARED and not headed:
+                continue
+            if means := NAMES if use.kind == uses.DECLARED else _means(one, use, path, about):
                 spot = spots.setdefault((path, use.line), Spot(path, use.line, use.line_text, means))
                 spots[path, use.line] = spot._replace(means=NAMES if NAMES in (means, spot.means) else MAY)
-        one.others, one.spots = sorted(others[one.name]), list(spots.values())
+        one.spots = list(spots.values())
+        if one.homes:                                   # it moved: only its old place can be wrong now
+            old = one.labels - frozenset().union(*(places[path] for path in one.homes))
+            one.spots = [spot for spot in one.spots if old and not one.owner and spot.means == NAMES]
 
 
 def _at(spots: list[Spot]) -> str:
@@ -162,7 +197,8 @@ class LeftBehind:
     """The names that went in one task, and what was said about them."""
 
     def __init__(self) -> None:
-        self.kept: dict[tuple[str, frozenset[str]], Gone] = {}
+        self.kept: dict[tuple[str, str], Gone] = {}
+        self.came: set[tuple[str, str]] = set()
 
     def after(self, root: Path, changes: list[tuple[str, str, str]], allowed: Optional[Callable[[str], bool]],
               stopped: Callable[[], bool]) -> str:
@@ -174,27 +210,28 @@ class LeftBehind:
         def late() -> bool:
             return stopped() or time.monotonic() > end
 
-        def of(names: Iterable[str]) -> Iterable[tuple[str, Callable[..., Optional[bytes]]]]:
+        def of(names: Iterable[str]) -> Files:
             for name in names:
                 file = root / name
                 if file.is_file() and not data_guard.protected_file(file, targets=targets):
                     yield name, lambda holds, file=file: _text_of(file, holds, None, late)
 
-        went: dict[tuple[str, frozenset[str]], Gone] = {}
+        went: dict[tuple[str, str], Gone] = {}
+        back: set[tuple[str, str]] = set()
         for path, before, now in changes:
-            went.update({(one.name, one.labels): one for one in gone(path, before, now, late)})
-            there = uses.declared(now.encode("utf-8", "replace"), Path(path).suffix.lower(), late, _READ_S) if self.kept else None
-            for key in [key for key, one in self.kept.items() if there and there[0][one.owner, one.name] and one.path == path]:
-                del self.kept[key]                     # declared there again
+            lost, came = gone(path, before, now, late)
+            went.update({(one.owner, one.name): one for one in lost})
+            back |= {(owner, name) for owner, name, _head in came}
+            self.came |= {(name, path) for owner, name, _head in came if not owner}
         if went:
-            look(list(went.values()), of(_files(root, root, None, late)[0]), late)
+            look(list(went.values()), of(_files(root, root, None, late)[0]), self.came, late)
         said = [self._first(one, allowed) for one in went.values()]
         touched = {path for path, _before, _now in changes}
         for key, one in self.kept.items():
-            if key in went or not one.spots or not touched & {spot.path for spot in one.spots}:
+            if key in went or not one.spots or not (key in back or touched & {spot.path for spot in one.spots}):
                 continue
-            fresh = replace(one, spots=[], others=[])
-            look([fresh], of(sorted({spot.path for spot in one.spots} | touched)), late)
+            fresh = replace(one, spots=[], homes=[], others=[])
+            look([fresh], of(sorted({spot.path for spot in one.spots} | touched)), self.came, late)
             if len(fresh.spots) != len(one.spots) and not fresh.cut:
                 one.spots = fresh.spots
                 said.append(f"`{one.name}`: {self._where(one, allowed)}" if one.spots else f"`{one.name}`: none left.")
@@ -215,6 +252,8 @@ class LeftBehind:
         """The first words about *one*, "" when no place is left that means it."""
         if not one.spots:
             return ""
+        if one.homes:
+            return f"`{one.name}` moved from {one.path} to {', '.join(one.homes[:3])}, but its old place is {self._where(one, allowed)}"
         new = f" (new there: {', '.join(f'`{name}`' for name in one.new)})" if one.new else ""
         return (f"`{one.name}` is no longer declared in {one.path}{new}, but {self._where(one, allowed)}"
                 + " Change those that mean the removed one."

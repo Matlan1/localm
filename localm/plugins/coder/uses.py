@@ -325,8 +325,8 @@ def _places(key: str, data: bytes, hits: list[tuple[int, int]], late: Callable[[
 
 
 def declared(data: bytes, ending: str, late: Callable[[], bool], seconds: float) -> Optional[tuple[Counter, int]]:
-    """How often the file text *data* declares each name, as (the class around it, name), without what lies
-    in a function, and how many lines could not be read. None for a file that is not read as code or takes too long."""
+    """How often the file text *data* declares each name, as (the class around it, name, whether it is only
+    announced), without what lies in a function, and how many lines could not be read. None for a file that is not read as code or takes too long."""
     key = GRAMMARS.get(ending, ("",))[0]
     end = time.monotonic() + seconds
     try:
@@ -343,19 +343,20 @@ def declared(data: bytes, ending: str, late: Callable[[], bool], seconds: float)
                                   "(" if _FUNCTION.search(declaration.type) else _owner(text)))
                 if which != "owners" and name:
                     ahead = data[node.start_byte:name.start_byte].decode("utf-8", "replace").rstrip(": ")
-                    names.append((name.start_byte, re.split(r"\W+", ahead)[-1], data[name.start_byte:name.end_byte].decode("utf-8", "replace")))
+                    names.append((name.start_byte, re.split(r"\W+", ahead)[-1], data[name.start_byte:name.end_byte].decode("utf-8", "replace"),
+                                  which == "definitions" and declaration.type in _ANNOUNCED))
     except TimeoutError:
         return None
     found: Counter = Counter()
     waiting = sorted(spans, key=lambda span: (-span[0], span[1]))      # the outer first from the end
     inside: list[tuple[int, int, int, str]] = []
-    for at, ahead, name in sorted(set(names)):
+    for at, ahead, name, head in sorted(set(names)):
         while waiting and waiting[-1][0] <= at:
             inside.append(waiting.pop())
         inside = [span for span in inside if span[1] > at]
         around = next((span[3] for span in reversed(inside) if span[2] != at), "")
         if around != "(":
-            found[ahead or around, name] += 1
+            found[ahead or around, name, head] += 1
     return found, len(rows)
 
 
