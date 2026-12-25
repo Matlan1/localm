@@ -592,7 +592,7 @@ const _WORK = {
 };
 // The page's name for each label the server gives.
 const _WORK_LABELS = {
-  "Model scan": "activity.work.scanModels", "System diagnostics": "activity.work.diagnostics",
+  "Model scan": "activity.work.scanModels", "Check of new models": "activity.work.scanNew", "System diagnostics": "activity.work.diagnostics",
   "Browser session": "activity.work.browser", "Browser session view": "activity.work.browserView",
   "Agent browser view": "activity.work.browserAgentView", "Download the browser": "activity.work.browserDownload",
   "ComfyUI setup": "activity.work.comfySetup", "ComfyUI update": "activity.work.comfyUpdate",

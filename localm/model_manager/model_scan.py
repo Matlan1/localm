@@ -885,6 +885,7 @@ def _store(names: Iterable[str], seen: dict, record: dict) -> None:
     in *seen*, the registry the scan started from, is left as it is."""
     from . import _entry_path
     from localm.config import update_registry
+    from .found_scan import FOUND_KEY
     wanted = set(names)
 
     def _apply(reg: dict) -> None:
@@ -892,6 +893,9 @@ def _store(names: Iterable[str], seen: dict, record: dict) -> None:
             entry = reg.get(name)
             if isinstance(entry, dict) and _entry_path(entry) and _entry_path(entry) == _entry_path(seen.get(name)):
                 entry[INTEGRITY_KEY] = record
+                at = _entry_path(entry)
+                if at and record.get("verdict") != VERDICT_PENDING and stamp_current(Path(at), record.get("stamp")):
+                    entry.pop(FOUND_KEY, None)
     update_registry(_apply)
 
 
@@ -1202,15 +1206,24 @@ def _more_about(name: str, page: bool) -> str:
 
 def load_warning_for(entry: dict, path: Path, name: str, page: bool = False) -> Optional[str]:
     """The text of the warning printed when the model *name* (registry *entry*,
-    file or folder *path*) loads while its stored integrity scan did not finish,
-    could not check everything, or found something the user did not acknowledge;
+    file or folder *path*) loads while it was found in a folder and not checked since
+    (``found_scan``), or its stored integrity scan did not finish, could not check everything, or found something the user did not acknowledge;
     None when there is nothing to warn about. For the *page* it names the page's own
     way to the details instead of the command. Reads only the stored record and the
     file's size and time; never scans or logs. Never raises."""
     try:
         state, rec = integrity_state(entry, path)
         why = None
-        if state == STATE_PENDING:
+        from . import found_scan
+        if state in (STATE_PENDING, STATE_MISSING) and entry.get(found_scan.FOUND_KEY):
+            now = found_scan.being_checked(path)
+            if page:
+                return (f"loading model {name} although it is being checked for hidden content right now; details: the info button on the Models page"
+                        if now else
+                        f"loading model {name} although it has not been checked for hidden content yet; details: the info button on the Models page")
+            why = ("it is being checked for hidden content right now" if now
+                   else "it has not been checked for hidden content yet")
+        elif state == STATE_PENDING:
             why = "its integrity scan did not finish"
         elif state == STATE_FRESH and rec is not None:
             if rec["verdict"] == VERDICT_INCOMPLETE:

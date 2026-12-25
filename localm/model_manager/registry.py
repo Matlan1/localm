@@ -3200,6 +3200,7 @@ def sync_models_dir(prune: Optional[bool] = None, *,
             continue
 
     known |= models_folder.off_paths(_data_folder())
+    before = set(reg)
     added = 0
     for root, left_out in _scan_roots():
         if not root.is_dir():
@@ -3261,6 +3262,10 @@ def sync_models_dir(prune: Optional[bool] = None, *,
                 added += 1
             except OSError:
                 continue
+
+    if added:
+        from .found_scan import mark
+        mark(set(_mm.load_registry()) - before)
 
     # Reconcile missing / restored / pruned against the (possibly grown) registry.
     # The whole load-reconcile-save cycle runs inside a single update_registry()
@@ -4140,7 +4145,8 @@ def _remove_moved_source(p: _Placed) -> None:
         if (not p.dest.is_dir() or placing.stamp(p.dest) != p.stamp
                 or placing.same_file(p.src, p.dest)):
             raise OSError(f"{p.dest} does not hold the folder")
-        shutil.rmtree(p.src)
+        from .found_scan import in_use_by_the_check
+        in_use_by_the_check(p.src, shutil.rmtree, p.src)
     elif p.how == "copy":
         if placing.stamp(p.dest) != p.stamp:
             raise OSError(f"{p.dest} is not the file that was put there")

@@ -347,8 +347,10 @@ need free disk space for a second copy of the model. On the page, press **Conver
 
 ## Check models for hidden data
 
-LocaLM scans a model when you download it, or add it with **Add a model** or `localm add`. It does not scan files you put into the
-`models` folder yourself or models imported from ComfyUI. To scan those, or to scan again:
+LocaLM scans a model when you download it, or add it with **Add a model** or `localm add`. New files you put into the `models`
+folder yourself, and new models from the ComfyUI import, are scanned while LocaLM is open, one after another. It does this
+while no chat model loads or answers. You can use a model before its scan is done. To scan now,
+or to scan again:
 
 ```bash
 localm scan

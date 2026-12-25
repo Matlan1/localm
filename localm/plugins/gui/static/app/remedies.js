@@ -47,6 +47,10 @@ export const REMEDIES = {
       "Install the runtime for your card with: localm setup-llama --backend {backend} --force",
       "Retry with localm setup-llama --backend {backend} --force",
       "localm setup-llama --backend {backend} --force"] },
+    { "to": "said.modelNotChecked", "says": [
+      "loading model {name} although it has not been checked for hidden content yet; details: the info button on the Models page"] },
+    { "to": "said.modelInCheck", "says": [
+      "loading model {name} although it is being checked for hidden content right now; details: the info button on the Models page"] },
     { "to": "said.runtimeCardBack", "may": "settings", "says": [
       "When the card is back: localm setup-llama --backend {backend} --force"] },
     { "to": "said.runtimeDriverBack", "may": "settings", "says": [
@@ -1461,7 +1465,7 @@ function _sentence(remedy, gaps) {
  *  content or what a person typed. */
 export function pageText(text) {
   const out = String(text ?? "");
-  return /localm|LocaLM c|ComfyUI|^Undid |^Resumed |net_mode=|pip install|_mode to |(?:^|[ (])--[a-z]|\/hooks |pre_tool_use|until trusted|^toolchains: |^LOCALCODER|^In this project the coder |^The project's |^Project config /.test(out) ? _swap(out, _PATTERNS) : out;
+  return /localm|LocaLM c|ComfyUI|^Undid |^Resumed |^loading model |net_mode=|pip install|_mode to |(?:^|[ (])--[a-z]|\/hooks |pre_tool_use|until trusted|^toolchains: |^LOCALCODER|^In this project the coder |^The project's |^Project config /.test(out) ? _swap(out, _PATTERNS) : out;
 }
 
 /** A line of the self-checks or of the model scan as the page says it. */

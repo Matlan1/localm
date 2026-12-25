@@ -121,6 +121,8 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
         from localm.model_manager import gguf_repack as _repack
         registry = load_registry()
         _hs.prune_removed_models(registry)
+        await asyncio.get_running_loop().run_in_executor(
+            get_plugin_executor(), _hs.offer_found_models, app, registry)
         current = active_model()
         # Rows whose folder ships code that does not run: the load uses transformers' classes.
         own_code_off: set = set()

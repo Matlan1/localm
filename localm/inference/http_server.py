@@ -4813,11 +4813,39 @@ async def _idle_unload_loop() -> None:
             _dbg.warning("idle-unload check failed (continuing)", exc_info=True)
 
 
-async def _mmproj_backfill_once() -> None:
+_found_checker_lock = threading.Lock()
+
+
+def offer_found_models(app, registry: dict) -> None:
+    """Start the check of the models of *registry* that were found in a folder and not
+    checked since (``found_scan.Checker``). Does nothing without a job manager; a failure is
+    logged."""
+    from localm.debuglog import logger as _dbg
+    try:
+        jobs = getattr(app.state, "jobs", None)
+        if jobs is None:
+            return
+        from localm.model_manager.found_scan import Checker
+        with _found_checker_lock:
+            if getattr(app.state, "found_checker", None) is None:
+                app.state.found_checker = Checker(jobs, _loads_or_answers)
+        app.state.found_checker.offer(registry)
+    except Exception:  # noqa: BLE001 - logged; the models stay marked as not checked.
+        _dbg.warning("the check of new models did not start", exc_info=True)
+
+
+def _loads_or_answers() -> bool:
+    """Whether a chat model loads or answers, or this server is ending."""
+    engines = [*_engines.values(), *([_engine] if _engine is not None else [])]
+    return _stopping() or bool(_loads_in_flight) or any(
+        getattr(e, "loading", False) or getattr(e, "active_requests", 0) > 0 for e in engines)
+
+
+async def _mmproj_backfill_once(app) -> None:
     """Run ``model_manager.sync_models_dir()`` (its default
     ``backfill_mmproj=True``) exactly once, off the event loop - a bounded
-    one-shot, not a loop like its lifespan siblings. Any outcome is logged,
-    never printed to a console."""
+    one-shot, not a loop like its lifespan siblings - and then start the check of
+    models it found. Any outcome is logged, never printed to a console."""
     loop = asyncio.get_running_loop()
     from localm.debuglog import logger as _dbg
     try:
@@ -4828,6 +4856,8 @@ async def _mmproj_backfill_once() -> None:
                       result.mmproj_backfilled)
         if result.note:
             _dbg.debug("model sync note: %s", result.note)
+        from localm.config import load_registry
+        await loop.run_in_executor(None, lambda: offer_found_models(app, load_registry()))
     except Exception as e:
         _dbg.debug("vision-projector backfill failed (continuing): %s", e)
 
@@ -7644,7 +7674,7 @@ def _make_lifespan():
         mmproj_task = None
         if "pytest" not in sys.modules:
             try:
-                mmproj_task = asyncio.create_task(_mmproj_backfill_once())
+                mmproj_task = asyncio.create_task(_mmproj_backfill_once(app))
             except Exception as e:
                 from localm.debuglog import logger as _dbg
                 _dbg.debug("mmproj backfill task startup failed (continuing): %s", e)

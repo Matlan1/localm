@@ -1321,7 +1321,12 @@ def list_cmd(type):
         from rich.markup import escape
         console.print(f"[yellow]{escape(result.note)}[/yellow]")
     list_models(type_filter=type)
-    from ..model_manager import pending_pulls
+    from ..model_manager import found_scan, pending_pulls
+    from localm.config import load_registry as _load_registry
+    new = len(found_scan.waiting(_load_registry()))
+    if new:
+        console.print(f"[dim]{new} new model{'' if new == 1 else 's'} not checked for hidden content "
+                      "yet. LocaLM does it while it is open; to do it now: localm scan[/dim]")
     try:
         n = len(pending_pulls.list_interrupted())
     except Exception as e:
@@ -1656,8 +1661,10 @@ def convert_cmd(model, mode):
                    "and no longer flagged until the file changes.")
 @click.option("--json", "as_json", is_flag=True, help="Print the results as JSON.")
 @click.option("-v", "--verbose", is_flag=True, help="List every check that ran.")
+@click.option("--found", "found", is_flag=True, hidden=True,
+              help="Internal: check TARGET, a model found in a folder, for a running server.")
 def scan_cmd(target, sanitize, chat_template_file, drop_chat_template, keep_anyway,
-             as_json, verbose):
+             as_json, verbose, found):
     """Scan models for hidden data and a poisoned chat template.
 
     TARGET is a registered model name or a path; without it every registered
@@ -1689,6 +1696,11 @@ def scan_cmd(target, sanitize, chat_template_file, drop_chat_template, keep_anyw
     from ..model_manager import model_scan
     from ..model_manager.registry import get_model_path
 
+    if found:
+        from ..model_manager import found_scan
+        if target:
+            found_scan.check_one(target)
+        return
     if (chat_template_file or drop_chat_template) and not sanitize:
         console.print("[red]--chat-template-file and --drop-chat-template go with --sanitize.[/red]")
         sys.exit(2)

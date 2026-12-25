@@ -547,6 +547,7 @@ def _put_in_place(written: dict, targets: dict) -> None:
     put back and where its original content is."""
     placed: list = []
     several = len(targets) > 1
+    from .found_scan import in_use_by_the_check
     for part, target in targets.items():
         kept = None
         try:
@@ -557,8 +558,8 @@ def _put_in_place(written: dict, targets: dict) -> None:
                 try:
                     os.link(target, kept)
                 except OSError:
-                    os.replace(target, kept)
-            os.replace(written[part], target)
+                    in_use_by_the_check(target, os.replace, target, kept)
+            in_use_by_the_check(target, os.replace, written[part], target)
         except OSError as exc:
             stuck = _take_back([*placed, (target, kept)] if kept else placed)
             left = f" Not restored: {', '.join(stuck)}." if stuck else " No file of the model was changed."
