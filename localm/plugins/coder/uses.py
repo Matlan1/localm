@@ -73,7 +73,7 @@ _GIVES = re.compile(r"parameter|declarator$|variable_declaration|let_declaration
 _GIVES_ALL = re.compile(r"^(?:implicit_parameter|parenthesized_variable_designation|catch_declaration|inferred_parameters|resource|value_argument_label"
                         r"|case_class_pattern|typed_pattern|enumerator|exception_variable|keyword_pattern|field_designator|as_pattern_target"
                         r"|case_pattern|jsx_attribute|property_signature|pair_pattern|enum_body|pattern|list_pattern|tuple_pattern)$")
-_FIELDS = ("name", "pattern", "left", "declarator", "bound_identifier", "parameter", "parameters", "key")
+_FIRST = ("name", "pattern", "left", "declarator", "bound_identifier", "parameter", "parameters", "key")
 # What a C or C++ function cannot be declared in.
 _INSIDE = re.compile(r"_statement$|^else_clause$")
 # A module of Ruby or a trait of PHP that a class takes in, looked for in the first bytes of its body.
@@ -282,7 +282,7 @@ def _binds(node: Any) -> str:
                 return ""
             if _GIVES_ALL.search(around.type) and around == node.parent:
                 return around.type
-            first = next((c for field in _FIELDS if (c := around.child_by_field_name(field)) is not None), around.named_children[0])
+            first = next((c for field in _FIRST if (c := around.child_by_field_name(field)) is not None), around.named_children[0])
             if first.start_byte <= node.start_byte < first.end_byte:
                 return around.type
     return ""

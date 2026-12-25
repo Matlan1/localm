@@ -15,6 +15,7 @@ from typing import Callable, Iterable, Iterator, NamedTuple, Optional
 
 from . import data_guard, uses
 from .indexer import _SKIP_DIRS
+from .languages.queries import QUERIES, Queries
 
 _LOOK_S = 5.0           # seconds for one look through the project
 _READ_S = 2.0           # and for one file
@@ -31,26 +32,11 @@ _WORDS = re.compile(r"[a-z0-9][A-Z]|[A-Za-z0-9]_[A-Za-z0-9]")        # in a name
 _PROSE = re.compile(r"\.(?:md|markdown|txt|rst|adoc|log|csv|lock)$")
 _TEST = re.compile(r"test|(?<![a-z])tests?$|Tests?$", re.I)
 _EVERY = frozenset("toString equals hashCode clone ToString Equals GetHashCode Clone to_s inspect description".split())  # in every object
-_HEADED = frozenset({"c", "cpp"})                                    # a function has a head and a body there
-_MODULES = frozenset({"python", "javascript", "typescript", "tsx"})  # a file is reached through its import
-_ONE_SPACE = frozenset({"c", "cpp", "csharp", "java", "kotlin", "scala", "php", "go", "swift"})  # one name, one thing in a namespace
-_BARE = frozenset({"c", "cpp", "csharp", "java", "kotlin", "scala", "swift", "ruby"})  # a member needs no ``this`` there
 _IMPORTS = {True: re.compile(r"^[ \t]*from[ \t]+(?P<of>[.\w]+)[ \t]+import[ \t]+(?P<what>\((?:[^)#]|#[^\n]*\n){0,4000}\)|[^\n#]*)|^[ \t]*import[ \t]+(?P<all>[^\n#]+)", re.M),
             False: re.compile(r"\b(?:import|export)\s+(?:type\s+)?(?P<what>[\w$*{},\s]{1,4000}?)\s*from\s*['\"](?P<of>[^'\"\n]+)"
                               r"|\b(?:const|let|var)\s+(?P<all>[\w$]+|\{[^}]*\})\s*=\s*(?:await\s+)?(?:require|import)\(\s*['\"](?P<at>[^'\"\n]+)")}
-# How a file gives a name where the grammar shows no declaration of it, with the name for ``@``.
-_JS_SETS = (r"\b(?:const|let|var)\s*[\[{][^=]{0,500}\b@\b[^=]{0,500}[\]}]\s*=|\bas\s+@\b|\b(?:exports|prototype)\.@\s*=(?!=)"
-            r"|\bmodule\.exports\s*=\s*\{[^}]{0,2000}\b@\s*[:,}]")
-_HEAD = r"\b(?:class|record|struct)\s+\w+[^{;(]{0,200}\([^)]{0,2000}\b@\s*[,):=]"
-_SETS = {"python": r"^\s*self\.@\s*(?::[^=\n]+)?=(?!=)|^\w+\.@\s*=(?!=)|^[ \t]*(?:[\w, ]*,\s*)?@\s*(?:,[\w, ]*)?=(?!=)",
-         "ruby": r"\b(?:attr_\w+|alias\w*|delegate|def_delegators?|scope|define_method|has_\w+|belongs_to|field)\b[^\n]{0,300}?:?\b@\b|@@\s*\|?\|?=(?!=)",
-         "php": r"\b(?:public|private|protected|readonly)\b[^;(){}]*\$@\b", "java": _HEAD, "csharp": _HEAD, "scala": r"\b(?:val|var)\s+@\b|" + _HEAD,
-         "kotlin": r"\b(?:val|var)\s+@\b|" + _HEAD, "rust": r"\bpub\s+use\b[^;]*\b@\s*[,;}]", "javascript": _JS_SETS + r"|\bthis\.@\s*=(?!=)",
-         **dict.fromkeys(("typescript", "tsx"), _JS_SETS + r"|\b(?:public|private|protected|readonly)\s+@\??\s*[:,)=]")}
 _OPEN = re.compile(r"__getattr__|method_missing|\b__call\b|\b__get\b|\[ObservableProperty|\bpub\s+use\b[^;]{0,200}\*|@(?:Getter|Setter|Data|Value)\b"
                    r"|^\s*\*?(?:\w+\.)?[A-Z]\w*[ \t]*$", re.M)
-_NEWS = re.compile(r"change|histor|release|news", re.I)              # a file that tells what was
-_LONG = re.compile(rb"[^\n]{4000}")                                  # a line of a packed file
 
 
 class Spot(NamedTuple):
@@ -106,6 +92,11 @@ def _plain(word: str) -> str:
 
 def _key(path: str) -> str:
     return uses.GRAMMARS.get(Path(path).suffix.lower(), ("",))[0]
+
+
+def _of(path: str) -> Queries:
+    """What the table says about the grammar of *path*."""
+    return QUERIES.get(_key(path)) or Queries("", "", "")
 
 
 def _spaces(data: bytes) -> frozenset[str]:
@@ -187,14 +178,14 @@ class _Here(NamedTuple):
     types: dict[str, set[Optional[str]]]
 
 
-def _types(data: bytes, word: str, key: str) -> set[Optional[str]]:
+def _types(data: bytes, word: str, path: str) -> set[Optional[str]]:
     """The classes the variable *word* is declared with in *data*, with None when it also gets something else; empty when
     it is not declared there."""
     name = re.escape(word.encode())
-    kind = rb"(?!(?:return|const|else|new|delete|throw|case|goto|struct|auto|typedef|in|not)\b)[A-Za-z_]\w*" if key in _HEADED else rb"[A-Z]\w*"
+    kind = rb"(?!(?:return|const|else|new|delete|throw|case|goto|struct|auto|typedef|in|not)\b)[A-Za-z_]\w*" if "headed" in _of(path).traits else rb"[A-Z]\w*"
     said = re.findall(rb"(?<![\w.:])(" + kind + rb")(?:<[^<>;\n]*>)?[ \t]*[*&?]*[ \t]+[*&$]*" + name + rb"\b(?=\s*[=;,)({:]|\s+in\b)", data)
     said += re.findall(rb"(?<![\w.])" + name + rb"\s*\??:\s*(?:&|\*|mut\s|'\w+\s)*([A-Za-z_]\w*)(?!\s*[(.\w])", data)
-    said += re.findall(rb"(?<![\w.])" + name + rb"\s+[*&]?([A-Z]\w*)\b", data) if key == "go" else []
+    said += re.findall(rb"(?<![\w.])" + name + rb"\s+[*&]?([A-Z]\w*)\b", data) if path.endswith(".go") else []
     made = re.findall(rb"(?:^|[;{}(),]|\b(?:const|let|var|val|auto|final|mut|if|while|with))[ \t]*[$]?" + name + rb"\s*:?=(?!=)\s*(?:new\s+|&)?(?:([A-Z]\w*)(?:\.new\b|\s*[({<]))?", data, re.M)
     unknown = (b"" in made or re.search(rb"\b(?:def|function|fn|func)\b[^\n]*[(,]\s*[*&$]*" + name + rb"\s*[,)=]"
                                                       rb"|[(,]\s*" + name + rb"\s*(?:,[^()]*)?\)?\s*=>|(?<![\w.])" + name + rb"\s*:?=[^\n;]{0,300}\)\s*[.{]\s*\w|\bfor\b[^\n]*\b" + name + rb"\s+(?:in|of)\b", data))
@@ -212,12 +203,11 @@ def gone(path: str, before: str, after: str, late: Callable[[], bool]) -> Option
         return None
     left = Counter(name for _owner, name, _head in had[0].elements())
     left.subtract(name for _owner, name, _head in now[0].elements())
-    came, key = now[0] - had[0], _key(path)
-    taken = {local for each in _imported(after, path) for local in each.names.values()} if key in _MODULES else set()
+    came, sets = now[0] - had[0], _of(path).gives
+    taken = {local for each in _imported(after, path) for local in each.names.values()} if "modules" in _of(path).traits else set()
     fresh_classes = sorted(now[2].keys() - had[2].keys())
     found: dict[str, Gone] = {}
     for owner, name, head in had[0] - now[0]:
-        sets = _SETS.get(key)
         if (left[name] <= 0 or now[0][owner, name, head] or name == owner or name.startswith("__") or name in found or _TEST.match(name) and _TEST.search(Path(path).stem)
                 or not owner and name in taken or sets and re.search(sets.replace("@@", "\0").replace("@", re.escape(name)).replace("\0", f"@{re.escape(name)}"), after, re.M)):
             continue
@@ -241,7 +231,7 @@ def _names_one(data: bytes, ending: str, labels: Iterable[str], late: Callable[[
 
 def _means(one: Gone, use: uses.Use, path: str, here: _Here) -> str:
     """What the place *use* has to do with *one*: NAMES only for what the file proves, MAY for what fits, "" for something else."""
-    before, where, key = _plain(use.before), {_plain(part) for part in use.where.split(".")}, _key(path)
+    before, where, traits = _plain(use.before), {_plain(part) for part in use.where.split(".")}, _of(path).traits
     text, bare, inside = use.kind == uses.TEXT, not use.before, bool(set(use.where.split(".")) & one.exact)
     sure = MAY if here.foreign or one.exact & one.kinds else NAMES          # another class has the same name
     types = here.types.get(use.before, set())
@@ -250,12 +240,12 @@ def _means(one: Gone, use: uses.Use, path: str, here: _Here) -> str:
         return MAY if made and not inside else ""
     if before in _ABOVE or use.before in here.strange:
         return ""
-    if key in _MODULES and not one.owner:                   # a function of a module: the import says it
+    if "modules" in traits and not one.owner:                   # a function of a module: the import says it
         if use.word == "import":
             return NAMES if use.line in here.linked or path == one.path and not here.own else ""
         if text:
             spelled = re.search(rf"([\w.]+)\.{re.escape(one.name)}(?!\w)", use.line_text)
-            return NAMES if spelled and key == "python" and _reaches(spelled.group(1), "a.py", one) else ""
+            return NAMES if spelled and path.endswith(".py") and _reaches(spelled.group(1), "a.py", one) else ""
         if bare and (here.linked or path == one.path):
             return MAY if here.own or here.bound else NAMES
         if use.before in here.called:
@@ -269,22 +259,22 @@ def _means(one: Gone, use: uses.Use, path: str, here: _Here) -> str:
         return sure
     elif not text and None not in types and types & one.kinds:
         return ""
-    elif use.before in one.exact and (key not in _HEADED or use.before != before):
-        return "" if here.foreign and key not in _MODULES else sure
-    elif inside and not text and (before in _SELF - {""} or bare and use.kind == uses.CALLED and key in _BARE):
+    elif use.before in one.exact and ("headed" not in traits or use.before != before):
+        return "" if here.foreign and "modules" not in traits else sure
+    elif inside and not text and (before in _SELF - {""} or bare and use.kind == uses.CALLED and "bare" in traits):
         return MAY if here.bound and bare or path != one.path else sure
-    elif bare and inside and not text and key in _BARE:
+    elif bare and inside and not text and "bare" in traits:
         return MAY
     elif before in one.labels:                              # a variable that is spelled like the class
         return "" if text or here.foreign or None in types and path in one.others else MAY
     classes = set(map(_plain, one.kinds))
-    if before in classes or bare and (here.own or where & classes - one.labels) or bare and one.owner and key not in _BARE:
+    if before in classes or bare and (here.own or where & classes - one.labels) or bare and one.owner and "bare" not in traits:
         return ""
     if not one.others and _WORDS.search(one.name.strip("_")) and (          # nothing else has this name
             use.kind == uses.CALLED or before or use.word in ("base", "attribute", *(["type"] if one.name[0].isupper() else []))
             if not text else not here.code and not _PROSE.search(path)):
         return MAY
-    if not here.near or text or not one.owner and (not bare or key in _MODULES):
+    if not here.near or text or not one.owner and (not bare or "modules" in traits):
         return ""
     return MAY if before or use.kind == uses.CALLED or not one.owner else ""
 
@@ -296,7 +286,7 @@ def look(found: list[Gone], files: Files, came: set[tuple[str, str, str]], late:
     kept: dict[str, list[tuple[str, uses.Use, _Here, set[str]]]] = {one.name: [] for one in found}
     words = [(one, one.name.encode().lower()) for one in found if not one.silent]
     for path, read in files:
-        ending, key = Path(path).suffix.lower(), _key(path)
+        ending, traits = Path(path).suffix.lower(), _of(path).traits
         if late():
             for one in found:
                 one.cut = True
@@ -316,7 +306,7 @@ def look(found: list[Gone], files: Files, came: set[tuple[str, str, str]], late:
         close = [one for one in here if path in known or any(label.encode() in small for label in one.labels)]
         there = uses.declared(data, ending, late, _READ_S) if close or any(len(one.rest) < _OTHERS for one in here) else None
         heads = {_plain(owner): set(map(_plain, bases)) for owner, bases in (there[2] if there else {}).items()}
-        imports = list(_imported(data.decode("utf-8", "replace"), path)) if key in _MODULES and here else []
+        imports = list(_imported(data.decode("utf-8", "replace"), path)) if "modules" in traits and here else []
         for one in here:
             one.rest += [path] if path != one.path else []
             own_class = _plain(one.owner)
@@ -325,11 +315,11 @@ def look(found: list[Gone], files: Files, came: set[tuple[str, str, str]], late:
             alike = {head for owner, head in owners if owner == own_class or owner in one.labels}
             shares = bool((_spaces(data) or {_plain(Path(path).stem)}) & one.labels)
             if path != one.path and not (any((name, file) == (one.name, path) and bool(owner) == bool(one.owner) for owner, name, file in came)
-                                         or key in _HEADED or key in _ONE_SPACE and key == _key(one.path) and _spaces(data) == one.spaces
-                                         and (key != "go" or posixpath.dirname(path) == posixpath.dirname(one.path))
-                                         or key in _MODULES and _module(path) == _module(one.path)):
+                                         or "headed" in traits or "one_space" in traits and _key(path) == _key(one.path) and _spaces(data) == one.spaces
+                                         and (ending != ".go" or posixpath.dirname(path) == posixpath.dirname(one.path))
+                                         or "modules" in traits and _module(path) == _module(one.path)):
                 alike = set()
-            headed = key in _HEADED and bool(alike) and one.head not in alike
+            headed = "headed" in traits and bool(alike) and one.head not in alike
             if one.head in alike or {owner for owner, _head in owners} & one.bases or path != one.path and _module(path) == _module(one.path) and any(
                     "*" in each.names or one.name in (*each.names, *each.names.values()) for each in imports):
                 one.homes.append(path)
@@ -362,8 +352,8 @@ def look(found: list[Gone], files: Files, came: set[tuple[str, str, str]], late:
             shadowed = any(re.search(rb"[(,]\s*[*&]?" + re.escape(word.encode()) + rb"\s*(?:[,:)=]|\s[\w*&\[])"
                                      rb"|(?<![\w.])" + re.escape(word.encode()) + rb"\s*:?=(?!=)|\bfor\s+" + re.escape(word.encode()) + rb"\b", data) for word in holders)
             keyed = path != one.path and any(use.binds == "pair" for use in places)     # an object here has a key of that name
-            held = [] if _LONG.search(data) else sorted({use.before for use in places if use.before and one.owner} - {"this", "self", *one.exact})[:_HELD]
-            about = _Here(near, own, code, bool(bound) or shadowed, foreign, linked, called, strange, {word: _types(data, word, key) for word in held})
+            held = [] if re.search(rb"[^\n]{4000}", data) else sorted({use.before for use in places if use.before and one.owner} - {"this", "self", *one.exact})[:_HELD]
+            about = _Here(near, own, code, bool(bound) or shadowed, foreign, linked, called, strange, {word: _types(data, word, path) for word in held})
             for use in places:
                 deep = not use.before and use.kind in (uses.OTHER, uses.CALLED) and not use.binds and any(
                     at and (use.where == at or use.where.startswith(f"{at}.")) for at in bound)
@@ -383,11 +373,11 @@ def look(found: list[Gone], files: Files, came: set[tuple[str, str, str]], late:
             else:
                 means = _means(one, use, path, about)
             if one.homes:                                   # it moved: only what names its old place can be wrong now
-                old_place = means == NAMES and (use.word == "import" or use.before in about.called or use.kind == uses.TEXT) if _key(path) in _MODULES \
+                old_place = means == NAMES and (use.word == "import" or use.before in about.called or use.kind == uses.TEXT) if "modules" in _of(path).traits \
                     else not one.near_home and _plain(use.before) in one.labels
                 means = means if old_place and not one.owner and not one.loose else ""
             if _PROSE.search(path):
-                means = MAY if means and not _NEWS.search(path) else ""
+                means = MAY if means and not re.search("change|histor|release|news", path, re.I) else ""      # a file that tells what was
             elif one.loose and means:
                 means = MAY
             if means:
@@ -446,7 +436,7 @@ class LeftBehind:
             one.cut = True
         if news:
             names, listed = _files(root, root, None, late)
-            modules = {tuple(_module(name)) for name in names if _key(name) in _MODULES}
+            modules = {tuple(_module(name)) for name in names if "modules" in _of(name).traits}
             for one in news:
                 own = tuple(_module(one.path))
                 one.root, one.twins = root.name, frozenset(part for at in range(1, len(own)) if (part := own[at:]) in modules)

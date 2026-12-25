@@ -14,12 +14,16 @@ class Queries:
     """The queries of one grammar: *definitions* of functions, classes and the like,
     *values* (constants, fields, members of an enum), *calls*, and *owners*: what a
     definition belongs to where no definition around it says so. *also* names ways another
-    file may spell a name declared here (``uses.other_spellings``)."""
+    file may spell a name declared here (``uses.other_spellings``). *traits*: ``headed`` a function has a head and a body,
+    ``modules`` a file is reached by its import, ``one_space`` a name stands for one thing in a namespace, ``bare`` a member
+    needs no ``this``. *gives*: a pattern for how a file gives the name ``@`` where the grammar shows no declaration."""
     definitions: str
     values: str
     calls: str
     owners: str = ""
     also: tuple[str, ...] = ()
+    traits: str = ""
+    gives: str = ""
 
 
 def _named(*nodes: str) -> str:
@@ -71,8 +75,13 @@ _TS = _JS + _named(
 (public_field_definition name:(_) @name value:[(arrow_function)(function_expression)]) @t
 """
 
+_HEAD_GIVES = r"\b(?:class|record|struct)\s+\w+[^{;(]{0,200}\([^)]{0,2000}\b@\s*[,):=]"
+_JS_GIVES = (r"\b(?:const|let|var)\s*[\[{][^=]{0,500}\b@\b[^=]{0,500}[\]}]\s*=|\bas\s+@\b|\b(?:exports|prototype)\.@\s*=(?!=)"
+            r"|\bmodule\.exports\s*=\s*\{[^}]{0,2000}\b@\s*[:,}]")
+_TS_GIVES = _JS_GIVES + r"|\b(?:public|private|protected|readonly)\s+@\??\s*[:,)=]"
+
 QUERIES = {
-    "c": Queries(_C + f"(declaration declarator:{_C_FUNCTION}) @t", _C_VALUES, "(call_expression function:(_) @f)"),
+    "c": Queries(_C + f"(declaration declarator:{_C_FUNCTION}) @t", _C_VALUES, "(call_expression function:(_) @f)", traits="headed one_space bare"),
     "cpp": Queries(_C + f"""
 (declaration type:(_) declarator:{_C_FUNCTION}) @t
 ((declaration !type declarator:(function_declarator declarator:(_) @name)) @t (#not-match? @name "^[A-Z0-9_]+$"))
@@ -84,7 +93,7 @@ QUERIES = {
 (field_declaration declarator:{_C_FUNCTION}) @t
 """, _C_VALUES, """
 (call_expression function:(_) @f) (new_expression type:(_) @f) (compound_literal_expression type:(_) @f)
-"""),
+""", traits="headed one_space bare"),
     "csharp": Queries(_named(
         "class_declaration", "struct_declaration", "interface_declaration", "enum_declaration",
         "record_declaration", "delegate_declaration", "method_declaration", "constructor_declaration",
@@ -95,7 +104,7 @@ QUERIES = {
 (field_declaration (variable_declaration (variable_declarator name:(_) @name))) @t
 (event_field_declaration (variable_declaration (variable_declarator name:(_) @name))) @t
 (enum_member_declaration name:(_) @name) @t
-""", "(invocation_expression function:(_) @f) (object_creation_expression type:(_) @f)", also=("attribute",)),
+""", "(invocation_expression function:(_) @f) (object_creation_expression type:(_) @f)", also=("attribute",), traits="one_space bare", gives=_HEAD_GIVES),
     "go": Queries(_named(
         "function_declaration", "method_declaration", "type_spec", "type_alias", "method_elem"), """
 (source_file (const_declaration (const_spec name:(identifier) @name) @t))
@@ -106,17 +115,17 @@ QUERIES = {
 (call_expression function:(_) @f)
 (type_conversion_expression type:(generic_type type:(_) @f))
 (composite_literal type:(_) @f)
-""", "(method_declaration receiver:(parameter_list (parameter_declaration type:(_) @name))) @t"),
+""", "(method_declaration receiver:(parameter_list (parameter_declaration type:(_) @name))) @t", traits="one_space"),
     "java": Queries(_named(
         "class_declaration", "interface_declaration", "enum_declaration", "record_declaration",
         "annotation_type_declaration", "method_declaration", "constructor_declaration",
         "compact_constructor_declaration", "annotation_type_element_declaration"), """
 (field_declaration declarator:(variable_declarator name:(_) @name)) @t
 (enum_constant name:(_) @name) @t
-""", "(method_invocation name:(_) @f) (object_creation_expression type:(_) @f)", also=("getter", "property")),
+""", "(method_invocation name:(_) @f) (object_creation_expression type:(_) @f)", also=("getter", "property"), traits="one_space bare", gives=_HEAD_GIVES),
     "javascript": Queries(_JS + """
 (field_definition property:(_) @name value:[(arrow_function)(function_expression)]) @t
-""", _JS_VALUES + _JS_FIELDS, _JS_CALLS, also=("tag",)),
+""", _JS_VALUES + _JS_FIELDS, _JS_CALLS, also=("tag",), traits="modules", gives=_JS_GIVES + r"|\bthis\.@\s*=(?!=)"),
     "kotlin": Queries(_named("class_declaration", "object_declaration", "function_declaration") + """
 (type_alias . _* "typealias" . (_) @name) @t
 (companion_object name:(_) @name) @t
@@ -132,7 +141,7 @@ QUERIES = {
 (infix_expression . (_) . (identifier) @f)
 (binary_expression left:(binary_expression left:(_) @f operator:"<") operator:">"
   right:(parenthesized_expression))
-""", also=("getter",)),
+""", also=("getter",), traits="one_space bare", gives=r"\b(?:val|var)\s+@\b|" + _HEAD_GIVES),
     "php": Queries(_named(
         "class_declaration", "interface_declaration", "trait_declaration", "enum_declaration",
         "function_definition", "method_declaration"), """
@@ -145,18 +154,18 @@ QUERIES = {
 (nullsafe_member_call_expression name:(_) @f)
 (scoped_call_expression name:(_) @f)
 (object_creation_expression [(name)(qualified_name)] @f)
-"""),
+""", traits="one_space", gives=r"\b(?:public|private|protected|readonly)\b[^;(){}]*\$@\b"),
     "python": Queries(_named("function_definition", "class_definition"), """
 (module (expression_statement (assignment left:(identifier) @name) @t))
 (class_definition body:(block (expression_statement (assignment left:(identifier) @name) @t)))
-""", "(call function:(_) @f)", also=("private",)),
+""", "(call function:(_) @f)", also=("private",), traits="modules", gives=r"^\s*self\.@\s*(?::[^=\n]+)?=(?!=)|^\w+\.@\s*=(?!=)|^[ \t]*(?:[\w, ]*,\s*)?@\s*(?:,[\w, ]*)?=(?!=)"),
     "ruby": Queries(_named("class", "module", "method", "singleton_method", "alias") + """
 (assignment left:(constant) @name right:(call method:(identifier) @m) (#eq? @m "new")) @t
 (call method:(identifier) @m arguments:(argument_list (simple_symbol) @name)
   (#any-of? @m "attr_reader" "attr_writer" "attr_accessor")) @t
 (call method:(identifier) @m arguments:(argument_list . (simple_symbol) @name)
   (#any-of? @m "define_method" "alias_method")) @t
-""", "(assignment left:(constant) @name) @t", "(call method:(_) @f)", also=("file",)),
+""", "(assignment left:(constant) @name) @t", "(call method:(_) @f)", also=("file",), traits="bare", gives=r"\b(?:attr_\w+|alias\w*|delegate|def_delegators?|scope|define_method|has_\w+|belongs_to|field)\b[^\n]{0,300}?:?\b@\b|@@\s*\|?\|?=(?!=)"),
     "rust": Queries(_named(
         "function_item", "function_signature_item", "struct_item", "enum_item", "union_item", "trait_item",
         "type_item", "associated_type", "macro_definition") + """
@@ -168,7 +177,8 @@ QUERIES = {
 (struct_expression name:(_) @f)
 ((token_tree (identifier) @f . (token_tree) @a) (#match? @a "^\\("))
 (token_tree (identifier) @f . "::" . "<")
-""", "(impl_item type:(_) @name) @t"),
+""", "(impl_item type:(_) @name) @t",
+                      gives=r"\bpub\s+use\b[^;]{0,300}\b@\s*[,;}]"),
     "scala": Queries(_named(
         "class_definition", "object_definition", "trait_definition", "enum_definition", "type_definition",
         "function_definition", "function_declaration", "given_definition"), """
@@ -179,7 +189,7 @@ QUERIES = {
 (instance_expression (_) @f . (arguments))
 (extends_clause type:(_) @f arguments:(_))
 (infix_expression operator:(_) @f)
-""", also=("getter", "setter")),
+""", also=("getter", "setter"), traits="one_space bare", gives=r"\b(?:val|var)\s+@\b|" + _HEAD_GIVES),
     "swift": Queries(_named("class_declaration", "protocol_declaration") + """
 (function_declaration "func" . name:_ @name) @t
 (protocol_function_declaration "func" . name:_ @name) @t
@@ -198,9 +208,9 @@ QUERIES = {
 (call_expression . (_) @f)
 (constructor_expression constructed_type:(_) @f)
 (comparison_expression lhs:(_) @f op:"<" rhs:(comparison_expression op:">" rhs:(tuple_expression)))
-"""),
+""", traits="one_space bare"),
     "tsx": Queries(_TS, _JS_VALUES + _TS_FIELDS, _JS_CALLS + """
 (jsx_opening_element name:(_) @f) (jsx_self_closing_element name:(_) @f)
-""", also=("tag",)),
-    "typescript": Queries(_TS, _JS_VALUES + _TS_FIELDS, _JS_CALLS, also=("tag",)),
+""", also=("tag",), traits="modules", gives=_TS_GIVES),
+    "typescript": Queries(_TS, _JS_VALUES + _TS_FIELDS, _JS_CALLS, also=("tag",), traits="modules", gives=_TS_GIVES),
 }
