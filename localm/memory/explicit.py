@@ -377,6 +377,8 @@ _QUOTE_PAIRS = (("\u201c", "\u201d"), ("\u201e", "\u201c"), ("\u00ab", "\u00bb")
 
 _W = r"[^\W\d_]+"
 _DIGIT_RE = re.compile(r"\d")
+# "meinen Namen: Tom": a value and what it is.
+_VALUE_RE = re.compile(r"[^:.!?\d]{2,60}:\s+\S")
 # Something to go by where no sentence stands: a number, a value behind a colon, "me as Tom",
 # "wo ich wohne, ich wohne in Wien".
 _NAMED_RE = re.compile(r"\d|:\s*\S|^(?:me|us)\s+as\b|,\s+(?:ich|wir|nämlich|und\s+zwar)\b", re.IGNORECASE)
@@ -541,6 +543,11 @@ def _first_sentence(text: str) -> str:
     return next(_sentences(" ".join(_PARAGRAPH_RE.split(text.strip())[0].split())), "")
 
 
+def _is_initial(text: str, m: re.Match) -> bool:
+    """True when the full stop *m* stands directly behind a single letter ("J. Smith")."""
+    return m.group()[1:2] != "." and _INITIAL_RE.search(text[max(m.start() - 2, 0):m.start()]) is not None
+
+
 def _ends_there(text: str, m: re.Match) -> bool:
     """True when the ".", "!" or "?" *m* found in *text* ends a sentence."""
     if not m.group().startswith("."):
@@ -551,7 +558,7 @@ def _ends_there(text: str, m: re.Match) -> bool:
         return False
     following = text[m.end():m.end() + 200].lstrip()
     if not (_OPENS_SENTENCE_RE.match(following) or _LATER_TASK_RE.match(following) or _opens_request(following)) and (
-            _ORDINAL_RE.search(before) or _INITIAL_RE.search(before) and (after[:1].isupper() or after[1:2] == ".")
+            _ORDINAL_RE.search(before) or _is_initial(text, m) and (after[:1].isupper() or after[:1].isalpha() and after[1:2] == ".")
             or _SHORT_MONTH_RE.search(before) and (after[:1].isdigit() or _SHORT_MONTH_RE.search(before).group(1))
             or _SHORT_TITLE_RE.search(before) and after[:1].isupper()):
         return False
@@ -797,7 +804,7 @@ def _read_as(lang: str, m: re.Match, connect_rx: re.Pattern, text: str, beyond: 
     if lang == "en" and not colon and not first_person and (
             _REQUEST_RE.search(fact) or _BACK_REFERENCE_RE.search(fact) or _IMPERATIVE_NEXT_RE.match(following)):
         return None
-    if " " not in fact or not (keyword or colon or (
+    if " " not in fact or not (keyword or colon or _VALUE_RE.match(fact) or (
             connect.group("punct") and (lang == "en" or merk)) or not keyword and not colon and (
             romance and "," in connect.group(0) or _SENTENCE[lang].search(fact))):
         # No sentence. With something to go by in it, the person's own words are kept whole.
