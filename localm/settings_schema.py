@@ -843,8 +843,8 @@ CORE_FIELDS: list = [
                  group="Privacy", options=["media"], tier=Tier.OWNER),
     SettingField("memory_enabled", Widget.TOGGLE, "Memory recall",
                  "Gives the model what LocaLM has learned about you that fits your message. Off: "
-                 "the memories are kept, but not used, and chats add no new ones, not even when "
-                 "you ask for it.",
+                 "the memories are kept, but not used, and chats add no new ones, except with "
+                 "/remember.",
                  group="Memory", owner="memory", tier=Tier.CONFIG_WRITE),
     # No privacy exception here: consolidation WRITES, and privacy mode's
     # contract is that nothing is written automatically, so unlike recall it can
@@ -2438,7 +2438,7 @@ MEDIA_PLUGIN_FIELDS: list = [
                plugins=_MUSIC_ONLY, admin_only=True),
     MediaField("native_variant", ("native", "variant"), "", Widget.SELECT, "Native 1.5 variant",
                "For an ACE-Step 1.5 .safetensors model without its config.json: turbo, or base "
-               "(also for SFT models). \"As the model file says\" reads the file.",
+               "(also for SFT models). \"As the model file says\" takes it from the config.json.",
                options=["config", "turbo", "base"], plugins=_MUSIC_ONLY, default="config"),
     MediaField("native_vocoder", ("native", "vocoder"), "", Widget.TEXT, "Native vocoder",
                "Vocoder file for ACE-Step v1: a name from your list or a file path. Blank looks "

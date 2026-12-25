@@ -382,7 +382,7 @@ The folders, the launch command and the address of a ComfyUI are for your own on
 | **Native text encoder**<br>`native_text_encoder`<br>*admin* | The ACE-Step text encoder, which reads the music description: a name from your list or a file path. Blank uses the default; for ACE-Step v1, the one found for the model. | the downloaded one |
 | **Native VAE**<br>`native_vae`<br>*admin* | The ACE-Step VAE, which turns the model's result into sound: a name from your list or a file path. Blank uses the default. | the downloaded one |
 | **Native planner**<br>`native_lm`<br>*admin* | The small language model that plans the song: a name from your list or a file path. Blank uses the default. Not used by ACE-Step v1. | the downloaded one |
-| **Native 1.5 variant**<br>`native_variant` | For an ACE-Step 1.5 .safetensors model without its config.json: turbo, or base (also for SFT models). "As the model file says" reads the file. Choices: As the model file says (`config`), `turbo`, `base`. | `config` |
+| **Native 1.5 variant**<br>`native_variant` | For an ACE-Step 1.5 .safetensors model without its config.json: turbo, or base (also for SFT models). "As the model file says" takes it from the config.json. Choices: As the model file says (`config`), `turbo`, `base`. | `config` |
 | **Native vocoder**<br>`native_vocoder`<br>*admin* | Vocoder file for ACE-Step v1: a name from your list or a file path. Blank looks for a fitting one. Must be blank for ACE-Step 1.5. | found beside the model or in your list |
 
 ## Privacy & data
@@ -404,7 +404,7 @@ See [memory](memory.md).
 
 | Setting | What it does | Default | Applies |
 |---|---|---|---|
-| **Memory recall**<br>`memory_enabled` | Gives the model what LocaLM has learned about you that fits your message. Off: the memories are kept, but not used, and chats add no new ones, not even when you ask for it. | `on` | at once |
+| **Memory recall**<br>`memory_enabled` | Gives the model what LocaLM has learned about you that fits your message. Off: the memories are kept, but not used, and chats add no new ones, except with /remember. | `on` | at once |
 | **Grow memory automatically**<br>`memory_auto_consolidate` | Learns facts about you from your chats by itself, at most about every 15 minutes. Needs "Memory recall". Never in privacy mode. Off: only when you ask. | `on` | at once |
 | **Allow memory recall in privacy mode**<br>`memory_recall_in_privacy`<br>*admin* | Memory is otherwise fully off in privacy mode. On: LocaLM uses what it already remembers and saves nothing new; in chats, only when "Memory recall" is on too. | `off` | at once |
 | **Privacy-mode recall: chat**<br>`memory_recall_in_privacy_chat`<br>*admin* | With "Allow memory recall in privacy mode" on: use memories in privacy-mode chats. Nothing new is saved. | `on` | at once |

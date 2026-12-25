@@ -3209,7 +3209,7 @@ export const I18N_EN = {
 
   // Settings > schema fields: Memory
   "settings.field.memoryEnabled.label": "Memory recall",
-  "settings.field.memoryEnabled.help": "Gives the model what LocaLM has learned about you that fits your message. Off: the memories are kept, but not used, and chats add no new ones, not even when you ask for it.",
+  "settings.field.memoryEnabled.help": "Gives the model what LocaLM has learned about you that fits your message. Off: the memories are kept, but not used, and chats add no new ones, except with /remember.",
   "settings.field.memoryEnabled.short": "Uses what LocaLM knows about you; privacy mode: if allowed.",
   "settings.field.memoryAutoConsolidate.label": "Grow memory automatically",
   "settings.field.memoryAutoConsolidate.help": "Learns facts about you from your chats by itself, at most about every 15 minutes. Needs \"Memory recall\". Never in privacy mode. Off: only when you ask.",
@@ -3493,7 +3493,7 @@ export const I18N_EN = {
   "settings.field.media.nativeVocoder.help": "Vocoder file for ACE-Step v1: a name from your list or a file path. Blank looks for a fitting one. Must be blank for ACE-Step 1.5.",
   "settings.field.media.nativeVocoder.short": "Only for ACE-Step v1 music models. Otherwise leave it blank.",
   "settings.field.media.nativeVariant.label": "Native 1.5 variant",
-  "settings.field.media.nativeVariant.help": "For an ACE-Step 1.5 .safetensors model without its config.json: turbo, or base (also for SFT models). \"As the model file says\" reads the file.",
+  "settings.field.media.nativeVariant.help": "For an ACE-Step 1.5 .safetensors model without its config.json: turbo, or base (also for SFT models). \"As the model file says\" takes it from the config.json.",
   "settings.field.media.nativeVariant.short": "Only for ACE-Step 1.5 models without a config.json.",
   "settings.field.media.nativeVariant.option.config": "As the model file says",
   "settings.field.media.workdir.label": "ComfyUI folder",
@@ -3828,7 +3828,7 @@ export const I18N_EN = {
   "settings.signIn.title": "Sign in on this device",
   "settings.signIn.intro":
     "Save an API key on this device (a secure cookie) so you stay signed in. Leave blank and Save to sign out.",
-  "settings.signIn.intro.short": "Signed in until 30 days without use; save it blank to end.",
+  "settings.signIn.intro.short": "Signed in until unused for 30 days; save blank to sign out.",
   "settings.signIn.keyPlaceholder": "only needed when this server has a key",
   "settings.signIn.saveButton": "Save key",
   "settings.signIn.noKeyOnServer": "This server has no API key, so there is nothing to sign in to. Create a key under Keys and devices first.",
