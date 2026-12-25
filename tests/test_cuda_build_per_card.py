@@ -112,7 +112,8 @@ def test_the_longer_first_start_is_said_only_for_a_card_without_ready_code(pc, c
 
 
 @pytest.mark.parametrize("libc, vulkan", [
-    (("glibc", "2.35"), True), (("glibc", "2.36"), True), (("glibc", "2.38"), False),
+    (("glibc", "2.31"), True), (("glibc", "2.33"), True), (("glibc", "2.34"), False),
+    (("glibc", "2.35"), False), (("glibc", "2.38"), False),
     (("glibc", "2.41"), False), (("", ""), False), (("musl", "1.2"), False)])
 def test_an_older_linux_gets_vulkan_before_anything_is_downloaded(pc, monkeypatch, libc, vulkan):
     info = pc("linux", "13.5", "8.9")
@@ -120,7 +121,7 @@ def test_an_older_linux_gets_vulkan_before_anything_is_downloaded(pc, monkeypatc
     backend, _, reason = sl._cuda_setup_dialogue(info, assume_yes=True)
     assert backend == (VULKAN if vulkan else "cuda")
     if vulkan:
-        assert "glibc 2.38 or newer" in reason and reason.endswith(f"this one has {libc[1]}")
+        assert "glibc 2.34 or newer" in reason and reason.endswith(f"this one has {libc[1]}")
 
 
 def test_windows_is_not_asked_for_its_glibc(pc, monkeypatch):

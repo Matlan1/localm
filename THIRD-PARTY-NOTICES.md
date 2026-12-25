@@ -80,6 +80,10 @@ the license texts too:
 - Any other license file keeps its own name. Upstream's Windows archives carry `LICENSE-LLVM-OpenMP`, kept as `LICENSE.llvm-openmp`.
 - An archive added later, such as the CUDA runtime, never replaces a license file that is already there.
 
+LocaLM changes the CUDA builds of llama.cpp on a Linux with a glibc older than 2.38: it gives a few system functions in the files
+(such as `strtol` and `sscanf`) their older names. Nothing else in them is changed, and NVIDIA's own libraries stay as they are. The
+file `.localm-adapted` beside them lists the changed files with their sha256 before and after.
+
 | Component | License |
 |---|---|
 | llama.cpp | MIT (c) 2023-2026 The ggml authors |

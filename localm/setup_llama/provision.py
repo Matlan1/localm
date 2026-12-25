@@ -17,10 +17,21 @@ from localm.setup_llama._common import console
 from localm.setup_llama.download import _human_mb, ArtifactError
 from localm.setup_llama.runtime_dir import _exit_runtime_in_use, RuntimeInUseError
 from localm.setup_llama.versions import _tag_for, machine_release_tag, tracks_latest
-from localm.setup_llama.cuda import _CUDA_LINE
+from localm.setup_llama.cuda import _CUDA_LINE, glibc_to_adapt_to
+from localm.setup_llama.older_glibc import adapt_folder
 from localm.setup_llama.pins import _CUDA_UPSTREAM
 from localm.setup_llama.load_probe import _is_abi_rejection, _name_missing_shared_lib
 import localm.setup_llama as _sl
+
+def _adapt_cuda_build(folder: Path) -> None:
+    """Adapt the CUDA build just placed in *folder* to a Linux with an older glibc, where this is
+    one. Raises ``older_glibc.Unknown`` when it cannot be adapted."""
+    if system := glibc_to_adapt_to():
+        adapt_folder(folder, system)
+        console.print(f"[dim]This Linux has glibc {system}, older than the one the CUDA build was "
+                      "made for: LocaLM gave a few system functions in its files their older "
+                      "names.[/dim]")
+
 
 def _provision_backend(chosen: str, target: Path, sha256: Optional[str],
                        with_cudart: bool, cuda_line: str = _CUDA_LINE,
@@ -98,6 +109,7 @@ def _provision_backend(chosen: str, target: Path, sha256: Optional[str],
         url, fallback_sha, tag = _sl._resolve_backend_asset("cuda", cuda_line, tag=tag)
         cudart_url, cudart_sha = _sl._resolve_linux_cudart_asset(tag or _tag_for("cuda"), cuda_line)
         _sl._fetch_verified(url, target, sha256 or fallback_sha, "CUDA build asset")
+        _adapt_cuda_build(target)
         if sha256:
             console.print("[yellow]Note:[/yellow] --sha256 pins the CUDA build only; "
                           "the runtime bundle is verified by its release digest instead.")
@@ -127,6 +139,7 @@ def _provision_backend(chosen: str, target: Path, sha256: Optional[str],
         # offers/forces the vulkan fallback - nothing new to handle here.
         url, fallback_sha, tag = _sl._resolve_backend_asset("cuda", cuda_line, tag=tag)
         _sl._fetch_verified(url, target, sha256 or fallback_sha, "CUDA build asset")
+        _adapt_cuda_build(target)
         if sha256:
             console.print("[yellow]Note:[/yellow] --sha256 pins the CUDA build only; "
                           "the PyPI runtime libraries are verified by their own "
@@ -426,7 +439,7 @@ def _provision_with_fallback(chosen: str, target: Path, sha256: Optional[str],
         provisioned, provision_error = False, str(e)
 
     loaded, detail = (_chosen_backend_loads(chosen) if provisioned
-                      else (False, "not provisioned"))
+                      else (False, provision_error or "not provisioned"))
     if loaded and chosen == "amd-rocm" and _sl.install_rocm_simd_cpu(target) is None:
         loaded, detail = _chosen_backend_loads(chosen)
     if loaded:

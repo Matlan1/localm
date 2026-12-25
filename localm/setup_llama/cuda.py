@@ -24,7 +24,7 @@ from localm.setup_llama.download import _extract_archive, _validate_archive, Art
 import localm.setup_llama as _sl
 from localm.http_ssl import read_bounded
 from localm.setup_llama.pins import (
-    _CUDA_BUILDS, _CUDA_LINUX_GLIBC, _CUDA_TOOLKIT, _CUDA_UPSTREAM)
+    _CUDA_BUILDS, _CUDA_LINUX_GLIBC, _CUDA_LINUX_GLIBC_ADAPTED, _CUDA_TOOLKIT, _CUDA_UPSTREAM)
 
 # --------------------------------------------------------------------------- #
 #  NVIDIA / CUDA preflight + self-assembly                                     #
@@ -563,11 +563,27 @@ def _keep_choice_and_use_vulkan(reason: str, assume_yes: bool, explicit: bool = 
     return "vulkan", False, reason
 
 
-def _old_glibc() -> str:
-    """The glibc version of this Linux when the CUDA builds do not load with it, else ""."""
+def _glibc_below(limit: tuple) -> str:
+    """The glibc version of this Linux when it is older than *limit*, else ""."""
     name, version = platform.libc_ver() if _sl._platform_key() == "linux" else ("", "")
     have = _ver_tuple(version) if name == "glibc" else None
-    return version if have and not _ver_at_least(have, _CUDA_LINUX_GLIBC) else ""
+    return version if have and not _ver_at_least(have, limit) else ""
+
+
+def _oldest_glibc() -> tuple:
+    """The oldest glibc the CUDA builds can be made to load with on this processor."""
+    return _CUDA_LINUX_GLIBC_ADAPTED if _sl._machine_arch() == "x64" else _CUDA_LINUX_GLIBC
+
+
+def _old_glibc() -> str:
+    """The glibc version of this Linux when the CUDA builds do not load with it, else ""."""
+    return _glibc_below(_oldest_glibc())
+
+
+def glibc_to_adapt_to() -> str:
+    """The glibc version of this Linux when the CUDA builds load with it only after
+    :func:`localm.setup_llama.older_glibc.adapt_folder`, else ""."""
+    return "" if _old_glibc() else _glibc_below(_CUDA_LINUX_GLIBC)
 
 
 def _cuda_setup_dialogue(info: NvidiaInfo, assume_yes: bool, det=None,
@@ -638,8 +654,8 @@ def _cuda_setup_dialogue(info: NvidiaInfo, assume_yes: bool, det=None,
     glibc = _old_glibc()
     if glibc:
         return _keep_choice_and_use_vulkan(
-            f"the CUDA builds need a Linux with glibc {'.'.join(map(str, _CUDA_LINUX_GLIBC))} or "
-            f"newer (Ubuntu 24.04, Debian 13 and later ones), and this one has {glibc}",
+            f"the CUDA builds need a Linux with glibc {'.'.join(map(str, _oldest_glibc()))} or "
+            f"newer, and this one has {glibc}",
             assume_yes, explicit)
 
     # Driver too old: the one thing we cannot fetch for the user.

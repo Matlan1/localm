@@ -3,6 +3,9 @@
 """Read out of llama.cpp's CUDA archives which GPU chips they have code for, and compare it
 with localm's table (``_CUDA_BUILDS`` and ``_CUDA_LINUX_GLIBC`` in localm/setup_llama/pins.py).
 
+Every library of a Linux x64 build has to be one localm can adapt to a system with an older
+glibc (localm/setup_llama/older_glibc.py).
+
 The minor version of the toolkit is not in the files: that of upstream's builds is in their
 names, that of hybridgroup's in the build workflow of that repository. The major version is
 compared.
@@ -107,6 +110,19 @@ def read(archive: Path) -> tuple[str, str, str, tuple]:
     return (*found, newest)
 
 
+def not_adaptable(archive: Path) -> list[str]:
+    """The libraries in *archive* that localm cannot adapt to an older glibc, and why."""
+    from localm.setup_llama import older_glibc
+    out = []
+    for name, data in members(archive):
+        try:
+            if data[:4] == b"\x7fELF":
+                older_glibc.adapt(data, bool(older_glibc.OPENED.fullmatch(name)))
+        except older_glibc.Unknown as e:
+            out.append(f"{archive.name}: {name} cannot be adapted to an older glibc: {e}")
+    return out
+
+
 def archive_name(pattern: str, tag: str, toolkit: str, names) -> str:
     """The archive of *pattern* at *tag*: the one among the asset names *names* of any
     toolkit of the same CUDA major version, else the one of *toolkit*."""
@@ -134,6 +150,7 @@ def problems(tag: str, table: dict, oldest_glibc: tuple, get, names=()) -> list[
             continue
         if key[0] == "linux":
             newest = max(newest, needs)
+            out += not_adaptable(archive)
         for what, stated, there in (("machine code", code, has_code), ("PTX", ptx, has_ptx),
                                     ("the CUDA runtime", toolkit.split(".")[0], major)):
             if stated != there:
