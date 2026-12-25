@@ -194,13 +194,23 @@ def _constraint_names(command: list) -> set:
     return names
 
 
+#: What setup says before :func:`forget_args`, with the names of the packages after it.
+FETCHED_AGAIN = "Files of these packages are missing or damaged, so they are downloaded again: "
+
+
+def forget_args(repair: list) -> list:
+    """What uv is run with to take the packages of *repair* (:func:`repair_args`) out of its
+    store, where a file of the environment that was changed in place is the same file."""
+    return ["cache", "clean", *(arg.partition("=")[2] for arg in repair)]
+
+
 def repair_args(command: list, root: Path) -> list:
     """``--reinstall-package=NAME`` for each package in *root*/.venv that is only
     partly there, when *command* is ``uv pip install`` or ``uv sync``; else [].
     uv counts such a package as installed and would leave it so. A RECORD that says
     nothing is deleted, as uv refuses to replace a package with one. A leftover
     .dist-info folder (no METADATA, or no RECORD beside a whole copy of the same
-    package) is removed first. In an install constrained with ``-c``, the pinned packages,
+    package) is removed first, and not named beside a whole copy. In an install constrained with ``-c``, the pinned packages,
     rocm packages and local builds (``+`` versions) are left out: their index is
     not named by that command."""
     if command[1:2] != ["sync"] and command[1:3] != ["pip", "install"]:
@@ -218,9 +228,8 @@ def repair_args(command: list, root: Path) -> list:
             if pinned and (name in pinned or name.startswith("rocm") or "+" in version):
                 continue
             if state == "no-metadata" or (state == "no-record" and name in whole):
-                # What cannot be removed is named for reinstalling instead.
                 shutil.rmtree(_extended(info), ignore_errors=True)
-                if not os.path.exists(_extended(info)):
+                if name in whole and not os.path.exists(_extended(info)):
                     continue
             elif state == "no-record" and os.path.exists(_extended(info / "RECORD")):
                 os.unlink(_extended(info / "RECORD"))
@@ -664,9 +673,14 @@ def run_recorded(command: list, quiet: bool = False) -> tuple:
 
 def _run(args: argparse.Namespace, command: list) -> int:
     program = shutil.which(command[0]) or command[0]
+    repair: list = []
     if os.environ.get("LOCALM_SETUP_REPAIR") or os.path.isfile(args.log):
-        command = [*command, *repair_args(command, Path.cwd())]
+        repair = repair_args(command, Path.cwd())
+        command = [*command, *repair]
     try:
+        if repair:
+            print("  " + FETCHED_AGAIN + ", ".join(forget_args(repair)[2:]), flush=True)
+            run_recorded([program, *forget_args(repair)], quiet=True)
         code, text, scrolled = run_recorded([program, *command[1:]], args.quiet)
     except OSError as error:
         code, text, scrolled = 127, f"error: {command[0]} could not be started: {error.strerror}", False
