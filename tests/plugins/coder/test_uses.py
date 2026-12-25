@@ -63,6 +63,7 @@ WRITTEN = {
         ('called', 'const half = () => total(1) / 2;'),
         ('declared called', 'class Cart { total() { return this.total?.(2); } }'),
         ('declared', 'module.exports.total = function () {};'),
+        ('declared', 'class Bill { total = 1; }'),
         ('passed_on comment', 'run(total); // total'),
         ('text read', 'const $total = `total ${total}`;'),
     ],
@@ -121,6 +122,9 @@ WRITTEN = {
     ".ts": [
         ('import', 'import { total } from "./cart";'),
         ('declared', 'interface Sum { total(x: number): number }'),
+        ('declared', 'interface Bill { total: number }'),
+        ('declared', 'class Note { private total = 1; }'),
+        ('declared', 'enum Kind { total, other = 2 }'),
         ('declared called', 'class Cart { total<T>(x: T) { return this.total<number>(1); } }'),
         ('type read comment', 'const f: typeof total = total; // total'),
         ('text', 'const s = "total";'),
