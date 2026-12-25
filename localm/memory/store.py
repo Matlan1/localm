@@ -633,10 +633,10 @@ class MemoryStore:
             obj._load()
         return obj
 
-    def vectorless_count(self) -> int:
+    def vectorless_count(self, *, long: bool = True) -> int:
         """How many records still have no vector. The honest denominator for a
-        backfill that reports what it did NOT finish."""
-        return sum(not self._has_vector(r) for r in self._records)
+        backfill that reports what it did NOT finish; without the long ones when not *long*."""
+        return sum(not self._has_vector(r) for r in (self._records if long else self._short()))
 
     @property
     def path(self) -> Path:
@@ -795,10 +795,11 @@ class MemoryStore:
         # The old whole text is archived before the line that still holds it is written anew.
         replaced = [] if self._archive_forgotten(self._replaced) else self._replaced
         kept = {r.id: r.text for r in replaced}
+        if any(r.id in kept and len(r.text) > SHORT_TEXT_LEN for r in self._records):
+            raise MemoryFileInUse                 # its line has room for one whole text
         # Each line carries the format version so a future breaking schema
         # change can migrate instead of silently skipping (see FORMAT_VERSION).
-        taken = {line_key(r.text) for r in self._records if len(r.text) <= SHORT_TEXT_LEN}
-        lines = [split_line(r.to_dict(), taken) for r in self._records]
+        lines = self._split(self._records, self._archived_beginnings())
         for line in lines:
             if line["id"] in kept and FULL not in line["meta"]:
                 line["meta"] = {**line["meta"], FULL: kept[line["id"]]}
@@ -813,6 +814,26 @@ class MemoryStore:
         if self._vec_saved != self._vectors_state():
             self._save_vectors()
         self._bm25 = None
+
+    def _split(self, records: list[MemoryRecord], taken: set) -> list[dict]:
+        """*records* as they are written, no beginning of a long one like another line or *taken*."""
+        taken = taken | {line_key(r.text) for r in records if len(r.text) <= SHORT_TEXT_LEN}
+        return [split_line(r.to_dict(), taken) for r in records]
+
+    def _archived_beginnings(self) -> set:
+        """The ``line_key`` of the beginnings of long texts in the archive, which an older version
+        can bring back beside the live ones. Empty, unread, while no record is long."""
+        if not self._long():
+            return set()
+        out = set()
+        for line in self._forgotten_lines():
+            try:
+                entry = json.loads(line)
+                if FULL in entry["meta"]:
+                    out.add(line_key(entry["text"]))
+            except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+                continue
+        return out
 
     def _save_vectors(self) -> None:
         """Write the vector file, or delete it when there is no vector."""
@@ -837,7 +858,7 @@ class MemoryStore:
         texts = {r.id: _text_fp(r.text) for r in self._short()}
         long = {r.id: _text_fp(r.text) for r in self._long()} if self._parts else {}
         self._parts = {k: p for k, p in self._parts.items()
-                       if k in long and p.get("fp") == long[k] and isinstance(p.get("q"), str) and p.get("n")}
+                       if k in long and p.get("fp") == long[k] and longrecall.is_whole(p)}
         self._vectors = {k: v for k, v in self._vectors.items()
                          if k in texts and self._vec_fp.get(k, texts[k]) == texts[k]}
         self._vec_fp = {k: texts[k] for k in self._vectors}
@@ -855,6 +876,21 @@ class MemoryStore:
         self._vec_fp[record.id] = _text_fp(record.text)
         self._vec_saved = None
         return True
+
+    def settle_replaced(self) -> None:
+        """Move the whole texts whose beginning was changed elsewhere to the archive, where they
+        can be brought back. Nothing is written when there is none; while the namespace is
+        busy it is left for the next write."""
+        if not self._replaced:
+            return
+        try:
+            with self._wlock('an archiving', timeout=_REINFORCE_LOCK_WAIT):
+                self._load()
+                if self._replaced:
+                    self._save()
+        except (CollectionLockedError, OSError) as e:
+            from localm.debuglog import logger as _dbg
+            _dbg.debug("memory: a text changed by another version is archived later (%s)", e)
 
     def _drop_vector(self, mem_id: str) -> None:
         self._vectors.pop(mem_id, None)
@@ -1042,6 +1078,7 @@ class MemoryStore:
             self._parts = {}
             self._vec_fp = {}
             self._dim = None
+            self._vec_saved = None                # a file another program wrote meanwhile goes, too
             self._save()
             if include_forgotten:
                 # What was said up to now is not learned again.
@@ -1095,8 +1132,8 @@ class MemoryStore:
         lexical matcher misses, so they reach the ADD/UPDATE/DELETE decision
         instead of blind-accumulating. Compares against THIS store's cached
         vectors keyed by record id. With an English-only model two texts that are
-        not in English are not compared."""
-        if embed_fn is None or not (self._vectors or self._parts):
+        not in English are not compared. Long records are left out (``passage_like``)."""
+        if embed_fn is None or not self._vectors:
             return -1, 0.0
         if isinstance(embed_fn, DeferredEmbed):
             embed_fn.ensure()
@@ -1113,13 +1150,7 @@ class MemoryStore:
             return -1, 0.0
         qdim = len(qvec)
         best_i, best_s = -1, 0.0
-        parts = self._parts if self._parts_model == longrecall.model_of(embed_fn) else {}
         for i, r in enumerate(records):
-            if r.id in parts and not (asked is not None and foreign_language(asked | self._telling(r))):
-                near = max(longrecall.nearness(parts[r.id]["q"], parts[r.id]["n"], qvec) or [0.0])
-                if near > best_s:
-                    best_i, best_s = i, near
-                continue
             vec = self._vectors.get(r.id)
             if (not vec or len(vec) != qdim
                     or (asked is not None and foreign_language(asked | self._telling(r)))):
@@ -1129,14 +1160,21 @@ class MemoryStore:
                 best_i, best_s = i, s
         return best_i, best_s
 
-    def nearest_part(self, text: str, record: MemoryRecord, embed_fn: Optional[EmbedFn]) -> str:
-        """The part of the long *record* nearest in meaning to *text*, with the ones before and
-        after it; its beginning when that cannot be told."""
-        from .passages import parts
-        cut = parts(record.text)
-        near = self._long_cosines(text, [record], embed_fn)[0]
-        at = near.index(max(near)) if near and len(near) == len(cut) else 0
-        return record.text[cut[max(0, at - 1)][0]:cut[min(len(cut) - 1, at + 1)][1]].strip()
+    def passage_like(self, text: str, embed_fn: Optional[EmbedFn], bar: float) -> str:
+        """What the long records say about the short *text*: the part in which its topic words
+        stand together, or that is nearest in meaning with at least *bar*, with the parts before
+        and after it; "" when there is none."""
+        long = self._long()
+        if not long:
+            return ""
+        whole = [r.text for r in long]
+        place = longrecall.together(whole, text)
+        if place is None and embed_fn is not None and self._parts:
+            if isinstance(embed_fn, DeferredEmbed):
+                embed_fn.ensure()
+            near = self._long_cosines(text, long, embed_fn)
+            place = longrecall.nearest(near, bar)
+        return longrecall.around(whole, *place) if place else ""
 
     def lacks_vector(self, records=None) -> bool:
         """Whether any of *records* (default: every record in the store) has no
@@ -1207,48 +1245,63 @@ class MemoryStore:
                 self._save()
             return done
 
-    def lacks_parts(self, model: str) -> bool:
-        """Whether a long record has no vectors of the embedding model *model*."""
-        return any(r.id not in self._parts or self._parts_model != model for r in self._long())
+    def lacks_parts(self, model: str, failed: Iterable = ()) -> bool:
+        """Whether a long record, those in *failed* (id and text) left out, has no vectors of the
+        embedding model *model*."""
+        return bool(self._without_parts(model, failed))
+
+    def _without_parts(self, model: str, failed: Iterable = ()) -> list[MemoryRecord]:
+        return [r for r in self._long() if (r.id not in self._parts or self._parts_model != model)
+                and (r.id, r.text) not in failed]
 
     def _fill_long(self, embed_fn: EmbedFn, allowed, failed: Optional[set], waiting) -> int:
         """Give the newest long record without vectors of this model those of its parts, one
-        part per call of *embed_fn*, and write them together. Returns 1 when it did."""
-        from .passages import parts
+        part per call of *embed_fn*, and write them together; one whose embedding fails is
+        left out. Returns 1 when it did, or when somebody else changed the record meanwhile."""
         model = longrecall.model_of(embed_fn)
-        rec = next((r for r in sorted(self._long(), key=lambda r: r.created, reverse=True)
-                    if (r.id not in self._parts or self._parts_model != model)
-                    and not (failed and (r.id, r.text) in failed)), None)
-        if rec is None:
+        for rec in sorted(self._without_parts(model, failed or ()), key=lambda r: r.created, reverse=True):
+            vectors = self._part_vectors(rec, embed_fn, allowed, waiting)
+            if vectors is None:
+                return 0
+            if vectors:
+                break
+            if failed is not None:
+                failed.add((rec.id, rec.text))
+        else:
             return 0
-        vectors: list = []
-        for a, b in parts(rec.text):
-            _give_way(waiting)
-            if allowed is not None and not allowed():
-                return 0
-            try:
-                vectors.append(embed_fn([rec.text[a:b]])[0])
-            except Exception as e:
-                from localm.debuglog import logger as _dbg
-                _dbg.debug("memory: a part of a long fact could not be embedded: %s", e)
-                vectors.append(None)
-            if not vectors[-1] or len(vectors[-1]) != len(vectors[0]):
-                if failed is not None:
-                    failed.add((rec.id, rec.text))
-                return 0
-        made = {"fp": _text_fp(rec.text), "n": len(vectors), "q": longrecall.pack(vectors)}
+        made = {"fp": _text_fp(rec.text), "n": len(vectors), "d": len(vectors[0]), "q": longrecall.pack(vectors)}
         with self._wlock('a vector backfill'):
             if allowed is not None and not allowed():
                 return 0
             self._load()
             now = self.get(rec.id)
-            if now is None or now.text != rec.text:
+            if now is None or now.text != rec.text or all(r.id != rec.id for r in self._without_parts(model)):
                 return 1
             if self._parts_model != model:
                 self._parts, self._parts_model = {}, model
             self._parts[rec.id] = made
             self._save_vectors()
             return 1
+
+    def _part_vectors(self, record: MemoryRecord, embed_fn: EmbedFn, allowed, waiting) -> Optional[list]:
+        """The vectors of the parts of *record*; [] when one cannot be embedded, None when
+        *allowed* says no."""
+        from .passages import parts
+        vectors: list = []
+        for a, b in parts(record.text):
+            _give_way(waiting)
+            if allowed is not None and not allowed():
+                return None
+            try:
+                vector = embed_fn([record.text[a:b]])[0]
+            except Exception as e:
+                from localm.debuglog import logger as _dbg
+                _dbg.debug("memory: a part of a long fact could not be embedded: %s", e)
+                return []
+            if not vector or vectors and len(vector) != len(vectors[0]):
+                return []
+            vectors.append(vector)
+        return vectors
 
     def replace(self, records: list[MemoryRecord], *,
                 embed_fn: Optional[EmbedFn] = None,
@@ -1291,6 +1344,8 @@ class MemoryStore:
             if invalidate_ids:
                 self.invalidate_vectors(invalidate_ids)
             self._records = list(records)
+            ids = {r.id for r in records}
+            self._replaced = [r for r in self._replaced if r.id in ids]
             self._drop_stale_vectors()
             for r in self._records:
                 if embed_fn is not None and r.id not in self._vectors:
@@ -1484,10 +1539,9 @@ class MemoryStore:
         return ["meaning" if cos is not None and cos[i] >= bar else "word" if lex_hits[i] else ""
                 for i in range(len(short))]
 
-    def _with_long(self, hits: list, texts: list[str], embed_fn: Optional[EmbedFn], now: float,
-                   k: int, diagnostics: Optional[dict]) -> tuple[list, dict]:
-        """*hits*, the ``(score, record)`` of the short records, with the long ones that one of
-        *texts* means among them, the best *k*, and ``(how, places)`` of the long ones by id."""
+    def _meant_long(self, texts: list[str], embed_fn: Optional[EmbedFn],
+                    diagnostics: Optional[dict]) -> dict[int, longrecall.Found]:
+        """The long records that one of *texts* means, by their place in ``_long()``."""
         long = self._long()
         whole = [r.text for r in long]
         best: dict = {}
@@ -1499,13 +1553,19 @@ class MemoryStore:
                 found = [f for f in (meant.get(n), words.get(n), best.get(n)) if f]
                 best[n] = longrecall.Found(max(f.score for f in found), min(f.how for f in found),
                                            tuple(sorted({p for f in found for p in f.places})))
+        return best
+
+    def _with_long(self, hits: list, meant: dict, now: float, k: int) -> tuple[list, dict]:
+        """*hits*, the ``(score, record)`` of the short records, with the long ones of *meant*
+        among them, the best *k*, and ``(how, places)`` of the long ones by id."""
+        long = self._long()
         scored = list(hits)
-        for n, found in sorted(best.items()):
+        for n, found in sorted(meant.items()):
             r = long[n]
             recency = 1.0 if r.source in TRUSTED_SOURCES else math.exp(-((now - r.last_used) / _DAY) / TAU_DAYS)
             scored.append((W_REL * found.score + W_REC * recency + W_IMP * r.importance, r))
         scored.sort(key=lambda t: -t[0])
-        return scored[:k], {long[n].id: (found.how, found.places) for n, found in best.items()}
+        return scored[:k], {long[n].id: (found.how, found.places) for n, found in meant.items()}
 
     def _long_cosines(self, text: str, long: list[MemoryRecord], embed_fn: Optional[EmbedFn],
                       diagnostics: Optional[dict] = None) -> list[Optional[list[float]]]:
@@ -1607,7 +1667,8 @@ class MemoryStore:
         # caught up yet.
         hits = [(s, r) for s, i, r in scored if s > FLOOR and eligible[i]][:k]
         promoted = 0
-        if not hits:
+        meant = self._meant_long(texts, embed_fn, diagnostics) if len(short) < len(self._records) else {}
+        if not hits and not meant:
             near = [i for text in texts if self._vector_status(embed_fn, text)[1] == "model_language"
                     for i in self._english_nearest(text, embed_fn)]
             for i in near:
@@ -1619,7 +1680,7 @@ class MemoryStore:
         # fallback cannot tell "what is my name" from "recommend a pasta recipe"
         # (identical zero-overlap inputs) and would re-inject unrelated profile
         # facts on every off-topic turn.
-        if not hits and any(self._opens_profile(text, embed_fn) for text in texts):
+        if not hits and not meant and any(self._opens_profile(text, embed_fn) for text in texts):
             for _s, i, r in scored:                    # score order: best trusted first
                 if promoted >= TRUST_FALLBACK_K:
                     break
@@ -1631,8 +1692,8 @@ class MemoryStore:
             if promoted:
                 hits = [(s, r) for s, i, r in scored if s > FLOOR and eligible[i]][:k]
         places: dict = {}
-        if len(short) < len(self._records):
-            hits, places = self._with_long(hits, texts, embed_fn, now, k, diagnostics)
+        if meant:
+            hits, places = self._with_long(hits, meant, now, k)
         results = [r for _s, r in hits]
         if reinforce and results:
             # recall() is called with reinforce=True on every chat turn
@@ -1712,7 +1773,8 @@ class MemoryStore:
         with self._wlock('a forget'):
             self._load()
             rec = self.get(mem_id)
-            if rec is None or not self._archive_forgotten([rec]):
+            old = [r for r in self._replaced if r.id == mem_id]
+            if rec is None or not self._archive_forgotten([*old, rec]):
                 return False
             return self.delete(mem_id)
 
@@ -1748,7 +1810,11 @@ class MemoryStore:
             # "v": FORMAT_VERSION mirrors the main record store's stamp - same
             # forward-tolerant from_dict pattern, so a future schema change has a
             # migration hook here too, not just on the primary store.
-            new = [json.dumps({"v": FORMAT_VERSION, **split_line(r.to_dict()),
+            taken: set = set()
+            if any(len(r.text) > SHORT_TEXT_LEN for r in records):
+                taken = self._archived_beginnings() | {
+                    line_key(line["text"]) for line in self._split(self._records, self._archived_beginnings())}
+            new = [json.dumps({"v": FORMAT_VERSION, **split_line(r.to_dict(), taken),
                                "forgotten_at": time.time()}, ensure_ascii=False)
                    for r in records]
             room = max(0, _FORGOTTEN_MAX - len(new))
@@ -1923,7 +1989,8 @@ class MemoryStore:
             # Exposed for callers (consolidation surfaces user-fact evictions in
             # its result); reset every prune so it reflects THIS run only.
             self.last_prune_kept = 0
-            if not self._archive_forgotten(evicted):
+            gone = {r.id for r in evicted}
+            if not self._archive_forgotten([*(r for r in self._replaced if r.id in gone), *evicted]):
                 self.last_prune_kept = len(evicted)
                 evicted = []
             self.last_evicted_user = [

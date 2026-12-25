@@ -101,8 +101,8 @@ def test_an_imported_long_fact_stays_whole(client, store, tmp_path):
     assert LONG in _facts() and "shorter" in _facts()
 
 
-OLD = " ".join(f"rule {n} of the flat says word{n}" for n in range(36))
-OTHER = " ".join(f"train {n} leaves from track{n} daily" for n in range(32))
+OLD = " ".join(f"rule {n} of the flat says word{n}" for n in range(620))
+OTHER = " ".join(f"train {n} leaves from track{n} daily" for n in range(640))
 
 
 def test_a_long_fact_from_before_can_get_shorter_but_not_longer(client, store):

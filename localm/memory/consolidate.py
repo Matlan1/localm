@@ -41,7 +41,6 @@ from .clauses import names_a_person, self_statement_stems, split_foreign, stems
 from .corrections import PendingCorrection
 from .gating import writes_allowed
 from .record import MemoryRecord
-from . import longrecall
 from .longtext import SHORT_TEXT_LEN
 from .store import N_MAX, TRUSTED_SOURCES, DeferredEmbed, MemoryStore
 
@@ -535,7 +534,7 @@ def _nearest(candidate: str, records: list[MemoryRecord]) -> tuple:
     score is meaningless on a tiny store (a single existing record always
     normalizes to 1.0 and would match every candidate), while the ratio is
     size-independent, which is what the ADD-vs-decide gate compares against. Long
-    records are left out (``longrecall.holds`` judges them), and the store is capped, so
+    records are left out (``MemoryStore.passage_like`` is for them), and the store is capped, so
     the O(n) scan per candidate is cheap for an out-of-band job."""
     lo = candidate.lower()
     best_i, best_r = -1, 0.0
@@ -619,6 +618,7 @@ def _consolidate(store: MemoryStore, session_text: str, complete: Complete,
 
     require_writes()
     from localm.debuglog import logger
+    store.settle_replaced()
     now = time.time() if now is None else now
     if len(store) > N_MAX:
         store.prune(now=now)
@@ -731,7 +731,6 @@ def _decide_changeset(store: MemoryStore, snapshot: list, candidates: list,
     decide window is not lost."""
     from localm.debuglog import log_content, logger
     working = list(snapshot)
-    long_texts = [r.text for r in snapshot if len(r.text) > SHORT_TEXT_LEN]
     processed: set = set()
     updated_ids: set = set()
     proposals: list[PendingCorrection] = []
@@ -763,11 +762,6 @@ def _decide_changeset(store: MemoryStore, snapshot: list, candidates: list,
             decision = "ADD"
         elif ratio > NEAR_DUP_RATIO:
             decision = "NO_OP"                    # deterministic dedupe, no LLM
-        elif len(matched.text) > SHORT_TEXT_LEN:
-            # The model sees the part that matches. What is in it already is not stored a
-            # second time; nothing it says replaces or deletes a long fact.
-            decision, _ = _decide(complete, text, store.nearest_part(text, matched, embed_fn))
-            decision = "NO_OP" if decision == "NO_OP" else "ADD"
         else:
             decision, conf2 = _decide(complete, text, matched.text)
             # A synth candidate may never SILENTLY rewrite/delete a TRUSTED
@@ -790,7 +784,9 @@ def _decide_changeset(store: MemoryStore, snapshot: list, candidates: list,
             elif decision == "DELETE" and conf2 < UPDATE_MIN_CONF:
                 decision = "NO_OP"
 
-        if decision == "ADD" and longrecall.holds(long_texts, text):
+        passage = store.passage_like(text, embed_fn, SEMANTIC_MATCH_THRESHOLD) if decision == "ADD" else ""
+        if passage and _decide(complete, text, passage)[0] == "NO_OP":
+            # It stands in a long fact already. No other answer changes a long fact.
             decision = "NO_OP"
         if not log_content("memory consolidation: decision for %r -> %s", text, decision):
             logger.debug("memory consolidation: candidate [%d/%d] -> %s", i + 1, len(candidates), decision)

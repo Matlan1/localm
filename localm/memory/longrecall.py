@@ -37,11 +37,16 @@ class Found(NamedTuple):
 
 
 def model_of(embed_fn) -> str:
-    """The name of the model behind *embed_fn*, "" when it has none."""
+    """The name of the model behind *embed_fn* with the size of its file, "" when it has none."""
     while getattr(embed_fn, "_fn", None) is not None:
         embed_fn = embed_fn._fn
-    path = getattr(getattr(embed_fn, "__self__", None), "model_path", None) or getattr(embed_fn, "model", "")
-    return Path(str(path)).name if path else ""
+    path = getattr(getattr(embed_fn, "__self__", None), "model_path", None)
+    if not path:
+        return ""
+    try:
+        return f"{Path(str(path)).name}:{Path(str(path)).stat().st_size}"
+    except OSError:
+        return Path(str(path)).name
 
 
 # ---- vectors --------------------------------------------------------------- #
@@ -53,6 +58,13 @@ def pack(vectors: Sequence[Sequence[float]]) -> str:
         most = max(map(abs, vec)) or 1.0
         out.extend(round(x / most * 127) for x in vec)
     return base64.b64encode(out.tobytes()).decode("ascii")
+
+
+def is_whole(parts: dict) -> bool:
+    """Whether *parts*, the vectors of one text as they are kept, has all it says it has."""
+    count, size, packed = parts.get("n"), parts.get("d"), parts.get("q")
+    return (isinstance(count, int) and isinstance(size, int) and count > 0 and size > 0
+            and isinstance(packed, str) and len(packed) == (count * size + 2) // 3 * 4)
 
 
 def nearness(packed: str, count: int, vector: Sequence[float]) -> Optional[list[float]]:
@@ -173,20 +185,35 @@ def by_meaning(texts: Sequence[str], near: Sequence[Optional[list[float]]], bar:
     return found
 
 
-def holds(texts: Sequence[str], fact: str) -> bool:
-    """Whether every topic word of the short *fact* stands in one part of one of *texts*, or
-    in two that follow each other. False for a fact with fewer than two such words."""
+def together(texts: Sequence[str], fact: str) -> Optional[tuple[int, int]]:
+    """``(text, part)`` where every topic word of the short *fact* stands in one part of one of
+    *texts*, or in two that follow each other. None for a fact with fewer than two such words."""
     if not texts:
-        return False
+        return None
     index = _index(texts)
     topic, _lang = index.topic(fact)
     topic -= {"user", "nutzer", "benutzer", "utilisateur", "usuario"}
     if len(topic) < 2:
-        return False
+        return None
     every = list(range(len(index.owner)))
     held = [{d for d, c in zip(every, index.words.coverage(fact, every, {t}), strict=True) if c} for t in topic]
-    return any(all(d in docs or (d + 1 in docs and d + 1 < len(every) and index.owner[d + 1] == index.owner[d])
-                   for docs in held) for d in every)
+    for d in every:
+        after = d + 1 if d + 1 < len(every) and index.owner[d + 1] == index.owner[d] else d
+        if all(d in docs or after in docs for docs in held):
+            return index.owner[d], d - index.first[index.owner[d]]
+    return None
+
+
+def nearest(near: Sequence[Optional[list[float]]], bar: float) -> Optional[tuple[int, int]]:
+    """``(text, part)`` of the highest of the cosines *near* that reaches *bar*, or None."""
+    best = max(((c, n, i) for n, row in enumerate(near) for i, c in enumerate(row or [])), default=(0.0, 0, 0))
+    return (best[1], best[2]) if best[0] >= bar else None
+
+
+def around(texts: Sequence[str], n: int, part: int) -> str:
+    """The part of the text *n* with the ones before and after it."""
+    cut = _index(texts).cut[n]
+    return texts[n][cut[max(0, part - 1)][0]:cut[min(len(cut) - 1, part + 1)][1]].strip()
 
 
 def same_language(query: str, text: str) -> bool:

@@ -46,10 +46,13 @@ def drop_sidecar_vectors(root: Path) -> None:
 def backfill_all(root: Path, embed_fn: Optional[Callable], *,
                  on_progress: Optional[Callable] = None,
                  allowed: Optional[Callable] = None,
-                 waiting: Optional[Callable] = None) -> dict:
+                 waiting: Optional[Callable] = None,
+                 later: Optional[Callable] = None) -> dict:
     """Embed every vectorless record in every namespace under *root*. *allowed*,
     when given, is asked before each embedding and each write (see
     ``MemoryStore.backfill_vectors``); a False answer ends the run. *waiting* is asked, too.
+    With *later*, the long records are not embedded here: it is called with each store that
+    has one without vectors, and ``remaining`` does not count them.
 
     Returns ``{"namespaces": n, "embedded": n, "remaining": n, "unreadable": n}``.
     ``remaining`` is non-zero only when a namespace hit ``_MAX_PASSES_PER_NS`` or
@@ -83,7 +86,8 @@ def backfill_all(root: Path, embed_fn: Optional[Callable], *,
         failed: set = set()
         for _ in range(_MAX_PASSES_PER_NS):
             try:
-                filled = store.backfill_vectors(embed_fn, allowed=allowed, failed=failed, waiting=waiting)
+                filled = store.backfill_vectors(embed_fn, allowed=allowed, failed=failed, waiting=waiting,
+                                                long=later is None)
             except Exception:
                 # One namespace failing must not abandon the rest; the shortfall
                 # shows up in "remaining" rather than as a silent success.
@@ -93,7 +97,9 @@ def backfill_all(root: Path, embed_fn: Optional[Callable], *,
             embedded += filled
             if on_progress:
                 on_progress(embedded)
-        remaining += store.vectorless_count()
+        if later is not None and store.vectorless_count() > store.vectorless_count(long=False):
+            later(store)
+        remaining += store.vectorless_count(long=later is None)
     return {"namespaces": seen, "embedded": embedded, "remaining": remaining,
             "unreadable": unreadable}
 

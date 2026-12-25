@@ -602,7 +602,7 @@ def test_render_empty_and_caps():
 def test_a_text_over_the_limit_is_refused_on_store(tmp_path):
     s = _store(tmp_path)
     with pytest.raises(M.FactTooLong):
-        s.add(_rec("y" * 5000))
+        s.add(_rec("y" * (MAX_TEXT_LEN + 1)))
     assert s.all() == []
     assert len(s.add(_rec("y" * MAX_TEXT_LEN)).text) == MAX_TEXT_LEN
 

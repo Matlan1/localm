@@ -579,6 +579,8 @@ async def memory_get(request: Request = None):
     # filled in the background.
     def _read():
         store = _request_store(request)
+        if writable:
+            store.settle_replaced()
         if writable and _migrate_legacy(store, embed=False):
             _fill_vectors_later(store)
         # Corrections are only surfaced when writes are allowed: accept/reject need a
@@ -715,6 +717,10 @@ _fill_stores: dict = {}
 # and several stores take turns.
 _FILL_STEP = 8
 
+# Long facts (id and text) by store and model whose embedding failed: they are not tried
+# again by this process.
+_fill_failed: dict[tuple, set] = {}
+
 
 def _fill_allowed() -> bool:
     """Whether a background vector write may go on: the plugin is still loaded and
@@ -792,9 +798,14 @@ def _fill_one(path, failed: set) -> bool:
         logger.debug("memory: no embedder resolved, the new facts stay without a "
                      "vector for now")
         return False
+    from localm.memory import model_of
+    from localm.memory.longtext import SHORT_TEXT_LEN
+    known = _fill_failed.setdefault((str(path), model_of(embed_fn)), set())
+    failed |= known
     store = MemoryStore.open_file(path)
     filled = store.backfill_vectors(embed_fn, limit=_FILL_STEP, allowed=_fill_allowed,
                                     failed=failed, waiting=_embedder_waited_for)
+    known |= {(mem_id, text) for mem_id, text in failed if len(text) > SHORT_TEXT_LEN}
     return bool(filled) and store.lacks_vector()
 
 
@@ -1648,7 +1659,7 @@ def _prune_trivial_episodes(store, complete, allowed=lambda: True) -> int:
     try:
         pending = [r for r in store.all()
                    if r.kind == "episodic" and r.source == "synth"
-                   and not (r.meta or {}).get("judged")][:EPISODIC_JUDGE_MAX_PER_RUN]
+                   and not (r.meta or {}).get("judged") and _own_summary(store, r)][:EPISODIC_JUDGE_MAX_PER_RUN]
         removed = 0
         for r in pending:
             if not allowed():
@@ -1657,10 +1668,10 @@ def _prune_trivial_episodes(store, complete, allowed=lambda: True) -> int:
             if not allowed():
                 break
             if not keep:
-                if store.forget(r.id):
-                    removed += 1
-                    continue
-                continue                           # archive failed: leave it, retry next run
+                with store.lock():
+                    # False: the archive failed or the user changed it; leave it, retry next run.
+                    removed += _own_summary(store, r) and store.forget(r.id)
+                continue
             store.update(r.id, meta={**(r.meta or {}), "judged": True})
         if removed:
             logger.info("memory consolidation: removed %d trivial episodic record(s)", removed)
@@ -1674,12 +1685,13 @@ def _prune_trivial_episodes(store, complete, allowed=lambda: True) -> int:
 
 def _own_summary(store, record) -> bool:
     """Whether *record* is, read anew, still a summary that LocaLM wrote. One that the user
-    changed is theirs and stays."""
+    changed, or that is a long text by now, is theirs and stays."""
     from localm.memory import TRUSTED_SOURCES
+    from localm.memory.longtext import SHORT_TEXT_LEN
     with store.lock():
         store._load()
         now = store.get(record.id)
-        return now is not None and now.source not in TRUSTED_SOURCES
+        return now is not None and now.source not in TRUSTED_SOURCES and len(now.text) <= SHORT_TEXT_LEN
 
 
 def _store_episodes(store, complete, embed_fn=_UNSET, now=None, errors=None,
@@ -2113,7 +2125,8 @@ def _backfill_sweep_bg() -> None:
         if _stop.is_set():
             return
         from localm.memory.backfill import backfill_all
-        res = backfill_all(_memory_root(), _embed_fn(), allowed=_fill_allowed, waiting=_embedder_waited_for)
+        res = backfill_all(_memory_root(), _embed_fn(), allowed=_fill_allowed, waiting=_embedder_waited_for,
+                           later=_fill_vectors_later)
         if res["embedded"]:
             logger.info("memory backfill sweep: embedded %d record(s) across "
                         "%d namespace(s)", res["embedded"], res["namespaces"])
@@ -2514,8 +2527,10 @@ def _memory_inlet(messages, ctx, announce=None):
         block_records = store.recall(query, also=end, k=_mem.MAX_INJECT,
                                      embed_fn=embed_fn, reinforce=writes_ok,
                                      diagnostics=diag)
-        if writes_ok and embed_fn is not None and store.lacks_parts(_mem.model_of(embed_fn)):
-            _fill_vectors_later(store)
+        if writes_ok and embed_fn is not None:
+            model = _mem.model_of(embed_fn)
+            if store.lacks_parts(model, _fill_failed.get((str(store.path), model), ())):
+                _fill_vectors_later(store)
         if not block_records and not writes_ok:
             # Privacy-recall opt-in with an un-migrated store: read the legacy flat
             # file, strictly read-only (no migration, no write).

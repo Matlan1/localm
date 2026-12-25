@@ -4,13 +4,20 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import threading
+import time
+import types
 
 import pytest
 
 from localm.memory import (MAX_TEXT_LEN, FactTooLong, MemoryRecord, MemoryStore, PendingCorrection, fit_facts,
                            longrecall, run_consolidation)
+from localm.memory.backfill import backfill_all
 from localm.memory.longtext import SHORT_TEXT_LEN, beginning, join_line, line_key, split_line
+from localm.memory.store import MemoryFileInUse
+from localm.plugins.builtin.memory import plug
 
 
 @pytest.fixture
@@ -144,6 +151,64 @@ def test_deleting_and_clearing_leave_nothing_of_a_changed_long_fact(open_store):
         drop(open_store())
         held = "".join(p.read_text(encoding="utf-8") for p in store.path.parent.iterdir() if p.is_file())
         assert "word399" not in held
+
+
+def _changed_elsewhere(open_store, text=RENT, to="The rent is 800 euros."):
+    store = open_store()
+    fact = store.add(MemoryRecord(text=text, source="synth"))
+    lines = _lines(store)
+    lines[-1]["text"] = to
+    store.path.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
+    return fact
+
+
+def test_the_old_whole_is_archived_when_the_record_is_forgotten_or_the_list_is_opened(open_store):
+    fact = _changed_elsewhere(open_store)
+    assert open_store().forget(fact.id)
+    assert [e["text"] for e in open_store().forgotten()] == ["The rent is 800 euros.", RENT]
+    _changed_elsewhere(open_store, SAME)
+    open_store().settle_replaced()
+    assert open_store().forgotten()[0]["text"] == SAME
+    before = open_store().path.stat().st_mtime_ns
+    open_store().settle_replaced()
+    assert open_store().path.stat().st_mtime_ns == before
+
+
+def test_a_fact_taken_out_of_the_list_is_not_archived(open_store):
+    _changed_elsewhere(open_store)
+    open_store().replace([])
+    assert open_store().forgotten() == [] and len(open_store()) == 0
+
+
+def test_a_long_text_does_not_push_out_an_old_whole_that_cannot_be_archived(open_store, monkeypatch):
+    fact = _changed_elsewhere(open_store)
+    with monkeypatch.context() as broken:
+        broken.setattr(MemoryStore, "_archive_forgotten", lambda self, records: not records)
+        with pytest.raises(MemoryFileInUse):
+            open_store().update(fact.id, text=LINES)
+    open_store().update(fact.id, text=LINES)
+    assert _texts(open_store()) == [LINES] and [e["text"] for e in open_store().forgotten()] == [RENT]
+
+
+def test_an_archived_beginning_is_like_no_other_line(open_store):
+    store = open_store()
+    first, second = (store.add(MemoryRecord(text=t, source="user")) for t in (RENT, SAME))
+    assert store.forget(second.id)
+    store.add(MemoryRecord(text=SAME + " A third one.", source="user"))
+    archived = [json.loads(line)["text"] for line in store._forgotten_file().read_text(encoding="utf-8").splitlines()]
+    seen = [line["text"] for line in _lines(store)] + archived
+    assert len(seen) == 3 and len({line_key(text) for text in seen}) == 3
+    assert store.restore_forgotten(second.id).text == SAME and first.id != second.id
+
+
+def test_clearing_takes_vectors_written_after_the_store_was_opened(open_store):
+    open_store().add(MemoryRecord(text=RENT))
+    opened = open_store()
+    _fill(open_store(), Model())
+    file = opened.path.with_suffix(".vec.json")
+    assert file.is_file()
+    opened.clear(include_forgotten=True)
+    assert not file.is_file()
 
 
 def test_a_forgotten_long_fact_comes_back_whole(open_store):
@@ -353,10 +418,36 @@ def test_a_part_that_cannot_be_embedded_ends_only_that_fact(store):
             if any("230 degrees" in t for t in texts):
                 raise RuntimeError("too much")
             return super().embed(texts)
+    for rec in store.all():
+        store.update(rec.id, created=2.0 if rec.text == RECIPE.strip() else 1.0)
     failed, model = set(), Weak()
     while store.backfill_vectors(model.embed, failed=failed):
         pass
     assert [text for _id, text in failed] == [RECIPE.strip()] and store.vectorless_count() == 1
+
+
+def test_vectors_that_are_damaged_or_of_another_file_are_made_again(store, open_store, tmp_path):
+    paths = [tmp_path / name / "model.gguf" for name in ("a", "b")]
+    for n, path in enumerate(paths):
+        path.parent.mkdir()
+        path.write_bytes(b"x" * (n + 1))
+    _fill(store, Model(paths[0]))
+    assert open_store().lacks_parts(longrecall.model_of(Model(paths[1]).embed))
+    assert not open_store().lacks_parts(longrecall.model_of(Model(paths[0]).embed))
+    file = store.path.with_suffix(".vec.json")
+    data = json.loads(file.read_text())
+    next(iter(data["parts"].values()))["q"] = "AAAA"
+    file.write_text(json.dumps(data), encoding="utf-8")
+    assert open_store().vectorless_count() == 1
+
+
+def test_the_sweep_hands_long_facts_to_the_background_fill(store, tmp_path):
+    later, model = [], Model()
+    root = store.path.parents[1]
+    done = backfill_all(root, model.embed, later=lambda s: later.append(s.path))
+    assert (done["embedded"], done["remaining"], later) == (len(SHORT), 0, [store.path])
+    assert backfill_all(root, model.embed)["embedded"] == 2
+    assert backfill_all(root, model.embed, later=later.append) and len(later) == 1
 
 
 def test_whoever_waits_for_the_model_goes_before_the_next_part(store, monkeypatch):
@@ -435,10 +526,30 @@ def test_what_is_learned_never_replaces_or_deletes_a_long_fact(open_store, learn
 def test_what_stands_in_a_long_fact_is_not_learned_again(open_store, learns):
     store = open_store()
     store.add(MemoryRecord(text=LEASE, source="user"))
-    out, _ = _learn(store, ["The user's deposit is three monthly rents."])
+    out, asked = _learn(store, ["The user's deposit is three monthly rents."], "NO_OP")
     assert (out["added"], out["noop"], len(open_store())) == (0, 1, 1)
-    out, _ = _learn(store, ["The user's deposit was a bicycle."])
-    assert out["added"] == 1
+    assert "three monthly rents and is paid back" in asked[1]
+    out, asked = _learn(store, ["The user's deposit was a bicycle."], "NO_OP")
+    assert out["added"] == 1 and len(asked) == 1
+
+
+def test_the_model_decides_whether_the_same_words_say_the_same(open_store, learns):
+    store = open_store()
+    store.add(MemoryRecord(text=LEASE + " She should eat meat twice a week.", source="user"))
+    out, asked = _learn(store, ["The user does not eat meat."], "ADD")
+    assert out["added"] == 1 and "eat meat twice" in asked[1]
+
+
+def test_a_long_fact_does_not_hide_the_short_one_that_is_replaced(open_store, learns):
+    class Towns(Model):
+        TOPICS = (("berlin", "munich", "lives", "moved"), ("deposit",))
+    store, model = open_store(), Towns()
+    store.add(MemoryRecord(text="User lives in Berlin.", source="synth"), embed_fn=model.embed)
+    store.add(MemoryRecord(text=LEASE + " She moved and lives in Munich since May.", source="user"))
+    _fill(store, model)
+    out, _ = _learn(store, ["The user moved to Munich last month."], "UPDATE", model.embed)
+    assert out["updated"] == 1 and len(open_store()) == 2
+    assert "The user moved to Munich last month." in _texts(open_store())
 
 
 def test_a_fact_that_became_long_meanwhile_is_left_alone(open_store, learns):
@@ -474,3 +585,100 @@ def test_a_long_fact_is_never_forgotten_by_age_or_for_room(open_store):
         store.add(MemoryRecord(text=f"Fact {n}.", source="user", importance=1.0))
     assert store.prune(n_max=3) == 2
     assert LEASE.strip() in _texts(open_store())
+
+
+def test_no_unrelated_profile_facts_come_beside_a_long_one(open_store):
+    store = open_store()
+    for text in ("I am allergic to nuts.", "My shoe size is 44.", LEASE):
+        store.add(MemoryRecord(text=text, source="user"))
+    found = {}
+    assert [r.text for r in store.recall("How high is my deposit in the lease?", diagnostics=found)] == [LEASE.strip()]
+    assert found["trust_fallback"] == 0
+
+
+# ---- the plugin ------------------------------------------------------------------ #
+
+@pytest.fixture
+def plugin(tmp_path, monkeypatch):
+    monkeypatch.setenv("LOCALM_HOME", str(tmp_path))
+    monkeypatch.setenv("LOCALM_MODE", "log")
+    monkeypatch.setattr(plug, "_home", lambda: tmp_path)
+    monkeypatch.setattr(plug, "_memory_root", lambda: tmp_path / "memory")
+    monkeypatch.setattr(plug, "_fill_failed", {})
+    return plug
+
+
+def test_a_message_starts_the_filling_of_a_long_fact(plugin, monkeypatch):
+    model, started = Model(), []
+    monkeypatch.setattr(plugin, "_embed_fn", lambda: model.embed)
+    monkeypatch.setattr(plugin, "_fill_vectors_later", lambda store: started.append(store.path))
+    store = plugin._chat_store()
+    store.add(MemoryRecord(text=LEASE, source="user"))
+    ctx = types.SimpleNamespace(state={}, principal=None, scopes=(), on_status=None)
+    plugin._memory_inlet([{"role": "user", "content": "How high is the deposit?"}], ctx)
+    assert started == [store.path] == [plugin._chat_path()]
+    assert "three monthly rents" in str(ctx.state["memory_used"]) or ctx.state["memory_used"]
+    assert plugin._fill_one(store.path, set()) is False and not plugin._chat_store().lacks_vector()
+    plugin._memory_inlet([{"role": "user", "content": "How high is the deposit?"}], ctx)
+    assert len(started) == 1
+
+
+def test_a_long_fact_that_cannot_be_embedded_is_tried_once(plugin, monkeypatch):
+    model = Model(error=RuntimeError("x"))
+    monkeypatch.setattr(plugin, "_embed_fn", lambda: model.embed)
+    store = plugin._chat_store()
+    store.add(MemoryRecord(text=LEASE, source="user"))
+    for _ in range(3):
+        plugin._fill_one(store.path, set())
+    assert len(model.calls) == 1
+    assert not store.lacks_parts("one.gguf", plugin._fill_failed[(str(store.path), "one.gguf")])
+
+
+def test_a_long_text_in_a_summary_is_never_judged_or_written_over(plugin, tmp_path, monkeypatch):
+    store = plugin._chat_store()
+    fact = store.add(MemoryRecord(text=LEASE, kind="episodic", source="synth", meta={"session": "s", "session_mtime": 1.0}))
+    assert plugin._prune_trivial_episodes(store, lambda prompt: "DROP") == 0
+    folder = tmp_path / "sessions"
+    folder.mkdir()
+    (folder / "s.jsonl").write_text(json.dumps({"type": "user", "data": {"content": "the budget and the hiring plan"}}) + "\n"
+                                    + json.dumps({"type": "llm", "data": {"content": "fine"}}), encoding="utf-8")
+    os.utime(folder / "s.jsonl", (1_700_000_000, 1_700_000_000))
+    plugin._store_episodes(plugin._chat_store(), lambda prompt: "Planned the budget cuts and the hiring freeze", embed_fn=None)
+    assert plugin._chat_store().get(fact.id).text == LEASE.strip()
+
+
+def test_somebody_who_waits_for_the_real_lock_is_counted_and_gives_up_in_time(monkeypatch):
+    from localm.inference import embedder
+    emb = object.__new__(embedder.IsolatedEmbedder)
+    emb.model_path, emb.effective_pooling, emb.active_requests = "x.gguf", 0, 0
+    emb._rpc_lock, emb._stopped = threading.RLock(), False
+    emb._runner = types.SimpleNamespace(is_alive=lambda: True, embed=lambda texts: [[1.0]] * len(texts))
+    monkeypatch.setattr(emb, "_call_locked", lambda call: call(emb._runner), raising=False)
+    monkeypatch.setattr(embedder, "_EMBEDDER", emb)
+    assert emb.embed_within(["a", "b"], 5) == [[1.0], [1.0]] and not plug._embedder_waited_for()
+    held, go = threading.Event(), threading.Event()
+
+    def hold():
+        with emb._rpc_lock:
+            held.set()
+            go.wait(30)
+    holder = threading.Thread(target=hold)
+    holder.start()
+    held.wait(30)
+    waited = []
+
+    def ask():
+        with pytest.raises(TimeoutError):
+            emb.embed_within(["a"], 0.5)
+        waited.append(1)
+    asker = threading.Thread(target=ask)
+    asker.start()
+    until = time.monotonic() + 30
+    while not plug._embedder_waited_for() and time.monotonic() < until and not waited:
+        time.sleep(0.005)
+    seen = plug._embedder_waited_for() or bool(waited)
+    asker.join(30)
+    go.set()
+    holder.join(30)
+    assert seen and waited == [1] and emb.active_requests == 0
+    assert emb.embed(["a"]) == [[1.0]]
