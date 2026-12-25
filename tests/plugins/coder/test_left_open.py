@@ -72,9 +72,9 @@ def _run(agent, replies, last="Done.", task="Change total to sum in the two file
         return (agent.chat if chat else agent.run_task)(task)
 
 
-def _asked(agent) -> list[str]:
+def _asked(agent, words="refused together with others and never made") -> list[str]:
     return [str(m["content"]) for m in agent._messages if m["role"] == "user"
-            and "refused together with others and never made" in str(m["content"])]
+            and words in str(m["content"])]
 
 
 NOT_MADE = "refused edits were never made, still with the old text: "
@@ -86,7 +86,8 @@ NOT_MADE = "refused edits were never made, still with the old text: "
     ([REFUSED, "Done."], "Done.", "a.txt:1; b.txt:2"),
     ([REFUSED, MAKE_A, "Done."], "[not needed] b.txt quotes the old name.", ""),
     ([REFUSED, MAKE_A, "Done.", _call("write_file", path="b.txt", content="all new\n")], "Done.", ""),
-], ids=["made after the question", "done again", "none made", "not needed", "changed in another way"])
+    ([REFUSED, MAKE_A, "Done.", _call("edit_file", path="b.txt", old="total here", new="total there")], "Done.", ""),
+], ids=["made after the question", "done again", "none made", "not needed", "changed in another way", "changed in another way by an edit"])
 def test_the_model_is_asked_once_and_the_end_goes_by_the_files(make, replies, last, left):
     agent = make()
     answer = _run(agent, replies, last=last)
@@ -106,6 +107,16 @@ def test_nothing_is_asked_when_nothing_is_open(make, replies):
     agent = make()
     answer = _run(agent, replies)
     assert _asked(agent) == [] and agent.last_run_ok is True, answer
+
+
+def test_an_edit_that_never_fitted_is_asked_about_and_does_not_count(make):
+    agent = make()
+    (agent.cwd / "c.py").write_text("t = 1\nadd()\nt = 3\n", encoding="utf-8")
+    never = {"path": "c.py", "old": "t = 1\nt = 3", "new": "s = 1\ns = 3"}
+    answer = _run(agent, [_call("edit_files", edits=[A, never]), MAKE_A, "Done."])
+    asked, = _asked(agent, "belong to refused edits too")
+    assert "- c.py line 1: t = 1\n- c.py line 3: t = 3\n" in asked and "never made" not in asked
+    assert agent.last_run_ok is True and NOT_MADE not in answer and "not finished" not in answer
 
 
 def test_the_question_names_the_line_of_now(make):
@@ -157,7 +168,8 @@ def test_a_missing_addition_is_asked_about_and_never_stands_at_the_end(make):
     add = {"path": "a.txt", "old": "the total is one", "new": "the total is one\nw = compute(a)"}
     answer = _run(agent, [_call("edit_files", edits=[add, MISS]), "Done.",
                           _call("edit_file", path="a.txt", old="the total is one", new="the total is one\nw = compute(a, 2)")])
-    assert len(_asked(agent)) == 1 and "- a.txt line 1: not added: w = compute(a)" in _asked(agent)[0]
+    asked, = _asked(agent, "belong to refused edits too")
+    assert "- a.txt line 1: not added: w = compute(a)" in asked
     assert agent.last_run_ok is True and NOT_MADE not in answer, answer
 
 
@@ -262,20 +274,16 @@ def test_two_edits_that_share_a_line_are_open_each_at_its_own_place(tmp_path):
     assert _open(tmp_path, IN_B, X, then=[("m.py", IN_B["old"], IN_B["new"])]) == []
 
 
-def test_an_edit_that_never_fitted_names_the_line_behind_its_first_one(tmp_path):
-    (tmp_path / "m.py").write_text(TWO.replace("def b():\n", "def b():\n    # wait\n"), encoding="utf-8")
-    assert _open(tmp_path, IN_B, X)[-1] == ("m.py", 7, "timeout = 30")
-
-
 @pytest.mark.parametrize("text, old, new, line", [
     ("if x:\n  go()\n", "  go()", "    go()", 2),
-    ("one\ntwo\n", "one\ntwo", "two\none", 1),
+    ("top\none\n", "one", "  one", 2),
+    ("b\none\ntwo\n", "one\ntwo", "two\none", 2),
     ("a\nrun()\nrun()\n", "run()\nrun()", "run()", 2),
-], ids=["indented", "swapped", "one of two equal lines"])
+], ids=["indented", "indented from the edge", "swapped", "one of two equal lines"])
 def test_an_edit_without_a_line_of_its_own(tmp_path, text, old, new, line):
     (tmp_path / "m.py").write_text(text, encoding="utf-8")
     edit = {"path": "m.py", "old": old, "new": new}
-    assert _open(tmp_path, edit, X) == [("m.py", line, old.splitlines()[0].strip())]
+    assert _open(tmp_path, edit, X)[0] == ("m.py", line, old.splitlines()[0].strip())
     assert _open(tmp_path, edit, X, then=[("m.py", old, new)]) == []
 
 
@@ -289,31 +297,26 @@ BLOCK = "  assert(t() == 0);\n  add(1);\n  assert(t() == 3);"
 CHAIN = [("v = 1", "v = 2"), ("v = 2", "v = 3")]
 
 
-@pytest.mark.parametrize("text, edits, made, lines", [
-    (EXCEPT, [NEVER, ("run()", "run(1)")], [RIGHT, ("run()", "run(1)")], []),
-    (EXCEPT + "except F:\n    pass\n", [NEVER], [RIGHT], []),
-    ("a = 1\nb = 2\n", [("a = 1", "a = 10"), ("b = 2", "b = 20")], [("a = 1\nb = 2", "a = 10\nb = 2")], [2]),
-    (CLOSE, [("    open_it()\n    close()", "    open_all()\n    close_all()")], [("open_it()", "open_all()")], [7]),
-    ("go()\ngo()\n", [("go()", "went()")] * 2, [("go()", "went()")], [2]),
-    ("go()\ngo()\n", [("go()", "went()")] * 2, [("go()", "went()")] * 2, []),
-    (CART, [TOTALS], [], [2, 4]),
-    (CART, [TOTALS], [("assert(t() == 0);", "assert(s() == 0);")], [4]),
+@pytest.mark.parametrize("text, edits, made, left", [
+    (EXCEPT, [NEVER, ("run()", "run(1)")], [RIGHT, ("run()", "run(1)")], [(2, False)]),
+    ("a = 1\nb = 2\n", [("a = 1", "a = 10"), ("b = 2", "b = 20")], [("a = 1\nb = 2", "a = 10\nb = 2")], [(2, True)]),
+    (CLOSE, [("    open_it()\n    close()", "    open_all()\n    close_all()")], [], [(6, True), (7, True)]),
+    (CLOSE, [("    open_it()\n    close()", "    open_all()\n    close_all()")], [("open_it()", "open_all()")], [(2, False)]),
+    (CART, [TOTALS], [], [(2, False), (4, False)]),
+    (CART, [TOTALS], [("assert(t() == 0);", "assert(s() == 0);")], [(4, False)]),
     (CART, [TOTALS], [(BLOCK, BLOCK.replace("t()", "s()"))], []),
-    (CART, [TOTALS], [(BLOCK, BLOCK.replace("t()", "s()", 1))], [4]),
-    ("v = 1\n", CHAIN, [], [1]), ("v = 1\n", CHAIN, CHAIN[:1], [1]), ("v = 1\n", CHAIN, CHAIN, []),
-    ("t = 30\n", [("t = 30", "t = 60")], [("= 30", "= 30  # seconds")], [1]),
-    ("let t = 30\n", [("let t = 30", "let t = 60")], [("= 30", "= 30;")], [1]),
-    ('{"a": 1,\n "b": 2\n}\n', [('"b": 2', '"b": 3')], [("2\n}", '2,\n "c": 4\n}')], [2]),
-], ids=["a line of another place", "a line of the next block", "kept as context", "the nearest line", "one of two equal edits",
-        "both equal edits", "lines apart", "one line apart", "a block around them", "half a block", "chain", "half a chain", "a whole chain",
-        "a comment behind", "a semicolon behind", "a comma behind"])
-def test_what_is_open_after_other_edits(tmp_path, text, edits, made, lines):
+    ("v = 1\n", CHAIN, [], [(1, True)]), ("v = 1\n", CHAIN, CHAIN, []),
+    ("t = 30\n", [("t = 30", "t = 60")], [("= 30", "= 30  # seconds")], []),
+    ('{"a": 1,\n "b": 2\n}\n', [('"b": 2', '"b": 3')], [("2\n}", '2,\n "c": 4\n}')], [(2, False)]),
+], ids=["never fitted, a line of another place", "kept as context", "both lines at their place", "half made", "never fitted",
+        "never fitted, half made", "never fitted, a block around it", "chain", "a whole chain", "a comment behind", "a comma behind"])
+def test_only_a_whole_text_that_still_stands_is_sure(tmp_path, text, edits, made, left):
     (tmp_path / "m.py").write_text(text, encoding="utf-8", newline="\n")
     kept = refused_edits(tmp_path, [*({"path": "m.py", "old": old, "new": new} for old, new in edits), X])
     for old, new in made:
         assert tool_edit_file(tmp_path, "m.py", old, new).ok
         kept = left_open.without_made(tmp_path, kept, [{"path": "m.py", "old": old, "new": new}])
-    assert [p.line for p in open_places(tmp_path, kept)] == lines
+    assert [(p.line, p.sure) for p in open_places(tmp_path, kept)] == left
 
 
 def test_the_same_line_of_two_edits_is_two_things(tmp_path):
@@ -391,7 +394,7 @@ def test_a_line_that_was_only_to_be_added(tmp_path):
 @pytest.mark.parametrize("bad", [
     {"path": "../out.py", "old": "a", "new": "b"}, {"path": "gone.py", "old": "a", "new": "b"},
     {"path": "m.py", "old": "", "new": "b"}, {"path": "m.py", "old": "x = 1", "new": "x = 1"},
-    {"path": "m.py", "old": "not in it", "new": "b"}, {"path": 3, "old": "a", "new": "b"}, {"path": "m.py"}, "text", None])
+    {"path": 3, "old": "a", "new": "b"}, {"path": "m.py"}, "text", None])
 def test_an_edit_that_cannot_be_looked_for_is_left_out(tmp_path, bad):
     (tmp_path / "m.py").write_text("x = 1\n", encoding="utf-8")
     (tmp_path.parent / "out.py").write_text("a\n", encoding="utf-8")

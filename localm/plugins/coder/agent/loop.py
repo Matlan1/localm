@@ -4434,10 +4434,13 @@ class _LoopMixin:
     def _left_open(self) -> list[Source]:
         """What this run has begun and not made, one source for each kind, with its places
         as they are now and without those the model called not needed."""
+        edits = self._open_edits() if self._predone_checks_apply() else []
         kinds = (Source("For these files your write_file was cut off and the file does not exist. Write the rest:",
                         [Place(path) for path in self._never_written()]),
                  Source("These edits were refused together with others and never made. The places still have their old text:",
-                        self._open_edits() if self._predone_checks_apply() else []))
+                        [p for p in edits if p.sure]),
+                 Source("These belong to refused edits too and may be done in another way. Look whether each is done, and "
+                        "leave the same text alone where it belongs to something else:", [p for p in edits if not p.sure]))
         left = [Source(says, [p for p in places if p.key not in self._not_needed]) for says, places in kinds]
         return [source for source in left if source.places]
 
