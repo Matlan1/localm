@@ -10,6 +10,16 @@ from abc import ABC, abstractmethod
 from typing import Any, Callable, Iterator, Optional
 
 
+#: What a message carries for the server's own record of it, and no model gets.
+MESSAGE_NOTES = frozenset({"origin", "user_spans", "again", "learn"})
+
+
+def without_notes(messages: list[dict]) -> list[dict]:
+    """*messages* as a backend and its chat template get them, without MESSAGE_NOTES."""
+    return [{k: v for k, v in m.items() if k not in MESSAGE_NOTES}
+            if not MESSAGE_NOTES.isdisjoint(m) else m for m in messages]
+
+
 class UnsupportedInputError(ValueError):
     """Raised when a backend is handed input it cannot process - for example an
     image attached to a text-only model - instead of silently dropping it.

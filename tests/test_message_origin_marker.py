@@ -83,7 +83,7 @@ def test_the_marker_reaches_the_dicts_and_an_unmarked_row_is_untouched():
     assert back[2]["origin"] == "tool"
     assert back[3]["origin"] == "tool", "a multimodal-shaped row keeps it too"
     # An unmarked row is byte-for-byte the dict it always was: no key at all.
-    assert back[0] == {"role": "user", "content": QUESTION}
+    assert back[0].pop("learn") is True and back[0] == {"role": "user", "content": QUESTION}
     assert back[1] == {"role": "assistant", "content": "a"}
     # The field is request-only: a response message never grows an "origin" key.
     assert "origin" not in Message(role="assistant", content="x").model_dump()
@@ -98,7 +98,7 @@ def test_only_the_known_origin_is_accepted():
         {"role": "user", "content": "x"},
         {"role": "user", "content": "y", "origin": None}]).messages)
     assert back == [{"role": "user", "content": "x"},
-                    {"role": "user", "content": "y"}]
+                    {"role": "user", "content": "y", "learn": True}]
 
 
 # --------------------------------------------------------------------------- #
@@ -301,13 +301,39 @@ def test_a_merged_row_logs_only_the_user_s_words():
 def test_a_message_that_was_sent_before_says_so_up_to_the_log():
     from localm.inference.http_server import _audit_exchange
     lines = []
-    log = types.SimpleNamespace(llm=lambda *_a: None, user=lambda text, mark, again: lines.append((text, bool(mark), again)))
+    log = types.SimpleNamespace(llm=lambda *_a: None, user=lambda text, mark, again, learn: lines.append((text, bool(mark), again)))
     for again in (None, True):
         rows = _protocol_messages_to_dicts([Message(role="user", content="I'm a nurse", again=again),
                                             Message(role="user", content="[page]", origin="tool")])
         _audit_exchange(log, None, rows, "Nice.")
     assert lines == [("I'm a nurse", True, False), ("I'm a nurse", True, True)]
     assert "again" not in Message(role="user", content="x", again=True).model_dump()
+
+
+def test_no_note_of_a_message_reaches_a_backend():
+    from localm.inference.engine import Engine
+    engine, got = Engine.__new__(Engine), []
+
+    class Backend:
+        loaded = True
+
+        def count_messages_tokens(self, messages):
+            got.append(messages)
+            return 1
+        count_messages_tokens_exact = count_messages_tokens
+
+        def chat_stream(self, messages, **_kw):
+            got.append(messages)
+            return iter(("ok",))
+    engine.display_name, engine._backend = "m", Backend()
+    rows = _protocol_messages_to_dicts([Message(role="user", content="[page]", origin="tool"),
+                                        Message(role="user", content="hi there", user_spans=[[0, 2]], again=True)])
+    assert {"origin", "user_spans", "again", "learn"} <= rows[0].keys() | rows[1].keys()
+    engine.count_messages_tokens(rows)
+    engine.count_messages_tokens_exact(rows)
+    list(engine.chat_stream(rows))
+    assert len(got) == 3 and all(m.keys() == {"role", "content"} for messages in got for m in messages)
+    assert rows[1]["again"] is True
 
 
 def test_user_spans_survive_the_request_model():

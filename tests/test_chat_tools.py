@@ -13,7 +13,7 @@ from unittest.mock import MagicMock
 import pytest
 from fastapi.testclient import TestClient
 
-from localm.inference.backends.base import GrammarUnsupportedError
+from localm.inference.backends.base import GrammarUnsupportedError, without_notes
 from localm.inference.gbnf import TOOL_CALL_TRIGGER
 from localm.inference.http_server import create_app
 from localm.inference.tool_calling import CLOSE_TAG, OPEN_TAG
@@ -195,7 +195,7 @@ def test_the_tools_are_described_in_the_system_prompt(home):
     assert messages[0]["role"] == "system"
     assert "<tools>" in messages[0]["content"] and "get_weather" in messages[0]["content"] \
         and "get_time" in messages[0]["content"]
-    assert messages[-1] == {"role": "user", "content": "weather?"}
+    assert without_notes(messages)[-1] == {"role": "user", "content": "weather?"}
 
 
 def test_auto_asks_for_a_lazy_grammar_triggered_by_the_tool_call_tag(home):
@@ -237,7 +237,7 @@ def test_no_tools_means_the_request_is_untouched(home):
     r = served.chat()
     messages, kwargs = served.last
     assert "grammar" not in kwargs and "<tools>" not in json.dumps(messages)
-    assert messages[-1] == {"role": "user", "content": "weather?"}
+    assert without_notes(messages)[-1] == {"role": "user", "content": "weather?"}
     assert not r.json()["choices"][0]["message"]["tool_calls"]
 
 

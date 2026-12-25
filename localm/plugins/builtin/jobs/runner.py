@@ -784,10 +784,11 @@ def _run_memory(job: Job, *, engine=None) -> str:
     # Pin the engine busy and touch its activity clock for the WHOLE synthesis pass
     # (synthesize_memory can call complete() several times), so idle-unload cannot
     # unload it mid-run.
+    from localm.audit import memory_learns
     from localm.inference.http_server import driving_engine
     try:
         with driving_engine(eng):
-            result = synthesize_memory(complete)
+            result = synthesize_memory(complete, by_itself=memory_learns())
     except BackgroundYield:
         return ("memory synthesis stopped: a chat request was waiting for the model. "
                 "It will run again at the next scheduled time.")
