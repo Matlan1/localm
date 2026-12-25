@@ -456,8 +456,9 @@ def test_a_media_build_that_does_not_run_here_is_left_out_with_a_note(tmp_path, 
     part = update_prepare._prepare_folders(root, ID, name, plan, out, lambda _t: None)
     assert part["kind"] == "folders" and len(out["notes"]) == 1
     note = out["notes"][0]
-    assert "the launcher could not be started" in note and "v1) stays" in note
-    assert "does not work until" in note and "--force" in note
+    assert "does not work here (the launcher could not be started). " in note
+    assert ("with another build" if name == "sdcpp" else "the next piece of music") in note
+    assert "localm setup" not in note
     assert (steps.Place(base, ID).new(mover.WHOLE) / "v2-good" / "launcher").is_file()
 
 

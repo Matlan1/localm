@@ -13,7 +13,6 @@ import hashlib
 import json
 import re
 import shutil
-import site
 import sys
 import tempfile
 import threading
@@ -120,34 +119,11 @@ def _hipblas_name() -> str:
 
 
 def rocm_library_dirs() -> list[Path]:
-    """Directories holding hipBLAS (and rocBLAS beside it) for the ROCm build:
-    the rocm-sdk wheels in this venv, then ``/opt/rocm`` on Linux. Empty when
-    none is installed."""
-    roots: set[Path] = set()
-    try:
-        for p in site.getsitepackages():
-            roots.add(Path(p))
-    except Exception:
-        pass
-    roots.add(Path(sys.prefix) / ("Lib/site-packages" if sys.platform == "win32" else "lib"))
-    pattern = "_rocm_sdk_*/bin" if sys.platform == "win32" else "_rocm_sdk_*/lib"
-    found: list[Path] = []
+    """Directories holding hipBLAS (and rocBLAS beside it) for the ROCm build, of
+    :func:`localm.rocm_paths.rocm_runtime_dirs`. Empty when none is installed."""
+    from localm.rocm_paths import rocm_runtime_dirs
     name = _hipblas_name()
-    for root in sorted(roots):
-        try:
-            for d in sorted(root.glob(pattern)):
-                if any(d.glob(name + "*")) and d not in found:
-                    found.append(d)
-        except OSError:
-            continue
-    if sys.platform.startswith("linux"):
-        for d in (Path("/opt/rocm/lib"), Path("/opt/rocm/lib64")):  # hygiene-ok: generic ROCm system path
-            try:
-                if any(d.glob(name + "*")) and d not in found:
-                    found.append(d)
-            except OSError:
-                continue
-    return found
+    return [d for d in rocm_runtime_dirs() if any(d.glob(name + "*"))]
 
 
 _detection_cache: list = []
@@ -425,19 +401,25 @@ def _driver_packages(missing: list[str]) -> str:
 
 
 def machine_now() -> list[str]:
-    """The cards, the drivers, the system and the driver's missing libraries of this machine, as a
-    failed load test records them; "" for what was not read."""
+    """The cards, the drivers, the system, the driver's missing libraries and the packages with AMD's
+    libraries of this machine, as a failed load test records them; "" for what was not read."""
     import platform
     d = _detected()
     return ["\n".join(sorted(d.gpu_names.splitlines())), d.cuda_driver, d.rocm_version,
-            platform.libc_ver()[1], " ".join(missing_driver_libraries(d)) or "none"]
+            platform.libc_ver()[1], " ".join(missing_driver_libraries(d)) or "none",
+            " ".join(sorted({p.parent.name for p in rocm_library_dirs()})) or "none"]
 
 
 def load_test_failed(backend: str) -> Optional[str]:
-    """The recorded load-test failure for *backend* at the pinned tag, or None; None also once
+    """The recorded load-test failure for *backend* at the pinned tag (:func:`failed_before`), or None."""
+    return failed_before(runtime_dir(backend), pins.TAG)
+
+
+def failed_before(folder: Path, tag: str) -> Optional[str]:
+    """The load-test failure of the build *tag* recorded in *folder*, or None; None also once
     the cards, a driver, its libraries or the system are others than at the test, or when it did not record them."""
-    meta = _read_json(runtime_dir(backend) / FAILED_MARKER)
-    if not meta or meta.get("tag") != pins.TAG or not isinstance(meta.get("machine"), list):
+    meta = _read_json(folder / FAILED_MARKER)
+    if not meta or meta.get("tag") != tag or not isinstance(meta.get("machine"), list):
         return None
     now, was = machine_now(), meta["machine"]
     if len(now) == len(was) and all(n in ("", w) for n, w in zip(now, was, strict=True)):
@@ -858,6 +840,12 @@ def _repair(choice: str, say: Progress, probe) -> Optional[Runtime]:
     return other
 
 
+def _had(backend: str) -> bool:
+    """Whether a runtime for *backend* of another version of LocaLM is still there."""
+    return any((_read_json(d / MARKER) or {}).get("backend") == backend
+               for d in runtimes_root().glob(f"*-{backend}") if d != runtime_dir(backend))
+
+
 def ensure(choice: str = "auto", *, on_progress: Optional[Progress] = None,
            probe: Optional[Callable[[Runtime], dict]] = None) -> Runtime:
     """The runtime a generation uses for *choice*, installing one when needed, and a
@@ -865,12 +853,13 @@ def ensure(choice: str = "auto", *, on_progress: Optional[Progress] = None,
 
     An explicit backend returns its installed runtime, else :func:`provision`
     installs it. ``auto`` with nothing installed calls :func:`provision`.
-    ``auto`` with an installed GPU runtime returns it. ``auto`` with only the
-    cpu runtime installed, on a machine whose recommended backend is a GPU one,
-    installs the recommended backend (then vulkan), skipping a backend whose
-    load test failed at this tag; when the download fails or is refused, or no
-    GPU runtime loads, it returns the cpu runtime and reports why through
-    *on_progress*. Raises :class:`ProvisionError` only when no runtime can be
+    ``auto`` with an installed GPU runtime returns it, unless the recommended
+    backend was installed by an earlier version (:func:`_had`): that one is then
+    installed. ``auto`` with only the cpu runtime installed, on a machine whose
+    recommended backend is a GPU one, installs the recommended backend (then vulkan).
+    A backend whose load test failed at this tag is skipped; when the download fails or
+    is refused, or none of them loads, it returns the installed runtime and reports why
+    through *on_progress*. Raises :class:`ProvisionError` only when no runtime can be
     used."""
     say = on_progress or (lambda _m: None)
     choice = (choice or "auto").strip().lower()
@@ -884,17 +873,17 @@ def ensure(choice: str = "auto", *, on_progress: Optional[Progress] = None,
     if rt is None:
         return provision("auto", on_progress=say, probe=probe)
     best = recommended_backend()
-    if rt.backend != "cpu" or best == "cpu":
+    if best in ("cpu", rt.backend) or (rt.backend != "cpu" and not _had(best)):
         return rt
     plat = platform_key()
-    for b in dict.fromkeys([best, "vulkan"]):
+    for b in dict.fromkeys([best, "vulkan"] if rt.backend == "cpu" else [best]):
         if (plat, b) not in pins.ASSETS or load_test_failed(b):
             continue
         try:
             return install(b, on_progress=say, probe=probe)
         except DownloadError as e:
             say(f"The {b} runtime could not be downloaded ({e}); using the installed "
-                "cpu runtime.")
+                f"{rt.backend} runtime.")
             return rt
         except ProvisionError as e:
             _say_next(b, e, say)

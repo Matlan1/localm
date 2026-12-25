@@ -995,6 +995,11 @@ export const REMEDIES = {
     { "to": "parts.leftFor", "says": ["left the {any} as it is for {package}"] },
     { "to": "parts.noBuildHere", "says": ["this release ships no {any} build for this platform"] },
     { "to": "parts.failedBefore", "says": ["it did not load on this machine before"] },
+    { "to": "parts.picturesNotHere", "says": [
+      "the {name} build of the {any} does not work here ({why}). Set to automatic, LocaLM makes pictures and videos with another build and tries this one again when the graphics card, its driver or its libraries change"] },
+    { "to": "parts.musicNotHere", "says": [
+      "the {name} build of the {any} does not work here ({why}). LocaLM tries it again with the next piece of music"] },
+    { "to": "parts.mediaLater", "says": ["the {name} build of the {any} was not installed ({why}). LocaLM installs it when it is needed"] },
     { "to": "parts.buildNotHere", "says": ["the {package} build does not work on this machine"] },
     { "to": "parts.setupEnded", "says": ["setup-llama exited {count}"] },
     { "to": "parts.moved", "says": ["moves the runtime from {any} to {backend}: the {name} build cannot use a graphics card of this PC"] },

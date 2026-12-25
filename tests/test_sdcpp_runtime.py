@@ -732,3 +732,60 @@ def test_a_file_the_user_changed_twice_is_kept_both_times(engine):
         engine.use()
     assert (engine.path / "ggml.txt").read_text(encoding="utf-8") == "license"
     assert sorted(p.read_text(encoding="utf-8") for p in engine.path.glob("ggml.txt.own*")) == ["first", "second"]
+
+
+def _with_an_earlier_rocm(monkeypatch):
+    """Vulkan of this version, and rocm of the one before, which this machine recommends."""
+    runtime.install("vulkan", probe=_ok_probe)
+    old = runtime.runtimes_root() / "master-1-abc-rocm"
+    old.mkdir()
+    (old / runtime.MARKER).write_text(json.dumps({"tag": "master-1-abc", "backend": "rocm"}), encoding="utf-8")
+    monkeypatch.setattr(runtime, "recommended_backend", lambda det=None: "rocm")
+    return old
+
+
+def test_auto_gets_the_recommended_engine_of_an_earlier_version_back(fake_release, monkeypatch):
+    _with_an_earlier_rocm(monkeypatch)
+    assert runtime.ensure("auto", probe=_ok_probe).backend == "rocm"
+    assert runtime.ensure("auto", probe=_ok_probe).backend == "rocm"
+    assert fake_release == ["fake-vulkan.zip", "fake-rocm.zip"]
+
+
+def test_auto_keeps_the_installed_engine_when_that_one_fails(fake_release, monkeypatch):
+    _with_an_earlier_rocm(monkeypatch)
+
+    def probe(rt):
+        raise RuntimeError("no gpu here")
+    assert runtime.ensure("auto", probe=probe).backend == "vulkan"
+    assert runtime.ensure("auto", probe=probe).backend == "vulkan"
+    assert fake_release == ["fake-vulkan.zip", "fake-rocm.zip"]            # tried once
+
+
+def test_auto_fetches_no_other_engine_that_was_never_there(fake_release, monkeypatch):
+    shutil.rmtree(_with_an_earlier_rocm(monkeypatch))
+    assert runtime.ensure("auto", probe=_ok_probe).backend == "vulkan"
+    assert fake_release == ["fake-vulkan.zip"]
+
+
+def test_the_environment_an_update_tries_a_version_in_has_amds_libraries(tmp_path):
+    """It holds the packages that change and finds the others through a ``.pth`` file
+    (``steps_packages.Future``); one that changes counts in its new version only."""
+    import subprocess
+    import sys
+
+    from localm.update_mechanism import steps_packages
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(tmp_path / "stage")], check=True)
+    python = steps_packages.python_in(tmp_path / "stage")
+    windows = sys.platform == "win32"
+    inside = "Lib/site-packages" if windows else f"lib/python3.{sys.version_info[1]}/site-packages"
+    stage, installed = tmp_path / "stage" / inside, tmp_path / "installed"
+    sub, name = ("bin", "hipblas.dll") if windows else ("lib", "libhipblas.so.3")
+    for site_dir, package in ((installed, "_rocm_sdk_libraries"), (installed, "_rocm_sdk_core"), (stage, "_rocm_sdk_core")):
+        (site_dir / package / sub).mkdir(parents=True)
+        (site_dir / package / sub / name).write_bytes(b"")
+    (stage / steps_packages._LINK).write_text(f"import site; site.addsitedir({str(installed)!r})\n", encoding="utf-8")
+    code = (f"import runpy; m = runpy.run_path({str(Path(runtime.__file__).parents[2] / 'rocm_paths.py')!r})\n"
+            "print(*m['rocm_runtime_dirs'](), sep='\\n')")
+    said = subprocess.run([str(python), "-I", "-c", code], check=True, capture_output=True, text=True).stdout.splitlines()
+    found = [os.path.realpath(line) for line in said if "_rocm_sdk_" in line]
+    assert found == [os.path.realpath(d / sub) for d in (stage / "_rocm_sdk_core", installed / "_rocm_sdk_libraries")]

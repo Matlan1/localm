@@ -231,10 +231,19 @@ def _prepare_folders(root: Path, update_id: str, name: str, plan: dict, out: dic
             try:
                 runtime.install(item, into=into, on_progress=say)
             except sdcpp.VcRuntimeMissingError as e:
-                out["notes"].append(_left_out(name, plan, item, str(e)))
+                why = " ".join(str(e).split()).rstrip(".")
+                out["notes"].append(f"the {item} build of the {plan['label']} {plan['target']} was not installed "
+                                    f"({why}). LocaLM installs it when it is needed")
             except (sdcpp.LoadTestError, kobold.LoadTestError) as e:
-                out["notes"].append(_left_out(name, plan, item, f"it does not work here: {e}"))
-                if runtime is sdcpp:
+                why = " ".join(str(e).split()).rstrip(".")
+                if runtime is kobold:
+                    out["notes"].append(f"the {item} build of the {plan['label']} {plan['target']} does not work here "
+                                        f"({why}). LocaLM tries it again with the next piece of music")
+                else:
+                    out["notes"].append(
+                        f"the {item} build of the {plan['label']} {plan['target']} does not work here ({why}). "
+                        "Set to automatic, LocaLM makes pictures and videos with another build and tries this one "
+                        "again when the graphics card, its driver or its libraries change")
                     mark = into / f"{plan['target']}-{item}"
                     mark.mkdir(exist_ok=True)
                     (mark / sdcpp.FAILED_MARKER).write_text(json.dumps(
@@ -253,14 +262,6 @@ def _command(name: str, item: str) -> str:
     """The command that installs the build *item* of the native media runtime *name*."""
     return (f"localm setup-sdcpp --backend {item} --force" if name == "sdcpp"
             else "localm setup-music --force")
-
-
-def _left_out(name: str, plan: dict, item: str, why: str) -> str:
-    """The note for a build of a native media runtime the update leaves out."""
-    what = "Image and video generation" if name == "sdcpp" else "Music generation"
-    return (f"the {item} build of the {plan['label']} {plan['target']} was not installed: {why}. "
-            f"The installed one ({plan['current']}) stays, and this version cannot use it: {what} "
-            f"with the {item} build does not work until it is installed. To try again: {_command(name, item)}")
 
 
 def _prepare_comfyui(root: Path, update_id: str, plan: dict, say: Say) -> dict:
