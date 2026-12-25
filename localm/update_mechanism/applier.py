@@ -97,6 +97,8 @@ END_S = 20.0
 #: Seconds below which the end of a waiting ``localm update`` is the person's: without a
 #: terminal to read from it gives up by itself after an hour (``localm._WAIT_S``).
 GIVES_UP_S = 3500.0
+#: Seconds preparing may take where there is no window and no terminal to stop it from.
+UNSEEN_S = 6 * 3600.0
 #: Why an update the person stopped was not started.
 STOPPED = "you stopped it"
 #: Seconds after which a wait for the process that handed the update over is said.
@@ -393,8 +395,9 @@ class Applier:
     def _prepare(self, uv) -> None:
         """Fetch and test what the steps of the update need (``steps_update.prepare``);
         nothing of the install is changed yet. Steps already prepared are used as they
-        are. The update can be stopped meanwhile (:meth:`_stop_asked`). Raises
-        :class:`Abandoned` when it is stopped or cannot be made."""
+        are. The update can be stopped meanwhile (:meth:`_stop_asked`), and is stopped
+        after :data:`UNSEEN_S` where nobody can do that. Raises :class:`Abandoned` when it
+        is stopped or cannot be made."""
         if self._prepared():
             return
         if uv is None:
@@ -416,14 +419,19 @@ class Applier:
         thread = threading.Thread(target=work, daemon=True)
         if not self._stop_asked(begun):
             thread.start()
+        late = False
         while thread.is_alive():
-            if self._stop_asked(begun):
+            unseen = (self.window is None or self.window.gone) and not _at_terminal()
+            late = late or (unseen and time.monotonic() - begun > UNSEEN_S)
+            if late or self._stop_asked(begun):
                 self._end_preparing()
             thread.join(0.2)
         if self.window is not None:
             self.window.stoppable(False)
         if self._stop_asked(begun):
             raise Abandoned(STOPPED)
+        if late:
+            raise Abandoned(f"preparing it did not end within {UNSEEN_S / 3600:.0f} hours")
         if failed:
             e = failed[0]
             known = (*steps.STEP_ERRORS, ValueError, LookupError)

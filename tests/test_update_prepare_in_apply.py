@@ -217,3 +217,18 @@ def test_a_preparing_that_fails_ends_no_other_process(tmp_path):
         assert other.poll() is None, "a process was ended for an update that was not made"
     finally:
         _end(other)
+
+
+def test_preparing_nobody_can_see_or_stop_ends_by_itself(tmp_path):
+    """No window and no terminal: preparing that does not end is stopped after its limit,
+    its child is ended and localm 1 is started again."""
+    update = _unprepared(tmp_path, "hang")
+    program = update.root / ".localm-update" / ID / "applier" / "update_mechanism"
+    with open(program / "applier.py", "a", encoding="utf-8") as f:
+        f.write("\nUNSEEN_S = 5.0\n")
+    proc = update.apply(mode=applier.SERVER, relaunch=[sys.executable, "-m", "localm", "stay"])
+    (_, err), = _end(proc)
+    assert proc.returncode == 1, err
+    assert update.is_old(), err
+    assert "preparing it did not end within" in update.result()["note"]
+    assert [s["VERSION"] for s in _started(update)] == ["1"]
