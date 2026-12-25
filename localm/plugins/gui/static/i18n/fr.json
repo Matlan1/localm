@@ -5321,6 +5321,7 @@
   "said.gitPrograms": "les réglages git de ce projet lancent des programmes, et le coder a besoin de votre accord pour cela. Lancez la tâche sur la page « Coder » : il vous le demandera.",
   "said.languageUnknown": "LocaLM ne peut pas utiliser cette saisie : {any}. Indiquez un langage connu, par exemple python, et le chemin de son programme.",
   "said.versionOther": "Vous avez saisi {any}, mais le programme choisi est en version {version}. Le coder utilise celle-ci.",
+  "said.noAddOn": "LocaLM n'a trouvé aucun module pour les images et le son qui corresponde à coup sûr à {name}. Cherchez le modèle sur la page « Modèles », sous « Trouver des modèles » : s'il existe un module, vous pouvez le choisir à côté de « Ajouter ».",
   "check.nameLibrary": "Fichiers du moteur",
   "check.nameKernels": "Carte graphique",
   "check.nameAbi": "Version du moteur",

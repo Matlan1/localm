@@ -5733,6 +5733,7 @@ export const I18N_EN = {
   "said.gitPrograms": "the git settings of this project start programs, and the coder needs your approval for that. Start the task on the Coder page: it asks you there.",
   "said.languageUnknown": "LocaLM cannot use this entry: {any}. Enter a language it knows, for example python, and the path of its program.",
   "said.versionOther": "You entered {any}, but the program you chose is version {version}. The coder uses that one.",
+  "said.noAddOn": "LocaLM found no add-on for images and audio that surely fits {name}. Look for the model under \"Find models\" on the Models page: if there is an add-on, you can choose it there beside \"Add\".",
   "check.nameLibrary": "Files of the runtime",
   "check.nameKernels": "Graphics card",
   "check.nameAbi": "Version of the runtime",

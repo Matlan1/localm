@@ -391,8 +391,13 @@ export const REMEDIES = {
       "MCP servers {line} are not trusted, so none were started. Review them and trust them with /hooks trust or --trust-hooks (or the coder's hooks button in the GUI), or remove them from the file",
       "Tool hooks in {path} are not trusted, so none of them run: {line}. Review them and trust them with /hooks trust or --trust-hooks, or remove them from the file",
       "Tool hooks and MCP servers in {path} are not trusted: {line}. Review them and trust them with /hooks trust or --trust-hooks, or remove them from the file",
+      "memory_file in the project config is not used: the project is not trusted (/hooks to review and trust it); using the default memory file",
       "Project memory {path} is not used: the project is not trusted (/hooks to review and trust it)",
       "User instructions {path} are not used: the project is not trusted (/hooks to review and trust it)"] },
+    { "to": "said.noAddOn", "says": [
+      "Note: {any} came along but is not attached: localm could not tell whether it is {name}'s vision projector. To use it, pass --mmproj {path} when you run the model",
+      "Note: {any} came along but none is attached: localm could not tell which one is {name}'s vision projector. To use one, pass its path with --mmproj when you run the model",
+      "Note: this looks like a vision-language model, but no vision projector (mmproj) file was found in {name}. It may not be able to see images - if the projector lives in a different repo, pull it explicitly with --mmproj <repo>:<file>"] },
     { "to": "said.notTrustedTool", "says": [
       "{name} was not run: the project's pre_tool_use hooks in {line}"] },
     { "to": "said.customLong", "says": [
@@ -405,7 +410,8 @@ export const REMEDIES = {
       "--language {any} was given, but {path} reports {version}; the coder uses {version}, read from the binary"] },
     { "to": "", "says": [
       " Also not used until trusted: {line}",
-      " (pass --on-duplicate alias or register to change that)"] },
+      " (pass --on-duplicate alias or register to change that)",
+      "--toolchain {any}:", "--mmproj was not applied:", "--mmproj is ignored for a civitai: spec (vision projectors are an HF/GGUF concept)"] },
     { "to": "remedy.setting", "key": "comfy_workdir", "group": "media", "may": "owner", "says": [
       "Point localm at your ComfyUI install so it can start it for you: localm config comfy_workdir \"<path-to-your-ComfyUI-folder>\""] },
     { "to": "remedy.setting", "key": "comfy_launch_cmd", "group": "media", "may": "owner", "says": [

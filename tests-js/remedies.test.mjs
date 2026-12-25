@@ -487,6 +487,11 @@ test("whole sentences of the server are said whole in the language of the page",
     [`MCP servers 'a', 'b' in D:\\p\\mcp.json are not trusted, so none were started. ${trust} (or the coder's hooks button in the GUI), or remove them from the file.`, "said.notTrusted"],
     ["run_shell was not run: the project's pre_tool_use hooks in D:\\p\\hooks.toml would check it, and they are not trusted, so the check cannot run. The user can tr", "said.notTrustedTool"],
     ["Project memory D:\\p\\LOCALCODER.md is not used: the project is not trusted (/hooks to review and trust it).", "said.notTrusted"],
+    ["Note: this looks like a vision-language model, but no vision projector (mmproj) file was found in owner/repo-GGUF. It may not be able to see images - if the projector lives in a "
+      + "different repo, pull it explicitly with --mmproj <repo>:<file>.", "said.noAddOn", { name: "owner/repo-GGUF" }],
+    ["Note: mmproj 1.gguf came along but is not attached: localm could not tell whether it is M\u00fcller 1.gguf's vision projector. To use it, pass --mmproj D:\\a b\\mmproj 1.gguf when you run the model.",
+      "said.noAddOn", { name: "M\u00fcller 1.gguf" }],
+    ["memory_file in the project config is not used: the project is not trusted (/hooks to review and trust it); using the default memory file.", "said.notTrusted"],
     ["--language python@3.13 was given, but C:\\py\\python.exe reports 3.12.4; the coder uses 3.12.4, read from the binary.", "said.versionOther", { any: "python@3.13", version: "3.12.4" }]])
     assert.equal(p.pageText(said), p.t(key, gaps), said);
   assert.equal(p.pageText("job_1 kept running; it runs until the localm server stops; stop it sooner with: localm coder jobs stop job_1."), p.t("remedy.stopJob"));

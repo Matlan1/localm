@@ -5321,6 +5321,7 @@
   "said.gitPrograms": "la configuración de git de este proyecto inicia programas, y el coder necesita tu aprobación para eso. Inicia la tarea en la página «Coder»: ahí te pregunta.",
   "said.languageUnknown": "LocaLM no puede usar este dato: {any}. Escribe un lenguaje que conozca, por ejemplo python, y la ruta de su programa.",
   "said.versionOther": "Has escrito {any}, pero el programa elegido es la versión {version}. El coder usa esa.",
+  "said.noAddOn": "LocaLM no ha encontrado ningún complemento para imágenes y audio que corresponda con seguridad a {name}. Busca el modelo en la página «Modelos», en «Buscar modelos»: si hay un complemento, puedes elegirlo allí junto a «Añadir».",
   "check.nameLibrary": "Archivos del motor",
   "check.nameKernels": "Tarjeta gráfica",
   "check.nameAbi": "Versión del motor",

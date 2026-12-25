@@ -5321,6 +5321,7 @@
   "said.gitPrograms": "die Git-Einstellungen dieses Projekts starten Programme, und dafür braucht der Coder Ihre Zustimmung. Starten Sie die Aufgabe auf der Seite „Coder“: Dort fragt er Sie.",
   "said.languageUnknown": "Mit dieser Angabe kann LocaLM nichts anfangen: {any}. Tragen Sie eine bekannte Sprache ein, zum Beispiel python, und den Pfad ihres Programms.",
   "said.versionOther": "Eingetragen ist {any}, das gewählte Programm hat aber die Version {version}. Der Coder richtet sich nach dem Programm.",
+  "said.noAddOn": "Für {name} hat LocaLM keine Zusatzdatei für Bilder und Ton gefunden, die sicher dazu passt. Suchen Sie das Modell auf der Seite „Modelle“ unter „Modelle finden“: Wenn es eine Zusatzdatei gibt, können Sie sie dort neben „Hinzufügen“ auswählen.",
   "check.nameLibrary": "Dateien der Engine",
   "check.nameKernels": "Grafikkarte",
   "check.nameAbi": "Version der Engine",

@@ -28,6 +28,7 @@ VALUES = {
     "escape(expected)": ("be531024" * 8, "--sha256 (be531024be531024\u2026)"), "tool.version": ("3.12.4",), "VERSION_TIMEOUT": ("30",),
     "len(raw)": ("41000",), "len(kept)": ("32000",), "omitted": ("9000",), "step": ("Pull again with --redownload to replace it.",),
     "_gap_sentence(plat, backend)": (" stable-diffusion.cpp publishes no SYCL (Intel) build; the Vulkan build (--backend vulkan) runs on that GPU.",),
+    "problem": (OTHER, "memory_file in the project config is not used: the project is not trusted (/hooks to review and trust it)"),
     "why": ("D:\\my b\u00fccher: the indexed folder is not available (deleted, unmounted, or unreadable)",),
 }
 _AT_MOST = 12
