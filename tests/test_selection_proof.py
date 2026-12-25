@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Temporary: the selection before and after the change, on three real pull requests."""
+import dataclasses
 import importlib.util
 import subprocess
 import sys
@@ -36,15 +37,17 @@ def test_both_ways_select_the_same(tmp_path, pull, head, base):
     before.write_text(_git("show", "2d624243ebdf7145fabf9206d5c33aec365bb796:scripts/affected_tests.py"), encoding="utf-8")
     old, new = _load(f"old_{pull}", before, tree), _load(f"new_{pull}", ROOT / "scripts" / "affected_tests.py", tree)
     changed = sorted(filter(None, _git("diff", "--no-renames", "--name-only", base, head).splitlines()))
-    graph, lines, same = new.Graph(), [], True
-    for depth in (1, 0):
-        answers = []
-        for mod in (new, old):
-            held, reach, forced, scanned, start = {}, {}, [], set(), time.perf_counter()
-            reasons = mod.select(changed, graph, depth=depth, base_ref=base, max_share=0.25, held=held, reach=reach,
-                                 forced=forced, scanned=scanned)
-            answers.append((reasons, held, reach, forced, scanned))
-            lines.append(f"{'new' if mod is new else 'old'} depth {depth}: {time.perf_counter() - start:.1f} s, {len(reasons)} files, "
-                         f"{sum(map(len, reasons.values()))} reasons")
-        same = same and answers[0] == answers[1] and list(answers[0][0]) == list(answers[1][0])
-    pytest.fail(f"PROOF {pull}: {len(changed)} changed, same: {same}; " + "; ".join(lines), pytrace=False)
+    answers, lines = [], []
+    for name, mod in (("new", new), ("old", old)):
+        rat = _load(f"rat_{name}_{pull}", ROOT / "scripts" / "run_affected_tests.py", tree)
+        rat.affected_tests = mod
+        rat._graph()
+        start = time.perf_counter()
+        # What main() decides about the files changed since the last tested commit.
+        found = rat.select(1, base, None, only=changed)
+        lines.append(f"{name}: {time.perf_counter() - start:.1f} s, {found.mode}, depth {found.depth}, over_limit {found.over_limit}, "
+                     f"{len(found.paths)} files, passes tried {1 + (found.wider is not None) + found.over_limit}")
+        answers.append(dataclasses.asdict(found))
+    first, second = answers
+    differ = [key for key in first if first[key] != second[key]]
+    pytest.fail(f"PROOF {pull}: {len(changed)} changed, differs in {differ}; " + "; ".join(lines), pytrace=False)
