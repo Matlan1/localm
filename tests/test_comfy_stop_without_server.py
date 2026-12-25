@@ -304,16 +304,18 @@ def test_stop_without_a_server_ends_the_recorded_comfyui(monkeypatch, sleeper):
 @needs_psutil
 def test_a_stop_whose_process_survives_is_a_failure_and_keeps_the_record(monkeypatch, sleeper):
     """Break: drop the gone_within check in stop_recorded_comfy (exit 0), or
-    the `rec.restore(record)` (the record is gone)."""
+    the `rec.restore(record)` (the record is gone). The record is away while the
+    process is ended: break that by removing `rec.drop(record)` before stop_comfy."""
+    recorded = []
     _no_server(monkeypatch)
-    monkeypatch.setattr(cc, "_kill_process_tree", lambda proc: None)
+    monkeypatch.setattr(cc, "_kill_process_tree", lambda proc: recorded.append(rec.record_path(URL).exists()))
     monkeypatch.setattr(cc, "_ADOPTED_EXIT_WAIT_S", 0.3)
     assert rec.write_record(URL, sleeper.pid) == (True, "")
     result = _stop()
     assert _alive(sleeper)
     assert result.exit_code == 1, result.output
     assert "still running" in result.flat, result.output
-    assert _record()["pid"] == sleeper.pid
+    assert _record()["pid"] == sleeper.pid and recorded == [False]
 
 
 # --------------------------------------------------------------------------
