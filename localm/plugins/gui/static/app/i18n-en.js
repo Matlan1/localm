@@ -5343,6 +5343,7 @@ export const I18N_EN = {
   "scan.tplMore": "Files in additional_chat_templates that were not read: {count}. LocaLM checks at most {any} chat templates per model",
   "scan.codeUnread": "{name} could not be read, so its code was not checked",
   "scan.shardGone": "Weight files that {any} names are missing: {name}",
+  "scan.filesGone": "Weight files are missing: {any}",
   "scan.notJson": "{name} is damaged: it is not valid JSON ({why})",
   "scan.partGone": "The part {name} of this split model is missing",
   "scan.changed": "The file changed during the scan. Scan it again",

@@ -197,6 +197,7 @@ test("what the scan says of one model is in the page's language, and a quote fro
       "Die Gewichtsdateien enthalten Gewichte, für die das Modell keinen Platz hat, deshalb benutzt sie kein Programm (9): a, b und 7 weitere"],
     ["hf-incomplete-layers", "the weight files have 1 place where a layer is missing or incomplete: a lacks svh",
       "In den Gewichtsdateien fehlen Layer oder sind unvollständig (1): a lacks svh"],
+    ["not checked", "weight files are missing: a.safetensors", "Gewichtsdateien fehlen: a.safetensors"],
     ["not checked", "m.gguf: a sentence nobody has words for", "m.gguf: a sentence nobody has words for"],
     ["gguf-metadata-payload", "the metadata value 'kkk'... (100,000 characters) starts like a ZIP archive; no loader needs it",
       "Der Metadaten-Wert 'kkk'... (100.000 Zeichen) beginnt wie ein ZIP-Archiv; kein Programm braucht das, um das Modell zu laden"],

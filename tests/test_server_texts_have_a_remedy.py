@@ -447,6 +447,8 @@ SCAN_WHOLE = {
         "the tensors that look unused: 7",
     "the weight files hold 7 weight7 the model has no place for, so no loader uses 7: 7":
         "the weight files hold 7 weights the model has no place for, so no loader uses them: 7",
+    "the weight files have 7 place7 where a layer is missing or incomplete: 7":
+        "the weight files have 7 places where a layer is missing or incomplete: 7",
 }
 #: Lines that hold a text the scan was given, and no sentence of its own.
 SCAN_PASSED_ON = {"line", "str(exc)"}

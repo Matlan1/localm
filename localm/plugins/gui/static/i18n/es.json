@@ -4931,6 +4931,7 @@
   "scan.tplMore": "Archivos de additional_chat_templates sin leer: {count}. LocaLM comprueba como máximo {any} plantillas de chat por modelo",
   "scan.codeUnread": "No se pudo leer {name}, así que no se comprobó su código",
   "scan.shardGone": "Faltan archivos de pesos que se nombran en {any}: {name}",
+  "scan.filesGone": "Faltan archivos de pesos: {any}",
   "scan.notJson": "{name} está dañado: no es JSON válido ({why})",
   "scan.partGone": "Falta la parte {name} de este modelo dividido",
   "scan.changed": "El archivo cambió durante el análisis. Analízalo de nuevo",
