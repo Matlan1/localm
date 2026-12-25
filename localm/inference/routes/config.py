@@ -156,17 +156,12 @@ def register(app: FastAPI, ctx) -> None:
     async def _chat_config(request: Request) -> dict:
         """``GET /v1/config`` for a caller that may chat but not read settings:
         what a chat client works with, and no other setting."""
-        from localm.audit import SessionMode, effective_mode
+        from localm.audit import limited_chat_mode
         from localm.config import instance_id, load_config
         cfg = load_config()
-        # The server's chat store goes by the chat mode for every caller, but the
-        # server logs this caller's chats by its own mode, so a chat counts as private
-        # only when both are.
-        chat_mode = effective_mode("chat")
         return {"limited": True, "instance_id": instance_id(),
                 "effective_mode": ctx.mode.value,
-                "effective_chat_mode": (ctx.mode if chat_mode == SessionMode.PRIVACY
-                                        else chat_mode).value,
+                "effective_chat_mode": limited_chat_mode(ctx.mode).value,
                 "memory_enabled": cfg.get("memory_enabled", True) is not False,
                 "chat_tool_grammar": cfg.get("chat_tool_grammar", True) is not False,
                 **await _engine_facts(request)}
