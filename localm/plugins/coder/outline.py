@@ -2,10 +2,11 @@
 """Structural file outlines: the classes, functions and methods a source file
 declares, each with the exact line span it occupies.
 
-Python is parsed with ``ast``, so spans are exact. Every other supported
-language (and a Python file that does not parse) goes through a regex scan
-that finds declaration lines by shape and estimates each end line from
-indentation; those spans are approximate and the result says so.
+Python is parsed with ``ast``, every other language (and a Python file that
+does not parse) with its tree-sitter grammar, so spans are exact. What the
+parser could not read, and a file without a grammar or one that takes too
+long, goes through a regex scan that finds declaration lines by shape and
+estimates each end line from indentation; the result says so.
 
 Line numbers are 1-based and follow ``str.splitlines`` - the same line
 breaking ``read_file`` uses for its offset/limit - so a span can be passed to
@@ -20,13 +21,13 @@ from __future__ import annotations
 
 import ast
 import re
+import time
 import warnings
 from bisect import bisect_right
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Callable, NamedTuple, Optional
 
-from . import languages
-from .indexer import _TEXT_EXTS
+from . import grammars, languages, uses
 
 
 @dataclass(frozen=True)
@@ -36,14 +37,20 @@ class OutlineEntry:
     start: int      # 1-based first line (a decorated Python def starts at its first decorator)
     end:   int      # 1-based last line, inclusive
     depth: int      # 0 = top level, 1 = member of a depth-0 entry, ...
+    name:  str = ""             # "" for a macro that stands like a function
+    outer: bool = True          # no member of a class; what a namespace or module holds is outer too
+    inner: bool = False         # inside of a function
+    by_pattern: bool = False    # found by the regex scan in a parsed file
+    column: int = 0             # where the name stands in its line, from the regex scan
 
 
 @dataclass(frozen=True)
 class Outline:
     entries: list[OutlineEntry]
-    method:  str        # "ast", "regex", or "unsupported" (no outline for this file type)
+    method:  str        # "ast", "parsed", "regex", or "unsupported" (no outline for this file type)
     lang:    str
     lines:   int        # total lines, counted the way read_file reports them
+    why:     str = ""   # why a file of a language with a grammar was not parsed
 
 
 @dataclass(frozen=True)
@@ -57,7 +64,7 @@ class FormattedOutline:
 _MAX_DECL_CHARS = 110   # a declaration longer than this is shown cut short
 
 # Every extension that can be outlined, with its language.
-_EXT_LANG: dict[str, str] = languages.by_ending("outline")
+_EXT_LANG: dict[str, str] = languages.of_ending()
 
 
 def _clip(text: str) -> str:
@@ -194,20 +201,15 @@ _PATTERNS: dict[str, list[tuple[str, re.Pattern[str]]]] = {
 _MAX_REGEX_LINE = 400   # a longer line (minified code) is not scanned
 
 
-def _lang_of(suffix: str) -> str:
-    suffix = suffix.lower()
-    return _EXT_LANG.get(suffix) or ("text" if suffix in _TEXT_EXTS else "unknown")
-
-
 def supported_suffixes() -> list[str]:
     """Extensions outline_source() can outline, sorted."""
-    return sorted(ext for ext, lang in _EXT_LANG.items() if lang == "python" or lang in _PATTERNS)
+    return sorted(_EXT_LANG)
 
 
-def _regex_declarations(lines: list[str], lang: str) -> list[tuple[int, int, str, str]]:
-    """(1-based line, indent width, kind, declaration text) per declaration line."""
+def _regex_declarations(lines: list[str], lang: str) -> list[tuple[int, int, str, str, str, int]]:
+    """(1-based line, indent width, kind, declaration text, name, column of the name) per declaration line."""
     patterns = _PATTERNS.get(lang, [])
-    found: list[tuple[int, int, str, str]] = []
+    found: list[tuple[int, int, str, str, str, int]] = []
     for lineno, line in enumerate(lines, start=1):
         if len(line) > _MAX_REGEX_LINE or not line.strip():
             continue
@@ -223,7 +225,7 @@ def _regex_declarations(lines: list[str], lang: str) -> list[tuple[int, int, str
                 continue
             indent = len(m.group(1).expandtabs(4))
             decl = stripped.rstrip().rstrip("{").rstrip(":").rstrip()
-            found.append((lineno, indent, kind, _clip(decl)))
+            found.append((lineno, indent, kind, _clip(decl), name, m.start(2)))
             break
     return found
 
@@ -233,13 +235,14 @@ def _outline_regex(text: str, lang: str) -> list[OutlineEntry]:
     decls = _regex_declarations(lines, lang)
     out: list[OutlineEntry] = []
     stack: list[int] = []        # indentation of each enclosing declaration
-    for i, (lineno, indent, kind, decl) in enumerate(decls):
+    for i, (lineno, indent, kind, decl, name, column) in enumerate(decls):
         while stack and stack[-1] >= indent:
             stack.pop()
         depth = len(stack)
         stack.append(indent)
         end = len(lines)
-        for next_line, next_indent, _k, _d in decls[i + 1:]:
+        for later in range(i + 1, len(decls)):
+            next_line, next_indent, *_rest = decls[later]
             if next_indent <= indent:
                 end = next_line - 1
                 break
@@ -247,8 +250,157 @@ def _outline_regex(text: str, lang: str) -> list[OutlineEntry]:
             end -= 1
         if depth > 0 and kind == "function":
             kind = "method"
-        out.append(OutlineEntry(kind, decl, lineno, max(end, lineno), depth))
+        out.append(OutlineEntry(kind, decl, lineno, max(end, lineno), depth, name, depth == 0,
+                                column=column))
     return out
+
+
+# ---------------------------------------------------------------------------
+#  Every language with a grammar
+# ---------------------------------------------------------------------------
+
+_PARSE_S = 5.0          # seconds for one file
+_TYPE = re.compile(r"class|struct|union|enum|interface|trait|protocol|record|object|type|namespace|module|concept"
+                   r"|^(?:impl|mod|alias|delegate|exception|given)(?:_|$)")
+_HOLDER = re.compile(r"namespace|module|^mod_item$")       # what it holds is outer
+_UNSAID = re.compile(r"impl_item|namespace")               # its name is no news in the map
+_NO_NESTING = frozenset({"c", "cpp"})                      # no function lies in a function there
+
+
+class _Found(NamedTuple):
+    """A declaration by its bytes; *kind* is the type of its node, "value" or a kind of the regex scan."""
+    start: int
+    end: int
+    kind: str
+    text: str
+    name: str
+    by_pattern: bool = False
+
+
+def _declaration_text(declaration: Any, at: int, data: bytes, starts: list[int]) -> str:
+    """The *declaration* of the name at byte *at* as written, from the line of the name up to its body."""
+    line = bisect_right(starts, at)
+    begin, start, body = starts[line - 1], declaration.start_byte, declaration.child_by_field_name("body")
+    if start > begin and (at - begin > _MAX_REGEX_LINE or re.search(rb"[{};]", data[begin:start])):
+        begin = start           # another statement stands before it in the line
+    end = body.start_byte if body is not None and body.start_byte > at else starts[line]
+    return _clip(data[begin:min(end, begin + 1000)].decode("utf-8", "replace").rstrip("{:= \r\n\t"))
+
+
+def _by_grammar(key: str, root: Any, data: bytes, starts: list[int], values: bool,
+                late: Callable[[], bool]) -> dict[int, _Found]:
+    """What the queries of the grammar *key* find under *root*, by the place of the name; with *values*
+    also the constants a module exports."""
+    found: dict[int, _Found] = {}
+    for which in ("definitions", "listed", *(["values"] if values else [])):
+        for node, declaration in uses._named(key, which, root, late):
+            around = declaration.parent and declaration.parent.parent
+            if which == "values" and (around is None or around.type != "export_statement"):
+                continue
+            name, kind = uses.last_name(node), declaration.type
+            at = (name or node).start_byte
+            if at >= len(data):
+                continue
+            macro = key in _NO_NESTING and name is not None and uses._is_macro(declaration, name, data)
+            if macro and kind != "function_definition":
+                continue
+            unnamed = (name is None or not name.is_named or bool(_UNSAID.match(kind))
+                       or macro and declaration.child_by_field_name("type") is None)
+            found.setdefault(at, _Found(
+                declaration.start_byte, declaration.end_byte, "value" if which == "values" else kind,
+                _declaration_text(declaration, at, data, starts),
+                "" if unnamed else data[at:name.end_byte].decode("utf-8", "replace")))
+    return found
+
+
+def _by_pattern(text: str, lang: str, root: Any, rows: set[int], starts: list[int], known: set[int],
+                late: Callable[[], bool]) -> dict[int, _Found]:
+    """What the regex scan finds outside of the lines *known*, where the parser does not know what
+    stands there: a line it could not read (*rows*), a macro, or in a file with errors text or a mere name."""
+    lines, found = text.splitlines(), {}
+    for e in _outline_regex(text, lang):
+        if late():
+            raise TimeoutError
+        if e.start in known:
+            continue
+        at = starts[e.start - 1] + len(lines[e.start - 1][:e.column].encode("utf-8", "replace"))
+        kind, word = uses._place(root, at, at + len(e.name.encode("utf-8", "replace")), rows)
+        if kind == uses.UNREAD or word == "macro" or root.has_error and (kind == uses.TEXT or word == "read"):
+            found[at] = _Found(starts[e.start - 1], starts[e.end], e.kind, e.text, e.name, True)
+    return found
+
+
+def _in_order(found: dict[int, _Found], key: str, starts: list[int], late: Callable[[], bool]) -> list[OutlineEntry]:
+    """*found* in file order, each entry with its lines and what it lies in."""
+    out: list[OutlineEntry] = []
+    around: list[tuple[int, bool, bool]] = [(starts[-1] + 1, False, True)]     # end, whether in a function, whether outer
+    for _at, f in sorted(found.items(), key=lambda one: (one[1].start, -one[1].end, one[0])):
+        if late():
+            raise TimeoutError
+        while around[-1][0] <= f.start:
+            around.pop()
+        _end, inner, outer = around[-1]
+        is_type = bool(_TYPE.search(f.kind))
+        if inner and key in _NO_NESTING:        # the function around it has an unmatched brace
+            if not is_type and not f.name:
+                continue
+            inner, outer = False, True
+        kind = "value" if f.kind == "value" else "class" if is_type else "function" if outer or inner else "method"
+        out.append(OutlineEntry(kind, f.text, bisect_right(starts, f.start), bisect_right(starts, max(f.start, f.end - 1)),
+                                len(around) - 1, f.name, outer, inner, f.by_pattern))
+        around.append((f.end, around[-1][1] or not is_type, around[-1][2] and bool(_HOLDER.search(f.kind))))
+    return out
+
+
+def _parsed_entries(text: str, suffix: str, lang: str, seconds: float, values: bool) -> Optional[list[OutlineEntry]]:
+    """The declarations the grammar of *suffix* finds in *text*, with what the regex scan finds where the parser
+    could not read, in file order; with *values* also the constants a module exports. None without a grammar whose
+    queries load. Raises TimeoutError after *seconds*."""
+    end = time.monotonic() + seconds
+
+    def late() -> bool:
+        return time.monotonic() > end
+
+    data = text.encode("utf-8", "replace")
+    key, root, rows = uses.read_code(data, suffix, late, seconds)
+    if root is None or grammars.query(key, "definitions") is None:
+        return None
+    starts = uses.line_starts(text)
+    found = _by_grammar(key, root, data, starts, values, late)
+    known = {bisect_right(starts, at) for at in found}
+    return _in_order(found | _by_pattern(text, lang, root, rows, starts, known, late), key, starts, late)
+
+
+def _outline_code(text: str, suffix: str, lang: str, seconds: float = _PARSE_S, values: bool = False) -> Outline:
+    """The outline of a file whose language is known, but for ``ast``."""
+    lines, why = text.count("\n") + 1, ""
+    if suffix in uses.GRAMMARS:
+        try:
+            entries = _parsed_entries(text, suffix, lang, seconds, values)
+            if entries is not None:
+                return Outline(entries, "parsed", lang, lines)
+            why = f"the {uses.GRAMMARS[suffix][0]} grammar cannot be used"
+        except TimeoutError:
+            why = "reading it took too long"
+    return Outline(_outline_regex(text, lang), "regex", lang, lines, why)
+
+
+# A name as every language allows it, without marks a model could take for an order.
+_PLAIN = re.compile(r"[$@#]?[^\W\d][\w$]{0,100}[!?]?")
+# Names that say nothing: each class has them.
+_EVERY = frozenset({"constructor", "initialize", "__init__", "__construct"})
+_NAMES_S = 1.0          # seconds the map gives one file
+_NAMES_CHARS = 1_000_000  # and of how much of it
+
+
+def names(text: str, suffix: str, most: int) -> list[str]:
+    """Up to *most* names for the project map: outer types, outer functions, what is exported, then members."""
+    text = text.removeprefix(chr(0xFEFF))[:_NAMES_CHARS]
+    entries = _outline_code(text, suffix, _EXT_LANG[suffix], _NAMES_S, values=True).entries
+    ranked = sorted((e for e in entries if not e.inner),
+                    key=lambda e: (not e.outer, e.kind == "value", not _TYPE.search(e.kind)))
+    said = dict.fromkeys(re.split(r"[.:]+", e.name)[-1] for e in ranked)
+    return [name for name in said if _PLAIN.fullmatch(name) and name not in _EVERY][:most]
 
 
 # ---------------------------------------------------------------------------
@@ -261,17 +413,15 @@ def outline_source(text: str, suffix: str) -> Outline:
     The result's method is "unsupported" (and entries empty) for a file type
     with no outline support, so a caller can tell that apart from a file that
     declares nothing."""
-    text = text.removeprefix(chr(0xFEFF))
-    lang = _lang_of(suffix)
-    lines = text.count("\n") + 1
+    text, suffix = text.removeprefix(chr(0xFEFF)), suffix.lower()
+    lang = _EXT_LANG.get(suffix, "unknown")
+    if lang == "unknown":
+        return Outline([], "unsupported", lang, text.count("\n") + 1)
     if lang == "python":
         entries = _outline_python_ast(text)
         if entries is not None:
-            return Outline(entries, "ast", lang, lines)
-        return Outline(_outline_regex(text, "python"), "regex", lang, lines)
-    if lang not in _PATTERNS:
-        return Outline([], "unsupported", lang, lines)
-    return Outline(_outline_regex(text, lang), "regex", lang, lines)
+            return Outline(entries, "ast", lang, text.count("\n") + 1)
+    return _outline_code(text, suffix, lang)
 
 
 def format_outline(outline: Outline, max_chars: int, from_line: int = 1) -> FormattedOutline:
@@ -287,7 +437,7 @@ def format_outline(outline: Outline, max_chars: int, from_line: int = 1) -> Form
     lines: list[str] = []
     next_from: int | None = None
     for e in rows:
-        line = f"{'  ' * e.depth}L{e.start}-{e.end}  {e.text}"
+        line = f"{'  ' * e.depth}L{e.start}-{e.end}  {e.text}" + ("  [by pattern]" if e.by_pattern else "")
         cost = len(line) + (1 if lines else 0)
         if lines and used + cost > max_chars:
             next_from = e.start

@@ -14,17 +14,33 @@ class Queries:
     """The queries of one grammar: *definitions* of functions, classes and the like,
     *values* (constants, fields, members of an enum), *calls*, and *owners*: what a
     definition belongs to where no definition around it says so. *also* names ways another
-    file may spell a name declared here (``uses.other_spellings``)."""
+    file may spell a name declared here (``uses.other_spellings``). *listed* is what only an
+    outline names besides the definitions."""
     definitions: str
     values: str
     calls: str
     owners: str = ""
     also: tuple[str, ...] = ()
+    listed: str = ""
 
 
 def _named(*nodes: str) -> str:
     """The query for *nodes* that hold their name in the field ``name``."""
     return "[" + "".join(f"({node} name:(_) @name)" for node in nodes) + "] @t\n"
+
+
+_FS_NAMES = "(value_declaration_left [(identifier_pattern)(typed_pattern)(repeat_pattern)(paren_pattern)] @name)"
+_FS = """
+(type_definition (_ (type_name type_name:(_) @name)) @t)
+(module_defn (identifier) @name) @t
+(exception_definition exception_name:(_) @name) @t
+(member_defn (member_signature (identifier) @name)) @t
+""" + _named("named_module", "namespace")
+_FS_VALUES = """
+(record_field . (identifier) @name) @t
+(union_type_case (identifier) @name) @t
+(enum_type_case (identifier) @name) @t
+"""
 
 
 _C_FUNCTION = "[(function_declarator)(_ (function_declarator))(_ (_ (function_declarator)))] @name"
@@ -96,6 +112,22 @@ QUERIES = {
 (event_field_declaration (variable_declaration (variable_declarator name:(_) @name))) @t
 (enum_member_declaration name:(_) @name) @t
 """, "(invocation_expression function:(_) @f) (object_creation_expression type:(_) @f)", also=("attribute",)),
+    "fsharp": Queries(_FS + "".join(
+        f"({node} (declaration_expression (function_or_value_defn {_FS_NAMES}) @t))\n"
+        for node in ("file", "named_module", "module_defn", "namespace")) + """
+(function_or_value_defn (function_declaration_left . "inline"? . (access_modifier)? .
+  [(identifier)(op_identifier)(active_pattern)] @name)) @t
+(member_defn (method_or_prop_defn name:(_) @name)) @t
+(member_defn (property_or_ident) @name) @t
+(member_defn (additional_constr_defn "new" @name)) @t
+""", _FS_VALUES, """
+(application_expression . (_) @f)
+(infix_expression (infix_op) @o . (_) @f (#any-of? @o "|>" "||>" "|||>" ">>" "<|"))
+(infix_expression . (_) @f . (infix_op) @o (#any-of? @o "<|" ">>"))
+(class_inherits_decl . (_) @f)
+(object_expression (_) @f)
+"""),
+    "fsharp_signature": Queries(_FS + f"(value_definition {_FS_NAMES}) @t", _FS_VALUES, ""),
     "go": Queries(_named(
         "function_declaration", "method_declaration", "type_spec", "type_alias", "method_elem"), """
 (source_file (const_declaration (const_spec name:(identifier) @name) @t))
@@ -168,7 +200,7 @@ QUERIES = {
 (struct_expression name:(_) @f)
 ((token_tree (identifier) @f . (token_tree) @a) (#match? @a "^\\("))
 (token_tree (identifier) @f . "::" . "<")
-""", "(impl_item type:(_) @name) @t"),
+""", "(impl_item type:(_) @name) @t", listed="(mod_item name:(_) @name !body) @t (impl_item type:(_) @name) @t"),
     "scala": Queries(_named(
         "class_definition", "object_definition", "trait_definition", "enum_definition", "type_definition",
         "function_definition", "function_declaration", "given_definition"), """

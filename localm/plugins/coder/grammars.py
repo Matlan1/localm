@@ -23,6 +23,7 @@ _PIECE = 65536
 # Grammar -> its package, and the function that returns it where that is not ``language``.
 _PACKAGES = {
     "c": ("tree_sitter_c",), "cpp": ("tree_sitter_cpp",), "csharp": ("tree_sitter_c_sharp",),
+    "fsharp": ("tree_sitter_fsharp",), "fsharp_signature": ("tree_sitter_fsharp", "language_signature"),
     "go": ("tree_sitter_go",), "java": ("tree_sitter_java",), "javascript": ("tree_sitter_javascript",),
     "kotlin": ("tree_sitter_kotlin",), "php": ("tree_sitter_php", "language_php"),
     "python": ("tree_sitter_python",), "ruby": ("tree_sitter_ruby",), "rust": ("tree_sitter_rust",),
@@ -55,7 +56,8 @@ _LOST = {
 
 def lost(key: str) -> str:
     """What stops working without the grammar *key*."""
-    return _LOST.get(key, f"{key} files get no syntax note after an edit")
+    return _LOST.get(key, f"{key} files get no syntax note after an edit, find_references "
+                     "searches them as text and their outline is made by pattern")
 
 
 def language(key: str) -> Any:

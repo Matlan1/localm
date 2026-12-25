@@ -20,7 +20,7 @@ JAVA = Language(
 _KOTLIN_FILES = (".kt", ".kts")
 KOTLIN = Language(
     name="kotlin", shown="Kotlin", endings=_KOTLIN_FILES, aliases=("kt",),
-    not_in={**left_out((".kts",), "text", "outline"),
+    not_in={**left_out((".kts",), "text"),
             **left_out(_KOTLIN_FILES, "reminded", *NO_TESTS)},
     grammar="kotlin", lexer=Lexer(nested_comments=True, triple=True),
     version_program=(("-version",), r"(?:kotlinc-jvm|Kotlin)\D*(\d+\.\d+(?:\.\d+)?)"),

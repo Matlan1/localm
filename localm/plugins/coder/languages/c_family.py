@@ -28,7 +28,7 @@ C = Language(
 _CPP_FILES = (".cpp", ".cc", ".cxx", ".hpp", ".hh", ".hxx")
 CPP = Language(
     name="cpp", shown="C++", endings=_CPP_FILES, aliases=("c++", "cxx", "cc"),
-    not_in={"text": (".cc", ".cxx", ".hpp", ".hh", ".hxx"), "outline": (".hxx",),
+    not_in={"text": (".cc", ".cxx", ".hpp", ".hh", ".hxx"),
             "reminded": (".cc", ".cxx", ".hh", ".hxx"), **left_out(_CPP_FILES, *NO_TESTS)},
     grammar="cpp", lexer=_LEXER,
     version_program=(("--version",), r"(?:g\+\+|clang|c\+\+|GCC)[^\n]*?(\d+\.\d+(?:\.\d+)?)"),
