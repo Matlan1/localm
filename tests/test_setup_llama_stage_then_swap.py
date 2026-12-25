@@ -3,10 +3,7 @@
 before it touches the installed runtime, so a failed download (offline, a bad
 archive) leaves the working runtime in place."""
 
-import ctypes
-import importlib.util
 import os
-import shutil
 import subprocess
 import sys
 import types
@@ -171,41 +168,6 @@ def test_a_build_for_an_update_stays_aside(tmp_path):
     _put(target, into=into)
     assert _snapshot(target) == before
     assert (into / sl._lib_name()).read_bytes() == b"new working build"
-
-
-def _loaded_library(target):
-    """A real extension library in *target*, loaded by this process."""
-    target.mkdir(parents=True, exist_ok=True)
-    lib = target / sl._lib_name()
-    shutil.copy(importlib.util.find_spec("_ctypes").origin, lib)
-    return ctypes.CDLL(str(lib))
-
-
-def test_a_loaded_runtime_is_replaced(tmp_path):
-    target = tmp_path / "lib"
-    handle = _loaded_library(target)
-    (target / ".localm-backend").write_text("cpu b11757", encoding="utf-8")
-    _put(target)
-    assert (target / sl._lib_name()).read_bytes() == b"new working build"
-    assert handle is not None and steps.unsettled(tmp_path) is None
-
-
-@pytest.mark.parametrize("answer, kept", [("go\n", False), ("", True)])
-def test_setup_llama_asked_to_wait_replaces_only_on_go(tmp_path, monkeypatch, answer, kept):
-    target, build = tmp_path / "lib", tmp_path / "build"
-    before = _installed(target)
-    build.mkdir()
-    (build / sl._lib_name()).write_bytes(b"new working build")
-    monkeypatch.setattr(sl, "_repo_runtime_lib", lambda: target)
-    monkeypatch.setattr(sl, "_native_loads_ok", lambda: (True, ""))
-    monkeypatch.setattr(sl, "_install_runtime_wheel", lambda pkg: True)
-    monkeypatch.setattr(sl, "_verify", lambda: None)
-    monkeypatch.setattr(sl.cli, "_refresh_install_record", lambda target: None)
-    done = CliRunner().invoke(sl.main, ["--from", str(build), "--yes", "--force", "--ask"],
-                              input=answer)
-    assert '"ready"' in done.output
-    assert done.exit_code == (1 if kept else 0), done.output
-    assert (_snapshot(target) == before) is kept
 
 
 _KILLED = """

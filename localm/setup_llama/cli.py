@@ -317,6 +317,9 @@ def main(from_dir: Optional[str], backend: str, url: Optional[str],
                 if into is None:
                     if ask:
                         _wait_for_go()
+                    else:
+                        from localm.inference.runtime_exchange import finish_replies
+                        finish_replies(_say_waiting)
                     _put_in_place(target, staged)
             if into is None:
                 if installed_now:
@@ -377,6 +380,13 @@ def _wait_for_go() -> None:
     if sys.stdin.readline().strip() != "go":
         console.print("[yellow]Stopped before the installed runtime was touched.[/yellow]")
         sys.exit(1)
+
+
+def _say_waiting(models: list, until: float) -> None:
+    import time
+    console.print(f"The new build is ready. Waiting for the running reply of "
+                  f"{escape(', '.join(models))}, until "
+                  f"{time.strftime('%H:%M', time.localtime(until))} at the latest.")
 
 
 def _put_in_place(target: Path, staged: Path) -> None:

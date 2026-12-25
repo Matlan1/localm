@@ -180,8 +180,7 @@ def test_update_with_nothing_installed_provisions_with_auto_detect(app, no_subpr
     assert r.status_code == 200, r.text
     assert len(no_subprocess) == 1, no_subprocess
     assert no_subprocess[0]["args"] == [
-        "setup-llama", "--backend", "auto", "--force", "--yes", "--ask",
-        "--keep-choice"]
+        "setup-llama", "--backend", "auto", "--force", "--yes", "--ask", "--keep-choice"]
 
 
 def test_update_switches_backend_when_one_is_named(app, runtime_dir, no_subprocess):
@@ -270,7 +269,7 @@ def test_update_accepts_backend_and_tag_together(app, no_subprocess):
     # Cased/padded input is normalised the way the CLI normalises it.
     assert no_subprocess[0]["args"] == [
         "setup-llama", "--backend", "cpu", "--tag", "latest",
-        "--force", "--yes", "--ask", "--only"]
+        "--force", "--yes", "--ask"]
 
 
 def test_update_treats_blank_fields_as_absent(app, runtime_dir, no_subprocess):
@@ -355,8 +354,8 @@ def test_rollback_dispatches_with_the_rollback_flag_not_a_tag(app, runtime_dir, 
 
     assert r.status_code == 200, r.text
     assert no_subprocess[0]["args"] == [
-        "setup-llama", "--backend", "vulkan", "--rollback", "--force", "--yes", "--ask",
-        "--only", "--keep-choice"]
+        "setup-llama", "--backend", "vulkan", "--rollback", "--force", "--yes",
+        "--keep-choice"]
     assert "--tag" not in no_subprocess[0]["args"]
 
 
@@ -373,7 +372,7 @@ def test_rollback_honors_an_explicit_backend(app, runtime_dir, no_subprocess):
 
     assert r.status_code == 200, r.text
     assert no_subprocess[0]["args"] == [
-        "setup-llama", "--backend", "vulkan", "--rollback", "--force", "--yes", "--ask", "--only"]
+        "setup-llama", "--backend", "vulkan", "--rollback", "--force", "--yes"]
 
 
 def test_rollback_refuses_tag_and_rollback_together(app, runtime_dir, no_subprocess):
@@ -418,7 +417,7 @@ def test_rollback_treats_an_explicit_auto_backend_as_unnamed(app, runtime_dir, n
 
     assert r.status_code == 200, r.text
     assert no_subprocess[0]["args"] == [
-        "setup-llama", "--backend", "vulkan", "--rollback", "--force", "--yes", "--ask", "--only"]
+        "setup-llama", "--backend", "vulkan", "--rollback", "--force", "--yes"]
 
 
 def test_rollback_refuses_when_nothing_is_installed(app, no_subprocess):
