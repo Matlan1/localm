@@ -944,7 +944,7 @@ function showKeepFixing(s, ev) {
   s.feedEl.querySelector(".feed-final button")?.remove();
   const line = [...s.feedEl.querySelectorAll(".feed-final")].pop();
   if (!ev.id || !line) return;
-  const btn = el("button", "btn-secondary", t("coder.final.keepFixing"));
+  const btn = el("button", "btn-secondary", t(ev.tests ? "coder.final.runTests" : "coder.final.keepFixing"));
   _appendTo(s, line, btn);
   btn.onclick = async () => {
     btn.disabled = true;
@@ -1577,7 +1577,7 @@ export function handleCoderEvent(s, ev) {
       s.shownInfo = new Set();
       s.steps = null;
       const stick = feedFollows(s);
-      addMessageRow(s.feedEl, "user", ev.keep_fixing ? t("coder.final.keepFixing") : ev.text,
+      addMessageRow(s.feedEl, "user", ev.keep_fixing ? t(ev.run_tests ? "coder.final.runTests" : "coder.final.keepFixing") : ev.text,
         ev.queued ? { cls: "web-note", label: t("coder.task.queuedLabel") } : {});
       if (stick) s.feedEl.scrollTop = s.feedEl.scrollHeight;
       break;
@@ -1624,7 +1624,7 @@ export function handleCoderEvent(s, ev) {
       flushAssistantBlock(s);
       s.steps = null;
       if (ev.role === "assistant") addMessageRow(s.feedEl, "assistant", ev.text || "", { label: t("coder.step.speaker") });
-      else addMessageRow(s.feedEl, "user", ev.keep_fixing ? t("coder.final.keepFixing") : ev.text || "");
+      else addMessageRow(s.feedEl, "user", ev.keep_fixing ? t(ev.run_tests ? "coder.final.runTests" : "coder.final.keepFixing") : ev.text || "");
       break;
     }
     case "asked": {
@@ -1698,7 +1698,7 @@ export function handleCoderEvent(s, ev) {
     case "keep_fixing": {
       showKeepFixing(s, ev);
       if (!ev.started) break;
-      handleCoderEvent(s, { type: "user", text: t("coder.final.keepFixing") });
+      handleCoderEvent(s, { type: "user", keep_fixing: true, run_tests: ev.tests });
       s.busy = true;
       if (s.info.id === coder.activeId) setCoderState("working");
       renderSessionSelect();

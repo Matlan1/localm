@@ -708,6 +708,7 @@
   "coder.final.left": "il manque ces modifications : {places}",
   "coder.final.noJob": "aucune tâche planifiée n'a été créée",
   "coder.final.keepFixing": "Continuer à corriger",
+  "coder.final.runTests": "Lancer les tests",
   "coder.final.more": "{names} et {count} de plus",
   "coder.final.old": "déjà avant cette tâche",
   "coder.final.stale": "pas relancé depuis la dernière modification",

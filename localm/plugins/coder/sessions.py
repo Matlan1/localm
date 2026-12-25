@@ -888,17 +888,24 @@ class CoderSession:
         return "started"
 
     def keep_fixing(self, offer: str) -> bool:
-        """Go on with the task of the last run until its tests pass. *offer* is the id of
+        """Go on with the task of the last run until its tests pass, or run the tests its
+        request left out (:meth:`_offers`). *offer* is the id of
         the newest ``keep_fixing`` event; it starts one run. False, and nothing starts,
         when it is not open any more."""
         with self._lock:
-            if self.closed or self.busy or not offer or offer != self._fix_id or not self.agent.may_keep_fixing():
+            kind = self._offers()
+            if self.closed or self.busy or not offer or offer != self._fix_id or not kind:
                 return False
             self.busy, self._fix_id = True, None
         self._fix_open = False
-        self._push({"type": "keep_fixing", "id": None, "started": True})
-        self._start(self.agent.keep_fixing)
+        self._push({"type": "keep_fixing", "id": None, "started": True, "tests": kind == "tests"})
+        self._start(self.agent.run_tests_now if kind == "tests" else self.agent.keep_fixing)
         return True
+
+    def _offers(self) -> str:
+        """What the end of the last run can be gone on with: "fix" its failing tests, run the
+        "tests" its request left out, or "" for nothing."""
+        return "fix" if self.agent.may_keep_fixing() else "tests" if self.agent.may_run_tests() else ""
 
     def _drop_offer(self) -> None:
         """Take back the offer to keep fixing the tests of the last run."""
@@ -909,11 +916,11 @@ class CoderSession:
         """Tell every page whether the newest end can be gone on with: an event
         ``keep_fixing`` with the id ``keep_fixing()`` takes, or None once it is gone."""
         with self._lock:
-            may = self._fix_open and not self.busy and not self.closed and self.agent.may_keep_fixing()
-            if may == bool(self._fix_id):
+            kind = self._offers() if self._fix_open and not self.busy and not self.closed else ""
+            if bool(kind) == bool(self._fix_id):
                 return
-            self._fix_id = uuid.uuid4().hex if may else None
-            self._push({"type": "keep_fixing", "id": self._fix_id})
+            self._fix_id = uuid.uuid4().hex if kind else None
+            self._push({"type": "keep_fixing", "id": self._fix_id, "tests": kind == "tests"})
 
     def _start(self, work) -> None:
         """Run *work*, which returns the agent's answer, on a thread of its own. The caller

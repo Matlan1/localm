@@ -708,6 +708,7 @@
   "coder.final.left": "faltan estos cambios: {places}",
   "coder.final.noJob": "no se creó ninguna tarea programada",
   "coder.final.keepFixing": "Seguir corrigiendo",
+  "coder.final.runTests": "Ejecutar las pruebas",
   "coder.final.more": "{names} y {count} más",
   "coder.final.old": "ya antes de esta tarea",
   "coder.final.stale": "sin repetir desde el último cambio",

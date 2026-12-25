@@ -848,6 +848,7 @@ export const I18N_EN = {
   "coder.final.left": "edits never made: {places}",
   "coder.final.noJob": "no scheduled job was set up",
   "coder.final.keepFixing": "Keep fixing",
+  "coder.final.runTests": "Run the tests",
   "coder.final.more": "{names} and {count} more",
   "coder.final.old": "already before this task",
   "coder.final.stale": "not run again since the last change",

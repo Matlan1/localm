@@ -42,6 +42,7 @@ from ..hooks import Objections
 from ..session_tests import is_code
 from ..left_open import Place, Source, in_short, open_places, question
 from ..run_end import FINISHED, Facts, RunEnd, Said, broken_answer, changed_after_failing, decide, no_run_order, order_after, reason
+from ..run_end import Order
 from ..run_end import NOT_FINISHED, TESTS_FAIL, named_order
 from .constants import (
     _ACTION_VERBS, _IMPERATIVE_LEADS, _IMPERATIVE_ONLY_VERBS, _MAX_NOCALL_ESCALATIONS, _MAX_TOOL_REPAIRS,
@@ -909,6 +910,8 @@ def response_similarity(a: str, b: str) -> float:
 
 
 class _LoopMixin:
+
+    _only_tests: bool = False      # see run_tests_now
     # True when the reply just read may end inside a call's value: the token
     # limit cut it, or the runaway guard stopped it.
     _reply_cut: bool = False
@@ -1190,6 +1193,29 @@ class _LoopMixin:
             self._run_end, self._broke_off = last
             raise
 
+    def may_run_tests(self) -> bool:
+        """Whether the last run finished, changed code and ran no test because its request said
+        so, so that :meth:`run_tests_now` can make up for it."""
+        end, tests = self._run_end, self._session_tests
+        return bool(end is not None and self.parent is None and end.end == FINISHED
+                    and getattr(end.facts.not_tested, "group", "") == "order"
+                    and tests.start is not None and any(map(is_code, tests.changed()))
+                    and self._predone_checks_apply() and not self.run_nothing)
+
+    def run_tests_now(self, *, interactive: bool = False) -> str:
+        """Run the tests the last run left out because its request said so, without a turn of
+        the model. The person asked for it, so that order holds no more. A run that raises
+        leaves the order and the end of the last one as they were."""
+        order, last = self._no_run_order, (self._run_end, self._broke_off)
+        self._no_run_order, self._only_tests = Order(), True
+        try:
+            return self._with_kept_report(self._loop(interactive=interactive, again=True))
+        except Exception:
+            self._no_run_order, (self._run_end, self._broke_off) = order, last
+            raise
+        finally:
+            self._only_tests = False
+
     def _go_on_from_last_run(self, st, again: bool) -> None:
         """Keep *st*, what the running task has done so far; with *again* it starts with
         what the last run did."""
@@ -1199,10 +1225,16 @@ class _LoopMixin:
 
     def _start_fixing(self, interactive: bool, st, again: bool = True) -> Optional[str]:
         """The first step of :meth:`keep_fixing`, none without *again*: the failing tests
-        run again and the model is told what fails. Returns the answer of a run that ends
+        run again and the model is told what fails. For :meth:`run_tests_now` the only one. Returns the answer of a run that ends
         here (stopped, or nothing fails any more), else None."""
         if not again:
             return None
+        if self._only_tests:
+            st.verify_checked_at = -1
+            told = self._run_verify_gate("", interactive, st)
+            if told is None and not self._user_stopped:
+                told = self._run_session_tests_gate("", interactive, st)
+            return told[1] if told and told[0] else self._finish_answer("", interactive, st)[1]
         from ..failure_report import failing_ids
         from ..session_tests import SessionRun, cut_short, keep_fixing_request, tests_feedback, unfinished_feedback
         tests, told = self._session_tests, None
@@ -2691,7 +2723,10 @@ class _LoopMixin:
         limit (``_task_turn_cap``), and always when it has none.
 
         Counts from ``_task_start_turns``, the session turn count when the task
-        started, so turns earlier tasks in the session used do not count."""
+        started, so turns earlier tasks in the session used do not count. Never in
+        :meth:`run_tests_now`, which gives the model none."""
+        if self._only_tests:
+            return False
         cap = self._task_turn_cap
         return cap is None or self._turns - self._task_start_turns < cap
 
