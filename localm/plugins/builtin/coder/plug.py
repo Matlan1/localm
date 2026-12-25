@@ -1278,8 +1278,9 @@ async def session_events(session_id: str, request: Request, replay: bool = False
     event history (so a reloaded page rebuilds its feed), then goes live.
     ``?after=N`` carries on after the event with that ``seq``; when that is not
     possible a ``reset`` event and the whole history come instead. Every open
-    stream receives every event (``CoderSession.follow``). The stream ends when
-    its reader falls so far behind that events were lost."""
+    stream receives every event (``CoderSession.follow``). A reader so slow that
+    events were lost gets the later ones, or, with ``replay`` or ``after``, the
+    end of the stream."""
     session = request.state.coder_session
     loop = asyncio.get_running_loop()
 
@@ -1302,8 +1303,8 @@ async def session_events(session_id: str, request: Request, replay: bool = False
                     yield ": keepalive\n\n"
                     continue
                 woken.clear()
-                waiting = session.take(events)
-                if waiting is None:
+                waiting, lost = session.take(events)
+                if lost and (replay or after is not None):
                     return
                 for number, event in waiting:
                     yield _frame(number, event)

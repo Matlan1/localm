@@ -710,12 +710,13 @@ class CoderSession:
             self._join(q, [e for _, e in first])
         return first, q
 
-    def take(self, q: EventQueue) -> Optional[list[tuple[int, dict]]]:
+    def take(self, q: EventQueue) -> tuple[list[tuple[int, dict]], bool]:
         """The events waiting on *q*, a queue of :meth:`follow`, with their
-        numbers. None once some were lost because its reader was too slow: end
-        that stream, its reader carries on after the last number it got."""
+        numbers, and whether older ones were lost since the last call because
+        the reader was too slow."""
         with self._events_lock:
-            return None if q.lost else q.drain()
+            lost, q.lost = q.lost, False
+            return q.drain(), lost
 
     def unsubscribe(self, q: queue.Queue) -> None:
         """Stop putting events on *q*. Unknown queues are ignored."""

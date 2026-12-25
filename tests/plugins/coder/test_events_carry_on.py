@@ -67,9 +67,9 @@ def test_events_of_an_open_stream_keep_their_numbers(session):
     _, q = session.follow(_nothing, after=session._number)
     before = session._number
     _say(session, "one ", "two ")
-    got = session.take(q)
-    assert [(n - before, e["text"]) for n, e in got] == [(1, "one "), (2, "two ")]
-    assert session.take(q) == []
+    got, lost = session.take(q)
+    assert ([(n - before, e["text"]) for n, e in got], lost) == ([(1, "one "), (2, "two ")], False)
+    assert session.take(q) == ([], False)
     assert "seq" not in json.dumps(session.history)
 
 
@@ -110,14 +110,26 @@ def test_a_question_changed_with_its_answer_starts_the_page_anew(session):
     assert "Rex" not in json.dumps(first)
 
 
-def test_a_reader_that_was_too_slow_is_told_and_gets_the_rest(session, monkeypatch):
+@pytest.mark.parametrize("how", [{"after": 0}, {"replay": True}, {}])
+def test_a_reader_so_slow_that_events_were_lost(session, monkeypatch, how):
     monkeypatch.setattr(sessions_mod, "_QUEUE_MAX", 3)
-    start = session._number
-    _, q = session.follow(_nothing, after=start)
-    _say(session, *"abcde")
-    assert session.take(q) is None
-    first, _ = session.follow(_nothing, after=start)
-    assert _texts(first) == "abcde"
+
+    async def run():
+        stream = await _open(session, **how)
+        while True:
+            frame = asyncio.ensure_future(_next(stream))
+            await asyncio.sleep(0.05)
+            if not frame.done():
+                _say(session, *"abcde")
+            got = await frame
+            if got.get("type") == "token":
+                return got["text"]
+
+    if how:
+        with pytest.raises(StopAsyncIteration):
+            asyncio.run(run())
+    else:
+        assert asyncio.run(run()) == "c"
 
 
 def test_a_stream_whose_loop_is_gone_does_not_stop_the_others(session):
@@ -126,7 +138,7 @@ def test_a_stream_whose_loop_is_gone_does_not_stop_the_others(session):
     session.follow(gone, after=session._number)
     _, alive = session.follow(_nothing, after=session._number)
     _say(session, "still here")
-    assert [e["text"] for _, e in session.take(alive)] == ["still here"]
+    assert [e["text"] for _, e in session.take(alive)[0]] == ["still here"]
     assert session._subscribers == [alive]
 
 

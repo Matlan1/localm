@@ -1826,6 +1826,8 @@ function _resetSessionView(s) {
   s.runs = [];
   s.follows = true;
   s.eventLog = [];
+  s.shownInfo = new Set();
+  s.lastAssistantText = "";
   s.confirmCards.clear();
   s.jobPortCards?.clear();
   s.scheduleCards?.clear();
@@ -1854,15 +1856,20 @@ export function rebalanceStreams() {
   }
 }
 
-// A browser keeps a page that was left, with its open connections, for the Back
-// button. Its streams close, and carry on when it is shown again.
+// The streams of a page that is left close, and carry on when the Back button
+// shows it again.
 window.addEventListener("pagehide", () => {
   for (const s of coder.sessions.values()) {
     _closeStream(s);
     stopInlineBrowserStream(s);
   }
 });
-window.addEventListener("pageshow", (e) => { if (e.persisted) rebalanceStreams(); });
+window.addEventListener("pageshow", (e) => {
+  if (!e.persisted) return;
+  rebalanceStreams();
+  const s = activeSession();
+  if (s) startInlineBrowserStream(s);
+});
 
 /** What `start` answers: the request that starts a job, which ends with the job's run.
  *  Until then it takes the place of one session's stream. */

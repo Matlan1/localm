@@ -61,11 +61,11 @@ test("after a lost connection the feed carries on, nothing missing and nothing t
 
 test("reset draws the feed anew", async () => {
   const { conns, s, lines } = await open(false);
-  conns[0].send(text(1, "one Rex"));
+  conns[0].send(text(1, "one Rex"), text(2, "two"));
   await wait(20);
   conns[0].send({ type: "reset" }, text(0, "one -"), text(0, "two"), { type: "replay_done", seq: 9 });
   await wait(20);
-  assert.deepEqual(lines(), ["one -", "two"]);
+  assert.deepEqual(lines(), ["one -", "two"], "a line that did not change is shown again");
   assert.equal(s.replaying, false);
   conns[0].end();
   await wait(20);
@@ -93,10 +93,14 @@ test("a page that is left closes its streams and carries on when it comes back",
   await wait(20);
   assert.equal(conns[0].open, false);
   assert.equal(conns.length, 1);
+  const shown = [];
+  const s = window.eval("coder").sessions.get("a");
+  s.inlineBrowser = { get abort() { shown.push("picture"); return {}; } };
   const back = new window.Event("pageshow");
   back.persisted = true;
   window.dispatchEvent(back);
   await wait(20);
   assert.equal(conns.length, 2);
   assert.equal(conns[1].how, "after=4");
+  assert.ok(shown.length, "the picture of the coder's browser is asked for again");
 });
