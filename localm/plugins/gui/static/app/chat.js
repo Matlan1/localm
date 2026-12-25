@@ -3935,10 +3935,15 @@ function memoryOutcomeText(saved) {
 export function buildMemorySavedNote(saved) {
   const note = el("span", "mem-saved", memorySavedText(saved));
   note.setAttribute("role", "status");
-  if (saved.ask) {
+  // A key that may not use the memory gets the line without the button.
+  if (saved.ask && (!pluginState.length || pluginState.some((p) => p.name === "memory" && p.active))) {
     const save = el("button", "", t("chat.memory.saveAnyway"));
     const conv = currentConv();
-    save.onclick = () => { save.disabled = true; saveAsked(conv, saved.ask).finally(() => { save.disabled = false; }); };
+    save.onclick = async () => {
+      save.disabled = true;
+      const told = await saveAsked(conv, saved.ask);
+      if (told) note.replaceWith(buildMemorySavedNote(told)); else save.disabled = false;
+    };
     note.append(" ", save);
   }
   return note;

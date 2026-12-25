@@ -434,7 +434,7 @@ async function startDownload() {
 /** Finds a download that another window or an earlier load of the page started. */
 async function findDownload() {
   if (download && download.state !== "running") { download = null; redraw(); }
-  if (download || !memory.canDownloadEmbedder) return;
+  if (download || !memory.writable) return;
   try {
     const r = await fetch("/api/activity", { headers: authHeaders() });
     const data = r.ok ? await r.json() : {};

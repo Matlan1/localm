@@ -129,8 +129,9 @@ test("a command that cannot be carried out now goes back into the message box", 
   assert.equal(box.value, "/imagine a red house");
 });
 
-test("a remember request that was not understood gets a line and a button that saves the message", async () => {
-  const sent = [], long = "the wifi password " + "x".repeat(300);
+/** A chat whose message "Remember ..." LocaLM did not understand, answered once; *sent* is what the button sent. */
+async function notUnderstood({ content, messages, stop = false, plugins = null }) {
+  const sent = [], long = "the wifi password is " + "x".repeat(300);
   const { window } = loadAppWithPages({ fetchImpl: async (url, opts = {}) => {
     const chat = String(url).includes("/v1/chat/completions"), ask = String(url) === "/api/memory/from-message";
     if (ask) sent.push(JSON.parse(opts.body).text);
@@ -140,22 +141,49 @@ test("a remember request that was not understood gets a line and a button that s
   } });
   window.maybeCompactConversation = async () => {};
   window.readSSE = async (_r, onData) => {
-    onData(JSON.stringify({ choices: [{ delta: { content: "ok" }, finish_reason: "stop" }] }));
+    onData(JSON.stringify({ choices: [{ delta: { content: "ok" }, finish_reason: stop ? null : "stop" }] }));
+    if (stop) { runScript(window, "chat.abort.abort();"); throw Object.assign(new Error("stopped"), { name: "AbortError" }); }
     onData("[DONE]");
   };
   window.document.getElementById("p-web").checked = false;
-  const conv = window.__testConv = { id: "c1", title: "t", messages: [{ role: "user", content: "Remember " + long }] };
+  const conv = window.__testConv = { id: "c1", title: "t", messages: messages || [{ role: "user", content: content || "Remember " + long }] };
+  if (plugins) runScript(window, `pluginState = ${JSON.stringify(plugins)};`);
   runScript(window, "chat.conversations = [window.__testConv]; chat.activeId = window.__testConv.id;");
   await window.runCompletion(conv);
-  const line = () => window.document.querySelector(".mem-saved");
+  return { window, conv, sent, long, line: () => window.document.querySelector(".mem-saved") };
+}
+
+test("a remember request that was not understood gets a line and a button that saves the message", async () => {
+  const { window, conv, sent, long, line } = await notUnderstood({});
   assert.equal(line().firstChild.textContent, "Nothing was saved to memory.");
   assert.equal(window.document.getElementById("toast").classList.contains("error"), false);
+  const row = line().closest(".msg-row") || line().parentElement;
   line().querySelector("button").click();
   await flush();
   assert.deepEqual(sent, ["Remember " + long]);
-  assert.match(line().textContent, /^Saved to memory: the wifi password x+\.\.\.$/);
+  assert.match(line().textContent, /^Saved to memory: the wifi password is x+\.\.\.$/);
   assert.equal(line().querySelector("button"), null);
+  assert.ok(row.isConnected && row.contains(line()), "the chat was drawn anew");
   assert.equal(conv.messages.at(-1).memory.saved.ask, undefined);
+});
+
+test("a stopped reply has the button, too", async () => {
+  const { line, conv } = await notUnderstood({ stop: true });
+  assert.equal(conv.messages.at(-1).stopped, true);
+  assert.ok(line().querySelector("button"));
+});
+
+test("the button sends only what the person typed, not the note about a refused picture", async () => {
+  const { sent, line } = await notUnderstood({ messages: [{ role: "user", content: [{ type: "text", text: "remember the door is red" },
+    { type: "image_url", image_url: { url: "data:image/png;base64,AA==" }, notSent: true }] }] });
+  line().querySelector("button").click();
+  await flush();
+  assert.deepEqual(sent, ["remember the door is red"]);
+});
+
+test("a key that may not use the memory gets the line without the button", async () => {
+  const { line } = await notUnderstood({ plugins: [{ name: "chat", active: true }] });
+  assert.equal(line().textContent, "Nothing was saved to memory.");
 });
 
 test("a request with nothing behind it gets the line without a button", async () => {

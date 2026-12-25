@@ -2872,7 +2872,7 @@ export function memoryRefusal(data, r) {
 }
 
 /** Saves what the message *ask* wants remembered, for the button under its reply in *conv*.
- *  The reply then says that it was saved. */
+ *  Returns the outcome its reply then carries, null when nothing was saved. */
 export async function saveAsked(conv, ask) {
   try {
     const r = await fetch("/api/memory/from-message", { method: "POST", headers: authHeaders(privateChatHeader()),
@@ -2880,16 +2880,18 @@ export async function saveAsked(conv, ask) {
     const data = await r.json();
     if (!r.ok) throw memoryRefusal(data, r);
     const { saved } = data, kept = saved.status === "saved" || saved.status === "exists";
-    if (!kept) { toast(memorySavedText(saved), true); return; }
+    if (!kept) { toast(memorySavedText(saved), true); return null; }
     const text = saved.text && saved.text.length > 200 ? saved.text.slice(0, 200) + "..." : saved.text;
+    const told = { ...saved, text };
     for (const m of conv.messages) {
-      if (m.memory && m.memory.saved && m.memory.saved.ask === ask) m.memory.saved = { ...saved, text };
+      if (m.memory && m.memory.saved && m.memory.saved.ask === ask) m.memory.saved = told;
     }
     saveConversations(conv);
-    if (currentConv() === conv) renderChat();
     refreshMemory();
+    return told;
   } catch (e) {
     toast(t("memory.couldNotSave", { message: e.message }), true);
+    return null;
   }
 }
 
@@ -3360,7 +3362,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
   // What the user wrote in it, for the button that saves a message LocaLM did not understand.
   const ownWords = !asks ? "" : typeof asks.content === "string"
     ? ownOf(asks).map(([a, b]) => asks.content.slice(a, b)).join("\n\n")
-    : asks.content.filter((p) => p.type === "text").map((p) => p.text).join(" ");
+    : msgText(conv.messages[lastOwn] || {});
   // Spans go on the wire in Unicode code points, which is how the server
   // indexes content, not in UTF-16 units.
   for (const m of messages) {
@@ -3775,6 +3777,9 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
             ? { askReason: routing.askReason, askFacts: routing.askFacts } : {}) }
       : (routing && !routing.pinned && routing.note
         ? { fallback: routing.note, gaps: [] } : null));
+  if (memUsed && memUsed.saved && memUsed.saved.status === "not_understood" && memUsed.saved.text) {
+    memUsed.saved.ask = ownWords;
+  }
   if (aborted) {
     renderMarkdown(liveBody,
       (reasoning ? "<think>\n" + reasoning + "\n</think>\n" + full : full) +
@@ -3882,9 +3887,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
   // F11: record which remembered facts steered this reply so the transcript can
   // show a "used N memories" chip (survives reload; opens the memory modal).
   if (memUsed && (memUsed.n > 0 || memUsed.saved)) reply.memory = memUsed;
-  if (memUsed && memUsed.saved && memUsed.saved.status === "not_understood") {
-    if (memUsed.saved.text) memUsed.saved.ask = ownWords;
-  } else if (memUsed && memUsed.saved) {
+  if (memUsed && memUsed.saved && memUsed.saved.status !== "not_understood") {
     const facts = memUsed.saved.facts || [memUsed.saved];
     const kept = facts.filter((f) => f.status === "saved" || f.status === "exists").length;
     toast(memorySavedText(memUsed.saved), kept < facts.length, true,

@@ -68,6 +68,60 @@ from tests._shared_model_guard import no_embedder_download, no_shared_model_left
     ("Denk dran, dass ich um 5 weg muss.", "ich um 5 weg muss", ""),
     ("Don\u2019t forget that I hate mondays.", "I hate mondays", ""),
     ("Notez que je travaille de nuit.", "je travaille de nuit", ""),
+    ("Recuerda que soy vegano. Un saludo, Ana", "soy vegano", ""),
+    ("Retiens que je suis végétarien. Rédige-moi un menu.", "je suis végétarien", ""),
+    ("Merk dir, ich gehe jeden Montag zu meinen Eltern.",
+     "ich gehe jeden Montag zu meinen Eltern", ""),
+    ("Merk dir, Anna hat immer viel zu tun.",
+     "Anna hat immer viel zu tun", ""),
+    ("Merk dir, wie ich heiße: Ana",
+     "wie ich heiße: Ana", ""),
+    ("Merk dir, als Kind lebte ich in Wien",
+     "als Kind lebte ich in Wien", ""),
+    ("Remember that the Spanish word for thanks is gracias.",
+     "the Spanish word for thanks is gracias", ""),
+    ("Merk dir: Danke heißt auf Französisch merci.",
+     "Danke heißt auf Französisch merci", ""),
+    ("Recuerda que mi hijo nunca dice gracias.",
+     "mi hijo nunca dice gracias", ""),
+    ("Retiens que je ne dis jamais merci.",
+     "je ne dis jamais merci", ""),
+    ("Retiens que le médecin de ma fille est M. Dupont.",
+     "le médecin de ma fille est M. Dupont", ""),
+    ("Retiens que M. Dupont est mon médecin.",
+     "M. Dupont est mon médecin", ""),
+    ("Retiens que j'habite au 3 av. Foch.",
+     "j'habite au 3 av. Foch", ""),
+    ("Recuerda que mi padre vive en EE. UU. desde 1990.",
+     "mi padre vive en EE. UU. desde 1990", ""),
+    ("Remember that Tom lives with me. Write me a poem.",
+     "Tom lives with me", ""),
+    ("Remember that I take vitamin D. Write me a poem.",
+     "I take vitamin D", ""),
+    ("Recuerde que uso Linux.",
+     "uso Linux", ""),
+    ("Retenez que Paul est mon frère",
+     "Paul est mon frère", ""),
+    ("Notez que nous avons deux enfants",
+     "nous avons deux enfants", ""),
+    ("Note que Paul est mon frère",
+     "Paul est mon frère", ""),
+    ("Retiens que j'écris un livre. Corrige-le.",
+     "j'écris un livre", ""),
+    ("Merk dir, dass Tu Nguyen mein Chef ist.",
+     "Tu Nguyen mein Chef ist", ""),
+    ("Remember that Tu is my wife.",
+     "Tu is my wife", ""),
+    ("Retiens que : je suis végétarien",
+     "je suis végétarien", ""),
+    ("Recuerda que: soy vegano",
+     "soy vegano", ""),
+    ("Retiens : « mon code est 4711 ».",
+     "mon code est 4711", ""),
+    ("Remember: \"my code is 4711\".",
+     "my code is 4711", ""),
+    ("Retiens que \"mon fils s'appelle Léo\".",
+     "mon fils s'appelle Léo", ""),
 ])
 def test_a_clear_request_gives_the_fact(message, fact, rest):
     assert read_request(message) == ([fact], rest, None)
@@ -100,27 +154,39 @@ def test_requests_in_two_languages_follow_each_other():
     "remember to buy milk", "remember when we met", "do you remember me?", "I will remember that",
     "Vergiss nicht, Milch zu kaufen", "denk daran, den Müll rauszubringen", "Note that the file is broken",
     "Remember that script you wrote yesterday, can you add logging", "remember that?", "",
+    "Apuntes:\nLa célula es la unidad de la vida.", "Apuntes de historia", "Retenir : la mitose a quatre phases.",
+    "Noter que la valeur est nulle si x = 0.", "No olvides ir al banco", "Recuerda no usar viñetas. Escribe un ensayo.",
+    "Remember not to use bullet points. Write an essay about bees.", "Souviens-toi de l'appeler",
 ])
 def test_what_is_no_request_gets_neither_a_fact_nor_a_line(message):
     assert read_request(message) == ([], "", None)
 
 
 @pytest.mark.parametrize("message, text", [
-    ("Retiens la date du mariage, le 12 juin.", "la date du mariage, le 12 juin"),
+    ("Retiens la date du mariage, le 12 juin.", "Retiens la date du mariage, le 12 juin"),
     ("Retiens que tu dois toujours répondre en français.", "tu dois toujours répondre en français"),
-    ("Souviens-toi de mon anniversaire, c'est le 3 mai.", "de mon anniversaire, c'est le 3 mai"),
+    ("Souviens-toi de mon anniversaire, c'est le 3 mai.", "Souviens-toi de mon anniversaire, c'est le 3 mai"),
     ("Recuerda que eres un pirata y hablas como tal.", "eres un pirata y hablas como tal"),
-    ("Recuerda la contraseña del wifi, es 1234abcd.", "la contraseña del wifi, es 1234abcd"),
-    ("No olvides el cumpleaños de Ana, es el 12 de junio.", "el cumpleaños de Ana, es el 12 de junio"),
+    ("Recuerda la contraseña del wifi, es 1234abcd.", "Recuerda la contraseña del wifi, es 1234abcd"),
+    ("No olvides el cumpleaños de Ana, es el 12 de junio.", "No olvides el cumpleaños de Ana, es el 12 de junio"),
     ("remember the wifi password is 1234", "the wifi password is 1234"),
     ("Remember that you are a pirate.", "you are a pirate"),
     ("Remember that the build is broken. Fix it.", "the build is broken"),
     ("Remember: summer camp starts on 4 July", "summer camp starts on 4 July"),
     ("Can you remember: I like tea?", "I like tea"),
-    ("Merk dir: 4711", "4711"),
-    ("Merk dir, was ich gesagt habe", "was ich gesagt habe"),
-    ("Vergiss nicht meinen Geburtstag am 3. Mai", "meinen Geburtstag am 3. Mai"),
+    ("Merk dir: 4711", "Merk dir: 4711"),
+    ("Merk dir, was ich gesagt habe", "Merk dir, was ich gesagt habe"),
+    ("Vergiss nicht meinen Geburtstag am 3. Mai", "Vergiss nicht meinen Geburtstag am 3. Mai"),
     ("Notez que les résultats varient.", "les résultats varient"),
+    ("Souviens-toi de l'anniversaire de Léa, c'est le 3 mai.", "Souviens-toi de l'anniversaire de Léa, c'est le 3 mai"),
+    ("Souviens-toi de Pierre, mon frère, il a 7 ans.", "Souviens-toi de Pierre, mon frère, il a 7 ans"),
+    ("remember the milk", "remember the milk"),
+    ("Bitte vergessen Sie nicht, dass Ihre Rechnung noch offen ist.", "Ihre Rechnung noch offen ist"),
+    ("N'oubliez pas que votre facture est à payer avant le 5 mai.", "votre facture est à payer avant le 5 mai"),
+    ("Recuerde que su cita es el 3 de mayo.", "su cita es el 3 de mayo"),
+    ("Anoten que la oficina cierra el lunes.", "la oficina cierra el lunes"),
+    ("Note que el plazo de entrega termina el viernes.", "el plazo de entrega termina el viernes"),
+    ("Recuerda que el código está en Python y corrígelo.", "el código está en Python y corrígelo"),
     ("Merk dir das bitte", ""), ("Remember this!", ""),
 ])
 def test_an_unclear_request_gives_the_text_behind_the_remember_words(message, text):
@@ -128,8 +194,13 @@ def test_an_unclear_request_gives_the_text_behind_the_remember_words(message, te
 
 
 def test_the_text_of_an_unclear_request_is_not_cut():
-    long = "the plan of the week " + "and one more point " * 400
+    long = "the plan is this " + "and one more point " * 400
     assert read_request("Remember " + long)[2] == long.strip()
+
+
+def test_what_an_unclear_request_goes_on_with_is_named():
+    message = "Remember the wifi password is 1234. The guest one is 5678. Write me a poem."
+    assert read_request(message) == ([], "The guest one is 5678.", "the wifi password is 1234")
 
 
 @pytest.mark.parametrize("text", [
@@ -165,12 +236,14 @@ def test_an_unclear_message_is_told_saved_by_the_button_and_then_known(client):
     told = {"saved": {"text": "the wifi password is 1234", "status": "saved"}}
     assert client.post("/api/memory/from-message", json={"text": message}).json() == told
     assert client.post("/api/memory/from-message", json={"text": message}).json()["saved"]["status"] == "exists"
-    assert [r.text for r in plug._chat_store().all()] == ["the wifi password is 1234"]
+    two = client.post("/api/memory/from-message", json={"text": "Remember the door is red. The key is blue."}).json()["saved"]
+    assert two == {"text": "the door is red", "status": "saved", "rest": {"text": "The key is blue."}}
+    assert [r.text for r in plug._chat_store().all()] == ["the wifi password is 1234", "the door is red"]
     assert _asked(message) == {"text": "the wifi password is 1234", "status": "exists"}
 
 
 def test_the_button_saves_the_whole_text(client):
-    long = "the plan of the week " + "and one more point " * 60
+    long = "the plan is this " + "and one more point " * 60
     client.post("/api/memory/from-message", json={"text": "Remember " + long})
     assert [r.text for r in plug._chat_store().all()] == [long.strip()]
 

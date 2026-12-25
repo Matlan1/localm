@@ -80,7 +80,7 @@ It also stores one line about each session, such as "Debugged a flaky upload tes
 while **Memory** or **Grow memory automatically** is off, are not read by themselves later.
 
 When only your chats are kept (**Saved from chats**), it reads your saved chats and the logs of the terminal and the coder instead.
-The top of `/memory` says what it learns from at the moment, or why it learns nothing.
+**More** at the top of `/memory` says what it learns from at the moment, or why it learns nothing.
 
 The logs contain your chats, your coding sessions and requests from other programs. They also contain what other API keys wrote, so
 facts from one person's chat can end up in the memory of another.
@@ -131,7 +131,7 @@ Memory then matches words. What happens next depends on [Network access](network
 | Network access | Missing model |
 |---|---|
 | allow | Downloaded when memory first needs it. If you have not chosen a model and another suitable one is installed, it is not downloaded; choose one or press **Download**. |
-| ask (default) | Not downloaded. `/memory` offers it with a **Download** button if the Knowledge plugin is installed. You can stop the download and continue it later. `localm setup-embeddings` always works. |
+| ask (default) | Not downloaded. `/memory` offers it, or first the Knowledge plugin it comes with. It offers nothing after **Not now**, or when all your memories are in German, French or Spanish. You can stop the download and continue it later. `localm setup-embeddings` always works. |
 | off | Not downloaded. The button and the command work only if `net_allow_model_downloads` is on. |
 
 Facts you stored earlier are prepared for the new model in the background.
