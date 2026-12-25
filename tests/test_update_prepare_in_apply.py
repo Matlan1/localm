@@ -265,3 +265,20 @@ def test_a_failed_preparing_never_heads_the_window_as_updating(tmp_path):
     sent = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
     assert [m["stoppable"] for m in sent if "stoppable" in m] == [True], sent
     _started(update)
+
+
+def test_the_notes_about_the_outcome_reach_the_window(tmp_path):
+    """A note says whatever it says: the window shows it although no progress line reads so."""
+    update = _unprepared(tmp_path, "ok")
+    (update.root / ".localm-update" / ID / steps_update.STEPS_FILE).write_text(
+        json.dumps({**_STEPS, "notes": ["a note of its own"]}), encoding="utf-8")
+    log = tmp_path / "window.log"
+    program = update.root / ".localm-update" / ID / "applier" / "update_mechanism"
+    (program / "window_tk.py").write_text(_CLOSED_BY_HAND.replace("LOG", repr(str(log))),
+                                          encoding="utf-8")
+    proc = update.apply(mode=applier.SERVER, relaunch=[sys.executable, "-m", "localm", "stay"])
+    (_, err), = _end(proc)
+    assert proc.returncode == 0, err
+    sent = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    assert {"say": "a note of its own"} in sent, sent
+    _started(update)
