@@ -196,6 +196,9 @@ def test_stop_while_the_question_is_open_ends_as_stopped(make):
 LATE = _call("edit_files", edits=[{"path": "c.txt", "old": "late total", "new": "late sum"}, MISS])
 
 
+LATE_B = _call("edit_files", edits=[B, MISS])
+
+
 def test_not_needed_settles_only_what_stood_in_the_question(make):
     agent = make()
     (agent.cwd / "c.txt").write_text("late total\n", encoding="utf-8")
@@ -212,6 +215,12 @@ def test_the_next_round_of_a_goal_asks_about_new_places_and_keeps_what_was_not_n
         answer = agent.continue_task("The check fails, go on.")
     assert len(_asked(agent)) == 2 and "c.txt" in _asked(agent)[1] and "b.txt" not in _asked(agent)[1]
     assert NOT_MADE not in answer, answer
+
+
+def test_an_edit_called_not_needed_and_refused_again_is_open_again(make):
+    agent = make()
+    answer = _run(agent, [REFUSED, MAKE_A, "Done.", "[not needed] It quotes the old name.\n" + LATE_B], last="Now it is done.")
+    assert len(_asked(agent)) == 1 and f"[not finished: {NOT_MADE}b.txt:2]" in answer
 
 
 def test_an_edit_made_with_another_new_text_is_made(make):
@@ -301,7 +310,12 @@ CHAIN = [("v = 1", "v = 2"), ("v = 2", "v = 3")]
 
 @pytest.mark.parametrize("text, edits, made, left", [
     (EXCEPT, [NEVER, ("run()", "run(1)")], [RIGHT, ("run()", "run(1)")], [(2, False)]),
-    ("a = 1\nb = 2\n", [("a = 1", "a = 10"), ("b = 2", "b = 20")], [("a = 1\nb = 2", "a = 10\nb = 2")], [(2, True)]),
+    ("a = 1\nb = 2\n", [("a = 1", "a = 10"), ("b = 2", "b = 20")], [("a = 1\nb = 2", "a = 10\nb = 2")], [(2, False)]),
+    ("def f():\n    x = load()\n", [("x = load()", "x = load() or {}")],
+     [("def f():\n    x = load()", "def f():\n    if ok:\n        x = load()")], [(3, False)]),
+    (TWO, [("timeout = 30", "timeout = 60"), (IN_B["old"], IN_B["new"])], [(IN_B["old"], IN_B["new"])], [(2, False)]),
+    ("a()\nsave()\nb()\n", [("b()", "b()\nsave()")], [], [(3, False)]),
+    ("a()\nsave()\nb()\n", [("b()", "b()\nsave()")], [("b()", "b()\nsave()")], []),
     (CLOSE, [("    open_it()\n    close()", "    open_all()\n    close_all()")], [], [(6, True), (7, True)]),
     (CLOSE, [("    open_it()\n    close()", "    open_all()\n    close_all()")], [("open_it()", "open_all()")], [(2, False)]),
     (CART, [TOTALS], [], [(2, False), (4, False)]),
@@ -310,7 +324,8 @@ CHAIN = [("v = 1", "v = 2"), ("v = 2", "v = 3")]
     ("v = 1\n", CHAIN, [], [(1, True)]), ("v = 1\n", CHAIN, CHAIN, []),
     ("t = 30\n", [("t = 30", "t = 60")], [("= 30", "= 30  # seconds")], []),
     ('{"a": 1,\n "b": 2\n}\n', [('"b": 2', '"b": 3')], [("2\n}", '2,\n "c": 4\n}')], [(2, False)]),
-], ids=["never fitted, a line of another place", "kept as context", "both lines at their place", "half made", "never fitted",
+], ids=["never fitted, a line of another place", "kept as context", "moved with its line kept", "the other of two equal places",
+        "to be added and there elsewhere", "added", "both lines at their place", "half made", "never fitted",
         "never fitted, half made", "never fitted, a block around it", "chain", "a whole chain", "a comment behind", "a comma behind"])
 def test_only_a_whole_text_that_still_stands_is_sure(tmp_path, text, edits, made, left):
     (tmp_path / "m.py").write_text(text, encoding="utf-8", newline="\n")
@@ -331,15 +346,12 @@ GROWN = {"path": "m.py", "old": "def f(x):\n    return x", "new": "def f(x):\n  
 
 
 @pytest.mark.parametrize("text, edit, after", [
-    ("a = total\nb = 1\na = total\n", ("a = total", "a = subtotal"), "a = subtotal\nb = 1\na = total\n"),
     ("go(total)\n", ("total", "subtotal"), "go(subtotal)\n"),
     ("return x\n", ("return x", "if ok:\n    log(return x)"), "if ok:\n    log(return x)\n"),
     ("- x\n", ("- x", "- y"), "a - x\n"),
-    ("x = 1\nimport os\n", ("import os", "import os\nimport sys"), "import sys\nx = 1\nimport os\n"),
     ("if x:\n  go()\n", ("  go()", "    go()"), "if x:\n    go()\n"),
     ("b\none\ntwo\n", ("one\ntwo", "two\none"), "b\ntwo\none\n"),
-], ids=["one of two", "inside the new word", "inside the new line", "no longer at the begin", "added elsewhere", "indented",
-        "swapped"])
+], ids=["inside the new word", "inside the new line", "no longer at the begin", "indented", "swapped"])
 def test_a_file_written_whole_with_the_edit_in_it_has_no_open_place(tmp_path, text, edit, after):
     (tmp_path / "m.txt").write_text(text, encoding="utf-8", newline="\n")
     kept = refused_edits(tmp_path, [{"path": "m.txt", "old": edit[0], "new": edit[1]}, X])

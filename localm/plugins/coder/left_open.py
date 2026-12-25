@@ -108,15 +108,17 @@ def refused_edits(cwd: Path, edits: Any) -> dict[tuple[str, str], RefusedEdit]:
 
 def without_made(cwd: Path, kept: dict[tuple[str, str], RefusedEdit], edits: Any) -> dict[tuple[str, str], RefusedEdit]:
     """*kept* without those that look for the same text of the same file as one of *edits*,
-    which were made, whatever that wrote in its place."""
+    which were made, whatever that wrote in its place. One inside a longer text of a made edit
+    stays, as one that is no longer sure to be missing."""
     made = [(_file(cwd, path)[0], old) for path, old, _new in _usable(edits)] if kept else []
-    return {key: edit for key, edit in kept.items() if key not in made}
+    return {key: edit._replace(times=0) if any(path == edit.path and edit.old in old for path, old in made) else edit
+            for key, edit in kept.items() if key not in made}
 
 
 def open_places(cwd: Path, edits: dict[tuple[str, str], RefusedEdit]) -> list[Place]:
     """Where *edits* are not made. An edit is *sure* to be missing while the whole text it
     replaces stands in its file as often as when it was refused. Not *sure* is a line it takes
-    away that still stands somewhere when the whole text does not, and a line it only adds."""
+    away that still stands somewhere when that is not so, and a line it only adds."""
     found: dict[Place, None] = {}
     files: dict[str, tuple[str | None, dict[str, int]]] = {}
     for path in {edit.path for edit in edits.values()}:
@@ -130,15 +132,15 @@ def open_places(cwd: Path, edits: dict[tuple[str, str], RefusedEdit]) -> list[Pl
         before, after = [{_plain(ln): ln.strip() for ln in part.split("\n") if _plain(ln)} for part in (edit.old, edit.new)]
         gone, added = before.keys() - after.keys(), after.keys() - before.keys()
         spots = _spots(text, edit) if edit.times else []
-        left: list[tuple[int, str, bool]] = []
+        whole = 0 < edit.times <= len(spots)
         if added and not gone:
             left = [(lines.get(next(iter(before), ""), 1), f"not added: {after[ln]}", False)
-                    for ln in after if ln in added and ln not in lines]
-        elif 0 < edit.times <= len(spots):
+                    for ln in after if ln in added and (whole or ln not in lines)]
+        elif whole:
             left = [(number, ln.strip(), True)
                     for number, ln in enumerate(edit.old.split("\n"), text.count("\n", 0, spots[0]) + 1)
                     if (_plain(ln) in gone if gone else ln.strip())]
-        elif not spots:
+        else:
             left = [(lines[ln], before[ln], False) for ln in before if ln in gone and ln in lines]
         found.update({Place(edit.path, line, shown, sure, edit.old): None for line, shown, sure in left})
     return list(found)

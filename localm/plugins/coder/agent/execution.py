@@ -2783,7 +2783,10 @@ class _ExecutionMixin:
             if result.ok:
                 self._refused_edits = without_made(self.cwd, kept, edits)
             elif result.output.startswith("Edits NOT applied"):
-                self._refused_edits = {**kept, **refused_edits(self.cwd, edits)}
+                again = refused_edits(self.cwd, edits)
+                self._refused_edits = {**kept, **again}
+                self._not_needed = {key for key in self.__dict__.get("_not_needed", ())
+                                    if not any((edit.path, edit.old) == (key[0], key[2]) for edit in again.values())}
         # Track consecutive failures and inject escalating recovery hints;
         # at 4 identical failures the circuit breaker stops the task after
         # this batch (checked in _loop).
