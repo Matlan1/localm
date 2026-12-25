@@ -53,6 +53,8 @@ for (const [name, end, tests, expected] of [
     "warning | Task finished, not tested: the moon is full"],
   ["refused edits never made", "not finished", { left: ["src/a.py:7,11", "b.py:2"] },
     "warning | Task ended, edits never made: src/a.py:7,11, b.py:2"],
+  ["refused edits nobody was asked about", "finished", { passed: true, left: ["b.py:2"] },
+    "warning | Task finished, tests pass, edits never made: b.py:2"],
   ["red and refused edits", "tests fail", { red: [red(["test_add"])], left: ["b.py:2"] },
     "close | Tests fail: test_add, edits never made: b.py:2"],
   ["no word about tests", "finished", undefined, " | Task finished"],

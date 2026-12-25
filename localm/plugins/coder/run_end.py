@@ -82,7 +82,7 @@ class Facts:
     (:func:`broken_answer`), *delivered* is True when the run changed a file, and *acted*
     when it did something else for a request that is no question, or said something
     before it ended without a word. *left* names the places of refused edits that nobody
-    made or called not needed."""
+    made or called not needed, *left_asked* is True when the model was asked about one of them."""
     broke_off: str = ""
     stopped: bool = False
     denied: str = ""
@@ -98,6 +98,7 @@ class Facts:
     delivered: bool = False
     acted: bool = False
     left: tuple[str, ...] = ()
+    left_asked: bool = False
 
 
 @dataclass(frozen=True)
@@ -134,7 +135,8 @@ class RunEnd:
                         + (" was cut off while it was written and does not exist" if one
                            else " were cut off while they were written and do not exist"))
         if facts.left:
-            kept.append(f"refused edits were never made, still with the old text: {'; '.join(facts.left)}")
+            kept.append("refused edits were never made, still with the old text: " + "; ".join(facts.left[:10])
+                        + (f" and {len(facts.left) - 10} more" if len(facts.left) > 10 else ""))
         if self.answer:
             kept.append(_ANSWER[self.answer])
         if kept and self.end == NOT_FINISHED:
@@ -154,8 +156,9 @@ class RunEnd:
             said[-1] += ", but " + changed_after_failing(facts.weaker)
         if self.end == FINISHED:
             said += kept
-        elif self.answer and self.end != NOT_FINISHED:
-            said.append(_ANSWER[self.answer])
+        elif self.end != NOT_FINISHED:
+            said += [line for line in kept if facts.left and line.startswith("refused edits")]
+            said += [_ANSWER[self.answer]] if self.answer else []
         if self.end == NO_CHANGE:
             said.append("no file changed, although the task asks for a change")
         return "".join(f"\n\n[{line}]" for line in said)
@@ -221,7 +224,7 @@ def decide(facts: Facts) -> RunEnd:
     broken answer when nothing else came of the run; any other run is finished."""
     if facts.stopped:
         end = STOPPED
-    elif facts.broke_off or facts.denied or facts.never_written or facts.left:
+    elif facts.broke_off or facts.denied or facts.never_written or facts.left_asked:
         end = NOT_FINISHED
     elif facts.red or facts.cut:
         end = TESTS_FAIL

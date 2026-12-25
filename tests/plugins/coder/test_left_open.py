@@ -10,8 +10,10 @@ from unittest.mock import patch
 import pytest
 
 from localm.audit import SessionMode
+from localm.plugins.coder import left_open
 from localm.plugins.coder.left_open import (
     MOST_PLACES, Place, Source, in_short, open_places, question, refused_edits)
+from localm.plugins.coder.run_end import Facts, decide
 from localm.plugins.coder.tools.files import tool_edit_file
 
 
@@ -132,11 +134,41 @@ def test_the_next_task_of_a_session_is_not_asked_about_the_last_one(make):
     assert agent.last_run_ok is True and len(_asked(agent)) == 1
 
 
-def test_with_verification_off_nothing_is_asked_and_the_end_still_says_it(make):
+@pytest.mark.parametrize("switch", ["verify_off", "restricted"])
+def test_without_a_question_the_end_names_the_places_and_the_task_is_finished(make, switch):
     agent = make()
-    agent.verify_off = True
+    setattr(agent, switch, True)
     answer = _run(agent, [REFUSED, MAKE_A, "Done."])
-    assert _asked(agent) == [] and f"{NOT_MADE}b.txt:2]" in answer
+    assert _asked(agent) == [] and agent.last_run_ok is True
+    assert f"\n\n[{NOT_MADE}b.txt:2]" in answer and "not finished" not in answer
+
+
+def test_an_edit_refused_after_the_question_is_named_and_the_task_is_finished(make):
+    agent = make()
+    (agent.cwd / "c.txt").write_text("late total\n", encoding="utf-8")
+    late = _call("edit_files", edits=[{"path": "c.txt", "old": "late total", "new": "late sum"}, MISS])
+    answer = _run(agent, [REFUSED, "Done.", MAKE_A, MAKE_B, late])
+    assert len(_asked(agent)) == 1 and agent.last_run_ok is True, answer
+    assert f"\n\n[{NOT_MADE}c.txt:1]" in answer
+
+
+def test_a_missing_addition_is_asked_about_and_never_stands_at_the_end(make):
+    agent = make()
+    add = {"path": "a.txt", "old": "the total is one", "new": "the total is one\nw = compute(a)"}
+    answer = _run(agent, [_call("edit_files", edits=[add, MISS]), "Done.",
+                          _call("edit_file", path="a.txt", old="the total is one", new="the total is one\nw = compute(a, 2)")])
+    assert len(_asked(agent)) == 1 and "- a.txt line 1: not added: w = compute(a)" in _asked(agent)[0]
+    assert agent.last_run_ok is True and NOT_MADE not in answer, answer
+
+
+@pytest.mark.parametrize("facts, notes", [
+    (Facts(left=("a.py:1",), left_asked=True), f"\n\n[not finished: {NOT_MADE}a.py:1]"),
+    (Facts(left=("a.py:1",), tests_pass=True), f"\n\n[tests pass]\n\n[{NOT_MADE}a.py:1]"),
+    (Facts(left=("a.py:1",), cut="stopped"), f"\n\n[the tests did not finish: stopped]\n\n[{NOT_MADE}a.py:1]"),
+    (Facts(left=tuple(f"{i}.py:1" for i in range(12))), f"\n\n[{NOT_MADE}{'; '.join(f'{i}.py:1' for i in range(10))} and 2 more]"),
+], ids=["asked", "not asked", "tests cut", "twelve files"])
+def test_the_end_line(facts, notes):
+    assert decide(facts).notes() == notes
 
 
 def test_stop_while_the_question_is_open_ends_as_stopped(make):
@@ -157,7 +189,7 @@ def _open(cwd, *edits, then=()):
     kept = refused_edits(cwd, list(edits))
     for path, old, new in then:
         assert tool_edit_file(cwd, path, old, new).ok
-    return [tuple(p) for p in open_places(cwd, kept)]
+    return [tuple(p)[:3] for p in open_places(cwd, kept)]
 
 
 X = {"path": "x.py", "old": "no such line", "new": "y"}
@@ -188,6 +220,7 @@ def test_a_line_that_was_only_to_be_added(tmp_path):
     (tmp_path / "m.py").write_text("x = 1\nimport os\n", encoding="utf-8")
     edit = {"path": "m.py", "old": "import os", "new": "import os\nimport sys"}
     assert _open(tmp_path, edit, X) == [("m.py", 2, "not added: import sys")]
+    assert [p.sure for p in open_places(tmp_path, refused_edits(tmp_path, [edit, X]))] == [False]
     assert _open(tmp_path, edit, X, then=[("m.py", "import os", "import os\nimport sys")]) == []
 
 
@@ -215,5 +248,21 @@ def test_the_question_names_a_place_once_and_a_long_list_ends(tmp_path):
     (tmp_path / "m.py").write_text("".join(f"line_{i}\n" for i in range(40)), encoding="utf-8")
     many = open_places(tmp_path, refused_edits(tmp_path, [
         {"path": "m.py", "old": f"line_{i}", "new": "z"} for i in range(40)]))
-    assert len(many) == MOST_PLACES
+    assert len(many) == 40 and in_short(many) == ("m.py:1,2,3,4,5,6,7,8,9,10 (+30)",)
+    asked = question([Source("One:", many)]).splitlines()
+    assert len([ln for ln in asked if ln.startswith("- m.py")]) == MOST_PLACES and asked[-2] == "- and 10 more"
     assert in_short([Place("a.py", 11, "x"), Place("big.txt"), Place("a.py", 7, "y")]) == ("a.py:7,11", "big.txt")
+
+
+def test_each_file_is_read_once_however_many_edits_it_has(tmp_path, monkeypatch):
+    (tmp_path / "m.py").write_text("".join(f"line_{i}\n" for i in range(20)), encoding="utf-8")
+    read, real = [], left_open._read
+    monkeypatch.setattr(left_open, "_read", lambda cwd, path: read.append(path) or real(cwd, path))
+    kept = refused_edits(tmp_path, [{"path": "m.py", "old": f"line_{i}", "new": "z"} for i in range(20)])
+    assert len(open_places(tmp_path, kept)) == 20 and read == ["m.py", "m.py"]
+
+
+def test_a_name_inside_a_longer_one_is_none(tmp_path):
+    (tmp_path / "m.py").write_text("subtotal = total_2\nx.total = 1\nx total total\n", encoding="utf-8")
+    assert _open(tmp_path, {"path": "m.py", "old": "total", "new": "sum"}, X) == [("m.py", 2, "total")]
+    assert _open(tmp_path, {"path": "m.py", "old": "total total", "new": "sum"}, X) == [("m.py", 3, "total total")]

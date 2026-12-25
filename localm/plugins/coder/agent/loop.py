@@ -3643,6 +3643,7 @@ class _LoopMixin:
         asks = _is_question(request.rstrip(" ?!\n")) and not demands_action(request)
         acted = bool(answer and ((st.acted or st.plan_submitted or tests.last_run) and not asks
                                  or answer == "empty" and st.spoke))
+        left = [p for p in self._open_edits() if p.sure and (p.path, p.text) not in self._not_needed]
         return Facts(self._broke_off, self._user_stopped, ", ".join(denied),
                      tuple(dict.fromkeys(red)),
                      tuple(sorted(tests.deleted() - set(self.created_and_deleted_files()))),
@@ -3653,7 +3654,7 @@ class _LoopMixin:
                      tuple(f for f in tests.weakened() if (self.cwd / f).is_file()),
                      tuple(f for f in self._never_written() if (f, "") not in self._not_needed),
                      answer, delivered, acted,
-                     in_short([p for p in self._open_edits() if (p.path, p.text) not in self._not_needed]))
+                     in_short(left), any((p.path, p.text) in getattr(st, "left_open_asked", ()) for p in left))
 
     def _why_not_tested(self, changed: list[str]) -> str:
         """Why the tests are not known to pass, "" when none of the *changed* files
@@ -4432,8 +4433,7 @@ class _LoopMixin:
                         [Place(path) for path in self._never_written()]),
                  Source("These edits were refused together with others and never made. The places still have their old text:",
                         self._open_edits() if self._predone_checks_apply() else []))
-        done = self.__dict__.get("_not_needed") or ()
-        left = [Source(says, [p for p in places if (p.path, p.text) not in done]) for says, places in kinds]
+        left = [Source(says, [p for p in places if (p.path, p.text) not in self._not_needed]) for says, places in kinds]
         return [source for source in left if source.places]
 
     def _note_not_needed(self, reply) -> None:
@@ -4450,15 +4450,15 @@ class _LoopMixin:
         Returns ``(gated, response)``: *gated* as from the other gates, and the reply
         without the marker."""
         left = self._left_open()
-        if getattr(st, "left_open_asked", False):
+        if getattr(st, "left_open_asked", ()):
             self._asked_open = {*self.__dict__.get("_asked_open", ()), *((p.path, p.text) for s in left for p in s.places)}
             self._note_not_needed(response)
             text, marked = without_not_needed(response)
             return None, text or st.answer_before if left or marked else response
         if not left or not self._task_turns_left():
             return None, response
-        st.left_open_asked, st.answer_before = True, response
-        self._asked_open = {(p.path, p.text) for source in left for p in source.places}
+        self._asked_open = st.left_open_asked = {(p.path, p.text) for source in left for p in source.places}
+        st.answer_before = response
         self._add_assistant(response)
         self._add_user(question(left))
         msg = f"left open: {', '.join(name for source in left for name in in_short(source.places))}; asking the agent for the rest"
