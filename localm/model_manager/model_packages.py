@@ -68,6 +68,7 @@ ON_DEMAND: dict[str, OnDemand] = {
     "open_clip": OnDemand("open-clip-torch", "3.3.0"),
     "torchaudio": OnDemand("torchaudio", "2.0"),
     "fla": OnDemand("flash-linear-attention", "0.6.0", platforms=("linux",), needs=("triton",)),
+    "xgrammar": OnDemand("xgrammar", "0.2.2"),
 }
 
 _KERNELS = "a CUDA kernel package that PyPI publishes only as source code to compile"

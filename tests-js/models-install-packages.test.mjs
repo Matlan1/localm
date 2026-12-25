@@ -5,7 +5,8 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { loadAppWithPages } from "./harness.mjs";
+import { readFileSync } from "node:fs";
+import { loadAppWithPages, runScript } from "./harness.mjs";
 
 const settle = (ms = 0) => new Promise((r) => setTimeout(r, ms));
 
@@ -121,4 +122,77 @@ test("install packages: a failed install is reported as an error with the reason
   await clicked;
   assert.ok(toasts.some((t) => t.isError && t.msg.includes("uv could not install")),
             JSON.stringify(toasts));
+});
+
+const NO_GRAMMAR = /GRAMMAR_UNSUPPORTED_MESSAGE = \(\n([\s\S]*?)\n\)/
+  .exec(readFileSync(new URL("../localm/inference/backends/base.py", import.meta.url), "utf-8").replace(/\r/g, ""))[1]
+  .split("\n").map((line) => line.trim().slice(1, -1)).join("");
+const XGRAMMAR = { plan_id: "g1", modules: ["xgrammar"], packages: ["xgrammar"],
+                   adds: [{ name: "xgrammar", version: "0.2.9", source: "pypi.org" }] };
+
+/** A chat with a fixed format whose first request is refused for want of the package. */
+async function refusedFormat({ rights = { may: { plugins: true }, network_bind: false }, end, detail = NO_GRAMMAR } = {}) {
+  const calls = [];
+  const packages = makeFetch([PLAIN], calls, end ? { end } : {});
+  let asked = 0;
+  const { window } = loadAppWithPages({ fetchImpl: async (url, opts = {}) => {
+    if (String(url) === "/api/models/packages/plan") {
+      await packages(url, opts);
+      return { ok: true, status: 200, json: async () => XGRAMMAR };
+    }
+    if (String(url) !== "/v1/chat/completions") return packages(url, opts);
+    calls.push({ u: String(url), body: JSON.parse(opts.body) });
+    const headers = { get: () => null };
+    if (!asked++) return { ok: false, status: 400, headers, json: async () => ({ detail }), text: async () => JSON.stringify({ detail }) };
+    return { ok: true, status: 200, headers, body: sse([{ choices: [{ delta: { content: "yes" }, finish_reason: "stop" }] }]) };
+  } });
+  const doc = window.document;
+  window.__rights = rights;
+  window.__conv = { id: "c1", title: "t", messages: [{ role: "user", content: "yes or no?" }] };
+  runScript(window, `setRights(window.__rights); chat.conversations = [window.__conv]; chat.activeId = "c1";`);
+  for (const id of ["p-speak", "p-memory", "p-web"]) doc.getElementById(id).checked = false;
+  doc.getElementById("p-grammar").value = 'root ::= "yes" | "no"';
+  await window.runCompletion(window.__conv);
+  return { window, doc, calls, conv: window.__conv, offer: doc.querySelector(".media-offer button"),
+           sent: () => calls.filter((c) => c.u === "/v1/chat/completions") };
+}
+
+test("a fixed format the model cannot keep to: one button installs the package and the answer comes", async () => {
+  const { window, doc, calls, conv, offer, sent } = await refusedFormat();
+  assert.equal(offer?.textContent, "Install the package");
+  assert.equal(doc.querySelector(".media-offer-why").textContent, "With it, this model can answer in the fixed format, too.");
+  offer.click();
+  await settle(10);
+  const asks = doc.getElementById("modal").textContent;
+  assert.match(asks, /'Fixed format for the reply'/);
+  assert.match(asks, /a model in Hugging Face format needs xgrammar\./);
+  assert.match(asks, /xgrammar 0\.2\.9/);
+  modalButton(window, "Install").onclick();
+  for (let i = 0; i < 50 && conv.messages.length < 2; i++) await settle(10);
+  assert.deepEqual(calls.find((c) => c.u === "/api/models/packages/plan").body, { grammar: true });
+  assert.deepEqual(calls.find((c) => c.u === "/api/models/packages/install").body, { plan_id: "g1" });
+  assert.equal(sent().length, 2);
+  assert.equal(sent()[1].body.grammar, 'root ::= "yes" | "no"');
+  assert.equal(conv.messages.at(-1).content, "yes");
+  assert.equal(doc.querySelector(".media-offer"), null);
+});
+
+test("a fixed format: cancelled or failed, nothing is sent again and the button stays", async () => {
+  for (const [label, end] of [["Cancel"], ["Install", { type: "end", ok: false, installed: [], failed: [], error: "no space left" }]]) {
+    const { window, doc, offer, sent } = await refusedFormat({ end });
+    const clicked = offer.onclick();
+    await settle(10);
+    modalButton(window, label).onclick();
+    await clicked;
+    assert.equal(sent().length, 1, label);
+    assert.equal(doc.querySelector(".media-offer button").textContent, "Install the package");
+    assert.equal(doc.querySelector(".media-offer button").disabled, false);
+  }
+});
+
+test("a fixed format: no button without the right, while other devices can connect, or for another refusal", async () => {
+  for (const how of [{ rights: { may: { plugins: false }, network_bind: false } }, { rights: { may: { plugins: true }, network_bind: true } },
+    { detail: "the grammar could not be parsed" }]) {
+    assert.equal((await refusedFormat(how)).offer, null, JSON.stringify(how));
+  }
 });

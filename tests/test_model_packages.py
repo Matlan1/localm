@@ -759,6 +759,19 @@ def test_plan_then_install_installs_the_plan_shown(routes):
     assert again.status_code == 404
 
 
+def test_a_grammar_plan_names_no_model_and_asks_for_xgrammar_only(routes):
+    r = routes.client.post("/api/models/packages/plan", json={"grammar": True})
+    assert r.status_code == 200, r.text
+    assert routes.planned == [["xgrammar"]]
+    taken = routes.client.post("/api/models/packages/install", json={"plan_id": r.json()["plan_id"]})
+    assert taken.status_code == 200, taken.text
+
+
+def test_a_plan_for_neither_a_model_nor_a_grammar_is_refused(routes):
+    assert routes.client.post("/api/models/packages/plan", json={}).status_code == 404
+    assert routes.planned == []
+
+
 def test_an_unknown_plan_installs_nothing(routes):
     r = routes.client.post("/api/models/packages/install", json={"plan_id": "made-up"})
     assert r.status_code == 404 and routes.installs == []
@@ -775,6 +788,7 @@ def test_a_network_bind_refuses_every_packages_route(routes):
     routes.app.state.bind_host = "0.0.0.0"
     assert routes.client.post("/api/models/packages/plan",
                               json={"model": "some-model"}).status_code == 403
+    assert routes.client.post("/api/models/packages/plan", json={"grammar": True}).status_code == 403
     assert routes.client.post("/api/models/packages/install",
                               json={"plan_id": "x"}).status_code == 403
     assert routes.client.get("/api/models/packages/install/events").status_code == 403

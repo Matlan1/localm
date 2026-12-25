@@ -208,6 +208,8 @@ export const REMEDIES = {
       "Delete its saved data with localm pull --delete-interrupted {any} and pull the model again to download the current version"] },
     { "to": "remedy.setupRepairs", "says": [
       "Run localm's setup again, which repairs that"] },
+    { "to": "said.noInstaller", "says": [
+      "Nothing was installed: uv, the installer localm uses, was not found. Start setup-gui in LocaLM's folder and choose \"Repair or reinstall\""] },
     { "to": "remedy.tryChat", "says": [
       "Try it: localm run <model>"] },
     { "to": "remedy.noRollback", "may": "settings", "says": [
