@@ -412,7 +412,7 @@ def read_run(command: Union[list, tuple, str], output: str) -> tuple[str, str]:
     if any(map(_MAKE_IGNORES.fullmatch, words)) and (state == UNREAD or _MAKE_IGNORED.search(output)):
         return UNSURE, "make was told to ignore errors"
     if any(map(_MAKE_SILENT.fullmatch, words)) and output.strip() in ("", "(no output)"):
-        return UNSURE, "make was told to print nothing"
+        return UNSURE, "make printed nothing"
     return state, why
 
 

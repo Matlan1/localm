@@ -17,10 +17,10 @@ _NOT_STARTED: dict[str, str] = dict.fromkeys(("project_files", "module_files", "
 
 # The variables with which a tool downloads nothing. GONOPROXY names no module, so that none goes past GOPROXY.
 _GO_ENV = (("GOPROXY", "off"), ("GONOPROXY", "none"), ("GOTOOLCHAIN", "local"))
-_CARGO_ENV = (("CARGO_NET_OFFLINE", "true"),)
+_CARGO_ENV = (("CARGO_NET_OFFLINE", "true"), ("RUSTUP_AUTO_INSTALL", "0"))
 _JS_ENV = (("COREPACK_ENABLE_NETWORK", "0"), ("npm_config_offline", "true"), ("npm_config_yes", "false"), ("pnpm_config_offline", "true"))
 # For a build that may start any of them.
-_ANY_ENV = (*_GO_ENV, *_CARGO_ENV, *_JS_ENV)
+_ANY_ENV = (*_GO_ENV, *_CARGO_ENV, *_JS_ENV, ("PIP_NO_INDEX", "1"), ("UV_OFFLINE", "1"))
 
 _CARGO = TestTool(
     name="cargo", labels="cargo", covers=(".rs",), programs={"cargo": "cargo"}, asks="word",
@@ -114,7 +114,7 @@ _MAKE = TestTool(
     name="make", labels=r"(?:g?make|mingw32-make|just) ",
     programs={name: name for name in ("make", "gmake", "mingw32-make")}, asks="own",
     covers=tuple(dict.fromkeys(e for tool in _ONE_LANGUAGE for e in tool.covers)),
-    hint="a target of the Makefile", offline_env=_ANY_ENV,
+    hint="a target of the Makefile", offline_env=_ANY_ENV, names_tests="-s",
     without={"project_files": _OWN_CHECK, "module_files": _NO_MODULES,
              "picks": "a target names its tests"},
 )

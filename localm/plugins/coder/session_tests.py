@@ -1066,7 +1066,7 @@ def _command(cwd: Path, kind: str, files: list[str]):
             for rel in files:
                 args += shell._unittest_target(cwd, rel)
         else:
-            args = list(files)
+            args = ["-vv", *files] if shell._is_python_pytest(cmd) else list(files)
         return shell._append_caller_args(cmd, args), None
     from .testrunners import NotRunnable
     try:
@@ -1133,15 +1133,27 @@ def _run_part(cwd: Path, root: Path, files: list[str], cancel: Optional[Callable
     return runs
 
 
-def _takes_files(cwd: Path) -> bool:
+def _takes_files(cwd: Path, runners: str = r"\b(?:jest|vitest|mocha|ava|jasmine)\b|\bnode\s.*--test\b") -> bool:
     """Whether the ``test`` script of the package in *cwd* ends in a runner that runs
-    the test files it is given."""
+    the test files it is given, one that the pattern *runners* matches."""
     from .tools.shell import _last_command_of
     try:
         script = json.loads((cwd / "package.json").read_text(encoding="utf-8"))["scripts"]["test"]
     except (OSError, ValueError, KeyError, TypeError, RecursionError):
         return False
-    return bool(re.search(r"\b(?:jest|vitest|mocha|ava)\b|\bnode\s.*--test\b", _last_command_of(str(script))))
+    return bool(re.search(runners, _last_command_of(str(script))))
+
+
+_ALONE_MAX = 5
+
+
+def _run_alone(cwd: Path, kind: str, files: list[str]) -> list[list[str]]:
+    """The test *files* of *kind* in the groups they are run in: one by one when their runner does not print which file a
+    test is in and they are at most ``_ALONE_MAX``."""
+    from .tools import shell
+    silent = _takes_files(cwd, r"\b(?:mocha|ava|jasmine)\b|\bnode\s.*--test\b") if kind == "js" else shell._is_python_unittest(
+        shell._python_test_command(cwd))
+    return [[file] for file in files] if silent and len(files) <= _ALONE_MAX else [files]
 
 
 def runners_of(cwd: Path) -> list:
@@ -1179,7 +1191,8 @@ def run_session_tests(cwd: Path, files: list[str], cancel: Optional[Callable[[],
         groups["js"] = [f for f in groups["js"] if f not in below]
     outcome = SessionRun(state="inconclusive", files=list(files))
     states, outputs = [], [outcome.leave(other, "no test tool here runs it")] if other else []
-    for kind, members in groups.items():
+    for kind, members in [(name, part) for name, mine in groups.items() for part in (
+            _run_alone(cwd, name, mine) if name in _BY_FILE and mine else [mine])]:
         if kind not in _BY_FILE:
             runs = [run for root, mine in _by_part(cwd, members).items()
                     for run in _run_part(cwd, root, mine, cancel, set(changed), outcome)]
@@ -1215,9 +1228,9 @@ def run_session_tests(cwd: Path, files: list[str], cancel: Optional[Callable[[],
         elif state in (NONE, UNSURE) or not result.returncode and all_skipped(text):
             outputs.append(outcome.leave(members, why or "every test was skipped"))
         elif not result.returncode and state != FAILED:
-            said = "\n".join(ln for ln in text.splitlines() if not re.match(r">|\s*\u2193", ln))
-            named = [m for m in members if kind != "js" or Path(m).name in said]
-            named = named or (members if _takes_files(cwd) and verdict(said) == PASSED else [])
+            named = own_run.shown_files(members, text) or (
+                members if len(members) == 1 and (kind == "python" or _takes_files(cwd)) and verdict(text) == PASSED and not re.search(
+                    rf"\u2193.*{re.escape(Path(members[0]).name)}", text) else [])
             if left := [m for m in members if m not in named]:
                 outputs.append(outcome.leave(left, "nothing shows that it ran"))
             states += ["passed"] if named else []

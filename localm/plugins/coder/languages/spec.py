@@ -57,7 +57,7 @@ class TestTool:
     ``module_files`` that a folder below is a part of the same build. ``hint``
     tells the model how to pick one test. ``by_class`` holds the option that picks test classes: the text before them,
     for each one and between two. With the options ``offline`` and the variables ``offline_env`` it downloads nothing;
-    with ``names_tests`` its output names each test. ``picks`` matches an option that
+    with ``names_tests`` its output names each test, or holds the lines of the tests alone. ``picks`` matches an option that
     limits a run, ``value_options`` are those whose next word is a value, None
     when the tool takes no test's name as a bare word. ``without`` gives the
     reason for each point the entry leaves empty."""
