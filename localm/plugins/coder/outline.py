@@ -260,7 +260,7 @@ def _outline_regex(text: str, lang: str) -> list[OutlineEntry]:
 # ---------------------------------------------------------------------------
 
 _PARSE_S = 5.0          # seconds for one file
-_TYPE = re.compile(r"class|struct(?!or)|union|enum|interface|trait|protocol(?!_f)|record|object|type(?!_e)|namespace|module|concept"
+_TYPE = re.compile(r"class|struct(?!or)|union|enum|interface|trait|protocol(?!_f)|record|object|type(?!_element)|namespace|module|concept"
                    r"|^(?:impl|mod)(?:_|$)|^(?:alias|delegate|exception|given)_")
 _HOLDER = re.compile(r"namespace|module|^mod_item$")       # what it holds is outer
 _UNSAID = re.compile(r"impl|namespace")                    # gives no name to the map
@@ -323,11 +323,11 @@ def _by_grammar(key: str, root: Any, data: bytes, starts: list[int], values: boo
     return found
 
 
-def _by_pattern(text: str, lang: str, root: Any, rows: set[int], starts: list[int], known: set[int],
+def _by_pattern(text: str, lang: str, root: Any, rows: set[int], starts: list[int], read: dict[int, _Found],
                 late: Callable[[], bool]) -> dict[int, _Found]:
-    """What the regex scan finds outside of the lines *known*, where the parser does not know what
+    """What the regex scan finds outside of the lines of *read*, where the parser does not know what
     stands there: a line it could not read (*rows*), a macro, or in a file with errors text or a mere name."""
-    lines, found = text.splitlines(), {}
+    lines, known, found = text.splitlines(), {bisect_right(starts, at) for at in read}, {}
     for e in _outline_regex(text, lang):
         if late():
             raise TimeoutError
@@ -336,7 +336,10 @@ def _by_pattern(text: str, lang: str, root: Any, rows: set[int], starts: list[in
         at = starts[e.start - 1] + len(lines[e.start - 1][:e.column].encode("utf-8", "replace"))
         kind, word = uses._place(root, at, at + len(e.name.encode("utf-8", "replace")), rows)
         if kind == uses.UNREAD or word == "macro" or root.has_error and (kind == uses.TEXT or word == "read"):
-            found[at] = _Found(starts[e.start - 1], starts[e.end], e.kind, e.text, "" if _UNSAID.match(e.kind) else e.name, True)
+            node = root.descendant_for_byte_range(at, at)
+            while node.parent is not None and not node.type.startswith("macro_"):      # its end is the last one possible
+                node = node.parent
+            found[at] = _Found(starts[e.start - 1], min(starts[e.end], node.end_byte), e.kind, e.text, "" if _UNSAID.match(e.kind) else e.name, True)
     return found
 
 
@@ -377,8 +380,7 @@ def _parsed_entries(text: str, suffix: str, lang: str, seconds: float, values: b
         return None
     starts = uses.line_starts(text)
     found = _by_grammar(key, root, data, starts, values, late)
-    known = {bisect_right(starts, at) for at in found}
-    return _in_order(found | _by_pattern(text, lang, root, rows, starts, known, late), key, starts, late)
+    return _in_order(found | _by_pattern(text, lang, root, rows, starts, found, late), key, starts, late)
 
 
 def _outline_code(text: str, suffix: str, lang: str, seconds: float, values: bool = False) -> Outline:
@@ -405,8 +407,7 @@ _NAMES_CHARS = 1_000_000  # and of how much of it
 
 def names(text: str, suffix: str, most: int) -> list[str]:
     """Up to *most* names for the project map: outer types, outer functions, what is exported, then members."""
-    text = text.removeprefix(chr(0xFEFF))[:_NAMES_CHARS]
-    entries = _outline_code(text, suffix, _EXT_LANG[suffix], _NAMES_S, values=True).entries
+    entries = _outline_code(text.removeprefix(chr(0xFEFF))[:_NAMES_CHARS], suffix, _EXT_LANG[suffix], _NAMES_S, values=True).entries
     ranked = sorted((e for e in entries if not e.inner),
                     key=lambda e: (not e.outer, e.kind == "value", not _TYPE.search(e.kind)))
     said = dict.fromkeys(re.split(r"[.:]+", e.name)[-1] for e in ranked)
