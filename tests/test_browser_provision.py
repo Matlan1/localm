@@ -655,7 +655,7 @@ def test_an_update_says_why_the_new_browser_is_missing(update, monkeypatch):
     update.runs.clear()
     assert "are free" in update.go() and update.runs == []
     monkeypatch.setattr(bprovision, "download_allowed", lambda: False)
-    assert update.go() == "network access is off"
+    assert update.go() == "Network access is off (net_mode=off)"
     monkeypatch.setattr(bprovision, "launch_build_locations", lambda python="": update.old if python else None)
     assert "could not name the browser" in update.go()
     monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", "0")
@@ -720,7 +720,7 @@ def test_an_update_goes_on_without_the_browser_and_says_so(monkeypatch, tmp_path
     assert bool(said) is note and (not note or ("no line" in said and "Download browser button" in said))
     assert len(asked) == (engine == "bundled")
     if asked:
-        assert asked[0][0] == str(python) and 3000 < asked[0][1] <= 3480
+        assert asked[0][0] == str(python) and 3000 < asked[0][1] < 3481
         assert asked[0][2] is jobmanager._terminate_process_tree
 
 

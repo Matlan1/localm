@@ -373,7 +373,8 @@ def bring_along(installed_python: str, *, time_left: float, say: Callable[[str],
     if _all_finished(wanted):
         return ""
     if not download_allowed():
-        return "network access is off"
+        from localm.config import net_off_lead
+        return net_off_lead()
     if time_left < 120:
         return "the update had no time left for the download"
     from localm.install_manifest import _tree_size, human_size
