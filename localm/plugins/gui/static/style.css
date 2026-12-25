@@ -1025,7 +1025,7 @@ pre:hover .canvas-btn { opacity: 1; }
 }
 .composer-row .composer-action:hover { color: var(--accent); }
 .composer-row .composer-actions { display: flex; gap: 8px; flex-wrap: wrap; }
-#coder-plan.active {
+#coder-plan.active, #coder-run-nothing.active {
   background: var(--accent); color: #fff; border-color: var(--accent);
 }
 

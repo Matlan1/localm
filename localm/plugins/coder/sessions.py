@@ -1439,6 +1439,7 @@ class CoderSession:
             "mode": self.mode,
             "auto_approve": self.auto_approve,
             "plan_mode": bool(getattr(self.agent, "plan_mode", False)),
+            "run_nothing": bool(getattr(self.agent, "run_nothing", False)),
             # The LIVE glob, not the one passed at creation: it is settable
             # mid-session, so a creation-time snapshot would not be what is
             # actually in force.

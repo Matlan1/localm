@@ -37,7 +37,7 @@ _TYPES: dict[str, Any] = {
     **dict.fromkeys(("files_total", "diff_left_out", "extend_by", "turns", "total_tokens"), int),
 }
 # A run of streamed text goes on across these, as on the page.
-_BETWEEN = {"status", "reasoning", "plan_mode"}
+_BETWEEN = {"status", "reasoning", "plan_mode", "run_nothing"}
 
 
 def _slim(kind: str, event: dict) -> dict:

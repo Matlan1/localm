@@ -612,7 +612,7 @@ export function activateSession(id) {
       ? t("coder.usage.tokTurn", { tokens: s.info.total_tokens, turn: s.info.turns }) : "";
     if (s.inlineBrowser) startInlineBrowserStream(s);
     readScheduleCards();
-    syncPlanToggle(s);
+    syncComposerSwitches(s);
     const modelBtn = $("coder-model");
     if (modelBtn) {
       modelBtn.textContent = s.info.model || "";
@@ -1560,9 +1560,10 @@ export function handleCoderEvent(s, ev) {
       holdCard(card);
       break;
     }
-    case "plan_mode": {
-      s.info.plan_mode = !!ev.on;
-      syncPlanToggle(s);
+    case "plan_mode":
+    case "run_nothing": {
+      s.info[ev.type] = !!ev.on;
+      syncComposerSwitches(s);
       break;
     }
     case "user": {
@@ -3219,14 +3220,31 @@ export async function estimateCoderTask() {
   }
 }
 
-/** Show *s*'s plan-mode state on the composer switch. Only the session on
- *  screen drives it. */
-export function syncPlanToggle(s = activeSession()) {
-  const btn = $("coder-plan");
-  if (!btn || !s || s.info.id !== coder.activeId) return;
-  const on = !!s.info.plan_mode;
-  btn.classList.toggle("active", on);
-  btn.setAttribute("aria-pressed", on ? "true" : "false");
+/** Show on the composer's switches whether *s* is in plan mode and whether it runs
+ *  nothing. Only the session on screen drives them. */
+export function syncComposerSwitches(s = activeSession()) {
+  if (!s || s.info.id !== coder.activeId) return;
+  for (const [id, on] of [["coder-plan", s.info.plan_mode], ["coder-run-nothing", s.info.run_nothing]]) {
+    $(id)?.classList.toggle("active", !!on);
+    $(id)?.setAttribute("aria-pressed", on ? "true" : "false");
+  }
+}
+
+/** Switch "run nothing" of the active session (the REPL's `/run-nothing`). */
+export async function toggleCoderRunNothing() {
+  const s = activeSession();
+  if (!s) { toast(t("coder.session.none"), true); return; }
+  const btn = $("coder-run-nothing");
+  btn.disabled = true;
+  try {
+    const d = await postSessionSettings({ run_nothing: !s.info.run_nothing }, s);
+    syncComposerSwitches(s);
+    toast(t(d.run_nothing ? "coder.runNothing.on" : "coder.runNothing.off"));
+  } catch (e) {
+    toast(t("coder.runNothing.toggleFailed") + e.message, true);
+  } finally {
+    btn.disabled = false;
+  }
 }
 
 /** Switch the active session's plan mode (the REPL's `/plan`). */
@@ -3237,7 +3255,7 @@ export async function toggleCoderPlanMode() {
   btn.disabled = true;
   try {
     const d = await postSessionSettings({ plan_mode: !s.info.plan_mode }, s);
-    syncPlanToggle(s);
+    syncComposerSwitches(s);
     toast(t(d.plan_mode ? "coder.plan.on" : "coder.plan.off"));
   } catch (e) {
     toast(t("coder.plan.toggleFailed") + e.message, true);
@@ -3248,6 +3266,7 @@ export async function toggleCoderPlanMode() {
 
 $("coder-files").onclick = openFilesModal;
 $("coder-plan").onclick = toggleCoderPlanMode;
+$("coder-run-nothing").onclick = toggleCoderRunNothing;
 $("coder-patch").onclick = downloadCoderPatch;
 $("coder-estimate").onclick = estimateCoderTask;
 $("setup-episodes").onclick = openEpisodesModal;

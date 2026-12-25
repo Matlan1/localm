@@ -270,6 +270,8 @@ class SessionSettingsRequest(BaseModel):
     auto_verify: bool | None = None
     # False leaves plan mode (the REPL's `/plan off`); True enters it.
     plan_mode: bool | None = None
+    # The switch "run nothing" (the REPL's `/run-nothing on|off`).
+    run_nothing: bool | None = None
     # True forgets the answer about the project's own checks (`/verify ask`).
     checks_ask_again: bool | None = None
 
@@ -1636,6 +1638,10 @@ async def session_settings(session_id: str, req: SessionSettingsRequest,
         session.agent.set_plan_mode(req.plan_mode)
         session.say_offer()
         changed.append("plan_mode")
+    if "run_nothing" in sent and req.run_nothing is not None:
+        session.agent.set_run_nothing(req.run_nothing)
+        session.say_offer()
+        changed.append("run_nothing")
     # info() reports the EFFECTIVE state, so the caller reads back what actually
     # took rather than an echo of what it asked for - a re-detect that found no
     # check is the case that must not look like a check was set.
