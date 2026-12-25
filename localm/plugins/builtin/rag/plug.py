@@ -1831,11 +1831,16 @@ async def rag_embedding_download(request: Request):
         job.push({"type": "line",
                   "text": f"Ready: '{model}' is installed - semantic search is "
                           "on for new indexing. No settings were changed."})
+        # A stop that came after the last byte: the model is installed.
+        job.status = "done"
         return True
 
     from localm.inference.http_server import principal_id
-    job = jobs.start_fn("embedding-model-download", _run,
-                        owner=principal_id(request))
+    owner = principal_id(request)
+    for job in jobs.running("embedding-model-download"):
+        if job.owner == owner and job.label == model:
+            return {"job_id": job.id, "model": model}
+    job = jobs.start_fn("embedding-model-download", _run, owner=owner, label=model)
     return {"job_id": job.id, "model": model}
 
 

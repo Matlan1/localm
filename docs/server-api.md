@@ -1522,7 +1522,7 @@ Scope: `rag`. These routes exist while the plugin is active. [Knowledge](rag.md)
 | `POST /extract` | The text of a file: `filename`, `content_b64`, `max_chars` |
 | `GET /embedding` | The embedding model: `model`, `status` (`ready`, `not_installed`, `unknown`), `dim`, `error`, `can_download` and others |
 | `POST /embedding` | Changes it: `model`. Without `confirm: true` it only says what would be affected. Runs as a job, one at a time (`409`). Owner. |
-| `POST /embedding/download` | Downloads the chosen one, as a job, or answers `already_installed`. Also needs `config:write`. `409` when network access is off or LocaLM has no download for this model. |
+| `POST /embedding/download` | Downloads the chosen one, as a job, or answers `already_installed`. A download that is running already is given back, and one that was stopped goes on. Also needs `config:write`. `409` when network access is off or LocaLM has no download for this model. |
 | `GET /rerank` | Whether results are reranked: `enabled`, `installed`, `model`, `candidates`, `note`, `configured`, `can_change` |
 
 Routes that run as a job return `{"job_id"}`. [Follow it](#running-operations) under that id.
