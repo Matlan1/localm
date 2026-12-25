@@ -61,7 +61,9 @@ def test_program(command: Union[list, tuple, str, None]) -> Optional[str]:
     if tool.asks == "own":
         asked = _OWN[tool.name](name, words)
     else:
-        asked = tool.asks == "name" or next((w for w in words if w[:1] not in "-+"), "") == "test"
+        named = [w for w in words if w[:1] not in "-+"]
+        asked = tool.asks == "name" or named[:1] == ["test"] or tool.name == "cargo" and (
+            named[:1] == ["t"] or named[:2] == ["nextest", "run"])
     return tool.called if asked else None
 
 
